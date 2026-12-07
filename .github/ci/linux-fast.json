@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "suites": ["wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "wharf"],
+  "labels": ["ARM64"],
+  "rest_labels": [],
+  "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. rest_labels is empty so light suites and helm/keel shards run on any share runner (the bare lane); heavy suites ask ARM64. Set enabled to false to undo."
+}

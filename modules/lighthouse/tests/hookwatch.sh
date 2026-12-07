@@ -4,12 +4,13 @@
 # checkout is pinned and no launchd job is loaded: `install` runs --dry-run only, and refused.
 #   bash modules/lighthouse/tests/hookwatch.sh
 set -u
-unset CLAUDE_CONFIG_DIR CLAUDE_UNATTENDED REGATTA_UNATTENDED HOOKWATCH_POST HOOKWATCH_ROOT HOOKWATCH_LOGINS HOOKWATCH_STATE
+unset CLAUDE_CONFIG_DIR CLAUDE_UNATTENDED REGATTA_UNATTENDED HOOKWATCH_POST HOOKWATCH_ROOT HOOKWATCH_LOGINS HOOKWATCH_STATE GIT_SSH_COMMAND GIT_SSH
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 M="$(cd "$(dirname "$0")/../.." && pwd)"   # modules/
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 T=$(cd "$T" && pwd -P)
-export HOME="$T/h" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$REGATTA_CONFIG"
+export HOME="$T/h" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null
 N=$(date +%s); export HOOKWATCH_NOW=$N HOOKWATCH_HOST=test HOOKWATCH_GH="python3 $T/gh.py"
 fails=0
@@ -37,7 +38,11 @@ world() {
   [ "${NOSELF:-}" = 1 ] || echo "# stub" > "$R/modules/lighthouse/bin/hookwatch"
   git -C "$R" add -A
   GIT_COMMITTER_DATE="@$((N - 7200))" git -C "$R" commit -qm c1
-  git -C "$R" remote add origin "$W/origin.git"; git -C "$R" push -q origin main
+  # origin is GitHub, as the revert PR needs (github-optional S3), reached here through insteadOf;
+  # LOCALORIGIN=1 names the bare repo itself, a plain git remote
+  if [ "${LOCALORIGIN:-}" = 1 ]; then git -C "$R" remote add origin "$W/origin.git"
+  else git -C "$R" config "url.$W/origin.git.insteadOf" https://github.com/o/r.git; git -C "$R" remote add origin https://github.com/o/r.git; fi
+  git -C "$R" push -q origin main
   for f in ${2:-modules/x/hooks/h.py}; do mkdir -p "$R/$(dirname "$f")"; echo "# v2" >> "$R/$f"; done
   git -C "$R" add -A; GIT_COMMITTER_DATE="@$((N - 600))" git -C "$R" commit -qm c2
   git -C "$R" push -q origin main; git -C "$R" fetch -q origin
@@ -155,7 +160,7 @@ has "$T/o" "would pin primary at ${C1:0:12} (crash:" "  a record appended after 
 echo "the pin and the revert PR (S4, D3-B)"
 world pin; rec s1 hook_non_blocking_error SessionStart "$(HOOK)" 120 stderr "$(TB)"
 # this world keeps the state where an install does, the config dir, which regatta check reads
-mkdir -p "$REGATTA_CONFIG/lighthouse"; mv "$W/state.json" "$REGATTA_CONFIG/lighthouse/hookwatch.json"; unset HOOKWATCH_STATE
+mkdir -p "$(cfg_own lighthouse)"; mv "$W/state.json" "$(cfg_own lighthouse/hookwatch.json)"; unset HOOKWATCH_STATE
 ST="$REGATTA_CONFIG/lighthouse/hookwatch.json"
 printf 'import sys\nopen(sys.argv[1], "a").write(sys.argv[2] + "\\n")\n' > "$T/post.py"
 export HOOKWATCH_POST="python3 $T/post.py $T/posts"; : > "$T/posts"
@@ -175,7 +180,7 @@ check "$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["pinned"]; 
   "True True https://github.invalid/o/r/pull/9 ['modules/x/hooks/h.py']" "  the state records the pin and the file the fault implicated"
 # sync.py, the one thing that moves a primary at a session start, leaves a detached one alone and names the pin
 push3 README.md
-mkdir -p "$REGATTA_CONFIG"; echo "$(cd "$M/.." && pwd)" > "$REGATTA_CONFIG/home"
+mkdir -p "$(cfg_own)"; echo "$(cd "$M/.." && pwd)" > "$(cfg_own home)"
 python3 - "$M/wharf/hooks" "$R" > "$T/sync.out" 2>&1 <<'EOF'
 import sys
 from pathlib import Path
@@ -235,6 +240,31 @@ git -C "$O2" push -q origin main; git -C "$R" fetch -q origin; : > "$GH_LOG"
 hw scan > "$T/o" 2>&1
 has "$T/o" "no revert PR: origin/main" "origin/main past the pinned head: pinned, but no revert PR (it would not be the exact inverse)"
 check "$(git -C "$R" rev-parse HEAD):$(wc -l < "$GH_LOG" | tr -d ' ')" "$C1:0" "  the pin holds; gh never ran"
+LOCALORIGIN=1 world plaingit; rec s1 hook_non_blocking_error SessionStart "$(HOOK)" 120 stderr "$(TB)"; : > "$GH_LOG"
+hw scan > "$T/o" 2>&1
+has "$T/o" "no revert PR: needs GitHub: origin is $W/origin.git" "a plain git origin (github-optional S3): pinned, and one line says the revert PR needs GitHub"
+check "$(git -C "$R" rev-parse HEAD):$(wc -l < "$GH_LOG" | tr -d ' '):$(git -C "$W/origin.git" for-each-ref --format=x refs/heads/claude | wc -l | tr -d ' ')" "$C1:0:0" \
+  "  the pin holds; gh never ran, and no revert branch was pushed"
+world noorigin; git -C "$R" remote remove origin; rec s1 hook_non_blocking_error SessionStart "$(HOOK)" 120 stderr "$(TB)"
+hw scan > "$T/o" 2>&1
+has "$T/o" "no revert PR: needs GitHub: no origin here" "no origin at all: pinned, the same one line"
+git init -q "$T/gh-case"; git -C "$T/gh-case" remote add origin https://GitHub.com/o/r.git
+cat > "$T/nogh.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+sp = u.spec_from_loader("hookwatch", m.SourceFileLoader("hookwatch", sys.argv[1]))
+mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+print(mod.no_github(sys.argv[2]))
+PY
+check "$(python3 "$T/nogh.py" "$B/hookwatch" "$T/gh-case")" "None" "an origin spelled GitHub.com is GitHub, as the core reads it: the revert PR stays"
+printf 'Host gh-work\n  HostName github.com\n' > "$T/sshcfg"; git -C "$T/gh-case" remote set-url origin gh-work:o/r.git
+git -C "$T/gh-case" config core.sshCommand "ssh -F $T/sshcfg"
+check "$(python3 "$T/nogh.py" "$B/hookwatch" "$T/gh-case")" "None" "  an ssh alias that git's own ssh command resolves to github.com: GitHub too"
+for u in git+ssh://gh-work/o/r.git ssh+git://git@gh-work/o/r.git; do
+  git -C "$T/gh-case" remote set-url origin "$u"
+  check "$(python3 "$T/nogh.py" "$B/hookwatch" "$T/gh-case")" "None" "  the alias under git's ${u%%://*}:// spelling: GitHub too (github-optional S4)"
+done
+git -C "$T/gh-case" config --unset core.sshCommand; git -C "$T/gh-case" remote set-url origin https://github.com./o/r.git
+check "$(python3 "$T/nogh.py" "$B/hookwatch" "$T/gh-case")" "None" "  the fully qualified github.com. is GitHub (github-optional S4)"
 world branch; rec s1 hook_non_blocking_error SessionStart "$(HOOK)" 120 stderr "$(TB)"; GIT_COMMITTER_DATE="@$((N - 600))" git -C "$R" checkout -q -b feature
 hw scan > "$T/o" 2>&1
 has "$T/o" "not pinned: the primary is not on a checked-out main" "a primary on another branch: reported, not pinned"

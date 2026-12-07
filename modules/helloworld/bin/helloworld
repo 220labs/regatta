@@ -4,9 +4,10 @@ commits replayed one by one, the privacy scan as the gate.
 
     helloworld check   <repo> [--ref REF]   build the public tree, scan it, print what a replay
                                             would push (the dry run); never pushes
-    helloworld check-message --subject S [--body-file F] | --message-file F
+    helloworld check-message --subject S [--body-file F] | --message-file F [--repo R]
                                             one commit message as the replay would scan it, at
-                                            the private commit's making; reads no repo
+                                            the private commit's making; reads no repo but R's
+                                            .helloworld/words, when given
     helloworld check-message --range A..B [--repo R]
                                             every commit of the range, the same scan: /finish's
                                             curated branch, before its push (S7)
@@ -32,6 +33,7 @@ used), never from the working tree:
                               (optional: the machine's git identity stands in, with a warning)
   .helloworld/messages        `<private sha> <public subject>` per line (optional): the reviewed
                               fix for a replayed subject the scan refuses
+  .helloworld/words           the repo's own private words, one per line (optional): below
 `#` lines and blank lines are skipped in both lists. Nothing under `.helloworld/` is ever published.
 A ref without `.helloworld/` but with the old `.opensource/` is read from there, with a printed
 note to `git mv` it; neither folder is ever published.
@@ -47,6 +49,16 @@ between non-letters (`Ed`, not `Fred`); the spaces in a two-word name match any 
 wrap included. Erring towards a false finding is the safe side: an exemption clears one. A
 trailing `# comment` on an entry is stripped (`Harbourview  # the house` is Harbourview), and a `#`
 left inside an entry is refused: it would never match.
+
+A repo's own private words go in its .helloworld/words (the same format, read from the reviewed
+ref; nothing under .helloworld/ is published): the words of one house or one tool that would hit
+falsely in another twin, so they cannot join the shared list (a house repo's open-source design,
+its S2). They join the shared list in every scan the repo meets: the tree, the replay's trees and
+messages (the reviewed ref's file for every commit), a PR's title, body and branch, the public
+history, check-message with --range or --repo, and every mask. Case-blind, matched as the shared
+list is.
+Once the file was in a ref's history, a ref without it, or with no entry in it, is refused (exit 2),
+naming the file; a repo whose history never held one scans as before.
 
 The scan, over every file's whole text and its path (P2 of the design, extended, and widened by
 the landing review of 2026-10-09 and the PR mode's review the same day): machine paths, `~/` and
@@ -71,6 +83,11 @@ as one tree (`write-tree`) — the same tree a detached worktree and
 `read-tree` produce, with nothing checked out and nothing to clean up. `check` fetches origin and
 the public main's objects, writes that tree object, and changes no ref of its own; it never
 commits and never pushes.
+
+Without GitHub (the core's forge(), github-optional S3): on a private repo whose forge is `none`
+there is no origin/main, so `check` at its default ref and `publish` refuse in one line naming
+`check --ref HEAD`; on `git` both run as here. `publish` pushes to any git remote; `publish --pr` needs
+the public twin on GitHub (it opens the pull request with gh) and says so in one line.
 
 `publish` refuses inside an agent's shell (CLAUDECODE set) and without a terminal on stdin. That
 stops accidents, not intent: a shell that unsets the variable and fakes a terminal gets through
@@ -203,6 +220,7 @@ OLD_CONF = ".opensource"   # the name until 2026-10-18; read when a ref has no .
 CONFS = (CONF, OLD_CONF)
 PR_REF = "refs/helloworld/pr"
 PR_PREFIX = "claude/publish/"
+WORDS = "words"   # <conf>/words: the repo's own private words (repo_words)
 GUARD_REL = Path("templates") / "code" / "git-hooks" / "pre-push"
 
 
@@ -276,13 +294,32 @@ MESSAGE_PATTERNS = [
 ]
 CREDIT_NAME = re.compile(r"(?:^|[{,\s])name:\s*(?:\"([^\"]+)\"|'([^']+)'|([^,}\n#]+?))\s*(?:[,}#]|$)")
 MASK_IN_AGENT = {"private word", "e-mail address"}
-# A workflow that merges a PR by itself, by its name or by what it runs (review 2026-10-09:
-# auto-merge.yml, or a pr.yml running `gh pr merge --auto`, passed a name-only check), and
-# Mergify, which needs no workflow at all.
-AUTOMERGE = re.compile(r"auto[-_]?merge|merge\s+--auto|enablePullRequestAutoMerge|gh\s+pr\s+merge|"
-                       r"pulls\.merge|/pulls/[^/\s]+/merge", re.I)
+# A workflow that merges a PR by itself, by what it runs or by its name (below), and Mergify, which
+# needs no workflow at all. A workflow's text is judged in two parts. The merge verbs match anywhere, a comment included, as
+# before. The bare word ("automerge", "auto-merge") is not read on a whole-line YAML comment or in a
+# one-line `runs-on: ${{ … }}` value, which only picks a runner. Nothing else is stripped: a `#` after
+# text may sit inside a quoted or block scalar that runs, and an expression in `run:` or `if:` can act
+# on the word, so both still count (the landing review, 2026-12-03: four merging shapes passed a wider
+# strip). check.yml's automerge lane (its comments and `CI_RUNS_ON_AUTOMERGE`, carry-quick-lane,
+# 2026-11-08) refused every nightly publish from 2026-11-09 to 2026-12-02; the twin stood still, and
+# check's dry replay grew to 1,317 commits: 6.5 min on a Mac, hours on a loaded node.
+AUTOMERGE_VERB = re.compile(r"merge\s+--auto|enablePullRequestAutoMerge|gh\s+pr\s+merge|"
+                            r"pulls\.merge|/pulls/[^/\s]+/merge", re.I)
+AUTOMERGE_WORD = re.compile(r"auto[-_]?merge", re.I)
+YAML_LINE_COMMENT = re.compile(r"^[ \t]*#[^\n]*$", re.M)
+RUNS_ON_EXPRESSION = re.compile(r"^([ \t]*runs-on:[ \t]*)\$\{\{[^\n]*?\}\}[ \t]*$", re.M)
 MERGIFY = {".mergify.yml", ".github/mergify.yml", ".mergify/config.yml", ".kodiak.toml", ".github/.kodiak.toml",
            ".bulldozer.yml"}
+# The name check: the bare word or a verb anywhere in a workflow's path (review 2026-10-09: auto-merge.yml,
+# or a pr.yml running `gh pr merge --auto`, passed a name-only check), one list with the content check's.
+AUTOMERGE = re.compile(AUTOMERGE_WORD.pattern + "|" + AUTOMERGE_VERB.pattern, re.I)
+
+
+def merges_itself(text):
+    """True when a workflow's text could merge a PR by itself (see AUTOMERGE_VERB above)."""
+    if AUTOMERGE_VERB.search(text):
+        return True
+    return bool(AUTOMERGE_WORD.search(RUNS_ON_EXPRESSION.sub(r"\1", YAML_LINE_COMMENT.sub("", text))))
 
 
 class Refused(Exception):
@@ -291,7 +328,9 @@ class Refused(Exception):
 
 # No replace refs, ever: a refs/replace/* in a clone would show this gate another tree and other
 # commits than the ones that go public.
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+# And pathspec magic always on: under GIT_LITERAL_PATHSPECS=1 repo_words' `:(top)` would name a file
+# that never exists, and a deleted word file would read as never opted in.
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "0"}
 
 
 def stdin_file(data):
@@ -422,21 +461,59 @@ def wordlist_path():
     return old if old.is_file() and not os.path.lexists(new) else new
 
 
+def parse_words(text, where):
+    """A word list's entries: `#` lines and blank lines skipped. A trailing comment is stripped, not
+    matched: `Harbourview  # the house` must still find Harbourview. A `#` that is still inside an
+    entry would never match anything: refused. No entry at all: refused, naming `where`."""
+    words = [re.sub(r"\s+#.*$", "", w).strip() for w in lines_of(text)]
+    if any("#" in w for w in words):
+        raise Refused(f"the private word list {where} has an entry with '#' in it — a comment goes on its own "
+                      "line or after a space")
+    if not words:
+        raise Refused(f"the private word list {where} is empty")
+    return words
+
+
 def wordlist():
     p = wordlist_path()
     if not p.is_file():
         raise Refused(f"no private word list at {p} — household, machine and account names cannot be "
                       "checked, so nothing is scanned (one word or name per line)")
-    # A trailing comment is stripped, not matched: `Harbourview  # the house` must still find
-    # Harbourview. A `#` that is still inside an entry would never match anything: refused.
-    words = [re.sub(r"\s+#.*$", "", w).strip() for w in lines_of(p.read_text())]
-    odd = [w for w in words if "#" in w]
-    if odd:
-        raise Refused(f"the private word list {p} has an entry with '#' in it — a comment goes on its own "
-                      "line or after a space")
-    if not words:
-        raise Refused(f"the private word list {p} is empty")
-    return p, words
+    return p, parse_words(p.read_text(), p)
+
+
+def repo_words(repo, head, files, conf):
+    """The repo's own private words, `<conf>/words` at the commit `head` (the reviewed ref, as every
+    list here): (its path, its entries), or (None, []) for a repo that never had the file. Literal
+    words, one per line, matched as the shared list's are (case-blind; under 5 characters only
+    between non-letters). The shared list stays one file for every twin, so a house's words that
+    would hit falsely in another twin live in that repo's own file (a house repo's open-source
+    design, its S2).
+    The opt-in is the file's own history: once `<conf>/words` (or `.opensource/words`) was in the
+    commit's history, the gate refuses the commit without it, or with no entry in it, naming the
+    file: a deletion or an emptied file must not quietly stop the house's words being looked for.
+    A repo whose history never held it scans as before."""
+    path = f"{conf}/{WORDS}"
+    if path not in files:
+        # --full-history: a merge that kept the side without the file must not hide the side that had it;
+        # :(top), so a caller in a subfolder asks about the repo's file, not <subfolder>/.helloworld/words.
+        had = git(repo, "log", "-1", "--full-history", "--format=%h", head, "--",
+                  *(f":(top){c}/{WORDS}" for c in CONFS)).stdout.strip()
+        if not had and git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+            raise Refused(f"{path} is not at {head[:7]}, and a shallow clone cannot tell whether this repo's history "
+                          "had it — run the gate in a full clone")
+        if had:
+            raise Refused(f"{path} is missing at {head[:7]}, and this repo's history had it (last touched in {had}) — the repo's "
+                          f"own private words would go unchecked; restore {path} (one word per line)")
+        return None, []
+    mode, kind, sha = files[path]
+    if kind != "blob" or mode not in ("100644", "100755"):
+        raise Refused(f"{path} is not a plain file at {head[:7]} (mode {mode}) — the gate reads its words from the commit")
+    try:
+        text = blob(repo, sha).decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{path} is not UTF-8 text at {head[:7]}")
+    return path, parse_words(text, path)
 
 
 def norm(name):
@@ -824,6 +901,14 @@ def own_remotes(repo):
     return urls
 
 
+def forge_of(repo):
+    """The private repo's forge (the core's forge(): none, git or github); a fault reads github, today's path."""
+    try:
+        return common.forge(repo, common.primary_branch(repo))
+    except Exception:  # cq: broad-except a fault reads github
+        return "github"
+
+
 def build(repo, ref, check_only):
     """Everything up to the scan's verdict. Returns a dict for the caller to print and act on."""
     top = git(Path(repo).resolve(), "rev-parse", "--show-toplevel", check=False)
@@ -831,6 +916,10 @@ def build(repo, ref, check_only):
         raise Refused(f"{repo} is not a git repo")
     repo = Path(top.stdout.strip())  # a subfolder passed as <repo> is the repo, for every git call
     notes = []
+    if ref == "origin/main" and forge_of(repo) == "none":
+        # github-optional S3: one line, not a failed fetch — the gate itself needs no remote
+        raise Refused("this repo's forge is `none`: there is no origin/main to build from. `check <repo> --ref HEAD` "
+                      "scans the commit here; `publish` needs a remote, and `publish --pr` needs GitHub")
     if ref == "origin/main":
         r = git(repo, "fetch", "-q", "origin", "main", check=False)
         if r.returncode:
@@ -854,6 +943,11 @@ def build(repo, ref, check_only):
         raise Refused(f"{conf}/allowlist.txt names no file — publishing it would empty the public repo")
     ex = exemptions(read_conf(repo, ref, files, "exemptions.txt", conf)) if f"{conf}/exemptions.txt" in files else []
     wl, words = wordlist()
+    # The repo's own words join the shared list for every scan this build feeds — the tree, the
+    # replay's trees and messages (the reviewed ref's file for every commit, as its exemptions), a
+    # PR's title, body and branch, and the public history — and every mask.
+    rw_path, rw = repo_words(repo, head, files, conf)
+    shared_n, words = len(words), words + rw
     # The addresses that may stand in the public history: .helloworld/identities from the reviewed
     # ref; without it, the identity this machine's git would publish as (and a warning to add the file).
     idents = identities(repo)
@@ -868,7 +962,8 @@ def build(repo, ref, check_only):
             raise Refused(f"the address git would commit as is not in {conf}/identities at {ref} — "
                           "add it there (reviewed), or set user.email to a listed one")
     return dict(repo=repo, ref=ref, head=head, files=files, remote=remote, paths=paths, bad_allow=bad_allow,
-                ex=ex, wl=wl, words=words, notes=notes, idents=idents, allowed=allowed, listed=listed, warnings=[])
+                ex=ex, wl=wl, words=words, shared_n=shared_n, rw_path=rw_path, rw_n=len(rw), notes=notes,
+                idents=idents, allowed=allowed, listed=listed, warnings=[])
 
 
 def history(b, refs):
@@ -890,7 +985,8 @@ def report(b, hits, used, bad_ex):
     wl_when = dt.date.fromtimestamp(b["wl"].stat().st_mtime).isoformat()
     print(f"helloworld — {b['repo']} at {b['ref']} ({b['head'][:7]}, {when})")
     print(f"  lists: allowlist {len(b['paths'])} files, exemptions {len(b['ex'])} (both from {b['ref']}); "
-          f"word list {b['wl']} ({len(b['words'])} words, changed {wl_when})")
+          f"word list {b['wl']} ({b['shared_n']} words, changed {wl_when})"
+          + (f"; {b['rw_path']} ({b['rw_n']} words, from {b['ref']})" if b["rw_path"] else ""))
     print(f"  public: {b['remote']}")
     for n in b["notes"]:
         print(f"  note: {n}")
@@ -936,9 +1032,9 @@ def diffstat(b, tree, parent):
 # A checkpoint the curation would have rewritten away never speaks for itself: it folds.
 FOLDS = re.compile(r"(?:wip\b|fixup!|squash!|amend!)", re.I)
 # Dropped by key, in any case and whatever the value (`Co-authored-by`, `… (1M context) <…>`);
-# the gate's own Signed-off-by is added back after. `Deployed:` and `Stood-By:` are the
-# workflow's own lines: what went live on which machine, which run stood by a doc.
-DROPPED = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|deployed|stood-by)[ \t]*:.*(?:\n|$)",
+# the gate's own Signed-off-by is added back after. `Deployed:`, `Stood-By:` and `Marked-By:` are
+# the workflow's own lines: what went live on which machine, which run stood by a doc or marked a step.
+DROPPED = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|deployed|stood-by|marked-by)[ \t]*:.*(?:\n|$)",
                      re.I | re.M)
 
 
@@ -1247,9 +1343,25 @@ def message_words():
     dangling_dir = os.path.lexists(new.parent) and not new.parent.exists()
     if (not any(os.environ.get(v) for v in ("HELLOWORLD_WORDLIST", "OPENSOURCE_WORDLIST"))
             and not os.path.lexists(new) and not os.path.lexists(old) and not dangling_dir):
-        print(f"  no private word list at {p}: the word-list part is skipped; the patterns still run")
+        print(f"  no private word list at {p}: the shared list's part is skipped; the patterns still run")
         return None
     return wordlist()[1]
+
+
+def message_repo_words(repo):
+    """check-message's one message: the words of --repo's own `<conf>/words` at its HEAD, when --repo
+    is given and HEAD has the opt-in folder (no twin, no file: nothing added); none without --repo,
+    which reads no repo, as before. A repo git cannot read: exit 2."""
+    if repo is None:
+        return []
+    repo = Path(repo).resolve()
+    head = git(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}", check=False)
+    if head.returncode:
+        raise Refused(f"{repo}: {head.stderr.strip() or 'no commit at HEAD'}")
+    files = entries(repo, "HEAD")
+    if not any(f.startswith(c + "/") for c in CONFS for f in files):
+        return []
+    return repo_words(repo, head.stdout.strip(), files, conf_dir(files))[1]
 
 
 def message_report(raw, rx, indent="  "):
@@ -1275,7 +1387,7 @@ def check_range(args):
     the S7 review found 20 of 60 refusals on main were such commits). A range is A..B: a bare rev
     would scan the whole history, which no curation can fix. Exit 2, never a traceback's 1, for a
     repo git cannot read."""
-    repo = Path(args.repo).resolve()
+    repo = Path(args.repo or ".").resolve()
     if ".." not in args.range or args.range.startswith("-"):
         raise Refused(f"--range {args.range}: give A..B (origin/main..HEAD)")
     head = git(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}", check=False)
@@ -1286,7 +1398,22 @@ def check_range(args):
         print(f"  no {CONF}/ at HEAD: no public twin, nothing to scan")
         return 0
     words = message_words()
-    rx = words_regex(words or [])
+    head_sha = head.stdout.strip()
+    rw_path, rw = repo_words(repo, head_sha, files, conf_dir(files))
+    # The range's base too (origin/main for /finish): the replay judges with the reviewed main's file, so
+    # a branch forked before main gained the file, or an entry, still meets those words here.
+    left = re.split(r"\.\.\.?", args.range, maxsplit=1)[0]
+    base = git(repo, "rev-parse", "--verify", "-q", f"{left}^{{commit}}", check=False).stdout.strip() if left else ""
+    if base and base != head_sha:
+        bfiles = entries(repo, base)
+        if any(f.startswith(c + "/") for c in CONFS for f in bfiles):
+            try:  # the base adds words; it never refuses: a branch that restores a lost file must land
+                b_path, b_rw = repo_words(repo, base, bfiles, conf_dir(bfiles))
+            except Refused as e:
+                print(f"  note: the range's base adds no words — {e}")
+                b_path, b_rw = None, []
+            rw_path, rw = rw_path or b_path, rw + b_rw
+    rx = words_regex((words or []) + rw)
     shas = git(repo, "rev-list", "--reverse", args.range, "--").stdout.split()
     objs = read_objects(repo, shas)
     cache, bad, skipped, private = {}, 0, 0, 0
@@ -1312,7 +1439,8 @@ def check_range(args):
     scanned = len(shas) - skipped - private
     tail = "".join([f", {skipped} checkpoint(s) skipped" if skipped else "",
                     f", {private} changing no published file" if private else "",
-                    ", patterns only: no word list here" if words is None else ""])
+                    (f", patterns only: no word list here, bar {rw_path}" if rw_path else
+                     ", patterns only: no word list here") if words is None else ""])
     if bad:
         print(f"  {bad} of {scanned} commit(s) would not go public as written{tail}: reword each subject or "
               "body named above (a sha, a ref or an id named in words; a private word left out), then rerun")
@@ -1354,7 +1482,7 @@ def cmd_check_message(args):
     subject, body = public_message(raw)
     if not subject:
         raise Refused("the message has no subject")
-    rx = words_regex(message_words() or [])
+    rx = words_regex((message_words() or []) + message_repo_words(args.repo))
     if message_report(raw, rx):
         print("  rewrite it before the commit lands: a public twin replays the subject and body as written")
         return 1
@@ -1524,7 +1652,7 @@ def automerge_in(repo, ref):
         if n in MERGIFY:
             return n
         if n.startswith(".github/workflows/") and (
-                AUTOMERGE.search(n) or AUTOMERGE.search(git(repo, "cat-file", "-p", f"{ref}:{n}").stdout)):
+                AUTOMERGE.search(n) or merges_itself(git(repo, "cat-file", "-p", f"{ref}:{n}").stdout)):
             return n
     return None
 
@@ -1596,13 +1724,15 @@ def cmd_publish_pr(args, out=None):
             raise Refused(f"{v} is set — the clone's git calls would act on another repo")
     b = build(args.repo, "origin/main", check_only=False)
     out["head"] = b["head"]  # the private commit published: main's checks are read on it
+    out["words"] = b["words"]  # the nightly masks its logbook with the words this build read
     # The UTC date, as the commit's: a local date beside a UTC timestamp tells the time zone.
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
     title = args.message or f"Publish {today}"
     topic = re.sub(r"[^a-z0-9-]+", "-", (args.topic or "publish").lower()).strip("-") or "publish"
     slug = common.repo_slug(b["remote"])
     if not slug:
-        raise Refused(f"{b['remote']} is not a GitHub URL — the pull request is opened with gh")
+        raise Refused(f"needs GitHub: {b['remote']} is not a GitHub URL — the pull request is opened with gh; "
+                      "plain `publish` pushes to any git remote")
     tree = write_tree(b["repo"], b["paths"], b["files"])
     parent, refs = public_state(b["repo"], b["remote"])
     if not parent:
@@ -1998,6 +2128,29 @@ def logbook_issue(title, body, words_rx):
         os.unlink(fh.name)
 
 
+def close_held_night(name: str, note: str, words_rx: object) -> list[str]:
+    """Close open held-night logbook issue(s) for `name` once a publish or up-to-date twin proves recovery."""
+    lines, why = common.config_read(LOGBOOK_KEY)
+    slug = (lines or [""])[0]
+    if why or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", slug):
+        return []
+    title = masked(f"helloworld nightly: {name} held", words_rx)
+    comment = masked(note, words_rx)
+    open_, err = gh_json("issue", "list", "--repo", slug, "--state", "open", "--search", f'"{title}" in:title',
+                         "--json", "number,title,url")
+    if err or not isinstance(open_, list):
+        return [f"held night left open: {err or 'unreadable'}"]
+    out = []
+    for it in open_:
+        if not isinstance(it, dict) or it.get("title") != title or not it.get("number"):
+            continue
+        r = gh("issue", "close", str(it["number"]), "--repo", slug, "--comment", comment, "--reason", "completed")
+        ref = it.get("url") or f"#{it['number']}"
+        out.append(f"closed held night: {ref}" if not r.returncode
+                   else f"held night {ref} left open: {(r.stderr or '').strip()[:200]}")
+    return out
+
+
 class Tee:
     """stdout for the run's own log, kept too for the logbook's issue."""
     def __init__(self, out):
@@ -2042,6 +2195,12 @@ def nightly_one(repo, args, words_rx):
     if mode == "off":
         print(f"  mode off (.helloworld/{NIGHTLY_CONF} at origin/main, or none there): skipped")
         return 0
+    try:  # the logbook's mask, and every line masked here, takes the repo's own words too
+        files = entries(top, "origin/main")
+        words_rx = words_rx + words_regex(repo_words(top, git(top, "rev-parse", "origin/main").stdout.strip(),
+                                                     files, conf_dir(files))[1])
+    except Refused as e:
+        return held(remote, f"its own word list: {e}")
     slug = common.repo_slug(remote)
     # The URL as configured: `remote get-url` applies insteadOf, and the API wants GitHub's name.
     own = common.repo_slug(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
@@ -2082,10 +2241,20 @@ def nightly_one(repo, args, words_rx):
         tee.kept.append(f"helloworld publish: {e}\n")
         rc = 2
     said = "".join(tee.kept)
+    if out.get("words"):  # the publish's own words: an entry that landed after nightly_at's read included
+        words_rx = words_regex(out["words"])
     if rc or "state" not in out:
         return held(remote, "the gate refused the publish" if rc == 1 else f"publish --pr ended {rc}", said)
+    def close_recovered(note: str) -> None:
+        pub = public_name(remote)
+        names = [pub] if Path(repo).name == pub else [pub, Path(repo).name]
+        for nm in names:
+            for ln in close_held_night(nm, note, words_rx):
+                print("  " + ln)
+
     if out["state"] == "none":
         print("  nothing to publish: the twin's main has this tree")
+        close_recovered("Published: the twin's main already holds origin/main.")
         return 0
     if mode == "pr":
         print(f"  proposed: {out['url']} — the owner's merge is the publish")
@@ -2102,6 +2271,7 @@ def nightly_one(repo, args, words_rx):
             prs = {}
         if state == "MERGED":
             print(f"  {out['url']} is merged already")
+            close_recovered(f"Published: {out['url']} is already merged on the twin.")
             return 0
         if state is not None and state != "OPEN":
             return held(remote, f"the twin PR {out['url']} is {state.lower()}", said)
@@ -2130,6 +2300,7 @@ def nightly_one(repo, args, words_rx):
     if state != "MERGED":
         return held(remote, f"gh merged {out['url']}, but it reads {state or 'unread'}", said)
     print(f"  merged on green: {out['url']} (read back)")
+    close_recovered(f"Published: merged {out['url']} on green.")
     return 0
 
 
@@ -2179,7 +2350,8 @@ def main(argv=None):
     m.add_argument("--message-file", help="the whole message, subject first (- for stdin; git log -1 --format=%%B)")
     m.add_argument("--range", help="every commit of a rev range (origin/main..HEAD: /finish's curated branch); "
                                    "checkpoints skipped; nothing to scan without .helloworld/ at HEAD")
-    m.add_argument("--repo", default=".", help="--range: the repo (default: the current directory)")
+    m.add_argument("--repo", help="--range: the repo (default: the current directory); with one message, a repo "
+                                  "whose own .helloworld/words joins the scan (default: none, no repo read)")
     p = sub.add_parser("publish", help="check origin/main, then commit and push (the owner's terminal only); "
                                        "--pr: a pull request instead (an agent may run it)")
     p.add_argument("repo")

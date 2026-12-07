@@ -8,10 +8,14 @@
 <!-- the helm board's shell (helm-board-ux S3): helm_render.board_page() fills each slot -->
 {{FOUNDATION}}
 <style>
+{{DECISION_CSS}}
+</style>
+<style>
 {{BOARD_CSS}}
 </style>
 <style>
 {{ENGINE_CSS}}
+{{BACKLOG_CSS}}
 </style>
 </head>
 <body>
@@ -25,14 +29,21 @@
     <div class="savebar" id="savebar" role="region" title="Save"></div>
   </div>
 </div>
+<aside class="pane" id="pane" title="The whole doc"></aside>
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet" role="dialog"></div>
 <div class="csheet" id="csheet"></div>
 <div id="toast" class="toast" role="status"></div>
+<div id="helm-receipt" data-ss-id="helm-receipt" hidden data-receipt="{{RECEIPT}}"></div>
 <script type="application/json" id="snapshot">{{STATE}}</script>
 <script type="application/json" id="engine-snapshot">{{ENGINE}}</script>
+<script type="application/json" id="backlog-snapshot">{{BACKLOG}}</script>
 <script>
 {{ENGINE_JS}}
+{{BACKLOG_JS}}
+</script>
+<script>
+{{DECISION_JS}}
 </script>
 <script>
 {{BOARD_JS}}

@@ -2,6 +2,439 @@
 
 ## Unreleased
 
+- Trim's cases cover the Neon xhigh builder arm as `neon:xhigh`, with coin attribution and the existing Neon price.
+
+- `trim judge` (overhead-roi S10, `lib/judge.py`): evaluates every grouped overhead dial change in `limits.jsonl` /
+  synced `limit-changes.jsonl` and each module's `limits` file git history against the dial stamps the landings' build
+  rounds, finish/yard records and review gates read (`held`, `revert` or `thin`, in `trim judge`, `trim report`'s
+  `## Dial changes — judged` section and one summary line per change; `--write` files `judge.json`, re-fenced by
+  `--filed`). `trim collect` keeps each round's, finish/yard record's and finish gate's `dials` and `audit` stamps on
+  the landing's `overhead` record (grading `landing-s1` on non-build finish reviews alone, joining `audit` across
+  multi-round finishes so a fix commit's round-2 `False` never hides round 1's `True`, and excluding stamps from
+  redacted confidential rows), and `trim advise` surfaces an un-reverted `revert` verdict as a one-word `take` line while
+  holding new loosenings back. Refuses any confidential scope's repo and torn registries, fails closed on unreadable
+  node folders, and strips confidential nodes, scope/builder logins, scopes and project words from every output.
+- `day-report` folds tidy's daily census and candidate/overflow counts into its JSON, Markdown and page, read on
+  tidy's weekly host (here, or by a read-only ssh probe where the fenced peer list holds it), C1 to C13 in order; a
+  missing or torn census reads unread (issue loop S17; vendor spend left it for S21 by D4-A).
+- `asks`' theme calls (`evolve.theme`) start `claude -p` in `gate.claude_env()`, so on a token login they carry its token
+  (token-children).
+- trim's fleet fence and usage-report's peer words skip a confidential scope's yard that is a shared node its berths
+  name under the logins fence and that this host tells as a shared node (the core's `shared_yard`): no scope's node,
+  so the shared node's open rows stay; a yard this host cannot tell stays fenced (logins-fenced-yard).
+- overhead's check-end reader takes check's `PENDING` lines (`PENDING <n>/<m> by the linger`, `PENDING CI — …`), and
+  `usage-report numbers`' review economy counts loops still `reviewed` (check owed) per phase and those `build-review
+  checked` completed, said on its line only once there is one (finish-two-phase S1).
+- `knowledge-numbers` skips keel's `branch_only` Course rows, whose path is a pin key: it counted each published backlog page
+  as a Course doc and ran a failing `keel parse` on it every run.
+- `day-report` reads S6's `why` as dispatch writes it (`{kind, ref, by}`, no text): issue, step and task place the run
+  as the brief's own line would, finish as its landing, probe as upkeep, and its `by` shows as a fixed phrase, a
+  skipper by its title, never a confidential or guarded manager's id.
+
+- `day-report` serializes exclusion merging, report replacement and deployment under one writer lock, so a
+  concurrent writer cannot republish a newly excluded session. Retained days keep private manager dependencies
+  and leave the page when a referenced manager becomes excluded, even if that manager had no rows of its own.
+
+- `usage-report branch-sessions backfill [--since D] [--dry-run]` writes `<host>/branch-sessions.jsonl` rows for the
+  time before checkpoint's `record_branch_session` began logging (#970), read back from the host's own transcripts
+  (every login dir's and the archive): the hook's signals (a branch made by `checkout -b` or `switch -c`, renamed,
+  committed or changed by a git verb the hook counts, a file written in its worktree, a push naming it) and two it
+  never records (`git worktree add -b`, EnterWorktree), each Bash call read by a port of the hook's own walker (heredocs,
+  wrappers, `bash -c`, a subshell's `cd`). A refused call (an error with no `Exit code N`), a fork's
+  inherited calls and the `api-request*` rows count nothing; a session that changed files only through scripts leaves
+  no signal. Rows carry `"source": "backfill"` and their strongest `signal`, one per (session, repo, branch, kind) as the
+  hook's per-worktree marker makes them, none a hook row holds already; a made-or-entered-only claim yields to a session
+  that built the branch on this host. A run replaces the backfill rows an earlier run wrote (with `--since`, those from
+  that day on) and keeps the hook's rows as written, carrying over a hook row appended meanwhile. It prints counts only.
+  Each host's tick runs it once per rules' version (`.branch-sessions-backfilled` names `BF_VERSION`, so a later fix
+  to the rules reruns on every host and corrects its rows), so every Mac and node fills its own past, and its push or
+  export fences the rows as the hook's; a marker that cannot be written skips the run, never the push. trimlib reads them as any checkpoint row (rank 0.5, under a record, a log, a transcript or a CSV row).
+- usage-report's suite names its export cases' confidential scope `qz-sealed`, not `zz`: a scope name is a fence word
+  matched inside any text, the cases' record rows and Codex threads carry the suite's temp path, and five of them
+  failed on a Linux runner whose temp path held "zz" (plumb-export-red). The fence is unchanged.
+- `asks`, `trim` and the benches load the gate, jev, keel and usage-report through the core's `common.load_source`; `lib/overhead.py` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- trim's builder join, the landing review's round 2: a checkpoint-joined session whose rows sit in another repo reads
+  unmeasured, never a $0 landing; a skipper's hand is the manager of a run in this repo, so a session that skippers a
+  run in another repo keeps its own build's spend; a run that renamed its branch to an alias head keeps its record;
+  an absent typed builder beside an unshared one no longer lets a re-collect count one session twice; the confidential
+  judge hands `scope_match` absolute paths only, never one read against trim's cwd; a build skippered by a
+  confidential session keeps driver kind `session`.
+- `trim advise`'s third landing review: a step is written `--on` the hosts it judged, never `--all` (which reached a
+  confidential scope's node and unreached hosts); a line keeps every judged host's value and source as read (`was`, an
+  align's owner host included) and a take re-reads the list, refusing a dial changed or pinned by hand since the night;
+  `--standing` skips a run row whose repo or vertical does not read; `--write --dry-run` files nothing; the second live read gets
+  what project_of's git call left of `--timeout`; advise's own reads skip the list's standing advice (`LIMIT_TRIM`
+  none); a loosening over the night's max says so rather than counting as in flight.
+- `trim advise`'s landing review: a run records the project words its values carried (`projects`), and the read-time
+  fence judges those, never the run's prose; a confidential glob member fences its folder words, failing closed under a
+  wildcard-only member; an unreachable host holds its dials; `--filed` and `--take` read this host's own run of a date;
+  one `--timeout` bounds both live reads; the project is the primary checkout's folder, as the loops read it.
+  Its second round: the `landing-s1` rail reads confirmed S1 alone (`wrong_s1`, a new grader trim's collect keeps),
+  never every severity summed; a rail or budget step on hosts reading different values is written `--on` the hosts at
+  the owner's value; a take refuses a line whose key a newer take set; a partly applied align opens no window; a change
+  an unreached host's row read holds its dial; band values compare as numbers.
+- `trim advise` (overhead-roi S9, lib/advise.py): the rules over the kinds table — align a dial the owner set on some
+  hosts only (no step), tighten on a crossed rail before any budget line, loosen the step saving the most points a
+  class-A forgone where a band is over its budget or a pass is dead — at most `max` lines a night, each with its
+  evidence and n, the command that takes it and what judges it, and a considered list saying why every other rule
+  printed none. No loosening while a rail has no reading or is crossed, below a floor, on a dial inside its window or
+  with a loosening in flight. Its budget, rails and rules are three live limits in plumb's new `limits` file
+  (`plumb/overhead-target`, `-rails`, `plumb/advise`; `trim limit` is their trial read). `--write` files the night's
+  run in `advice.jsonl` beside the night ledger (never a night whose live values went unread); `--take N --run DATE`
+  runs line N of that night's run through `regatta limit set` with its evidence as the why and `--skip N --run DATE`
+  silences an align, both refused to an unattended caller (`--skip` re-fences the stored run like `--take`); `--filed` prints the newest run whole; `--standing` prints
+  each repo's newest night line. A project-shaped dial (S5's round cap and narrow round) is read at the repo's own
+  line, else `*:`; `--project` reads this repo's own change history while `align` keeps the whole value's `live` source; a shown command is shell-quoted. A confidential scope's repo is refused, and its rows, nodes and project lines never
+  reach a line, the ledger or the standing read.
+- trim's builder join, round 3: a session whose only tie to a branch is a checkpoint row, on a branch another
+  builder's CSV rows or build record here already name (a finish claims nothing), is filed `seen` at no cost (a helper's `git -C` fix, a
+  skipper's settle), never a builder with its whole spend or one that blanks the measured landing.
+- `day-report` preserves guarded counts, spend and anonymous manager descriptions when regenerating a day with
+  persisted exclusions. A new session exclusion matching another session's display prefix triggers an automatic
+  rebuild before writing, so the first invocation produces the anonymous report without needing a manual retry.
+
+- `day-report` applies persisted session exclusions before classifying a regenerated day and deriving manager
+  descriptions. Excluded usage and record-only sessions stay anonymous with their costs counted; absent managers
+  stay anonymous without adding a session. Writes refuse reports built without the current persistent fence.
+
+- `day-report` fences record-less usage when probe taint is unread, matching host and folder aliases, and judges
+  usage titles and branches for embedded confidential paths before aggregation. Confirmed session exclusions
+  survive consecutive writes and restarts in a private hashed store; unread host uncertainty stays temporary.
+  A merge is compared with a resume's own start, so an older merge cannot hide its owner ask or failure.
+
+- `day-report` fences embedded confidential paths in record and brief text with repository context, and drops
+  retained days naming a host whose push taint cannot be read. Missing days need a completed daily collect marker
+  covering that date; later CSVs alone prove nothing. Capacity waits use the core's owner-ask exemptions, including
+  Claude transcript replies; vendor builds keep their latest outcome and exit status so a clean success reads done.
+
+- `day-report`, the daily report of sessions (the issue loop's S5, first cut): for one San Francisco day, the owner's
+  sessions beside the ones a launcher started (the core's `machine_start`), each dispatched row with its reason (the run
+  record and its brief from git: `Issue:`, `Steps:`, `Task:`, the manager, a landing, a fix round; `unstated` when nothing
+  places it, counted), its cost as list and effective by the provider's ratio, its outcome and its pull request; the
+  tools' own `sdk-cli` calls counted, not listed; a confidential scope counted, never named (usage-report's fence, by
+  session over the 28 days its own report fences, then each run record's repo, origin and every word it shows; a hand-off from a fenced
+  session names "a confidential session"; a host whose span holds an unreadable file has every session fenced; a peer
+  tidy's fence blocks is not read). It reads every host's day CSVs, run records here and on the ssh peers,
+  `gh` and the logbook; a host, a day file or a source that did not read says unread, and a sum over hosts that did not all read is marked a floor. It writes `report.json`, the
+  Markdown and the page (`lib/day-report.html`, the prototype's renderer) and deploys the page to one stable space.
+  usage-report's daily render on the rendering host runs it, and with no `--day` it writes each of the last two San
+  Francisco days that ended 4 h or more ago and is not written yet, so the render's own clock never skips or doubles a day
+  (`USAGE_DAY_REPORT=0` turns that off);
+  the Fable 5.2 price row now cites the pricing page, re-read 2026-11-23 (unchanged). A host's day reads whole only
+  after a write past the day's end; a host whose run records were not asked says so; the peers are asked at once,
+  inside a read budget; an older day on the page that names a session fenced since leaves it; a session in a host's
+  push taint (`.pushed-sessions`) is fenced as the push fenced it; a peer vouches only for its own label; a resumed
+  session keeps its first run's brief (read from a record before the day too) and start, reads its newest run's outcome
+  and is judged stale from its newest run's start; a hail-titled session is the owner's, unconfirmed, and a nudge-titled
+  one with no record a dispatched run's, unstated; a run record that does not read keeps its session a launcher's,
+  unread, fences it where it was spawned out of a scope, and, written near the day with no session to name, leaves its
+  host's record-less sessions unread; a daily collect marker covering a missing day establishes it had no sessions; a
+  cut `/pickup` prefill is a hand-off; a record's `why` is fenced word by word; an older day leaves the page once the
+  push taint takes in a session it names (its whole ids kept beside it, never deployed).
+  Its landing review: a guarded repo's sessions and run records (helm's K6, keel's `PRIVATE_REPOS`) are counted on a
+  line of their own and never named, a hand-off from one names "a guarded session", and a guarded list that does not
+  read refuses the deploy; pull requests merged on the day are searched for too, whatever their age; two due days
+  share the read budget; a node's `-agent` peer vouches for its node's usage folder; a host ahead of the zone counts
+  by its next day's file; a day written outside the page's two weeks rides on the page it deploys. A session with
+  any row in a guarded repo is guarded whole, and an older day rides on the page only under the same guarded list (a
+  digest, as the fence's); a source line names the files it read and the one that failed. The README describes
+  `day-report`'s GitHub reads and its `--no-gh` option alongside `crew-report`'s offline operation.
+
+- The usage suite's unreadable-node fixture keeps a scratch `regatta/log-dir` when switching config directories:
+  `numbers` reads that directory alongside `USAGE_DATA`, so the case never probes the host's own state.
+
+- install.sh judges a `label-prefix` (or `-previous`) that is a folder by `-f`, not by sed's exit: macOS 27's sed
+  reads a folder as empty and exits 0, so the usage verbs scheduled under the default label, and main's crew-report
+  suite failed three cases on every Mac at 27.2 (probed 27.2.1, 2026-11-25).
+- trim: a builder run that never started (buildercoin's `never_started` row, the watcher's word) leaves every tally,
+  its row, record and log line alike: no landing's builder and no arm's sample (coin-fixes-2). A row with no such key
+  reads as started.
+- The node build-review regression now covers an unreadable source log: its last fenced export survives a
+  night pull, and a later confidential fence removes that copy from the next pull.
+- A node's `tick --export` carries `build-review.jsonl` beside its gate and rotation logs, so the night pull
+  receives its build rounds too. The loop rows use the export's repo, text and session fence; a confidential
+  loop also fences that session's calls and other records. Unread sources keep a rejudged exported copy,
+  and a log removed by a later fence leaves the night copy on its next pull.
+- The export keeps its embedded-path verdicts beside the held list (`.<host>.lines`, keyed by the fence and disk
+  prints, as the push's line cache), so a tick no longer judges the whole loop log afresh; a loop's bare `diverge`
+  row whose basename is a listed confidential key's fences its session, as the push does.
+- trim's arm cases hold wharf-runs' new `opus-xhigh` builder arm apart from Opus High: its rows read `opus:xhigh`
+  (by model and effort, or by the arm's name), never `opus:high`. No code change: arm_of already labels by effort.
+- `trim-builder-join`: `usage-report` `push` and `export` fence `<host>/branch-sessions.jsonl` beside `RECORDS` (and
+  feed `record_taints` on export), dropping confidential sessions whole and emitting only a session-less 16-hex
+  `branch_id` digest for clean branches on open repos (`pull` carries it in `<host>/`); `trimlib.collect` joins
+  outside-repo CSV rows (`"projects"`, home-relative `projects`, `"~"`, `"?"`) whose branch landed in the repo, joins
+  `branch-sessions.jsonl` builds as `typed` (`checkpoint`, rank `0.5`), and files fenced-only landings redacted with
+  `fenced_builder` (counted and never named in `trim report`, excluded from `verdict`'s `join_none_max` denominator).
+  Only a confidential session's `write` rows, build record, draws, the branches its day-CSV rows name here or in a
+  loose folder, and its transcript's top branch fence a landing (never a push or a branch its transcript only
+  passed through); a tombstone matches by the repo key its own host hashed with; a loose branch another
+  repo's rows name stays that repo's; a checkpoint-only join takes a session's whole spend only when nothing else
+  could own it (never a run's manager), and a checkpoint row on an alias head never makes it the head's own run.
+  A session the day CSVs fence by a loose label alone (the projects folder, the home folder, an unknown one; no
+  scope's own rule) drops its rows but leaves no marker (`LOOSE_PROJECTS`), so its landing reads unjoined, never as
+  built by a confidential session, on every push (`.pushed-sessions` keeps it as `csv_loose`); a typed builder with
+  no day-CSV row now reads its total as unknown, never $0, and while a scope is confidential such a checkpoint-only
+  session is never named: its landing stays unjoined until a collect that holds its CSV rows.
+  A row counts as loose by its own verdict (a loose session's open rows after a `cd` keep it loose), the loose
+  labels include this host's projects folder as trim's do, and trim judges a session confidential on every day
+  the host holds, not the window alone. A typed builder known only from checkpoint's log starts the landing's wall at
+  its first row on that branch (it read the finish's start), and a confidential judge that cannot be built, or a
+  node folder or key that will not read, leaves the collect unanswered, writing nothing, as usage-report's push
+  refuses (it filed every landing fenced, or read a confidential node's word as open).
+  The landing review (2026-11-26): a checkpoint-joined typed builder whose day spend is another branch's reads
+  unmeasured, never a $0 typed landing; a typed session's rows in another repo no longer take its spend off its
+  transcript's branch here; a re-collect joined to another session never takes the old row's end context;
+  `redact_named` keeps an already-fenced row whole, `fenced_builder` included (it dropped the flag from every repo's
+  redacted rows); `trim report`'s Floor line names a `fenced_builder` breach as the verdict does; and the export's held
+  list keeps a loose session's `(loose)` mark, so it leaves no marker once its day is read from the exported copy.
+  The second landing review (2026-11-26): a run joined only by its own checkpoint row on a renamed branch reads
+  unmeasured, never a $0 build under its arm; a skipper's hand on a branch is filed `other`, so it neither blanks a
+  measured typed landing nor breaks an alias head's join to its base's run (alone on a branch it is still its typed,
+  unmeasured builder); a re-collect puts an old cost back only for a session absent from the CSV, never one measured
+  and filed elsewhere (it counted one session on two landings); a passer-by is never promoted over a fenced builder;
+  and a held node folder (no `ssh`) no longer refuses the collect, as usage-report's CSV fence reads it.
+- trim's kinds table (overhead-roi S3, R20): a landing's put is the earliest of this login's queue log and its build
+  runs' records (`put_at`, on whichever host ran it) at or before the first build's start, and `put_from` says which;
+  the overhead row is version 4, which an older trim keeps whole and this one merges with a version 3; a landing's overhead carries its loops
+  (build-review's records, the vertical's new `build_review` source, `{usage_data}` its folder), its rounds' share of
+  the first build's loop spend, the reviewing kinds' rounds and class-A, its judge's-path reading, its escapes and its
+  check runs from the transcripts. `trim report` prints the kinds table by band, builder and judge's path with dollars a
+  landing and per 1,000 code lines, the check's minutes against the wall, the put's reach a merge week (G3) and the
+  repo's escape line (G5). A finish priced whole (its rotation row, its CSV share) or never read as a finish here
+  reads neither its gate nor its main thread apart, on a row collected before S3 too; a landing's checks read only
+  where every session holding its spend had its transcript read (`check_read`). A check run's end is the one its own call printed or read from its `--out` folder before
+  the window's, a run with no end read keeps the session's next check on any branch as its bound, and a `$(…)` inside
+  double quotes is parsed with its own quotes; typed branch spend past a finish's end reads both landing kinds unknown;
+  the put's reach counts a stored row's put only at or before its first build; a plain collect resolves `{usage_data}`
+  inside its bounded worker. The kinds table's dollar cells price each provider at its own ratio, as the Size
+  table does, and an unquoted `$(…)` or backtick span is part of its word.
+- knowledge-numbers reads the registry once with its tear verdict: a torn one lists `(registry unreadable)`
+  among the unlinked memories instead of judging links against no scopes (code-quality S1).
+- trim labels a build on a Gemini `-xhigh` id by its name's level whatever effort its record asked
+  (`gemini-4-hydrogen-xhigh` is `hydrogen:xhigh`, never Hydrogen High's `hydrogen:high`), as agy runs such an id at
+  xhigh: wharf-runs' new `hydrogen-xhigh` builder arm is its own arm in trim's rows.
+- `usage-report push` refuses again when every row is dropped on the CSV fence's verdict alone, this push or a later
+  one (that taint is saved apart, `csv_hot`, and vouches for no empty export), and a record that will not read keeps
+  its old copy only at a target already sent, so a cleanup mirror removes it; the README names
+  `.pushed-sessions` as the reset (overhead-roi S2's finish review). Its round 2: a record path is judged by its
+  part after any `projects` folder (behind the home variable, `~user/projects/…`, `/srv/projects/…`), so an unlisted glob
+  member of a confidential scope no longer leaves in those spellings; the line cache is keyed by where the
+  confidential checkouts and worktrees sit now; and a push whose every row is dropped, some on the CSV's verdict
+  alone, still sends its records with `calls/` excluded. Round 3: the disk print is read before the fence, so a
+  worktree made mid-push only misses the cache; a `projects/./…` spelling is normalized; a line too deep to key is
+  dropped rather than failing the push.
+
+- usage-report prices Fable 5.2 (`claude-fable-5-2`, the `fable` alias since Claude Code 2.1.321) at its own
+  row, $8 in, $40 out, $0.20 cache read, $10 and $16 cache writes; it had fallen to Opus 5's rates and the
+  unknown-model list.
+- `usage-report push` keeps a session's retained taint across a fence change (only `known` resets), writes
+  `.pushed-sessions` whole and refuses the push when that file exists but will not read or cannot be written; one push
+  reads the node folders once; each record line's embedded-path verdict is kept under the fence print, so an hourly
+  push judges only new lines; a day CSV row outside the projects folder is judged as before S2 (kept, as the render
+  quotes it); an unreadable Codex rollout taints its thread only while a scope is confidential; a malformed
+  `account-orca.json` entry is skipped; a refused push still keeps the taint it found; a record line outside the
+  projects folder is dropped itself but no longer taints its session out of the day CSVs; a pull spec naming no host
+  folder (`peer:`) fails; render and `share` follow the same fence words and fail closed on an unreadable node folder
+  (overhead-roi S2's landing review).
+
+- google-models: trim prices a build's vendor tokens at the rate of its own day (its coin row's `started`, else `ts`,
+  else `ended`), so a November landing keeps November's rate after Google's 2026-12-01 step; Neon and Hydrogen builds
+  are priced and labelled `neon:<effort>` and `hydrogen:<effort>`, no longer one `gemini:high` arm.
+- `hooks/tier_check.py` prints no budget warning: the week line is the reading alone (percent, day, pace, age), with
+  no "Budget tight — be conservative … propose deferring" and no "past its pace, but … has room" past pace, and the
+  project-share line (`usage-report share`, embark D10) is no longer printed. The owner, 2026-11-21: "remove the budget
+  warnings altogether, this is not helpful". `AHEAD`, `LOW` and `room_elsewhere` stay for wharf's review-gate and wharf-runs' autofinish
+  (`tightness()`). `usage-report share` stays as a reading with no caller, its "Say whether this task …" advice gone.
+
+- `usage-report` fences colon-prefixed relative references while retaining their literal spelling.
+  Expanded session taint invalidates each target's retained history until its cleanup transfer succeeds,
+  with pending cleanup preserved across failed pushes and after source evidence ages out.
+
+- `usage-report` judges parent-relative record references against the record's repo and worktree as well
+  as the projects root, caching by context. Confidential record paths taint their session before any file
+  is exported; CSVs and all record files share the taint, which is retained after the evidence ages out.
+
+- `usage-report` fences both original and lexically normalized foreign paths, so `..` cannot hide a
+  confidential path in record text. Pulls separate the SSH endpoint from the remote path before naming the
+  host folder, so a top-level relative folder fetches its verified owner's missing parent and home records too.
+
+- `usage-report push` and `pull` carry each host's `build-review.jsonl`, `review-gate.jsonl` and the core's dial log
+  (`regatta limit`'s `limits.jsonl`, sent as `limit-changes.jsonl` beside `calls/`, since `limits.jsonl` there is the
+  plan samples) so trim's night reads every host's loop and gate records (overhead-roi S2, R11, R18). The push reads
+  the registry once, fails closed when the registry or a confidential node folder cannot be read, and fences the records
+  as it fences the day CSVs (walking every confidential scope alone, so an umbrella scope hides none): a loop or gate
+  line whose repo, worktree or project is a confidential scope's or outside the projects folder, a repository's dial
+  change whose GitHub name is a confidential entry's or no entry's, a project-shaped dial change in a confidential scope
+  (leaving login and provider dial words untouched unless they name a confidential scope's login, council login or node
+  peer), a line whose session the calls or local Codex transcripts (across active and archived rollouts, Orca and
+  registry Codex homes) fence or (bar single-worktree `codex` and `antigravity` build loops and their `diverge` rows)
+  neither cumulative pushed session digests nor Codex transcripts know, one holding a confidential word, GitHub name,
+  embedded glob-matched path or bare name (including Markdown emphasis, `file:line[:column]` and `#L` ranges), NUL byte or lone surrogate,
+  and a line with no known place while a scope is confidential
+  stay here. Unencodable strings are dropped before path resolution and divergence-context joins; a dangling link or unreadable
+  record is named and kept at a target already sent. The hourly push repeats filtering even with unchanged CSVs and records,
+  applying changes to Codex rollouts and thread stores. Verified session taint may clear every exported CSV row and
+  record; unreadable registries still refuse the push. A pull stages the source folder and preserves its records;
+  missing records come from parent/home logs only when a remote source's SSH hostname matches the
+  requested host; a local source supplies its in-folder records only. Its staged merge uses checksums, replacing filtered
+  records even with unchanged size and mtime. Relay logs never replace in-folder records. A node or
+  builder host explicitly declared with `{"source": "...", "records_only": true}` that never supplied CSVs and holds
+  at least one record, or a missing record on an answering host (rsync's exit 23 or openrsync's 1), is no failure.
+  Every other missing CSV source fails the pull and holds the weekly ratio, even when its home dial log answers.
+
+- `hooks/attention.py`: in an unattended run (`CLAUDE_UNATTENDED` / `REGATTA_UNATTENDED`), where `attention.py` runs on
+  every `PermissionRequest` with no matcher, any non-worktree permission prompt in the run or its subagents is denied at
+  once with `"refused: unattended run, no one to approve; take another road"`; attended sessions stay silent so the
+  prompt reaches the owner (`unattended-ask-deny`).
+
+- Count blueprint steps from new or legacy plan records in knowledge-numbers.
+
+- `trim collect` runs inside a supervised worker process with a 600-second default
+  deadline (`--timeout` overrides it; `--since` validates `YYYY-MM-DD`; `--json`
+  emits rows without internal `_twin` markers on stdout and diagnostics on stderr).
+  Timeouts and unanswered sources exit 4 without writing the ledger, unexpected
+  worker crashes exit 1 with stderr preserved, `SIGTERM`/`SIGHUP`/`SIGINT` during
+  worker startup are deferred until the worker process group is reaped and handlers
+  are restored (preserving `SIG_IGN`), and normal exits skip signalling the reaped
+  group. Nightly `--night` collection reads its watermark inside the same deadline
+  from 14 days before the newest landing in UTC that already carries `overhead` (or
+  is fenced), capped at the earliest in-window landing still lacking `overhead` and
+  bounded below by `since`, so pre-overhead weeks backfill before advancing. Overhead collection indexes run records, queue
+  enqueues, transcript calls, CSV session shares and finish rotation rows by branch
+  once per run instead of rescanning full sources per landing, skips non-existent
+  `<stem>/subagents` globs, byte-prefilters large or ANSI-escaped `tool_result`
+  lines without regex backtracking, and streams dispatch logs line by line.
+
+- Trim's `plan_branches` skips `standing_asks` records so a shipless relay's synthetic store never maps a
+  `claude/*` branch to the standing record's id (framework-overhead S2).
+
+- Trim prices Codex landings (the core's OpenAI price), so a GPT arm's verdict reads a real cost ratio; a vendor
+  landing whose tokens have no price still counts in the Size table and G4 (`tokens only`); a vendor end row's
+  `started` dates and orders its build; a fleet row holding a NUL or a lone surrogate is skipped, never a crash;
+  and a ledger row left unpriced takes the cost of a later priced collect of a weaker join, where that collect saw
+  the same build and every session the old row did (never one with no builder), session ids compared across kinds
+  (a finish session refiled as `typed` is the same one), and only when both rows carry `sessions` (a redacted row
+  proves none seen). Carbon builds and Carbon cross-reviews price from the core's `google` row while
+  `wharf-runs/carbon-price` is unset, as Argon does without its key; OpenAI tokens price for gpt-6.1-sol alone, the
+  model the core's row names. A vendor build that recorded no token count is unmeasured (the cost's `unmeasured`), so
+  it stays out of the Size table and G4 rather than counting as `tokens only`.
+
+- `usage-report numbers` prints the weekly review-economy signal (docs/review-economy-2026-11-10.md S3): G4's four
+  escapes (the verifier's "main already has" `OK-BUT` blocks in `build-review.jsonl`, a later PR's fix to a landed PR's
+  lines on `main`, `AGENTS.md` `## Traps` added on `main` and how many cite a review, and red nightlies by cause from
+  `gh run list --workflow check.yml --event schedule`), A-class confirmed items by round (`r1`, `r2`, `r3+`), caps into a
+  fix round (`phase=finish` loops ending `cap` vs total landing loops, plus `fixed-at-cap`), and review spend a branch.
+  The text view always reads it; `--json` only with `--economy`, so lighthouse's 10 s cost read never waits on git or gh.
+  The later-PR escape is an upper bound, rework of a landed PR's lines: a PR whose changed code lines `git blame` traces
+  to another PR landed 10 minutes to 14 days before (curated subjects never say "fix"); Traps count titles new in the
+  window plus old ones re-dated in it; the OK-BUT count takes the verifier's own S1/S2 OK-BUT blocks only, once a loop
+  per path; a slow or missing git leaves a figure unmeasured.
+  Cases in `tests/usage-report.sh`.
+
+- Overhead compares a session's CSV floor with its raw calls over the whole session,
+  every branch, and charges a landing only its raw share of the deficit: a typed
+  session's work on main, which usage-report files under its branch, no longer
+  reads as the landing's `unallocated`, and the ledger's merge keeps that floor beside
+  the retained requests once a later collect finds the transcript gone. Unpriced Anthropic usage on a vendor end
+  row keeps the total unknown.
+
+- Overhead treats a CSV floor remainder under `$0.001` beside raw calls as
+  4-place CSV rounding rather than uncovered spend, keeping `initial_cost` known
+  and charging no `unallocated`.
+
+- Overhead accepts synced checkout paths only through an explicit
+  `transcript_roots` repository mapping. It retains CSV cost floors beside raw
+  calls, assigning only their uncovered remainder to `unallocated`, and keeps
+  finish-only peer observations until build evidence arrives.
+
+- Overhead peer joins retain request coverage and select the earliest qualifying
+  build before deriving initial and retry costs. Measured reviewer cuts retain
+  their denominator when a peer can only infer a cut. Finish rotation prices are
+  used once per session when raw calls and CSVs are unavailable, with null prices
+  left unknown. Queue puts must match the full repository identity.
+
+- Framework overhead removes inherited fork requests and markers before counting,
+  matches puts to branch identity, falls back to CSV by branch coverage, and
+  merges session costs independently of the initial cut. A provider first used
+  in review contributes zero to a valid initial snapshot.
+
+- Trim collects framework overhead per dispatched landing: first queue put to merge,
+  initial work cut at the first reviewer spawn, wall and provider-cost buckets,
+  skipper share and slot-hours. `trim report` and `usage-report numbers` show weekly
+  aggregate cost overhead against 500%, put-to-merge hours and the wall ratio by
+  size. Missing evidence stays unknown; raw-call deduplication, vendor snapshots,
+  censored builds, peer-ledger deduplication and fences have synthetic cases.
+
+- Trim labels `gemini-4-carbon*` builder runs as `carbon:<effort>` and prices Google tokens per model (`argon-price`
+  for Argon, `carbon-price` for Carbon, including cross-vendor Antigravity review tokens via `review_model`;
+  carbon-arm, 2026-11-10), never at Argon's key; since vendor-prices (above) the core's `google` row prices Carbon
+  while `wharf-runs/carbon-price` is unset. Cases in `tests/trim_argon.py`.
+
+- bench: the void gate, `bench void-check RUN_DIR` (exit 3 when void, VOID.md beside the run), and `bench
+  score-doc`, which writes the owner's scoring items only once it passes; `bench table` runs it too and exits 3 on
+  a void run.
+- A yard node's builds join trim (trim-node-usage). `usage-report export`, and `tick --export` on a node's usage
+  job, writes `<data>/export/<host>/`: the push's fenced day CSVs and the rotation, review-gate, run-record (trim's
+  keys only) and dispatch-log rows trim joins by, each row judged by its own repo and text, never the node's scope;
+  a registry that does not read writes nothing and the last export stands. What an export keeps from its last run
+  (a day the node no longer holds, a source that does not read this tick) is judged again by that tick's fence, so a
+  glob the registry's keys miss, an absolute one, or a checkout made later under a `*/name` entry re-fences it too
+  (D5-B); a copy that does not read cannot be judged and goes. The sessions an export dropped are kept beside it
+  (`<data>/export/.<host>.hot`, outside the pulled folder, with every day each was dropped from) and dropped from every
+  day again while one of those days is judged from a copy or gone, so a day judged from its copy never lets the same
+  session's open rows on another day out, and a drop that clears (a scope reverted, a walk that failed once) is decided
+  afresh once its days are read from source; one export runs at a time (`.<host>.lock`); a row holding a NUL or a lone
+  surrogate is dropped or written escaped, never a traceback each tick; a record row whose text names a path or repo
+  a confidential scope takes stays here (`embedded_judge`, the push's embedded-path test lifted out of `fence_records`
+  and shared); one set of sessions fences every part, as the push's session-wide rule does: a session the day CSVs
+  drop leaves no record row, run record or dispatch block, and one a record row fences (its repo by the scope rule, never a
+  disk walk that failed, its text, its writer's `confidential`) leaves no day-CSV row and stays held under `(records)`;
+  a dispatch run whose start line (or, with none, its screen) names a dropped session leaves nothing, its header
+  included, and a dropped session's text glued before a header (even text starting `== `) drops the run before it;
+  a session whose Codex thread entered a confidential checkout (the push's rollout taint) is held as a record's is;
+  a `**` that is not an entry's last part (`**/secret`, `a/**/b`) holds a folder only where a match exists below
+  it; a node with nothing to export yet still has its export folder, which the pull reads; a row whose session is
+  not a string, or whose text no path can be made of, is dropped, never a traceback; a dispatch session line glued to another run's
+  output leaves cut at its own `== claude `; the node's `wharf-runs/host` name is excused as its kernel name is; files
+  are placed only when they changed, through temp files beside the pulled folder; the whole export reads the registry and the node folders once (`peers_snapshot`), so a folder unreadable for a moment
+  never fences every row and removes the exported days; an account label it blanks is `(confidential)`, which the
+  weekly ratio leaves out as another login's; `numbers` and `share` fence every host name while a confidential node
+  folder does not read, as the render does; `install.sh --remove-usage` boots out a moved
+  prefix's job too, and refuses where nothing can unload it. trim reads the authors of a PR's first and last 100
+  commits, and a PR longer than both reads as "gone host unknown" (`?`, counted apart in the report), never as none.
+  A host's `pull` runs on any tick, at most hourly, not only before the render, with `--checksum` and, for an export source, `--delete` (mirroring what
+  a later export blanked or dropped) and no parent or home record (the export is all it reads of the node); a source
+  ending in this host's own folder name, or in `export` itself, is refused, and an export source's file the node removed
+  mid-pull (rsync's exit 24) gets one more pass. A node's job collects its last day again at most hourly
+  (`.collected-hour`), so the night has the node's day CSVs beside its records. collect reads every login dir's own
+  `projects/` (`transcript_roots`, one root per real folder), and trim files a build with no day-CSV row as unknown,
+  never $0. `install.sh --schedule-usage [--export]` loads the usage job off a Mac
+  through wharf-runs' `systemd-launchctl`. `project_of` reads a Linux home's checkout as its repo key. trim reads
+  the pulled exports, files a records-only landing no session built apart from the arms (`code.records_re`), and
+  counts the landings built on a host gone before its records were read (`gone_hosts`, by commit author), left in
+  the join share.
+- usage-report: the weekly ratio prices Ultra from 2026-11-02 (`DEFAULT_PLAN`), so a Max 20x week, whose bag at
+  list is about twice Ultra's, no longer halves Anthropic's effective ratio; a login's plan is its Claude Code
+  `planDisplayName` where one is stored, since an Ultra login still reads the max_20x tier; `ratio` says "1 week"
+  (cost-ratios-ultra-sol, the subscription-bags revision of 2026-11-11).
+- Trim files a build under the effort its record says it ran (`effort_run`, else `effort`): an agy build asked
+  `xhigh` on gemini-4-argon-high runs `high` and is filed `argon:high`, never an arm that never ran
+  (agy-review-effort, 2026-11-11). A case in `trim_argon.py`.
+
+- `interruptions` and the decision corpus read a relayed or taken D-item answer (`Relayed from <who> (…): B`,
+  `Taken unattended (…): B`) as the pick after its head; every relay read as overruled before.
+- Trim reads durable vendor end rows for arms and provider spend, including TypeSafe and any joined Claude
+  usage. The scorecard shows build vendor shares and optional incumbent era cuts. Failed attempts and loops
+  that exhaust their round cap count in builder looks without a landing; a later landing never counts that
+  attempt twice; a failed attempt counts in the rates, never the cost median, and a stopped run is no outcome.
+  Fallbacks leave every arm. A `fleet` builder source reads the configured SSH aliases, builder users
+  included, but never a confidential scope's own node (by label, alias or yard), keeps a builder user's rows to
+  its own agent's runs, skips a fleet row whose values do not read, and refuses to report a partial collect
+  when a peer fails to answer. A confidential scope's yard fences a fleet line only in a node's peer form, and a
+  build known only from another host's start row reads its spend as unknown, never $0.
+  Unpriced tokens stay unknown, and confidential outcomes retain only fixed provider names and numbers.
+
 - Trim preserves GPT model ids and efforts as distinct builder arms and excludes pre-flight fallback rows from arm verdict streams.
 
 - trim collects a confidential scope that rotates (scope-rotation, 2026-11-04; `trimlib.collect_fence`): each row is
@@ -223,6 +656,16 @@
 - `bench/builders/`: the builder bench — `bench run` rebuilds a landed task from its brief with one model
   arm in an isolated clone and grades it with the landed tests through wharf-runs' `check`; `drive` runs a
   plan under a budget ledger (2026-10-24).
+
+- `usage-report` reads a `shares` list in `plumb/usage.json`: each watched project gets a "share of the
+  week" row in the report's levers table, and `usage-report share --cwd DIR` prints one line when the
+  project DIR is in has a `warn` mark and its last 7 days pass it; `tier_check` adds that line at the
+  first prompt (embark 2026-10-24 D10). An entry whose `label` is not a string keeps its row under its
+  project name, and one whose `warn` is not a finite number gets no line; a project
+  written with slashes (`harbor/`) reads as the project. A row or a session in a watched project's
+  subfolder counts as that project's, the longest watched match winning, unless the fence hides the
+  subfolder itself (a confidential checkout a scope names by a glob).
+
 - The plumb scrub (2026-10-22): the files B8 moved in are public. Their private values come through
   the config dir (README, "Private values"): `plumb/usage.json`, `plumb/dispatch-host` (G3's Mac, no
   longer the first line of `wharf-runs/ssh`), `plumb/tier-rules`, and the core's, atlas's and

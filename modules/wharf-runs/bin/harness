@@ -19,7 +19,7 @@ file per harness).
         re-dispatched from its brief by bin/stalls_tick.py instead. Exit 2: not a failed run.
     harness run [--harness claude-code|orca|codex|agy] (--prompt TEXT | --prompt-file FILE | --branch BRANCH)
                 [--cwd DIR] [--repo DIR] [--name TOPIC] [--agent claude|codex] [--runner orca]
-                [--model M] [--effort E] [--account auto|LABEL [--ship KEY]] [--headless] [--on HOST]
+                [--model M] [--effort E] [--model-why TEXT] [--account auto|LABEL [--account-why TEXT] [--ship KEY]] [--headless] [--on HOST]
                 [--timeout S] [--ephemeral] [--json]
         V1: start a session; prints its record at once (state `submitted` or later, its session_id
         when the harness has one by then). claude-code (the default) is bin/dispatch: --prompt in
@@ -35,24 +35,33 @@ file per harness).
         agy's own hooks.json (bin/harness_adapters/agy.py's header) — the road `dispatch BRANCH --harness agy` takes
         (agy-road, 2026-11-04). Exit 1: the start failed; 2: refused before anything started.
     harness run --harness codex --mode research --repo HOME --cwd COPY (--prompt TEXT | --prompt-file FILE)
-                [--review BASE] [--web] [--timeout S] [--deadline EPOCH] [--council RUN] [--approved QUOTE]
-                [--model M] [--effort E] [--json]
+                [--review BASE] [--web] [--timeout S] [--deadline EPOCH] [--wait-slot [S]] [--council RUN]
+                [--approved QUOTE] [--arm-user USER|-] [--model M] [--effort E] [--json]
         Research mode (principal tier S3, docs/principal-tier-2026-10-26.md; fenced since the isolation
         design's S1, docs/principal-council-isolation-2026-10-29.md, whose fences F1–F7 these are): one Codex
         turn in COPY, in the foreground: it returns when codex ends or at its deadline (killed then), the record
         holding the reply, the usage summed over every turn.completed and each command codex ran. Refused (exit 2)
         before codex starts:
-        - F1, the source judge (research_guard): HOME's contract (`physical: none`); a public repo (contract E4);
+        - F1, the source judge (research_guard): a public repo (contract E4);
           a confidential scope's repo, as HOME or as COPY, or any while the registry cannot be read (bin/jev's
           rule, fail closed); a guarded HOME or prompt file without --approved, the owner's quote for OpenAI
-          (bin/gate's vet), never from an unattended caller.
+          (bin/gate's vet), never from an unattended caller. With --council, a confidential HOME passes where its
+          scope's council allowlist names codex (bin/jev's council_scope, the owner's revision of 2026-11-16),
+          and only on the login it names (the vendor fence's login=); the COPY is a box and judged as before.
+          Never with --review (council's review refuses every confidential home). Harness sees the home and its
+          prompt file; the brief behind it is pinned by council's own reach_why before harness starts.
+          --council is the caller's word; what holds the road is the box rule (a council's marked run dir).
         - F2, the copy: COPY is a council arm's — `<run>/<phase>/<arm>/box/copy` or the review's `<run>/review/
           box/repo`, under a 0700 run dir of this account's holding the council's marker (the core's
           fence.box_why, which says what the rules it replaced read; council's git_copy writes the copy).
         - F3, the start (the adapter): no scratch CODEX_HOME in the box (auth.json alone, council's
           fence.arm_home), a feature `codex features list` shows on that fence.CODEX_FEATURES has not judged,
           an administrator layer of Codex's (/etc/codex/*.toml, the managed preferences' config keys).
-        - F4, the seatbelt: none here (off macOS, until the design's S6), or its probe failing.
+        - F4, the seatbelt: none here (off macOS), or its probe failing. Where the core's fence.arm_user("codex")
+          names one (regatta/council-codex-user, else the `codex` builder user where this Mac has it), codex runs
+          as that macOS user through sudo (fence.wrap_as), the box shared to it and the CLI staged beside it, and the
+          probe runs as it; --arm-user (council's own read of that road, `-` for the runner's) that differs from
+          this read, or a road that does not hold (no such user, no `sudo -n` to it), refuses the run.
         - F6, the bounds: --timeout finite, positive, at most a day; --deadline (the caller's clock: council's)
           finite, ahead and within --timeout, so the waits below come out of the caller's bound; one Codex run
           per council verb. Unattended (the core's common.unattended_caller(): REGATTA_UNATTENDED, CLAUDE_UNATTENDED or
@@ -61,7 +70,13 @@ file per harness).
           research_counts, read by mtime before any lock), the counts and the cap read from their defaults
           (HARNESS_RUNS_DIR and HARNESS_DISPATCH only beside a stand-in HARNESS_CODEX), and a free slot under
           dispatch's cap (`dispatch --cap` against dispatch-queue's busy(), runs and reservations, counted under
-          dispatch's start lock, held until codex runs; dispatch-rc's count then holds the slot).
+          dispatch's start lock, held until codex runs; dispatch-rc's count then holds the slot). With --wait-slot
+          [S] (or HARNESS_SLOT_WAIT; council's Codex arm and council review pass it, plain harness calls keep
+          the at-once refusal) an unattended call polls the slot count every HARNESS_SLOT_POLL s (default 2 s)
+          up to S s (default 600 s), never past the point where half the turn is left (the turn counted from
+          this guard, so the wait comes out of --timeout and --deadline), claims the slot under
+          dispatch's start lock when one frees, and records `waited` in `native`; on expiry it refuses with the
+          cap's waiting words and `(waited <N> s)`.
         Then codex runs under the seatbelt from the box's scratch CODEX_HOME and an allowlisted environment,
         `codex exec --json --ephemeral --skip-git-repo-check -C COPY`, its shell on, its features judged off
         turned off (hygiene), its own sandbox and approvals off; the proxy this process runs is its one door
@@ -79,9 +94,8 @@ file per harness).
         time checked). The owner's own sessions are not this verb's to end (exit 2).
     V1, V2 and V5 act on this Mac only (--host is refused): a peer's runs start through dispatch --pin.
 
-Every run is refused (exit 2) unless the repo's contract says `physical: none` — bin/dispatch's rule,
-which `dispatch --start` leaves to its caller — and a Codex run (--harness codex or --agent codex)
-in a public repo (oss/, the overlay's own, those wharf-runs/public-repos names): OpenAI's docs say not to use a plan login in scripts on
+A Codex run (--harness codex or --agent codex) is refused (exit 2)
+in a public repo (oss/, those wharf-runs/public-repos names): OpenAI's docs say not to use a plan login in scripts on
 public or open-source repositories (contract E4; the orchestration doc's Q2, 2026-10-14). An agy run
 (--harness agy) meets the same rule: Google's word on a scripted agy run under a consumer login is unsettled
 (the agy-machines-port branch searched, 2026-10-17: no terms text, forum replies that conflict). A run of
@@ -134,6 +148,7 @@ runs its CLI, never its libraries.
 """
 import calendar
 import glob
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -142,6 +157,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 
@@ -157,6 +173,32 @@ if "__file__" in globals():   # stdin sets __file__ too; a copy hail execs on a 
         CORE_MISSING = True
 
 USAGE = __doc__ or "harness status|list"
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 def config_lines(key):
@@ -181,7 +223,8 @@ PEERS = ssh_peers()   # bin/pickup's, bin/account's: the ssh alias per peer Mac
 SSH = os.environ.get("HARNESS_SSH") or "ssh"
 FINAL = ("completed", "failed", "canceled")
 # Codex never runs in these (module docstring): repo folder names the wharf-runs/public-repos key
-# lists, the overlay's own checkout, and anything under ~/projects/oss/
+# lists, and anything under ~/projects/oss/. The overlay's own checkout is private and not on it (the owner,
+# 2026-11-24: the overlay is no public repo), so Codex builds its work as any private repo's
 PUBLIC = tuple(config_lines("wharf-runs/public-repos"))
 
 
@@ -573,22 +616,6 @@ def repo_root(path):
     return os.path.realpath(os.path.dirname(common)) if common else None
 
 
-def physical_ok(root):
-    """None when the repo's contract says `physical: none`, else why not — bin/dispatch's
-    physical_ok(), word for word in effect: the first `- physical:` line of AGENTS.md or CLAUDE.md."""
-    for name in ("AGENTS.md", "CLAUDE.md"):
-        try:
-            with open(os.path.join(root, name)) as f:
-                for line in f:
-                    if line.startswith("- physical:"):
-                        if line.startswith("- physical: none"):
-                            return None
-                        return "%s's contract must say `physical: none` (it says: %s)" % (root, line.strip())
-        except OSError:
-            continue
-    return "%s's contract must say `physical: none` (it says: nothing)" % root
-
-
 _PUBLIC_WARNED = []
 
 
@@ -597,10 +624,8 @@ def public_repo(root):
     real = os.path.realpath(root)
     if not PUBLIC and not _PUBLIC_WARNED:
         _PUBLIC_WARNED.append(1)
-        warn("wharf-runs/public-repos is not set: only the overlay's checkout and projects/oss/ count as public for Codex")
-    old = common.overlay_root() if common else None
-    names = PUBLIC + ((os.path.basename(os.path.realpath(str(old))),) if old else ())
-    return os.path.basename(real) in names or "/projects/oss/" in real + "/"
+        warn("wharf-runs/public-repos is not set: only projects/oss/ counts as public for Codex")
+    return os.path.basename(real) in PUBLIC or "/projects/oss/" in real + "/"
 
 
 def codex_in(req, harness):
@@ -652,18 +677,22 @@ def run_slots():
         return None
 
 
-def vendor_fence(root, vendor):
+def vendor_fence(root, vendor, login=None, pin_unfenced=False):
     """Why a run of VENDOR's CLI may not open ROOT, or None: the core's vendor_refusal (a confidential or
     guarded repo's text goes only to a login its tenant owns; Claude's rule unchanged). No core, no
-    judgement: refused, as a torn registry is."""
+    judgement: refused, as a torn registry is. LOGIN: the one login a council arm's allowlist names, pinned on
+    every path the fence names and, with PIN_UNFENCED, on this one where it names none (the core's vendor_refusal)."""
     if vendor == "claude":
         return None
     if not common or not hasattr(common, "vendor_refusal"):
         return "the regatta core is not here to judge %s's scopes: no %s run starts without it" % (root, vendor)
-    return common.vendor_refusal(root, vendor, account=os.environ.get("HARNESS_ACCOUNT"))
+    if login is None:
+        return common.vendor_refusal(root, vendor, account=os.environ.get("HARNESS_ACCOUNT"))
+    return common.vendor_refusal(root, vendor, account=os.environ.get("HARNESS_ACCOUNT"), login=login,
+                                 pin_unfenced=bool(pin_unfenced))
 
 
-def spawn_refusal(req, harness, where):
+def spawn_refusal(req, harness, where, dry=False, site="harness"):
     """Why a start of HARNESS in WHERE may not go, by the core's spawn gate (confidential-reach S6), or None.
     A claude-code run goes by bin/dispatch, which judges it there (its run, its `--start --resume`); an Orca
     worker, a Codex run, an Orca retry or a resume's next turn start here, around dispatch, so they ask the
@@ -675,7 +704,8 @@ def spawn_refusal(req, harness, where):
     import refuses, as dispatch refuses (the fifth landing review). The tree judged is the one the run
     reads: WHERE's own HEAD when WHERE is on the branch (or none is named), so an unpushed brief or review
     there counts; else the branch's local tip, then origin's (the fifth landing review, item 12). A
-    detached HEAD names no topic, so every `.review` in it counts: the stricter reading."""
+    detached HEAD names no topic, so every `.review` in it counts: the stricter reading. DRY (a caller's dry
+    pass, wharf's `--dry-run`) files no override notice; SITE names the caller in one it files."""
     if harness in (None, "claude-code") and req.get("runner") != "orca":
         return None
     if common is None:
@@ -713,6 +743,8 @@ def spawn_refusal(req, harness, where):
         return ("%s is refused for now: whether it leaves a confidential scope cannot be judged here — %s. End with the "
                 "WAITING line — the next step waits for a run to end and for that to read (confidential-reach S6)"
                 % (req.get("runner") or harness, v.why))
+    if v.override:   # the owner's override of the judge, named once (override-intent S1); the run goes on
+        print("%s: %s" % (site, common.override_notice(where, v.override, branch, site, dry=dry)), file=sys.stderr)
     return None
 
 
@@ -720,13 +752,15 @@ RESEARCH_TIMEOUT, RESEARCH_MAX = 1200, 1800   # seconds: research mode's default
 # and its bound for anyone: dispatch-rc's research_live() reads only the records written in the last
 # RESEARCH_LIMIT (and a margin), so a turn may not outlive it (the second landing review's finding 11)
 RESEARCH_LIMIT = 86400
+# an opt-in wait for a free unattended slot (--wait-slot [S], HARNESS_SLOT_WAIT; council-codex-slot): up to 600 s by
+# default, never past the point where half the turn (--timeout, from research_guard's start, and --deadline) is left,
+# so a slot taken late never starts codex with no time to run (the finish review); polling every RESEARCH_SLOT_POLL s
+RESEARCH_SLOT_WAIT, RESEARCH_SLOT_POLL = 600, 2.0
 
 
 def core_tool(name):
     """The core's bin/NAME, loaded as a module (jev, gate): the rules research mode asks."""
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader(name, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(common.__file__))),
-                                               "bin", name)).load_module()
+    return _load_source(name, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(common.__file__))), "bin", name))
 
 
 def confidential_why(root):
@@ -742,7 +776,20 @@ def confidential_why(root):
     return ("%s is a confidential scope's repo, or the registry cannot be read: no research run reads it" % root) if hit else None
 
 
-def guarded_why(root, prompt_file, quote):
+def council_allow(root, prompt_file):
+    """bin/jev's council_scope over ROOT (by name and path) and the prompt file: a council's research run (--council)
+    reads a confidential scope's repo only where that scope's `council` key names codex (the owner's allowlist,
+    2026-11-16; wharf's council judges the same from its own read). A rule that cannot be read refuses."""
+    try:
+        jev = core_tool("jev")
+        pf = os.path.realpath(prompt_file) if prompt_file else None
+        # the prompt file by its repo's name too, as council judges its brief (judge_file) and guarded_why vets it
+        return jev.council_scope([os.path.basename(root), root] + ([pf] + [r for r in (jev.repo_of(pf),) if r] if pf else []))
+    except Exception as e:   # noqa: BLE001 — a fence that cannot be read refuses
+        fail("research mode cannot read the council allowlist (%s): refused" % e, 2)
+
+
+def guarded_why(root, prompt_file, quote, allowlisted=False):
     """Why a research run may not send ROOT's text (or the prompt file's) to OpenAI, or None: the core's
     bin/gate vet(), the guarded-source rule — a guarded repo (jev's GUARDED) needs the owner's quote for
     OpenAI, --approved (the second landing review's finding 4: no caller of this verb skips it, as wharf's
@@ -756,7 +803,11 @@ def guarded_why(root, prompt_file, quote):
             sources.append(jev.repo_of(real) or real)
         row = {"site": "harness.research", "provider": "codex"}
         for src in sources:
-            gate.vet(row, src, {"openai": quote} if quote else None)
+            # ALLOWLISTED: the confidential part is the scope's allowlist's (council_allow); a guarded source keeps its quote
+            if allowlisted:
+                gate.vet(row, src, {"openai": quote} if quote else None, allowlisted=True)
+            else:
+                gate.vet(row, src, {"openai": quote} if quote else None)
     except Exception as e:   # noqa: BLE001 — gate's refusal names what it needs; anything else is no rule
         if type(e).__name__ in ("GateError", "GateOff"):
             return "%s (--approved QUOTE is the owner's yes for OpenAI)" % e
@@ -766,8 +817,7 @@ def guarded_why(root, prompt_file, quote):
 
 def core_fence():
     """The core's hooks/fence.py, loaded as a module: research mode's box rule (box_why)."""
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py")).load_module()
+    return _load_source("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py"))
 
 
 def unattended():
@@ -791,9 +841,191 @@ def stand_in_codex():
 
 _RESEARCH_REQ = []   # the research request being judged: research_room counts it again under the lock
 _SLOT = []   # (dispatch-queue, its start lock) an unattended research run holds from its count until codex runs
+_ROOM_LOCK = threading.Lock()
 
 
-def research_room(ctx, hold=True):
+def own_cap_absent():
+    """True when no own-cap layer exists in any config dir this run's readers may use: the queue is then never
+    loaded, so a broken dispatch-queue leaves a vendor start as it was before own-cap (absent = off). Any layer
+    present, or one whose presence cannot be told, is no proof: the queue's reader judges it."""
+    dirs = {os.path.expanduser(os.environ.get("REGATTA_CONFIG") or "~/.config/regatta")}
+    if common is not None and getattr(common, "CONFIG", None):
+        dirs.add(str(common.CONFIG))
+    for d in dirs:
+        for rel in ("wharf-runs/own-cap", "live/wharf-runs/own-cap"):
+            try:
+                os.lstat(os.path.join(d, rel))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            return False
+    return True
+
+
+def own_run_refusal(q=None, dispatched=False, worker=None):
+    """The owner's ceiling, with the queue's own count and builder exemption. Caller holds any start lock."""
+    if q is None and own_cap_absent():
+        return None
+    try:
+        if q is None:
+            q = _load_source("dispatch_queue_own_room", os.path.join(coding_root(), "bin", "dispatch-queue"))
+        rc = q.rc_mod()
+        cap = rc.own_cap()
+        if cap is None:
+            return None
+        count = {"own_only": True}
+        if worker:
+            count["except_worker"] = worker   # only the slot this identity holds in the fresh vendor snapshot
+        if dispatched and os.environ.get("HARNESS_DISPATCHED"):
+            state = rc.load(os.environ["HARNESS_DISPATCHED"])
+            if not state.get("ended"):
+                if not isinstance(state.get("repo"), str) or not isinstance(state.get("topic"), str) or not state["topic"]:
+                    raise ValueError("the dispatched run has no repo or topic")
+                count.update(repo=state["repo"], topic=state["topic"], except_qid=state.get("queue"))
+        return rc.own_refusal(q.busy(getattr(q, "LAUNCHCTL", "launchctl"), **count), cap)
+    except Exception as e:   # noqa: BLE001 — an unreadable ceiling never grants a vendor start
+        return "the own run cap cannot be read (%s: %s); the next step waits for a run to end" % (type(e).__name__, e)
+
+
+@contextmanager
+def ordinary_slot(req, harness, reserve=False):
+    """Serialize an ordinary vendor start until its adapter registers it. Research owns its separate lock.
+    RESERVE (every adapter but codex, whose detached wrapper holds the lock only around its spawn and PID write):
+    count under the lock, then hold a queue reservation (held() counts it as an own slot) and give the lock
+    back, so an agy pick or an Orca worktree create (minutes) never holds every start on the Mac behind it;
+    the reservation goes once the adapter has returned with its own record, or failed."""
+    if vendor_of(req, harness) == "claude" or own_cap_absent():
+        yield None
+        return
+    try:
+        q = _load_source("dispatch_queue_ordinary_room", os.path.join(coding_root(), "bin", "dispatch-queue"))
+        cap = q.rc_mod().own_cap()
+        lock = q.start_lock(wait=60) if cap is not None else None
+    except Exception as e:   # noqa: BLE001 — an unreadable ceiling grants no start
+        yield "the own run cap cannot be read (%s: %s); the next step waits for a run to end" % (type(e).__name__, e)
+        return
+    if cap is None:
+        yield None
+        return
+    if lock is None:
+        yield "dispatch's start lock is held: the next step waits for a run to end"
+        return
+    if not reserve:
+        try:
+            yield own_run_refusal(q, dispatched=True, worker=req.get("_resume_worker"))
+        finally:
+            q.start_unlock(lock)
+        return
+    qid = None
+    try:
+        why = own_run_refusal(q, dispatched=True, worker=req.get("_resume_worker"))
+        if not why:
+            qid = "harness-own:%s:%d" % (harness, os.getpid())
+            q.claims_dir().mkdir(parents=True, exist_ok=True)
+            q._reswrite(qid, "own", {"qid": qid, "at": q.now(), "pid": os.getpid(), "harness": harness})
+    except Exception as e:   # noqa: BLE001 — a reservation that cannot be written grants no start
+        why = "the own run cap cannot be reserved (%s: %s); the next step waits for a run to end" % (type(e).__name__, e)
+    finally:
+        q.start_unlock(lock)
+    gone = []
+
+    def registered():
+        # the adapter's own busy record now counts the run: the reservation goes, or one start held two slots
+        if qid and not gone:
+            gone.append(1)
+            q.unreserve(qid, "own")
+    holder = getattr(req, "get", lambda k: None)("_ctx")
+    if holder is not None:
+        holder.registered = registered
+    try:
+        yield why
+    finally:
+        registered()
+
+
+def ordinary_call(ctx, req, harness, call):
+    # Codex registers in its detached wrapper: the callback runs there, around spawn and the PID write.
+    # The other adapters return after their synchronous registration (agy's sent record, Orca's ledger).
+    ctx.ordinary_slot = lambda: ordinary_slot(req, harness)
+    if harness == "codex":
+        return call()
+    ctx.registered = lambda: None
+    with ordinary_slot(dict(req, _ctx=ctx), harness, reserve=True) as why:
+        if why:
+            fail(why, 2)
+        return call()
+
+
+def slot_poll():
+    """Seconds between slot polls when --wait-slot is on: HARNESS_SLOT_POLL (tests), else RESEARCH_SLOT_POLL,
+    clamped >= 0.05 s so it is never a busy loop."""
+    try:
+        return max(0.05, float(os.environ.get("HARNESS_SLOT_POLL") or RESEARCH_SLOT_POLL))
+    except ValueError:
+        return RESEARCH_SLOT_POLL
+
+
+def _research_room_once(ctx, hold=True, lock_wait=60, req=None, own_only=False):
+    """One check of this Mac's run cap under dispatch's start lock: (why, waitable), where why is None when a slot
+    is free (and the lock is kept in _SLOT when HOLD is true), else the refusal text and whether polling for a slot
+    to free can clear it. Every check meets a configured own ceiling under the same lock; OWN_ONLY (attended
+    research) meets that ceiling alone, never the total cap."""
+    r_req = req if req is not None else (_RESEARCH_REQ[0] if _RESEARCH_REQ else None)
+    dispatch = dispatch_bin()   # the one rule for its path (round 6: a copy of it here)
+    try:
+        q = _load_source("dispatch_queue_room", os.path.join(ctx.coding, "bin", "dispatch-queue"))
+    except Exception as e:   # noqa: BLE001 — a broken install: no wait fixes it, so never the cap's waiting words
+        return "dispatch-queue cannot be loaded (%s: %s): refused, no research run starts" % (type(e).__name__, e), False
+    try:
+        if own_only:
+            if q.rc_mod().own_cap() is None:
+                return None, False
+            cap = float("inf")
+        else:
+            r = subprocess.run([dispatch, "--cap"], capture_output=True, text=True, timeout=30)
+            cap = int(r.stdout.strip().splitlines()[-1])
+    except Exception as e:   # noqa: BLE001 — a cap that cannot be read is no room
+        return "the run cap cannot be read (%s: %s): the next step waits for a run to end" % (type(e).__name__, e), False
+    with _ROOM_LOCK:
+        if _SLOT:
+            return "dispatch's start lock is held: the next step waits for a run to end", True
+        lock = q.start_lock(wait=lock_wait)
+        if lock is None:
+            return "dispatch's start lock is held: the next step waits for a run to end", True
+        try:
+            # the queue's own (systemd-launchctl off macOS; round 6)
+            n = 0 if own_only else q.busy(getattr(q, "LAUNCHCTL", "launchctl"))
+        except Exception as e:   # noqa: BLE001
+            q.start_unlock(lock)
+            return "the run cap cannot be read (%s: %s): the next step waits for a run to end" % (type(e).__name__, e), False
+        why = own_run_refusal(q)
+        if why:
+            q.start_unlock(lock)
+            # a full own cap clears as a run ends; one that does not read, or cannot be counted, waits on no run
+            return why, why.startswith("the own run cap (")
+        if not own_only and n < cap and hold and r_req:
+            # the per-council and per-day counts again, now under the lock: two calls that both passed the early read
+            # cannot both start (round 2)
+            try:
+                why = chosen(adapters(), "codex")[0].research_counts(r_req, True)
+            except Exception as e:   # noqa: BLE001
+                why = "the research runs cannot be counted (%s: %s): the next step waits for a run to end" % (type(e).__name__, e)
+            if why:
+                q.start_unlock(lock)
+                return why, False
+        if n >= cap:
+            q.start_unlock(lock)
+            # the cap's own waiting words (AGENTS.md: a new refusal reuses them)
+            return "%d runs are busy, this Mac's cap is %d: the next step waits for a run to end" % (n, cap), True
+        if hold:
+            _SLOT.append((q, lock))
+        else:
+            q.start_unlock(lock)
+        return None, False
+
+
+def research_room(ctx, hold=True, req=None, own_only=False):
     """None when this Mac's run cap has a slot for one more run, else why not: `dispatch --cap` against
     dispatch-queue's busy() — dispatch-rc's counted(live()), a running research run in it, plus the queue's
     reservations — counted under dispatch's start lock. HOLD: the lock is then kept until codex runs (the adapter
@@ -801,53 +1033,61 @@ def research_room(ctx, hold=True):
     codex's pid, which dispatch-rc counts; cmd_run's finally too), so a dispatch start or a queue claim never
     takes the same last slot (the second landing review's finding 6) and the fleet's starts wait seconds, not the
     probes' minute or two (the fourth landing review, finding 9). Without HOLD: the count alone, the lock given
-    back at once (research_guard's early refusal). Anything that cannot be read refuses: an unattended Codex run
-    is the spend the cap bounds."""
-    dispatch = dispatch_bin()   # the one rule for its path (round 6: a copy of it here)
-    try:
-        from importlib.machinery import SourceFileLoader
-        q = SourceFileLoader("dispatch_queue_room", os.path.join(ctx.coding, "bin", "dispatch-queue")).load_module()
-    except Exception as e:   # noqa: BLE001 — a broken install: no wait fixes it, so never the cap's waiting words
-        return "dispatch-queue cannot be loaded (%s: %s): refused, no research run starts" % (type(e).__name__, e)
-    try:
-        r = subprocess.run([dispatch, "--cap"], capture_output=True, text=True, timeout=30)
-        cap = int(r.stdout.strip().splitlines()[-1])
-    except Exception as e:   # noqa: BLE001 — a cap that cannot be read is no room
-        return "the run cap cannot be read (%s: %s): the next step waits for a run to end" % (type(e).__name__, e)
-    lock = q.start_lock(wait=60)
-    if lock is None:
-        return "dispatch's start lock is held: the next step waits for a run to end"
-    try:
-        n = q.busy(getattr(q, "LAUNCHCTL", "launchctl"))   # the queue's own (systemd-launchctl off macOS; round 6)
-    except Exception as e:   # noqa: BLE001
-        q.start_unlock(lock)
-        return "the run cap cannot be read (%s: %s): the next step waits for a run to end" % (type(e).__name__, e)
-    if n < cap and hold and _RESEARCH_REQ:
-        # the per-council and per-day counts again, now under the lock: two calls that both passed the early read
-        # cannot both start (round 2)
-        try:
-            why = chosen(adapters(), "codex")[0].research_counts(_RESEARCH_REQ[0], True)
-        except Exception as e:   # noqa: BLE001
-            why = "the research runs cannot be counted (%s: %s): the next step waits for a run to end" % (type(e).__name__, e)
-        if why:
-            q.start_unlock(lock)
+    back at once (research_guard's early refusal). When the request carries slot_deadline or slot_wait (--wait-slot;
+    council's Codex arm and council review), a full cap is polled every slot_poll() seconds until a slot frees or the
+    bound expires, the waited seconds recorded on req["waited"] and added to the expiry refusal. Anything that cannot
+    be read refuses: an unattended Codex run is the spend the cap bounds. OWN_ONLY: attended research keeps its
+    existing total-cap rule, but meets a configured own ceiling under the same start lock."""
+    if own_only and own_cap_absent():
+        return None   # absent = off: the queue is never loaded for it (own-cap's landing review, round 2)
+    if req is None:
+        req = _RESEARCH_REQ[0] if _RESEARCH_REQ else None
+    dl = req.get("slot_deadline") if isinstance(req, dict) else None
+    if dl is None and isinstance(req, dict) and req.get("slot_wait"):
+        t_lim = float(req.get("timeout") or RESEARCH_TIMEOUT)
+        start = req.get("started_at") or time.time()
+        turn_dl = min(req.get("deadline") or float("inf"), start + t_lim)
+        t_turn = turn_dl - start   # the turn a --deadline sets, which may be shorter than --timeout (the finish review)
+        dl = min(turn_dl - t_turn / 2.0, time.time() + min(float(req["slot_wait"]), t_turn))
+        req["slot_deadline"] = dl
+    t0 = time.time()
+    polls = 0
+    while True:
+        if polls > 0 and time.time() >= dl:
+            # the bound is checked before each poll after the first, so no slot is taken past it (the finish review)
+            waited = round(max(0.1, (req.get("waited") or 0.0) + (time.time() - t0)), 1)
+            req["waited"] = waited
+            return "%s (waited %.1f s)" % (why, waited)  # noqa: F821 the poll before this one set it (polls > 0)
+        rem = max(0.05, dl - time.time()) if dl is not None else 60
+        why, waitable = _research_room_once(ctx, hold=hold, lock_wait=min(60.0, rem), req=req, own_only=own_only)
+        if isinstance(req, dict):
+            req["slot_waitable"] = bool(waitable)
+        if why is None:
+            if polls > 0 and isinstance(req, dict):
+                req["waited"] = round(max(0.1, (req.get("waited") or 0.0) + (time.time() - t0)), 1)
+            return None
+        if dl is None or not waitable:
+            if dl is not None and polls > 0 and isinstance(req, dict):
+                # waited, then met a refusal no wait clears: the wait still goes on the record (the finish review)
+                req["waited"] = round(max(0.1, (req.get("waited") or 0.0) + (time.time() - t0)), 1)
+                return "%s (waited %.1f s)" % (why, req["waited"])
             return why
-    if n >= cap:
-        q.start_unlock(lock)
-        # the cap's own waiting words (AGENTS.md: a new refusal reuses them)
-        return "%d runs are busy, this Mac's cap is %d: the next step waits for a run to end" % (n, cap)
-    if hold:
-        _SLOT.append((q, lock))
-    else:
-        q.start_unlock(lock)
-    return None
+        now = time.time()
+        if now >= dl:
+            waited = round(max(0.1 if polls > 0 else 0.0, (req.get("waited") or 0.0) + (now - t0)), 1)
+            if isinstance(req, dict):
+                req["waited"] = waited
+            return "%s (waited %.1f s)" % (why, waited)
+        polls += 1
+        time.sleep(min(slot_poll(), max(0.05, dl - now)))
 
 
 def release_slot():
     """Give dispatch's start lock back: codex runs now, and dispatch-rc's count holds its slot."""
-    while _SLOT:
-        q, lock = _SLOT.pop()
-        q.start_unlock(lock)
+    with _ROOM_LOCK:
+        while _SLOT:
+            q, lock = _SLOT.pop()
+            q.start_unlock(lock)
 
 
 def research_guard(req, harness):
@@ -857,21 +1097,31 @@ def research_guard(req, harness):
         fail("--mode research is a Codex run of its own (--harness codex, no --runner or --agent)", 2)
     if req.get("branch") or req.get("on") or req.get("account"):
         fail("--mode research takes --repo, --cwd and a prompt; --branch, --on and --account are not its", 2)
+    if req.get("probe-wall"):
+        if not hasattr(core_fence(), "probe_wall_why"):
+            fail("the core predates one-sandbox S6 (no --probe-wall judge): update the regatta plugin", 2)
+        why = core_fence().probe_wall_why(req)
+        if why:
+            fail(why, 2)
     repo, cwd = req.get("repo"), req.get("cwd")
     if not repo or not os.path.isdir(repo):
         fail("--mode research needs --repo, the home repo the copy was made from (got %r)" % repo, 2)
     root = repo_root(repo)
     if not root:
         fail("%s is in no git repository" % repo, 2)
-    why = physical_ok(root)
-    if why:
-        fail(why, 2)
     if public_repo(root):
-        fail("Codex does not run on %s: a public repo (oss/, the overlay's, wharf-runs/public-repos) — OpenAI's docs say not "
+        fail("Codex does not run on %s: a public repo (oss/, wharf-runs/public-repos) — OpenAI's docs say not "
              "to use a plan login in scripts there (contract E4)" % root, 2)
-    why = confidential_why(root)
+    pf = req.get("prompt_file")
+    # a council's arm run (--council, never --review) reads a confidential scope's repo where its allowlist names codex
+    # (council_allow; council itself pins the brief, which reaches harness only inside its prompt file);
+    # any other research run, and every run while the registry cannot be read, is refused as before
+    # never on --review: council's review road keeps refusing every confidential home (cmd_review's judge_home)
+    allow = council_allow(root, pf) if req.get("council") and not req.get("review") else None
+    why = allow.refusal("codex") if allow else confidential_why(root)
     if why:
         fail(why, 2)
+    allowed = bool(allow and allow.scopes)
     if not cwd or not os.path.isdir(cwd):
         fail("--mode research needs --cwd, the scratch copy (got %r)" % cwd, 2)
     # the copy is read back in whatever --repo says: judge it too (F1; the landing review, 2026-10-28: a
@@ -885,14 +1135,18 @@ def research_guard(req, harness):
     # fourth landing review, finding 2): the vendor fence on the home repo and the copy (a confidential or guarded
     # repo's text goes only to a login its tenant owns), the spawn gate on the caller's own folders (a confidential
     # scope's caller hands OpenAI a prompt no review read: its brief in /private/tmp counts), and the depth cap
-    pf = req.get("prompt_file")
-    if pf:
-        # the prompt file's text goes to OpenAI too: judged as the home and the copy are (round 1's finding)
+    if pf and not allow:
+        # the prompt file's text goes to OpenAI too: judged as the home and the copy are (round 1's finding); a
+        # council's was judged with the home by its allowlist
         why = confidential_why(os.path.realpath(pf))
         if why:
             fail(why, 2)
+    # the login pin: on every path the vendor fence names (a confidential scope's or the guarded list's), and on what
+    # an allowlisted scope holds by jev's rule alone (the home by its name, the prompt file by its repo: holds); never
+    # on the box, which neither names and whose pick may name another login
     for judged in (root, os.path.realpath(cwd)) + ((os.path.realpath(pf),) if pf else ()):
-        why = vendor_fence(judged, "codex")
+        why = vendor_fence(judged, "codex", login=allow.login("codex") if allowed else None,
+                           pin_unfenced=allowed and judged != os.path.realpath(cwd) and allow.holds(judged))
         if why:
             fail(why, 2)
     why = spawn_refusal(req, "codex", repo)   # --repo as given: a worktree's branch is the one judged (round 4)
@@ -910,7 +1164,7 @@ def research_guard(req, harness):
     if req.get("approved") and unattended():
         fail("--approved stands for the owner's yes and the caller is unattended (%s): never passed unattended"
              % unattended(), 2)
-    why = guarded_why(root, req.get("prompt_file"), req.get("approved"))
+    why = guarded_why(root, req.get("prompt_file"), req.get("approved"), allowlisted=allowed)
     if why:
         fail(why, 2)
     try:
@@ -931,6 +1185,23 @@ def research_guard(req, harness):
         if not math.isfinite(dl) or dl <= time.time() or dl > time.time() + t:
             fail("--deadline must be a finite epoch time after now and within --timeout (%d s) of it" % t, 2)
         req["deadline"] = dl
+    raw_wait = req.get("wait-slot") if req.get("wait-slot") is not None else req.get("slot-wait")
+    src = "--wait-slot"
+    if raw_wait is None and (os.environ.get("HARNESS_SLOT_WAIT") or "").strip():
+        # set but empty reads as unset, the usual way to clear a variable (the finish review)
+        raw_wait, src = os.environ["HARNESS_SLOT_WAIT"], "HARNESS_SLOT_WAIT"
+    slot_wait = None
+    if raw_wait is not None and raw_wait is not False:
+        if raw_wait is True or str(raw_wait).strip().lower() in ("", "auto", "true"):
+            slot_wait = min(float(RESEARCH_SLOT_WAIT), t)
+        else:
+            try:
+                w = float(raw_wait)
+            except ValueError:
+                fail("%s is a number of seconds, not %r" % (src, raw_wait), 2)
+            if not math.isfinite(w) or w < 0:
+                fail("%s must be a finite, non-negative number of seconds (got %r)" % (src, raw_wait), 2)
+            slot_wait = min(w, t) if w > 0 else None
     if unattended():
         # bounded: a timeout, a council run's id, the adapter's counts per council run and per day (from the
         # run records), and a free slot under the cap before codex starts (dispatch-rc counts it after)
@@ -950,13 +1221,24 @@ def research_guard(req, harness):
         why = "the research runs cannot be counted (%s: %s): the next step waits for a run to end" % (type(e).__name__, e)
     if why:
         fail(why, 2)
+    if slot_wait is not None:
+        # a waiting run's turn counts from here, so the wait comes out of --timeout and the turn stays bounded; a run
+        # that does not wait keeps its --timeout from codex's start (the finish review)
+        req["started_at"] = time.time()
+        req["slot_wait"] = slot_wait
     if unattended():
-        # an early count, no lock kept: the adapter claims the slot right before codex starts (finding 9)
-        why = research_room(Ctx(), hold=False)
-        if why:
-            fail("an unattended research run needs a free slot: %s" % why, 2)
         req["unattended"] = True
         _RESEARCH_REQ[:] = [req]
+        # an early count, no lock kept: refuses at once when not waiting for a slot or when the refusal is not a
+        # waitable full-cap or start-lock condition; otherwise the adapter waits for and claims the slot right
+        # before codex starts, after the feature and seatbelt probes (finding 9)
+        why, waitable = _research_room_once(Ctx(), hold=False, req=req)
+        if why and (slot_wait is None or not waitable):
+            fail("an unattended research run needs a free slot: %s" % why, 2)
+    else:
+        why = research_room(Ctx(), hold=False, own_only=True)
+        if why:
+            fail("research run waits: %s" % why, 2)
     req["timeout"] = t
     req["repo"] = root
     return req
@@ -973,10 +1255,15 @@ def depth_refusal(vendor):
     return None
 
 
+def physical_ok(root):
+    """Compatibility for open branches written before the `physical:` field was retired: always passes."""
+    return None
+
+
 def guard(req, harness):
     """The shared refusals before any start (exit 2), and req["repo"] made the main checkout. Every vendor's
-    run meets the same checks a Claude run does (docs/codex-agy-gaps-2026-10-29.md, D2-A): the contract's
-    `physical: none`; for a non-Claude CLI, the vendor fence (a confidential or guarded repo only on a login
+    run meets the same checks a Claude run does (docs/codex-agy-gaps-2026-10-29.md, D2-A):
+    for a non-Claude CLI, the vendor fence (a confidential or guarded repo only on a login
     its tenant owns) and the run cap; Codex's public-repo rule (contract E4). Research mode has its own road
     (research_guard), which asks the same vendor fence, spawn gate and depth cap first."""
     if req.get("mode") == "research":
@@ -989,7 +1276,7 @@ def guard(req, harness):
         fail("--web is research mode's (its proxy)", 2)
     if req.get("deadline"):
         fail("--deadline is research mode's (its caller's clock)", 2)
-    for k in ("review", "council"):
+    for k in ("review", "council", "wait-slot", "slot-wait", "arm-user", "probe-wall"):
         # dropped without a word outside research mode, so the caller believed it ran a review (round 6's fourth)
         if req.get(k):
             fail("--%s is research mode's" % k, 2)
@@ -999,9 +1286,6 @@ def guard(req, harness):
     root = repo_root(where)
     if not root:
         fail("%s is in no git repository" % where, 2)
-    why = physical_ok(root)
-    if why:
-        fail(why, 2)
     vendor = vendor_of(req, harness)
     mark = unattended_mark()
     if mark and vendor == "claude" and (harness == "orca" or req.get("runner") == "orca"):
@@ -1011,12 +1295,12 @@ def guard(req, harness):
         # here from launchd (no marker), bounded by its two retries per Task
         fail("Orca Claude workers are started attended only (%s): no run cap counts them yet" % mark, 2)
     if codex_in(req, harness) and public_repo(root):
-        fail("Codex does not run in %s: a public repo (oss/, the overlay's, wharf-runs/public-repos) — OpenAI's docs say not "
+        fail("Codex does not run in %s: a public repo (oss/, wharf-runs/public-repos) — OpenAI's docs say not "
              "to use a plan login in scripts there (contract E4)" % root, 2)
     if harness == "agy" and req.get("runner"):
         fail("an agy run is agy under this harness's own wrapper: no --runner (Orca's agy agent is orca-vendors S2)", 2)
     if harness == "agy" and public_repo(root):
-        fail("agy does not run in %s: a public repo (oss/, the overlay's, wharf-runs/public-repos) — a plan login stays "
+        fail("agy does not run in %s: a public repo (oss/, wharf-runs/public-repos) — a plan login stays "
              "out of scripts there, as Codex's (contract E4)" % root, 2)
     why = vendor_fence(root, vendor)
     if why:
@@ -1040,6 +1324,9 @@ def guard(req, harness):
         elif slots[0] >= slots[1]:
             fail("%d runs are busy of %d (dispatch --slots): no %s run starts; the next step waits for a run to end"
                  % (slots[0], slots[1], vendor), 2)
+        why = own_run_refusal(dispatched=True, worker=req.get("_resume_worker"))
+        if why:
+            fail(why, 2)
     req["repo"] = root
     return req
 
@@ -1056,8 +1343,9 @@ def prompt_of(args):
 
 def request(args):
     """The adapter's request from the command line; the date is today's, here, once."""
-    req = {k: args.get(k) for k in ("cwd", "repo", "name", "branch", "agent", "runner", "model", "effort",
-                                      "account", "ship", "on", "fork", "mode", "timeout", "deadline", "council", "review", "approved")}
+    req = {k: args.get(k) for k in ("cwd", "repo", "name", "branch", "agent", "runner", "model", "effort", "model-why", "account-why",
+                                      "account", "ship", "on", "fork", "mode", "timeout", "deadline", "council",
+                                      "review", "approved", "wait-slot", "slot-wait", "arm-user", "probe-wall")}
     req["prompt"] = prompt_of(args)
     if args.get("prompt-file"):
         req["prompt_file"] = os.path.abspath(os.path.expanduser(args["prompt-file"]))   # research mode judges its repo
@@ -1127,7 +1415,10 @@ def cmd_run(args):
         guard(req, name)
         if req.get("mode") == "research":
             try:
-                rec = mod.research(Ctx(), req)
+                ctx = Ctx()
+                if not req.get("unattended"):
+                    ctx.claim = lambda: research_room(ctx, own_only=True)
+                rec = mod.research(ctx, req)
             finally:
                 release_slot()
             show(rec, args.get("json"))
@@ -1136,7 +1427,9 @@ def cmd_run(args):
             # a harness run *by* Orca is Orca's worker: its records are the orca adapter's
             req["agent"] = req.get("agent") or {"claude-code": "claude"}.get(name, name)
             mod = chosen(adapters(), "orca")[0]
-        rec = mod.run(Ctx(), req)
+            name = "orca"
+        ctx = Ctx()
+        rec = ordinary_call(ctx, req, name, lambda: mod.run(ctx, req))
     except Failed as e:
         warn(str(e))
         return e.code
@@ -1153,8 +1446,12 @@ def cmd_resume(args):
     try:
         # the record's own agent: an Orca codex worker is Codex, whatever --agent this call left out
         agent = req.get("agent") or (rec.get("native") or {}).get("agent")
-        guard(dict(req, agent=agent, cwd=rec.get("cwd") or (rec.get("native") or {}).get("repo")), rec.get("harness"))
-        new = mod.resume(ctx, rec, req)
+        judged = dict(req, agent=agent, cwd=rec.get("cwd") or (rec.get("native") or {}).get("repo"))
+        if rec.get("harness") == "orca" and rec.get("session_id"):
+            # Orca sends to this worker; a parked worker still needs room to become busy again.
+            judged["_resume_worker"] = ("orca", rec["session_id"])
+        guard(judged, rec.get("harness"))
+        new = ordinary_call(ctx, judged, rec.get("harness"), lambda: mod.resume(ctx, rec, req))
     except Failed as e:
         warn(str(e))
         return e.code
@@ -1167,8 +1464,9 @@ def cmd_retry(args):
     req = request(args)
     try:
         agent = (rec.get("native") or {}).get("agent")
-        guard(dict(req, agent=agent, cwd=rec.get("cwd")), rec.get("harness"))
-        new = mod.retry(ctx, rec, req)
+        judged = dict(req, agent=agent, cwd=rec.get("cwd"))
+        guard(judged, rec.get("harness"))
+        new = ordinary_call(ctx, judged, rec.get("harness"), lambda: mod.retry(ctx, rec, req))
     except Failed as e:
         warn(str(e))
         return e.code
@@ -1212,13 +1510,23 @@ def cmd_stop(args):
 VALUED = {"status": ("--host", "--harness", "--repo"), "list": ("--host", "--harness", "--repo"),
           "candidates": ("--host", "--harness", "--repo"),
           "run": ("--host", "--harness", "--repo", "--cwd", "--prompt", "--prompt-file", "--branch", "--name",
-                  "--agent", "--runner", "--model", "--effort", "--account", "--ship", "--on",
-                  "--mode", "--timeout", "--deadline", "--council", "--review", "--approved"),
-          "resume": ("--host", "--harness", "--repo", "--prompt", "--prompt-file", "--model", "--effort", "--timeout"),
+                  "--agent", "--runner", "--model", "--effort", "--model-why", "--account", "--account-why", "--ship", "--on",
+                  "--mode", "--timeout", "--deadline", "--council", "--review", "--approved",
+                  "--wait-slot", "--slot-wait", "--arm-user", "--probe-wall"),
+          "resume": ("--host", "--harness", "--repo", "--prompt", "--prompt-file", "--model", "--effort", "--model-why", "--timeout"),
           "stop": ("--host", "--harness", "--repo"),
           "retry": ("--host", "--harness", "--repo", "--model", "--effort")}
-FLAGS = {"run": ("--json", "--headless", "--web", "--ephemeral"), "resume": ("--json", "--fork", "--ephemeral"),
+FLAGS = {"run": ("--json", "--headless", "--web", "--ephemeral", "--wait-slot"),
+         "resume": ("--json", "--fork", "--ephemeral"),
          "list": ("--json", "--unsettled")}
+
+
+def _number(x):
+    try:
+        float(x)
+        return True
+    except ValueError:
+        return False
 
 
 def parse(argv):
@@ -1231,7 +1539,15 @@ def parse(argv):
     i = 0
     while i < len(rest):
         x = rest[i]
-        if x in flags or x == "--json":
+        if x == "--wait-slot" and x in flags:
+            # optional seconds argument: `--wait-slot 30` or bare `--wait-slot` before the next `--flag` or end
+            if i + 1 < len(rest) and (not rest[i + 1].startswith("-") or _number(rest[i + 1])):
+                # a number with a sign is the flag's value, so research_guard refuses a negative one (exit 2)
+                a[x[2:]] = rest[i + 1]
+                i += 1
+            else:
+                a[x[2:]] = True
+        elif x in flags or x == "--json":
             a[x[2:]] = True
         elif x in valued and i + 1 < len(rest):
             a[x[2:]] = rest[i + 1]

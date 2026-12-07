@@ -41,7 +41,7 @@ with open(p, "w") as f:
 print(p)
 EOF
 cptr() { python3 "$T/tr.py" "$CP/t-$1-$2-$3.jsonl" "$CPNOW" "$1" "$2" "$3"; }
-printf '#!/bin/sh\necho "$@" >> "%s"\necho "started: /finish b --unattended — window and Remote Control \\"finish · cold · host\\", session x; state s; log l"\n' "$CP/calls" > "$CP/runner"
+printf '#!/bin/sh\necho "$@" >> "%s"\necho "started: /finish b --unattended — window \\"finish · cold · host\\", session x; state s; log l"\n' "$CP/calls" > "$CP/runner"
 printf '#!/bin/sh\necho "autofinish-run: not starting — no retry on the same tip" >&2\nexit 3\n' > "$CP/refuser"
 printf '#!/bin/sh\necho "$@" >> "%s"\nexec sleep 5\n' "$CP/calls" > "$CP/hanger"
 chmod +x "$CP/runner" "$CP/refuser" "$CP/hanger"
@@ -95,7 +95,24 @@ check "$(cat "$CP/calls")" "$TOP --rule C --by typed --session $CPSID" \
 out=$(cpr /finish "$FAB")
 check "$(echo "$out" | field 'd["decision"]')" "block" "warm Fable: blocked, the runner started at once"
 has "$(echo "$out" | field 'd["reason"]')" "on Fable, 312k" "  the reason says Fable"
+has "$(echo "$out" | field 'd["reason"]')" 'at the full re-write (~$6.24 (' "  priced at Fable 5.1's own 1-hour write, \$20"
 check "$(wc -l < "$CP/calls" | tr -d ' ')" "1" "  one runner call"
+: > "$CP/calls"
+FAB2=$(cptr 600 claude-fable-5-2 312000)
+out=$(cpr /finish "$FAB2")
+has "$(echo "$out" | field 'd["reason"]')" "on Fable, 312k" "warm Fable 5.2: blocked as Fable"
+has "$(echo "$out" | field 'd["reason"]')" 'at the full re-write (~$4.99 (' "  priced at the family's row, 5.2's \$16"
+: > "$CP/calls"
+FAB0=$(cptr 600 claude-fable-5 312000)
+out=$(cpr /finish "$FAB0")
+has "$(echo "$out" | field 'd["reason"]')" 'at the full re-write (~$6.24 (' "warm Fable 5: its own row, \$20, not the family's \$16"
+: > "$CP/calls"
+out=$(cpr /finish "$(cptr 7200 claude-sonnet-5-5 312000)")
+check "$(echo "$out" | field 'd["decision"]')" "block" "cold Sonnet 5.5: blocked"
+has "$(echo "$out" | field 'd["reason"]')" 'at the full re-write (~$1.25 (' "  priced at Sonnet 5.5's 1-hour write, \$4"
+: > "$CP/calls"
+out=$(cpr /finish "$(cptr 7200 claude-opus-5 312000)")
+has "$(echo "$out" | field 'd["reason"]')" 'at the full re-write (~$3.12 (' "cold Opus 5: its own row, \$10, not the family's \$8"
 : > "$CP/calls"
 check "$(cpr '/finish claude/acct-host/2026-10-05-cold' "$COLD" | grep -c '"block"')" "1" "cold, /finish <this branch>: the runner's own words, blocked too"
 : > "$CP/calls"
@@ -143,9 +160,54 @@ check "$(echo "$out" | field 'd["decision"]')" "block" "the runner's origin gate
 has "$(echo "$out" | field 'd["reason"]')" "apart from this worktree's tip def5678" "  the reason is the gate's own"
 has "$(echo "$out" | field 'd["reason"]')" "reset to origin's tip once its commits hold this tip's" "  and names the way past it: no rebase, which replays a rewrite's old commits"
 check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here')" "0" "    never /finish --here for a split"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, apart from but holding every change of this worktree'"'"'s tip def5678, and 1 uncommitted file(s) keep it from being reset to it. Commit or clear them, then start again" >&2\nexit 6\n' > "$CP/stale"; chmod +x "$CP/stale"
+out=$(cpr /finish "$COLD" "$CP/stale")
+check "$(echo "$out" | field 'd["decision"]')" "block" "the gate's reset road refuses a dirty stale copy (finish-stale-tip (a)): blocked"
+has "$(echo "$out" | field 'd["reason"]')" "once nothing above blocks it, /finish again resets this copy to it" "  naming the reset road"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here runs')" "0" "    never /finish --here, whose rebase replays the pre-rewrite commits"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, apart from this worktree'"'"'s tip def5678 but holding every change of it, not reset yet: its dispatch run could not be ended first: busy" >&2\nexit 6\n' > "$CP/stalewarm"; chmod +x "$CP/stalewarm"
+out=$(cpr /finish "$COLD" "$CP/stalewarm")
+has "$(echo "$out" | field 'd["reason"]')" "/finish again resets this copy to it" "a stale copy whose warm run would not end: the reset road named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'once the tree is clean')" "0" "  never a hint that the tree is dirty, when a run is what blocks it"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here runs')" "0" "  never /finish --here, whose rebase replays the pre-rewrite commits"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin has no such branch: b" >&2\nexit 6\n' > "$CP/gone"; chmod +x "$CP/gone"
+out=$(cpr /finish "$COLD" "$CP/gone")
+has "$(echo "$out" | field 'd["reason"]')" "origin's branch is gone" "a branch origin deleted (finish-gone-branch): named gone"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here runs')" "0" "  never /finish --here, whose rebase would land this copy"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, apart from this worktree'"'"'s tip def5678, and whether it holds every change of it could not be judged (out of time): neither holds the other yet; start again" >&2\nexit 6\n' > "$CP/unjudged"; chmod +x "$CP/unjudged"
+out=$(cpr /finish "$COLD" "$CP/unjudged")
+has "$(echo "$out" | field 'd["reason"]')" "start /finish again: it judges this copy anew" "a copy the gate could not judge: start again named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c "reset to origin's tip once")" "0" "  never a reset by hand"
+# the settle's own refusals on the reset road (round 2's review): no verdict says start again, a refusal at the tree
+# names the reset road, and only origin lacking work here says reset by hand
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, apart from this worktree'"'"'s tip def5678, and whether it holds every change of it could not be judged again before the reset (b moved from def5678 to 0a1b2c3 while it was judged: not reset under it): start again" >&2\nexit 6\n' > "$CP/settle5"; chmod +x "$CP/settle5"
+out=$(cpr /finish "$COLD" "$CP/settle5")
+has "$(echo "$out" | field 'd["reason"]')" "start /finish again: it judges this copy anew" "a settle with no verdict (HEAD moved under it): start again named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c "reset to origin's tip once")" "0" "  never a reset by hand, which would drop the new commit"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, apart from this worktree'"'"'s tip def5678 but holding every change of it, not reset yet: 1 uncommitted file(s) in /w keep it from being reset to origin" >&2\nexit 6\n' > "$CP/settle4"; chmod +x "$CP/settle4"
+out=$(cpr /finish "$COLD" "$CP/settle4")
+has "$(echo "$out" | field 'd["reason"]')" "once nothing above blocks it, /finish again resets this copy to it" "a settle refused at the tree (dirt since the gate): the reset road named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c "reset to origin's tip once")" "0" "  never a reset by hand"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — b not reset to origin'"'"'s abc1234: git status failed in /w: no answer in 3 s" >&2\nexit 6\n' > "$CP/stalestatus"; chmod +x "$CP/stalestatus"
+out=$(cpr /finish "$COLD" "$CP/stalestatus")
+has "$(echo "$out" | field 'd["reason"]')" "/finish again resets this copy to it" "a stale copy whose porcelain_dirty failed: the reset road named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here runs')" "0" "  never /finish --here, whose rebase replays the pre-rewrite commits"
 printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, ahead of this worktree'"'"'s tip def5678, and 1 uncommitted file(s) keep it from fast-forwarding" >&2\nexit 6\n' > "$CP/behind"; chmod +x "$CP/behind"
 out=$(cpr /finish "$COLD" "$CP/behind")
 has "$(echo "$out" | field 'd["reason"]')" "/finish --here" "the gate refuses a dirty tree behind origin: blocked, /finish --here named"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234, ahead of this worktree'"'"'s tip def5678, not fast-forwarded yet: its dispatch run could not be ended first: busy" >&2\nexit 6\n' > "$CP/behindwarm"; chmod +x "$CP/behindwarm"
+out=$(cpr /finish "$COLD" "$CP/behindwarm")
+check "$(echo "$out" | field 'd["decision"]')" "block" "behind origin, a busy warm run blocking the fast-forward (finish-stale-tip (b)): still exit 6, blocked"
+has "$(echo "$out" | field 'd["reason"]')" "once nothing above blocks it, /finish again fast-forwards this copy to it" "  naming the fast-forward retry"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here')" "0" "  never /finish --here beside a busy dispatch run"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b is at abc1234 (not fetched here), past this worktree'"'"'s tip def5678, not moved yet: its dispatch run could not be ended first: busy" >&2\nexit 6\n' > "$CP/unfetchedwarm"; chmod +x "$CP/unfetchedwarm"
+out=$(cpr /finish "$COLD" "$CP/unfetchedwarm")
+has "$(echo "$out" | field 'd["reason"]')" "once nothing above blocks it, /finish again moves this copy to it" "unfetched origin, busy warm run: moves named, no --here"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here')" "0" "  never /finish --here there either"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — fast-forwarding b to origin'"'"'s abc1234 failed: git is still moving the tree after 60 s and finishes on its own (never killed mid-move)" >&2\nexit 6\n' > "$CP/moving"; chmod +x "$CP/moving"
+out=$(cpr /finish "$COLD" "$CP/moving")
+has "$(echo "$out" | field 'd["reason"]')" "git is still moving this copy to origin's tip: once it has, /finish again" "a tree move past its wait (never killed): wait for git, then again"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here')" "0" "  never /finish --here into a tree git is writing"
 # a warm session on a tip origin moved past: the summary commit would set it apart, so the runner takes it now
 git init -q --bare "$CP/origin.git"; git -C "$CP/repo" remote add origin "$CP/origin.git"
 CPB=$(git -C "$CP/repo" symbolic-ref --short HEAD); CPT=$(git -C "$CP/repo" rev-parse HEAD)
@@ -160,6 +222,15 @@ check "$(echo "$out" | field 'd["decision"]')" "block" "warm, origin past the ti
 has "$(echo "$out" | field 'd["reason"]')" "origin's branch moved on" "  saying why, not cold and not Fable"
 check "$(wc -l < "$CP/calls" | tr -d ' ')" "1" "  one runner call, no summary asked of a stale tip"
 check "$(echo "$out" | field 'd["reason"]' | grep -c 're-write')" "0" "  and no re-write priced: this cache is warm"
+check "$(cpr /finish "$SMALL" "$CP/refuser")" "" "warm, origin past the tip, a refusal that repeats (no retry on this tip, exit 3): /finish runs here, as before"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — out of time for the start'"'"'s checks (8 s budget)" >&2\nexit 3\n' > "$CP/starved"; chmod +x "$CP/starved"
+out=$(cpr /finish "$SMALL" "$CP/starved")
+check "$(echo "$out" | field 'd["decision"]')" "block" "warm, origin past the tip, the runner's budget spent before its gate (exit 3): blocked, never /finish here"
+has "$(echo "$out" | field 'd["reason"]')" "the launcher ran out of time first: out of time for the start's checks" "  naming origin's move and the runner's own words"
+printf '#!/bin/sh\necho "autofinish-run: not starting b — origin'"'"'s b moved again while its warm run ended: origin'"'"'s b is at 1234567, which this worktree lacks, and fetching it failed: x" >&2\nexit 6\n' > "$CP/movedagain"; chmod +x "$CP/movedagain"
+out=$(cpr /finish "$COLD" "$CP/movedagain")
+has "$(echo "$out" | field 'd["reason"]')" "start /finish again: it judges this copy anew" "origin moved twice in one start: start again, neither a fast-forward nor --here named"
+check "$(echo "$out" | field 'd["reason"]' | grep -c 'finish --here\|fast-forwards this copy')" "0" "  naming neither"
 mkdir -p "$CP/repo/.git/claude"; printf '{"tip": "%s"}' "$CPT" > "$CP/repo/.git/claude/autofinish.json"; : > "$CP/calls"
 out=$(cpr /finish "$SMALL")
 check "$(echo "$out" | field 'd["decision"]')/$(wc -l < "$CP/calls" | tr -d ' ')" "block/1" "  the same when the last run stopped on this tip: origin moved past it"
@@ -196,5 +267,55 @@ check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import cold_pr
   'not confirmed after 33 s on buildbox: dispatch has not said whether the run began, and it may still — window and Remote Control "finish · x"; read its dispatch log on buildbox (dispatch --status there)' \
   'not confirmed after 2 s: dispatch has not said whether the run began')" "buildbox None" \
   "sent_to: a not-confirmed line on the peer road names the peer; one here names none"
+
+echo "finish-stale-tip (c) and (g): ORIGIN_RC in common, origin_moved's one deadline, and decide()'s deducted 45 s budget"
+cat > "$T/cp_budget.py" <<'PY'
+import os, subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import cold_prompt as c
+assert c.ORIGIN_RC == c.common.ORIGIN_RC == 6
+seen_t = []
+def slow_git(cmd, **kw):
+    seen_t.append((cmd[3], round(kw.get("timeout", 0), 2)))
+    return subprocess.CompletedProcess(cmd, 0, "a" * 40 + "\trefs/heads/b\n", "")
+clock = [100.0]
+def step_clock():
+    v = clock[0]
+    clock[0] += 0.15
+    return v
+with patch.object(c.time, "monotonic", side_effect=step_clock), patch.object(c.subprocess, "run", side_effect=slow_git):
+    # end = 100.20; ls-remote runs at 100.15 (timeout 0.5 floor), then at 100.30 left_s <= 0 skips merge-base
+    assert c.origin_moved("/w", "claude/x/2026-11-09-b", budget=0.2) is False
+assert len(seen_t) == 1 and seen_t[0][0] == "ls-remote", seen_t
+# decide() deducts what origin_moved spent from both subprocess.run's timeout and AUTOFINISH_SEND_BUDGET
+dclock = [200.0]
+def decide_clock():
+    return dclock[0]
+captured = {}
+def fake_run(cmd, **kw):
+    if cmd[0] == "git":
+        return subprocess.CompletedProcess(cmd, 0, "claude/acct-host/2026-10-05-cold\n" if "--abbrev-ref" in cmd else "/w\n", "")
+    captured["timeout"] = round(kw["timeout"], 2)
+    captured["budget"] = (kw.get("env") or {}).get("AUTOFINISH_SEND_BUDGET")
+    return subprocess.CompletedProcess(cmd, 0, 'started: /finish b --unattended — window and Remote Control "finish · x"\n', "")
+def slow_origin_moved(cwd, branch):
+    dclock[0] += 9.0
+    return True
+with patch.object(c.common, "autofinish_armed", return_value=True), \
+        patch.object(c, "last_call", return_value=(c.now() - 60, "claude-opus-5-5", 40000)), \
+        patch.object(c, "origin_moved", side_effect=slow_origin_moved), \
+        patch.object(c.time, "monotonic", side_effect=decide_clock), \
+        patch.object(c.subprocess, "run", side_effect=fake_run), \
+        patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("COLD_PROMPT_TIMEOUT", None)
+    os.environ.pop("AUTOFINISH_SEND_BUDGET", None)
+    dec = c.decide({"prompt": "/finish", "cwd": "/w", "transcript_path": "/t", "session_id": "s1"})
+assert dec and dec[0] == "block", dec
+assert captured["timeout"] == 36.0 and captured["budget"] == "31", captured
+assert int(captured["budget"]) + 3 < captured["timeout"] and 9.0 + captured["timeout"] <= c.RUN_TIMEOUT_S
+print("ok")
+PY
+check "$(python3 "$T/cp_budget.py" "$H" 2>&1)" "ok" "ORIGIN_RC from common, origin_moved's single deadline, and decide()'s deducted budget stay inside 45 s"
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

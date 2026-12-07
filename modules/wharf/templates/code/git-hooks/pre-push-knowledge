@@ -10,7 +10,8 @@
 #     A hook can pull --rebase; it may never overwrite what the other machine sent.
 #   * any deletion;
 #   * every other ref: branches other than claude/**, tags, notes — bar refs/wip/claude/**, the side
-#     refs checkpoint.py's mid-turn push writes (a push, never a deletion; run-push-midturn, 2026-11-06).
+#     refs checkpoint.py's mid-turn push writes (a push, never a deletion; run-push-midturn, 2026-11-06), and a new
+#     refs/lookout/claude/**, keel lookout's take of an event (creation only: lookout-realtime S7).
 # THE CHECK READS STDIN, NOT THE COMMAND LINE — one line per ref: <local ref> <local sha>
 # <remote ref> <remote sha>. Test with: bash the overlay's hooks/test_hooks.sh
 [ "${GIT_PUSH_OK:-}" = "1" ] && exit 0
@@ -23,6 +24,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		*[!0]*)
 			case "$remote_ref" in
 				refs/heads/claude/*|refs/wip/claude/*) ;;
+				refs/lookout/claude/*)
+					case "$remote_sha" in
+						*[!0]*) refused="$refused  $remote_ref (a take is never moved)
+" ;;
+					esac ;;
 				refs/heads/main)
 					case "$remote_sha" in
 						*[!0]*)
@@ -41,7 +47,7 @@ done
 
 [ -z "$refused" ] && exit 0
 
-printf 'refusing this push (knowledge repo): main moves forward only, and only main, claude/** or refs/wip/claude/**.\n\n' >&2
+printf 'refusing this push (knowledge repo): main moves forward only, and only main, claude/**, refs/wip/claude/** or a new refs/lookout/claude/**.\n\n' >&2
 printf 'Not allowed here:\n%s\n' "$refused" >&2
 printf 'The owner pushes anything with:  GIT_PUSH_OK=1 git push  — or VS Code'"'"'s Push button.\n' >&2
 exit 1

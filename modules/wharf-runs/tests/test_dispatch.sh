@@ -6,21 +6,23 @@
 set -u
 # A dispatch session runs this suite inside its own run: its depth, brief and marker would change
 # what is tested (re-review 2026-10-05: "a person's run is depth 1" failed under DISPATCH_DEPTH=1).
-unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
-      DISPATCH_MAX_DEPTH DISPATCH_MAX_RUNS DISPATCH_MAX_H \
+unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED AUTOFINISH_STATE_DIR CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
+      DISPATCH_MAX_DEPTH DISPATCH_MAX_RUNS DISPATCH_MAX_H DISPATCH_FINISH_MAX_H DISPATCH_CHECK_STOP_S DISPATCH_SCRATCH_ROOT \
       RUN_SEED_DEPTH RUN_SEED_BRIEF RUN_SEED_LABEL RUN_SEED_LOG RUN_SEED_YEAR \
-      DISPATCH_MANAGER DISPATCH_MANAGER_ACCOUNT DISPATCH_MANAGER_HOST DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_REPO DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER CLAUDE_CODE_SESSION_ID \
+      DISPATCH_MANAGER DISPATCH_MANAGER_ACCOUNT DISPATCH_MANAGER_HOST DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_REPO DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PIN_WHY DISPATCH_HOST_PREFER CLAUDE_CODE_SESSION_ID \
       DISPATCH_SKIPPER DISPATCH_SKIPPER_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_SHIP DISPATCH_MODE \
       DISPATCH_ORIGIN DISPATCH_LOADED_AT DISPATCH_QUEUE_NOW DISPATCH_HOST DISPATCH_EVENT_AT
 # (the last two lines: a run's own skipper — session-asks R1 — would name itself the skipper of every test run)
 # and every other DISPATCH_* a run carries, by pattern: a fixed list goes stale (AGENTS.md's trap; a stray
 # DISPATCH_QUEUE_NOW shifted every rank and lease case: the queue's second review, item 19)
 unset $(compgen -v | grep '^DISPATCH_')
+export BUILDERCOIN_PUBLISH=off   # a coin row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 # The caller's login dir too: from a acct-c session (~/.acct-c) dispatch read the real dir's
 # trust, took the headless path, and 26 screen cases failed (2026-10-06). Cases that want one set it.
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN   # an inherited token would make every run a token login
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # the fixture before the lookup below: what the cases expect is read from the same config dir the
 # tools read, so a Mac's own overlay (its marker) is never the expectation (suites-host, 2026-10-20)
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)
@@ -41,6 +43,7 @@ for k, v in (("KEEL", common.tool("keel")), ("STALLS_TICK", common.tool("stalls_
 CORE
 )"
 fails=0; failed=()
+QUIET=   # the parts' replay switch (below): never the caller's, or every assertion would pass unread
 # helm's ask and helm as the run prompt names them: stand-ins, so the prompt cases do not depend on
 # which overlay this Mac has (G22's case sets DISPATCH_HELM empty: helm not installed)
 export DISPATCH_ASK="$T/peer/bin/ask" DISPATCH_HELM="$T/peer/bin/helm"
@@ -48,10 +51,32 @@ export DISPATCH_ASK="$T/peer/bin/ask" DISPATCH_HELM="$T/peer/bin/helm"
 # date went past and failed 5 cases (2026-10-04); one a year ahead is now refused
 FUT=$(days_from_now 30); FY=${FUT%%-*}; FM=$((10#${FUT:5:2})); FD=$((10#${FUT:8:2}))
 E2=$(days_from_now 60); EM=$((10#${E2:5:2})); ED=$((10#${E2:8:2}))
-fail() { echo "  FAIL $1"; failed+=("$1"); fails=$((fails+1)); }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
-hasnt() { if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
+fail() { [ -z "${QUIET:-}" ] || return 0; echo "  FAIL $1"; failed+=("$1"); fails=$((fails+1)); }
+check() { [ -z "${QUIET:-}" ] || return 0; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
+has()   { [ -z "${QUIET:-}" ] || return 0; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
+hasnt() { [ -z "${QUIET:-}" ] || return 0; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
+# Parts (ci-parallel, dispatch-split, 2026-11-22): this suite is one sequential narrative of about 2,000 assertions, and
+# it ran 1,098 s of the PR check's Linux share on one runner. TEST_DISPATCH_PART=k/n (n from 1 to 4; unset: the whole
+# suite, exactly as before) runs part k of n, and check.sh's shards dispatch-1 to dispatch-4 run the four parts as jobs
+# of their own. The narrative is cut into numbered sections (the `# ---- part N` comments), each between an `if part_on N`
+# and its `fi`, balanced on a Linux run's seconds; with n below 4, part k takes the sections numbered k modulo n.
+# What a later section reads of an earlier one stays outside the `if`s, so every part builds the same fixture: a helper,
+# a stand-in script, a config key, a branch (`fi   # replayed in every part`), or a whole short section run with its
+# assertions silenced (QUIET, below), when what it leaves behind is more than a few lines. Silenced or lifted code holds no
+# assertion that counts: the parts' `ok` lines add up to the whole's (proved by comparing both lists, 2026-11-22).
+# A new case goes inside a section. A section that reads what another leaves behind needs that in a gap, which a part that
+# fails on a missing helper, variable or file says at its first case.
+PART_K=0; PART_N=1
+case "${TEST_DISPATCH_PART:-}" in
+  "") ;;
+  [1-4]/[1-4]) PART_K=${TEST_DISPATCH_PART%/*}; PART_N=${TEST_DISPATCH_PART#*/}
+    [ "$PART_K" -le "$PART_N" ] || { echo "FAIL TEST_DISPATCH_PART must be k/n with k no more than n, got [$TEST_DISPATCH_PART]"; exit 2; } ;;
+  *) echo "FAIL TEST_DISPATCH_PART must be k/n with n from 1 to 4, got [$TEST_DISPATCH_PART]"; exit 2 ;;
+esac
+part_on() { [ "$PART_K" = 0 ] || [ $(( ($1 - 1) % PART_N + 1 )) = "$PART_K" ]; }   # section N runs in this part
+# a part that skips the sections which set these starts with the values they would hold
+PL=org.example.claude.dispatch.repo.demo.${FUT//-/}0410
+BLOB=$(printf '# demo brief\n' | git hash-object --stdin)
 # a blueprint's front matter is read by PyYAML, installed per user on these Macs: keep its site when HOME
 # moves below (bin/blueprintlib.py; dispatch --next and pickup seed read blueprints, wharf-on-orca S5)
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
@@ -93,8 +118,7 @@ git checkout -q main
 git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$BR:refs/heads/$BR" "$RB:refs/heads/$RB" "main:refs/heads/claude/laptop/2026-10-02-nobrief" >/dev/null 2>&1 \
   || cp -R "$T/repo/.git/." "$T/origin.git/"
 git branch -q -D $BR $BR.copy
-# the contract dispatch requires; untracked on main, so the seed commit above never carries it
-printf -- '- physical: none\n' > AGENTS.md
+# No contract file is needed for scheduling or firing a seeded run.
 cat > "$T/launchctl" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/calls"
@@ -116,6 +140,7 @@ chmod +x "$T/launchctl" "$T/claude" "$T/ssh"
 export DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_CLAUDE="$T/claude" DISPATCH_SSH="$T/ssh"
 # the runs below stay on this Mac unless a test names a host: the default (the dispatch host) is tested on its own
 export DISPATCH_DEFAULT_ON=
+export DISPATCH_QUEUE_START_PAUSE=0   # a start word's retry after a lost swap waits no pause here (queue-claim-dead)
 # the runs below run here, as launchd would fire them (it sets DISPATCH_LABEL); without a label a run
 # goes through launchd a minute out ("a direct run" below)
 export DISPATCH_LABEL=org.example.claude.dispatch.repo.test-direct
@@ -124,10 +149,14 @@ pst() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" | xargs; }   # what dispatch recor
 # what a peer is told to run: its own core, the checkout its config dir's `home` names, read there
 RBIN='"$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)/modules/wharf-runs/bin/dispatch"'
 
+# ---- part 1: schedule
+if part_on 1; then
 echo "schedule"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --note "build only" >/dev/null
 # one job per scheduled run: org.example.claude.dispatch.<repo>.<topic>.<fire minute>
-pl() { ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null; }
+fi
+pl() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null; }
+if part_on 1; then
 P=$(pl)
 check "$(basename "$P")" "org.example.claude.dispatch.repo.demo.${FUT//-/}0410.plist" "the label carries the fire minute"
 has "$P" "<key>Month</key><integer>$FM</integer><key>Day</key><integer>$FD</integer><key>Hour</key><integer>4</integer><key>Minute</key><integer>10</integer>" "calendar keys"
@@ -144,11 +173,21 @@ has "$T/out" "a person starts the next" "  saying who starts it"
 env -u DISPATCH_LABEL RUN_SEED_DEPTH=5 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1; check "$?" "2" "  RUN_SEED_DEPTH (a session started before the rename) counts too"
 has "$T/calls" "bootstrap gui/" "job loaded"
 python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1], "rb"))' "$P" && echo "  ok   plist lints" || fail "plist lint"
+check "$(ls "$HOME"/Library/LaunchAgents | grep -c '\.dispatch\.')" "0" "  the run's job never in LaunchAgents: a file new there is a \"may run in the background\" notice (quiet-dispatch)"
+RJD="$HOME"/.local/state/wharf-runs/jobs
+has "$T/calls" "bootstrap gui/$(id -u) $RJD/org.example.claude.dispatch.repo.demo.${FUT//-/}0410.plist" "  …loaded from the run jobs' folder"
+check "$(ls "$HOME"/Library/LaunchAgents | grep -c 'jobs-load')" "0" "  a stub launchctl: no login loader written (launchd's own launchctl only)"
+# the loader's job: dispatch --load-jobs runs jobguard.py's load with this host's launchctl and domain
+: > "$T/calls"; touch -t 202601010000 "$HOME"/.local/state/wharf-runs/jobs/*.plist   # older than its age: a login's
+"$B/dispatch" --load-jobs > "$T/out" 2>&1; check "$?" "0" "--load-jobs: the login loader's pass, exit 0"
+has "$T/calls" "print gui/$(id -u)/org.example.claude.dispatch.repo.demo.${FUT//-/}0410" "  …asking launchd whether it holds each run job"
 
 echo "epoch time"
+fi
 EP=$(python3 -c 'import datetime,sys; print(int(datetime.datetime.strptime(sys.argv[1], "%Y-%m-%d %H:%M").timestamp()))' "$E2 07:09")
 # a stand-in for bin/account: STUB_ACCT says what pick answers, STUB_LIMITS what limits LABEL says;
 # STUB_NOISE is a line printed to stderr first, ahead of any JSON (a future warning)
+TOKF="$T/acct-tok/.oauth-token"   # the token row's file, named through a variable (the publish gate's credential scan)
 cat > "$T/acct" <<EOF
 #!/bin/sh
 echo "account \$*" >> "$T/acct.calls"
@@ -170,14 +209,26 @@ case "\$1" in
           esac; exit 0;; esac
         case "\${STUB_ACCT:-none}" in
           f) echo '{"account": "acct-c", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$HOME/.acct-c"}, "reason": "week 10% < 90%", "skipped": []}';;
+          tok) case "\$*" in *"--chrome"*) echo '{"account": "acct-c", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$T/acct-c"}, "reason": "week 10% < 90%", "skipped": [["acct-tok", "setup-token login (inference-only): cannot serve Claude in Chrome"]]}' ;;
+               *) echo '{"account": "acct-tok", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$T/acct-tok"}, "token_login": true, "token_file": "$TOKF", "reason": "week 10% < 30%", "skipped": []}' ;; esac;;
           acct-a) echo '{"account": "acct-a", "primary": true, "env": {}, "reason": "week 20% < 95%", "skipped": [["acct-c", "repo is own'"'"'s: it runs on acct-a only (tenants)"]]}';;
           short) echo '{"account": null, "skipped": [["acct-c", "week 95% ≥ 90%"], ["acct-a", "week 99% ≥ 95%"]]}'; exit 3;;
+          cool) echo "\$STUB_COOL"; exit 3;;   # a pick's answer the case writes whole (a refusal past 200 characters)
           # an overdraw (account's header, "Overdraw"): only a pick that asked for one gets it, as the real one
           over) case "\$*" in *"--overdraw --job "?*) ;; *) echo '{"account": null, "skipped": [["acct-c", "week 95% ≥ 90%"]]}'; exit 3;; esac
                 echo '{"account": "acct-c", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$HOME/.acct-c"}, "reason": "week 95% < 100% (overdraw: no login was under its bar), 5h 10% ≤ 50%; past its own bar: week 95% ≥ 90% (week ceiling)", "skipped": [["acct-a", "week 99% ≥ 70% (week ceiling)"]], "overdraw": {"account": "acct-c", "bar": "week 95% ≥ 90% (week ceiling)", "week": 95, "resets": null, "job": "x"}}';;
           never) echo '{"account": null, "skipped": [["acct-c", "extra usage on: work here may bill past the plan"], ["acct-a", "same login as acct-c (a@b)"]]}'; exit 3;;
+          guard) echo '{"account": null, "skipped": [["acct-c", "not signed in: its home holds no login"], ["acct-a", "its login cannot be checked: no logins file here"]]}'; exit 3;;
+          ends) echo '{"account": null, "skipped": [["acct-c", "login ends in 3 h (Wed 15:00), under login_min_left 6 h: a run would outlive it"]]}'; exit 3;;
+          probed) echo '{"account": null, "skipped": [["acct-c", "its last probe start (Sat 04:30) reached no first turn (the last beat: none); a probe that reaches one clears it (canary-probe --login acct-c)"], ["acct-a", "its last probe start (Sat 04:31) reached no first turn (the last beat: none); a probe that reaches one clears it (canary-probe --login acct-a)"]]}'; exit 3;;
+          loggedout) echo '{"account": null, "skipped": [["acct-c", "logged out (claude auth status) — run claude auth login"]]}'; exit 3;;
           none) echo "account: no registry" >&2; exit 4;;
           junk) echo "account: probe timed out" >&2; echo "not json"; exit 1;;
+          crashed) exit 1;;
+          tenancy-timeout) echo '{"account": null, "skipped": [["acct-c", "Drive config read timed out: repo: tenancy does not read and has no last good copy (closed until it reads)"]]}'; exit 3;;
+          tenancy-broken) echo '{"account": null, "skipped": [["acct-c", "repo: tenancy does not read and has no last good copy (closed until it reads)"]]}'; exit 3;;
+          empty) exit 0;;
+          invalid) echo '{}'; exit 0;;
         esac;;
   # limits --all (dispatch's login_free): STUB_ALL says whether the primary row may run the repo
   limits) [ "\$2" = --all ] && case "\${STUB_ALL:-none}" in
@@ -197,27 +248,36 @@ case "\$1" in
           fable) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$HOME/.\$2\"}, \"limits\": {\"plan\": \"max\", \"fable\": true, \"fable_week\": 37, \"seven_day_resets\": $EP}, \"eligible\": true, \"why\": \"week 10%\"}]";;
           nofable) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$HOME/.\$2\"}, \"limits\": {\"plan\": \"pro\", \"fable\": false, \"seven_day_resets\": $EP}, \"eligible\": true, \"why\": \"week 10%\"}]";;
           lends) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$HOME/.\$2\"}, \"limits\": {\"seven_day_resets\": $EP}, \"eligible\": true, \"why\": \"week 10%\", \"lends\": true}]";;
+          ending) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$HOME/.\$2\"}, \"limits\": {\"seven_day_resets\": $EP}, \"eligible\": false, \"why\": \"login ends in 3 h\", \"login_end_off\": \"login ends in 3 h\"}]";;
+          guard) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$HOME/.\$2\"}, \"limits\": null, \"eligible\": false, \"why\": \"not signed in: its home holds no login\", \"login_off\": \"not signed in: its home holds no login\"}]";;
+          tok) echo "[{\"label\": \"\$2\", \"provider\": \"claude\", \"primary\": false, \"here\": true, \"token_login\": true, \"env\": {\"CLAUDE_CONFIG_DIR\": \"$T/\$2\"}, \"token_file\": \"$T/\$2/.oauth-token\", \"limits\": {\"seven_day_resets\": $EP}, \"eligible\": true, \"why\": \"week 10%\"}]";;
           fail) echo "account: no such label \$2" >&2; exit 1;;
         esac;;
 esac
 EOF
 chmod +x "$T/acct"
+if part_on 1; then
 "$B/dispatch" $BR --repo "$T/repo" --at "@$EP" >/dev/null
 check "$(pl | wc -l | tr -d ' ')" "1" "rescheduling replaces the pending job"
 P=$(pl)
 has "$P" "<key>Month</key><integer>$EM</integer><key>Day</key><integer>$ED</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>9</integer>" "@epoch becomes local clock keys (leading zeros too)"
 
 echo "on another host"
+fi
 mkdir -p "$HOME/projects"; ln -s "$T/repo" "$HOME/projects/other"
+if part_on 1; then
 env -u DISPATCH_LABEL DISPATCH_DEPTH=2 "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" --note "it's a note" >/dev/null
 has "$T/ssh.calls" "ssh buildbox-ssh" "goes over ssh"
 has "$T/ssh.calls" "DISPATCH_DEPTH=2 $RBIN" "  the chain's depth travels (the peer adds one), to the peer's own core"
 has "$T/ssh.calls" "--at @$EP" "epoch, not a clock time, crosses the wire"
 has "$T/ssh.calls" "note" "note quoted through"
+fi
 printf '{"repos": {"k": {}, "o": {}}, "scopes": {"node": {"repos": ["k"], "confidential": true}, "pub": {"repos": ["o"]}}}\n' > "$T/origin-repos.json"
+if part_on 1; then
 env -u DISPATCH_LABEL DISPATCH_DEPTH=2 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$HOME/projects/other" --on buildbox --at "@$EP" --origin node >/dev/null
 has "$T/ssh.calls" "--origin $NM" "--origin travels to the dispatch host (S5), as the marker its review names (S6: never the name)"
 # scheduled there: the asking session is recorded as handed off, so tidy closes its window once idle
+fi
 HO="$HOME/Library/Caches/run-seed/handoffs"; rm_own "$HO"
 # the asking session sits on the branch it hands off, in the repo it names: its own repo, on $BR
 git clone -q -b "$BR" "$T/origin.git" "$T/caller" && ln -s "$T/caller" "$HOME/projects/caller"
@@ -226,6 +286,7 @@ hand() { local dir=$1 sid=$2; shift 2; (cd "$dir" && CLAUDE_CODE_SESSION_ID=$sid
 rec() { [ -f "$HO/$1.json" ] && echo recorded || echo none; }
 TP="$HOME/Library/LaunchAgents/org.example.claude.dispatch-tidy.plist"
 # the peer only raised a landing waiting there (force-any): no build was sent, so no dispatched record and no hand-off
+if part_on 1; then
 STUB_SSH_OUT="dispatch: $BR's finish waits in the queue: raised in place, no build queued (dispatch --queue)" hand "$T/caller" sess-raised --priority high
 check "$(rec sess-raised) $(ls "$(git -C "$T/caller" rev-parse --absolute-git-dir)/claude/dispatched" 2>/dev/null | wc -l | tr -d ' ')" "none 0" \
   "a peer's raise in place: no hand-off and no dispatched record here"
@@ -248,9 +309,11 @@ check "$? $(rec sess-fail)" "1 none" "  a failed one: its exit code kept, nothin
 "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox 2>/dev/null; check "$?" "0" "--on without --at: now on the peer, not here"
 has "$T/ssh.calls" "--at @" "  an epoch a minute and a half out"
 echo "the default host: the dispatch host, the laptop as fallback (the owner, 2026-10-13)"
+fi
 dflt() { env -u DISPATCH_LABEL DISPATCH_DEFAULT_ON=buildbox DISPATCH_HOST="${DH:-laptop}" "$B/dispatch" $BR --repo "$HOME/projects/other" "$@"; }
-plo() { ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.other.demo.[0-9]*.plist 2>/dev/null; }
+plo() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.other.demo.[0-9]*.plist 2>/dev/null; }
 n_here() { plo | wc -l | tr -d ' '; }
+if part_on 1; then
 rm -f $(plo); : > "$T/ssh.calls"
 dflt >/dev/null 2>&1; check "$?" "0" "a run with no host named goes to the dispatch host"
 has "$T/ssh.calls" "ConnectTimeout=10" "  probed first (--fallback here)"
@@ -276,7 +339,8 @@ has "$D" "$BR" "a scheduled run is recorded for pickup (claude/dispatched/<topic
 rm -f $(plo); : > "$T/ssh.calls"
 dflt --cancel >/dev/null 2>&1; check "$? $(n_here)" "0 0" "--cancel clears here…"
 has "$T/ssh.calls" "--cancel" "  …and asks the dispatch host too"
-hasnt "$T/ssh.calls" "DISPATCH_CANCEL_" "  an attended caller's leg is unmarked: the far side judges the fleet as before"
+hasnt "$T/ssh.calls" "DISPATCH_CANCEL_BY" "  an attended caller's leg is unmarked: the far side judges the fleet as before"
+has "$T/ssh.calls" "DISPATCH_CANCEL_EXACT=1 " "  a typed --repo marks it exact: the far side reads no other repo's entry back (chrome-run-gaps' landing review)"
 rm -f $(plo); : > "$T/ssh.calls"
 CLAUDE_UNATTENDED=dispatch dflt --cancel >/dev/null 2>&1; check "$?" "0" "D4: an unattended --cancel…"
 has "$T/ssh.calls" "DISPATCH_CANCEL_BY=- $RBIN" "  …marks the dispatch host's leg with the caller's run (none here: -): judged there as this caller (no unattended marker crosses ssh)"
@@ -307,13 +371,20 @@ env -u DISPATCH_LABEL DISPATCH_DEFAULT_ON=auto DISPATCH_HOST=buildbox "$B/dispat
 check "$? $(wc -l < "$T/ssh.calls" | tr -d ' ')" "0 0" "--cancel on the build Mac under auto: no ssh to itself (landing review 23)"
 
 echo "the hosts are config: wharf-runs/ssh, wharf-runs/dispatch-host, wharf-runs/label-prefix"
-KEYS="$REGATTA_CONFIG/wharf-runs"
+KEYS="$(cfg_own wharf-runs)"
 printf 'buildbox:buildbox-ssh\nStudio2:studio2-ssh\n' > "$KEYS/ssh"; : > "$T/ssh.calls"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --on STUDIO2 --at "@$EP" >/dev/null 2>"$T/err"; check "$?" "0" "a second host the ssh key names is taken, case-blind"
 has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PREFER=1 DISPATCH_ARM=- DISPATCH_DEPTH=0 $RBIN" "  over its own alias, to its own core (a typed --on: its one-shot prefers that host, S12)"
 : > "$T/ssh.calls"
-"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --at "@$EP" >/dev/null 2>&1; check "$?" "0" "S12: --pin HOST schedules there as --on does"
-has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PIN=1 DISPATCH_ARM=- DISPATCH_DEPTH=0 $RBIN" "  …its one-shot pinned there (S3's review item 8's pin, now --pin's)"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "pin-why: --pin HOST without --why is refused"
+has "$T/err12" "only that host can do" "  …saying pins are for a run only that host can do"
+has "$T/err12" "--why" "  …and naming --why"
+check "$(wc -l < "$T/err12" | tr -d ' ')" "1" "  …in one line"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin here --why "   " --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why of whitespace only: refused"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --why "no pin" --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why without --pin or --requeue: refused"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --why "first" --why "second" --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --why given twice: refused"
+"$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --why "live system there" --at "@$EP" >/dev/null 2>&1; check "$?" "0" "S12: --pin HOST --why schedules there as --on does"
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY=live\\ system\\ there DISPATCH_ARM=- DISPATCH_DEPTH=0 $RBIN" "  …its one-shot pinned there with its reason"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin studio2 --on here --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "S12: --on with --pin is refused"
 has "$T/err12" "give one of --on and --pin" "  …saying so"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --pin auto --at "@$EP" > /dev/null 2> "$T/err12"; check "$?" "2" "  --pin auto is no pin: refused"
@@ -327,10 +398,10 @@ check "$(wc -l < "$T/ssh.calls" | tr -d ' ')" "0" "  and nothing goes over ssh"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --on nowhere --cancel >/dev/null 2>&1; check "$?" "2" "  --cancel --on an unknown host: refused too"
 : > "$T/ssh.calls"
 "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --cancel >/dev/null 2>&1
-has "$T/ssh.calls" "ssh studio2-ssh $RBIN" "--cancel --on HOST, attended: that host's leg unmarked"
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_CANCEL_EXACT=1 $RBIN" "--cancel --on HOST, attended: that host's leg unmarked by caller (exact: --repo was typed)"
 : > "$T/ssh.calls"
 CLAUDE_UNATTENDED=dispatch "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --cancel >/dev/null 2>&1
-has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_CANCEL_BY=- $RBIN" "D4: an unattended --cancel --on HOST marks that host's leg too (the fleet judged here first)"
+has "$T/ssh.calls" "ssh studio2-ssh DISPATCH_CANCEL_EXACT=1 DISPATCH_CANCEL_BY=- $RBIN" "D4: an unattended --cancel --on HOST marks that host's leg too (the fleet judged here first)"
 STUB_SSH_RC=5 "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --cancel > /dev/null 2>&1; check "$?" "2" "--cancel --on HOST: that leg's refusal (5) is exit 2 here"
 STUB_SSH_RC=2 "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --cancel > /dev/null 2>&1; check "$?" "2" "  its own 2 (usage, no such repo) stays 2, as the exec passed it"
 STUB_SSH_RC=255 "$B/dispatch" $BR --repo "$HOME/projects/other" --on studio2 --cancel > /dev/null 2>&1; check "$?" "255" "  any other exit passes through, as the exec did"
@@ -361,12 +432,12 @@ has "$T/err" "the dispatch host elsewhere has no line in wharf-runs/ssh" "  …a
 rm -f $(plo); echo buildbox > "$KEYS/dispatch-host"
 echo org.other.jobs > "$KEYS/label-prefix"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
-check "$(ls "$HOME"/Library/LaunchAgents/org.other.jobs.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "the label prefix is the key's"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.other.jobs.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "the label prefix is the key's"
 check "$(python3 -c 'import importlib.machinery, sys; print(importlib.machinery.SourceFileLoader("rc", sys.argv[1]).load_module().TIDIER)' "$B/dispatch-rc")" "org.other.jobs.dispatch-tidy" "  the tidier's too"
 "$B/dispatch" $BR --repo "$T/repo" --cancel >/dev/null
 rm -f "$KEYS/label-prefix"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
-check "$(ls "$HOME"/Library/LaunchAgents/org.regatta.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "  no key: org.regatta.claude"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.regatta.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "  no key: org.regatta.claude"
 check "$(python3 -c 'import importlib.machinery, sys; print(importlib.machinery.SourceFileLoader("rc", sys.argv[1]).load_module().TIDIER)' "$B/dispatch-rc")" "org.regatta.claude.dispatch-tidy" "  for the tidier too"
 "$B/dispatch" $BR --repo "$T/repo" --cancel >/dev/null
 echo org.example.claude > "$KEYS/label-prefix"
@@ -388,7 +459,7 @@ check "$(ls "$OLDJ" 2>/dev/null | wc -l | tr -d ' ')" "1" "  a run going under t
 echo "$out" | grep -q "^left org.old.jobs.dispatch.repo.demo.209901010410: its run is going"; check "$?" "0" "    saying so"
 rm -f "$T/running.org.old.jobs.dispatch.repo.demo.209901010410"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>"$T/err"
-check "$(ls "$LAJ"/org.example.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "  a new job takes the current prefix only"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "  a new job takes the current prefix only"
 has "$T/err" "replaced the pending org.old.jobs.dispatch.repo.demo.209901010410" "    replacing the pending one under the previous prefix: one pending run per branch"
 check "$(ls "$OLDJ" 2>/dev/null | wc -l | tr -d ' ')" "0" "    whose plist is gone"
 : > "$OLDJ"
@@ -442,13 +513,66 @@ check "$(git -C "$T/repo/.claude/worktrees/demo" rev-parse --abbrev-ref HEAD)" "
 check "$([ -f "$P" ] && echo present || echo gone)" "gone" "one-shot plist removed"
 has "$T/calls" "bootout gui/" "job unloaded after the run"
 
+echo "forge none (github-optional S4): no remote, so every run starts here from the local branch"
+git init -q -b main "$T/nrepo"; git -C "$T/nrepo" config user.email t@t; git -C "$T/nrepo" config user.name t
+echo x > "$T/nrepo/f"; git -C "$T/nrepo" add f; git -C "$T/nrepo" commit -qm init
+mkdir -p "$T/nrepo/.claude" && echo '{"checkpoint": true}' > "$T/nrepo/.claude/workflow.json" && echo ".claude/workflow.json" >> "$T/nrepo/.git/info/exclude"
+NB=claude/laptop/2026-10-02-solo
+git -C "$T/nrepo" checkout -q -b $NB; mkdir -p "$T/nrepo/docs/handoff"; echo "# solo brief" > "$T/nrepo/docs/handoff/2026-10-02-solo.md"
+git -C "$T/nrepo" add docs; git -C "$T/nrepo" commit -qm seed; git -C "$T/nrepo" checkout -q main
+npl() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.nrepo.solo.[0-9]*.plist 2>/dev/null; }
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" --on otherhost > "$T/out" 2>&1; check "$?" "2" "  a peer's name is refused: only this host holds the repo"
+has "$T/out" "has no remote (forge none): only this host holds it, so its runs start here — drop --on otherhost" "    saying why"
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" --after claude/laptop/2026-10-02-other > "$T/out" 2>&1; check "$?" "2" "  --after is refused: it waits on origin's main, which a remote-less repo has not"
+has "$T/out" "waits for its branch on origin's main" "    in its own words"
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" --harness codex > "$T/out" 2>&1; check "$?" "2" "  a vendor build is refused: it fetches and pushes origin"
+has "$T/out" "a vendor build (--harness codex) fetches and pushes origin" "    saying so"
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" --model gpt-5.1 > "$T/out" 2>&1; check "$?" "2" "  a typed vendor model is a vendor build too, refused alike"
+has "$T/out" "a vendor build (--harness codex, --model gpt-5.1)" "    naming the harness the model takes"
+"$B/dispatch" $NB --repo "$T/nrepo" --at "$FUT 04:10" > "$T/out" 2>&1; check "$?" "0" "  scheduled with no origin: the local branch stands in for ls-remote"
+NP=$(npl); NPL=$(basename "$NP" .plist)
+has "$NP" "<key>DISPATCH_HOST_PIN</key><string>1</string>" "  pinned here (--on here forced, a hard pin)"
+has "$NP" "forge none: the repo has no remote, so this host alone holds it" "    its pin's why says so"
+"$B/dispatch" claude/laptop/2026-10-02-gone --repo "$T/nrepo" --at "$FUT 04:10" > "$T/out" 2>&1; check "$?" "1" "  a branch the repo lacks is refused at the put"
+has "$T/out" "no local claude/laptop/2026-10-02-gone in $T/nrepo (forge none: no remote)" "    naming the local branch, not origin"
+DISPATCH_LOG="$T/solo.log" DISPATCH_LABEL=$NPL "$B/dispatch" $NB --repo "$T/nrepo" --headless > /dev/null 2>&1
+has "$T/solo.log" "== exit 0" "  fired: claude ran to the end"
+hasnt "$T/solo.log" "FAILED" "    no fetch, no fast-forward from origin"
+check "$(git -C "$T/nrepo" log -1 --format=%B "refs/build-review/$NB" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" "    local dispatch trace recorded (forge none)"
+check "$(git -C "$T/nrepo" worktree list --porcelain | grep -c "^branch refs/heads/$NB$")" "1" "    its worktree made from the local branch"
+has "$T/claude.calls" "This repo has no remote (forge none): the build's own review loop merges origin's main" "    its prompt leaves the review to /finish: the loop's merge and prepare need a remote"
+NA=claude/laptop/2026-10-02-solo2
+git -C "$T/nrepo" checkout -q -b $NA main; mkdir -p "$T/nrepo/docs/handoff"
+printf '# solo2 brief\nAfter: %s\n' "$NB" > "$T/nrepo/docs/handoff/2026-10-02-solo2.md"
+git -C "$T/nrepo" add docs; git -C "$T/nrepo" commit -qm seed2; git -C "$T/nrepo" checkout -q main
+"$B/dispatch" $NA --repo "$T/nrepo" --at "$FUT 04:10" > "$T/out" 2>&1; check "$?" "2" "  a brief's After: line is refused too, once the brief is read"
+has "$T/out" "the brief's After: line" "    saying so"
+# `"forge": "none"` on main beside an origin: the put and the fire both read none, so the fire runs from the local
+# branch it pinned and never fetches origin (round 2's build review)
+git init -q -b main "$T/norepo"; git -C "$T/norepo" config user.email t@t; git -C "$T/norepo" config user.name t
+mkdir -p "$T/norepo/.claude" && echo '{"checkpoint": true, "forge": "none"}' > "$T/norepo/.claude/workflow.json"
+git -C "$T/norepo" add .claude; git -C "$T/norepo" commit -qm init
+git clone -q --bare "$T/norepo" "$T/norepo-origin.git"; git -C "$T/norepo" remote add origin "$T/norepo-origin.git"
+git -C "$T/norepo" fetch -q origin
+NO=claude/laptop/2026-10-02-solo3
+git -C "$T/norepo" checkout -q -b $NO; mkdir -p "$T/norepo/docs/handoff"; echo "# solo3 brief" > "$T/norepo/docs/handoff/2026-10-02-solo3.md"
+git -C "$T/norepo" add docs; git -C "$T/norepo" commit -qm seed; git -C "$T/norepo" checkout -q main
+"$B/dispatch" $NO --repo "$T/norepo" --at "$FUT 04:10" > "$T/out" 2>&1; check "$?" "0" "  forge none with an origin: scheduled from the local branch, pinned"
+NOP=$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.norepo.solo3.[0-9]*.plist 2>/dev/null)
+has "$NOP" "<key>DISPATCH_HOST_PIN</key><string>1</string>" "    pinned here"
+check "$(git -C "$T/norepo" ls-remote origin "refs/heads/$NO" | wc -l | tr -d ' ')" "0" "    nothing sent to origin"
+DISPATCH_LOG="$T/solo3.log" DISPATCH_LABEL=$(basename "$NOP" .plist) "$B/dispatch" $NO --repo "$T/norepo" --headless > /dev/null 2>&1
+has "$T/solo3.log" "== exit 0" "  fired: the fire reads none too and runs to the end"
+hasnt "$T/solo3.log" "FAILED" "    no fetch of origin's branch"
+check "$(git -C "$T/norepo" log -1 --format=%B "refs/build-review/$NO" 2>/dev/null | grep -c '^Build-review: dispatched$') $(git -C "$T/norepo" ls-remote origin "refs/build-review/$NO" | wc -l | tr -d ' ')" "1 0" \
+  "    local dispatch trace recorded without pushing to origin (forge none)"
 echo "the fence (dispatch-queue S7's Linux half): a confidential scope's checkout cloned here is denied to the run"
 cp "$T/claude.calls" "$T/claude.calls.keep"
 PJ="$HOME"/projects; FL="$HOME"/fence.log   # one definition each (the publish gate reads every home path)
 VK="$PJ"/vault-kb; LD="$HOME"/.claude
 mkdir -p "$VK" "$PJ"/acme-x/.git "$PJ"/vault-kb.dev "$LD"
 # an umbrella scope listed first (it hides nothing), a glob member the registry's repos lack (acme-x)
-printf '{"repos": {"vault-kb": {}, "open-kb": {}}, "scopes": {"wide": {"repos": ["*"]}, "vault": {"confidential": true, "repos": ["vault-kb", "gone-kb", "acme-*"]}}}\n' > "$T/fence-reg.json"
+printf '{"repos": {"vault-kb": {"github": "acme/vault-kb"}, "open-kb": {"github": "acme/open-kb"}}, "scopes": {"wide": {"repos": ["*"]}, "vault": {"confidential": true, "repos": ["vault-kb", "gone-kb", "acme-*"]}}}\n' > "$T/fence-reg.json"
 fence_run() {   # $1 the registry, $2 the log; the run's claude.calls fresh, its stdout and stderr in $T/fence.out
   : > "$T/claude.calls"
   "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
@@ -456,6 +580,16 @@ fence_run() {   # $1 the registry, $2 the log; the run's claude.calls fresh, its
 }
 fence_run "$T/fence-reg.json" "$FL"
 has "$T/claude.calls" "Read(/$VK/**)" "  Read of the confidential checkout denied (an absolute path rule)"
+# runs-gh-reads (D1-A of docs/runs-gh-fence-2026-11-25.md): gh's fence is the registry's slugs, not the clones
+has "$T/claude.calls" "Bash(gh *acme/vault-kb*) Bash(* gh *acme/vault-kb*) Bash(*/gh *acme/vault-kb*)" \
+  "  gh naming the confidential repository's slug denied, by the start, a space and a path…"
+has "$T/claude.calls" "Bash(gh search:*)" "  …gh search and gh api outside repos/ (they reach it by no slug)…"
+has "$T/claude.calls" "Bash(gh api graphql*)" "  …graphql among them, a wildcard (a :* rule reads the text and a space)…"
+has "$T/claude.calls" "Bash(gh status:*)" "  …and gh status (every subscribed repository's activity)…"
+has "$T/claude.calls" "Bash(*GH_REPO=*)" "  …and GH_REPO…"
+has "$T/claude.calls" "Bash(gh pr merge:*)" "  …beside run_gh's writes…"
+hasnt "$T/claude.calls" "Bash(gh:*)" "  …never every gh call"
+hasnt "$T/claude.calls" "acme/open-kb" "  an open repository's slug draws no rule"
 has "$T/claude.calls" "Edit(/$VK/**)" "  Edit too"
 for r in "Bash(*/projects/vault-kb/*)" "Bash(*/projects/vault-kb)" "Bash(*/projects/vault-kb *)"; do
   has "$T/claude.calls" "$r" "  and a Bash line naming it, with a boundary: $r"
@@ -469,20 +603,27 @@ VS=$(printf '%s' "$VK" | sed 's/[^A-Za-z0-9]/-/g')
 has "$T/claude.calls" "Read(/$LD/projects/$VS/**)" "  and each login dir's projects/<slug>/: its transcripts and auto-memory"
 hasnt "$T/claude.calls" "open-kb" "  an open repo draws no rule"
 # a run inside the confidential scope keeps its own scope's checkouts
-printf '{"repos": {"vault-kb": {}}, "scopes": {"vault": {"confidential": true, "repos": ["vault-kb", "%s"]}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/fence-own.json"
+printf '{"repos": {"vault-kb": {"github": "acme/vault-kb"}}, "scopes": {"vault": {"confidential": true, "repos": ["vault-kb", "%s"]}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/fence-own.json"
 fence_run "$T/fence-own.json" "$FL.own"
 has "$T/claude.calls" "claude " "  a run inside the scope runs…"
 hasnt "$T/claude.calls" "Read(/$VK/**)" "  …and keeps its own scope's checkout"
+hasnt "$T/claude.calls" "Bash(gh search:*)" "  …and gh's reads: no gh fence drawn…"
+hasnt "$T/claude.calls" "acme/vault-kb" "  …its own scope's slug included"
+has "$T/claude.calls" "Bash(gh pr merge:*)" "  …while the writes stay denied"
 head -c 20 "$T/fence-reg.json" > "$T/fence-torn.json"
 fence_run "$T/fence-torn.json" "$FL.torn"
 has "$T/fence.out" "== the registry does not read: every other checkout in the projects folder is denied to this run (the fence)" "  a torn registry: the run goes ahead, said so…"
 has "$T/claude.calls" "Read(/$VK/**)" "  …with every other checkout in the projects folder denied (it cannot tell which are confidential)"
 has "$T/claude.calls" "Read(/$PJ/vault-kb.dev/**)" "  …each by its own name"
+has "$T/claude.calls" "Bash(gh:*)" "  …and every gh call, main's one rule (gh_fence cannot tell)…"
+hasnt "$T/claude.calls" "Bash(* gh *)" "  …never a spelling that denies prose naming gh"
+hasnt "$T/claude.calls" "Bash(gh pr merge:*)" "  …in place of run_gh's list"
+has "$T/fence.out" "== gh: every call denied to this run (the scope registry or the core does not read)" "  …said so"
 # a fence that cannot be drawn (here an overlay marker with none of its keys: the core will not import) draws the
 # same wide deny and runs, never FAILED (the second landing review); the overlay's checkout, nested in a group
 # folder, stays open, its group's other checkouts are denied and the group itself is walked, not denied
 mkdir -p "$PJ"/grp/ov/bin "$PJ"/grp/other
-echo "$PJ/grp/ov" > "$REGATTA_CONFIG/regatta/overlay"
+echo "$PJ/grp/ov" > "$(cfg_own regatta/overlay)"
 fence_run "$T/fence-reg.json" "$FL.broken"
 # S6's gate under the same broken config has no core to judge by: a torn registry's rule, read with git alone —
 # the run above (asked from inside its own repo, no origin, no review) goes on, and whatever may be a spawn waits
@@ -492,14 +633,23 @@ CLAUDE_REPOS_JSON="$T/fence-reg.json" "$B/dispatch" $RB --repo "$T/repo" --at "$
 has "$T/err" "the spawn check could not run here (exit 1), so whether this run leaves a confidential scope cannot be told (fails closed)" "    saying so"
 has "$T/err" "the next step waits for a run to end" "    in the cap's waiting words (a fixed config fixes it)"
 (cd "$T" && CLAUDE_REPOS_JSON="$T/fence-reg.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  …an open branch asked from outside its repo: refused for now"
-rm -f "$REGATTA_CONFIG/regatta/overlay"
+rm -f "$(cfg_own regatta/overlay)"
 has "$T/fence.out" "== the fence's registry check exited 1 (a crash, or a config the core will not load): every other checkout in the projects folder is denied to this run (the fence)" "  a broken config: the wide deny, said so…"
 hasnt "$T/fence.out" "FAILED" "  …never FAILED"
 has "$T/claude.calls" "claude " "  …and the run goes ahead"
+has "$T/claude.calls" "Bash(gh:*)" "  …with every gh call denied (run_gh's core will not import)…"
+hasnt "$T/claude.calls" "Bash(gh pr merge:*)" "  …in place of run_gh's list…"
+has "$T/fence.out" "== gh: every call denied to this run (the scope registry or the core does not read)" "  …said so"
 has "$T/claude.calls" "Read(/$PJ/grp/other/**)" "  a group folder's other checkout is denied (every level of the run's path, not the top alone)"
 has "$T/claude.calls" "Bash(*/projects/grp/other/*)" "  by its path from the projects folder"
 hasnt "$T/claude.calls" "Read(/$PJ/grp/**)" "  the group folder itself is walked into, not denied"
 hasnt "$T/claude.calls" "grp/ov" "  the overlay's checkout stays open (the run's tools)"
+echo "$PJ/grp/ov" > "$(cfg_own regatta/overlay)"
+echo high > "$(cfg_own wharf-runs/start-floor)"
+fence_run "$T/fence-reg.json" "$FL.broken-floor"
+has "$FL.broken-floor" "held: below the start floor (force)" "  a configured floor with no core still fails closed"
+hasnt "$T/claude.calls" "claude " "  no run starts when that floor cannot be judged"
+rm -f "$(cfg_own regatta/overlay)" "$(cfg_own wharf-runs/start-floor)"
 rm_own "$VK" "$PJ"/acme-x "$PJ"/vault-kb.dev "$PJ"/grp; mv "$T/claude.calls.keep" "$T/claude.calls"
 
 echo "a principal tier (principal tier S5): the brief's Tier: line sets model and effort, never a silent opus/high"
@@ -515,7 +665,7 @@ for pt in architect:fable worker:opus; do
   out=$("$B/dispatch" $PB --repo "$T/repo" --on here --headless --dry-run 2>&1)
   case "$out" in *"--model $pm --effort xhigh (tier principal-$pn)"*) echo "  ok   principal-$pn: the dry run names $pm xhigh and the tier";; *) fail "principal-$pn dry run: [$out]";; esac
   "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:10" >/dev/null
-  PP=$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.prin-$pn.[0-9]*.plist 2>/dev/null | head -1)
+  PP=$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.prin-$pn.[0-9]*.plist 2>/dev/null | head -1)
   check "$([ -f "$PP" ] && grep -c '<string>--model</string>\|<string>--effort</string>' "$PP")" "0" "  its job carries no --model or --effort: the brief decides when it fires"
   git -C "$T/repo" update-ref -d "refs/heads/$PB"   # fired as the seeded case is: the branch from origin
   : > "$T/claude.calls"
@@ -524,16 +674,16 @@ for pt in architect:fable worker:opus; do
   check "$(grep -c -- '--model opus --effort high' "$T/claude.calls")" "0" "  …never at the default opus/high"
   has "$HOME"/prin-$pn.log "== tier principal-$pn: $pm xhigh" "  the log names the tier"
   : > "$T/claude.calls"
-  DISPATCH_LOG="$HOME"/prin-$pn-max.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --effort max >/dev/null 2>&1
+  DISPATCH_LOG="$HOME"/prin-$pn-max.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --model-why "test: exercise explicit model routing" --effort max >/dev/null 2>&1
   has "$T/claude.calls" "--model $pm --effort max --permission-mode auto" "  an --effort given wins for its half (max after a named miss)"
   : > "$T/claude.calls"
-  DISPATCH_LOG="$HOME"/prin-$pn-high.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --effort high > "$T/out" 2>&1
+  DISPATCH_LOG="$HOME"/prin-$pn-high.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --model-why "test: exercise explicit model routing" --effort high > "$T/out" 2>&1
   check "$(grep -c -- '--model' "$T/claude.calls")" "0" "  an --effort high given (/later, a stall's re-start): no run below the tier"
   # refused at the early read (this Mac's ref, to stderr) or at fire time (FAILED, to the log): either says why
   cat "$HOME"/prin-$pn-high.log >> "$T/out" 2>/dev/null
   has "$T/out" "tier principal-$pn runs at xhigh (max only after a named miss); --effort high is below it" "    …refused, and said"
   git --git-dir="$T/repo/.git" fetch -q "$T/origin.git" "$PB:refs/heads/$PB" 2>/dev/null || true   # the early read reads this Mac's refs (a worktree on it already has them)
-  "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:20" --model sonnet > "$T/out" 2>&1; check "$?" "2" "  --model sonnet at scheduling: refused before a job is written"
+  "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:20" --model-why "test: exercise explicit model routing" --model sonnet > "$T/out" 2>&1; check "$?" "2" "  --model sonnet at scheduling: refused before a job is written"
   has "$T/out" "tier principal-$pn runs on $pm; --model sonnet would run it elsewhere" "    …and said"
   WEEKLY_RUN=sextant "$B/dispatch" $PB --repo "$T/repo" --at reset --if-room --dry-run > "$T/out" 2>&1; check "$?" "2" "  WEEKLY_RUN: a principal brief is refused, never raised to its tier"
 done
@@ -551,7 +701,7 @@ GIT_INDEX_FILE="$T/prin.idx" git -C "$T/repo" update-index --add --cacheinfo "10
 ptree=$(GIT_INDEX_FILE="$T/prin.idx" git -C "$T/repo" write-tree); rm -f "$T/prin.idx"
 git -C "$T/repo" update-ref "refs/heads/$PB" "$(git -C "$T/repo" commit-tree "$ptree" -p main -m older)"
 "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:30" >/dev/null
-PP=$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.prin-stale.[0-9]*.plist 2>/dev/null | head -1)
+PP=$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.prin-stale.[0-9]*.plist 2>/dev/null | head -1)
 git -C "$T/repo" update-ref -d "refs/heads/$PB"   # fired as the seeded case is: the branch from origin, whose brief says sr-worker
 : > "$T/claude.calls"
 DISPATCH_LOG="$HOME"/prin-stale.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless >/dev/null 2>&1
@@ -576,8 +726,12 @@ grep -q "^CLAUDE_UNATTENDED=dispatch$" "$T/env.calls"; check "$?" "0" "  and so 
 grep -q "^CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1$" "$T/env.calls"; check "$?" "0" "    the switch included"
 
 echo "session-asks R1: the skipper travels from the scheduling session to the run"
+fi
+# a typed session's road to being the run's skipper is --skipper since typed-send (the send road, or the fallback's
+# stderr line and DISPATCH_SKIPPER_TYPED, otherwise: test_typed_send.sh); these cases are that road's
 mkdir -p "$HOME/.claude" "$HOME/.acct-c"; RH=$(cd "$HOME" && pwd -P)
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" STUB_WHICH=acct-a DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+if part_on 1; then
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" STUB_WHICH=acct-a DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null
 has "$(pl)" "<key>DISPATCH_MANAGER</key><string>mgr-x</string>" "a watched session that schedules a run is its skipper"
 has "$(pl)" "<key>DISPATCH_MANAGER_ACCOUNT</key><string>$RH/.claude</string>" "  with its login as the config dir's real path (finding 6: one vocabulary)"
 has "$(pl)" "<key>DISPATCH_MANAGER_HOST</key><string>laptop</string>" "  and the Mac it runs on (finding 4: no record there = ended)"
@@ -608,7 +762,7 @@ penv() { python3 -c '
 import plistlib, sys
 e = plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]
 print(" ".join("%s=%s" % kv for kv in sorted(e.items()) if kv[0].startswith(("DISPATCH_SKIPPER", "DISPATCH_MANAGER", "DISPATCH_SHIP", "DISPATCH_PLAN"))))' "$1"; }
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-new DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>"$T/page.err"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-new DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null 2>"$T/page.err"
 check "$(cat "$T/helm.calls")" "page sk-new SESSION=sk-new" "a typed skipper with no page: dispatch asks helm page for its ship's"
 has "$(pl)" "<key>DISPATCH_PLAN_SPACE</key><string>sp-new</string>" "  and the run carries the space, the Talk address"
 check "$(cat "$T/page.err")" "" "  said nothing more"
@@ -628,7 +782,7 @@ check "$(wc -l < "$T/helm.calls" | tr -d ' ')" "0" "  nor does a dry run"
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-past DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "2020-01-01 04:10" >/dev/null 2>&1; rc=$?
 check "$rc $(wc -l < "$T/helm.calls" | tr -d ' ')" "2 0" "  nor a dispatch refused (a past --at): the page goes after every refusal (the landing review)"
 touch "$T/helm.refuse"; rm -f "$(pl)"
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-ref DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>"$T/page.err"; rc=$?
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-ref DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null 2>"$T/page.err"; rc=$?
 check "$rc $(cat "$T/helm.calls")" "0 page sk-ref SESSION=sk-ref" "helm's publish budget refuses: dispatch still schedules the run"
 has "$(pl)" "<key>DISPATCH_SKIPPER</key><string>sk-ref</string>" "  under its skipper"
 grep -q DISPATCH_PLAN_SPACE "$(pl)"; check "$?" "1" "  with no space"
@@ -662,41 +816,92 @@ has "$T/claude.calls" "bin/ask apply" "  the prompt applies a pending answer fir
 has "$T/claude.calls" "bin/ask relay <doc> <Dn>" "the prompt carries the three steps instead of an ask"
 has "$T/claude.calls" "bin/helm report --task demo" "  and the ship's reports (the stand-in helm)"
 has "$T/claude.calls" "bin/keel step <doc> <S> done --branch" "  and a brief's Steps: are marked done by the run (entry S7, the done prompt)"
+# keel-requirements S7 (D2-B, R13, R15): the two sentences beside `keel step … done`, identical to run-vendor's
+cut_rule=$(python3 -c 'import importlib.machinery, importlib.util, os, sys; sys.path.insert(0, sys.argv[1]); l = importlib.machinery.SourceFileLoader("rv_cut", os.path.join(sys.argv[1], "run-vendor")); s = importlib.util.spec_from_loader("rv_cut", l); m = importlib.util.module_from_spec(s); l.exec_module(m); print(m.BUILDER_CUT_RULE)' "$B")
+has "$T/claude.calls" "refuse a branch whose brief names an open step. $cut_rule" \
+  "  and the builder's cut rule sits right beside keel step … done, identical to run-vendor's (keel-requirements S7)"
+check "$(printf '%s' "$cut_rule" | tr -cd '.' | wc -c | tr -d ' ')" "2" "    strictly two sentences"
+for w in "the lower priority gives way in a conflict and two of the same priority become a D-item" \
+  "you may drop a \`could\`, and a \`should\` only where it breaks a \`must\` or the step's size window, never a \`must\`, which leaves the step open and parks it on a D-item." \
+  "Write each cut with its reason as a \`- not met: R<n> — why\` sub-bullet under the step, never in its status note, which \`keel step\` rewrites whole."; do
+  has "$T/claude.calls" "$w" "    $w"
+done
 has "$T/claude.calls" "AskUserQuestion" "AskUserQuestion is on the denied list (R2's belt)"
 # build-review (the owner, 2026-10-30): the build reviews, fixes and checks itself before it ends
 has "$T/claude.calls" "bin/check $T/repo/.claude/worktrees/demo --ci --out <dir>" "  the shared build prompt checks through its own held PR CI"
-has "$T/claude.calls" "(d) run the check through \`$B/check $T/repo/.claude/worktrees/demo --ci --out <dir>\`" "  the review loop checks through CI before recording green or red"
+has "$T/claude.calls" "(d) run the check through \`$B/check $T/repo/.claude/worktrees/demo --ci --ci-no-merge --out <dir>\`" "  the review loop checks through CI before recording green or red"
+has "$T/claude.calls" "and resolve every conflict, committing the merge, so preparation's rebase meets none" "  the build merges main and settles its conflicts before preparing (round 2's build review, item 1)"
+has "$T/claude.calls" "A rebase that needs resolution (main moved since the merge) is settled the same way, once" "  and a rebase conflict at preparation is merged and settled once, never a hold"
 has "$T/claude.calls" "review your own build until it is clean" "build-review: the prompt holds the review loop by default"
 has "$T/claude.calls" "bin/review-gate plan" "  the reviewers /finish step 1 runs, through wharf's review-gate"
-has "$T/claude.calls" "refs/remotes/origin/main\`, then \`git -C $T/repo/.claude/worktrees/demo merge --no-edit --no-ff origin/main" "  (a) main merged in first"
-has "$T/claude.calls" "a merge, never a rebase" "    never a rebase: the branch is on origin and the push never forces"
+has "$T/claude.calls" "finish the wrap-up before the last whole review" "  (a) wrap-up precedes the reviewed tip"
+has "$T/claude.calls" "rebases onto current origin/main" "    preparation rebases before the review"
 has "$T/claude.calls" "bin/build-review round $T/repo/.claude/worktrees/demo --verdicts" "  (e) each round recorded by the module's build-review, its count from the verifier's file"
 has "$T/claude.calls" "spawn one fresh reviewer-high with model opus (none of this round's reviewers, never yourself)" "  (c) the round's S1, S2 and WRONG items verified by a fresh reviewer before any fix (verified-rounds)"
-has "$T/claude.calls" "the brief $T/repo/.claude/worktrees/demo/docs/handoff/" "  the verifier reads the brief, so what it asks for is never a defect (verified-rounds landing review)"
+has "$T/claude.calls" "the saved brief at <git dir>/claude/landing-brief.md" "  the verifier reads the saved intent after curation removes the brief"
 has "$T/claude.calls" "a refuted item included (never a cleared list)" "  every item gets a block, so an all-refuted report still records"
 has "$T/claude.calls" "[S1|S2|S3] <claim>\` keeping the item's severity as given" "  an S3 keeps its tag, so build-review leaves it out of the count"
 has "$T/claude.calls" "an S? item, a merge that could not read severity, goes as S2" "  a failed merge's S? items are verified, not skipped"
 has "$T/claude.calls" "only while the round before confirmed a real finding or its check was red" "  a further round only on a confirmed finding or a red check"
-has "$T/claude.calls" "at most 3 rounds (" "  the round cap's words: build-review cap's default (TODO.md [second-review]'s D2-B)"
+has "$T/claude.calls" "at most the diff's cap from" "  the loop reads its cap from the completed diff"
+has "$T/claude.calls" "cap $T/repo/.claude/worktrees/demo" "  the cap is asked with the worktree, including gated small diffs"
+has "$T/claude.calls" "small lane names one reviewer" "  only the small lane's named reviewer is spawned"
+has "$T/claude.calls" "computed from the completed diff, never the seed" "  a docs seed cannot opt a code build out"
+has "$T/claude.calls" "docs lane runs no build loop" "  docs-only work runs the check with no round record"
 has "$T/claude.calls" "bin/build-review end $T/repo/.claude/worktrees/demo --outcome clean" "  (f) the record ended clean"
+has "$T/claude.calls" "bin/build-review prepare $T/repo/.claude/worktrees/demo --base origin/main --message-file" "  the completed build is curated and rebased before review"
+has "$T/claude.calls" "records its versioned coverage object" "  the end records coverage for the next landing road"
+has "$T/claude.calls" "Do no further code wrap-up or curation after this end" "  the covered tip stays final"
+has "$T/claude.calls" "bin/build-review prepare*)" "  only a build gets the preparation allow rule"
 has "$T/claude.calls" "never a new dispatch" "  every round in this session"
 has "$T/claude.calls" "plan --phase build --base origin/main\` in the worktree" "  reviewed against origin/main, which (a) merged in, not a local main that may be behind"
 has "$T/claude.calls" "merge --phase build --base origin/main --reviewer" "    the merge too, its log line marked a build round's (TODO.md [second-review])"
 has "$T/claude.calls" "changes no code or config (prose only)" "  a prose-only diff skips the reviewers, as /finish step 1 does"
 has "$T/claude.calls" "--found 0\` in place of --verdicts when the merged list held no S1, S2, S? or WRONG item" "  found counts the verified findings only, so a round of S3s ends the loop"
 has "$T/claude.calls" "never the hand-over line, whatever your mode says below" "  a capped or held loop ends on WAITING, so no launch starts on unfixed findings"
-has "$T/claude.calls" "fetch origin +refs/heads/main:refs/remotes/origin/main" "  (a) fetches origin's main by its refspec, as after_merge does"
+has "$T/claude.calls" "with an exact lease after proving the remote tip is in the raw backup" "  preparation preserves remote work before publishing the rewrite"
 has "$T/claude.calls" "leave the brief's steps open" "  a stopped loop leaves its steps open"
-has "$T/claude.calls" "once it ended clean) — " "  and the Steps: sentence waits for a clean loop"
+has "$T/claude.calls" "once it ended clean or land-split) — " "  and the Steps: sentence waits for a clean or land-split loop"
 has "$T/claude.calls" "--outcome held --why 'D<n> open'" "  a decision left open ends the record held, and goes the D-item road"
 has "$T/claude.calls" "schedules no next step" "  a stopped loop schedules no next step"
-has "$T/claude.calls" "first, once, (a) merge" "  (a) once at the start; each round repeats (b) to (e)"
-has "$T/claude.calls" "repeat (b) to (e) only while" "    and never re-merges a moving main"
-has "$T/claude.calls" "never in a repo whose .claude/workflow.json has in_place" "  the prose-only skip keeps /finish's in_place exception"
+has "$T/claude.calls" "bin/build-review park $T/repo/.claude/worktrees/demo\` with a Bash timeout of 600000 and end on the last line it prints" "  a cap end hands on its park, and ends on its line (build-cap-park)"
+has "$T/claude.calls" "bin/build-review park*)" "    park has an allow rule for a build"
+has "$T/claude.calls" "should park exit non-zero, end instead on the WAITING line" "    and a park that refused ends on WAITING, never idle"
+has "$T/claude.calls" "cap-action\`'s fix-and-land, which is a landing's own: findings fixed at or after the cap" "    a build's fixed cap still parks, never left for a person's /finish (tidy S3's run, D1's answer)"
+has "$T/claude.calls" "bin/build-review parked $T/repo/.claude/worktrees/demo\` next, before the merge" "    a resumed run reads the Cap park answer first (build-cap-park's third run)"
+has "$T/claude.calls" "stop here: change nothing and end on the line it prints" "    and an answer C changes nothing"
+has "$T/claude.calls" "Before each later whole round, commit its fixes and wrap-up, run prepare again" "  wrap-up and preparation precede the last whole review"
+has "$T/claude.calls" "repeat (b) to (e) only while" "    and keeps the existing repeat and cap rules"
+has "$T/claude.calls" "wharf/libexec/pr route\` says vault);" "  the prose-only skip keeps /finish's vault exception, judged by wharf's pr route by its path (evolve-in-place-followups)"
+has "$T/claude.calls" "wharf/libexec/pr route)" "  …which an allow rule names, its route verb alone (AGENTS.md: a path a prompt hands a run is one an allow rule names)"
 has "$T/claude.calls" "bin/build-review round*)" "  build-review's verbs have allow rules, by the path the prompt names (AGENTS.md Traps)"
 has "$T/claude.calls" "bin/review-gate merge*)" "    and review-gate's plan and merge"
-check "$(grep -c '\[ "\$start" = 0 \] && tools+=("Bash(\$p_review round\*)" "Bash(\$p_review end\*)")' "$B/dispatch")" "1" \
-  "  round and end for a build only: a --start run (the finish) may not write the record covers trusts (the landing review)"
+has "$T/claude.calls" "exits 5 (an armed divergence rule" "  rabbit-holes S2: a round's exit 5 is the Redesign? road"
+has "$T/claude.calls" "never repeat that round and fix nothing more" "    never a repeated round"
+has "$T/claude.calls" "bin/build-review redesign " "    the item written from the evidence by build-review redesign"
+has "$T/claude.calls" "--outcome diverging --why 'D<n> redesign'" "    the record ended diverging, naming the item"
+has "$T/claude.calls" "bin/build-review answer " "    a woken run acts on the answer through build-review answer"
+has "$T/claude.calls" "bin/build-review hit /" "    and finds the question by the round ref's hit, a landing's included, never by the build's record alone (S2's review, round 4)"
+has "$T/claude.calls" "bin/build-review hit*)" "    hit has an allow rule for a build"
+has "$T/claude.calls" "exit 4, the hit stands with no item written" "    answer's exit 4 (a run that died before redesign) writes the item and relays it, never a WAITING line on no item (round 5)"
+has "$T/claude.calls" "exit 6, the hit is on the split road with no split written" "    answer's exit 6 (a run that died before split) splits and lands, never a Redesign? item (the landing review)"
+for w in "continue: the loop goes on" "land as is: mark the brief's steps done and end on the hand-over line" "split and redo: write the redesign's brief"; do
+  has "$T/claude.calls" "$w" "      $w"; done
+has "$T/claude.calls" "bin/build-review redesign*)" "    redesign, answer and continue have allow rules for a build"
+check "$(grep -c '\[ "\$start" = 0 \] && tools+=("Bash(\$p_review redesign\*)"' "$B/dispatch")" "1" "    for a build only, never a --start run"
+has "$T/claude.calls" "exits 6 (a second trip, or a loop after the first that did not fall: land and split)" "  rabbit-holes S8: a round's exit 6 is D11-B's land and split"
+has "$T/claude.calls" "bin/build-review split $T/repo/.claude/worktrees/demo\` (it writes the round's open findings" "    the split written by build-review split"
+has "$T/claude.calls" "--outcome land-split\`, mark the brief's steps done and end on the hand-over line" "    then the land-split end and the hand-over"
+has "$T/claude.calls" "should split refuse, take the exit-5 road above instead" "    a refused split is the owner's Redesign?"
+has "$T/claude.calls" "the round says so and exits 0, one more cap" "    an armed first trip continues by itself"
+has "$T/claude.calls" "bin/build-review split*)" "    split has an allow rule for a build"
+check "$(grep -c '\[ "\$start" = 0 \] && tools+=("Bash(\$p_review split\*)"' "$B/dispatch")" "1" "    for a build only, never a --start run"
+has "$T/claude.calls" "bin/build-review narrow*)" "    and build-review's narrow read, which the prompt names at the cap (review-narrow-round)"
+has "$T/claude.calls" "bin/build-review cap*)" "    and build-review's cap read, which the prompt names before each round (framework overhead S6)"
+has "$T/claude.calls" "bin/build-review narrow $T/repo/.claude/worktrees/demo\` and do what it prints" "  at the cap, one narrow round over the fix where build-review grants it (review-narrow-round)"
+has "$T/claude.calls" "nothing real ends the loop clean as (f), anything real is the cap below (no second narrow round)" "    clean lands, a finding keeps the cap"
+check "$(grep -c '\[ "\$start" = 0 \] && tools+=("Bash(\$p_review round\*)" "Bash(\$p_review end\*)" "Bash(\$p_review park\*)")' "$B/dispatch")" "1" \
+  "  round, end and park for a build only: a --start run (the finish) may not write the record covers trusts (the landing review), nor park a build"
 has "$T/claude.calls" "only after (f)" "  a next step's brief is written after the loop, so dispatch --next does not refuse it"
 check "$(grep -c 'python3 "$p_review" gate "$wt" --session "$sid"' "$B/dispatch")" "1" "  yolo_launch asks build-review gate before a launch (a stopped loop never lands; its cases: test_build_review.sh)"
 check "$(python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); print(d.get("manager"), d.get("plan"), d.get("plan_space"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "mgr-x mgr-x sp-1" "the run's record names its skipper, plan and page"
@@ -704,6 +909,7 @@ check "$(python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); print(d.g
 # which tool() finds and the overlay's allow rules name since B14a — never the overlay's shims, as it
 # did until then. The overlay is a stand-in a config dir of the case's own marks, so the case runs on
 # every Mac and in CI alike, never against whichever overlay the login has (suites-host, 2026-10-20)
+fi
 OVL="$(cd "$T" && pwd -P)/overlay"; mkdir -p "$OVL/bin"   # resolved, as dispatch resolves a checkout that is no git repo
 # a config dir that marks the stand-in overlay: the suite's own, plus the marker and the five keys
 # the core then wants (B2b's OVERLAY_KEYS), so the core loads as beside a real overlay (B14b: the
@@ -712,6 +918,7 @@ ovl_cfg() { rm -rf "$T/config-ovl"; cp -R "$T/config" "$T/config-ovl"; echo "$OV
   for k in guarded orca-deny; do [ -e "$T/config-ovl/regatta/$k" ] || : > "$T/config-ovl/regatta/$k"; done
   [ -e "$T/config-ovl/regatta/log-dir" ] || echo "$HOME/.local/state/regatta" > "$T/config-ovl/regatta/log-dir"
   [ -e "$T/config-ovl/regatta/projects" ] || echo "$HOME/projects" > "$T/config-ovl/regatta/projects"; }
+if part_on 1; then
 for t in ask plan; do printf '#!/bin/sh\n' > "$OVL/bin/$t"; chmod +x "$OVL/bin/$t"; done
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; PL2=$(basename "$(pl)" .plist); : > "$T/claude.calls"
 # the same environment as the run above: later cases read the newest run record
@@ -737,7 +944,7 @@ grep -q "helm report" "$T/claude.calls"; check "$?" "1" "  nor a helm report"
 has "$T/claude.calls" "end on the WAITING line naming it" "  a decision it cannot make ends it on WAITING"
 has "$T/claude.calls" "step <doc> <S> done --branch" "  the Steps: line stays"
 has "$T/claude.calls" "bin/check $T/repo/.claude/worktrees/demo --ci --out <dir>" "  the shared build prompt checks through its own held PR CI"
-has "$T/claude.calls" "(d) run the check through \`$B/check $T/repo/.claude/worktrees/demo --ci --out <dir>\`" "  the review loop checks through CI before recording green or red"
+has "$T/claude.calls" "(d) run the check through \`$B/check $T/repo/.claude/worktrees/demo --ci --ci-no-merge --out <dir>\`" "  the review loop checks through CI before recording green or red"
 has "$T/claude.calls" "review your own build until it is clean" "  and so does the review loop (no helm needed)"
 
 echo "build-review: a brief's Review: finish only line opts its run out of the loop"
@@ -749,21 +956,49 @@ git -C "$T/repo" checkout -q main
 git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$BRD:refs/heads/$BRD" >/dev/null 2>&1
 git -C "$T/repo" branch -q -D $BRD
 "$B/dispatch" $BRD --repo "$T/repo" --at "$FUT 04:10" >/dev/null
-PLD=$(basename "$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.docrun.[0-9]*.plist | head -1)" .plist)
+PLD=$(basename "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.docrun.[0-9]*.plist | head -1)" .plist)
 : > "$T/claude.calls"
 DISPATCH_LOG="$T/docrun.log" DISPATCH_LABEL=$PLD "$B/dispatch" $BRD --repo "$T/repo" --headless >/dev/null 2>&1
 has "$T/docrun.log" "== exit 0" "  it ran"
+check "$(git --git-dir="$T/origin.git" log -1 --format=%B "refs/build-review/$BRD" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" \
+  "  dispatch trace pushed to origin for finish-only build (D2-A)"
 hasnt "$T/claude.calls" "review your own build until it is clean" "  no review loop in its prompt"
 hasnt "$T/claude.calls" "bin/build-review round /" "  and no record asked (the allow rules stay: harmless)"
 has "$T/claude.calls" "opts out of the build's own review loop" "  the prompt says it opted out, and leaves the review to /finish"
+has "$T/claude.calls" "bin/build-review hit /" "  and still acts on a Redesign? answer its landing's loop asked: hit first (S2's review, the D9 run's round 3)"
+has "$T/claude.calls" "bin/build-review answer " "    then answer, so a finish-only branch's gate is not held for good"
 
 echo "build-review: no review-gate installed (wharf's peer lookup finds none): no loop, said once"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; PLG=$(basename "$(pl)" .plist)
 : > "$T/claude.calls"
 DISPATCH_GATE= DISPATCH_LOG="$T/nogate.log" DISPATCH_LABEL=$PLG "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 has "$T/nogate.log" "== exit 0" "  it ran"
+check "$(git --git-dir="$T/origin.git" log -1 --format=%B "refs/build-review/$BR" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" \
+  "  dispatch trace pushed to origin when review-gate is absent (D2-A)"
 hasnt "$T/claude.calls" "review your own build until it is clean" "  no review loop in its prompt"
 has "$T/claude.calls" "review-gate is not installed here" "  the prompt says why, and leaves the review to /finish"
+BR_FAIL=claude/laptop/2026-10-02-disptracefail
+git -C "$T/repo" checkout -q -b $BR_FAIL main
+mkdir -p "$T/repo/docs/handoff"; printf '# fail trace\n' > "$T/repo/docs/handoff/2026-10-02-disptracefail.md"
+git -C "$T/repo" add docs/handoff/2026-10-02-disptracefail.md; git -C "$T/repo" commit -qm seed-fail
+git -C "$T/repo" checkout -q main
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$BR_FAIL:refs/heads/$BR_FAIL" >/dev/null 2>&1
+git -C "$T/repo" branch -q -D $BR_FAIL
+"$B/dispatch" $BR_FAIL --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+PLF=$(basename "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.disptracefail.[0-9]*.plist | head -1)" .plist)
+cat > "$T/origin.git/hooks/pre-receive" <<'PRHOOK'
+#!/bin/sh
+while read -r _ _ ref; do
+  case "$ref" in refs/build-review/*) echo "rejected build-review ref" >&2; exit 1 ;; esac
+done
+PRHOOK
+chmod +x "$T/origin.git/hooks/pre-receive"
+: > "$T/claude.calls"
+DISPATCH_LOG="$T/disptracefail.log" DISPATCH_LABEL=$PLF "$B/dispatch" $BR_FAIL --repo "$T/repo" --headless >/dev/null 2>&1
+check "$? $([ -s "$T/claude.calls" ] && echo ran || echo stopped)" "1 stopped" \
+  "  refusing to fire when pushing the dispatch trace to origin fails"
+has "$T/disptracefail.log" "could not record dispatch trace on $BR_FAIL" "    naming the dispatch trace refusal"
+rm -f "$T/origin.git/hooks/pre-receive"
 
 echo "a plan with no skipper (wharf's tick seeds a block from launchd): the run still reports to it"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
@@ -786,8 +1021,8 @@ check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("b
 
 echo "--origin: the confidential scope a seed came out of (confidential-reach S5), carried and recorded"
 # a reviewed seed ($RB, the fixture's): S6 refuses an --origin run whose seed carries no review (below)
-plr() { ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.spawn.[0-9]*.plist 2>/dev/null; }
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.demo.[0-9]*.plist "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
+plr() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist 2>/dev/null; }
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.[0-9]*.plist "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --origin node >/dev/null; P=$(plr); PL=$(basename "$P" .plist)
 has "$P" "<string>--origin</string><string>$NM</string>" "it travels to the scheduled job, as its marker"
 hasnt "$P" "<string>node</string>" "  the plist carries no scope's name"
@@ -797,13 +1032,39 @@ check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("o
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
 DISPATCH_LOG="$T/no-origin.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("origin", "none"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "none" "  a run without it records none"
+
+echo "the put (overhead-roi S1, R19): the one-shot's plist carries it, the fired run's record keeps it"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+PUT=$(sed -n 's/.*<key>DISPATCH_PUT_AT<\/key><string>\([0-9]*\)<\/string>.*/\1/p' "$P")
+NOW=$(date +%s)
+check "$([ -n "$PUT" ] && [ "$PUT" -gt "$NOW" ] && echo yes)" "yes" \
+  "the no-queue road: the one-shot's plist carries DISPATCH_PUT_AT"
+check "$(python3 -c 'import sys, time; print(time.strftime("%Y%m%d%H%M", time.localtime(int(sys.argv[1]))))' "$PUT")" "${PL##*.}" \
+  "  a scheduled one's put is its fire, the minute its label names (the queue road's fire-time enqueue puts it then too)"
+recf() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); v = d.get(sys.argv[2], "none"); print(v, type(v).__name__)' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)" "$1"; }
+DISPATCH_PUT_AT=$PUT DISPATCH_LOG="$T/put.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/put.log" "== exit 0" "  the fired run ran"
+check "$(recf put_at)" "$PUT int" "  its record keeps it as put_at, a number"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+DISPATCH_PUT_AT=1700000000 DISPATCH_LOG="$T/put-claim.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(recf put_at)" "1700000000 int" "  the queue road's word (a claimed entry's put_at, its job's DISPATCH_PUT_AT) is the record's too"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+DISPATCH_PUT_AT=soon DISPATCH_LOG="$T/put-bad.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(recf put_at)" "none str" "  a put that is no epoch: none recorded"
+
+echo "the run's why (the issue loop's S6, R16): its reason in the record, from the brief as it fires (bin/runwhy.py)"
+recwhy() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])).get("why"), sort_keys=True))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)"; }
+check "$(recwhy)" '{"by": "dispatch", "kind": "none", "ref": "demo"}' "a brief with no Issue:, Steps: or Task: line: none, the topic, a first start's"
+"$B/dispatch" $BR --repo "$T/repo" --why-by handed > /dev/null 2> "$T/err"; check "$?" "2" "--why-by without --start: refused"
+has "$T/err" "--why-by goes with --start" "  saying so"
+"$B/dispatch" --start "p" "$T/repo/.claude/worktrees/demo" "finish · demo" --why-by 'Handed!' > /dev/null 2> "$T/err"; check "$?" "2" "--why-by that is no lower-case word: refused"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin 'a b;c' > /dev/null 2> "$T/err"; check "$?" "2" "an --origin that is no scope's name: refused"
 has "$T/err" "--origin takes a scope's name" "  saying so"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin node --origin pub > /dev/null 2> "$T/err"; check "$?" "2" "--origin given twice: refused (a gated flag)"
 has "$T/err" "--origin given twice" "  saying so"
 # the seed commit's marker (S5's landing review): read back by this host's registry, never pushed as a name
 printf '{"repos": {"k": {}, "o": {}}, "scopes": {"node": {"repos": ["k"], "confidential": true}, "pub": {"repos": ["o"]}}}\n' > "$T/origin-repos.json"
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --origin "$NM" >/dev/null; P=$(plr); PL=$(basename "$P" .plist)
 has "$P" "<string>--origin</string><string>$NM</string>" "a marker travels to the scheduled job as given"
 hasnt "$P" "<string>node</string>" "  the plist carries no name it was not given"
@@ -812,7 +1073,9 @@ check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d
   "  the fired run's record: the scope this host's registry reads it as, and the marker"
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin "$PM" > /dev/null 2> "$T/err"; check "$?" "2" "an open scope's marker: refused"
 has "$T/err" "names no confidential scope in this host's registry" "  saying so"
+fi
 printf '{"repos": {"x": ' > "$T/origin-torn.json"
+if part_on 1; then
 CLAUDE_REPOS_JSON="$T/origin-torn.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin "$NM" > /dev/null 2> "$T/err"; check "$?" "2" "a marker with a torn registry: refused (fails closed)"
 has "$T/err" "the registry cannot be read here" "  saying why"
 has "$T/err" "the next step waits for a run to end" "  for now, in the cap's waiting words: a wait fixes a torn registry (the sixth review)"
@@ -824,8 +1087,9 @@ WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --if-room --ori
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin pub > /dev/null 2> "$T/err"; check "$?" "2" "an open scope's name: refused"
 has "$T/err" "names no confidential scope in this host's registry" "  saying so"
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --origin nosuch > /dev/null 2> "$T/err"; check "$?" "2" "an unknown name: refused"
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --origin "$NM" >/dev/null; P=$(plr); PL=$(basename "$P" .plist)
+RPUT=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["DISPATCH_PUT_AT"])' "$P")
 CLAUDE_REPOS_JSON="$T/origin-torn.json" DISPATCH_LOG="$T/origin-fired.log" DISPATCH_LABEL=$PL "$B/dispatch" $RB --repo "$T/repo" --headless --origin "$NM" > /dev/null 2>&1; check "$?" "2" "a fired job whose marker no longer reads: refused"
 check "$([ -e "$P" ] && echo left || echo gone)" "gone" "  and its own plist removed"
 # held for the fire path, where the queue would take it back (S6's third landing review, item 4); no queue
@@ -835,6 +1099,8 @@ NP=$(plr); NPL=$(basename "$NP" .plist)
 check "$(plr | wc -l | tr -d ' '):$([ "$NPL" != "$PL" ] && echo new)" "1:new" "  re-armed under a new label, minutes on"
 check "$(python3 -c 'import plistlib, sys; a = plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"]; print(a[a.index("--origin") + 1])' "$NP")" "$NM" "  its flags kept"
 check "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["DISPATCH_SPAWN_HELD"])' "$NP")" "1" "  counted: handed back once"
+check "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["DISPATCH_PUT_AT"])' "$NP")" "$RPUT" \
+  "  its put is its first one's, never the new fire (overhead-roi S3: trim's wall starts at the request)"
 has "$T/origin-fired.log" "rescheduled $NPL" "  saying so, judged again then"
 check "$(grep -c '^FAILED' "$T/origin-fired.log")" "0" "  and no FAILED, which helm would start again"
 CLAUDE_REPOS_JSON="$T/origin-torn.json" DISPATCH_LOG="$T/origin-fired2.log" DISPATCH_LABEL=$NPL DISPATCH_SPAWN_HELD=6 "$B/dispatch" $RB --repo "$T/repo" --headless --origin "$NM" > /dev/null 2>&1
@@ -851,13 +1117,37 @@ PATH="$T/gnudate:$PATH" CLAUDE_REPOS_JSON="$T/origin-torn.json" DISPATCH_LOG="$T
 NP=$(plr); NPL=$(basename "$NP" .plist)
 check "$(printf '%s' "$NPL" | grep -cE '\.[0-9]{12}$')" "1" "sixth review: under GNU date the re-armed label still ends in its time (dateat)"
 check "$(grep -cE "rescheduled $NPL for [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:" "$T/origin-fired3.log")" "1" "  and the log says when"
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
+echo "the real-launcher guard (launchd-home-guard): dispatch's two bootstraps refuse a temp HOME's plist"
+# a recording `launchctl` first on PATH and DISPATCH_LAUNCHCTL=launchctl: the bare word is judged real (jobguard.py), so
+# each road refuses before its bootstrap and nothing reaches launchd; the cases above are the stub word's road
+fi
+RH=$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)'); LAH="$HOME"/.local/state/wharf-runs/jobs
+mkdir -p "$T/reallc"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexit 0\n' "$T/reallc.calls" > "$T/reallc/launchctl"; chmod +x "$T/reallc/launchctl"
+if part_on 1; then
+: > "$T/reallc.calls"
+PATH="$T/reallc:$PATH" DISPATCH_LAUNCHCTL=launchctl CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --origin "$NM" > /dev/null 2> "$T/err"
+check "$?:$(plr | wc -l | tr -d ' ')" "1:0" "a host-local one-shot with the real launchctl: refused, exit 1, no plist written"
+has "$T/err" "dispatch: refused: launchctl bootstrap of $LAH/org.example.claude.dispatch.repo.spawn." "  one line naming the plist…"
+has "$T/err" "not under $RH/Library/LaunchAgents" "  …and the real home"
+check "$(grep -c bootstrap "$T/reallc.calls")" 0 "  no bootstrap run"
+CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --origin "$NM" >/dev/null; P=$(plr); PL=$(basename "$P" .plist)
+: > "$T/reallc.calls"
+PATH="$T/reallc:$PATH" DISPATCH_LAUNCHCTL=launchctl CLAUDE_REPOS_JSON="$T/origin-torn.json" DISPATCH_LOG="$T/origin-fired4.log" DISPATCH_LABEL=$PL "$B/dispatch" $RB --repo "$T/repo" --headless --origin "$NM" > /dev/null 2>&1
+check "$(plr | wc -l | tr -d ' ')" "0" "the fired one-shot's re-arm with the real launchctl: refused, its new plist removed"
+has "$T/origin-fired4.log" "dispatch: refused: launchctl bootstrap of $LAH/org.example.claude.dispatch.repo.spawn." "  one line naming the plist and the real home…"
+hasnt "$T/origin-fired4.log" "rescheduled" "  …never said rescheduled"
+check "$(grep -c bootstrap "$T/reallc.calls")" 0 "  no bootstrap run"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.spawn.[0-9]*.plist
 
 echo "confidential-reach S6: dispatch refuses the unreviewed, and starts a reviewed spawn unconfined (outward D5 is A)"
 # the projects folder as the core reads it under this suite's HOME (common.PROJECTS): scope node's checkout
+fi
 PJ=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.PROJECTS)' "$B/../lib")
+if part_on 1; then
 git init -q "$PJ/k"   # a caller there is inside the node
-S6LA="$HOME"/Library/LaunchAgents
+S6LA="$HOME"/.local/state/wharf-runs/jobs
 s6clear() { rm_own "$S6LA"/org.example.claude.dispatch.repo.demo.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.spawn.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.stale.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.leak.[0-9]*.plist; }
 s6none() { ls "$S6LA"/org.example.claude.dispatch.repo.demo.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.spawn.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.stale.[0-9]*.plist "$S6LA"/org.example.claude.dispatch.repo.leak.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' '; }
 s6words() { check "$(grep -ciE 'the next step waits for|nothing to do|weekly reset' "$1")" "0" "  in its own words, never the cap's waiting words (CAP_RE, ASK_EXEMPT_RE)"; }
@@ -932,7 +1222,7 @@ has "$T/err" "cannot be told (fails closed)" "  saying why"
 # the fired spawn's own worktree, made above: as git lists it
 WTS=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree //p' | grep '/spawn$' | head -1)
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "a --start on a reviewed spawn's worktree: judged and let through"
-hasnt "$T/out" "--settings" "  and started with no inward --settings"
+check "$(grep -o -- '--settings [^ ]*' "$T/out" | tr '\n' ' ')" '--settings \{\"remoteControlAtStartup\":false\} ' "  and started with no inward --settings: its one is the Remote Control switch-off"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-stale" "finish · stale" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  a --start from inside the node on an unvouched tree: refused"
 echo "confidential-reach S6's landing review: whose brief needs the review, whose scope the caller is in"
 s6pl() { ls "$S6LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null; }
@@ -986,6 +1276,13 @@ has "$T/err" "its sha256 differs" "  saying the review vouches for other text"
 has "$T/err" "a --note from inside a confidential scope" "  saying why"
 (cd "$T/repo" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --note "open" > /dev/null 2> "$T/err"); check "$?" "0" "  from an open caller: scheduled"
 s6clear
+# pin-why: a --pin PEER's --why from inside the node would ride the ssh line unreviewed; the pin stands (the harness
+# adapter's --on is a --pin) and the peer records a fixed reason instead. This fixture's repo is outside the projects
+# folder, so the peer road then stops on its own rule (--on needs a repo under it), after the reason was swapped
+(cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --pin buildbox --why "harness --on names this host" > /dev/null 2> "$T/err")
+has "$T/err" "a --pin buildbox from inside a confidential scope: its --why stays here, and buildbox records a fixed reason" "pin-why: a --pin PEER --why from inside the node to a reviewed spawn: not refused for its text (the harness adapter's road); the peer gets a fixed reason"
+hasnt "$T/err" "refused for good" "  …no spawn refusal"
+s6clear
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "S2: a --start from inside the node on a reviewed spawn's worktree: refused (its prompt is unreviewed)"
 has "$T/err" "a --start from inside a confidential scope" "  saying why"
 # S2: the origin's scope comes back with the verdict, from the gate's one registry read
@@ -1008,6 +1305,7 @@ SD=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; 
 mkdir -p "$SD"
 printf '{"pid": 99999, "sessionId": "s6-node-sess", "cwd": "%s"}\n' "$PJ/k" > "$SD/99999.json"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?:$(s6none)" "2:0" "a node session's dispatch from the open repo, no review: refused by its record's folder, nothing written"
+has "$T/err" "(asked from $PJ/k)" "  naming the record's folder that decided, not the open repo it was typed in"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --note "x" > /dev/null 2> "$T/err"); check "$?" "2" "  its --note to a reviewed spawn: refused"
 has "$T/err" "a --note from inside a confidential scope" "  saying why"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "0" "  a reviewed spawn from there: scheduled"
@@ -1060,6 +1358,7 @@ s6seed pushx; s6pub pushx
 echo "print('from the node')" > "$T/wt-pushx/code.py"; git -C "$T/wt-pushx" add code.py; git -C "$T/wt-pushx" commit -qm "code, never reviewed"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-pushx --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?:$(s6pl pushx | wc -l | tr -d ' ')" "2:0" "item 4: from inside the node, a commit origin lacks past the reviewed seed: refused, nothing written"
 has "$T/err" "origin has not got beyond its seed's brief and review (code.py)" "  naming the path the push would carry"
+has "$T/err" "(asked from $PJ/k)" "  and the folder it was judged from, a typed caller's"
 (cd "$T/repo" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-pushx --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "0" "  the same branch from an open caller: scheduled (an open session's own commits)"
 s6rm pushx
 # the sixth review's first pass: the same check where the only unpushed commit is the repo's own local main, ahead of
@@ -1176,8 +1475,14 @@ for e, store in (({"repo": sys.argv[2], "branch": "claude/laptop/2026-10-02-gone
 PYQ
 check "$(CLAUDE_REPOS_JSON="$T/origin-repos.json" python3 "$T/s6gone.py" "$B/dispatch-queue" "$T/repo" "$NM" | tr '\n' ' ')" "True True True True " \
   "seventh review: a host-local entry whose branch is gone here (a spawn's with --origin, a node's): dropped for good, never handed back hourly"
-check "$(grep -c -- '-u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD' "$B/dispatch"):$(grep -c -- '-u DISPATCH_HOST_PIN' "$B/dispatch"):$(grep -c "^  echo 'unset .*DISPATCH_SPAWN_HELD" "$B/dispatch")" "4:4:1" \
-  "seventh review: shell launches drop DISPATCH_SPAWN_HELD; test_vendor covers the vendor CLIs' environment filter"
+check "$(python3 -c 'import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+sites = [s for s in lines if "env -u DISPATCH_LABEL" in s]
+emits = [s for s in lines if s.lstrip().startswith("echo ") and "unset " in s and "DISPATCH_SPAWN_HELD" in s]
+names = ("DISPATCH_SPAWN_HELD", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_SPAWN")
+print(bool(sites) and bool(emits) and all("-u " + n in s for s in sites for n in names)
+      and all(n in s for s in emits for n in names))' "$B/dispatch")" "True" \
+  "seventh review: every shell launch, including a finish spec, drops spawn and claim variables"
 # item 11: dispatch's after_merge merges origin/main into the step's branch, a local commit: what it brings is on
 # origin already, so a caller inside the node is not refused for it (-m listed every path main changed)
 git -C "$T/repo" branch -q claude/laptop/2026-10-02-mbase main; git -C "$T/repo" worktree add -q "$(dirname "$WTS")/mbase" claude/laptop/2026-10-02-mbase
@@ -1204,6 +1509,9 @@ git -C "$WEV" add docs; git -C "$WEV" commit -qm "merge mbase, the review inside
 has "$T/err" "its seed carries docs/handoff/2026-10-03-evm.md, newer than the brief its review vouches for" "  by the newest-brief rule"
 s6clear
 
+fi
+# ---- part 2: a direct run goes through launchd (an orphaned watcher, 2026-10-05)
+if part_on 2; then
 echo "a direct run goes through launchd (an orphaned watcher, 2026-10-05)"
 : > "$T/calls"; : > "$T/claude.calls"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; LATER=$(pl)
@@ -1217,10 +1525,11 @@ check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  and starts no claude in 
 check "$([ -f "$LATER" ] && echo kept || echo gone)" "kept" "  a pending /later job is left alone…"
 has "$T/out" "left $(basename "$LATER" .plist) scheduled: a direct run replaces no /later job" "  …and named"
 D=$(( $(date +%s) + 90 )); M0=$(dateat $((T0 + 90)) +%Y%m%d%H%M); M1=$(dateat "$D" +%Y%m%d%H%M); M2=$(dateat $((D + 60)) +%Y%m%d%H%M)
-ls "$HOME"/Library/LaunchAgents/ | grep -qE "demo\.($M0|$M1|$M2)\.plist"; check "$?" "0" "  the fire minute is 90 s out or the one after"
+ls "$HOME"/.local/state/wharf-runs/jobs/ | grep -qE "demo\.($M0|$M1|$M2)\.plist"; check "$?" "0" "  the fire minute is 90 s out or the one after"
 "$B/dispatch" $BR --repo "$T/repo" --cancel >/dev/null
 
-echo "the visible run: interactive claude with Remote Control in screen, a window, an end"
+fi
+echo "the visible run: interactive claude in screen, a window, an end"
 # A named process for the stuck-hook tree: Darwin uses argv[0]; Linux uses the executable's
 # basename. Never link/copy a coreutils binary on Linux (the uutils multicall trap).
 if [ "$(uname)" = Darwin ]; then
@@ -1234,7 +1543,7 @@ cat > "$T/claude" <<EOF
 #!/bin/bash
 env >> "$T/env.calls"; echo "claude \$*" >> "$T/claude.calls"; pwd >> "$T/claude.calls"
 case " \$* " in *" -p "*) [ -n "\${STUB_HANG:-}" ] && { trap 'echo "TERM -p" >> "$T/claude.calls"; exit 143' TERM; while [ -d "$T" ] && [ \$SECONDS -lt 900 ]; do sleep 0.2; done; }; echo ok; exit 0;; esac
-sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; prev=\$a; done
+sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; [ "\$prev" = --resume ] && [ -z "\$sid" ] && sid=\$a; prev=\$a; done
 rec="\$HOME/.claude/sessions/\$\$.json"; mkdir -p "\$HOME/.claude/sessions" "\$HOME/.claude/projects/x"
 old=\$(( (\$(date +%s) - 700) * 1000 ))
 trap 'echo "TERM \$\$" >> "$T/claude.calls"; echo "claude TERM \$\$" >> "$T/order"; rm -f "\$rec"; exit 0' TERM
@@ -1251,7 +1560,13 @@ case "\${STUB_RUN:-work}" in
         t="\$HOME/.claude/projects/x/\$sid.jsonl"
         echo '{"type":"user","message":{"content":"the brief"},"timestamp":"2026-10-15T00:00:00Z"}' > "\$t"
         [ "\$STUB_RUN" = limited ] && echo '{"type":"assistant","message":{"content":[{"type":"text","text":"You'"'"'ve hit your weekly limit · resets Nov 8, 11am (UTC)"}]}}' >> "\$t"
-        "$T/ckbin/bin/check" "\$PWD" --out "$T/ck-out" & echo \$! > "$T/ck.pid";;
+        # STUB_CK_SCRATCH: its --out in this session's own scratch folder there (the finish skill's nohup'd check), and a
+        # second check on the same worktree whose --out is another session's, which the end must leave running
+        ckout="$T/ck-out"; [ -n "\${STUB_CK_SCRATCH:-}" ] && ckout="\$STUB_CK_SCRATCH/proj/\$sid/sp/ck"
+        "$T/ckbin/bin/check" "\$PWD" --out "\$ckout" & echo \$! > "$T/ck.pid"
+        if [ -n "\${STUB_CK_SCRATCH:-}" ]; then
+          "$T/ckbin/bin/check" "\$PWD" --out "\$STUB_CK_SCRATCH/proj/other-session/sp/ck" & echo \$! > "$T/ck-sib.pid"
+        fi;;
   # busy with no prompt in the transcript: stuck in its UserPromptSubmit hooks (the build Mac, 2026-10-15)
   hooked) "$T/stuck-hook" 30 & hook=\$!; ready=
           # Do not report the busy registry until its named hook has started.
@@ -1270,6 +1585,31 @@ case "\${STUB_RUN:-work}" in
     echo '{"type":"user","toolUseResult":{"backgroundTaskId":"bw"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_w"}]}}' >> "\$t"
     [ "\$STUB_RUN" = shelled ] && echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_s","name":"Bash","input":{"command":"sleep 600","run_in_background":true}}]}}' >> "\$t"
     echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}' >> "\$t";;
+  # a probe's reply that is Claude Code's own stand-in (S6): a rejected login, a rate limit, an unflagged <synthetic>,
+  # a sign-out whose error kind reached the API (the watcher's login road reads it as signed out all the same)
+  # an unflagged <synthetic> usage-limit stop (the shape the limit road's cases use): the API was reached
+  autherr|ratelim|synth|oauthx|limsyn)
+    printf '{"sessionId":"%s","status":"idle","statusUpdatedAt":%s}' "\$sid" \$old > "\$rec"
+    case "\$STUB_RUN" in
+      autherr) e='"isApiErrorMessage":true,"error":"authentication_failed",'; x='Not logged in · Please run /login';;
+      ratelim) e='"isApiErrorMessage":true,"error":"rate_limit",'; x='API Error: Rate limit reached';;
+      synth)   e=''; x='Please run /login';;
+      oauthx)  e='"isApiErrorMessage":true,"error":"invalid_request",'; x='OAuth token has expired';;
+      limsyn)  e=''; x="You've hit your 5-hour limit · resets 9am (UTC)";;
+    esac
+    echo '{"type":"assistant",'"\$e"'"message":{"model":"<synthetic>","content":[{"type":"text","text":"'"\$x"'"}]}}' > "\$HOME/.claude/projects/x/\$sid.jsonl";;
+  # a continued session (--start --resume; lookout-realtime S6): its transcript holds an earlier turn, its registry
+  # says idle; continued takes no turn of its own (stuck before it), continued-turn takes one at its start
+  continued|continued-turn)
+    printf '{"sessionId":"%s","status":"idle","statusUpdatedAt":%s}' "\$sid" \$old > "\$rec"
+    t="\$HOME/.claude/projects/x/\$sid.jsonl"
+    echo '{"type":"user","message":{"content":"before"},"timestamp":"2026-10-01T00:00:00Z"}' > "\$t"
+    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done before"}]},"timestamp":"2026-10-01T00:00:05Z"}' >> "\$t"
+    if [ "\$STUB_RUN" = continued-turn ]; then
+      now=\$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      echo '{"type":"user","message":{"content":"go"},"timestamp":"'"\$now"'"}' >> "\$t"
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"timestamp":"'"\$now"'"}' >> "\$t"
+    fi;;
   # a login whose sessions/ is its own dir, not a link to ~/.claude's (an Orca profile; S13)
   profile) rec="\$CLAUDE_CONFIG_DIR/sessions/\$\$.json"; mkdir -p "\$CLAUDE_CONFIG_DIR/sessions"
            printf '{"sessionId":"%s","status":"idle","statusUpdatedAt":%s}' "\$sid" \$old > "\$rec"
@@ -1294,7 +1634,7 @@ case "\$1" in
                             if [ "\$n" = 0 ]; then echo "Choose the text style that looks best" > "\$f"; else echo "No screen session found." >&2; exit 1; fi;;
                       *) echo "Do you trust the files in this folder?" > "\$f";;
                     esac;;
-                    *quit*) pkill -TERM -f "$HOME/Library/Caches/run-seed/\${2#*.}.sh" 2>/dev/null
+                    *quit*) pkill -TERM -f "$HOME/Library/Caches/run-seed/\${2#*.}.sh" 2>/dev/null  # cq: pkill-f a stub ends its own run script by name
                             # the window's own SELF_CLOSE, once its screen is gone
                             [ -n "\${STUB_SELFCLOSE:-}" ] && python3 "$T/rmwin" "$T/windows.json" "\$STUB_SELFCLOSE";; esac;;
 esac
@@ -1370,7 +1710,7 @@ reap_run() {    # reap_run <dispatch pid> [claude pid]: end a background run, it
   [ -n "$cp" ] && kill -TERM "$cp" 2>/dev/null
   # the stub (screen started it, not the run), the runner script and the watcher all name this
   # test's temp dir in their argv; nothing outside it does
-  pkill -TERM -f "$T/" 2>/dev/null
+  pkill -TERM -f "$T/" 2>/dev/null  # cq: pkill-f this case's own temp dir, the trap's advice
   pkill -TERM -P "$rs" 2>/dev/null
   kill -TERM "$rs" 2>/dev/null; sleep 1; kill -KILL "$rs" 2>/dev/null
   return 0
@@ -1384,8 +1724,10 @@ wait_run() {    # wait_run <dispatch pid> [claude pid] [secs]: wait for the run 
   while [ "$SECONDS" -lt "$end" ]; do kill -0 "$rs" 2>/dev/null || { wait "$rs"; return 0; }; sleep 0.2; done
   reap_run "$rs" "${2:-}"; wait "$rs" 2>/dev/null; check "hung" "ended" "  the run ended within ${3:-30} s"
 }
+if part_on 2; then
 : > "$T/claude.calls"; : > "$T/env.calls"
-STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CONFIG_DIR="$HOME/.claude-pro" CLAUDE_CODE_OAUTH_TOKEN=tok \
+# an OAuth start (no CLAUDE_CODE_OAUTH_TOKEN); a caller's token, which a setup-token login is, is the token block's case below
+STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CONFIG_DIR="$HOME/.claude-pro" \
   YABAI_OFF=1 DISPATCH_LOG="$HOME/rc.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --note "build only"
 SID=$(field session)
 # B2 on run_rc's own record call: the chain fields. The types here prove less than they say: watch()
@@ -1397,8 +1739,10 @@ print(d.get("mode"), d.get("brief"), " ".join("%s:%s" % (k, type(d.get(k)).__nam
   "rc docs/handoff/2026-10-02-demo.md depth:int pid:int started:int watcher:int screen_pid:int" "  the rc record carries the chain fields, numbers typed by the time anyone reads it (B2)"
 has "$T/claude.calls" "claude You are an unattended session" "interactive, the prompt first (the tool lists take every word after them)"
 grep -q -- " -p " "$T/claude.calls"; check "$?" "1" "  no -p"
-has "$T/claude.calls" "--remote-control build-demo · laptop" "Remote Control named <verb>-<topic> · <machine>: a brief with no tier builds"
-has "$T/claude.calls" "-n build-demo " "  the session named <verb>-<topic> (the owner, 2026-11-01), never run-<topic>"
+hasnt "$T/claude.calls" "--remote-control" "no Remote Control (the owner, 2026-12-05: never connected that way)"
+has "$T/claude.calls" '--settings {"remoteControlAtStartup":false} ' "  and none from a login's remoteControlAtStartup either (the owner's pick A, 2026-12-06)"
+has "$T/claude.calls" "-n build-demo " "the session named <verb>-<topic> (the owner, 2026-11-01), never run-<topic>: a brief with no tier builds"
+has "$HOME/rc.log" ", name \"build-demo\"; state " "  and its log line names the session"
 has "$T/claude.calls" "--session-id $SID" "the session id is dispatch's, recorded in the run's state"
 has "$T/claude.calls" "--model opus --effort high --permission-mode auto" "same tier and mode"
 has "$T/claude.calls" "Bash(*bin/pr merge*)" "same disallowed tools"
@@ -1414,7 +1758,6 @@ grep -q "^DISPATCH_BRIEF=$BLOB$" "$T/env.calls"; check "$?" "0" "  so do DISPATC
 grep -q "^DISPATCH_DEPTH=1$" "$T/env.calls"; check "$?" "0" "  …and DISPATCH_DEPTH"
 grep -q "^CLAUDE_CODE_CHILD_SESSION=" "$T/env.calls"; check "$?" "1" "  a calling session's CLAUDE_CODE_* does not (it turns transcripts off)"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.claude-pro$" "$T/env.calls"; check "$?" "0" "  but CLAUDE_CONFIG_DIR does: it names the account"
-grep -q "^CLAUDE_CODE_OAUTH_TOKEN=tok$" "$T/env.calls"; check "$?" "0" "  and CLAUDE_CODE_OAUTH_TOKEN"
 grep -q "^DISPATCH_LABEL=" "$T/env.calls"; check "$?" "1" "  nor the plist's"
 has "$T/open.calls" "-a Terminal $HOME/Library/Caches/run-seed/run-repo-demo.command" "a Terminal window opened (laptop)"
 has "$HOME/Library/Caches/run-seed/run-repo-demo.command" "run · demo · repo" "  titled run · <topic> · <repo>: the whole topic, which dispatch-rc matches (never the fitted name)"
@@ -1448,6 +1791,18 @@ has "$T/out" "vscode://anthropic.claude-code/open?session=$SID" "--status: the V
 has "$T/out" "ended" "  ended"
 has "$T/out" "background deny" "  and which background setting it ran with"
 has "$T/out" "last activity" "  last activity"
+
+echo "a brief with an Issue: line names its run fix-<topic> (the issue loop's S6; the core's SESSION_VERBS)"
+DWF="$T/repo/.claude/worktrees/demo"
+printf 'Issue: owner/logbook#12\n' >> "$DWF/docs/handoff/2026-10-02-demo.md"
+git -C "$DWF" commit -qam "brief: an Issue line" && git -C "$DWF" push -q origin "$BR"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+: > "$T/claude.calls"
+STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop YABAI_OFF=1 DISPATCH_LOG="$T/rc-fix.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" > /dev/null 2>&1
+has "$T/claude.calls" "-n fix-demo " "  the session is named fix-demo, never build-demo"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("why", {}).get("kind"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "issue" \
+  "  the rc road's record states the reason too"
+git -C "$DWF" reset -q --hard HEAD~1 && git -C "$DWF" push -q -f origin "$BR" && git -C "$T/repo" fetch -q origin "+$BR:refs/remotes/origin/$BR"   # the later cases read the tip as it was
 
 : > "$T/open.calls"; : > "$T/claude.calls"
 LOCK="$(git -C "$T/repo/.claude/worktrees/demo" rev-parse --absolute-git-dir)/claude/owner.json"
@@ -1522,7 +1877,7 @@ has "$HOME/hooked.log" " stuck-hook" "  …the stuck hook among them, by base na
 grep -q "$T/stuck-hook" "$HOME/hooked.log"; check "$?" "1" "  …and never its full path"
 has "$HOME/hooked.log" "FAILED: never started interactively, twice" "  retried once, then FAILED — the run cap freed in minutes, not DISPATCH_MAX_H"
 check "$(field end_reason)" "never started" "  its record ended as never started: the slot is free"
-pkill -f "$T/stuck-hook" 2>/dev/null
+pkill -f "$T/stuck-hook" 2>/dev/null  # cq: pkill-f this case's own temp dir, the trap's advice
 
 STUB_RUN=busy DISPATCH_MAX_H=0.001 DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/maxh.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$HOME/maxh.log" "still not idle after 0.0 h (DISPATCH_MAX_H)" "a session never idle is ended at DISPATCH_MAX_H"
@@ -1583,12 +1938,152 @@ m.drop_end_held({"wt": sys.argv[2]}); m.drop_end_held({"wt": None}); m.drop_end_
 PY2
 python3 "$T/drop-held.py" "$B/dispatch-rc" "$T/repo"; check "$?" "0" "a run not ended after all: drop_end_held runs, a missing worktree is no error"
 [ -e "$GD/claude/end-held" ]; check "$?" "1" "  and its end-held mark is gone (run-push-midturn's third landing review)"
+# a vendor build's merge run is no_push (merge-hold-heal's D1 build): no end road pushes what the run concluded itself,
+# only its launcher publishes a merge it proved; the checkpoint verb is never called
+rm -f "$T/ckpt.args"
+cat > "$T/no-push.py" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+print("pushed-ok", m.push_run({"wt": sys.argv[2], "branch": "claude/merge-x", "session": "s-m", "no_push": 1}))
+PY2
+CKPT_ARGS="$T/ckpt.args" DISPATCH_CHECKPOINT="$T/ckpt-refused.py" python3 "$T/no-push.py" "$B/dispatch-rc" "$T/repo" > "$T/out" 2>&1
+has "$T/out" "pushed-ok True" "a merge run's record (no_push): push_run reads nothing to push as done"
+has "$T/out" "not pushing claude/merge-x before its end: a vendor build's merge run" "  and says why"
+[ -e "$T/ckpt.args" ]; check "$?" "1" "  the checkpoint's push is never called"
 
 : > "$T/claude.calls"
 STUB_HANG=1 DISPATCH_MAX_H=0.0005 DISPATCH_LOG="$HOME/maxh2.log" "$B/dispatch" $BR --repo "$T/repo" --headless
 has "$HOME/maxh2.log" "still running after 0.0005 h (DISPATCH_MAX_H)" "  a headless one too"
 has "$T/claude.calls" "TERM -p" "  its claude -p got SIGTERM"
 grep -qE "push before its end: (pushed|nothing to push: origin has) $BR" "$HOME/maxh2.log"; check "$?" "0" "  its branch pushed before the TERM, the outcome logged"
+
+# D3-B of docs/finish-stops-2026-11-30.md: a landing (--start --life finish) lives DISPATCH_FINISH_MAX_H, 16 h; any other
+# run DISPATCH_MAX_H, 8 h; the record carries the hours both ends read (max_h), and `life` names a landing
+echo "a landing's lifetime cap is 16 h, a build's 8 (D3-B)"
+"$B/dispatch" $BR --repo "$T/repo" --life finish --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "--life without --start: refused"
+has "$T/err" "--life goes with --start" "  saying so"
+"$B/dispatch" --start go "$T/repo" "finish · life" --life build --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "--life takes finish alone"
+"$B/dispatch" --start go "$T/repo" "finish · life" --life finish --life finish --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "  and once"
+: > "$T/claude.calls"
+DISPATCH_LOG="$T/life-b.log" "$B/dispatch" $BR --repo "$T/repo" --headless > /dev/null 2>&1
+check "$(field max_h)/$(field life)" "8/" "a build's record: 8 h, no life word"
+DISPATCH_LOG="$T/life-f.log" "$B/dispatch" --start go "$T/repo" "finish · life" --life finish --headless > /dev/null 2>&1
+check "$(field max_h)/$(field life)" "16/finish" "a landing's record: 16 h, life finish"
+DISPATCH_LOG="$T/life-s.log" "$B/dispatch" --start go "$T/repo" "work · life" --headless > /dev/null 2>&1
+check "$(field max_h)/$(field life)" "8/" "  any other --start (a vendor merge, a resume) keeps a build's 8"
+# the finish cap ends a landing, whatever DISPATCH_MAX_H says: an hour here, which this case would never reach
+STUB_RUN=busy DISPATCH_MAX_H=1 DISPATCH_FINISH_MAX_H=0.001 DISPATCH_HOST=buildbox DISPATCH_LOG="$T/life-cap.log" \
+  "$B/dispatch" --start go "$T/repo" "finish · lifecap" --life finish > /dev/null 2>&1
+has "$T/life-cap.log" "still not idle after 0.0 h (DISPATCH_FINISH_MAX_H)" "a landing never idle is ended at DISPATCH_FINISH_MAX_H, by the watcher"
+check "$(field end_reason)/$(field max_h)" "max lifetime 0.0 h/0.001" "  recorded as any cap's end (autofinish-run's cut_reason reads its prefix)"
+: > "$T/claude.calls"
+STUB_HANG=1 DISPATCH_MAX_H=1 DISPATCH_FINISH_MAX_H=0.0005 DISPATCH_LOG="$T/life-cap2.log" \
+  "$B/dispatch" --start go "$T/repo" "finish · lifecap2" --life finish --headless > /dev/null 2>&1
+has "$T/life-cap2.log" "still running after 0.0005 h (DISPATCH_FINISH_MAX_H)" "  and by the headless watchdog"
+has "$T/claude.calls" "TERM -p" "  its claude -p got SIGTERM"
+# a build is ended at DISPATCH_MAX_H whatever the finish cap says
+STUB_RUN=busy DISPATCH_MAX_H=0.001 DISPATCH_FINISH_MAX_H=1 DISPATCH_HOST=buildbox DISPATCH_LOG="$T/life-cap3.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/life-cap3.log" "still not idle after 0.0 h (DISPATCH_MAX_H)" "a build is ended at DISPATCH_MAX_H, the finish cap aside"
+cat > "$T/maxs.py" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+print(m.run_max_s({"max_h": "16"}), m.run_max_s({"max_h": 8}), m.run_max_s({}) == m.MAX_S,
+      m.run_max_s({"max_h": "nan"}) == m.MAX_S, m.run_max_s({"max_h": "inf"}) == m.MAX_S, m.run_max_s({"max_h": "-1"}) == m.MAX_S,
+      m.run_max_s({"max_h": "x"}) == m.MAX_S, m.cap_key({"life": "finish"}), m.cap_key({}))
+PY2
+check "$(python3 "$T/maxs.py" "$B/dispatch-rc")" "57600.0 28800.0 True True True True True DISPATCH_FINISH_MAX_H DISPATCH_MAX_H" \
+  "  the watcher reads a record's max_h; one from before it, or a word that is no finite count of hours, is DISPATCH_MAX_H's"
+
+# orphan-check-slot, 2026-12-01: at a session's end its own nohup'd check (its --out in the session's scratch folder) is stopped,
+# by pid; a check on the same worktree whose --out is another session's is left running
+echo "a session's end stops the checks it started, and only those (orphan-check-slot)"
+printf '#!/bin/sh\nsleep 60\n' > "$T/ckbin/bin/check"
+mkdir -p "$T/scr"
+STUB_CK_SCRATCH="$T/scr" DISPATCH_SCRATCH_ROOT="$T/scr" STUB_RUN=checking DISPATCH_MAX_H=0.0005 DISPATCH_CHECK_GRACE_H=0 \
+  DISPATCH_HOST=buildbox DISPATCH_LOG="$T/orphan.log" "$B/dispatch" $BR --repo "$T/repo"
+OWN=$(cat "$T/ck.pid"); SIB=$(cat "$T/ck-sib.pid")
+has "$T/orphan.log" "stopped its check pid $OWN at the session's end (out $T/scr/proj/" "its own check is stopped at the end, by pid, named in the log"
+kill -0 "$OWN" 2>/dev/null; check "$?" "1" "  and is gone"
+kill -0 "$SIB" 2>/dev/null; check "$?" "0" "  another session's check on the same worktree runs on"
+hasnt "$T/orphan.log" "its check pid $SIB at the session's end" "  and is never named"
+kill "$SIB" 2>/dev/null
+# a check whose --out names no session (check's default under the caches, or a relative one) is never this end's
+cat > "$T/scr.py" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+m.SCRATCH = sys.argv[2]
+r = sys.argv[2]
+print(m.in_own_scratch(r + "/proj/s-1/sp/ck", "s-1"), m.in_own_scratch(r + "/proj/s-2/sp/ck", "s-1"),
+      m.in_own_scratch(r + "/s-1", "s-1"), m.in_own_scratch("ck", "s-1"), m.in_own_scratch(None, "s-1"),
+      m.in_own_scratch(r + "/proj/s-1/x", ""), m.in_own_scratch(r + "/../elsewhere/proj/s-1/ck", "s-1"),
+      m.stop_session_checks({"mode": "vendor", "session": "s-1", "wt": "/nowhere"}),
+      m.stop_session_checks({"wt": "/nowhere"}))
+PY2
+check "$(python3 "$T/scr.py" "$B/dispatch-rc" "$T/scr")" "True False False False False False False [] []" \
+  "  only an absolute --out under SCRATCH/<project>/<this session>/ is the session's; a vendor run or no session stops none"
+cat > "$T/scr-root.py" <<'PY3'
+import os, sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+print(m.SCRATCH == os.path.join(os.path.realpath(sys.argv[2]), "claude-%d" % os.getuid()))
+PY3
+mkdir -p "$T/cctmp"
+check "$(env -u DISPATCH_SCRATCH_ROOT CLAUDE_CODE_TMPDIR="$T/cctmp" python3 "$T/scr-root.py" "$B/dispatch-rc" "$T/cctmp")" "True" \
+  "  SCRATCH is Claude Code's own root: CLAUDE_CODE_TMPDIR resolved, then claude-<uid> (no /private on Linux)"
+check "$(env -u DISPATCH_SCRATCH_ROOT -u CLAUDE_CODE_TMPDIR python3 "$T/scr-root.py" "$B/dispatch-rc" /tmp)" "True" \
+  "  SCRATCH without CLAUDE_CODE_TMPDIR is /tmp resolved, then claude-<uid>"
+mkdir -p "$T/cctmp/claude-$(id -u)"
+check "$(env -u DISPATCH_SCRATCH_ROOT CLAUDE_CODE_TMPDIR="$T/cctmp/claude-$(id -u)" python3 "$T/scr-root.py" "$B/dispatch-rc" "$T/cctmp")" "True" \
+  "  a sandboxed caller's CLAUDE_CODE_TMPDIR, already claude-<uid>, is taken as it is, never nested"
+cat > "$T/scr-live.py" <<'PY4'
+import json, os, sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sp = spec_from_loader("drc", SourceFileLoader("drc", sys.argv[1])); m = module_from_spec(sp); sp.loader.exec_module(m)
+m.RUNS = sys.argv[2]; os.makedirs(m.RUNS, exist_ok=True)
+m.same = lambda o: o.get("pid") == 1
+m.say = lambda *a: None
+def rec(name, **kv):
+    with open(os.path.join(m.RUNS, name + ".json"), "w") as f:
+        json.dump(kv, f)
+rec("old", session="s-9", ended="x", pid=2)
+rec("dead", session="s-9", pid=3)
+a = m.session_live_elsewhere("s-9")
+rec("resumed", session="s-9", pid=1)
+b = m.session_live_elsewhere("s-9")
+c = m.stop_session_checks({"session": "s-9", "wt": "/nowhere", "ended": "y"})
+reg = sys.argv[2] + "-reg"; os.makedirs(reg, exist_ok=True)
+m.registry_dirs = lambda st=None: [reg]
+def sess(name, **kv):
+    with open(os.path.join(reg, name + ".json"), "w") as f:
+        json.dump(kv, f)
+sess("gone", sessionId="s-7", pid=999999999)
+d = m.session_live_elsewhere("s-7")
+sess("mine", sessionId="s-7", pid=os.getpid())
+e = m.session_live_elsewhere("s-7")
+print(a, b, m.session_live_elsewhere("s-8"), c, d, e)
+PY4
+check "$(python3 "$T/scr-live.py" "$B/dispatch-rc" "$T/scr-live-runs")" "False True False [] False True" \
+  "  a session another live run resumed keeps its checks: a stale record's end stops none of them"
+check "$(python3 "$T/scr-live.py" "$B/dispatch-rc" "$T/scr-live-runs2" | cut -d' ' -f5-)" "False True" \
+  "  so does one a person resumed outside dispatch: a live pid in any login's registry with its id"
+# the headless road's end runs the same verb
+printf '{"session": "s-hl", "wt": "%s", "mode": "headless"}' "$T/repo" > "$T/hl-state.json"
+# started in a subshell, so this shell owns no job whose TERM it would report
+( "$T/ckbin/bin/check" "$T/repo" --out "$T/scr/proj/s-hl/sp/ck" > /dev/null 2>&1 & echo $! > "$T/hl.pid" ); HL=$(cat "$T/hl.pid")
+for _ in $(seq 50); do ps -o command= -p "$HL" | grep -q "bin/check" && break; sleep 0.1; done
+DISPATCH_SCRATCH_ROOT="$T/scr" python3 "$B/dispatch-rc" stop-checks "$T/hl-state.json" > "$T/hl.out" 2>&1
+check "$?" "0" "dispatch-rc stop-checks STATE (run_headless's end): exits 0"
+has "$T/hl.out" "stopped its check pid $HL at the session's end" "  and stops that session's check"
+grep -c 'dispatch-rc" stop-checks "\$state"' "$B/dispatch" > "$T/n"; check "$(cat "$T/n")" "1" "  run_headless calls it once its claude has ended"
+printf '#!/bin/sh\nsleep 30\n' > "$T/ckbin/bin/check"
 
 echo "a finished run that reads shell or sits in another login's registry is ended (S13)"
 STUB_RUN=listen DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/listen.log" "$B/dispatch" $BR --repo "$T/repo" &
@@ -1656,30 +2151,88 @@ echo "--probe takes the visible path"
 : > "$T/claude.calls"; : > "$T/screen.calls"
 STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/probe.log" "$B/dispatch" $BR --repo "$T/repo" --probe
 has "$T/claude.calls" "claude reply with the single word ok --session-id" "interactive, the probe prompt"
-has "$T/claude.calls" "--remote-control probe-demo · buildbox" "  with Remote Control, named probe-<topic>"
+has "$T/claude.calls" "-n probe-demo " "  named probe-<topic>, with no Remote Control"
+hasnt "$T/claude.calls" "--remote-control" "  …none at all"
 has "$T/screen.calls" "-dmS run-repo-demo-probe" "  in a screen of its own"
 has "$HOME/probe.log" "probe answered: ok" "  the answer logged"
 has "$HOME/probe.log" "ended session" "  ended by the watcher once idle"
 
-# a stand-in for bin/trust-projects: trusts $T/repo in the config it would write (CLAUDE_CONFIG_DIR's or ~'s)
+# a stand-in for bin/trust-projects: trusts $T/repo in the config it would write (CLAUDE_CONFIG_DIR's or ~'s), and
+# answers its external-imports dialog No, as the real one does; STUB_TRUST_NOANSWER=1 writes trust alone
 cat > "$T/trust" <<EOF
 #!/bin/sh
 f="\${CLAUDE_CONFIG_DIR:-\$HOME}/.claude.json"; echo "trust \$f" >> "$T/trust.calls"
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "\$f"
+if [ -n "\${STUB_TRUST_NOANSWER:-}" ]; then a=""; else a=', "hasClaudeMdExternalIncludesWarningShown": true, "hasClaudeMdExternalIncludesApproved": false'; fi
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true%s}}}' "\${STUB_TRUST_REPO:-$T/repo}" "\$a" > "\$f"
 EOF
 chmod +x "$T/trust"
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$T/repo" > "$HOME/.claude.json"
 : > "$T/claude.calls"
 DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/untrusted.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$HOME/untrusted.log" "not trusted: $T/repo — trusting it" "an untrusted repo is trusted first, not run headless (2026-10-13)"
-has "$T/claude.calls" "--remote-control" "  then runs visible"
+has "$T/claude.calls" "-n build-demo " "  then runs visible"
 check "$(grep -c -- ' -p ' "$T/claude.calls")" "0" "  never as claude -p"
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$T/repo" > "$HOME/.claude.json"
 : > "$T/claude.calls"
 DISPATCH_TRUST=true DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/untrusted2.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$HOME/untrusted2.log" "FAILED: $T/repo is still not trusted" "  a trust that does not take: FAILED"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  and nothing run"
-rm "$HOME/.claude.json"
+
+echo "the external-imports dialog counts as untrusted until answered (a node's landings stopped at it: regatta#1047)"
+tj() { printf '{"projects": {"%s": {"hasTrustDialogAccepted": true%s}}}' "$T/repo" "$1" > "$HOME/.claude.json"; }
+tj ''; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  trusted with the imports dialog unanswered: untrusted"
+tj ', "hasClaudeMdExternalIncludesWarningShown": true, "hasClaudeMdExternalIncludesApproved": false'
+python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  answered No (the Macs' keys): trusted"
+tj ', "hasClaudeMdExternalIncludesWarningShown": true'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  shown alone (it alone silences the dialog): trusted"
+tj ', "hasClaudeMdExternalIncludesApproved": true'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  a Yes alone: trusted"
+tj ', "hasClaudeMdExternalIncludesApproved": false'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  Approved false alone (it still asks): untrusted"
+printf '{"projects": {"%s": {"hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$HOME/.claude.json"
+python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  answered with no trust: untrusted"
+tj ''
+check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("rc_hosts_t", sys.argv[1]); s = u.spec_from_loader("rc_hosts_t", l); r = u.module_from_spec(s); l.exec_module(r)
+print(r.trusted(sys.argv[2], sys.argv[3]), r.trusted(sys.argv[2], sys.argv[3], imports=True))' "$B/rc-hosts" "$T/repo" "$HOME/.claude.json")" \
+      "True False" "  rc-hosts' own hosts wait for trust alone; imports=True reads the answer too"
+: > "$T/claude.calls"; : > "$T/trust.calls"
+DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/unanswered.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/unanswered.log" "not trusted: $T/repo — trusting it and answering its external-imports dialog" "  a trusted repo with the dialog unanswered takes the trust road"
+TJ="$HOME/.claude.json"
+has "$T/trust.calls" "trust $TJ" "  the writer runs for the login"
+has "$T/claude.calls" "-n build-demo " "  then runs visible"
+tj ''; : > "$T/claude.calls"
+STUB_TRUST_NOANSWER=1 DISPATCH_TRUST="$T/trust" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/unanswered2.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/unanswered2.log" "FAILED: $T/repo is still not trusted after bin/trust-projects (trust and the external-imports dialog's answer" "  a writer that leaves the dialog unanswered: FAILED, a host failure"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  and nothing run, never a start that waits at the dialog"
+
+echo "workspace trust through a linked projects folder"
+ln -s "$T" "$T/linked-projects"
+TRUST_LINK="$T/linked-projects/repo"
+TRUST_JSON="$HOME/.claude.json"
+TRUST_REAL=$(cd "$T/repo" && pwd -P)
+# Claude Code looks trust up by its physical cwd and never resolves a key (2.1.326 probed): a key spelled
+# through the link still shows the dialog, so it never vouches for the physical repo
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$TRUST_LINK" > "$HOME/.claude.json"
+python3 "$B/dispatch-rc" trusted "$TRUST_REAL"; check "$?" "1" "  a key spelled through the link grants the physical path no trust"
+: > "$T/claude.calls"; : > "$T/trust.calls"
+STUB_TRUST_REPO="$TRUST_LINK" DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/linked-trust.log" \
+  "$B/dispatch" --start "reply with ok" "$TRUST_LINK" "finish-linked-trust"
+has "$T/linked-trust.log" "not trusted: $TRUST_REAL — trusting it" "  --start resolves the repo before asking for trust"
+has "$T/trust.calls" "trust $TRUST_JSON" "  the writer writes the selected login's .claude.json"
+has "$T/linked-trust.log" "FAILED: $TRUST_REAL is still not trusted" "  trust written only through the link fails loudly, never a dialog"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  and nothing run"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$TRUST_LINK" > "$HOME/.claude.json"
+: > "$T/claude.calls"; : > "$T/trust.calls"
+STUB_TRUST_REPO="$TRUST_REAL" DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/linked-trust2.log" \
+  "$B/dispatch" --start "reply with ok" "$TRUST_LINK" "finish-linked-trust2"
+hasnt "$T/linked-trust2.log" "still not trusted" "  trust written under the physical path takes on the --start road"
+has "$T/claude.calls" "claude reply with ok --session-id" "  the trusted --start session runs"
+python3 "$B/dispatch-rc" trusted "$TRUST_LINK"; check "$?" "0" "  a linked path reads trust stored under the physical path"
+python3 "$B/dispatch-rc" trusted "$TRUST_REAL"; check "$?" "0" "  and the physical path reads it as written"
+python3 "$B/dispatch-rc" trusted "$T/origin.git"; check "$?" "1" "  another repo stays untrusted"
+mkdir -p "$T/other-login"
+echo '{"projects": {}}' > "$T/other-login/.claude.json"
+python3 "$B/dispatch-rc" trusted "$TRUST_LINK" --config-dir "$T/other-login"; check "$?" "1" "  trust stays in its own login"
+rm "$HOME/.claude.json" "$T/linked-projects"
 
 echo "arrange: yabai's bsp tiles; arrange only evens out the tiled desktop the runs are on"
 : > "$T/yabai.calls"
@@ -1754,6 +2307,7 @@ kill -0 $SP 2>/dev/null; check "$?" "0" "  and that process is never signalled"
 "$B/dispatch" --status > "$T/out"; has "$T/out" "gone (no end recorded)" "  --status: gone, not running"
 kill $SP 2>/dev/null; wait $SP 2>/dev/null
 # an orphan: claude idle, its watcher gone (the shell that ran dispatch ended)
+fi
 orphan() {  # TOPIC SESSION: a stub claude, idle 700 s, with a dead watcher
   (cd "$T/repo" && STUB_RUN=work exec "$T/claude" x --session-id "$2") >/dev/null 2>&1 & local cp=$!
   sleep 0.5; true & local wp=$!; wait $wp
@@ -1761,6 +2315,7 @@ orphan() {  # TOPIC SESSION: a stub claude, idle 700 s, with a dead watcher
     "$T/repo" "$1" $cp "$(pst $cp)" "$2" "$(date +%s)" "$1" "$HOME" $wp > "$RUNS/00000000-00000$3-repo.$1.json"
   echo $cp
 }
+if part_on 2; then
 OP=$(orphan lost sess-lost 2)
 "$B/dispatch" --status > "$T/out"
 has "$T/out" "ended" "--status: an idle orphan…"
@@ -1863,7 +2418,143 @@ end=$((SECONDS + 30)); while [ "$SECONDS" -lt "$end" ] && [ -z "$(field last_sta
 grep -qE "push before its end: (pushed|nothing to push: origin has) $BR" "$T/out"; check "$?" "0" "  its branch pushed before the end, as at the lifetime's (run-push-midturn)"
 wait_run "$RS" "$EP3"
 check "$(field end_reason)" "ended by dispatch --end (was busy)" "  the reason is --end's, not the watcher's"
-check "$(grep -c 'ended session' "$HOME/end.log")" "1" "  ended once"
+# two writers race to finish(): the watcher (its line in end.log) and --end's own end_session (its line in
+# $T/out); finish() returns early once the record is ended, so exactly one writes it. A loaded runner let
+# --end win and end.log held none (check-linux on tidy-codex-fence-hang's landing, 2026-11-11): count both
+check "$(cat "$HOME/end.log" "$T/out" | grep -c 'ended session')" "1" "  ended once"
+# Hold one finish inside cleanup while a second caller reaches the same record.
+cat > "$T/finish-race.py" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import threading
+
+loader = importlib.machinery.SourceFileLoader("rc_finish", sys.argv[1])
+r = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(r)
+path = os.path.join(sys.argv[2], "finish-race.json")
+state = {"session": "finish-race", "mode": "rc"}
+r.save(path, state)
+entered, release, second_read = threading.Event(), threading.Event(), threading.Event()
+cleanups, messages, errors = [], [], []
+real_load = r.load
+
+def load(p):
+    st = real_load(p)
+    if threading.current_thread().name == "ender":
+        second_read.set()
+    return st
+
+def guard(st):
+    if threading.current_thread().name == "watcher":
+        entered.set()
+        assert release.wait(10), "first finish never released"
+
+def finish():
+    try:
+        r.finish(path, dict(state), "fixture end")
+    except BaseException as exc:
+        errors.append(repr(exc))
+
+r.load, r.ask_guard, r.say = load, guard, messages.append
+r.free_lock = lambda st: cleanups.append(st["session"])
+r.watcher_gone = lambda st: False
+first = threading.Thread(target=finish, name="watcher")
+second = threading.Thread(target=finish, name="ender")
+first.start()
+try:
+    assert entered.wait(10), "first finish never reached cleanup"
+    second.start()
+    # Without serialization the other caller reads the still-unfinished record while cleanup
+    # is held. With it, that read waits until the first caller has saved the ended record.
+    second_read.wait(1)
+finally:
+    release.set()
+    first.join(10)
+    if second.ident is not None:
+        second.join(10)
+assert not first.is_alive() and not second.is_alive(), "finish callers did not exit"
+assert not errors, errors
+assert cleanups == ["finish-race"], cleanups
+assert sum("ended session" in message for message in messages) == 1, messages
+assert json.load(open(path))["end_reason"] == "fixture end"
+print("concurrent finish: one cleanup, one end record, one message")
+PY
+python3 "$T/finish-race.py" "$B/dispatch-rc" "$T" > "$T/finish-race.out" 2>&1
+check "$?" "0" "  concurrent finish serializes cleanup and the end record"
+cat "$T/finish-race.out"
+# The watcher's poll and --end's `ending` writes read, judge and save the record under the same lock: a
+# finish that comes while one holds it waits, so no poll saves back a copy read before the end record.
+cat > "$T/poll-race.py" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import threading
+
+loader = importlib.machinery.SourceFileLoader("rc_poll", sys.argv[1])
+r = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(r)
+path = os.path.join(sys.argv[2], "poll-race.json")
+r.save(path, {"session": "poll-race", "mode": "rc"})
+r.say, r.ask_guard, r.free_lock, r.watcher_gone = (lambda m: None), (lambda st: None), (lambda st: None), (lambda st: False)
+done = threading.Event()
+def ender():
+    r.finish(path, r.load(path), "ended by dispatch --end")
+    done.set()
+with r.record_lock(path):   # the poll, between its load and its save
+    cur = r.load(path)
+    t = threading.Thread(target=ender)
+    t.start()
+    assert not done.wait(0.5), "finish ran inside the poll's read and save"
+    cur["last_status"] = "busy"
+    r.save(path, cur)
+t.join(10)
+assert done.is_set(), "finish never ran"
+st = json.load(open(path))
+assert st.get("ended") and st["end_reason"] == "ended by dispatch --end", st
+print("poll and finish: the end record outlives the poll's save")
+PY
+python3 "$T/poll-race.py" "$B/dispatch-rc" "$T" > "$T/poll-race.out" 2>&1
+check "$?" "0" "  the watcher's poll save holds the record's lock"
+cat "$T/poll-race.out"
+# an end_run that meets a run ended its own way (its claude gone, so end_session cannot signal) leaves no
+# `ending` on the record: a stray one reads to dispatch and helm as a requeue for good
+cat > "$T/end-ended.py" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+
+loader = importlib.machinery.SourceFileLoader("rc_end", sys.argv[1])
+r = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(r)
+path = os.path.join(sys.argv[2], "end-ended.json")
+r.save(path, {"session": "end-ended", "mode": "rc", "ended": 100, "end_reason": "idle 60 min"})
+r.say, r.close_window, r.end_session = (lambda m: None), (lambda st: True), (lambda st: False)
+assert r.end_run(path, r.load(path), "requeued from laptop (by hand)") == 1
+st = json.load(open(path))
+assert "ending" not in st and st["end_reason"] == "idle 60 min", st
+# with push (`dispatch --end`): the hold its own `push --end` wrote comes off again, as on the failure path
+calls = []
+r.push_run = lambda st, timeout=None, wait=None: calls.append("push")
+r.drop_end_held = lambda st: calls.append("drop")
+assert r.end_run(path, r.load(path), "ended by dispatch --end", push=True) == 1
+assert calls == ["push", "drop"], calls
+assert "ending" not in json.load(open(path))
+# a live one whose signal fails: its own `ending` comes off again
+r.save(path, {"session": "end-live", "mode": "rc"})
+assert r.end_run(path, r.load(path), "ended by dispatch --end") == 1
+assert "ending" not in json.load(open(path))
+print("end_run: no `ending` left on an ended record, nor after a failed signal")
+PY
+python3 "$T/end-ended.py" "$B/dispatch-rc" "$T" > "$T/end-ended.out" 2>&1
+check "$?" "0" "  end_run leaves no ending on a run that ended its own way"
+cat "$T/end-ended.out"
 # a record from before proc_start: --end never signals it
 sleep 60 & OLDP=$!
 printf '{"mode":"headless","repo":"%s","topic":"old","pid":%s,"session":"o","started":%s}' "$T/repo" $OLDP "$(date +%s)" > "$RUNS/00000000-000004-repo.old.json"
@@ -1914,7 +2605,9 @@ check "$(python3 "$B/dispatch-rc" live "$T/repo" demo)" "3" "  waiting with a su
 rm_own "$HOME/.claude/projects/p/b3"
 check "$(DISPATCH_MAX_PARKED=0 python3 "$B/dispatch-rc" live "$T/repo" demo)" "3" "  past DISPATCH_MAX_PARKED parked runs count again: a prompt every run hits cannot fill the Mac"
 rm -f "$HOME/.claude/sessions/$WP3.json"
+fi
 reap() { local f p; for f in "$@"; do p=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$f"); kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
+if part_on 2; then
 reap "$RUNS"/00000000-00001*
 
 echo "end-warm: autofinish ends a branch's warm run before it launches (D2: C)"
@@ -1999,23 +2692,143 @@ check "$(printf '%s' "$R" | tail -1)" "True None" "  recorded closed, not stuck"
 has <(printf '%s' "$R") "closed itself once its screen ended" "  and the log says how"
 
 echo "diverged or foreign worktree"
+fi
 mkdir -p "$T/repo/.claude/worktrees/stray"
+if part_on 2; then
 "$B/dispatch" claude/laptop/2026-10-02-stray --repo "$T/repo" 2>/dev/null
+fi
 git -C "$T/repo" send-pack "$T/origin.git" "main:refs/heads/claude/laptop/2026-10-02-stray" >/dev/null 2>&1
+if part_on 2; then
 "$B/dispatch" claude/laptop/2026-10-02-stray --repo "$T/repo"
 has "$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-stray.log)" "is not a worktree on" "a leftover directory is refused"
 
-echo "a repo that acts on the real world"
-mkdir -p "$T/phys"; printf -- '- physical: python3 test.py --physical\n' > "$T/phys/AGENTS.md"
-"$B/dispatch" $BR --repo "$T/phys" --at "$FUT 04:10" 2>/dev/null; check "$?" "2" "scheduling refused unless physical: none"
-DISPATCH_LOG="$HOME/phys.log" "$B/dispatch" $BR --repo "$T/phys"
-has "$HOME/phys.log" "must say \`physical: none\`" "a direct run refused too, said in the log"
+fi
+part_on 2 || QUIET=1   # a part that does not own this section only replays it
+echo "a stale copy origin's curated tip holds: reset to origin, a backup kept, the run goes on (finish-stale-tip (h))"
+# a branch with no brief: past the origin step the run stops at the brief, which shows the step passed
+CB=claude/laptop/2026-11-09-curated; CW="$T/repo/.claude/worktrees/curated"
+git -C "$T/repo" worktree add -q -b $CB "$CW" main
+printf 'one\n' > "$CW/w.txt"; git -C "$CW" add w.txt; git -C "$CW" commit -qm "raw 1"
+printf 'one\ntwo\n' > "$CW/w.txt"; git -C "$CW" commit -qam "raw 2"
+git -C "$CW" commit -q --allow-empty -m "raw 3, empty"
+# a seed brief the peer's /finish drops (its step 5); named apart from <date>-curated.md so the run still stops at the brief
+mkdir -p "$CW/docs/handoff"; echo "# seed" > "$CW/docs/handoff/2026-11-09-curated-seed.md"; git -C "$CW" add docs; git -C "$CW" commit -qm "Seed: curated"
+CRAW=$(git -C "$CW" rev-parse HEAD)
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$CB:refs/heads/$CB" >/dev/null 2>&1
+# a peer's /finish curates it to one commit on main and force-pushes it: origin's tip holds every change, apart from it
+curate() {   # COMMIT MESSAGE: COMMIT reaches origin's branch and this host fetches it (the checkpoint push), then a peer
+  # curates it: origin's branch becomes one commit on main with COMMIT's tree, the seed brief dropped; its sha on stdout
+  git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "+$1:refs/heads/$CB" > /dev/null 2>&1
+  git -C "$T/repo" fetch -q origin "+refs/heads/$CB:refs/remotes/origin/$CB"
+  GIT_INDEX_FILE="$T/cur.idx" git -C "$T/origin.git" read-tree "$1^{tree}"; GIT_INDEX_FILE="$T/cur.idx" git -C "$T/origin.git" update-index --force-remove docs/handoff/2026-11-09-curated-seed.md
+  git -C "$T/origin.git" update-ref "refs/heads/$CB" "$(git -C "$T/origin.git" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$T/cur.idx" git -C "$T/origin.git" write-tree)" -p "$(git -C "$T/repo" rev-parse main)" -m "$2")"
+  rm -f "$T/cur.idx"; git -C "$T/origin.git" rev-parse "refs/heads/$CB"; }
+CCUR=$(curate "$CRAW" "curated")
+clog() { ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-curated.log; }
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "== $CB reset from ${CRAW:0:7} to ${CCUR:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${CRAW:0:7})" "a copy whose every change origin holds: reset, in one line"
+has "$(clog)" "FAILED: refused for good, no docs/handoff" "  and the run went on past the origin step (it stops at the missing brief)"
+hasnt "$(clog)" "has diverged from origin" "  never the diverged refusal"
+check "$(git -C "$CW" rev-parse HEAD)" "$CCUR" "  the worktree at origin's tip"
+check "$(git -C "$T/repo" rev-parse --verify --quiet "refs/heads/$CB-local-pre-reset")" "$CRAW" "  the old tip on the local backup branch <branch>-local-pre-reset"
+check "$(git -C "$T/origin.git" rev-parse --verify --quiet "refs/heads/$CB-local-pre-reset" || echo none)" "none" "  never pushed"
+# a copy holding a line origin lacks: refused as before, naming the commit and the path
+printf 'one\ntwo\nthree\n' > "$CW/w.txt"; git -C "$CW" commit -qam "local work"; CLOC=$(git -C "$CW" rev-parse HEAD)
+CCUR2=$(curate "$CCUR" "curated again")
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "FAILED: $CB here has diverged from origin (origin never held commit(s) ${CLOC:0:7}: made here after its last push or fetch); not running" \
+  "a copy with a commit origin never held: refused as today, naming the commit"
+check "$(git -C "$CW" rev-parse HEAD)" "$CLOC" "  the worktree unmoved"
+# origin takes that work in a curated form too: reset again, the backup's name taken by another commit, so -2
+CCUR3=$(curate "$CLOC" "curated, the work in")
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "== $CB reset from ${CLOC:0:7} to ${CCUR3:0:7}" "origin's later curation holds it: reset"
+check "$(git -C "$T/repo" rev-parse "refs/heads/$CB-local-pre-reset") $(git -C "$T/repo" rev-parse "refs/heads/$CB-local-pre-reset-2")" "$CRAW $CLOC" \
+  "  the first backup kept, the second on <branch>-local-pre-reset-2"
+# a commit after the curation that only deletes what the branch added, never pushed: content cannot see it, history does
+git -C "$CW" rm -q w.txt; git -C "$CW" commit -qm "drop w, here only"; CDEL=$(git -C "$CW" rev-parse HEAD)
+curate "$CCUR3" "curated once more" > /dev/null   # origin moves on meanwhile: the copy is apart from it, not ahead
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "has diverged from origin (origin never held commit(s) ${CDEL:0:7}" "a deletion made here after the curation: refused, never reset away"
+check "$(git -C "$CW" rev-parse HEAD)" "$CDEL" "  the worktree unmoved"
+# a dirty copy is never reset
+git -C "$CW" reset -q --hard "$CLOC"; echo scratch > "$CW/scratch.txt"
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "has diverged from origin (1 uncommitted file(s) in $CW keep it from being reset to origin); not running" "a dirty copy origin holds: refused, the dirt named"
+check "$(git -C "$CW" rev-parse HEAD)" "$CLOC" "  the worktree unmoved"
+rm -f "$CW/scratch.txt"; git -C "$CW" reset -q --hard "$CCUR3"
+# a copy at a tip origin held, whose line the peer's rounds rewrote before its curation and after it: no content test of
+# origin's tip holds it, and history does (stalecopy-history, 2026-11-23: trim-node-usage's fix round, four hosts)
+printf 'one\ntwo\nthree\nfour\n' > "$CW/w.txt"; git -C "$CW" commit -qam "round A, pushed"; CA=$(git -C "$CW" rev-parse HEAD)
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "+$CA:refs/heads/$CB" > /dev/null 2>&1
+git -C "$T/repo" fetch -q origin "+refs/heads/$CB:refs/remotes/origin/$CB"
+peer() {   # TREE-OF CONTENT PARENT MESSAGE: a commit made on origin alone, TREE-OF's tree with w.txt as CONTENT; its sha
+  GIT_INDEX_FILE="$T/peer.idx" git -C "$T/origin.git" read-tree "$1^{tree}"
+  GIT_INDEX_FILE="$T/peer.idx" git -C "$T/origin.git" update-index --add --cacheinfo "100644,$(printf "$2" | git -C "$T/origin.git" hash-object -w --stdin),w.txt"
+  git -C "$T/origin.git" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$T/peer.idx" git -C "$T/origin.git" write-tree)" -p "$3" -m "$4"
+  rm -f "$T/peer.idx"; }
+CPB=$(peer "$CA" 'one\ntwo\nthree\nFOUR\n' "$CA" "round B, the peer's, never fetched here")
+CPC=$(peer "$CPB" 'one\ntwo\nthree\nFOUR\n' "$(git -C "$T/repo" rev-parse main)" "curated from round B")
+CPL=$(peer "$CPC" 'one\ntwo\nthree\n4\n' "$CPC" "a later round")
+git -C "$T/origin.git" update-ref "refs/heads/$CB" "$CPL"
+"$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
+has "$(clog)" "== $CB reset from ${CA:0:7} to ${CPL:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${CA:0:7})" \
+  "a copy at a tip origin held, its line rewritten by the peer's rounds before and after the curation: reset"
+check "$(git -C "$CW" rev-parse HEAD)" "$CPL" "  the worktree at origin's tip"
+check "$(git -C "$T/repo" rev-parse "refs/heads/$CB-local-pre-reset") $(git -C "$T/repo" rev-parse "refs/heads/$CB-local-pre-reset-2") $(git -C "$T/repo" rev-parse --verify --quiet "refs/heads/$CB-local-pre-reset-3")" \
+  "$CRAW $CLOC $CA" "  the old tip on <branch>-local-pre-reset-3, the older backups kept"
+check "$(python3 "$B/stalecopy.py" judge "$T/repo" "$CA" "$CPL" > /dev/null 2>&1; echo $?)" "3" "  (content alone holds no copy of the rewritten line)"
+git -C "$CW" reset -q --hard "$CCUR3"
 
+QUIET=
+if part_on 2; then
 echo "missing brief"
 "$B/dispatch" claude/laptop/2026-10-02-nobrief --repo "$T/repo"
-has "$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-nobrief.log)" "FAILED: no docs/handoff" "no brief is a failure, not a blind run"
+has "$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-nobrief.log)" "FAILED: refused for good, no docs/handoff" "no brief is a permanent failure"
 
+echo "a prepared build's brief comes back from its receipt at the fire (overhead-s7 D1-B)"
+# build-review prepare curated the brief off the branch and published it; the run stopped before its end, so only
+# this worktree's receipt holds the brief: the fire restores it, committed, and reads it
+PB=claude/laptop/2026-10-02-prepped
+git -C "$T/repo" checkout -q -b $PB main
+mkdir -p "$T/repo/docs/handoff"; printf '# prepped brief\n' > "$T/repo/docs/handoff/2026-10-02-prepped.md"
+git -C "$T/repo" add docs; git -C "$T/repo" commit -qm "seed: prepped"; PSRC=$(git -C "$T/repo" rev-parse HEAD)
+git -C "$T/repo" rm -q docs/handoff/2026-10-02-prepped.md; git -C "$T/repo" commit -qm "Docs: remove the completed build brief"
+PTIP=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" checkout -q main
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$PB:refs/heads/$PB" >/dev/null 2>&1
+"$B/dispatch" $PB --repo "$T/repo"   # no receipt yet: dispatch makes the worktree, and nothing restores the brief
+PL=$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-prepped.log)
+has "$PL" "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-prepped.md on $PB" "  no receipt: the fire refuses permanently"
+WP=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree \(.*prepped\)$/\1/p')
+PG="$(git -C "$WP" rev-parse --absolute-git-dir)/claude"; mkdir -p "$PG"
+prep_receipt() {   # INTENT: a published receipt, as landingready.prepare writes it
+  printf '{"branch": "%s", "tip": "%s", "raw": "%s", "brief_tip": "%s", "brief_path": "docs/handoff/2026-10-02-prepped.md", "intent": "%s", "phase": "published"}\n' \
+    "$PB" "$PTIP" "$PSRC" "$PSRC" "$1" > "$PG/landing-ready.json"
+}
+printf '{"branch": "%s", "tip": "%s", "raw": "%s", "brief_tip": "%s", "brief_path": "docs/handoff/2026-10-02-prepped.md", "intent": "x", "phase": "published"}\n' \
+  "$PB" "$PTIP" 1111111111111111111111111111111111111111 1111111111111111111111111111111111111111 > "$PG/landing-ready.json"
+"$B/dispatch" $PB --repo "$T/repo"
+has "$PL" "and its preparation's evidence could not be read here for now (build-review: brief not restored: the prepared brief's source commit is not on this host); not running" \
+  "  a source commit only another host holds: refused for now (host_fail: a claimed entry goes back to the queue), never for good"
+check "$(git -C "$WP" rev-parse HEAD)" "$PTIP" "  and commits nothing"
+prep_receipt 'Another intent\n'
+"$B/dispatch" $PB --repo "$T/repo"
+has "$PL" "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-prepped.md on $PB, and its preparation's evidence will not restore it (build-review: brief not restored: the prepared brief differs from its source commit); not running" \
+  "  a receipt whose intent is not its source's restores nothing, and the fire says why, for good (helm's follow-up spends the retry)"
+check "$(git -C "$WP" rev-parse HEAD)" "$PTIP" "  and commits nothing"
+prep_receipt '# prepped brief\n'
+: > "$T/claude.calls"
+"$B/dispatch" $PB --repo "$T/repo"
+has "$PL" "== build-review: restored docs/handoff/2026-10-02-prepped.md from the preparation receipt, committed" "  the fire restores the brief from its receipt"
+check "$(git -C "$WP" show HEAD:docs/handoff/2026-10-02-prepped.md)" "# prepped brief" "  committed on the branch, as its source had it"
+check "$(git -C "$WP" log -1 --format='%(trailers:key=Stood-By,valueonly)' | head -1)" "dispatch fire" "  under an agent trailer"
+has "$T/claude.calls" "prepped/docs/handoff/2026-10-02-prepped.md" "  and the run reads it"   # a Mac's porcelain resolves /private
+
+fi
+# ---- part 1: next: a finished step starts the next one itself
+if part_on 1; then
 echo "next: a finished step starts the next one itself"
+fi
 NB=claude/laptop/2026-10-04-step
 git -C "$T/repo" worktree add -q -b $NB "$T/repo/.claude/worktrees/step" main
 W="$T/repo/.claude/worktrees/step"; O="$(git -C "$W" rev-parse --absolute-git-dir)/claude/owner.json"
@@ -2032,6 +2845,7 @@ chmod +x "$T/launchctl-fire"
 nx() { DISPATCH_LAUNCHCTL="$T/launchctl-fire" DISPATCH_LOG="$HOME/next.log" DISPATCH_NEXT_DELAY=65 DISPATCH_NEXT_SETTLE=0 DISPATCH_NEXT_WAIT=0 \
        CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$T/repo" --next "$@"; }
 own() { printf '{"session": "%s", "branch": "%s", "seen": %s}' "$1" $NB "$(date +%s)" > "$O"; }
+if part_on 1; then
 echo dirt > "$W/scratch"; own sess-A
 nx > "$T/out" 2>&1; check "$?" "2" "a dirty worktree is refused"
 check "$([ -f "$O" ] && echo kept || echo gone)" "kept" "  and its lock is left alone"
@@ -2052,6 +2866,53 @@ FIRE=" " nx > "$T/out" 2>&1; check "$?" "0" "a lock handed over (pickup next) is
 printf '{"session": "sess-A", "branch": "%s", "seen": %s, "handover": %s}' $NB "$(date +%s)" "$(date +%s)" > "$O"
 FIRE=" " nx > "$T/out" 2>&1; check "$?" "2" "a lock THIS session handed to a tab: refused"
 has "$T/out" "one hand-over per step" "  saying why"
+# seed-lock-handover (2026-11-22): a skipper rebased eight seeds, each in its own worktree, and put each with a plain
+# `dispatch <branch> --pin here`; the first run claimed found owner.json naming the skipper, unmarked, and checkpoint
+# refused its every write for 2 h. Every put, not only --next, hands the caller's own lock to the run
+echo "a put that is no --next, of a branch whose worktree lock is the caller's: marked handed over before the put"
+lockof() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("session"), bool(d.get("handover")))' "$O"; }
+op() { CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$T/repo" --at "$FUT 04:10" "$@"; }
+own sess-A
+op --dry-run > "$T/out" 2>&1; check "$?" "0" "--dry-run…"
+has "$T/out" "would mark this session's lock on " "  …says it would mark the caller's lock"
+check "$(lockof)" "sess-A False" "  …and marks nothing"
+op > "$T/out" 2>&1; check "$?" "0" "a one-shot put from the session that holds the branch's worktree…"
+check "$(lockof)" "sess-A True" "  …marks its lock handed over, so the run's first write there takes it (checkpoint's held_by_other)"
+has "$T/out" "lock handed over: this session's lock on " "  …said in one line"
+has "$T/out" "worktrees/step is marked" "  …naming the worktree"
+has "$T/out" "leave that worktree now (ExitWorktree, keep): a prompt typed there takes the lock back" "  …and telling the caller to leave it"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+op > "$T/out" 2>&1; check "$?:$(lockof)" "0:sess-A True" "  a lock marked already: left marked…"
+hasnt "$T/out" "lock handed over" "  …and nothing said"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in bootstrap) exit 5;; esac\nexit 0\n' "$T" > "$T/launchctl-nobs"; chmod +x "$T/launchctl-nobs"
+own sess-A
+DISPATCH_LAUNCHCTL="$T/launchctl-nobs" op > "$T/out" 2>&1; check "$?" "1" "a put launchd refuses…"
+check "$(lockof)" "sess-A False" "  …takes the mark back: no run comes, and the worktree stays the caller's"
+has "$T/out" "lock taken back: the put was refused" "  …said"
+# a stale lock (idle past the TTL, holding nobody out) stays stale through the mark and its undo (round 2's review)
+printf '{"session": "sess-A", "branch": "%s", "seen": 1000}' $NB > "$O"
+DISPATCH_LAUNCHCTL="$T/launchctl-nobs" op > "$T/out" 2>&1
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("seen"), bool(d.get("handover")))' "$O")" "1000 False" \
+  "  a refused put of a branch whose lock is stale: taken back with its seen kept, never a fresh lock that holds runs out"
+# a hard pin to another host with --fallback here runs here once that host does not answer: marked too (round 1's review).
+# Through the projects folder's link to the repo: a peer's road needs a repo under it
+own sess-A; : > "$T/ssh.calls"
+CLAUDE_CODE_SESSION_ID=sess-A STUB_PROBE_RC=255 "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" --fallback here > "$T/out" 2>&1
+check "$?:$(lockof)" "0:sess-A True" "a --pin elsewhere --fallback here put, that host unreachable: run here, the caller's lock marked"
+has "$T/out" "scheduling it on this Mac instead" "  …the fallback taken"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.*.step.*.plist
+own sess-A
+CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" > "$T/out" 2>&1
+check "$?:$(lockof)" "0:sess-A False" "  a hard pin to another host with no fallback: scheduled there, its run never comes here, the lock untouched"
+own sess-A
+CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $NB --repo "$HOME/projects/other" --pin buildbox --why "the usb key" --fallback here > "$T/out" 2>&1
+check "$?:$(lockof)" "0:sess-A False" "  a hard pin with --fallback here that the host took: the mark taken back…"
+has "$T/out" "lock taken back: the run is pinned to buildbox, never here" "  …saying why, never \"refused\""
+own sess-B
+op > "$T/out" 2>&1; check "$?:$(lockof)" "0:sess-B False" "a put while another session holds the worktree: that lock is never touched…"
+hasnt "$T/out" "lock handed over" "  …nor anything said of it"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
 # the next step on the peer: scheduled over ssh, confirmed from the peer's log over ssh
 cat > "$T/ssh-next" <<EOF
 #!/bin/sh
@@ -2075,24 +2936,30 @@ DISPATCH_SSH="$T/ssh-quiet" nx --repo "$HOME/projects/other" --on buildbox > "$T
 has "$T/out" "NOT STARTED on buildbox" "  saying where"
 own sess-A
 FIRE=" " STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on acct-c…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …schedules the next step on acct-c (work-account E5)"
+grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …schedules the next step on acct-c (work-account E5)"
 own sess-A
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on a login that lends (a lend bar, not its repo)…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's lend bar)"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; next_lends_rc=$?
+[ "$next_lends_rc" = 0 ] || cat "$T/out"
+check "$next_lends_rc" "0" "--next from a session on a login that lends (a lend bar, not its repo)…"
+grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's lend bar)"
 own sess-A
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account acct-c typed, on a login that lends…"
-grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …rides as typed"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=ending DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on a login that ends within login_min_left…"
+grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's login end)"
+own sess-A
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account-why '…' --account acct-c typed, on a login that lends…"
+grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …rides as typed"
 own sess-A
 FIRE=" " STUB_WHICH=acct-c DISPATCH_PIN=bound DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a bound run (DISPATCH_PIN)…"
-grep -l "<string>--account</string><string>bound</string>" "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …stays bound, whatever account which says (design_route)"
+grep -l "<string>--account</string><string>bound</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …stays bound, whatever account which says (design_route)"
 own sess-A
 # a next step whose brief names a Fable tier inherits no login: the fire-time room pick chooses one (S6's landing review)
 printf '# step 2 brief\nTier: principal-architect\n' > "$W/docs/handoff/2026-10-04-step.md"; git -C "$W" commit -qam "step 2 is principal"
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
 FIRE=" " STUB_WHICH=acct-p DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next into a principal-architect step from a session on acct-p…"
-grep -l "<string>--account</string><string>acct-p</string>" "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit acct-p: the fire-time pick --room fable chooses"
+grep -l "<string>--account</string><string>acct-p</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit acct-p: the fire-time pick --room fable chooses"
 echo "# step 2 brief" > "$W/docs/handoff/2026-10-04-step.md"; git -C "$W" commit -qam "step 2 back to plain"
 own sess-A
 FIRE=" " CLAUDE_UNATTENDED=dispatch DISPATCH_BRIEF=$(git -C "$W" rev-parse HEAD:docs/handoff/2026-10-04-step.md) nx > "$T/out" 2>&1
@@ -2114,7 +2981,35 @@ FIRE=" " nx > "$T/out" 2>&1; check "$?" "2" "--next into a step held on a no-pic
 has "$T/out" "next step is held —" "  saying so"
 hasnt "$T/out" "refused for good" "  never for good: a new answer releases it (round 3)"
 has "$T/out" "docs/roads.md S1 waits on D1" "  naming the step and the item"
-has "$T/out" "end with the WAITING line naming that doc and item" "  and what the run does instead (D4-B, until S5)"
+has "$T/out" "relay that doc and item with bin/ask relay and end on the line it prints" "  and tells the run to relay it with bin/ask relay (rabbit-holes S5)"
+has "$T/out" "where relay refuses it or the doc is not in this worktree, end with the WAITING line naming that doc and item" "  …and to end on the WAITING line where relay cannot take it (round 2's review)"
+# rabbit-holes S5: on the fire path, an unstarted Seed: commit's .save releases keel held when it picks and refuses when it picks none
+S5BASE=$(git -C "$W" rev-parse HEAD)
+for kind in none pick; do
+  S5BR="claude/laptop/2026-10-04-s5f$kind"
+  git -C "$W" checkout -q -b "$S5BR" "$S5BASE"
+  git -C "$W" rm -qf docs/handoff/2026-10-04-step.md
+  mkdir -p "$W/docs/handoff"
+  printf '# s5 fire\nSteps: S1 of docs/roads.md\n' > "$W/docs/handoff/2026-10-04-s5f$kind.md"
+  ans="still neither"; [ "$kind" = pick ] && ans="B"
+  printf '{"rel": "docs/roads.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "acct-owner", "data": {"items": {"D1": "%s"}}}]}\n' "$ans" > "$W/docs/handoff/2026-10-04-s5f$kind.save"
+  git -C "$W" add "docs/handoff/2026-10-04-s5f$kind.md" "docs/handoff/2026-10-04-s5f$kind.save"
+  git -C "$W" commit -qm "Seed: s5f$kind" -m "Prompt:
+> build S1" -m "Seeded-By: repo/shell on laptop"
+  git -C "$W" send-pack "$T/origin.git" "$S5BR:refs/heads/$S5BR" >/dev/null 2>&1
+done
+git -C "$W" checkout -q "$NB"
+"$B/dispatch" claude/laptop/2026-10-04-s5fnone --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+P=$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.s5fnone.[0-9]*.plist 2>/dev/null | head -1); PL=$(basename "$P" .plist)
+DISPATCH_LOG="$T/s5fnone.log" DISPATCH_LABEL=$PL "$B/dispatch" claude/laptop/2026-10-04-s5fnone --repo "$T/repo" --headless > "$T/s5fnone.out" 2>&1; check "$?" "1" "S5 fire path: a Seed: .save picking none is refused"
+has "$T/s5fnone.log" "FAILED: refused for good, a step held on an answer that picks no listed option" "  …refused for good on fire"
+rm_own "$P" "$(dirname "$W")/s5fnone"
+"$B/dispatch" claude/laptop/2026-10-04-s5fpick --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+P=$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.s5fpick.[0-9]*.plist 2>/dev/null | head -1); PL=$(basename "$P" .plist)
+: > "$T/claude.calls"
+DISPATCH_LOG="$T/s5fpick.log" DISPATCH_LABEL=$PL "$B/dispatch" claude/laptop/2026-10-04-s5fpick --repo "$T/repo" --headless > "$T/s5fpick.out" 2>&1; check "$?" "0" "S5 fire path: a Seed: .save picking B releases keel held and fires"
+has "$T/claude.calls" "s5fpick" "  …claude started on the seeded branch"
+rm_own "$P" "$(dirname "$W")/s5fpick"
 echo "# step 2 brief" > "$W/docs/handoff/2026-10-04-step.md"; git -C "$W" commit -qam "step 2 back to plain"
 # confidential-reach S6's landing review: the spawned run's own --next, its next brief written the same day
 # over the reviewed path (the S6 block's sameday seed), is judged by the seed's brief and goes on
@@ -2123,8 +3018,8 @@ mkdir -p "$(dirname "$OSD")"; printf '{"session": "sess-A", "branch": "%s", "see
 (cd "$WSD" && FIRE=" " CLAUDE_REPOS_JSON="$T/origin-repos.json" DISPATCH_LAUNCHCTL="$T/launchctl-fire" DISPATCH_LOG="$T/next-sd.log" \
   DISPATCH_NEXT_DELAY=65 DISPATCH_NEXT_SETTLE=0 DISPATCH_NEXT_WAIT=0 CLAUDE_CODE_SESSION_ID=sess-A "$B/dispatch" $SDB --repo "$T/repo" --next > "$T/out" 2>&1)
 hasnt "$T/out" "confidential-reach S6" "S6's landing review: a spawned run's same-day --next is never refused for its review"
-has "$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.sameday.[0-9]*.plist 2>/dev/null | head -1)" "<string>--origin</string><string>$NM</string>" "  its next step scheduled, carrying the seed's origin"
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.sameday.[0-9]*.plist
+has "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.sameday.[0-9]*.plist 2>/dev/null | head -1)" "<string>--origin</string><string>$NM</string>" "  its next step scheduled, carrying the seed's origin"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.sameday.[0-9]*.plist
 check "$([ -f "$O" ] && echo kept || echo gone)" "kept" "  before anything was pushed or freed"
 # S6's fourth landing review, item 4: a node session's --next of its local checkout of a spawn pushes nothing
 # the review did not read — a seed made by hand inside the node whose own commit carries code beside its
@@ -2154,7 +3049,8 @@ check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common;
 own sess-A
 FIRE=" " DISPATCH_HOST=studio HEADROOM_SAMPLE="not a sample" nx > "$T/out" 2>&1; check "$?" "0" "  memory it cannot read: goes ahead (a broken probe never stops every run)"
 has "$T/out" "no memory reading" "    saying so"
-for i in 1 2 3; do sleep 60 & lp=$!; printf '{"mode":"headless","repo":"%s","topic":"cap%s","pid":%s,"proc_start":"%s","session":"c%s","started":%s}' "$T/repo" $i $lp "$(pst $lp)" $i "$(date +%s)" > "$RUNS/00000000-00002$i-repo.cap$i.json"; done
+# Reaped below: keep these live through all six starts, including on a slow host.
+for i in 1 2 3; do sleep 600 & lp=$!; printf '{"mode":"headless","repo":"%s","topic":"cap%s","pid":%s,"proc_start":"%s","session":"c%s","started":%s}' "$T/repo" $i $lp "$(pst $lp)" $i "$(date +%s)" > "$RUNS/00000000-00002$i-repo.cap$i.json"; done
 FIRE=" " DISPATCH_HOST=laptop nx > "$T/out" 2>&1; check "$?" "2" "--next with three runs live: refused (the laptop)"
 has "$T/out" "3 runs are busy already" "  saying so"
 own sess-A
@@ -2163,9 +3059,17 @@ has "$T/out" "3 runs are busy already" "    saying so"
 own sess-A
 FIRE=" " DISPATCH_HOST=buildbox DISPATCH_MAX_RUNS=4 nx > "$T/out" 2>&1; check "$?" "0" "  one under the cap (DISPATCH_MAX_RUNS=4, three live): the run starts"
 own sess-A
-printf 'buildbox:4\n' > "$REGATTA_CONFIG/wharf-runs/run-cap"
+printf 'buildbox:4\n' > "$(cfg_own wharf-runs/run-cap)"
 FIRE=" " DISPATCH_HOST=buildbox nx > "$T/out" 2>&1; check "$?" "0" "  one under this host's wharf-runs/run-cap line (4, three live, refused at the default above): the run starts"
-rm -f "$REGATTA_CONFIG/wharf-runs/run-cap"
+printf 'buildbox:3\n' > "$(cfg_own wharf-runs/own-cap)"
+FIRE=" " DISPATCH_HOST=buildbox nx > "$T/out" 2>&1; check "$?" "2" "  own-cap refuses a direct --next with machine room left"
+has "$T/out" "the own run cap (3 of 3 own runs busy)" "  saying which cap holds it"
+has "$T/out" "the next step waits for a run to end" "  using the waiting words Stop and helm read"
+DISPATCH_HOST=buildbox DISPATCH_LOG="$T/own-cap-start.log" "$B/dispatch" --start go "$T/repo" own-cap --headless > "$T/out" 2>&1
+check "$?" "1" "  a direct --start also refuses under the start lock"
+has "$T/own-cap-start.log" "the own run cap (3 of 3 own runs busy)" "  the fired start names its own ceiling"
+rm -f "$(cfg_own wharf-runs/own-cap)"
+rm -f "$(cfg_own wharf-runs/run-cap)"
 reap "$RUNS"/00000000-00002*
 # the cap has one home, dispatch's max_runs: wharf and stalls_tick.py ask `--cap` (their own copies
 # went stale at 5 -> 8 -> 10, and 8 -> 6 sat unmerged on a conflict; 2026-10-25)
@@ -2173,13 +3077,13 @@ check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap) $(DISPATCH_HOST=elsewhere "
   "3 3 4" "--cap: 3 on the dispatch host and elsewhere, DISPATCH_MAX_RUNS over it"
 # wharf-runs/run-cap: a host's own number under DISPATCH_MAX_RUNS and over the default (the node's 4; the owner,
 # 2026-10-31); the start above met it
-printf 'nodehost:5\nbuildbox: 4\nbuildbox:9\n' > "$REGATTA_CONFIG/wharf-runs/run-cap"
+printf 'nodehost:5\nbuildbox: 4\nbuildbox:9\n' > "$(cfg_own wharf-runs/run-cap)"
 check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap) $(DISPATCH_HOST=NodeHost "$B/dispatch" --cap) $(DISPATCH_HOST=elsewhere "$B/dispatch" --cap) $(DISPATCH_HOST=buildbox DISPATCH_MAX_RUNS=2 "$B/dispatch" --cap)" \
   "4 5 3 2" "run-cap: this host's first line, case-blind; any other host the default; DISPATCH_MAX_RUNS over it"
-printf 'buildbox:many\n' > "$REGATTA_CONFIG/wharf-runs/run-cap"
+printf 'buildbox:many\n' > "$(cfg_own wharf-runs/run-cap)"
 check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap 2> "$T/err")" "3" "  a line that is no cap reads as none…"
 has "$T/err" 'wharf-runs/run-cap: `buildbox:many` is no cap' "  …said on stderr"
-rm -f "$REGATTA_CONFIG/wharf-runs/run-cap"
+rm -f "$(cfg_own wharf-runs/run-cap)"
 # this host's own name as the core's host_name() spells it (the landing review): a LocalHostName with a character
 # outside [a-z0-9-] is `build-box` once each is a hyphen, as dispatch-queue reads it (read from the --host the queue
 # is handed: --cap told it apart until every Mac's cap became 3, 2026-10-31)
@@ -2194,12 +3098,11 @@ FIRE=" " CLAUDE_UNATTENDED=dispatch DISPATCH_BRIEF=0000000 nx > "$T/out" 2>&1; c
 has "$T/out" "started: claude is running $NB (opus high) in screen run-repo-step" "  confirmed from the log"
 check "$([ -f "$O" ] && echo kept || echo gone)" "gone" "  this session's lock freed"
 check "$(git --git-dir="$T/origin.git" rev-parse $NB)" "$(git -C "$W" rev-parse HEAD)" "  the branch on origin at this commit"
-has "$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.[0-9]*.plist)" "<string>$NB</string>" "  scheduled through launchd"
+has "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.[0-9]*.plist)" "<string>$NB</string>" "  scheduled through launchd"
 echo y > "$W/work"; git -C "$W" add work; git -C "$W" commit -qm "step 2 work"
 nx > "$T/out" 2>&1; check "$?" "2" "work committed after the brief: refused, the next run would redo this step"
 has "$T/out" "work was committed after docs/handoff/2026-10-04-step.md (work)" "  naming what came after"
 "$B/dispatch" $NB --repo "$T/repo" --next --at "$FUT 04:10" 2>/dev/null; check "$?" "2" "--next with --at is refused"
-"$B/dispatch" $BR --repo "$T/phys" --next 2>/dev/null; check "$?" "2" "--next refused unless physical: none"
 git -C "$T/repo" update-ref refs/heads/claude/laptop/2026-10-04-bare main
 "$B/dispatch" claude/laptop/2026-10-04-bare --repo "$T/repo" --next 2>"$T/out"; check "$?" "2" "--next without a committed brief is refused"
 has "$T/out" "write the next step's brief there" "  saying what to write"
@@ -2227,11 +3130,11 @@ PY
 : > "$T/calls"
 NX() { env DISPATCH_PLAN="$1" DISPATCH_TASK="$2" "$B/dispatch" claude/laptop/2026-10-04-bare --repo "$T/repo" --next; }
 FIRE=" " NX shipplan shipfirst > "$T/out" 2>&1; check "$?" "0" "--next from a ship's own block, brief or none: exit 0"
-has "$T/out" "is block shipfirst of ship tship" "  says which ship and block"
+has "$T/out" "is step shipfirst of ship tship" "  says which ship and step"
 has "$T/out" "next is shipnext" "  names the blueprint's next block"
 has "$T/out" "\`wharf apply\`" "  and who starts it"
 check "$(cat "$T/calls")" "" "  nothing scheduled: launchd untouched"
-check "$(ls "$HOME"/Library/LaunchAgents/*bare.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  and no job written"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/*bare.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  and no job written"
 env DISPATCH_PLAN=shipplan "$B/dispatch" claude/laptop/2026-10-04-bare --repo "$T/repo" --next 2>"$T/out"; check "$?" "2" "wharf's own start (the plan, no block) is not swallowed: it goes on and is refused for want of a brief"
 has "$T/out" "write the next step's brief there" "  by the old rule, not by the guard"
 NX shipplan shipnext 2>"$T/out"; check "$?" "2" "the last block has no successor: scheduled as before (refused for want of a brief)"
@@ -2245,6 +3148,9 @@ has "$T/out" "write the next step's brief there" "  by the old rule"
 unset PLANS_DIR
 fi
 
+fi
+# ---- part 2: --account: the login is picked at fire time (work-account E5)
+if part_on 2; then
 echo "--account: the login is picked at fire time (work-account E5)"
 mkdir -p "$HOME/.acct-c"
 AR() { DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless "$@"; }
@@ -2283,27 +3189,45 @@ grep -q "^ACCOUNT_OVERDRAW_PICK=" "$T/env.calls"; check "$?" "1" "  and never th
 STUB_ACCT=f DISPATCH_LOG="$T/acct-over2.log" AR
 check "$(grep -c 'overdraw-log' "$T/acct.calls")" "0" "a pick with room: nothing logged"
 : > "$T/acct.calls"
-ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account acct-c > /dev/null 2>&1
+ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account-why "test: exercise the named login" --account-pin acct-c > /dev/null 2>&1
 has "$T/acct.calls" 'overdraw-log stdin {"account":"acct-c","week":95}' "a launcher's overdraw (ACCOUNT_OVERDRAW_PICK) is logged at the start too"
 : > "$T/env.calls"
 STUB_ACCT=none CLAUDE_CONFIG_DIR="$HOME/.claude-pro" DISPATCH_LOG="$HOME/acct4.log" AR
 has "$HOME/acct4.log" "== account: no account registry here — the login this run was started with" "exit 4 (no registry): as before"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.claude-pro$" "$T/env.calls"; check "$?" "0" "  the caller's login kept"
 : > "$T/env.calls"
-DISPATCH_LOG="$HOME/acct5.log" AR --account acct-c
-has "$HOME/acct5.log" "== account acct-c ($HOME/.acct-c): as asked" "--account LABEL: that row"
+STUB_ACCT=f DISPATCH_LOG="$HOME/acct5.log" AR --account-why "test: exercise the named login" --account acct-c
+has "$HOME/acct5.log" "== account acct-c ($HOME/.acct-c): week 10% < 90%" "--account LABEL: the preferred row"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  its config dir"
-has "$T/acct.calls" "account limits acct-c --repo $T/repo --json" "  read with the repo, so its tenancy counts"
+has "$T/acct.calls" "--prefer acct-c" "  the guarded walk takes the preference at fire time"
+# a resumed session's transcript sits in one login's dir: a named login on --start --resume stays a bind (keel's wake)
+: > "$T/acct.calls"
+DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-resume.log" "$B/dispatch" --start go "$T/repo" "again · acctres" \
+  --resume 11111111-2222-4333-8444-555555555556 --account-why "test: the transcript's login" --account acct-c --headless > /dev/null 2>&1
+has "$T/acct.calls" "account limits acct-c" "a --start --resume naming a login judges that row as a bind"
+hasnt "$T/acct.calls" "--prefer acct-c" "  never a preference the walk could leave"
+# a named login made a preference asks no overdraw: main's named road refused past the soft bar (the S3 build review)
+: > "$T/acct.calls"
+STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-startpref.log" "$B/dispatch" --start go "$T/repo" "again · acctpref" \
+  --account-why "test: a named login" --account acct-c --headless > /dev/null 2>&1
+has "$T/acct.calls" "--prefer acct-c" "a --start naming a login prefers it at the pick"
+hasnt "$T/acct.calls" "--overdraw" "  and asks no overdraw, which only its own auto may"
+: > "$T/acct.calls"
+STUB_ACCT=f DISPATCH_LOG="$T/acct-highpref.log" AR --priority high --account-why "test: a named login" --account acct-c > /dev/null 2>&1
+has "$T/acct.calls" "--prefer acct-c" "a high build naming a login prefers it"
+hasnt "$T/acct.calls" "--overdraw" "  and asks no overdraw either"
 : > "$T/claude.calls"
-STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account acct-c
+STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account-why "test: exercise the named login" --account-pin acct-c
 has "$HOME/acct6.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants) — run it on a login named there, or with no --account (pick walks to one); not running" "a named account in another tenant's repo: refused"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
-STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct7.log" AR --account acct-c --force
+STUB_LIMITS=ending DISPATCH_LOG="$T/acct7e.log" AR --account-why "test: exercise the named login" --account acct-c --force
+has "$T/acct7e.log" "FAILED: --account acct-c: login ends in 3 h" "  --force never lifts a login that ends within login_min_left, as the login guard (round 2's review)"
+STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct7.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct7.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants)" "  --force never crosses tenancy (the guard would block every prompt)"
-STUB_LIMITS=overage CLAUDE_UNATTENDED=dispatch DISPATCH_LOG="$HOME/acct8.log" AR --account acct-c --force
+STUB_LIMITS=overage CLAUDE_UNATTENDED=dispatch DISPATCH_LOG="$HOME/acct8.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct8.log" "FAILED: --account acct-c: extra usage on — --force past paid overage is a yes only a person gives, refused to an unattended caller; not running" \
   "  --force past paid overage, unattended: refused (costs S8, the finish review)"
-STUB_LIMITS=overage DISPATCH_LOG="$HOME/acct9.log" AR --account acct-c --force
+STUB_LIMITS=overage DISPATCH_LOG="$HOME/acct9.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct9.log" "== account acct-c ($HOME/.acct-c): as asked, forced past: extra usage on" "  …a person's --force runs it"
 # a line on the account's stderr is never parsed: before 2026-10-22 it failed json.loads at char 0,
 # and auto and bound fell to the caller's login, --account to FAILED (tenants review, regatta#82)
@@ -2316,22 +3240,82 @@ STUB_NOISE="account: a warning" STUB_ACCT=acct-a CLAUDE_CONFIG_DIR="$HOME/.claud
 has "$HOME/acctn2.log" "== account acct-a: week 20% < 95%" "  bound still picks the row"
 grep -q "^CLAUDE_CONFIG_DIR=" "$T/env.calls"; check "$?" "1" "  on the default dir, not the caller's"
 : > "$T/env.calls"
-STUB_NOISE="account: a warning" DISPATCH_LOG="$HOME/acctn3.log" AR --account acct-c
-has "$HOME/acctn3.log" "== account acct-c ($HOME/.acct-c): as asked" "  --account LABEL still runs there"
+STUB_NOISE="account: a warning" STUB_ACCT=f DISPATCH_LOG="$HOME/acctn3.log" AR --account-why "test: exercise the named login" --account acct-c
+has "$HOME/acctn3.log" "== account acct-c ($HOME/.acct-c): week 10% < 90%" "  --account LABEL still runs there"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  with its config dir"
-STUB_ACCT=junk DISPATCH_LOG="$HOME/acctn4.log" AR
-has "$HOME/acctn4.log" "== account: account pick failed (account: probe timed out; not json) — the login this run was started with" "a failed pick quotes its stderr, then its stdout"
 : > "$T/claude.calls"
-STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account claude-x
+STUB_ACCT=junk DISPATCH_LOG="$HOME/acctn4.log" AR
+has "$HOME/acctn4.log" "FAILED: account pick failed (exit 1: account: probe timed out; not json) — no login selected; not running" "a failed pick refuses, quoting its stderr, then its stdout"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  a failed pick never starts the default login"
+for badpick in crashed empty invalid; do
+  STUB_ACCT="$badpick" DISPATCH_LOG="$T/acct-$badpick.log" AR
+  has "$T/acct-$badpick.log" "FAILED: account pick failed" "  a pick with no valid answer ($badpick) refuses"
+  check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started ($badpick)"
+done
+: > "$T/claude.calls"
+STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account-why "test: exercise the named login" --account-pin claude-x
 has "$HOME/acctn5.log" "FAILED: --account claude-x: account: no such label claude-x; not running" "a failed --account quotes its stderr"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --force >/dev/null 2>&1; check "$?" "2" "--force without --account LABEL is refused"
-"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account acct-c >/dev/null
+
+echo "--probe --account L: the per-login canary (orca-launcher S6)"
+# a stand-in clock logging its calls, so the order and the arguments are read; DISPATCH_CLOCK is dispatch's
+# and its watcher's. The real contract (the files) is test_clock.sh's and lighthouse's account.sh's.
+cat > "$T/clock" <<EOF
+#!/bin/sh
+echo "\$@" >> "$T/clock.calls"
+echo "clock canary: stub \$2"
+EOF
+chmod +x "$T/clock"
+: > "$T/clock.calls"; : > "$T/claude.calls"
+STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl1.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
+has "$T/pl1.log" "== account acct-c ($HOME/.acct-c): as asked" "the probe runs as that login"
+has "$T/pl1.log" "probe answered: ok" "  and its session answered"
+check "$(sed -n 1p "$T/clock.calls")" "canary start probe --login acct-c" "  the start was written first, before the session"
+check "$(sed -n 2p "$T/clock.calls")" "canary beat probe --login acct-c --every 1440" "  then the beat, daily, once it answered"
+check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "2" "  and nothing else"
+has "$T/pl1.log" "probe beat: clock canary: stub beat" "  the beat said in the log"
+has "$T/claude.calls" "claude reply with the single word ok --session-id" "  the prompt is the probe's own, unchanged"
+: > "$T/clock.calls"; : > "$T/claude.calls"
+STUB_RUN=silent DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl2.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
+has "$T/pl2.log" "FAILED: never busy" "a login whose session never starts: the watcher says so"
+has "$T/pl2.log" "probe: acct-c reached no first turn: no beat; its start file stays, and \`account pick\` skips it" "  and what that means for the login"
+check "$(cat "$T/clock.calls")" "canary start probe --login acct-c" "  the start is written, no beat follows: the verdict"
+: > "$T/clock.calls"
+STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl3.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --headless
+check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "--headless: no interactive start, no start file, no beat"
+: > "$T/clock.calls"
+STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl4.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --dry-run > /dev/null 2>&1
+check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "--dry-run: writes nothing"
+: > "$T/clock.calls"
+STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=denied DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl5.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
+has "$T/pl5.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants)" "a refused login: no run"
+check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "  and no start written for it (the refusal is not its start failing)"
+: > "$T/clock.calls"
+STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=overage DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl6.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --force
+has "$T/pl6.log" "FAILED: --account acct-c: extra usage on — --force past paid overage is a yes only a person gives, refused to a probe; not running" \
+  "a probe forced past paid overage: refused, attended or not (the daily job's cached reading may be stale)"
+check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "  and no start written for it"
+for m in autherr:0 ratelim:1 synth:0 oauthx:0 limsyn:1; do
+  : > "$T/clock.calls"
+  STUB_RUN=${m%:*} DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl-${m%:*}.log" \
+    "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
+  check "$(grep -c '^canary beat probe --login acct-c' "$T/clock.calls")" "${m#*:}" "a probe whose reply is ${m%:*}: $([ "${m#*:}" = 1 ] && echo 'the API was reached, a first turn: beats' || echo 'no first turn: no beat')"
+done
+has "$T/pl-autherr.log" "probe: the reply was an API error (authentication_failed): no beat" "  a rejected login said"
+has "$T/pl-oauthx.log" "probe: its login was signed out: no beat" "  a signed-out login said, whatever its error kind (main's sign-out road)"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account-why "test: exercise the named login" --account acct-c >/dev/null
 has "$(pl)" "<string>--account</string><string>acct-c</string>" "--account travels in the plist"
 : > "$T/ssh.calls"
-DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at reset+5 --account acct-c --dry-run >/dev/null 2>&1
+DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at reset+5 --account-why "test: exercise the named login" --account acct-c --dry-run >/dev/null 2>&1
 has "$T/ssh.calls" "--at @$((EP + 300)) " "--at reset with a label: that row's weekly reset"
-has "$T/ssh.calls" "--account acct-c --dry-run" "  and --account crosses to the peer"
+has "$T/ssh.calls" "--account acct-c --account-why" "  and --account crosses to the peer with its reason"
 # trust is the picked dir's: trusted in ~/.claude.json, not in ~/.acct-c's
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "$HOME/.claude.json"
 printf '{"projects": {}}' > "$HOME/.acct-c/.claude.json"
@@ -2342,6 +3326,46 @@ has "$HOME/acct8.log" "not trusted: $T/repo — trusting it" "a repo trusted und
 has "$T/trust.calls" "trust $HOME/.acct-c/.claude.json" "  in the picked dir"
 rm "$HOME/.claude.json"
 STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --dry-run | grep -qF "account acct-c" && echo "  ok   a dry run names the account" || fail "dry run account"
+
+echo "token-backed Claude login in dispatch (screen, --needs chrome, env scrub)"
+mkdir -p "$T/acct-tok" "$T/acct-c"
+printf 't-disp\n' > "$T/acct-tok/.oauth-token"; chmod 600 "$T/acct-tok/.oauth-token"   # account names the file, never the token
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$T/acct-tok/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$T/acct-c/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$HOME/.acct-c/.claude.json"
+: > "$T/env.calls"; : > "$T/claude.calls"; : > "$T/acct.calls"
+DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=tok DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok1.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/acct-tok1.log" "== account acct-tok ($T/acct-tok): week 10% < 30%" "token row picked and logged"
+hasnt "$T/acct-tok1.log" "t-disp" "  secret value never appears in dispatch log"
+grep -q "^CLAUDE_CODE_OAUTH_TOKEN=t-disp$" "$T/env.calls"; check "$?" "0" "  CLAUDE_CODE_OAUTH_TOKEN reaches claude's environment"
+grep -q "^CLAUDE_CONFIG_DIR=$T/acct-tok$" "$T/env.calls"; check "$?" "0" "  beside CLAUDE_CONFIG_DIR"
+has "$T/claude.calls" "-n build-demo " "  screen run on an inference-only token login"
+: > "$T/env.calls"; : > "$T/claude.calls"; mv "$TOKF" "$TOKF.away"
+DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=tok DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok5.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/acct-tok5.log" "does not read — not run" "  a token row whose file does not read is refused, never started logged out"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
+mv "$TOKF.away" "$TOKF"
+: > "$T/env.calls"; : > "$T/claude.calls"
+CLAUDE_CODE_OAUTH_TOKEN=old DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok2.log" "$B/dispatch" $BR --repo "$T/repo"
+hasnt "$T/env.calls" "CLAUDE_CODE_OAUTH_TOKEN=" "  switching to an OAuth row strips any caller CLAUDE_CODE_OAUTH_TOKEN"
+has "$T/claude.calls" "-n build-demo " "  and the OAuth row runs the same visible start"
+: > "$T/env.calls"; : > "$T/claude.calls"
+CLAUDE_CODE_OAUTH_TOKEN=tok DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok6.log" "$B/dispatch" $BR --repo "$T/repo"
+grep -q "^CLAUDE_CODE_OAUTH_TOKEN=tok$" "$T/env.calls"; check "$?" "0" "  a caller's CLAUDE_CODE_OAUTH_TOKEN, no account picked, reaches the run"
+has "$T/claude.calls" "-n build-demo " "  and that inference-only start runs visible"
+: > "$T/acct.calls"; : > "$T/claude.calls"
+git init -q --bare "$T/tokq.git"
+echo "$T/tokq.git" > "$(cfg_own wharf-runs/queue-repo)"
+echo "buildbox: chrome" > "$(cfg_own wharf-runs/features)"
+STUB_ACCT=tok AR --needs chrome --dry-run > "$T/acct-tok3.log" 2>&1
+has "$T/acct.calls" "--chrome" "  --needs chrome passes --chrome to account pick"
+has "$T/acct-tok3.log" "account acct-c" "  and walks past the token row onto an OAuth row"
+: > "$T/claude.calls"
+STUB_LIMITS=tok AR --account-pin acct-tok --needs chrome --dry-run > "$T/acct-tok4.log" 2>&1
+has "$T/acct-tok4.log" "DRY RUN: refused — --account acct-tok: token login cannot serve Claude in Chrome (--needs chrome)" \
+  "  --account <token-row> --needs chrome is refused cleanly"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
+rm -f "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/queue-repo)"
 
 echo "--account bound: the primary, for work the account owns (hooks/design_route.py, 2026-10-10)"
 : > "$T/env.calls"; : > "$T/acct.calls"
@@ -2362,11 +3386,16 @@ has "$(pl)" "<string>--account</string><string>bound</string>" "bound travels in
 STUB_NOISE="account: a warning" STUB_ACCT=short DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account bound > "$T/out" 2>&1; check "$?" "1" "bound scheduled with no room: refused now"
 has "$T/out" "the primary has no room now (account: a warning {\"account\": null" "  quoting the account's stderr, then its answer"
 
+fi
+# ---- part 1: a principal tier on Fable picks a login with Fable room (the principal
+if part_on 1; then
 echo "a principal tier on Fable picks a login with Fable room (the principal tier's S6)"
 # the first pick is the plain one (an early read may be stale either way); the brief read at fire time decides,
 # and a Fable tier picks again with --room fable
 PA=claude/laptop/2026-10-02-prin-architect; PW=claude/laptop/2026-10-02-prin-worker
+fi
 PR() { DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" "$@" --repo "$T/repo" --headless; }
+if part_on 1; then
 : > "$T/acct.calls"; : > "$T/env.calls"; : > "$T/claude.calls"
 STUB_ACCT=acct-a DISPATCH_LOG="$T/room1.log" PR $PA
 check "$(grep -c 'account pick' "$T/acct.calls")" "2" "principal-architect (Fable): two picks, the plain one first…"
@@ -2387,32 +3416,40 @@ STUB_ACCT=f STUB_ROOM=full DISPATCH_LOG="$T/room3.log" PR $PA
 has "$T/room3.log" "FAILED: no account may run this now — acct-p: no Fable on its plan (pro): --room fable; acct-a: Fable's week 100% ≥ 95%" "no login with Fable room: refused, each login's reason"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 : > "$T/acct.calls"
-STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account acct-c
+STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account-why "test: exercise the named login" --account-pin acct-c
 has "$T/room4.log" "== tier principal-architect: fable xhigh; asked, not what ran: acct-c has no Fable on its plan (pro), so this run is not Fable at xhigh as its tier asks" "a named --account whose plan lacks Fable: the tier line says what ran"
 has "$T/acct.calls" "account limits acct-c --repo $T/repo --json --cached" "  read from its cached limits"
-STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account acct-c
+STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account-why "test: exercise the named login" --account-pin acct-c
 has "$T/room5.log" "== tier principal-architect: fable xhigh; on acct-c, Fable on its plan (its week 37%)" "a named --account with Fable on its plan: said so"
 STUB_ROOM=none DISPATCH_LOG="$T/room6.log" PR $PA
 has "$T/room6.log" "== tier principal-architect: fable xhigh; on the login this run was started with (no account pick), its Fable room unknown" "no registry: the tier line says the room is unknown"
 : > "$T/claude.calls"
 STUB_ACCT=f STUB_ROOM=junk DISPATCH_LOG="$T/room6b.log" PR $PA
-has "$T/room6b.log" "FAILED: docs/handoff/2026-10-02-prin-architect.md names principal-architect on fable, and account pick --room fable named no login; not running" "a room pick that names no login (an account without --room): refused, never the first login"
+has "$T/room6b.log" "FAILED: account pick failed (exit 0: no valid JSON account) — no login selected; not running" "a room pick that names no login (an account without --room): refused, never the first login"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 git --git-dir="$T/repo/.git" fetch -q "$T/origin.git" "$PA:refs/heads/$PA" 2>/dev/null || true   # the dry run reads the early tier
 STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --repo "$T/repo" --dry-run > "$T/out" 2>&1
 has "$T/out" "account acct-c (account pick --room fable)" "a dry run of a Fable tier names the room pick's login"
 STUB_ACCT=f STUB_ROOM=junk DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --repo "$T/repo" --dry-run > "$T/out" 2>&1
-has "$T/out" "DRY RUN: refused — account pick --room fable named no login" "  …and refuses where the run would (a room pick that names no login)"
+has "$T/out" "DRY RUN: refused — account pick failed" "  …and refuses where the run would (a room pick that names no login)"
 STUB_ACCT=f STUB_ROOM=mixed DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --repo "$T/repo" --dry-run > "$T/out" 2>&1; check "$?" "1" "  …and a refusal that mentions an unread room further on still refuses (only a SHORT leads with one)"
 hasnt "$T/out" "the fire-time pick decides" "  …never left to the fire-time pick"
 STUB_ACCT=junk DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --repo "$T/repo" --dry-run > "$T/out" 2>&1
-has "$T/out" "account acct-c (account pick --room fable)" "  …after a first pick that crashed, as the run would"
+check "$?" "1" "  a first pick that crashed refuses the dry run"
+has "$T/out" "DRY RUN: refused — account pick failed" "  …the refusal reaches the terminal before the room pick"
+hasnt "$T/out" "DRY RUN: would" "  …no launch is promised"
+STUB_ACCT=tenancy-broken DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --repo "$T/repo" --dry-run > "$T/out" 2>&1
+check "$?" "1" "  a pick refused for good refuses the dry run"
+check "$(grep '^DRY RUN: refused' "$T/out" | grep -c 'tenancy does not read')" "1" "  …and its terminal line names the refusal, not a crash (the landing review)"
 : > "$T/claude.calls"
 DISPATCH_ACCOUNT="$T/no-account" DISPATCH_LOG="$T/room6e.log" "$B/dispatch" $PA --repo "$T/repo" --headless > /dev/null 2>&1
+has "$T/room6e.log" "== account: no account tool here" "an absent optional account tool is named before running"
 has "$T/claude.calls" "--model fable --effort xhigh" "no account tool (lighthouse absent, an optional peer): the Fable head runs as before S6"
 has "$T/room6e.log" "its Fable room unknown" "  …and its tier line says the room is unknown"
+: > "$T/claude.calls"
 STUB_ACCT=junk DISPATCH_LOG="$T/room6d.log" PR $PA
-has "$T/room6d.log" "== tier principal-architect: fable xhigh; on acct-c, a login with Fable room (account pick --room fable)" "a first pick that crashed: the room pick still runs, and its login runs the head"
+has "$T/room6d.log" "FAILED: account pick failed" "a first pick that crashed: the head refuses before the room pick"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  no head starts after a failed first pick"
 : > "$T/env.calls"; STUB_ACCT=acct-a DISPATCH_LOG="$T/room6c.log" PR $PA --account bound > /dev/null 2>&1
 check "$(grep -c '^DISPATCH_PIN=bound$' "$T/env.calls")" "1" "bound picked twice: the pin carried once"
 # the early read missed the Fable tier (a fleet claim on a host that never fetched the branch: no ref here,
@@ -2440,9 +3477,12 @@ STUB_ACCT=acct-a STUB_ROOM=pro DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PA --re
 has "$T/out" "the primary's plan has no Fable, which principal-architect runs on" "  …and never told a reset waits for it"
 STUB_ACCT=acct-a STUB_ROOM=week DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $PW --repo "$T/repo" --at "$FUT 04:10" --account bound > /dev/null 2>&1; check "$?" "0" "  principal-worker (Opus) bound: scheduled, no Fable asked"
 
+fi
+# ---- part 2: --fallback here: the peer first, this Mac when it cannot take it (2026
+if part_on 2; then
 echo "--fallback here: the peer first, this Mac when it cannot take it (2026-10-10)"
 export DISPATCH_ACCOUNT="$T/acct"   # never the real bin/account: bound picks --cached when scheduling
-plo() { ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.other.demo.[0-9]*.plist 2>/dev/null; }
+plo() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.other.demo.[0-9]*.plist 2>/dev/null; }
 OB() { "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox "$@"; }
 "$B/dispatch" $BR --repo "$T/repo" --at "@$EP" --fallback here >/dev/null 2>&1; check "$?" "2" "--fallback without --on is refused"
 OB --at "@$EP" --fallback there >/dev/null 2>&1; check "$?" "2" "--fallback takes only here"
@@ -2460,6 +3500,12 @@ rm -f $(plo)
 STUB_PROBE_RC=3 OB --at "@$EP" --fallback here --account bound > "$T/out" 2>&1; check "$?" "0" "a peer whose dispatch predates bound (3): here instead"
 check "$(plo | wc -l | tr -d ' ')" "1" "  scheduled here"
 rm -f $(plo)
+: > "$T/ssh.calls"
+OB --at "@$EP" --fallback here --model sonnet --effort high --model-why "test: a measured miss" >/dev/null 2>&1; check "$?" "0" "a reasoned model pin: scheduled on the peer"
+has "$T/ssh.calls" 'grep -qs -- "--model-why"' "  the peer's dispatch checked for the reason flags first (an older one exits 2 on them)"
+: > "$T/ssh.calls"
+OB --at "@$EP" --fallback here --account bound >/dev/null 2>&1
+check "$(grep -c -- 'grep -qs -- "--model-why"' "$T/ssh.calls")" "0" "  no reason flag sent: no reason guard"
 NOW1=$(( $(date +%s) + 30 ))
 STUB_PROBE_RC=255 OB --at "@$NOW1" --fallback here >/dev/null 2>&1; check "$?" "0" "an epoch 30 s out, fallen back: moved to 90 s, not refused as past"
 rm -f $(plo)
@@ -2467,12 +3513,9 @@ STUB_PROBE_RC=1 OB --at "@$EP" --fallback here >/dev/null 2>&1; check "$?" "1" "
 check "$(plo | wc -l | tr -d ' ')" "0" "  nothing here"
 STUB_SSH_RC=1 OB --at "@$EP" --fallback here >/dev/null 2>&1; check "$?" "1" "probe ok, then the peer's own refusal: stands, no fallback"
 check "$(plo | wc -l | tr -d ' ')" "0" "  nothing here"
-mkdir -p "$HOME/projects/live"; git -C "$HOME/projects/live" init -q; printf -- '- physical: a sweep\n' > "$HOME/projects/live/AGENTS.md"
-git -C "$HOME/projects/live" remote add origin "$T/origin.git" 2>/dev/null
-STUB_PROBE_RC=255 "$B/dispatch" $BR --repo "$HOME/projects/live" --on buildbox --at "@$EP" --fallback here > "$T/out" 2>&1; check "$?" "2" "fallen back for a repo not physical: none: refused here, as a local schedule is"
 STUB_SSH_RC=255 OB --at "@$EP" >/dev/null 2>&1; check "$?" "255" "without --fallback: no probe, the ssh failure as before"
 : > "$T/ssh.calls"
-OB --at "@$EP" --account acct-c >/dev/null 2>&1
+OB --at "@$EP" --account-why "test: exercise the named login" --account acct-c >/dev/null 2>&1
 grep -q "pick --bound" "$T/ssh.calls"; check "$?" "1" "a label crosses without the bound guard"
 STUB_ACCT=short "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account bound > "$T/out" 2>&1; check "$?" "1" "bound, the primary out of room now: refused when scheduling"
 has "$T/out" "the primary has no room now" "  saying so, with --at reset as the way"
@@ -2482,6 +3525,9 @@ check "$(grep -c 'no room now' "$T/out")" "0" "  but --at reset waits for it: no
 has "$T/claude.calls" "Artifact mcp__claude-in-chrome" "a bound run may publish Artifacts and use Chrome"
 unset DISPATCH_ACCOUNT
 
+fi
+# ---- part 3: --yolo: the unattended one-pass run (E12) — the gate in the prompt, th
+if part_on 3; then
 echo "--yolo: the unattended one-pass run (E12) — the gate in the prompt, the launch after"
 : > "$T/claude.calls"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --yolo >/dev/null
@@ -2518,13 +3564,17 @@ sid=""; prev=""; for a in "\$@"; do [ "\$prev" = --session-id ] && sid="\$a"; pr
 mkdir -p "\$HOME/.claude/projects/t"
 if [ -n "\${YRAW:-}" ]; then printf '%s\n' "\$YRAW" > "\$HOME/.claude/projects/t/\$sid.jsonl"; else
 python3 -c 'import json, sys; print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": sys.argv[1]}]}}, separators=(",", ":")))' "\${YREPLY:-Built.}" > "\$HOME/.claude/projects/t/\$sid.jsonl"; fi
+[ -n "\${YAFTER:-}" ] && sid="\$sid" sh -c "\$YAFTER"
+exit "\${YEXIT:-0}"
 EOF
 cat > "$T/afrun" <<EOF
 #!/bin/sh
 [ "\$#" = 5 ] && [ -d "\$1" ] && [ "\$2" = --rule ] && [ "\$4" = --by ] || exit 2
 case "\$3" in C|L|M) ;; *) exit 2;; esac
-case "\$5" in handed|yolo|dnd|sweep) ;; *) exit 2;; esac
-echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"; echo "autofinish-run: started"
+case "\$5" in handed|yolo|dnd|sweep|yard) ;; *) exit 2;; esac
+echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; [ -z "\${HANDOVER_FIX_ROUND:-}" ] || echo "fixround \$HANDOVER_FIX_ROUND" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"
+[ "\${YAFEXIT:-0}" = 0 ] || { echo "not started: stub exit \$YAFEXIT"; exit "\$YAFEXIT"; }
+echo "autofinish-run: started"
 EOF
 chmod +x "$T/yclaude" "$T/afrun"
 # origin/main, which the open-items test diffs against
@@ -2555,16 +3605,22 @@ has "$T/claude.calls" "memo exit 0" "a Reversible: no item with a pick: keel yol
 has "$HOME/yolo-allway.log" "starting the launch" "  …and the launch starts: it stops at a ready PR on /finish's side"
 : > "$T/af.calls"
 # the account pool: no row may run now (5h 90 % over window_max 50) — the gate stops, as the sweep's does
-mkdir -p "$HOME/.claude-nr"
+fi
+mkdir -p "$HOME/.claude-nr"; (cd "$HOME" && mkdir -p .claude-nr/skills/finish && : > .claude-nr/skills/finish/SKILL.md)   # /finish linked: the pool is out of room, not skill-less
 python3 - "$T/noacct.json" "$HOME/.claude-nr" "$(date +%s)" <<'PY'
 import json, sys
 f, home, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
 json.dump({"accounts": [{"label": "claude-nr", "home": home, "primary": True, "rules": {"window_max": 50}}]}, open(f, "w"))
 json.dump({"at": now, "limits": {"five_hour": 90, "seven_day": 10, "five_hour_resets": now + 3600,
                                  "seven_day_resets": now + 3 * 86400, "locked": []}}, open(home + "/usage-probe.json", "w"))
+# signed in (lighthouse's login guard: account never picks a home with no login)
+json.dump({"oauthAccount": {"accountUuid": "u-claude-nr"}}, open(home + "/.claude.json", "w"))
+json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(home + "/.credentials.json", "w"))
 PY
-DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-noacct.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
-has "$HOME/yolo-noacct.log" "== yolo: no launch — no account may run it (claude-nr: " "no account in the pool may run it: no launch"
+echo '{"logins": {}}' > "$T/nologins.json"   # describes no row: the primary's login is read, no address compared
+if part_on 3; then
+ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-noacct.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$HOME/yolo-noacct.log" "== yolo: no launch — no account may run it (claude-nr: 5h 90%" "no account in the pool may run it: no launch"
 check "$(wc -c < "$T/af.calls" | tr -d ' ')" "0" "  autofinish-run never called"
 : > "$T/af.calls"
 echo dirt > "$T/repo/.claude/worktrees/demo/scratch-yolo"
@@ -2589,6 +3645,9 @@ has "$HOME/yolo-next.log" "== yolo: no launch — a next step is scheduled on th
 YREPLY="Reviewers started.
 SAM, THIS SESSION IS WAITING FOR SOMETHING — the two reviewers, then dispatch's launch" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-pend.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
 has "$HOME/yolo-pend.log" "== yolo: no launch — its last reply waits on its own work" "a build that ends WAITING FOR SOMETHING on its own work: no launch"
+YREPLY="Built.
+SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-lander.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-lander.log" "== yolo: no launch — its last reply waits on its own work" "a build that ends on the lander's line, no ⚠: no launch beside the lander (S7's landing review)"
 newest_launch() { python3 -c 'import glob, json, os, sys; f = max(glob.glob(sys.argv[1] + "/*.json"), key=os.path.getmtime); print(json.load(open(f)).get("launch"))' "$HOME/Library/Logs/claude-weekly/run-seed-runs"; }
 check "$(newest_launch | grep -cF 'no launch — its last reply waits on its own work: ')" "1" "  the run record keeps why, for helm's card (review D1)"
 # review D3: the gate's reader crashing (a transcript entry whose message is no object) is a reason, never an empty pass
@@ -2617,6 +3676,115 @@ has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  a
 YREPLY="Built.
 SAM, THIS SESSION IS WAITING FOR SOMETHING — dispatch's yolo launch (autofinish-run --by yolo), which starts once this run ends with the tree clean" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-hand3.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
 has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  and on hookwatch-date's words (review D5)"
+# gate-asks S1 (R8): every decline yolo_launch has on main kept, one case each (config/state via autofinish landing, run-own in dispatch)
+: > "$T/af.calls"
+cat > "$T/yrec.py" <<'PY'
+import glob, json, os, sys, time
+rdir, sid, op = sys.argv[1:4]
+target = None
+for _ in range(50):
+    for f in glob.glob(os.path.join(rdir, "*.json")):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("session") == sid:
+            target = f
+            break
+    if target:
+        break
+    time.sleep(0.05)
+if not target:
+    sys.exit(1)
+if op == "requeue":
+    d["ending"] = "requeued from laptop (lid)"
+    json.dump(d, open(target, "w"))
+elif op == "corrupt":
+    open(target, "w").write("{torn")
+    open(sys.argv[4], "w").write(target)
+elif op == "apierr":
+    d.update(ended=int(time.time()), end_reason="idle 11 min, its last turn ended on an API error")
+    json.dump(d, open(target, "w"))
+elif op == "nonidle":
+    d.update(mode="rc", ended=int(time.time()), end_reason="ended after 8 h")
+    json.dump(d, open(target, "w"))
+elif op == "dotnext":
+    open(target + ".next", "w").close()
+    open(sys.argv[4], "w").write(target + ".next")
+PY
+YH=$HOME
+YRUNS="$HOME/Library/Logs/claude-weekly/run-seed-runs"
+YEXIT=7 YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-exit7.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-exit7.log" "== yolo: no launch — the build run ended with 7" "R8: non-zero build exit: no launch"
+YAFTER="python3 '$T/yrec.py' '$YRUNS' \"\$sid\" requeue" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-req.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-req.log" "== yolo: no launch — it was requeued (dispatch --requeue): the session that continues it lands it" "R8: requeued build end: no launch"
+git init -q --bare "$T/yolo-q.git"
+echo "$T/yolo-q.git" > "$(cfg_own wharf-runs/queue-repo)"
+python3 "$B/dispatch-queue" enqueue --repo "$T/repo" --branch "$BR" --host "${DISPATCH_HOST:-laptop}" --cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" >/dev/null
+rm -f "$(cfg_own wharf-runs/queue-repo)"
+YAFTER="echo '$T/yolo-q.git' > '$(cfg_own wharf-runs/queue-repo)'" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-queued.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-queued.log" "== yolo: no launch — a next step is queued on this branch, or the queue does not read (dispatch --queue)" "R8: queued next step (autofinish landing): no launch"
+rm -f "$(cfg_own wharf-runs/queue-repo)"; rm -rf "$T/yolo-q.git"; rm_own "$YH/Library/Caches/run-seed/queue"
+YAFTER="python3 '$T/yrec.py' '$YRUNS' \"\$sid\" corrupt '$T/corrupt.path'" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-badrec.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-badrec.log" "== yolo: no launch — its run record is unreadable (" "R8: unreadable run record: no launch"
+rm -f "$(cat "$T/corrupt.path" 2>/dev/null)" "$T/corrupt.path"
+YAFTER="python3 '$T/yrec.py' '$YRUNS' \"\$sid\" apierr" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-apierr.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-apierr.log" "== yolo: no launch — it ended idle on an API error, half done: idle 11 min, its last turn ended on an API error" "R8: API-error idle end: no launch"
+YAFTER="python3 '$T/yrec.py' '$YRUNS' \"\$sid\" nonidle" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-nonidle.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-nonidle.log" "== yolo: no launch — it ended by ended after 8 h, not idle after its last turn" "R8: non-idle rc end: no launch"
+YAFTER="python3 '$T/yrec.py' '$YRUNS' \"\$sid\" dotnext '$T/dotnext.path'" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-dotnext.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-dotnext.log" "== yolo: no launch — a next step is scheduled on this branch (dispatch --next)" "R8: .next marker file: no launch"
+rm -f "$(cat "$T/dotnext.path" 2>/dev/null)" "$T/dotnext.path"
+YAFTER="rm -f '$YH/.claude/projects/t/'\"\$sid.jsonl\"" YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-noreply.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-noreply.log" "== yolo: no launch — its last reply could not be read (session " "R8: unreadable transcript: no launch"
+mkdir -p "$T/acct-wt/skills/finish"; : > "$T/acct-wt/skills/finish/SKILL.md"   # /finish linked: the week is what is tight
+python3 - "$T/wtight.json" "$T/acct-wt" "$(date +%s)" <<'PY'
+import json, sys
+f, home, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+json.dump({"accounts": [{"label": "acct-wt", "home": home, "primary": True}]}, open(f, "w"))
+json.dump({"at": now, "limits": {"five_hour": 10, "seven_day": 85, "five_hour_resets": now + 3600,
+                                 "seven_day_resets": now + 6 * 86400, "locked": []}}, open(home + "/usage-probe.json", "w"))
+# signed in (lighthouse's login guard: account never picks a home with no login)
+json.dump({"oauthAccount": {"accountUuid": "u-acct-wt"}}, open(home + "/.claude.json", "w"))
+json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(home + "/.credentials.json", "w"))
+PY
+check "$(wc -c < "$T/af.calls" | tr -d ' ')" "0" "  autofinish-run never called by the R8 declines above"
+# a tight week launches (the owner, 2026-11-17: "remove budget guard from autofinish"; until then R8 declined it)
+: > "$T/af.calls"
+ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/wtight.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-wtight.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+hasnt "$T/yolo-wtight.log" "the week is tight" "a tight week (acct-wt at 85 %): no decline on the week"
+has "$T/yolo-wtight.log" "starting the launch: autofinish-run $T/repo/.claude/worktrees/demo --by yolo" "  the launch starts"
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  through autofinish-run"
+: > "$T/af.calls"
+YNODOC=1 YDEPLOY="the service" ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/wtight.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-wtight-live.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+hasnt "$T/yolo-wtight-live.log" "the week is tight" "a deployed branch on a tight week: no decline on the week either"
+has "$T/yolo-wtight-live.log" "starting the launch" "  the launch starts"
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule L --by sweep" "  rule L's start, at once"
+: > "$T/af.calls"
+YGD=$(git -C "$T/repo/.claude/worktrees/demo" rev-parse --absolute-git-dir)
+YAFTER="mkdir -p '$YGD/claude'; python3 -c 'import json, os, sys; json.dump({\"branch\": sys.argv[2], \"session\": os.environ[\"sid\"], \"ended\": 1, \"outcome\": \"cap\", \"why\": \"2 findings left\", \"rounds\": [{\"round\": 5}]}, open(sys.argv[1], \"w\"))' '$YGD/claude/build-review.json' '$BR'" \
+  DISPATCH_GATE=/usr/bin/true YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-revcap.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-revcap.log" "== yolo: no launch — its review loop ended cap: 2 findings left" "R8: build-review gate stopped at cap: no launch"
+rm -f "$YGD/claude/build-review.json"
+mkdir -p "$T/repo/.claude"
+echo '{"checkpoint": true, "main": "no-such-base"}' > "$T/repo/.claude/workflow.json"
+YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-nobase.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/yolo-nobase.log" "== yolo: no launch — origin/no-such-base unreadable here" "R8: origin/<base> unreadable (autofinish landing): no launch"
+rm -f "$T/repo/.claude/workflow.json"
+check "$(wc -c < "$T/af.calls" | tr -d ' ')" "0" "  autofinish-run never called across the review-cap and no-base declines"
+YPRE=$(git -C "$T/repo/.claude/worktrees/demo" rev-parse HEAD)
+YAFTER="mkdir -p .claude; echo '{\"checkpoint\": true, \"main\": \"no-such-base\"}' > .claude/workflow.json; git add -f .claude/workflow.json; git -c user.email=t@t -c user.name=t commit -qm wf" \
+  YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-wtwf.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  <wt>/.claude/workflow.json does not steer yolo_launch away from repo's base"
+git -C "$T/repo/.claude/worktrees/demo" reset -q --hard "$YPRE"; rm -f "$T/repo/.claude/worktrees/demo/.claude/workflow.json"; : > "$T/af.calls"
+echo "$T/missing-offline.git" > "$(cfg_own wharf-runs/queue-repo)"
+echo "writes" > "$(cfg_own wharf-runs/queue-mode)"
+YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-qwrites.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "R8: write-only host (queue-mode=writes) ignores offline queue-repo and launches"
+rm -f "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/queue-mode)"; : > "$T/af.calls"
+YAFEXIT=5 YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-af5.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
+check "$(newest_launch | cut -d ';' -f1)" "no launch — autofinish-run exit 5: not started: stub exit 5" "R8: autofinish-run non-zero exit records no launch in the run record"
+: > "$T/af.calls"
 : > "$T/claude.calls"
 DISPATCH_CLAUDE="$T/yclaude" YMARK=yes DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-off.log" "$B/dispatch" $BR --repo "$T/repo" --headless
 grep -q "keel yolo <the doc>" "$T/claude.calls"; check "$?" "1" "without --yolo: no gate in the prompt"
@@ -2772,6 +3940,10 @@ grep -q "DISPATCH_MODE=" "$T/env.calls"; check "$?" "1" "  …not into the sessi
 check "$(newest_rec task_mode) $(newest_rec mode_unread)" "None 1" "  …nor the record's task_mode: mode_unread marks a sent task with no mode"
 CLAUDE_REPOS_JSON="$T/torn-repos.json" DISPATCH_MODE=dnd DISPATCH_LOG="$HOME/mode-torn-hint.log" "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 has "$HOME/mode-torn-hint.log" "== mode dnd" "  a plist's hint comes before the scope: read whole, kept as before"
+: > "$T/af.calls"
+CLAUDE_REPOS_JSON="$T/torn-repos.json" YMARK=yes YCMD="yolo --dnd" DISPATCH_MODE=dnd DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/mode-torn-launch.log" "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by dnd" "  …and yolo_launch still launches --by dnd over a torn repos.json when DISPATCH_MODE supplies the mode"
+: > "$T/af.calls"
 # the second landing review: read_mode's own python over a helmlib from before fire_mode and torn_read
 # (a peer's, an older checkout's) reads the ship as item 5 did, not the bare hint of a crash
 mkdir -p "$T/oldhelm"
@@ -2813,13 +3985,21 @@ $HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOF
   "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 has "$HOME/handed-on.log" "== landings on: a done last step hands its landing to dispatch" "switch on: read at the prompt's build, logged"
 has "$T/claude.calls" "The landing switch is on on this Mac" "  the prompt hands the landing over"
-has "$T/claude.calls" "the implementation is done, the review loop above ended clean where one runs, no real decision is open, nothing relayed waits unanswered and the work is committed, end on exactly \`$HL\`" "  and names the hand-over line for a done last step"
+has "$T/claude.calls" "the implementation is done, the review loop above ended clean (or land-split, its findings carried to the split's step) where one runs, no real decision is open, nothing relayed waits unanswered and the work is committed, end on exactly \`$HL\`" "  and names the hand-over line for a done last step, a land-split end's too (rabbit-holes S8)"
 has "$T/claude.calls" "Do not run /finish, whatever the brief says" "  and keeps it from running /finish itself"
 has "$T/claude.calls" "no WAITING line asks it — this Mac's landing switch hands a done build's landing to dispatch" "  the base text no longer asks about landing"
 check "$(newest_field handed)" "1" "  its record says handed=1, a number"
 has "$HOME/handed-on.log" "== handed: the build run ended clean — starting the launch: autofinish-run $DW --by handed" "  its mode re-read (default) passes: the launch starts"
 has "$T/af.calls" "afrun $DW --rule C --by handed" "  through autofinish-run --rule C --by handed, never rule M"
 check "$(newest_launch)" "started: autofinish-run --rule C --by handed" "  and the record says it started"
+handreset; : > "$T/af.calls"
+mkdir -p "$(cfg_own wharf-runs)"; printf '*:yard\n' > "$(cfg_own wharf-runs/landing-road)"
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/handed-yard.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/af.calls" "afrun $DW --rule C --by yard" "a host whose wharf-runs/landing-road says yard: the hand-over goes --by yard (framework-overhead S8)"
+check "$(newest_launch)" "started: autofinish-run --rule C --by yard" "  and the record says so"
+rm -f "$(cfg_own wharf-runs/landing-road)"
 handreset; : > "$T/af.calls"
 YREPLY="Built.
 SAM, THIS SESSION IS WAITING FOR YOU — D1 of docs/d.md" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/handed-wait.log" \
@@ -2930,6 +4110,70 @@ $HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOF
 check "$(grep -c '^afrun' "$T/af.calls"):$(newest_launch | cut -d ';' -f1)" "1:no launch — autofinish-run exit 5: not started: no account may run it now" "an exit 5 that is not the cap (no account): no retry"
 handreset; : > "$T/af.calls"; rm -f "$AUTOFINISH_STATE_DIR/landings"
 
+echo "a fix round lands itself (framework-overhead S11): the landing switch is no gate for a stopped landing's round"
+# fixround BODY: the demo brief with BODY appended, committed and published, as /finish's review stop commits it
+fixround() {
+  handreset
+  printf '%b' "$1" >> "$DW/docs/handoff/2026-10-02-demo.md"
+  git -C "$DW" -c user.email=t@t -c user.name=t commit -qam "Handoff: the fix round"
+  git -C "$DW" send-pack "$T/origin.git" "HEAD:refs/heads/$BR" >/dev/null 2>&1
+  git -C "$DW" update-ref "refs/remotes/origin/$BR" HEAD
+  : > "$T/af.calls"; : > "$T/claude.calls"
+}
+rm -f "$AUTOFINISH_STATE_DIR/landings"
+fixround '\n## Fix round 2026-11-14\n\n### 1. a finding left\n\nfix it\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/fixround.log" "== fix round: the brief's last section is a \`## Fix round\`" "switch off, the brief a stopped landing's fix round: logged at the prompt's build"
+grep -q "The landing switch is on" "$T/claude.calls"; check "$?" "1" "  its prompt never claims the switch is on"
+has "$T/claude.calls" "This run is a fix round (its brief ends on a \`## Fix round\` section): its landing was asked already" "  it says why it hands over"
+has "$T/claude.calls" "end on exactly \`$HL\`" "  and names the hand-over line"
+check "$(newest_field handed) $(newest_field fix_round)" "1 1" "  its record says handed=1 and fix_round=1, numbers"
+has "$T/af.calls" "afrun $DW --rule C --by handed" "  the launch starts with the switch off: --rule C --by handed"
+has "$T/af.calls" "fixround $(git -C "$DW" rev-parse HEAD:docs/handoff/2026-10-02-demo.md)" "  carrying the brief's blob as it read it (HANDOVER_FIX_ROUND), for the queue's claim"
+check "$(newest_launch)" "started: autofinish-run --rule C --by handed" "  and the record says it started"
+fixround '\n## Fix round 2026-11-14\n\nfix it\n\n## D-list\n\n- D1\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-dlist.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field fix_round):$(grep -c '^afrun .* --by handed' "$T/af.calls")" "1:1" "a fix round whose stop wrote its D-items as a later ## D-list: still a fix round"
+fixround '\n## Fix round 2026-11-14\n\nfix it\n'
+echo '{"by": "t", "ts": "2026-11-01T17:00:00"}' > "$AUTOFINISH_STATE_DIR/landings"
+YLOWER="rm -f $AUTOFINISH_STATE_DIR/landings" YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-disarm.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field handed) $(newest_field fix_round):$(grep -c '^afrun .* --by handed' "$T/af.calls"):$(grep -c '^fixround [0-9a-f]' "$T/af.calls")" "1 1:1:1" \
+  "a fix round started with the switch on, disarmed while it built: still lands, its blob carried"
+rm -f "$AUTOFINISH_STATE_DIR/landings"
+fixround '\n## Fix round 2026-11-14\n\nfix it\n\n## Next step\n\nbuild S4\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-next.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field fix_round):$(wc -c < "$T/af.calls" | tr -d ' ')" "None:0" "a fix round with a later section is a next step's brief: no hand-over, switch off"
+case "$(newest_launch)" in "no launch — no hand-over: the landing switch was off at the build's start"*) echo "  ok   a first build keeps the switch's word";; *) fail "fix round then a section: $(newest_launch)";; esac
+fixround '\n```\n## Fix round 2026-11-14\n```\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-fence.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field fix_round):$(wc -c < "$T/af.calls" | tr -d ' ')" "None:0" "  a fix round heading quoted in a fence is none"
+fixround '\n~~~\n## Fix round 2026-11-14\n~~~\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-tilde.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field fix_round):$(wc -c < "$T/af.calls" | tr -d ' ')" "None:0" "  …and in a ~~~ fence"
+fixround '\n## Fix round 2026-11-14\n\nfix it\n'
+YREPLY="Built.
+$HL" YMARK=yes DISPATCH_MODE=ask DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-ask.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field handed) $(newest_field fix_round):$(wc -c < "$T/af.calls" | tr -d ' ')" "None None:0" "a fix round in mode ask: the owner lands it, no hand-over"
+fixround '\n## Fix round 2026-11-14\n\nfix it\n'
+YREPLY="Built.
+SAM, THIS SESSION IS WAITING FOR YOU — D1 of docs/d.md" YASK=1 YMARK=yes DISPATCH_MODE=default DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/fixround-wait.log" \
+  "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(newest_field fix_round):$(wc -c < "$T/af.calls" | tr -d ' ')" "1:0" "a fix round ending on a real question: handed, yet no launch (the judge's road, as any hand-over)"
+handreset; : > "$T/af.calls"
+
 unset YPUBLISH
 git --git-dir="$T/origin.git" update-ref "refs/heads/$BR" "$pre_remote"
 git -C "$DW" update-ref "refs/remotes/origin/$BR" "$pre_remote"
@@ -2953,9 +4197,8 @@ echo "dry run"
 "$B/dispatch" $BR --repo "$T/repo" --dry-run | grep -q "DRY RUN" && echo "  ok   dry run prints" || fail "dry run"
 # the default repo: the overlay's checkout where one is installed, else the main checkout of this clone
 PRIM="$(cd "$(git -C "${LEGACY:-$B}" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
-# The primary is the live checkout: its contract may refuse the run (physical: not none, since
-# bin/domains, 2026-10-06), so the proof is that the dry run or the refusal names the primary.
-"$B/dispatch" $BR --dry-run 2>&1 | grep -qE "use $PRIM/\.claude/worktrees/demo|$PRIM's contract must say" && echo "  ok   no --repo: the primary checkout, not this script's worktree" || fail "default repo"
+# The default repo resolves to the primary checkout.
+"$B/dispatch" $BR --dry-run 2>&1 | grep -qE "use $PRIM/\.claude/worktrees/demo" && echo "  ok   no --repo: the primary checkout, not this script's worktree" || fail "default repo"
 echo "--if-room (the sounding queue: the week read at fire time)"
 # the pick passes (the stub); the week is the pool's, read through the real bin/account as yolo_launch's gate reads it
 STUB_ACCT=acct-a DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false \
@@ -2971,9 +4214,15 @@ WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --if-roo
 has "$T/out" "under WEEKLY_RUN=sextant only" "  and said"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: --at reset without --if-room is refused"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --cancel --at reset --if-room --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: --cancel is refused"
-WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --if-room --model fable --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: another model is refused"
+WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --if-room --model-why "test: exercise explicit model routing" --model fable --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: another model is refused"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset+30 --if-room --dry-run > "$T/out" 2>&1
 grep -q "under WEEKLY_RUN" "$T/out"; check "$?" "1" "WEEKLY_RUN: the queue's own shape passes the guard"
+echo "a vendor build's merge run (merge-hold-heal)"
+DISPATCH_MERGE_FOR=s-build "$B/dispatch" --start go "$T/repo" "merge · demo" --dry-run > "$T/out" 2>&1
+has "$T/out" "export CLAUDE_HOOK_NO_PUSH=1" "its runner turns its checkpoint's push off: only the launcher decides what reaches origin"
+has "$T/out" "-n merge-demo " "  named merge-<topic>, the core's merge verb"
+"$B/dispatch" --start go "$T/repo" "finish · plain" --dry-run > "$T/out" 2>&1
+hasnt "$T/out" "CLAUDE_HOOK_NO_PUSH" "  any other --start keeps its pushes"
 echo "the warm hour"
 "$B/dispatch" --start "/finish x --unattended" "$T/repo" "finish · idle-check" --dry-run > "$T/out" 2>&1
 env -u DISPATCH_IDLE python3 - "$B/dispatch" <<'PY' > "$T/idle.out" 2>&1
@@ -3024,6 +4273,11 @@ reg("idle"); out.append(int(d.idle_limit(a, dict(st, idle=None))))
 said("RELAYED TO coding-7 — D1, the cadence"); out.append(int(d.idle_limit(a, st)))
 said(d.common.PENDING_PREFIX + "the two reviewers"); out.append(int(d.idle_limit(a, st)))
 said(d.common.HANDOVER_LINE); out.append(int(d.idle_limit(a, st)))
+said(d.common.LANDER_PREFIX + "fix round 1 of 3")
+out.append(int(d.said_its_end(st, d.session_record(st))))
+out.append(int(d.idle_limit(a, st)))
+reg("busy"); out.append(int(d.said_its_end(st, d.session_record(st))))
+out.append(int(d.idle_limit(a, st))); reg("idle")
 # a build run (no `idle` of its own) on each closing line, and on none (runs-exit-when-done, 2026-10-31)
 b = dict(st, idle=None)
 said("RELAYED TO coding-7 — D1, the cadence"); out.append(int(d.idle_limit(a, b)))
@@ -3046,7 +4300,7 @@ asked("and what about the second host?"); said(d.common.WAITING_PREFIX + "D1 in 
 out.append(int(d.idle_limit(a, b))); out.append(int(d.idle_limit(a, st)))
 print(*out)
 PY2
-)" "600 60 600 60 60 600 60 60 60 3600 3600 60 3600 60" "  idle on a closing line, a --start run's (a stopped /finish) or a build's: 1 min, its slot back (the owner 2026-10-31: \"exit as soon as their work is done\"); RELAYED too, and a WAITING line; busy, WAITING FOR SOMETHING (its own work wakes it) or no closing line: as before; the hand-over line: 1 min (review D2); a build a person typed into since its start: the hour (round 1), a nudge or a hail no person's"
+)" "600 60 600 60 60 600 60 1 60 0 600 60 60 3600 3600 60 3600 60" "  closing classes end in 1 min, including lander (stuck-ships S7); busy sessions and pending work keep their idle limit; a build a person typed into keeps its warm hour"
 kill $ENDP 2>/dev/null
 sleep 300 & ENDP=$!
 check "$(env -u DISPATCH_IDLE -u DISPATCH_NEXT_IDLE python3 - "$B/dispatch-rc" "$T/lim.json" "$ENDP" <<'PY2'
@@ -3097,7 +4351,7 @@ d.hold_awake = lambda want: None
 d.close_window = lambda st: None
 ended, reasons = [], []
 d.end_session = lambda st: ended.append(1) or True
-d.finish = lambda path, st, reason: reasons.append(reason) or 0
+d.finish = lambda path, st, reason, closing=None: reasons.append(reason) or 0
 os.makedirs(home + "/.claude/sessions", exist_ok=True); os.makedirs(home + "/.claude/projects/x", exist_ok=True)
 class Alarm(BaseException):   # not TimeoutError: an OSError, which the loop's own handlers swallow
     pass
@@ -3273,7 +4527,7 @@ has "$T/nudge.out" "nudged session " "  and a delivered one"
 grep -q HUNG "$T/nudge.out"; check "$?" "1" "  no case hung"
 # the end of such a run is no completion: yolo_launch refuses it, and the harness reports it failed
 # (the same words as dispatch-rc's API_ERROR_END)
-sed -n "/why=\$(python3 - \"\$state\"/,/^PY\$/p" "$B/dispatch" | sed '1d;$d' > "$T/yolo_why.py"
+sed -n '/^  why=$(.*python3 - "\$state"/,/^PY$/p' "$B/dispatch" | sed '1d;$d' > "$T/yolo_why.py"
 printf '{"mode":"rc","session":"x","end_reason":"idle 11 min, its last turn ended on an API error"}' > "$T/yolo.json"
 check "$(python3 "$T/yolo_why.py" "$T/yolo.json" "$B/.." main /nonexistent "$B/../lib" yolo 2>&1)" "it ended idle on an API error, half done: idle 11 min, its last turn ended on an API error" \
   "yolo_launch: a build run that ended idle on an API error is not launched from"
@@ -3288,11 +4542,11 @@ check "$(grep -c -- '--session-id' "$T/out")" "0" "  and no --session-id beside 
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --fork --session-id $NEW --headless --dry-run > "$T/out" 2>/dev/null
 has "$T/out" " -p go --session-id $NEW --resume $OLD --fork-session --model" "a fork: the caller's new id, --resume and --fork-session"
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --dry-run > "$T/out" 2>/dev/null
-has "$T/out" " go --resume $OLD --remote-control" "the visible path takes --resume the same way, in its screen's runner"
+has "$T/out" " go --resume $OLD --model" "the visible path takes --resume the same way, in its screen's runner"
 # session names (the owner, 2026-11-01): a --start's NAME keeps the verb it leads with, else it is work
 "$B/dispatch" --start go "$T/repo" "finish · vendor-hooks-names" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n finish-vendor-hooks-names " "a landing's session is finish-<topic>, never the run-finish every landing shared"
-has "$T/out" "--remote-control finish-vendor-hooks-names\ ·\ " "  and its Remote Control name leads the same"
+hasnt "$T/out" "--remote-control" "  and no Remote Control"
 "$B/dispatch" --start go "$T/repo" "principal-council-fences-round-two" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n work-principal-council " "a harness task's name with no verb: work-<topic>, whole words dropped to fit 27"
 "$B/dispatch" --start go "$T/repo" "finish · finish-stale-tip" --dry-run > "$T/out" 2>/dev/null
@@ -3310,6 +4564,24 @@ has "$T/claude.calls" "claude -p go --resume $OLD --model" "a headless --resume 
 RR=$(ls "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.again-demo.11111111.json 2>/dev/null | head -1)
 check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s.get("session"), s.get("resumed_from"))' "$RR" 2>&1)" "$OLD $OLD" \
   "  its record: the session it continued, and resumed_from naming it"
+# the watcher's start test on a continued run (lookout-realtime S6, keel's wake road): the transcript holds the session's
+# earlier answers, so only an entry stamped from the run's own start counts — before, such a run was never "never busy"
+DISPATCH_TRUST="$T/trust" STUB_RUN=continued DISPATCH_HOST=buildbox DISPATCH_LOG="$T/cont.log" \
+  "$B/dispatch" --start go "$T/repo" "again · cont" --resume $OLD > /dev/null 2>&1
+check "$?" "3" "a continued run stuck before its own turn: never busy, exit 3 — its earlier answers start nothing"
+has "$T/cont.log" "FAILED: never busy" "  said as any run's"
+check "$(field end_reason)" "never started" "  its record ended so: the slot is free at once, not after the idle wait"
+DISPATCH_TRUST="$T/trust" STUB_RUN=continued-turn DISPATCH_HOST=buildbox DISPATCH_LOG="$T/cont2.log" \
+  "$B/dispatch" --start go "$T/repo" "again · cont2" --resume $OLD > /dev/null 2>&1
+check "$?" "0" "a continued run that takes its turn: busy, then ended idle as any run"
+has "$T/cont2.log" "session $OLD busy" "  its own turn read as its start"
+hasnt "$T/cont2.log" "never busy" "  never \"never busy\""
+check "$(python3 -c 'import importlib.machinery, sys; m = importlib.machinery.SourceFileLoader("rc", sys.argv[1]).load_module(); print(m.resumed_since({"resumed_from": "x", "started": 100}), m.resumed_since({"started": 100}))' "$B/dispatch-rc")" \
+  "98.0 None" "resumed_since: a continued run's own entries begin at its start (2 s of slack), any other run's none"
+DISPATCH_MERGE_FOR=s-build DISPATCH_LOG="$T/merge-rec.log" "$B/dispatch" --start go "$T/repo" "merge · recdemo" --headless >/dev/null 2>&1
+MR=$(ls -t "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.merge-recdemo.*.json 2>/dev/null | head -1)
+check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s.get("merge_for"), repr(s.get("no_push")))' "$MR" 2>&1)" "s-build 1" \
+  "a vendor build's merge run: its record names the build it serves and is no_push, a number (merge-hold-heal)"
 
 echo "tidy: the ancient windows, and only those"
 : > "$T/order"; : > "$T/yabai.calls"; : > "$T/claude.calls"
@@ -3382,12 +4654,14 @@ srec $REUSED "coding: reused" 120
 srec $TYPED "coding: typed" 120
 mkdir -p "$HOME/Library/Caches/run-seed/handoffs"
 # a transcript whose last typed prompt was N seconds ago (a tool result after it is no prompt)
+fi
 tx() { mkdir -p "$HOME/.claude-x/projects/p"; python3 -c '
 import json, sys, time
 t = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - int(s)))
 print(json.dumps({"type": "user", "timestamp": t(sys.argv[1]), "message": {"content": "go"}}, separators=(",", ":")))
 print(json.dumps({"type": "user", "timestamp": t(0), "toolUseResult": {}, "message": {"content": [{"type": "tool_result"}]}}, separators=(",", ":")))' "$2" > "$HOME/.claude-x/projects/p/$1.jsonl"; }
 # moved 2.5 min ago, idle since 2 min: the turn that moved it is the one that ended
+if part_on 3; then
 printf '{"to":"buildbox","what":"move","target":"n-1","at":%s}' "$(( $(date +%s) - 150 ))" > "$HOME/Library/Caches/run-seed/handoffs/s-$HAND.json"
 tx "s-$HAND" 200
 # handed off 2 h ago, idle only 2 min: it was used again since — the hour applies as before
@@ -3493,9 +4767,16 @@ PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" refresh-tidy > "$T/out" 2>&1
 check "$([ -f "$SP2" ] && echo present || echo absent) $([ -f "$OTP" ] && echo old)" "absent old" "  no previous key: a tidier under another prefix is not this Mac's (today's behaviour)"
 PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" tidy-soon > "$T/out" 2>&1
 check "$([ -f "$TS2" ] && echo loaded || echo none)" "none" "    nor does it bring a tidy-soon"
-echo org.old.jobs > "$REGATTA_CONFIG/wharf-runs/label-prefix-previous"
+echo org.old.jobs > "$(cfg_own wharf-runs/label-prefix-previous)"
 PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" tidy-soon > "$T/out" 2>&1
 check "$([ -f "$TS2" ] && echo loaded || echo none)" "loaded" "  with it: a tidier under the previous prefix marks a Mac that tidies (tidy-soon)"
+rm -f "$TS2"; : > "$T/reallc.calls"
+PATH="$T/reallc:$T/stub:$PATH" DISPATCH_LAUNCHCTL=launchctl python3 "$B/dispatch-rc" tidy-soon > "$T/out" 2>&1
+check "$?:$([ -f "$TS2" ] && echo loaded || echo none)" "1:none" "  tidy-soon with the real launchctl and a temp HOME: refused (launchd-home-guard), nothing written"
+has "$T/out" "tidy-soon: refused: launchctl bootstrap of $TS2 — not under $RH/Library/LaunchAgents" "  …one line naming the plist and the real home"
+check "$(wc -c < "$T/reallc.calls" | tr -d ' ')" 0 "  …launchctl never run"
+PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" tidy-soon > "$T/out" 2>&1
+check "$([ -f "$TS2" ] && echo loaded || echo none)" "loaded" "  …a stub launchctl: loaded again"
 touch "$T/running.org.old.jobs.dispatch-tidy"; : > "$T/launchctl.calls"
 PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" refresh-tidy > "$T/out" 2>&1
 check "$([ -f "$SP2" ] && echo present || echo absent) $([ -f "$OTP" ] && echo old)" "absent old" "  the old tidier mid-pass: refresh-tidy leaves it for next time"
@@ -3512,13 +4793,15 @@ check "$([ -f "$OTS" ] || echo gone)" "gone" "    and dropped by the next refres
 : > "$OTP"
 PATH="$T/stub:$PATH" python3 "$B/dispatch-rc" unschedule-tidy > "$T/out" 2>&1
 check "$([ -f "$SP2" ] || [ -f "$OTP" ] || echo gone)" "gone" "  unschedule-tidy removes the tidier under either prefix"
-rm -f "$REGATTA_CONFIG/wharf-runs/label-prefix-previous" "$TS2"
+rm -f "$(cfg_own wharf-runs/label-prefix-previous)" "$TS2"
 
 echo "session-asks R2: a skippered run that ends on the WAITING line without bin/ask is failed"
 GW="$T/gw"; mkdir -p "$GW" "$HOME/.claude/projects/-g"; git -C "$GW" init -q
 wl() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"done.\\n\\n%s"}]}}\n' "$1" > "$HOME/.claude/projects/-g/$2.jsonl"; }
 wl "SAM, THIS SESSION IS WAITING FOR YOU — D1, the cadence" g1
+fi
 guard() { python3 -c "import importlib.machinery as m, sys; rc=m.SourceFileLoader('rc', '$B/dispatch-rc').load_module(); print(rc.ask_guard(dict(session=sys.argv[1], manager=sys.argv[2], wt='$GW')))" "$@"; }
+if part_on 3; then
 has <(guard g1 mgr-12345678) "failed: ended on the WAITING line with skipper mgr-1234 live" "no ask.json: failed"
 check "$(guard g1 '')" "None" "  a run with no skipper may end on it (R6)"
 mkdir -p "$GW/.git/claude"; echo '{"verdict": "none", "session": "g1"}' > "$GW/.git/claude/ask.json"
@@ -3589,23 +4872,26 @@ env -u DISPATCH_CLAUDE DISPATCH_RCHOSTS="$T/rch" "$B/dispatch" --start "/finish 
 check "$(cat "$hpfile" 2>/dev/null)" "keep" "  and removes nothing: a dry run prints, it never deletes"
 rm -f "$hpfile"
 
+fi
+# ---- part 1: the queue (docs/dispatch-queue-2026-10-25.md S1): one ref every host c
 echo "the queue (docs/dispatch-queue-2026-10-25.md S1): one ref every host claims from by compare-and-swap"
 # The home is a bare repo here, the logbook repo on the Macs; a second host is a second HOME (its own
 # cache clone, reservations, records and LaunchAgents) beside the same home. Every name is synthetic.
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 export DISPATCH_HOST=laptop
 QB="$B/dispatch-queue"; HA="$T/home"; HB="$T/home-b"; mkdir -p "$HB/Library/LaunchAgents"   # HA is HOME
+export DISPATCH_ACCOUNT="$T/acct"   # queue claims judge named logins through the same stand-in as fire time
 QC=(--cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
 QGIT=(env GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git --git-dir="$T/queue.git")
-qtree() { "${QGIT[@]}" ls-tree -r --name-only refs/regatta/queue 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+qtree() { "${QGIT[@]}" ls-tree -r --name-only refs/regatta/queue -- queue/ 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 cat > "$T/qget.py" <<'PY'
 import json, sys
 d = json.load(sys.stdin)
 print(" ".join(",".join(sorted(d[k])) if isinstance(d.get(k), dict) else str(d.get(k)) for k in sys.argv[1:]))
 PY
 qget() { local k=$1; shift; "${QGIT[@]}" show "refs/regatta/queue:queue/$k.json" 2>/dev/null | python3 "$T/qget.py" "$@" 2>/dev/null; }
-qplists() { ls "$1"/Library/LaunchAgents/org.example.claude.dispatch.*.q[0-9]*.plist 2>/dev/null; }
+qplists() { ls "$1"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.*.q[0-9]*.plist 2>/dev/null; }
 qreset() {
   "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
   rm -rf "$HA/Library/Caches/run-seed/queue" "$HA/Library/Caches/run-seed/queue-local" "$HB/Library/Caches/run-seed"
@@ -3625,6 +4911,7 @@ qenv() { python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1],
 qreset
 
 # peer-manager-relay S1 on the queue road: a typed skipper's queued run carries the page in its entry
+if part_on 1; then
 printf '#!/bin/sh\necho sp-q\n' > "$T/qhelm"; chmod +x "$T/qhelm"
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_HELM="$T/qhelm" CLAUDE_CODE_SESSION_ID=sk-q "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$? $("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/null | grep -c 'DISPATCH_PLAN_SPACE.*sp-q')" "0 1" \
@@ -3632,7 +4919,7 @@ check "$? $("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/nu
 qreset
 
 # S5 (eligibility): the berth load pick retires with a queue home, and a need nobody meets is refused
-printf 'laptop:feat-a\n' > "$REGATTA_CONFIG/wharf-runs/features"
+printf 'laptop:feat-a\n' > "$(cfg_own wharf-runs/features)"
 env -u DISPATCH_LABEL -u DISPATCH_DEFAULT_ON DISPATCH_MAX_RUNS=5 BERTH_SSH=/nonexistent "$B/dispatch" $BR --repo "$T/repo" --on auto --needs feat-z --headless > "$T/out" 2>&1
 check "$? $("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/null | wc -c | tr -d ' ')" "2 0" "a need no host meets: refused (exit 2), nothing queued"
 has "$T/out" "refused, never queued — end with the WAITING line — the next step waits for a run to end" "  with the cap's waiting words"
@@ -3645,7 +4932,7 @@ qreset
 env -u DISPATCH_LABEL -u DISPATCH_DEFAULT_ON DISPATCH_MAX_RUNS=5 BERTH_SSH=/nonexistent "$B/dispatch" $BR --repo "$T/repo" --on auto --needs feat-a,feat-a --headless > "$T/out" 2>&1
 check "$? $("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/null | python3 "$T/qget.py" needs state)" "0 ['feat-a'] claimed" "a need named twice is said once: the carried flag agrees with the entry (S5's landing review)"
 qreset
-rm -f "$REGATTA_CONFIG/wharf-runs/features"
+rm -f "$(cfg_own wharf-runs/features)"
 # a run now, here: enqueued, claimed with room, started by a job that runs at load
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "0" "a run now, with a queue home: through the queue"
@@ -3672,6 +4959,321 @@ check "$(qtree)" "" "  its end removed the entry, by compare-and-swap (its sessi
 check "$(python3 "$QB" reserved "${QC[@]}")" "0" "  and its reservation went once its record existed"
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("queue"), d.get("prio"))' "$(ls -t "$RUNS"/*.json | head -1)")" \
   "fleet:repo--demo normal" "  the record names its entry and its rank"
+qreset
+# the extension's tool is matched by a pattern: its whole name reads as a private word to the publish gate
+check "$(grep -c -- ' --chrome ' "$T/claude.calls") $(grep -c 'mcp__[a-z]*-in-chrome' "$T/claude.calls")" "0 0" \
+  "  a run whose needs name no chrome: no --chrome and no extension tool (needs-chrome, 2026-11-17)"
+echo "  needs-chrome: a run that needs chrome starts with Claude in Chrome on and its tools allowed"
+printf 'laptop:chrome\n' > "$(cfg_own wharf-runs/features)"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --needs chrome --headless > "$T/out" 2>&1
+check "$?" "0" "a run with --needs chrome, on a host whose features name chrome: through the queue"
+QP=$(qplists "$HA" | head -1)
+has "$QP" "<string>chrome</string>" "  its job carries the need back to dispatch"
+: > "$T/claude.calls"
+DISPATCH_MAX_RUNS=5 qfire "$QP"
+check "$(grep -c -- ' --chrome ' "$T/claude.calls")" "1" "  its claude starts with --chrome"
+has "$T/claude.calls" "--allowedTools Read Write" "  beside its allowed tools…"
+check "$(grep -o -- '--allowedTools .* --disallowedTools' "$T/claude.calls" | grep -c ' mcp__[a-z]*-in-chrome ')" "1" "  …which allow the extension's tools"
+# runs-gh-reads (2026-11-25): gh's writes, from wharf's hooks/run_gh.py, never every gh call
+check "$(sed 's/.*--disallowedTools//' "$T/claude.calls" | grep -c -F 'Bash(gh:*)')" "0" \
+  "  its denied list holds no whole-gh rule…"
+has "$T/claude.calls" "Bash(gh pr merge:*) Bash(* gh pr merge *) Bash(* gh pr merge) Bash(*/gh pr merge *) Bash(*/gh pr merge)" "  …but gh pr merge, by the start, after a space and after a path"
+has "$T/claude.calls" "Bash(gh api graphql*mutation*)" "  …and a graphql mutation (run_gh's list)"
+has "$T/claude.calls" "This run needs Chrome (its needs name chrome)" "  and its prompt's first act proves the extension answers…"
+check "$(grep -q 'mcp__[a-z]*-in-chrome__select_browser' "$T/claude.calls" && echo found)" "found" "  …selecting a browser itself when several are connected (two browsers on one Mac, 2026-11-18)"
+has "$T/claude.calls" "createIfEmpty: true" "  …and asking for a tab group it may create"
+has "$T/claude.calls" "After \`$T/peer/bin/ask apply\` and your start report below, and before any of the brief's own work" "  …after ask apply and the start report, never before them (the build review)"
+has "$T/claude.calls" "run \`$T/peer/bin/ask relay <the brief> <Dn>\`, report \`relayed\`, and end on the line it prints" "  …and a stop goes the ask road: a skippered run's bare WAITING line is an unrelayed ask"
+has "$T/claude.calls" "Reversible: no, and no Recommended line, so that only" "  …as an item only the owner answers: a skipper's answer would restart it on a host it cannot fix (the build review)"
+check "$(grep -c 'Reversible: yes; options A' "$T/claude.calls")" "0" "  …never a Reversible: yes item"
+has "$T/claude.calls" "that stop also skips the review loop, the check and every step mark below" "  …and the stop skips the review loop and the check"
+check "$(grep -c 'Chrome did not answer this run' "$T/claude.calls")" "0" "  …never the bare line where that road exists"
+qreset
+echo "  needs-chrome without helm's ask road: the one waiting line, from the core's prefix"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --needs chrome --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1)
+: > "$T/claude.calls"
+DISPATCH_HELM= DISPATCH_MAX_RUNS=5 qfire "$QP"
+check "$(grep -c -- ' --chrome ' "$T/claude.calls")" "1" "  its claude starts with --chrome"
+has "$T/claude.calls" "THIS SESSION IS WAITING FOR YOU — Chrome did not answer this run (needs: chrome): " "  it ends on the core's WAITING line…"
+check "$(grep -c '🛑 [^\`]*THIS SESSION IS WAITING FOR YOU — Chrome did not' "$T/claude.calls")" "1" "  …marked 🛑 by the core, never a FAILED line"
+check "$(grep -c 'ask relay <the brief>' "$T/claude.calls")" "0" "  …and names no relay it cannot make"
+qreset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless --dry-run --needs chrome 2>&1 | grep -qF -- ", --chrome (needs chrome)" \
+  && echo "  ok   a dry run says it" || fail "needs chrome dry run"
+qreset
+echo "  needs-chrome on a login that never finished Claude in Chrome's intro: marked before claude starts (chrome-run-gaps)"
+# the intro waits for Return before a visible run's first turn (claude's setup screens read the login's .claude.json
+# `hasCompletedClaudeInChromeOnboarding`); the stand-in claude copies the login's file as it found it at its start
+CJ="$HOME/.claude.json"   # the default login's file (the run picks no other here)
+printf '#!/bin/sh\ncp "%s" "%s/cj.at-start" 2>/dev/null\nexec "%s/claude" "$@"\n' "$CJ" "$T" "$T" > "$T/claude-cj"; chmod +x "$T/claude-cj"
+printf '{\n  "numStartups": 7,\n  "projects": {}\n}\n' > "$CJ"; cp "$CJ" "$T/cj.before"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1); rm -f "$T/cj.at-start"
+DISPATCH_CLAUDE="$T/claude-cj" DISPATCH_MAX_RUNS=5 qfire "$QP"
+check "$(cmp -s "$CJ" "$T/cj.before" && echo same) $([ -f "$T/cj.at-start" ] && echo started)" "same started" \
+  "a run whose needs name no chrome leaves the login's .claude.json alone"
+qreset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --needs chrome --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); rm -f "$T/cj.at-start"
+DISPATCH_CLAUDE="$T/claude-cj" DISPATCH_CHROME_SETTLE=0 DISPATCH_MAX_RUNS=5 qfire "$QP"
+cjget() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("hasCompletedClaudeInChromeOnboarding"), d.get("numStartups"))' "$1" 2>/dev/null; }
+check "$(cjget "$T/cj.at-start")" "True 7" "a needs-chrome run's login has the intro marked done when its claude starts, its other keys kept"
+has "$QLOG" "== Claude in Chrome's intro: marked done in $CJ" "  the run's log says so"
+qreset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --needs chrome --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG)
+DISPATCH_CLAUDE="$T/claude-cj" DISPATCH_CHROME_SETTLE=0 DISPATCH_MAX_RUNS=5 qfire "$QP"
+has "$QLOG" "== Claude in Chrome's intro: done already in $CJ" "  a second run finds it done and writes nothing"
+qreset
+rm -f "$CJ" "$T/cj.at-start" "$T/cj.before"
+rm -f "$(cfg_own wharf-runs/features)"
+echo "  S14: a build whose claim moved between its last mine and its record ends its run (a sweep handed it back)"
+mkdir -p "$T/sc"
+cat > "$T/sc/sitecustomize.py" <<'PY'
+# a stand-in: in the job's own `dispatch-queue started` call alone, the claim moves to another host first, as a
+# sweep's hand-back and another host's claim would between the job's last `mine` and its record
+import sys
+if len(sys.argv) > 2 and sys.argv[0].endswith("/dispatch-queue") and sys.argv[1] == "started" and sys.argv[2].startswith("fleet:"):
+    import importlib.machinery
+    q = importlib.machinery.SourceFileLoader("dq_moved", sys.argv[0]).load_module()
+    s, k = q.split_qid(sys.argv[2])
+    s.do([{"op": "set", "key": k, "fields": {"claimed_by": "buildbox", "running_on": "buildbox"}}], "test: claimed elsewhere", defer=False)
+PY
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG)
+PYTHONPATH="$T/sc" DISPATCH_MAX_RUNS=5 qfire "$QP" > /dev/null 2>&1
+has "$QLOG" "FAILED: the queue entry fleet:repo--demo is no longer this run's claim (queue fleet:repo--demo: moved): ending its run" \
+  "S14: its started word reads moved: the run ends, never beside the claim another host holds"
+check "$(qget repo--demo claimed_by)" "buildbox" "  the entry stays the other host's claim"
+LOST=$(ls -t "$RUNS"/*.json | head -1)
+cat > "$T/reclaim.py" <<'PY'
+import importlib.machinery, json, sys
+q = importlib.machinery.SourceFileLoader("dq_reclaim", sys.argv[1]).load_module()
+st = json.load(open(sys.argv[2]))
+assert "queue" not in st and st["lost_queue"] == "fleet:repo--demo", st
+s, k = q.split_qid(st["lost_queue"])
+# A new claim on this host within the same second must not inherit the killed run's record.
+e = {"state": "claimed", "claimed_by": "laptop", "running_on": "laptop", "job": "reclaim",
+     "claimed_at": st["started"]}
+s.do([{"op": "set", "key": k, "fields": e}], "test: claimed here again", defer=False)
+print(q.run_of(st["lost_queue"], e, [st]) is None)
+PY
+check "$(python3 "$T/reclaim.py" "$QB" "$LOST")" "True" "  the sweep cannot join the ended run to a new claim on the same host"
+check "$(python3 "$QB" mine fleet:repo--demo --label reclaim "${QC[@]}")" "mine" \
+  "  mine grants the new claim permission despite the old run's timestamp"
+rm_own "$T/sc"
+qreset
+echo "  a claimed finish (--start --queued) whose started word landed but read as down: no end word (finish-claim-lost-end)"
+mkdir -p "$T/sc"
+cat > "$T/sc/sitecustomize.py" <<'PY'
+# a stand-in: the job's own `dispatch-queue started` call writes its word, as a push that landed, then reads as down
+# (exit 4, unconfirmed), as an unreachable home's answer after the write would
+import sys
+if len(sys.argv) > 2 and sys.argv[0].endswith("/dispatch-queue") and sys.argv[1] == "started" and sys.argv[2].startswith("fleet:"):
+    import importlib.machinery, os
+    q = importlib.machinery.SourceFileLoader("dq_landed", sys.argv[0]).load_module()
+    s, k = q.split_qid(sys.argv[2])
+    sid = sys.argv[sys.argv.index("--session") + 1]
+    s.do([{"op": "set", "key": k, "fields": {"state": "running", "session": sid, "started": q.now()}}], "test: landed", defer=False)
+    print("queue %s: unconfirmed — start permission was not published" % sys.argv[2])
+    sys.stdout.flush(); os._exit(4)
+PY
+WTF="$T/repo/.claude/worktrees/demo"
+[ "$(git -C "$WTF" symbolic-ref --quiet --short HEAD 2>/dev/null)" = "$BR" ] || {
+  [ ! -e "$WTF" ] || rm_own "$WTF"; git -C "$T/repo" worktree prune
+  git -C "$T/repo" fetch -q origin "$BR" && git -C "$T/repo" worktree add -q -B "$BR" "$WTF" FETCH_HEAD; }
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$BR" --tip "$(git -C "$WTF" rev-parse HEAD)" \
+  --finish '{"by": "sweep", "rule": "A", "from": "laptop"}' "${QC[@]}" > /dev/null
+# claimed here as a finish-capable host's claim would (this suite's host has no autofinish schedule, so `claim` skips it)
+JF=org.example.claude.dispatch.repo.finish-demo
+python3 - "$QB" "$JF" <<'PY'
+import importlib.machinery, sys
+q = importlib.machinery.SourceFileLoader("dq_finclaim", sys.argv[1]).load_module()
+s, k = q.split_qid("fleet:repo--demo")
+s.do([{"op": "set", "key": k, "fields": {"state": "claimed", "claimed_by": "laptop", "running_on": "laptop", "job": sys.argv[2],
+                                          "claimed_at": q.now()}}], "test: a finish claimed here", defer=False)
+PY
+check "$(qget repo--demo kind state claimed_by)" "finish claimed laptop" "  the finish entry is claimed here"
+check "$(python3 "$QB" mine fleet:repo--demo --label "$JF" "${QC[@]}")" "mine" "  and mine grants its job"
+rm -f "$T/fin-lost.log"; printf 'laptop:-finish-queue\n' > "$(cfg_own wharf-runs/features)"
+PYTHONPATH="$T/sc" DISPATCH_MAX_RUNS=5 DISPATCH_LOG="$T/fin-lost.log" "$B/dispatch" --start "/finish $BR --unattended" "$WTF" "finish · demo" \
+  --queued fleet:repo--demo --job "$JF" --headless > "$T/out" 2>&1
+has "$T/fin-lost.log" "FAILED: the queued finish fleet:repo--demo is no longer this run's claim (queue fleet:repo--demo: unconfirmed" \
+  "  its started word read as down: the claim is lost, the run ends"
+has "$T/fin-lost.log" "== its queue claim was lost: no end word for a finish it never ran" "  saying it sends no end word"
+check "$(qget repo--demo state outcome claimed_by)" "queued None None" \
+  "  its job hands the claim back, queued again, no tombstone (claim_back, queue-claim-dead; finish_ended's claim_lost guard)"
+has "$T/fin-lost.log" "the queue did not confirm the start of fleet:repo--demo" "  saying so, in the cap's words"
+has "$T/fin-lost.log" "is queued again, claimable at this Mac's next claim" "  …and that it is queued again"
+rm -f "$(cfg_own wharf-runs/features)"; rm_own "$T/sc"
+qreset
+echo "  every start road moves a lost queue id aside, for both moved and gone claims"
+sed -n '/^queue_claim_lost() {$/,/^}$/p; /^lose_queue_join() {$/,/^}$/p; /^queue_started() {$/,/^}$/p; /^claim_back() {/,/^}$/p' "$B/dispatch" > "$T/lost-start.sh"
+cat >> "$T/lost-start.sh" <<'SH'
+state=$1; Q=$2; fromq=$3; landq=$4; start=$5
+probe=0; qlabel=job; sid=late-run; cpid=; qctx=()
+q_done() { :; }
+queue_on() { return 1; }
+lock_back() { echo "handed back: $lock_why"; }
+queue_started
+printf 'claim_lost=%s\n' "${claim_lost:-0}"
+SH
+cat > "$T/lost-queue.py" <<'PY'
+import os, sys
+print("queue %s: %s" % (sys.argv[2], os.environ["LOST_WORD"]))
+sys.exit(4 if os.environ["LOST_WORD"] == "unconfirmed" else 0)
+PY
+for road in headless rc vendor finish; do
+  for word in moved gone unconfirmed; do
+    python3 -c 'import json, sys; json.dump(dict(queue="fleet:repo--demo", mode=sys.argv[2]), open(sys.argv[1], "w"))' "$T/lost.json" "$road"
+    fq=fleet:repo--demo; lq=; st=0
+    [ "$road" != finish ] || { fq=; lq=fleet:repo--demo; st=1; }
+    LOST_WORD="$word" bash "$T/lost-start.sh" "$T/lost.json" "$T/lost-queue.py" "$fq" "$lq" "$st" > "$T/lost.out" 2>&1
+    has "$T/lost.out" "claim_lost=1" "  $road: a $word claim is flagged"
+    check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("queue"), d.get("lost_queue"), d.get("mode"))' "$T/lost.json")" \
+      "None fleet:repo--demo $road" "  $road: a $word claim no longer owns the queue id (its diagnostic id stays)"
+    check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ending"))' "$T/lost.json")" \
+      "never started: its claim moved (S14)" "  $road: its end will say it never started, which helm cards no S1 (the landing review)"
+    if [ "$word" = unconfirmed ]; then
+      has "$T/lost.out" "handed back: the queue did not confirm the start of fleet:repo--demo" \
+        "  $road: an unconfirmed word hands the claim back (claim_back, queue-claim-dead)"
+      [ "$road" = finish ] || hasnt "$T/lost.out" "FAILED" "  $road: said as queued again, never FAILED (helm would start the step again)"
+    else
+      hasnt "$T/lost.out" "handed back" "  $road: a $word claim is not this job's to hand back"
+    fi
+  done
+done
+sed -n '/^queue_start_fence() {$/,/^}$/p; /^claim_back() {/,/^}$/p' "$B/dispatch" > "$T/start-fence.sh"
+cat >> "$T/start-fence.sh" <<'SH'
+Q=$1; fromq=fleet:repo--demo; landq=; qctx=()
+q_done() { :; }
+drop_lock() { echo dropped; }
+set_fail_class() { echo "class: $1 $2"; }
+lock_back() { echo "handed back: $lock_why"; }
+queue_start_fence
+echo "CLI would start"
+SH
+cat > "$T/start-permission.py" <<'PY'
+import sys
+print("moved")
+sys.exit(3)
+PY
+bash "$T/start-fence.sh" "$T/start-permission.py" > "$T/fence.out" 2>&1
+check "$?" "1" "a delayed launcher rechecks permission under the start lock"
+hasnt "$T/fence.out" "CLI would start" "  a lost claim starts no CLI after the lock was released"
+hasnt "$T/fence.out" "handed back" "  a moved claim (mine's 3) is not this job's to hand back"
+printf '%s\n' 'import sys' 'print("unreadable: start permission was not published: ! [rejected] (stale info) (asked twice)")' 'sys.exit(4)' \
+  > "$T/start-unread.py"
+bash "$T/start-fence.sh" "$T/start-unread.py" > "$T/fence.out" 2>&1
+check "$?" "1" "an unanswered permission (mine's 4, after its own retry) starts nothing either"
+hasnt "$T/fence.out" "CLI would start" "  no CLI"
+has "$T/fence.out" "handed back: the queue did not authorize fleet:repo--demo under the start lock (unreadable: start permission was not published" \
+  "  its claim is handed back, never left claimed with no run (claim_back, queue-claim-dead)"
+hasnt "$T/fence.out" "FAILED" "  said as the hand-back says it, never FAILED"
+has "$T/fence.out" "class: wait queue-unread" \
+  "  as a wait that spends no budget, as take_lock's give-up is: the hand-back skips no host (the fix round's review)"
+# round 2's review: queue_unsure (mine unanswered at fire time) is the same wait, and a queued finish traps signals
+sed -n '/^queue_unsure() {/,/^}$/p' "$B/dispatch" > "$T/unsure.sh"
+cat >> "$T/unsure.sh" <<'SH'
+fromq=fleet:repo--demo; self_host=laptop
+set_fail_class() { echo "class: $1 $2"; }
+queue_refused() { return 0; }
+queue_unsure 4 "unreadable"
+SH
+bash "$T/unsure.sh" > "$T/unsure.out" 2>&1
+check "$?" "1" "queue_unsure: an unanswered fire-time mine exits, its claim handed back"
+has "$T/unsure.out" "class: wait queue-unread" "  as a wait that spends no budget, as claim_back's (round 2's review)"
+check "$(grep -c '^if \[ -n "\$fromq\$landq" \]; then' "$B/dispatch")" "1" \
+  "  a queued finish (landq) traps its signals too, so cleanup's word says host signal (round 2's review)"
+# the landing review's item 7 (2026-12-05): a queued finish whose start ended unclassed with no FAILED line (a crash)
+# is handed back as `host crashed`; one that printed its FAILED line (an argument refusal) keeps the classless word
+sed -n '/^landq_unclassed() {$/,/^}$/p' "$B/dispatch" > "$T/unclassed.sh"
+cat >> "$T/unclassed.sh" <<'SH'
+landq=$1; fromq=$2; qcls=$3; log=$4; qlog0=$5; qfailwhy=
+set_fail_class() { echo "class: $1 $2"; }
+landq_unclassed
+echo "done"
+SH
+printf 'an older run\nFAILED: an older run of the day\n' > "$T/unclassed.log"
+U0=$(wc -c < "$T/unclassed.log" | tr -d ' ')
+printf 'dispatch: line 9: x: unbound variable\n' >> "$T/unclassed.log"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" "" "$T/unclassed.log" "$U0" | head -1)" "class: host crashed" \
+  "a queued finish that ended unclassed with no FAILED line of its own is handed back as host crashed (the landing review's item 7)"
+printf 'FAILED: --queued takes no --pin\n' >> "$T/unclassed.log"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" "" "$T/unclassed.log" "$U0" | head -1)" "done" \
+  "  one that printed its FAILED line keeps the classless word, end_claim's tombstone"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" arm "$T/unclassed.log" "$U0" | head -1)" "done" "  a class already set stays"
+check "$(bash "$T/unclassed.sh" "" fleet:repo--demo "" "$T/unclassed.log" "$U0" | head -1)" "done" "  a build's claim (fromq) is not this road's"
+check "$(sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" | grep -c '^    landq_unclassed$')" "1" "  cleanup asks it before its word"
+# the landing review (2026-12-05): a stopped run's end still records why no landing started
+sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stopped.sh"
+cat >> "$T/stopped.sh" <<'SH'
+state=$1; start=0; probe=0; sid=s-stop; fromq=fleet:repo--demo; repo=/r; branch=b; qctx=(); Q=/dev/null
+requeued_end() { return 1; }
+_classify_build_end() { printf 'stopped\x1f\x1f\x1f0\x1f%s\n' "$STOP_WHY"; }
+python3() { if [ "$1" = /dev/null ]; then echo "word: ${*:2}"; else command python3 "$@"; fi; }
+queue_ended 0
+echo "judged=$ho_judged"
+SH
+for why in "ended by dispatch --end" "ended for its landing"; do
+  echo '{}' > "$T/stopped.json"
+  STOP_WHY="$why" bash "$T/stopped.sh" "$T/stopped.json" > "$T/stopped.out" 2>&1
+  has "$T/stopped.out" "judged=1" "  stopped ($why): no landing starts"
+  case "$why" in
+    *landing) want="started: its landing ended this warm run";;
+    *) want="no launch — ended by dispatch --end; to land: run /finish on this branch";;
+  esac
+  check "$(command python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("launch"))' "$T/stopped.json")" "$want" \
+    "  stopped ($why): its record says why (the landing review)"
+done
+# round 2's review (2026-12-05): a spec road answered only `settled: stale` (an earlier landing's tombstone, a done job:
+# another entry of the branch) defers to yolo_launch outside a queue job, as main did; inside one it is declined
+sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stale.sh"
+cat >> "$T/stale.sh" <<'SH'
+state=$1; start=0; probe=0; sid=s-stale; fromq=; repo=/r; branch=b; qctx=(); Q=/dev/null; mode=yolo; yolo=1; handed=0
+requeued_end() { return 1; }
+queue_on() { return 0; }
+_classify_build_end() { printf 'clean\x1f\x1f\x1f0\x1f\n'; }
+yolo_judge() { [ -z "${2:-}" ] || printf '{"tip": "%s"}' "$(printf 'a%.0s' $(seq 40))" > "$2"; ho_judged=1; return 0; }
+_head_origin_tip() { printf '%s 1\n' "$(printf 'a%.0s' $(seq 40))"; }
+declined() { echo "declined: $1"; ho_declined=1; }
+python3() { if [ "$1" = /dev/null ]; then printf 'settled: stale\n'; else command python3 "$@"; fi; }
+ho_spec_defer=0
+queue_ended 0
+echo "judged=$ho_judged defer=$ho_spec_defer"
+SH
+echo '{}' > "$T/stale.json"
+env -u DISPATCH_QUEUE_JOB bash "$T/stale.sh" "$T/stale.json" > "$T/stale.out" 2>&1
+has "$T/stale.out" "judged=0 defer=1" "a stale-only spec settle outside a queue job defers to yolo_launch, as main did (round 2's review)"
+hasnt "$T/stale.out" "declined:" "  and declines nothing"
+echo '{}' > "$T/stale.json"
+DISPATCH_QUEUE_JOB="fleet:repo--demo job" bash "$T/stale.sh" "$T/stale.json" > "$T/stale.out" 2>&1
+has "$T/stale.out" "declined: its build settle did not confirm a landing" "  inside a queue job the settle is the one road: declined, never a second landing"
+check "$(sed -n '/^run_vendor() {$/,/^}$/p' "$B/dispatch" | grep -oE '^  queue_started$|^  if \[ "\$\{claim_lost:-0\}" = 1 \]; then$|^  python3 "\$here/bin/run-vendor"' | head -3 | tr -d ' ' | tr '\n' ' ')" \
+  'queue_started if["${claim_lost:-0}"=1];then python3"$here/bin/run-vendor" ' \
+  "  the vendor road, which has no claude pid to end: a lost claim exits before run-vendor starts"
+# claim-start-room's review, round 1: a claim that gave up on the start lock leaves claim-owed, and the start that held
+# the lock claims once after its record (owed_claim), or the slot it found sat idle until a sweep
+sed -n '/^owed_claim() {$/,/^}$/p' "$B/dispatch" > "$T/owed.sh"
+cat >> "$T/owed.sh" <<'SH'
+cache=$1; Q=$2; probe=$3; dry=0; qctx=(--host h1)
+queue_on() { return 0; }
+owed_claim
+SH
+printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "'$T/owed-calls'" > "$T/owed-q"   # owed_claim runs python3 "$Q"
+mkdir -p "$T/owed-cache"; : > "$T/owed-calls"; : > "$T/owed-cache/claim-owed"
+bash "$T/owed.sh" "$T/owed-cache" "$T/owed-q" 0 > "$T/owed.out" 2>&1
+check "$(cat "$T/owed-calls")" "claim --host h1" "owed_claim: a claim that gave up on the start lock is owed one claim, made by the start after it"
+check "$([ -e "$T/owed-cache/claim-owed" ] && echo kept || echo gone)" "gone" "  …and the marker is taken, so one start claims for it"
+bash "$T/owed.sh" "$T/owed-cache" "$T/owed-q" 0 > /dev/null 2>&1
+check "$(wc -l < "$T/owed-calls" | tr -d ' ')" "1" "  no marker: the next start claims nothing"
+: > "$T/owed-cache/claim-owed"; bash "$T/owed.sh" "$T/owed-cache" "$T/owed-q" 1 > /dev/null 2>&1
+check "$(wc -l < "$T/owed-calls" | tr -d ' '):$([ -e "$T/owed-cache/claim-owed" ] && echo kept)" "1:kept" "  a probe owes nothing and leaves the marker"
+for road in run_headless run_rc run_vendor; do
+  check "$(sed -n "/^$road() {/,/^}\$/p" "$B/dispatch" | grep -oE '^  (queue_started|owed_claim)$' | tr -d ' ' | tr '\n' ' ')" "queue_started owed_claim " \
+    "  $road claims the owed slot right after its record's queue_started"
+done
 
 echo "  the compare-and-swap: two writers from one fetched base, one wins"
 cat > "$T/cas.py" <<'PY'
@@ -3690,7 +5292,9 @@ qreset
 
 echo "  two drains on one slot"
 for b in q1 q2; do DISPATCH_QUEUE_NOW=$(( $(date +%s) - ${#b} )) python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-$b "${QC[@]}" >/dev/null; done
+fi
 QC1=(--cap 1 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
+if part_on 1; then
 python3 "$QB" sweep "${QC1[@]}" > "$T/s1" 2>&1 & python3 "$QB" claim "${QC1[@]}" > "$T/s2" 2>&1 & wait
 check "$(qplists "$HA" | wc -l | tr -d ' ')" "1" "the sweep and a claim at once on one free slot: one start (the reservation)"
 check "$(qget repo--q1 state) $(qget repo--q2 state)" "claimed queued" "  the first in line claimed, the other left queued"
@@ -3721,11 +5325,15 @@ check "$(qget repo--demo state host running_on)" "queued buildbox None" "the run
 qreset
 # S12's put-time judge (dispatch-queue held_here) pins a put preferring this host when the branch's worktree here holds
 # what origin lacks; the cases before left the demo and step worktrees with commits a stub run made, never sent. These
-# cases are about the queue's roads, not that judge (test_queue's): the branches' work counts as on origin, as a run's
-# end leaves it, through the remote-tracking ref the judge reads first, and their worktrees clean
+# cases are about the queue's roads, not that judge (test_queue's): the branches' work is pushed to origin, as a run's
+# end leaves it, and their worktrees clean. The judge reads origin itself since model-pin-why (a cached tracking ref
+# proves only what origin once held), so moving that ref alone left a whole-file run's earlier unsent commits held here
+# and these cases pinned; CI's four parts skip the cases that leave them, so only an unsplit run showed it
+fi
 s12clean() {
   local b w
   for b in $BR ${NB:-}; do
+    git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "refs/heads/$b:refs/heads/$b" >/dev/null 2>&1
     git -C "$T/repo" update-ref "refs/remotes/origin/$b" "refs/heads/$b" 2>/dev/null
     w=$(git -C "$T/repo" worktree list --porcelain | awk -v x="branch refs/heads/$b" '/^worktree /{w=substr($0,10)} $0==x{print w}')
     [ -n "$w" ] && git -C "$w" checkout -q -- . 2>/dev/null
@@ -3733,6 +5341,7 @@ s12clean() {
   done
   return 0
 }
+if part_on 1; then
 echo "  S12: a live run's --next unpinned — running_on holds it on the run's host while the run lives; the run's end frees it"
 s12clean
 python3 "$QB" enqueue --repo "$T/repo" --branch $BR "${QC[@]}" >/dev/null
@@ -3750,8 +5359,10 @@ check "$(qget repo--demo state)" "queued" "  within the grace, still the run's h
 DISPATCH_QUEUE_NOW=$(( $(date +%s) + 7200 )) python3 "$QB" claim "${QC[@]}" >/dev/null
 check "$(qget repo--demo state claimed_by)" "claimed laptop" "  past it, another host with room claims it: no pin outlives the run"
 qreset
+fi
 NB=claude/laptop/2026-10-04-step
 # a fresh brief, committed last: the suite's earlier --next cases left work after the old one
+if part_on 1; then
 rm -f "$W/scratch"; echo "# step 3 brief" > "$W/docs/handoff/2026-10-04-step.md"
 git -C "$W" add docs; git -C "$W" commit -qm "step 3 brief"; own sess-A
 FIRE=" " CLAUDE_UNATTENDED=dispatch nx > "$T/out" 2>&1; check "$?" "0" "an unattended run's --next, the queue on: enqueued, claimed here, confirmed from its log"
@@ -3765,40 +5376,44 @@ has "$T/out" "SESSION IS WAITING FOR SOMETHING — queued $NB (normal); the next
 check "$(qget repo--step state)" "queued" "  the entry waits in the ref"
 qreset; own sess-A
 # S8: the full host kicks its peer as it enqueues (the kick in this process, its ssh the suite's stand-in)
-echo "buildbox:ssh" > "$REGATTA_CONFIG/wharf-runs/kick-roads"; : > "$T/ssh.calls"
+echo "buildbox:ssh" > "$(cfg_own wharf-runs/kick-roads)"; : > "$T/ssh.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 DISPATCH_KICK_SYNC=1 nx > "$T/out" 2>&1; check "$?" "0" "S8: --next on a full host with a kick road: queued, exit 0…"
 has "$T/ssh.calls" '--claim --full laptop --from laptop' "  …and the peer kicked over its ssh alias, host names only"
 check "$(grep -c 'step\|claude/' "$T/ssh.calls")" "0" "  no branch or topic crosses the wire"
 check "$(qget repo--step state)" "queued" "  the entry still waits: the peer's sweep claims it"
-rm -f "$REGATTA_CONFIG/wharf-runs/kick-roads"
+rm -f "$(cfg_own wharf-runs/kick-roads)"
 qreset
 
+fi
+# ---- part 4:   an inherited login pins nothing (attended-dispatch-unpinned, the own
+if part_on 4; then
 echo "  an inherited login pins nothing (attended-dispatch-unpinned, the owner 2026-10-31)"
 # a session on a secondary login (account which: acct-c), the queue on, a full host so the entry stays to be read
 own sess-A; : > "$T/acct.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
 check "$?:$(qget repo--step state host)" "0:queued " "an attended --next on a secondary login, a repo the primary may run: queued for the fleet, no pin…"
-check "$(qget repo--step args | grep -c -- '--account')" "0" "  …and no inherited label: the fired run's pick is auto, on any host"
-has "$T/acct.calls" "account limits --all --repo $T/repo --json --cached" "  …judged by the registry's denied, cached (no probe), on this repo"
+check "$(qget repo--step account)" "acct-c" "  …and its inherited login, independently of the host"
+check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  no primary-row check drops the inherited label"
 for sa in none empty denied noprimary; do
   qreset; own sess-A
   FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=$sa DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
-  check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued laptop:1" \
-    "  a registry that does not say the primary may run it ($sa) keeps the label and main's pin (fails closed)"
+  check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued :1" \
+    "  the inherited label remains independent of host and primary-row state ($sa)"
 done
 qreset; own sess-A
 : > "$T/acct.calls"
-FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx --account acct-a > "$T/out" 2>&1
-check "$?:$(qget repo--step state host)" "0:queued laptop" "a typed --account LABEL still pins the entry to the host that named it"
+FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-a > "$T/out" 2>&1
+check "$?:$(qget repo--step state host)" "0:queued " "a typed --account LABEL pins the login alone"
+check "$(qget repo--step account_why)" 'test: exercise the named login' 'the named login reason is stored on the entry'
 check "$(qget repo--step args | grep -c -- "'--account', 'acct-a'"):$(qget repo--step args | grep -c -- 'acct-c')" "1:0" \
   "  the typed label rides, never the session's own"
-check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …and the registry is not asked (only an inherited label is judged)"
+check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …no primary-row check changes the named login"
 qreset; own sess-A
 : > "$T/acct.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx --on here > "$T/out" 2>&1
-check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued laptop:1" \
-  "an attended --next with a typed --on here: preferred here, its inherited label with it, which pins it (as on main)…"
-check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …a pinned entry is never judged (the registry would have dropped it: STUB_ALL=free)"
+check "$?:$(qget repo--step state host prefer):$(qget repo--step args | grep -c -- "'--account', 'acct-c'")" "0:queued  laptop:1" \
+  "an attended --next with --on here: a host preference and an independent inherited login"
+check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …the host preference does not change the inherited login"
 qreset; own sess-A
 FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_PIN=bound DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
 check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--account', 'bound'")" "0:queued :1" \
@@ -3806,9 +5421,9 @@ check "$?:$(qget repo--step state host):$(qget repo--step args | grep -c -- "'--
 qreset; own sess-A
 : > "$T/acct.calls"
 FIRE=" " CLAUDE_UNATTENDED=dispatch DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c STUB_ALL=free DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1
-check "$?:$(qget repo--step state host)" "0:queued laptop" "an unattended run's --next stays pinned to its host, as on main…"
+check "$?:$(qget repo--step state host prefer)" "0:queued  laptop" "an unattended run's --next prefers its host without pinning it…"
 check "$(qget repo--step args | grep -c -- "'--account', 'acct-c'"):$(grep -c 'limits --all' "$T/acct.calls")" "1:0" \
-  "  …its inherited label with it (E5, where the step runs only here), never judged"
+  "  …its inherited label with it, without a primary-row check"
 qreset; own sess-A
 # a plain dispatch never inherits the login (header, --account: only --next's two `account which` lines do; read on
 # main, 2026-10-31: it was unpinned there already, so this case guards it, it fixes nothing)
@@ -3828,17 +5443,19 @@ sleep 300 & LP=$!
 mkdir -p "$HB/Library/Logs/claude-weekly/run-seed-runs"
 printf '{"repo": "%s", "topic": "lease", "branch": "claude/laptop/2026-10-26-lease", "session": "sess-l", "pid": %s, "started": %s, "queue": "fleet:repo--lease"}' \
   "$T/repo" "$LP" $((OLD + 5)) > "$HB/Library/Logs/claude-weekly/run-seed-runs/lease.json"
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 HOME="$HB" python3 "$QB" started fleet:repo--lease --session sess-l --host buildbox "${QC[@]}" > "$T/out"
-has "$T/out" "(outbox)" "the claimer's running write cannot reach the home: its outbox holds it"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+check "$?" "4" "the claimer's running write cannot reach the home: exit 4, never deferred (S14: a start publishes its permission)"
+has "$T/out" "unconfirmed" "  …said unconfirmed"
+check "$(grep -c '(outbox)' "$T/out")" "0" "  …nothing waits in its outbox"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 check "$(qget repo--lease state claimed_by)" "claimed buildbox" "  the ref says claimed, 25 min ago"
 python3 "$QB" sweep "${QC[@]}" > "$T/out" 2>&1
 check "$(qget repo--lease state claimed_by)" "claimed buildbox" "  another host's sweep past the 15-min lease never re-claims it…"
 has "$T/out" "card queue-silent: fleet:repo--lease" "  …it cards it (queue-silent)"
 has "$HA/Library/Logs/claude-weekly/queue.jsonl" '"card": "queue-silent"' "  the card in queue.jsonl"
 HOME="$HB" python3 "$QB" sweep --host buildbox "${QC[@]}" >/dev/null 2>&1
-check "$(qget repo--lease state session)" "running sess-l" "  the claimer's own sweep sends its outbox: running"
+check "$(qget repo--lease state session)" "running sess-l" "  the claimer's own sweep reads its live run record: running"
 kill "$LP" 2>/dev/null; wait "$LP" 2>/dev/null
 HOME="$HB" python3 "$QB" sweep --host buildbox "${QC[@]}" > "$T/out" 2>&1
 check "$(qtree)" "" "  its run gone with no end recorded: the claimer's sweep takes the entry off, never requeues it…"
@@ -3846,9 +5463,9 @@ has "$T/out" "card queue-gone: fleet:repo--lease" "  …with a card (a requeue w
 qreset
 
 echo "  the readers' rule: an unreadable queue is an entry"
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" has --repo "$T/repo" --branch $BR > /dev/null; check "$?" "4" "the home unreachable: exit 4, which a reader counts as has-an-entry"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" has --repo "$T/repo" --branch $BR > /dev/null; check "$?" "0" "  a read that saw none: 0"
 blob=$(echo "{not json" | "${QGIT[@]}" hash-object -w --stdin)
 sub=$(printf '100644 blob %s\tx.json\n' "$blob" | "${QGIT[@]}" mktree)
@@ -3898,11 +5515,14 @@ check "$(qget repo--demo queued_at)" "$(( PAST / 60 * 60 ))" "  its entry aged f
 qreset
 # S3's landing review, item 8: a one-shot sent to a typed host stays there when it enters the queue — a pin for
 # --pin, a preference for --on (S12)
-"$B/dispatch" $BR --repo "$T/repo" --pin here --at "$FUT 04:10" >/dev/null; P=$(pl)
-check "$(qenv "$P" DISPATCH_HOST_PIN 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PREFER 2>/dev/null)" "1:" "item 8 (S3 review): a typed --pin's one-shot carries its pin…"
+"$B/dispatch" $BR --repo "$T/repo" --pin here --why "live system here" --at "$FUT 04:10" >/dev/null; P=$(pl)
+check "$(qenv "$P" DISPATCH_HOST_PIN 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PIN_WHY 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PREFER 2>/dev/null)" "1:live system here:" "item 8 (S3 review): a typed --pin's one-shot carries its pin and its --why…"
 rm -f "$P"
+DISPATCH_HOST_PIN=1 DISPATCH_HOST_PIN_WHY="live system here" DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qpinw.log" DISPATCH_LABEL=$PASTL "$B/dispatch" $BR --repo "$T/repo" --headless
+check "$(qget repo--demo host prefer pin_why)" "laptop  live system here" "  …and its fire-time entry carries the pin and its pin_why"
+qreset
 DISPATCH_HOST_PIN=1 DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qpin.log" DISPATCH_LABEL=$PASTL "$B/dispatch" $BR --repo "$T/repo" --headless
-check "$(qget repo--demo host prefer)" "laptop " "  …and its fire-time entry is pinned to the host it fired on (a plist from before S12 carries the same)"
+check "$(qget repo--demo host prefer)" "laptop " "  …a plist written before pin-why still pins at fire time"
 qreset
 "$B/dispatch" $BR --repo "$T/repo" --on here --at "$FUT 04:10" >/dev/null; P=$(pl)
 check "$(qenv "$P" DISPATCH_HOST_PIN 2>/dev/null):$(qenv "$P" DISPATCH_HOST_PREFER 2>/dev/null)" ":1" "S12: a typed --on here's one-shot carries a preference, no pin…"
@@ -3937,22 +5557,21 @@ CLAUDE_UNATTENDED=dispatch env -u DISPATCH_LABEL "$B/dispatch" $BR --repo "$T/re
 check "$?" "2" "an unattended caller raising --priority is refused"
 qreset
 
-echo "  the home unreachable: the run still starts here, its entry in the outbox"
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "  the home unreachable: the entry waits in the outbox until retirement status is known"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "0" "a run now with the home unreachable…"
 has "$T/out" "waits in this Mac's outbox" "  its entry waits in the outbox"
-has "$T/out" "started from the queue: fleet:repo--demo" "  and it is claimed here: nobody else can have seen it"
-QPO=$(qplists "$HA" | head -1); QLO=$(qenv "$QPO" DISPATCH_LOG)
-check "$(python3 "$QB" mine fleet:repo--demo --label "$(qenv "$QPO" DISPATCH_LABEL)" "${QC[@]}")" "mine" \
-  "items 4 and 15: offline, its job's check says yes: its own put and claim in the outbox, the key never fetched"
+check "$(qplists "$HA" | wc -l | tr -d ' ')" "0" "  no job starts without a current retirement read"
 python3 "$QB" mine fleet:repo--demo --label org.example.claude.dispatch.repo.demo.q0 "${QC[@]}" > /dev/null
-check "$?" "4" "  another job's label offline: unreadable (4), never a yes"
-DISPATCH_MAX_RUNS=5 qfire "$QPO"
-has "$QLO" "== exit 0" "  the job fires with the home still down and runs to its end (it never did: the case never fired it)"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+check "$?" "4" "  an old job cannot start offline, even for an outbox-only put"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" claim "${QC[@]}" >/dev/null 2>&1
-check "$(qtree)" "" "  once the home answers, the outbox lands its put, claim, start and end in one round: gone"
+check "$(qget repo--demo state)" "claimed" "  once the home answers, the outbox put is published and claimed"
+QPO=$(qplists "$HA" | head -1); QLO=$(qenv "$QPO" DISPATCH_LOG)
+DISPATCH_MAX_RUNS=5 qfire "$QPO"
+has "$QLO" "== exit 0" "  the job runs once its claim and retirement status are verified online"
+check "$(qtree)" "" "  its online end clears the entry"
 check "$(ls "$HA/Library/Caches/run-seed/queue/outbox" | wc -l | tr -d ' ')" "0" "  and the outbox is empty"
 qreset
 echo "  the landing review's fixes (docs/dispatch-queue-s1-review-2026-10-26.md), one case each"
@@ -3960,13 +5579,13 @@ QC2=(--cap 2 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B
 qload() { python3 -c 'import importlib.machinery, sys; q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module(); print(eval(sys.argv[2]))' "$QB" "$1"; }
 qlocal() { python3 "$T/qget.py" "${@:2}" < "$HA/Library/Caches/run-seed/queue-local/vault/$1.json" 2>/dev/null; }
 # item 15: S1 stays dark until the key is set on purpose — helm/logbook-repo alone, which every Mac has, is no home
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repo"; mkdir -p "$REGATTA_CONFIG/helm"; echo "$T/queue.git" > "$REGATTA_CONFIG/helm/logbook-repo"
+rm -f "$(cfg_own wharf-runs/queue-repo)"; mkdir -p "$(cfg_own helm)"; echo "$T/queue.git" > "$(cfg_own helm/logbook-repo)"
 python3 "$QB" home > /dev/null; check "$?" "1" "item 15: helm/logbook-repo alone turns no queue on (until S2)"
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 has "$T/out" "through launchd, in about" "  a run now is a one-shot, as before the queue"
 check "$(qtree)" "" "  and nothing reaches the ref"
 env -u DISPATCH_LABEL "$B/dispatch" $BR --repo "$T/repo" --cancel > /dev/null 2>&1
-rm -f "$REGATTA_CONFIG/helm/logbook-repo"; echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+rm -f "$(cfg_own helm/logbook-repo)"; echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 # item 1: an unattended caller cannot raise through the queue's own verb either
 # (DISPATCH_LABEL unset: the suite exports one; a label is no exemption since S4's landing review)
 CLAUDE_UNATTENDED=dispatch env -u DISPATCH_LABEL python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-raise --priority force "${QC[@]}" > /dev/null 2>"$T/err"
@@ -3989,14 +5608,14 @@ check "$(qload 'q.apply_op({"k": {"state": "queued", "id": "B"}}, {"op": "claim"
 check "$(qload '(setattr(q.common, "autofinish_armed", lambda: None), q.claimable({"state": "queued", "branch": "claude/laptop/2026-10-27-y4", "repo": q.repo_word("'"$T/repo"'"), "mode": "yolo"}, "laptop"))[1]')" \
   "a yolo run's launch cannot run here (autofinish disarmed here)" \
   "fourth review: a disarmed host may not claim a yolo entry (autofinish-run pins mode launches to their host)"
-# item 20: an entry naming a login is this host's, where that login is
+# A named login constrains the login, independently of the host (2026-11-11).
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-acct --arg=--account --arg=acct-x "${QC[@]}" > /dev/null
-check "$(qget repo--acct host)" "laptop" "item 20: an entry with --account LABEL is pinned to the host that named it"
+check "$(qget repo--acct host account)" " acct-x" "an entry with --account LABEL stores its login and pins no host"
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-auto --arg=--account --arg=auto "${QC[@]}" > /dev/null
 check "$(qget repo--auto host)" "" "  --account auto is no pin"
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-acr --arg=--account --arg=acct-x --refused "the run cap (3 of 3 busy on laptop)" "${QC[@]}" > /dev/null
-check "$(qget repo--acr host refused_by attempts)" "laptop None 1" \
-  "fourth review: a one-shot refused at fire time and pinned here by its login skips no hour here (item 15's rule on enqueue --refused)"
+check "$(qget repo--acr host refused_by attempts)" " laptop 1" \
+  "a one-shot refusal keeps the login entry unpinned with its host skip"
 qreset
 
 echo "  item 2: a claim the home did not take is no claim"
@@ -4085,10 +5704,10 @@ qreset
 
 echo "  item 14: a --next through the queue replaces the branch's pending one-shot"
 own sess-A; "$B/dispatch" $NB --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2>&1
-check "$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "a pending one-shot of the step's branch"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "1" "a pending one-shot of the step's branch"
 FIRE=" " DISPATCH_MAX_RUNS=0 nx > "$T/out" 2>&1
 has "$T/out" "replaced the pending" "  a --next, queued: it replaces the pending one-shot…"
-check "$(ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.step.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  …which is gone"
+check "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  …which is gone"
 qreset
 
 echo "  item 4: a one-shot refused at fire time queues where its caller's cwd says"
@@ -4108,7 +5727,7 @@ vseedbr() {   # TOPIC: a seed reviewed out of the vault, published as the fixtur
   git -C "$T/repo" fetch -q origin "claude/laptop/2026-10-02-$1:claude/laptop/2026-10-02-$1"
 }
 vseedbr vspawn
-vpl() { ls "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.vspawn.[0-9]*.plist 2>/dev/null; }
+vpl() { ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.vspawn.[0-9]*.plist 2>/dev/null; }
 (cd "$T/vaultrepo" && CLAUDE_REPOS_JSON="$T/reg-cwd-node.json" env -u DISPATCH_LABEL "$B/dispatch" $VB --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2>&1); P=$(vpl); PL=$(basename "$P" .plist)
 has "$P" "<key>DISPATCH_ORIGIN</key>" "the one-shot records its caller's cwd"
 DISPATCH_ORIGIN="$(qenv "$P" DISPATCH_ORIGIN)" CLAUDE_REPOS_JSON="$T/reg-cwd-node.json" DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/q4.log" DISPATCH_LABEL=$PL \
@@ -4145,7 +5764,7 @@ has "$HA/q5t.log" "rescheduled $NPL" "  re-armed, judged again minutes on"
 check "$([ "$NPL" != "$PL" ] && qenv "$NP" DISPATCH_ORIGIN)" "$QO5" "  under a new label, the caller's cwd kept (its queue's route sees the same caller)"
 check "$(qtree)" "" "  nothing on the fleet ref"
 env -u DISPATCH_LABEL "$B/dispatch" $VB --repo "$T/repo" --cancel > /dev/null 2>&1
-rm_own "$HOME"/Library/LaunchAgents/org.example.claude.dispatch.repo.vspawn.[0-9]*.plist
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.vspawn.[0-9]*.plist
 qreset
 
 echo "  S6's third landing review, item 2: a claimed run of a node's queue is judged at launch as asked from inside it"
@@ -4214,9 +5833,9 @@ python3 "$QB" failed fleet:repo--held --label org.example.claude.dispatch.repo.h
 check "$(qget repo--held state)" "claimed" "  a word from another job of the entry (its label) moves nothing"
 check "$(grep '"card": "queue-failed"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null | grep -c 'repo--held')" "0" \
   "  …and cards nothing: a card about the newer claim would hide its own (the second review's item 16)"
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" mine fleet:repo--held --label "$HJ" "${QC[@]}" > /dev/null; check "$?" "4" "mine with the home unreachable: 4, never a yes from the stale cache"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" mine fleet:repo--held --label "$HJ" "${QC[@]}" > /dev/null; check "$?" "0" "  and 0 once the home answers"
 # item 10: past the lease the reservation is gone; the stand-in launchctl runs no job, and no record exists
 DISPATCH_QUEUE_NOW=$(( $(date +%s) + 1000 )) python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-held "${QC[@]}" > "$T/out"
@@ -4250,6 +5869,138 @@ except q.Torn as x:
 PY
 check "$(python3 "$T/q2.py" "$QB" "$T/queue.git" 2>&1)" "torn" "item 2: a tree that does not list is torn, never an empty queue"
 qreset
+cat > "$T/qcold.py" <<'PY'
+import concurrent.futures, importlib.machinery, os, subprocess, sys, threading
+q = importlib.machinery.SourceFileLoader("cold_queue", sys.argv[1]).load_module()
+url = sys.argv[2]
+store = q.Fleet(url)
+assert not (store.clone / "HEAD").exists(), "the clone must start cold"
+def remote(*args, input=None):
+    return subprocess.run(["git", "--git-dir=" + url, *args], input=input, text=True,
+                          capture_output=True, env=q._env(), check=True).stdout.strip()
+tree = remote("mktree", input="")
+tip = remote("commit-tree", tree, "-m", "cold fetch fixture")
+remote("update-ref", q.REF, tip)
+gate, guard = threading.Event(), threading.Lock()
+attempted, active, peak, errors = set(), [0], [0], []
+native_run, native_git, native_locked = q.subprocess.run, q.Fleet.git, q.Fleet.locked
+def attempt():
+    with guard:
+        attempted.add(threading.get_ident())
+        if len(attempted) == 4:
+            gate.set()
+def init(cmd, *args, **kw):
+    if list(cmd[:2]) != ["git", "init"]:
+        return native_run(cmd, *args, **kw)
+    with guard:
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+    attempt()
+    try:
+        assert gate.wait(15), "four cold fetchers did not reach initialization or its lock"
+        result = native_run(cmd, *args, **kw)
+        if result.returncode:
+            errors.append(result.stderr)
+        return result
+    finally:
+        with guard:
+            active[0] -= 1
+def git(self, *args, **kw):
+    result = native_git(self, *args, **kw)
+    if args and args[0] == "config" and result.returncode:
+        errors.append(result.stderr)
+    return result
+def locked(self, *args, **kw):
+    attempt()
+    return native_locked(self, *args, **kw)
+q.subprocess.run, q.Fleet.git, q.Fleet.locked = init, git, locked
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    futures = [pool.submit(q.Fleet(url).fetch) for _ in range(4)]
+    results = [f.result(timeout=30) for f in futures]
+assert results == [tip] * 4, results
+assert peak[0] == 1 and not errors, ("overlapping or failed cold initialization", peak, errors)
+print("four cold fetches returned the tip; initialization never overlapped or failed")
+pending = store.clone.parent / "clone.initializing"
+for failure in ("init", "config"):
+    pending.write_text("interrupted initialization\n")
+    def refused_init(cmd, *args, **kw):
+        if list(cmd[:2]) == ["git", "init"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "fixture initialization refusal")
+        return init(cmd, *args, **kw)
+    def refused_config(self, *args, **kw):
+        if args and args[0] == "config":
+            return subprocess.CompletedProcess(args, 1, "", "fixture configuration refusal")
+        return git(self, *args, **kw)
+    q.subprocess.run = refused_init if failure == "init" else init
+    q.Fleet.git = refused_config if failure == "config" else git
+    try:
+        store.ensure()
+    except q.Unreachable:
+        assert pending.exists(), "an incomplete initialization must stay marked for repair"
+    else:
+        raise AssertionError("failed " + failure + " was accepted as ready")
+    q.subprocess.run, q.Fleet.git = init, git
+    store.ensure()
+    assert not pending.exists() and store.fetch() == tip, "repair must keep the queued ref"
+print("failed initialization and configuration stay pending, then repair without losing the ref")
+import contextlib, io, json, shutil
+shutil.rmtree(store.clone.parent, ignore_errors=True)
+config_calls, lock_calls = [0], [0]
+def counting_locked(self, *args, **kw):
+    lock_calls[0] += 1
+    return native_locked(self, *args, **kw)
+def failing_config(self, *args, **kw):
+    if args and args[0] == "config":
+        config_calls[0] += 1
+        return subprocess.CompletedProcess(args, 1, "", "fixture configuration refusal")
+    return native_git(self, *args, **kw)
+q.subprocess.run, q.Fleet.git, q.Fleet.locked = native_run, failing_config, counting_locked
+assert store.cached() == "" and config_calls[0] == 0 and lock_calls[0] == 0, "cold cached() must neither lock nor initialize"
+q._DOWN.clear(); q._FRESH.clear()
+entries, off = store.view()
+assert entries == {} and "could not configure" in (off or "") and config_calls[0] == 1 and pending.exists(), (entries, off, config_calls)
+assert store.cached() == "" and config_calls[0] == 1 and lock_calls[0] == 1, "pending cached() must neither lock nor re-run ensure()"
+q._DOWN.clear(); q._FRESH.clear(); config_calls[0] = 0
+op = {"op": "put", "key": "cold--op", "entry": {"id": "cold", "key": "cold--op", "state": "queued", "repo": "repo", "branch": "claude/laptop/2026-11-15-cold"}}
+res = store.do([op], "cold defer", defer=True)
+assert res == ["queued"] and config_calls[0] == 1 and len(q.outbox_files()) == 1, (res, config_calls, q.outbox_files())
+w_entries, w_off = q.watch_read(store, 5)
+assert "cold--op" in w_entries and "could not configure" in (w_off or ""), (w_entries, w_off)
+for p in q.outbox_files():
+    p.unlink()
+events = []
+real_event, real_home, real_poll_tend = q.event, q.home, q.poll_tend
+real_unattended, real_route, real_rc_mod = q.caller_unattended, q.route, q.rc_mod
+q.event = lambda name, **kw: events.append((name, kw))
+q.home = lambda: url
+q.poll_tend = lambda *a, **k: None
+q.caller_unattended = lambda: False
+q.route = lambda *a: (store, False)
+q.rc_mod = lambda: __import__("argparse").Namespace(
+    live=lambda reap=False: [("rec.json", {"branch": "claude/laptop/2026-11-15-cold", "topic": "cold", "repo": ".",
+                                           "brief": "docs/handoff/2026-11-15-cold.md", "session": "sid-cold", "queue": "fleet:cold--op"})],
+    warm=lambda st: False, parked=lambda st: False)
+try:
+    for argv, want_rc in ((["hosts", "get"], 0), (["fresh", "--repo", ".", "--needs", "agy"], 3),
+                          (["poll"], 0), (["requeue", "--all", "--why", "lid", "--dry-run"], 0)):
+        q._DOWN.clear(); q._FRESH.clear(); config_calls[0] = 0
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = q.main(argv)
+        assert rc == want_rc and config_calls[0] <= 1, (argv, rc, config_calls[0], buf.getvalue())
+    assert any(name == "poll-unreachable" for name, _ in events), events
+finally:
+    q.event, q.home, q.poll_tend = real_event, real_home, real_poll_tend
+    q.caller_unattended, q.route, q.rc_mod = real_unattended, real_route, real_rc_mod
+    q.subprocess.run, q.Fleet.git, q.Fleet.locked = native_run, native_git, native_locked
+store.ensure()
+assert not pending.exists() and store.fetch() == tip and store.cached() == tip
+print("cached reads and offline fallbacks stay non-blocking and never raise Unreachable on failed ensure()")
+PY
+python3 "$T/qcold.py" "$QB" "$T/queue.git" > "$T/qcold.out" 2>&1
+check "$?" "0" "cold concurrent fetches wait for one complete cache initialization"
+cat "$T/qcold.out"
+qreset
 cat > "$T/qfetch.py" <<'PY'
 import importlib.machinery, sys
 q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
@@ -4266,12 +6017,13 @@ for i in 1 2 3 4 5; do
 done
 check "$(grep -c '^ok$' "$T/fetches") $(grep -c unreachable "$T/fetches")" "20 0" \
   "items 3 and 8: four fetches at once into the one clone, the home moved each round: none reads as unreachable"
+if grep -q unreachable "$T/fetches"; then cat "$T/fetches"; fi
 qreset
 
 echo "  the offline claim, a dead claim, --cancel of an outbox put, a refusal beside a live run"
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-c14 "${QC[@]}" > /dev/null
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" cancel --repo "$T/repo" --branch claude/laptop/2026-10-26-c14 "${QC[@]}" > "$T/out"
 has "$T/out" "cancelled the queue entry fleet:repo--c14" "item 14: a put still in the outbox once the home is back: --cancel sends it, then takes it off"
 python3 "$QB" claim "${QC[@]}" > /dev/null
@@ -4302,11 +6054,11 @@ check "$?" "2" "  a DISPATCH_LABEL no running job has is no fired job's: its rai
 qreset
 blob=$(echo "{not json" | "${QGIT[@]}" hash-object -w --stdin)
 "${QGIT[@]}" update-ref refs/regatta/queue "$("${QGIT[@]}" commit-tree "$(printf '040000 tree %s\tqueue\n' "$(printf '100644 blob %s\tx.json\n' "$blob" | "${QGIT[@]}" mktree)" | "${QGIT[@]}" mktree)" -m torn)"
-n5=$(ls "$HA/Library/LaunchAgents" | wc -l)
+n5=$(ls "$HA"/.local/state/wharf-runs/jobs 2>/dev/null | wc -l)
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "2" "item 5: a queue that does not read: dispatch refuses, exit 2…"
 has "$T/out" "the queue does not read" "  …saying so, with the waiting words"
-check "$(ls "$HA/Library/LaunchAgents" | wc -l)" "$n5" "  and schedules no one-shot beside an entry it cannot see"
+check "$(ls "$HA"/.local/state/wharf-runs/jobs 2>/dev/null | wc -l)" "$n5" "  and schedules no one-shot beside an entry it cannot see"
 qreset
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-y7 --claim "${QC[@]}" > /dev/null
 P7=$(qplists "$HA" | head -1); L7=$(qenv "$P7" DISPATCH_LOG)
@@ -4315,6 +6067,98 @@ python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d[
 qfire "$P7" > /dev/null 2>&1
 check "$(grep '"card": "queue-failed"' "$HA/Library/Logs/claude-weekly/queue.jsonl" | grep 'repo--y7' | tail -1 | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["why"])')" \
   "the run failed before it started" "item 7: a job that ends with no FAILED line of its own: its card never takes an earlier run's"
+qreset
+
+echo "  claim-host-failure: a failure only this host meets goes back to the queue; the entry's own still ends; the cap"
+QJ="$HA/Library/Logs/claude-weekly/queue.jsonl"
+hfield() { "${QGIT[@]}" show "refs/regatta/queue:queue/$1.json" 2>/dev/null | python3 -c 'import json, sys; d = json.load(sys.stdin); print(" ".join(str(d.get(f)) for f in sys.argv[1:]))' "${@:2}" 2>/dev/null || echo gone; }
+# the stray worktree folder and both branches are the one-shot cases' above: a leftover folder, a branch with no brief
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-02-stray --claim "${QC[@]}" > /dev/null
+PH=$(qplists "$HA" | head -1); LH=$(qenv "$PH" DISPATCH_LOG); qfire "$PH" > /dev/null 2>&1
+check "$(hfield repo--stray state host_fails) $(hfield repo--stray failed_on | grep -c "'laptop'")" "queued 1 1" \
+  "a claimed entry whose worktree here is a leftover folder: back to queued, this host's failure counted (it vanished fleet-wide before)"
+check "$(hfield repo--stray refused_by | grep -c laptop)" "1" "  this host skips it the hour, so another host takes it"
+has "$LH" "exists but is not a worktree on claude/laptop/2026-10-02-stray — a failure only laptop meets" "  the log says so, in place of the FAILED line helm would start again"
+check "$(grep '"card"' "$QJ" | grep -c 'repo--stray')" "0" "  and no card: nothing ended"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-02-stray "${QC[@]}" > /dev/null
+check "$(hfield repo--stray host_fails)" "1" "  a later put of the queued entry keeps the count, or a re-put would reset the cap"
+qreset
+# a claimed build whose copy here holds work origin lacks (finish-stale-tip (h)): back to queued, its why on the entry
+# every host reads (dispatch --queue, the board), naming what origin lacks — it vanished from the asker's Mac before
+printf 'x\n' > "$CW/x.txt"; git -C "$CW" add x.txt; git -C "$CW" commit -qm "here only"; CX=$(git -C "$CW" rev-parse HEAD)
+curate "$CCUR3" "curated, without it" > /dev/null
+python3 "$QB" enqueue --repo "$T/repo" --branch $CB --claim "${QC[@]}" > /dev/null
+qfire "$(qplists "$HA" | head -1)" > /dev/null 2>&1
+check "$(hfield repo--curated state host_fails)" "queued 1" "a claimed build whose copy here holds a commit origin lacks: back to queued, counted"
+check "$(hfield repo--curated last_refusal | grep -c "has diverged from origin (origin never held commit(s) ${CX:0:7}: made here after its last push or fetch)")" "1" \
+  "  its why on the entry, naming the commit and the path origin lacks"
+check "$(git -C "$CW" rev-parse HEAD)" "$CX" "  the worktree unmoved"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-02-nobrief --claim "${QC[@]}" > /dev/null
+qfire "$(qplists "$HA" | head -1)" > /dev/null 2>&1
+check "$(hfield repo--nobrief state)" "gone" "the entry's own failure (no brief: every host would meet it) still ends it"
+check "$(grep '"card": "queue-failed"' "$QJ" | grep -c 'repo--nobrief')" "1" "  with its queue-failed card"
+qreset
+: > "$T/screen.calls"
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+PH=$(qplists "$HA" | head -1); LH=$(qenv "$PH" DISPATCH_LOG); STUB_NOSTART=1 qfire "$PH" > /dev/null 2>&1
+check "$(hfield repo--demo state host_fails)" "queued 1" "a claimed run whose screen starts no claude here: back to queued, counted"
+has "$LH" "queued again: the run's screen started no claude" "  said as queued again"
+hasnt "$LH" "FAILED: the run's screen started no claude" "  never FAILED"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+PH=$(qplists "$HA" | head -1); LH=$(qenv "$PH" DISPATCH_LOG); lh0=0; [ -f "$LH" ] && lh0=$(wc -c < "$LH" | tr -d ' ')
+STUB_RUN=silent qfire "$PH" > /dev/null 2>&1
+tail -c +$((lh0 + 1)) "$LH" > "$T/lh-new"
+check "$(hfield repo--demo state host_fails session)" "queued 1 " "a claimed run that never started interactively, twice: back to queued under no session, counted (its end removed it before: rabbit-holes-s5)"
+has "$T/lh-new" "queued again: never started interactively, twice" "  said as queued again"
+hasnt "$T/lh-new" "FAILED: never started interactively" "  never FAILED, which helm would start again"
+qreset
+# the cap: HOST_FAIL_CAP failures in all, or one on every host eligible for it; each an hour apart (the skip)
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hcap "${QC[@]}" > /dev/null
+for i in 1 2 3; do
+  HN=$(( $(date +%s) + i * 4000 ))
+  DISPATCH_QUEUE_NOW=$HN python3 "$QB" claim "${QC[@]}" > /dev/null
+  DISPATCH_QUEUE_NOW=$HN python3 "$QB" refused fleet:repo--hcap --label "$(qget repo--hcap job)" --why "diverged here" --host-failure "${QC[@]}" > "$T/hout"; hrc=$?
+  [ "$i" = 2 ] && check "$hrc $(hfield repo--hcap state host_fails)" "0 queued 2" "  a second host failure: still queued, two counted"
+done
+check "$hrc $(hfield repo--hcap state)" "3 gone" "the third host failure (HOST_FAIL_CAP) ends it, exit 3: it never loops"
+has "$T/hout" "removed at the host-failure cap" "  said so"
+check "$(grep '"card": "queue-host-failed"' "$QJ" | grep 'repo--hcap' | python3 -c 'import json, sys; print(json.loads(sys.stdin.readline())["why"])')" \
+  "failed on its host 3 times (laptop) — last on laptop: diverged here" "  with a queue-host-failed card naming why"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hpin --pin laptop --claim "${QC[@]}" > /dev/null
+python3 "$QB" refused fleet:repo--hpin --label "$(qget repo--hpin job)" --why "never started" --host-failure "${QC[@]}" > /dev/null
+check "$? $(hfield repo--hpin state)" "3 gone" "an entry pinned here fails on every host eligible for it at its first: ended, never queued for nobody"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hwait --claim "${QC[@]}" > /dev/null
+for i in 1 2 3 4; do
+  HN=$(( $(date +%s) + i * 4000 ))
+  [ "$i" = 1 ] || DISPATCH_QUEUE_NOW=$HN python3 "$QB" claim "${QC[@]}" > /dev/null
+  DISPATCH_QUEUE_NOW=$HN python3 "$QB" refused fleet:repo--hwait --label "$(qget repo--hwait job)" --why "the run cap" "${QC[@]}" > /dev/null
+done
+check "$(hfield repo--hwait state host_fails)" "queued None" "a wait (the cap, memory, a login) is no host failure: four refusals, still queued, none counted"
+qreset
+# the logbook (helm's helm/logbook-repo): each ending card files an issue through helm's ask, a stand-in gh here
+mkdir -p "$(cfg_own helm)"; echo owner/logbook > "$(cfg_own helm/logbook-repo)"
+printf '#!/bin/sh\ncat >> "%s"; echo >> "%s"; echo "$*" >> "%s"\ncase "$*" in *GET*) echo "[]";; *) echo "{\\"number\\": 7}";; esac\n' "$T/gh.body" "$T/gh.body" "$T/gh.calls" > "$T/ghapi"
+chmod +x "$T/ghapi"; : > "$T/gh.calls"; : > "$T/gh.body"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hlog --pin laptop --claim "${QC[@]}" > /dev/null
+ASK_GH_API="$T/ghapi" python3 "$QB" refused fleet:repo--hlog --label "$(qget repo--hlog job)" --why "never started" --host-failure "${QC[@]}" > /dev/null
+has "$T/gh.calls" "api --method POST /repos/owner/logbook/issues" "the queue-host-failed card reaches the logbook, not only this host's queue.jsonl"
+has "$T/gh.body" '"labels": ["stall"]' "  a stall issue"
+check "$(grep '"event": "logbook"' "$QJ" | grep 'repo--hlog' | python3 -c 'import json, sys; e = json.loads(sys.stdin.readline()); print(e["card"], e["issue"])')" "queue-host-failed 7" "  its outcome in queue.jsonl"
+: > "$T/gh.calls"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hlog2 --claim "${QC[@]}" > /dev/null
+ASK_GH_API="$T/ghapi" python3 "$QB" failed fleet:repo--hlog2 --label "$(qget repo--hlog2 job)" --why "FAILED: no docs/handoff" "${QC[@]}" > /dev/null
+has "$T/gh.calls" "api --method POST /repos/owner/logbook/issues" "the queue-failed card reaches it too"
+rm -f "$(cfg_own helm/logbook-repo)"; : > "$T/gh.calls"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-11-08-hlog3 --claim "${QC[@]}" > /dev/null
+ASK_GH_API="$T/ghapi" python3 "$QB" failed fleet:repo--hlog3 --label "$(qget repo--hlog3 job)" --why "FAILED: x" "${QC[@]}" > /dev/null
+check "$(wc -c < "$T/gh.calls" | tr -d ' ')" "0" "  no logbook key: nothing called"
+echo owner/logbook > "$(cfg_own helm/logbook-repo)"; : > "$T/gh.body"
+ASK_GH_API="$T/ghapi" qload 'q.logbook_card("queue-failed", "local=acme:open--x", {"repo": "'"$T"'/open", "branch": "claude/laptop/2026-11-08-x"}, "FAILED: no brief")' > /dev/null
+check "$(grep -c 'acme\|open--x\|2026-11-08-x' "$T/gh.body"):$(grep -c 'an entry ended on laptop' "$T/gh.body")" "0:1" \
+  "  a node-local entry's card names its card and host alone, whatever guarded() says of its repo (a spawn into an open repo, a glob member)"
+rm -f "$(cfg_own helm/logbook-repo)"
 qreset
 DISPATCH_QUEUE_NOW=$(( $(date +%s) + 60 )) python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-26-wait6 "${QC[@]}" > /dev/null
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=1 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
@@ -4329,10 +6173,12 @@ nr=$(grep -c '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl")
 python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
 check "$(( $(grep -c '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl") - nr )) $(grep '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl" | tail -1 | python3 -c 'import json, sys; print(len(json.loads(sys.stdin.read())["keys"]))')" \
   "1 3" "item 18: a full host's pass: one no-room line naming the three entries, not one each"
-check "$(sed -n '/^queue_args() {/,/^}/p' "$B/dispatch" | grep -o -- '--arg=--[a-z-]*' | sed 's/^--arg=//' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')" \
-  "$(qload '" ".join(sorted(q.FLAGS))')" "item 17: every flag queue_args carries is one FLAGS lets a claimed entry hand on, and every one FLAGS names is carried"
+check "$(sed -n '/^queue_args() {/,/^}/p' "$B/dispatch" | grep -o -- '--arg=--[a-z-]*' | sed 's/^--arg=//' | grep -v '^--login-pin$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')" \
+  "$(qload '" ".join(sorted(set(q.FLAGS) - {"--login-pin", "--resumed"}))')" "item 17: every user flag is carried by queue_args and accepted by FLAGS"
 # the other two roads of the same flags: the --on command and the one-shot's plist (which carries the mode
 # as DISPATCH_MODE in its environment); a flag FLAGS names that one of them drops is dropped silently there
+# --login-pin is the queue's own compatibility marker, injected by enqueue, not a user flag on these roads; so is
+# --resumed, which a resume put writes and only a claimed job's fire reads (ask-resume-road S7).
 cat > "$T/roads.py" <<'PY'
 import importlib.machinery, re, sys
 q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
@@ -4342,7 +6188,8 @@ def road(start, end):
     return set(re.findall(r"--[a-z][a-z-]*", m.group(0))) if m else set()
 on = road(r'cmd="\$\{skenv# \}', r'cmd="\$cmd --dry-run"')
 pl = road(r'args="<string>\$jobbin</string>', r'<string>--priority</string>')
-print("on: %s; plist: %s" % (" ".join(sorted(set(q.FLAGS) - on)) or "-", " ".join(sorted(set(q.FLAGS) - {"--mode"} - pl)) or "-"))
+user_flags = set(q.FLAGS) - {"--login-pin", "--login-prefer", "--resumed"}
+print("on: %s; plist: %s" % (" ".join(sorted(user_flags - on)) or "-", " ".join(sorted(user_flags - {"--mode"} - pl)) or "-"))
 PY
 check "$(python3 "$T/roads.py" "$QB" "$B/dispatch")" "on: -; plist: -" "  …and the --on command and the plist carry every one too (the plist's mode in its environment)"
 qreset
@@ -4516,6 +6363,8 @@ check "$(qget repo--t7 state)" "queued" "  the entry left queued"
 sleep 120 & L19=$!
 mkdir -p "$HA/Library/Caches/run-seed/start.lock"; echo $L19 > "$HA/Library/Caches/run-seed/start.lock/pid"
 check "$(q3 start-lock)" "0 the start lock is held" "item 19: a claim counts under dispatch's start lock: held by a starting run, it claims nothing"
+check "$(qload '(q.start_lock.__defaults__[0] == q.CLAIM_LOCK_WAIT, q.CLAIM_LOCK_WAIT <= 15)')" "(True, True)" \
+  "  claim-start-room: no claim while a run starts here — the claim waits seconds on the lock, not a start's 150 s"
 kill $L19 2>/dev/null; wait $L19 2>/dev/null
 python3 "$QB" claim "${QC[@]}" > /dev/null
 check "$(qget repo--t7 state)" "claimed" "  a dead holder's lock is taken over, as take_lock does"
@@ -4535,17 +6384,18 @@ python3 "$QB" has --repo "$T/repo" --branch claude/laptop/2026-10-27-open5 "${QC
 check "$?" "4" "  an open branch's has, whose store is the torn one: 4"
 qreset
 printf '#!/bin/sh\nexit 1\n' > "$T/queue.git/hooks/pre-receive"; chmod +x "$T/queue.git/hooks/pre-receive"
-python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-ref6 --claim "${QC[@]}" > /dev/null 2>"$T/err"
-check "$?" "1" "item 6: a home that serves fetches and refuses this host's push: exit 1, the one-shot's road…"
-has "$T/err" "the home refused this host's write" "  …said as a refusal, not as no answer"
+DISPATCH_QUEUE_PUT_PAUSE=0 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-ref6 --claim "${QC[@]}" > /dev/null 2>"$T/err"
+check "$?" "6" "item 6: a home that serves fetches and refuses this host's push: tried again, then exit 6, not queued (S14)…"
+has "$T/err" "not queued — the queue home refused" "  …said as a refusal, not as no answer"
 check "$(ls "$HA/Library/Caches/run-seed/queue/outbox" 2>/dev/null | wc -l | tr -d ' ')" "0" "  the put is taken back out of the outbox"
-env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
-has "$T/out" "the queue could not take it — scheduling it as before, a one-shot" "  through dispatch: the run is scheduled as a one-shot…"
-check "$(pl | wc -l | tr -d ' ')" "1" "  …one plist"
-grep -qF "no room on this Mac now" "$T/out"; check "$?" "1" "  never 'queued … no room'"
+env -u DISPATCH_LABEL DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+check "$?" "2" "  through dispatch: refused, exit 2 (S14: no one-shot in its place, which on 2026-11-13/14 never ran)…"
+has "$T/out" "is not queued — the queue home refused this Mac's write (above), and nothing is scheduled in its place. End with the WAITING line — the next step waits for a run to end" "  …said, in the cap's waiting words"
+check "$(pl | wc -l | tr -d ' ')" "0" "  …no plist"
+grep -qF "scheduling it as before, a one-shot" "$T/out"; check "$?" "1" "  never 'scheduling it as before, a one-shot'"
 rm -f $(pl); own sess-A
-FIRE=" " DISPATCH_MAX_RUNS=0 nx > "$T/out" 2>&1; check "$?" "2" "fourth review: a --next the queue cannot take, on a full host: refused…"
-has "$T/out" "and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end" "  …at the cap it skipped for the claim's, with the waiting words"
+DISPATCH_QUEUE_PUT_PAUSE=0 FIRE=" " DISPATCH_MAX_RUNS=0 nx > "$T/out" 2>&1; check "$?" "2" "fourth review: a --next the queue cannot take, on a full host: refused…"
+has "$T/out" "is not queued — the queue home refused this Mac's write (above), and nothing is scheduled in its place. End with the WAITING line — the next step waits for a run to end" "  …before any cap (S14: a refused write schedules nothing), with the waiting words"
 check "$(pl | wc -l | tr -d ' ')" "0" "  no one-shot the fire time would refuse and lose"
 rm -f "$T/queue.git/hooks/pre-receive" $(pl)
 check "$(qload 'q._env()["LC_ALL"]')" "C" "item 8: git runs under LC_ALL=C: its words are classed in English"
@@ -4561,21 +6411,21 @@ check "$(pl | wc -l | tr -d ' ')" "0" "  and no one-shot beside a put it cannot 
 qreset
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-m10 --claim "${QC[@]}" > /dev/null
 P10=$(qplists "$HA" | head -1); L10=$(qenv "$P10" DISPATCH_LOG)
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 qfire "$P10" > /dev/null 2>&1
 has "$L10" "queued again: the queue did not read at fire time on laptop (mine exit 4" "item 10: mine could not read at fire time: not run, said…"
 check "$(ls "$HA/Library/Caches/run-seed/queue/outbox" 2>/dev/null | wc -l | tr -d ' ')" "1" "  …and its claim handed back, waiting in the outbox"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" claim "${QC[@]}" > /dev/null
 check "$(qget repo--m10 state refused_by)" "queued laptop" "  once the home answers, the entry is queued again, never left claimed with no job"
 qreset
 
 echo "  items 11, 12, 13, 14, 16, 17, 18: order, bounds, names, the peer, the reason"
 # The fire block's own tail, after the last shell launch's exit line.
-check "$(sed -n '/^  echo "== exit \$rc at \$(date)"$/,/^} >> "\$log" 2>&1$/p' "$B/dispatch" | awk '/^  echo "== exit /{b=""} {b=b $0 "\n"} END{ORS=""; print b}' | grep -E '^  (queue_ended|yolo_launch|queue_claim)' | tr -d ' ' | tr '\n' ' ')" \
-  'queue_ended yolo_launch"$rc" queue_claim ' "item 11: a run's end writes its word, then hands its landing on, then claims"
-check "$(sed -n '/^run_vendor() {$/,/^}$/p' "$B/dispatch" | awk '/^  queue_ended$/{b=""} {b=b $0 "\n"} END{ORS=""; print b}' | grep -E '^  (queue_ended|yolo_launch|queue_claim)' | tr -d ' ' | tr '\n' ' ')" \
-  'queue_ended queue_claim ' "  the vendor road's end writes its word, then claims, and hands no landing on"
+check "$(sed -n '/^  echo "== exit \$rc at \$(date)"$/,/^} >> "\$log" 2>&1$/p' "$B/dispatch" | awk '/^  echo "== exit /{b=""} {b=b $0 "\n"} END{ORS=""; print b}' | sed 's/^  \[ -n "\$qback" \] || /  /' | grep -E '^  (queue_ended|yolo_launch|queue_claim)' | tr -d ' ' | tr '\n' ' ')" \
+  'queue_endedrc yolo_launch"$rc" queue_claim ' "item 11: a run's end writes its word, then hands its landing on, then claims (each but the launch skipped once a host failure handed it back)"
+check "$(sed -n '/^run_vendor() {$/,/^}$/p' "$B/dispatch" | awk '/^  queue_ended vendor$/{b=""} {b=b $0 "\n"} END{ORS=""; print b}' | grep -E '^  (queue_ended|yolo_launch|queue_claim)' | tr -d ' ' | tr '\n' ' ')" \
+  'queue_endedvendor queue_claim ' "  the vendor road's end writes its record, then claims, and hands no landing on"
 grep -q '\[ "\$arc" = 0 \] && launched=1' "$B/dispatch"; check "$?" "0" "  and a landing started leaves the slot to it (queue_claim skips)"
 sed -n '/^  if \[ "\$start" = 1 \]; then$/,/^  fi$/p' "$B/dispatch" | grep -q queue_claim
 check "$?" "0" "item 17: a --start's end claims too: a slot it held had no end that claimed"
@@ -4594,10 +6444,28 @@ qreset
 
 echo "  items 21 and 22: --pin here pins, --on here prefers (S12); a run the queue did not start asks it"
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --headless > "$T/out" 2>&1
-check "$(qget repo--demo state host prefer)" "queued laptop " "item 21: a typed --pin here is pinned here: no other host's claim takes it"
+check "$?:$(qget repo--demo state)" "2:" "pin-why: --pin here without --why refuses, queuing nothing"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --pin here --why "usb key plugged in here" --headless > "$T/out" 2>&1
+check "$(qget repo--demo state host prefer pin_why)" "queued laptop  usb key plugged in here" "item 21: a typed --pin here --why is pinned here with pin_why: no other host's claim takes it"
+"$B/dispatch" --queue > "$T/qlist" 2>&1
+has "$T/qlist" "pinned laptop (usb key plugged in here)" "  dispatch --queue prints pin_why beside pinned <host>"
 HOME="$HB" DISPATCH_QUEUE_NOW=$(( $(date +%s) + 7200 )) python3 "$QB" claim --host buildbox "${QC[@]}" > /dev/null 2>&1
 check "$(qget repo--demo state)" "queued" "  …two hours on"
 qreset
+echo "seed-lock-handover: the queue's road marks the caller's own lock too, and a put the queue refuses takes it back"
+printf '{"session": "sess-Q", "branch": "%s", "seen": %s}' $NB "$(date +%s)" > "$O"
+qlock() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("session"), bool(d.get("handover")))' "$O"; }
+CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "seeded here" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--step state)" "0:queued" "a plain --pin here put, queued with no room…"
+check "$(qlock)" "sess-Q True" "  …marks the putting session's lock on the branch's worktree handed over"
+has "$T/out" "lock handed over: this session's lock on " "  …said"
+qreset
+printf '{"session": "sess-Q", "branch": "%s", "seen": %s}' $NB "$(date +%s)" > "$O"
+DISPATCH_QUEUE_NOW=never CLAUDE_CODE_SESSION_ID=sess-Q env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "seeded here" --headless > "$T/out" 2>&1
+check "$?" "2" "a crashed enqueue, which cannot tell whether the entry was put…"
+check "$(qlock)" "sess-Q True" "  …keeps the mark: a run the queue may hold must not meet the unmarked lock (round 1's review)"
+hasnt "$T/out" "lock taken back" "  …nor says it took it back"
+qreset; rm -f "$O"
 echo "S12: --on here is a preference — this host first, another host once the grace passes or this host finds no room"
 s12clean
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_NEXT_WAIT=1 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
@@ -4666,7 +6534,7 @@ check "$(sed -n '/^def watch_read/,/^# ---- the jobs/p' "$B/dispatch-queue" | gr
 CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "2" "a run of a branch running on another host, no --replace: refused (one branch, one host)…"
 has "$T/out" "--replace queues this step behind it there" "  …naming --replace (a typed --on here is a preference: the step may start there, S12)"
-CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --headless > "$T/out" 2>&1
+CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "local daemon" --headless > "$T/out" 2>&1
 has "$T/out" "--replace queues this step behind it here, to start once it ends there" "  with --pin here: behind it here, which the pin keeps"
 CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 check "$?" "2" "  an unattended caller: refused the same (S3's third landing review, item 6)…"
@@ -4683,15 +6551,15 @@ check "$(qget repo--step state)" "queued" "  past a grace counted from the put, 
 qreset; python3 "$QB" enqueue --repo "$T/repo" --branch $NB "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" started fleet:repo--step --session s-w --host buildbox "${QC[@]}" >/dev/null
-CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --headless --replace > /dev/null 2>&1
-check "$(qget repo--step state host prefer running_on)" "queued laptop  buildbox" "  --pin here --replace over a running entry there: pinned here, behind it (S3's second review, item 4)"
+CLAUDE_CODE_SESSION_ID=sess-R env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $NB --repo "$T/repo" --pin here --why "local daemon" --headless --replace > /dev/null 2>&1
+check "$(qget repo--step state host prefer running_on pin_why)" "queued laptop  buildbox local daemon" "  --pin here --replace over a running entry there: pinned here with pin_why, behind it (S3's second review, item 4)"
 qreset; python3 "$QB" enqueue --repo "$T/repo" --branch $NB "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null
 HOME="$HB" python3 "$QB" started fleet:repo--step --session s-w --host buildbox "${QC[@]}" >/dev/null
 python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-R2 --replace "${QC[@]}" > /dev/null
 check "$(qget repo--step state host prefer running_on by)" "queued  buildbox buildbox sess-R2" "  an unpinned --replace: held on the host it runs on while the run lives, preferring it after (S12: no pin)"
 python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-R3 --replace --arg=--account --arg=acct-x "${QC[@]}" > /dev/null
-check "$(qget repo--step host by)" "laptop sess-R3" "  a host-local --account keeps its host: moved, its login was not set up there"
+check "$(qget repo--step host account by)" " acct-x sess-R3" "  a named login adds no host pin when replacing a step"
 qreset
 # another live session's queued entry: refused without --replace
 p=s3live; mkdir -p "$HOME/.claude/sessions"; printf '{"pid": %s, "sessionId": "sess-live"}' "$$" > "$HOME/.claude/sessions/$p.json"
@@ -4707,6 +6575,55 @@ rm -f "$HOME/.claude/sessions/$p.json"
 python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-dead "${QC[@]}" > /dev/null
 CLAUDE_CODE_SESSION_ID=sess-O env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --on here --headless > /dev/null 2>&1
 check "$(qget repo--step state by)" "queued sess-O" "  a gone session's queued entry is replaced without it, as before"
+qreset
+# dispatch-keep-note: a queued build's --note (the answer `ask answer` queued a fresh run with) outlives a re-put that
+# brings none, and the put's own --note is the newer word
+OB=claude/laptop/2026-10-04-other
+qnote() { "${QGIT[@]}" show "refs/regatta/queue:queue/$1.json" 2>/dev/null | python3 -c 'import json, sys
+a = json.load(sys.stdin).get("args") or []
+print("|".join(a[i + 1] for i in range(len(a) - 1) if a[i] == "--note") or "-", (a[a.index("--priority") + 1] if "--priority" in a else "normal"))' 2>/dev/null; }
+CLAUDE_CODE_SESSION_ID=sess-K env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --headless --note "the answer: D2 is A" > "$T/out" 2>&1
+check "$?:$(qnote repo--step)" "0:the answer: D2 is A normal" "a queued build carries its --note"
+python3 "$QB" enqueue --repo "$T/repo" --branch $OB --by sess-K --arg=--note "--arg=other's own" "${QC[@]}" > /dev/null
+CLAUDE_CODE_SESSION_ID=sess-K env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --headless > "$T/out" 2>&1
+check "$?:$(qget repo--step state):$(qnote repo--step)" "0:queued:the answer: D2 is A normal" "  a plain re-dispatch without --note replaces the entry and keeps its note, once"
+CLAUDE_CODE_SESSION_ID=sess-K env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --headless --priority high > "$T/out" 2>&1
+check "$?:$(qnote repo--step)" "0:the answer: D2 is A high" "  a --priority high re-dispatch: raised, the note kept"
+CLAUDE_CODE_SESSION_ID=sess-K2 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --headless --replace > "$T/out" 2>&1
+check "$?:$(qget repo--step by):$(qnote repo--step)" "0:sess-K2:the answer: D2 is A normal" "  --replace by another session: its word on the step and its rank (S4's rule), the note kept as \`after\` is"
+CLAUDE_CODE_SESSION_ID=sess-K2 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $NB --repo "$T/repo" --headless --note "a newer word" > "$T/out" 2>&1
+check "$?:$(qnote repo--step)" "0:a newer word normal" "  a re-dispatch with its own --note replaces the old one"
+check "$(qnote repo--other)" "other's own normal" "  another branch's queued entry is untouched by every put of this one"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": ["--yolo"]}}), e["k"]["args"], q.bad_args(e["k"]))[1:])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "--note"]}})')" "(['--yolo', '--note', '--note'], None)" \
+  "  read in pairs (a note reading --note is a note), appended once behind the put's own flags, an entry the claim passes"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": ["--note", "--yolo"]}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "old"]}})')" "['--note', '--yolo']" \
+  "  a put whose own note reads --yolo keeps it, never taken for the flag"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "by": "s1", "from": "laptop", "args": []}}), e["k"]["args"])[1])({"k": {"state": "running", "id": "A", "branch": "b", "repo": "r", "session": "s1", "running_on": "laptop", "args": ["--note", "read already"]}})')" "[]" \
+  "  a running entry's note is its run's, read already: its own --next queues none"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": []}}), e["k"]["args"])[1])({"k": {"state": "ended", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "spent"]}})')" "[]" \
+  "  an ended entry's note is spent: the put after it carries none"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": ["--headless"]}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "x" * 4001]}})')" "['--headless']" \
+  "  a stored note past the claim's pattern (written by hand) is not carried into a clean put"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "confined": True, "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "confined": True, "args": ["--note", "unreviewed"]}})')" "[]" \
+  "  none into a confined entry without note_free (a node's queue, an older version's op): its claim refuses a note from inside the scope"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "note_free": True, "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "confined": True, "args": ["--priority", "high"]}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "confined": True, "args": ["--note", "answer"]}})')" "['--priority', 'high', '--note', 'answer']" \
+  "  a _spawn entry's (confined, note_free): no gate reads a note there, so a spawn's resumed answer is kept"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "note_free": True, "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "confined": True, "spawn": True, "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "confined": True, "args": ["--note", "from inside"]}})')" "[]" \
+  "  never from a non-spawn entry into a spawn: a note put inside the scope, judged by no gate, would reach an open run"
+check "$(qload '[(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "env": v, "args": ["--note", "x"]}}) for v in (["a"], "X=1")]')" "[[], []]" \
+  "  an old entry bad_args cannot read (a hand-written env): replaced, as on main, never raised on or carried"
+check "$(qload '[(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": v}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "x"]}}) for v in (5, "ab")]')" "[5, 'ab']" \
+  "  a put whose args are no list: stored as given, as on main, no note added"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "replace": True, "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "by": "s2", "host": "", "args": []}}), e["k"]["host"], e["k"]["args"])[1:])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "by": "s1", "host": "host-a", "pin_kind": "typed", "args": ["--note", "guarded"]}})')" "('', [])" \
+  "  none past a typed pin the put moved: a guarded resume's note names that host's worktree"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "replace": True, "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "by": "s2", "host": "host-a", "pin_kind": "typed", "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "by": "s1", "host": "host-a", "pin_kind": "typed", "args": ["--note", "guarded"]}})')" "['--note', 'guarded']" \
+  "  …and kept where the put pins the same host"
+check "$(qload '[(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": v}}) for v in (5, ["--note", 7], [["x"]])]')" "[[], [], []]" \
+  "  a hand-written args that is no list of strings is replaced, as on main, never raised on or carried"
+check "$(qload '(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "args": []}}), e["k"]["args"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "args": ["--note", "old", "--note", "new"]}})')" "[]" \
+  "  an entry the claim refuses (a doubled --note): neither note carried into a clean put"
+check "$(qload '[(lambda e: (q.apply_op(e, {"op": "put", "key": "k", "entry": {"id": "B", "branch": "b", "repo": "r", "queued_at": 1, "by": "s2", "host": "", "args": []}}), e["k"]["id"])[1])({"k": {"state": "queued", "id": "A", "branch": "b", "repo": "r", "by": "s1", "pin_kind": "typed", "host": h, "args": ["--note", "x"]}}) for h in (5, ["h"])]')" "['B', 'B']" \
+  "  a typed entry whose host is no string is replaced, as on main, never raised on"
 qreset
 # S3's landing review, item 5: a session live only in an Orca profile's own registry (no accounts.json row) is live
 OD="$HA/Library/Application Support/orca"; OP="$OD/claude-profiles/prof-q/home"; OP="$OP/sessions"; mkdir -p "$OP"
@@ -4726,11 +6643,20 @@ CLAUDE_UNATTENDED=dispatch env -u DISPATCH_LABEL python3 "$QB" enqueue --repo "$
 check "$?" "2" "  dispatch-queue enqueue --replace under CLAUDE_UNATTENDED: refused too"
 check "$(qget repo--step by)" "sess-dead" "  the entry untouched"
 qreset
+# a named login whose sign-in here ends within login_min_left (lighthouse's login end) at fire time: queued again for
+# another host, which signs it in on its own date, never failed
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
+QP4=$(qplists "$HA" | head -1); QL4=$(qenv "$QP4" DISPATCH_LOG); : > "$QL4"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=ending; qfire "$QP4")
+check "$(qget repo--demo state account)" "queued acct-x" "a named login near its end at fire time: queued again with its login…"
+has "$QL4" "queued again: --account acct-x: login ends in 3 h" "  …said with why"
+grep -q "^FAILED" "$QL4"; check "$?" "1" "  no FAILED line"
+qreset
 # the first S1 review's open item 4: a named login past its limits at fire time is requeued, never failed
 python3 "$QB" enqueue --repo "$T/repo" --branch $BR --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
 QP4=$(qplists "$HA" | head -1); QL4=$(qenv "$QP4" DISPATCH_LOG); : > "$QL4"   # the day's log of $BR: earlier runs' FAILED lines
 (export DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=short; qfire "$QP4")
-check "$(qget repo--demo state host)" "queued laptop" "item 4: a named login short at fire time: the entry back to queued, pinned to its host…"
+check "$(qget repo--demo state host account)" "queued  acct-x" "item 4: a named login short at fire time: queued with its login and no host pin…"
 has "$QL4" "queued again: --account acct-x: week 95% over its 90% ceiling" "  …said with why"
 grep -q "^FAILED" "$QL4"; check "$?" "1" "  no FAILED line"
 # S3's landing review, item 4: pinned here, it still takes the hour's skip — or this Mac re-claims it at every
@@ -4753,7 +6679,7 @@ DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/q1.log" DISPATCH_LABEL=$PASTL "$B/dispatch
 check "$(qget repo--demo args | grep -cE -- '--(model|effort)')" "0" \
   "item 1: a one-shot's fire-time entry carries no --model or --effort it was not given (tier_run decides at the claim)"
 qreset
-env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --on here --headless --model sonnet > /dev/null 2>&1
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --on here --headless --model-why "test: exercise explicit model routing" --model sonnet > /dev/null 2>&1
 check "$(qget repo--demo args | grep -c -- "'--model', 'sonnet'"):$(qget repo--demo args | grep -c -- '--effort')" "1:0" \
   "  a given --model rides alone; the effort it was not given stays the brief's"
 qreset
@@ -4762,15 +6688,16 @@ qreset
 # outbox (the home away) while another host queues the step for a live session; its replay meets that entry
 # and drops — judged before the round, from this host's view, it passed and took the other session's step
 python3 "$QB" list "${QC[@]}" > /dev/null 2>&1
-echo "$T/no-such.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-C "${QC[@]}" > "$T/out" 2>&1
 has "$T/out" '"offline": "' "item 3: this host's put waits in its outbox…"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 HOME="$HB" python3 "$QB" enqueue --repo "$T/repo" --branch $NB --by sess-A --host buildbox --pin buildbox "${QC[@]}" > /dev/null
 check "$(qget repo--step by from)" "sess-A buildbox" "  …while another host queues the step for its session, racing it"
 python3 "$QB" has --repo "$T/repo" --branch $NB "${QC[@]}" > /dev/null 2>&1   # any call here flushes the outbox
-check "$(qget repo--step by):$(ls "$HA/Library/Caches/run-seed/queue/outbox" 2>/dev/null | wc -l | tr -d ' ')" "sess-A:0" \
-  "  the replayed put meets that entry in its CAS round and is dropped: the other session's waiter stays"
+# queue-no-eat S3 (R15): the dropped put is kept beside the outbox (kept/), never replayed again, never deleted
+check "$(qget repo--step by):$(ls "$HA/Library/Caches/run-seed/queue/outbox"/*.json 2>/dev/null | wc -l | tr -d ' '):$(ls "$HA/Library/Caches/run-seed/queue/outbox/kept"/*.json 2>/dev/null | wc -l | tr -d ' ')" "sess-A:0:1" \
+  "  the replayed put meets that entry in its CAS round and is dropped: the other session's waiter stays, the put kept aside"
 check "$(grep '"card": "queue-dropped"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null | grep -c 'session sess-C')" "1" \
   "  …and a queue-dropped card names the put's session: its caller ended on \"queued\" (S3's third landing review, item 6)"
 qreset
@@ -4830,6 +6757,43 @@ DISPATCH_PIN=bound DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qbound.log" DISPATCH_LA
 check "$(qget repo--demo host)" "" "  a bound run's DISPATCH_PIN=bound pins no host: the host pin is DISPATCH_HOST_PIN"
 qreset
 
+echo "queue-land-reclass: dispatch carries the lifetime exit and its landing refusal"
+python3 - "$B/dispatch" "$T" > "$T/end-word.out" <<'PY'
+import json, os, pathlib, shlex, subprocess, sys
+source = pathlib.Path(sys.argv[1]).read_text(); root = pathlib.Path(sys.argv[2])
+spy = root / "end-spy.py"
+spy.write_text('import json, os, sys\nwith open(os.environ["END_CALLS"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n')
+state = root / "end-state.json"; calls = root / "end-calls.jsonl"
+login = root / "end-login"; transcript = login / "projects/t/end-sid.jsonl"
+transcript.parent.mkdir(parents=True, exist_ok=True)
+defs = "\n".join(source[source.index(name + "() {"):source.index("\n}\n", source.index(name + "() {")) + 3]
+                 for name in ("_classify_build_end", "queue_ended", "queue_declined"))
+setup = 'start=0; probe=0; sid=end-sid; fromq=fleet:repo--demo; repo=repo; branch=claude/laptop/demo; qctx=(--host h); qback=\n'
+setup += 'requeued_end() { return 1; }; queue_on() { return 0; }\n'
+setup += 'Q=%s; state=%s\n' % (shlex.quote(str(spy)), shlex.quote(str(state)))
+setup += 'wt=%s; core=; here=; p_review=; p_keel=; dforge=; yolo=0; mode=default; handed=0; ho_declined=0\n' % shlex.quote(str(root))
+setup += 'yolo_judge() { queue_declined "landing switch is off" no-handover; return 1; }\n'
+setup += 'declined() { queue_declined "$1"; }; _head_origin_tip() { printf "' + 'a' * 40 + ' 1\\n"; }\n'
+# a built run's `closing` of waiting (a handed build's approved hand-over) never turns a landing refusal into an ask
+for rc, closing, code, reply in ((4, "waiting", "cut", ""), (0, "waiting", "no-handover", ""),
+                                  (0, "done", "no-handover", ""), (0, "waiting", "ask", "WAITING FOR docs/plan.md D1")):
+    state.write_text(json.dumps({"closing": closing, "mode": "headless"})); calls.write_text("")
+    transcript.unlink(missing_ok=True)
+    if reply:
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}) + "\n")
+    script = setup + defs + '\nrc=%d; queue_ended rc\n' % rc
+    subprocess.run(["bash", "-u", "-c", script], env=dict(os.environ, END_CALLS=str(calls), CLAUDE_CONFIG_DIR=str(login)), check=True)
+    rows = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert len(rows) == 1, rows
+    assert rows[0][rows[0].index("--code") + 1] == code, rows
+    assert rows[0][rows[0].index("--outcome") + 1] == ("failed" if rc else "asked" if reply else "built"), rows
+    if rc:
+        assert rows[0][rows[0].index("--cls") + 1] == "unfinished", rows
+    assert "--park" not in rows[0], rows
+print("ok")
+PY
+check "$? $(cat "$T/end-word.out")" "0 ok" "exit 4 retries unfinished; one settle carries each refusal or owner ask"
+
 # claim-after-failed-start (2026-11-03): a claimed entry's job that fails before its run starts claims for the
 # slot its `failed` word frees (dispatch's cleanup), under the run end's own guards; a refusal, a signal, a probe
 # and a one-shot that held no slot claim nothing
@@ -4842,8 +6806,36 @@ DISPATCH_QUEUE_NOW=$(( $(date +%s) + 60 )) python3 "$QB" enqueue --repo "$T/repo
 check "$(qget repo--nobrief state) $(qget repo--next1 state)" "claimed queued" "  one entry claimed here, the next queued behind it"
 DISPATCH_MAX_RUNS=5 qfire "$QPF" > /dev/null 2>&1
 tail -c +$((qf0 + 1)) "$QLF" > "$T/qlf-new"   # this fire's bytes: an earlier case wrote the same FAILED line to the day's log
-has "$T/qlf-new" "FAILED: no docs/handoff/" "  the claimed job fails before its run starts (its branch holds no brief)…"
+has "$T/qlf-new" "FAILED: refused for good, no docs/handoff/" "  the claimed job fails permanently before its run starts (its branch holds no brief)…"
 check "$(qget repo--nobrief state):$(qget repo--next1 state claimed_by)" ":claimed laptop" "  …its entry goes, and its exit claims the next entry for the slot it freed"
+qreset
+echo "a missing brief on a branch whose work landed ends the build without starting a run"
+BL=claude/laptop/2026-12-05-landed-no-brief
+saved_origin_main=$(git --git-dir="$T/origin.git" rev-parse -q --verify refs/heads/main)
+saved_tracking_main=$(git -C "$T/repo" rev-parse -q --verify refs/remotes/origin/main)
+saved_main=${saved_origin_main:-$(git -C "$T/repo" rev-parse main)}
+blob=$(printf 'landed content\n' | git -C "$T/repo" hash-object -w --stdin)
+GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" read-tree "$saved_main"
+GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" update-index --add --cacheinfo "100644,$blob,landed-content"
+tree=$(GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" write-tree); rm -f "$T/landed.idx"
+built_tip=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m built)
+landed_main=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m landed)
+git -C "$T/repo" update-ref "refs/heads/$BL" "$built_tip"
+git -C "$T/repo" update-ref refs/heads/landed-main-fixture "$landed_main"
+git -C "$T/repo" send-pack "$T/origin.git" "$BL:refs/heads/$BL" refs/heads/landed-main-fixture:refs/heads/main >/dev/null 2>&1
+check "$?" "0" "  the scratch origin holds both the built tip and its landed content"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$BL" --needs keep --claim "${QC[@]}" > /dev/null
+check "$(qget repo--landed-no-brief state)" "claimed" "  the legacy build is claimed before its fire"
+QPF=$(qplists "$HA" | head -1); QLF=$(qenv "$QPF" DISPATCH_LOG)
+DISPATCH_MAX_RUNS=5 qfire "$QPF" > /dev/null 2>&1
+has "$QLF" "no brief needed: $BL is landed" "  the fire proves the current tip landed before restoring a brief"
+# the landing review's round 2: an --after merge of origin/main is no tip a landing holds, so the proof reads the tip first
+check "$(awk '/landed.py" judge "\$wt" "\$branch" --required-tip/ && !j {j=NR} /^  \[ \$\{#afters\[@\]\} -eq 0 \] \|\| after_merge/ && !m {m=NR} END {print (j && m && j < m) ? "before" : "after"}' "$B/dispatch")" \
+  "before" "  the no-brief landed proof reads the tip before an --after merge"
+check "$(qget repo--landed-no-brief state)" "" "  the landed proof clears the legacy build; ledger builds retain done (test_queue_keeps)"
+if [ -n "$saved_origin_main" ]; then git --git-dir="$T/origin.git" update-ref refs/heads/main "$saved_origin_main"; else git --git-dir="$T/origin.git" update-ref -d refs/heads/main; fi
+if [ -n "$saved_tracking_main" ]; then git -C "$T/repo" update-ref refs/remotes/origin/main "$saved_tracking_main"; else git -C "$T/repo" update-ref -d refs/remotes/origin/main; fi
+git -C "$T/repo" update-ref -d refs/heads/landed-main-fixture
 qreset
 python3 "$QB" enqueue --repo "$T/repo" --branch $BR --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
 QPR=$(qplists "$HA" | head -1)
@@ -4897,7 +6889,7 @@ DISPATCH_QUEUE_NOW=$(( $(date +%s) + 120 )) python3 "$QB" enqueue --repo "$T/rep
 DISPATCH_MAX_RUNS=1 qfire "$QPF" > /dev/null 2>&1
 check "$(qget repo--nobrief state):$(qget repo--gone1 state):$(qget repo--next7 state)" ":claimed:queued" \
   "S1: a failed start claims the next entry (one slot: the cap is 1)…"
-QPG=$(ls "$HA"/Library/LaunchAgents/org.example.claude.dispatch.*gone1*.q[0-9]*.plist 2>/dev/null | head -1)
+QPG=$(ls "$HA"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.*gone1*.q[0-9]*.plist 2>/dev/null | head -1)
 check "$([ -n "$QPG" ] && qenv "$QPG" DISPATCH_EXIT_CLAIMED)" "1" "  …and the job it started carries the chain's mark"
 QLG=$([ -n "$QPG" ] && qenv "$QPG" DISPATCH_LOG); qg0=0; [ -f "$QLG" ] && qg0=$(wc -c < "$QLG" | tr -d ' ')
 [ -n "$QPG" ] && DISPATCH_MAX_RUNS=1 qfire "$QPG" > /dev/null 2>&1
@@ -4970,9 +6962,13 @@ DISPATCH_LOCK_TRIES=2 DISPATCH_MAX_RUNS=5 qfire "$QPL" > /dev/null 2>&1
 kill "$LKP" 2>/dev/null; wait "$LKP" 2>/dev/null; rm -f "$HA/Library/Caches/run-seed/start.lock/pid"; rmdir "$HA/Library/Caches/run-seed/start.lock" 2>/dev/null
 tail -c +$((ql0 + 1)) "$QLL" > "$T/qll-new"
 has "$T/qll-new" "is held for 1 s (another run starting?)" "item 5: a claimed job whose take_lock gave up…"
-check "$(qget repo--demo state):$(qget repo--next10 state)" ":queued" "  …its entry goes, and its exit claims nothing"
-check "$(grep -c 'take_lock || { queue_ended; exit 1; }' "$B/dispatch"):$(grep -c 'take_lock || { queue_ended; queue_claim; exit 1; }' "$B/dispatch")" "1:0" \
-  "  the never-started retry that cannot take the lock again claims nothing either"
+# claim-start-room (TODO.md's claim-failed-retryable): a wait fixes it, so the entry goes back, never removed with a card
+check "$(qget repo--demo state):$(qget repo--next10 state)" "queued:queued" "  …its entry back in the queue, and its exit claims nothing"
+has "$T/qll-new" "the next step waits for a run to end — claimable at this Mac's next claim" "  …said with the cap's waiting words"
+hasnt "$T/qll-new" "FAILED:" "  …and no FAILED line (helm would start the step again beside the entry)"
+check "$(qget repo--demo refused_by)" "" "  …held only until this host's next claim: no hour's skip (--start-held)"
+check "$(grep -c 'take_lock || { set_fail_class host never-started; queue_refused "never started interactively on $self_host, and the start lock was held for its retry" hostfail || queue_ended; exit 1; }' "$B/dispatch"):$(grep -c 'take_lock || {.*queue_claim' "$B/dispatch")" "1:0" \
+  "  the never-started retry that cannot take the lock again hands its entry back (claim-host-failure), else ends it, and claims nothing either"
 qreset
 # item 6: a TERM to a claimed job held in after() (its topic's earlier run lives) ends it at once, not at after()'s end
 sleep 60 & LAP=$!
@@ -5001,19 +6997,44 @@ check "$?" "0" "item 8: the caller's own branch, claimed here with room: exit 0�
 has "$T/out" "no run started in $T/q8.log yet — this session is not handed off: \`dispatch --watch fleet:repo--step\` follows the entry" "  …no run started yet: not handed off, told how to follow it"
 check "$([ -f "$HO/sess-8.json" ] && echo handed || echo kept)" "kept" "  its session kept"
 qreset
-( sleep 3; printf '%s\n' "== $(date) dispatch $NB (opus high) in $T/repo" "== started: $NB, session s8" >> "$T/q8.log" ) &
+: > "$T/out"
+(
+  # Publish only after this call confirms its claim. A fixed sleep can put the header
+  # before dispatch snapshots the old log, so a slow preflight then misses its own start.
+  for _ in $(seq 1 300); do
+    if grep -qF 'started from the queue: fleet:repo--step ' "$T/out"; then
+      printf '%s\n' "== $(date) dispatch $NB (opus high) in $T/repo" "== started: $NB, session s8" >> "$T/q8.log"
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+) & q8writer=$!
 (cd "$W" && CLAUDE_CODE_SESSION_ID=sess-8b env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_NEXT_WAIT=30 DISPATCH_LOG="$T/q8.log" \
   "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1)
-wait
+wait "$q8writer"
+check "$?" "0" "  the synthetic start follows this call's confirmed claim"
 check "$([ -f "$HO/sess-8b.json" ] && echo handed || echo kept)" "handed" "  once its run started (its == started: line): handed off"
 qreset
 
 # item 9: --watch follows the entry it first read; a newer step under its key is not the one watched
 python3 "$QB" enqueue --repo "$T/repo" --branch $NB --pin buildbox "${QC[@]}" >/dev/null
 ( DISPATCH_WATCH_S=4 env -u DISPATCH_LABEL "$B/dispatch" --watch fleet:repo--step --for 1 > "$T/wout" 2>&1; echo "$?" > "$T/wrc" ) & WP=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/wout" ] && break; sleep 0.5; done
-"${QGIT[@]}" update-ref -d refs/regatta/queue   # the watched step ended, its entry gone…
-DISPATCH_QUEUE_NOW=$(( $(date +%s) + 60 )) python3 "$QB" enqueue --repo "$T/repo" --branch $NB --pin buildbox "${QC[@]}" >/dev/null   # …and its --next queued a newer one
+for _ in $(seq 1 120); do grep -q 'fleet:repo--step: queued' "$T/wout" 2>/dev/null && break; sleep 0.25; done
+has "$T/wout" 'fleet:repo--step: queued' "item 9: the watcher read the original step before replacement"
+# Publish the ended step's replacement in one CAS: a slow enqueue must not expose an empty
+# interval in which the watcher correctly reports merely gone, before the newer step exists.
+QB="$QB" python3 - <<'PY'
+import importlib.machinery, os
+q = importlib.machinery.SourceFileLoader("dq", os.environ["QB"]).load_module()
+store = q.Fleet(q.home())
+entry = dict(store.entries()["repo--step"])
+entry.update(id=entry["id"] + "-next", queued_at=int(entry["queued_at"]) + 60)
+results = store.do([{"op": "remove", "key": entry["key"], "why": "fixture step ended"},
+                    {"op": "put", "key": entry["key"], "entry": entry}], "fixture next step")
+assert results == ["removed", "queued"], results
+PY
+check "$?" "0" "item 9: the next step replaces the ended one atomically"
 wait "$WP"
 check "$(cat "$T/wrc")" "3" "item 9: a newer step under the watched key: the watched one is gone, exit 3…"
 has "$T/wout" "a newer step of the branch holds its key now" "  …saying so"
@@ -5040,8 +7061,43 @@ check "$(grep -c '^waiting (the review reads it)' "$T/out")" "1" "  …once"
 qreset
 
 echo "S3's third landing review (docs/dispatch-queue-s3-review-2026-10-28.md): a case per fix"
+# A crashed pick with no stdout is SHORT: another host may have a readable Drive.
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"; : > "$T/claude.calls"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=crashed; qfire "$QP2")
+has "$QL2" "queued again: account pick failed (exit 1: no valid JSON account) — no login selected" \
+  "a crashed pick with no JSON keeps its fleet entry for another host"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  never starts Claude on the default login"
+check "$(test -n "$(qtree)" && echo kept)" kept "  the queue entry remains"
+qreset
 # item 2: only a login refused for a limit a reset lifts stays in the queue; any other refusal fails plainly
-for k in overage same unknown; do
+for cause in tenancy-timeout tenancy-broken; do
+  python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+  QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"; : > "$T/claude.calls"
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT="$cause"; qfire "$QP2")
+  if [ "$cause" = tenancy-timeout ]; then
+    has "$QL2" "queued again: no account may run this now — acct-c: Drive config read timed out:" "a tenants timeout with no copy keeps the fleet entry"
+    check "$(test -n "$(qtree)" && echo kept)" kept "  another host may claim it"
+  else
+    has "$QL2" "FAILED: no account may run this now — acct-c: repo: tenancy does not read" "unreadable tenancy without a timeout remains a permanent refusal"
+    check "$(qtree)" "" "  the failed entry is removed"
+  fi
+  check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  neither tenancy refusal starts the default login"
+  qreset
+done
+# A local sign-in can change after the claim; return the entry without counting a host failure.
+for pin in '' laptop; do
+  for local_login in guard same; do
+  python3 "$QB" enqueue --repo "$T/repo" --branch $BR ${pin:+--pin "$pin"} --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
+  QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=$local_login; qfire "$QP2")
+  has "$QL2" "queued again: --account acct-x" "a locally unavailable named login returns to the queue (host pin: $pin, row: $local_login)"
+  check "$(qget repo--demo state host_fails)" "queued None" "  its login failure is no host failure"
+  qreset
+  done
+done
+# item 2: other permanent account refusals still fail plainly.
+for k in overage unknown; do
   python3 "$QB" enqueue --repo "$T/repo" --branch $BR --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
   QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
   (export DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=$k; qfire "$QP2")
@@ -5059,6 +7115,37 @@ python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/nu
 QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=short; qfire "$QP2")
 has "$QL2" "queued again: no account may run this now — acct-c: week 95%" "  the walk with a row a reset frees: queued again"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=guard; qfire "$QP2")
+has "$QL2" "queued again: no account may run this now — acct-c: not signed in" \
+  "  the walk refused by the login guard alone (host-local): queued again, never dropped (login-guard's landing)"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=ends; qfire "$QP2")
+has "$QL2" "queued again: no account may run this now — acct-c: login ends in 3 h" \
+  "  the walk refused by this host's login ends alone (host-local): queued again for another host"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=probed; qfire "$QP2")
+has "$QL2" "queued again: no account may run this now — acct-c: its last probe start" \
+  "  the walk refused by this Mac's probe verdicts alone (host-local, orca-launcher S6): queued again for another host"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout; qfire "$QP2")
+has "$QL2" "queued again: no account may run this now — acct-c: logged out (claude auth status)" \
+  "  the walk refused by a login marked logged out here (host-local): queued again for another host (signout-midrun-edges a)"
+qreset
+python3 "$QB" enqueue --repo "$T/repo" --branch $BR --pin laptop --claim "${QC[@]}" > /dev/null
+QP2=$(qplists "$HA" | head -1); QL2=$(qenv "$QP2" DISPATCH_LOG); : > "$QL2"
+check "$(qenv "$QP2" DISPATCH_QUEUE_HERE)" "1" "  a pinned entry's claim says so to its job (DISPATCH_QUEUE_HERE)"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=guard; qfire "$QP2")
+has "$QL2" "FAILED: no account may run this now — acct-c: not signed in" "  …pinned here, the same walk fails plainly: requeued, it would come back here every hour"
+grep -q "^queued again" "$QL2"; check "$?" "1" "  …never queued again"
 qreset
 # item 1: a --next claimed here and put back in the queue at its start reports queued, never started
 own sess-A; FIRE="queued again: the run cap (0 of 0 busy on laptop) — a host with room claims it" nx > "$T/out" 2>&1
@@ -5174,9 +7261,15 @@ g("add", "-A", cwd=wt); g("commit", "-qm", "seed", cwd=wt); g("push", "-q", "ori
 g("checkout", "-qb", br, cwd=wt); open(os.path.join(wt, "f"), "a").write("two\n")
 g("commit", "-qam", "Build: half of it", cwd=wt); g("push", "-q", "origin", br, cwd=wt)
 h, sid, t = q.host_name(), "s-%s-0000-0000" % case, q.now()
-RANK = {"force": "force", "low": "low", "high": "high"}   # a case named for a rank: the entry (and record) hold it
+RANK = {"force": "force", "low": "low", "high": "high",
+        "limitlow": "low", "limithigh": "high", "limitforce": "force"}   # a case named for a rank: the entry (and record) hold it
 st = {"session": sid, "branch": br, "repo": wt, "topic": topic, "wt": wt, "brief": brief, "started": t - 600, "model": "opus-x",
-      "effort": "max", "prio": RANK.get(case, "low" if case == "entryless" else "normal"), "depth": 2, "pid": 1, "proc_start": "x", "mode": "rc"}
+      "effort": "max", "prio": RANK.get(case, "low" if case in ("entryless", "limitentryless") else "normal"),
+      "depth": 2, "pid": 1, "proc_start": "x", "mode": "rc"}
+if case in ("basic", "limitnorm"):
+    # a run dispatched with --model-why: its record keeps the reason, so its pair is a pin the requeue carries; every
+    # other case's record is unreasoned, a default no requeue turns into a typed pin (model-pin-why)
+    st["model_why"] = "test: measure this exact pair"
 if case == "confidential":
     st["origin"] = "vault"
 d = q.logdir() / "run-seed-runs"; d.mkdir(parents=True, exist_ok=True)
@@ -5197,16 +7290,17 @@ if case == "tipword":
     os.environ["DISPATCH_HOST"] = "laptop"
     ctx = q.argparse.Namespace(host="laptop", cap=3, launchctl=sys.argv[6], prefix="org.example.claude", jobbin="/nonexistent", rch="")
     q.claim = lambda ctx, out=None: []
-    q.poll_tend = lambda ctx: None
+    q.poll_tend = lambda *a, **k: None
     q.cmd_sweep(ctx, ctx)
     ent = f.entries().get(e["key"]) or {}
     print("W state=%s from=%s prio=%s args=%s" % (ent.get("state"), ent.get("requeued_from"), ent.get("priority"), ",".join(ent.get("args") or [])))
     sys.exit(0)
-if case != "entryless":
+if case not in ("entryless", "limitentryless"):
     e = {"id": "e-" + case, "key": q.key_of(wt, br), "repo": q.repo_word(wt), "branch": br, "topic": topic,
          "priority": RANK.get(case, "normal"), "state": "running", "running_on": h, "claimed_by": h,
-         "claimed_at": t - 700, "seen_at": t - 60, "session": sid, "host": h if case == "pinned" else "", "queued_at": t - 800,
-         "args": ["--model", "opus", "--note", "keep me"] + (["--priority", RANK[case]] if case in RANK else []), "env": {"DISPATCH_DEPTH": "2"}}
+         "claimed_at": t - 700, "seen_at": t - 60, "session": sid, "host": h if case in ("pinned", "limitpinned", "limitloginpinned") else "", "queued_at": t - 800,
+         "pin_kind": "login" if case == "limitloginpinned" else ("host" if case in ("pinned", "limitpinned") else ""),
+         "args": ["--model", "opus", "--note", "keep me"] + (["--account", "auto"] if case == "limitpinned" else ["--account", "sec"] if case == "limitloginpinned" else []) + (["--priority", RANK[case]] if case in RANK else []), "env": {"DISPATCH_DEPTH": "2"}}
     f.do([{"op": "put", "key": e["key"], "entry": e}], "seed")
 # the turn's dirt: a changed file and a new one
 open(os.path.join(wt, "f"), "a").write("three, uncommitted\n"); open(os.path.join(wt, "new.txt"), "w").write("new\n")
@@ -5224,7 +7318,9 @@ class RC:
         return case in ("warm", "warmlid")
     def parked(self, s):
         return case in ("warm", "warmlid", "waiting")
-    def last_answer(self, s):
+    def limit_turn(self, s, rec=None):
+        return {"text": "You've hit your 5-hour limit", "at": t, "uuid": "stop"} if case.startswith("limit") else None
+    def last_answer(self, s, record=None):
         return "Half built.\nTier: principal-architect\nNext: the rest."
     def end_run(self, p, s, reason):
         seen["outbox"] = len(q.outbox_files())
@@ -5241,7 +7337,8 @@ class RC:
 q.rc_mod = lambda: RC()
 if case == "unattended":
     os.environ["CLAUDE_UNATTENDED"] = "dispatch"
-argv = ["requeue", "--all", "--host", h, "--launchctl", sys.argv[6]] + (["--why", "lid"] if case in ("warmlid", "lidbusy") else [])
+argv = (["requeue", "--all", "--host", h, "--launchctl", sys.argv[6]]
+        + (["--why", "lid"] if case in ("warmlid", "lidbusy") else ["--why", "limit"] if case.startswith("limit") else []))
 if case == "offline":
     q.home = lambda: os.path.join(root, "no-such.git")
 rc = q.main(argv)
@@ -5250,8 +7347,10 @@ ent = q.Fleet(url).entries().get(k) or {}
 rec = json.load(open(path))
 log = g("log", "--format=%s", "-n", "3", br, cwd=wt).splitlines()
 for kv in (("rc", rc), ("state", ent.get("state")), ("from", ent.get("requeued_from")), ("on", ent.get("running_on")),
-           ("prio", ent.get("priority")), ("args", ",".join(ent.get("args") or [])), ("ended", bool(rec.get("ended"))),
-           ("reason", (rec.get("end_reason") or "-").split(" (")[0]), ("outbox_at_end", seen.get("outbox")),
+           ("prio", ent.get("priority")), ("args", ",".join(ent.get("args") or [])), ("model_why", ent.get("model_why")),
+           ("ended", bool(rec.get("ended"))),
+           ("reason", (rec.get("end_reason") or "-").split(" (")[0]), ("full_reason", rec.get("end_reason") or "-"),
+           ("outbox_at_end", seen.get("outbox")),
            ("outbox_now", len(q.outbox_files())), ("dirty", bool(g("status", "--porcelain", cwd=wt))), ("head", (log or ["-"])[0]),
            ("wip", (log[1:2] or ["-"])[0].split(":")[0]), ("midsweep", seen.get("midsweep")),
            ("skip", ",".join(sorted(ent.get("refused_by") or {}))), ("author", g("log", "-1", "--format=%an", br, cwd=wt)),
@@ -5272,17 +7371,18 @@ check "$(echo "$out" | grep '^WIPFILES')" "WIPFILES f,new.txt" "  …the WIP com
 check "$(rqw "$w" head)/$(rqw "$w" origin_eq)" "Requeue: rq-basic from laptop/True" "  …the brief's section committed as the host's word, and pushed"
 check "$(rqw "$w" author)" "t" "  …in the user's own git identity, never the queue clone's"
 check "$(rqw "$w" skip)" "laptop" "  …by hand, this Mac skips it the hour, or its own poll claims it back before the lid shuts"
-check "$(rqw "$w" args)" "--note,keep me,--model,opus-x,--effort,max,--priority,force" "  …the record's model and effort carried, the entry's other flags kept, the rank in them"
+check "$(rqw "$w" args)" "--note,keep me,--model,opus-x,--effort,max,--model-why,test: measure this exact pair,--priority,force" "  …a reasoned record's model, effort and reason carried over the entry's own --model, its other flags kept, the rank in them"
+check "$(rqw "$w" model_why)" "test: measure this exact pair" "  …the entry's model_why field read from the carried flag"
 check "$(rqw "$w" prio)" "force" "  …a normal entry goes back at force, in the entry and in its --priority (the owner, 2026-10-30)"
 b=$(echo "$out" | grep '^BRIEF ')
 case "$b" in *"## Continue from here (requeued from laptop, "*"Build: half of it"*"uncommitted: in "*", new.txt"*"  > Tier: principal-architect"*"transcript: session=s-basic-0000-0000 host=laptop archive=projects/transcripts/rq-basic/"*) r=ok;; *) r="$b";; esac
 check "$r" ok "  …the brief's section: the run's commits, the WIP files, the last reply quoted, the transcript: pointer"
 for c in low high force; do
   w=$(rq $c 2>&1)
-  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/force/--note,keep me,--model,opus-x,--effort,max,--priority,force" "  a $c entry is requeued at force, its --priority flag too"
+  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/force/--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,force" "  a $c entry is requeued at force, its --priority flag too; its own typed --model with no reason (queued before model-pin-why) kept under the legacy reason"
 done
 w=$(rq entryless 2>&1)
-check "$(rqw "$w" state)/$(rqw "$w" from)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/laptop/force/--model,opus-x,--effort,max,--priority,force" "  a run with no entry (its record low): a put built from it, at force, queued for any host"
+check "$(rqw "$w" state)/$(rqw "$w" from)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/laptop/force/--priority,force" "  a run with no entry (its record low): a put built from it, at force, queued for any host; its unreasoned model is no pin"
 w=$(rq unattended 2>&1)
 check "$(rqw "$w" rc)/$(rqw "$w" state)/$(rqw "$w" ended)" "2/running/False" "  an unattended caller is refused, nothing ended"
 w=$(rq offline 2>&1)
@@ -5353,7 +7453,7 @@ l = m.SourceFileLoader("dq", sys.argv[1]); q = u.module_from_spec(u.spec_from_lo
 f = q.Fleet(sys.argv[2]); t = q.now()
 d = q.logdir() / "run-seed-runs"; d.mkdir(parents=True, exist_ok=True)
 q.claim = lambda ctx, out=None: []
-q.poll_tend = lambda ctx: None
+q.poll_tend = lambda *a, **k: None
 q._HOST = "laptop"
 ctx = argparse.Namespace(host="laptop", cap=3, launchctl="/usr/bin/true", prefix="org.example.claude", jobbin="/nonexistent", rch="")
 out = []
@@ -5374,7 +7474,7 @@ for topic, owe in (("strand", False), ("owed", True)):
     out.append("%s=%s" % (topic, (f.entries().get(k) or {}).get("state")))
 print(" ".join(out))
 PYRQ3
-mkdir -p "$T/rq3/home" "$T/rq3/cfg/wharf-runs" && git init -q --bare "$T/rq3/queue.git" && echo "$T/rq3/queue.git" > "$T/rq3/cfg/wharf-runs/queue-repo" && echo off > "$T/rq3/cfg/wharf-runs/hosts-sample"   # no real sampler from the sweep
+mkdir -p "$T/rq3/home" "$T/rq3/cfg/wharf-runs" && git init -q --bare "$T/rq3/queue.git" && echo "$T/rq3/queue.git" > "$T/rq3/cfg/wharf-runs/queue-repo" && echo off > "$T/rq3/cfg/wharf-runs/hosts-sample" && mkdir -p "$T/rq3/cfg/lighthouse" && echo off > "$T/rq3/cfg/lighthouse/ff-sweep"   # no real sampler, nor a real detached checkout pass, from the sweep
 check "$(cd "$T/rq3" && HOME="$T/rq3/home" REGATTA_CONFIG="$T/rq3/cfg" DISPATCH_HOST=laptop DISPATCH_POWER=off python3 "$T/rq3.py" "$QB" "$T/rq3/queue.git" 2>&1 | tail -1)" \
   "strand=None owed=running" "  …a requeued run whose op was dropped is removed by its host's sweep; one whose op is owed stays running"
 RQX=own; w=$(rq tipword 2>&1 | grep "^W ")
@@ -5399,9 +7499,629 @@ for reason in ("requeued from laptop (lid)", "idle 61 min"):
 print(len(said), "idle" in (said or [""])[0])
 PYFIN
 check "$(python3 "$T/fin.py" "$B/dispatch-rc" "$T" 2>/dev/null | tail -1)" "1 True" "S10: an orphaned run's finish() claims nothing when it was requeued, and claims after any other end"
+out=$(rq limitnorm 2>&1); w=$out
+check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)/$(rqw "$w" skip)/$(rqw "$w" full_reason)" \
+  "queued/normal/--note,keep me,--model,opus-x,--effort,max,--model-why,test: measure this exact pair//requeued from laptop (limit)" \
+  "limit-stop-requeue: --why limit re-queues a normal entry at normal (no --priority force, no host skip), its reasoned pair kept"
+b=$(echo "$out" | grep '^BRIEF ')
+case "$b" in *"## Continue from here (requeued from laptop, "*"was cut as its login on laptop hit a usage limit and handed back to the queue"*) r=ok;; *) r="$b";; esac
+check "$r" ok "  …the brief's section names the usage-limit stop"
+for pair in "limitlow:low:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,low" \
+            "limithigh:high:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,high" \
+            "limitforce:force:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,force"; do
+  c="${pair%%:*}"; rest="${pair#*:}"; p="${rest%%:*}"; a="${rest#*:}"
+  w=$(rq "$c" 2>&1)
+  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)/$(rqw "$w" skip)" "queued/$p/$a/" "  --why limit keeps a $p entry's priority and args, with no host skip; its own typed --model with no reason (queued before model-pin-why) kept under the legacy reason"
+done
+w=$(rq limitpinned 2>&1)
+check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" skip)" "queued/normal/" "  --why limit re-queues a host-pinned entry too so another login here can take it"
+w=$(rq limitloginpinned 2>&1)
+check "$(rqw "$w" rc)/$(rqw "$w" state)/$(rqw "$w" ended)" "0/running/False" "  --why limit leaves a login-pinned (--account) entry as it is so it does not loop on its exhausted login"
+w=$(rq limitentryless 2>&1)
+check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/low/--priority,low" "  --why limit on a run with no entry keeps its priority (low) without pinning an unreasoned recorded model"
+
+cat > "$T/limit_landing.py" <<'PYLAND'
+import json, pathlib, re, sys
+source = pathlib.Path(sys.argv[1]).read_text()
+start = 'text, errored = "", False\ntry:\n    with open(hits[0])'
+assert source.count(start) == 1
+reader = start + source.split(start, 1)[1].split('\nif not text and errored:', 1)[0]
+path = pathlib.Path(sys.argv[2]) / "landing-limit.jsonl"
+for model, flagged, said, expected, errored in (
+        ("claude", False, "You've hit your 5-hour limit", "You've hit your 5-hour limit", False),
+        ("claude", True, "You've hit your 5-hour limit", "", True),
+        ("<synthetic>", False, "You've hit your weekly limit", "", True),
+        ("claude", False, "Built.", "Built.", False)):
+    path.write_text(json.dumps({"type": "assistant", "isApiErrorMessage": flagged,
+        "message": {"model": model, "content": [{"type": "text", "text": said}]}}, separators=(",", ":")) + "\n")
+    ns = {"hits": [str(path)], "json": json, "re": re}
+    exec(compile(reader, sys.argv[1], "exec"), ns)
+    assert (ns["text"], ns["errored"]) == (expected, errored), ns
+print("4 landing provenance cases passed")
+PYLAND
+check "$(python3 "$T/limit_landing.py" "$B/dispatch" "$T")" "4 landing provenance cases passed" \
+  "the landing reader keeps ordinary quoted limit text and rejects only synthetic or flagged stops"
+
+cat > "$T/limit_fallback.py" <<'PYFALL'
+import importlib.machinery as m, importlib.util as u, json, os, subprocess, sys, time
+loader = m.SourceFileLoader("fallback_rc", sys.argv[1])
+d = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(d)
+root = os.path.join(sys.argv[2], "fallback-cases"); os.makedirs(root)
+class NextPass(BaseException):
+    pass
+def stop_on_poll(seconds):
+    raise NextPass
+d.time.sleep = stop_on_poll
+d.same = lambda st: True
+d.watcher_gone = lambda st: True
+d.queue_home_set = lambda: True
+d.parked = lambda st: False
+d.lands_after = lambda *args: False
+d.record_limit_exhaustion = lambda *args: False
+d.last_kind = lambda *args: None
+d.api_error_turn = lambda *args: None
+read_record = d.session_record
+total = 0
+for caller in ("watch", "orphan"):
+    for trigger in ("refused", "timeout"):
+        for change in ("busy", "new-stop", "session", "pid", "start", "ending", "missing", "unreadable", "unchanged"):
+            name = "%s-%s-%s" % (caller, trigger, change)
+            cfg = os.path.join(root, name)
+            os.makedirs(os.path.join(cfg, "sessions")); os.makedirs(os.path.join(cfg, "projects", "x"))
+            path = os.path.join(cfg, "run.json")
+            registry = os.path.join(cfg, "sessions", "999991.json")
+            transcript = os.path.join(cfg, "projects", "x", name + ".jsonl")
+            st = {"pid": 999991, "proc_start": "original", "session": name, "config_dir": cfg,
+                  "mode": "rc", "repo": root, "topic": name, "brief": "brief.md", "started": int(time.time()) - 60}
+            json.dump(st, open(path, "w"))
+            rec = {"pid": st["pid"], "sessionId": name, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}
+            json.dump(rec, open(registry, "w"))
+            entry = {"type": "assistant", "uuid": "original-stop", "timestamp": "2026-11-16T01:00:00Z",
+                     "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}
+            open(transcript, "w").write(json.dumps(entry) + "\n")
+            events, rereads = [], []
+            attempted = [False]
+            def fresh_record(s):
+                if attempted[0]:
+                    rereads.append(s["session"])
+                return read_record(s)
+            d.session_record = fresh_record
+            def requeue(argv, **kwargs):
+                assert "--requeue" in argv
+                attempted[0] = True
+                if change == "busy":
+                    json.dump(dict(rec, status="busy"), open(registry, "w"))
+                elif change == "new-stop":
+                    with open(transcript, "a") as f:
+                        f.write(json.dumps(dict(entry, uuid="new-stop")) + "\n")
+                elif change in ("session", "pid", "start", "ending"):
+                    key, value = {"session": ("session", "replacement"), "pid": ("pid", 999992),
+                                  "start": ("proc_start", "replacement"), "ending": ("ending", "another end")}[change]
+                    json.dump(dict(st, **{key: value}), open(path, "w"))
+                elif change == "missing":
+                    os.unlink(path)
+                elif change == "unreadable":
+                    open(path, "w").write("{broken")
+                if trigger == "timeout":
+                    raise subprocess.TimeoutExpired(argv, 180)
+                return subprocess.CompletedProcess(argv, 0, stdout="left: login pinned", stderr="")
+            d.subprocess.run = requeue
+            d.close_window = lambda s: events.append("close")
+            d.end_session = lambda s: events.append("signal") or True
+            d.finish = lambda *args, **kwargs: events.append("finish")
+            try:
+                if caller == "watch":
+                    d.watch_loop(path, dict(st), time.time(), True, time.time() - 60)
+                else:
+                    d.reap_orphan(path, dict(st))
+            except NextPass:
+                pass
+            assert attempted[0], name
+            assert events == (["close", "signal", "finish"] if change == "unchanged" else []), (name, events)
+            if change in ("busy", "new-stop", "unchanged"):
+                assert rereads, name
+            total += 1
+print("FALLBACK cases=%d" % total)
+PYFALL
+check "$(python3 "$T/limit_fallback.py" "$B/dispatch-rc" "$T" | tail -1)" "FALLBACK cases=36" \
+  "watcher and orphan fallbacks revalidate identity, idle status and the exact stop after refusal or timeout; unchanged stops still end"
+
+fi
+# ---- part 1: limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first w
+if part_on 1; then
+echo "limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first watcher pass, writes the login's exhaustion, re-queues at the entry's priority, and account pick skips the exhausted login"
+cat > "$T/limstop.py" <<'PYLIM'
+import importlib.machinery as m, importlib.util as u, json, os, signal, subprocess, sys, time
+rc_path, dq_path, disp_path, acct_path, q_url, root = sys.argv[1:7]
+l = m.SourceFileLoader("rc", rc_path); d = u.module_from_spec(u.spec_from_loader("rc", l)); l.exec_module(d)
+d.POLL = 5.0; d.IDLE = 3600.0
+ql = m.SourceFileLoader("dq", dq_path); q = u.module_from_spec(u.spec_from_loader("dq", ql)); ql.exec_module(q)
+os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                  DISPATCH_HOST="laptop", DISPATCH_QUEUE_HOME=q_url, ACCOUNT_SETTLE="0")
+def g(*a, cwd=None):
+    r = subprocess.run(["git"] + list(a), cwd=cwd, capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit("git %s: %s" % (a, r.stderr))
+    return r.stdout.strip()
+
+home = os.environ["HOME"]
+ha, hb = os.path.join(root, "acct-a"), os.path.join(root, "acct-b")
+t0 = q.now()
+AT = "@" + "example.com"   # a fixture address built in parts: the publish gate reads a whole one as an e-mail
+for hdir, uid, em in ((ha, "aaaa1111-0000-4000-8000-000000000000", "a" + AT),
+                      (hb, "bbbb2222-0000-4000-8000-000000000000", "b" + AT)):
+    os.makedirs(os.path.join(hdir, "sessions"), exist_ok=True)
+    os.makedirs(os.path.join(hdir, "projects", "x"), exist_ok=True)
+    json.dump({"oauthAccount": {"accountUuid": uid, "organizationUuid": "org11111-0000", "emailAddress": em}},
+              open(os.path.join(hdir, ".claude.json"), "w"))
+    json.dump({"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}},
+              open(os.path.join(hdir, ".credentials.json"), "w"))
+    json.dump({"at": float(t0), "limits": {"five_hour": 10, "seven_day": 10}},
+              open(os.path.join(hdir, "usage-probe.json"), "w"))
+accts_file = os.path.join(root, "accounts.json")
+json.dump({"accounts": [
+    {"label": "acct-a", "provider": "claude", "home": ha, "rules": {"week_max": 95, "window_max": 80}},
+    {"label": "acct-b", "provider": "claude", "home": hb, "primary": True, "rules": {"week_max": 95, "window_max": 80}},
+]}, open(accts_file, "w"))
+logins_file = os.path.join(root, "logins.json")
+json.dump({"logins": {}}, open(logins_file, "w"))
+
+o, wt = os.path.join(root, "lim-origin.git"), os.path.join(root, "lim-wt")
+g("init", "-q", "--bare", "-b", "main", o)
+g("clone", "-q", o, wt)
+os.makedirs(os.path.join(wt, "docs", "handoff"), exist_ok=True)
+brief = "docs/handoff/2026-11-14-lim-high.md"
+open(os.path.join(wt, "f"), "w").write("base\n")
+open(os.path.join(wt, brief), "w").write("# lim-high\n\nTier: worker\n\nBuild it.\n")
+g("add", "-A", cwd=wt); g("commit", "-qm", "seed", cwd=wt); g("push", "-q", "origin", "HEAD:main", cwd=wt)
+br = "claude/laptop/2026-11-14-lim-high"
+g("checkout", "-qb", br, cwd=wt)
+open(os.path.join(wt, "f"), "a").write("turn-1\n")
+g("commit", "-qam", "Build: turn 1", cwd=wt); g("push", "-q", "origin", br, cwd=wt)
+open(os.path.join(wt, "f"), "a").write("turn-2-wip\n")
+
+f = q.Fleet(q_url)
+t0 = q.now()
+key = q.key_of(wt, br)
+sid = "11111111-0000-4000-8000-000000000001"
+e = {"id": "e-lim-high", "key": key, "repo": q.repo_word(wt), "branch": br, "topic": "lim-high",
+     "priority": "high", "state": "running", "running_on": "laptop", "claimed_by": "laptop",
+     "claimed_at": t0 - 300, "seen_at": t0 - 10, "session": sid, "host": "", "queued_at": t0 - 400,
+     "after": ["claude/laptop/2026-11-14-pred"],
+     "account": "acct-a", "account_why": "a stand-in reason",
+     # the preference before --after, which no real entry's args hold (the validator refuses it) and which ends
+     # login_preferred's flag walk
+     "args": ["--model", "opus", "--priority", "high", "--account", "acct-a", "--login-prefer",
+              "--account-why", "a stand-in reason", "--after", "claude/laptop/2026-11-14-pred"], "env": {}}
+f.do([{"op": "put", "key": key, "entry": e}], "seed")
+
+proc = subprocess.Popen(["sleep", "60"])
+pstart = d.proc_start(proc.pid)
+tp = os.path.join(ha, "projects", "x", sid + ".jsonl")
+rp = os.path.join(ha, "sessions", "%d.json" % proc.pid)
+with open(tp, "w") as tf:
+    tf.write(json.dumps({"type": "user", "timestamp": "2026-11-14T10:00:00Z", "message": {"role": "user", "content": "Build it."}}) + "\n")
+    tf.write(json.dumps({"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 - 2)),
+                         "message": {"model": "<synthetic>", "role": "assistant",
+                                     "content": [{"type": "text", "text": "You've hit your 5-hour limit \u00b7 resets 11pm (America/Los_Angeles)"}]}}) + "\n")
+json.dump({"pid": proc.pid, "sessionId": sid, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}, open(rp, "w"))
+
+runs_dir = str(q.logdir() / "run-seed-runs")
+os.makedirs(runs_dir, exist_ok=True)
+st_path = os.path.join(runs_dir, "lim-high.json")
+st = {"session": sid, "branch": br, "repo": wt, "topic": "lim-high", "wt": wt, "brief": brief,
+      "started": t0 - 300, "model": "opus", "effort": "high", "prio": "high", "depth": 1,
+      "pid": proc.pid, "proc_start": pstart, "mode": "rc", "config_dir": ha, "queue": "fleet:" + key}
+json.dump(st, open(st_path, "w"))
+
+open(st_path + ".next", "w").write("next")
+next_idle = int(d.idle_limit(st_path, st))
+os.unlink(st_path + ".next")
+lim_idle = int(d.idle_limit(st_path, st))
+lim_warm = d.warm(st)
+sleeps = []
+d.hold_awake = lambda want: None
+d.close_window = lambda s: None
+orig_sleep = d.time.sleep
+def poll_sleep(log, p):
+    def _s(s):
+        p.poll()
+        if s >= d.POLL:
+            log.append(s)
+        else:
+            orig_sleep(0.01)
+    return _s
+
+# Another limit stop or a lid requeue holds the host lock. The rejected put has no outbox entry:
+# neither the watcher nor an orphan reap may end this run until a later pass can requeue it.
+class PendingPass(BaseException):
+    pass
+def pending_sleep(seconds):
+    if seconds >= d.POLL:
+        raise PendingPass
+    orig_sleep(0.01)
+
+# The same session resumes, or reaches another stop, while find() reads the queue. Exercise the
+# real command through the watcher's subprocess boundary: a cleared result must leave it watching.
+original_run, original_find, original_rc = subprocess.run, q.find, q.rc_mod
+original_tp, original_rp = open(tp).read(), open(rp).read()
+cleared_cases = []
+try:
+    q.rc_mod = lambda: d
+    for change in ("busy", "new-stop"):
+        open(tp, "w").write(original_tp); open(rp, "w").write(original_rp)
+        def resume_during_find(*args, **kwargs):
+            found = list(original_find(*args, **kwargs))
+            with open(tp, "a") as tf:
+                tf.write(json.dumps({"type": "user", "message": {"content": "Continue"}}) + "\n")
+                if change == "new-stop":
+                    tf.write(json.dumps({"type": "assistant", "uuid": "new-stop", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "message": {"model": "<synthetic>", "content": [{"type": "text", "text": d.limit_stop(st) or "You've hit your 5-hour limit"}]}}) + "\n")
+            record = json.loads(original_rp)
+            record["status"] = "busy" if change == "busy" else "idle"
+            json.dump(record, open(rp, "w"))
+            return found
+        q.find = resume_during_find
+        results = []
+        def requeue_in_process(argv, **kwargs):
+            if argv[0] == disp_path and "--requeue" in argv:
+                result = q.main(["requeue", st["topic"], "--repo", wt, "--why", "limit"])
+                results.append(result)
+                return subprocess.CompletedProcess(argv, result, stdout="", stderr="")
+            return original_run(argv, **kwargs)
+        d.subprocess.run = requeue_in_process
+        d.time.sleep = pending_sleep
+        try:
+            d.watch_loop(st_path, d.load(st_path), time.time(), True, time.time() - 60)
+        except PendingPass:
+            pass
+        assert results == [q.LIMIT_STOP_CLEARED] and q.LIMIT_STOP_CLEARED == 5, results
+        assert not d.load(st_path).get("ended") and proc.poll() is None
+        assert (q.Fleet(q_url).entries().get(key) or {}).get("state") == "running" and not q.outbox_files()
+        cleared_cases.append(change)
+finally:
+    d.time.sleep = orig_sleep
+    d.subprocess.run, q.find, q.rc_mod = original_run, original_find, original_rc
+    open(tp, "w").write(original_tp); open(rp, "w").write(original_rp)
+print("CLEARED cases=%d" % len(cleared_cases))
+
+lock = q.requeue_lock()
+assert lock is not None
+old_gone = d.watcher_gone
+try:
+    pending = d.requeue_limit(st_path, st, d.limit_stop(st))
+    assert pending is None, "lock contention must remain pending"
+    d.time.sleep = pending_sleep
+    watched = False
+    try:
+        d.watch_loop(st_path, d.load(st_path), time.time(), True, time.time() - 60)
+    except PendingPass:
+        watched = not bool(d.load(st_path).get("ended"))
+    d.time.sleep = orig_sleep
+    d.watcher_gone = lambda s: True
+    reaped = d.reap_orphan(st_path, d.load(st_path))
+    held_entry = q.Fleet(q_url).entries().get(key) or {}
+    assert watched and not reaped and not d.load(st_path).get("ended")
+    assert held_entry.get("state") == "running" and not q.outbox_files()
+finally:
+    d.time.sleep = orig_sleep
+    d.watcher_gone = old_gone
+    lock.close()
+print("LOCK pending=%s watched=%s orphan=%s state=%s outbox=%d"
+      % (pending is None, watched, reaped, held_entry.get("state"), len(q.outbox_files())))
+
+# Once the lock is free, the next watcher pass must complete the same run's requeue.
+d.time.sleep = poll_sleep(sleeps, proc)
+rc_watch = d.watch_loop(st_path, d.load(st_path), time.time(), True, time.time() - 60)
+d.time.sleep = orig_sleep
+proc.kill(); proc.wait()
+
+rec_after = d.load(st_path)
+ent_after = q.Fleet(q_url).entries().get(key) or {}
+assert not ent_after.get("account") and "--account" not in ent_after.get("args", []), ent_after
+assert not ent_after.get("account_why") and "--account-why" not in ent_after.get("args", []), ent_after
+ex_lines = [json.loads(line) for line in open(os.path.join(ha, "exhaustion.jsonl")) if line.strip()]
+pick_env = dict(os.environ, ACCOUNTS_FILE=accts_file, ACCOUNT_LOGINS=logins_file)
+pick = subprocess.run([sys.executable, acct_path, "pick", "--json"], env=pick_env, capture_output=True, text=True)
+pick_json = json.loads(pick.stdout or "{}")
+pick_acct = pick_json.get("account") or "-"
+pick_why = dict(pick_json.get("skipped") or []).get("acct-a") or "-"
+
+# Ordinary idle run: keeps the 60-minute (3600 s) reap and stays watched on pass 1 (idle 120 s < 3600 s)
+proc2 = subprocess.Popen(["sleep", "60"])
+sid2 = "22222222-0000-4000-8000-000000000002"
+tp2 = os.path.join(hb, "projects", "x", sid2 + ".jsonl")
+rp2 = os.path.join(hb, "sessions", "%d.json" % proc2.pid)
+with open(tp2, "w") as tf:
+    tf.write(json.dumps({"type": "user", "timestamp": "2026-11-14T10:00:00Z", "message": {"role": "user", "content": "Build it."}}) + "\n")
+    tf.write(json.dumps({"type": "assistant", "timestamp": "2026-11-14T10:01:00Z",
+                         "message": {"model": "claude-opus-5-5", "role": "assistant",
+                                     "content": [{"type": "text", "text": "Still working on step 2."}]}}) + "\n")
+json.dump({"pid": proc2.pid, "sessionId": sid2, "status": "idle", "statusUpdatedAt": int((time.time() - 120) * 1000)}, open(rp2, "w"))
+st2_path = os.path.join(runs_dir, "ord-idle.json")
+st2 = {"session": sid2, "branch": br, "repo": wt, "topic": "ord-idle", "wt": wt, "brief": brief,
+       "started": t0 - 300, "pid": proc2.pid, "proc_start": d.proc_start(proc2.pid), "mode": "rc", "config_dir": hb}
+json.dump(st2, open(st2_path, "w"))
+ord_idle = int(d.idle_limit(st2_path, st2))
+ord_warm = d.warm(st2)
+class StopPass(BaseException):
+    pass
+def stop_on_sleep(s):
+    raise StopPass
+d.time.sleep = stop_on_sleep
+ord_kept = False
+try:
+    d.watch_loop(st2_path, d.load(st2_path), time.time(), True, time.time() - 200)
+except StopPass:
+    ord_kept = not bool(d.load(st2_path).get("ended"))
+d.time.sleep = orig_sleep
+proc2.kill(); proc2.wait()
+
+# Landing (finish-…) run ending on weekly limit: ended at once on pass 1, not re-queued as a build
+proc3 = subprocess.Popen(["sleep", "60"])
+sid3 = "33333333-0000-4000-8000-000000000003"
+tp3 = os.path.join(hb, "projects", "x", sid3 + ".jsonl")
+rp3 = os.path.join(hb, "sessions", "%d.json" % proc3.pid)
+with open(tp3, "w") as tf:
+    tf.write(json.dumps({"type": "user", "timestamp": "2026-11-14T10:00:00Z", "message": {"role": "user", "content": "/finish"}}) + "\n")
+    tf.write(json.dumps({"type": "assistant", "timestamp": "2026-11-14T10:01:00Z",
+                         "message": {"model": "<synthetic>", "role": "assistant",
+                                     "content": [{"type": "text", "text": "You've hit your weekly limit \u00b7 resets Nov 18, 9am"}]}}) + "\n")
+json.dump({"pid": proc3.pid, "sessionId": sid3, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}, open(rp3, "w"))
+st3_path = os.path.join(runs_dir, "finish-demo.json")
+st3 = {"session": sid3, "branch": br, "repo": wt, "topic": "finish-demo", "wt": wt, "idle": "600",
+       "started": t0 - 300, "pid": proc3.pid, "proc_start": d.proc_start(proc3.pid), "mode": "rc", "config_dir": hb}
+json.dump(st3, open(st3_path, "w"))
+fin_idle = int(d.idle_limit(st3_path, st3))
+fin_sleeps = []
+d.time.sleep = poll_sleep(fin_sleeps, proc3)
+d.watch_loop(st3_path, d.load(st3_path), time.time(), True, time.time() - 60)
+d.time.sleep = orig_sleep
+proc3.kill(); proc3.wait()
+rec3_after = d.load(st3_path)
+ex3_lines = [json.loads(line) for line in open(os.path.join(hb, "exhaustion.jsonl")) if line.strip()]
+
+# Only Claude Code's stop on the current main turn may cool a login and cut its run.
+parser_path = os.path.join(root, "limit-turn.jsonl")
+limit_text = "You've hit your 5-hour limit \u00b7 resets 5pm (UTC)"
+def assistant(text, model="<synthetic>", **fields):
+    return dict(type="assistant", message={"model": model, "content": [{"type": "text", "text": text}]}, **fields)
+stop = assistant(limit_text)
+prompt = {"type": "user", "message": {"content": "Continue"}}
+cases = [
+    ("synthetic stop", [stop], limit_text),
+    ("flagged stop", [assistant(limit_text, model="claude", isApiErrorMessage=True)], limit_text),
+    ("quoted limit", [assistant(limit_text, model="claude")], None),
+    ("sidechain stop", [assistant(limit_text, isSidechain=True)], None),
+    ("sidechain reply", [stop, assistant("Another task", model="claude", isSidechain=True)], limit_text),
+    ("sidechain prompt", [stop, dict(prompt, isSidechain=True)], limit_text),
+    ("meta prompt", [stop, dict(prompt, isMeta=True)], limit_text),
+    ("tool result", [stop, {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}], limit_text),
+    ("no response", [stop, assistant("No response requested.")], limit_text),
+    ("flagged no response", [stop, assistant("No response requested.", isApiErrorMessage=True)], None),
+    ("new prompt", [stop, prompt], None),
+    ("new reply", [stop, assistant("Continuing", model="claude")], None),
+    ("new tool call", [stop, {"type": "assistant", "message": {"model": "claude", "content": [{"type": "tool_use"}]}}], None),
+    ("other error", [stop, assistant("API Error: unavailable", isApiErrorMessage=True)], None),
+]
+for name, entries, expected in cases:
+    with open(parser_path, "w") as pf:
+        for entry in entries:
+            pf.write(json.dumps(entry) + "\n")
+    actual = d._last_limit_text(parser_path)
+    if actual != expected:
+        raise AssertionError("%s: expected %r, got %r" % (name, expected, actual))
+
+# Edge cases: weekday reset parsing, model-specific limit ignored, default-home fallback vs CLAUDE_CONFIG_DIR, org deduplication, broken .claude.json
+sat_10am = 1794650400  # 2026-11-14 10:00:00 UTC (Saturday)
+mon_dt = d.limit_resets_at("You've hit your weekly limit \u00b7 resets Mon 9am (UTC)", now_s=sat_10am) - sat_10am
+fri_dt = d.limit_resets_at("You've hit your weekly limit \u00b7 resets Fri (UTC)", now_s=sat_10am) - sat_10am
+opus_match = bool(d.LIMIT_RE.match("You've hit your Opus limit \u00b7 resets 5pm"))
+h_def = os.path.join(home, ".claude")
+os.makedirs(h_def, exist_ok=True)
+json.dump({"oauthAccount": {"accountUuid": "dddd4444-0000", "organizationUuid": "org44444-0000"}}, open(os.path.join(h_def, ".claude.json"), "w"))
+os.environ["CLAUDE_CONFIG_DIR"] = hb
+d.record_limit_exhaustion({"name": "orphan-def", "session": "s-def"}, "You've hit your 5-hour limit \u00b7 resets 5pm (UTC)", now_s=sat_10am)
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
+def_wrote = os.path.isfile(os.path.join(h_def, "exhaustion.jsonl"))
+hc1, hc2, hbrk = os.path.join(root, "org1"), os.path.join(root, "org2"), os.path.join(root, "brk")
+for hd, ouid in ((hc1, "org11111-aaaa"), (hc2, "org22222-bbbb")):
+    os.makedirs(hd, exist_ok=True)
+    json.dump({"oauthAccount": {"accountUuid": "u1111111-aaaa", "organizationUuid": ouid}}, open(os.path.join(hd, ".claude.json"), "w"))
+os.symlink(os.path.join(hc1, "exhaustion.jsonl"), os.path.join(hc2, "exhaustion.jsonl"))
+w_org1 = d.record_limit_exhaustion({"config_dir": hc1}, "You've hit your 5-hour limit \u00b7 resets 5pm (UTC)", now_s=sat_10am)
+w_org2 = d.record_limit_exhaustion({"config_dir": hc2}, "You've hit your 5-hour limit \u00b7 resets 5pm (UTC)", now_s=sat_10am)
+os.makedirs(hbrk, exist_ok=True)
+open(os.path.join(hbrk, ".claude.json"), "w").write("{broken")
+w_brk = d.record_limit_exhaustion({"config_dir": hbrk}, "You've hit your 5-hour limit \u00b7 resets 5pm (UTC)", now_s=sat_10am)
+
+# Account's five-minute reset tolerance must not let an expired row suppress a current lock.
+al = m.SourceFileLoader("limit_account", acct_path)
+account = u.module_from_spec(u.spec_from_loader(al.name, al)); al.exec_module(account)
+assert d.SAME_RESET == account.SAME_RESET
+dedup_cases = [(-60, 1800, True), (-60, 120, True), (179, 1800, True),
+               (1680, 1800, False), (1500, 1800, True), (1800, 1800, False), (1920, 1800, False)]
+for i, (prior_delta, new_delta, expected_write) in enumerate(dedup_cases):
+    hd = os.path.join(root, "dedup-%d" % i)
+    os.makedirs(hd)
+    json.dump({"oauthAccount": {"accountUuid": "a1111111-aaaa", "organizationUuid": "org11111-aaaa"}},
+              open(os.path.join(hd, ".claude.json"), "w"))
+    prior_reset, new_reset = sat_10am + prior_delta, sat_10am + new_delta
+    with open(os.path.join(hd, "exhaustion.jsonl"), "w") as ex:
+        ex.write(json.dumps({"at": sat_10am - 300, "window": "five_hour", "used": 100,
+                             "resets_at": prior_reset, "account": "a1111111", "org": "org11111"}) + "\n")
+    wrote = d.record_limit_exhaustion({"config_dir": hd}, "You've hit your 5-hour limit resets %d" % new_reset,
+                                      now_s=sat_10am)
+    assert wrote is expected_write, (prior_delta, new_delta, wrote)
+    cooldown = account.cooldown({"home": hd, "provider": "claude"}, sat_10am)
+    expected_cooldown = max(new_reset, prior_reset) if wrote else prior_reset
+    assert cooldown == expected_cooldown, (prior_delta, new_delta, cooldown)
+    assert len(open(os.path.join(hd, "exhaustion.jsonl")).readlines()) == 1 + expected_write
+
+# A token home (a setup-token login): .claude.json holds no oauthAccount, so the stop is recorded under the token
+# file's seat, the one account's login_ids derives, and pick's cooldown holds the row; a mode-0644 file seats nothing.
+for i, (mode, expected_write) in enumerate(((0o600, True), (0o644, False))):
+    hd = os.path.join(root, "token-%d" % i)
+    os.makedirs(hd)
+    json.dump({"hasCompletedOnboarding": True}, open(os.path.join(hd, ".claude.json"), "w"))
+    tf = os.path.join(hd, ".oauth-token")
+    open(tf, "w").write("tok-fixture\n"); os.chmod(tf, mode)
+    wrote = d.record_limit_exhaustion({"config_dir": hd}, "You've hit your 5-hour limit resets %d" % (sat_10am + 1800),
+                                      now_s=sat_10am)
+    if mode == 0o600:
+        assert wrote is True, ("token home", wrote)
+        rec = json.loads(open(os.path.join(hd, "exhaustion.jsonl")).readline())
+        assert rec["account"] == account.token_seat_id("tok-fixture") == account.login_ids(hd)[0], rec
+        assert account.cooldown({"home": hd, "provider": "claude", "token_secret": "k"}, sat_10am) == sat_10am + 1800
+    else:
+        assert wrote is False, ("token home, mode 0644: no seat, nothing recorded", wrote)
+
+# A lock that a newer open reading of the seat outdates (account's outdates; claude-lock-reread) dedups nothing: a stop on
+# the limit after an early refresh is recorded again, and holds the row; a reading still spent keeps the old dedup.
+for i, (week, locked, expected_write) in enumerate(((26, [], True), (100, ["seven_day"], False), (90, ["seven_day"], False))):
+    hd = os.path.join(root, "reopened-%d" % i)
+    os.makedirs(hd)
+    json.dump({"oauthAccount": {"accountUuid": "a1111111-aaaa", "organizationUuid": "org11111-aaaa"}},
+              open(os.path.join(hd, ".claude.json"), "w"))
+    reset = sat_10am + 3 * 86400
+    with open(os.path.join(hd, "exhaustion.jsonl"), "w") as ex:
+        ex.write(json.dumps({"at": sat_10am - 86400, "window": "seven_day", "used": 100, "resets_at": reset,
+                             "account": "a1111111", "org": "org11111"}) + "\n")
+    json.dump({"at": sat_10am - 60, "from": sat_10am - 64, "account": "a1111111", "org": "org11111",
+               "limits": {"seven_day": week, "five_hour": 3, "locked": locked}}, open(os.path.join(hd, "usage-probe.json"), "w"))
+    wrote = d.record_limit_exhaustion({"config_dir": hd}, "You've hit your weekly limit resets %d" % reset, now_s=sat_10am)
+    assert wrote is expected_write, (week, locked, wrote)
+    assert len(open(os.path.join(hd, "exhaustion.jsonl")).readlines()) == 1 + expected_write
+    assert account.cooldown({"home": hd, "provider": "claude"}, sat_10am) == reset, (week, locked)
+
+# Relative reset wording belongs to the transcript turn, even when a watcher observes it hours later.
+delayed_cases = [
+    ("5-hour", "3am (UTC)", "2026-11-14T01:00:00Z", "2026-11-14T04:00:00Z", "2026-11-14T03:00:00Z"),
+    ("5-hour", "3am (UTC)", "2026-11-14T23:00:00Z", "2026-11-15T04:00:00Z", "2026-11-15T03:00:00Z"),
+    ("weekly", "Mon 9am (UTC)", "2026-11-14T01:00:00Z", "2026-11-17T10:00:00Z", "2026-11-16T09:00:00Z"),
+    ("5-hour", "Nov 13, 9am (UTC)", "2026-11-14T01:00:00Z", "2026-11-14T04:00:00Z", "2026-11-13T09:00:00Z"),
+]
+for i, (window, reset, at, later, expected) in enumerate(delayed_cases):
+    hd = os.path.join(root, "delayed-%d" % i)
+    os.makedirs(os.path.join(hd, "sessions")); os.makedirs(os.path.join(hd, "projects", "x"))
+    json.dump({"oauthAccount": {"accountUuid": "a1111111-aaaa"}}, open(os.path.join(hd, ".claude.json"), "w"))
+    ds = {"pid": 999991, "session": "delayed-%d" % i, "config_dir": hd}
+    json.dump({"sessionId": ds["session"], "status": "idle"}, open(os.path.join(hd, "sessions", "999991.json"), "w"))
+    text = "You've hit your %s limit resets %s" % (window, reset)
+    with open(os.path.join(hd, "projects", "x", ds["session"] + ".jsonl"), "w") as tf:
+        tf.write(json.dumps({"type": "assistant", "timestamp": at, "message": {
+            "model": "<synthetic>", "content": [{"type": "text", "text": text}]}}) + "\n")
+    assert d.record_limit_exhaustion(ds, text, now_s=d._num_or_epoch(at))
+    assert not d.record_limit_exhaustion(ds, text, now_s=d._num_or_epoch(later))
+    rows = [json.loads(line) for line in open(os.path.join(hd, "exhaustion.jsonl"))]
+    assert len(rows) == 1 and rows[0]["resets_at"] == d._num_or_epoch(expected), rows
+    assert account.cooldown({"home": hd, "provider": "claude"}, d._num_or_epoch(later)) is None
+
+print("LIM idle=%d next_idle=%d warm=%s passes=%d rc=%d ended=%s reason=%s state=%s prio=%s after=%s skip=%s"
+      % (lim_idle, next_idle, lim_warm, len(sleeps) + 1, rc_watch, bool(rec_after.get("ended")), rec_after.get("end_reason"),
+         ent_after.get("state"), ent_after.get("priority"), ",".join(ent_after.get("after") or []),
+         ",".join(sorted(ent_after.get("refused_by") or {}))))
+print("EX count=%d win=%s used=%s acct=%s future=%s pick=%s"
+      % (len(ex_lines), ex_lines[0].get("window"), ex_lines[0].get("used"), ex_lines[0].get("account"),
+         ex_lines[0].get("resets_at", 0) > t0, pick_acct))
+print("PICKWHY %s" % pick_why)
+print("ORD idle=%d warm=%s kept=%s" % (ord_idle, ord_warm, ord_kept))
+print("FIN idle=%d passes=%d ended=%s reason=%s ex_win=%s"
+      % (fin_idle, len(fin_sleeps) + 1, bool(rec3_after.get("ended")), rec3_after.get("end_reason"),
+         ex3_lines[0].get("window") if ex3_lines else "-"))
+print("TURN cases=%d" % len(cases))
+print("DEDUP cases=%d" % len(dedup_cases))
+print("DELAY cases=%d" % len(delayed_cases))
+print("EDGE mon=%d fri=%d opus=%s def=%s org1=%s org2=%s brk=%s"
+      % (mon_dt, fri_dt, opus_match, def_wrote, w_org1, w_org2, w_brk))
+PYLIM
+mkdir -p "$T/limstop"
+lim_out=$(python3 "$T/limstop.py" "$B/dispatch-rc" "$QB" "$B/dispatch" "$B/../../lighthouse/bin/account" "$T/queue.git" "$T/limstop" 2>&1)
+check "$(printf '%s\n' "$lim_out" | grep '^CLEARED ')" "CLEARED cases=2" \
+  "a session resuming or reaching a new stop during queue lookup stays alive and its watcher continues"
+check "$(printf '%s\n' "$lim_out" | grep '^LOCK ')" \
+  "LOCK pending=True watched=True orphan=False state=running outbox=0" \
+  "a contended host requeue lock retains the run and its queue entry for a later watcher pass or orphan reap"
+check "$(printf '%s\n' "$lim_out" | grep '^LIM ')" \
+  "LIM idle=0 next_idle=0 warm=False passes=1 rc=0 ended=True reason=requeued from laptop (limit) state=queued prio=high after=claude/laptop/2026-11-14-pred skip=" \
+  "a run ending on the 5-hour limit line is ended and re-queued on pass 1 at its own priority (high, after kept, no host skip)"
+check "$(printf '%s\n' "$lim_out" | grep '^EX ')" \
+  "EX count=1 win=five_hour used=100 acct=aaaa1111 future=True pick=acct-b" \
+  "  …its login's exhaustion.jsonl is written before the re-queue, and account pick skips acct-a for acct-b"
+case "$(printf '%s\n' "$lim_out" | grep '^PICKWHY ')" in *"cooling down until "*"(a window locked)"*) r=ok;; *) r="$lim_out";; esac
+check "$r" ok "  …account pick's reason names acct-a's locked window cooldown"
+check "$(printf '%s\n' "$lim_out" | grep '^ORD ')" \
+  "ORD idle=3600 warm=True kept=True" \
+  "  an ordinary idle run keeps today's 60-minute (3600 s) reap and stays warm on pass 1"
+check "$(printf '%s\n' "$lim_out" | grep '^FIN ')" \
+  "FIN idle=0 passes=1 ended=True reason=idle 0 min, its last turn hit a usage limit ex_win=seven_day" \
+  "  a landing (finish-…) run ending on the weekly limit line is ended on pass 1 with the usage-limit reason, not re-queued as a build"
+check "$(printf '%s\n' "$lim_out" | grep '^TURN ')" "TURN cases=14" \
+  "  only a synthetic or flagged limit on the current main turn counts; quoted and sidechain text never cut a run"
+check "$(printf '%s\n' "$lim_out" | grep '^DEDUP ')" "DEDUP cases=7" \
+  "  reset deduplication matches account's five-minute tolerance, and expired records cannot suppress an active cooldown"
+check "$(printf '%s\n' "$lim_out" | grep '^DELAY ')" "DELAY cases=4" \
+  "  delayed observations keep transcript-anchored daily, midnight and weekly resets, including explicitly expired dates"
+check "$(printf '%s\n' "$lim_out" | grep '^EDGE ')" \
+  "EDGE mon=169200 fri=482400 opus=False def=True org1=True org2=True brk=False" \
+  "  weekday resets parse to next weekday, model-specific limits are ignored, default home ignores CLAUDE_CONFIG_DIR, orgs deduplicate separately, and broken .claude.json skips"
+sed -n '/^requeued_end() {/,/^}/p;/^requeued_hold_claim() {/,/^}/p' "$B/dispatch" > "$T/rqhold.sh"
+check "$(bash -c '. "$1"; state="$2"
+  printf "{\"end_reason\": \"requeued from laptop (limit)\"}" > "$state"
+  requeued_end; a=$?; requeued_hold_claim; b=$?
+  printf "{\"end_reason\": \"requeued from laptop (lid)\"}" > "$state"
+  requeued_end; c=$?; requeued_hold_claim; d=$?
+  echo "$a/$b $c/$d"' _ "$T/rqhold.sh" "$T/rqhold.json")" "0/1 0/0" \
+  "  dispatch's fire path: a (limit) requeue skips queue_ended and yolo_launch (requeued_end=0) but still runs queue_claim (requeued_hold_claim=1)"
+check "$(bash -c '. "$1"; state="$2"
+  printf "{\"end_reason\": \"requeued from laptop (login)\"}" > "$state"
+  requeued_end; a=$?; requeued_hold_claim; b=$?
+  echo "$a/$b"' _ "$T/rqhold.sh" "$T/rqhold.json")" "0/1" \
+  "  …and a (login) requeue (a sign-out) does the same: its slot is free for the next eligible login at once"
 
 
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repo"
+# signout-midrun (S10 of docs/orca-logins-2026-11-19.md): a run whose last turn is a sign-out line
+echo "signout-midrun: dispatch-rc marks the login of a run that ends on a sign-out or time-limit line, ends it and re-queues it once, and account pick draws another login"
+mkdir -p "$T/signout"
+so_out=$(python3 "$B/../tests/signout_stop.py" "$B/dispatch-rc" "$QB" "$B/dispatch" "$B/../../lighthouse/bin/account" "$T/queue.git" "$T/signout" 2>&1)
+check "$(printf '%s\n' "$so_out" | grep '^OUT ')" \
+  "OUT rc=0 ended=True reason=requeued from laptop (login) calls=login again=0 state=queued prio=high marked=True pick=acct-b" \
+  "a run ending on 'Not logged in' marks its login, is ended and re-queued once at its own priority, and a second pass puts nothing"
+case "$(printf '%s\n' "$so_out" | grep '^OUTWHY ')" in *"logged out"*) r=ok;; *) r="$so_out";; esac
+check "$r" ok "  …account pick's reason names the login as logged out"
+check "$(printf '%s\n' "$so_out" | grep '^TIME ')" \
+  "TIME rc=0 ended=True reason=requeued from laptop (login) calls=login state=queued marked=True pick=acct-b" \
+  "a run ending on 'Login reached its time limit' takes the same road"
+check "$(printf '%s\n' "$so_out" | grep '^BYDIR ')" \
+  "BYDIR ended=True reason=requeued from laptop (login) state=queued marked=True" \
+  "  a record with no login label marks the login by its config dir"
+check "$(printf '%s\n' "$so_out" | grep '^NOMARK ')" \
+  "NOMARK ended=True reason=idle 0 min, its login was signed out, its last turn ended on an API error calls=0 state=running marked=False" \
+  "  a login that cannot be marked puts nothing back (the pick would redraw it: no loop) and ends the run with the sign-out said"
+check "$(printf '%s\n' "$so_out" | grep '^TURN ')" "TURN 0,0,1,0,0" \
+  "  only a synthetic or flagged sign-out line on the current turn counts; a model quoting it, or a limit line, is no sign-out"
+check "$(printf '%s\n' "$so_out" | grep '^PINNED ')" \
+  "PINNED ended=True reason=idle 0 min, its login was signed out, its last turn ended on an API error state=running marked=True" \
+  "  a run pinned to its login is marked and ended, never re-put on the same login"
+check "$(printf '%s\n' "$so_out" | grep '^COUNT ')" "COUNT 1" \
+  "  the re-put is counted on its entry (login_requeues; signout-midrun-edges b)"
+check "$(printf '%s\n' "$so_out" | grep '^SPENT ')" \
+  "SPENT ended=True reason=idle 0 min, its login was signed out, its last turn ended on an API error calls=login state=running count=1" \
+  "  an entry put back once on a sign-out is not put back again, whatever the mark: ended, the sign-out said"
+check "$(printf '%s\n' "$so_out" | grep '^SYNTH ')" \
+  "SYNTH ended=True reason=idle 0 min, its login was signed out, its last turn ended on an API error calls=login state=None" \
+  "  a queue run whose entry did not read is not put back (its count unknown): ended, the sign-out said (signout-midrun-edges-2 a)"
+check "$(printf '%s\n' "$so_out" | grep '^VERDICT ')" \
+  "VERDICT cleared | still marked: acct-a | still marked: acct-a | cleared | exit 2 | unread" \
+  "  the probe's log names the record's own login, by label or by its config dir, never another still marked (signout-midrun-edges-2 b)"
+check "$(printf '%s\n' "$so_out" | grep '^CLEARED ')" "CLEARED None:True>False None:True>True" \
+  "  a requeue that finds the stop cleared probes the mark: off on loggedIn, kept otherwise (signout-midrun-edges c)"
+check "$(printf '%s\n' "$so_out" | grep '^REMARK ')" "REMARK none" \
+  "  …and forgets the turn's mark, so a later pass on the same turn marks the login again"
+check "$(printf '%s\n' "$so_out" | grep '^CARRY ')" "CARRY True replaced count=1 tip_login=True,False" \
+  "  a replacing put keeps the sign-out count, and a peer's D8-B requeue reads the sign-out from the commit body"
+
+rm -f "$(cfg_own wharf-runs/queue-repo)"
 # item 11: with no queue home, --wait and --replace are said and ignored
 env -u DISPATCH_LABEL "$B/dispatch" $BR --repo "$T/repo" --on here --headless --wait "x" --replace --dry-run > "$T/out" 2>&1
 has "$T/out" "--wait and --replace ignored — no queue home here (wharf-runs/queue-repo)" "item 11: no queue home: --wait and --replace said and ignored"
@@ -5413,4 +8133,813 @@ has "$T/out" "--wait ignored — no queue home here" "  no queue home, no --on: 
 has "$T/ssh.calls" "ssh buildbox-ssh" "  …and the default host still takes the run"
 unset DISPATCH_HOST
 
+echo "unattended-ask-deny: a subagent tool call that prompts (Bash cp from tool-results/) is denied within seconds in a dispatched run; attended keeps its ask"
+cat > "$T/claude-ask-sub" <<EOF
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+cwd = os.getcwd()
+cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
+tr = os.path.join(cfg, "projects", "-scratch", "a0fc56ac", "tool-results")
+os.makedirs(tr, exist_ok=True)
+pdf = os.path.join(tr, "webfetch-1763315358672-6h7x11.pdf")
+open(pdf, "wb").write(b"%PDF-1.4\n")
+cmd = "cp %s /tmp/paper.pdf" % pdf
+ev = json.dumps({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                 "tool_input": {"command": cmd}, "session_id": "a0fc56ac-0000",
+                 "agent_id": "a2b2e92a", "agent_type": "principal-architect", "cwd": cwd})
+hooks = ["$B/../../wharf/hooks/worktree_allow.py", "$B/../../plumb/hooks/attention.py"]
+ans = []
+for h in hooks:
+    if os.path.isfile(h):
+        r = subprocess.run([sys.executable, h], input=ev, capture_output=True, text=True)
+        if r.stdout.strip():
+            ans.append(json.loads(r.stdout)["hookSpecificOutput"]["decision"])
+with open("$T/sub-ask.json", "w") as f:
+    json.dump({"unattended": os.environ.get("CLAUDE_UNATTENDED"), "regatta_unattended": os.environ.get("REGATTA_UNATTENDED"),
+               "bg_disabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"), "decisions": ans}, f)
+EOF
+chmod +x "$T/claude-ask-sub"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+P_SUB=$(pl); PL_SUB=$(basename "$P_SUB" .plist)
+# DISPATCH_MAX_RUNS=5, as the queue cases above: by here earlier cases' stand-in runs still read busy, and at
+# the default cap of 3 the fired run stopped with "FAILED: 3 other runs are busy" before the stub ran, so
+# sub-ask.json was never written (`got []`; tool-results-red, 2026-11-19). The cap is not this case's subject.
+DISPATCH_CLAUDE="$T/claude-ask-sub" DISPATCH_LOG="$T/sub-ask.log" DISPATCH_LABEL="$PL_SUB" DISPATCH_MAX_RUNS=5 \
+  "$B/dispatch" $BR --repo "$T/repo" --headless > /dev/null 2>&1 \
+  || sed 's/^/         | /' "$T/sub-ask.log" | grep '^ *| FAILED' | head -3
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); decs=d["decisions"]; print(d["unattended"], d["regatta_unattended"], len(decs) >= 1, all(x["behavior"]=="deny" and x["message"]=="refused: unattended run, no one to approve; take another road" for x in decs))' "$T/sub-ask.json")" \
+  "dispatch dispatch True True" \
+  "dispatched run: subagent PermissionRequest on config-dir tool-results/ is refused at once with the unattended reason"
+env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED "$T/claude-ask-sub"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["unattended"], d["decisions"])' "$T/sub-ask.json")" \
+  "None []" "attended session: the same subagent PermissionRequest gets no hook decision, keeping its ask"
+
+fi
+# ---- part 2: ask-resume-road S2: dispatch --resume-entry [--answer JSON] — the answer to the store, then the resume put
+if part_on 2; then
+echo "ask-resume-road S2 (docs/ask-resume-road-2026-11-06.md): dispatch --resume-entry, its exit codes and its two roads"
+# This section runs after another part clears the host override; its queue rows belong to the fixture's laptop.
+export DISPATCH_HOST=laptop
+qreset; echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+RSB=claude/laptop/2026-11-23-rsd
+git -C "$T/repo" branch -q -f $RSB $BR; git -C "$T/repo" push -q -f origin $RSB
+RSK=repo--rsd
+RSA='[{"rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-1 (skipper, 2026-11-23): A — yes", "from": "sk-1"}]'
+# a stand-in queue verb: exits CODE for VERB (QSTUB_VERB, QSTUB_CODE), runs the real tool for every other
+cat > "$T/qstub.py" <<'PY'
+import os, runpy, sys
+if sys.argv[1:2] == [os.environ.get("QSTUB_VERB")]:
+    print("stand-in %s exit %s" % (sys.argv[1], os.environ["QSTUB_CODE"]), file=sys.stderr)
+    sys.exit(int(os.environ["QSTUB_CODE"]))
+real = os.environ["QREAL"]
+sys.argv[0] = real
+runpy.run_path(real, run_name="__main__")
+PY
+# a relayed entry of the branch, as a RELAYED end leaves it (S1), or another shape: rsd ENTRY_JSON_FIELDS
+cat > "$T/rsd.py" <<'PY'
+import importlib.machinery, json, os, sys
+q = importlib.machinery.SourceFileLoader("dq", os.environ["QB"]).load_module()
+repo, branch = str(q.Path(sys.argv[1]).resolve()), sys.argv[2]
+k = q.key_of(repo, branch)
+e = {"id": "rsd-1", "key": k, "repo": q.repo_word(repo), "branch": branch, "topic": q.topic_of(branch), "state": "relayed",
+     "priority": "normal", "queued_at": 1, "running_on": None, "ran_on": "laptop", "relayed_at": q.now(), "session": "",
+     "by": "s-asker", "prefer": "laptop", "host": "", "args": [], "env": {"DISPATCH_SKIPPER": "sk-1"}, "needs": [], "mode": ""}
+e.update(json.loads(sys.argv[3] or "{}") if len(sys.argv) > 3 else {})
+print(q.Fleet(q.home()).do([{"op": "put", "key": k, "entry": e}], "a case's put")[0])
+PY
+rsd() { QB="$QB" python3 "$T/rsd.py" "$T/repo" $RSB "${1:-}" > /dev/null; }   # no brace default: bash 3.2 keeps its backslash
+rsrows() { python3 "$QB" answers get --repo "$T/repo" --branch $RSB --json "${QC[@]}" 2>/dev/null; }
+rsreset() { qreset; "${QGIT[@]}" update-ref -d refs/regatta/answers 2>/dev/null; }
+
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --note x > /dev/null 2> "$T/err"
+check "$?" "7" "--resume-entry with another flag (--note): refused for good, exit 7"
+has "$T/err" "--resume-entry takes BRANCH --repo R and --answer JSON, --on here and --needs alone" "  said"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --answer "$RSA" > /dev/null 2>&1; check "$?" "2" "--answer without --resume-entry: exit 2"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --on here --answer "$RSA" > /dev/null 2>&1
+check "$?" "7" "--answer with --on here (the guarded road writes its own row): refused for good, exit 7"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --on buildbox > /dev/null 2>&1; check "$?" "7" "--on another host: exit 7"
+# the road's map is 0, 7 or 4 alone: no usage 2 from a reader it never needs (S2's review, round 2)
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/no-such-repo" --resume-entry > /dev/null 2>&1; check "$?" "7" "--resume-entry of a repo that is not there: exit 7, never 2"
+RSP=claude/laptop/2026-11-23-rsp
+git clone -q "$T/repo" "$T/rsp-c" && git -C "$T/rsp-c" checkout -q -b $RSP origin/$BR
+mkdir -p "$T/rsp-c/docs/handoff"; printf '# rsp\nTier: principal\nAfter: claude/laptop/2026-11-23-x1\n' > "$T/rsp-c/docs/handoff/2026-11-23-rsp.md"
+git -C "$T/rsp-c" add docs && git -C "$T/rsp-c" commit -qm brief
+git -C "$T/rsp-c" push -q "$(git -C "$T/repo" remote get-url origin)" HEAD:refs/heads/$RSP && git -C "$T/repo" fetch -q origin
+rsreset
+env -u DISPATCH_LABEL "$B/dispatch" $RSP --repo "$T/repo" --resume-entry > /dev/null 2> "$T/err"; rc=$?
+check "$(case "$rc" in (0|4|7) echo ok;; (*) echo "$rc";; esac)" "ok" "--resume-entry of a branch whose brief's Tier: line names no tier: 0, 7 or 4, never 2"
+hasnt "$T/err" "names no principal tier" "  its Tier: line never read on this road"
+
+rsreset; rsd
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer "$RSA" > "$T/out" 2> "$T/err"
+check "$?" "0" "a relayed entry, an answer: exit 0"
+has "$T/out" "resumed — queued (fleet:$RSK)" "  said: resumed, queued"
+check "$(qget $RSK state resumed_from)" "queued rsd-1" "  the entry: a queued copy of the relayed one"
+check "$(rsrows | python3 -c 'import json, sys; print([r["item"] for r in json.load(sys.stdin)])')" "['D1']" "  the answer in the store"
+hasnt "$T/out" "A — yes" "  never in dispatch's own words"
+check "$("${QGIT[@]}" log -p refs/regatta/queue 2>/dev/null | grep -c 'A — yes')" "0" "  nor in any entry the queue's ref holds"
+
+rsreset; rsd
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer '[{"rel": "docs/x.md", "item": "X1", "line": "yes"}]' > /dev/null 2> "$T/err"
+check "$? $(qtree)" "7 queue/$RSK.json" "the add's 7 (a bad row): exit 7, no put made (the relayed entry as it was)"
+check "$(qget $RSK state)" "relayed" "  still relayed"
+for c in 4 1 5; do
+  rsreset; rsd
+  DISPATCH_QUEUE_BIN="$T/qstub.py" QSTUB_VERB=answers QSTUB_CODE=$c QREAL="$QB" env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer "$RSA" > /dev/null 2> "$T/err"
+  check "$? $(qget $RSK state)" "4 relayed" "the add exiting $c: dispatch exits 4, no put made"
+done
+has "$T/err" "the next step waits for a run to end" "  with the cap's waiting words"
+for c in 1 5 3; do
+  rsreset; rsd
+  DISPATCH_QUEUE_BIN="$T/qstub.py" QSTUB_VERB=enqueue QSTUB_CODE=$c QREAL="$QB" env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer "$RSA" > /dev/null 2> "$T/err"
+  check "$? $(qget $RSK state)" "4 relayed" "the queue exiting $c (its refusal, its crash): dispatch exits 4"
+done
+has "$T/err" "the answer is in the store, and a retry reads it kept" "  the add landed and the put refused: said"
+check "$(rsrows | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" "1" "  the row in the store"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer "$RSA" > "$T/out" 2> "$T/err"
+check "$? $(qget $RSK state)" "0 queued" "  the replay (helm's outbox): exit 0, queued…"
+has "$T/err" "the answer is in the store (kept)" "  …the answer kept, one row"
+rsreset; rsd; echo "$T/no-such-home.git" > "$(cfg_own wharf-runs/queue-repo)"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry > /dev/null 2> "$T/err"
+check "$?" "4" "a resume whose put waits in the queue's own outbox (the home down): exit 4, helm's outbox keeps it"
+has "$T/err" "waits in this host's outbox" "  said"
+rm_own "$HA/Library/Caches/run-seed/queue"; echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+
+rsreset; rsd '{"kind": "finish", "state": "queued", "tip": "0000000000000000000000000000000000000000", "finish": {"by": "sweep"}, "needs": ["finish-queue"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry > /dev/null 2> "$T/err"
+check "$? $(qget $RSK kind state)" "4 finish queued" "a resume over a queued finish: exit 4, refused for now, the finish kept"
+
+# an answer from inside a node for an open repo: refused for good by the spawn gate's note rule, nothing stored or queued
+rsreset; rsd
+mkdir -p "$T/rs-node"; git init -q "$T/rs-node"
+printf '{"repos": {"%s": {}, "%s": {}}, "scopes": {"rsnode": {"confidential": true, "repos": ["%s"]}}}\n' "$T/repo" "$T/rs-node" "$T/rs-node" > "$T/rs-reg.json"
+(cd "$T/rs-node" && CLAUDE_REPOS_JSON="$T/rs-reg.json" DISPATCH_ORIGIN="$T/rs-node" env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --answer "$RSA" > /dev/null 2> "$T/err")
+check "$? $(qget $RSK state) $("${QGIT[@]}" rev-parse -q --verify refs/regatta/answers)" "7 relayed " "an answer from inside a node for an open repo: exit 7, nothing stored, nothing queued"
+
+# a guarded resume (--on here) of an entry held on another host for its unpushed work: refused for now
+rsreset; rsd '{"host": "buildbox", "pinned_why": "commits origin lacks", "prefer": ""}'
+git -C "$T/repo" worktree add -q "$T/wt-rsd" $RSB 2>/dev/null
+RSG=$(git -C "$T/wt-rsd" rev-parse --absolute-git-dir); mkdir -p "$RSG/claude"
+printf '{"t": 1, "rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-1 (skipper, 2026-11-23): A", "from": "sk-1"}\n' > "$RSG/claude/pending-answers.jsonl"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --on here > /dev/null 2> "$T/err"
+check "$? $(qget $RSK state host)" "4 relayed buildbox" "a guarded resume of an entry held on another host for unpushed work: exit 4"
+has "$T/err" "held elsewhere" "  said"
+rsreset; rsd
+# DISPATCH_HOST pinned: "here" is this Mac's own name otherwise, and the case failed on any Mac but the laptop (2026-11-25, on a second laptop)
+# the host pinned: a whole run (no TEST_DISPATCH_PART) passes an earlier part's `unset DISPATCH_HOST` first, and
+# "here" would read the real host's name (a Linux node's whole lane, the token-login build's round 4)
+env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --on here > /dev/null 2> "$T/err"
+check "$? $(qget $RSK state host)" "0 queued laptop" "a guarded resume (its row in the worktree here): queued, pinned here"
+rsreset; rsd '{"host": "buildbox", "pin_kind": "typed", "prefer": ""}'
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --on here > /dev/null 2> "$T/err"
+check "$? $(qget $RSK state host)" "7 relayed buildbox" "the queue's refusal for good (a guarded resume of an entry typed-pinned to another host): dispatch exits 7"
+rm -f "$RSG/claude/pending-answers.jsonl"
+
+# the absent case: this host's record rebuilt, the reply line's --needs merged into field and args
+rsreset; mkdir -p "$HA/Library/Logs/claude-weekly/run-seed-runs"
+printf '{"session": "s-rsd", "branch": "%s", "repo": "%s", "topic": "rsd", "started": 1, "brief": "docs/handoff/x.md", "task_mode": "default", "prio": "normal"}\n' \
+  $RSB "$T/repo" > "$HA/Library/Logs/claude-weekly/run-seed-runs/s-rsd.json"
+printf 'buildbox: macos\n' > "$(cfg_own wharf-runs/features)"
+env -u DISPATCH_LABEL "$B/dispatch" $RSB --repo "$T/repo" --resume-entry --needs macos > /dev/null 2> "$T/err"
+check "$? $(qget $RSK needs args)" "0 ['macos'] ['--needs', 'macos', '--resumed']" "the record's fallback given --needs macos: needs [macos] in field and args"
+rm -f "$(cfg_own wharf-runs/features)" "$HA/Library/Logs/claude-weekly/run-seed-runs/s-rsd.json"
+
+# with no queue home: --answer refused for now, nothing stored, no worktree made, no job loaded; alone, the one-shot
+rsreset; rm -f "$(cfg_own wharf-runs/queue-repo)"; : > "$T/calls"
+RSN=claude/laptop/2026-11-23-rsn; git -C "$T/repo" branch -q -f $RSN $BR; git -C "$T/repo" push -q -f origin $RSN
+env -u DISPATCH_LABEL "$B/dispatch" $RSN --repo "$T/repo" --resume-entry --answer "$RSA" > /dev/null 2> "$T/err"
+check "$?" "4" "no queue home here, an answer, helm's ask not there to write it: exit 4"
+has "$T/err" "the next step waits for a run to end" "  with the cap's waiting words"
+check "$(git -C "$T/repo" worktree list | grep -c rsn) $(grep -c bootstrap "$T/calls")" "1 0" "  the run's worktree made (left for the next try, S7), no job loaded"
+git -C "$T/repo" worktree remove --force "$T/repo/.claude/worktrees/rsn" 2>/dev/null
+env -u DISPATCH_LABEL "$B/dispatch" $RSN --repo "$T/repo" --resume-entry > "$T/out" 2>&1
+check "$?" "0" "no queue home here, --resume-entry alone: exit 0…"
+has "$T/out" "no queue home here — the one-shot run, a plain entry" "  …the one-shot run, said (no record here: a plain run)"
+has "$T/calls" "bootstrap gui/" "  …a launchd job loaded"
+"$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
+# a record of the branch here, its mode, skipper and ship, and a guarded put (--on here): the one-shot carries them,
+# while the record's model has no reason and must be chosen again from the brief,
+# stays here whatever the default host, and keeps the caller's own chain depth, never the record's
+RSR="$HA/Library/Logs/claude-weekly/run-seed-runs"; mkdir -p "$RSR"; 
+printf '{"session": "s-rsn", "branch": "%s", "repo": "%s", "topic": "rsn", "started": 1, "brief": "docs/handoff/x.md", "task_mode": "ask", "prio": "normal", "model": "claude-sonnet-5-5", "effort": "high", "manager": "sk-9", "plan": "ship-9", "depth": 4}\n' \
+  $RSN "$T/repo" > "$RSR/s-rsn.json"
+git -C "$T/repo" worktree add -q "$T/wt-rsn" $RSN 2>/dev/null
+RSNG=$(git -C "$T/wt-rsn" rev-parse --absolute-git-dir); mkdir -p "$RSNG/claude"
+printf '{"t": 1, "rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-9 (skipper, 2026-11-23): A", "from": "sk-9"}\n' > "$RSNG/claude/pending-answers.jsonl"
+: > "$T/calls"
+env -u DISPATCH_LABEL DISPATCH_DEFAULT_ON=auto "$B/dispatch" $RSN --repo "$T/repo" --resume-entry --on here > "$T/out" 2>&1
+check "$?" "0" "no queue home, a record here, a guarded --resume-entry: exit 0"
+has "$T/out" "rebuilt from this host's newest run record" "  the one-shot rebuilt from the record, said"
+RSP=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rsn.*.plist 2>/dev/null | head -1)
+check "$(python3 -c 'import plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb")); a, e = d["ProgramArguments"], d.get("EnvironmentVariables") or {}
+print("--model" not in a, e.get("DISPATCH_SKIPPER"), e.get("DISPATCH_SHIP"), e.get("DISPATCH_MODE") or ("ask" if "ask" in a else ""), e.get("DISPATCH_DEPTH") != "4")' "$RSP" 2>&1)" \
+  "True sk-9 ship-9 ask True" "  its plist: no unreasoned model pin; the record's skipper, ship and mode ask; never the record's chain depth"
+hasnt "$T/calls" "ssh" "  scheduled here, whatever the default host's pick"
+"$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
+rm -f "$RSR/s-rsn.json" "$RSNG/claude/pending-answers.jsonl"; git -C "$T/repo" worktree remove --force "$T/wt-rsn" 2>/dev/null
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+git -C "$T/repo" worktree remove --force "$T/wt-rsd" 2>/dev/null
+rsreset
+fi
+# ---- part 2: ask-resume-road S7: the fire path reads the answer store; the no-home road whole; --resumed known
+if part_on 2; then
+echo "ask-resume-road S7 (docs/ask-resume-road-2026-11-06.md): the fire path reads the store, the no-home road, --resumed"
+HASK="$(cd "$B/../../helm/bin" && pwd)/ask"   # helm's real ask: these cases run the store's road end to end
+# a branch whose doc holds an open D1, its brief beside it, on origin
+S7B=claude/laptop/2026-11-24-rs7
+git -C "$T/repo" worktree add -q "$T/s7-seed" -b $S7B main 2>/dev/null
+mkdir -p "$T/s7-seed/docs/handoff"
+printf '# rs7\n' > "$T/s7-seed/docs/handoff/2026-11-24-rs7.md"
+cat > "$T/s7-seed/docs/x.md" <<'EOF'
+# Resume test (design, 2026-11-24)
+
+- **D1 — which road**
+  - A — road one
+  - B — road two
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+EOF
+git -C "$T/s7-seed" add docs; git -C "$T/s7-seed" commit -qm "seed: rs7"
+git -C "$T/repo" send-pack -q "$T/origin.git" "refs/heads/$S7B:refs/heads/$S7B" > /dev/null 2>&1
+git -C "$T/repo" worktree remove --force "$T/s7-seed"; git -C "$T/repo" branch -q -D $S7B; git -C "$T/repo" fetch -q origin
+S7SEED=$(git --git-dir="$T/origin.git" rev-parse "refs/heads/$S7B")   # each case starts from it: a case's run publishes its answer
+S7K=repo--rs7; S7WT="$T/repo/.claude/worktrees/rs7"
+S7A='[{"rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-1 (skipper, 2026-11-24): A", "from": "sk-1"}]'   # a bare letter: a pick'
+# claude as a stand-in that records the worktree's pending rows at its start, then (S7_APPLY) runs the run's own
+# `ask apply` and publishes the branch, as a real run's checkpoint does
+cat > "$T/claude-s7" <<EOF
+#!/bin/sh
+echo "claude \$*" >> "$T/claude.calls"
+gd=\$(git rev-parse --absolute-git-dir)
+printf 'start %s\n' "\$(cat "\$gd/claude/pending-answers.jsonl" 2>/dev/null | python3 -c 'import json, sys; print(" ".join(json.loads(l)["item"] + ("/u" if json.loads(l).get("unattended") else "") for l in sys.stdin))')" >> "$T/s7.order"
+if [ -n "\${S7_APPLY:-}" ]; then
+  "$HASK" apply >> "$T/s7.order" 2>&1
+  git send-pack -q "$T/origin.git" "HEAD:refs/heads/\$(git rev-parse --abbrev-ref HEAD)" > /dev/null 2>&1
+fi
+echo ok
+EOF
+chmod +x "$T/claude-s7"
+s7rows() { python3 "$QB" answers get --repo "$T/repo" --branch $S7B --json "${QC[@]}" 2>/dev/null | python3 -c 'import json, sys
+print(" ".join(r["item"] + ("@" + r["taken"]["entry"] if r.get("taken") else "") for r in json.load(sys.stdin)))'; }
+s7reset() { rsreset; rm -f "$T/s7.order"; git -C "$T/repo" worktree remove --force "$S7WT" 2>/dev/null; git -C "$T/repo" branch -q -D $S7B 2>/dev/null
+  git --git-dir="$T/origin.git" update-ref "refs/heads/$S7B" "$S7SEED"; git -C "$T/repo" fetch -q origin 2>/dev/null; true; }
+s7relayed() { QB="$QB" python3 "$T/rsd.py" "$T/repo" $S7B "${1:-}" > /dev/null; }
+s7fire() {   # the entry's claim, then its job run as launchd would, through helm's real ask and the real store
+  DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+  QP=$(qplists "$HA" | head -1); [ -n "$QP" ] || { echo "no claimed job"; return 1; }
+  QLOG=$(qenv "$QP" DISPATCH_LOG)
+  DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP"
+}
+
+# G4's open road: a relayed entry resumed with an answer; its fire writes the row before claude starts, the run applies it,
+# and the run's end drops it from the store once origin answers it
+s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > "$T/out" 2>&1
+check "$? $(qget $S7K state) $(s7rows)" "0 queued D1" "S7: a relayed entry resumed with an answer: queued, the row in the store"
+check "$(qget $S7K args)" "['--headless', '--resumed']" "  the copy carries --resumed, which every host now knows"
+S7ID=$(qget $S7K id)
+: > "$T/claude.calls"
+S7_APPLY=1 s7fire
+check "$(head -1 "$T/s7.order")" "start D1" "  its fire: the row is the worktree's pending row before claude starts (call 2)"
+has "$QLOG" "the answer store: wrote D1 docs/x.md" "  said in the run's log"
+has "$T/claude.calls" "Your skipper answered D1 of docs/x.md after the run that relayed it ended; \`$HASK apply\` writes it." "  one prompt line for the row…"
+hasnt "$T/claude.calls" "(skipper, 2026-11-24): A" "  …never its text"
+has "$T/s7.order" "applied docs/x.md D1: Relayed from sk-1 (skipper, 2026-11-24): A" "  the run's own ask apply writes and commits it"
+check "$(s7rows) $(qtree)" " " "  at the run's end (call 3) origin answers it: the store's row dropped, and the entry gone with the run"
+hasnt "$QLOG" "never applied" "  no notice: it was applied"
+check "$(grep -c 'the answer store did not read' "$QLOG")" "0" "  the store read at every call"
+
+# a FAILED fire before call 2, then a person's dispatch: the row waits in the store and the next fire writes it
+s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+mkdir -p "$(dirname "$S7WT")"; : > "$S7WT"   # a file where the worktree goes: the fire's worktree add fails (a host failure)
+s7fire > /dev/null 2>&1
+rm -f "$S7WT"
+check "$(s7rows)" "D1" "a fire that failed before call 2: the row stays in the store, untaken"
+rsreset_keep_answers() { "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null; rm -rf "$HA/Library/Caches/run-seed/queue" "$HA/Library/Caches/run-seed/queue-local"; rm -f $(qplists "$HA"); }
+rsreset_keep_answers
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $S7B --repo "$T/repo" --on here --headless > /dev/null 2>&1
+QP=$(qplists "$HA" | head -1); rm -f "$T/s7.order"
+DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP"
+check "$(head -1 "$T/s7.order")" "start D1" "  a person's plain dispatch after it: its fire writes the row before claude starts"
+check "$(s7rows | sed 's/@.*//')" "D1" "  never applied by that run (the stand-in ran no ask apply): the row kept for the next fire"
+
+# a refusal after call 2 (memory, as the run cap's): the row stays in the store, and the next fire writes it again
+s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1; QP=$(qplists "$HA" | head -1)
+HEADROOM_SAMPLE="3 15 200" DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP" > /dev/null 2>&1
+check "$(qget $S7K state) $(s7rows | sed 's/@.*//') $([ -f "$T/s7.order" ] && echo started || echo none)" "queued D1 none" \
+  "a refusal after call 2 (no memory room): the entry handed back, the row still in the store, no claude"
+check "$(sed -n 's/.*"item": "\(D[0-9]*\)".*/\1/p' "$(git -C "$S7WT" rev-parse --absolute-git-dir)/claude/pending-answers.jsonl" 2>/dev/null)" "D1" "  the row written here before the refusal"
+S7_APPLY=1 s7fire
+check "$(head -1 "$T/s7.order") $(s7rows)" "start D1 " "  the next fire writes it once (deduped) and the run applies it"
+
+# three relay and answer rounds: the store holds one row each time and none after the last end
+s7reset
+for n in 1 2 3; do
+  s7relayed '{"args": ["--headless"], "env": {}}'
+  printf '%s\n' "" "- **D$((n + 1)) — round $n**" "  - A — yes" "  - B — no" "" "  Reversible: yes" "" "  ➤ Recommended: A" "" "  ➤ Answer:" "" > "$T/s7-item"
+  if [ "$n" -gt 1 ]; then
+    git -C "$S7WT" pull -q --ff-only origin $S7B 2>/dev/null; cat "$T/s7-item" >> "$S7WT/docs/x.md"
+    git -C "$S7WT" commit -qam "D$((n + 1))"; git -C "$S7WT" send-pack -q "$T/origin.git" "HEAD:refs/heads/$S7B" > /dev/null 2>&1
+  fi
+  item=D1; [ "$n" -gt 1 ] && item="D$((n + 1))"
+  env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry \
+    --answer "[{\"rel\": \"docs/x.md\", \"item\": \"$item\", \"line\": \"Relayed from sk-1 (skipper, 2026-11-24): B\", \"from\": \"sk-1\"}]" > /dev/null 2>&1
+  r_before=$(s7rows); rm -f "$T/s7.order"
+  S7_APPLY=1 s7fire > "$T/s7.fire" 2>&1
+  check "$r_before|$(s7rows)" "$item|" "three rounds: round $n's put holds one row ($item), none after its run's end"
+  [ "$r_before|$(s7rows)" = "$item|" ] || { sed 's/^/       f /' "$T/s7.fire"; tail -12 "$QLOG" 2>/dev/null | sed 's/^/       | /'; sed 's/^/       o /' "$T/s7.order" 2>/dev/null; }
+done
+
+# an unreadable store: a --resumed entry handed back for now, a plain fire starts and says so
+cat > "$T/ask-unread" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/ask-unread.calls"
+case "\$1" in stored) echo 0; exit 4;; esac
+exit 0
+EOF
+chmod +x "$T/ask-unread"
+s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1; QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); : > "$T/claude.calls"
+DISPATCH_MAX_RUNS=5 DISPATCH_ASK="$T/ask-unread" qfire "$QP" > /dev/null 2>&1
+check "$(qget $S7K state) $(grep -c '^claude' "$T/claude.calls")" "queued 0" "an unreadable store: a --resumed entry handed back, no claude"
+has "$QLOG" "queued again: a resumed entry's answers wait in the store, and the store did not read (ask stored exit 4)" "  with the cap's waiting words"
+s7reset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $S7B --repo "$T/repo" --on here --headless > /dev/null 2>&1
+QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); : > "$T/claude.calls"
+DISPATCH_MAX_RUNS=5 DISPATCH_ASK="$T/ask-unread" qfire "$QP" > /dev/null 2>&1
+check "$(grep -c '^claude' "$T/claude.calls")" "1" "  a plain fire with the store unread: it starts"
+has "$QLOG" "the answer store did not read (ask stored exit 4): this fire goes on" "  and says so"
+
+# no helm on the host: a plain fire starts and says so; a --resumed entry is handed back
+s7reset
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $S7B --repo "$T/repo" --on here --headless > /dev/null 2>&1
+QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); : > "$T/claude.calls"
+DISPATCH_MAX_RUNS=5 DISPATCH_HELM= qfire "$QP" > /dev/null 2>&1
+check "$(grep -c '^claude' "$T/claude.calls") $(grep -c 'no helm here (its ask): the answer store is not read at this fire' "$QLOG")" "1 1" "no helm here: a plain fire starts, said once"
+s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1; QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); : > "$T/claude.calls"
+DISPATCH_MAX_RUNS=5 DISPATCH_HELM= qfire "$QP" > /dev/null 2>&1
+check "$(qget $S7K state) $(grep -c '^claude' "$T/claude.calls")" "queued 0" "  a --resumed entry there: handed back, no claude"
+has "$QLOG" "helm (its ask) is not installed" "  saying why"
+
+# --resumed: the queue's flag, past dispatch's parser on a claimed job alone
+env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resumed > /dev/null 2> "$T/err"
+check "$?" "2" "--resumed typed with no --from-queue: refused (exit 2)"
+has "$T/err" "--resumed is the queue's flag on a resumed entry, given with --from-queue alone" "  said"
+# an older host's claimable (FLAGS without --resumed, as on main before S7) skips a resumed entry; this one claims it
+check "$(QB="$QB" python3 -c 'import importlib.machinery, os
+q = importlib.machinery.SourceFileLoader("dq_s7", os.environ["QB"]).load_module()
+e = {"args": ["--headless", "--resumed"], "needs": ["feat-x"]}
+now = q.bad_args(e)
+q.FLAGS.pop("--resumed")
+print(now, "|", q.bad_args(e))' 2>&1)" "None | flag '--resumed' is not one a queued run may carry" \
+  "a resumed entry with --needs: this host's queue reads its args; an older host's (no --resumed in FLAGS) refuses it"
+
+# call 2 is outside the start lock: the store's read (a fetch) never holds another topic's start
+check "$(sed -n '/^  if ! spawn_judge "\$wt" HEAD; then spawn_back; fi$/,/^  take_lock back || exit 1$/p' "$B/dispatch" | grep -c '^  \[ "\$dry" = 1 \] || stored_write$')" "1" \
+  "call 2 sits after the second spawn_judge and before take_lock (outside the start lock)"
+check "$(grep -c '\[ -n "\$qback" \] || stored_end' "$B/dispatch") $(grep -c 'run_headless; queue_ended; stored_end;' "$B/dispatch")" "1 1" \
+  "call 3 after queue_ended on the rc road (under qback) and on the headless road"
+
+# the no-home road, whole: the worktree made, the row written by ask pend before the job is loaded
+cat > "$T/ask-pend" <<EOF
+#!/bin/sh
+echo "ask \$1" >> "$T/calls"
+case "\$1" in pend) [ -n "\${PEND_RC:-}" ] && exit "\$PEND_RC"; exec "$HASK" "\$@";; esac
+exec "$HASK" "\$@"
+EOF
+chmod +x "$T/ask-pend"
+s7reset; rm -f "$(cfg_own wharf-runs/queue-repo)"; : > "$T/calls"
+git -C "$T/repo" fetch -q origin
+env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > "$T/out" 2>&1
+check "$?" "0" "no queue home, --resume-entry --answer: exit 0"
+check "$(grep -n 'ask pend\|bootstrap' "$T/calls" | cut -d: -f2 | cut -c1-9 | tr '\n' ',')" "ask pend,bootstrap,"  "  ask pend wrote the row before the job was loaded"
+check "$(sed -n 's/.*"item": "\(D[0-9]*\)".*/\1/p' "$(git -C "$S7WT" rev-parse --absolute-git-dir)/claude/pending-answers.jsonl" 2>/dev/null)" "D1" "  the row in the worktree it made"
+S7P=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rs7.*.plist 2>/dev/null | head -1)
+rm -f "$T/s7.order"
+DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" S7_APPLY=1 qfire "$S7P" > /dev/null 2>&1
+has "$T/s7.order" "applied docs/x.md D1:" "  the fired one-shot's ask apply commits it"
+"$B/dispatch" $S7B --repo "$T/repo" --cancel > /dev/null 2>&1
+# the default host's pick (auto) never sends the one-shot to a peer: its row waits in this host's worktree (round 2)
+s7reset; : > "$T/calls"; : > "$T/ssh.calls"
+env -u DISPATCH_LABEL DISPATCH_DEFAULT_ON=auto DISPATCH_ASK="$T/ask-pend" "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > "$T/out" 2>&1
+check "$? $(grep -c bootstrap "$T/calls") $(grep -c . "$T/ssh.calls")" "0 1 0" "  under the default host's pick (auto): the one-shot loaded here, where its row waits, never a peer's"
+"$B/dispatch" $S7B --repo "$T/repo" --cancel > /dev/null 2>&1
+for c in 7 4; do
+  s7reset; : > "$T/calls"
+  env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" PEND_RC=$c "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2> "$T/err"
+  check "$? $(grep -c bootstrap "$T/calls")" "$c 0" "  a stub ask pend exiting $c: dispatch exits $c, no job loaded"
+done
+has "$T/err" "the next step waits for a run to end" "  the 4 with the cap's waiting words"
+for v in DISPATCH_ASK DISPATCH_HELM; do
+  s7reset; : > "$T/calls"
+  env -u DISPATCH_LABEL "$v=" "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+  check "$? $(grep -c bootstrap "$T/calls")" "4 0" "  no \$p_${v#DISPATCH_} there (${v} empty): exit 4, no job loaded"
+done
+s7reset; : > "$T/calls"; mkdir -p "$(dirname "$S7WT")"; : > "$S7WT"
+env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+check "$? $(grep -c 'ask pend' "$T/calls") $(grep -c bootstrap "$T/calls")" "4 0 0" "  a worktree that cannot be made: exit 4, pend never run, no job loaded"
+rm -f "$S7WT"
+# a live run of the branch here: its worktree is never fast-forwarded at the put
+s7reset; git -C "$T/repo" fetch -q origin
+git -C "$T/repo" worktree add -q "$S7WT" -b $S7B "origin/$S7B~1" 2>/dev/null
+S7H=$(git -C "$S7WT" rev-parse HEAD); : > "$T/calls"
+env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+check "$? $(git -C "$S7WT" rev-parse HEAD) $(grep -c bootstrap "$T/calls")" "0 $S7H 1" "  a worktree already here (a live run's): not fast-forwarded, the row written, the job loaded behind it"
+"$B/dispatch" $S7B --repo "$T/repo" --cancel > /dev/null 2>&1
+# no clone and no record of the branch: refused for good before any worktree
+s7reset; : > "$T/calls"
+env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" "$B/dispatch" claude/laptop/2026-11-24-nowhere --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+check "$? $(ls "$T/repo/.claude/worktrees" 2>/dev/null | grep -c nowhere) $(grep -c 'ask pend' "$T/calls")" "7 0 0" "  no clone and no record of the branch: exit 7, no worktree made, pend never run"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+s7reset
+AFD="$T/afstate"; mkdir -p "$AFD"
+rm -f "$AFD/landings" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)"
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state needs) $(qplists "$HA" | wc -l | tr -d ' ')" "0 queued ['landings'] 0" \
+  "issue loop S10: --needs landings with no switch on queues instead of refusing, and loads nothing"
+has "$T/out" "the landing switch is off here (bin/autofinish arm --landings)" "  and says why it stays queued"
+echo '{"by": "t", "ts": "2026-11-01T17:00:00"}' > "$AFD/landings"
+AUTOFINISH_STATE_DIR="$AFD" DISPATCH_HOST=laptop DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--demo state)" "claimed" "  once the landing switch turns on, a claim takes it"
+s7reset
+printf 'codex\n' > "$(cfg_own wharf-runs/only)"; echo "laptop:codex" > "$(cfg_own wharf-runs/features)"
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state) $(qplists "$HA" | wc -l | tr -d ' ')" "0 queued 0" \
+  "  an only builder host keeps non-vendor --needs landings queued even with a stale switch file"
+has "$T/out" "this host takes only entries that need codex" "  naming the only restriction"
+s7reset
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs codex,landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state)" "0 claimed" "  a vendor build (--needs codex,landings) bypasses landings on the builder host"
+s7reset
+rm -f "$AFD/landings" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)"
+fi
+# ---- part 4: queue-no-eat S4 (docs/queue-no-eat-2026-11-16.md): fire-path settle classes, handover-before-ended, --start --queued
+if part_on 4; then
+echo "queue-no-eat S4: fire-path settle classes, handover-before-ended, dropped env vars, next recorded, and --start --queued"
+S4B=claude/laptop/2026-11-30-s4q
+S4PRIN=claude/laptop/2026-11-30-s4prin
+S4NOB=claude/laptop/2026-10-02-nobrief
+S4WT="$T/repo/.claude/worktrees/s4q"
+S4PRINWT="$T/repo/.claude/worktrees/s4prin"
+S4HEAD=$(git -C "$T/repo" show-ref --verify --quiet "refs/heads/$S4B" && git -C "$T/repo" rev-parse "refs/heads/$S4B" || :)
+if [ -z "$S4HEAD" ]; then
+  git -C "$T/repo" worktree add -q -b "$S4B" "$T/s4mk" main
+  mkdir -p "$T/s4mk/docs/handoff"
+  printf 'Build S4 queue-no-eat task.\n' > "$T/s4mk/docs/handoff/2026-11-30-s4q.md"
+  git -C "$T/s4mk" add docs/handoff/2026-11-30-s4q.md
+  git -C "$T/s4mk" -c user.email=t@t -c user.name=t commit -qm "seed s4q"
+  git -C "$T/repo" worktree remove --force "$T/s4mk"
+  S4HEAD=$(git -C "$T/repo" rev-parse "refs/heads/$S4B")
+fi
+git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "main:refs/heads/main" >/dev/null 2>&1 || git --git-dir="$T/origin.git" update-ref refs/heads/main "$(git -C "$T/repo" rev-parse main)"
+git -C "$T/repo" fetch -q origin main >/dev/null 2>&1 || :
+if ! git -C "$T/repo" show-ref --verify --quiet "refs/heads/$S4PRIN"; then
+  git -C "$T/repo" worktree add -q -b "$S4PRIN" "$T/s4mkp" main
+  mkdir -p "$T/s4mkp/docs/handoff"
+  printf 'Build principal S4 task.\nTier: principal-worker\n' > "$T/s4mkp/docs/handoff/2026-11-30-s4prin.md"
+  git -C "$T/s4mkp" add docs/handoff/2026-11-30-s4prin.md
+  git -C "$T/s4mkp" -c user.email=t@t -c user.name=t commit -qm "seed s4prin"
+  git -C "$T/repo" worktree remove --force "$T/s4mkp"
+fi
+git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4PRIN:refs/heads/$S4PRIN" >/dev/null 2>&1
+
+brow_s4() {
+  printf '{"host": "%s", "protocol": 3, "at": %s, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": 0, "cap": 3}, "runs": []%s}\n' \
+    "$1" "$(date +%s)" "${2:+, \"features\": [\"$2\"]}" > "$T/s4brow.json"
+  DISPATCH_HOST=$1 python3 "$QB" hosts put --file "$T/s4brow.json" --refresh > /dev/null 2>&1
+}
+s4get() {
+  "${QGIT[@]}" show "refs/regatta/queue:queue/$1.json" 2>/dev/null | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+out = []
+for k in sys.argv[1:]:
+    v = d
+    for p in k.split("."):
+        if isinstance(v, dict):
+            v = v.get(p)
+        elif isinstance(v, list):
+            try:
+                v = v[int(p)]
+            except (ValueError, IndexError):
+                v = None
+        else:
+            v = None
+    out.append("-" if v is None else json.dumps(v) if isinstance(v, (dict, list)) else str(v))
+print(" ".join(out))' "${@:2}"
+}
+s4reset() {
+  qreset
+  "${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null || :
+  rm_own "$HA/Library/Caches/run-seed/queue" "$HA/Library/Caches/run-seed/queue-local"
+  rm -f "$HA/Library/Logs/claude-weekly/queue.jsonl" "$T/s4.env" "$T/s4.calls" "$T/s4.af" "$T/s4.out"
+  rm_own "$RUNS"/00000000-00009*.json "$RUNS"/*-repo.s4q.*.json 2>/dev/null || :
+  if [ -d "$S4WT" ]; then
+    local gd
+    gd=$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null) && rm -f "$gd/claude/build-review.json" "$gd/claude/handover.json"
+    git -C "$T/repo" worktree remove --force "$S4WT" 2>/dev/null || :
+  fi
+  if [ -d "$S4PRINWT" ]; then
+    git -C "$T/repo" worktree remove --force "$S4PRINWT" 2>/dev/null || :
+  fi
+  git -C "$T/repo" update-ref "refs/heads/$S4B" "$S4HEAD" 2>/dev/null || :
+  git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "main:refs/heads/main" >/dev/null 2>&1 || git --git-dir="$T/origin.git" update-ref refs/heads/main "$(git -C "$T/repo" rev-parse main)"
+git -C "$T/repo" fetch -q origin main >/dev/null 2>&1 || :
+  brow_s4 laptop
+}
+
+cat > "$T/s4claude" <<'SH'
+#!/usr/bin/env bash
+env > "$S4_ENV_FILE"
+echo "claude $*" >> "$S4_CALLS_FILE"
+sid=""; prev=""
+for a in "$@"; do
+  [ "$prev" = --session-id ] && sid="$a"
+  prev="$a"
+done
+for cdir in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; do
+  mkdir -p "$cdir/projects/t"
+  if [ -z "${S4NOREPLY:-}" ]; then
+    python3 -c 'import json, sys; print(json.dumps({"type": "assistant", "isApiErrorMessage": sys.argv[2] == "1", "message": {"content": [{"type": "text", "text": sys.argv[1]}]}}, separators=(",", ":")))' \
+      "${S4REPLY:-Built.}" "${S4APIERROR:-0}" > "$cdir/projects/t/$sid.jsonl"
+  fi
+done
+if [ "${S4OPEN:-0}" = 1 ]; then
+  printf '# Plan\n\n## Action plan\n\n- **S1 — Finish work** · session · status: not started\n' > docs/s4-plan.md
+  printf '\nSteps: S1 of docs/s4-plan.md\n' >> docs/handoff/2026-11-30-s4q.md
+  git add docs
+fi
+if [ "${S4COMMIT:-0}" = 1 ]; then
+  echo "built $sid" > s4-work.txt
+  git add s4-work.txt
+  git -c user.email=t@t -c user.name=t commit -qm "s4 work" >/dev/null
+  if [ "${S4PUSH:-1}" = 1 ]; then
+    br=$(git branch --show-current)
+    git send-pack "$S4_ORIGIN" "HEAD:refs/heads/$br" >/dev/null 2>&1
+  fi
+fi
+if [ "${S4DIRTY:-0}" = 1 ]; then
+  echo "unfinished work" > s4-dirty.txt
+fi
+if [ "${S4CAPREV:-0}" = 1 ]; then
+  gd=$(git rev-parse --absolute-git-dir)
+  mkdir -p "$gd/claude"
+  br=$(git branch --show-current)
+  python3 -c 'import json, sys; json.dump({"session": sys.argv[1], "branch": sys.argv[2], "ended": 100, "outcome": "cap", "why": "2 rounds at cap", "rounds": [{"round": 5}]}, open(sys.argv[3], "w"))' \
+    "$sid" "$br" "$gd/claude/build-review.json"
+fi
+if [ -n "${S4AFTER:-}" ]; then
+  S4SID="$sid" sh -c "$S4AFTER"
+fi
+[ -z "${S4SLEEP:-}" ] || exec sleep "$S4SLEEP"
+exit "${S4EXIT:-0}"
+SH
+chmod +x "$T/s4claude"
+cat > "$T/s4afrun" <<'SH'
+#!/usr/bin/env bash
+echo "afrun $*" >> "$S4_AF_FILE"
+exit 0
+SH
+chmod +x "$T/s4afrun"
+mkdir -p "$T/s4afstate"
+echo '{"by": "t", "ts": 1}' > "$T/s4afstate/armed"
+_s4_afdir_set="${AUTOFINISH_STATE_DIR+1}" _s4_afdir="${AUTOFINISH_STATE_DIR:-}"
+export AUTOFINISH_STATE_DIR="$T/s4afstate"
+export S4_ENV_FILE="$T/s4.env" S4_CALLS_FILE="$T/s4.calls" S4_AF_FILE="$T/s4.af" S4_ORIGIN="$T/origin.git"
+
+# 1. arm (no-login)
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code step)" "queued arm no-login 1" "S4 fromq: no-login settles as class arm without spending step"
+check "$(s4get repo--s4q refused_by.laptop | grep -c '^[0-9][0-9]*$')" "1" "  and marks laptop in refused_by"
+
+# 2. host (invalid worktree), wait (headroom and login limits)
+s4reset
+mkdir -p "$S4WT"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host worktree" "S4 fromq: an invalid worktree settles host"
+rm_own "$S4WT"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a HEADROOM_SAMPLE="3 15 200"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code step)" "queued wait headroom 1" "S4 fromq: headroom settles wait without spending the budget"
+check "$(s4get repo--s4q refused_by.laptop | grep -c '^[0-9][0-9]*$')" "1" "  skipping only this host (S4's landing review: no fleet-wide backoff)"
+check "$(s4get repo--s4q not_before | grep -c '^[0-9][0-9]*$')" "0" "  and leaving every other host free to claim at once"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=short; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued wait account-limits" "S4 pre-start login limits: wait for a reset, never an arm failure"
+
+# 3. job (no-brief and refused-for-good on principal vendor)
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4NOB" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--nobrief state park.cls park.code)" "parked job no-brief" "S4 fromq: no-brief settles as class job"
+
+s4reset
+brow_s4 laptop codex
+printf 'laptop:codex\n' > "$(cfg_own wharf-runs/features)"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4PRIN" --needs codex --arg=--harness --arg=codex --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+rm -f "$(cfg_own wharf-runs/features)"
+check "$(s4get repo--s4prin state park.cls park.code)" "parked job refused-for-good" "S4 fromq: refused-for-good settles as class job"
+
+# 4. wait (after() live previous run timeout via DISPATCH_PREV_WAIT)
+s4reset
+sleep 60 & S4P=$!
+printf '{"mode":"headless","repo":"%s","topic":"s4q","branch":"%s","pid":%s,"proc_start":"%s","session":"s-s4w","started":%s}' \
+  "$T/repo" "$S4B" "$S4P" "$(pst $S4P)" "$(date +%s)" > "$RUNS/00000000-000091-repo.s4q.json"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_PREV_WAIT=0.2; qfire "$QP") > /dev/null 2>&1
+kill "$S4P" 2>/dev/null; wait "$S4P" 2>/dev/null || :
+rm -f "$RUNS/00000000-000091-repo.s4q.json"
+check "$(s4get repo--s4q state)" "queued" "S4 fromq: live prev-run after() wait settles as wait (re-queued, not parked)"
+check "$(s4get repo--s4q not_before | grep -c '^[0-9][0-9]*$')" "1" "  carrying a wait backoff (not_before)"
+
+# 5. owner asks, lifetime retries (DISPATCH_MAX_H), and review cap parks
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY=$'Built.\nSAM, THIS SESSION IS WAITING FOR YOU — tests failed'; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code park.wake)" "parked person ask answer" "S4 fromq: WAITING parks as an ask that an answer wakes"
+check "$(grep -c '"card": "queue-parked"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null)" "1" "  and files R18 queue-parked card"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="WAITING FOR docs/s4-plan.md D1"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code park.wake)" "parked person ask answer" "S4 plain WAITING FOR: parks without an owner-name prefix"
+
+s4reset
+: > "$T/s4.af"
+# Record and queue publication precede the watchdog: keep the CLI alive until that watchdog cuts it.
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" DISPATCH_MAX_H=0.0003 S4SLEEP=120 S4REPLY="Still working."; qfire "$QP") > /dev/null 2>&1
+S4CUT_STATE=$(s4get repo--s4q state)
+case "$S4CUT_STATE" in queued|claimed) S4CUT_STATE=ready;; esac
+check "$S4CUT_STATE $(s4get repo--s4q history.-1.cls history.-1.code continue)" "ready unfinished cut True" "S4 fromq: MAX_H cut retries as unfinished/cut (a new claim may already hold it)"
+check "$(wc -c < "$T/s4.af" 2>/dev/null | tr -d ' ')" "0" "  never launching autofinish"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_GATE=/usr/bin/true DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4CAPREV=1 S4COMMIT=1 S4REPLY="At review cap."; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished cap-review" "S4 fromq: review cap parks immediately as unfinished/cap-review"
+
+# 6. unknown: unclassified non-zero exit
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" S4EXIT=1 S4REPLY="Aborted unexpectedly."; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls)" "queued unknown" "S4 fromq: unclassified exit 1 settles as class unknown"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" S4APIERROR=1 S4REPLY="Server unavailable"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued arm api-error" "S4 flagged API error: settles arm despite a zero CLI exit"
+
+# 7. handover-before-ended + dropped env vars + next recorded
+_s4_lctl_set="${WHARF_RUNS_LAUNCHCTL+1}" _s4_lctl="${WHARF_RUNS_LAUNCHCTL:-}"
+_s4_wl_set="${HELLOWORLD_WORDLIST+1}" _s4_wl="${HELLOWORLD_WORDLIST:-}"
+fixture_finish_ready "$HA/.claude"
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 \
+  S4REPLY=$'Built.\nSAM, THIS SESSION IS WAITING FOR SOMETHING — dispatch'\''s launch (autofinish-run)'; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state kind)" "queued finish" "S4 handover-before-ended: built settles directly into queued FINISH"
+check "$(python3 -c 'import glob, json, sys; fs = glob.glob(sys.argv[1]); print(json.load(open(fs[0])).get("launch") if fs else "")' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" "started: queued finish (ledger settle)" "  recording ledger-settle finish launch in the run record"
+hasnt "$T/s4.env" "DISPATCH_QUEUE_JOB=" "  DISPATCH_QUEUE_JOB dropped from launched child env"
+hasnt "$T/s4.env" "DISPATCH_QUEUE_SPAWN=" "  DISPATCH_QUEUE_SPAWN dropped from launched child env"
+check "$(s4get repo--s4q history.-1.outcome finish.by ended_at)" "built yolo -" "  no separate ended tombstone before FINISH"
+
+for S4PROOF in dirty unpushed no-reply open-step; do
+  s4reset
+  S4PFLAGS=(--arg=--yolo)
+  [ "$S4PROOF" != unpushed ] || S4PFLAGS=()   # no landing permission to publish this build on its behalf
+  python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" ${S4PFLAGS[@]+"${S4PFLAGS[@]}"} --arg=--headless --claim "${QC[@]}" > /dev/null
+  QP=$(qplists "$HA" | head -1)
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+    AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="Built."
+    case "$S4PROOF" in
+      dirty) export S4DIRTY=1;;
+      unpushed) export S4COMMIT=1 S4PUSH=0;;
+      no-reply) export S4NOREPLY=1;;
+      open-step) export S4OPEN=1 S4COMMIT=1;;
+    esac
+    qfire "$QP") > /dev/null 2>&1
+  check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished unproved" \
+    "S4 $S4PROOF: a clean exit without completion proof parks, never built"
+  # the fix round's review: a default-mode build's no-hand-over note stays its record's reason (helm's NO_HANDOVER
+  # card), never replaced by the generic "could not be proved" decline
+  [ "$S4PROOF" != unpushed ] || check "$(python3 -c 'import glob, json, os, sys
+fs = sorted(glob.glob(sys.argv[1]), key=os.path.getmtime)
+n = (json.load(open(fs[-1])).get("launch") or "") if fs else ""
+print("kept" if n.startswith("no launch — no hand-over: ") else n)' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" \
+    "kept" "  a default-mode build keeps its no-hand-over note (the fix round's review)"
+done
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+S4NXT="env -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LABEL python3 '$QB' enqueue --repo '$T/repo' --branch '$S4B' --by \"\$S4SID\" --arg=--note '--arg=next step' --cap 3 --launchctl '$T/launchctl' --prefix org.example.claude --jobbin '$B/dispatch' >/dev/null"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4AFTER="$S4NXT" \
+  S4REPLY="Built.
+SAM, THIS SESSION IS WAITING FOR SOMETHING — queued $S4B (normal); the next step waits for a run to end; the skipper finishes it"; qfire "$QP") > /dev/null 2>&1
+S4NX_CUR=$(s4get repo--s4q state kind step next history.-1.outcome)
+S4NX_ST="${S4NX_CUR%% *}"
+case "$S4NX_ST" in queued|claimed) S4NX_ST=ok;; esac
+check "$S4NX_ST ${S4NX_CUR#* }" "ok - 2 - built" "S4 next recorded: holder --next beats FINISH cleanly in same settle write"
+has "$QL" "settled: next-taken" "  queue log says settled: next-taken"
+has "$QL" "no launch — a next step took the branch" "  yolo launch declines when next step took the branch"
+
+# 8. --start --queued (landq) settle classes
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+S4F='{"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": true, "hold": false, "merge": false}'
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a HEADROOM_SAMPLE="3 15 200" DISPATCH_LOG="$HA/s4-land-host.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued wait headroom -" "S4 --start --queued: headroom settles wait, this host's refusal with no fleet backoff (fix round, item 8)"
+
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout DISPATCH_LOG="$HA/s4-land-arm.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued arm no-login -" "S4 --start --queued: no-login settles as class arm, no fleet backoff"
+
+s4reset
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_LOG="$HA/s4-land-wt.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$T/no-such-s4-wt" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host worktree" "S4 --start --queued: missing worktree settles as class host"
+
+# the narrow round's finding: a queued finish's login refusal sends its whole text, as --refused-at reads every row's
+# cooldown; the log's FAILED line cut at 200 characters dropped the last row, here the earliest (tomorrow 11:00)
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+S4COOL=$(python3 -c 'import datetime, json
+d = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).strftime("%a")
+rows = [["acct-%s" % x, "cooling down until %s 12:00 (a window locked, past its own ceiling for the week)" % d(n)] for x, n in (("c", 4), ("d", 3), ("e", 2))]
+rows.append(["acct-f", "cooling down until %s 11:00 (a window locked, past its own ceiling for the week)" % d(1)])
+print(json.dumps({"account": None, "skipped": rows}))')
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=cool STUB_COOL="$S4COOL" DISPATCH_LOG="$HA/s4-land-cool.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+S4CU=$(s4get repo--s4q refused_until.laptop)
+check "$(s4get repo--s4q state) $(python3 -c 'import sys, time; u = sys.argv[1]; print("soon" if u.isdigit() and int(u) <= time.time() + 35 * 3600 + 120 else "late:" + u)' "$S4CU")" \
+  "queued soon" "S4 --start --queued: a login refusal past 200 characters keeps its earliest cooldown (the narrow round's finding)"
+
+s4reset
+rm_own "$HOME/.claude/skills/finish" "$HA/.claude/skills/finish"
+if [ -n "$_s4_lctl_set" ]; then export WHARF_RUNS_LAUNCHCTL="$_s4_lctl"; else unset WHARF_RUNS_LAUNCHCTL; fi
+if [ -n "$_s4_wl_set" ]; then export HELLOWORLD_WORDLIST="$_s4_wl"; else unset HELLOWORLD_WORDLIST; fi
+if [ -n "$_s4_afdir_set" ]; then export AUTOFINISH_STATE_DIR="$_s4_afdir"; else unset AUTOFINISH_STATE_DIR; fi
+"${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null || :
+fi
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; printf 'FAILED assertion: %s\n' "${failed[@]+"${failed[@]}"}"; exit 1; }

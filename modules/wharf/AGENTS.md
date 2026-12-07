@@ -12,7 +12,7 @@ Read `README.md` first: it is the chart. For an agent:
   checks every `bin/` name.
 - `bin/ci-provider` writes live state (main's protection, runners, repository variables): its
   suite stubs `gh` and `ssh`, and pins every runner key in a scratch `REGATTA_CONFIG`, whatever the
-  caller's; never run `--protect`, `--runner install|remove` or a variable write against a real
+  caller's; never run `--protect`, `--runner install|remove|add` or a variable write against a real
   repo from a session without the owner's say-so. It lands by `/finish` only (`autofinish_exclude`).
   The self-hosted kind is `self-hosted`. `wharf/ci-runner-kind` lists older names of it: the owner's repos'
   ci.json may carry the first runner Mac's name, which the overlay writes there, and ci.json and `--to` read

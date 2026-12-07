@@ -33,11 +33,15 @@ Files, all beside the record leaselib.record_path names (asklib.skipper_dir(), `
                                    stall class `skipper won't start`, bin/stalls.py)
     <host>-<scope>.space           the scope's Talk page, kept across starts: one page per scope, not
                                    one per start (each start redeploys it stamped with its new session)
+    <host>-<scope>.moved.json      the asks moved to the scope's skipper from runs that are no ships (typed-send
+                                   D1-B): {asks: {<host> <run> <ref>: {ref, from, run, t, seen, taken_by}}, takers}
+                                   — `helm skipper --moved` writes a row, the sidecar takes it, `bin/ask answer`
+                                   drops it; a row counts as a need for MOVED_FOR from its first note
     skipper-<scope>.log            the job's stdout and stderr
 
 A start succeeded once its session takes a ship (a `picked up by` or `taken by` lease event naming
-it): a session stuck at a dialog has a live pid and a record too, so only the take counts, within
-TAKE_WITHIN of the start. A refusal the runner can tell at once (no login every repo allows, a login
+it) or a moved ask (its sidecar's mark, `takers`): a session stuck at a dialog has a live pid and a
+record too, so only the take counts, within TAKE_WITHIN of the start. A refusal the runner can tell at once (no login every repo allows, a login
 that is not signed in, an untrusted anchor) is a failed start the next pass reads, never a 5-minute
 wait. Stdlib only, Python 3.9. Tests: HELM_LAUNCHCTL, HELM_LAUNCH_DIR, HELM_SCREEN, HELM_SCREENDIR, HELM_CLAUDE,
 HELM_ACCOUNT, HELM_DISPATCH_RC, HELM_TRUST, HELM_RC_HOSTS replace the tools; STALLS_NOW pins the clock (as the tick's).
@@ -52,7 +56,6 @@ import subprocess
 import sys
 import time
 import uuid
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +97,11 @@ ROTATE_CONTEXT_AFTER = 3600
 QUIET_FOR = 10 * 60
 TAIL_BYTES = 2000000     # the transcript's tail read for its last call, as wharf-runs' cold_prompt reads it
 DEAF = 15 * 60           # a relay to the skipper unanswered this long while its session sits idle → deaf
+# typed-send D1-B: an ask moved here from a run that is no ship (a deaf typed skipper's, stalls.typed_deaf) is a
+# need for this long from its first note: the run's host raises it to the owner once the skipper has left it DEAF
+# unanswered after the relay (or no skipper came up in YARD_START_WAIT), so a row never holds a skipper past that
+# road's patience — the start, the relay a pass later, DEAF, and a margin. An answer drops it sooner (bin/ask answer)
+MOVED_FOR = 45 * 60
 # Opus, not Sonnet (the owner, 2026-10-24): the skipper's work is judgement on questions nobody spec'd,
 # and the rotation keeps its runs short; `high`, as xhigh is the review gate's (D1)
 MODEL, EFFORT = "claude-opus-5-5", "high"
@@ -103,7 +111,7 @@ PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin"
 CARRY = ("REGATTA_CONFIG", "REGATTA_HOME", "SURFACES_FILE", "PLANS_DIR", "ASK_MANAGER_DIR", "ASK_SESSIONS_DIR",
          "PLAN_HOST", "CLAUDE_REPOS_JSON", "ACCOUNTS_FILE", "PLAN_PROJECTS_ROOT", "HELM_CLAUDE", "HELM_ACCOUNT",
          "HELM_DISPATCH_RC", "HELM_TRUST", "MEMO_SHEEP_BIN", "HELM_RC_HOSTS")
-# a block only the owner can move — a person's task, a decision block's memo gate (wharf's "gated on")
+# a step only the owner can move — a person's task, a decision step's memo gate (wharf's "gated on")
 # — is the yard's to hold. An escalation is marked on its ask (`helm skipper --escalate`), never read
 # from the task's progress: that text sticks, and a later question would read as escalated too.
 OWNER_PROGRESS = ("gated on ",)
@@ -256,10 +264,29 @@ def repo_path(key):
 # here without a pin: the anchor's pick first; when a repo of the scope denies it, the pick for that
 # repo; the first pick every repo allows wins, and each repo is picked for at most once.
 
+def row_env(d):
+    """A pick's or a limits row's start env (account's JSON `env`), with a token row's CLAUDE_CODE_OAUTH_TOKEN read
+    from the file the JSON names (`token_file`): account never prints the token. Held in memory only. None when the
+    JSON names a token file that does not read: that row would start logged out on its home (and with
+    --remote-control, which no token row takes), so its callers refuse it, as dispatch's keep_token does."""
+    env = dict(d.get("env") or {}) if isinstance(d, dict) else {}
+    p = d.get("token_file") if isinstance(d, dict) else None
+    if p:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                t = fh.read().strip()
+        except (OSError, UnicodeDecodeError):
+            t = ""
+        if not t or any(c.isspace() for c in t):
+            return None
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = t
+    return env
+
+
 def login_env(env):
-    """This process's environment on the login `env` (account's start env: CLAUDE_CONFIG_DIR, or
-    nothing for the default dir, which must run with it unset)."""
-    e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    """This process's environment on the login `env` (account's start env: CLAUDE_CONFIG_DIR and
+    optional CLAUDE_CODE_OAUTH_TOKEN on a token row, or nothing for the default dir)."""
+    e = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}
     e.update(env or {})
     return e
 
@@ -277,7 +304,10 @@ def pick(path):
     except ValueError:
         d = {}
     if rc == 0 and d.get("account"):
-        return d["account"], d.get("env") or {}, None
+        env = row_env(d)
+        if env is None:
+            return None, None, "%s: its token file %s does not read" % (d["account"], d.get("token_file"))
+        return d["account"], env, None
     skipped = "; ".join("%s: %s" % tuple(x) for x in d.get("skipped") or [] if isinstance(x, (list, tuple)) and len(x) == 2)
     return None, None, skipped or (err or out).strip()[-200:] or "account pick exit %s" % rc
 
@@ -346,15 +376,17 @@ def choose_login(scope, anchor, keys):
 
 def eligible_rows(path):
     """[(label, env)] of the Claude rows `account limits --all --repo PATH --json --cached` calls
-    eligible there, in the walk's order; [] when it does not answer."""
+    eligible there and whose last per-login probe did not fail (`probe`, S6: a start that reaches no
+    first turn would hang the skipper), in the walk's order; [] when it does not answer."""
     tool = _tool("HELM_ACCOUNT", "account")
     rc, out, _ = _run(_py(tool) + ["limits", "--all", "--repo", str(path), "--json", "--cached"])
     try:
         rows = json.loads(out or "[]") if rc == 0 else []
     except ValueError:
         return []
-    return [(r["label"], r.get("env") or {}) for r in rows if isinstance(r, dict) and r.get("eligible")
-            and (r.get("provider") or "claude") == "claude" and r.get("label")]
+    out = [(r["label"], row_env(r)) for r in rows if isinstance(r, dict) and r.get("eligible")
+           and not r.get("probe") and (r.get("provider") or "claude") == "claude" and r.get("label")]
+    return [(label, env) for label, env in out if env is not None]   # a token row whose file does not read
 
 
 def claude_cmd():
@@ -387,7 +419,7 @@ def _launcherlib():
         lib = None
         try:
             if path:
-                lib = SourceFileLoader("launcherlib_for_helm", str(path)).load_module()
+                lib = helmlib._common().load_source("launcherlib_for_helm", str(path))
         except Exception:   # a torn checkout is no launcher: the skipper starts a bare claude, as before
             lib = None
         _LAUNCHERLIB.append(lib)
@@ -570,14 +602,20 @@ BRIEF = """You are {holder}, the skipper of scope {scope} on {host}: you hold th
 
 1. Run `{helm} skipper --hold --scope {scope} --once` (it takes every ship of the scope the yard holds), then `{helm} skipper --ships {scope}`.
 2. Start two background shells: `{helm} skipper --hold --scope {scope}` (the sidecar: it renews your leases every 5 minutes for as long as you run; start it once and never again — if it exits 4 a newer holder has a ship, so run `{helm} skipper --stand-down`) and `{ask} listen` (your ear: re-arm it after every wake).
-3. On an ASK line: a `Reversible: yes` item you answer yourself with `{ask} answer <doc> <Dn> "<text>" --from {screen} --source "yes item"` and the rest of the reply line it carries (keep its --plan). An ASK in `mode: ask` is the owner's alone: leave it carded. Anything else goes into one batched D-list for the owner; for each item run `{helm} skipper --escalate <ship> <Dn>` (it refuses a question the ship has not open, and lists the open ones); commit the D-list, run `{ask} relay <its doc> <Dn>` for it (a skipper's own relay goes to no skipper) and end that turn on the WAITING line it prints.
+3. On an ASK line: a `Reversible: yes` item you answer yourself with `{ask} answer <doc> <Dn> --pick <letter> "<why>" --from {screen} --source "yes item"` where its reply line names --pick (else `"<text>"`), and the rest of the reply line it carries (keep its --plan): the letter goes in --pick, your reason in the text, so keel reads the pick and the item is not reopened for the owner. An ASK in `mode: ask` is the owner's alone: leave it carded. Anything else goes into one batched D-list for the owner; for each item of a ship run `{helm} skipper --escalate <ship> <Dn>` (it refuses a question the ship has not open, and lists the open ones); an ask moved to you from a run that is no ship has nothing to escalate: it goes into the D-list as it is; commit the D-list, run `{ask} relay <its doc> <Dn>` for it (a skipper's own relay goes to no skipper) and end that turn on the WAITING line it prints.
 4. Never land or merge a branch, never run /talk, never edit a file outside docs/.
-5. After each wake read `{helm} skipper --ships {scope}`. When it says nothing needs you on two reads 5 minutes apart, run `{helm} skipper --stand-down`."""
+5. After each wake read `{helm} skipper --ships {scope}` (it lists the asks moved to you from runs that are no ships too: each comes as an ASK line like any). When it says nothing needs you on two reads 5 minutes apart, run `{helm} skipper --stand-down`."""
 
 
-def brief(scope):
-    return BRIEF.format(holder=holder(scope), scope=scope, host=helmlib.host(), helm=tool_cmd("helm"),
+RC_DOORS = "your doors are Remote Control and your Talk page"
+
+
+def brief(scope, rc=True):
+    """The skipper's prompt; rc=False for a setup-token login, which runs with no Remote Control (BRIEF's keys stay
+    as they were: the core's template check formats BRIEF itself)."""
+    text = BRIEF.format(holder=holder(scope), scope=scope, host=helmlib.host(), helm=tool_cmd("helm"),
                         ask=tool_cmd("ask"), screen=screen_name(scope))
+    return text if rc else text.replace(RC_DOORS, "your door is your Talk page (a setup-token login has no Remote Control)")
 
 
 # ---------------------------------------------------------------------------- the runner (libexec/skipper-run)
@@ -689,8 +727,11 @@ def run_body(scope, start_id, say):
     e.update(SKIPPER_SCOPE=scope, SKIPPER_ACCOUNT=label, HELM_HOLD_PARENT=str(os.getpid()),
              REGATTA_UNATTENDED="skipper", CLAUDE_UNATTENDED="skipper")
     # the prompt first: --disallowedTools takes every word after it; through claude-host where this
-    # Mac's grant allows it (launcher()), which takes the word `claude` and starts the current one
-    argv = claude_argv(host_bin, brief(scope), "--session-id", sid, "--remote-control", holder(scope), "-n", session_name(scope),
+    # Mac's grant allows it (launcher()), which takes the word `claude` and starts the current one.
+    # A setup-token login (CLAUDE_CODE_OAUTH_TOKEN) is inference-only and refuses --remote-control;
+    # the skipper's ear is Talk (`ask listen`), so it runs without Remote Control there.
+    rc_args = () if e.get("CLAUDE_CODE_OAUTH_TOKEN") else ("--remote-control", holder(scope))
+    argv = claude_argv(host_bin, brief(scope, rc=bool(rc_args)), "--session-id", sid, *rc_args, "-n", session_name(scope),
                        "--permission-mode", "auto", "--model", MODEL, "--effort", EFFORT, "--disallowedTools", "AskUserQuestion")
     os.chdir(str(cwd))
     sys.stdout.flush()
@@ -979,7 +1020,7 @@ def ppid_of(pid):
 # ---------------------------------------------------------------------------- what a ship needs
 
 def waits_on_owner(t, pid=None):
-    """A block only the owner moves: a person's task; a `waiting` one whose progress says it is gated
+    """A step only the owner moves: a person's task; a `waiting` one whose progress says it is gated
     on a decision doc (wharf); or one whose open questions are all the owner's (owners_ask: escalated —
     marked on each ask by `helm skipper --escalate`, so a later status report never un-escalates them
     and a later question is never read as escalated —, held by mode ask or dnd, or answered in its doc)."""
@@ -1037,10 +1078,25 @@ def tasks_of(pid):
     return tasks
 
 
+def needed_since(pid, rec=None):
+    """When an adopted ship (leaselib.KINDS) came to need the scope's skipper: the opening of its oldest open ask a
+    skipper may answer (open_asks, the asks needs() counts), the time the stale-sidecar rule counts from (ensure). None
+    for any other ship, or a state that does not read."""
+    try:
+        if leaselib.kind(pid, rec) != "adopted":
+            return None
+        # an older ask the owner holds (escalated, a mode ask or dnd) must not move the clock back past the need
+        # (round 2's item 17)
+        ts = [float(a.get("opened") or 0) for _, a in open_asks(pid)]
+    except Exception:   # noqa: BLE001  # cq: broad-except a torn ship's clock reads as the lease's own
+        return None
+    return min(ts) if ts else None
+
+
 def needs(pid, tasks=None):
-    """(needs a skipper, [ids of open blocks that wait on the owner]): a ship needs its scope's skipper
-    while any block is open that is not the owner's alone — or one `helm send` sent and no skipper has
-    picked up yet (S7: the sender waits on that pickup, whoever the block itself waits on). TASKS: the
+    """(needs a skipper, [ids of open steps that wait on the owner]): a ship needs its scope's skipper
+    while any step is open that is not the owner's alone — or one `helm send` sent and no skipper has
+    picked up yet (S7: the sender waits on that pickup, whoever the step itself waits on). TASKS: the
     merged tasks when the caller has them already (helm skipper --ships)."""
     try:
         tasks = tasks if tasks is not None else tasks_of(pid)
@@ -1048,7 +1104,12 @@ def needs(pid, tasks=None):
         return False, []
     live = [t for t in tasks if t["status"] not in helmlib.ENDED]
     owner = [t["id"] for t in live if waits_on_owner(t, pid)]
-    # S7: a task helm send sent and no skipper has picked up needs one, whoever its block waits on
+    if leaselib.kind(pid) == "adopted":
+        # ships-default S1: a ship the yard's net adopted needs its skipper only once a run asks — an open question a
+        # skipper may answer — so adoption alone keeps no scope's skipper resident (the belt stops an idle one)
+        return any(a.get("open") and not owners_ask(pid, t, a) for t in live if not waits_on_owner(t, pid)
+                   for a in t.get("asks") or []), owner
+    # S7: a task helm send sent and no skipper has picked up needs one, whoever its step waits on
     return len(owner) < len(live) or any(t.get("send") == "sent" for t in live), owner
 
 
@@ -1059,11 +1120,146 @@ def took(scope, session):
         return False
     if _PASS is not None and (scope, session) in _PASS.setdefault("took", {}):
         return _PASS["took"][(scope, session)]
-    got = any(e.get("lease") in ("picked up by", "taken by") and e.get("session") == session
-              for pid, _ in leaselib.leases(scope, include_ended=True) for e in helmlib.events(pid))
+    got = session in (moved_read(scope).get("takers") or []) or any(
+        e.get("lease") in ("picked up by", "taken by") and e.get("session") == session
+        for pid, _ in leaselib.leases(scope, include_ended=True) for e in helmlib.events(pid))
     if _PASS is not None and got:   # a take never un-happens; a "not yet" is read again
         _PASS["took"][(scope, session)] = got
     return got
+
+
+# ---------------------------------------------------------------------------- moved asks (typed-send D1-B)
+#
+# A run that is no ship has no lease, so nothing of the lease road starts a skipper for its question: its typed
+# skipper went deaf (stalls.typed_deaf, on the run's host) and no scope skipper runs. B, the owner's pick
+# (docs/typed-send-2026-11-02.md D1): the question itself is the need. The run's host notes it here, over the yard's
+# ssh alias (`helm skipper --moved`, stalls_tick's relay act), and this pass starts the skipper for it, keeps it
+# while the row is open, and its sidecar's take counts as the start's take; the relay then goes to that skipper as
+# to any (bin/ask relay, the peer road). The lifecycle stays one rule: a need starts, a take proves, the belt stops.
+# No ship is laid for a run that already runs (option A's second copy of the branch, which wharf must never start).
+
+MOVED_TAKERS = 20   # the sessions kept as having taken a moved ask: took() reads them, a start's verdict needs one
+
+
+def moved_path(scope, host=None):
+    return _side(scope, ".moved.json", host)
+
+
+def moved_read(scope, host=None):
+    """The moved store of SCOPE here: {asks: {key: row}, takers: [session]}; empty when none or unreadable."""
+    if _PASS is not None and (scope, host) in _PASS.setdefault("moved", {}):
+        return _PASS["moved"][(scope, host)]
+    try:
+        d = json.loads(moved_path(scope, host).read_text())
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    out = {"asks": d.get("asks") if isinstance(d.get("asks"), dict) else {},
+           "takers": [x for x in (d.get("takers") or []) if isinstance(x, str)] if isinstance(d.get("takers"), list) else []}
+    if _PASS is not None:
+        _PASS["moved"][(scope, host)] = out
+    return out
+
+
+def _moved_update(scope, fn):
+    """FN(store) under the store's own lock, written whole (a tmp and a rename): two runs' hosts noting at once
+    never lose a row. Returns what FN returns."""
+    import fcntl
+    p = moved_path(scope)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(p) + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if _PASS is not None:
+            _PASS.setdefault("moved", {}).pop((scope, None), None)
+        d = moved_read(scope)
+        got = fn(d)
+        tmp = p.with_name("%s.%d.tmp" % (p.name, os.getpid()))
+        tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False, sort_keys=True))
+        tmp.replace(p)
+        if _PASS is not None:
+            _PASS["moved"].pop((scope, None), None)
+    return got
+
+
+def moved_key(frm, run, ref):
+    return "%s %s %s" % (frm or "?", run or "?", ref)
+
+
+def _moved_age(row, now):
+    """A moved row's age at NOW, braked time taken off (modules/helm/AGENTS.md: every skipper clock subtracts it),
+    as the run's host does for TYPED_DEAF and YARD_START_WAIT (the landing's review, 2026-11-25)."""
+    t = float(row.get("t") or 0)
+    return now - t - helmlib.braked_within(t, now)
+
+
+def moved_open(scope, now=None):
+    """[row] of SCOPE's moved asks still a need: noted within MOVED_FOR, never dropped."""
+    now = helmlib.now() if now is None else now
+    rows = [r for r in moved_read(scope)["asks"].values() if isinstance(r, dict)]
+    return [r for r in rows if _moved_age(r, now) < MOVED_FOR]
+
+
+def moved_note(scope, ref, frm, run=None, now=None, session=None):
+    """Note (or see again) the ask REF moved from host FRM's run RUN: its first `t` stays (MOVED_FOR counts from
+    it), `seen` moves. Rows past MOVED_FOR are pruned in the same write. Returns the row."""
+    now = helmlib.now() if now is None else now
+    if not ref or not frm:
+        raise Refused("a moved ask names its ref (<doc>#<Dn>) and the host it comes from")
+
+    def fn(d):
+        asks = d["asks"]
+        for k in [k for k, r in asks.items() if not isinstance(r, dict) or _moved_age(r, now) >= MOVED_FOR]:
+            asks.pop(k)
+        row = asks.setdefault(moved_key(frm, run, ref), {"ref": ref, "from": frm, "run": run, "t": now, "taken_by": None})
+        row["seen"] = now
+        if session:
+            row["session"] = session   # the asking run's: an answer --to it drops this row alone
+        return dict(row)
+    return _moved_update(scope, fn)
+
+
+def same_ref(a, b):
+    """True when two `<doc>#<Dn>` name one ask: the same item, and one doc path the other or its tail (an answer
+    names the run's absolute path, or the repo-relative one, while the row keeps the relative)."""
+    (pa, _, ia), (pb, _, ib) = str(a or "").rpartition("#"), str(b or "").rpartition("#")
+    if not ia or ia != ib or not pa or not pb:
+        return False
+    return pa == pb or pa.endswith("/" + pb) or pb.endswith("/" + pa)
+
+
+def moved_drop(scope, ref, now=None, session=None):
+    """Drop the rows of SCOPE asking REF (its answer is in; same_ref): with SESSION (the answer's --to, the asking
+    run), only that run's — another run's ask of the same doc and item stays open (round 1's review); a row that
+    names no session matches any. The count dropped."""
+    def fn(d):
+        ks = [k for k, r in d["asks"].items() if isinstance(r, dict) and same_ref(r.get("ref"), ref)
+              and (not session or not r.get("session") or r.get("session") == session)]
+        for k in ks:
+            d["asks"].pop(k)
+        return len(ks)
+    if not moved_path(scope).exists():
+        return 0
+    return _moved_update(scope, fn)
+
+
+def moved_take(scope, session, now=None):
+    """The sidecar's take: every open moved ask of SCOPE not already SESSION's becomes SESSION's (one skipper per scope
+    and host: a later start takes over its predecessor's rows), and SESSION is kept as a taker (the start's verdict,
+    took()). Returns the refs taken this call."""
+    if not session or not moved_open(scope, now):
+        return []
+
+    def fn(d):
+        t = helmlib.now() if now is None else now
+        got = []
+        for r in d["asks"].values():
+            if isinstance(r, dict) and _moved_age(r, t) < MOVED_FOR and r.get("taken_by") != session:
+                r["taken_by"] = session
+                got.append(r.get("ref"))
+        if got and session not in d["takers"]:
+            d["takers"] = (d["takers"] + [session])[-MOVED_TAKERS:]
+        return got
+    return _moved_update(scope, fn)
 
 
 def registry_of(session):
@@ -1127,40 +1323,67 @@ def ask_mode(pid, t, a=None):
         return hint or "default"
 
 
-def doc_answer(a):
-    """True when the ask's doc (bin/ask relay's `doc`) shows its ➤ Answer filled: an answer through
-    keel's form or GitHub reaches the doc, not the ship's events. Read by keel's own parser, once a doc
-    a pass; no doc, no keel or an unreadable one: not answered."""
+def _doc_items(a):
+    """{item id: (answered, filled)} of the ask's doc, read by keel's own parser, once a doc a pass; {} with no doc,
+    no keel or an unreadable one."""
     doc = a.get("doc")
     if not doc:
-        return False
+        return {}
     cache = _PASS.setdefault("docs", {}) if _PASS is not None else {}
     if doc not in cache:
         cache[doc] = {}
         try:
-            from importlib.machinery import SourceFileLoader
             k = helmlib.peer("keel")
             if k:
                 m = _PASS.get("keel") if _PASS is not None else None
                 if m is None:
-                    m = SourceFileLoader("keel_for_skipper", str(k)).load_module()
+                    m = helmlib._common().load_source("keel_for_skipper", str(k))
                     if _PASS is not None:
                         _PASS["keel"] = m
-                _, items, _ = m.parse(Path(doc).read_text(encoding="utf-8"))
-                cache[doc] = {i.get("id"): bool(str(i.get("answer") or "").strip()) for i in items}
+                dpath = Path(doc).resolve()
+                dtext = dpath.read_text(encoding="utf-8")
+                _, items, _ = m.parse(dtext)
+                top = subprocess.run(["git", "-C", str(dpath.parent), "rev-parse", "--show-toplevel"],
+                                     capture_output=True, text=True)
+                tpath = Path(top.stdout.strip()).resolve() if top.returncode == 0 and top.stdout.strip() else None
+                try:
+                    rel = dpath.relative_to(tpath).as_posix() if tpath else None
+                except ValueError:
+                    rel = None
+                hcache = {}
+                # per item (answered, filled): a filled box git still holds on a no-pick (rabbit-holes S5) is not
+                # answered, and is the owner's question (doc_held)
+                cache[doc] = {i.get("id"): (not helmlib.doc_item_open(m, tpath, rel, dtext, i, _cache=hcache, strict=True),
+                                            bool(str(i.get("answer") or "").strip())) for i in items}
         except (Exception, SystemExit):   # noqa: BLE001 — a doc keel cannot read is unanswered
             cache[doc] = {}
-    return bool(cache[doc].get(a["ref"].rpartition("#")[2]))
+    return cache[doc]
+
+
+def doc_answer(a):
+    """True when the ask's doc (bin/ask relay's `doc`) shows its ➤ Answer filled: an answer through
+    keel's form or GitHub reaches the doc, not the ship's events. Read by keel's own parser, once a doc
+    a pass; no doc, no keel or an unreadable one: not answered. A box the doc still holds on a no-pick is not
+    answered (doc_held)."""
+    return bool((_doc_items(a).get(a["ref"].rpartition("#")[2]) or (False, False))[0])
+
+
+def doc_held(a):
+    """True when the ask's item shows a filled box its doc still holds open: reopened on a no-pick, which only the
+    owner's new Answer (or a design pass) releases, so the question is the owner's, never a skipper's to answer or
+    be chased for (round 3 of S5's fix round: main read the filled box as the owner's answer)."""
+    answered, filled = _doc_items(a).get(a["ref"].rpartition("#")[2]) or (False, False)
+    return bool(filled and not answered)
 
 
 def owners_ask(pid, t, a):
     """True when the open question is the owner's, not a skipper's: escalated, asked in mode ask or dnd,
-    or answered already in its doc."""
-    return bool(a.get("escalated")) or ask_mode(pid, t, a) in OWNER_MODES or doc_answer(a)
+    answered already in its doc, or held there on a no-pick (doc_held)."""
+    return bool(a.get("escalated")) or ask_mode(pid, t, a) in OWNER_MODES or doc_answer(a) or doc_held(a)
 
 
 def open_asks(pid):
-    """[(task, ask)] of the ship's open asks a skipper may answer: on blocks that are not the owner's
+    """[(task, ask)] of the ship's open asks a skipper may answer: on steps that are not the owner's
     alone, and not the owner's (owners_ask)."""
     try:
         tasks = tasks_of(pid)
@@ -1301,9 +1524,13 @@ def rehail_line(pid, lease, t, a, ev):
     mode = " — mode: %s" % m if (a.get("mode") or m != "default") else ""
     return ("ASK %s %s — %s — Reversible: %s — Recommended: %s%s — doc: %s:%s — from: %s — re-hailed to %s at gen %d "
             "after a hand-over (asked of an earlier holder, while the yard held the ship, or with no road) — reply: "
-            "%s answer %s %s \"<text>\" --from %s --to %s --task %s%s --plan %s" % (
+            "%s answer %s %s %s --from %s --to %s --task %s%s --plan %s" % (
                 repo, item, title, a.get("reversible") or "unmarked", rec, mode, repo, rel, asker, holder(lease.get("scope")),
-                lease["gen"], tool_cmd("ask"), doc, item, screen_name(lease.get("scope")), asker, t["id"], flags, pid))
+                lease["gen"], tool_cmd("ask"), doc, item,
+                # relay-letter: --pick for a yes item, the text for the rest (escalated, never answered by a skipper)
+                "--pick <letter> \"<why>\"" if a.get("reversible") == "yes" and a.get("recommended") not in (None, "", "none")
+                else "\"<text>\"",
+                screen_name(lease.get("scope")), asker, t["id"], flags, pid))
 
 
 def deaf(pid, lease, now):
@@ -1367,6 +1594,14 @@ def context_of(session):
     return None
 
 
+def holds_moved(rec):
+    """Whether skipper REC took an open moved ask: no lease re-hails it to the next start, so neither the rotation
+    nor the daily hand-over stops it mid-ask (at most MOVED_FOR). The store's clock is helmlib.now(), never the
+    tick's STALLS_NOW (modules/helm/AGENTS.md)."""
+    sess = rec.get("session")
+    return bool(sess) and any(r.get("taken_by") == sess for r in moved_open(rec.get("scope")))
+
+
 def rotate_why(rec, ls, now):
     """Why the healthy skipper REC hands over now (the rotation), or None. Due when ROTATE_AGE old, or
     past ROTATE_CONTEXT once ROTATE_CONTEXT_AFTER old; and only when quiet: its session idle for
@@ -1387,6 +1622,10 @@ def rotate_why(rec, ls, now):
     for p, lease in ls:
         if lease.get("session") == sess and any(not elsewhere(a, lease) for _, a in open_asks(p)):
             return None
+    # a moved ask it took is a question of its own too: it has no lease, and its run's host reads a rotated
+    # skipper as gone and raises the ask (typed-send's landing review)
+    if holds_moved(rec):
+        return None
     if age >= ROTATE_AGE:
         return "rotated: %dh old, quiet" % (age // 3600)
     ctx = context_of(sess)
@@ -1398,12 +1637,14 @@ def rotate_why(rec, ls, now):
 # ---------------------------------------------------------------------------- the tick's pass
 
 def scopes_here():
-    """The scopes with a lease or a record on this host."""
+    """The scopes with a lease, a record or a moved ask (typed-send D1-B) on this host."""
     out = {rec.get("scope") for _, rec in leaselib.leases() if isinstance(rec, dict) and rec.get("scope")}
     pre = "%s-" % helmlib.host()
     try:
         for p in skipper_dir().glob(pre + "*.json"):
-            out.add(p.name[len(pre):-len(".json")])
+            name = p.name[len(pre):-len(".json")]
+            # the moved store sits beside the record: its scope, never a scope named `<scope>.moved`
+            out.add(name[:-len(".moved")] if name.endswith(".moved") else name)
     except OSError:
         pass
     return sorted(x for x in out if x)
@@ -1471,7 +1712,6 @@ def ensure_scope(scope, act, now, belt):
     holder handed over, the last start's verdict, the re-hail, a sidecar that takes nothing, the belt,
     the rotation (rotate_why), the daily hand-over, and a start when a ship needs one and nothing live or pending holds it."""
     out, stopped = [], None
-    host = helmlib.host()
     w = "" if act else "would "
     # the leases' and the events' own clock: they are stamped with helmlib.now(), never STALLS_NOW,
     # which pins only what the tick judges by its own (the record's age, the belt, the hour)
@@ -1575,17 +1815,21 @@ def ensure_scope(scope, act, now, belt):
     healthy = bool(rec) and not stopped and alive and taken
     need = {p: needs(p)[0] for p, _ in ls}
     work = [p for p, r in ls if r["holder"] == leaselib.YARD and need[p]]
-    wanted = any(need.values())
+    # typed-send D1-B: an open moved ask needs the skipper as a ship's open block does — it starts one and keeps it
+    moved = [r.get("ref") for r in moved_open(scope, real) if r.get("ref")]
+    wanted = any(need.values()) or bool(moved)
     if healthy:
         for pid, lease in ls:
             if lease.get("session") == rec.get("session"):
                 out += rehail(pid, lease, act)
         # waited since the yard's hold or the start, whichever is later, less the brake's time (S13a): a
         # sidecar the brake froze has taken nothing for that long through no fault of its own
-        def waited(r):
-            s = max(float(r.get("since") or 0), float(rec.get("started") or 0))
+        # ships-default S1: an adopted ship's lease is as old as its adoption, and it joins `work` only once a run asks,
+        # so its wait starts at that ask (needed_since), never at a since that predates the need (round 1's item 23)
+        def waited(p, r):
+            s = max(float(r.get("since") or 0), float(rec.get("started") or 0), needed_since(p, r) or 0)
             return real - s - helmlib.braked_within(s, real)
-        stale = [p for p, r in ls if r["holder"] == leaselib.YARD and p in work and waited(r) > leaselib.TTL]
+        stale = [p for p, r in ls if r["holder"] == leaselib.YARD and p in work and waited(p, r) > leaselib.TTL]
         if stale:
             stopped = "its sidecar has taken %s in %dm" % (", ".join(stale), leaselib.TTL // 60)
     b = belt.setdefault(scope, {})
@@ -1603,7 +1847,8 @@ def ensure_scope(scope, act, now, belt):
                 stopped = "no ship has needed it for %dm" % ((now - float(b["idle_since"])) // 60)
         if not stopped and wanted:
             stopped = rotate_why(rec, ls, now)
-        if not stopped and now - float(rec.get("started") or now) > DAILY and time.localtime(now).tm_hour == DAILY_HOUR:
+        if not stopped and now - float(rec.get("started") or now) > DAILY and time.localtime(now).tm_hour == DAILY_HOUR \
+                and not holds_moved(rec):
             stopped = "the daily hand-over (%dh old at the 0%d:00 pass)" % ((now - float(rec["started"])) // 3600, DAILY_HOUR)
     if stopped:
         b.pop("idle_since", None)
@@ -1624,8 +1869,8 @@ def ensure_scope(scope, act, now, belt):
             out.append("would stop: %s" % stopped)
         return out
 
-    # a start: a ship the yard holds needs a skipper, and nothing live or pending holds the scope
-    if not work:
+    # a start: a ship the yard holds needs a skipper, or a moved ask does, and nothing live or pending holds the scope
+    if not work and not moved:
         return out
     if rec and (alive or (proc and young)):
         return out + (["waits: start %s is %ds old, no ship taken yet" % (rec.get("start"), now - float(rec.get("started") or 0))]
@@ -1639,7 +1884,7 @@ def ensure_scope(scope, act, now, belt):
     if last and not outcome(log_, last.get("start")) and now - float(last.get("t") or 0) <= TAKE_WITHIN:
         return out + ["waits: start %s launched %ds ago" % (last.get("start"), now - float(last["t"]))]
     if not act:
-        return out + ["would start %s (%s)" % (holder(scope), ", ".join(work))]
+        return out + ["would start %s (%s)" % (holder(scope), ", ".join(work + ["moved %s" % r for r in moved]))]
     _, said = start(scope, by="tick")
     return out + said
 
@@ -1662,7 +1907,7 @@ def wont_start_stalls(host=None):
     for p in files:
         scope = p.name[len(pre):-len(".starts.jsonl")]
         fails = consecutive_failures(starts(scope, host))
-        if len(fails) < FAILS or not any(needs(p)[0] for p, _ in leaselib.leases(scope)):
+        if len(fails) < FAILS or not (any(needs(p)[0] for p, _ in leaselib.leases(scope)) or moved_open(scope)):
             continue
         try:
             anchor, keys = scope_repos(scope)

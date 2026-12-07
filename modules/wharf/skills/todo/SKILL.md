@@ -15,6 +15,20 @@ for learnings — those go in `docs/`, the project's `CLAUDE.md`, or `/promote`.
 start of any session the owner opens with "pick up", "continue" or "what's left". A project with
 no `TODO.md` gets one on the first `add`, and `.gitattributes` gets the line `TODO.md merge=union`.
 
+**Where a follow-up goes: `todo-md route`** (the issue loop's S2 and S4). Ask `todo-md route <repo>` first
+(run by its main-checkout module path from `regatta which todo-md`, as "Where the tools are" says, never a
+worktree's copy). Exit 0 prints `issues <owner/name>`: a confirmed defect (class A, met in normal use, or
+class B, latent or edge-case, with concrete evidence; never class C, which the check refuses, class D, text
+only, or a refuted finding) is filed as a quiet logbook `bug` issue with `todo-md file <repo> --json <file>`,
+never written to `TODO.md`, and cited `issue [<key>]` (`todo-md lint` checks the form offline). A send that
+did not go through waits in the outbox (`outbox <op>: …`, drained by the next `file` or the ask poll) and
+counts as recorded (a `dropped, never sent` line is no receipt) — never add a `TODO.md` line for it; on `FAIL [<key>] …` (exit 3, key held by another
+defect) pick a fresh key, or cite `issue [<key>]` if it is the same defect (exit 4 is an unexpected error,
+never the `TODO.md` road). Exit 1 (`todo <why>` — `issues` absent or `off`, or a fence or unreadable start
+folder) keeps today's `TODO.md` road unchanged, as do decisions (`**Decide:**`), physical or owner-hands
+steps (`**Physical:**`, `**the owner:**`), `@<person>` items and non-defect work (a cleanup, a follow-up
+build, a measurement) even when filing is on — so the cap of 10 counts `TODO.md` lines again.
+
 Every item has an id, and is cited by it, never by a position: `TODO.md [<id>]`, the one form, in docs,
 briefs, code comments and the other items (another repo's item: its path, `<the repo>/TODO.md [<id>]`).
 `todo-md` (wharf's `bin/todo-md`; a bare tool name here is its module path, as "Where the tools are"
@@ -32,8 +46,14 @@ that repo's item, and the number would map to this repo's; rewrite it by hand as
 ## Forms
 
 - `/todo` — print the list, then the honesty check below.
-- `/todo add <text>` — append one item at the end of the list, with an id (below). Refuse if the list is
-  at 10; warn at 6+. An item only a
+- `/todo add <text>` — run `todo-md route <repo>`: on `issues <dest>` (exit 0) and a confirmed class A or B
+  defect, write its JSON object into the scratchpad (`finding`, `where`, `found`, `class` `A|B`, `size`
+  `xs|s|m|l`, `auto` `yes` or `no — <why>`, `reversible` `yes|no|unknown`, `done_means`, `key`, `body`
+  of about 45 lines at most (the whole issue, its 9 head lines included, is held to 60 lines and 4,000
+  characters), optional `more` for longer evidence) and run `todo-md file <repo>
+  --json <file>` (no `TODO.md` line). Otherwise (`todo <why>`, exit 1, or non-defect work, decisions,
+  physical or `@<person>` items) append one item at the end of `TODO.md`, with an id (below). Refuse to add
+  a `TODO.md` line if the list is at 10; warn at 6+. An item only a
   person can do carries its owner, `@<person>` (a name helm's board knows): it is then a card in that person's column
   of Helm's board (`bin/helm board`, docs/session-asks-2026-10-09.md section 3); an item
   with no tag is a session's and stays off the board.
@@ -60,7 +80,8 @@ Ask in this order, the moment the work turns up (docs/record/followup-handoff-20
 2. **Would it earn a session name?** Another repo; its own design or more than about an hour;
    context that would have to be explained again; or it would drag this session's along.
    → **hand it off now**, while the evidence is fresh.
-3. Otherwise a **TODO line** (`add`), which any later session does in passing.
+3. Otherwise `/todo add` (`todo-md route`: `todo-md file` for a confirmed defect where filing is on, a
+   **TODO line** for the rest, which any later session does in passing).
 
 Never a promise in chat ("I'll report when the ceiling is in"): nothing wakes this session to
 keep it. Work that waits on something later is one of the three above (D6, A3, 2026-10-04).
@@ -77,10 +98,16 @@ Start here: <≤ 5 files or commands>
 Done means: <the check that proves it — a test, a diff, a printed line>
 Not this: <what it must leave alone, and why>
 Steps: <S3, S4> of <docs/<course doc>.md>   (only when it builds steps of a Course doc's Action plan)
+Issue: <owner/name>#<n> [<key>]             (only when it serves a filed logbook issue; plain reference, never a closing keyword)
 ```
 
 The `Steps:` line is what `/finish` and autofinish read (`keel landing`, entry D6-A): the branch
-does not launch while one of those steps is open, so the build marks each one done itself.
+does not launch while one of those steps is open, so the build marks each one done itself. To build a
+Course doc's whole plan, not one step, skip the brief: `dispatch --ship <doc> --repo <repo>` (wharf-runs)
+seeds and queues every open step at once, each waiting on the steps its `after:` names. It reads the doc on
+origin's main and refuses one that is not there yet ("land the doc first"): a ship handed on before its doc lands
+gets a brief whose Task lands the doc and then runs `dispatch --ship <doc> --repo <repo>`, with no `Steps:` line
+(no step is built on that branch).
 
 A handoff started from a session that keeps a ship (`bin/helm ship`) is a task in it: add it with
 `bin/helm task <ship> <topic> --branch <branch> --owns <path>…` before `dispatch`, so the run's
@@ -94,24 +121,25 @@ unattended run is never denied its own step.
 
 Then `pickup seed <topic> --file <brief> --no-start` (`--repo
 ~/projects/<repo>` for another repo). It commits the brief to a new `claude/*` branch from local
-`main` and pushes it — with the handoff as a one-block ship beside it, `docs/blueprints/<date>-<topic>.md`
+`main` (or, where the brief's Course doc is only on this session's branch, from that branch's tip, which the
+seed then carries: its `Seeded-From:` line names the sha its `/finish` rebases `--onto` if this branch lands
+first; a doc on no branch it may base on is refused, naming the doc) and pushes it — with the handoff as a one-step ship beside it, `docs/blueprints/<date>-<topic>.md`
 (`provider: claude-code`, the brief as its section; wharf-on-orca S5): the brief is still what
 `pickup` and `dispatch` read, the blueprint is what `bin/wharf check` and a later `wharf apply` read, and
 the seed says so when a brief does not make a valid one (it keeps going without). Then start it yourself — nobody pastes it (the owner, 2026-10-04: "I don't have
 time to copy-paste prompts for you"):
 
 ```
-dispatch '<branch>' --next [--repo ~/projects/<repo>] [--model <the Tier line's> --effort <its>]
+dispatch '<branch>' --next [--repo ~/projects/<repo>]
 ```
 
-with a Bash timeout of 300000: a visible session (Remote Control, screen run-<repo>-<topic>, never
+with a Bash timeout of 300000: a visible session (screen run-<repo>-<topic>, never
 headless) **on the Mac dispatch picks for unattended runs** within two minutes — from the laptop too; the laptop only when that Mac does
 not answer — confirmed from its log over ssh (dispatch's header, Where; the owner, 2026-10-13). Never a
 pre-filled VS Code tab: dispatch is the default. dispatch refuses a chain past five runs, a full run
 cap, and an unattended run's `--next` on the brief it started from: then end naming what it waits
 on. The only other exceptions: the brief names a precondition — an answer from the owner, the owner's
-identity, something to wait for — or dispatch refuses the repo (its contract is not `physical:
-none`). A precondition: nothing starts, and the reply says what it waits on. A refused repo: `pickup
+identity, something to wait for — or the repo is outside the worktree workflow (pickup and the Stop lint do not dispatch there, and a run's work there is never pushed). A precondition: nothing starts, and the reply says what it waits on. A refused repo: `pickup
 open '<branch>' --fresh` opens the pre-filled tab, the one place one is left. End the turn with one line:
 `Follow-up handed off: <topic> — <branch> (<repo>); dispatch started it on <host>, log <path>` or
 `… not dispatched, waits on <what>; start it with dispatch '<branch>' --next
@@ -128,7 +156,7 @@ always with `--repo` (a branch name repeats across repos; the bracket is only it
 a Bash timeout of 300000: `--lay-timeout` keeps the lay, with its probes, inside the tool's (the lay's
 own ceiling is 20 minutes). It rewrites the branch's blueprint to `skipper: scope` and `sent_by:`
 this session (one commit, pushed), lays it on the scope's yard with `wharf apply --yard`, and returns
-at `LAID on <yard>, plan <id>, block <b> — pickup by the tick`: the yard's tick drives the block and
+at `LAID on <yard>, plan <id>, step <b> — pickup by the tick`: the yard's tick drives the step and
 starts the scope's skipper, which hears its questions — the task is safe on the yard from there, whatever
 becomes of this session. Never `--listen` here: its pickup wait (10 minutes) outlasts the tool's
 timeout. By exit code: 0, or 4 (`is LAID on`, only its mark refused) — sent, never dispatch it too;
@@ -137,9 +165,9 @@ this Mac being the yard, no alias) or 5 (`NOT LAID`) — nothing laid: `dispatch
 exit — read the output before doing anything. End the turn with one line:
 `Follow-up sent: <topic> — <branch> (<repo>); laid on <yard>, plan <id>`.
 
-A `--next` from a run that is a block of a ship (its `DISPATCH_SHIP` (or `DISPATCH_PLAN`) and `DISPATCH_TASK` name a block
-with a successor in the plan's blueprint) starts nothing: it names the blueprint's next block and
-leaves the start to `wharf apply`. Any other `--next` — a handoff's seed, the ship's last block — runs as before.
+A `--next` from a run that is a step of a ship (its `DISPATCH_SHIP` (or `DISPATCH_PLAN`) and `DISPATCH_TASK` name a step
+with a successor in the plan's blueprint) starts nothing: it names the blueprint's next step and
+leaves the start to `wharf apply`. Any other `--next` — a handoff's seed, the ship's last step — runs as before.
 Only a repo on the worktree workflow takes a handoff; elsewhere it is a TODO line or a doc. A handoff is recorded; never a TODO line for it as well.
 
 ## Shape of an item
@@ -180,7 +208,10 @@ do, `**the owner:**`. Anything else is work.
 ## The honesty check (run on every `/todo`)
 
 1. **Length.** ≤ 5: fine. 6–10: say so, and propose which items to defer into a doc or
-   merge into one. > 10: refuse to add; something must be finished or deferred first.
+   merge into one. > 10: refuse to add a `TODO.md` line; something must be finished or
+   deferred first (`todo-md file` adds no line, so the cap of 10 counts `TODO.md` lines; an
+   item already on the list moves to the logbook only through the issue loop's S15 manifest,
+   never one by one here).
 2. **Staleness.** For each item, is it still true? A TODO to deploy something the
    project's drift command (session contract, `live:`) now reports in sync is done — delete
    it. A TODO for a file that no longer exists is stale — say so.

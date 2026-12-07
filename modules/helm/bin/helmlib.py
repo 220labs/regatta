@@ -9,7 +9,8 @@ Stdlib only, Python 3.9, nothing of Claude's imported (R8).
 Named planlib.py until rename S5 (docs/record/helm-vocabulary-2026-10-16.md, H1). On disk nothing
 moved: the store is still plans/<id>/plan.json, and its persisted keys keep their names — the
 `manager` object, `eta_by: "manager"`, the estimate kind "manager" (printed "skipper"); a task's
-doer is written `by` and read as `by` or the older `owner` (D3-A).
+doer is written `by` and read as `by` or the older `owner` (D3-A). Blueprint units are written
+as `steps` and each task names its `step`; legacy `blocks` and `block` remain readable.
 """
 import contextlib
 import datetime as dt
@@ -19,8 +20,10 @@ import json
 import os
 import re
 import socket
+import subprocess
 import time
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 
@@ -56,6 +59,25 @@ def peer(name):
         return _common().tool(name)
     except ImportError:
         return None
+
+
+def skipper_wake():
+    """The status-wake dial, through the core's live layer. Missing means today's on-change;
+    unread or malformed values are refused, never interpreted as permission for periodic wakes."""
+    common = _common()
+    key = "helm/skipper-wake"
+    # config_read deliberately falls back to the base on a live-file error. This dial must
+    # refuse instead: falling back from an unreadable 'off' could enable periodic wakes.
+    # Read each file once with the core's reader, then apply its normal live merge.
+    words, why = common._config_file(common.CONFIG / key)
+    layer, layer_why = common._config_file(common.CONFIG / common.LIVE / key)
+    if why or layer_why:
+        raise ValueError("helm/skipper-wake is unreadable")
+    words = common.live_merge(layer, words)
+    value = " ".join(words or []).strip() or "on-change"   # an empty file is the default, as `regatta limit` reads it
+    if value not in ("on-change", "5min", "off"):
+        raise ValueError("helm/skipper-wake must be on-change, 5min or off")
+    return value
 
 
 def yard_hosts():
@@ -257,15 +279,16 @@ def _tokened(b, tokens):
     return b
 
 
-def dep_landed(dep, plan):
+def dep_landed(dep, plan, fresh=False):
     """(verdict, why) for build step DEP's branch through wharf-runs' landed.py (S9), read without a fetch: the
     repo's own origin refs, as sync and the checkpoint push keep them, the proof file any judge on this Mac
     wrote, and GitHub's merged PR at most once per landed.GH_RECHECK per branch — a stale read errs on holding.
-    No landed.py, no clone here: ("unknown", why), which holds."""
+    No landed.py, no clone here: ("unknown", why), which holds. FRESH judges again past this process's memo (a
+    listener that lives for hours: bin/ask's branch_landed)."""
     br = dep.get("branch") or ""
     repo = repo_dir(dep.get("repo") or plan.get("repo"))
     key = (str(repo), br)
-    if key in _LANDED_SAID:
+    if key in _LANDED_SAID and not fresh:
         return _LANDED_SAID[key]
     lib = peer("landed.py")
     if not lib or not repo:
@@ -351,14 +374,14 @@ MIN_BURN = 600  # seconds of a task's history before its burn rate is extrapolat
 # A task `helm send` handed to a scope's skipper (skipper-resilience S7, bin/sendlib.py): who sent it and
 # when, from the yard's `helm send --mark`, and when its scope's skipper first took the ship (leaselib.take).
 # state() derives `send` from them — "sent" until the pickup, then "picked up" — and leaves `status`
-# alone: wharf drives the block's status whoever holds the lease, and a `sent` there would read as a
-# stage of the block (the page's colours, the S7 stall's `planned`) rather than of the hand-over.
+# alone: wharf drives the step's status whoever holds the lease, and a `sent` there would read as a
+# stage of the step (the page's colours, the S7 stall's `planned`) rather than of the hand-over.
 SENT_FIELDS = ("sent_by", "sent_at", "sent_from", "picked_up_at", "picked_up_by")
-SEND_ONLY = set(SENT_FIELDS) | {"task", "t", "lease_gen", "plan"}   # every key a mark or a pickup event has
+SEND_ONLY = set(SENT_FIELDS) | {"task", "t", "lease_gen", "plan", "ask_live", "step_live", "block_live"}   # marks, pickups and liveness observations
 # The free-text fields append_event may shrink, longest first, to fit a line under MAX_LINE bytes
 SHRINK = ("progress", "summary", "recommended", "title", "waiting_for", "by", "owner", "branch", "pr", "check")
 # What a line keeps when shrinking the free text was not enough (long lists of owned paths, say)
-ESSENTIAL = ("task", "status", "t", "session", "host", "harness", "ask", "answered", "from", "plan", "repo",
+ESSENTIAL = ("task", "status", "t", "session", "host", "harness", "ask", "ask_live", "step_live", "block_live", "answered", "from", "plan", "repo",
              "eta", "cost", "parked", "via", "wire", "charter", "charterer", "charterer_host", "road") + SENT_FIELDS
 # A ship's charterers (docs/charterer-2026-11-01.md S1): the sessions that sent it to its skipper, or that
 # announced themselves as its watchers, which the yard's charter pass (S4) hails every 5 minutes. Three
@@ -366,15 +389,18 @@ ESSENTIAL = ("task", "status", "t", "session", "host", "harness", "ask", "answer
 # --join/--renew/--leave`: `{"charter": "chartered" | "charter renewed" | "charter left", "charterer":
 # <session id>, "charterer_host": <its Mac>, "road": <hail's road to it, when known>, "why": <a leave's>}`.
 # state() derives `charterers` (live) and `charterers_gone` (left, or lapsed). A charter lapses unless its road
-# is in CHARTER_SEES_END: a road on which the charter pass (S4) reads from hail that the session has ended and
-# writes `charter left`. None is, today: hail's verdicts carry no `ended` (an ended session on the socket road
-# falls through to Talk, `queued`, or the file road; S1's fourth review), so every charter, any road or none,
-# lapses when not renewed for CHARTER_LAPSE seconds (three 5-minute passes), and its charterer renews on each
-# wake to stay. The step that gives a road an end read-back (S2's mailbox, S4's socket read) names it here.
+# is in CHARTER_SEES_END: a road on which the charter pass (S4, charterlib.report_pass) reads from hail that the
+# session has ended and writes `charter left`. Today that is the mailbox only: S2's receiving Mac says `ended`
+# for a session its registry no longer holds, and hail logs it on the sender (the yard); a mailbox charterer
+# hail has not reached for CHARTER_LAPSE is left by the pass too (charterlib.gone_why). The socket road has no
+# such read-back (hail's verdicts carry no `ended` there: an ended session on it falls through to Talk,
+# `queued`, or the file road; S1's fourth review), so every other charter, any road or none, lapses when not
+# renewed for CHARTER_LAPSE seconds (three 5-minute passes), and its charterer renews on each wake to stay.
+# The step that gives another road an end read-back names it here.
 CHARTER_KINDS = ("chartered", "charter renewed", "charter left")
 CHARTER_ROADS = ("socket", "mailbox", "codex", "orca", "talk", "file")   # hail's roads, S2's mailbox among them
 CHARTER_LAPSE = 900
-CHARTER_SEES_END = ()
+CHARTER_SEES_END = ("mailbox",)
 CHARTER_WHY = ("left", "lapsed", "ended")   # the whys a public copy carries; any other reads `left` there
 
 
@@ -467,9 +493,67 @@ def parse_eta(text, base=None):
 
 # ---------------------------------------------------------------------------- the store
 
+def step_id(row):
+    """A blueprint step's id; the old field remains readable."""
+    return row.get("step", row.get("block"))
+
+
+class _LoadedPlan(dict):
+    """A normal plan dict with a private, non-persisted alias snapshot."""
+
+    def __init__(self, plan):
+        super().__init__(plan)
+        self._step_baseline = json.loads(json.dumps(plan))
+
+
+def _step_names(plan, aliases=False, baseline=None):
+    """Normalize known blueprint fields in memory, never rewriting a file on read.
+    State and load_plan retain aliases for independently installed older peers.
+    A loaded plan reconciles edits against its snapshot: a legacy-only edit wins;
+    when both spellings changed, the new spelling wins. Writers drop aliases on disk.
+    """
+    def field(row, new, old, before=None):
+        if not isinstance(row, dict):
+            return
+        if new in row or old in row:
+            chosen = new if new in row else old
+            if isinstance(before, dict) and (new in before or old in before):
+                changed_new = (new in row, row.get(new)) != (new in before, before.get(new))
+                changed_old = (old in row, row.get(old)) != (old in before, before.get(old))
+                # an edit through the old name wins; the old name dropped while the new one stands is an alias
+                # gone, not the field (a writer that pops `block` keeps its `step`)
+                chosen = old if changed_old and not changed_new and old in row else new
+            if chosen not in row:
+                row.pop(new, None)
+                row.pop(old, None)
+                return
+            row[new] = row[chosen]
+            if aliases:
+                row[old] = row[new]
+            else:
+                row.pop(old, None)
+    if not isinstance(plan, dict):
+        return plan
+    baseline = baseline if isinstance(baseline, dict) else {}
+    old_tasks, old_blueprints = baseline.get("tasks") or {}, baseline.get("blueprints") or {}
+    tasks, blueprints = plan.get("tasks"), plan.get("blueprints")
+    for name, task in (tasks.items() if isinstance(tasks, dict) else ()):
+        field(task, "step", "block", old_tasks.get(name) if isinstance(old_tasks, dict) else None)
+    for name, rec in (blueprints.items() if isinstance(blueprints, dict) else ()):
+        before = old_blueprints.get(name) if isinstance(old_blueprints, dict) else None
+        field(rec, "steps", "blocks", before)
+        if not isinstance(rec, dict):
+            continue
+        old_rows = (before.get("ledger") or []) if isinstance(before, dict) else []
+        for i, row in enumerate(rec.get("ledger") or []):
+            field(row, "step", "block", old_rows[i] if i < len(old_rows) else None)
+    return plan
+
+
 def load_plan(pid):
     try:
-        return json.loads((plan_dir(pid) / "plan.json").read_text())
+        plan = _step_names(json.loads((plan_dir(pid) / "plan.json").read_text()), aliases=True)
+        return _LoadedPlan(plan) if isinstance(plan, dict) else plan
     except (OSError, ValueError):
         return None
 
@@ -502,17 +586,91 @@ def save_plan(plan):
     d.mkdir(parents=True, exist_ok=True)
     plan["updated"] = now()
     plan.setdefault("salt", os.urandom(8).hex())  # public()'s guarded tokens; a plan from before it gets one
+    if isinstance(plan, _LoadedPlan):
+        _step_names(plan, aliases=True, baseline=plan._step_baseline)
     tmp = d / ("plan.json.%d.tmp" % os.getpid())
-    tmp.write_text(json.dumps(plan, indent=1, ensure_ascii=False, sort_keys=True))
+    stored = _step_names(json.loads(json.dumps(plan)))
+    tmp.write_text(json.dumps(stored, indent=1, ensure_ascii=False, sort_keys=True))
     tmp.replace(d / "plan.json")
+    if isinstance(plan, _LoadedPlan):
+        plan._step_baseline = json.loads(json.dumps(plan))
 
 
-def new_plan(pid, topic, skipper=None, space=None, repo=None, due=None, cost=None):
+# board-fixes (2026-11-14): a typed skipper's first dispatch makes the record its runs report to (`helm page`, no
+# topic: "skipper <id8>", keyed by the skipper's session). That record is the skipper's own, never a ship: the board
+# lists ships (the named plans a blueprint, a Course doc or `helm ship` made) and leaves a skipper to its own view.
+# New records carry `skipper_record`; one made before the flag is known by the topic `helm page` gave it.
+def skipper_record(plan):
+    """True for a skipper's own record (plan.json or state()'s copy), which the board shows as no ship."""
+    if not isinstance(plan, dict):
+        return False
+    # a record the skipper made a ship of (a blueprint laid into it, a due date or a cost set) is a ship
+    if plan.get("blueprints") or plan.get("due") not in (None, "") or plan.get("cost") not in (None, ""):
+        return False
+    if plan.get("skipper_record"):
+        return True
+    pid = str(plan.get("id") or "")
+    return bool(pid) and plan.get("topic") == "skipper %s" % pid[:8]
+
+
+def adopted_fenced(plan):
+    """True for a ship the yard's net adopted from a confidential scope (ships-default S1, R7; bin/adoptlib.py): the
+    shared board, its page and Talk show nothing of it. An adoption whose mark does not read as False is fenced, and so
+    is one whose scope the registry flags confidential now, or any while the registry does not read (round 2's item 4:
+    a scope flagged after its ships were adopted)."""
+    ad = plan.get("adopted") if isinstance(plan, dict) else None
+    if ad is None:
+        return False
+    if not (isinstance(ad, dict) and ad.get("confidential") is False):
+        return True
+    now = _confidential_now()
+    if now is None or ad.get("scope") in now[0]:
+        return True
+    repo = plan.get("repo")
+    if not repo:
+        return True
+    try:   # a confidential scope that lists its repo now, each judged alone (round 3's item 1: a repo moved or added since)
+        common = _common()
+        key = common.repo_key(str(repo))
+        if any(common.scope_of_repo(key, reg={"scopes": {n: sc}})[0] == n for n, sc in now[1].items()):
+            return True
+    except Exception:   # noqa: BLE001  # cq: broad-except a repo that cannot be judged stays fenced
+        return True
+    # a repo guarded since its adoption, or a guarded list that does not read: its topic came from text now guarded,
+    # unless the net gave it the fixed one (round 3's item 2)
+    return plan.get("topic") != ADOPTED_GUARDED_TOPIC and (guard_unread() or guarded(repo))
+
+
+ADOPTED_GUARDED_TOPIC = "a guarded repo's build"   # adoptlib.GUARDED_TOPIC: an adopted ship of a guarded repo
+_CONF_NOW = {}
+
+
+def _confidential_now():
+    """(names, {name: scope}) of the confidential scopes as the registry reads now, kept 10 s in this process (a board
+    judges every adopted ship); None when it does not read, or no core loads."""
+    t = time.time()
+    key = (os.environ.get("CLAUDE_REPOS_JSON"), os.environ.get("REGATTA_CONFIG"))
+    if _CONF_NOW.get("key") == key and 0 <= t - _CONF_NOW.get("at", 0) < 10:
+        return _CONF_NOW["now"]
+    try:
+        common = _common()
+        reg, torn = common.read_registry()
+        conf = None if torn else common.confidential_scopes(reg=reg) if reg else {}
+        now = None if conf is None else (set(conf), conf)
+    except Exception:   # noqa: BLE001  # cq: broad-except a core that does not load fences, as a torn registry does
+        now = None
+    _CONF_NOW.update(key=key, at=t, now=now)
+    return now
+
+
+def new_plan(pid, topic, skipper=None, space=None, repo=None, due=None, cost=None, skipper_record=False):
     # salt: keys the guarded tasks' tokens in public() — kept in plan.json, never in a copy that leaves.
     # `manager` keeps its key on disk (the skipper's session); `due` and `cost` are the ship's (H1),
     # `started` is set by its first `wharf apply` — all three absent on a plan from before rename S5
     plan = {"id": pid, "topic": topic, "created": now(), "manager": skipper or {}, "space": space,
             "repo": repo, "tasks": {}, "milestones": [], "salt": os.urandom(8).hex()}
+    if skipper_record:
+        plan["skipper_record"] = True
     if due is not None:
         plan["due"] = due
     if cost is not None:
@@ -830,12 +988,31 @@ def branch_mode(branch, repo=None):
     if not branch:
         return None, "no branch"
     over = branch_override(branch, repo)
+    ceiling, match = None, None
     for pid in list_plans():
         plan = load_plan(pid) or {}
-        for tid, t in (plan.get("tasks") or {}).items():
-            if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch")) \
-                    and _same_repo(repo, t.get("repo") or plan.get("repo")):
-                return under_ship(over, task_mode(pid, tid, repo or t.get("repo")))
+        if plan.get("standing_asks"):
+            continue   # a relay's record never supplies or overrides the branch's execution mode
+        if plan.get("adopted"):
+            # a ship the yard's net adopted (ships-default S1) sends nothing, so the run's own record keeps saying its
+            # mode; a mode the owner set on it (`helm mode`, the board's switch) is a ceiling over that record's, as a
+            # ship's is over a branch entry (under_ship), never a word the landing readers skip (round 1's item 7)
+            for tid, t in (plan.get("tasks") or {}).items():
+                if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch")) \
+                        and _same_repo(repo, t.get("repo") or plan.get("repo")) \
+                        and (t.get("mode") in MODES or plan.get("mode") in MODES):
+                    tm = task_mode(pid, tid, repo or t.get("repo"))
+                    if ceiling is None or MODE_RANK.get(tm[0], 1) < MODE_RANK.get(ceiling[0], 1):
+                        ceiling = tm
+            continue
+        if match is None:
+            match = next(((pid, tid, repo or t.get("repo")) for tid, t in (plan.get("tasks") or {}).items()
+                          if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch"))
+                          and _same_repo(repo, t.get("repo") or plan.get("repo"))), None)
+    if match is not None:
+        # the first plan naming it, judged once every adopted ship's ceiling is read: an adopted ship that sorts after
+        # it lowers it too (round 2's item 3)
+        return _lower(under_ship(over, task_mode(*match)), ceiling)
     best = None
     try:
         for f in runs_dir().glob("*.json"):
@@ -860,23 +1037,32 @@ def branch_mode(branch, repo=None):
         # a key-less entry may be another repo's (LEGACY): with no sent task here to lower, it is no mode
         # of this branch's — returned bare, it raised a mode-less branch (the second landing review)
         if over and str(over[1]).endswith(LEGACY):
-            return None, "no sent task on %s (a key-less helm mode --branch entry lowers only)" % branch
-        return over or (None, "no sent task on %s" % branch)
+            return ceiling or (None, "no sent task on %s (a key-less helm mode --branch entry lowers only)" % branch)
+        return _lower(over, ceiling) if over else (ceiling or (None, "no sent task on %s" % branch))
     # the ladder's one combiner (item 8): the entry beside the record's mode, as at fire time
-    return under_ship(over, task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"), best.get("task_mode")))
+    return _lower(under_ship(over, task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"), best.get("task_mode"))),
+                  ceiling)
+
+
+def _lower(tm, ceiling):
+    """The lower of a (mode, where) pair and an adopted ship's CEILING (branch_mode); either may be None."""
+    if not ceiling or not tm or not tm[0]:
+        return tm if (tm and tm[0]) else (ceiling or tm)
+    return ceiling if MODE_RANK.get(ceiling[0], 1) < MODE_RANK.get(tm[0], 1) else tm
 
 
 # ---------------------------------------------------------------------------- the merge
 
-def guarded(repo):
+def guarded(repo, *, include_scopes=True):
     """A repo path or name in the guarded list — the one test every bin/ caller uses (bin/ask,
     helm_render, stalls, session_status). Any path part counts: a worktree's toplevel
     (…/<repo>/.claude/worktrees/x) is named for its topic, not its repo. Case-folded: APFS is
-    case-insensitive, so `Notes` is notes."""
+    case-insensitive, so `Notes` is notes. include_scopes=False checks the guarded names
+    alone, for a caller that already fences scopes from its own registry snapshot."""
     if not repo:
         return False
     try:
-        if _sheep_gate:
+        if _sheep_gate and include_scopes:
             return bool(_sheep_gate.private_part(str(repo)))
     except Exception:
         pass
@@ -890,10 +1076,10 @@ _guarded_repo = guarded  # the older name, kept for its callers
 # What an ask row may carry when guarded() cannot be trusted (a torn registry, no `regatta/guarded`): a doc's
 # own words, which ask poll's scan and the board's poll cards both keep home then (helm-board-ux S2), and the
 # worktree's path, whose folders above the repo may name what guarded() missed (finish review)
-DOC_TEXT = ("section", "summary", "doc_title", "options", "worktree")
+DOC_TEXT = ("section", "summary", "doc_title", "options", "worktree", "tradeoffs")
 
 
-def guard_unread(fresh=False, missing_ok=False):
+def guard_unread(fresh=False, missing_ok=False, *, include_scopes=True):
     """True when guarded() cannot be trusted to name every guarded repo: keel's gate did not load (the
     fallback list knows no confidential scope), its `regatta/guarded` key did not read where the
     overlay is installed (PRIVATE_UNREAD), or its confidential roots did not read (None: a torn
@@ -901,7 +1087,8 @@ def guard_unread(fresh=False, missing_ok=False):
     closed on it. fresh: the roots read again (they are cached per process). missing_ok: a host with no
     `regatta/guarded` at all (the node, a stranger's install) reads as its list, nothing guarded by name, for a
     road that only refuses on it (ask's resume and git road, runs-exit-when-done round 6); a key that did not
-    read, no gate and a torn registry still fail closed. Never raises."""
+    read, no gate and a torn registry still fail closed. include_scopes=False checks the
+    guarded-name policy alone; that caller must judge its registry snapshot. Never raises."""
     g = _sheep_gate
     if g is None:
         return True
@@ -911,6 +1098,9 @@ def guard_unread(fresh=False, missing_ok=False):
         if getattr(g, "_GUARDED", ()) is None and not missing_ok:
             return True   # no `regatta/guarded` at all, overlay or not: an empty file is "nothing guarded", a missing one is unknown
 
+        if not include_scopes:
+            return False
+
         roots = getattr(g, "confidential_roots", None)
         if roots is None:
             return False   # a gate from before confidential scopes: its list is the whole list
@@ -919,6 +1109,14 @@ def guard_unread(fresh=False, missing_ok=False):
         return roots() is None
     except Exception:   # noqa: BLE001
         return True
+
+
+def guard_unread_safe() -> bool:
+    """guard_unread(missing_ok=True), tolerating a stub or older caller without missing_ok."""
+    try:
+        return bool(guard_unread(missing_ok=True))
+    except TypeError:
+        return bool(guard_unread())
 
 
 def state(pid, at=None):
@@ -931,7 +1129,7 @@ def state(pid, at=None):
     evs = sorted(raw, key=lambda e: e.get("t", 0))
     tasks = {}
     for name, t in (plan.get("tasks") or {}).items():
-        tasks[name] = {"id": name, "title": t.get("title") or name, "by": doer(t), "block": t.get("block"),
+        tasks[name] = {"id": name, "title": t.get("title") or name, "by": doer(t), "step": step_id(t), "block": step_id(t),
                        "kind": t.get("kind") or "session", "branch": t.get("branch"), "repo": t.get("repo") or plan.get("repo"),
                        "pr": t.get("pr"), "deps": list(t.get("deps") or []), "owns": list(t.get("owns") or []),
                        "live": list(t.get("live") or []), "status": "planned", "eta": t.get("eta"),
@@ -939,7 +1137,7 @@ def state(pid, at=None):
                        "cost": None, "progress": None, "started": None, "updated": None, "parked": [],
                        "parked_at": None, "asks": [], "session": t.get("session"), "host": None, "harness": None,
                        "check": t.get("check"), "waiting_for": None, "milestone": t.get("milestone"),
-                       "blueprint": _block_fields(t), "after_branches": list(t.get("after_branches") or []),
+                       "blueprint": _step_fields(t), "after_branches": list(t.get("after_branches") or []),
                        "superseded": bool(t.get("superseded")),   # S9: a step the doc superseded never lands
                        **dict.fromkeys(SENT_FIELDS)}
     asks = {}
@@ -947,7 +1145,7 @@ def state(pid, at=None):
         name = e.get("task")
         if not name:
             continue   # a ship-level event: a lease's, a charter's (charterers() reads those)
-        t = tasks.setdefault(name, {"id": name, "title": name, "by": None, "block": None, "kind": "session", "branch": None,
+        t = tasks.setdefault(name, {"id": name, "title": name, "by": None, "step": None, "block": None, "kind": "session", "branch": None,
                                     "repo": plan.get("repo"), "pr": None, "deps": [], "owns": [], "live": [],
                                     "status": "planned", "eta": None, "eta_by": None, "cost_est": None, "cost": None,
                                     "progress": None, "started": None, "updated": None, "parked": [], "parked_at": None,
@@ -971,6 +1169,10 @@ def state(pid, at=None):
         for k in ("progress", "session", "host", "harness", "branch", "pr", "check", "waiting_for"):
             if e.get(k):
                 t[k] = e[k]
+        if isinstance(e.get("digest"), dict):   # framework overhead S3: the tick's run-end digest, the newest kept
+            t["digest"] = e["digest"]
+        elif st == "running":   # a new run (a retry, a fix round): the last end's digest is no longer the card's news
+            t["digest"] = None
         if e.get("sent_at") and not e.get("picked_up_at") and t.get("picked_up_at") and e["sent_at"] > t["picked_up_at"]:
             t["picked_up_at"] = t["picked_up_by"] = None   # sent again after a pickup (a hand-back, a rejoin): a new send
         for k in SENT_FIELDS:
@@ -994,8 +1196,11 @@ def state(pid, at=None):
                                            "status": st, "summary": e.get("summary"), "reversible": e.get("reversible"),
                                            "recommended": e.get("recommended"), "backend": e.get("backend"),
                                            "mode": e.get("mode")})
+            if (plan.get("standing_asks") or a.get("answer_from") == "document") and a.get("answered") and e.get("t", 0) > a["answered"]:
+                a["answered"], a["opened"] = None, e["t"]   # the same item re-asked after its answer: a new hold
+                a.pop("live_at", None)
             a["status"] = st or a["status"]
-            for k in ("summary", "reversible", "recommended", "backend", "mode", "doc"):
+            for k in ("summary", "reversible", "recommended", "backend", "mode", "doc", "ask_head"):
                 if e.get(k):
                     a[k] = e[k]
             # skipper-resilience S5: who the last relay went to (bin/ask relay's `to`, set or None),
@@ -1010,7 +1215,13 @@ def state(pid, at=None):
                 a["answered"] = e.get("t")
                 a["answer_from"] = e.get("from")
             t["parked"] = [p for p in t["parked"] if not e["answered"].endswith("#" + p)]
-        if not set(e) <= SEND_ONLY:   # a send's mark or pickup is not the task's own news (the board's ages)
+        if e.get("ask_live") and e["ask_live"] in asks:
+            asks[e["ask_live"]]["live_at"] = e.get("t")
+        if e.get("step_live", e.get("block_live")):
+            t["live_at"] = e.get("t")
+        # a send's mark or pickup is not the task's own news (the board's ages), nor the tick's run-end digest, written
+        # up to HANDOVER_GRACE after the end: S7's quiet on a dependant and "Done today" read the run's own time
+        if not set(e) <= SEND_ONLY and not isinstance(e.get("digest"), dict):
             t["updated"] = e.get("t")
     for a in asks.values():
         t = tasks.get(a["task"])
@@ -1048,7 +1259,8 @@ def state(pid, at=None):
     # `helm ship` set them; none of the three on a plan from before rename S5
     first_run = min([t["started"] for t in tasks.values() if t.get("started")] or [None], key=lambda x: x or 0)
     live, gone = charterers(raw, at)
-    return {"charterers": live, "charterers_gone": gone,"id": plan["id"], "topic": plan.get("topic"), "manager": plan.get("manager") or {},
+    return {"standing_asks": bool(plan.get("standing_asks")), "skipper_record": skipper_record(plan),
+            "charterers": live, "charterers_gone": gone,"id": plan["id"], "topic": plan.get("topic"), "manager": plan.get("manager") or {},
             "started": plan.get("started") or first_run, "due": plan.get("due"), "cost": plan.get("cost"),
             "space": plan.get("space"), "repo": plan.get("repo"), "created": plan.get("created"),
             "as_of": at, "host": host(), "updated": max([t["updated"] or 0 for t in tasks.values()] + [plan.get("updated") or 0]),
@@ -1122,14 +1334,14 @@ def charterers(evs, at=None):
     return live, gone
 
 
-# A blueprint block's fields in plan.json (bin/plan task; docs/orchestration-orca-2026-10-15.md Q1): what
+# A blueprint step's fields in plan.json (bin/plan task; docs/orchestration-orca-2026-10-15.md Q1): what
 # the plan keeps that Orca has no slot for. Nested under "blueprint" in state(): its `host` is where the
-# block runs, not the host a report came from (the task's own `host`).
-BLOCK_FIELDS = ("provider", "agent", "host", "done_when", "orca_task", "orca_dispatches")
+# step runs, not the host a report came from (the task's own `host`).
+STEP_FIELDS = ("provider", "agent", "host", "done_when", "orca_task", "orca_dispatches")
 
 
-def _block_fields(t):
-    got = {k: t[k] for k in BLOCK_FIELDS if t.get(k) not in (None, "", [])}
+def _step_fields(t):
+    got = {k: t[k] for k in STEP_FIELDS if t.get(k) not in (None, "", [])}
     if t.get("ship"):
         got["name"] = t["ship"]
     return got or None
@@ -1185,12 +1397,12 @@ def public(st):
         t.pop("after_branches", None)   # S9's map names other tasks' branches, a guarded one's among them: never leaves
         # a send's sender (a session id), its host and the lease holder (`skipper · <scope>`, often a
         # confidential repo's name) stay on this Mac, as an ask's `to` does; `send` and its times leave
-        for k in ("sent_by", "sent_from", "picked_up_by"):
+        for k in ("sent_by", "sent_from", "picked_up_by", "live_at"):
             t.pop(k, None)
         for a in t.get("asks") or []:
             # a path on this Mac, a session id and a host (S5's re-hail and deaf rule read them): no
             # reader of the copy needs them
-            for k in ("doc", "to", "to_host"):
+            for k in ("doc", "to", "to_host", "ask_head", "live_at"):
                 a.pop(k, None)
         if t.get("guarded"):
             t["id"] = tokens[t["id"]]
@@ -1198,7 +1410,8 @@ def public(st):
             t["progress"] = None
             t["owns"], t["live"] = [], []
             t["branch"] = t["pr"] = t["waiting_for"] = t["check"] = None
-            t["blueprint"] = t["block"] = None   # a done_when names a path, a ship its topic, a block its id
+            t.pop("digest", None)   # its line names an outcome, a PR and a rule: S3's digest stays on this Mac
+            t["blueprint"] = t["step"] = t["block"] = None   # a done_when names a path, a ship its topic, a step its id
             t["repo"] = "guarded"
             # a person's name says nothing of the repo; a session's name is made from its cwd
             # (`<repo>-3`), so only a person's name (people()) stays
@@ -1233,9 +1446,8 @@ def session_cost(session_id):
     ur_path = peer("usage-report")
     if not p or not ur_path:
         return None
-    from importlib.machinery import SourceFileLoader
     try:
-        ur = SourceFileLoader("usage_report", str(ur_path)).load_module()
+        ur = _common().load_source("usage_report", str(ur_path))
     except Exception:
         return None
     seen = {}
@@ -1333,7 +1545,7 @@ def ssh_peers():
 PR_TTL = 600
 PR_RECENT = 300
 PR_STALE = 86400   # a cache this old is no answer when GitHub cannot be read
-PR_FIELDS = "number,state,headRefName,headRefOid,title,url,isDraft,updatedAt,mergedAt,closedAt"
+PR_FIELDS = "number,state,baseRefName,headRefName,headRefOid,title,url,isDraft,updatedAt,mergedAt,closedAt"
 
 
 def pr_cache_dir():
@@ -1352,10 +1564,12 @@ def _gh_prs(top, state, limit):
     return [p for p in rows if isinstance(p, dict) and p.get("number")]
 
 
-def repo_prs(top):
+def repo_prs(top, cached_only=False):
     """A repo's pull requests, newest first: every open one and the newest PR_RECENT of any state; None
     when they cannot be told (PLAN_NO_GH, an origin that is not GitHub's, gh failing with no cache younger
-    than PR_STALE). HELM_GH names the gh to run (the suites' stand-in), for any origin."""
+    than PR_STALE). HELM_GH names the gh to run (the suites' stand-in), for any origin. CACHED_ONLY reads the
+    cache alone, as gh's failure would (younger than PR_STALE, else None): a caller that may not wait on GitHub
+    (the tick's run-end digest, inside the poll's kill time) and leaves the cache to the board's prefetch."""
     top = Path(top)
     if os.environ.get("PLAN_NO_GH"):
         return None
@@ -1373,6 +1587,8 @@ def repo_prs(top):
             return d["prs"]
     except (OSError, ValueError, KeyError, TypeError):
         d, age = None, None
+    if cached_only:
+        return d["prs"] if d and age is not None and age < PR_STALE else None
     if not os.environ.get("HELM_GH"):
         try:
             url = subprocess.run(["git", "-C", str(top), "config", "--get", "remote.origin.url"],
@@ -1432,6 +1648,33 @@ def pr_state(prs, branch, tip=None, tip_time=None):
     return None, None
 
 
+def ask_cache_dir():
+    return Path(os.environ.get("ASK_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/ask")
+
+
+def ask_mirror(repo):
+    """The poll's bare mirror, keyed on the checkout's path: two checkouts can have the same folder name."""
+    import hashlib
+    repo = Path(repo)
+    return ask_cache_dir() / "mirrors" / ("%s-%s.git" % (repo.name, hashlib.sha1(str(repo).encode()).hexdigest()[:8]))
+
+
+def mirror_partial(mirror):
+    """True for an ask-poll mirror made with --filter=blob:none (before ask-mirror-repack): a local clone ignores the
+    filter but registers origin as a promisor, so every fetch from GitHub after it came without blobs, and each
+    `git show` or keel's history walk of a doc fetched its blob on its own, each fetch then firing auto-maintenance
+    (~95 lazy fetches at once on one host). A read with GIT_NO_LAZY_FETCH=1 finds such a blob missing."""
+    r = subprocess.run(["git", "-C", str(mirror), "--git-dir", ".", "config", "--local", "--get-regexp",
+                        r"^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$"],
+                       capture_output=True, text=True)
+    if r.stdout.strip():
+        return True
+    try:
+        return any((Path(mirror) / "objects" / "pack").glob("*.promisor"))
+    except OSError:
+        return False
+
+
 def repo_tops():
     """{repo name: [checkout]} of the repos this Mac has cloned (the core's cloned_repos, the projects folder
     with no core). A name can name two checkouts (a private repo and its public twin share a folder
@@ -1462,14 +1705,575 @@ def branch_ended(states, repo, branch, tip=None, tip_time=None):
     return ended
 
 
+_LANDED_CACHE_WRITE = False
+GH_LANDED_CAP = 20
+
+
+@contextlib.contextmanager
+def landed_cache_writable(enabled: bool) -> object:
+    global _LANDED_CACHE_WRITE
+    prev = _LANDED_CACHE_WRITE
+    _LANDED_CACHE_WRITE = bool(enabled)
+    try:
+        yield
+    finally:
+        _LANDED_CACHE_WRITE = prev
+
+
+def _git_out(top: Path, *args: str) -> Optional[str]:
+    try:
+        r = subprocess.run(["git", "-C", str(top)] + list(args),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _git_rc(top: Path, *args: str) -> int:
+    try:
+        return subprocess.run(["git", "-C", str(top)] + list(args),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return -1
+
+
+def _top_refs(top: Path, top_cache: Optional[dict] = None) -> Optional[dict]:
+    key = ("refs", str(top))
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    out = _git_out(top, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)",
+                   "refs/heads/", "refs/remotes/origin/", "refs/archive/")
+    if out is None:
+        return None
+    rmap: dict = {}
+    for ln in out.splitlines():
+        parts = ln.split()
+        if len(parts) == 3:
+            rmap[parts[0]] = (parts[1], int(parts[2]) if parts[2].lstrip("-").isdigit() else None)
+    if top_cache is not None:
+        top_cache[key] = rmap
+    return rmap
+
+
+def _ref_tips(top: Path, branch: str, peer_tip: object = None, top_cache: Optional[dict] = None) -> list:
+    seen: dict = {}
+    refs = ("refs/heads/" + branch, "refs/remotes/origin/" + branch,
+            "refs/archive/" + branch, "refs/archive/origin/" + branch)
+    rmap = _top_refs(top, top_cache)
+    if rmap is not None:
+        for ref in refs:
+            if ref in rmap:
+                sha, ct = rmap[ref]
+                seen[sha] = ct
+    if isinstance(peer_tip, (list, tuple)) and len(peer_tip) == 2 and peer_tip[0]:
+        try:
+            seen.setdefault(str(peer_tip[0]), int(peer_tip[1]))
+        except (TypeError, ValueError):
+            seen.setdefault(str(peer_tip[0]), None)
+    return list(seen.items())
+
+
+def _pr_holds_tips(top: Path, head: str, merged_at: object, tips: list) -> bool:
+    """True when TIPS is non-empty and every known tip in TIPS is held by a merged PR at HEAD (merged at MERGED_AT),
+    without fetching: either an ancestor of HEAD, or not a descendant of HEAD and committed before MERGED_AT."""
+    if not head or not tips:
+        return False
+    has_head = bool(_git_out(top, "cat-file", "-t", head))
+    shallow = (_git_out(top, "rev-parse", "--is-shallow-repository") == "true") if not has_head else False
+    merged_ts = _iso_ts(merged_at) if merged_at else None
+    for sha, ct in tips:
+        if sha == head:
+            continue
+        has_sha = bool(_git_out(top, "cat-file", "-t", sha))
+        if has_head and has_sha:
+            if _git_rc(top, "merge-base", "--is-ancestor", sha, head) == 0:
+                continue
+            desc = _git_rc(top, "merge-base", "--is-ancestor", head, sha)
+            if desc == 1 and merged_ts is not None and ct is not None and ct < merged_ts:
+                continue
+            return False
+        elif not has_head and has_sha and not shallow:
+            # In a non-shallow object store, sha present while head is absent means head cannot be an ancestor of sha.
+            if merged_ts is not None and ct is not None and ct < merged_ts:
+                continue
+            return False
+        else:
+            return False
+    return True
+
+
+def _prs_merged(top: Path, prs: list, main: str, tips: list) -> tuple:
+    if any(str(p.get("state") or "").lower() == "open" for p in prs):
+        return "open", "", None
+    ordered = sorted(prs, key=lambda p: str(p.get("merged_at") or p.get("mergedAt") or ""), reverse=True)
+    for p in ordered:
+        head = str((p.get("head") or {}).get("sha") or p.get("headRefOid") or "")
+        merged_at = p.get("merged_at") or p.get("mergedAt")
+        base = str((p.get("base") or {}).get("ref") or p.get("baseRefName") or "")
+        state = str(p.get("state") or "").lower()
+        if (bool(merged_at) or state == "merged") and base == main and head:
+            if _pr_holds_tips(top, head, merged_at, tips):
+                return ("its PR #%s merged into %s at %s" % (p.get("number"), main, head[:7]),
+                        head, merged_at)
+    return "", "", None
+
+
+def _landed_mod(lm: object = None) -> object:
+    if lm is not None:
+        return lm or None
+    lib = peer("landed.py")
+    if not lib:
+        return None
+    try:
+        m = _common().load_source("wharf_landed", str(lib))
+        m.reset()
+        return m
+    except (ImportError, OSError, SyntaxError, ValueError, AttributeError):
+        return None
+
+
+def _gh_allowed(gh_state: Optional[dict], has_stub: bool, top: object = None) -> bool:
+    """GitHub may be asked: under the pass's call cap, its deadline, and not for a checkout whose ask failed this
+    pass (`down` is per checkout: one repo's 404 or 403 never turns GitHub off for the others)."""
+    if has_stub:
+        return True
+    if gh_state is not None and (str(top) in (gh_state.get("down_tops") or ())
+                                 or int(gh_state.get("calls") or 0) >= GH_LANDED_CAP):
+        return False
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0.0
+    return not (dl and dl - time.time() < 60)
+
+
+def _git_exists(p: Path) -> bool:
+    try:
+        return (p / ".git").exists()
+    except OSError:
+        return False
+
+
+def _git_is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+def _top_main(top: Path, lm: object, top_cache: Optional[dict] = None) -> str:
+    key = ("main", str(top), bool(lm))   # a name read without landed.py never stands for one read with it
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    if _git_is_dir(top / ".git") and not (top / ".claude" / "workflow.json").is_file():
+        res = "main"
+    else:
+        res = lm.main_name(str(top)) if lm else "main"
+    if top_cache is not None:
+        top_cache[key] = res
+    return res
+
+
+def _top_proofs(top: Path, lm: object, top_cache: Optional[dict] = None) -> dict:
+    key = ("proofs", str(top))
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    gdir = top / ".git"
+    if _git_is_dir(gdir) and not (gdir / "claude" / "after-landed.json").is_file():
+        res: dict = {}
+    else:
+        res = lm.proofs(str(top)) or {}
+    if top_cache is not None:
+        top_cache[key] = res
+    return res
+
+
+def _merge_tips(base_tips: list, extra: list) -> list:
+    seen: dict = {}
+    for sha, ct in list(base_tips) + list(extra):
+        if not sha:
+            continue
+        s = str(sha)
+        if s not in seen or (seen[s] is None and ct is not None):
+            seen[s] = ct
+    return list(seen.items())
+
+
+def _launched_sha(top: Path, branch: str, lm: object, tips: list = (), merged_at: object = None) -> str:
+    """The launched record's sha for BRANCH that holds every one of TIPS, read in launched_lines' own order
+    (the launched file, then the legacy landed file), as landed.py's road 2 proves it: never a reversed walk,
+    which put the legacy file's last line ahead of a newer launched entry."""
+    bm = lm.branches_mod() if hasattr(lm, "branches_mod") else None
+    if not bm:
+        return ""
+    for line in bm.launched_lines(str(top)):
+        name, sha, _ = bm.parse_launched(line)
+        if name == branch and sha and _git_out(top, "cat-file", "-t", str(sha)) \
+                and _pr_holds_tips(top, str(sha), merged_at, tips):
+            return str(sha)
+    return ""
+
+
+def _road1_holds_tips(top: Path, branch: str, p_head: str, tips: list, lm: object) -> bool:
+    if not p_head or not tips or not _git_out(top, "cat-file", "-t", p_head):
+        return False
+    orig_keep = lm.keep_proof
+    lm.keep_proof = lambda *a, **k: None
+    try:
+        for sha, _ in tips:
+            if sha == p_head:
+                continue
+            if not _git_out(top, "cat-file", "-t", sha):
+                return False
+            if _git_rc(top, "merge-base", "--is-ancestor", sha, p_head) == 0:
+                continue
+            if lm.judge(str(top), branch, [sha], "", fetch=False, github=False, required_tip=sha)[0] != "landed":
+                return False
+    finally:
+        lm.keep_proof = orig_keep
+    return True
+
+
+def _repo_prs_cached(top: Path) -> tuple:
+    if os.environ.get("PLAN_NO_GH"):
+        return None, False
+    import hashlib
+    cache = pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+    try:
+        ttl = float(os.environ.get("HELM_PR_TTL") or PR_TTL)
+    except ValueError:
+        ttl = PR_TTL
+    try:
+        d = json.loads(cache.read_text())
+        age = time.time() - float(d["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, False
+    if age < PR_STALE:
+        return d.get("prs"), age < ttl
+    return None, False
+
+
+def _judge_top_landed(top: Path, branch: str, tips: list, is_guarded: bool, no_gh: bool, lm: object,
+                      gh_state: Optional[dict] = None, top_cache: Optional[dict] = None,
+                      local_only: bool = False) -> str:
+    if not tips:
+        return ""
+    pf = _top_proofs(top, lm, top_cache).get(branch) or {}
+    if pf.get("landed") and pf.get("head") and _pr_holds_tips(top, str(pf["head"]), pf.get("merged_at"), tips):
+        return str(pf["landed"])
+    has_stub = not local_only and not is_guarded and bool(os.environ.get("LANDED_PRS"))
+    can_gh = not local_only and (has_stub or not no_gh) and _gh_allowed(gh_state, has_stub, top)
+    gh_arg: object = True if has_stub else ("cached" if can_gh else False)
+    main = _top_main(top, lm, top_cache)
+    rmap = _top_refs(top, top_cache)
+    if rmap is not None and ("refs/remotes/origin/" + main) not in rmap and not gh_arg:
+        return ""
+    kept: dict = {}
+    seen_prs: list = []
+    asked_prs = False
+    gh_called = False
+    orig_keep, orig_prs = lm.keep_proof, lm._prs
+
+    def write_proof(r: object, b: object, **kw: object) -> None:
+        orig_keep(r, b, **kw)
+        if top_cache is not None:
+            top_cache.pop(("proofs", str(top)), None)
+
+    def tap_keep(r: object, b: object, **kw: object) -> None:
+        if "landed" in kw or "head" in kw:
+            kept.update(kw)
+        elif _LANDED_CACHE_WRITE and kw:
+            write_proof(r, b, **kw)
+
+    def tap_prs(r: object, b: object) -> object:
+        nonlocal asked_prs, gh_called
+        asked_prs = True
+        try:
+            res = orig_prs(r, b)
+        except lm.Unknown:
+            if not has_stub:
+                gh_called = True
+                if gh_state is not None:
+                    gh_state["calls"] = int(gh_state.get("calls") or 0) + 1
+                    gh_state.setdefault("down_tops", set()).add(str(top))
+            raise
+        if isinstance(res, list):
+            if not has_stub:
+                gh_called = True
+                if gh_state is not None:
+                    gh_state["calls"] = int(gh_state.get("calls") or 0) + 1
+            seen_prs.append(res)
+        return res
+
+    sights = [sha for sha, _ in tips if sha]
+    lm.keep_proof, lm._prs = tap_keep, tap_prs
+    try:
+        v, why, _ = lm.judge(str(top), branch, sights, "", fetch=False, github=gh_arg)
+        holds = False
+        p_head = ""
+        if v == "landed":
+            is_pr_merge = str(why or "").startswith("bin/pr merge recorded it:")
+            p_head = str(kept.get("head") or "")
+            p_at = kept.get("merged_at")
+            if not p_head and pf.get("landed") == why and pf.get("head"):
+                p_head, p_at = str(pf["head"]), pf.get("merged_at")
+            if is_pr_merge:
+                p_head = _launched_sha(top, branch, lm, tips, p_at) or p_head
+            holds = bool(p_head) and (_pr_holds_tips(top, p_head, p_at, tips)
+                                      or (p_at is None and not is_pr_merge
+                                          and _road1_holds_tips(top, branch, p_head, tips, lm)))
+        if (v != "landed" or not holds) and not asked_prs and gh_arg and _gh_allowed(gh_state, has_stub, top):
+            recheck = getattr(lm, "GH_RECHECK", 600)
+            if gh_arg is True or time.time() - int(pf.get("gh_checked") or 0) >= recheck:
+                try:
+                    tap_prs(str(top), branch)
+                except lm.Unknown:
+                    v = "unknown"
+                finally:
+                    if gh_called and gh_arg == "cached" and _LANDED_CACHE_WRITE:
+                        write_proof(str(top), branch, gh_checked=int(time.time()))
+    finally:
+        lm.keep_proof, lm._prs = orig_keep, orig_prs
+    if v == "landed" and holds:
+        if _LANDED_CACHE_WRITE and kept.get("landed"):
+            write_proof(str(top), branch, **dict(kept, head=p_head))
+        return str(why or "landed")
+    if seen_prs:
+        hit, m_head, m_at = _prs_merged(top, seen_prs[0], main, tips)
+        if hit and hit != "open" and _LANDED_CACHE_WRITE:
+            write_proof(str(top), branch, landed=hit, head=m_head, merged_at=m_at, gh_checked=int(time.time()))
+        return hit
+    return ""
+
+
+def _top_landed(top: Path, repo: str, branch: str, tips: list, lm: object,
+                gh_state: Optional[dict] = None, top_cache: Optional[dict] = None,
+                repo_path: object = None) -> str:
+    is_guarded = guarded(repo) or guarded(str(repo_path or "")) or guarded(str(top)) or guard_unread_safe()
+    no_gh = is_guarded or bool(os.environ.get("PLAN_NO_GH") or os.environ.get("CLAUDE_HOOK_NO_GITHUB")
+                               or os.environ.get("LANDED_NO_GH"))
+    if not is_guarded and not os.environ.get("PLAN_NO_GH"):
+        pkey = ("prs_meta", str(top))
+        if top_cache is not None and pkey in top_cache:
+            prs, prs_fresh = top_cache[pkey]
+        else:
+            prs, prs_fresh = _repo_prs_cached(top)
+            if top_cache is not None:
+                top_cache[pkey] = (prs, prs_fresh)
+        if prs is not None:
+            b_prs = [p for p in prs if isinstance(p, dict) and p.get("headRefName") == branch]
+            hit, _, _ = _prs_merged(top, b_prs, _top_main(top, lm, top_cache), tips)
+            if hit == "open":
+                if prs_fresh:
+                    if lm:
+                        open_extra = []
+                        for p in b_prs:
+                            if str(p.get("state") or "").lower() == "open":
+                                oid = str((p.get("head") or {}).get("sha") or p.get("headRefOid") or "")
+                                uts = _iso_ts(p.get("updatedAt") or p.get("updated_at")
+                                              or p.get("createdAt") or p.get("created_at"))
+                                if oid:
+                                    open_extra.append((oid, int(uts) if uts is not None else None))
+                        local_hit = _judge_top_landed(top, branch, _merge_tips(tips, open_extra), is_guarded, True, lm,
+                                                      gh_state, top_cache, local_only=True)
+                        if local_hit:
+                            return local_hit
+                    return "open"
+            elif hit:
+                return hit
+    return _judge_top_landed(top, branch, tips, is_guarded, no_gh, lm, gh_state, top_cache) if lm else ""
+
+
+S3_MAX_AGE_H = 48.0   # an S3 record older than this (STALLS_S3_MAX_AGE_H, helm/s3-max-age-h) is skipped, logged
+
+
+def s3_max_age_h() -> float:
+    """Hours past an S3 run's end beyond which it is skipped: STALLS_S3_MAX_AGE_H, else helm/s3-max-age-h, else 48 h."""
+    raw = os.environ.get("STALLS_S3_MAX_AGE_H")
+    if not raw:
+        try:
+            raw = _common().config_line("helm/s3-max-age-h")
+        except (ImportError, OSError, ValueError, TypeError):
+            raw = ""
+    try:
+        val = float(str(raw or "").strip())
+        return val if val > 0 else S3_MAX_AGE_H
+    except ValueError:
+        return S3_MAX_AGE_H
+
+
+def stall_skip_item(cls: object, run_host: str, st: dict, name: str, repo: str, is_guarded: bool,
+                    why: str, detail: str, landed: bool = False, since: object = None) -> dict:
+    item = {"class": cls, "host": run_host, "repo": repo, "topic": st.get("topic"), "branch": st.get("branch"),
+            "session": st.get("session"), "run": name,
+            "key": [run_host, repo, st.get("topic"), st.get("brief_blob")], "key_kind": "step",
+            "guarded": is_guarded, "landed": bool(landed), "why": why, "detail": detail}
+    if since is not None:
+        item["since"] = since
+    return item
+
+
+def stall_skip_note(x: dict) -> str:
+    if x.get("guarded"):
+        return "skipped: guarded repo on %s — %s; not a stall" % (x.get("host"), x.get("why"))
+    return "skipped: %s on %s — %s (%s); not a stall" % (
+        x.get("topic") or x.get("branch"), x.get("host"), x.get("branch"), x.get("detail") or x.get("why"))
+
+
+def _projects_root() -> Path:
+    try:
+        return Path(_common().PROJECTS)
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        return Path(os.environ.get("HOME") or Path.home()) / "projects"
+
+
+def _checkout_path(raw: object) -> Optional[Path]:
+    s = str(raw or "").strip()
+    if not s.startswith(("/", "~")):
+        return None
+    p = Path(os.path.expanduser(s))
+    if ".claude" in p.parts:
+        i = p.parts.index(".claude")
+        if p.parts[i + 1:i + 2] == ("worktrees",):
+            p = Path(*p.parts[:i])
+    return p
+
+
+def _projects_key_parts(p: Path, base: Path) -> Optional[tuple]:
+    pairs = [(p, base)]
+    try:
+        pairs.append((p.resolve(), base.resolve()))
+    except (OSError, RuntimeError):   # RuntimeError: a symlink loop (landed.after_canon's pair)
+        pairs = pairs[:1]
+    for cand_p, cand_b in pairs:
+        try:
+            rel = cand_p.relative_to(cand_b).parts
+        except ValueError:
+            rel = ()
+        if rel:
+            return rel
+    for i in range(1, len(p.parts) - 1):
+        if p.parts[i] == base.name:
+            return p.parts[i + 1:]
+    return None
+
+
+def _dedup_git_tops(paths: list) -> list:
+    seen, out = set(), []
+    for p in paths:
+        if str(p) not in seen and _git_exists(p):
+            seen.add(str(p))
+            out.append(p)
+    return out
+
+
+def _resolve_run_tops(repo_path: object, repo: str, run_host: str, extra_tops: tuple,
+                      top_cache: Optional[dict]) -> list:
+    me = str(host() or "").lower()
+    same_host = bool(me) and str(run_host or "").lower() == me
+    p = _checkout_path(repo_path)
+    base = _projects_root()
+    extra = [Path(str(x)) for x in extra_tops]
+    if p is not None:
+        if same_host and _git_exists(p):
+            return [p]
+        key_parts = _projects_key_parts(p, base)
+        if key_parts:
+            tail = (base.name,) + key_parts
+            matched = [base.joinpath(*key_parts)] + [x for x in extra if x.parts[-len(tail):] == tail]
+            return _dedup_git_tops(matched)
+        matched_extra = _dedup_git_tops([x for x in extra if x.name == repo])
+        if matched_extra:
+            return matched_extra
+    else:
+        matched_extra = _dedup_git_tops([x for x in extra if x.name == repo])
+        if matched_extra:
+            return matched_extra
+    if top_cache is not None:
+        if "repo_tops" not in top_cache:
+            top_cache["repo_tops"] = repo_tops()
+        tops_by_repo = top_cache["repo_tops"]
+    else:
+        tops_by_repo = repo_tops()
+    cands = _dedup_git_tops(list(tops_by_repo.get(repo, [])))
+    return cands if len(cands) == 1 else []
+
+
+def stall_branch_landed(memo: dict, state: list, load: object, *args: object, **kw: object) -> str:
+    """run_branch_landed for stalls.judge_runs, memoised per (repo path, repo, branch, peer tip) for the pass, with
+    landed.py loaded once into STATE. A fault reads as unlanded (main's retry), never a failed pass (dep_landed's
+    rule); within 120 s of STALLS_DEADLINE a pass reads only the kept proofs (the cheap road): the local proofs
+    have no bound of their own, and a judge past its kill time acts on nothing."""
+    key = (args[0], args[1], args[2], tuple(kw.get("peer_tip") or ()), bool(kw.get("cheap")))
+    if key in memo:
+        return memo[key]
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0.0
+    if dl and dl - time.time() < 120 and not kw.get("cheap"):   # near the deadline: only the kept proofs
+        return stall_branch_landed(memo, state, load, *args, **dict(kw, cheap=True))
+    try:
+        if not state:
+            m = load("landed.py")
+            if m:
+                m.reset()
+            state.append(m or False)
+        memo[key] = run_branch_landed(*args, lm=state[0], **kw)
+    except Exception:  # cq: broad-except a landed fault reads unlanded, main's retry
+        memo[key] = ""
+    return memo[key]
+
+
+def run_branch_landed(repo_path: object, repo: str, branch: object, run_host: str,
+                      peer_tip: object = None, extra_tops: tuple = (), lm: object = None,
+                      gh_state: Optional[dict] = None, top_cache: Optional[dict] = None, cheap: bool = False) -> str:
+    """Why `(repo, branch)` has already landed (landed.py's proof or a merged PR), or "" while it has not.
+    Never fetches; writes landed.py's proof file only inside landed_cache_writable(True). An open PR unproved
+    locally in a resolved checkout keeps the branch live (""). CHEAP reads only what is kept already (landed.py's
+    proof file and helm's PR cache), never landed.py's git roads or GitHub: an aged S3's escalation still closes."""
+    br = str(branch or "")
+    if not (repo and br) or br in ("main", "master", "HEAD"):
+        return ""
+    tops = _resolve_run_tops(repo_path, repo, run_host, extra_tops, top_cache)
+    if not tops:
+        return ""
+    tips: list = []
+    for t in tops:
+        tips = _merge_tips(tips, _ref_tips(t, br, None, top_cache))
+    if isinstance(peer_tip, (list, tuple)) and len(peer_tip) == 2 and peer_tip[0]:
+        try:
+            pct: Optional[int] = int(peer_tip[1])
+        except (TypeError, ValueError):
+            pct = None
+        tips = _merge_tips(tips, [(str(peer_tip[0]), pct)])
+    if not tips:
+        return ""
+    mod = _landed_mod(lm)
+    proved = ""
+    for top in tops:
+        if cheap:
+            pf = (_top_proofs(top, mod, top_cache).get(br) or {}) if mod else {}
+            held = pf.get("landed") and pf.get("head") and _pr_holds_tips(top, str(pf["head"]), pf.get("merged_at"), tips)
+            verdict = str(pf["landed"]) if held else _top_landed(top, repo, br, tips, False, gh_state, top_cache,
+                                                                  repo_path=repo_path)
+        else:
+            verdict = _top_landed(top, repo, br, tips, mod, gh_state, top_cache, repo_path=repo_path)
+        if verdict == "open":
+            return ""
+        proved = proved or verdict
+    return proved
+
+
 ASK_SKIP_NAMES = ("TEMPLATE.md",)
 
 
 def not_an_ask(rel):
     """A doc whose D-items ask nobody: a template's and a test's fixture (the board's 2026-10-25 count
-    held one of each)."""
+    held one of each), and the backlog Course doc, whose D-items reach the owner through its own
+    memo card under the weekly allowance, and whose standing sails stay blank (backlog S3)."""
     p = Path(str(rel or ""))
-    return p.name in ASK_SKIP_NAMES or "tests" in p.parts
+    return p.name in ASK_SKIP_NAMES or "tests" in p.parts or p.parts[:2] == ("docs", "backlog")
 
 
 def newest_per_item(rows):
@@ -1530,12 +2334,80 @@ def item_hash(crumb, above, table_lines, item):
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
-def doc_decisions(m, text):
-    """(doc, {item id: fields}) for the open items of a doc, read with keel's parse (`m`).
+def doc_item_open(m, top, rel, text, it, ref="HEAD", _cache=None, strict=False):
+    """True when `it` has no Answer, or when its Answer picks no listed option and keel's hold still stands:
+    intake reopened it (`> **Reopened.** no listed option picked`), or the no-pick Answer reached git with no
+    reopen written (an owner's web edit fast-forwarded in), and no later owner Answer or `Design-pass:` has
+    released it (rabbit-holes S5). With git readable, `nopick_holds` at REF decides, as `keel held` does. STRICT
+    (relay and answer) asks git for every answered item, a box a builder edited to a letter included, as keel's
+    `pick_status` does; the poll keeps the cheap text pre-filter (round 2's review)."""
+    if not (it.get("answer") or "").strip():
+        return True
+    nopick_marked = getattr(m, "nopick_marked", None)
+    reopened_fn = getattr(m, "reopened", None)
+    if not (nopick_marked and reopened_fn):
+        return False
+    pick_fn = getattr(m, "item_pick", None)
+    lines = text.split("\n") if isinstance(text, str) else text
+    text_reopen = nopick_marked(it, lines) and reopened_fn(it, lines)
+    text_none = bool(pick_fn and pick_fn(it) == "none")
+    holds_fn = getattr(m, "nopick_holds", None)
+    strict = bool(strict and top and rel and holds_fn)
+    if not (text_reopen or text_none or strict):
+        return False
+    if top and rel and holds_fn:
+        key = (str(top), ref, rel)
+        if _cache is not None and key in _cache:
+            entry = _cache[key]
+        else:
+            r = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (ref, rel)],
+                               capture_output=True, text=True)
+            entry = None
+            if r.returncode == 0 and r.stdout:
+                try:
+                    hlines, hitems, _ = m.parse(r.stdout)
+                    holds = holds_fn(Path(top), ref, rel)
+                    entry = (hlines, {x["id"]: x for x in hitems}, holds)
+                except Exception:
+                    entry = "err"
+            if _cache is not None:
+                _cache[key] = entry
+        if entry == "err":
+            # history that will not read cannot show a no-pick's hold released: it stays open; a letter stands
+            return bool(text_reopen or text_none)
+        if entry is not None:
+            hlines, hmap, holds = entry
+            hit = hmap.get(it["id"])
+            if hit and (strict or nopick_marked(hit, hlines) or (pick_fn and pick_fn(hit) == "none")):
+                return it["id"] in holds
+    if not text_reopen:
+        return False   # no git to read and no reopen written: the Answer stands, as before S5
+    return pick_fn(it) == "none" if pick_fn else True
+
+
+def _tier(m, it, lines):
+    """Keel's [tier, class] for an item (decision_tier), or None when keel has none or cannot judge it: the
+    board then falls back to its own reading of the card's fields."""
+    judge = getattr(m, "decision_tier", None)
+    try:
+        return list(judge(it, lines)) if judge else None
+    except Exception:
+        return None
+
+
+def doc_decisions(m, text, open_ids=()):
+    """(doc, {item id: fields}) for the open items of a doc, read with keel's parse (`m`). OPEN_IDS: items the
+    caller already judged open (the poll's open_items, which reads git's no-pick holds this text cannot show),
+    kept whatever their box says, so every row the poll yields gets its fields (the landing review, 2026-11-08).
     doc: {title, summary}. Each item's fields: `section` {crumb, above, table: {head, rows} | None, item},
     capped for the card, `options` [[letter, text]], `line` (1-based, the item's first line), `step_waits`
     (the S-steps of this doc's Action plan, not done, whose `after:` names the item), `hash` (item_hash over
-    the uncapped section). An answered item is left out; a doc keel cannot parse raises keel's Stop."""
+    the uncapped section), `reopened` (Keel's last bold reply rule), `tier` (Keel's decision_tier on the whole
+    item, [tier, class]: safe, irreversible, held with its class, yours with its why — what each mode takes, which
+    the board reads rather than the poll's cut `recommended`; None from a keel without it), and `rec` (helm-ui S11:
+    keel's pick_letter, the one letter the recommendation names, else ''). An answered item is left out; a doc keel
+    cannot parse raises keel's Stop. No repo `physical:` line is read: main retired that field (keel's c9afa738f),
+    and decision_tier judges by the held classes alone."""
     lines, items, _ = m.parse(text)
     fence = m.fenced(lines)
     title = m.title_of(text, "")
@@ -1612,7 +2484,9 @@ def doc_decisions(m, text):
         elif not above and table is None and shared:
             above, table, table_lines = shared   # a later item's own prose stays its own, never the next one's
         prev_k = k
-        if (it.get("answer") or "").strip():
+        if it["id"] not in open_ids and (it.get("answer") or "").strip() and not (
+                getattr(m, "nopick_marked", lambda *_: False)(it, lines)
+                and getattr(m, "reopened", lambda *_: False)(it, lines)):
             continue
         own_end = it["answer_line"] if it.get("answer_line") is not None else it["end"]
         if own_end <= start:   # the old shape: `➤ Answer:` on the item's own line — the line up to it
@@ -1626,9 +2500,53 @@ def doc_decisions(m, text):
         section = {"crumb": crumb, "above": _cap_tail(above, SECTION_ABOVE_CAP), "table": table,
                    "item": item_md if len(item_md) <= SECTION_ITEM_CAP else item_md[:SECTION_ITEM_CAP] + " …"}
         out[it["id"]] = {"section": section, "options": [[a, b] for a, b in it.get("options") or []],
-                         "line": start + 1, "step_waits": waits.get(it["id"], []),
-                         "hash": item_hash(crumb, above, table_lines, item_md)}
+                         "line": start + 1, "step_waits": waits.get(it["id"], []), "reopened": m.reopened(it, lines),
+                         "tier": _tier(m, it, lines), "hash": item_hash(crumb, above, table_lines, item_md)}
+        if out[it["id"]]["tier"] and it["id"] in open_ids and (it.get("answer") or "").strip():
+            # kept open only by git's no-pick hold (an answer the owner's web edit wrote, no Reopened line yet): keel's
+            # tier reads the text alone and would call it safe, so no mode may fold it as taken (S11's round 1 review)
+            out[it["id"]]["tier"] = ["yours", "reopened"]
+        if hasattr(m, "pick_letter"):
+            try:
+                out[it["id"]]["rec"] = m.pick_letter(it)
+            except Exception:   # noqa: BLE001 — no letter: the page reads the recommendation's prose, as for a row before S11
+                pass
+        trade = _tradeoffs(m, it, lines, fence)
+        if trade:
+            out[it["id"]]["tradeoffs"] = trade
     return {"title": title, "summary": summary}, out
+
+
+TRADEOFF_CELL_CAP = 240   # a trade-offs cell on the card: the Course page shows the whole doc a tap away
+
+
+def _cell(c):
+    """A trade-offs cell as the card shows it: cut at a word past TRADEOFF_CELL_CAP, with " …" as the other caps do."""
+    v = c.strip()
+    return v if len(v) <= TRADEOFF_CELL_CAP else v[:TRADEOFF_CELL_CAP].rsplit(" ", 1)[0] + " …"
+
+
+def _tradeoffs(m, it, lines, fence):
+    """{letter: [[label, value, is_when]]}: the item's trade-offs table folded into its options, on keel's fold rule
+    (every row names an option, once, and the table has an outcome column), else {}. keel's Course page folds a
+    new-shape item only; the board folds a pre-filled one's too, as it draws its options as buttons. The board draws
+    each row inside its option's button (helm-tradeoffs, 2026-11-24: the card showed the table as one line of raw
+    pipes). A keel without `tradeoffs`, or one whose table reads otherwise, gives {}."""
+    if not it.get("options") or not hasattr(m, "tradeoffs"):
+        return {}
+    try:
+        tbl = m.tradeoffs(it, lines, fence)
+        if not tbl or not tbl["rows"] or tbl["when"] is None:
+            return {}
+        letters = dict(it["options"])
+        named = [l for l, _ in tbl["rows"]]
+        if not all(l in letters for l in named) or len(set(named)) != len(named):
+            return {}
+        labels = [m.cell_text(c) for c in tbl["head"]]
+        return {l: [[labels[j] if j < len(labels) else "", _cell(c), j == tbl["when"]]
+                    for j, c in enumerate(cells) if j and c.strip()] for l, cells in tbl["rows"]}
+    except Exception:   # noqa: BLE001  # cq: broad-except no table on the card, the item's own text stands
+        return {}
 
 
 def branch_worktrees(top):
@@ -1661,6 +2579,10 @@ def branch_worktrees(top):
 # caller reads (helm_render.doc_decision_counts): a pure function, so the board, the ship's page and
 # `helm show` say the same.
 STEP_LEN_DEFAULT = 3 * 3600   # a step's length when the ship has no built step to measure: one build's run
+# An open step past its ETA, or running past a step's length, still owes work: it ends this share of a step past
+# now, never at now. Ending at now pinned every ring on the ladder's now line and told the owner nothing
+# (board-fixes, 2026-11-14: every ship's ETA read "now").
+OVERRUN_LEFT = 0.5
 
 
 def _median(xs):
@@ -1672,10 +2594,11 @@ def _median(xs):
 def task_ends(st, at=None):
     """({task id: (end epoch, how)}, step length, its source) — each step's end along the dependency order.
     A built step (DONE) ends at its first DONE event (`built_at`; an older copy, its last update). Any other step — a failed one owes a fix round — starts
-    no earlier than now and than its dependencies' ends: with the skipper's ETA it ends there ("eta"), or at
-    now when that ETA has passed ("overrun"), or one step length after a dependency that ends past its ETA
-    ("pushed"); with no ETA it ends one step length after it may start ("projected"; a running step from this round's start, `run_started`, and "overrun" once a step's
-    length has passed). The step length is the median of the ship's built steps (started to done), else
+    no earlier than now and than its dependencies' ends: with the skipper's ETA it ends there ("eta"), or
+    OVERRUN_LEFT of a step past now when that ETA has passed ("overrun"), or one step length after a dependency
+    that ends past its ETA ("pushed"); with no ETA it ends one step length after it may start ("projected"; a
+    running step from this round's start, `run_started`, and "overrun", OVERRUN_LEFT of a step past now, once a
+    step's length has passed); an overrun step a step under way waits on ends no later than that step. The step length is the median of the ship's built steps (started to done), else
     STEP_LEN_DEFAULT; a built step's time is its first DONE event (`built_at`), never its landing. A
     dependency the ship does not hold adds nothing, a cycle is cut where it closes, a superseded step never
     ends anything."""
@@ -1705,31 +2628,50 @@ def task_ends(st, at=None):
             return ends[tid][0]
         deps = [e for e in (end_of(d, stack | {tid}) for d in t.get("deps") or ()) if e is not None]
         dep_end = max(deps) if deps else None
+        # what a running step's own start is judged against: a dependency that ends only by overrun is a share of a
+        # step past now (OVERRUN_LEFT), never work this step waits on once it has begun
+        dep_due = max([at if ends.get(d, (0, ""))[1] == "overrun" else ends[d][0] for d in t.get("deps") or () if d in ends] or [None],
+                      key=lambda x: -1 if x is None else x)
         eta = None
         if t.get("eta") not in (None, "") and t.get("status") != "failed":
             try:   # a hand-edited plan.json: an ETA that will not read is no ETA (state() never reads a failed one's)
                 eta = float(t["eta"])
             except (TypeError, ValueError):
                 eta = None
+        # under way: it began, and nothing it waits on is still to end (an overrun dependency counts as ended, dep_due)
+        under_way = t.get("status") == "running" and bool(began(t)) and (dep_due is None or dep_due <= at)
         if eta is not None:
-            if dep_end is not None and dep_end >= eta and dep_end > at:   # a dependency still to end, past the ETA
+            if dep_end is not None and dep_end >= eta and dep_end > at and not under_way:   # a dependency still to end, past the ETA
                 ends[tid] = (dep_end + step, "pushed")
             elif eta < at:
-                ends[tid] = (at, "overrun")
+                ends[tid] = (at + step * OVERRUN_LEFT, "overrun")
             else:
                 ends[tid] = (eta, "eta")
         else:
             begin = max(at, dep_end or at)
             how = "projected"
-            if t.get("status") == "running" and began(t) and (dep_end is None or dep_end <= at):
+            if under_way:
                 if float(began(t)) + step < at:
-                    how = "overrun"   # under way past a step's length: at least now, as a passed ETA reads
-                begin = max(at, float(began(t)) + step) - step   # under way: one step from this round's start
+                    how = "overrun"   # under way past a step's length: a share of a step still to go, as a passed ETA reads
+                    begin = at + step * OVERRUN_LEFT - step
+                else:
+                    begin = float(began(t))   # under way: one step from this round's start
             ends[tid] = (begin + step, how)
+        if under_way:
+            begun.append(tid)
         return ends[tid][0]
 
+    begun = []
     for t in tasks:
         end_of(t["id"], frozenset())
+    # a step under way began past what it waits on: an overrun dependency of it ends no later than it does, or the
+    # ladder draws the dependent ending first (board-fixes review, 2026-11-15). Walked from the last step to end back
+    # up the chain (`begun` is in dependency order), so a clamped step's own overrun dependency ends no later than
+    # its new end. A planned step's projection, taken from the overrun end, keeps its later start.
+    for tid in reversed(begun):
+        for d in by_id[tid].get("deps") or ():
+            if ends.get(d, (0, ""))[1] == "overrun" and ends[d][0] > ends[tid][0]:
+                ends[d] = (ends[tid][0], "overrun")
     return ends, step, src
 
 
@@ -1774,3 +2716,8 @@ def ladder(st, at=None, decisions=None):
             "spent": round(spent, 4), "est_to_go": round(to_go, 4), "est": round(est, 4),
             "est_from": "the ship (helm ship --cost)" if st.get("cost") not in (None, "") else "its steps",
             "to_go_from": dict(sorted(kinds.items())), "cost_from": {"reported": reported, "unreported": max(0, begun - reported)}}
+
+
+# API aliases for peers installed before blueprint steps.
+BLOCK_FIELDS = STEP_FIELDS
+_block_fields = _step_fields

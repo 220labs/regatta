@@ -4,7 +4,7 @@
 # the branch forks, /finish rebuilds with `reset --soft origin/main`, and the commit deletes them.
 # A throwaway repo and origin; GitHub faked; no network.   bash modules/wharf/tests/test_pr.sh
 set -u
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED   # an unattended /finish runs this check too; the cases set it themselves
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED   # an unattended /finish runs this check too; the cases set it themselves
 unset CLAUDE_CODE_SESSION_ID   # a held launch's /finish too: pr merge refuses its session (the cases that need one set it)
 B="$(cd "$(dirname "$0")/../libexec" && pwd)"   # pr sits outside bin/, reached as `regatta pr` (C1)
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
@@ -42,9 +42,12 @@ import importlib.machinery, importlib.util, os, sys
 loader = importlib.machinery.SourceFileLoader("prmod", sys.argv[1])
 spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.module_from_spec(spec); loader.exec_module(pr)
 pr.common.token = lambda: "tok"
-pr.common.repo_slug = lambda url: "o/r"
+pr.common.forge = lambda *a, **k: os.environ.get("PR_FORGE") or "github"   # the origin is a local bare repo; GitHub is what is faked here
+pr.common.repo_slug = lambda url: None if os.environ.get("PR_FORGE") else "o/r"
 pull = {"number": 7, "title": "WIP: x", "body": "", "draft": True, "html_url": "u7", "base": {"repo": {"full_name": "o/r"}},
-        "head": {"sha": os.environ.get("PR_HEAD", "")}}
+        "head": {"sha": os.environ.get("PR_HEAD") or pr.git("rev-parse", "HEAD")}}
+if os.environ.get("PR_BOARD_READY"):   # a PR `pr ready` readied: its curated title, no tool's hold note (a board land's)
+    pull.update(title="Docs: board", body="Report.", draft=False)
 if os.environ.get("PR_CI_HOLD"):
     pull.update(body="<!-- wharf-runs check --ci -->\n\n" + pr.common.CI_HOLD_NOTE, draft=False)
 if os.environ.get("PR_OWNER_HOLD"):
@@ -53,17 +56,49 @@ if os.environ.get("PR_OWNER_HOLD"):
 if os.environ.get("PR_CURATED"):
     # a PR `pr ready` launched: ready, its hold spent, the curated report as its body
     pull.update(body="Report.\n\n---\nFrom `h`, curated by `/finish`.", draft=False)
+if os.environ.get("PR_KEEL_NO"):   # a PR a keel-held launch readied (helm-board-ux S5): its body carries the keel's no
+    pull.update(body="Report.\n\n" + pr.common.KEEL_NO_NOTE, draft=False)
 if os.environ.get("PR_LABELED"):
     pull["labels"] = [{"name": "hold"}]
+if os.environ.get("PR_LANDER"):   # stuck-ships S5: the lander's own hold on a ready PR a road pushes onto
+    pull.update(labels=pull.get("labels", []) + [{"name": "lander-hold"}], draft=False)
+# autofinish-run (pr ready's `lander readied`): a stand-in that records its argv, or none at all
+_tool = pr.common.tool
+pr.common.tool = lambda name, *a, **k: (os.environ.get("PR_AFR") or None) if name == "autofinish-run" else _tool(name, *a, **k)
 pr.common.find_pr = lambda slug, name, tok=None: dict(pull)
 pr.common.edit_pr = lambda slug, n, tok=None, **f: (print("EDITED") or ("body" in f and print("BODY", f["body"].replace("\n", "|"))) or dict(pull, **f))
 if not (os.environ.get("PR_CI_HOLD") or os.environ.get("PR_OWNER_HOLD")):
     pr.common.ready_pr = lambda p, tok=None: print("READIED") or True
-pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE CALLED") or (True, "ok"))
+if os.environ.get("PR_MERGE_HTTP0"):   # the merge PUT got no answer in time (common.api's status 0)
+    pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE TRIED") or (False, "HTTP 0"))
+elif not os.environ.get("PR_MOVED"):
+    pr.common.merge_pr_waiting = lambda slug, n, tok=None, automerge=False, **kw: (print("MERGE CALLED") or (True, "ok"))
 pr.common.required_contexts = lambda slug, base, tok=None: []
+if os.environ.get("PR_BOARD_CHECK"):   # a required check not green on the head: pending, failed, or a job GitHub never started
+    _st = os.environ["PR_BOARD_CHECK"]
+    pr.common.required_contexts = lambda slug, base, tok=None: ["check"]
+    pr.common.check_state = lambda slug, sha, ctx, tok=None: (
+        ("pending", "the required check `check` is still running") if _st == "pending" else ("failure", "the required check `check` ended failure"))
+    pr.never_started = lambda slug, sha, ctx, tok: {"check": "never started"} if _st == "never" else None
 CARRY = sys.argv[2] == "carried"  # `pr carried`: say which PR number the flag gave; every other verb carries nothing
 pr.carried = lambda *a, **k: ["CARRIED %s" % k.get("launched_via")] if CARRY else []
-pr.common.api = lambda m, path, *a, **k: (print("API", m, path) or (200, {}))
+pr.common.api = lambda m, path, *a, **k: (print("API", m, path) or (
+    (502, None) if os.environ.get("PR_LANDER_STUCK") and m == "DELETE" and path.endswith("/lander-hold") else (200, {})))
+if os.environ.get("PR_MOVED"):
+    # the real merge wait against GitHub's answer to a merge PUT once the PR's head moved past the one named:
+    # 409 and nothing merged with `sha`, the new head merged without it (queue-no-eat R11, S9)
+    _api = pr.common.api
+    def api(m, path, body=None, *a, **k):
+        if m == "PUT" and path.endswith("/merge"):
+            print("PUT", path, sorted((body or {}).items()))
+            if (body or {}).get("sha") and body["sha"] != os.environ["PR_MOVED"]:
+                return 409, {"message": "Head branch was modified. Review and try the merge again."}
+            return 200, {"message": "Pull Request successfully merged"}
+        if m == "GET" and path == "/repos/o/r/pulls/7":
+            print("API", m, path)
+            return 200, {"state": "open", "head": {"sha": os.environ["PR_MOVED"]}}
+        return _api(m, path, body, *a, **k)
+    pr.common.api = api
 # the mode unreadable at the re-check (follow-ups' landing review, item 5): a helmlib whose reader raises,
 # or none found — landing_mode imports it from sys.modules first, and finds it through common.tool
 if os.environ.get("PR_HELM") == "raise":
@@ -133,6 +168,17 @@ run "$T/good.out" STRAYS
 has "$T/good.out" "STRAYS []" "rebuilt from the merge-base and rebased: no strays"
 run "$T/good-ready.out" ready --title t --body-file /dev/null
 has "$T/good-ready.out" "READIED" "  and pr ready readies it"
+# S8: the ready action freezes the checked head in its owning finish's protected state.
+GD=$(g rev-parse --absolute-git-dir); mkdir -p "$GD/claude"
+printf '{"session":"ready-fixture","ended":null}\n' > "$GD/claude/autofinish.json"
+CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-head.out" ready --title t --body-file /dev/null
+has "$T/ready-head.out" "READIED" "a finish with an owned state is readied"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["ready_head"],d["ready_pr"],d["ready_branch"])' "$GD/claude/autofinish.json")" \
+  "$(g rev-parse HEAD) 7 claude/t/topic" "ready records the PR and exact head in the owning session's state"
+PR_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-moved.out" ready --title t --body-file /dev/null
+has "$T/ready-moved.out" "PR head is not this finish's checked HEAD" "a moved PR head refuses before readiness"
+lacks "$T/ready-moved.out" "READIED" "  the mismatched PR is never readied"
+rm -f "$GD/claude/autofinish.json"
 PR_CI_HOLD=1 run "$T/ci-ready.out" ready --title t --body-file /dev/null
 has "$T/ci-ready.out" "API DELETE /repos/o/r/issues/7/labels/hold" "curation carries CI hold ownership across the body edit and releases it"
 PR_CI_HOLD=1 run "$T/ci-held.out" ready --hold --title t --body-file /dev/null
@@ -141,6 +187,33 @@ lacks "$T/ci-held.out" "API DELETE" "  ready leaves the explicit hold in place"
 PR_OWNER_HOLD=1 run "$T/owner-held.out" ready --title t --body-file /dev/null
 lacks "$T/owner-held.out" "API DELETE" "an owner's hold stays even when CI's provenance marker is present"
 has "$T/owner-held.out" "EDITED" "  the final report can still replace the body"
+# stuck-ships S5: pr ready takes the lander's own hold off for any reason, then clears its record; never the owner's
+# python, as pr runs the real one (sys.executable); validate the exact lander readied argv (AGENTS.md's peer-stub trap)
+cat > "$T/afr" <<PY
+import os, sys
+a = sys.argv[1:]
+if len(a) != 4 or a[:3] != ["lander", "readied", "--worktree"] or not os.path.isdir(a[3]):
+    sys.exit("bad autofinish-run argv: %r" % (a,))
+open("$T/afr.log", "a").write(" ".join(a) + "\n")
+PY
+PR_LANDER=1 PR_AFR="$T/afr" run "$T/lander-ready.out" ready --title t --body-file /dev/null
+has "$T/lander-ready.out" "API DELETE /repos/o/r/issues/7/labels/lander-hold" "pr ready takes a lander-hold off the PR it readies"
+has "$T/afr.log" "lander readied --worktree $R" "  then autofinish-run's lander readied clears this Mac's record of it"
+PR_LANDER=1 PR_LABELED=1 PR_AFR="$T/afr" run "$T/lander-owner.out" ready --title t --body-file /dev/null
+has "$T/lander-owner.out" "API DELETE /repos/o/r/issues/7/labels/lander-hold" "a lander-hold beside the owner's hold comes off"
+lacks "$T/lander-owner.out" "API DELETE /repos/o/r/issues/7/labels/hold " "  the owner's hold stays"
+check "$(grep -c 'labels/hold$' "$T/lander-owner.out")" "0" "  no DELETE of hold at all"
+PR_LANDER=1 run "$T/lander-held.out" ready --hold --title t --body-file /dev/null
+has "$T/lander-held.out" "API POST /repos/o/r/issues/7/labels" "/finish --hold on a lander-hold PR labels it hold"
+has "$T/lander-held.out" "API DELETE /repos/o/r/issues/7/labels/lander-hold" "  and the lander's hold comes off"
+PR_LABELED=1 run "$T/lander-later.out" ready --title t --body-file /dev/null
+check "$(grep -c 'API DELETE' "$T/lander-later.out")" "0" "  a later ready leaves that hold on (no one-shot mark)"
+PR_LANDER=1 PR_LANDER_STUCK=1 run "$T/lander-stuck.out" ready --title t --body-file /dev/null
+check "$(grep -c 'API DELETE /repos/o/r/issues/7/labels/lander-hold' "$T/lander-stuck.out")" "2" "a lander-hold GitHub will not take off: asked twice"
+has "$T/lander-stuck.out" "still carries \`lander-hold\` — run \`pr ready\` again" "  then pr ready fails, naming the label (round 3)"
+lacks "$T/lander-stuck.out" "EXIT 0" "  never an exit 0 the finish reads as launched"
+run "$T/lander-none.out" ready --title t --body-file /dev/null
+lacks "$T/lander-none.out" "lander-hold" "a PR with no lander-hold: nothing taken off"
 # pr hold: /finish 11.2's hold before it pushes onto a launched PR, through the token (no gh unattended)
 PR_CURATED=1 run "$T/hold.out" hold
 has "$T/hold.out" "BODY Report." "pr hold on a launched PR keeps its body"
@@ -167,9 +240,77 @@ PY2
 fi
 PR_HEAD=$(g rev-parse HEAD) run "$T/good-merge.out" merge
 has "$T/good-merge.out" "MERGE CALLED" "  and pr merge merges it"
+has "$T/good-merge.out" "merged [r#7 (WIP: x)](u7): ok" "  and says so in the link form keel's Stop hook asks of a PR (2026-11-12)"
 PR_HEAD=0123456789abcdef run "$T/stale-head.out" merge
 has "$T/stale-head.out" "pr: NOT merged — the PR's head 01234567 is not this HEAD" "pr merge refuses when GitHub's head is not the HEAD it judged"
 lacks "$T/stale-head.out" "MERGE CALLED" "  before asking GitHub to merge"
+# R11 (queue-no-eat S9): the PR's head matched HEAD when pr read it, then moved before the PUT (a host back after losing
+# its claim pushed its own head): the PUT names the checked head, GitHub answers 409, and the landing stops on its own line
+PR_HEAD=$(g rev-parse HEAD) PR_MOVED=fedcba9876543210fedcba9876543210fedcba98 run "$T/moved.out" merge
+has "$T/moved.out" "PUT /repos/o/r/pulls/7/merge [('merge_method', 'rebase'), ('sha', '$(g rev-parse HEAD)')]" \
+  "pr merge's PUT names the head the check judged"
+has "$T/moved.out" "pr: NOT merged — the PR's head moved after the check: GitHub refused to merge $(g rev-parse --short=8 HEAD), the head is now fedcba98 (HTTP 409:" \
+  "a head moved between the check and the merge: refused, on the 409's own line"
+has "$T/moved.out" "Fetch and read the PR's new head before any landing." "  saying what to do next"
+has "$T/moved.out" "EXIT 1" "  and pr exits non-zero"
+check "$(grep -c '^PUT ' "$T/moved.out")" 1 "  one PUT: a 409 is never retried"
+check "$(grep -c '^API GET /repos/o/r/pulls/7$' "$T/moved.out")" 1 "  one read of the PR's head, never a wait for an automerge"
+lacks "$T/moved.out" "merged [" "  and nothing reads as merged"
+PR_HEAD=$(g rev-parse HEAD) PR_MOVED=$(g rev-parse HEAD) run "$T/same.out" merge
+has "$T/same.out" "merged [r#7 (WIP: x)](u7): Pull Request successfully merged" "  the head unmoved: the same PUT merges"
+
+echo "pr merge's rollback line fits the merge's shape: a range after a rebase, -m 1 after a merge commit (pr-merge-commit)"
+RB="$T/rollback"; git init -q -b main "$RB"; rb() { git -C "$RB" "$@"; }
+echo a > "$RB/a"; rb add -A; rb commit -qm base; RB0=$(rb rev-parse HEAD)
+rb checkout -q -b topic; echo b > "$RB/b"; rb add -A; rb commit -qm b; echo c > "$RB/c"; rb add -A; rb commit -qm c
+RBT=$(rb rev-parse HEAD)
+rb checkout -q main; rb merge -q --no-ff --no-edit topic; RBM=$(rb rev-parse HEAD)
+rb checkout -q -b linear "$RB0"; echo d > "$RB/d"; rb add -A; rb commit -qm d; echo e > "$RB/e"; rb add -A; rb commit -qm e; RBL=$(rb rev-parse HEAD)
+# the race: another PR's merge lands on main after `before` was read, then this PR's merge on top of it
+rb checkout -q -b side "$RB0"; echo f > "$RB/f"; rb add -A; rb commit -qm f
+rb checkout -q -b race "$RB0"; rb merge -q --no-ff --no-edit side; RBS=$(rb rev-parse HEAD)
+rb merge -q --no-ff --no-edit topic; RBR=$(rb rev-parse HEAD)
+(cd "$RB" && python3 - "$B/pr" "$RB0" "$RBM" "$RBL" "$RBR" "$RBT" <<'PY') > "$T/rollback.out" 2>&1
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("prmod", sys.argv[1])
+spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.module_from_spec(spec); loader.exec_module(pr)
+before, merged, linear, race, head = sys.argv[2:7]
+print("MERGE", pr.rollback_line("/p", "main", before, merged, head))
+print("MERGENOHEAD", pr.rollback_line("/p", "main", before, merged))
+print("LINEAR", pr.rollback_line("/p", "main", before, linear, linear))
+print("RACE", pr.rollback_line("/p", "main", before, race, head))
+print("RACENOHEAD", pr.rollback_line("/p", "main", before, race))
+print("RACEOTHER", pr.rollback_line("/p", "main", before, race, before))
+print("SAME", pr.rollback_line("/p", "main", before, before, head))
+print("NONE", pr.rollback_line("/p", "main", "", merged, head))
+PY
+has "$T/rollback.out" "MERGE rollback: cd /p && git revert --no-edit -m 1 $RBM && GIT_PUSH_OK=1 git push origin main" \
+  "a merge commit of the PR's head: one revert of the merge, -m 1"
+has "$T/rollback.out" "MERGENOHEAD rollback: cd /p && git revert --no-edit -m 1 $RBM &&" "  no head given: the one merge right on \`before\`"
+has "$T/rollback.out" "LINEAR rollback: cd /p && git revert --no-edit $RB0..$RBL && GIT_PUSH_OK=1 git push origin main" \
+  "a rebase merge: the range, as before"
+has "$T/rollback.out" "RACE rollback: cd /p && git revert --no-edit -m 1 $RBR && GIT_PUSH_OK=1 git push origin main" \
+  "another PR's merge landed first: this PR's merge alone, never a range over both"
+lacks "$T/rollback.out" "$RB0..$RBR" "  no range holding merges is ever printed"
+has "$T/rollback.out" "RACENOHEAD rollback: none — origin/main gained 2 merge commit(s)" "  with no head to name it by: no command, says why"
+has "$T/rollback.out" "RACEOTHER rollback: none — origin/main gained 2 merge commit(s)" "  nor when no merge in the window is the head's"
+# a rebase landing beside another PR's merge commit (a repo allowing both): no -m advice, the PR has no merge
+rb checkout -q -b rebased "$RB0"; rb merge -q --no-ff --no-edit side; RBX=$(rb rev-parse HEAD)
+echo g > "$RB/g"; rb add -A; rb commit -qm g; RBG=$(rb rev-parse HEAD)
+(cd "$RB" && python3 - "$B/pr" "$RB0" "$RBG" "$RBT" <<'PY') > "$T/rollback2.out" 2>&1
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("prmod", sys.argv[1])
+spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.module_from_spec(spec); loader.exec_module(pr)
+print("REBASED", pr.rollback_line("/p", "main", sys.argv[2], sys.argv[3], sys.argv[4]))
+PY
+has "$T/rollback2.out" "REBASED rollback: none — origin/main gained 1 merge commit(s)" "a rebase landing beside another PR's merge: no command"
+has "$T/rollback2.out" "this PR was rebase-merged: revert its own commits" "  worded for a rebase landing"
+has "$T/rollback2.out" "skipping the other landing's merge commit(s) $(git -C "$RB" rev-parse --short=8 "$RBX")" "  naming the merge to skip"
+lacks "$T/rollback2.out" "-m 1" "  and never the -m advice, as this PR has no merge"
+has "$T/rollback.out" "SAME None" "the base unmoved: no rollback line"
+has "$T/rollback.out" "NONE None" "  nor without a \`before\`"
+check "$(git -C "$RB" checkout -q race && git -C "$RB" revert --no-edit -m 1 "$RBR" >/dev/null 2>&1 && ls "$RB" | tr '\n' ' ')" "a f " \
+  "  and the -m 1 revert, run in the race, takes this PR's files off and keeps the other PR's"
 
 echo "a sweep's unattended /finish may not launch a gate its own run added (autofinish-widen item 3, 2026-10-10 note)"
 echo '{"checkpoint": true, "autofinish": "all"}' > "$T/wf.json"; mkdir -p "$W/.claude"; cp "$T/wf.json" "$W/.claude/workflow.json"
@@ -184,7 +325,7 @@ if [ -z "$AF" ]; then
   echo "  skip the gate cases: autofinish (wharf-runs) is not installed — a sweep record fails closed instead"
   state sweep 5e55-run
   sw run "$T/sw-noaf.out" ready --title t --body-file /dev/null
-  has "$T/sw-noaf.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and its gates could not be read (autofinish (wharf-runs) is not installed)" "no autofinish to read the gates: refused"
+  has "$T/sw-noaf.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and its config could not be read (autofinish (wharf-runs) is not installed)" "no autofinish to read the gates: refused"
   lacks "$T/sw-noaf.out" "READIED" "  and it stays a draft"
 else
   state sweep 5e55-run
@@ -202,22 +343,22 @@ else
   has "$T/sw-myolo.out" "READIED" "a yolo launch, still yolo, no gate in the diff: readied"
   mplan default
   PLANS_DIR="$T/mplans" sw run "$T/sw-mlow.out" ready --title t --body-file /dev/null
-  has "$T/sw-mlow.out" "touches a gate (held: mode default" "  the ship lowered to default since the start: held"
+  has "$T/sw-mlow.out" "is held (held: mode default" "  the ship lowered to default since the start: held"
   lacks "$T/sw-mlow.out" "READIED" "    and it stays a draft"
   mplan dnd; state dnd 5e55-run
   PLANS_DIR="$T/mplans" sw run "$T/sw-mdnd.out" ready --title t --body-file /dev/null
-  has "$T/sw-mdnd.out" "touches a gate (held: a physical repo" "  a dnd launch: its held slice is read (here the contract has no physical: none)"
+  has "$T/sw-mdnd.out" "READIED" "  a dnd launch with no held changes is readied without a contract field"
   # follow-ups item 4: with no mode now, the re-check reads the mode landing() judged the start by, never a bare by: yolo
   mkdir -p "$T/noplans"
   state yolo 5e55-run
   PLANS_DIR="$T/noplans" sw run "$T/sw-bare.out" ready --title t --body-file /dev/null
-  has "$T/sw-bare.out" "touches a gate (held: mode default" "a mode-less by: yolo run with no eff_mode (landing() gave it no standing yes): held"
+  has "$T/sw-bare.out" "is held (held: mode default" "a mode-less by: yolo run with no eff_mode (landing() gave it no standing yes): held"
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"
   PLANS_DIR="$T/noplans" sw run "$T/sw-e12.out" ready --title t --body-file /dev/null
   has "$T/sw-e12.out" "READIED" "  …with eff_mode yolo (E12's standing yes, judged at the start): readied"
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan default
   PLANS_DIR="$T/mplans" sw run "$T/sw-e12low.out" ready --title t --body-file /dev/null
-  has "$T/sw-e12low.out" "touches a gate (held: mode default" "  …but a mode set since is the mode now: held"
+  has "$T/sw-e12low.out" "is held (held: mode default" "  …but a mode set since is the mode now: held"
   # a ship launch (the keel's yes): a mode-less ship reads `default` from branch_mode, so the re-check takes
   # landing()'s eff_mode, not the plain fallback (the follow-ups landing review)
   printf '{"by": "ship", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan default
@@ -225,15 +366,15 @@ else
   has "$T/sw-ship.out" "READIED" "a ship launch on a ship with no landing mode, judged yolo at the start: readied"
   printf '{"by": "ship", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan ask
   PLANS_DIR="$T/mplans" sw run "$T/sw-shipask.out" ready --title t --body-file /dev/null
-  has "$T/sw-shipask.out" "touches a gate (held: mode ask" "  …but a ship set to ask since: held"
+  has "$T/sw-shipask.out" "is held (held: mode ask" "  …but a ship set to ask since: held"
   # item 5: a mode that cannot be read now holds, whatever the start judged (the eff_mode yolo below would ready it)
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan yolo
   PR_HELM=raise PLANS_DIR="$T/mplans" sw run "$T/sw-torn.out" ready --title t --body-file /dev/null
-  has "$T/sw-torn.out" "touches a gate (held: the mode is unreadable now (the mode is unreadable (RuntimeError))" \
+  has "$T/sw-torn.out" "is held (held: the mode is unreadable now (the mode is unreadable (RuntimeError))" \
     "a yolo launch whose mode reader raises at the re-check: held (follow-ups' landing review, item 5)"
   lacks "$T/sw-torn.out" "READIED" "  and it stays a draft"
   PR_HELM=absent PLANS_DIR="$T/mplans" sw run "$T/sw-nohelm.out" ready --title t --body-file /dev/null
-  has "$T/sw-nohelm.out" "touches a gate (held: the mode is unreadable now (helm is not installed here)" "  helm absent at the re-check: held"
+  has "$T/sw-nohelm.out" "is held (held: the mode is unreadable now (helm is not installed here)" "  helm absent at the re-check: held"
   PLANS_DIR="$T/mplans" sw run "$T/sw-readable.out" ready --title t --body-file /dev/null
   has "$T/sw-readable.out" "READIED" "  the same record with the mode readable: readied"
   # item 8: a hold names the mode landing() read at the start beside the mode now
@@ -255,40 +396,60 @@ else
   has "$T/sw-heldready.out" "API POST /repos/o/r/issues/7/labels" \
     "  its pr ready without --hold labels the PR hold before it leaves draft (second landing review)"
   has "$T/sw-heldready.out" "readied with the \`hold\` label" "    and says so"
+  has "$T/sw-heldready.out" "regatta: the keel said merge: no; a board land never merges this PR" \
+    "    and marks the PR's body with the keel's no, which a board land reads on any host (S5)"
   PR_HEAD=$(g rev-parse HEAD) PLANS_DIR="$T/mplans" AUTOFINISH_LAUNCHER=repo CLAUDE_CODE_SESSION_ID= run "$T/sw-tap.out" merge
   lacks "$T/sw-tap.out" "held at a ready PR" "  the owner's pr merge from a terminal (no session id) is not that run"
   state sweep 5e55-run
   mkdir -p "$R/hooks"; echo x > "$R/hooks/x.py"; g add -A; g commit -qm "Fix: a hook, in step 1"; g branch -f claude/t/topic-raw HEAD
+  # the owner, 2026-12-05: no road holds a gated path for a typed /finish (autofinish's GATES comment)
   sw run "$T/sw-ready.out" ready --title t --body-file /dev/null
-  has "$T/sw-ready.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and the curated diff touches a gate (hooks/x.py)" "the run's own hook edit: pr ready refuses"
-  lacks "$T/sw-ready.out" "READIED" "  and it stays a draft"
+  has "$T/sw-ready.out" "READIED" "the run's own hook edit: pr ready readies it (no gated-path hold since 2026-12-05)"
   PR_HEAD=$(g rev-parse HEAD) sw run "$T/sw-merge.out" merge
-  has "$T/sw-merge.out" "pr: NOT merged — this /finish was started by the autofinish sweep" "  pr merge refuses it too"
-  has "$T/sw-merge.out" "API POST /repos/o/r/issues/7/labels" "  and labels the ready PR hold, so automerge leaves it"
-  has "$T/sw-merge.out" "the PR is labelled \`hold\`, so automerge leaves it" "  and says so"
+  lacks "$T/sw-merge.out" "NOT merged" "  and pr merge does not refuse it"
+  # the passkey pin holds on every unattended road, a run's own edit after its start included (the landing review's round 1)
+  echo "config_table() { echo 'regatta/board-keys cred.spki'; }" > "$R/bootstrap.sh"; g add -A; g commit -qm "Fix: pin a key"; g branch -f claude/t/topic-raw HEAD
+  for by in sweep tidy chain; do
+    state "$by" 5e55-run
+    sw run "$T/sw-pin-$by.out" ready --title t --body-file /dev/null
+    has "$T/sw-pin-$by.out" "is held (held: the passkey pin (bootstrap.sh's regatta/board-keys)" "  a $by run's own board-keys line: held at pr ready"
+  done
+  state typed 5e55-run
+  sw run "$T/sw-pin-typed.out" ready --title t --body-file /dev/null
+  has "$T/sw-pin-typed.out" "is held (held: the passkey pin" "  an unattended typed start too (a record without attended: true)"
+  g reset -q --hard HEAD~1; g branch -f claude/t/topic-raw HEAD
+  # a deployed dnd branch the sweep started by rule L: its mode's slice at the re-judge (the landing review's round 2)
+  mkdir -p "$R/.helloworld"; echo words > "$R/pubnew.md"; printf 'pubnew.md\n' > "$R/.helloworld/allowlist.txt"
+  g add -A; g commit -qm "Fix: list a new file"; g branch -f claude/t/topic-raw HEAD
+  printf '{"by": "sweep", "rule": "L", "session": "5e55-run", "ended": null}\n' > "$ST"; mplan dnd
+  PLANS_DIR="$T/mplans" sw run "$T/sw-l-pub.out" ready --title t --body-file /dev/null
+  has "$T/sw-l-pub.out" "is held (held: a public publish (pubnew.md" "a rule-L sweep start of a dnd branch that lists a new file: held at pr ready"
+  mplan default
+  PLANS_DIR="$T/mplans" sw run "$T/sw-l-default.out" ready --title t --body-file /dev/null
+  has "$T/sw-l-default.out" "READIED" "  the same in mode default: rule L's plain road, readied"
+  g reset -q --hard HEAD~1; g branch -f claude/t/topic-raw HEAD
+  state tidy 5e55-run
+  sw run "$T/sw-tidy.out" ready --title t --body-file /dev/null
+  has "$T/sw-tidy.out" "READIED" "a tidy-pass landing of a hook edit readies too"
   state brief 5e55-run
   sw run "$T/sw-brief.out" ready --title t --body-file /dev/null
-  has "$T/sw-brief.out" "touches a gate (held: the launcher's own gate (hooks/x.py))" "a brief run is judged by brief_held: the launcher's own gate holds it"
-  lacks "$T/sw-brief.out" "READIED" "  and it stays a draft"
+  has "$T/sw-brief.out" "READIED" "a brief run's hook edit: brief_held holds no path"
   state yolo 5e55-run
   sw run "$T/sw-yolo.out" ready --title t --body-file /dev/null
-  has "$T/sw-yolo.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "a sweep-started yolo retry is held to the same gate"
+  lacks "$T/sw-yolo.out" "hooks/x.py" "a sweep-started yolo retry is never held for the hook path"
   state dnd 5e55-run
   sw run "$T/sw-dnd.out" ready --title t --body-file /dev/null
-  has "$T/sw-dnd.out" "the curated diff touches a gate (hooks/x.py)" "a dnd launch is held to the same gate (landing review 1)"
-  lacks "$T/sw-merge.out" "MERGE CALLED" "  before asking GitHub"
+  lacks "$T/sw-dnd.out" "hooks/x.py" "nor a dnd launch"
   state typed 5e55-run
   sw run "$T/sw-typed.out" ready --title t --body-file /dev/null
-  has "$T/sw-typed.out" "READIED" "a /finish the owner typed launches a gate as before"
+  has "$T/sw-typed.out" "READIED" "a /finish the owner typed launches it as before"
   # task-shape S2 (D1-C): a hand-over is judged by autofinish's handed_held, whose slice is empty
-  state handed 5e55-run
-  sw run "$T/sw-handed-gate.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-gate.out" "pr: NOT readied — this /finish was started by a dispatch hand-over (by handed), and the curated diff touches a gate (held: the launcher's own gate (hooks/x.py))" \
-    "a handed run's own edit into the launcher's gate: held by handed_held, naming the hand-over"
-  state lander 5e55-run   # stuck-ships S1: the lander is judged as handed is (task-shape D1-C), at its start and here
-  sw run "$T/sw-lander-gate.out" ready --title t --body-file /dev/null
-  has "$T/sw-lander-gate.out" "pr: NOT readied — this /finish was started by the lander's road (by lander), and the curated diff touches a gate (held: the launcher's own gate (hooks/x.py))" \
-    "a lander run's own edit into the launcher's gate: held by handed_held, naming the lander's road"
+  mplan default
+  for by in handed lander yard; do
+    state "$by" 5e55-run
+    PLANS_DIR="$T/mplans" sw run "$T/sw-$by-gate.out" ready --title t --body-file /dev/null
+    has "$T/sw-$by-gate.out" "READIED" "a $by run's hook edit in the launcher's repo: readied (handed_held holds no gate)"
+  done
   printf '{"by": "handed", "session": "5e55-run", "ended": null, "hold": "the launcher'"'"'s own gate (hooks/x.py)"}\n' > "$ST"
   sw run "$T/sw-handed-startheld.out" ready --title t --body-file /dev/null
   has "$T/sw-handed-startheld.out" "READIED" "  a start handed_held held already: readied, not left a draft (the landing review)"
@@ -303,7 +464,10 @@ else
   has "$T/sw-handed.out" "READIED" "  outside the launcher's repo the same hook edit readies (D1-C: no slice)"
   mplan ask
   hw run "$T/sw-handed-ask.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-ask.out" "touches a gate (held: mode ask — nothing lands by itself)" "  a mode lowered to ask since the start: held (handed is no person)"
+  has "$T/sw-handed-ask.out" "is held (held: mode ask — nothing lands by itself)" "  a mode lowered to ask since the start: held (handed is no person)"
+  state yard 5e55-run
+  hw run "$T/sw-yard-ask.out" ready --title t --body-file /dev/null
+  has "$T/sw-yard-ask.out" "is held (held: mode ask — nothing lands by itself)" "  the yard too: a mode lowered to ask holds it (no person's yes)"
   printf '{"by": "handed", "session": "5e55-run", "ended": null, "hold": "mode ask — nothing lands by itself"}\n' > "$ST"
   hw run "$T/sw-handed-held.out" ready --title t --body-file /dev/null
   has "$T/sw-handed-held.out" "READIED" "  a start held under ask already: readied, not left a draft"
@@ -312,23 +476,24 @@ else
   has "$T/sw-handed-heldm.out" "pr: NOT merged — this launch is held at a ready PR (mode ask" "    and its merge refused by held_launch"
   lacks "$T/sw-handed-heldm.out" "MERGE CALLED" "    before asking GitHub"
   AUTOFINISH_LAUNCHER=elsewhere CLAUDE_CODE_SESSION_ID= PLANS_DIR="$T/mplans" run "$T/sw-handed-noid.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-noid.out" "touches a gate (held: mode ask — nothing lands by itself)" "    with no session id held_launch says nothing, so the mode is re-read: held"
+  has "$T/sw-handed-noid.out" "is held (held: mode ask — nothing lands by itself)" "    with no session id held_launch says nothing, so the mode is re-read: held"
   state handed 5e55-run
   mplan default
   PR_HELM=raise hw run "$T/sw-handed-torn.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-torn.out" "touches a gate (held: the mode is unreadable now" "  a mode that cannot be read now: held"
+  has "$T/sw-handed-torn.out" "is held (held: the mode is unreadable now" "  a mode that cannot be read now: held"
   mplan default
   printf '{"by": "handed", "rule": "M", "session": "5e55-run", "ended": null}\n' > "$ST"
   hw run "$T/sw-handed-m.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-m.out" "touches a gate (held: mode default — a taken answer never lands there" "  a handed run with rule M is re-judged as a mode launch, by the mode now"
+  has "$T/sw-handed-m.out" "is held (held: mode default — a taken answer never lands there" "  a handed run with rule M is re-judged as a mode launch, by the mode now"
   printf '{"by": "lander", "land_by": "dnd", "eff_mode": "dnd", "session": "5e55-run", "ended": null}\n' > "$ST"
   hw run "$T/sw-lander-flag.out" ready --title t --body-file /dev/null
-  has "$T/sw-lander-flag.out" "touches a gate (held: mode default — a taken answer never lands there" "  a lander run carrying --dnd is re-judged as a mode launch, by the mode now"
+  has "$T/sw-lander-flag.out" "is held (held: mode default — a taken answer never lands there" "  a lander run carrying --dnd is re-judged as a mode launch, by the mode now"
   rm -f "$T/mplans/ms/plan.json"
   state sweep 01d-run
   sw run "$T/sw-old.out" ready --title t --body-file /dev/null
   has "$T/sw-old.out" "READIED" "an earlier sweep run's record does not bind this session"
-  state sweep 5e55-run
+  # the binding cases below need a hold: a sweep's rule M re-judged under mode default (no plan) is one
+  printf '{"by": "sweep", "rule": "M", "session": "5e55-run", "ended": null}\n' > "$ST"
   AUTOFINISH_LAUNCHER=repo CLAUDE_CODE_SESSION_ID= run "$T/sw-noid.out" ready --title t --body-file /dev/null
   has "$T/sw-noid.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "no session id to compare: judged, fail closed"
   echo "  a sibling repo /finish launches: the run's record is in the worktree its transcript started in"
@@ -337,7 +502,7 @@ else
   mv "$ST" "$(git -C "$T/runwt" rev-parse --absolute-git-dir)/claude/"
   printf '{"type":"x"}\n{"cwd": "%s"}\n' "$T/runwt" > "$T/cfg/projects/x/5e55-run.jsonl"
   CLAUDE_CONFIG_DIR="$T/cfg" sw run "$T/sw-sib.out" ready --title t --body-file /dev/null
-  has "$T/sw-sib.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "  pr ready in the sibling refuses the gate"
+  has "$T/sw-sib.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "  pr ready in the sibling finds the run's record and holds"
   CLAUDE_CONFIG_DIR="$T/cfg" AUTOFINISH_LAUNCHER=repo CLAUDE_CODE_SESSION_ID=0ther run "$T/sw-sib2.out" ready --title t --body-file /dev/null
   has "$T/sw-sib2.out" "READIED" "  another session's transcript binds nothing"
 fi
@@ -352,4 +517,159 @@ run "$T/cv-bad.out" carried --landed-via x
 has "$T/cv-bad.out" "pr: --landed-via needs a PR number, got x" "  and its refusal names the flag it was given"
 run "$T/cv-none.out" carried
 has "$T/cv-none.out" "CARRIED None" "  no flag: nothing merged to check against"
+echo "pr_link: the form keel's Stop hook asks of every PR a reply names (pr-lint-templates, 2026-11-12)"
+cat > "$T/prlink.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("prl", sys.argv[1]); s = importlib.util.spec_from_loader("prl", l)
+m = importlib.util.module_from_spec(s); l.exec_module(m)
+print(m.pr_link("o/house", {"number": 42, "title": "WIP: a [b] (c)", "html_url": "https://github.com/o/house/pull/42"}))
+print(m.pr_link("o/house", {"number": 9, "title": ""}))
+PY
+check "$(python3 "$T/prlink.py" "$B/pr")" "[house#42 (WIP: a b c)](https://github.com/o/house/pull/42)
+[house#9 (no title)](https://github.com/o/house/pull/9)" "  a title's brackets and parens are dropped, a missing title or URL is filled"
+echo "pr route: the vault's road only for an in_place path git tracks (knowledge-home-pr-shape, 2026-10-31)"
+KO="$T/kh.git"; KR="$T/kh"; git init -q --bare -b main "$KO"; git clone -q "$KO" "$KR" 2>/dev/null
+kg() { git -C "$KR" "$@"; }
+route() { (cd "$KR" && python3 "$B/pr" route) 2>&1; }
+echo d > "$KR/README.md"; kg add -A; kg commit -qm base; kg push -q origin main
+check "$(route)" "route: pr — no in_place on origin/main" "no workflow.json: a plain PR repo"
+# the shape knowledge-home init writes: memory/ and dreams/ in place, both git-ignored
+mkdir -p "$KR/.claude" "$KR/memory/app"; echo n > "$KR/memory/app/note.md"
+printf '{"checkpoint": true, "main": "main", "autofinish": "all", "in_place": ["memory/", "dreams/"]}\n' > "$KR/.claude/workflow.json"
+printf 'memory/\ndreams/\n' > "$KR/.gitignore"
+kg add -A; kg commit -qm home; kg push -q origin main
+check "$(route)" "route: pr — in_place memory/, dreams/ git-ignored or tracked nowhere on origin/main (local state)" "in_place paths all git-ignored: a plain PR repo"
+# scope-pass's records PR lands a dream through plumbing, past .gitignore: the base still ignores dreams/
+mkdir -p "$KR/dreams"; echo d > "$KR/dreams/2026-11-23.md"; kg add -f dreams/2026-11-23.md; kg commit -qm dream; kg push -q origin main
+check "$(route | cut -d' ' -f2)" "pr" "  a landed dream under an ignored dreams/ keeps it a plain PR repo"
+mkdir -p "$KR/dreams"; echo d > "$KR/dreams/caf$(printf '\303\251').md"; kg add -f dreams; kg commit -qm 'a hand-named dream'; kg push -q origin main
+kg config core.quotePath false
+check "$(route | cut -d' ' -f2)" "pr" "  a non-ASCII dream with this clone's core.quotePath off: still ignored (names compared raw, -z)"
+kg config --unset core.quotePath
+echo 'memory/' >> "$KR/.git/info/exclude"; printf 'dreams/\n' > "$KR/.gitignore"; kg add -f memory/app/note.md; kg commit -qam half; kg push -q origin main
+check "$(route)" "route: vault — origin/main tracks in_place memory/" "  this clone's info/exclude is not the base's .gitignore"
+mkdir -p "$T/kh-tpl/info"; printf 'memory/\n' > "$T/kh-tpl/info/exclude"
+out=$(cd "$KR" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.templateDir GIT_CONFIG_VALUE_0="$T/kh-tpl" python3 "$B/pr" route 2>&1)
+check "$out" "route: vault — origin/main tracks in_place memory/" "  nor is an init template's info/exclude"
+: > "$KR/.git/info/exclude"; printf 'memory/\ndreams/\n' > "$KR/.gitignore"; kg rm -rq --cached memory; kg commit -qam back; kg push -q origin main
+kg checkout -q -b claude/t/kh
+printf '{"in_place": ["README.md"]}\n' > "$KR/.claude/workflow.json"; kg commit -qam reroute
+check "$(route | cut -d' ' -f2)" "pr" "  the branch's own workflow.json never reroutes it: the base's is read"
+kg checkout -q main
+# the vault's shape: memory/ tracked on main
+: > "$KR/.gitignore"; kg add -A; kg commit -qm tracked; kg push -q origin main
+check "$(route)" "route: vault — origin/main tracks in_place memory/, dreams/" "a tracked in_place path: the vault's road"
+mkdir -p "$KR/docs"; check "$(cd "$KR/docs" && python3 "$B/pr" route 2>&1 | cut -d' ' -f2)" "vault" "  run from a subfolder: the same"
+kg worktree add -q -b claude/t/kh2 "$T/kh-wt" main 2>/dev/null
+printf '{"main": "nope", "in_place": ["memory/"]}\n' > "$T/kh-wt/.claude/workflow.json"
+check "$(cd "$T/kh-wt" && python3 "$B/pr" route 2>&1 | cut -d' ' -f2)" "vault" "  a worktree's own main key never moves the base"
+cp "$KR/.claude/workflow.json" "$T/kh-wf"; printf '{"main": "nope"}\n' > "$KR/.claude/workflow.json"
+check "$(route)" "route: vault — the base nope does not resolve" "  a base that does not resolve: the vault's road"
+cp "$T/kh-wf" "$KR/.claude/workflow.json"
+printf '{"in_place": ["log.md"]}\n' > "$KR/.claude/workflow.json"; echo l > "$KR/log.md"; kg add -A; kg commit -qm log; kg push -q origin main
+check "$(route)" "route: vault — origin/main tracks in_place log.md" "  a tracked in-place file counts too"
+printf '{"in_place": "memory/"}\n' > "$KR/.claude/workflow.json"; kg commit -qam bad; kg push -q origin main
+check "$(route | cut -d' ' -f2)" "vault" "  in_place not a list: the vault's road, which refuses what it cannot read"
+printf '{"in_place": [' > "$KR/.claude/workflow.json"; kg commit -qam torn; kg push -q origin main
+check "$(route | cut -d' ' -f2)" "vault" "  a torn workflow.json: the same"
+printf '{"in_place": ["memory/", 1]}\n' > "$KR/.claude/workflow.json"; kg commit -qam num; kg push -q origin main
+check "$(route | cut -d' ' -f2)" "vault" "  an entry that is not a path: the same"
+printf '{"in_place": ["memory/"]}\n' > "$KR/.claude/workflow.json"; printf 'memory/*\n!memory/README.md\n' > "$KR/.gitignore"
+echo r > "$KR/memory/README.md"; kg add -A; kg add -f memory/README.md; kg commit -qm neg; kg push -q origin main
+check "$(route | cut -d' ' -f2)" "vault" "  a tracked file a negation rule keeps un-ignored: the vault's road"
+printf '{"in_place": ["memory/"]}\n\377\n' > "$KR/.claude/workflow.json"; kg commit -qam bytes; kg push -q origin main
+out=$(route); check "$(echo "$out" | cut -d' ' -f2)|$(echo "$out" | grep -c Traceback)" "vault|0" "  a base that is not UTF-8: the vault's road, no traceback"
+# a base whose objects do not read (a partial clone, its remote gone): the vault's road, never "tracked nowhere"
+KU="$T/kh-unread"; git init -q -b main "$KU"; mkdir -p "$KU/.claude" "$KU/memory"
+printf '{"in_place": ["memory/"]}\n' > "$KU/.claude/workflow.json"; echo n > "$KU/memory/note.md"
+git -C "$KU" add -A; git -C "$KU" commit -qm base
+obj() { o=$(git -C "$KU" rev-parse "$1"); echo "$KU/.git/objects/${o:0:2}/${o:2}"; }
+check "$(cd "$KU" && python3 "$B/pr" route 2>&1)" "route: vault — main tracks in_place memory/" "  (a local base that reads: the vault's road)"
+mv "$(obj main:memory)" "$T/kh-tree"
+check "$(cd "$KU" && python3 "$B/pr" route 2>&1)" "route: vault — main's memory/ does not read" "  an in_place tree that does not read: the vault's road"
+mv "$T/kh-tree" "$(obj main:memory)"; mv "$(obj main:.claude/workflow.json)" "$T/kh-blob"
+check "$(cd "$KU" && python3 "$B/pr" route 2>&1)" "route: vault — main:.claude/workflow.json does not read" "  a workflow.json blob that does not read: the same"
+
+echo "pr merge --board (helm-board-ux S5): the re-judge of a board land the owner signed with a passkey"
+BF="$(cd "$B/../.." && pwd)/wharf-runs/tests/board_fixture.py"
+if [ ! -f "$BF" ]; then
+  echo "  skip the board land's re-judge: wharf-runs is not beside wharf here"
+else
+  BRD="$T/brepo"; git clone -q "$O" "$BRD" 2>/dev/null
+  git -C "$BRD" checkout -q -b claude/t/board; echo b > "$BRD/board.md"; git -C "$BRD" add board.md; git -C "$BRD" commit -qm "Docs: board"
+  BHEAD=$(git -C "$BRD" rev-parse HEAD); BCFG="$T/board/config"; mkdir -p "$T/board"
+  cat > "$T/board/make.py" <<'PY'
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+import board_fixture as bf, boardsign as bs
+S, cfg, head, gd = Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+owner, other = bf.Key(S, "owner"), bf.Key(S, "other")
+ov = bf.overlay(S / "overlay", [owner.word]); bf.config(cfg, ov, [owner.word])
+F = {"repo": "o/r", "branch": "claude/t/board", "pr": 7, "head": head}
+now = int(time.time())
+cases = {"good": bf.signed(F, "land-2001", now, owner), "old": bf.signed(F, "land-2002", now - 900, owner),
+         "token": dict(bf.signed(F, "land-2003", now, owner), assertion=None), "other": bf.signed(F, "land-2004", now, other),
+         "twin": bf.signed(dict(F, repo="x/r"), "land-2005", now, owner), "nostart": bf.signed(F, "land-2006", now, owner),
+         "room": dict(bf.signed(F, "land-2007", now, owner), road="room"), "keelno": bf.signed(F, "land-2008", now, owner),
+         "ci-pending": bf.signed(F, "land-2009", now, owner), "ci-failure": bf.signed(F, "land-2010", now, owner),
+         "ci-never": bf.signed(F, "land-2011", now, owner)}
+for name, signed in cases.items():
+    (S / (name + ".json")).write_text(json.dumps(signed))
+    if name != "nostart":
+        bs.note(gd, signed["yes"]["id"], "started", pr=7, head=head)
+(S / "alone").mkdir(exist_ok=True)
+bf.overlay(S / "alone" / "overlay", [])
+bf.config(S / "alone" / "config", S / "alone" / "overlay", [owner.word])
+PY
+  python3 "$T/board/make.py" "$BF" "$T/board" "$BCFG" "$BHEAD" "$BRD/.git" || { echo "  FAIL the board fixture"; fails=$((fails+1)); }
+  R0=$R; R=$BRD
+  brun() { local out=$1 cfg=$2 head=$3; shift 3; REGATTA_CONFIG="$cfg" PR_HEAD="$head" PR_BOARD_READY="${PR_BOARD_READY-1}" run "$out" merge --board "$@"; }
+  brun "$T/b-good.out" "$BCFG" "$BHEAD" "$T/board/good.json"
+  has "$T/b-good.out" "MERGE CALLED" "a land the owner signed, its start judged: merged"
+  has "$T/b-good.out" "the owner's passkey, board land land-200" "  said as the owner's passkey's"
+  check "$(grep -c '"state": "landed"' "$BRD/.git/claude/board-lands")" 1 "  the ledger holds the landing"
+  brun "$T/b-again.out" "$BCFG" "$BHEAD" "$T/board/good.json"
+  has "$T/b-again.out" "landed already" "an id landed before: refused"
+  brun "$T/b-old.out" "$BCFG" "$BHEAD" "$T/board/old.json"
+  has "$T/b-old.out" "MERGE CALLED" "older than five minutes: past the start's bound, inside the re-judge's window (boardsign's REJUDGE_AGE)"
+  for c in "token:no passkey signature:the token road alone" "other:not pinned:another key's" "twin:signed for another land:a same-named repo's" \
+           "nostart:no board start judged:a land no start judged" "room:a room event never lands:a room event"; do
+    IFS=: read -r name want label <<< "$c"
+    brun "$T/b-$name.out" "$BCFG" "$BHEAD" "$T/board/$name.json"
+    has "$T/b-$name.out" "$want" "$label: refused at the re-judge"
+    lacks "$T/b-$name.out" "MERGE CALLED" "  and never merged"
+  done
+  brun "$T/b-moved.out" "$BCFG" 0123456789abcdef0123456789abcdef01234567 "$T/board/nostart.json"
+  has "$T/b-moved.out" "signed for another land" "a head moved since the touch: refused"
+  CLAUDE_UNATTENDED=1 brun "$T/b-unatt.out" "$BCFG" "$BHEAD" "$T/board/old.json"
+  has "$T/b-unatt.out" "an unattended caller never merges one" "an unattended caller: refused (its REGATTA_CONFIG could be a trust root of its own)"
+  lacks "$T/b-unatt.out" "MERGE CALLED" "  and never merged"
+  PR_KEEL_NO=1 brun "$T/b-keelno.out" "$BCFG" "$BHEAD" "$T/board/keelno.json"
+  has "$T/b-keelno.out" "the keel said merge: no" "a PR whose body carries the keel's no: refused at the re-judge"
+  lacks "$T/b-keelno.out" "MERGE CALLED" "  and never merged"
+  PR_KEEL_NO=1 run "$T/keel-carry.out" ready --title t --body-file /dev/null
+  check "$(grep '^BODY' "$T/keel-carry.out" | grep -c 'the keel said merge: no')" 1 "a later pr ready carries the keel's no on the body, never strips it"
+  brun "$T/b-alone.out" "$T/board/alone/config" "$BHEAD" "$T/board/nostart.json"
+  has "$T/b-alone.out" "config dir alone" "a key in the config dir alone: refused"
+  PR_BOARD_READY= brun "$T/b-wip.out" "$BCFG" "$BHEAD" "$T/board/old.json"
+  has "$T/b-wip.out" "not readied yet" "a PR no pr ready curated (WIP: title): refused at the re-judge"
+  lacks "$T/b-wip.out" "MERGE CALLED" "  and never merged"
+  PR_CI_HOLD=1 PR_BOARD_READY= brun "$T/b-cihold.out" "$BCFG" "$BHEAD" "$T/board/old.json"
+  has "$T/b-cihold.out" "not readied yet" "a PR build CI holds by its note: refused at the re-judge"
+  PR_MERGE_HTTP0=1 brun "$T/b-http0.out" "$BCFG" "$BHEAD" "$T/board/keelno.json"
+  has "$T/b-http0.out" "pr: merge unclear" "GitHub did not answer the merge: unclear, never NOT merged"
+  lacks "$T/b-http0.out" "pr: NOT merged" "  no refusal headline"
+  for c in "pending:press land again once it passes:a required check still running" \
+           "failure:a rerun of that check or a new head:a required check that failed" \
+           "never:hosted CI never started:a required check GitHub never started (land it by /finish)"; do
+    IFS=: read -r st want label <<< "$c"
+    PR_BOARD_CHECK=$st brun "$T/b-ci-$st.out" "$BCFG" "$BHEAD" "$T/board/ci-$st.json"
+    has "$T/b-ci-$st.out" "$want" "$label: refused at the re-judge, in its own words"
+    lacks "$T/b-ci-$st.out" "MERGE CALLED" "  and never merged"
+  done
+  PR_FORGE=git brun "$T/b-forge.out" "$BCFG" "$BHEAD" "$T/board/old.json"
+  has "$T/b-forge.out" "a board land needs GitHub" "--board off GitHub: refused, never a plain local merge"
+  R=$R0
+fi
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }

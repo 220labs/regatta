@@ -10,6 +10,7 @@ set -u
 unset CLAUDE_REPOS_JSON CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_SESSION_ID DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_PLAN_SPACE HAIL_SPACE HAIL_FROM
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 PIDS=()
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
@@ -24,7 +25,7 @@ jget()  { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(
 
 for v in $(env | sed -n 's/^\(HARNESS_PEER_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # every peer the caller named: a pull walks them all
 export REGATTA_CONFIG="$T/config"   # discovery must never read the caller's fleet or ssh config
-mkdir -p "$REGATTA_CONFIG/wharf-runs"
+mkdir -p "$(cfg_own wharf-runs)"
 export HOME="$T/home" HARNESS_HOST=laptop HARNESS_PEER_BUILDBOX=buildbox-ssh MEMO_STATE_DIR="$T/state" \
        HAIL_ASKLIB="$T/asklib.py" HAIL_FROM=tester HAIL_READBACK_S=3 \
        HARNESS_ORCA="$T/orca" STUB_ORCA_STATE="$T/orca.json" STUB_ORCA_CALLS="$T/orca.calls" \
@@ -88,10 +89,12 @@ class Talk:
 class File:
     name = "file"
     def available(self, ctx):
+        if ctx.get("keep"):   # the real one's: a moved notice is kept for the session's next prompt, live or gone
+            return True, "this Mac, kept for its next prompt"
         return (True, "this Mac") if os.environ.get("STUB_FILE_OK") else (False, "the skipper is not on this Mac")
     def send(self, ctx, text):
         with open(os.environ["STUB_FILE"], "a") as f:
-            f.write("%s %s\n" % (ctx["manager"], text))
+            f.write("%s %s%s\n" % (ctx["manager"], text, " [kind %s]" % ctx["kind"] if ctx.get("kind") else ""))
         return "queued", "file: asks/%s.jsonl" % ctx["manager"]
 BACKENDS = {"talk": Talk(), "file": File()}
 def standing_skipper(host=None):
@@ -163,6 +166,10 @@ tree = git("mktree", text="".join("100644 blob %s\t%s.json\n" % (torn if h == "t
 root = git("mktree", text="040000 tree %s\thosts\n" % tree)
 sha = git("commit-tree", root, "-m", "fixture hosts")
 git("update-ref", "refs/regatta/hosts", sha)
+# A sampler atomically publishes a queue ref too. Keep the fixture's cached retirement status
+# verifiable, rather than relying on an absent cache being treated as an empty register.
+empty = git("mktree", text="")
+git("update-ref", "refs/regatta/queue", git("commit-tree", empty, "-m", "fixture empty queue"))
 PY
 REGATTA_CONFIG="$NODE_CFG" python3 "$B/dispatch-queue" hosts get > /dev/null   # fetched by the sweep already
 REGATTA_CONFIG="$NODE_CFG" python3 - "$B" > "$T/node-peers.out" <<'PY'
@@ -181,7 +188,10 @@ except SystemExit:
 PY
 has "$T/node-peers.out" "{'buildbox': 'buildbox-ssh', 'node-a': 'node-a', 'node-b': 'node-b'}" "fleet names discovered, configured aliases win, self and unsafe names excluded"
 has "$T/node-peers.out" "{'buildbox': 'buildbox-ssh'}" "the harness's existing peers remain placement-only"
-has "$T/node-peers.out" "['buildbox', 'laptop']" "berth offers no fleet-only node to placement"
+# scope-only-berths: an open scope with no berths offers every registered fleet node to placement (a row with an
+# unsafe name or a torn one never, nor one the sampler left a day ago, as message_peers drops it: the fixture's
+# `retired` row; scope-hosts-readers); the harness's own --host placement stays configured-only (below)
+has "$T/node-peers.out" "['buildbox', 'node-a', 'node-b', 'laptop']" "berth offers the registered fleet to placement, no unsafe, torn or day-old row, this host last (main's each peer, then H)"
 has "$T/node-peers.out" "node-a is no harness placement peer" "harness --host still refuses a fleet-only node"
 
 REGATTA_CONFIG="$NODE_CFG" python3 - "$B" <<'PY'
@@ -340,6 +350,22 @@ reg.write_text(json.dumps({"repos": {}, "scopes": {"sec": {"repos": [], "confide
 assert h.message_peers() == {"buildbox": "buildbox-ssh"}, h.message_peers()   # a flag that is no bool narrows to nothing added
 assert reader.pairs(["stray", "node-x-ssh", "node-y:", "node-y-ssh", "node-z: z-ssh extra"]) == [("node-y", "node-y-ssh"), ("node-z", "z-ssh")]
 reader.rows = real_rows
+# host-retire's landing review: `hosts get` hides a retired host's row and clears rows on a register it cannot read
+import tempfile as _tf
+_dq = Path(_tf.mkdtemp(prefix="dq-stand-in.")) / "dispatch-queue"
+class _Core:
+    def config_line(self, key):
+        return "file:///nowhere/queue.git" if key == "wharf-runs/queue-repo" else None
+    def tool(self, name):
+        return _dq
+for answer, want in (({"rows": {"node-a": {"at": 1}}, "retired": {"gone": {}}}, {"node-a": {"at": 1}, "gone": None}),
+                     ({"rows": {}, "unreadable": "the retirement register does not read", "retired": None}, None),
+                     ({"rows": {"node-a": {"at": 1}}, "retired": None}, None)):
+    _dq.write_text("import json, sys\nsys.stdout.write(%r)\n" % json.dumps(answer))
+    reader._ROWS.clear()
+    assert reader.rows(_Core()) == want, (answer, reader.rows(_Core()))
+reader._ROWS.clear()
+print("a retired host reads as a torn row, and a register hosts get cannot read as no rows")
 reader.rows = lambda c: (_ for _ in ()).throw(AssertionError("discovery on alias hit"))
 assert h.message_peers(target="node-a") == {"node-a": "node-a-ssh"}
 assert h.message_peers(target="named-agent") == {"named-agent": "named-ssh"}
@@ -554,13 +580,13 @@ H s-shell-006 --text "look" --json > "$T/r.json"; check "$(jget "$T/r.json" 'd["
 
 echo "the idle re-read refuses a session at work"
 : > "$T/ack2.log"
-H s-busy-0002 --text "look" --json > "$T/r.json"; check "$?" 2 "busy: exit 2"
+H s-busy-0002 --text "look" --when now --json > "$T/r.json"; check "$?" 2 "busy, --when now: exit 2"
 check "$(jget "$T/r.json" 'd["road"], d["verdict"]')" "('socket', 'refused')" "busy: refused on the socket road"
 has "$T/r.json" "a post would land at its next tool boundary" "the reason is the tool boundary"
 check "$(wc -c < "$T/ack2.log" | tr -d ' ')" "0" "nothing was posted"
-check "$(HAIL_SPACE=sp-1 H s-busy-0002 --text look --json | jget /dev/stdin 'd["road"], d["verdict"]')" "('socket', 'refused')" "a refusal is never routed around to Talk"
-check "$(H s-fresh-004 --text look --json | jget /dev/stdin 'd["verdict"], "under 60 s" in d["why"]')" "('refused', True)" "idle 10 s: under the 60 s"
-check "$(H s-perm-0007 --text look --json | jget /dev/stdin 'd["verdict"]')" "refused" "at a permission prompt: refused"
+check "$(HAIL_SPACE=sp-1 H s-busy-0002 --text look --when now --json | jget /dev/stdin 'd["road"], d["verdict"]')" "('socket', 'refused')" "a refusal is never routed around to Talk"
+check "$(H s-fresh-004 --text look --when now --json | jget /dev/stdin 'd["verdict"], "under 60 s" in d["why"]')" "('refused', True)" "idle 10 s: under the 60 s"
+check "$(H s-perm-0007 --text look --when now --json | jget /dev/stdin 'd["verdict"]')" "refused" "at a permission prompt: refused"
 # the record harness read said idle; the file now says busy — the re-read is what counts
 python3 - "$REG/$(pid_of 0).json" <<'PY'
 import json, sys, time
@@ -576,6 +602,19 @@ rec = {"session_id": d["sessionId"], "pid": d["pid"], "state": "idle"}   # stale
 print(cc.send(None, rec, {"frame": "HAIL event from tester — x", "idle_s": 60})["verdict"])
 PY
 check "$(cat "$T/reread.out")" "refused" "send() re-reads the registry: a record read idle that is now busy is refused"
+echo "  by default a busy target is held for it, not refused (hail-wait-default, the owner, 2026-11-10)"
+: > "$T/ack2.log"
+H s-busy-0002 --text "look" --json > "$T/r.json"; check "$?" 0 "busy, no --when: exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d["busy"]')" "('subs', 'queued', True)" "  road subs, queued, the socket's busy mark kept"
+check "$(python3 -c 'import json,sys; print([r["target"] for r in map(json.loads, open(sys.argv[1]))])' "$MEMO_STATE_DIR/hail-subs.jsonl")" \
+  "['s-busy-0002']" "  one row, which the fulfil sends once it idles"
+check "$(H s-fresh-004 --text look --json | jget /dev/stdin 'd["verdict"]')" "queued" "  idle under the 60 s: held too"
+check "$(H s-perm-0007 --text look --json | jget /dev/stdin 'd["verdict"]')" "queued" "  at a permission prompt: held too"
+check "$(wc -c < "$T/ack2.log" | tr -d ' ')" "0" "  nothing posted"
+: > "$MEMO_STATE_DIR/hail-subs.jsonl"
+check "$(H s-busy-0002 --text "Relayed from skipper (talk, 2026-10-21): yes" --json | jget /dev/stdin 'd["verdict"]')" "refused" \
+  "  an answer in the text is refused before any road (text_refusal), never held"
+check "$(wc -c < "$MEMO_STATE_DIR/hail-subs.jsonl" | tr -d ' ')" "0" "  and makes no row"
 entry 0 s-idle-0001 idle 120 ack
 
 echo "held: posted, nothing on the receiver's side, then Talk"
@@ -602,6 +641,44 @@ HAIL_ASKLIB="$T/none.py" H s-pipe-0005 --text look --json > "$T/r.json"
 has "$T/r.json" "helm's asklib is not installed" "asklib absent: one line, no trace"
 HAIL_SPACE=sp-1 H nobody-xyz --text look --json > "$T/r.json"
 check "$(jget "$T/r.json" 'd["road"], d["tried"][0][1]')" "('talk', \"no session here answers to 'nobody-xyz'\")" "a session on no registry here: Talk only"
+
+echo "moved (lookout-realtime S8, R11): the file line first and always, then the socket while the session is live"
+: > "$T/file.log"; : > "$T/ack.log"; : > "$T/silent.log"; rm -f "$MEMO_STATE_DIR/hail-subs.jsonl"
+H s-idle-0001 --kind moved --text "moved: peer took the answer event" --about "notes:claude/laptop/2026-10-21-x:docs/a.md" --json > "$T/r.json"
+check "$?" 0 "a live idle session: exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d["file"]')" "('socket', 'delivered', 'file: asks/s-idle-0001.jsonl')" "  hailed on its socket, the line kept beside it"
+has "$T/file.log" "s-idle-0001 HAIL moved from tester — moved: peer took the answer event — about notes:claude/laptop/2026-10-21-x:docs/a.md [kind moved]" \
+  "  the file line: the moved frame, marked for the prompt hook's own header (no STUB_FILE_OK: kept whatever the process)"
+check "$(posted "$T/ack.log")" "HAIL moved from tester — moved: peer took the answer event — about notes:claude/laptop/2026-10-21-x:docs/a.md" "  the socket's line is the same frame"
+H 5e55a0e0-0009-4000-8000-000000000009 --kind moved --text "moved: peer took it" --json > "$T/r.json"; check "$?" 0 "a gone session (no live record): exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d["tried"][0][0]')" "('file', 'queued', 'adapter')" "  queued by the file alone, the socket's miss named: its next prompt prints it"
+check "$(jget "$T/r.json" '[t[0] for t in d["tried"]]')" "['adapter']" "  no socket named in tried: none was tried for a session with no live record"
+has "$T/file.log" "5e55a0e0-0009-4000-8000-000000000009 HAIL moved from tester — moved: peer took it [kind moved]" "  the line under the session's own id"
+HAIL_SPACE=sp-1 H s-silent-03 --kind moved --text "moved: lost hail" --json > "$T/r.json"; check "$?" 0 "a lost hail (the post never read back): exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], "file" in d')" "('socket', 'held', True)" "  held on the socket, the file line still kept"
+has "$T/file.log" "s-silent-03 HAIL moved from tester — moved: lost hail" "  …and written, so the next prompt reads it"
+check "$(grep -c 'sp-1 s-silent-03 HAIL moved' "$T/talk.log")" "0" "  no Talk copy: the line is the notice"
+: > "$T/ack2.log"
+H s-busy-0002 --kind moved --text "moved: while it works" --json > "$T/r.json"; check "$?" 0 "a working session: exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d["file"]')" "('subs', 'queued', 'file: asks/s-busy-0002.jsonl')" "  subscribed until it idles, the line written now"
+check "$(jget "$MEMO_STATE_DIR/hail-subs.jsonl" 'd["kind"], d["no_file"]')" "('moved', True)" "  the row sends no second line"
+entry 1 s-busy-0002 idle 120 ack2
+H subs --fulfil --json > /dev/null
+check "$(posted "$T/ack2.log") $(grep -c '^s-busy-0002 ' "$T/file.log")" "HAIL moved from tester — moved: while it works 1" "  once it idles: posted on the socket, still one file line"
+entry 1 s-busy-0002 busy 5 ack2
+check "$(H s-idle-0001 --kind moved --text x --host buildbox 2>&1; echo "rc=$?")" "hail: --kind moved is a line kept on this host first: no --host, --thread or --no-file
+rc=1" "--host with moved: refused"
+check "$(H s-idle-0001 --kind moved --text x --no-file >/dev/null 2>&1; echo $?) $(H x --thread th-0001 --kind moved --text x >/dev/null 2>&1; echo $?)" "1 1" "  --no-file and --thread too"
+H "no such session" --kind moved --text x --json > "$T/r.json"; check "$?" 2 "a ref that is no id and no live session: refused"
+has "$T/r.json" "a moved notice names the session by its full id" "  saying a moved notice needs the full id"
+H 5e55a0e0 --kind moved --text x --json > "$T/r.json"; check "$?" 2 "a gone session's prefix: refused, as the prompt hook reads the whole id"
+check "$(grep -c '^5e55a0e0 ' "$T/file.log")" "0" "  no line kept under it"
+CLAUDE_CODE_SESSION_ID=s-idle-0001 H s-idle-0001 --kind moved --text "moved: to itself" --json > "$T/r.json"; check "$?" 2 "a moved notice to the sending session: refused"
+check "$(jget "$T/r.json" 'd["verdict"], d["why"]') $(grep -c 'moved: to itself' "$T/file.log")" "('refused', 'a session does not hail itself') 0" \
+  "  before its line is kept, so nothing reports it queued"
+printf '{"hail": {"roads": ["socket"]}}\n' > "$T/surf-sock.json"
+SURFACES_FILE="$T/surf-sock.json" H 5e55a0e0-0009-4000-8000-000000000009 --kind moved --text x --json > "$T/r.json"; check "$?" 3 "hail.roads without file, a gone session: unreachable"
+check "$(jget "$T/r.json" 'd["tried"][0]')" "['file', \"not in surfaces.json's hail.roads\"]" "  the file road named as left out"
 
 echo "codex: by an explicit thread"
 # the registry these cases judge by (vendor-fence): one confidential repo, a worktree of it beside it (no
@@ -652,9 +729,9 @@ H codex-label --thread th-0004 --text look --json > "$T/r.json"; check "$?" 2 "a
 check "$(jget "$T/r.json" 'd["why"].split(":")[0]')" "the thread's repo" "  naming the thread's side"
 H codex-label --thread th-0006 --text look --json > "$T/r.json"; check "$(jget "$T/r.json" 'd["road"], d["verdict"]')" "('codex', 'queued')" \
   "a thread between turns (its run completed): queued, never read as ended — codex queue wakes it"
-H codex-label --thread th-0005 --text look --json > "$T/r.json"; check "$?" 2 "a thread mid-turn: refused, as a busy socket is (the busy check runs for --thread)"
+H codex-label --thread th-0005 --text look --when now --json > "$T/r.json"; check "$?" 2 "a thread mid-turn: refused, as a busy socket is (the busy check runs for --thread)"
 check "$(jget "$T/r.json" 'd["verdict"], d.get("busy")')" "('refused', True)" "  refused as busy"
-H codex-label --thread th-0007 --text look --json > "$T/r.json"; check "$(jget "$T/r.json" 'd["verdict"], d.get("busy")')" "('refused', True)" \
+H codex-label --thread th-0007 --text look --when now --json > "$T/r.json"; check "$(jget "$T/r.json" 'd["verdict"], d.get("busy")')" "('refused', True)" \
   "  a thread run, then resumed and mid-turn: busy — its open record wins over the first run's (landing review)"
 check "$(grep -c 'th-000[457]' "$T/codex.calls")" 0 "  codex queue never called for the refused three"
 H codex-label --thread th-0005 --text "the doc moved" --when idle --json > "$T/r.json"; check "$?" 0 "  --when idle: subscribed instead"
@@ -662,6 +739,10 @@ check "$(jget "$T/r.json" 'd["road"], d["verdict"]')" "('subs', 'queued')" "  ro
 check "$(python3 -c 'import json,sys; print([(r["thread"], r["sender_cwd"] is not None) for r in map(json.loads, open(sys.argv[1]))])' "$MEMO_STATE_DIR/hail-subs.jsonl")" \
   "[('th-0005', True)]" "  the row keeps the thread and the sender's cwd, which the fulfil judges again"
 : > "$MEMO_STATE_DIR/hail-subs.jsonl"
+(cd "$T/conf-wt" && H codex-label --thread th-0005 --text look --json > "$T/r.json"); check "$?" 2 \
+  "  a mid-turn thread hailed from a confidential repo, no --when: the fence refuses first (hail-wait-default's landing review)"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d.get("busy")')" "('codex', 'refused', None)" "  refused at the fence, never marked busy"
+check "$(wc -c < "$MEMO_STATE_DIR/hail-subs.jsonl" | tr -d ' ')" "0" "  and no row a fulfil could only drop"
 echo "  an Orca codex worker: the same mark and fence (vendor-fence; the agent from the adapter's ledger)"
 cp "$T/orca.json" "$T/orca.json.keep"
 python3 - "$T/orca.json" "$T/conf-wt" "$HARNESS_RUNS_DIR/orca-workers.json" <<'PY'
@@ -688,7 +769,11 @@ echo "orca: a chat worker's mailbox, a terminal worker only idle"
 H dsp_chat01 --text look --json > "$T/r.json"; check "$?" 0 "exit 0"
 check "$(jget "$T/r.json" 'd["road"], d["verdict"], d["why"]')" "('orca', 'queued', 'orchestration send: message msg_1')" "chat worker: orchestration send"
 has "$T/orca.calls" "orchestration send --to dispatch:dsp_chat01 --from term_coord --subject hail event --body HAIL event from tester — look" "sent from the run's coordinator"
-H dsp_term01 --text look --json > "$T/r.json"; check "$?" 2 "a terminal worker at work: exit 2"
+H dsp_term01 --text look --when now --json > "$T/r.json"; check "$?" 2 "a terminal worker at work, --when now: exit 2"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"], d.get("busy")')" "('orca', 'refused', True)" "  refused as busy"
+H dsp_term01 --text look --json > "$T/r.json"; check "$?" 0 "  by default (hail-wait-default): held for it, exit 0"
+check "$(jget "$T/r.json" 'd["road"], d["verdict"]')" "('subs', 'queued')" "  road subs, queued"
+: > "$MEMO_STATE_DIR/hail-subs.jsonl"
 hasnt "$T/orca.calls" "terminal send" "nothing typed into a busy terminal"
 
 echo "ssh: the adapter roads on the peer"

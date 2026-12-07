@@ -8,11 +8,12 @@
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
 P="$HOME/projects"
-mkdir -p "$P/proj-a/.git" "$P/proj-b/.git" "$P/proj-c/.git" "$P/not-a-repo" "$REGATTA_CONFIG"
+mkdir -p "$P/proj-a/.git" "$P/proj-b/.git" "$P/proj-c/.git" "$P/not-a-repo" "$(cfg_own)"
 AF="$HOME/.local/state/regatta/attribution.jsonl"
 VERB="$M/libexec/attribution"
 
@@ -78,24 +79,24 @@ check "$(printf '%s\n' "$out" | grep -c 'is not an attribution row: skipped')" 4
 check "$(printf '%s\n' "$out" | grep -c '^proj-b$')" 3 "  the good row still applies"
 check "$(printf '%s\n' "$out" | grep -c 'attribution.jsonl line 3 is not')" 1 "  the warning names the line"
 
-mkdir -p "$REGATTA_CONFIG/regatta"
-printf '%s\n' "$T/moved.jsonl" > "$REGATTA_CONFIG/regatta/attribution"
+mkdir -p "$(cfg_own regatta)"
+printf '%s\n' "$T/moved.jsonl" > "$(cfg_own regatta/attribution)"
 printf '%s\n' '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "session": "sess-1"}' > "$T/moved.jsonl"
 check "$(attr sess-1 "")" proj-c "regatta/attribution moves the file"
-: > "$REGATTA_CONFIG/regatta/attribution"
+: > "$(cfg_own regatta/attribution)"
 check "$(attr sess-1 "")" None "  written empty it turns attribution off"
-printf '%s\n' "relative/file.jsonl" > "$REGATTA_CONFIG/regatta/attribution"
+printf '%s\n' "relative/file.jsonl" > "$(cfg_own regatta/attribution)"
 out=$(python3 -I -c "
 import sys; sys.path.insert(0, '$M/hooks'); import common
 print(common.config_problems(), common.attribution('sess-1', None))" 2>&1)
 check "$(printf '%s\n' "$out" | tail -1)" "[] None" "  a relative path: the core still imports, no config problem, attribution off"
 check "$(printf '%s\n' "$out" | grep -c 'regatta/attribution is not an absolute path: relative/file.jsonl: attribution off')" 1 "  and says so once on stderr"
-printf '%s\n' "$T/elsewhere/log" > "$REGATTA_CONFIG/regatta/log-dir"
+printf '%s\n' "$T/elsewhere/log" > "$(cfg_own regatta/log-dir)"
 printf '%s\n' '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "session": "sess-1"}' > "$AF"
-rm -f "$REGATTA_CONFIG/regatta/attribution"
+rm -f "$(cfg_own regatta/attribution)"
 check "$(attr sess-1 "")" proj-c "  the default file ignores regatta/log-dir"
-rm -f "$REGATTA_CONFIG/regatta/log-dir" "$AF"
-rm -f "$REGATTA_CONFIG/regatta/attribution"
+rm -f "$(cfg_own regatta/log-dir)" "$AF"
+rm -f "$(cfg_own regatta/attribution)"
 
 echo "attribution: the verb"
 rm -f "$AF"
@@ -127,9 +128,9 @@ case "$out" in *"proj-b  session sess-1  from the environment"*) check ok ok "li
 case "$out" in *"proj-c  path proj-a/.claude/worktrees/topic-1  a worktree"*) check ok ok "list: shows a path row" ;; *) check "$out" "a row" "list: shows a path row" ;; esac
 rm -f "$AF"
 case "$(verb list)" in "no attribution rows ("*) check ok ok "list: no file" ;; *) check bad ok "list: no file" ;; esac
-: > "$REGATTA_CONFIG/regatta/attribution"
+: > "$(cfg_own regatta/attribution)"
 verb add proj-b --session sess-1 >/dev/null; check "$?" 2 "add: attribution turned off is refused (exit 2)"
-rm -f "$REGATTA_CONFIG/regatta/attribution"
+rm -f "$(cfg_own regatta/attribution)"
 out=$(python3 "$M/bin/regatta" attribution list 2>&1)
 case "$out" in "no attribution rows ("*) check ok ok "regatta attribution: the core's CLI runs the verb" ;; *) check "$out" "no rows" "regatta attribution: the core's CLI runs the verb" ;; esac
 

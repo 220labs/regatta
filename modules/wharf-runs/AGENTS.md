@@ -30,6 +30,14 @@ Read `README.md` first: it is the chart. For an agent:
   installed, else this module in the main checkout — never a worktree's copy.
 - An embedded Python heredoc inside `"$(…)"` in a bash file holds no apostrophe, not even in a
   comment: bash 3.2 parses quotes there and the whole substitution goes wrong.
+- A missing index stage with a glob in its path can make `git show :2:<path>` exit 0 with empty
+  output (merge-hold-heal's modify/delete fixture, Linux). Test stage presence with
+  `git cat-file blob :2:<path>` instead; an empty blob and an absent stage are different states.
+- A finish's missing origin branch is final only on git's explicit `couldn't find remote ref`, read under
+  `LC_ALL=C`, and only where the put's rights say origin held its tip (`origin_has_tip`: a failed push may leave the
+  entry unpinned); other fetch failures hand it back. A landed proof must hold the queued tip: pass `required_tip`
+  to `landed.judge`, since an older local branch's content proof can stand for less work, and `seen` alone
+  supplies no content candidate. prose: a branch's local and queued tips can differ across hosts.
 - `hail` reaches live sessions: in a session, `--dry-run` only, unless the owner asked for the hail.
   Its socket road posts only to a session idle 60 s or more, re-read just before the post (a post
   mid-turn lands at the receiver's next tool boundary), and `delivered` is read back from the
@@ -43,6 +51,12 @@ Read `README.md` first: it is the chart. For an agent:
   nothing of Incus (its suite greps for it): the same file boots a cloud instance. All four files and
   `tests/node.sh` are off `.helloworld/allowlist.txt` until listed (root AGENTS.md, Rules) and
   written as if public; the suite replays both word scans on them (N6).
+- A node's owner tenancy must stand before its clone list expands (`tests/scope_hosts.py`): an unowned
+  repo is open to every login in `account`, including an employer's seat. The owner tenant travels in the one
+  tenancy handover (`TENANTS_HANDOVER`, opaque, on stdin), never a second road beside it: two copies of one tenant
+  holding the same repos close each other. node-up's step_expand writes the plan only once that handover stands
+  (holding every non-open clone it adds, with untenanted open-scope repos named in `CLONES_OPEN` and left in no
+  tenant on the node), and refuses unread, linked or node-own tenancy.
 - `clock` (knowledge-layers S7) changes a live scheduler with `schedule` and `fire`: in a session,
   `list`, `check`, `board` and `--dry-run` only, unless the owner asked for the job. Like `yard-node`
   it is off the allowlist until listed and written as if public: hosts, labels, the workspace and the
@@ -64,3 +78,66 @@ Read `README.md` first: it is the chart. For an agent:
   (answered A: the cleanup is not held off; revisit if `--broken` posts monthly): the private repo's
   `docs/rc-hosts-versions-2026-10-23.md`.
 - check: `bash modules/wharf-runs/tests/check.sh`.
+- Fleet pinning reads canonical and rotated pending-answer batches in every worktree. A row's recorded branch
+  owns its intake even after a checkout switches branches; file presence on the currently checked-out branch alone
+  cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.
+- A broker's stdout EOF can precede its process exit. Collect startup stderr with a bounded wait after EOF;
+  `poll()` alone can discard the refusal's diagnostic. prose: pipe closure and process reaping can race.
+- A vendor round's `check` records a repaired green check green only where the loop ends on it and on its last
+  round, where the narrow round reads it: below the cap a green there, with nothing found and no code moved, makes
+  build-review refuse the review the tree still owes, and the build ends failed. After a cap, keep park's receipt on the vendor record:
+  the queue uses its fix-round or answer road, while an absent receipt retains the existing person hold.
+  Test `ended --vendor-record` with the supervisor's cap flags too: its generic failure word must preserve
+  the receipt's settlement, and a direct `vendor_end_op` case cannot prove that caller path.
+  prose: the check result and the cap's next move depend on what the launcher actually ran.
+- A supervisor's clean exit and a vendor record's published tip are no completion proof by themselves. Check
+  the current clean HEAD, match a vendor record's tip even in a proof fallback, read origin back and judge
+  the final reply before settling built. A rejected settle must never fall back to launching a separate
+  landing; a deferred yard launch requires a successful settle exit and one confirmed built park, even
+  without a finish spec. An ended clean record recovered by the sweep stays unproved;
+  a capped record's fix-round receipt with a recorded next hands off that next without proving completion.
+  The queue's prescribed pending ending completes a build only with this run's recorded continuation;
+  that continuation clears no open ask or owed stamp. Stamp-only pending endings keep the hand-over judge's waivers.
+  prose: the worktree and lease can move between a record, its proof and the settle, which the S4 cases exercise.
+- A ledger attempt keeps the fire path's explicit failure class and code even at an older retry cap:
+  a counter reaching its bound does not change the cause that later accounting groups by. A class set before a
+  helper that sets its own (take_lock's give-up) is said again after it, or the cap's settle keeps the helper's.
+  prose: which class a run carries at its cap depends on the road it took there, which the handler cases replay.
+- A pre-start claim's settle must preserve an earlier live run's branch host, including through a
+  waiting replacement promoted by `mine`. Ending the claim releases its reservation; the earlier run releases the branch.
+  prose: the earlier run can outlive the claim's wait bound, which the handler cases reproduce.
+- An interrupted review round does not replace an explicit API, usage-limit or process failure's retry
+  class. Only an explicit review-cap end takes precedence and parks. The classifier cases use the real
+  review gate with both records. prose: the failure and the unfinished review coexist only at run time.
+- Finish-spec generation bypasses priority raises and their claim shortcut. An explicit priority belongs
+  in the returned JSON; generating it spends no force mark. prose: a queued finish makes the priority
+  shortcut return before the normal spec path, which the CLI cases exercise.
+- A synthetic dispatcher start waits for the current call's claim receipt before appending its header.
+  A fixed delay can publish before `size0` is sampled, making that start look like old log output.
+  prose: whether preflight outlasts the fixture's delay depends on the host's load.
+- The fresh queue handler owns lifetime retries and owner waits: an older supervisor may still send
+  `--park` for either. `build_ended_op` keeps a cut in its unfinished budget and gives a wait its answer wake.
+  prose: a long-lived shell keeps the policy text it opened before deployment.
+- The landing judge runs before the build settle. Carry its refusal with that settle; an earlier standalone
+  reclassification finds no park. Asked settles keep the freed host fields that protect unpublished work.
+  prose: the judge, queue write and answer can interleave; the supervisor and ledger cases cover their order.
+- A finish's supervisor end and its waiter result can arrive in either order. `finish-result` folds the second
+  word into the same lease's history row; `pr ready` freezes its head in the owning finish's protected state,
+  bound to session, branch and PR. A deleted branch alone parks, and a merged PR's different head stays parked across sweeps.
+  Preserve the job/lease/session fence and the same-tip death count when adding a lander wake.
+  A first-death park must reach the shared reader's tombstone retry, including a supervisor-only or retirement
+  tombstone converted without a waiter. Preserve its `died` park code and count; a person's put still respects `tomb_holds`,
+  except over a `finish-pending` park, which only an explicit `--person` put clears (R6). Only a finish park whose wake
+  is `lander` (a stop, a death, a timeout, a closed or conflicted PR) is taken by the lander, a new tip or a fix round;
+  `head moved`, `branch-gone` and a spent budget stay a person's, `tomb_holds` aside. An outcome-less tombstone converts
+  only after a sweep. A finish stop spends no step budget (`finish_stop`); a conflicted landing unlands only after
+  `DIRTY_WAIT`, restack's chance; `park_spent` answers (road, why), and only its gone answers park branch-gone.
+  The supported `landed` result alias takes `launched`'s completion verification before any done transition.
+  Queued origin absence is no deletion while the owning host holds work or a finish never proved its first push.
+  prose: outcome ordering and another writer's head are runtime races covered by the S8 cases.
+- A vendor lifetime cap must retain its marker through both adapters: Codex raises `TimeoutExpired`,
+  while Antigravity raises a refusal at the deadline. Mark the shared deadline's expiry too; an earlier
+  refusal keeps its own cause. prose: otherwise the same cut is unfinished on one arm and unknown on the other.
+- A vendor retry's built marker stays sticky within its step: a later failed check or review may commit nothing
+  while the earlier build remains. A fresh build put must not inherit it.
+  prose: repeated retries can add no commits, which only the runtime records and branch reveal.

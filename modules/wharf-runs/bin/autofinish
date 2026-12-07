@@ -62,8 +62,14 @@ rules; E3, the triggers; E6's half, the /autofinish override.
         the brief (autofinish-exclude S7, D2-C): the marker waits in the repo's
         <common git dir>/claude/autofinish-briefs/ until a worktree carries that branch, which is then
         judged by rule C and started `--by brief`; `now` is refused for one. The yes predates the
-        diff, so the landing re-judges it (brief_held: autofinish-run's landing(), bin/pr): class 2,
-        the base's `autofinish_leaks`, and the list itself hold it at a ready PR; class 1 and 3 land.
+        diff, so the landing re-judges it (brief_held: autofinish-run's landing(), bin/pr) for what does
+        not read; no path holds it since the owner's word of 2026-12-05.
+  autofinish landing [<worktree>] [--json]
+        gate-asks S1: reads whether <worktree>'s claude/* branch may land from config and state on
+        this Mac — landing()'s mode-and-slice core, this Mac's `armed` and `landings` switches
+        (absent reads off until task-shape S3), week_tight's account pick, a scheduled job, a `.next` or queued
+        entry, open doc D-items on the branch, origin/<main> — and prints one of `lands by <road>`,
+        `held: <why>`, `waits: <why>` or `nobody: <why>` with the config keys that decided.
 
 Read-only but for: --log and --sweep (the log), arm/disarm, override (its marker), the state dir
 (the started tips, the sweep lock), a rule-D start's `memo stand --apply` (one commit on that
@@ -78,7 +84,7 @@ bin/autofinish-run.
 
 The run record — the contract E1's runner writes and the hooks read (hooks/common.py's readers):
   <git dir>/claude/autofinish.json, one per worktree, the last run on it:
-    {"started": iso, "session": uuid, "tip": sha, "by": "sweep|override|brief|typed|yolo|dnd|ship|chain|handed|lander",
+    {"started": iso, "session": uuid, "tip": sha, "by": "sweep|override|brief|typed|yolo|dnd|ship|chain|handed|lander|tidy|yard",
      "rule": "A|B|C|D|E|L|M", "window": str, "account": label|dir|"oauth-token"|null, "ended": iso|null,
      "outcome": "launched|stopped|never-started|died"|null, "pr": int|null, "gate": str|null,
      "pushed": sha|null, "base": str|null, "base_tip": sha|null}
@@ -120,7 +126,9 @@ D3-C), checked in this order, first veto wins:
             unknown value is "off". Off skips everything but the override.
   state     the worktree on disk; no /move marker; no live session on the branch whose registry
             status is anything but `idle` — busy, waiting on a dialog, a shell (always
-            `skip: busy`, override or not); no `finishing` marker under 2 h old; no
+            `skip: busy`, override or not), bar one gone to other work (gone_elsewhere: its
+            transcript's cwd outside, no write and no tool call naming the worktree for IDLE_MIN,
+            not `shell`); no `finishing` marker under 2 h old; no
             rebase or merge in progress; nothing uncommitted (the checkpoint hook commits every
             turn, so a dirty idle worktree is the owner editing by hand).
   launched  hooks/branches.py's proof → `skip: launched`; its hint → `skip: pickup review` (R10).
@@ -161,13 +169,12 @@ D3-C), checked in this order, first veto wins:
             or `yolo`, and no override: asks lines only in D-list docs the branch adds, each
             `answered`, `stood` or `taken` (mode_asks: keel yolo's picks no veto here); then any
             shape, size and host, no launch door, never a binary, an `open item` tip, a deploy
-            with no `taken` doc (rule L's, which launches it at once), the week's pause (a deploy
-            with one: M at once, as L), a busy session, a reply that asks, the idle clock or the
-            GitHub gates. Gates are not skipped: autofinish-run's landing() reads the
+            with no `taken` doc (rule L's, which launches it at once; a deploy with one starts M at
+            once, as L), a busy session, a reply that asks, the idle clock or the
+            GitHub gates. autofinish-run's landing() reads the
             mode again and holds at a ready PR what held_slice names — under dnd money in the
-            prose added, a physical repo, `autofinish_exclude` and `in_place`, a path the public
-            twin's allowlist publishes, a deleted data file, a yolo-taken answer; under both the
-            launcher's own GATES. A branch whose mode is `ask` is judged by the rules here and
+            prose added, a path the public twin's allowlist publishes, a deleted data file, a
+            yolo-taken answer; under yolo nothing. A branch whose mode is `ask` is judged by the rules here and
             every start of it holds (`--hold`). No mode (no sent task; a session the owner types in):
             the rules here, unchanged.
   tip       the tip's message carries no "open item".
@@ -177,16 +184,16 @@ D3-C), checked in this order, first veto wins:
             something went live (common.deployed: not `no`, `none`, `n/a`, a dash, nor a future
             `on merge`, `after …`, `once …`): the live system runs this branch, so it launches at
             once, the drift being the risk (the owner, 2026-10-13: "If the code is deployed already, it
-            should be launched ASAP - no wait"). Any shape and size, any host, the week's pause
-            lifted, and a `/autofinish` marker does not bring the idle wait back; still never a
-            binary, a gate (below), an `off` repo, a busy session, an ask, a reply that asks, or
-            anything the GitHub check refuses. Its idle is none: the Stop hook of a turn whose own
-            commit says `Deployed:` pushes at once and hands the branch to the launcher (checkpoint.py,
-            autofinish_at_stop), else the next sweep takes it. Only deploys committed from
-            common.L_SINCE (2026-10-14) count: an older one keeps `skip: deployed before rule L`,
-            the typed /finish it always waited for. Its launches never open E's door (below).
-            The cost, known: a sweep may take the worktree between two turns of a live
-            conversation, and the next prompt there is refused writes until the run ends.
+            should be launched ASAP - no wait"). Any shape and size, any host, and a `/autofinish`
+            marker does not bring the idle wait back; still never a binary, an `off`
+            repo, a busy session, an ask, a reply that asks, or anything the GitHub check refuses.
+            Its idle is none: the Stop hook of a turn whose own commit says `Deployed:` pushes at
+            once and hands the branch to the launcher (checkpoint.py, autofinish_at_stop), else the
+            next sweep takes it. Only deploys committed from common.L_SINCE (2026-10-14) count: an
+            older one keeps `skip: deployed before rule L`, the typed /finish it always waited for.
+            Its launches never open E's door (below). The cost, known: a sweep may take the worktree
+            between two turns of a live conversation, and the next prompt there is refused writes
+            until the run ends.
   shape     A: every changed path under a `records` prefix and `.md`/`.txt` (R13), no binary.
             B ("small" and "all" repos, where A's shape fails): text, under 100 inserted lines,
             on the laptop. Lifted by the override (D7).
@@ -204,31 +211,28 @@ D3-C), checked in this order, first veto wins:
             A D-list doc the owner answered in full, beside code in an "all" repo, is no
             ask: the branch is judged as B or E; any other memo verdict there is `skip: asks
             (<doc>: memo <v>, beside code …)`.
-  gates     A, B, D, E and L never start a branch touching a gate: in the launcher's repo only, the launcher's
-            own files (`hooks/`, `bin/autofinish*`, `skills/finish/`, `skills/autofinish/`,
-            `bin/review-gate`, `bin/pr`, `bin/keel`, `bin/account`, `repos.json`,
-            `.claude/workflow.json`, `bootstrap.sh`, the git-hook template; GATES), and in every
-            repo its `in_place` paths and the prefixes in the base's `autofinish_exclude`
-            (workflow.json or the repos.json overlay; either not a list → the repo reads off) →
-            `skip: touches a gate (<path>) — launches by /finish or /autofinish only`. The owner's D1-A
-            (2026-10-13) lifted the rest — `.github/`, `.claude/` elsewhere, AGENTS.md /
-            CLAUDE.md, repo-level git hooks, the check line's scripts — for CI and /finish's own
-            gates to hold; so the runner no longer pre-approves the check command. Prefixes, on
-            the --no-renames diff, so a gate moved away counts. C (the owner's override) launches a gate.
-            Checked before B's and E's host and door. Gates are judged on the tip before the
-            start; a run's own later edits are not re-judged (open: docs/autofinish-widen-2026-10-06.md).
-  week      the week of the login the runner would start on — `bin/account pick --for finish --repo <repo>`:
-            the work login first in the walk unless the repo is routed off it (work-account E5;
-            joined early on the owner's word, 2026-10-08 — the sweep had paused all night on the primary login's
-            80 % while the work login sat at 6 %). A secondary's week is its effective ceiling, a higher
-            finish ceiling included, which the pick applies; on the primary, that row's `limits --cached` and review-gate's threshold
-            (10 points over pace, or 80 % used) pause A, B and E (design section 6, R6; R4 of the widen doc), as
-            `skip: week tight (<label> <n>% used, pace <p>%)`. No registry (pick's exit 4), an
-            unreadable answer, or a primary with no reading: tier_check's reading of the default
-            login, as before. Not C (D7), D or L. The pick reads cached readings (`--cached`)
-            except in the judging a start follows. No row may run → `skip: no account (<label>:
-            <why>; …)`, for A, B and E here and for every rule just before a start (C and D too: the
-            runner would refuse it, and D only after its stand commit).
+            No clock runs there before a landing (ad-hoc-decisions, 2026-11-23): a `due` or `stood` doc
+            beside code launches by no rule here but M (a `stood` one, under dnd or yolo). Elsewhere its stand is the lander's alone, after a G4 landing stop,
+            where the tick roads lander stops and the relaunch gate is on (autofinish-run's `lander stand`);
+            keel's stand sweep skips such a doc outside dnd and yolo. Until then the answer is the owner's.
+  gates     none since the owner's word of 2026-12-05 ("I can type finish when I want to, but I should never
+            have to"): no rule skips a branch for touching the launcher's own files (GATES), a repo's
+            `in_place` or its `autofinish_exclude`. Those lists now raise review-gate's review to the top
+            tier at any size; /finish runs the check and that review on every road, typed or not.
+  account   a login may run it — `bin/account pick --for finish --repo <repo> --overdraw`, dispatch's own pick:
+            the work login first in the walk unless the repo is routed off it (work-account E5),
+            each row's ceilings (a finish's higher one included) applied by the pick. No row may run
+            (the pick's exit 3) → `skip: no account (<label>: <why>; …)`, for A, B, E and M here and for
+            every rule just before a start (C and D too: the runner would refuse it, and D only after its
+            stand commit). An overdraw (no row under its week bar, one past it with credits left) is a
+            start, as dispatch lets every landing overdraw from normal priority up: the runner's own
+            `--overdraw` pick hands the object to its `dispatch --start`, which logs it. The pick reads
+            cached readings (`--cached`) except in the judging a start follows.
+            The week's pace no longer pauses any rule (the owner, 2026-11-17: "remove budget guard from
+            autofinish … it should, however, pick an account using the normal dispatch logic"): until then
+            review-gate's threshold (10 points over pace, or 80 % used) paused A, B, E and M as `skip: week
+            tight (…)`. week() still reads it, for the callers that gate builds on it (dispatch --if-room,
+            keel lookout, wharf's ship steps, helm's build redispatch); no landing here waits on it.
   reply     the owning session's last reply does not end in `?` nor in the WAITING line
             (common.ending); unread → skip, never a guess.
   idle      40 min (D2) since <git dir>/claude/last-reply (the Stop hook writes it, with the
@@ -244,10 +248,14 @@ D3-C), checked in this order, first veto wins:
             `Claude-Session:` trailer (a push not yet seen), is not "moved"; the death's own PR
             comment is no activity, anyone else's since the tip still is. A death's tip is started
             again once (`tried` and bin/autofinish-run's same-tip refusal both let it through).
+            Off GitHub (A4, docs/github-optional-2026-10-24.md S4; the forge as the core's `forge()`
+            reads it, forge_of): on `git` only the pushed half, no PR read; on `none` no remote at
+            all, `launched` judged against local main and nothing fetched. /finish's `pr merge`
+            lands it there, refusing without wharf-runs' `check --verify` pass for the tree (A3).
 
 The override (rule C): <git dir>/claude/autofinish, JSON {"by": <the owner, lower-cased>, "ts": epoch, "now": bool},
 written by E6's /autofinish (`autofinish override`). It lifts off, shape, size, host
-and the week — never busy, asks, reply or GitHub; idle only for the declared line or `now`.
+— never busy, asks, reply or GitHub; idle only for the declared line or `now`.
 
 The owning session: owner.json's, else the last prompts.json entry's, else the tip's
 `Claude-Session:` trailer (8 hex), else a live registry session whose cwd is the worktree.
@@ -297,26 +305,30 @@ REPOS_JSON = Path(os.environ.get("AUTOFINISH_REPOS") or common.repos_json() or "
 ROOT = Path(os.environ.get("AUTOFINISH_PROJECTS") or Path.home() / "projects")
 # keel (M4) and account (lighthouse) are peers found through the core; absent, the path below does
 # not exist, the call raises OSError and its caller's own fallback holds (memo_status None, no pick).
-MEMO = os.environ.get("AUTOFINISH_MEMO") or str(common.tool("keel") or BIN / "keel")
+MEMO = os.environ.get("AUTOFINISH_MEMO") or os.environ.get("AUTOFINISH_KEEL") or str(common.tool("keel") or BIN / "keel")
 LOG_DIR = Path(os.environ.get("AUTOFINISH_LOG_DIR") or Path.home() / "Library/Logs/claude-weekly")
 
 IDLE_MIN = 40          # D2: "the owner is done" (40 min, decoupled from the lock)
 SMALL_LINES = 100      # rule B: under this many inserted lines
 E_LAUNCHES = 5         # the launch door: E (and B where no B ran at the first arm) after this many sweep launches since the first arm (widen doc D1-A, D2-C, item 2)
-# The launcher's own gates (path prefixes), in the launcher's repo only: B, D and E never start a branch that
-# touches one. The owner's D1-A (docs/autofinish-everything-2026-10-11.md, 2026-10-13) lifted every
-# other gate — .github/, .claude/, AGENTS.md / CLAUDE.md, the repo-level git hooks, the check
-# line's scripts — in every repo: "secure it through tests on CI, not by slowing down
-# development"; /finish still runs every gate, and the base's workflow.json, never the branch's,
-# is what this reads (R8). What stays is what the widen doc's item 3 named first: hooks/, which
-# every session runs, and the launcher, which must not widen itself unwatched (bin/autofinish*,
-# skills/finish/, skills/autofinish/, bin/review-gate, bin/pr, the config it reads — repos.json and
-# the overlay's own .claude/workflow.json, whose records or merge key would widen it — bootstrap.sh,
-# which decides which hooks every account runs, bin/keel and bin/account, which decide rule D and
-# the week gate, and the git-hook template; code review, 2026-10-13). A repo adds its own with `autofinish_exclude`.
-GATES = ("hooks/", "bin/autofinish", "skills/finish/", "skills/autofinish/", "bin/review-gate",
-         "bin/pr", "bin/keel", "bin/memo", "bin/account", "repos.json", ".claude/workflow.json", "bootstrap.sh",
-         "templates/code/git-hooks/")
+# The launcher's own gates (path prefixes), in the launcher's repo only, and a repo's `autofinish_exclude` and
+# `in_place`: no landing road holds on them any more (the owner, 2026-12-05: "me typing finish does not make those
+# changes any safer. You need to remove this rule. I can type finish when I want to, but I should never have to",
+# and "dispatched changes should always take care of themselves, for any normal circumstance"). Before that, every
+# unattended road held a branch touching one for a typed /finish (the widen doc's item 3, 2026-10-13), though the
+# typed /finish ran the same check and review as the unattended one. What guards them now is what guarded them then:
+# the check line, and review-gate, which reads these same lists (`autofinish_exclude`, `review_xhigh`, `in_place`,
+# and LAUNCHER_GATES in the launcher's repo: its gated_path) to run a gated path's review at the top tier at any size,
+# bar a week the budget lowers. GATES stays for the board's keys and the readers that name it; it holds nothing.
+# One path still holds on every unattended road: bootstrap.sh's regatta/board-keys lines (board_keys_change).
+# The list lives in the core's path_classes (LAUNCHER_GATES) since S6's landing review, so review-gate's lane
+# keeps the same paths on the full review; an older core without it keeps this copy.
+try:
+    from path_classes import LAUNCHER_GATES as GATES  # noqa: E402
+except ImportError:
+    GATES = ("hooks/", "bin/autofinish", "skills/finish/", "skills/autofinish/", "bin/review-gate",
+             "bin/pr", "bin/keel", "bin/memo", "bin/account", "repos.json", ".claude/workflow.json", "bootstrap.sh",
+             "templates/code/git-hooks/")
 # the repo GATES apply to, by folder name; AUTOFINISH_LANDER, the old name of AUTOFINISH_LAUNCHER, is read until S8
 # Default: the overlay checkout's folder name (overlay_root), none where no overlay is installed, so no repo is the launcher's.
 LAUNCHER = os.environ.get("AUTOFINISH_LAUNCHER") or os.environ.get("AUTOFINISH_LANDER") or (common.overlay_root().name if common.overlay_root() else None)
@@ -435,9 +447,9 @@ def repo_config(repo, main, at=None):
     a .claude/no-workflow on origin/<main>. `exclude`: its `autofinish_exclude` and `in_place`
     prefixes, gated beside GATES. `at`: the same read at that commit of it (the launch door's "what was it at the
     first arm"), never the overlay, which only knows today."""
-    ref = at or f"origin/{main}"
+    ref = at or f"{base_ref(repo, main)}"
     if git(repo, "show", f"{ref}:.claude/no-workflow") is not None:
-        return "off", [], f"origin/{main} carries .claude/no-workflow", []
+        return "off", [], f"{base_ref(repo, main)} carries .claude/no-workflow", []
     text = git(repo, "show", f"{ref}:.claude/workflow.json")
     if text is None and at is not None:
         # repos.json today is not what it was at `at`: reading it let a repo's flip to "all"
@@ -448,7 +460,7 @@ def repo_config(repo, main, at=None):
         # under judgement cannot edit either (common.workflow_overlay)
         cfg = common.workflow_overlay(repo, REPOS_JSON)
         if not isinstance(cfg, dict):
-            return "off", [], f"no .claude/workflow.json on origin/{main}, none in repos.json", []
+            return "off", [], f"no .claude/workflow.json on {base_ref(repo, main)}, none in repos.json", []
     else:
         try:
             cfg = json.loads(text)
@@ -459,8 +471,9 @@ def repo_config(repo, main, at=None):
     if raw_ex is not None and not isinstance(raw_ex, list):  # a safety list must not fail open
         return "off", records, f"autofinish_exclude is not a list ({type(raw_ex).__name__})", []
     exclude = []
-    # in-place paths never launch from a branch (knowledge-commit refuses them): gated in every repo,
-    # so a repo need not copy its `in_place` into `autofinish_exclude` (review, 2026-10-13)
+    # in-place paths are read beside `autofinish_exclude` in every repo, so a repo need not copy its `in_place`
+    # there (review, 2026-10-13); since the owner's word of 2026-12-05 neither list holds a landing (GATES' comment),
+    # though knowledge-commit still refuses an in-place path from a vault branch, which /finish takes off first
     raw_ip = cfg.get("in_place")
     if raw_ip is not None and not isinstance(raw_ip, list):  # a safety list must not fail open
         return "off", records, f"in_place is not a list ({type(raw_ip).__name__})", []
@@ -479,15 +492,9 @@ def touches_gate(repo, main, exclude, paths):
     """The first of `paths` under one of the repo's gates — GATES in the launcher's own repo, the
     repo's `autofinish_exclude` everywhere — as plain prefixes (`bin/autofinish` is
     bin/autofinish-run too), or None. The diff runs --no-renames, so a gate moved away shows
-    under its old path."""
+    under its old path. A reader only: no rule or landing holds on it (the owner, 2026-12-05; GATES above)."""
     gates = (tuple(GATES) if Path(repo).name == LAUNCHER else ()) + tuple(exclude)
     return next((p for p in sorted(paths) if gates and p.startswith(gates)), None)
-
-
-def gate_skip(repo, main, exclude, paths):
-    """touches_gate's verdict line, or None — the one wording for rules A, B, D, E and L."""
-    gate = touches_gate(repo, main, exclude, paths)
-    return f"skip: touches a gate ({gate}) — launches by /finish or /autofinish only" if gate else None
 
 
 # ---- the landing ladder (skipper-modes S3b) -----------------------------------------------
@@ -495,8 +502,8 @@ def gate_skip(repo, main, exclude, paths):
 # mode (helmlib, plan.json the authority) decides how far its branch lands by itself: `ask` never (every
 # launch holds at a ready PR: autofinish-run adds --hold), `default` by the rules above, `dnd` every
 # branch of the ship bar the held slice (held_slice), `yolo` whatever passes the check and the review
-# gate bar the launcher's gates and the repo's `autofinish_exclude` and `in_place` (the landing review). Rule M is the sweep's start for a dnd or yolo branch: any shape, any host, `taken` docs
-# included, a deploy only with one (without, rule L launches it at once); never a binary, an open item, the week's pause, a busy session or the GitHub gates. Whether
+# gate bar the passkey pin (no gated path holds since 2026-12-05). Rule M is the sweep's start for a dnd or yolo branch: any shape, any host, `taken` docs
+# included, a deploy only with one (without, rule L launches it at once); never a binary, an open item, a busy session or the GitHub gates. Whether
 # that start merges or holds is autofinish-run's, which reads the mode again itself (never the sweep's
 # word, nor a caller's --by): a mode only the owner raises (helmlib.raise_refusal) is the yes to merge.
 LAND_MODES = ("dnd", "yolo")
@@ -506,7 +513,6 @@ MONEY_RE = re.compile(r"[$€£]\s?(?!0(?![\d.,]))\d|\blist-only\b|\b(?:usd|eur|
 MODEL_COST_RE = re.compile(r"\$[\d.,]+[kKmM]?\s*\(\s*\$[\d.,]+[kKmM]?\s+effective\s*\)")
 DATA_SUFFIXES = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".yaml", ".yml", ".sqlite", ".db")
 YOLO_TAKEN = "Taken unattended (%s's yolo, " % (common.OWNER_NAME or "Owner")   # keel's YOLO_ANSWER (its owner key, "Owner" unset): no holds were applied to it
-PHYSICAL_RE = re.compile(r"^\s*-\s*physical:\s*(.*?)\s*$", re.M)
 
 
 def landing_mode(branch, repo=None):
@@ -559,59 +565,224 @@ def effective_mode(by, mode, standing_yes=False, recorded=False, unreadable=Fals
     return mode
 
 
-def physical_line(repo, main):
-    """The contract's `physical:` value on origin/<main> (AGENTS.md, else CLAUDE.md), or None."""
-    for name in ("AGENTS.md", "CLAUDE.md"):
-        m = PHYSICAL_RE.search(git(repo, "show", f"origin/{main}:{name}") or "")
-        if m:
-            return m.group(1)
-    return None
+ALLOWLIST = ".helloworld/allowlist.txt"
 
 
-def published(repo, main):
-    """The paths origin/<main>'s .helloworld/allowlist.txt sends to the public twin (one per line)."""
-    text = git(repo, "show", f"origin/{main}:.helloworld/allowlist.txt") or ""
+def _list_paths(text):
     return {l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")}
 
 
-def held_slice(repo, wt, main, mode, cfg=None):
+def _allowlist_at(where, rev):
+    """REV's allowlist paths: an empty set where REV has no list, None where it did not read (a hold to the caller)."""
+    if git(where, "ls-tree", "--name-only", rev, "--", ALLOWLIST) == "":
+        return set()
+    text = git(where, "show", f"{rev}:{ALLOWLIST}")
+    return None if text is None else _list_paths(text)
+
+
+def published(repo, main, wt=None, tip=None):
+    """The paths .helloworld/allowlist.txt sends to the public twin (one per line): origin/<main>'s list, and with
+    WT and TIP the branch's own list too, so a path the branch adds to it reads as published and a line's removal
+    does not (the owner's D1-B, no-typed-finish's landing, 2026-12-06: with the gated-path hold gone, a new file
+    plus its allowlist line would land under dnd and the nightly would publish it with no tap). Callers with two
+    arguments read the base alone, as before."""
+    lists = [git(repo, "show", f"{base_ref(repo, main)}:{ALLOWLIST}") or ""]
+    if wt and tip:
+        lists.append(git(wt, "show", f"{tip}:{ALLOWLIST}") or "")
+    return {p for text in lists for p in _list_paths(text)}
+
+
+def allowlist_added(wt, base, tip):
+    """(the paths the branch's own commits add to the allowlist, against its merge BASE, so a line main dropped since
+    the fork is not the branch's; None, why) — or (None, why) when either side's list did not read: a hold, never a
+    pass (the landing review's round 2)."""
+    old, new = _allowlist_at(wt, base), _allowlist_at(wt, tip)
+    if old is None or new is None:
+        return None, f"{ALLOWLIST} did not read"
+    return new - old, None
+
+
+BOARD_KEYS = "regatta/board-keys"
+
+
+def _bootstrap_text(wt, rev):
+    """bootstrap.sh's bytes at REV as text (a NUL or a stray byte read as boardsign's bash would), "" where REV has no
+    such file, or None when it did not read. `git show` of the blob: no diff attribute, textconv or colour reaches it."""
+    if git(wt, "ls-tree", "--name-only", rev, "--", "bootstrap.sh") == "":
+        return ""
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "show", f"{rev}:bootstrap.sh"], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode("utf-8", "replace").replace("\0", "") if r.returncode == 0 else None
+
+
+def board_keys_change(repo, wt, main):
+    """The one path every unattended road still holds (no-typed-finish's landing review, 2026-12-06): in the launcher's
+    repo, a branch whose bootstrap.sh changes what names BOARD_KEYS. boardsign trusts any passkey the overlay's
+    committed bootstrap.sh pins, so a run that lands its own key there could sign board landings, mode ask included;
+    such a change lands by a person's /finish only. It compares the two sides' files, never a diff's text, so a
+    `.gitattributes` line, a NUL byte or a colour setting cannot blind it (the landing review's round 1): the words
+    boardsign's `committed_words` reads, and every line naming the key. Returns the hold's words, or None. A side that
+    will not read is a hold."""
+    if Path(repo).name != LAUNCHER:
+        return None
+    tip = git(wt, "rev-parse", "HEAD")
+    base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
+    if not base:
+        return "the passkey pin could not be judged (no merge base)"
+    old, new = _bootstrap_text(wt, base), _bootstrap_text(wt, tip)
+    if old is None or new is None:
+        return "the passkey pin could not be judged (bootstrap.sh did not read)"
+    try:
+        bs = common.load_source("boardsign", str(Path(__file__).resolve().parent / "boardsign.py"))
+        words = bs.committed_words
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a reader that will not load is a hold
+        return f"the passkey pin could not be judged (boardsign did not load: {type(e).__name__})"
+
+    def named(text):
+        return [l.strip() for l in text.splitlines() if BOARD_KEYS in l]
+    if words(old) != words(new) or named(old) != named(new):
+        return f"the passkey pin (bootstrap.sh's {BOARD_KEYS}): lands by a person's /finish only"
+    return None
+
+
+# The issue loop's fix branches (docs/issue-loop-2026-11-21.md S6, R7). A bug the backlog's starter takes is built on
+# a branch whose topic begins FIX_TOPIC (`bl-bug-<n>-<slug>`, its S10). The topic is the marker because it is the one
+# thing the same on every host and at every stage: /finish drops the brief when it curates, the run record stays on
+# the host that built, and the desk's files stay on the desk. Read from the name, it can only tighten: a branch
+# without it lands as every dispatched build does. Such a branch lands under its scope's `ops_mode` (the owner's
+# ramp, lighthouse-ops-sense D4-B: `dnd` for the first ten fixes, then `yolo` by the owner's raise through
+# `scopes set --ops-mode`, the key's one writer), whatever mode or label its launch carries, and in either mode a
+# ready PR holds it past FIX_MAX_INSERTED inserted lines (the size cap, the lander's hold), on a diff that does not
+# read in full, or on a symlink it adds, changes or deletes (a link's path says nothing of what it reaches). The cap
+# is a constant, not a live limit (a change to it lands as any other, its review at the top tier: autofinish_exclude).
+FIX_TOPIC = "bl-bug-"
+FIX_MAX_INSERTED = 100
+
+
+def fix_branch(branch):
+    """True when BRANCH (`claude/<host>/<date>-<topic>`) is a fix branch: its topic begins FIX_TOPIC."""
+    m = BRANCH_RE.match(branch or "")
+    return bool(m) and m.group("topic").startswith(FIX_TOPIC)
+
+
+def ops_mode(repo, path=None):
+    """(mode, why): the mode a fix branch of REPO lands under. `yolo` only where some scope listing the repo sets
+    `ops_mode: yolo` and none sets anything else; `dnd` otherwise — the key absent from every such scope, a value
+    other than dnd or yolo, a registry that does not read (torn, a confidential scope's `repos` no list) or none at
+    all. Each scope is judged alone (the core's scope_of_repo given that scope only), so neither the first-listed
+    nor an umbrella hides one (AGENTS.md's fence trap); a scope listing the repo without the key votes dnd, as an
+    absent key is dnd (settled.md), so one scope's raise never widens another listing the same repo. Never raises.
+    PATH: the registry, else the core's."""
+    try:
+        reg, torn = common.read_registry(path)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except what does not read is dnd, never a crashed landing
+        return "dnd", f"the registry does not read ({type(e).__name__})"
+    if torn:
+        return "dnd", "the registry does not read"
+    scopes = (reg or {}).get("scopes") if isinstance(reg, dict) else None
+    if not isinstance(scopes, dict):
+        return "dnd", "no registry"
+    votes = []
+    for name, sc in scopes.items():
+        if not isinstance(sc, dict):
+            continue
+        try:
+            took = common.scope_of_repo(repo, reg={"scopes": {name: sc}})[0]
+        except Exception:  # noqa: BLE001  # cq: broad-except a confidential scope's repos no list: torn, so dnd
+            return "dnd", f"scope {name}'s repos do not read"
+        if took is None:
+            continue
+        if "ops_mode" not in sc:
+            votes.append((name, "dnd"))
+            continue
+        if sc["ops_mode"] not in LAND_MODES:
+            return "dnd", f"scope {name}'s ops_mode is {sc['ops_mode']!r}, neither dnd nor yolo"
+        votes.append((name, sc["ops_mode"]))
+    if not any("ops_mode" in scopes[n] for n, _ in votes):
+        return "dnd", "no scope of the repo sets ops_mode"
+    low = next((n for n, v in votes if v != "yolo"), None)
+    if low:
+        sc = scopes[low]
+        return "dnd", (f"scope {low}'s ops_mode" if "ops_mode" in sc else f"scope {low} sets no ops_mode")
+    return "yolo", "ops_mode of scope " + ", ".join(n for n, _ in votes)
+
+
+def fix_link(wt, base, tip):
+    """The first path whose mode is a symlink's (120000) on either side of BASE..TIP, '' for none, or None when the
+    listing does not read."""
+    out = raw(wt, "diff", "--no-renames", "--raw", "-z", base, tip)
+    if out is None:
+        return None
+    fields = out.split("\0")
+    for meta, path in zip(fields[0::2], fields[1::2]):
+        if path and "120000" in meta.lstrip(":").split()[:2]:
+            return path
+    return ""
+
+
+def held_slice(repo, wt, main, mode, cfg=None, branch=None):
     """Why a dnd or yolo landing stops at a ready PR, or None when it may merge (the ladder, S3b).
-    Every mode: the launcher's own gates (GATES, in the overlay) and a path in the base's
-    `autofinish_exclude` or `in_place` — a branch never lands the gate it is judged by, nor what every
-    session's hooks run; yolo's "all the way" stops there (the landing review, 2026-10-22; bin/pr
-    refuses it end to end anyway). dnd adds the slice the owner kept for themself: a repo whose `physical:`
-    is not none, a path the public twin publishes, a data file the branch deletes, money in the prose
+    No mode holds a gated path (the launcher's GATES, `autofinish_exclude`, `in_place`) since the owner's
+    word of 2026-12-05 (GATES' comment): yolo lands all the way. dnd holds the slice the owner kept for themself:
+    a path the public twin publishes, a data file the branch deletes, money in the prose
     it adds, and an answer taken under yolo (no holds applied).
     Any other mode holds everything: `ask` by its rule, `default` because a taken answer never lands
-    there (yolo-veto D1). What it cannot read is a hold, never a pass."""
+    there (yolo-veto D1). What it cannot read is a hold, never a pass.
+    A fix branch (fix_branch: BRANCH, else the worktree's own) is judged under the lower of MODE and its
+    scope's ops_mode, and holds in either mode past the size cap, on a diff unread in part, or on a symlink."""
     if mode not in LAND_MODES:
         return "mode ask — nothing lands by itself" if mode == "ask" else \
             f"mode {mode or 'default'} — a taken answer never lands there (yolo-veto D1)"
     tip = git(wt, "rev-parse", "HEAD")
-    base = git(wt, "merge-base", f"origin/{main}", tip) if tip else None
+    base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
     if not base:
-        return f"no merge-base with origin/{main}"
-    status, _, _, added, unparsed = diff_facts(wt, base, tip)
-    if Path(repo).name == LAUNCHER:
-        g = next((p for p in sorted(status) if p.startswith(GATES)), None)
+        return f"no merge-base with {base_ref(repo, main)}"
+    status, inserted, binary, added, unparsed = diff_facts(wt, base, tip)
+    if fix_branch(branch or git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")):
+        if ops_mode(repo)[0] == "dnd":
+            mode = "dnd"
+        # the size cap counts text alone, so what it cannot count holds, as handed_held holds it: an empty or
+        # unread path list, a binary added or changed, and a .gitattributes the branch changes (which can make
+        # text read as binary) bar the root's union lines (the S6 landing's review)
+        if not status:
+            return "a fix's diff could not be read (or is empty)"
+        g = next((p for p in sorted(status) if p.rsplit("/", 1)[-1].casefold() == ".gitattributes"
+                  and not (p == ".gitattributes" and union_lines_only(wt, base, tip, p))), None)
         if g:
-            return f"the launcher's own gate ({g})"
-    _, records, problem, exclude = cfg or repo_config(repo, main)
-    # a list that will not read fails closed; a repo with no workflow config at all has no gates to name
+            return f"a fix's .gitattributes change ({g}): the size cap cannot tell text from binary"
+        b = next((p for p in binary if status.get(p) != "D"), None)
+        if b:
+            return f"a fix's binary ({b}): the size cap cannot count it"
+        if unparsed:
+            return f"a fix's diff unread in part ({unparsed[0]})"
+        if inserted > FIX_MAX_INSERTED:
+            return f"a fix over the size cap ({inserted} inserted lines, the cap {FIX_MAX_INSERTED})"
+        link = fix_link(wt, base, tip)
+        if link is None or link:
+            return f"a fix's symlink ({link})" if link else "a fix's file modes unread"
+    _, records, problem, _ = cfg or repo_config(repo, main)
+    # a config that will not read fails closed (dnd's data slice reads its records); a repo with none has nothing to name
     if problem and not problem.startswith(("no .claude/workflow.json", "unknown autofinish value")):
         return f"the repo's config ({problem})"
-    g = next((p for p in sorted(status) if exclude and p.startswith(tuple(exclude))), None)
-    if g:
-        return f"a gated path ({g}: autofinish_exclude or in_place)"
+    board = board_keys_change(repo, wt, main)
+    if board:
+        return board
     if mode == "yolo":
         return None
-    phys = physical_line(repo, main)
-    if not phys or not phys.lower().startswith("none"):
-        return f"a physical repo (physical: {phys or 'no line in the contract'})"
-    pub = published(repo, main)
+    pub = published(repo, main, wt, tip)
     g = next((p for p in sorted(status) if p in pub), None)
     if g:
         return f"a public publish ({g} goes to the public twin)"
+    # D1-B in full: a path the branch adds to the allowlist holds whether or not the file itself changes (the
+    # landing review's round 1: an existing private file listed alone would otherwise publish at the next nightly)
+    listed, unread = allowlist_added(wt, base, tip)   # never `added`: the diff's own lines, read below
+    if unread:
+        return f"a public publish unread ({unread})"
+    g = next(iter(sorted(listed)), None)
+    if g:
+        return f"a public publish ({g} added to {ALLOWLIST})"
     g = next((p for p in sorted(status) if status[p] == "D" and (p.endswith(DATA_SUFFIXES) or under(p, records))), None)
     if g:
         return f"a deletion of data ({g})"
@@ -651,15 +822,13 @@ def brief_yes(repo, branch):
 
 def brief_held(repo, wt, main, cfg=None):
     """Why a `--by brief` landing stops at a ready PR, or None when it may merge. The yes was given
-    before the diff existed (the trap on a yes older than the diff), so it lands class 1 and class 3
-    and never: the launcher's own gates, the repo's `in_place`, its `.claude/workflow.json` (the list
-    a yes to an unborn branch must not reshape), `.github/workflows/`, a binary, or a path under the
-    base's `autofinish_leaks` — class 2, a leak with no undo. A base with no readable `autofinish_leaks`
-    holds every listed path, as a sweep would, and a diff that will not read holds too: fails closed."""
+    before the diff existed, and since the owner's word of 2026-12-05 (GATES' comment) it lands what a typed
+    /finish lands, as a hand-over does: no path is held (the launcher's gates, `in_place`, the workflow lists,
+    `.github/` and `autofinish_leaks` included). Held only on what does not read: a diff, a binary, the config."""
     tip = git(wt, "rev-parse", "HEAD")
-    base = git(wt, "merge-base", f"origin/{main}", tip) if tip else None
+    base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
     if not base:
-        return f"no merge-base with origin/{main}"
+        return f"no merge-base with {base_ref(repo, main)}"
     status, _, binary, _, unparsed = diff_facts(wt, base, tip)
     if unparsed and not binary:  # numstat failed: a binary cannot be told from text, so hold (the re-review)
         return "the branch's diff could not be read in full"
@@ -669,31 +838,10 @@ def brief_held(repo, wt, main, cfg=None):
         return "the branch's diff could not be read (or is empty)"
     if binary:
         return f"a binary ({binary[0]}): no landing carries one unread"
-    paths = sorted(status)
-    if Path(repo).name == LAUNCHER:
-        g = next((p for p in paths if p.startswith(GATES)), None)
-        if g:
-            return f"the launcher's own gate ({g})"
-    _, _, problem, exclude = cfg or repo_config(repo, main)
+    _, _, problem, _ = cfg or repo_config(repo, main)
     if problem:
         return f"the repo's config ({problem})"
-    try:
-        raw = json.loads(git(repo, "show", f"origin/{main}:.claude/workflow.json") or "{}")
-    except ValueError:
-        raw = {}
-    leaks = raw.get("autofinish_leaks") if isinstance(raw, dict) else None
-    inplace = raw.get("in_place") if isinstance(raw, dict) and isinstance(raw.get("in_place"), list) else []
-    if not isinstance(leaks, list):
-        held = tuple(exclude)
-        why = "no autofinish_leaks on the base: every listed path holds"
-    else:
-        # `.github/workflows/` beside the list: check.yml and automerge.yml run from the PR's own copy, so a
-        # branch could loosen the check or the hold brake it is judged by (finding 4); `.github/ci/` too, the
-        # shares' scripts and list those workflows run from the same copy (free CI's S2)
-        held = tuple(p for p in leaks + inplace + [".claude/workflow.json", ".github/workflows/", ".github/ci/"] if isinstance(p, str) and p)
-        why = "class 2, in_place, the list or the workflows: a yes at the brief never lands it"
-    g = next((p for p in paths if held and p.startswith(held)), None)
-    return f"a held path ({g}; {why})" if g else None
+    return board_keys_change(repo, wt, main)
 
 
 # The slice a `--by handed` landing holds (task-shape D1). The owner answered C on 2026-10-29: a handed
@@ -753,7 +901,15 @@ def union_lines_only(wt, base, tip, path):
     return k == len(old) and added > 0
 
 
-def handed_held(repo, wt, main, cfg=None, slice_=None):
+def handed_waives(problem):
+    """True when handed_held reads repo_config's PROBLEM as nothing to hold: no list of the repo's own (none, an
+    unknown autofinish value, or one that opted out). bin/pr's re-judge of a fix branch asks it too, so the start
+    and the re-judge waive the same problems (issue loop S6, round 2's review)."""
+    return bool(problem) and (problem.startswith(("no .claude/workflow.json", "unknown autofinish value"))
+                              or problem.endswith("carries .claude/no-workflow"))
+
+
+def handed_held(repo, wt, main, cfg=None, slice_=None, branch=None):
     """Why a `--by handed` landing stops at a ready PR, or None when it may merge (task-shape S2). `handed`
     is a label dispatch types when a done `default` build hands its landing over, never a person's yes: it
     is outside autofinish-run's PERSON_BY and MERGE_BY, so mode ask still holds it there and `--merge` is
@@ -764,15 +920,17 @@ def handed_held(repo, wt, main, cfg=None, slice_=None):
     a binary added or changed (the contract's "never a binary"; deleting one lands), a `.gitattributes` the
     branch changes (numstat reads the worktree's attributes, so `*.bin diff` would hide a binary; an
     uncommitted one or `info/attributes` still would: an accident guard, not a wall) bar a root one that only
-    adds the TODO.md / CHANGELOG.md union lines (union_lines_only), and the
-    launcher's own gates in the launcher's repo, which every unattended landing leaves to a person (the
-    git-workflow rule; held_slice holds them in every mode). Paths only, but for that one file's lines: no
-    other line of the diff is read, so a stray CR or byte never holds what a typed /finish lands (S2's review)."""
+    adds the TODO.md / CHANGELOG.md union lines (union_lines_only). The launcher's own gates held here until the
+    owner's word of 2026-12-05 (GATES' comment). Paths only, but for that one file's lines: no
+    other line of the diff is read, so a stray CR or byte never holds what a typed /finish lands (S2's review).
+    A fix branch (fix_branch: BRANCH, else the worktree's own) is also judged by held_slice under its scope's
+    ops_mode (the issue loop's S6, R7): `dnd` where the key is absent or does not read, and the size cap either way;
+    at the start (autofinish-run's landing()) and at bin/pr's re-judge, both of which call this."""
     held = HANDED_SLICE if slice_ is None else slice_
     tip = git(wt, "rev-parse", "HEAD")
-    base = git(wt, "merge-base", f"origin/{main}", tip) if tip else None
+    base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
     if not base:
-        return f"no merge-base with origin/{main}"
+        return f"no merge-base with {base_ref(repo, main)}"
     fields = (raw(wt, "diff", "--no-renames", "--name-status", "-z", base, tip) or "").split("\0")
     status = {p: st[:1] for st, p in zip(fields[0::2], fields[1::2]) if p}
     paths = sorted(status)
@@ -795,16 +953,20 @@ def handed_held(repo, wt, main, cfg=None, slice_=None):
     binary = [p for p in paths if counts[p] == "-" and status[p] != "D"]
     if binary:
         return f"a binary ({binary[0]}): no landing carries one unread"
-    if Path(repo).name == LAUNCHER:
-        # case folded for the same disk: `Hooks/x.py` lands over hooks/ in a main checkout on APFS (round 4)
-        g = next((p for p in paths if p.casefold().startswith(tuple(x.casefold() for x in GATES))), None)
-        if g:
-            return f"the launcher's own gate ({g})"
-    _, _, problem, exclude = cfg or repo_config(repo, main)
+    board = board_keys_change(repo, wt, main)
+    if board:
+        return board
+    cfg = cfg or repo_config(repo, main)
+    _, _, problem, exclude = cfg
     # a repo with no list of its own (none, or one that opted out) has nothing to hold, as a typed /finish there
-    if problem and not problem.startswith(("no .claude/workflow.json", "unknown autofinish value")) \
-            and not problem.endswith("carries .claude/no-workflow"):
+    if problem and not handed_waives(problem):
         return f"the repo's config ({problem})"
+    branch = branch or git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if fix_branch(branch):
+        mode, why = ops_mode(repo)
+        h = held_slice(repo, wt, main, mode, cfg, branch=branch)
+        if h:
+            return f"{h} — a fix branch, under ops_mode {mode} ({why})"
     if held == "brief":
         return brief_held(repo, wt, main, cfg)
     held = tuple(exclude or ()) if held == "exclude" else (held,) if isinstance(held, str) else tuple(held)
@@ -899,7 +1061,7 @@ def mode_at_first_arm(repo, main):
         if key not in _was:
             since, mode = first_arm(), None
             sha = since is not None and git(repo, "rev-list", "-1", "--first-parent",
-                                            f"--before={int(since)}", f"origin/{main}")
+                                            f"--before={int(since)}", f"{base_ref(repo, main)}")
             if sha:
                 mode = repo_config(repo, main, sha)[0]
             _was[key] = mode
@@ -922,6 +1084,28 @@ def launches():
 def under(path, prefixes):
     """knowledge-commit's prefix syntax: `x/` is a folder, anything else one file."""
     return any(path.startswith(p) if p.endswith("/") else path == p for p in prefixes)
+
+
+def beside_path(paths, records):
+    """The first path outside text records; no records list makes every path beside."""
+    return next((p for p in sorted(paths) if not under(p, records) or not p.endswith(TEXT_SUFFIXES)), None)
+
+
+def beside_code(wt):
+    """The stand sweep's read of this rule, against origin's main and its records config.
+    A failed diff/config read holds it too. No fetch, and never the worktree's workflow file."""
+    common_dir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common_dir:
+        return "? (no git common directory)"
+    repo = Path(common_dir).parent
+    main = branches.main_branch(repo)
+    _, records, problem, _ = repo_config(repo, main)
+    if problem:
+        return "? (%s)" % problem
+    names = raw(wt, "diff", "-z", "--name-only", "--no-renames", f"origin/{main}...HEAD")
+    if names is None:
+        return "? (the branch diff could not be read)"
+    return beside_path([p for p in names.split("\0") if p], records)
 
 
 override = common.autofinish_override  # rule C's marker: one reader, shared with checkpoint.py
@@ -980,6 +1164,226 @@ def sessions_on(worktree, ids):
     started, before EnterWorktree), or by cwd."""
     return [e for e in live_sessions()
             if e["sessionId"] in ids or (e.get("cwd") and inside(e["cwd"], worktree))]
+
+
+def _tail_entries(path):
+    """The JSON entries of a transcript's tail, newest first; [] when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - TAIL_BYTES))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return []
+    out = []
+    for raw in reversed(lines):
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out
+
+
+def last_cwd(path, entries=None):
+    """The cwd of the newest main-thread entry in a transcript that records one, or None (unreadable,
+    none recorded). Every entry carries the session's cwd at that moment — EnterWorktree, ExitWorktree
+    and any Bash `cd` alike — while the registry's stays where the session started."""
+    for e in _tail_entries(path) if entries is None else entries:
+        if not e.get("isSidechain") and isinstance(e.get("cwd"), str) and e["cwd"]:
+            return e["cwd"]
+    return None
+
+
+def _spellings(worktree):
+    """The ways a transcript names the worktree, as (regex, forms): its path as given and resolved,
+    and, for a worktree under the repo's worktrees folder, its last three parts (the tail a
+    home-relative, a relative or a symlinked spelling all end in) and `../<topic>` (a sibling
+    worktree's relative spelling), each followed by no further path character (a sentence's closing
+    period aside), so `…/fix` never matches `…/fix-2` or `…/fix.bak`. `forms` adds each one's
+    JSON-escaped spelling, for a raw line's prefilter."""
+    forms = {str(worktree)}
+    try:
+        forms.add(str(Path(worktree).resolve()))
+    except OSError:
+        pass
+    for f in list(forms):
+        parts = Path(f).parts
+        if len(parts) >= 4 and parts[-2] == "worktrees":
+            forms.add("/".join(parts[-3:]))
+            forms.add("../" + parts[-1])
+    rx = re.compile("(?:%s)(?![\\w-]|\\.[\\w-])" % "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)))
+    return rx, forms | {json.dumps(f)[1:-1] for f in forms}
+
+
+# The CLI's own words for a call it runs in the background, at the start of the call's result: asked
+# for (`run_in_background`), moved there at its timeout or for a message, or backgrounded by the user.
+# Anchored, so a finished call whose output merely quotes them (a grep of this file) is no task.
+BG_RX = re.compile(r"^\s*Command\b[^\n]*?(?:moved to the background|backgrounded by user|running in background)")
+# The rows a judge of the worktree reads: the conversation's own. The CLI writes others beside them
+# (2.1.330's `api-request-blob` repeats every call and result with no stamp, which read as at work for
+# good: the landing review, 2026-11-21), so a type it adds later is left out, not read.
+ROW_TYPES = ("user", "assistant", "attachment", "queue-operation")
+# A task-notification that ends its task: one block whose status is final. The CLI also notifies
+# about a task still running (a shell stalled on an interactive prompt, each Monitor event) with no
+# status, and sends an interim `completed` for an agent that "is waiting on" its own background work or
+# the agents it started, which may notify again (the landing reviews, 2026-11-21 and -22). A status it
+# adds later is no end: it errs busy.
+NOTE_RX = re.compile(r"<task-notification>(.*?)</task-notification>", re.S)
+END_RX = re.compile(r"<status>\s*(?:completed|failed|killed|stopped)\s*</status>")
+WAITING_RX = re.compile(r"<summary>[^<]*\bis waiting on\b")
+
+
+def _end_blocks(text):
+    """The notification blocks in `text` that end their task (END_RX, not WAITING_RX)."""
+    return [b for b in NOTE_RX.findall(text or "") if END_RX.search(b) and not WAITING_RX.search(b)]
+
+
+def _text(content):
+    """A message content's plain text: the string itself, or its text parts joined."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(c.get("text") for c in content
+                         if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str))
+    return ""
+
+
+def _named_rows(path, forms):
+    """The transcript's main-thread entries a judge of the worktree needs, oldest first, read from
+    the whole file (an unfinished call may sit past any tail): those naming it, every tool_result,
+    every task-notification wherever the CLI records it (a user message, a queue entry, an attachment).
+    A cheap substring test picks the lines before any is parsed; only ROW_TYPES are kept. [] when it
+    cannot be read."""
+    keys = tuple(forms) + ('"tool_result"', "task-notification")
+    out = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not any(k in line for k in keys):
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and not e.get("isSidechain") and e.get("type") in ROW_TYPES:
+                    out.append((e, line))
+    except (OSError, TypeError):
+        return []
+    return out
+
+
+def named_lately(path, worktree, entries=None):
+    """True when the session's main thread is at work on the worktree by path: a tool call naming it
+    or made from a cwd inside it, recent (its start, its result or its task's end inside IDLE_MIN) or
+    unfinished at any age (no result yet — running, or a permission prompt still open — or a background
+    task — `run_in_background`, a Bash the CLI moved there, a Monitor, an async Agent — that neither
+    reported its end, in a notification block carrying its id and a final status, nor was stopped,
+    confirmed); or a prompt naming it inside IDLE_MIN, typed between turns (a user row) or during one
+    (queued: a `queued_command` attachment or a queue entry). A session that works on the worktree from
+    another checkout (a `check <worktree>`, a reviewer briefed with it) is on it though its cwd is outside
+    and it wrote nothing (the landing reviews, 2026-11-20). Only the conversation's own rows count
+    (ROW_TYPES), each call and result by its first row. A missing stamp, or a background task whose id
+    cannot be read, counts as at work: it errs busy, as main did. `entries` (newest first) stands in for
+    the file."""
+    rx, forms = _spellings(worktree)
+    cutoff = now() - IDLE_MIN * 60
+    rows = _named_rows(path, forms) if entries is None else [
+        (e, json.dumps(e, ensure_ascii=False)) for e in reversed(entries)
+        if not e.get("isSidechain") and e.get("type") in ROW_TYPES]
+    calls, results, ends = {}, {}, []
+    for i, (e, raw) in enumerate(rows):
+        kind = e.get("type")
+        ts = iso_ts(e.get("timestamp")) if e.get("timestamp") else None
+        msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+        content = msg.get("content")
+        att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
+        # What the CLI handed the conversation as input: a typed or delivered user message (no tool
+        # result in it), a prompt queued mid-turn, or a queue entry. Only these carry a task's end; a
+        # tool's output that quotes notifications (a `git log` of checkpoint commits) ends nothing.
+        is_result = isinstance(content, list) and any(
+            isinstance(c, dict) and c.get("type") == "tool_result" for c in content)
+        prompt = (_text(content) if kind == "user" and not is_result
+                  else _text(att.get("prompt")) if kind == "attachment" and att.get("type") == "queued_command"
+                  else _text(e.get("content")) if kind == "queue-operation" and e.get("operation") == "enqueue"
+                  else "")
+        ends.extend((i, ts, b) for b in _end_blocks(prompt))
+        here = isinstance(e.get("cwd"), str) and e["cwd"] and inside(e["cwd"], worktree)
+        if (ts is None or ts >= cutoff) and prompt and "task-notification" not in prompt \
+                and rx.search(prompt):
+            return True
+        for c in content if isinstance(content, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if kind == "assistant" and c.get("type") == "tool_use" \
+                    and (here or rx.search(json.dumps(c.get("input"), ensure_ascii=False))):
+                calls.setdefault(c.get("id"), (ts, c.get("input")))
+            elif kind == "user" and c.get("type") == "tool_result":
+                tur = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
+                text = _text(c.get("content"))
+                # A TaskStop's confirmed stop ends that task with no notification; an unconfirmed one
+                # ("may still be running") carries the same task_id and ends nothing.
+                if tur.get("task_id") and text.lstrip().startswith("Successfully stopped"):
+                    ends.append((i, ts, "<task-id>%s</task-id>" % tur["task_id"]))
+                results.setdefault(c.get("tool_use_id"), (i, ts, text, tur))
+    for cid, (ts, inp) in calls.items():
+        if cid not in results:
+            return True
+        j, rts, text, tur = results[cid]
+        stamps = [ts, rts]
+        # Every Agent result carries an `agentId`, a finished synchronous one included: it names a
+        # background task only when the call was launched async (the landing review, 2026-11-22).
+        launched = tur.get("status") == "async_launched"
+        own = {str(tur[k]) for k in ("backgroundTaskId", "taskId") if tur.get(k)}
+        if launched and tur.get("agentId"):
+            own.add(str(tur["agentId"]))
+        if (isinstance(inp, dict) and inp.get("run_in_background") and not tur.get("agentId")) \
+                or own or launched or BG_RX.search(text):
+            ids = own or set(re.findall(r"\bID\b[:\s]+([A-Za-z0-9_-]{4,})", text))
+            tags = {"<task-id>%s</task-id>" % x for x in ids}
+            tags.add("<tool-use-id>%s</tool-use-id>" % cid)
+            end = next(((k, nts) for k, nts, b in ends if k > j and any(x in b for x in tags)), None)
+            if end is None:
+                return True
+            stamps.append(end[1])
+        if any(x is None for x in stamps) or max(stamps) >= cutoff:
+            return True
+    return False
+
+
+def last_write(state, sid):
+    """When `sid` last wrote in this worktree, as far as its state says: the lock's `seen` while the
+    lock names it, else its newest prompts.json entry; 0 when neither does."""
+    lock = common.read_owner(state) or {}
+    try:
+        if lock.get("session") == sid:
+            return float(lock.get("seen") or 0)
+        q = json.loads((state / "prompts.json").read_text())
+        return max([float(e.get("ts") or 0) for e in q if isinstance(e, dict) and e.get("session") == sid] or [0])
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def gone_elsewhere(entry, worktree, state):
+    """True when a live session has left this worktree: its transcript's newest cwd is outside it, and
+    it wrote nothing here for IDLE_MIN. Such a session is busy on other work, not on this branch, and
+    counting it busy here held a finished build's landing for 4 h while the session that had recovered
+    it worked on main (overhead-roi S1, 2026-11-19; the lock frees only at SessionEnd). The write clock
+    guards a background subagent: it writes under its parent's id, while the parent's transcript says
+    where the parent is. An unknown cwd is never gone, nor a `shell` session (a command running, maybe a
+    background one in this worktree, which writes no clock), nor one whose tool calls name the worktree
+    or come from inside it while recent or unfinished, or a recent prompt naming it (named_lately: work on
+    it by path from another checkout, a permission prompt still open, a background task)."""
+    if entry.get("status") == "shell":
+        return False
+    tr = transcript(entry.get("sessionId"))
+    cwd = last_cwd(tr)
+    if not cwd or inside(cwd, worktree):
+        return False
+    if now() - last_write(state, entry.get("sessionId")) < IDLE_MIN * 60:
+        return False
+    return not named_lately(tr, worktree)
 
 
 def ancestors():
@@ -1061,12 +1465,15 @@ def last_reply(path):
 def reply_veto(text, live=True):
     """Why this reply leaves the next move to the owner, or None. `live`: a session is on the branch —
     a WAITING FOR SOMETHING reply, or the hand-over line, vetoes only then: with its session gone, nothing
-    wakes it, and a hand-over dispatch declined (disarmed, the week) is the sweep's to take once it may."""
+    wakes it, and a hand-over dispatch declined (disarmed, no login) is the sweep's to take once it may.
+    A lander line always vetoes: the tick owns that stop after its finish session ends too."""
     kind, _, _ = common.ending(text)
     if kind == "waiting":
         return f"waiting for {OWNER} (last reply ends in the WAITING line)"
     if kind == "relayed":  # session-asks R4: an ask is out with its skipper; the answer comes back here
         return "waiting on its skipper (last reply ends in the RELAYED line)"
+    if kind == "lander":  # stuck-ships S7: the tick owns it even after the finish's session ends
+        return "waiting on the lander (last reply ends in the lander line)"
     if kind == "pending" and live:  # mid-work: its reviewers, check or poll wake it, never launched under it
         return "waiting on its own work (last reply ends in the WAITING FOR SOMETHING line)"
     if kind == "handed" and live:  # dispatch's launch takes it as the run ends: never a second start under it
@@ -1107,8 +1514,9 @@ def queue_hold(repo, branch):
     then ends, and reply_veto, which holds a pending reply only while a session lives, launched the branch
     under the step the queue still held. A `running` entry on this host is the branch's own run here, not a
     next step: held on it, a run idle in its warm hour waited for its own end (S3's third landing review,
-    item 6); one running on another host stays a hold (the in-round review)."""
-    return queue_holds().why(repo, branch, here=host())
+    item 6); one running on another host stays a hold (the in-round review). A ledger job relayed, or parked but not
+    for its landing, holds too: the queue refuses this branch's finish put over it (queue-no-eat S3's landing review)."""
+    return queue_holds().why(repo, branch, here=host(), finish_holds=True)
 
 
 def queue_ended(repo, branch):
@@ -1150,10 +1558,9 @@ def tier_check():
         if _TC is None:
             if os.environ.get("AUTOFINISH_NOW"):
                 os.environ.setdefault("CLAUDE_TIER_NOW", os.environ["AUTOFINISH_NOW"])
-            from importlib.machinery import SourceFileLoader
             cfg = os.environ.pop("CLAUDE_CONFIG_DIR", None)
             try:
-                _TC = SourceFileLoader("tier_check", str(common.tool("tier_check.py") or BIN / "tier_check.py")).load_module()
+                _TC = common.load_source("tier_check", str(common.tool("tier_check.py") or BIN / "tier_check.py"))
             finally:
                 if cfg is not None:
                     os.environ["CLAUDE_CONFIG_DIR"] = cfg
@@ -1192,12 +1599,13 @@ def default_week(who=""):
 def account(*args, timeout=PICK_TIMEOUT, finish=False):
     """(exit, parsed JSON or None) of bin/account; exit None when it could not run."""
     env = {k: v for k, v in os.environ.items() if k not in LOGIN_ENV}
+    acct_bin = os.environ.get("AUTOFINISH_ACCOUNT") or ACCOUNT
     try:
         if finish:
             with common.finish_pick_env(env) as (env, fds):
-                r = common.run_group([ACCOUNT, *args, "--for", "finish"], timeout, env=env, pass_fds=fds)
+                r = common.run_group([acct_bin, *args, "--for", "finish"], timeout, env=env, pass_fds=fds)
         else:
-            r = common.run_group([ACCOUNT, *args], timeout, env=env)
+            r = common.run_group([acct_bin, *args], timeout, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None, None
     try:
@@ -1208,15 +1616,16 @@ def account(*args, timeout=PICK_TIMEOUT, finish=False):
 
 def week(repo, fresh=False, finish=False):
     """→ (verdict, detail): ("tight", …), ("none", reasons) when no account may run, or
-    (None, detail) — the row `account pick --repo` takes for this repo (header, week). `fresh`
+    (None, detail) — the row `account pick --repo` takes for this repo (header, account). `fresh`
     probes (the judging a start follows); every other judging reads the cached readings only,
     so a dry run, the Stop hook's check and a disarmed sweep spawn no probe. Only landing preflights
     ask for a finish receipt; dispatch's build --if-room check keeps the normal ceiling."""
     # --overdraw judges only (lighthouse's account header, "Overdraw"): with no login under its week bar, one
     # past it with credits left still runs, which reads as tight here (the owner, 2026-11-04: the job can still
-    # start), so rules C, D and L land and the rest wait, as on any tight week; never "none", bar a finish past
-    # its own week-max-finish line, which the overdraw never lifts. Every landing may overdraw: a finish does from
-    # normal up, a build only from high (the owner, 2026-11-05; dispatch's pick_account)
+    # start) for the callers that gate builds on the week (dispatch --if-room, a build overdraws only from high);
+    # never "none", bar a finish past its own week-max-finish line, which the overdraw never lifts. autofinish
+    # itself starts on it, as on any tight week since 2026-11-17: every landing may overdraw, from normal up
+    # (the owner, 2026-11-05; dispatch's pick_account)
     rc, d = account("pick", "--repo", str(repo), "--json", *([] if fresh else ["--cached"]), "--overdraw", finish=finish)
     if rc == 3 and isinstance(d, dict):
         return "none", "; ".join(f"{l}: {w}" for l, w in d.get("skipped") or []) or "the registry has no row"
@@ -1224,7 +1633,9 @@ def week(repo, fresh=False, finish=False):
         tight, detail = default_week()
         return ("tight" if tight else None), detail
     label = d["account"]
-    if isinstance(d.get("overdraw"), dict):
+    # a loan by held room (lighthouse's account, "Held room": `overdraw` with `lend: true`, logged as an overdraw is) is a
+    # start under its own week ceiling, never a tight week (account-drain S4's review)
+    if isinstance(d.get("overdraw"), dict) and d["overdraw"].get("lend") is not True:
         if not fresh and any(str(w).startswith("limits unknown") for _, w in d["overdraw"].get("skipped") or []):
             # a cached read lifts the overdraw ahead of a login it has no reading for (the primary's or a
             # tenant's), which a fresh probe may find with room: not tight yet, attempt()'s fresh pick decides
@@ -1233,7 +1644,9 @@ def week(repo, fresh=False, finish=False):
         # no _picked: a landing handed a login keeps it and picks nothing, so its overdraw would go unlogged;
         # autofinish-run's own --overdraw pick hands the object to its dispatch --start (the re-review)
         return "tight", f"{label}: {d.get('reason') or 'past its week bar'} (an overdraw)"
-    if fresh:
+    if fresh and not isinstance(d.get("overdraw"), dict):
+        # a loan (overdraw.lend) is no tight week, yet its login is never handed over: autofinish-run's own --overdraw
+        # pick carries the object to dispatch --start, which logs it (account-drain S4's review)
         _picked[str(repo)] = (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", "")
     if not d.get("primary"):
         # a secondary's week is its own ceiling (week_max, its reserve; a finish's line), which the pick
@@ -1275,10 +1688,11 @@ def week_tight(repo, fresh=False, finish=False):
 
 def memo_status(worktree, doc, fetch=False):
     """bin/keel's verdict for one doc as a dict, or None when memo can't say. The contract
-    (E10, built in parallel): JSON with `verdict` in stands-at|due|stood|part-stood|voided|too-big|
-    physical|no-contract|taken|answered, `deadline` (ISO or null) and, since S3, `unstandable`. `fetch` only for the judging a
+    (E10, built in parallel): JSON with `verdict` in blank|stands-at|due|stood|overruled|part-stood|voided|too-big|
+    taken|answered, `deadline` (ISO or null) and, since S3, `unstandable`. `fetch` only for the judging a
     start follows: a dry run writes no remote-tracking ref, and is no slower for GitHub."""
-    cmd = [MEMO, "status", "--json"] + ([] if fetch else ["--no-fetch"]) + [doc]
+    keel_bin = os.environ.get("AUTOFINISH_MEMO") or os.environ.get("AUTOFINISH_KEEL") or MEMO
+    cmd = [keel_bin, "status", "--json"] + ([] if fetch else ["--no-fetch"]) + [doc]
     try:
         r = subprocess.run(cmd, cwd=str(worktree), capture_output=True, text=True, timeout=MEMO_TIMEOUT)
         if r.returncode:
@@ -1292,6 +1706,96 @@ def memo_status(worktree, doc, fetch=False):
 
 
 _remote = {}
+_forges = {}
+
+
+def forge_of(repo, main="main"):
+    """The repo's forge (the core's `forge()`, github-optional S1), read once per repo: `none`, `git` or `github`.
+    A4 (S4): off GitHub the PR half of the GitHub rule has nothing to read. `github` — today's rule — under the
+    AUTOFINISH_GITHUB fixture (it stands in for GitHub), for an origin with a GitHub slug, configured or expanded
+    (`pr`'s test, so a suite that fakes GitHub by repo_slug or insteadOf keeps its road), and wherever the core cannot say (an older core, a crash)."""
+    key = str(repo)
+    if key not in _forges:
+        fg = "github"
+        if not os.environ.get("AUTOFINISH_GITHUB"):
+            try:
+                fg = common.forge(repo, main)
+                # the URL as configured as well as expanded: a GitHub URL that insteadOf points at a local copy (the
+                # suites' fixtures) is GitHub to every other reader here (autofinish-run's slug())
+                if fg != "github" and any(common.repo_slug(u or "") for u in (
+                        git(repo, "config", "--get", "remote.origin.url"), git(repo, "remote", "get-url", "origin"))):
+                    fg = "github"
+                # dispatch's rule (and dispatch-queue's no_origin): a clone with remotes but none named origin is no
+                # remote-less repo's, so it keeps GitHub's rule, as main's sweep did ("origin unreachable"); one reading on
+                # every road, or a finish put here as `none` leaves a tombstone the queue never spends (the finish review,
+                # 2026-11-25)
+                if fg == "none":
+                    names = (git(repo, "remote") or "").split()
+                    if names and "origin" not in names:
+                        fg = "github"
+            except Exception:  # noqa: BLE001  # cq: broad-except a fault keeps GitHub's rule
+                fg = "github"
+        with _CACHE:
+            _forges[key] = fg if fg in ("none", "git", "github") else "github"
+    return _forges[key]
+
+
+_doors = {}
+
+
+def git_door(repo, main):
+    """None when an agent's push of main may reach REPO's plain remote (A2: the gate wharf's `pr merge` asks before main
+    moves, lib/main_push.py), else why not. On forge `git` without it a landing would spend its whole check line and stop
+    at `pr merge` (detection alone reads any plain origin `git`; round 2's build review). Read once per repo; a fault is
+    a why, so nothing starts on it."""
+    key = (str(repo), main)
+    if key not in _doors:
+        if main != "main":
+            why = f"main is named `{main}`, and A2 admits a push of `main` alone"
+        else:
+            try:
+                lib = str(_BRANCHES.resolve().parent.parent / "lib")
+                if lib not in sys.path:
+                    sys.path.insert(0, lib)  # cq: path-load wharf's A2 judge, lib/main_push.py
+                import main_push  # noqa: E402 — wharf's A2 judge, beside branches.py's hooks/
+                url = main_push.remote_url(str(repo), "origin")
+                why = ((main_push.forge_gate(str(repo), url, main_push.tracking_main(str(repo), "origin")) if url
+                        else "origin has no URL") or main_push.door_ready(str(repo)))
+            except Exception as ex:  # noqa: BLE001  # cq: broad-except a fault keeps nothing started
+                why = f"the A2 door could not be read ({type(ex).__name__})"
+        with _CACHE:
+            _doors[key] = why
+    return _doors[key]
+
+
+_no_finish = []
+
+
+def no_finish_here():
+    """True when this host has a queue home and claims no finish (autofinish-run's finish_runs_here), so a forge `none`
+    landing, which stays pinned here, could only be refused (github-optional S4). Read once; a fault reads False."""
+    if not _no_finish:
+        try:
+            af = _load_runner()
+            _no_finish.append(bool(af.queue_home()) and not af.finish_runs_here())
+        except Exception:  # noqa: BLE001  # cq: broad-except a fault keeps the start road
+            _no_finish.append(False)
+    return _no_finish[0]
+
+
+def _load_runner():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("autofinish_run_forge", str(BIN / "autofinish-run"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)  # cq: path-load the lander's own finish judge
+    return mod
+
+
+def base_ref(repo, main):
+    """The ref a verdict reads the base from: origin/<main>, or <main> itself on forge `none` (no origin: the main
+    `pr merge` moves, github-optional S4), spelled as a branch: a tag named main never stands in for it."""
+    return f"refs/heads/{main}" if forge_of(repo, main) == "none" else f"origin/{main}"
 
 
 def origin_tip(repo, branch):
@@ -1600,8 +2104,10 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
     ids = {s for s in (owner, queue_session(state)) if s}
     on = sessions_on(wt, ids)
     # anything but idle: `waiting` is a dialog or a permission prompt in front of the owner, `shell` a
-    # command running — the CLI's registry has more states than busy and idle (review, 2026-10-05)
-    busy = [e for e in on if e.get("status") != "idle" and not is_own(e, own)]
+    # command running — the CLI's registry has more states than busy and idle (review, 2026-10-05).
+    # A busy session gone to other work (gone_elsewhere) is not busy here; it stays in `on`, so its own
+    # pending reply still vetoes as a live one's (the landing review, 2026-11-20)
+    busy = [e for e in on if e.get("status") != "idle" and not is_own(e, own) and not gone_elsewhere(e, wt, state)]
     if busy:
         st = busy[0].get("status")
         return f"skip: busy (session {busy[0]['sessionId'][:8]}" + ("" if st == "busy" else f", {st or 'no status'}") + ")"
@@ -1617,7 +2123,10 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
     if not tip:
         return "skip: no commit"
 
-    tgt = f"origin/{main}"
+    # forge `none` (S4): no origin, so main is the local one `pr merge` moved, and nothing is fetched (A4)
+    fg = forge_of(repo, main)
+    tgt = base_ref(repo, main)
+    fetch = fetch and fg != "none"
     # a worktree nothing was committed in yet is on main too, but it is not "launched"
     if branches.is_ancestor(repo, tip, tgt) and branches.committed_nothing(repo, branch, tip):
         return "skip: nothing committed"
@@ -1680,7 +2189,7 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
         # that reason outlives memo's (first real run: memo-form-github read "memo unavailable")
         if binary:
             return f"skip: binary ({binary[0]})"
-        beside = next((p for p in sorted(status) if not under(p, records) or not p.endswith(TEXT_SUFFIXES)), None)
+        beside = beside_path(status, records)
         if beside and mode != "all":  # item 7 named "all" only: small repos keep main's veto (review)
             return f"skip: not records ({beside})" if not under(beside, records) else f"skip: not text ({beside})"
     if beside:
@@ -1703,10 +2212,10 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             if s is None:
                 return f"skip: memo status unavailable ({doc})"
             v = s.get("verdict")
-            if v == "part-stood":
+            if v in ("part-stood", "overruled"):
                 # entry D4-A (S3): a stand takes only Reversible: yes items with a bare pick; the rest
                 # wait on the owner, so no branch launches with `no` or unmarked items open
-                return f"skip: asks ({doc}: memo part-stood — {s.get('reason') or 'items still open'})"
+                return f"skip: asks ({doc}: memo {v} — {s.get('reason') or 'items still open'})"
             if v == "due" and s.get("unstandable"):
                 # the stand would leave it part-stood, and /finish would then stop on the open items
                 left = ", ".join(f"{i} {w}" for i, w in s["unstandable"])
@@ -1722,9 +2231,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             elif v not in ("stood", "answered"):
                 when = f" {s['deadline']}" if s.get("deadline") else ""
                 return f"skip: asks ({doc}: memo {v}{when})"
-        skip = gate_skip(repo, main, exclude, status)  # a records prefix can hold a gate
-        if skip:
-            return skip
         _due[str(wt)] = due
         rule = "D"
     else:
@@ -1735,20 +2241,19 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             rule = "C"
         elif lmode in LAND_MODES and (taken or not live):
             # rule M (S3b): the mode is the owner's word for this ship — any shape, size and host, no launch
-            # door; gates are held at a ready PR by the runner (held_slice), never skipped here. A deployed
+            # door; its held slice is judged at a ready PR by the runner (held_slice), never skipped here. A deployed
             # one only when it holds taken docs: rule L's start would be `--by sweep`, its taken docs read
             # as open by /finish and its held slice never applied (landing review 18); it keeps L's at-once
-            # clock and the week does not pause it, as rule L's. A deployed one without taken docs is rule
-            # L's, below: M would hold a physical repo's deploy at a ready PR where L launches it at once,
+            # clock, as rule L's. A deployed one without taken docs is rule
+            # L's, below: M could hold a deployed branch at a ready PR where L launches it at once,
             # and live ahead of main is drift (skipper-modes follow-ups, item 1)
             if binary:
                 return f"skip: binary ({binary[0]})"
             rule = "M"
+            # the account pick only: no rule waits on the week's pace (the owner, 2026-11-17; header, account)
             kind, detail = week_tight(repo, finish=True)
             if kind == "none":
                 return f"skip: no account ({detail})"
-            if kind == "tight" and not live:
-                return f"skip: week tight ({detail})"
         elif before and not live:
             # deployed before rule L existed: those branches waited for a typed /finish, and one
             # was a stale +1,011-line branch whose deploy had been put back (review at
@@ -1761,9 +2266,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             # code and the live state"). Until then a deploy was a skip that waited on /finish.
             if binary:
                 return f"skip: binary ({binary[0]})"
-            skip = gate_skip(repo, main, exclude, status)
-            if skip:
-                return skip
             rule = "L"
         else:
             if binary:
@@ -1771,9 +2273,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             outside = next((p for p in sorted(status) if p not in ua and not under(p, records)), None)
             untext = next((p for p in sorted(status) if p not in ua and not p.endswith(TEXT_SUFFIXES)), None)
             if not outside and not untext:
-                skip = gate_skip(repo, main, exclude, status)  # in_place and excluded paths too
-                if skip:
-                    return skip
                 rule = "A"
             elif mode not in ("small", "all"):
                 return f"skip: not records ({outside})" if outside else f"skip: not text ({untext})"
@@ -1781,10 +2280,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
                 return f"skip: too big for B ({inserted} inserted lines, needs < {SMALL_LINES})"
             else:
                 rule = "B" if inserted < SMALL_LINES else "E"  # under "all", B first where it fits
-                # first: it holds on any host and any count, so it is the reason worth naming
-                skip = gate_skip(repo, main, exclude, status)
-                if skip:
-                    return skip
                 if host() != LAPTOP:
                     return f"skip: {rule} is laptop only (host {host()})"
                 # the door: E always; B too unless B already ran there at the first arm. Records
@@ -1799,13 +2294,16 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
                     if n < E_LAUNCHES:
                         return f"skip: {rule} waits for {E_LAUNCHES} launches ({f'{n}/{E_LAUNCHES}' if armed_on else 'disarmed'})"
             # cached: the fresh pick is attempt()'s, after the idle clock — a session end's
-            # judging would otherwise probe every row only to say `wait: idle` (review, 2026-10-08)
+            # judging would otherwise probe every row only to say `wait: idle` (review, 2026-10-08).
+            # A tight week starts too (the owner, 2026-11-17): only no account skips
             kind, detail = week_tight(repo, finish=True)
             if kind == "none":
                 return f"skip: no account ({detail})"
-            if kind == "tight":
-                return f"skip: week tight ({detail})"
 
+        if rule != "C":  # the owner's /autofinish override is a person's yes
+            board = board_keys_change(repo, wt, main)
+            if board:
+                return f"skip: {board}"
         # the last reply, then the idle clock
         sid = owner or queue_session(state) or (trailer.group(1) if trailer else None) \
             or next((e["sessionId"] for e in on), None)
@@ -1845,7 +2343,18 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
         return (f"skip: its finish on this tip ran on {tomb.get('ran_on') or '?'} "
                 f"({tomb.get('outcome') or 'its end not recorded yet'}{' ' + tomb['gate'] if tomb.get('gate') else ''}) — waits for a new commit")
 
-    # GitHub: pushed, not moved on, the PR still WIP and quiet since the tip
+    # GitHub: pushed, not moved on, the PR still WIP and quiet since the tip. Off GitHub (A4, github-optional S4) the
+    # rule is replaced: on `git` the branch pushed and origin's tip ours, the same `moved on origin` skip, and no PR to
+    # read; on `none` no remote to judge. The landing is /finish's own `pr merge`, which refuses without A3's pass
+    if fg == "none":
+        # a host with a queue home puts the finish there, pinned here; one that claims no finish would refuse it each tick
+        if no_finish_here():
+            return "skip: forge none, and this host claims no finish (no finish-queue): /finish lands it here"
+        return f"start ({rule})"
+    if fg == "git":
+        door = git_door(repo, main)
+        if door:
+            return f"skip: forge git, and pr merge could not push main: {door}"
     remote = origin_tip(repo, branch)
     if remote is None:
         return "skip: origin unreachable"
@@ -1856,6 +2365,8 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             return "skip: not pushed (local is ahead of origin)"
         if not (retry and own_push(wt, run, remote)):
             return "skip: moved on origin"
+    if fg == "git":
+        return f"start ({rule})"
     since = float(git(wt, "log", "-1", "--format=%ct", "HEAD") or 0)
     gh = github_state(repo, branch, since)
     if gh is None:
@@ -1958,6 +2469,12 @@ def armed():
     return common.autofinish_armed()
 
 
+def landings_armed():
+    """{"by", "ts"} when this Mac's `landings` switch is on (`autofinish arm --landings`, task-shape S3),
+    else None (absent reads off, R5)."""
+    return getattr(common, "autofinish_landings", lambda: None)()
+
+
 def keep_first_arm(ts):
     """Write `first-armed` once ({"ts"}): the launch door counts from it, across disarm and re-arm."""
     if ts and first_armed_ts() is None:
@@ -2012,7 +2529,8 @@ def landings_line():
     # a core older than wharf-runs (each module its own plugin) has no switch reader: the switch reads off
     h = getattr(common, "autofinish_landings", lambda: None)()
     if not h:
-        return "landings off — a done `default` build waits for a /finish (autofinish arm --landings)"
+        return ("landings off — a done `default` build waits for a /finish (autofinish arm --landings); a fix round's "
+                "landing hands over still")
     return (f"landings on, by {h.get('by') or '?'} at {h.get('ts') or '?'} — a done `default` build hands "
             f"its landing to dispatch (autofinish disarm --landings)")
 
@@ -2149,6 +2667,15 @@ def open_steps(wt, base):
     if r.returncode == 0:
         return None
     lines = (r.stdout or r.stderr).strip().splitlines()
+    # board feedback waiting in this very worktree is no skip: the /finish this start runs applies it at G4 (the
+    # finish skill), as a dispatched run does at its start; intake in another worktree still is (the
+    # board-doc-feedback fix round's review: nothing unattended consumed it, so such a branch never landed)
+    here = os.path.realpath(str(wt))
+    rest = [l for l in lines if not (l.startswith("pending board feedback: ") and " run " in l
+                                     and os.path.realpath(l.rsplit(" in ", 1)[-1]) == here)]
+    if r.returncode == 1 and lines and not rest and not (r.stderr or "").strip():
+        return None
+    lines = rest or lines
     return (lines[0][len("open step: "):] if lines and lines[0].startswith("open step: ") else
             (lines[0] if lines else f"keel landing exit {r.returncode}"))
 
@@ -2189,13 +2716,11 @@ def attempt(name, repo, branch, ctx, own=None, reply=None, v=None):
             return None
     rule = v[len("start ("):-1]
     # no row may run it: refused before rule D's stand commits (the runner would refuse after it,
-    # leaving the branch ahead of origin) — C and D included, which the week never pauses
+    # leaving the branch ahead of origin) — every rule; a tight week is no refusal since 2026-11-17 (the
+    # owner). The fresh pick fills _picked, bar an overdraw, which the runner's own --overdraw pick takes
     kind, detail = week_tight(repo, fresh=True, finish=True)
     if kind == "none":
         log_lines([(name, branch, f"skip: no account ({detail})")])
-        return None
-    if kind == "tight" and rule in ("A", "B", "E", "M"):  # judge() read the cache; this is the fresh reading
-        log_lines([(name, branch, f"skip: week tight ({detail})")])
         return None
     try:
         if rule == "D":
@@ -2434,27 +2959,875 @@ def set_brief(branch, mode, here):
     tmp.write_text(json.dumps({"by": common.OVERRIDE_BY, "ts": int(now()), "branch": branch, "brief": True}) + "\n")
     os.replace(tmp, path)
     print(f"the yes at the brief set: {branch} in {name} — rule C once a worktree carries it, after 40 min "
-          f"idle or at once on the declared line; it lands class 1 and 3, and holds class 2, in_place and "
-          f"the list at a ready PR")
+          f"idle or at once on the declared line; it lands what a typed /finish lands, gated paths with the "
+          f"top-tier review, and holds only a diff, binary or config that does not read, or the passkey pin")
     print(switch_line())
+    return 0
+
+
+# ---- gate-asks S1: autofinish landing <wt> [--json] ---------------------------------------
+
+def _mode_key(mode, where):
+    w = str(where or "")
+    if w.startswith("helm mode --branch"):
+        return "helm:branch-modes.json"
+    if w.startswith("ship "):
+        return "plan.json:mode"
+    if w in ("the run's DISPATCH_MODE", "the run's mode hint"):
+        return "dispatch:mode"
+    if w.startswith("scope "):
+        return "wharf/repos.json:scopes.mode"
+    return f"mode:{mode}" if mode else "mode:default"
+
+
+def _held_key(held, mode):
+    h = str(held or "")
+    if "launcher's own gate" in h:
+        return "autofinish:GATES"
+    if "the passkey pin" in h:
+        return f"bootstrap.sh:{BOARD_KEYS}"
+    if "a gated path" in h:
+        return ".claude/workflow.json:autofinish_exclude"
+    if "a public publish" in h:
+        return ".helloworld/allowlist.txt"
+    if "a deletion of data" in h:
+        return ".claude/workflow.json:records"
+    if "repo's config" in h:
+        return ".claude/workflow.json"
+    return f"held_slice:{mode}" if mode else "autofinish:handed_held"
+
+
+def _runs_dir():
+    return Path(os.environ.get("HOME") or Path.home()) / "Library/Logs/claude-weekly/run-seed-runs"
+
+
+def _same_repo_path(a, b, helmlib_mod=None):  # noqa: ARG001
+    if not a or not b:
+        return False
+
+    def _strip_wt(p):
+        i = p.parts.index(".claude") if ".claude" in p.parts else None
+        return Path(*p.parts[:i]) if i is not None and p.parts[i + 1:i + 2] == ("worktrees",) else p
+
+    def norm(r):
+        s = str(r)
+        if s.startswith("~"):
+            s = os.path.expanduser(s)
+        if s.startswith(("./", "../")):
+            s = str(Path(s).resolve())
+        if s.startswith("/"):
+            s = str(_strip_wt(Path(os.path.normpath(s))))
+        k = common.repo_key(s)
+        if k and k.startswith("/") and os.environ.get("AUTOFINISH_PROJECTS"):
+            for p, base in ((_strip_wt(Path(os.path.normpath(k))), ROOT), (_strip_wt(Path(k).resolve()), ROOT.resolve())):
+                try:
+                    return str(p.relative_to(base))
+                except ValueError:
+                    continue
+        if k and k.startswith("/"):
+            return str(_strip_wt(Path(k).resolve()))
+        return k if k is not None else s
+
+    return norm(a) == norm(b)
+
+
+def _env_owned_by(repo, branch, topic, session=None, state_file=None, helmlib_mod=None):
+    """True when the caller's DISPATCH_* / CLAUDE_CODE_SESSION_ID environment belongs to (repo, branch)."""
+    env_repo = os.environ.get("DISPATCH_REPO")
+    if env_repo and not _same_repo_path(repo, env_repo, helmlib_mod):
+        return False
+    env_task = os.environ.get("DISPATCH_TASK")
+    if env_task and env_task != topic:
+        return False
+    env_sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if session and env_sid and session != env_sid:
+        return False
+    check_sid = session or env_sid
+    matched_sid = False
+    if check_sid:
+        try:
+            for f in _runs_dir().glob("*.json"):
+                try:
+                    cand = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(cand, dict) and cand.get("session") == check_sid:
+                    if cand.get("branch") != branch or not _same_repo_path(repo, cand.get("repo"), helmlib_mod):
+                        return False
+                    matched_sid = True
+        except OSError:
+            pass
+    if state_file:
+        return True
+    return matched_sid or bool(env_repo and env_task)
+
+
+def _read_landing_mode(branch, repo=None, session=None, state_file=None, mode_hint=None):
+    """(mode, where, torn) for `branch` of `repo`. With `state_file` or `session`, reads that run's own
+    record when no plan.json task names `branch` directly so same-second starts never race; when no sent
+    task exists yet, falls through to `fire_mode` / `task_mode` so a scope's mode or a caller's hint reads."""
+    topic = re.sub(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-", "", branch.rsplit("/", 1)[-1])
+    p = common.tool("helmlib.py")
+    if not p:
+        valid = ("default", "ask", "dnd", "yolo")
+        if mode_hint in valid:
+            return mode_hint, "the run's mode hint", False
+        if state_file:
+            try:
+                cand = json.loads(Path(state_file).read_text())
+                if isinstance(cand, dict) and cand.get("branch") == branch and not cand.get("mode_unread") \
+                        and cand.get("task_mode") in valid:
+                    return cand["task_mode"], "the run's DISPATCH_MODE", False
+            except (OSError, ValueError):
+                pass
+        if _env_owned_by(repo, branch, topic, session=session, state_file=state_file) \
+                and os.environ.get("DISPATCH_MODE") in valid:
+            return os.environ["DISPATCH_MODE"], "the run's DISPATCH_MODE", False
+        return "default", "the default", False
+    if str(p.parent) not in sys.path:
+        sys.path.insert(0, str(p.parent))
+    try:
+        import helmlib  # noqa: E402, PLC0415
+        rstr = str(repo) if repo else None
+        rec = None
+        if state_file:
+            try:
+                cand = json.loads(Path(state_file).read_text())
+                if isinstance(cand, dict) and cand.get("branch") == branch:
+                    rec = cand
+            except (OSError, ValueError):
+                pass
+        sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+        if rec is None and not state_file and sid:
+            try:
+                for f in helmlib.runs_dir().glob("*.json"):
+                    try:
+                        cand = json.loads(f.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(cand, dict) and cand.get("session") == sid and cand.get("branch") == branch \
+                            and (cand.get("task_mode") or cand.get("plan") or cand.get("mode_unread")) \
+                            and _same_repo_path(repo, cand.get("repo"), helmlib):
+                        rec = cand
+                        break
+            except OSError:
+                pass
+        if state_file and rec is not None:
+            # dispatch's own launch read (main's mode_now): fire_mode with the run's hint, never a scan of
+            # every plan naming the branch, which drops the hint and reads a hinted dnd/yolo run as default
+            # (the landing review, 2026-11-07); never branch_mode whole either (an earlier step's record).
+            hint = mode_hint or (None if rec.get("mode_unread") else rec.get("task_mode")) or None
+            ship = helmlib.env("ship", os.environ) or rec.get("plan")
+            pair = helmlib.fire_mode(ship, rec.get("topic") or topic, rstr or rec.get("repo"), hint, branch)
+            torn = getattr(helmlib, "torn_read", lambda x: False)(pair)
+            return pair[0], pair[1], torn
+        if rec is not None and (rec.get("task_mode") or rec.get("plan") or rec.get("mode_unread")):
+            over = helmlib.branch_override(branch, rstr)
+            for pid in helmlib.list_plans():
+                plan = helmlib.load_plan(pid) or {}
+                if plan.get("standing_asks"):
+                    continue   # the ask record carries no authority over this run's landing mode
+                for tid, t in (plan.get("tasks") or {}).items():
+                    if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch")) \
+                            and helmlib._same_repo(repo, t.get("repo") or plan.get("repo")):
+                        pair = helmlib.under_ship(over, helmlib.task_mode(pid, tid, rstr or t.get("repo")))
+                        torn = getattr(helmlib, "torn_read", lambda x: False)(pair)
+                        return pair[0], pair[1], torn
+            hint = None if rec.get("mode_unread") else rec.get("task_mode")
+            pair = helmlib.under_ship(over, helmlib.task_mode(
+                rec.get("plan"), rec.get("topic"), rstr or rec.get("repo"), hint))
+            torn = getattr(helmlib, "torn_read", lambda x: False)(pair)
+            return pair[0], pair[1], torn
+        own_env = _env_owned_by(repo, branch, topic, session=session, state_file=state_file, helmlib_mod=helmlib)
+        if state_file and rec is None:
+            ship = helmlib.env("ship", os.environ) if own_env else None
+            pair = helmlib.fire_mode(ship, topic, rstr, mode_hint or None, branch)
+            torn = getattr(helmlib, "torn_read", lambda x: False)(pair)
+            return pair[0], pair[1], torn
+        pair = helmlib.branch_mode(branch, rstr)
+        if pair[0] is None:
+            ship = helmlib.env("ship", os.environ) if own_env else None
+            hint = mode_hint or (os.environ.get("DISPATCH_MODE") if own_env else None) or None
+            task_arg = (os.environ.get("DISPATCH_TASK") if own_env else None) or topic
+            pair = helmlib.fire_mode(ship, task_arg, rstr, hint, branch)
+            repos_env = os.environ.get("AUTOFINISH_REPOS")
+            if pair == ("default", "the default") and repos_env and rstr:
+                reg, rtorn = common.read_registry(Path(repos_env))
+                if rtorn:
+                    return "ask", getattr(helmlib, "TORN_WHERE", "the registry is unreadable"), True
+                if reg is not None:
+                    sname, sc = common.scope_of_repo(rstr, reg=reg)
+                    if isinstance(sc, dict) and sc.get("mode") in helmlib.MODES:
+                        pair = (sc["mode"], f"scope {sname}")
+        torn = getattr(helmlib, "torn_read", lambda x: False)(pair)
+        return pair[0], pair[1], torn
+    except Exception as e:  # noqa: BLE001
+        return None, f"the mode is unreadable ({type(e).__name__})", False
+
+
+def _own_session_for_branch(repo, branch, session=None, state_file=None):
+    if session:
+        return session
+    if state_file:
+        try:
+            cand = json.loads(Path(state_file).read_text())
+            if isinstance(cand, dict) and cand.get("branch") == branch and cand.get("session"):
+                return str(cand["session"])
+        except (OSError, ValueError):
+            pass
+        return os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    env_sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if env_sid:
+        try:
+            for f in _runs_dir().glob("*.json"):
+                try:
+                    cand = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(cand, dict) and cand.get("session") == env_sid and cand.get("branch") == branch \
+                        and _same_repo_path(repo, cand.get("repo")):
+                    return env_sid
+        except OSError:
+            pass
+    return ""
+
+
+def _queue_home_set():
+    lines, why = common.config_read("wharf-runs/queue-repo")
+    if why and not lines:
+        return True
+    v = lines[0].strip() if lines else ""
+    return bool(v and v.lower() != "off")
+
+
+def _queue_claims_here(here_host):
+    h, mode = (here_host or "").lower(), ""
+    for line in common.config_lines("wharf-runs/queue-mode") or []:
+        name, sep, val = line.partition(":")
+        if sep and name.strip().lower() == h:
+            return (val.strip().lower() or "claim") != "writes"
+        if not sep and not mode:
+            mode = line.strip().lower()
+    return (mode or "claim") != "writes"
+
+
+def _has_local_queue(qlocal):
+    try:
+        return qlocal.is_dir() and any(p.is_dir() and p.name != "_land" for p in qlocal.iterdir())
+    except OSError:
+        return False
+
+
+def _plist_running(stem):
+    lc = os.environ.get("DISPATCH_LAUNCHCTL") or (
+        str(BIN / "systemd-launchctl") if sys.platform.startswith("linux") else "launchctl")
+    dom = common.launchd_domain() if hasattr(common, "launchd_domain") else f"gui/{os.getuid()}"
+    try:
+        r = subprocess.run([lc, "print", f"{dom}/{stem}"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "\tstate = running" in (r.stdout or "").splitlines()
+
+
+def _scheduled_step(repo, branch, session=None, state_file=None, exclude_label=None):
+    """(wait_kind, why, keys) when a scheduled job, `.next` marker or queued entry holds `branch`
+    (`wait_kind == "lander"` when `not state_file` and the branch's only queue hold is a readable finish), else None."""
+    lprefix = (common.config_lines("wharf-runs/label-prefix") or ["org.regatta.claude"])[0]
+    lprev = (common.config_lines("wharf-runs/label-prefix-previous") or [""])[0]
+    rname = os.path.basename(str(repo).rstrip("/"))
+    topic = re.sub(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-", "", branch.rsplit("/", 1)[-1])
+    bases = [f"{lprefix}.dispatch.{rname}.{topic}", f"{lprefix}.run-seed.{rname}.{topic}"]
+    if lprev:
+        bases += [f"{lprev}.dispatch.{rname}.{topic}", f"{lprev}.run-seed.{rname}.{topic}"]
+    home = Path(os.environ.get("HOME") or Path.home())
+    # a run's jobs sit in jobguard.py's run jobs' folder (quiet-dispatch, 2026-11-18), one written before that in
+    # LaunchAgents: both are read, the folder first
+    las = [home / ".local/state/wharf-runs/jobs", home / "Library/LaunchAgents"]
+    skip_lbl = exclude_label if exclude_label is not None else (os.environ.get("DISPATCH_LABEL") or "")
+    for b in bases:
+        cands = [p for la in las for p in ([la / f"{b}.plist"] if (la / f"{b}.plist").exists() else []) + sorted(
+            la.glob(f"{b}." + "[0-9]" * 12 + ".plist"))]
+        for p in cands:
+            if skip_lbl and p.stem == skip_lbl:
+                continue
+            # a running sibling job still writes to the branch: dispatch's call (a label given, empty
+            # included) counts every plist but its own, as main's yolo_launch did; only the standalone
+            # verb, run inside its own job, skips the running one (the landing review, 2026-11-07)
+            if exclude_label is None and _plist_running(p.stem):
+                continue
+            return "scheduled", f"a next step is scheduled on this branch ({p.name})", ["wharf-runs/label-prefix"]
+
+    dq_stub = os.environ.get("AUTOFINISH_DISPATCH_QUEUE")
+    qlocal = Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/run-seed/queue-local"
+    here_host = os.environ.get("DISPATCH_HOST") or host()
+    q_home = _queue_home_set()
+    q_claims = _queue_claims_here(here_host)
+    q_fleet = q_home and q_claims
+    q_local = _has_local_queue(qlocal) and (q_claims or not q_home)
+    has_finish = False
+    if dq_stub or q_fleet or q_local:
+        if str(BIN) not in sys.path:
+            sys.path.insert(0, str(BIN))
+        import queue_holds as qh  # noqa: PLC0415
+        qbin = dq_stub or os.environ.get("DISPATCH_QUEUE_BIN") or common.tool("dispatch-queue") or BIN / "dispatch-queue"
+        own_sid = _own_session_for_branch(repo, branch, session=session, state_file=state_file)
+        holds = qh.Holds(qbin)
+        q_msg = "a next step is queued on this branch, or the queue does not read (dispatch --queue)"
+        if state_file:
+            if holds.why(repo, branch, here=here_host, except_session=own_sid or None, finish_holds=True):
+                return "queued", q_msg, ["wharf-runs/queue-repo"]
+        else:
+            entries, bad, _ = holds.read()
+            if entries is None or (bad and holds._store_holds(repo, branch, bad)):
+                return "queued", q_msg, ["wharf-runs/queue-repo"]
+            for e in holds._of(repo, branch):
+                if qh.holds_finish(e):   # a ledger job relayed or parked not for its landing: its finish put is refused
+                    return "queued", q_msg, ["wharf-runs/queue-repo"]
+                # a finish's tombstone, and a build kept `relayed` for its skipper's answer (ask-resume-road S1):
+                # neither is a next step. Holds.why() skips both too, but its verdict would turn the finish
+                # handling below (lander) into `queued`, so this loop keeps its own
+                if qh.holds_no_step(e):   # and a ledger job done or parked built for this landing (queue-no-eat S3)
+                    continue
+                if e.get("kind") == "finish":
+                    has_finish = True
+                    continue
+                if own_sid and e.get("session") == own_sid:
+                    continue
+                if here_host and e.get("state") == "running" and (e.get("running_on") or "").lower() == here_host.lower():
+                    continue
+                return "queued", q_msg, ["wharf-runs/queue-repo"]
+
+    if state_file:
+        if Path(str(state_file) + ".next").exists():
+            return "next", "a next step is scheduled on this branch (dispatch --next)", ["dispatch:--next"]
+    else:
+        rdir = _runs_dir()
+        try:
+            for f in sorted(rdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+                if not Path(str(f) + ".next").exists():
+                    continue
+                try:
+                    rec = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(rec, dict) or rec.get("branch") != branch:
+                    continue
+                if not _same_repo_path(repo, rec.get("repo")):
+                    continue
+                if (session and rec.get("session") == session) or (not session and not rec.get("ended")):
+                    return "next", "a next step is scheduled on this branch (dispatch --next)", ["dispatch:--next"]
+        except OSError:
+            pass
+    if has_finish:
+        return "lander", None, ["wharf-runs/queue-repo"]
+    return None
+
+
+def _open_d_items(wt, main):
+    """(unsettled, unanswered) D-items in `*.md` added or modified on `origin/<main>...HEAD`."""
+    out = raw(wt, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+              "--diff-filter=AM", f"{base_ref(wt, main)}...HEAD", "--", "*.md")
+    if not out:
+        return [], []
+    keel_bin = os.environ.get("AUTOFINISH_MEMO") or os.environ.get("AUTOFINISH_KEEL") or MEMO
+    argv0 = [keel_bin] if os.access(keel_bin, os.X_OK) and not str(keel_bin).endswith(".py") else [sys.executable, keel_bin]
+    unsettled, unanswered = [], []
+    for f in out.splitlines():
+        if not f:
+            continue
+        try:
+            r = subprocess.run(argv0 + ["parse", str(Path(wt) / f)],
+                               capture_output=True, text=True, timeout=MEMO_TIMEOUT)
+            d = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            d = None
+        if not isinstance(d, dict):
+            msg = f"{f} (memo could not parse it)"
+            unsettled.append(msg)
+            unanswered.append(msg)
+            continue
+        # An unfilled `keel choice` scaffold parses as no item, and keel status reads it blank. Only
+        # under docs/, where `keel choice` writes: a TODO.md or CHANGELOG.md that names the token in
+        # prose is no decision (the S2 landing review: the text of issue [blank-readers], then a TODO.md
+        # item, held every branch that touched it).
+        if d.get("blanks") and f.startswith("docs/"):
+            msg = f"{f} (a scaffold blank)"
+            unsettled.append(msg)
+            unanswered.append(msg)
+            continue
+        items = [i for i in (d.get("items") or []) if isinstance(i, dict)]
+        uns_ids = [str(i["id"]) for i in items if not i.get("settled")]
+        if uns_ids:
+            unsettled.append(f"{f} {','.join(uns_ids)}")
+        una_ids = [str(i["id"]) for i in items if not i.get("answered") and not i.get("settled")]
+        if una_ids:
+            unanswered.append(f"{f} {','.join(una_ids)}")
+    return unsettled, unanswered
+
+
+def _read_week(repo):
+    try:
+        return week_tight(repo, fresh=False, finish=True)
+    except Exception as e:  # noqa: BLE001
+        return "none", f"the pick could not be read ({type(e).__name__})"
+
+
+def _merge_auto(repo, main):
+    """True when `origin/<main>:.claude/workflow.json` carries `"merge": "auto"` (step 11.4's standing yes)."""
+    try:
+        raw_cfg = json.loads(git(repo, "show", f"{base_ref(repo, main)}:.claude/workflow.json") or "{}")
+    except ValueError:
+        return False
+    return isinstance(raw_cfg, dict) and raw_cfg.get("merge") == "auto"
+
+
+def _is_build_record(rec):
+    if not isinstance(rec, dict) or rec.get("probe"):
+        return False
+    if str(rec.get("topic") or "").startswith("finish-"):
+        return False
+    return bool(rec.get("task_mode") or rec.get("plan") or rec.get("mode_unread") or rec.get("brief"))
+
+
+def _unhanded_live_build(repo, branch, state_file=None):
+    """True when an unended build record matching (repo, branch) started with handed off."""
+    if state_file:
+        try:
+            cand = json.loads(Path(state_file).read_text())
+            if _is_build_record(cand) and cand.get("branch") == branch and not cand.get("ended"):
+                return not bool(cand.get("handed"))
+        except (OSError, ValueError):
+            pass
+        return False
+    best = None
+    try:
+        for f in _runs_dir().glob("*.json"):
+            try:
+                cand = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if not _is_build_record(cand) or cand.get("ended") or cand.get("branch") != branch \
+                    or not _same_repo_path(repo, cand.get("repo")):
+                continue
+            if best is None or (cand.get("started") or 0) > (best.get("started") or 0):
+                best = cand
+    except OSError:
+        pass
+    return bool(best is not None and not best.get("handed"))
+
+
+def _fix_round_build(state_file, branch):
+    """True when dispatch's run record for this session is a handed fix round of this branch (`fix_round` and
+    `handed`, framework-overhead S11): its brief ended on a stopped landing's `## Fix round` section, so its landing
+    was asked already and hands over whatever this Mac's landing switch says. Only the caller's own record counts
+    (dispatch's `--state`, which yolo_launch passes once the run has ended, so an ended record counts too): the
+    sweep, with none, keeps the switch's word."""
+    if not state_file:
+        return False
+    try:
+        rec = json.loads(Path(state_file).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec, dict) and _is_build_record(rec) and rec.get("branch") == branch \
+        and bool(rec.get("fix_round")) and bool(rec.get("handed"))
+
+
+def _verdict_row(verdict_word, keys, *, road=None, why=None, mode=None, mode_where=None,
+                 mode_unread=False, deployed="", open_items=None, wait_kind=None,
+                 landings_on=False, gate_wait_kind=None, gate_why=None, week=None, week_why=None):
+    seen = []
+    for k in keys:
+        if k and k not in seen:
+            seen.append(k)
+    text = f"lands by {road}" if verdict_word == "lands" else f"{verdict_word}: {why}"
+    line = f"{text} [keys: {', '.join(seen)}]" if seen else text
+    return {
+        "verdict": verdict_word,
+        "road": road,
+        "why": why,
+        "keys": seen,
+        "text": text,
+        "line": line,
+        "mode": mode,
+        "mode_where": mode_where,
+        "mode_unreadable": bool(mode_unread),
+        "deployed": deployed or "",
+        "open_items": open_items,
+        "wait_kind": wait_kind,
+        "landings_on": bool(landings_on),
+        "gate_wait_kind": gate_wait_kind if gate_wait_kind is not None else wait_kind,
+        "gate_why": gate_why if gate_why is not None else why,
+        # the week as read (tight|none|ok), whatever the road, for the reader: since 2026-11-17 (the owner) no
+        # landing waits on tight, yolo_launch's included; none is the verdict's no-account wait; None when unread
+        "week": week,
+        "week_why": week_why,
+    }
+
+
+def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclude_label=None,
+                 mode_hint=None, fetch=False, cfg=None):
+    """Judge whether `wt`'s `branch` on `repo` may land from config and state on this Mac (gate-asks S1).
+    Returns a dict with `verdict` in ('lands', 'held', 'waits', 'nobody'), `road`, `why`, `keys` and `line`."""
+    repo, wt = Path(repo), Path(wt)
+    # forge `none` (github-optional S4): no origin, so local main is the base this reads, and nothing is fetched
+    omain = base_ref(repo, main)
+    if fetch and omain.startswith("origin/"):
+        git(wt, "fetch", "-q", "origin", main, timeout=30)
+
+    mode, mode_where, torn_mode = _read_landing_mode(
+        branch, repo, session=session, state_file=state_file, mode_hint=mode_hint)
+    repos_env = os.environ.get("AUTOFINISH_REPOS")
+    reg_unreadable = common.registry_unreadable() or (bool(repos_env) and common.registry_unreadable(Path(repos_env)))
+    mode_reg_torn = torn_mode or (reg_unreadable and (
+        mode_where == "the default" or str(mode_where or "").startswith("scope ")))
+    unread_mode = mode_reg_torn or mode_unreadable(mode_where)
+    shown_mode = None if mode_reg_torn else mode
+    l_on = bool(landings_armed())
+    # a fix round's landing was asked already (framework-overhead S11): handed with the switch off too
+    handed_on = (l_on or _fix_round_build(state_file, branch)) and not _unhanded_live_build(repo, branch, state_file=state_file)
+
+    week_seen = {}
+
+    def _week():
+        if "kind" not in week_seen:
+            week_seen["kind"], week_seen["why"] = _read_week(repo)
+        return week_seen["kind"], week_seen["why"]
+
+    def row(v, keys, **kw):
+        kw.setdefault("week", week_seen.get("kind"))
+        kw.setdefault("week_why", week_seen.get("why"))
+        return _verdict_row(v, keys, mode=shown_mode, mode_where=mode_where,
+                            mode_unread=unread_mode, landings_on=l_on, **kw)
+
+    if mode_reg_torn:
+        return row("waits", ["wharf/repos.json"], why="the registry is unreadable (repos.json)", wait_kind="registry")
+    if unread_mode:
+        return row("waits", ["plan.json", "wharf/repos.json"],
+                   why=f"the mode is unreadable now ({mode_where})", wait_kind="mode")
+
+    gd = git(wt, "rev-parse", "--absolute-git-dir")
+    wstate = Path(gd) / "claude" if gd else None
+    if not state_file and wstate and common.autofinish_running(wstate, common.read_owner(wstate)):
+        return row("lands", ["autofinish.json:running"], road="lander")
+
+    sched = _scheduled_step(repo, branch, session=session, state_file=state_file, exclude_label=exclude_label)
+    if sched is not None:
+        wkind, wwhy, wkeys = sched
+        if wkind == "lander":
+            return row("lands", wkeys, road="lander")
+        return row("waits", wkeys, why=wwhy, wait_kind=wkind)
+
+    if git(wt, "rev-parse", "-q", "--verify", omain) is None:
+        return row("waits", [".claude/workflow.json:main"], why=f"{omain} unreadable here", wait_kind="origin")
+
+    unsettled_d, unanswered_d = _open_d_items(wt, main)
+    open_str = "; ".join(unsettled_d) if unsettled_d else None
+    via_rule_d = False
+
+    def _resolve_cfg(c):
+        if c is not None:
+            return c, False
+        if reg_unreadable and git(repo, "show", f"{omain}:.claude/no-workflow") is None \
+                and git(repo, "show", f"{omain}:.claude/workflow.json") is None:
+            return None, True
+        return repo_config(repo, main), False
+
+    def _post_d_verdict(cfg_in=cfg, skip_sweep=False):
+        nonlocal via_rule_d
+        mkey = _mode_key(mode, mode_where)
+        if mode == "ask":
+            return row("nobody", [mkey], why=f"mode ask — nothing lands by itself ({mode_where})")
+
+        tip = git(wt, "rev-parse", "HEAD")
+        mbase = git(wt, "merge-base", omain, tip) if tip else None
+        raw_live = (deployed_on(wt, mbase, tip)[0] or "") if mbase else ""
+
+        def _live_info():
+            if not raw_live:
+                return "", False
+            st_map, _, _, add_map, unp = diff_facts(wt, mbase, tip)
+            asks_l = [h for p in sorted(st_map) if not p.startswith(HANDOFF)
+                      for h in asks_in(p, add_map.get(p, []), st_map[p])]
+            sk, tk = mode_asks(wt, asks_l, st_map, False) if asks_l else (None, [])
+            c_res, c_torn = _resolve_cfg(cfg_in)
+            prob = c_res[2] if c_res else None
+            bad_cfg = bool(prob and not prob.startswith(("no .claude/workflow.json", "unknown autofinish value")))
+            gated = c_torn or bad_cfg
+            clean = "" if (sk or tk or unp or gated) else raw_live
+            return clean, not (unp or gated)
+
+        if mode in LAND_MODES:
+            live, _ = _live_info()
+            if not armed():
+                return row("waits", [mkey, "autofinish:armed"],
+                           why="autofinish is disarmed on this Mac (bin/autofinish arm)",
+                           deployed=live, wait_kind="disarmed")
+            wkind, wdetail = _week()   # the account pick only: a tight week lands (the owner, 2026-11-17)
+            if wkind == "none":
+                return row("waits", [mkey, "account:pool"],
+                           why=f"no account may run it ({wdetail})", deployed=live, wait_kind="no-account")
+            if mbase:
+                _, _, binary, _, _ = diff_facts(wt, mbase, tip)
+                if binary:
+                    return row("held", [mkey], why=f"a binary ({binary[0]}): no landing carries one unread")
+            if live:
+                # the issue loop's S6: a deployed branch starts as rule L `--by sweep`, and landing() judges a fix
+                # branch on that road as a hand-over (its scope's ops_mode, the size cap), so the board says so too
+                if fix_branch(branch):
+                    held = handed_held(repo, wt, main, branch=branch)
+                    if held:
+                        return row("held", [mkey, "git:Deployed", _held_key(held, None)], why=held, deployed=live)
+                pin = board_keys_change(repo, wt, main)   # verdict() skips it on every rule but C
+                if pin:
+                    return row("held", [mkey, "git:Deployed", _held_key(pin, None)], why=pin, deployed=live)
+                # rule L's start judges the mode's slice (autofinish-run's landing(), the landing review's round 2)
+                held = held_slice(repo, wt, main, mode) if mode in LAND_MODES else None
+                if held:
+                    return row("held", [mkey, "git:Deployed", _held_key(held, mode)], why=held, deployed=live)
+                return row("lands", [mkey, "git:Deployed"], road="L", deployed=live)
+            cfg_in, cfg_torn = _resolve_cfg(cfg_in)
+            if cfg_torn:
+                return row("waits", ["wharf/repos.json"],
+                           why="the registry is unreadable (repos.json)", wait_kind="registry")
+            held = held_slice(repo, wt, main, mode, cfg_in)
+            if held:
+                return row("held", [mkey, _held_key(held, mode)], why=held)
+            return row("lands", [mkey, "autofinish:armed"], road=mode)
+
+        # mode `default` (or no sent task): `handed` when this Mac's landings switch is on (task-shape D1-C, S3)
+        if handed_on:
+            live, _ = _live_info()
+            wkind, wdetail = _week()   # the account pick only: a tight week lands (the owner, 2026-11-17)
+            if wkind == "none":
+                return row("waits", ["autofinish:landings", "account:pool"],
+                           why=f"no account may run it ({wdetail})", deployed=live, wait_kind="no-account")
+            cfg_in, cfg_torn = _resolve_cfg(cfg_in)
+            if cfg_torn:
+                return row("waits", ["wharf/repos.json"],
+                           why="the registry is unreadable (repos.json)", deployed=live, wait_kind="registry")
+            held = handed_held(repo, wt, main, cfg_in)
+            if held:
+                return row("held", ["autofinish:landings", mkey, _held_key(held, None)], why=held, deployed=live)
+            return row("lands", ["autofinish:landings", mkey], road="handed", deployed=live)
+
+        wt_ov = override(wstate) if wstate else None
+        ov = wt_ov or brief_yes(repo, branch)
+        if ov:
+            ov_key = "autofinish:override" if wt_ov else "autofinish:brief"
+            live, _ = _live_info()
+            if not armed():
+                return row("waits", [ov_key, "autofinish:armed"],
+                           why="autofinish is disarmed on this Mac (bin/autofinish arm)",
+                           deployed=live, wait_kind="disarmed")
+            wkind, wdetail = _week()
+            if wkind == "none":
+                return row("waits", [ov_key, "account:pool"],
+                           why=f"no account may run it ({wdetail})", deployed=live, wait_kind="no-account")
+            if mbase:
+                _, _, binary, _, _ = diff_facts(wt, mbase, tip)
+                if binary:
+                    return row("held", [ov_key], why=f"a binary ({binary[0]}): no landing carries one unread")
+            if not wt_ov:
+                cfg_in, cfg_torn = _resolve_cfg(cfg_in)
+                if cfg_torn:
+                    return row("waits", ["wharf/repos.json"],
+                               why="the registry is unreadable (repos.json)", deployed=live, wait_kind="registry")
+                held = brief_held(repo, wt, main, cfg_in)
+                if held:
+                    key = _held_key(held, None)
+                    return row("held", [ov_key, "autofinish:brief_held" if key == "autofinish:handed_held" else key],
+                               why=held, deployed=live)
+                return row("lands", [ov_key], road="brief", deployed=live)
+            return row("lands", [ov_key], road="override", deployed=live)
+
+        sw_off = "this build started with the landings switch off" if l_on else "the landings switch off"
+        sw_is_off = "this build started with the landings switch off" if l_on else "the landings switch is off"
+        if skip_sweep:
+            return row("nobody", ["autofinish:landings", mkey], why=f"mode default with {sw_off}")
+
+        # landings switch off: judge whether a sweep rule (A, B, D, E, L) covers the branch on this Mac
+        cfg_in, cfg_torn = _resolve_cfg(cfg_in)
+        if cfg_torn:
+            return row("waits", ["wharf/repos.json"],
+                       why="the registry is unreadable (repos.json)", wait_kind="registry")
+        af_mode, records, problem, exclude = cfg_in
+        if af_mode == "off":
+            why = f"autofinish is off ({problem})" if problem else "autofinish is off in .claude/workflow.json"
+            return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey], why=why)
+        if not mbase:
+            return row("nobody", ["autofinish:landings", mkey], why=f"no merge-base with {omain}")
+        status, inserted, binary, added, unparsed = diff_facts(wt, mbase, tip)
+        if not status:
+            return row("nobody", ["autofinish:landings", mkey], why="nothing committed ahead of base")
+        # verdict()'s own skip: a brief whose step its Course doc keeps open lands by no rule (the landing review)
+        if any(p.startswith(HANDOFF) for p in status):
+            ow = open_steps(wt, mbase)
+            if ow:
+                return row("nobody", ["autofinish:landings", mkey], why=f"open step ({ow})")
+        if binary:
+            return row("nobody", ["autofinish:landings", mkey],
+                       why=f"mode default with {sw_off}, and diff carries a binary ({binary[0]})")
+        if unparsed:
+            return row("nobody", ["autofinish:landings", mkey],
+                       why=f"mode default with {sw_off} ({unparsed[0]}: unparsed diff)")
+        ua = {p for p in status if p == ".gitattributes" and status[p] in ("A", "M") and union_lines_only(wt, mbase, tip, p)}
+
+        asks = [h for p in sorted(status) for h in asks_in(p, added.get(p, []), status[p])]
+        sweep_rule, sweep_keys = None, []
+        if asks:
+            docs = sorted({p for p, _, dl in asks if dl and status.get(p) == "A" and p.endswith(".md")})
+            if not docs or any(not dl or p not in docs for p, _, dl in asks):
+                p, marker, _ = next(h for h in asks if not h[2] or h[0] not in docs)
+                return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
+                           why=f"mode default with {sw_off} ({p}: {marker})")
+            beside = beside_path(status, records)
+            if beside and af_mode != "all":
+                return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
+                           why=f"mode default with {sw_off} ({beside} is outside records)")
+            if beside:
+                for doc in docs:
+                    s = memo_status(wt, doc, False)
+                    if not s or s.get("verdict") != "answered":
+                        v = (s or {}).get("verdict") or "unavailable"
+                        return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
+                                   why=f"mode default with {sw_off} ({doc}: memo {v} beside code)")
+                asks = []
+        if asks:
+            for doc in docs:
+                s = memo_status(wt, doc, False)
+                if s is None:
+                    via_rule_d = True
+                    return row("waits", [".claude/workflow.json:records", "keel:stand"],
+                               why=f"memo status unavailable ({doc})", wait_kind="stands-at")
+                v = s.get("verdict")
+                if v == "stands-at":
+                    via_rule_d = True
+                    when = f" {s['deadline']}" if s.get("deadline") else ""
+                    return row("waits", [".claude/workflow.json:records", "keel:stand"],
+                               why=f"{doc} stands-at{when}", wait_kind="stands-at")
+                if v == "due" and not s.get("unstandable"):
+                    continue
+                if v == "stood" and git(wt, "log", "-1", "--format=%h", "--fixed-strings",
+                                        f"--grep={STOOD_BY}", f"{mbase}..{tip}", "--", doc):
+                    continue
+                if v == "answered":
+                    continue
+                return row("nobody", ["autofinish:landings", ".claude/workflow.json:records", mkey],
+                           why=f"mode default with {sw_off} ({doc}: memo {v})")
+            via_rule_d = True
+            sweep_rule, sweep_keys = "D", [".claude/workflow.json:records", mkey]
+        else:
+            live, before = deployed_on(wt, mbase, tip)
+            message = git(wt, "log", "-1", "--format=%B", "HEAD") or ""
+            if re.search(r"open item", message, re.I):
+                return row("nobody", ["autofinish:landings", mkey],
+                           why=f"open item in the tip's message and {sw_is_off}")
+            if before and not live:
+                return row("nobody", ["autofinish:landings", mkey],
+                           why=f"deployed before rule L and {sw_is_off}")
+            if live:
+                sweep_rule, sweep_keys = "L", [".claude/workflow.json:autofinish", "git:Deployed", mkey]
+            else:
+                outside = next((p for p in sorted(status) if p not in ua and not under(p, records)), None)
+                untext = next((p for p in sorted(status) if p not in ua and not p.endswith(TEXT_SUFFIXES)), None)
+                if not outside and not untext:
+                    sweep_rule, sweep_keys = "A", [".claude/workflow.json:records", mkey]
+                elif af_mode not in ("small", "all"):
+                    return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
+                               why=f"mode default with {sw_off}, and autofinish is {af_mode} ({outside or untext})")
+                elif inserted >= SMALL_LINES and af_mode == "small":
+                    return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
+                               why=f"mode default with {sw_off}, and diff is too big for B ({inserted} inserted lines)")
+                else:
+                    cand = "B" if inserted < SMALL_LINES else "E"
+                    if host() != LAPTOP:
+                        return row("nobody", ["autofinish:landings", "regatta/laptop", ".claude/workflow.json:autofinish", mkey],
+                                   why=f"mode default with {sw_off} on {host()} (rule {cand} is laptop-only)")
+                    sweep_rule, sweep_keys = cand, [".claude/workflow.json:autofinish", "regatta/laptop", mkey]
+
+        # the issue loop's S6: a fix branch the sweep's rule would start is judged as a hand-over by landing() (its
+        # scope's ops_mode, the size cap), so the board says held where that start would hold it
+        if fix_branch(branch):
+            held = handed_held(repo, wt, main, branch=branch)
+            if held:
+                return row("held", sweep_keys + [_held_key(held, None)], why=held)
+        # verdict() skips a passkey-pin change on every sweep rule, so the board says so rather than "lands"
+        pin = board_keys_change(repo, wt, main)
+        if pin:
+            return row("nobody", sweep_keys + [_held_key(pin, None)], why=pin)
+        if not armed():
+            return row("waits", ["autofinish:armed"] + sweep_keys,
+                       why="autofinish is disarmed on this Mac (bin/autofinish arm)", wait_kind="disarmed")
+        if sweep_rule in ("B", "E"):
+            was = None if sweep_rule == "E" else mode_at_first_arm(repo, main) if first_arm() is not None \
+                else af_mode if af_mode == "small" else None
+            if sweep_rule == "E" or was not in ("small", "all"):
+                n, _ = launches()
+                if n < E_LAUNCHES:
+                    return row("waits", ["autofinish:first-armed"] + sweep_keys,
+                               why=f"rule {sweep_rule} waits for {E_LAUNCHES} launches ({n}/{E_LAUNCHES})", wait_kind="door")
+        wkind, wdetail = _week()   # the account pick only: a tight week lands (the owner, 2026-11-17)
+        if wkind == "none":
+            return row("waits", ["account:pool"] + sweep_keys, why=f"no account may run it ({wdetail})", wait_kind="no-account")
+        mauto = _merge_auto(repo, main)
+        if mauto:
+            sweep_keys = sweep_keys + [".claude/workflow.json:merge"]
+        road = "merge: auto" if mauto and host() != LAPTOP else sweep_rule
+        return row("lands", ["autofinish:armed"] + sweep_keys, road=road)
+
+    inner = _post_d_verdict(skip_sweep=False)
+    d_hold = unsettled_d if shown_mode in LAND_MODES else unanswered_d
+    if d_hold and not via_rule_d:
+        joined = "; ".join(d_hold)
+        return row("waits", ["keel:D-items"], why=f"open D-items ({joined})",
+                   open_items=open_str or joined, wait_kind="d-items", deployed=inner["deployed"],
+                   gate_wait_kind=inner["wait_kind"], gate_why=inner["why"])
+    inner["open_items"] = open_str
+    return inner
+
+
+def cmd_landing(args, as_json=False, session=None, state_file=None, exclude_label=None, mode_hint=None, fetch=False):
+    if len(args) > 1:
+        sys.exit("usage: autofinish landing [<worktree>] [--json]")
+    path = Path(args[0] if args else ".").expanduser()
+    top = git(path, "rev-parse", "--show-toplevel")
+    gitdir = git(path, "rev-parse", "--absolute-git-dir")
+    if not top or not gitdir:
+        sys.exit(f"autofinish: {args[0] if args else '.'} is not in a git checkout")
+    branch = git(path, "symbolic-ref", "--quiet", "--short", "HEAD") or ""
+    name, repo = resolve(top)
+    if not branch.startswith("claude/"):
+        sys.exit(f"autofinish landing: {name} is on {branch or 'a detached HEAD'} here, not a claude/* worktree")
+    main = branches.main_branch(repo)
+    res = land_verdict(repo, Path(top), branch, main, session=session, state_file=state_file,
+                       exclude_label=exclude_label, mode_hint=mode_hint, fetch=fetch)
+    if as_json:
+        print(json.dumps(res, ensure_ascii=False), flush=True)
+    else:
+        print(res["line"], flush=True)
     return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="autofinish", description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", nargs="?", choices=("arm", "disarm", "status", "override"))
-    ap.add_argument("args", nargs="*", help="override: [now | off] [<branch>]")
+    ap.add_argument("cmd", nargs="?", choices=("arm", "disarm", "status", "override", "landing"))
+    ap.add_argument("args", nargs="*", help="override: [now | off] [<branch>]; landing: [<worktree>]")
     ap.add_argument("--dry-run", nargs="?", const="", metavar="REPO",
                     help="one verdict per claude/* worktree (every workflow repo when no REPO)")
     ap.add_argument("--log", action="store_true", help="append the verdicts to the day's log")
     ap.add_argument("--sweep", action="store_true", help="launchd's tick: judge, log, and (armed) start")
     ap.add_argument("--worktree", metavar="PATH", help="judge one worktree, and (armed) start it")
     ap.add_argument("--after", type=float, default=0, metavar="S", help="with --worktree: wait first")
-    ap.add_argument("--session", metavar="ID", help="with --worktree: the caller's session, never busy for itself")
+    ap.add_argument("--session", metavar="ID", help="with --worktree or landing: the caller's session")
     ap.add_argument("--reply", metavar="FILE", help="with --worktree: the last reply's text, in place of the transcript")
     ap.add_argument("--by", default=os.environ.get("USER") or "?", help="arm: who armed it")
     ap.add_argument("--landings", action="store_true",
                     help="arm | disarm: the landing switch alone (task-shape S3), not the sweep's")
+    ap.add_argument("--json", action="store_true", help="landing: output structured JSON")
+    ap.add_argument("--fetch", action="store_true", help="landing: fetch origin/<main> before judging")
+    ap.add_argument("--state", metavar="FILE", help="landing: dispatch's run record for this session")
+    ap.add_argument("--exclude-label", metavar="LABEL", help="landing: running launchd label to ignore")
+    ap.add_argument("--mode-hint", metavar="MODE", help="landing: dispatch's fire-time mode hint")
     a = ap.parse_args(argv)
     if a.landings and a.cmd not in ("arm", "disarm"):
         ap.error("--landings goes with arm or disarm")
@@ -2481,6 +3854,9 @@ def main(argv=None):
         return 0
     if a.cmd == "override":
         return set_override(a.args, Path.cwd())
+    if a.cmd == "landing":
+        return cmd_landing(a.args, as_json=a.json, session=a.session, state_file=a.state,
+                           exclude_label=a.exclude_label, mode_hint=a.mode_hint, fetch=a.fetch)
     if a.sweep:
         return sweep()
     if a.worktree:
@@ -2488,7 +3864,7 @@ def main(argv=None):
             ap.error("--worktree takes --dry-run without a repo")
         return one(a.worktree, a.after, a.session, a.reply, dry=a.dry_run is not None, log=a.log)
     if a.dry_run is None:
-        ap.error("give --dry-run, --sweep, --worktree, or arm | disarm | status | override")
+        ap.error("give --dry-run, --sweep, --worktree, or arm | disarm | status | override | landing")
     targets = [resolve(a.dry_run)] if a.dry_run else known_repos()
     rows = []
     for name, repo in targets:

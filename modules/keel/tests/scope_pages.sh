@@ -1,0 +1,1115 @@
+#!/usr/bin/env bash
+# A confidential scope's Course pages in its spacesheep Team (docs/sheep-teams-2026-11-03.md S4; lib/scope_publish.py):
+# `keel sheep` deploys a doc of a scope whose registry block grants pages into that Team, checks the Team on the
+# server's answer and deletes a page that missed it; `keel line` owes and prints its links; a Save comes back through
+# `keel sheep pull --write`; every other fence stands. A stub CLI and a stub MCP server: nothing leaves the machine.
+#                                                          bash modules/keel/tests/scope_pages.sh
+set -u
+T=$(mktemp -d) || exit 1
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
+T=$(cd "$T" && pwd -P) || exit 1
+. "$(dirname "$0")/config.sh"; keel_config "$T/config"; keel_git_config "$T/git-config"
+# a Team page is open to every member: only the owner's address (a comment) and a listed viewer (a Save) answer there.
+# The address is built at run time, so no address stands in the text the publish gate reads
+OWNMAIL=$(printf '%s@%s' sam crew.example)
+B="$(cd "$(dirname "$0")/../bin" && pwd)"
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+unset CLAUDE_REPOS_JSON CLAUDE_HOOK_NO_SHEEP SPACESHEEP_KEY BASH_ENV
+export MEMO_STATE_DIR="$T/state" KEEL_WATCH_LAUNCH_DIR="$T/no-agents" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0
+export SPACESHEEP_CONFIG_DIR="$T/ss-config" ASK_CACHE_DIR="$T/askc"
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost" no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
+fails=0
+check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
+has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
+lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+
+# The projects root (common.PROJECTS, read at load) and the registry: `crew` in a confidential scope whose block grants
+# pages into team t-crew; `hush` confidential with no block; `quiet` with a session-only block; `archive` (a guarded
+# name) and `transcripts` inside the granting scope; `layer` (the knowledge layer) in it too; `open` in an open scope.
+P="$T/projects"; mkdir -p "$P" "$(cfg_own wharf)"
+printf '%s\n' "$P" > "$(cfg_own regatta/projects)"
+mkdir -p "$(cfg_own keel)"; printf 'Sam\n' > "$(cfg_own keel/owner-viewers)"; printf '%s\n' "$OWNMAIL" > "$(cfg_own keel/owner-email)"
+REG="$(cfg_own wharf/repos.json)"
+cat > "$REG" <<'EOF'
+{"repos": {"crew": {}, "hush": {}, "quiet": {}, "archive": {}, "transcripts": {}, "layer": {}, "open": {}},
+ "scopes": {
+  "sec": {"file": "s.code-workspace", "repos": ["crew", "archive", "transcripts", "layer"], "confidential": true,
+          "sheep": {"publish": "pages", "team": "t-crew"}},
+  "mum": {"file": "m.code-workspace", "repos": ["hush"], "confidential": true},
+  "low": {"file": "q.code-workspace", "repos": ["quiet"], "confidential": true, "sheep": {"publish": "status", "team": "t-crew"}},
+  "lab": {"file": "l.code-workspace", "repos": ["open"]}}}
+EOF
+cp "$REG" "$T/reg.good"
+# GitHub stands in as one bare repo per name, reached through insteadOf
+mkrepo() {   # mkrepo <name> <doc rel>: a checkout on claude/x with one doc of two D-items, pushed
+  local n="$1" rel="$2"
+  git init -q --bare "$T/gh/$n.git"
+  git config --file "$T/git-config/config" "url.$T/gh/$n.git.insteadOf" "https://github.com/owner/$n.git"
+  git init -q -b main "$P/$n"; git -C "$P/$n" remote add origin "https://github.com/owner/$n.git"
+  git -C "$P/$n" commit -q --allow-empty -m root; git -C "$P/$n" push -q origin main 2>/dev/null
+  git -C "$P/$n" checkout -q -b claude/x; mkdir -p "$P/$n/$(dirname "$rel")"
+  cat > "$P/$n/$rel" <<'DOC'
+# Ship the crew page
+
+Context.
+
+- **D1 — Ship it?** Body.
+  A — now
+  B — later
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D2 — Which way?** Two ways.
+  A — one
+  B — two
+  ➤ Recommended: B
+  ➤ Answer:
+
+---
+
+## Open feedback
+DOC
+  git -C "$P/$n" add -A; git -C "$P/$n" commit -qm doc; git -C "$P/$n" push -q -u origin claude/x 2>/dev/null
+}
+for n in crew hush quiet archive transcripts open; do mkrepo "$n" docs/d.md; done
+mkrepo layer rules/r.md
+mkdir -p "$P/layer/docs"; cp "$P/layer/rules/r.md" "$P/layer/docs/l.md"; git -C "$P/layer" add -A; git -C "$P/layer" commit -qm l
+git -C "$P/layer" push -q origin claude/x 2>/dev/null
+CD="$P/crew/docs/d.md"
+
+# The stub CLI: `--version` from $S/version; deploy answers in the shape spacesheep 1.38.0 gave on 2026-11-24 (a page
+# made with --team into a team of one member, read live and deleted), bent per $S/mode
+S="$T/sheep"; mkdir -p "$S/bin" "$S/state"; printf '1.38.0\n' > "$S/version"; printf 'ok\n' > "$S/mode"
+cat > "$S/bin/spacesheep" <<'EOF'
+#!/usr/bin/env bash
+echo "$* key=${SPACESHEEP_KEY:-none}" >> "$SHEEP_T/cli.log"
+case "$1" in
+  --version) cat "$SHEEP_T/version" ;;
+  deploy) n=$(grep -c '^deploy' "$SHEEP_T/cli.log"); cp "$2/index.html" "$SHEEP_T/page.html"
+          m=$(printf '%s\n' "$@" | grep -A1 '^-m$' | tail -1); echo "$m" > "$SHEEP_T/version-name"
+          team=$(printf '%s\n' "$@" | grep -A1 '^--team$' | tail -1)
+          space=$(printf '%s\n' "$@" | grep -A1 '^--space$' | tail -1)
+          python3 - "$(cat "$SHEEP_T/mode")" "$team" "$space" "$n" "$SHEEP_T" <<'PY'
+import json, os, sys
+mode, team, space, n, T = sys.argv[1:6]
+upd = bool(space)
+uuid = space or "sp-t%s" % n
+stored = open("%s/team-%s" % (T, space)).read().strip() if upd and os.path.exists("%s/team-%s" % (T, space)) else ""
+r = {"uuid": uuid, "url": "https://spacesheep.dev/@sam/%s" % uuid, "sha": "x%s" % n, "is_update": upd,
+     "visibility": "private", "public": False, "open": False, "signedin": False, "listed": False,
+     "access": {"visibility": "private", "public": False, "open": False, "signedin": False, "listed": False},
+     "space": {"id": uuid, "owner": {"name": "sam"}}}
+if upd:
+    # the server never moves a live page: an update answers the team the page was made in (none: team_unchanged)
+    if stored and mode != "moved":
+        r["team"] = {"id": "a81e-team" if stored == "t-crew" else "b92f-other", "name": "crew", "slug": stored, "access": "view"}
+        r["space"]["team"] = {"id": r["team"]["id"], "name": "crew"}
+        r["lives_in"] = "crew: its 2 members can view it."
+    elif team:
+        r["team_unchanged"] = True
+    if team:
+        r["team_from"] = "--team"
+elif team:
+    t = {"id": "a81e-team", "name": "crew", "slug": team, "access": "view"}
+    if mode == "wrong":
+        t = {"id": "b92f-other", "name": "other", "slug": "t-other", "access": "view"}
+    r["team"] = t
+    r["space"]["team"] = {"id": t["id"], "name": t["name"]}
+    r["lives_in"] = "crew: its 2 members can view it."
+    if mode == "domain":
+        r["lives_in"] = "crew: its 2 members and anyone at crew.example can view it."
+    if mode == "nolives":
+        del r["lives_in"]; del r["team"]; r["space"].pop("team")
+    if mode == "public":
+        r["public"] = r["access"]["public"] = True
+    r["team_from"] = "--team"
+    if "team" in r:
+        open("%s/team-%s" % (T, uuid), "w").write(r["team"]["slug"])
+print(json.dumps(r))
+PY
+          ;;
+  versions) printf '{"versions":[{"version_name":"%s","created_at":"2026-11-24T10:00:00Z"}]}\n' "$(cat "$SHEEP_T/version-name")" ;;
+  read) cat "$SHEEP_T/page.html" ;;
+esac
+EOF
+chmod +x "$S/bin/spacesheep"
+cat > "$S/mcp.py" <<'EOF'
+import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+T = os.environ["SHEEP_T"]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(401); self.end_headers(); self.wfile.write(b'{"error": "unauthorized"}')
+    def do_POST(self):
+        if self.path.startswith("/api/"):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(404); self.end_headers(); self.wfile.write(b'{"error": "not found"}'); return
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open(T + "/mcp.log", "a") as f:
+            f.write(json.dumps(msg) + "\n")
+        if "id" not in msg:
+            self.send_response(202); self.end_headers(); return
+        if msg["method"] == "initialize":
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Mcp-Session-Id", "s-1"); self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}).encode()); return
+        name = msg["params"]["name"]
+        text = '{"ok": true}'
+        if name == "list_comments":
+            text = open(T + "/comments.json").read() if os.path.exists(T + "/comments.json") else '{"comments": []}'
+        err = False
+        if name == "delete_space":
+            u = msg["params"]["arguments"]["uuid"]
+            if os.path.exists(T + "/delete-refuse"):
+                text, err = '{"code": "forbidden", "message": "Only the owner can delete this space."}', True
+            else:
+                open(T + "/deleted", "a").write(u + "\n"); text = "Deleted space %s" % u
+        if name == "get_space":
+            u = msg["params"]["arguments"]["uuid"]
+            gone = os.path.exists(T + "/deleted") and u in open(T + "/deleted").read().split()
+            text, err = ('{"code": "not_found", "message": "Space not found."}', True) if gone else (json.dumps({"id": u}), False)
+        if name == "live_events":
+            after = msg["params"]["arguments"].get("after", 0)
+            evs = json.load(open(T + "/events.json")) if os.path.exists(T + "/events.json") else []
+            out = [e for e in evs if e["seq"] > after]
+            text = json.dumps({"events": out, "next_after": max([after] + [e["seq"] for e in out]), "tabs_open": 1})
+        if name == "live_events":   # a room that will not read, or a page the server no longer has
+            u = msg["params"]["arguments"].get("uuid")
+            if os.path.exists(T + "/deleted") and u in open(T + "/deleted").read().split():
+                text, err = '{"code": "not_found", "message": "Space not found."}', True
+            elif os.path.exists(T + "/room-refuse"):
+                text, err = '{"code": "unavailable", "message": "room down"}', True
+        res = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": text}], "isError": err}}
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        self.wfile.write(("event: message\ndata: %s\n\n" % json.dumps(res)).encode())
+s = HTTPServer(("127.0.0.1", 0), H)
+open(T + "/port", "w").write(str(s.server_address[1]))
+s.serve_forever()
+EOF
+SHEEP_T="$S" python3 "$S/mcp.py" & MCP_PID=$!; disown $MCP_PID
+trap 'kill $MCP_PID 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do [ -s "$S/port" ] && break; sleep 0.1; done
+senv() { (export SHEEP_T="$S" MEMO_SHEEP_BIN="$S/bin/spacesheep" MEMO_SHEEP_STATE="$S/state" SPACESHEEP_KEY=ss_test \
+          MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$S/port")/mcp" MEMO_SHEEP_APP="http://127.0.0.1:$(cat "$S/port")" \
+          REGATTA_SHEEP_DIR="$S/budget"; unset REGATTA_SHEEP_PLAN; "$@"); }
+srun() { senv "$B/keel" "$@"; }
+pin() {   # pin <repo> <field>: the field of that repo's docs/d.md pin, as JSON
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); p = [v for k, v in d.items() if k.startswith(sys.argv[2] + "@") and k.endswith(":docs/d.md")]; print(json.dumps(p[0].get(sys.argv[3]) if p else "no pin"))' "$S/state/sheep.json" "$1" "$2"
+}
+deploys() { cat "$S/cli.log" 2>/dev/null | grep -c '^deploy'; }
+deletes() { cat "$S/mcp.log" 2>/dev/null | grep -c '"delete_space"'; }
+kpy() { senv python3 -c "$1" "$B/keel" "${@:2}"; }   # a keel function, in the stub's environment
+# the owner's address, and a comment stamped now: a thread older than git's own change of its D-item is one the pull keeps open
+ownmail() { python3 -c 'import sys, datetime as d; p = sys.argv[1]; now = d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"); t = open(p).read(); open(p, "w").write(t.replace("OWNMAIL", sys.argv[2]).replace("NOWSTAMP", now))' "$1" "$OWNMAIL"; }
+
+echo "scope pages — a confidential scope's Course pages in its Team"
+srun sheep "$CD" > "$T/a1.out" 2>&1; rc=$?
+check "$rc" "0" "a doc of a scope whose block grants pages deploys"
+has "$S/cli.log" "--team t-crew" "…into the scope's Team, by --team"
+check "$(grep '^--version' "$S/cli.log" | wc -l | tr -d ' ')" "1" "…after the CLI's version is read (the Team floor)"
+check "$(pin crew space) $(pin crew team) $(pin crew team_id) $(pin crew account) $(pin crew team_space)" '"sp-t1" "t-crew" "a81e-team" "sam" "sp-t1"' "the pin carries the page, its Team (the registry's name and the server's id), the owner, and the page the Team was checked on"
+check "$(deletes)" "0" "…and nothing is deleted"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(bool(m.never_mirrored("crew", "docs/d.md")))' "$B/keel")" "True" "never_mirrored itself still fences the scope's repo (its other callers keep holding it)"
+
+# `keel line`: course with a mirror, github, space — the page owed like an unfenced repo's
+mkdir -p "$SPACESHEEP_CONFIG_DIR"; printf '{"pid": %s, "port": 4999, "site": "https://spacesheep.dev"}\n' "$MCP_PID" > "$SPACESHEEP_CONFIG_DIR/mirror.json"
+srun line "$CD" > "$T/l1.out" 2> "$T/l1.err"
+check "$(cat "$T/l1.out")" "[course](http://localhost:4999/@sam/sp-t1) | [github](https://github.com/owner/crew/blob/claude/x/docs/d.md) | [space](https://spacesheep.dev/@sam/sp-t1) — [d.md]($(cd "$P/crew/docs" && pwd -P)/d.md#L1)" "line: course at the mirror, github, space on the internet"
+lacks "$T/l1.err" "never mirrored" "…and owes no fence"
+rm -f "$SPACESHEEP_CONFIG_DIR/mirror.json"
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print(o["space"], o["course"])' "$CD")" "None None" "line's plan owes the page and the form, as for an unfenced repo"
+
+# a second commit updates the pinned page: --space, the server keeps its Team, the pin stays
+printf '\nMore.\n' >> "$CD"; git -C "$P/crew" commit -qam more
+n0=$(deploys)
+srun sheep "$CD" > "$T/a2.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "0 1" "an update of the Team's page deploys"
+check "$(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- '--space sp-t1')" "1" "…over the pinned page"
+check "$(pin crew team)" '"t-crew"' "…and the pin keeps its Team"
+
+# A Save on the page comes back through `keel sheep pull --write`, as on an unfenced repo's page
+cat > "$S/events.json" <<'EOF'
+[{"seq": 1, "at": "2026-11-24T10:00:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D2": "A - one"}, "comments": [], "feedback": ""}}]
+EOF
+srun sheep pull "$CD" --write > "$T/p1.out" 2>&1; rc=$?
+check "$rc" "0" "sheep pull --write takes the Team page's Save"
+check "$(grep -A6 'D2 — Which way' "$CD" | grep -A1 '➤ Answer:' | tail -1)" "  A - one" "…into the doc's answer"
+git -C "$P/crew" commit -qam "answers from the page"
+# the lookout's road: the same Save, plumbed into the branch with no session, pushed to GitHub
+cat > "$S/events.json" <<'EOF'
+[{"seq": 1, "at": "2026-11-24T10:00:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D2": "A - one"}, "comments": [], "feedback": ""}},
+ {"seq": 2, "at": "2026-11-24T10:05:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D1": "B - later"}, "comments": [], "feedback": ""}}]
+EOF
+git -C "$P/crew" push -q origin claude/x 2>/dev/null
+KEY=$(python3 -c 'import json, sys; print([k for k in json.load(open(sys.argv[1])) if k.startswith("crew@")][0])' "$S/state/sheep.json")
+srun sheep pull "$KEY" --write --plumb > "$T/p2.out" 2>&1; rc=$?
+check "$rc" "0" "sheep pull --write --plumb takes a later Save (the verb; the lookout does not pull a confidential key yet)"
+check "$(git -C "$P/crew" show "refs/remotes/origin/claude/x:docs/d.md" | grep -A6 'D1 — Ship it' | grep -A1 '➤ Answer:' | tail -1)" "  B - later" "…committed to the branch and pushed"
+rm -f "$S/events.json"
+git -C "$P/crew" merge -q --ff-only origin/claude/x 2>/dev/null || git -C "$P/crew" reset -q --hard origin/claude/x
+
+# The pin names the checkout its Team page was made in; another checkout of the same folder name shares the key when
+# branch and doc path match too, and never deploys to, pulls from or lets go that page (the S4 fix round's review)
+CK=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$P/crew/.git")
+check "$(pin crew checkout)" "\"$CK\"" "the pin carries the checkout its Team page was made in"
+cp "$S/state/sheep.json" "$T/sheep.keep"
+# a routing from another checkout of the same folder name never names this checkout's Team page
+mkdir -p "$T/elsewhere/crew"; git -C "$T/elsewhere/crew" init -q; git -C "$T/elsewhere/crew" commit -q --allow-empty -m init
+SPT=$(pin crew space | tr -d '"')
+check "$(kpy 'import sys; from pathlib import Path; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); k = "crew@claude/q:docs/d.md"; r = m.routing_page("crew", "docs/d.md", k, "no line", top=Path(sys.argv[2]))[0]
+try:
+    m.routing_page("crew", "docs/d.md", k, "Routed: 2026-11-24T10:00:00Z · page " + sys.argv[4] + " · claude/q", top=Path(sys.argv[2])); s = "passed"
+except m.Stop as e:
+    s = "refused" if "another checkout" in str(e) else str(e)
+print(r, s, m.routing_page("crew", "docs/d.md", k, "no line", top=Path(sys.argv[3]))[0])' "$T/elsewhere/crew" "$P/crew" "$SPT")" "None refused $SPT" "a routing from another checkout of the same folder name never takes this checkout's Team page by pin, refuses one its Routed line names (the gate never reads it as no page); this checkout's still does"
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.line_first("k", {"space": "sp-z", "old_space": "sp-z0", "let_go": ["sp-x", "sp-z0"]}, "sp-x", write=False)["space"], "checkout" in m.TEAM_DROP, "let_go" in m.ADOPT_ALWAYS)')" "sp-z False True" "a page once let go is never taken back by a Routed line, and a let-go keeps the checkout"
+check "$(kpy 'import json, sys; from pathlib import Path; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); k = "crew@claude/lg:docs/d.md"; m.update_pin(k, lambda p: {"old_space": "sp-R", "let_go": ["sp-R"], "checkout": sys.argv[2]}); print(m.doc_page(k, "Routed: 2026-11-24T10:00:00Z · page sp-R · claude/lg", write=False, top=Path(sys.argv[3]), rel="docs/d.md").get("space")); m.update_pin(k, lambda p: {})' "$CK" "$P/crew")" "None" "a Routed: page the pin let go is never read or written as the doc's page again"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].update(checkout="/elsewhere/crew/.git") for k in d if k.startswith("crew@") and k.endswith(":docs/d.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+echo "another checkout's turn" >> "$CD"; git -C "$P/crew" commit -qam "a change for a shared key"
+n0=$(deploys)
+srun sheep "$CD" > "$T/fc1.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "a Team pin made in another checkout is never deployed to from here"
+has "$T/fc1.out" "another checkout of the same folder name" "…saying why"
+lacks "$T/fc1.out" "/elsewhere" "…without naming the other checkout"
+srun sheep pull "$CD" --write > "$T/fc2.out" 2>&1; rc=$?
+check "$rc $(grep -c 'another checkout' "$T/fc2.out")" "1 1" "…and nothing is pulled from it"
+for v in threads check; do
+  srun sheep $v "$CD" > "$T/fc-$v.out" 2>&1; rc=$?
+  check "$rc $(grep -c 'another checkout' "$T/fc-$v.out")" "1 1" "…nor read by sheep $v"
+done
+n1=$(grep -c add_comment "$S/mcp.log" 2>/dev/null)
+srun sheep reply "$CD" c-1 "from the other checkout" > "$T/fc-reply.out" 2>&1; rc=$?
+check "$rc $(grep -c 'another checkout' "$T/fc-reply.out") $(( $(grep -c add_comment "$S/mcp.log" 2>/dev/null) - n1 ))" "1 1 0" "…nor replied on"
+check "$(senv python3 -c 'import subprocess, sys; r = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=60); print(r.returncode, "another checkout" in r.stdout + r.stderr)' "$B/keel" sheep wait "$CD")" "1 True" "…nor listened on by sheep wait"
+# a let-go leaves the pin with the checkout and the drained Saves, no team: still that checkout's
+cp "$S/state/sheep.json" "$T/sheep.keep2"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].pop("team", None) for k in d if k.startswith("crew@") and k.endswith(":docs/d.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+srun sheep pull "$CD" --write > "$T/fc4.out" 2>&1; rc=$?
+check "$rc $(grep -c 'another checkout' "$T/fc4.out")" "1 1" "…and a pin whose page was let go (no team, its checkout kept) is still another checkout's"
+cp "$T/sheep.keep2" "$S/state/sheep.json"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].pop("checkout", None) for k in d if k.startswith("crew@") and k.endswith(":docs/d.md")]; [d[k].update(repo_path="/elsewhere/crew") for k in d if k.startswith("crew@") and k.endswith(":docs/d.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+srun sheep "$CD" > "$T/fc3.out" 2>&1; rc=$?
+check "$rc $(grep -c 'another checkout' "$T/fc3.out")" "1 1" "…and a Team pin with no checkout it can name counts as another's"
+cp "$T/sheep.keep" "$S/state/sheep.json"
+git -C "$P/crew" reset -q --hard HEAD^
+# a Routed: line naming another checkout's Team page stops before line_first moves this checkout's pin (round 3)
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d["crew@claude/other:docs/e.md"] = {"space": "sp-foreign", "url": "https://spacesheep.dev/@sam/sp-foreign", "team": "t-crew", "team_space": "sp-foreign", "checkout": "/elsewhere/crew/.git"}; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().split("\n"); t[1:1] = ["", "Routed: 2026-11-24T10:00:00Z · page sp-foreign · claude/x"]; open(p, "w").write("\n".join(t))' "$CD"
+git -C "$P/crew" commit -qam "routed to another checkout's page"
+n0=$(deploys)
+srun sheep "$CD" > "$T/fc5.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(grep -c 'another checkout' "$T/fc5.out")" "1 0 1" "a Routed: line naming another checkout's Team page: refused, nothing deployed"
+check "$(pin crew space) $(pin crew gave_up_space)" "\"$SPT\" null" "…and this checkout's pin keeps its own page, never pointed at the other's"
+check "$(kpy 'import json, sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); b = "docs/d.md\n"; rc, out = m.routed_line_cmd(sys.argv[2], "HEAD", "claude/x", b, drop=True); print(rc, [("Routed:" in d["text"]) for d in out["docs"]])' "$P/crew")" "0 [False]" "…and --unroute still takes that Routed: line out"
+cp "$T/sheep.keep" "$S/state/sheep.json"
+git -C "$P/crew" reset -q --hard HEAD^
+
+# prune keeps a pin that holds a page left outside its Team, or a pending update miss, whatever its branch and age
+python3 - "$S/state/sheep.json" "$P/crew" <<'PY2'
+import json, sys
+f, top = sys.argv[1], sys.argv[2]
+d = json.load(open(f))
+old = {"branch": "claude/gone", "deployed": "2026-01-01T00:00:00", "repo_path": top, "space": "sp-old", "url": "u"}
+d["crew@claude/gone:docs/old.md"] = dict(old, team_strays=[{"space": "sp-left", "url": "https://spacesheep.dev/@sam/sp-left"}])
+d["crew@claude/gone:docs/oldm.md"] = dict(old, team_miss={"space": "sp-miss", "url": "https://spacesheep.dev/@sam/sp-miss"})
+d["crew@claude/gone:docs/old2.md"] = old
+json.dump(d, open(f, "w"))
+PY2
+srun sheep prune --dry-run > "$T/pr.out" 2>&1
+has "$T/pr.out" "crew@claude/gone:docs/old2.md" "prune drops a gone branch's old pin"
+lacks "$T/pr.out" "crew@claude/gone:docs/old.md:" "…but keeps one holding a stray outside its Team"
+lacks "$T/pr.out" "crew@claude/gone:docs/oldm.md:" "…and keeps one holding a pending update miss"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d.pop(k) for k in list(d) if k.startswith("crew@claude/gone:")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+
+# The Team checked on the server's answer: a new page that misses is deleted at once and nothing is pinned
+miss() {   # miss <mode> <label> <stderr words>
+  printf '%s\n' "$1" > "$S/mode"; rm -f "$S/state/team-holds.json"
+  python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d.pop(k) for k in list(d) if k.startswith("crew@")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+  local n0 d0; n0=$(deploys); d0=$(deletes)
+  srun sheep "$CD" > "$T/m-$1.out" 2>&1; local rc=$?
+  check "$rc $(( $(deploys) - n0 )) $(( $(deletes) - d0 ))" "1 1 1" "$2: refused after one deploy, the new page deleted"
+  has "$T/m-$1.out" "$3" "…saying why"
+  has "$T/m-$1.out" "the page was deleted at once" "…and that the page is gone"
+  check "$(pin crew space) $(pin crew team_strays)" "null null" "…no page is pinned, and no stray is left (the field goes with it)"
+}
+miss wrong "a page the server put in another team" "the page went to team t-other, not t-crew"
+check "$(grep '"delete_space"' "$S/mcp.log" | tail -1 | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["params"]["arguments"]["uuid"])')" "sp-t$(deploys)" "…by the uuid the deploy just made"
+miss nolives "a server that dropped --team (no lives_in)" "the server did not say the page lives in team t-crew"
+miss domain "a Team whose audience reaches a domain" "the team's audience reaches a domain"
+# …and the miss holds the Team: the next deploy publishes nothing, and line owes no page meanwhile (round 4)
+n0=$(deploys); d0=$(deletes)
+srun sheep "$CD" > "$T/hold.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(( $(deletes) - d0 ))" "1 0 0" "a missed Team is held: the next deploy publishes nothing beyond it"
+has "$T/hold.out" "team t-crew is held on this Mac" "…saying so, and how it lifts"
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print("is held" in (o["space"] or ""))' "$CD")" "True" "…and line owes no page while it holds"
+miss public "a page open beyond the Team" "the page is open beyond the team (public)"
+: > "$S/delete-refuse"; rm -f "$S/state/team-holds.json"
+miss_n=$(deploys)
+srun sheep "$CD" > "$T/st.out" 2>&1; rc=$?
+check "$rc $(pin crew team_strays | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" "1 1" "a delete the server refuses: refused, the page kept on the pin as a stray"
+check "$(head -c 60 "$T/st.out" | grep -c "spacesheep: https://spacesheep.dev/@sam/sp-t$((miss_n + 1))")" "1" "…its address first, inside the checkpoint's 120 characters"
+printf 'ok\n' > "$S/mode"
+n0=$(deploys)
+srun sheep "$CD" > "$T/st2.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "…the next deploy makes no new page while the stray is still up"
+rm -f "$S/delete-refuse" "$S/state/team-holds.json"
+srun sheep "$CD" > "$T/st3.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(pin crew team_strays)" "0 1 null" "…and once the stray is deleted, deploys again"
+check "$(grep -c "sp-t$((miss_n + 1))" "$S/deleted")" "1" "…the stray deleted by its uuid, read back gone"
+
+# A Routed: line naming a page outside the Team: the pin's Team is bound to the page it was checked on
+python3 - "$CD" <<'PY'
+import sys
+t = open(sys.argv[1]).read().split("\n"); t.insert(1, ""); t.insert(2, "Routed: 2026-11-24T10:00:00Z · page sp-outside · claude/x")
+open(sys.argv[1], "w").write("\n".join(t))
+PY
+git -C "$P/crew" commit -qam routed
+n0=$(deploys)
+srun sheep "$CD" > "$T/rt0.out" 2>&1; rc=$?
+check "$rc $(grep -c -- '--space sp-outside' "$S/cli.log") $(( $(deploys) - n0 ))" "1 0 0" "a Routed: line's page no pin here ever deployed (another host's): never deployed to, and no second page made"
+has "$T/rt0.out" "only a deploy on that host updates it" "…said"
+# a page a pin on this Mac deployed itself, outside the Team: let go, and the doc goes to a page of the Team
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d["crew@claude/s:docs/d.md"] = {"space": "sp-outside", "url": "https://spacesheep.dev/@sam/sp-outside", "branch": "claude/s"}; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+srun sheep "$CD" > "$T/rt.out" 2>&1; rc=$?
+check "$rc $(grep -c -- '--space sp-outside' "$S/cli.log")" "0 0" "a Routed: line's page outside the Team: never deployed to"
+has "$T/rt.out" "sp-outside was not checked into team t-crew" "…said, and the doc goes to a page of the Team"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d.pop("crew@claude/s:docs/d.md", None); json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+python3 -c 'import sys; p = sys.argv[1]; t = [l for l in open(p).read().split("\n") if not l.startswith("Routed:")]; open(p, "w").write("\n".join(t))' "$CD"
+git -C "$P/crew" commit -qam unrouted
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].update(space="sp-other", url="https://spacesheep.dev/@sam/sp-other", team="t-crew") for k in d if k.startswith("crew@")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+srun sheep "$CD" > "$T/rt2.out" 2>&1; rc=$?
+check "$rc $(grep -c -- '--space sp-other' "$S/cli.log")" "0 0" "a pin whose page was swapped under a kept Team (M19's carry, an adoption): never deployed to"
+
+# A pinned page the server reports outside the Team: Saves drained first, then recorded as a stray and deleted (D1-A)
+srun sheep "$CD" > /dev/null 2>&1
+printf 'moved\n' > "$S/mode"; printf '\nMoved.\n' >> "$CD"; git -C "$P/crew" commit -qam moved
+cat > "$S/events.json" <<'EOF2'
+[{"seq": 9, "at": "2026-11-24T11:00:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D1": "A - now"}, "comments": [], "feedback": ""}}]
+EOF2
+d0=$(deletes); s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"')
+srun sheep "$CD" > "$T/mv.out" 2>&1; rc=$?
+check "$rc $(( $(deletes) - d0 )) $(grep -c "^${s0_raw}\$" "$S/deleted" 2>/dev/null || echo 0)" "1 1 1" "an update the server says is outside the Team: refused, the pinned page deleted at once"
+has "$T/mv.out" "the pin lets the page go" "…saying the pin lets it go"
+has "$T/mv.out" "the page was deleted at once" "…and that it was deleted"
+check "$(pin crew space) $(pin crew old_space) $(pin crew team_strays) $(pin crew team_miss)" "null $s0 null null" "…the pin drops the page, remembers old_space and leaves no stray or pending miss"
+check "$(pin crew saves | python3 -c 'import json, sys; print([s["data"]["items"] for s in json.load(sys.stdin)])')" "[{'D1': 'A - now'}]" "…after draining the Save typed on it into the pin before deleting"
+check "$(python3 -c 'import json, sys; print(sorted(json.load(open(sys.argv[1]))))' "$S/state/team-holds.json" 2>/dev/null)" "['t-crew']" "…and the Team is held, so its other pinned docs publish nothing more outside it"
+rm -f "$S/events.json"
+# the drained Save is pulled with the page gone and the Team held, not stuck until the hold ends (the landing review)
+srun sheep pull "$CD" --write > "$T/mvp.out" 2>&1; rc=$?
+check "$rc $(grep -A8 'D1 — Ship it' "$CD" | grep -A1 '➤ Answer:' | tail -1 | tr -d ' ') $(pin crew saves)" "0 A-now []" "…and sheep pull --write takes that Save in with the page deleted and the Team held"
+git -C "$P/crew" checkout -q -- docs/d.md
+printf 'ok\n' > "$S/mode"; rm -f "$S/state/team-holds.json"
+srun sheep "$CD" > "$T/mv2.out" 2>&1
+check "$(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- '--space')" "0" "…and the next deploy makes a new page in the Team"
+
+# Update miss when delete_space fails: Saves drained, page recorded in team_strays, no new page until gone
+: > "$S/delete-refuse"; printf 'moved\n' > "$S/mode"
+s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"')
+cat > "$S/events.json" <<'EOF3'
+[{"seq": 10, "at": "2026-11-24T11:05:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D1": "B - later"}, "comments": [], "feedback": ""}}]
+EOF3
+printf '\nMoved refuse.\n' >> "$CD"; git -C "$P/crew" commit -qam moved-refuse
+srun sheep "$CD" > "$T/mvd.out" 2>&1; rc=$?
+check "$rc $(pin crew space) $(pin crew old_space) $(pin crew team_miss) $(pin crew team_strays | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" "1 null $s0 null 1" "update miss with refused delete: let go and kept on pin as a stray"
+check "$(tail -1 "$T/mvd.out" | head -c 60 | grep -c "spacesheep: https://spacesheep.dev/@sam/${s0_raw}")" "1" "…its address first, inside checkpoint's 120 characters"
+has "$T/mvd.out" "deleting failed" "…saying deleting failed"
+check "$(pin crew saves | python3 -c 'import json, sys; print([s["data"]["items"] for s in json.load(sys.stdin)])')" "[{'D1': 'B - later'}]" "…after draining the Save before the delete attempt"
+rm -f "$S/events.json"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].pop("saves", None) for k in d if k.startswith("crew@")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+printf 'ok\n' > "$S/mode"; rm -f "$S/state/team-holds.json"
+n0=$(deploys)
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print("still up" in (o["space"] or ""))' "$CD")" "True" "…and line owes no page while the update-miss stray is up"
+srun sheep "$CD" > "$T/mvd2.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "…no new page while delete still refuses"
+rm -f "$S/delete-refuse"
+srun sheep "$CD" > "$T/mvd3.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(pin crew team_strays) $(grep -c "^${s0_raw}\$" "$S/deleted")" "0 1 null 1" "…once delete succeeds, the stray is gone and a new Team page deploys"
+
+# The update miss once more, with a room that will not read: the page is unbound before the drain, kept until it
+# drains, and then deleted before a new Team page deploys
+srun sheep "$CD" > /dev/null 2>&1
+printf 'moved\n' > "$S/mode"; : > "$S/room-refuse"; s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"'); w0=$(grep -c -- "--space $s0_raw" "$S/cli.log"); d0=$(deletes)
+printf '\nMoved twice.\n' >> "$CD"; git -C "$P/crew" commit -qam moved2
+srun sheep "$CD" > "$T/mr.out" 2>&1; rc=$?
+printf '\nAnd again.\n' >> "$CD"; git -C "$P/crew" commit -qam moved3
+srun sheep "$CD" > "$T/mr2.out" 2>&1; rc2=$?
+check "$rc $rc2 $(( $(grep -c -- "--space $s0_raw" "$S/cli.log") - w0 )) $(( $(deletes) - d0 ))" "1 1 1 0" "an update miss whose room will not read: written once, never deleted while unread"
+has "$T/mr2.out" "its Saves did not read" "…the next deploy stops before any write, saying why"
+rm -f "$S/room-refuse" "$S/state/team-holds.json"; printf 'ok\n' > "$S/mode"
+srun sheep "$CD" > "$T/mr3.out" 2>&1
+check "$? $(pin crew old_space) $(pin crew team_miss) $(pin crew team_strays) $(grep -c "^${s0_raw}\$" "$S/deleted")" "0 $s0 null null 1" "…once the room reads, the page is let go, deleted at once and replaced by a new Team page"
+
+# Update miss with an untaken owner comment answer: page kept until sheep pull --write takes it in, then deleted
+printf 'moved\n' > "$S/mode"; s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"'); d0=$(deletes)
+cat > "$S/comments.json" <<'EOF4'
+{"comments": [{"id": "c-miss1", "parent_id": null, "body": "B", "anchor_id": "D1", "created_at": "NOWSTAMP", "via": null, "author_email": "OWNMAIL"}]}
+EOF4
+ownmail "$S/comments.json"
+printf '\nMoved comment.\n' >> "$CD"; git -C "$P/crew" commit -qam moved-comment
+srun sheep "$CD" > "$T/mc1.out" 2>&1; rc=$?
+check "$rc $(( $(deletes) - d0 )) $(pin crew space)" "1 0 $s0" "update miss with untaken comment answer: kept, not deleted"
+has "$T/mc1.out" "not taken in yet" "…telling the caller to pull first"
+rm -f "$S/state/team-holds.json"
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print("still up" in (o["space"] or ""))' "$CD")" "True" "…and line owes no page while the pending update miss holds"
+srun sheep pull "$CD" --write > "$T/mc-pull.out" 2>&1; rc=$?
+check "$rc $(grep -A8 'D1 — Ship it' "$CD" | grep -A1 '➤ Answer:' | tail -1 | tr -d ' ')" "0 B" "…sheep pull --write takes the comment answer in from the kept page"
+git -C "$P/crew" commit -qam "take comment from missed page"
+printf 'ok\n' > "$S/mode"
+srun sheep "$CD" > "$T/mc2.out" 2>&1; rc=$?
+check "$rc $(pin crew old_space) $(pin crew team_miss) $(pin crew team_strays) $(grep -c "^${s0_raw}\$" "$S/deleted")" "0 $s0 null null 1" "…next sheep lets the page go, deletes it and makes a new Team page"
+rm -f "$S/comments.json"
+git -C "$P/crew" reset -q --hard HEAD^
+
+# A page spacesheep no longer has (deleted by hand before the block): let go as M19 lets a lost page go, not a stop
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].update(space="sp-pre", url="https://spacesheep.dev/@sam/sp-pre", team_space="x") for k in d if k.startswith("crew@")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+echo sp-pre >> "$S/deleted"; printf '\nGone.\n' >> "$CD"; git -C "$P/crew" commit -qam gone
+n0=$(deploys)
+srun sheep "$CD" > "$T/gn.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- '--space')" "0 1 0" "a deleted old page: let go, and the doc deploys to a new Team page"
+
+# A routed run whose Routed: line names the session's own Team page: the same page, never a second one
+SP=$(pin crew space | tr -d '"')
+git -C "$P/crew" checkout -q -b claude/run
+python3 - "$CD" "$SP" <<'PY'
+import sys
+t = open(sys.argv[1]).read().split("\n"); t.insert(1, ""); t.insert(2, "Routed: 2026-11-24T12:00:00Z · page %s · claude/run" % sys.argv[2])
+open(sys.argv[1], "w").write("\n".join(t))
+PY
+git -C "$P/crew" commit -qam "routed to the run"
+n0=$(deploys)
+srun sheep "$CD" > "$T/rr.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 )) $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- "--space $SP")" "0 1 1" "a routed run onto the session's own Team page: deployed there, no second page"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print([v.get("team_space") for k, v in d.items() if k.startswith("crew@claude/run:")])' "$S/state/sheep.json")" "['$SP']" "…and the run's pin carries the Team checked on that page"
+# the same run on another host, whose state holds no pin of that page: no page owed there, and sheep refuses (round 3)
+mkdir -p "$T/host2"
+check "$(senv env MEMO_SHEEP_STATE="$T/host2" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print("another host" in (o["space"] or ""))' "$B/keel" "$CD")" "True" "a routed run on a host that never checked its Routed: page into the Team: line owes no page there, saying why"
+n0=$(deploys)
+senv env MEMO_SHEEP_STATE="$T/host2" "$B/keel" sheep "$CD" > "$T/h2.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "…and sheep there neither writes to it nor makes a page"
+# …and when the server then reports that shared page outside the Team while its room will not read, neither pin
+# writes to it again: the miss unbinds every pin on the page, and deletes it once drained
+printf 'moved\n' > "$S/mode"; : > "$S/room-refuse"; w0=$(grep -c -- "--space $SP" "$S/cli.log"); d0=$(deletes)
+for n in 1 2; do printf '\nRun %s.\n' "$n" >> "$CD"; git -C "$P/crew" commit -qam "run $n"; srun sheep "$CD" > "$T/tw$n.out" 2>&1; done
+git -C "$P/crew" checkout -q claude/x
+printf '\nSession.\n' >> "$CD"; git -C "$P/crew" commit -qam session; srun sheep "$CD" > "$T/tw3.out" 2>&1
+check "$(( $(grep -c -- "--space $SP" "$S/cli.log") - w0 )) $(( $(deletes) - d0 ))" "1 0" "a shared Team page reported outside the Team: written once, by neither pin again, not deleted while room refuses"
+rm -f "$S/room-refuse" "$S/state/team-holds.json"; printf 'ok\n' > "$S/mode"
+srun sheep "$CD" > /dev/null 2>&1
+check "$? $(grep -c "^${SP}\$" "$S/deleted")" "0 1" "…and deleted once drained"
+
+# A stray left on a doc's old key still holds the repo's Team pages after a rename (round 3)
+cp "$CD" "$P/crew/docs/f.md"; git -C "$P/crew" add docs/f.md; git -C "$P/crew" commit -qm f
+srun sheep "$P/crew/docs/f.md" > /dev/null 2>&1
+# a stray-only pin, as team_undo leaves one: no page of its own, the checkout it was made in; and one made in another
+# checkout of the same folder name, which never holds this one
+CK=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$P/crew/.git")
+python3 - "$S/state/sheep.json" "$CK" <<'PY'
+import json, sys
+f, ck = sys.argv[1], sys.argv[2]
+d = json.load(open(f))
+for k in [k for k in d if k.startswith("crew@claude/x:docs/f.md")]:
+    d[k] = {x: v for x, v in d[k].items() if x not in ("space", "url", "team_space", "sha")}
+    d[k]["team_strays"] = [{"space": "sp-stray", "url": "https://spacesheep.dev/@sam/sp-stray", "checkout": ck}]
+d["crew@claude/z:docs/z.md"] = {"team_strays": [{"space": "sp-elsewhere", "url": "https://spacesheep.dev/@sam/sp-elsewhere",
+                                                 "checkout": "/elsewhere/crew/.git"}]}
+json.dump(d, open(f, "w"))
+PY
+: > "$S/delete-refuse"
+n0=$(deploys)
+srun sheep "$CD" > "$T/rn0.out" 2>&1; rc=$?
+check "$rc $(grep -c 'still up' "$T/rn0.out")" "0 0" "another doc's stray never holds a doc that already has its Team page"
+lacks "$T/rn0.out" "sp-elsewhere" "…nor names a stray made in another checkout of the same folder name"
+git -C "$P/crew" mv docs/f.md docs/g.md; git -C "$P/crew" commit -qm "f renamed"
+n0=$(deploys)
+srun sheep "$P/crew/docs/g.md" > "$T/rn.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "a renamed doc whose old key holds a stray: no new page while it is up"
+has "$T/rn.out" "sp-stray" "…naming the stray"
+rm -f "$S/delete-refuse"
+srun sheep "$P/crew/docs/g.md" > "$T/rn2.out" 2>&1
+check "$? $(grep -c sp-stray "$S/deleted")" "0 1" "…and once it is deleted, the renamed doc deploys"
+lacks "$T/rn.out" "sp-elsewhere" "…and the other checkout's stray was never read"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d.pop("crew@claude/z:docs/z.md", None); json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+
+# A Team title holding ": " and a dotted word is the title, not a domain in the audience
+check "$(python3 - "$B/../lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import scope_publish as sp
+base = {"uuid": "u", "visibility": "private", "team": {"id": "i", "slug": "t-crew", "name": "Client: acme.io"}}
+print(sp.team_problem("t-crew", dict(base, lives_in="Client: acme.io: its 2 members can view it."), False),
+      bool(sp.team_problem("t-crew", dict(base, lives_in="Client: acme.io: its 2 members and anyone at acme.io can view it."), False)))
+PY
+)" "None True" "a Team title with ': ' and a dot is read as the title; a domain after it still refuses"
+
+# A pin made before the scope had a Team (no `team` on it) is never written to under the block
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].pop("team", None) for k in d if k.startswith("crew@claude/x:docs/d.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+printf '\nOlder.\n' >> "$CD"; git -C "$P/crew" commit -qam older
+srun sheep "$CD" > "$T/old.out" 2>&1; rc=$?
+check "$rc $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- '--space')" "0 0" "a pin without a Team: the doc deploys to a new page"
+has "$T/old.out" "was not checked into team t-crew" "…saying the old page is left as it is"
+
+# A CLI below the floor: stopped before any deploy (an older CLI takes --team without a word), and before a let-go of a
+# pin with no Team drains and drops its page (round 3)
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].pop("team", None) for k in d if k.startswith("crew@claude/x:docs/d.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+s0=$(pin crew space); o0=$(pin crew old_space)
+printf '1.30.0\n' > "$S/version"; printf '\nFloor.\n' >> "$CD"; git -C "$P/crew" commit -qam floor
+n0=$(deploys)
+srun sheep "$CD" > "$T/fl.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "a CLI below 1.35.0: refused, nothing deployed"
+check "$(pin crew space) $(pin crew old_space)" "$s0 $o0" "…and the pinned page is not let go first"
+has "$T/fl.out" "older than 1.35.0" "…naming the floor"
+check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print("older than 1.35.0" in (o["space"] or ""))' "$CD")" "True" "…and line owes no page an old CLI can never make, saying why"
+printf 'nonsense\n' > "$S/version"
+srun sheep "$CD" > "$T/fl2.out" 2>&1; rc=$?
+check "$rc $(( $(deploys) - n0 ))" "1 0" "a version that does not read: refused, nothing deployed"
+printf '1.38.0\n' > "$S/version"
+
+# Every other fence stands
+fenced() {   # fenced <doc> <label> [the fence's words]
+  local n0; n0=$(deploys)
+  srun sheep "$1" > "$T/f.out" 2>&1; local rc=$?
+  check "$rc $(( $(deploys) - n0 ))" "1 0" "$2: not deployed"
+  has "$T/f.out" "${3:-never mirrored}" "…by the fence"
+  check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.line_plan(sys.argv[2])["owed"]["space"] is not None)' "$1")" "True" "…and line owes no page"
+}
+fenced "$P/hush/docs/d.md" "a confidential scope with no block"
+fenced "$P/quiet/docs/d.md" "a block that grants sessions' status only"
+fenced "$P/archive/docs/d.md" "a guarded name inside the granting scope"
+fenced "$P/transcripts/docs/d.md" "transcripts inside the granting scope"
+fenced "$P/layer/rules/r.md" "the knowledge layer's rules/ inside the granting scope"
+srun sheep "$P/layer/docs/l.md" > "$T/ld.out" 2>&1
+check "$?" "0" "…while that layer's docs/ deploy to the Team"
+printf '{"repos": {"crew": {}}, "scopes": {"sec": {"repos": "crew", "confidential": true' > "$REG"
+fenced "$CD" "a torn registry" "do not read"
+sed 's/"team": "t-crew"}},$/"team": ""}},/' "$T/reg.good" > "$REG"
+fenced "$CD" "a block with an empty team"
+cp "$T/reg.good" "$REG"
+
+# The open scope deploys as before: no --team, no version read
+n0=$(grep -c '^--version' "$S/cli.log")
+srun sheep "$P/open/docs/d.md" > "$T/o.out" 2>&1; rc=$?
+check "$rc $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- '--team') $(( $(grep -c '^--version' "$S/cli.log") - n0 ))" "0 0 0" "an open repo deploys as before: no --team, no version read"
+check "$(pin open team)" "null" "…and its pin names no Team"
+
+# The judges and the note passes keep holding a published scope: nothing of it reaches a model provider
+check "$(python3 - "$B/keel" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("m", sys.argv[1]).load_module()
+t = {"id": "c1", "text": "could the intro say more about the crew's week", "at": "2026-11-24T10:00:00Z", "replies": [], "own": False,
+     "owner": True, "bot": False, "resolved": False}
+out = m.judge_threads([t], "crew")
+print(sorted({by for _, by, _ in out.values()}), all("never mirrored" in w or "private" in w for _, _, w in out.values()))
+print(m.lookout_tiers("crew@claude/x:docs/d.md", None, "claude/x", "docs/d.md", {"space": "sp"}, [t], {"c1": 1}, {}, True)[0])
+print(bool(m.never_mirrored("crew", "")), m.fence_stands(m.never_mirrored("crew", "")))
+PY
+)" "$(printf "['held'] True\n[]\nTrue True")" "judge_threads holds, lookout_tiers judges nothing, the note passes' fence stands for the published scope"
+
+# Round 5: the lookout's routed road keeps doc_page's guards; a held time that does not read holds; a let-go keeps an
+# older lost page listed; a pin holding another checkout's stray is that checkout's. A state of their own.
+git -C "$P/crew" checkout -q -b claude/lk
+python3 -c 'import sys; p = sys.argv[1]; t = [l for l in open(p).read().split("\n") if not l.startswith("Routed:")]; t[1:1] = ["", "Routed: 2026-11-25T10:00:00Z · page sp-letgo · claude/lk"]; open(p, "w").write("\n".join(t))' "$CD"
+git -C "$P/crew" commit -qam "routed for the lookout"
+mkdir -p "$T/lk"
+cat > "$T/lk/case.py" <<'PY2'
+import json, os, sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("keel", sys.argv[1]).load_module()
+repo, ck = m.Path(sys.argv[2]), sys.argv[3]
+key = "crew@claude/lk:docs/d.md"
+m.repo_tops = lambda pinned: {"crew": repo}
+m.sheep_key = lambda: "k"
+class FakeMcp:
+    def __init__(self, *a, **k): self.key = "k"
+    def call(self, *a, **k): return {}
+m.Mcp = FakeMcp
+read = []
+m.sheep_comments = lambda mcp, k, space, **kw: (read.append(space), {"comments": []})[1]
+def look(pin):
+    del read[:]
+    m.update_pin(key, lambda p: dict(pin))
+    m.lookout_events({}, {"open": {}, "comments": {}, "pending": [], "read": {}}, m.pins(), [], [None, 0], False, [], only={key})
+    return list(read), m.pins()[key]
+r0, _ = look({})
+r1, _ = look({"old_space": "sp-letgo", "let_go": ["sp-letgo"], "checkout": ck})
+theirs = {"space": "sp-theirs", "url": "https://x/@o/sp-theirs", "team": "t-crew", "team_space": "sp-theirs",
+          "checkout": "/elsewhere/crew/.git", "branch": "claude/lk", "sha": "abc"}
+r2, p2 = look(theirs)
+print(r0, r1, r2, p2 == theirs)
+os.makedirs(str(m.SHEEP_STATE), exist_ok=True)
+open(str(m.SHEEP_STATE / m.TEAM_HOLDS), "w").write(json.dumps({"t-crew": {"at": "soon", "why": "w"}}))
+print(m.team_hold("t-crew") is not None)
+m.drain_saves = lambda *a, **k: None
+m.update_pin("crew@claude/lg2:docs/d.md", lambda p: {"space": "sp-X", "old_space": "sp-Z", "checkout": ck})
+print(m.team_let_go("crew@claude/lg2:docs/d.md", "sp-X", None, {})["let_go"])
+print(m.team_pin_foreign({"team_strays": [{"space": "s", "checkout": "/elsewhere/crew/.git"}]}, repo),
+      m.team_pin_foreign({"team_strays": [{"space": "s", "checkout": ck}]}, repo))
+PY2
+check "$(senv env MEMO_SHEEP_STATE="$T/lk/state" python3 "$T/lk/case.py" "$B/keel" "$P/crew" "$CK" 2>/dev/null)" "$(printf "['sp-letgo'] [] [] True\nTrue\n['sp-Z', 'sp-X']\nTrue False")" "the lookout reads a doc's Routed page, never a let-go one nor another checkout's Team pin, which it leaves as it was; a held time that does not read holds; a let-go keeps an older lost page listed; a pin with another checkout's stray is that checkout's"
+git -C "$P/crew" checkout -q claude/x
+
+# The landing review's round 1: a registry-guarded name or an unread policy fences scope_publish; `line` owes a
+# current page while its Team is held, and no page while a stray of this checkout is up; a let-go keeps the page
+# while the owner's comments there answer a D-item not taken in; an adoption keeps both pins' let-go pages
+mkdir -p "$T/r1"
+cat > "$T/r1/case.py" <<'PY3'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+sys.path.insert(0, os.path.join(os.path.dirname(sys.argv[1]), "..", "lib"))
+import scope_publish as sp
+class Gate:
+    PRIVATE_UNREAD, PRIVATE_REPOS = False, ("transcripts",)
+    def __init__(self, policy): self.policy = policy
+    def _confidential_policy(self): return self.policy
+    def confidential_roots(self): return None if self.policy is None else self.policy[0]
+class Core:
+    def scope_sheep(self, path): return {"publish": "pages", "team": "t-crew"}
+print(sp.scope_publish(Core(), Gate(((), (), ("secretco",))), "/v/secretco/docs/d.md", "secretco", "docs/d.md"),
+      sp.scope_publish(Core(), Gate(None), "/v/crew/docs/d.md", "crew", "docs/d.md"),
+      sp.scope_publish(Core(), Gate(((), (), ("secretco",))), "/v/crew/docs/d.md", "crew", "docs/d.md"))
+m = L("m", sys.argv[1]).load_module()
+doc, ck = sys.argv[2], sys.argv[3]
+plan = m.line_plan(doc)
+key = "%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"])
+sha = m.git(plan["top"], "log", "-1", "--format=%H", "--", plan["rel"], "docs/d").stdout.strip()
+m.update_pin(key, lambda p: dict(p, sha=sha, url="https://x/@o/sp-cur", space="sp-cur", fmt=m.PAGE_FMT, team="t-crew",
+                                 team_space="sp-cur", checkout=ck, link_shown="https://x/@o/sp-cur"))
+m.team_hold_set("t-crew", "a miss", "https://x/@o/sp-m")
+blk = {"publish": "pages", "team": "t-crew"}
+current = m.team_page_refused(plan, plan["top"], plan["text"], blk)
+m.update_pin(key, lambda p: dict(p, sha="old"))
+stale = m.team_page_refused(plan, plan["top"], plan["text"], blk) or ""
+os.remove(str(m.SHEEP_STATE / m.TEAM_HOLDS))
+m.update_pin(key, lambda p: dict({k: v for k, v in p.items() if k not in ("space", "url", "team_space")},
+                                 team_strays=[{"space": "sp-st", "url": "https://x/@o/sp-st", "checkout": ck}]))
+stray = m.team_page_refused(plan, plan["top"], plan["text"], blk) or ""
+print(current, "is held" in stale, "still up" in stray)
+class FakeMcp:
+    def __init__(self, *a, **k): pass
+m.Mcp = FakeMcp
+m.drain_saves = lambda *a, **k: None
+m.read_threads = lambda *a, **k: [{"id": "c1", "text": "B", "replies": [], "resolved": False, "anchor": "D1",
+                                   "at": "2026-11-26T10:00:00Z", "bot": False}]
+k2 = "crew@claude/lg3:docs/d.md"
+m.update_pin(k2, lambda p: {"space": "sp-Y", "url": "https://x/@o/sp-Y", "checkout": ck})
+try:
+    m.team_let_go(k2, "sp-Y", m.Path(doc), m.pins()[k2])
+    kept = False
+except m.Stop as e:
+    kept = "not taken in yet" in str(e) and m.pins()[k2].get("space") == "sp-Y"
+m.read_threads = lambda *a, **k: []
+gone = m.team_let_go(k2, "sp-Y", m.Path(doc), m.pins()[k2]).get("space") is None
+print(kept, gone)
+PY3
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/state" python3 "$T/r1/case.py" "$B/keel" "$CD" "$CK" 2>/dev/null)" "$(printf 'None None {%s}\nNone True True\nTrue True' "'publish': 'pages', 'team': 't-crew'")" "a registry-guarded name or an unread policy fences the Team; line owes a current page while its Team is held, and none while a stray is up; a let-go keeps the page until the owner's comment answer is taken in"
+# an adoption keeps both pins' let-go pages (the landing review, round 1): a rename on its own branch
+git -C "$P/crew" checkout -q -b claude/ad claude/x
+git -C "$P/crew" mv docs/d.md docs/e.md; git -C "$P/crew" commit -qm rename
+cat > "$T/r1/adopt.py" <<'PY4'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, ck = m.Path(sys.argv[2]), sys.argv[3]
+old, new = "crew@claude/ad:docs/d.md", "crew@claude/ad:docs/e.md"
+m.update_pin(old, lambda p: {"space": "sp-A", "url": "https://x/@o/sp-A", "sha": "s", "let_go": ["sp-old"],
+                             "team_miss": {"space": "sp-A", "url": "https://x/@o/sp-A", "checkout": ck}, "checkout": ck})
+m.update_pin(new, lambda p: {"let_go": ["sp-mine"]})
+m.adopt_page(top, "claude/ad", "docs/e.md", new, "crew", ref="HEAD")
+print(m.pins()[new].get("space"), m.pins()[new].get("let_go"),
+      (m.pins()[new].get("team_miss") or {}).get("space"), m.pins()[old].get("team_miss"))
+PY4
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st2" python3 "$T/r1/adopt.py" "$B/keel" "$P/crew" "$CK" 2>/dev/null)" "sp-A ['sp-mine', 'sp-old'] sp-A None" "an adoption keeps the page, both pins' let-go pages, and moves team_miss to the new pin"
+git -C "$P/crew" checkout -q claude/x
+
+# The landing review's fixes (sheep-teams S4): a Team page's comments and Saves count only as the owner's; a let-go waits
+# on the owner's notes and feedback too, judged by the pull's own rules; a Save drained from a deleted page still pulls
+cat > "$T/r1/fix.py" <<'PY5'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+sys.path.insert(0, os.path.join(os.path.dirname(sys.argv[1]), "..", "lib"))
+import scope_publish as sp
+m = L("m", sys.argv[1]).load_module()
+own, doc, ck = sys.argv[2], sys.argv[3], sys.argv[4]
+# an update answer naming the pinned page's team by id alone is that team; another id is still a miss
+idonly = {"is_update": True, "visibility": "private", "team": {"id": "a81e-team", "name": "crew"}}
+print(sp.team_problem("t-crew", idonly, True, pin_team_id="a81e-team"),
+      bool(sp.team_problem("t-crew", idonly, True, pin_team_id="zz-other")), bool(sp.team_problem("t-crew", idonly, True)))
+# a member's comment on a Team page is held; the owner's (by address) is taken; the text form has no address: held
+raw = {"comments": [{"id": "o1", "body": "A", "anchor_id": "D1", "created_at": "2026-11-26T10:00:00Z", "author_email": own},
+                    {"id": "x1", "body": "B", "anchor_id": "D2", "created_at": "2026-11-26T10:01:00Z",
+                     "author_email": "pat" + own[own.index("@"):]}]}
+th = m.comment_threads(raw, team=True)
+print(sorted(m.sheep_answers(th, {}, doc="")[0]["items"]), [t["id"] for t in th if t.get("held")],
+      sorted(m.sheep_answers(m.comment_threads(raw), {}, doc="")[0]["items"]))
+txt = "[id: t1] D1 @owner (2026-11-26T10:00:00Z): A\n"
+print([t.get("held") for t in m.comment_threads(txt, team=True)], [t.get("held") for t in m.comment_threads(txt)])
+# a Team page's Save: only a listed viewer is the owner's, and none while the key is unset
+print(m.team_owner_viewer("Sam"), m.team_owner_viewer("Pat"))
+# read_threads passes the pin's `sent`: a session's own reply in the text form is never the owner's late reply
+m.sheep_comments = lambda *a, **k: "[id: t1] D1 @owner (2026-11-26T10:00:00Z): A\n  [id: r9] @owner (2026-11-26T10:05:00Z): Thanks, noted.\n"
+pin = {"taken": ["t1"], "seen_replies": {"t1": []}, "sent": ["r9"]}
+print(sorted(m.sheep_answers(m.read_threads(None, "k", "sp", 5, False, sent=pin["sent"]), pin, doc="")[0]["items"]),
+      sorted(m.sheep_answers(m.read_threads(None, "k", "sp", 5, False), pin, doc="")[0]["items"]))
+# a malformed stray entry never crashes line's plan
+plan = m.line_plan(doc)
+key = "%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"])
+m.update_pin(key, lambda p: dict(p, team_strays=["sp-x"]))
+print(m.team_page_refused(plan, plan["top"], plan["text"], {"publish": "pages", "team": "t-crew"}) is None or "ok")
+m.update_pin(key, lambda p: {k: v for k, v in p.items() if k != "team_strays"})
+# team_let_go keeps the page for the owner's open feedback, and lets it go past a D-thread git's newer answer keeps open
+class FakeMcp:
+    def __init__(self, *a, **k): pass
+m.Mcp = FakeMcp
+m.drain_saves = lambda *a, **k: None
+k3 = "crew@claude/lg4:docs/d.md"
+m.update_pin(k3, lambda p: {"space": "sp-Z", "url": "https://x/@o/sp-Z", "checkout": ck})
+m.read_threads = lambda *a, **k: [{"id": "f1", "text": "Please also cover the rollback plan.", "replies": [], "resolved": False,
+                                   "anchor": None, "at": "2026-11-26T10:00:00Z", "bot": False}]
+try:
+    m.team_let_go(k3, "sp-Z", m.Path(doc), m.pins()[k3])
+    fb = False
+except m.Stop as e:
+    fb = "open feedback" in str(e) and m.pins()[k3].get("space") == "sp-Z"
+m.read_threads = lambda *a, **k: [{"id": "c9", "text": "B", "replies": [], "resolved": False, "anchor": "D1",
+                                   "at": "2000-01-01T00:00:00Z", "bot": False}]
+m.git_answer_since = lambda *a, **k: True
+gone = m.team_let_go(k3, "sp-Z", m.Path(doc), m.pins()[k3], top=m.Path(plan["top"]), rel=plan["rel"],
+                     text=plan["text"]).get("space") is None
+print(fb, gone)
+# round 2: a member's Claude Code reply names no owner and marks nothing taken; only the overlay's address does
+mem = "pat" + own[own.index("@"):]
+raw2 = {"comments": [{"id": "a1", "body": "memo: D2 taken into the doc", "anchor_id": "D2", "via": "claude",
+                      "created_at": "2026-11-26T09:00:00Z", "author_email": mem, "parent_id": "o2"},
+                     {"id": "x2", "body": "B", "anchor_id": "D1", "created_at": "2026-11-26T09:01:00Z", "author_email": mem},
+                     {"id": "o2", "body": "A", "anchor_id": "D2", "created_at": "2026-11-26T09:02:00Z", "author_email": own}]}
+th2 = m.comment_threads(raw2, team=True)
+print(sorted(m.sheep_answers(th2, {}, doc="")[0]["items"]), sorted(m.taken_ids(th2, {})))
+# a held comment prints as a Team member's, never the owner's
+print([l.split(",")[0].strip() for l in m.thread_lines([t for t in th2 if t["id"] == "x2"][0], {}, "")[2:3]])
+# the scope decides a Routed: page's rules: a crew doc with no pin reads as a Team page
+print(m.team_read({}, m.Path(plan["top"]), "crew@claude/run:docs/d.md"), m.team_read({}, None, None))
+# with no owner address set, a let-go keeps the page rather than read every comment as no one's
+m.owner_email = lambda: None
+try:
+    m.team_let_go(k3, "sp-Z", m.Path(doc), m.pins()[k3])
+    noaddr = False
+except m.Stop as e:
+    noaddr = "owner-email" in str(e)
+print(noaddr)
+# round 3: with no owner address, the routed gate refuses a Team page's unattributable comments rather than pass them
+m.Mcp = FakeMcp
+m.room_saves = lambda *a, **k: []
+m.sheep_comments = lambda *a, **k: {"comments": [{"id": "o9", "body": "Why not B?", "anchor_id": "D1",
+                                                  "created_at": "2026-11-26T10:00:00Z", "author_email": own}]}
+rk = "crew@claude/x:docs/d.md"
+why = m.routed_check(rk, plan["text"], "sp-R", {"space": "sp-R"}, top=m.Path(plan["top"]), log=False)[0] or ""
+# team_read follows the doc's confidentiality, not a grant: an open repo's page reads open
+projects = os.path.dirname(plan["top"])
+print("owner-email" in why, m.team_read({}, m.Path(projects) / "hush", "hush@claude/x:docs/d.md"),
+      m.team_read({}, m.Path(projects) / "open", "open@claude/x:docs/d.md"))
+# a pin moved off a missed page it never drained (a Routed: page) keeps the miss pending, never deleted unread
+k5 = "crew@claude/lg5:docs/d.md"
+m.update_pin(k5, lambda p: {"space": "sp-Y", "url": "https://x/@o/sp-Y", "checkout": ck,
+                            "team_miss": {"space": "sp-X", "url": "https://x/@o/sp-X", "checkout": ck}})
+m.team_gone = lambda *a, **k: None
+m.team_strays_left(k5, checkout=ck)
+print(m.pins()[k5].get("team_strays"), (m.pins()[k5].get("team_miss") or {}).get("space"))
+# line owes no page whose let-go would refuse for want of an owner address
+m.update_pin(key, lambda p: dict({k: v for k, v in p.items() if k not in ("team", "team_space")}, space="sp-old",
+                                 url="https://x/@o/sp-old", sha="zz"))
+print("owner-email" in (m.team_page_refused(plan, plan["top"], plan["text"], {"publish": "pages", "team": "t-crew"}) or ""))
+PY5
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st3" python3 "$T/r1/fix.py" "$B/keel" "$OWNMAIL" "$CD" "$CK" 2>/dev/null)" "$(printf "None True True\n['D1'] ['x1'] ['D1', 'D2']\n[True] [None]\nTrue False\n[] ['D1']\nTrue\nTrue True\n['D2'] []\n['a Team member']\nTrue False\nTrue\nTrue True False\nNone sp-X\nTrue")" "a Team page takes only the owner's comments and listed Saves; an id-only update answer is its own team; read_threads passes sent; a bad stray is skipped; a let-go waits on feedback but not on a thread git kept open"
+
+# a main page giving way to a landed branch page keeps main's own pending update miss (its only record)
+git -C "$P/crew" checkout -q main 2>/dev/null || git -C "$P/crew" checkout -q -b main
+cat > "$T/r1/adopt2.py" <<'PY6'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, ck = m.Path(sys.argv[2]), sys.argv[3]
+mk, bk = "crew@main:docs/d.md", "crew@claude/x:docs/d.md"
+miss = {"space": "sp-M", "url": "https://x/@o/sp-M", "checkout": ck}
+m.update_pin(mk, lambda p: {"space": "sp-M", "url": "https://x/@o/sp-M", "sha": "s", "team_miss": miss, "checkout": ck})
+m.update_pin(bk, lambda p: {"space": "sp-B", "url": "https://x/@o/sp-B", "sha": "t", "checkout": ck})
+# the branch landed and main's page holds no thread or Save: the give-way road, its reads stood in for
+class FakeMcp:
+    m = None
+    def __init__(self, *a, **k): pass
+m.landed_pin = lambda *a, **k: bk
+m.team_pin_foreign = lambda *a, **k: False
+m.sheep_key = lambda: "k"
+m.LazyMcp = FakeMcp
+m.read_threads = lambda *a, **k: []
+m.drain_saves = lambda *a, **k: None
+m.adopt_page(top, "main", "docs/d.md", mk, "crew", ref="HEAD")
+q = m.pins()[mk]
+print(q.get("space"), (q.get("team_miss") or {}).get("space"), (q.get("team_miss") or {}).get("drained"))
+PY6
+out=$(senv env MEMO_SHEEP_STATE="$T/r1/st4" python3 "$T/r1/adopt2.py" "$B/keel" "$P/crew" "$CK" 2>/dev/null)
+git -C "$P/crew" checkout -q claude/x
+check "$out" "sp-B sp-M True" "main's page giving way to the branch's keeps main's pending update miss, drained by the read it just made (the S4 fix round)"
+
+# The S4 fix round: the routed gate refuses a Team page's text-form comments with the owner's address set; a fence that
+# does not read stops a pull and the gate rather than judge an open page by the Team rules; kept_miss marks main's
+# drained miss and keeps an undrained one apart; a missed page a pin was moved off drains by its own cursor
+cat > "$T/r1/fr.py" <<'PY7'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+doc, ck, phase = sys.argv[2], sys.argv[3], sys.argv[4]
+plan = m.line_plan(doc)
+top = m.Path(plan["top"])
+projects = top.parent
+class FakeMcp:
+    def __init__(self, *a, **k): pass
+m.Mcp = FakeMcp
+m.room_saves = lambda *a, **k: []
+if phase == "torn":
+    # a registry caught mid-write: an open repo's page is neither gated nor pulled by the Team rules, "run it again"
+    ok = "open@claude/x:docs/d.md"
+    print(m.fence_unread({}, projects / "open", ok), m.fence_unread({"team": "t-crew"}, projects / "open", ok))
+    m.sheep_comments = lambda *a, **k: {"comments": []}
+    print("run it again" in (m.routed_check(ok, "", "sp-O", {"space": "sp-O"}, top=projects / "open", log=False)[0] or ""))
+    m.update_pin(ok, lambda p: {"space": "sp-O", "url": "https://x/@o/sp-O", "sha": "s"})
+    try:
+        m.sheep_pull(str(projects / "open" / "docs" / "d.md"))
+        print("pulled")
+    except m.Stop as e:
+        print("run it again" in str(e))
+    sys.exit(0)
+if phase == "pull":
+    # the pull stops, nothing taken, on Team comments it cannot attribute: no owner address set, or the text form
+    # (the second landing review), as routed_check does, rather than report a pull that ignored them
+    ck_ = "crew@claude/x:docs/d.md"
+    m.update_pin(ck_, lambda p: {"space": "sp-P", "url": "https://x/@o/sp-P", "sha": "s", "team": "t-crew", "checkout": ck})
+    def pull():
+        try:
+            m.sheep_pull(doc)
+            return "pulled"
+        except m.Stop as e:
+            return "owner-email" if "keel/owner-email" in str(e) else "text form" if "text form" in str(e) else str(e)[:80]
+    m.sheep_comments = lambda *a, **k: "[id: o1] D1 @sam (2026-11-26T10:00:00Z): Why not B?\n"
+    print(pull())
+    m.owner_email = lambda: None
+    m.sheep_comments = lambda *a, **k: {"comments": [{"id": "o9", "body": "B", "anchor_id": "D1",
+                                                      "created_at": "2026-11-26T10:00:00Z", "author_email": "%s@%s" % ("x", "y.example")}]}
+    print(pull())
+    sys.exit(0)
+print(m.fence_unread({}, projects / "open", "open@claude/x:docs/d.md"))
+# with the owner's address set, a held comment in the text form names no author: refused, never passed unanswered
+m.sheep_comments = lambda *a, **k: "[id: o1] D1 @sam (2026-11-26T10:00:00Z): Why not B? I want B here.\n"
+why = m.routed_check("crew@claude/x:docs/d.md", plan["text"], "sp-R", {"space": "sp-R"}, top=top, log=False)[0] or ""
+print("text form" in why)
+# a JSON comment that names no address is no member's either: refused the same way, never passed unanswered
+m.sheep_comments = lambda *a, **k: {"comments": [{"id": "o2", "body": "Why not B? I want B here.", "anchor_id": "D1",
+                                                  "created_at": "2026-11-26T10:00:00Z"}]}
+why = m.routed_check("crew@claude/x:docs/d.md", plan["text"], "sp-R", {"space": "sp-R"}, top=top, log=False)[0] or ""
+print("no address" in why)
+# kept_miss: main's miss on the page adopt_page just drained is drained; an undrained one never goes to the strays
+mm = {"space": "sp-M", "url": "u", "checkout": ck}
+def brief(kept):
+    return None if kept is None else sorted((f, (v.get("space"), bool(v.get("drained"))) if isinstance(v, dict)
+                                             else [x.get("space") for x in v]) for f, v in kept.items())
+print(brief(m.kept_miss({"team_miss": mm}, {}, "sp-M")), brief(m.kept_miss({"team_miss": mm}, {"team_miss": {"space": "sp-W"}})),
+      brief(m.kept_miss({"team_miss": mm}, {"team_miss": {"space": "sp-W", "drained": True}})))
+# line_first keeps the missed page's cursors on the miss; drain_saves(miss=True) reads and moves those, never the pin's
+k = "crew@claude/fr:docs/d.md"
+m.update_pin(k, lambda p: {"space": "sp-X", "url": "https://x/@o/sp-X", "events_after": 4, "events_at": "2026-11-26T09:00:00Z",
+                           "checkout": ck, "team_miss": {"space": "sp-X", "url": "https://x/@o/sp-X", "checkout": ck}})
+q = m.line_first(k, m.pins()[k], "sp-Y")
+print(q["space"], q.get("events_after"), q["team_miss"].get("events_after"))
+class Room:
+    def call(self, name, args):
+        evs = [{"seq": n, "at": "2026-11-26T10:0%d:00Z" % n, "name": m.SAVE_EVENT, "from": {"name": "Sam"},
+                "data": {"items": {"D1": "A"}}} for n in (3, 5)]
+        return {"events": [e for e in evs if e["seq"] > args["after"]], "next_after": max([args["after"]] + [e["seq"] for e in evs])}
+m.drain_saves(Room(), k, "sp-X", row={"repo": "crew", "branch": "claude/fr", "doc": "docs/d.md"}, miss=True)
+q = m.pins()[k]
+print([sv["seq"] for sv in q.get("saves") or []], q.get("events_after"), q["team_miss"].get("events_after"))
+# the miss-only let-go marks the miss drained and leaves the pin's page; team_strays_left then deletes the missed page
+m.drain_saves = lambda *a, **k: None
+m.read_threads = lambda *a, **k: []
+q = m.team_let_go(k, "sp-X", m.Path(doc), dict(q, url="https://x/@o/sp-X"), miss_only=True)
+print(q["space"], q["team_miss"].get("drained"), q.get("let_go"))
+m.team_gone = lambda *a, **k: None
+print(m.team_strays_left(k, checkout=ck), m.pins()[k].get("team_miss"), m.pins()[k].get("team_strays"))
+PY7
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st5" python3 "$T/r1/fr.py" "$B/keel" "$CD" "$CK" ok 2>/dev/null)" "$(printf "None\nTrue\nTrue\n[('team_miss', ('sp-M', True))] None [('team_miss', ('sp-M', False)), ('team_strays', ['sp-W'])]\nsp-Y None 4\n[5] None 5\nsp-Y True ['sp-X']\n[] None None")" "the routed gate refuses Team comments naming no author (the text form, or no address); kept_miss drains main's own and keeps an undrained miss apart; a missed page drains by its own cursor, then is deleted"
+head -c 40 "$T/reg.good" > "$(cfg_own wharf/repos.json)"
+out=$(senv env MEMO_SHEEP_STATE="$T/r1/st6" python3 "$T/r1/fr.py" "$B/keel" "$CD" "$CK" torn 2>/dev/null)
+cp "$T/reg.good" "$(cfg_own wharf/repos.json)"
+check "$out" "$(printf "the scope registry does not read None\nTrue\nTrue")" "a registry caught mid-write: an open page's gate and pull say run it again, never judge by the Team rules"
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st7" python3 "$T/r1/fr.py" "$B/keel" "$CD" "$CK" pull 2>/dev/null)" "$(printf "text form\nowner-email")" "sheep pull stops, nothing taken, on Team comments it cannot attribute: the text form, or no owner address set"
+# …and sheep's own road: a pin moved off its missed page drains that page by the miss's cursor and deletes it, then
+# deploys to its own Team page
+FRS="$T/fr-state"; mkdir -p "$FRS"
+frpin() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["crew@claude/x:docs/d.md"].get(sys.argv[2])))' "$FRS/sheep.json" "$1"; }
+printf '\nA page of its own.\n' >> "$CD"; git -C "$P/crew" commit -qam fr-own
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr0.out" 2>&1
+SPX=$(frpin space | tr -d '"'); d0=$(deletes)
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d["crew@claude/x:docs/d.md"]["team_miss"] = {"space": "sp-missed", "url": "https://spacesheep.dev/@sam/sp-missed", "checkout": sys.argv[2], "events_after": 0}; json.dump(d, open(f, "w"))' "$FRS/sheep.json" "$CK"
+cat > "$S/events.json" <<'EOF8'
+[{"seq": 30, "at": "2026-11-26T11:00:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D2": "A - one"}, "comments": [], "feedback": ""}}]
+EOF8
+printf '\nMissed and moved.\n' >> "$CD"; git -C "$P/crew" commit -qam missed-moved
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr.out" 2>&1; rc=$?
+check "$rc $(( $(deletes) - d0 )) $(grep -c '^sp-missed$' "$S/deleted") $(frpin team_miss) $(frpin space | tr -d '"') $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- "--space $SPX")" "0 1 1 null $SPX 1" "a pin moved off its undrained missed page: that page drained, deleted, and the doc deploys to its own Team page"
+check "$(frpin saves | python3 -c 'import json, sys; print([s["data"]["items"] for s in json.load(sys.stdin) or []])')" "[{'D2': 'A - one'}]" "…the Save typed on the missed page drained into the pin first"
+rm -f "$S/events.json"
+# …the owner's untaken comment on such a page holds it, and the pull reads that page first, so the next deploy deletes it
+# (the fix round's review)
+frmiss() { python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d[sys.argv[3]]["team_miss"] = {"space": sys.argv[2], "url": "https://spacesheep.dev/@sam/" + sys.argv[2], "checkout": sys.argv[4], "events_after": 0}; json.dump(d, open(f, "w"))' "$FRS/sheep.json" "$1" "${2:-crew@claude/x:docs/d.md}" "$CK"; }
+frmiss sp-missed2; d0=$(deletes)
+cat > "$S/comments.json" <<'EOF9'
+{"comments": [{"id": "c-fr1", "parent_id": null, "body": "A", "anchor_id": "D1", "created_at": "NOWSTAMP", "via": null, "author_email": "OWNMAIL"}]}
+EOF9
+ownmail "$S/comments.json"
+printf '\nMissed with a word.\n' >> "$CD"; git -C "$P/crew" commit -qam missed-word
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr2.out" 2>&1; rc=$?
+check "$rc $(( $(deletes) - d0 )) $(frpin team_miss | python3 -c 'import json, sys; print(json.load(sys.stdin)["space"])')" "1 0 sp-missed2" "a missed page holding the owner's untaken comment: kept, the deploy stopped"
+has "$T/fr2.out" "not taken in yet" "…saying the pull takes it first"
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep pull "$CD" --write > "$T/fr2p.out" 2>&1; rc=$?
+check "$rc $(grep -A8 'D1 — Ship it' "$CD" | grep -A1 '➤ Answer:' | tail -1 | tr -d ' ') $(tail -1 "$S/mcp.log" | grep -c '"uuid": "sp-missed2"')" "0 A 1" "…the pull reads the missed page first, takes the owner's answer and replies there"
+has "$T/fr2p.out" "is read first" "…saying which page it read"
+git -C "$P/crew" commit -qam "take the missed page's word"
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr3.out" 2>&1; rc=$?
+check "$rc $(grep -c '^sp-missed2$' "$S/deleted") $(frpin team_miss)" "0 1 null" "…and the next deploy lets it go and deletes it"
+rm -f "$S/comments.json"
+# a drained missed page is deleted even when a Routed: line naming another host's Team page then stops the deploy
+frmiss sp-missed3
+python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().split("\n"); t[1:1] = ["", "Routed: 2026-11-27T10:00:00Z · page sp-H · claude/x"]; open(p, "w").write("\n".join(t))' "$CD"
+git -C "$P/crew" commit -qam "routed to another host's page"
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr4.out" 2>&1; rc=$?
+check "$rc $(grep -c '^sp-missed3$' "$S/deleted") $(frpin team_miss)" "1 1 null" "a drained missed page is deleted before a Routed: page another host holds stops the deploy"
+has "$T/fr4.out" "another host" "…which still stops, saying why"
+git -C "$P/crew" reset -q --hard HEAD^
+# an update miss keeps a twin's own undrained miss of another page (that page's only record)
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); k = "crew@claude/x:docs/d.md"; d[k]["space"] = d[k]["team_space"] = sys.argv[2]; d[k]["gave_up_space"] = None; d[k]["let_go"] = [x for x in d[k].get("let_go") or [] if x != sys.argv[2]]; d[k]["old_space"] = None; d["crew@claude/x:docs/r.md"] = {"space": sys.argv[2], "team": "t-crew", "team_space": sys.argv[2], "checkout": sys.argv[3], "team_miss": {"space": "sp-twin", "url": "https://spacesheep.dev/@sam/sp-twin", "checkout": sys.argv[3]}}; d["crew@claude/x:docs/q.md"] = {"space": sys.argv[2], "team": "t-crew", "team_space": sys.argv[2], "checkout": sys.argv[3], "team_miss": {"space": "sp-twin2", "url": "https://spacesheep.dev/@sam/sp-twin2", "checkout": sys.argv[3], "drained": True}}; json.dump(d, open(f, "w"))' "$FRS/sheep.json" "$SPX" "$CK"
+printf 'moved\n' > "$S/mode"; printf '\nTwin miss.\n' >> "$CD"; git -C "$P/crew" commit -qam twin-miss
+senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr5.out" 2>&1
+printf 'ok\n' > "$S/mode"; rm -f "$FRS/team-holds.json"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print((d["crew@claude/x:docs/r.md"].get("team_miss") or {}).get("space"), d["crew@claude/x:docs/r.md"].get("team_space"), [x["space"] for x in d["crew@claude/x:docs/q.md"].get("team_strays") or []])' "$FRS/sheep.json") $(grep -c "^$SPX\$" "$S/deleted")" "sp-twin None ['sp-twin2'] 1" "an update miss unbinds a twin on the page but keeps its own miss of another page: an undrained one as it is, a drained one in its strays"
+
+# The fix round's review, round 2: a talking thread whose newest words are the owner's holds a let-go; `line` owes the
+# page a twin bound with no owner address set, as sheep deploys it; a stray entry of another shape is left, never dropped
+cat > "$T/r1/fr2.py" <<'PY10'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+own, doc, ck = sys.argv[2], sys.argv[3], sys.argv[4]
+class FakeMcp:
+    def __init__(self, *a, **k): pass
+m.Mcp = FakeMcp
+m.drain_saves = lambda *a, **k: None
+raw = {"comments": [{"id": "t1", "body": "Why B?", "anchor_id": "D1", "created_at": "2026-11-26T10:00:00Z", "author_email": own},
+                    {"id": "r1", "parent_id": "t1", "body": "Because of the rollout.", "via": "claude",
+                     "created_at": "2026-11-26T10:05:00Z", "author_email": own},
+                    {"id": "r2", "parent_id": "t1", "body": "Yes, B, and drop the second page.",
+                     "created_at": "2026-11-26T10:09:00Z", "author_email": own}]}
+th = m.comment_threads(raw, team=True)
+m.read_threads = lambda *a, **k: th
+k = "crew@claude/tk:docs/d.md"
+m.update_pin(k, lambda p: {"space": "sp-K", "url": "https://x/@o/sp-K", "checkout": ck})
+try:
+    m.team_let_go(k, "sp-K", m.Path(doc), m.pins()[k])
+    held = False
+except m.Stop as e:
+    held = "the talk in t1" in str(e) and m.pins()[k].get("space") == "sp-K"
+m.read_threads = lambda *a, **k: th[:1] and [dict(th[0], replies=th[0]["replies"][:1])]
+print(held, m.team_let_go(k, "sp-K", m.Path(doc), m.pins()[k]).get("space"))
+# a comment naming no address keeps the page, saying so, never read as a Saves failure (round 2 of the landing review)
+kn = "crew@claude/tn:docs/d.md"
+m.update_pin(kn, lambda p: {"space": "sp-N", "url": "https://x/@o/sp-N", "checkout": ck})
+m.read_threads = lambda *a, **k: m.comment_threads({"comments": [{"id": "n1", "body": "B", "anchor_id": "D1",
+                                                                  "created_at": "2026-11-26T10:00:00Z"}]}, team=True)
+try:
+    m.team_let_go(kn, "sp-N", m.Path(doc), m.pins()[kn])
+    print("let go")
+except m.Stop as e:
+    print("naming no author" in str(e) and "did not read" not in str(e), m.pins()[kn].get("space"))
+plan = m.line_plan(doc)
+key = "%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"])
+sha = m.git(plan["top"], "log", "-1", "--format=%H", "--", plan["rel"], "docs/d").stdout.strip()
+m.update_pin(key, lambda p: {"space": "sp-T", "url": "https://x/@o/sp-T", "team": "t-crew", "team_space": "sp-old", "checkout": ck, "sha": "zz"})
+m.owner_email = lambda: None
+blk = {"publish": "pages", "team": "t-crew"}
+alone = m.team_page_refused(plan, plan["top"], plan["text"], blk) or ""
+m.update_pin("crew@claude/tw:docs/d.md", lambda p: {"space": "sp-T", "team": "t-crew", "team_space": "sp-T", "checkout": ck})
+print("owner-email" in alone, m.team_page_refused(plan, plan["top"], plan["text"], blk))
+m.update_pin("crew@claude/bad:docs/d.md", lambda p: {"team_strays": ["sp-x"], "checkout": ck})
+m.team_gone = lambda *a, **k: None
+print(m.team_strays_left("crew@claude/bad:docs/d.md", checkout=ck), m.pins()["crew@claude/bad:docs/d.md"].get("team_strays"))
+PY10
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st7" python3 "$T/r1/fr2.py" "$B/keel" "$OWNMAIL" "$CD" "$CK" 2>/dev/null)" "$(printf "True None\nTrue sp-N\nTrue None\n[] ['sp-x']")" "a talking thread whose newest words are the owner's holds a let-go until answered; a comment naming no address keeps the page; line owes a page a twin bound with no owner address; a stray of another shape is left"
+# an adoption that carries the old pin's undrained miss of another page drains and deletes it before the deploy
+git -C "$P/crew" checkout -q -b claude/rn claude/x
+FR2="$T/fr-rn"; mkdir -p "$FR2"
+senv env MEMO_SHEEP_STATE="$FR2" "$B/keel" sheep "$CD" > "$T/rn0.out" 2>&1
+python3 -c 'import json, sys; f, ck = sys.argv[1], sys.argv[2]; d = json.load(open(f)); k = "crew@claude/rn:docs/d.md"; sp = d[k]["space"]; d[k].pop("team_space", None); d[k]["team_miss"] = {"space": "sp-M2", "url": "https://spacesheep.dev/@sam/sp-M2", "checkout": ck, "events_after": 0}; d["crew@claude/rz:docs/d.md"] = {"space": sp, "url": d[k]["url"], "team": "t-crew", "team_space": sp, "checkout": ck}; json.dump(d, open(f, "w"))' "$FR2/sheep.json" "$CK"
+git -C "$P/crew" mv docs/d.md docs/e.md; git -C "$P/crew" commit -qm rename-carry
+senv env MEMO_SHEEP_STATE="$FR2" "$B/keel" sheep "$P/crew/docs/e.md" > "$T/rn1.out" 2>&1; rc=$?
+check "$rc $(grep -c '^sp-M2$' "$S/deleted") $(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(len([k for k, v in d.items() if "sp-M2" in json.dumps([v.get("team_miss"), v.get("team_strays")])]), [k for k, v in d.items() if "sp-M2" in (v.get("let_go") or [])])' "$FR2/sheep.json")" "0 1 0 ['crew@claude/rn:docs/e.md']" "an adoption carrying an undrained miss of another page: drained and deleted before the renamed doc deploys"
+has "$T/rn1.out" "renamed from docs/d.md" "…on the rename road"
+git -C "$P/crew" checkout -q claude/x
+
+# The fix round's review, round 3: a guarded folder is fenced on the blob road too; a talk with no owner words holds no
+# let-go; `sheep reply` answers a talk on the missed page; a pull that took a missed page's words lets it go itself
+cat > "$T/r1/fr3.py" <<'PY11'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+own, doc, ck = sys.argv[2], sys.argv[3], sys.argv[4]
+plan = m.line_plan(doc)
+top = m.Path(plan["top"])
+print(m.page_team(top, "crew", "docs/archive/x.md"), (m.page_team(top, "crew", "docs/d.md") or {}).get("team"))
+class FakeMcp:
+    calls = []
+    def __init__(self, *a, **k): pass
+    def call(self, name, args):
+        FakeMcp.calls.append((name, args.get("uuid")))
+        return {"id": "r-new"}
+m.Mcp = FakeMcp
+m.drain_saves = lambda *a, **k: None
+mem = "pat" + own[own.index("@"):]
+raw = {"comments": [{"id": "c-m1", "body": "Why B?", "anchor_id": "D1", "created_at": "2026-11-26T10:00:00Z", "author_email": mem},
+                    {"id": "r-s1", "parent_id": "c-m1", "body": "Because of the rollout.", "via": "claude",
+                     "created_at": "2026-11-26T10:05:00Z", "author_email": own}]}
+th = m.comment_threads(raw, team=True)
+m.read_threads = lambda *a, **k: th
+k = "crew@claude/tm:docs/d.md"
+m.update_pin(k, lambda p: {"space": "sp-K", "url": "https://x/@o/sp-K", "checkout": ck, "talking": ["c-m1"], "sent": ["r-s1"]})
+print(m.team_let_go(k, "sp-K", m.Path(doc), m.pins()[k]).get("space"))
+key = "%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"])
+m.update_pin(key, lambda p: {"space": "sp-own", "url": "https://x/@o/sp-own", "team": "t-crew", "team_space": "sp-own", "checkout": ck,
+                             "team_miss": {"space": "sp-M4", "url": "https://x/@o/sp-M4", "checkout": ck}})
+q = {"comments": [{"id": "c-q", "body": "What about the rollback?", "anchor_id": None, "created_at": "2026-11-26T10:00:00Z", "author_email": own}]}
+m.sheep_comments = lambda mcp, k, space, **kw: q if space == "sp-M4" else {"comments": []}
+m.reply_signature = lambda: ""
+import contextlib, io
+with contextlib.redirect_stdout(io.StringIO()):
+    rc = m.sheep_reply(doc, "c-q", "It stays as it is.")
+print(rc, [c for c in FakeMcp.calls if c[0] == "add_comment"])
+PY11
+check "$(senv env MEMO_SHEEP_STATE="$T/r1/st8" python3 "$T/r1/fr3.py" "$B/keel" "$OWNMAIL" "$CD" "$CK" 2>/dev/null)" "$(printf "None t-crew\nNone\n0 [('add_comment', 'sp-M4')]")" "a guarded folder fenced on the blob road; a talk with no owner words holds no let-go; sheep reply answers a talk on the missed page"
+FR3="$T/fr-pull"; mkdir -p "$FR3"
+fr3pin() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["crew@claude/x:docs/d.md"].get(sys.argv[2])))' "$FR3/sheep.json" "$1"; }
+printf '\nA pull of its own.\n' >> "$CD"; git -C "$P/crew" commit -qam fr-pull
+senv env MEMO_SHEEP_STATE="$FR3" "$B/keel" sheep "$CD" > "$T/fp0.out" 2>&1
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d["crew@claude/x:docs/d.md"]["team_miss"] = {"space": "sp-M3", "url": "https://spacesheep.dev/@sam/sp-M3", "checkout": sys.argv[2], "events_after": 0}; json.dump(d, open(f, "w"))' "$FR3/sheep.json" "$CK"
+cat > "$S/comments.json" <<'EOF12'
+{"comments": [{"id": "c-l1", "parent_id": null, "body": "B", "anchor_id": "D2", "created_at": "NOWSTAMP", "via": null, "author_email": "OWNMAIL"}]}
+EOF12
+ownmail "$S/comments.json"
+senv env MEMO_SHEEP_STATE="$FR3" "$B/keel" sheep pull "$CD" --write > "$T/fp1.out" 2>&1; rc=$?
+git -C "$P/crew" commit -qam "take the missed page's word" 2>/dev/null
+check "$rc $(grep -c '^sp-M3$' "$S/deleted") $(fr3pin team_miss)" "0 1 null" "a pull that took a missed page's words lets it go and deletes it itself"
+has "$T/fp1.out" "let go and deleted" "…saying so"
+senv env MEMO_SHEEP_STATE="$FR3" "$B/keel" sheep pull "$CD" > "$T/fp2.out" 2>&1
+lacks "$T/fp2.out" "is read first" "…so the next pull reads the doc's own page"
+rm -f "$S/comments.json"
+
+echo
+if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi

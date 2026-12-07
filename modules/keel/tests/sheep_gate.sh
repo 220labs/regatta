@@ -8,29 +8,33 @@
 set -u
 H="$(cd "$(dirname "$0")/../hooks" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 unset CLAUDE_REPOS_JSON CLAUDE_PROJECT_DIR REGATTA_HOME ACCOUNTS_FILE CODEX_HOME GEMINI_CLI_HOME
 unset PLAN_HARNESS REGATTA_COUNCIL_ARM REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-unset SESSIONPIPE_STATE SESSIONPIPE_CONFIG SESSIONPIPE_SOCKET
+unset SESSIONPIPE_STATE SESSIONPIPE_CONFIG SESSIONPIPE_SOCKET SHEEP_POLICY_HOME
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
 export XDG_STATE_HOME="$T/state" XDG_CONFIG_HOME="$T/xdg-config"
-P="$HOME/projects"; mkdir -p "$REGATTA_CONFIG/regatta"; printf 'vault\n' > "$REGATTA_CONFIG/regatta/guarded"; mkdir -p "$REGATTA_CONFIG/wharf" "$P/know/.claude/worktrees/x" "$P/open"
-printf '#!/bin/sh\ncat > /dev/null; echo ran > "%s"\n' "$T/ran" > "$T/hook"; chmod +x "$T/hook"
+export SHEEP_CODEX="$T/no-codex"   # gate's Codex trust (hooks-everywhere): never this host's codex
+P="$HOME/projects"; mkdir -p "$(cfg_own regatta)"; printf 'vault\n' > "$(cfg_own regatta/guarded)"; mkdir -p "$(cfg_own wharf)" "$P/know/.claude/worktrees/x" "$P/open"
+printf '#!/bin/sh\ncat > "%s.in"; echo ran > "%s"\n' "$T/ran" "$T/ran" > "$T/hook"; chmod +x "$T/hook"
 reg() {   # reg <confidential: true|false>
-  printf '{"repos": {"know": {}, "open": {}},\n "scopes": {"sec": {"file": "s.code-workspace", "repos": ["know"], "confidential": %s},\n  "lab": {"file": "l.code-workspace", "repos": ["open"]}}}\n' "$1" > "$REGATTA_CONFIG/wharf/repos.json"
+  printf '{"repos": {"know": {}, "open": {}},\n "scopes": {"sec": {"file": "s.code-workspace", "repos": ["know"], "confidential": %s},\n  "lab": {"file": "l.code-workspace", "repos": ["open"]}}}\n' "$1" > "$(cfg_own wharf/repos.json)"
 }
-sg() {    # sg <event json> → sent | dropped
-  rm -f "$T/ran"; printf '%s' "$1" | (cd "$P/open" && python3 "$H/sheep_gate.py" "$T/hook" claude-code Stop) >/dev/null 2>&1
-  [ -f "$T/ran" ] && echo sent || echo dropped
+sg() {    # sg <event json> [harness] → sent | dropped
+  rm -f "$T/ran" "$T/ran.in"; printf '%s' "$1" > "$T/sg.in"
+  (cd "$P/open" && python3 "$H/sheep_gate.py" "$T/hook" "${2:-claude-code}" "${3:-Stop}" < "$T/sg.in") >/dev/null 2>&1
+  # status: the stub ran on a rewritten event (a status session's), never the bytes it was given
+  if [ ! -f "$T/ran" ]; then echo dropped; elif cmp -s "$T/sg.in" "$T/ran.in"; then echo sent; else echo status; fi
 }
 slug() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 reg true
-check "$(sg "{\"cwd\":\"$P/know\"}")" dropped "a cwd in a confidential scope's repo: dropped"
-check "$(sg "{\"cwd\":\"$P/know/.claude/worktrees/x\"}")" dropped "…its worktree too"
+check "$(sg "{\"cwd\":\"$P/know\"}")" status "a cwd in a confidential scope's repo: status only"
+check "$(sg "{\"cwd\":\"$P/know/.claude/worktrees/x\"}")" status "…its worktree too"
 check "$(sg "{\"cwd\":\"$P/open\"}")" sent "an open scope's repo: sent"
 # events with a comma inside braces are built by printf: macOS bash 3.2 brace-expands `{a,b}`
 # inside "$(…)" (AGENTS.md, Traps)
@@ -38,29 +42,215 @@ e1=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$P/open" "$P/know/no
 e2=$(printf '{"cwd":"%s","tool_input":{"command":"cat ~/projects/know/a"}}' "$P/open")
 e3=$(printf '{"cwd":"/nowhere","transcript_path":"%s"}' "$HOME/.claude/projects/$(slug "$P/know")/s.jsonl")
 e4=$(printf '{"cwd":"/nowhere","transcript_path":"%s"}' "$HOME/.claude/projects/$(slug "$P/open")/s.jsonl")
-check "$(sg "$e1")" dropped "an open session's event that names a confidential path: dropped"
-check "$(sg "$e2")" dropped "…by its ~ form too"
-check "$(sg "$e3")" dropped "a transcript filed under the confidential repo's slug: dropped"
+check "$(sg "$e1")" status "an open session's event that names a confidential path: status only"
+check "$(sg "$e2")" status "…by its ~ form too"
+check "$(sg "$e3")" status "a transcript filed under the confidential repo's slug: status only"
 check "$(sg "$e4")" sent "…an open repo's slug: sent"
 check "$(cd "$P/open" && python3 -c "import sys; sys.path.insert(0, '$H'); import sheep_gate as g; print(bool(g.private_reason('$P/know')), bool(g.private_reason('$P/open')))")" \
   "True False" "private_reason (bin/sheep's forget-private and audit) agrees"
 check "$(python3 -c "import sys; sys.path.insert(0, '$H'); import sheep_gate as g; print(g.private_part('know'), g.private_part('$P/open/x'))")" \
   "know None" "private_part (keel's never_mirrored, helm's guarded) names a confidential repo by its folder"
 mkdir -p "$P/nest/deep"; printf '{"repos": {"nest/deep": {}, "open": {}}, "scopes": {"n": {"file": "n", "repos": ["nest/deep"], "confidential": true}}}\n' > "$T/nest.json"
-check "$(CLAUDE_REPOS_JSON="$T/nest.json" sg "{\"cwd\":\"$P/nest\"}")" dropped "a folder that holds a nested confidential repo: dropped"
+check "$(CLAUDE_REPOS_JSON="$T/nest.json" sg "{\"cwd\":\"$P/nest\"}")" status "a folder that holds a nested confidential repo: status only"
 e5=$(printf '{"cwd":"%s","tool_input":{"file_path":"/x/orca/claude-profiles/p/home/projects/%s/memory/a.md"}}' "$P/open" "$(slug "$P/know")")
-check "$(sg "$e5")" dropped "an event that names the confidential repo's slug under any login dir (an Orca profile's): dropped"
+check "$(sg "$e5")" status "an event that names the confidential repo's slug under any login dir (an Orca profile's): status only"
+# The sessions grant changes every path matcher; pages and board readers keep the default fence.
+cp "$REGATTA_CONFIG/wharf/repos.json" "$T/closed.json"
+allreg() {
+  python3 - "$T/closed.json" "$(cfg_own wharf/repos.json)" "$1" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+r["scopes"]["sec"]["sheep"] = dict(publish=sys.argv[3], team="crew")
+json.dump(r, open(sys.argv[2], "w"))
+PY
+}
+allreg all
+check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "{\"cwd\":\"$P/know/.claude/worktrees/x\"}")" "sent sent" "all: cwd and worktree sent"
+check "$(sg "$e1") $(sg "$e2") $(sg "$e3") $(sg "$e5")" "sent sent sent sent" "all: raw path, tilde, transcript slug and text slug sent"
+check "$(sg "{\"cwd\":\"$P/vault\"}") $(sg "{\"cwd\":\"$P/transcripts\"}") $(sg "{\"cwd\":\"$P/know/_secrets\"}")" "dropped dropped dropped" "all never opens guarded names, transcripts or secrets"
+check "$(python3 - "$H" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as g
+from importlib.machinery import SourceFileLoader
+k = SourceFileLoader("keel", sys.argv[1] + "/../bin/keel").load_module()
+print(g.private_part("know"), g.private_part("know", sessions=True), bool(k.never_mirrored("know", "docs/a.md")))
+sys.path.insert(0, sys.argv[1] + "/../../helm/bin")
+import helmlib
+print(helmlib.guarded("know"))
+PY
+)" "$(printf 'know None True\nTrue')" "all: never_mirrored and the board remain fenced, only sessions open"
+allreg pages
+check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "status status status" "pages: cwd, text and slug send status only (the default)"
+allreg invalid
+check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "dropped dropped dropped" "invalid block: sessions remain closed"
+allreg all
+sed 's/"team": "crew"/"team": ""/' "$REGATTA_CONFIG/wharf/repos.json" > "$T/bad-team.json"
+check "$(CLAUDE_REPOS_JSON="$T/bad-team.json" sg "{\"cwd\":\"$P/know\"}")" dropped "all with an invalid Team is no sessions grant"
+mv "$(cfg_own regatta/guarded)" "$T/guarded.saved"
+ln -s "$T/missing-guarded" "$(cfg_own regatta/guarded)"
+check "$(sg "{\"cwd\":\"$P/know\"}")" dropped "all: a dangling guarded list drops sessions without an overlay too"
+rm "$(cfg_own regatta/guarded)"
+mv "$T/guarded.saved" "$(cfg_own regatta/guarded)"
+# The registry's own `guarded` list fences sessions too (guarded_raw's union), and one that is no
+# list of strings reads as unread (the sheep-sessions-all landing review, 2026-11-17).
+for g in '["know"]' '"know"' '[1]'; do
+  python3 -c 'import json, sys
+r = json.load(open(sys.argv[1])); r["guarded"] = json.loads(sys.argv[3])
+json.dump(r, open(sys.argv[2], "w"))' "$REGATTA_CONFIG/wharf/repos.json" "$T/guarded-reg.json" "$g"
+  check "$(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "{\"cwd\":\"$P/know\"}") $(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "$e1") $(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "$e3")" \
+    "dropped dropped dropped" "all: the registry's guarded $g fences cwd, text and slug"
+done
+# …while the default road (pages, board, helm's guarded()) keeps its closed scopes named under it.
+check "$(CLAUDE_REPOS_JSON="$T/guarded-reg.json" python3 - "$H" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as g
+sys.path.insert(0, sys.argv[1] + "/../../helm/bin")
+import helmlib
+print(g.private_part("know"), helmlib.guarded("know"))
+PY
+)" "know True" "a malformed registry guarded: the default road keeps know fenced"
+# A slug's holder walk goes by the entry's real '/' parts: `acme` holds no `acme-billing`.
+mkdir -p "$P/acme" "$P/acme-billing"
+printf '{"repos": {"acme": {}, "acme-billing": {}, "nest/deep": {}}, "scopes": {"c": {"file": "c", "repos": ["acme-billing", "nest/deep"], "confidential": true}}}\n' > "$T/hyphen.json"
+ha=$(printf '{"cwd":"/nowhere","transcript_path":"%s"}' "$HOME/.claude/projects/$(slug "$P/acme")/s.jsonl")
+hb=$(printf '{"cwd":"/nowhere","transcript_path":"%s"}' "$HOME/.claude/projects/$(slug "$P/acme-billing")/s.jsonl")
+hn=$(printf '{"cwd":"/nowhere","transcript_path":"%s"}' "$HOME/.claude/projects/$(slug "$P/nest")/s.jsonl")
+check "$(CLAUDE_REPOS_JSON="$T/hyphen.json" sg "$ha") $(CLAUDE_REPOS_JSON="$T/hyphen.json" sg "$hb") $(CLAUDE_REPOS_JSON="$T/hyphen.json" sg "$hn")" \
+  "sent status status" "slug: a hyphen-prefix sibling stays open; the entry and its folder holder stay fenced"
+allreg all
+python3 - "$(cfg_own wharf/repos.json)" <<'PY'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p))
+r["scopes"]["closed"] = dict(repos=["know"], confidential=True)
+json.dump(r, open(p, "w"))
+PY
+check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "status status status" "one closed of two confidential scopes still fences cwd, text and slug"
+for absolute in "$P/know" "$P/kn*"; do
+  allreg all
+  python3 - "$(cfg_own wharf/repos.json)" "$absolute" <<'PY'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p))
+r["scopes"]["closed"] = dict(repos=[sys.argv[2]], confidential=True)
+json.dump(r, open(p, "w"))
+PY
+  check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "status status status" "a closed absolute entry ($absolute) overrides all by cwd, text and slug"
+done
+python3 - "$(cfg_own wharf/repos.json)" <<'PY'
+import json, sys
+r = dict(repos=dict(group={}, open={}), scopes=dict(
+    shared=dict(repos=["group"], confidential=True, sheep=dict(publish="all", team="crew")),
+    closed=dict(repos=["group/private*"], confidential=True)))
+json.dump(r, open(sys.argv[1], "w"))
+PY
+mkdir -p "$P/group/private/.git" "$P/group/public"
+unregistered_text=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$P/open" "$P/group/private/file.md")
+unregistered_slug=$(printf '{"cwd":"%s","transcript_path":"%s"}' "$P/open" "$HOME/.claude/projects/$(slug "$P/group/private")/s.jsonl")
+check "$(sg "{\"cwd\":\"$P/group/private\"}") $(sg "$unregistered_text") $(sg "$unregistered_slug")" "status status status" "a closed glob fences an unregistered nested repo by cwd, raw path and slug"
+for closed_entry in 'group/priva?e' 'group/[pq]rivate' 'group/private' "$P/group/private*"; do
+  python3 - "$(cfg_own wharf/repos.json)" "$closed_entry" <<'PY'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p))
+r["scopes"]["closed"]["repos"] = [sys.argv[2]]
+json.dump(r, open(p, "w"))
+PY
+  check "$(sg "{\"cwd\":\"$P/group/private\"}") $(sg "$unregistered_text") $(sg "$unregistered_slug")" "status status status" "unregistered repo: closed entry $closed_entry fences each representation"
+done
+check "$(sg "{\"cwd\":\"$P/group/public\"}")" sent "the all grant still opens an unregistered child outside that closed glob"
+check "$(python3 - "$H" "$P" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as g
+print(bool(g.private_reason(sys.argv[2] + "/group/private", sessions=True)),
+      bool(g.private_reason(sys.argv[2] + "/group", sessions=True)))
+PY
+)" "True True" "the private path and a control folder containing its closed pattern are fenced directly"
+check "$(python3 - "$H" "$P" "$(cfg_own wharf/repos.json)" <<'PY'
+import json, sys
+p = sys.argv[3]; r = json.load(open(p))
+r["scopes"]["closed"]["repos"] = ["group/privaßte*", "group/*/hidden*"]
+json.dump(r, open(p, "w"))
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as g
+private = sys.argv[2] + "/group/privaßte"
+assert g.private_reason(private, sessions=True)
+assert g._text_reason(json.dumps(dict(tool_input=dict(file_path=private))), sessions=True)
+assert g._slug_reason(g.slug(private), sessions=True)
+assert g.private_reason(sys.argv[2] + "/group/one", sessions=True)
+print("escaped paths, lossy slugs and wildcard parents stay fenced")
+PY
+)" "escaped paths, lossy slugs and wildcard parents stay fenced" "unregistered scope matching covers JSON escapes and a wildcard in a parent component"
+python3 - "$(cfg_own wharf/repos.json)" <<'PY'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p))
+r["scopes"]["closed"]["repos"] = ["group/*/private"]
+json.dump(r, open(p, "w"))
+PY
+deep_slug=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$P/open" "$HOME/.claude/projects/$(slug "$P/group/one/private/docs")/s.jsonl")
+deep_path=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$P/open" "$P/group/one/private/docs/a.md")
+path_sibling=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$P/open" "$P/group/one/private-sibling/docs/a.md")
+check "$(sg "$deep_slug") $(sg "$deep_path")" "status status" "a closed nested entry fences descendant slug text and ordinary descendant paths"
+check "$(sg "$path_sibling")" sent "ordinary path text keeps its boundary: a hyphenated sibling stays open"
+check "$(python3 - "$H" "$P" "$(cfg_own wharf/repos.json)" "$T/class-event.json" <<'PY'
+import json, sys
+p = sys.argv[3]; r = json.load(open(p))
+r["scopes"]["closed"]["repos"] = ["group/[ß]ecret"]
+json.dump(r, open(p, "w"))
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as g
+g.confidential_roots(True)
+import common
+assert common.entry_takes("group/[ß]ecret", "group/ßecret")
+private = sys.argv[2] + "/group/ßecret"
+assert g.private_reason(private, sessions=True), "original class membership must not be lost by folding"
+assert g._text_reason(json.dumps(dict(tool_input=dict(file_path=private))), sessions=True)
+json.dump(dict(cwd=private), open(sys.argv[4], "w"))
+print("original character-class semantics stay fenced")
+PY
+)" "original character-class semantics stay fenced" "a multi-character case fold does not narrow the closed glob"
+check "$(sg "$(cat "$T/class-event.json")" codex)" dropped "Codex: an all parent never opens a child selected by [ß]"
+allreg all
+check "$(python3 - "$H" "$P" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import sheep_gate as gate
+gate.confidential_roots(True)   # load the current core before replacing its callable
+import common
+current = common.confidential_roots
+def legacy(path=None):   # the previous independent core signature and strict policy
+    return current(path)
+common.confidential_roots = legacy
+gate.confidential_roots.cache_clear()
+assert gate.confidential_roots(True) == tuple(current()), "legacy roots stay strict"
+sent = []
+class Sender:
+    def __init__(self, argv, **kwargs): pass
+    def communicate(self, data): sent.append(data)
+gate.subprocess.Popen = Sender
+for key in ("open", "know"):
+    gate.main(["hook", "claude-code", "Stop"], json.dumps(dict(cwd=sys.argv[2] + "/" + key)).encode())
+assert len(sent) == 1 and json.loads(sent[0])["cwd"].endswith("/open"), sent
+def broken(path=None, *, sessions=False, reg=None):
+    raise TypeError("policy evaluation failed")
+common.confidential_roots = broken
+gate.confidential_roots.cache_clear()
+assert gate.confidential_roots(True) is None, "a modern TypeError must not trigger legacy fallback"
+print("legacy: open sent, confidential fenced; modern errors stay closed")
+PY
+)" "legacy: open sent, confidential fenced; modern errors stay closed" "independently installed older core preserves open reporting without granting all"
+cp "$T/closed.json" "$(cfg_own wharf/repos.json)"
 # the fence fails closed when a registry is there but cannot be read (the /finish review of S1)
-cp "$REGATTA_CONFIG/wharf/repos.json" "$T/good.json"; head -c 60 "$T/good.json" > "$REGATTA_CONFIG/wharf/repos.json"
+cp "$REGATTA_CONFIG/wharf/repos.json" "$T/good.json"; head -c 60 "$T/good.json" > "$(cfg_own wharf/repos.json)"
 check "$(sg "{\"cwd\":\"$P/open\"}")" dropped "a torn registry: every event dropped, an open repo's too"
-cp "$T/good.json" "$REGATTA_CONFIG/wharf/repos.json"; mkdir -p "$REGATTA_CONFIG/regatta"; echo "$T/nowhere" > "$REGATTA_CONFIG/regatta/overlay"
+cp "$T/good.json" "$(cfg_own wharf/repos.json)"; mkdir -p "$(cfg_own regatta)"; echo "$T/nowhere" > "$(cfg_own regatta/overlay)"
 check "$(sg "{\"cwd\":\"$P/open\"}")" dropped "a core that does not import beside a registry (config incomplete): every event dropped"
-rm "$REGATTA_CONFIG/regatta/overlay"
+rm "$(cfg_own regatta/overlay)"
 check "$(sg "{\"cwd\":\"$P/open\"}")" sent "…the config whole again: an open repo's sent"
 reg false
 check "$(sg "{\"cwd\":\"$P/know\"}")" sent "the flag off: the same repo is sent"
 check "$(sg "$e1") $(sg "$e3")" "sent sent" "…and the events that name it"
-rm "$REGATTA_CONFIG/wharf/repos.json"
+rm "$(cfg_own wharf/repos.json)"
 check "$(sg "{\"cwd\":\"$P/know\"}")" sent "no registry: as before the flag (PRIVATE_REPOS alone)"
 check "$(sg "{\"cwd\":\"$P/vault\"}")" dropped "…and vault still dropped"
 
@@ -110,8 +300,8 @@ print(s.is_gated(s.gated("node x.js claude-code Stop")), s.is_gated("python3 \"/
   "sheep: is_gated takes this gate's path, never the overlay's old shim"
 
 # Codex and Antigravity behind the same gate (2026-10-26). Codex's event carries `cwd`; Antigravity's
-# carries `workspacePaths` (file:// URIs) and reads the hook's stdout as its answer — anything but
-# JSON is a deny, so the gate prints `{}` on every path that sends nothing.
+# carries `workspacePaths` (file:// URIs). On agy 1.5.2 silence allows the tool,
+# while sessionpipe's own `{}` denies it: discard the sender's stdout on every path.
 reg true
 sgh() {   # sgh <harness> <event> <event json> → "sent|dropped <stdout>"
   rm -f "$T/ran"; o=$(printf '%s' "$3" | (cd "$P/open" && python3 "$H/sheep_gate.py" "$T/hook" "$1" "$2") 2>/dev/null)
@@ -120,23 +310,32 @@ sgh() {   # sgh <harness> <event> <event json> → "sent|dropped <stdout>"
 check "$(sgh codex Stop "{\"cwd\":\"$P/know\"}")" "dropped " "codex: a confidential cwd dropped, nothing printed"
 e6=$(printf '{"cwd":"%s","transcript_path":"%s"}' "$P/open" "$HOME/.codex/sessions/2026/10/26/rollout-x.jsonl")
 check "$(sgh codex Stop "$e6")" "sent " "codex: an open cwd sent (its rollout path is not read as a slug)"
-check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"file://$P/know\"]}")" "dropped {}" \
-  "antigravity: a confidential workspace dropped, and {} printed (silence would deny the tool)"
+check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"file://$P/know\"]}")" "dropped " \
+  "antigravity: a confidential reporting event dropped without denying the tool"
 e7=$(printf '{"workspacePaths":["file://%s","file://%s"]}' "$P/open" "$P/kn%6Fw")
-check "$(sgh antigravity Stop "$e7")" "dropped {}" \
+check "$(sgh antigravity Stop "$e7")" "dropped " \
   "antigravity: any confidential workspace drops it, a URI's escapes decoded"
-check "$(sgh antigravity Stop "{\"workspacePaths\":[\"file://$P/open\"]}")" "sent {}" \
-  "antigravity: an open workspace sent; a hook that prints nothing still answers {}"
-check "$(sgh antigravity Stop '{}')" "sent {}" "antigravity: no workspaces judges the process's cwd (open here)"
-check "$(sgh antigravity Stop 'not json')" "dropped {}" "antigravity: stdin that is not JSON answers {}"
+check "$(sgh antigravity Stop "{\"workspacePaths\":[\"file://$P/open\"]}")" "sent " \
+  "antigravity: an open workspace sent with empty stdout"
+check "$(sgh antigravity Stop '{}')" "sent " "antigravity: no workspaces judges the process's cwd (open here)"
+check "$(sgh antigravity Stop 'not json')" "dropped " "antigravity: malformed stdin prints nothing"
 printf '#!/bin/sh\ncat > /dev/null; echo ran > "%s"; echo '"'"'{"decision":"allow"}'"'"'\n' "$T/ran" > "$T/hook"
-check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"$P/open\"]}")" 'sent {}' \
-  "antigravity: the gate's own {} is the one answer, sessionpipe's stdout dropped (a plain path in workspacePaths too)"
+check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"$P/open\"]}")" 'sent ' \
+  "antigravity: sessionpipe's stdout dropped (a plain path in workspacePaths too)"
+check "$(python3 - "$H/sheep_gate.py" "$T/hook" "$P/open" <<'PY'
+import json, subprocess, sys
+gate, hook, folder = sys.argv[1:]
+p = subprocess.run([sys.executable, gate, hook, "antigravity", "PreToolUse"],
+                   input=json.dumps({"workspacePaths": [folder]}).encode(),
+                   capture_output=True, cwd=folder)
+print(p.returncode == 0 and p.stdout == b"")
+PY
+)" True "antigravity: allow stdout has zero bytes, including no newline"
 printf '#!/bin/sh\ncat > /dev/null; echo ran > "%s"; echo oops\n' "$T/ran" > "$T/hook"
-check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"$P/open\"]}")" "sent {}" "antigravity: a non-JSON answer never reaches it"
+check "$(sgh antigravity PreToolUse "{\"workspacePaths\":[\"$P/open\"]}")" "sent " "antigravity: a non-JSON answer never reaches it"
 check "$(sgh codex PreToolUse "{\"cwd\":\"$P/open\"}")" "sent oops" "codex: sessionpipe's stdout still passes through"
 rm -f "$T/hook"
-check "$(sgh antigravity Stop "{\"workspacePaths\":[\"$P/open\"]}")" "dropped {}" "antigravity: a hook that cannot run still answers {}"
+check "$(sgh antigravity Stop "{\"workspacePaths\":[\"$P/open\"]}")" "dropped " "antigravity: a hook that cannot run still prints nothing"
 printf '#!/bin/sh\ncat > /dev/null; echo ran > "%s"\n' "$T/ran" > "$T/hook"; chmod +x "$T/hook"
 
 # sheep writes the gated entries into Codex's and Antigravity's hooks.json beside Orca's, keeps
@@ -155,12 +354,52 @@ check "$(shp 'print(" ".join(str(p.name) for p in s.hook_totals()[4]))')" "hooks
   "  check: both hooks files dark before the gate"
 check "$(shp 'seed = s.seed_command(); print(*(len(s.gate_harness(n, p, False, seed)[0]) for n, p in s.harness_files()))')" "12 5" \
   "  gate adds Codex's 12 events and Antigravity's 5"
-check "$(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["hooks"]; ss=h["SessionStart"]; print(len(h), ss[0]["hooks"][0]["command"], ss[1]["hooks"][0]["command"].endswith("codex SessionStart"), ss[1]["hooks"][0]["command"].startswith("python3 \""), "matcher" in ss[1], h["PreToolUse"][0]["matcher"] == "")' "$X/.codex/hooks.json")" \
-  "12 orca codex True True False True" "  codex: Orca's group kept first, ours gated after it, matcher \"\" on tool events only"
-check "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); e=c["sessionpipe"]; print(c["orca-status"]["Stop"][0]["command"], e["enabled"], e["PreToolUse"][0]["matcher"], e["Stop"][0]["command"].endswith("antigravity Stop"), e["Stop"][0]["timeout"])' "$X/.gemini/config/hooks.json")" \
-  "orca ag True * True 5" "  antigravity: Orca's key untouched, ours sessionpipe's own shape, gated"
+check "$(shp 'print(all(all(g in json.load(open(p))["hooks"][ev] for ev, gs in s.builder_hooks(n)["hooks"].items() for g in gs) if n == "codex" else json.load(open(p))[s.AG_KEY] == s.builder_hooks(n)[s.AG_KEY] for n, p in s.harness_files()))')" True \
+  "  builder trust entries are exactly the groups gate writes for both harnesses"
+check "$(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["hooks"]; ss=h["SessionStart"]; print(len(h), ss[0]["hooks"][0]["command"], ss[1]["hooks"][0]["command"].endswith("codex SessionStart"), ss[1]["hooks"][0]["command"].startswith("python3 \""), "matcher" in ss[1], h["PreToolUse"][0]["matcher"] == "", ss[1]["hooks"][0]["timeout"])' "$X/.codex/hooks.json")" \
+  "12 orca codex True True False True 5" "  codex: Orca's group kept first, ours gated after it, matcher \"\" on tool events only, timeout 5"
+check "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); e=c["sessionpipe"]; print(c["orca-status"]["Stop"][0]["command"], e["enabled"], e["PreToolUse"][0]["matcher"], e["PreToolUse"][0]["hooks"][0]["timeout"], e["Stop"][0]["command"].endswith("antigravity Stop"), e["Stop"][0]["timeout"])' "$X/.gemini/config/hooks.json")" \
+  "orca ag True * 15 True 15" "  antigravity: Orca's key untouched, ours sessionpipe's own shape, gated, timeout 15"
+mkdir -p "$X/cc/projects"
+check "$(shp 'import pathlib; p = pathlib.Path("'"$X"'/cc/settings.json"); s.gate_file(p, False, s.seed_command()); h = json.load(open(p))["hooks"]; print(h["PreToolUse"][0]["hooks"][0]["timeout"], h["PermissionRequest"][0]["hooks"][0]["timeout"])')" \
+  "5 130" "  claude-code: PreToolUse stays timeout 5, PermissionRequest 130"
+rm -rf "$X/cc"
 check "$(shp 'seed = s.seed_command(); print(*(len(s.gate_harness(n, p, False, seed)[0]) for n, p in s.harness_files()), s.counts(s.harness_survey("codex", json.load(open(s.harness_files()[0][1])))))')" \
   "0 0 {'gated': 12, 'ungated': 0, 'absent': 0}" "  a second gate changes nothing; every Codex event gated"
+# Codex's /hooks lists a handler by its statusMessage, "Unnamed hook" without one (codex-agy-gaps, vendor-hooks-names)
+check "$(python3 -c 'import json,sys; h=json.load(open(sys.argv[1]))["hooks"]; print(h["SessionStart"][1]["hooks"][0]["statusMessage"], "|", h["PreToolUse"][0]["hooks"][0]["statusMessage"], "|", "statusMessage" in h["SessionStart"][0]["hooks"][0])' "$X/.codex/hooks.json")" \
+  "regatta sheep: sessionpipe SessionStart | regatta sheep: sessionpipe PreToolUse | False" \
+  "  codex: each of our entries named for its event; Orca's left unnamed"
+check "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(any("statusMessage" in h for gs in c["hooks"].values() for g in gs for h in g["hooks"]))' "$X/.claude/settings.json")" \
+  "False" "  claude-code: no statusMessage (it would be a spinner line on every event)"
+# entries written before the name: gate names each of ours, nothing else, and builder trust holds again; Orca's
+# group and a foreign named handler (regatta's guards, in a group of its own and in one shared with ours) keep theirs
+cp "$X/.codex/hooks.json" "$X/named.bak"
+cat > "$X/unname.py" <<'PY'
+import json, sys
+p = sys.argv[1]; c = json.load(open(p)); h = c["hooks"]
+for gs in h.values():
+    for g in gs:
+        for x in g["hooks"]:
+            x.pop("statusMessage", None)
+guard = {"type": "command", "command": 'python3 -I -c "import x" "/r/vendor_hook.py" codex guards', "timeout": 30,
+         "statusMessage": "regatta guards: secrets, checkpoint, trailer"}
+h["PreToolUse"].append({"matcher": "", "hooks": [dict(guard)]})
+h["Stop"][0]["hooks"].insert(0, dict(guard, statusMessage="a hand name"))
+json.dump(c, open(p, "w"))
+PY
+python3 "$X/unname.py" "$X/.codex/hooks.json"
+check "$(shp 'f = s.harness_files()[0][1]; d = s.gate_file(f, True, s.seed_command(), "codex")[0]; print(len(d), "regatta sheep" in open(f).read())')" \
+  "12 False" "  a dry run reports 12 to name and writes none"
+check "$(shp 'f = s.harness_files()[0][1]; ch = s.gate_file(f, False, s.seed_command(), "codex")[0]; h = json.load(open(f))["hooks"]; print(len(ch), sorted(set(c.split()[0] for c in ch)), h["Stop"][0]["hooks"][0]["statusMessage"], "|", h["Stop"][0]["hooks"][1]["statusMessage"], "|", h["PreToolUse"][1]["hooks"][0]["statusMessage"], "|", "statusMessage" in h["SessionStart"][0]["hooks"][0])')" \
+  "12 ['named'] a hand name | regatta sheep: sessionpipe Stop | regatta guards: secrets, checkpoint, trailer | False" \
+  "  gate names our 12, and only ours: the guards' names and Orca's unnamed group untouched"
+check "$(shp 'f = s.harness_files()[0][1]; c = json.load(open(f))["hooks"]; print(all(all(g in c[ev] for g in gs) for ev, gs in s.builder_hooks("codex")["hooks"].items() if ev != "Stop"), len(s.gate_file(f, False, s.seed_command(), "codex")[0]))')" \
+  "True 0" "  …so builder trust holds again (bar Stop, the group shared by hand), and a second gate changes nothing"
+python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["hooks"]["Stop"][0]["hooks"][1]["statusMessage"]="old"; json.dump(c,open(p,"w"))' "$X/.codex/hooks.json"
+check "$(shp 'print(s.gate_file(s.harness_files()[0][1], False, s.seed_command(), "codex")[0])')" "['named Stop']" \
+  "  a stale name on one of ours is named again"
+cp "$X/named.bak" "$X/.codex/hooks.json"; rm -f "$X/named.bak" "$X/unname.py"
 check "$(shp 't = s.hook_totals(); print(t[0], len(t[4]))')" "{'gated': 18, 'ungated': 0, 'absent': 13} 0" \
   "  check: the harness files count with the Claude dir, none dark"
 # sessionpipe's own install writes them ungated (R1): gate puts the gate back in front
@@ -188,7 +427,49 @@ cp "$X/toml.bak" "$X/.codex/config.toml"
 # Gemini CLI: gate never writes it, so any sessionpipe entry there is ungated (a bare install's)
 printf '{"hooks": {"AfterAgent": [{"hooks": [{"type": "command", "command": "\\"%s\\" gemini-cli AfterAgent"}]}]}}\n' "$L" > "$X/.gemini/settings.json"
 check "$(shp 'print(s.gemini_cli_ungated(), s.hook_totals()[0]["ungated"])')" "1 1" "  gemini-cli: a sessionpipe entry in its settings counts ungated"
+# agy's home is vendor-hooks' rule (agy-linux-host): on Linux the home folder's .gemini whatever GEMINI_CLI_HOME says
+# (agy ignores it there), elsewhere the variable's folder; Gemini CLI's settings.json follows the variable everywhere
+mkdir -p "$T/ag-named/config"
+case "$(uname -s)" in Linux) agw="$X/.gemini" ;; *) agw="$T/ag-named" ;; esac
+check "$(GEMINI_CLI_HOME="$T/ag-named" shp 'print(s.gemini_home(), dict(s.harness_files())["antigravity"].parent.parent, s.gemini_cli_file().parent, s.gemini_cli_ungated())')" \
+  "$agw $agw $T/ag-named 0" \
+  "  agy's home: GEMINI_CLI_HOME read on a Mac, the home folder's .gemini on Linux; Gemini CLI's settings follow the variable"
+cp "$X/.gemini/settings.json" "$T/ag-named/settings.json"
+check "$(GEMINI_CLI_HOME="$T/ag-named" shp 'print(s.gemini_cli_ungated())')" "1" "  …so a bare install's ungated Gemini CLI entry there is counted on every system"
 rm "$X/.gemini/settings.json"
+# a sessionpipe that moved (a reinstall elsewhere): Claude Code's entry, the seed, names the new launcher, and the
+# harness files' entries move onto it, so builder_hooks (the seed's) still matches what gate wrote (builder-reporting)
+L2="$X/moved/sessionpipe-hook"; mkdir -p "$X/moved"; printf '#!/bin/sh\n' > "$L2"; chmod +x "$L2"
+cp "$X/.claude/settings.json" "$X/settings.bak"; cp "$X/.codex/hooks.json" "$X/codex.bak"; cp "$X/.gemini/config/hooks.json" "$X/ag.bak"
+python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["sessionpipe"]["enabled"]=True; json.dump(c,open(p,"w"))' "$X/.gemini/config/hooks.json"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 \\"%s\\" \\"%s\\" claude-code Stop"}]}]}}\n' "$G" "$L2" > "$X/.claude/settings.json"
+check "$(shp 'seed = s.seed_command(); r = [s.gate_harness(n, p, False, seed)[0] for n, p in s.harness_files()]; print(len(r[0]), r[0][0].split()[0], len(r[1]), r[1][0].split()[0])')" \
+  "12 moved 5 rewrote" "  a moved seed: Codex's 12 entries move onto it, Antigravity's entry is rewritten on it"
+check "$(shp 'print(all(all(g in json.load(open(p))["hooks"][ev] for ev, gs in s.builder_hooks(n)["hooks"].items() for g in gs) if n == "codex" else json.load(open(p))[s.AG_KEY] == s.builder_hooks(n)[s.AG_KEY] for n, p in s.harness_files()), "'"$L"'" in open(s.harness_files()[0][1]).read() + open(s.harness_files()[1][1]).read())')" \
+  "True False" "  …so builder trust still holds, and no entry keeps the old launcher"
+check "$(shp 'seed = s.seed_command(); print(*(len(s.gate_harness(n, p, False, seed)[0]) for n, p in s.harness_files()))')" "0 0" \
+  "  …and a second gate changes nothing"
+# …only sessionpipe's own commands move: regatta's guard in a group it shares with one (a hand edit, another writer)
+# comes through byte for byte, though its tail reads `codex guards`; and an entry at an old base moves even where the
+# file's first entry already sits at the seed (the build review of builder-reporting, round 1)
+mkdir -p "$X/shared"
+cat > "$X/shared.py" <<'PY'
+import json, sys
+f, gate, old, new = sys.argv[1:]
+guard = 'python3 -I -c "import x" "/r/modules/lighthouse/hooks/vendor_hook.py" codex guards'
+sp = lambda base, ev: 'python3 "%s" "%s" codex %s' % (gate, base, ev)
+json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": sp(new, "SessionStart")}]}],
+                     "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": guard},
+                                                              {"type": "command", "command": sp(old, "PreToolUse")}]}]}},
+          open(f, "w"))
+print(guard)
+PY
+GUARD=$(python3 "$X/shared.py" "$X/shared/hooks.json" "$G" "$L" "$L2")
+check "$(shp 'import pathlib; f = pathlib.Path("'"$X"'/shared/hooks.json"); ch = s.gate_file(f, False, s.seed_command(), "codex")[0]; h = json.load(open(f))["hooks"]["PreToolUse"][0]["hooks"]; print(ch.count("moved PreToolUse"), h[0]["command"] == """'"$GUARD"'""", h[1]["command"].endswith("'"$L2"'\" codex PreToolUse"), "'"$L"'" in open(f).read())')" \
+  "1 True True False" "  a group shared with regatta's guard: the guard kept byte for byte, only sessionpipe's entry moved, from the second entry on"
+rm -rf "$X/shared" "$X/shared.py"
+cp "$X/settings.bak" "$X/.claude/settings.json"; cp "$X/codex.bak" "$X/.codex/hooks.json"; cp "$X/ag.bak" "$X/.gemini/config/hooks.json"
+rm -rf "$X/moved" "$X/settings.bak" "$X/codex.bak" "$X/ag.bak"
 mkdir -p "$X/odd"; printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\\"%s\\" gemini-cli Stop"}]}]}}\n' "$L" > "$X/odd/hooks.json"
 check "$(shp 'import pathlib
 try: s.gate_file(pathlib.Path("'"$X"'/odd/hooks.json"), True, None, "codex")
@@ -200,11 +481,95 @@ printf '{"session":{"id":"a1","cwd":"%s"}}\n' "$P/open" > "$X/state/outbox/antig
 check "$(shp 'print([k for k, _ in s.private_sessions()], s.split_key("codex:c1"), s.split_key("abc-1"))')" \
   "['codex:c1'] ('codex', 'c1') ('claude-code', 'abc-1')" \
   "  forget-private: a Codex session in a confidential repo found, forgotten by its harness"
+allreg all
+check "$(shp 'import contextlib, io
+s.board_sessions = lambda: [dict(cwd="'"$P"'/know")]
+with contextlib.redirect_stdout(io.StringIO()): result = s.cmd_audit()
+print(s.private_sessions(), result)')" "[] 0" "all: forget-private and audit treat the session as open"
+allreg pages
+check "$(shp 'print([k for k, _ in s.private_sessions()])')" "['codex:c1']" "pages: forget-private still finds the confidential session"
+# A status scope's Claude Code session is sent as status by the gate: forget-private keeps an outbox of status
+# alone and forgets one that holds more (a transcript sent before the status road); audit counts it, no hit.
+mkdir -p "$X/state/outbox/claude-code"
+printf '{"type":"session.started","session":{"id":"k1","cwd":"%s","title":"t"},"data":{"source":"startup"}}\n{"type":"turn.started","session":{"id":"k1"},"data":{"turn_id":"p1"}}\n{"type":"attention.needed","session":{"id":"k1"},"data":{"attention_id":"n1","kind":"idle"}}\n{"type":"turn.ended","session":{"id":"k1"},"data":{"turn_id":"p1","reason":"stop"}}\n' "$P/know" \
+  > "$X/state/outbox/claude-code/k1.jsonl"
+printf '{"type":"session.started","session":{"id":"k2","cwd":"%s"},"data":{"source":"startup"}}\n{"type":"turn.transcript","session":{"id":"k2"},"data":{"user":"u","assistant":"a"}}\n' "$P/know" \
+  > "$X/state/outbox/claude-code/k2.jsonl"
+printf '{"type":"session.started","session":{"id":"k3","cwd":"%s"},"data":{"source":"startup"}}\n{"type":"turn.started","session":{"id":"k3"},"data":{"turn_id":"p1","prompt_chars":12}}\n' "$P/know" \
+  > "$X/state/outbox/claude-code/k3.jsonl"
+check "$(shp 'import contextlib, io
+s.board_sessions = lambda: [dict(source="claude-code", cwd="'"$P"'/know"), dict(source="claude-code", cwd="'"$P"'/open")]
+out = io.StringIO()
+with contextlib.redirect_stdout(out): result = s.cmd_audit()
+print(sorted(k for k, _ in s.private_sessions()), result, "1 of a status scope" in out.getvalue())')" \
+  "['codex:c1', 'k2', 'k3'] 0 True" \
+  "pages (status): forget-private keeps a status-only outbox, forgets a transcript or a prompt's size; audit counts, no hit"
+check "$(shp 'import contextlib, io
+s.board_sessions = lambda: [dict(source="codex", cwd="'"$P"'/know"), dict(source="antigravity", cwd="'"$P"'/know"), dict(source="claude-code", cwd="'"$P"'/know")]
+out = io.StringIO()
+with contextlib.redirect_stdout(out): result = s.cmd_audit()
+t = out.getvalue()
+print(result, t.count("PRIVATE on the board: codex:") + t.count("PRIVATE on the board: antigravity:"), "1 of a status scope" in t)')" \
+  "1 2 True" "  …but a Codex or Antigravity row of a status scope is a hit (no status road: it leaked)"
+allreg invalid
+check "$(shp 'import contextlib, io
+s.board_sessions = lambda: [dict(cwd="'"$P"'/know")]
+with contextlib.redirect_stdout(io.StringIO()): result = s.cmd_audit()
+print(sorted(k for k, _ in s.private_sessions()), result)')" "['codex:c1', 'k1', 'k2', 'k3'] 1" \
+  "an invalid block (dark): forget-private forgets even a status-only outbox, and audit hits"
+rm -rf "$X/state/outbox/claude-code"
+allreg pages
+# A registry `guarded` that is no list of strings leaves the sessions policy unread: check fails naming it, and
+# forget-private and audit refuse rather than read the closed scope's session as open (the fix round's D1-A, 2026-11-17).
+python3 -c 'import json, sys
+r = json.load(open(sys.argv[1])); r["guarded"] = [1]; json.dump(r, open(sys.argv[2], "w"))' "$REGATTA_CONFIG/wharf/repos.json" "$T/g1.json"
+check "$(CLAUDE_REPOS_JSON="$T/g1.json" shp 'import contextlib, io
+s.board_sessions = lambda: [dict(cwd="'"$P"'/know")]
+out = io.StringIO()
+with contextlib.redirect_stdout(out): rc = (s.cmd_check(), s.cmd_forget(False), s.cmd_forget(True), s.cmd_audit())
+t = out.getvalue()
+print(s.policy_unread(), rc, "private policy UNREAD" in t.splitlines()[0], t.count("refused: the private policy does not read"),
+      "  outbox: the private policy does not read" in t, "board:" in t)')" \
+  "True (1, 1, 1, 1) True 3 True False" \
+  "guarded [1]: check fails naming the unread policy; forget-private (and its dry run) and audit refuse, the board unread"
+check "$(ls "$X/state/outbox/codex")" "c1.jsonl" "  …and the confidential session's outbox file is left for a forget once the policy reads"
+check "$(CLAUDE_REPOS_JSON="$T/g1.json" shp 'import contextlib, io
+s.ensure_sink = lambda dry: "sink: would be added"
+out = io.StringIO()
+with contextlib.redirect_stdout(out): rc = s.cmd_gate(True, False, False)
+t = out.getvalue()
+print(rc, "would be added" in t, "sink: not written — the private policy does not read" in t)')" "1 False True" \
+  "  …and gate --dry previews no sink the real gate refuses, saying why"
+# A core from before read_registry (2026-10-22 to -24: confidential_roots and registry_unreadable only) keeps
+# main's road: every closed scope fenced on both roads, an unreadable registry unread (the fix round's build review).
+cat > "$T/oldcore.py" <<'PY'
+import sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+torn = sys.argv[3] == "torn"
+m = types.ModuleType("common")
+m.PROJECTS = Path(sys.argv[2])
+m.confidential_roots = lambda path=None: [m.PROJECTS / "know"]
+m.registry_unreadable = lambda path=None: torn
+m.config_line = lambda key: None
+sys.modules["common"] = m
+import sheep_gate as g
+if torn:
+    print(g.confidential_roots(True), g.confidential_roots())
+else:
+    print(g.confidential_roots(True) == (m.PROJECTS / "know",), g.private_reason(cwd=sys.argv[2] + "/know", sessions=True) is not None)
+PY
+check "$(python3 "$T/oldcore.py" "$H" "$P" ok) $(python3 "$T/oldcore.py" "$H" "$P" torn)" "True True None None" \
+  "a core without read_registry: its closed scopes stay fenced, a torn registry reads unread"
 
 # A stand-in for sessionpipe 0.5.0: each instance has facts with a per-session line
 # cursor, and Stop/Interrupt/SessionEnd read every transcript line after it (worker.js).
 # It validates the harness/event/identity it consumes; no real sender or HOME is used.
+# These cases are the full drop's lasting fence, so `know`'s scope carries a block that does not read (a
+# dark scope: nothing leaves); a status scope's cursor cases follow them.
 reg true
+sed 's/"confidential": true}/"confidential": true, "sheep": {"publish": "none", "team": "crew"}}/' \
+  "$(cfg_own wharf/repos.json)" > "$T/dark.json" && cp "$T/dark.json" "$(cfg_own wharf/repos.json)"
 cat > "$T/pipe.js" <<'JS'
 // Identity and filename spelling from sessionpipe 0.5.0's worker.js, in its own
 // language: a Python copy would hide differences in JS truthiness and UTF-16.
@@ -253,7 +618,7 @@ def send(sid, cwd="open", event="Stop", text=None, name="claude-code", field="se
     p = subprocess.run([sys.executable, str(hooks / "sheep_gate.py"), node,
                         str(t / "pipe.js"), name, event], input=json.dumps(payload).encode(),
                        env=env, cwd=projects / cwd, capture_output=True)
-    check(p.returncode == 0 and not p.stderr and p.stdout == (b"{}\n" if name == "antigravity" else b""),
+    check(p.returncode == 0 and not p.stderr and p.stdout == b"",
           str(sid) + ": hook succeeds with expected stdout and no stub errors")
 def sent():
     return "".join(p.read_text() for p in sorted(t.glob("instance-*/sent")))
@@ -497,7 +862,7 @@ check(sent() == before + "after-policy-exception\n", "the event after a policy e
 
 payload = dict(session_id="concurrent-drop", cwd=str(projects / "open"))
 recorded = []
-def fence_during_policy(raw):
+def fence_during_policy(raw, sessions=False):
     g.session_dropped("claude-code", payload, True)
     recorded.append(True)
     return None
@@ -661,14 +1026,163 @@ check "$(KEEP_GATES=1 PLAN_HARNESS=codex sp_run codex PreToolUse "$perm_open")" 
   "  …and blocks later open tools and activity"
 torn_ce=$(printf '%s' "$ce" | sed 's/"build-1"/"build-torn"/')
 cp "$REGATTA_CONFIG/wharf/repos.json" "$T/sp-good.json"
-printf '{"scopes":' > "$REGATTA_CONFIG/wharf/repos.json"
+printf '{"scopes":' > "$(cfg_own wharf/repos.json)"
 check "$(KEEP_GATES=1 sp_run codex PreToolUse "$torn_ce")" "" "codex: torn registry drops original and synthetic activity"
-rm "$REGATTA_CONFIG/wharf/repos.json"
-ln -s "$T/missing-registry.json" "$REGATTA_CONFIG/wharf/repos.json"
+rm "$(cfg_own wharf/repos.json)"
+ln -s "$T/missing-registry.json" "$(cfg_own wharf/repos.json)"
 check "$(KEEP_GATES=1 sp_run codex PreToolUse "$torn_ce")" "" "codex: dangling registry link drops original and synthetic activity"
-rm "$REGATTA_CONFIG/wharf/repos.json"
-cp "$T/sp-good.json" "$REGATTA_CONFIG/wharf/repos.json"
+rm "$(cfg_own wharf/repos.json)"
+cp "$T/sp-good.json" "$(cfg_own wharf/repos.json)"
 check "$(KEEP_GATES=1 sp_run codex PreToolUse "$torn_ce")" "PreToolUse UserPromptSubmit" \
   "  B: once the registry reads again, the session's tool and activity send"
+
+# A status session (sheep_gate's docstring, "Status"): a Claude Code session in a closed confidential scope
+# whose block reads (none, pages or status) sends its state, never a prompt, an assistant's text, a tool event
+# or a transcript turn, and nothing on stdout. The stub records what sessionpipe would have been given.
+cat > "$T/sp-status" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+raw = sys.stdin.read()
+with open(os.environ["SP_LOG"], "a") as f:
+    f.write(json.dumps({"event": sys.argv[2], "payload": json.loads(raw),
+                        "host_id": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID")}) + "\n")
+print("Session tab: hold sessionpipe wait --session claude-code:x")
+PY
+chmod +x "$T/sp-status"
+cat > "$T/status.py" <<'PY'
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+t, hooks, projects, mode = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+home, state = Path(os.environ["HOME"]), Path(os.environ["XDG_STATE_HOME"])
+log = Path(os.environ["SP_LOG"])
+failures = 0
+def check(ok, label):
+    global failures
+    print(("  ok   " if ok else "  FAIL ") + label, flush=True)
+    failures += not ok
+slug = lambda p: "".join(c if c.isalnum() and c.isascii() else "-" for c in str(p))
+made = set()
+def transcript(sid, repo="know"):
+    f = home / ".claude" / "projects" / slug(projects / repo) / (sid + ".jsonl")
+    if f not in made:   # fresh once per run: a later event of the same run sees its appends
+        made.add(f)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        rows = [dict(type="user", message=dict(role="user", content="SECRET-PROMPT"), cwd=str(projects / repo),
+                     gitBranch="feat-x", version="2.1.0", sessionId=sid, timestamp="2026-11-23T10:00:00Z"),
+                dict(type="assistant", message=dict(model="claude-x", content=[dict(type="text", text="SECRET-ANSWER")]),
+                     timestamp="2026-11-23T10:00:05Z"),
+                dict(type="custom-title", customTitle="The feature", sessionId=sid),
+                dict(type="ai-title", aiTitle="An AI title", sessionId=sid)]
+        f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return f
+FULL = dict(prompt="SECRET-PROMPT", last_assistant_message="SECRET-ANSWER", message="SECRET-NOTE",
+            error="SECRET-ERROR", tool_name="Bash", tool_input=dict(command="echo SECRET-TOOL"),
+            tool_response="SECRET-OUT", notification_type="idle_prompt", source="startup", reason="exit",
+            model="claude-x", prompt_id="p1", stop_hook_active=False, permission_mode="default")
+def run(event, sid, repo="know", name="claude-code", extra=None, env=None):
+    log.write_text("")
+    payload = dict(FULL, session_id=sid, cwd=str(projects / repo), hook_event_name=event,
+                   transcript_path=str(transcript(sid, repo)))
+    payload.update(extra or {})
+    e = dict(os.environ, CLAUDE_CODE_HOST_SESSION_ID="desktop-1", **(env or {}))
+    p = subprocess.run([sys.executable, str(hooks / "sheep_gate.py"), str(t / "sp-status"), name, event],
+                       input=json.dumps(payload).encode(), env=e, cwd=projects / "open", capture_output=True)
+    rows = [json.loads(l) for l in log.read_text().splitlines()]
+    return p, rows
+def marker(store, sid, name="claude-code"):
+    return (state / "regatta" / store / hashlib.sha256((name + "/" + sid.lower()).encode()).hexdigest()).exists()
+
+if mode == "status":
+    for ev in ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification", "SessionEnd"):
+        p, rows = run(ev, "st-" + ev)
+        got = rows[0]["payload"] if rows else {}
+        check(len(rows) == 1 and rows[0]["event"] == ev and p.stdout == b"" and "SECRET" not in json.dumps(got),
+              ev + ": sent with no prompt, assistant text, notification text, error or tool text; stdout discarded")
+        check(set(got) <= {"session_id", "cwd", "model", "prompt_id", "hook_event_name", "source", "reason",
+                           "notification_type", "transcript_path"} and got.get("cwd") == str(projects / "know"),
+              "  " + ev + ": only the status keys, the real cwd among them")
+        check(bool(rows) and rows[0]["host_id"] is None, "  " + ev + ": no desktop link id reaches sessionpipe")
+    for ev in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "SubagentStart",
+               "SubagentStop", "PreCompact", "PostCompact"):
+        p, rows = run(ev, "st-" + ev)
+        check(rows == [] and p.stdout == b"", ev + ": a status session sends no tool, permission, subagent or compaction event")
+    p, rows = run("Stop", "st-shadow")
+    shadow = Path(rows[0]["payload"]["transcript_path"])
+    text = shadow.read_text()
+    lines = [json.loads(l) for l in text.splitlines()]
+    check(state in shadow.parents and shadow.parent.parent.name == "projects" and shadow.name == "st-shadow.jsonl",
+          "the transcript is a shadow under keel's state folder, filed as <dir>/projects/<slug>/<id>.jsonl")
+    check(not any(r.get("type") == "user" for r in lines) and "SECRET" not in text
+          and all(r.get("type") != "assistant" or (r.get("isSidechain") is True and r["message"].get("content") == [])
+                  for r in lines),
+          "  the shadow holds no user row, no assistant text, no secret")
+    check([r.get("customTitle") or r.get("aiTitle") for r in lines if "title" in r.get("type", "")] == ["The feature", "An AI title"]
+          and any(r.get("cwd") == str(projects / "know") and r.get("gitBranch") == "feat-x" and r.get("version") == "2.1.0"
+                  for r in lines)
+          and any((r.get("message") or {}).get("model") == "claude-x" for r in lines),
+          "  …and the title rows, the start cwd and branch, the version and the model")
+    with transcript("st-shadow").open("a") as f:   # a /rename after the first event
+        f.write(json.dumps(dict(type="custom-title", customTitle="Renamed", sessionId="st-shadow")) + "\n")
+    run("Stop", "st-shadow")
+    check("Renamed" in shadow.read_text() and "The feature" not in shadow.read_text(),
+          "  a later /rename reaches the shadow on the next event (the newest title only)")
+    check(marker("sheep-status", "st-Stop") and not marker("sheep-gate", "st-Stop"),
+          "a status session leaves a status marker, never a full-drop one")
+    p, rows = run("Stop", "st-Stop", repo="open")
+    check(len(rows) == 1 and "SECRET" not in json.dumps(rows[0]["payload"])
+          and state in Path(rows[0]["payload"]["transcript_path"]).parents,
+          "  …so the session back in an open folder still sends status only, its transcript never read")
+    p, rows = run("Stop", "st-dark", extra=dict(prompt="cat " + str(projects / "vault" / "a.md")))
+    check(rows == [] and marker("sheep-gate", "st-dark"), "a status session that names a guarded path is dropped for good")
+    p, rows = run("Stop", "st-dark")
+    check(rows == [], "  …and its later status events send nothing")
+    p, rows = run("Stop", "fresh-open", repo="open")
+    check(len(rows) == 1 and rows[0]["payload"].get("prompt") == "SECRET-PROMPT", "an open session sends its event as it was")
+    p, rows = run("Stop", "st-codex", name="codex")
+    check(rows == [] and marker("sheep-gate", "st-codex", "codex"), "codex: no status road, a status scope's session sends nothing")
+    p, rows = run("Stop", "st-vault", repo="vault")
+    check(rows == [], "a guarded repo's session sends nothing (no status)")
+    p, rows = run("Stop", "st-council", env=dict(REGATTA_COUNCIL_ARM="1"))
+    check(rows == [], "a council arm sends nothing (no status)")
+    p, rows = run("Stop", "st-nul", extra=dict(transcript_path="/x/a\u0000b.jsonl"))
+    check(len(rows) == 1 and p.stderr == b"" and state in Path(rows[0]["payload"].get("transcript_path", str(state / "x"))).parents,
+          "a transcript path that cannot be read (a NUL): status goes, its shadow empty or none, no crash")
+    import sys as _s; _s.path.insert(0, str(hooks)); import sheep_gate as g
+    tx = transcript("st-upto")
+    c = g._scan_transcript(str(tx), {"path": str(tx), "upto": -5, "custom": "stale"})
+    check(c.get("custom") == "The feature" and c["upto"] == tx.stat().st_size,
+          "a scan cache with a negative upto reads from the start again")
+    p, rows = run("Stop", "st-nosid", extra=dict(session_id=None, transcript_path=None))
+    check(len(rows) == 1 and "transcript_path" not in rows[0]["payload"] and "SECRET" not in json.dumps(rows[0]["payload"]),
+          "no session id: status keys only, no transcript at all")
+elif mode in ("dark", "torn"):
+    for ev in ("SessionStart", "Stop"):
+        p, rows = run(ev, mode + "-" + ev)
+        check(rows == [], mode + ": " + ev + " sends nothing, not even status")
+elif mode == "all":
+    p, rows = run("Stop", "all-Stop")
+    check(len(rows) == 1 and rows[0]["payload"].get("last_assistant_message") == "SECRET-ANSWER"
+          and rows[0]["payload"]["transcript_path"].startswith(str(home)),
+          "all: the session sends its whole event and its own transcript, as before")
+sys.exit(bool(failures))
+PY
+export SP_LOG="$T/sp-status.jsonl"
+mkdir -p "$P/vault"
+rm -rf "$T/state/regatta" "$T/state/keel"
+reg true
+python3 "$T/status.py" "$T" "$H" "$P" status || fails=$((fails+1))
+for block in status pages; do
+  rm -rf "$T/state/regatta" "$T/state/keel"
+  allreg "$block"
+  python3 "$T/status.py" "$T" "$H" "$P" status > "$T/status-$block.out" 2>&1 \
+    && echo "  ok   a $block block's sessions send status as the default does" || { cat "$T/status-$block.out"; fails=$((fails+1)); }
+done
+allreg invalid
+python3 "$T/status.py" "$T" "$H" "$P" dark || fails=$((fails+1))
+allreg all
+python3 "$T/status.py" "$T" "$H" "$P" all || fails=$((fails+1))
+printf '{"scopes":' > "$(cfg_own wharf/repos.json)"
+python3 "$T/status.py" "$T" "$H" "$P" torn || fails=$((fails+1))
+reg true
 
 [ $fails -eq 0 ] && echo "sheep_gate: all ok" || { echo "sheep_gate: $fails failing"; exit 1; }

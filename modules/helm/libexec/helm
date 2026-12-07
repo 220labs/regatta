@@ -8,7 +8,7 @@
     helm page [<id>] [--topic T]     # the ship's page, published once, its space printed; no ship: made
                                      #   first (dispatch, for a typed skipper). Exit 3: no page may go
     helm task <id> <task> [--title T] [--by WHO] [--kind session|human] [--branch B] [--repo R]
-                          [--owns PATH]... [--live SYSTEM]... [--milestone NAME] [--ship NAME] [--block ID]
+                          [--owns PATH]... [--live SYSTEM]... [--milestone NAME] [--ship NAME] [--step ID]
                           [--provider orca|claude-code|shell|memo] [--agent claude|codex] [--host H]
                           [--done-when KIND:VALUE] [--orca-task ID] [--orca-dispatch ID]...
     helm dep <id> <task> --on <task>                            # the task waits on another
@@ -27,7 +27,18 @@
     helm pull [<id>]                 # phone ticks back into the ship (needs the records backend, B0b)
     helm render [<id>] [--json] [--deploy] [--open]   # local page + state.json; spacesheep; Artifact line
     helm open [<id>]                 # the local page in VS Code's Simple Browser
-    helm board [--deploy] [--json]   # the board over every ship, memo doc, orphan run, PR and stall
+    helm board [--deploy] [--json] [--open]   # the board over every ship, memo doc, orphan run, PR and stall; --open serves it locally
+    helm board --scope NAME                   # a confidential scope's own document, its cards whole, written inside it (scope_doc.py)
+    helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4)
+    helm backlog [publish|hold KEY|kill KEY] [--repo DIR]... [--scope SCOPE] [--course-repo DIR] [--json]  # rank; publish/hold/kill: the Course
+    helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed
+    helm backlog --limit NAME       # a backlog live limit's trial read; no source reads
+    helm limit skipper-wake         # the status-wake dial's trial read (helm/skipper-wake)
+    helm limit adopt                # the net's switch, helm/adopt: on, dry or off (the default); exit 2 for any other
+    helm adopt [--dry-run] [--json] # the yard's net (bin/adoptlib.py, ships-default S1): every build job on a queue this
+                                     #   yard reads a ship's task, every task's status the queue's and main's word;
+                                     #   --dry-run writes nothing; refused (2) while helm/adopt says off. The tick runs
+                                     #   it on a scope's yard after wharf's: dry while helm/adopt says dry, acting on on
     helm tick [--dry-run] [--json]   # every stall on both Macs (bin/stalls.py, S1–S7), gated, acted on
                                      # when armed (bin/stalls_tick.py; chain-manager E1/E3, D4 = C)
     helm tick --arm [--by WHO] | --disarm | --status   # the tick's switch; 3 h dry after arming
@@ -38,7 +49,7 @@
     helm skipper --hold --scope SCOPE [--once]   # the sidecar: take each ship of SCOPE the yard holds,
                                      #   renew the ones this session holds, every 300 s while its claude lives
     helm skipper --renew PLAN [--gen N]          # one renewal at the caller's generation
-    helm skipper --ships SCOPE [--json]          # the ships of SCOPE here: holder, gen, blocks open and waiting
+    helm skipper --ships SCOPE [--json]          # the ships of SCOPE here: holder, gen, steps open and waiting
     helm skipper --status [--json]               # every scope: its record, holder, pid, session, ships, since
     helm skipper --stand-down                    # this skipper's: every ship it holds back to the yard
                                      #   (`stood down`), its record deleted, its claude ended
@@ -49,25 +60,40 @@
     helm skipper --stop SCOPE [--why W] [--dry-run]   # the tick's belt: its ships back to the yard, its screen
                                      #   quit, its record deleted, its jobs booted out; refused inside a session;
                                      #   --dry-run says what it would do and does none of it
-    helm skipper --line PLAN [BLOCK]             # the block's state in one line, the grammar helm send's listener
+    helm skipper --line PLAN [STEP]             # the step's state in one line, the grammar helm send's listener
                                      #   pulls (S7); `ended: …` once it has
+    helm skipper --moved SCOPE --ref DOC#Dn --from HOST [--run NAME] [--drop] [--json]
+                                     # a run's host notes an ask moved to the scope's skipper (typed-send D1-B: a
+                                     #   deaf typed skipper's, the run no ship): a need the tick starts the skipper
+                                     #   for and keeps it by (skipperlib.MOVED_FOR); prints that skipper's road, or none
     helm send <blueprint.md | claude/branch> [--scope S] [--plan ID] [--listen | --detach] [--no-merge] [--every MIN] [--json]
     helm send --text "<task>" --repo R [--topic T] [--tier T] [--model M] [--effort E] [...]
                                      # a task handed to its scope's skipper (S7, bin/sendlib.py): pinned, laid on the
                                      #   yard over ssh, then the pickup's wait; PICKED UP says the session may close
-    helm send --listen PLAN [BLOCK] [--every MIN] | --release [PLAN [BLOCK]] | --status [--json]
+    helm send --listen PLAN [STEP] [--every MIN] | --release [PLAN [STEP]] | --status [--json]
                                      # the listener (one pull, then exit), its kill, this session's sends
+    helm charter PLAN... [--scope S] [--road ROAD] [--json]   # the charterer's side (S5, bin/charterlib.py): this session
+                                     #   charters each ship, one ssh call per yard; refused (6) under any unattended marker here
+    helm charter --renew [--json]    # renew every charter of this session's here (bare: `--renew PLAN...` is the yard's half)
+    helm charter --release [PLAN...] [--scope S] [--json]   # leave them (no PLAN: every one recorded here)
+    helm charter --status [--json]   # this session's charters, as recorded here
     helm charter --join|--renew|--leave PLAN... [--by SESSION] [--from HOST] [--road ROAD] [--why W] [--json]
                                      # the yard's half of a charter (docs/charterer-2026-11-01.md S1): the session
                                      #   joins, renews or leaves each ship's charterers, whom the charter pass
-                                     #   hails every 5 minutes; on every road hail reads no end on (all, today;
-                                     #   none named included) a charter lapses after 15 min unrenewed. Exit 6: refused (an
+                                     #   hails on a change (overhead S4, D2-B); on every road hail reads no end on (every road but
+                                     #   the mailbox; none named included) a charter lapses after 15 min unrenewed. Exit 6: refused (an
                                      #   unattended caller on this Mac joining or renewing, an ended ship, no
                                      #   ship); 7: a renewal of no charter (join again); --json: one verdict per ship
+    helm issues setup [--check | --create] [--json]
+                                     # the GitHub Issues and Project home for ships, steps and jobs (docs/queue-issues-2026-11-14.md S2):
+                                     #   --check runs anywhere (keys, labels, Project, Status and Host fields, Ships and
+                                     #   Steps views, no auto-add filter taking job, machine account collaborator, and
+                                     #   the machine token's project scope: ok, made, owed or FAIL); --create under the
+                                     #   owner's login creates them
 
-ship: a noun here (one launch or feature); the merge is a launch. A task is a block's execution (a
-block is its description in a blueprint; `wharf apply` makes one task per block, naming it with
---block). The blueprint's own verbs are bin/wharf's: `wharf check`, `wharf apply`, `wharf status`.
+ship: a noun here (one launch or feature); the merge is a launch. A task is a step's execution (a
+step is its description in a blueprint; `wharf apply` makes one task per step, naming it with
+--step). The blueprint's own verbs are bin/wharf's: `wharf check`, `wharf apply`, `wharf status`.
 Until rename S8, the old words still answer: `bin/plan` (a shim: `plan chain|apply` → wharf, the
 rest → here), `new` (= ship), `overview` (= board), `--owner` (= --by).
 
@@ -92,6 +118,7 @@ from pathlib import Path
 # a bare call), and is reached as `regatta helm`; its libraries are in the module's bin/.
 HERE = Path(__file__).resolve().parent.parent / "bin"
 sys.path.insert(0, str(HERE))
+import charterlib  # noqa: E402
 import helmlib  # noqa: E402
 import surfaces  # noqa: E402
 
@@ -206,6 +233,9 @@ def cmd_page(a):
         print("helm page: %s" % why, file=sys.stderr)
         return PAGE_REFUSED
 
+    if helmlib.adopted_fenced(p):
+        return refused("a confidential scope's adopted ship has no page (ships-default R7)")
+
     if os.environ.get("PLAN_NO_DEPLOY"):
         return refused("no deploy here (PLAN_NO_DEPLOY)")
     if "sheep" not in surfaces.load()["helm"]["render"]:
@@ -234,7 +264,8 @@ def cmd_page(a):
         if not helmlib.load_plan(pid):
             # the skipper's record keeps its on-disk key, `manager` (helm-vocabulary section 6), as cmd_ship's
             skipper = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"), "host": helmlib.host(), "harness": helmlib.harness()}
-            helmlib.new_plan(pid, a.topic or "skipper %s" % pid[:8], skipper=skipper)
+            # no topic: the skipper's own record its runs report to, never a ship on the board (helmlib.skipper_record)
+            helmlib.new_plan(pid, a.topic or "skipper %s" % pid[:8], skipper=skipper, skipper_record=not a.topic)
         p = need(pid)
         if not p.get("space"):   # another dispatch may have published it while this one waited for the lock
             lines = helm_render.render(pid, deploy=True)
@@ -249,7 +280,7 @@ def cmd_page(a):
 def cmd_task(a):
     p = need(a.id)
     t = p["tasks"].setdefault(a.task, {})
-    for k in ("title", "by", "kind", "branch", "repo", "milestone", "session", "ship", "block", "provider", "agent",
+    for k in ("title", "by", "kind", "branch", "repo", "milestone", "session", "ship", "step", "provider", "agent",
               "host", "orca_task"):
         v = getattr(a, k, None)
         if v:
@@ -831,9 +862,21 @@ def cmd_open(a):
 
 
 def cmd_board(a):
+    if a.scope is not None:
+        # a scope's document (docs/scope-console-2026-11-14.md S1): written inside the scope, never deployed or served here
+        import scope_doc
+        if a.deploy or a.json or a.open:
+            print("helm board --scope: refused — it writes the scope's document only; --deploy, --json and --open are the shared board's",
+                  file=sys.stderr)
+            raise SystemExit(scope_doc.REFUSED)
+        raise SystemExit(scope_doc.main(a.scope))
     import helm_render
     res = helm_render.overview(deploy=a.deploy, as_json=a.json)
     print(res if isinstance(res, str) else "\n".join(res))
+    if a.open and not a.json:
+        # the board on the local server (D4-C): only there does step 2 frame the whole doc from disk; as a file it opens
+        # the Course page (the Mac render round's review: no command reached the /doc route)
+        print(helm_render.open_page())
 
 
 def cmd_tick(a):
@@ -853,6 +896,23 @@ def cmd_tick(a):
     if a.arm or a.disarm or a.status:
         print("\n".join(stalls_tick.status_lines()))
         return
+    if getattr(a, "wharf_only", False):
+        if getattr(a, "asks_only", False):
+            raise SystemExit("helm tick: --wharf-only and --asks-only are two different passes")
+        ships, skipped = wharf_alone(a.dry_run)
+        if a.json:
+            # adopt owed: the net waited for time in this step, so ask hands the tick PLAN_ADOPT_OWED (round 3's item 4)
+            ans = dict({"wharf": ships}, **({"skipped": skipped} if skipped else {}),
+                       **({"adopt": "owed"} if ADOPT_WAIT in ships else {}))
+            print(json.dumps(ans, ensure_ascii=False, sort_keys=True))
+        elif ships:
+            print("\n".join(ships))
+        return
+    if getattr(a, "asks_only", False):
+        r = stalls_tick.tick(dry_run=a.dry_run, peer=False, asks_only=True)
+        print(json.dumps(dict(stalls_tick.as_json(r), wharf=[], skippers=[], deadman=[]), ensure_ascii=False, sort_keys=True)
+              if a.json else "\n".join(stalls_tick.lines_of(r)))
+        return
     try:
         # S13a: every pass ends PING_RESERVE before ask poll's kill, so the ping, the tick's last act, has its time
         with stalls_tick.ping_reserved():
@@ -866,6 +926,11 @@ def cmd_tick(a):
             # S5: the scopes' skippers, after wharf's pass has moved the ships (a hand-over, a start, the belt)
             brake = brake or helmlib.brake_refusal()
             # S13a: the brake's window first, so the skippers' deaf and lease clocks never charge a frozen skipper
+            # ships-default S1: the yard's net, before the skippers', which then see its leases; where ask poll's early
+            # step ran wharf's pass (PLAN_NO_WHARF) it ran the net too (wharf_alone), so the tick runs none
+            # PLAN_ADOPT_OWED: ask's wharf step ran wharf's pass, but its net waited for time (round 3's item 4)
+            adopted = [] if os.environ.get("PLAN_NO_WHARF") and not os.environ.get("PLAN_ADOPT_OWED") \
+                else adopt_once(a.dry_run or r["mode"] != "armed")
             skippers = stalls_tick.note_brake(brake, r["mode"]) + stalls_tick.ensure_skippers(r["mode"], brake)
     except Exception as e:   # noqa: BLE001 — a loud failure of the pass: told to the switch, then raised as before
         if not a.dry_run:
@@ -880,9 +945,97 @@ def cmd_tick(a):
     # S13a: the Orca read's outcome is counted there: three unread passes in a row turn the ping into a --fail
     ping = [] if a.dry_run else stalls_tick.deadman_ping(brake=brake, orca=r.get("orca_dead") or "")
     if a.json:
-        print(json.dumps(dict(stalls_tick.as_json(r), wharf=ships, skippers=skippers, deadman=ping), ensure_ascii=False, sort_keys=True))
+        print(json.dumps(dict(stalls_tick.as_json(r), wharf=ships, adopt=adopted, skippers=skippers, deadman=ping),
+                         ensure_ascii=False, sort_keys=True))
         return
-    print("\n".join(stalls_tick.lines_of(r) + ships + skippers + ping))
+    print("\n".join(stalls_tick.lines_of(r) + ships + adopted + skippers + ping))
+
+
+def adopt_once(dry, cap=None, reserve=60):
+    """The tick's net pass (ships-default S1): only on a host some scope names its yard, only while helm/adopt says dry
+    or on, acting only on `on` and an armed tick. Its deadline is STALLS_DEADLINE less RESERVE (the skippers' pass
+    after it in the tick), and at most CAP seconds from now (ask poll's wharf step, whose starts come after it).
+    Lines; a failure is a line, never the tick's."""
+    if os.environ.get("PLAN_NO_ADOPT"):
+        return []
+    try:   # the import and the switch too: a module that will not load is this pass's line (round 2's item 18)
+        import adoptlib
+        word, why = adoptlib.switch()
+        if word == "off":
+            return ["adopt: off — %s" % why] if why else []
+        hosts, torn = helmlib.yard_hosts()
+        if helmlib.host().lower() not in {str(h).lower() for h in hosts} and not torn:
+            return []
+        if cap is not None and cap < ADOPT_LEAST:
+            return [ADOPT_WAIT]
+        try:
+            dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+        except ValueError:
+            dl = 0
+        deadline = (dl - reserve) if dl else None
+        if cap is not None:
+            deadline = min(deadline or time.time() + cap, time.time() + cap)
+        return adoptlib.run(act=word == "on" and not dry, deadline=deadline, by="helm tick")["lines"]
+    except Exception as e:   # noqa: BLE001  # cq: broad-except one pass's fault is its line, never the tick's
+        return ["adopt: the pass failed (%s)" % type(e).__name__]
+
+
+def cmd_adopt(a):
+    """`helm adopt`: one pass of the net by hand (bin/adoptlib.py). Exit 2 while helm/adopt says off, unless --dry-run."""
+    import adoptlib
+    word, why = adoptlib.switch()
+    if word == "off" and not a.dry_run:
+        print("helm adopt: refused — %s says off%s; --dry-run reads it" % (adoptlib.KEY, " (%s)" % why if why else ""), file=sys.stderr)
+        return 2
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0
+    res = adoptlib.run(act=not a.dry_run, deadline=dl or None)
+    if a.json:
+        print(json.dumps(dict(res, switch=word), ensure_ascii=False, sort_keys=True))
+    else:
+        print("\n".join(res["lines"]) or "adopt: nothing to adopt, no status to set")
+    return 1 if res["unread"] and not res["adopted"] and not res["statuses"] else 0
+
+
+def wharf_alone(dry: bool) -> tuple:
+    """`helm tick --wharf-only`: wharf's pass of the tick, alone, under the same gates as cmd_tick's — dry unless
+    the tick is armed past its dry hours, and not run while the studio brake holds. ask poll runs it as its own
+    step, before the repos' scan and the tick (poll_wharf), and then hands the tick PLAN_NO_WHARF: inside the
+    tick wharf came after the stall judge and the passes that run to the tick's deadline, and on a busy yard
+    (226 stalls, 2026-11-30) those left wharf under a minute of the tick's 600 s, so every laid session start
+    was refused its 400 s (start()'s time check). No ping and no skipper pass here: both stay the tick's, after
+    this step. The caller's STALLS_DEADLINE is this step's kill time, which wharf_once hands on less its margin.
+    Returns (lines, skipped): skipped is "brake" when the brake held, which ask poll reads as no pass made, so the
+    tick that follows reads the brake again and may run wharf's pass itself (the brake may lift during the scan)."""
+    import stalls_tick
+    m = "dry-run" if dry else stalls_tick.mode(stalls_tick.clock())[0]
+    brake = helmlib.brake_refusal()
+    if brake and not os.environ.get("PLAN_NO_WHARF"):
+        return ["wharf: skipped — the studio brake holds (%s): its pass reads Orca" % brake], "brake"
+    # ships-default S1: the yard's net, here for the same reason as wharf's pass (inside the tick it would meet the
+    # stall judge's minutes first; round 1's item 24), first and only in the step's time past what wharf_once needs
+    # (adopt_share). The tick that follows runs no net of its own
+    adopted = adopt_once(dry or m != "armed", cap=adopt_share(), reserve=0)
+    return adopted + wharf_once(dry or m != "armed"), None
+
+
+ADOPT_STEP = 75     # the net's share of ask poll's wharf step, at most
+ADOPT_LEAST = 60    # less than this, and the net waits for the tick: landed.py's reads stop 50 s before its deadline
+ADOPT_WAIT = "adopt: waits for the tick — wharf's session starts need the rest of this step"
+WHARF_NEEDS = 520   # what wharf_once needs of the step, bin/ask's WHARF_MIN: a session start's 400 s, its 30 s and 15 s
+                    # margins, and about 75 s for helm's start and the ships' reads
+
+
+def adopt_share():
+    """The net's seconds in this wharf step: ADOPT_STEP, less what of it WHARF_NEEDS takes before the step's kill time
+    (round 2's item 7: the 75 s helm's start and the ships' reads take are WHARF_MIN's own, never the net's)."""
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0
+    return ADOPT_STEP if not dl else max(0, min(ADOPT_STEP, int(dl - time.time() - WHARF_NEEDS)))
 
 
 def wharf_once(dry):
@@ -935,7 +1088,7 @@ def done_when_arg(text):
     if not (isinstance(v, dict) and len(v) == 1 and next(iter(v)) in blueprintlib.DONE_WHEN):
         raise ValueError("--done-when is KIND:VALUE, KIND one of %s" % ", ".join(blueprintlib.DONE_WHEN))
     (k, x), = v.items()
-    # the same rule as a blueprint's done_when (blueprintlib._check_block): only pr_merged stands alone
+    # the same rule as a blueprint's done_when (blueprintlib._check_step): only pr_merged stands alone
     if not (isinstance(x, str) and x.strip()) and not (k == "pr_merged" and x is True):
         raise ValueError("--done-when's %s needs a value (%s:…)" % (k, k))
     return v
@@ -974,14 +1127,46 @@ def cmd_skipper(a):
         return 0
     if a.line:
         return skipper_line(a)
-    raise SystemExit("helm skipper: one of --hold, --renew, --ships, --status, --stand-down, --start, --stop, --escalate, --line")
+    if a.moved:
+        return skipper_moved(a)
+    raise SystemExit("helm skipper: one of --hold, --renew, --ships, --status, --stand-down, --start, --stop, --escalate, --line, --moved")
+
+
+def skipper_moved(a):
+    """typed-send D1-B, the yard's half: note (or --drop) an ask moved to SCOPE's skipper from a run that is no ship,
+    and answer with the skipper's road when one is live here — {row, skipper, host}. The run's host calls it over the
+    yard's ssh alias each pass until the relay is made (stalls_tick's relay act); this host's tick starts the skipper
+    for the row (skipperlib.ensure_scope). Never a lease: the run holds none, and no ship is laid for it."""
+    import asklib
+    import skipperlib
+    if not a.ref or (not a.drop and not a.frm):
+        raise SystemExit("helm skipper --moved SCOPE --ref DOC#Dn --from HOST [--run NAME] [--drop]")
+    try:
+        row = ({"dropped": skipperlib.moved_drop(a.moved, a.ref, session=a.session)} if a.drop
+               else skipperlib.moved_note(a.moved, a.ref, a.frm, a.run, session=a.session))
+    except (skipperlib.Refused, OSError) as e:
+        print("helm skipper --moved: %s" % e, file=sys.stderr)
+        return 1
+    # read by this host's own name, the one skipperlib writes the record under
+    sk = asklib.standing_skipper(host=helmlib.host(), scope=a.moved)
+    out = {"row": row, "skipper": sk, "host": helmlib.host(), "scope": a.moved}
+    if not a.drop and isinstance(row, dict) and row.get("t"):
+        # the yard's braked seconds since the row's first note: the run's host subtracts them from YARD_START_WAIT
+        # (modules/helm/AGENTS.md: a skipper clock subtracts braked time; the brake here is what holds the start)
+        out["braked"] = helmlib.braked_within(float(row["t"]), time.time())
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+        return 0
+    print("%s %s for skipper · %s on %s; %s" % ("dropped" if a.drop else "noted", a.ref, a.moved, helmlib.host(),
+          "its skipper is live (session %s)" % str(sk["manager"])[:8] if sk else "no skipper live yet — this host's tick starts one"))
+    return 0
 
 
 def skipper_line(a):
-    """S7: one line per block of PLAN (or BLOCK), as helm send's listener prints it on the sender's Mac."""
+    """S7: one line per step of PLAN (or STEP), as helm send's listener prints it on the sender's Mac."""
     import sendlib
     if len(a.line) > 2:
-        raise SystemExit("helm skipper --line PLAN [BLOCK]")
+        raise SystemExit("helm skipper --line PLAN [STEP]")
     try:
         lines, _ = sendlib.line(a.line[0], a.line[1] if len(a.line) > 1 else None)
     except sendlib.Refused as e:
@@ -1114,9 +1299,21 @@ def hold_pass(leaselib, scope, sid, parent, account, held):
         except (leaselib.Unreadable, OSError) as e:
             print("%s: %s" % (pid, e), flush=True)
     if not refused:
+        try:
+            import skipperlib
+        except Exception as e:   # noqa: BLE001  # cq: broad-except a skipperlib that will not load costs the takes, never the sidecar
+            print("takes: %s" % type(e).__name__, flush=True)
+            skipperlib = None
         for pid, rec in rows:
             if pid in held or rec["holder"] != leaselib.YARD:
                 continue   # ours, renewed above, or another skipper's: left alone
+            try:
+                # ships-default S1: an adopted ship is taken once a run asks, never only for being there
+                if leaselib.kind(pid, rec) == "adopted" and (skipperlib is None or not skipperlib.needs(pid)[0]):
+                    continue
+            except Exception as e:   # noqa: BLE001  # cq: broad-except a torn ship costs that ship this pass, never the sidecar
+                print("%s: its need does not read (%s)" % (pid, type(e).__name__), flush=True)
+                continue
             try:
                 got = leaselib.take(pid, scope, sid, parent, account)
             except leaselib.Refused as e:
@@ -1127,6 +1324,13 @@ def hold_pass(leaselib, scope, sid, parent, account, held):
                 continue
             held[pid] = got["gen"]
             print("taken %s by %s at gen %d" % (pid, got["holder"], got["gen"]), flush=True)
+        # typed-send D1-B: an ask moved here from a run that is no ship is taken as a ship is — the start's verdict
+        # (skipperlib.took) reads the take, so a skipper started for a question alone is no failed start
+        try:
+            for ref in (skipperlib.moved_take(scope, sid) if skipperlib else ()):
+                print("taken moved ask %s by session %s" % (ref, sid[:8]), flush=True)
+        except Exception as e:   # noqa: BLE001  # cq: broad-except a moved store that will not read costs its take, never the sidecar
+            print("moved asks: %s" % e, flush=True)
     for pid in [p for p in held if p not in seen]:   # landed, or its lease gone: nothing more to renew
         held.pop(pid)
     if refused:
@@ -1166,8 +1370,8 @@ def skipper_renew(a, leaselib):
 
 
 def ship_row(leaselib, pid, rec):
-    """One ship of a scope: its lease, and its blocks open and waiting from the merged state — and
-    whether it needs a skipper (S5: an open block that is not the owner's alone; skipperlib.needs)."""
+    """One ship of a scope: its lease, and its steps open and waiting from the merged state — and
+    whether it needs a skipper (S5: an open step that is not the owner's alone; skipperlib.needs)."""
     import skipperlib
     try:
         tasks = helmlib.state(pid)["tasks"]
@@ -1188,8 +1392,16 @@ def skipper_ships(a, leaselib):
     if a.json:
         print(json.dumps(rows, ensure_ascii=False, sort_keys=True))
         return 0
-    if not rows:
+    try:   # typed-send D1-B: the asks moved here from runs that are no ships keep the skipper as a ship does
+        import skipperlib
+        moved = skipperlib.moved_open(a.ships)
+    except Exception:   # noqa: BLE001  # cq: broad-except a store that will not read is none
+        moved = []
+    if not rows and not moved:
         print("no ship of scope %s here" % a.ships)
+    for m in moved:
+        print("moved ask %s from %s%s — noted %s, its ASK comes as any" % (
+            m.get("ref"), m.get("from"), " (%s)" % m["run"] if m.get("run") else "", (helmlib.iso(m.get("t")) or "?")[11:16]))
     for r in rows:
         print("%s  %s  gen %d%s  open %d, waiting %d%s%s" % (
             r["plan"], r["holder"], r["gen"],
@@ -1198,8 +1410,8 @@ def skipper_ships(a, leaselib):
             "  — the owner's alone (%s)" % ", ".join(r["owner_only"]) if r["owner_only"] and not r["needs_skipper"] else "")
             + ("  sent, not picked up (%s)" % ", ".join(r["sent"]) if r["sent"] else ""))
     # the brief's stand-down reads this line: on two reads 5 minutes apart, the skipper ends itself
-    if not any(r["needs_skipper"] for r in rows):
-        print("nothing needs skipper · %s: no open block but the owner's — stand down after a second read 5 minutes on" % a.ships)
+    if not any(r["needs_skipper"] for r in rows) and not moved:
+        print("nothing needs skipper · %s: no open step but the owner's — stand down after a second read 5 minutes on" % a.ships)
     return 0
 
 
@@ -1341,37 +1553,17 @@ def skipper_stand_down(a, leaselib):
 CHARTER_REFUSED = 6
 CHARTER_NONE = 7
 CHARTER_RANK = (CHARTER_REFUSED, 1, CHARTER_NONE)   # the exit of several ships: the gravest of theirs
-SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # fullmatch: `$` would pass a trailing newline
-HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+SESSION_RE, HOST_RE = charterlib.SESSION_RE, charterlib.HOST_RE
+charter_unattended = charterlib.unattended   # one reader of the markers, for the yard's half and the charterer's
 
 
-def charter_unattended():
-    """`NAME=value` of the first marker of a caller nobody is at, or None: the core's names (its staged
-    rename's list, read live), a peer job's, a fired launchd job's label (wharf-runs' kicklib.UNATTENDED_MARKS),
-    a session with no background tasks, which only a dispatched run is (sendlib.FORCED), and what sendlib.laid_by
-    reads as a dispatched run besides: a DISPATCH_DEPTH past 0 and a ship's DISPATCH_SHIP or DISPATCH_PLAN."""
-    import sendlib
-    try:
-        names = tuple(helmlib._common().UNATTENDED_NAMES)
-    except Exception:   # no core here: its two names as of the vendor-fence stage
-        names = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED")
-    names = tuple(dict.fromkeys(names + ("AUTOFINISH_CALLER_UNATTENDED", "DISPATCH_LABEL") + tuple(sendlib.FORCED)))
-    mark = next(("%s=%s" % (n, os.environ[n]) for n in names if os.environ.get(n)), None)
-    if mark:
-        return mark
-    depth = os.environ.get("DISPATCH_DEPTH") or "0"
-    if depth != "0":
-        return "DISPATCH_DEPTH=%s" % depth
-    return next(("%s=%s" % (n, os.environ[n]) for n in helmlib.ENV_NAMES["ship"] if os.environ.get(n)), None)
+END_AT_DONE = ("shell", "memo")   # a blueprint step's providers whose work lands nowhere: done is its end
 
 
-END_AT_DONE = ("shell", "memo")   # a blueprint block's providers whose work lands nowhere: done is its end
-
-
-def block_ended(t, plan):
-    """A block that will move no more: a step the doc superseded, whatever its status (it never runs); launched
-    (or landed); or done, where done is its end — a person's block, a shell or memo block — or its branch has
-    landed (helmlib.dep_landed, landed.py's proof, the reader dispatch's --after uses). A built session block
+def step_ended(t, plan):
+    """A step that will move no more: a step the doc superseded, whatever its status (it never runs); launched
+    (or landed); or done, where done is its end — a person's step, a shell or memo step — or its branch has
+    landed (helmlib.dep_landed, landed.py's proof, the reader dispatch's --after uses). A built session step
     is not over at `done` while its branch has not landed (keel writes done before /finish lands it), nor while
     it names no branch yet; nor is a failed one (the skipper may start it again)."""
     if t.get("superseded") or t["status"] in helmlib.LANDED:
@@ -1383,21 +1575,75 @@ def block_ended(t, plan):
     return bool(t.get("branch")) and helmlib.dep_landed(t, plan)[0] == "landed"
 
 
+block_ended = step_ended
+
+
 def ship_end(pid, st, plan):
-    """Why the ship has ended, or None: every block has ended (block_ended). wharf's close of its blueprint
+    """Why the ship has ended, or None: every step has ended (step_ended). wharf's close of its blueprint
     record (leaselib.ended) is named as the end only then: wharf closes at `done`, before the landing a
-    charterer still waits to hear of. A ship with no block yet has not ended."""
+    charterer still waits to hear of. A ship with no step yet has not ended."""
     import leaselib
     tasks = st["tasks"]
-    if not tasks or not all(block_ended(t, plan) for t in tasks):
+    if not tasks or not all(step_ended(t, plan) for t in tasks):
         return None
     if leaselib.ended(pid):
         return "wharf closed its blueprint record"
-    return "every block ended: %s" % ", ".join(
+    return "every step ended: %s" % ", ".join(
         "%s %s%s" % (t["id"], t["status"], " " + str(t["pr"]) if t.get("pr") else "") for t in tasks)[:300]
 
 
+def cmd_charter_side(a):
+    """The charterer's side (S5): `helm charter PLAN…`, a bare `--renew`, `--release [PLAN…]`, `--status`."""
+    if a.release is not None and a.plans:   # `--release [P1] --json P2`: argparse ends --release's list at the option
+        a.release, a.plans = list(a.release) + a.plans, []
+    forms = [n for n, v in (("PLAN", a.plans), ("--renew", a.renew is not None), ("--release", a.release is not None),
+                            ("--status", a.status)) if v]
+    why = ("give one of PLAN..., --renew, --release [PLAN...], --status" if len(forms) != 1 else
+           "--from is the yard's half's (--join PLAN... --from HOST)" if a.from_host is not None else
+           "--why is the yard's half's (--leave PLAN... --why W)" if a.why else
+           "--road goes with PLAN... only" if a.road and forms != ["PLAN"] else
+           "--scope goes with PLAN... or --release only" if a.scope and forms[0] not in ("PLAN", "--release") else None)
+    def side_pids():
+        pids = list(dict.fromkeys(a.plans or a.release or []))
+        if not pids and (a.renew is not None or a.release is not None):
+            try:
+                pids = list(dict.fromkeys(r["plan"] for r in charterlib.records(charterlib.who(a.by))))
+            except charterlib.Refused:
+                pass
+        return pids or [None]
+    if why:   # exit 2, and with --json a row per ship still, as the yard's half and the Refused path give
+        if a.json:
+            print(json.dumps([{"plan": p, "verdict": "error", "cause": "usage", "why": "helm charter: %s" % why}
+                              for p in side_pids()]))
+        print("helm charter: %s" % why, file=sys.stderr)
+        return 2
+    try:
+        if a.status:
+            return charterlib.status(a.by, a.json)
+        if a.renew is not None:
+            return charterlib.renew(None, a.by, a.json)
+        if a.release is not None:
+            return charterlib.release(a.release, a.scope, a.by, a.json)
+        return charterlib.join(a.plans, a.scope, a.road, a.by, a.json)
+    except charterlib.Refused as e:
+        if a.json:
+            cause = e.cause or ("unattended" if e.code == charterlib.REFUSED else "usage")
+            print(json.dumps([{"plan": p, "verdict": "refused" if e.code == charterlib.REFUSED else "error",
+                               "cause": cause, "why": str(e)} for p in side_pids()]))
+        print("helm charter: %s" % e, file=sys.stderr)
+        return e.code
+
+
 def cmd_charter(a):
+    if not (a.join or a.leave or a.renew):   # a bare --renew (an empty list) is the charterer's too
+        return cmd_charter_side(a)
+    if a.plans or a.release is not None or a.status or a.scope:
+        why = "helm charter: --join, --renew PLAN... and --leave are the yard's half: no PLAN, --release, --status or --scope beside them"
+        if a.json:
+            pids = list(dict.fromkeys((a.plans or []) + (a.join or a.renew or a.leave) + (a.release or [])))
+            print(json.dumps([{"plan": p, "verdict": "error", "cause": "usage", "why": why} for p in pids]))
+        print(why, file=sys.stderr)
+        return 2
     verb = "--join" if a.join else "--renew" if a.renew else "--leave"
     pids = list(dict.fromkeys(a.join or a.renew or a.leave))
     why = charter_usage(a, verb)
@@ -1408,6 +1654,7 @@ def cmd_charter(a):
         return 2
     sid = a.by or os.environ.get("CLAUDE_CODE_SESSION_ID")
     host = a.from_host or (None if verb == "--leave" else charter_host())   # a leave writes no host
+    host = host.lower() if host else None
     mark = charter_unattended()
     if mark and verb != "--leave":
         text = ("helm charter %s: refused in an unattended caller (%s) — a run nobody is at does not charter a ship; "
@@ -1422,6 +1669,10 @@ def cmd_charter(a):
             code, verdict, cause, text = charter_one(verb, pid, sid, host, a.road, a.why, a.from_host)
         except Exception as e:   # one ship's torn read never costs the others their verdicts: exit 1, could not tell
             code, verdict, cause, text = 1, "error", "crash", "helm charter %s: ship %s: %s: %s" % (verb, pid, type(e).__name__, e)
+        if cause == "no-ship" and not a.by and verb != "--leave":
+            # typed here (ssh always passes --by): `--renew PLAN` and `--join PLAN` are the yard's half, so on a
+            # charterer's Mac the ship is in no store here
+            text += " — on a charterer's Mac: a bare `--renew`, or `helm charter %s`" % pid
         rows.append({"plan": pid, "verdict": verdict, "cause": cause, "why": text})
         print(text, file=sys.stderr if code or a.json else sys.stdout, flush=True)
         rc = next((c for c in CHARTER_RANK if c in (rc, code)), rc or code)
@@ -1460,7 +1711,7 @@ def charter_one(verb, pid, sid, host, road, why, given_host):
     """(exit, verdict, cause, line) for one ship. A join's or renewal's end is read first, outside the lock
     (state() and landed.py may read git; landed.py's verdicts are then cached for the process), and read again
     under the plan's lock from a fresh state, so a join is never written after wharf's close (written under the
-    same lock) of a ship whose blocks have ended. A block's own report appends without the lock, so a join may
+    same lock) of a ship whose steps have ended. A step's own report appends without the lock, so a join may
     still come just after a last `launched`: S4's pass skips ships that read as ended. A leave reads no state.
     The charter's own read and its event under the lock, the event stamped at that read's time, so a renewal read live is never
     written past its own lapse (charterers() reads lines in the file's order, so a clock that stepped back
@@ -1489,6 +1740,7 @@ def charter_one(verb, pid, sid, host, road, why, given_host):
                 return 0, "not-chartering", cause, "ship %s: %s was not chartering it%s" % (pid, sid[:8], " (%s)" % cause if was else "")
             helmlib.append_event(pid, {"t": at, "charter": "charter left", "charterer": sid,
                                        "why": " ".join((why or "left").split())[:200]})
+            charterlib.drop_sent(pid, sid)
             return 0, "left", None, "ship %s: %s left" % (pid, sid[:8])
         st = helmlib.state(pid)   # under the lock: what ended since the read above
         end = ship_end(pid, st, helmlib.load_plan(pid) or plan)
@@ -1499,10 +1751,12 @@ def charter_one(verb, pid, sid, host, road, why, given_host):
                 "helm charter --renew: %s is not chartering ship %s%s — join it again (--join)" % (sid[:8], pid, " (%s)" % was["why"] if was else "")
         ev = {"t": at, "charter": "chartered" if verb == "--join" else "charter renewed", "charterer": sid}
         if given_host or not mine:
-            ev["charterer_host"] = host
+            ev["charterer_host"] = host.lower() if host else None
         if road:
             ev["road"] = road
         helmlib.append_event(pid, ev)
+        if not mine:
+            charterlib.drop_sent(pid, sid)
     word = "renewed" if verb == "--renew" or mine else "chartered"
     return 0, word, None, "ship %s: %s %s by %s@%s%s" % (pid, st.get("topic") or pid, word, sid[:8],
                                                         host if given_host or not mine else mine.get("host") or host,
@@ -1512,7 +1766,8 @@ def charter_one(verb, pid, sid, host, road, why, given_host):
 # ---------------------------------------------------------------------------- helm send (skipper-resilience S7)
 # bin/sendlib.py holds the verb; here only the forms. Exit codes are its own: 0 picked up (or laid,
 # detached), 3 not picked up in the wait (sendlib.NOT_PICKED; --mark: nothing to mark), 2 refused, 4 a
-# lease's refusal, 5 not laid (sendlib.NOT_LAID); 1 only a crash.
+# lease's refusal, 5 not laid (sendlib.NOT_LAID), 6 --handoff only: stopped once its commit may be on origin, or the
+# branch sent already (sendlib.UNKNOWN); 1 only a crash.
 
 def cmd_send(a):
     import sendlib
@@ -1534,6 +1789,9 @@ def cmd_send(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="helm", description=__doc__.split("\n\n")[0])
     sp = ap.add_subparsers(dest="cmd")
+    s = sp.add_parser("limit", help="read a status-wake live limit without starting work")
+    s.add_argument("key", choices=("skipper-wake", "helm/skipper-wake", "adopt", "helm/adopt"))
+    s = sp.add_parser("adopt"); s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
     # `new` and `overview` are the verbs' names before rename S5, answered until S8 (bin/plan execs here)
     s = sp.add_parser("ship", aliases=["new"]); s.add_argument("topic"); s.add_argument("--id"); s.add_argument("--space")
     s.add_argument("--repo"); s.add_argument("--due", help="YYYY-MM-DD, an ISO time, or 3d / 40h from now")
@@ -1547,8 +1805,8 @@ def main(argv=None):
     s.add_argument("--kind", choices=("session", "human"))
     s.add_argument("--owns", action="append"); s.add_argument("--live", action="append")
     # the blueprint's fields (orchestration-orca Q1): what the ship keeps that Orca has no slot for; a
-    # task `wharf apply` makes names its block (helm-vocabulary D2, Revised)
-    s.add_argument("--ship"); s.add_argument("--block"); s.add_argument("--provider", choices=("orca", "claude-code", "shell", "memo"))
+    # task `wharf apply` makes names its step (helm-vocabulary D2, Revised)
+    s.add_argument("--ship"); s.add_argument("--step", "--block", dest="step"); s.add_argument("--provider", choices=("orca", "claude-code", "shell", "memo"))
     s.add_argument("--agent", choices=("claude", "codex")); s.add_argument("--host")
     s.add_argument("--done-when", dest="done_when", help="KIND:VALUE, KIND one of marker, pr_merged, check, memo_answered, file")
     s.add_argument("--orca-task", dest="orca_task"); s.add_argument("--orca-dispatch", dest="orca_dispatch", action="append")
@@ -1575,14 +1833,33 @@ def main(argv=None):
     s = sp.add_parser("render"); s.add_argument("id", nargs="?"); s.add_argument("--json", action="store_true")
     s.add_argument("--deploy", action="store_true", default=None); s.add_argument("--open", action="store_true")
     s = sp.add_parser("open"); s.add_argument("id", nargs="?")
-    s = sp.add_parser("board", aliases=["overview"]); s.add_argument("--deploy", action="store_true"); s.add_argument("--json", action="store_true")
+    s = sp.add_parser("board", aliases=["overview"]); s.add_argument("--deploy", action="store_true"); s.add_argument("--json", action="store_true"); s.add_argument("--open", action="store_true")
+    s.add_argument("--scope", metavar="NAME", help="write confidential scope NAME's own document, from inside it (scope_doc.py)")
+    s = sp.add_parser("act", help="drain, listen for, or report stats on board actions (helm-board-ux S4)")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--drain", action="store_true"); g.add_argument("--listen", action="store_true"); g.add_argument("--stats", action="store_true")
+    s.add_argument("--json", action="store_true"); s.add_argument("--idle", type=float, default=7200.0); s.add_argument("--once", action="store_true")
+    s = sp.add_parser("backlog", help="backlog preview, Course publication, attended hold/kill and the starter's pass")
+    s.add_argument("action", nargs="?", choices=("publish", "hold", "kill", "start")); s.add_argument("key", nargs="?")
+    s.add_argument("--dry-run", action="store_true", help="start: judge and log, start nothing, whatever helm/backlog-arm says")
+    s.add_argument("--course-repo", help="repository holding the rolling Course branch; defaults to the current repo")
+    s.add_argument("--repo", action="append"); s.add_argument("--scope"); s.add_argument("--json", action="store_true")
+    s.add_argument("--limit", help="read a helm/backlog-* limit without collecting sources")
     s = sp.add_parser("tick"); s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
+    s.add_argument("--asks-only", action="store_true", help="process local asks without judging or starting runs")
+    s.add_argument("--wharf-only", action="store_true", help="wharf's pass alone, under the tick's gates (ask poll's early step)")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--arm", action="store_true"); g.add_argument("--disarm", action="store_true"); g.add_argument("--status", action="store_true")
     s.add_argument("--by", default=os.environ.get("USER") or "?", help="--arm: who armed it")
     sp.add_parser("backends"); sp.add_parser("list")
     s = sp.add_parser("yard-on"); s.add_argument("host"); s.add_argument("scopes", nargs="+")
     s.add_argument("--dry-run", dest="dry_run", action="store_true"); s.add_argument("--within", type=float, default=12.0)
+    s = sp.add_parser("issues", help="GitHub Issues and Project home for ships, steps and jobs")
+    isp = s.add_subparsers(dest="issues_cmd")
+    is_setup = isp.add_parser("setup")
+    g = is_setup.add_mutually_exclusive_group()
+    g.add_argument("--check", action="store_true"); g.add_argument("--create", action="store_true")
+    is_setup.add_argument("--json", action="store_true")
     # the skipper's session verbs (S4), the tick's --start and --stop (S5), the listener's --line (S7)
     s = sp.add_parser("skipper"); g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--hold", action="store_true"); g.add_argument("--renew", metavar="PLAN")
@@ -1590,33 +1867,83 @@ def main(argv=None):
     g.add_argument("--stand-down", dest="stand_down", action="store_true")
     g.add_argument("--start", metavar="SCOPE"); g.add_argument("--stop", metavar="SCOPE")
     g.add_argument("--escalate", nargs=2, metavar=("PLAN", "REF"))
-    g.add_argument("--line", nargs="+", metavar=("PLAN", "BLOCK"))
+    g.add_argument("--line", nargs="+", metavar=("PLAN", "STEP"))
+    g.add_argument("--moved", metavar="SCOPE")
+    s.add_argument("--ref", help="--moved: the ask, <doc>#<Dn>"); s.add_argument("--from", dest="frm", help="--moved: the run's host")
+    s.add_argument("--run", help="--moved: the run's record name on its host"); s.add_argument("--drop", action="store_true")
+    s.add_argument("--session", help="--moved: the asking run's session (an answer --to it drops its row alone)")
     s.add_argument("--scope"); s.add_argument("--once", action="store_true"); s.add_argument("--gen", type=int)
     s.add_argument("--json", action="store_true"); s.add_argument("--dry-run", dest="dry_run", action="store_true")
     s.add_argument("--why", help="--stop: the reason its record and the leases' events carry")
     # the charterer design's S1: the yard's half of a charter, over ssh (S5's `helm charter PLAN…` calls it)
-    s = sp.add_parser("charter"); g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--join", nargs="+", metavar="PLAN"); g.add_argument("--renew", nargs="+", metavar="PLAN")
+    # and S5's charterer's side, on the charterer's Mac: PLAN..., a bare --renew, --release [PLAN...], --status
+    s = sp.add_parser("charter"); g = s.add_mutually_exclusive_group()
+    g.add_argument("--join", nargs="+", metavar="PLAN"); g.add_argument("--renew", nargs="*", metavar="PLAN")
     g.add_argument("--leave", nargs="+", metavar="PLAN")
+    g.add_argument("--release", nargs="*", metavar="PLAN", help="the charterer's side: leave PLAN..., else every charter of this session's here")
+    g.add_argument("--status", action="store_true", help="the charterer's side: this session's charters as recorded here")
+    s.add_argument("plans", nargs="*", metavar="PLAN", help="the charterer's side: charter each ship")
+    s.add_argument("--scope", help="the charterer's side: the scope whose yard holds a ship this Mac has no record of")
     s.add_argument("--by", help="the charterer's session id (default: CLAUDE_CODE_SESSION_ID)")
     s.add_argument("--from", dest="from_host", help="the charterer's Mac (default: this one on a new join; a renewal, or a join of a live charterer, keeps the Mac it joined from)")
     s.add_argument("--road", choices=helmlib.CHARTER_ROADS,
-                   help="hail's road to it, when known: a road with no end read-back lapses (all, today; none named included)")
+                   help="hail's road to it, when known: a road with no end read-back lapses (every road but the mailbox; none named included)")
     s.add_argument("--why", help="--leave: why (hail read the session as ended, say)")
     s.add_argument("--json", action="store_true", help="one verdict per ship on stdout, the lines on stderr")
-    s = sp.add_parser("send"); s.add_argument("what", nargs="*", help="a blueprint file, a claude/* branch; PLAN [BLOCK] for --listen and --release")
+    s = sp.add_parser("send"); s.add_argument("what", nargs="*", help="a blueprint file, a claude/* branch; PLAN [STEP] for --listen and --release")
     s.add_argument("--text"); s.add_argument("--repo"); s.add_argument("--topic"); s.add_argument("--blueprint", help="REL on the branch, when it adds more than one")
     s.add_argument("--tier"); s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--scope"); s.add_argument("--plan")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--listen", action="store_true"); g.add_argument("--detach", action="store_true")
     g.add_argument("--release", action="store_true"); g.add_argument("--status", action="store_true")
-    g.add_argument("--mark", metavar="PLAN", help="the yard's half, over ssh: each open block's task sent")
+    g.add_argument("--mark", metavar="PLAN", help="the yard's half, over ssh: each open step's task sent")
     s.add_argument("--no-merge", dest="no_merge", action="store_true"); s.add_argument("--every", type=float, default=5.0, help="minutes")
+    s.add_argument("--handoff", action="store_true", help="dispatch's typed road: a seed's claude/* branch, its one-block "
+                   "blueprint made from its brief when it adds none (refused, exit 2, past a seed)")
     s.add_argument("--json", action="store_true"); s.add_argument("--gen", type=int)
     s.add_argument("--lay-timeout", dest="lay_timeout", type=float, help="seconds the lay may take over ssh (HELM_SEND_LAY_TIMEOUT; 1200)")
     s.add_argument("--by"); s.add_argument("--from", dest="from_host")
-    s.add_argument("--block", action="append", help="--mark: a block of the sent ship (repeated)")
-    a = ap.parse_args(argv)
+    s.add_argument("--step", "--block", dest="step", action="append", help="--mark: a step of the sent ship (repeated)")
+    a, extra = ap.parse_known_args(argv)
+    if extra:
+        # `charter P1 --json P2`: a '*' positional beside options is consumed once, so argparse leaves a plan id that
+        # follows an option after another plan id; those (and only bare words) are charter's PLANs too
+        if a.cmd == "charter" and not any(x.startswith("-") for x in extra):
+            a.plans = list(a.plans or []) + extra
+        else:
+            ap.error("unrecognized arguments: %s" % " ".join(extra))
+    if a.cmd == "limit" and a.key.endswith("adopt"):
+        import adoptlib
+        word, why = adoptlib.switch()
+        if why:
+            print("helm limit: %s" % why, file=sys.stderr)
+            return 2
+        print(word)
+        return 0
+    if a.cmd == "adopt":
+        return cmd_adopt(a)
+    if a.cmd == "limit":
+        try:
+            print(helmlib.skipper_wake())
+        except ValueError as e:   # the dial refuses the value: `regatta limit` reads 2 as a refusal
+            print("helm limit: %s" % e, file=sys.stderr)
+            return 2
+        except ImportError as e:   # no core: could not tell, never a refusal of the value
+            print("helm limit: %s" % e, file=sys.stderr)
+            return 1
+        return 0
+    if a.cmd == "backlog":
+        import backlog
+        try:
+            return backlog.command(a) or 0
+        except backlog.LimitRefused:
+            return 2
+        except backlog.ScopeRefused as e:
+            raise SystemExit(str(e))
+        except (Exception, SystemExit):
+            # A registry/config exception may hold confidential paths. Keep stderr fixed.
+            raise SystemExit("helm backlog: a required input is unreadable; nothing started")
+        return 0
     if a.cmd == "send":
         try:
             return cmd_send(a)
@@ -1638,6 +1965,15 @@ def main(argv=None):
         import yardon
         return yardon.run(a.host, a.scopes, dry=a.dry_run, within=a.within,
                           err=lambda m: print(m, file=sys.stderr))
+    if a.cmd == "issues":
+        if a.issues_cmd != "setup":
+            print("usage: helm issues setup [--check | --create] [--json]", file=sys.stderr)
+            return 2
+        import issues
+        return issues.run_setup(create=a.create, as_json=a.json)
+    if a.cmd == "act":
+        import helm_render
+        return helm_render.act_main(a)
     if a.cmd in ("tail", "digest", "compile"):
         a.id, rest = (a.args[0], a.args[1:]) if len(a.args) > 1 else (None, a.args)
         setattr(a, {"tail": "task", "digest": "doc", "compile": "doc"}[a.cmd], rest[0])

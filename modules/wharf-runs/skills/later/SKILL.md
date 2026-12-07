@@ -14,7 +14,7 @@ skill's base directory, passed as one path, never through `cd`. Below, `dispatch
 mean whichever of the two you have. `dispatch` writes a one-shot
 launchd job that starts the run in a worktree of the branch and removes itself. It needs a
 branch with a handoff brief (`docs/handoff/<YYYY-MM-DD>-<topic>.md`, what `/todo handoff` writes).
-The run is a visible session (Remote Control, screen run-<repo>-<topic>; never headless — an
+The run is a visible session (screen run-<repo>-<topic>; never headless — an
 untrusted repo is trusted first): it builds, tests and commits; the checkpoint hook pushes; it never launches, and it is
 ended once idle (at the latest after 8 h). With the landing switch on, a done build hands its landing to dispatch. Never write or relay
 a D-item asking to land, launch or finish the build's own branch, and never ask whether to land
@@ -37,16 +37,18 @@ Real unanswered decisions and unfinished work still hold. `/pickup` opens the br
 - **Where:** the dispatch host by default since 2026-10-13 (`wharf-runs/dispatch-host` in the
   regatta config dir, else the first host `wharf-runs/ssh` names) — dispatch adds `--on <it>
   --fallback here` when no host is named, and this Mac takes it only when that host does not
-  answer; `--pin HOST` names another host the ssh key lists, `--pin here` when the owner says this
-  Mac — the owner's choice of host is a pin; `--on` is only a preference another host may take once
-  that host is full or silent a sweep (dispatch-queue S12). A named clock time stays here (ambiguous across hosts): give `@EPOCH` for a peer. Say which
+  answer; `--pin HOST --why '…'` names a host only when the run can only happen there, `--pin here
+  --why '…'` when only this Mac can run it — every typed `--pin` carries `--why`; `--on` is a
+  preference another host may take once that host is full or silent a sweep (dispatch-queue S12),
+  and omitting both sends it to the fleet. A named clock time stays here (ambiguous across hosts): give `@EPOCH` for a peer. Say which
   you chose.
 - **Never a repo with a live system** (one that drives a house: a repo whose contract says `live:`
   something). The run is unattended and its `python3`/`bash` are not fenced from `scripts/*.py`
   that act on the house; only a repo with `live: none` (git is the only state) can be scheduled.
   For the others, offer `/pickup` for when the owner is there.
-- **Tier:** the brief's `Tier:` line, mapped by the owner's model-routing rules → `--model opus
-  --effort high` is the default; Fable `--model fable --effort high`; Opus medium for copy.
+- **Tier:** name `worker`, `sr-worker` or `principal-worker` in the brief's `Tier:` line.
+  Dispatch chooses the builder at the live odds for that tier. Omit `--model` and `--effort`;
+  an exceptional model pin needs `--model-why TEXT`, and a named login needs `--account-why TEXT`.
   **A Fable seed defaults to `--at reset+60`**, Opus keeps `reset`: the 04:10 Fable seed of
   2026-10-04 got HTTP 429 "needs usage credits for Fable" ten minutes after the reset and ran
   on Opus (docs/record/aurora-sequence-2026-10-04.md E4, R4). Back to `reset` once a Fable run
@@ -63,13 +65,11 @@ Stop and ask when one of these holds:
   that time (a benchmark week still running), schedule the part that can be done and pass the
   rest as `--note "Do only X; Y waits for <date>, leave it and say so"`. The run decides from
   the brief alone and does not ask.
-- The week is very tight and the work is Fable-sized: say what it will cost against the new
-  week, once, and let the owner choose.
 
 ## 3. Schedule it, then prove it
 
 ```
-dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here] [--model opus --effort high] [--note '…']
+dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here --why '…'] [--note '…']
 ```
 
 `--repo` is required for a branch outside the default repo (the overlay's checkout where one is
@@ -88,7 +88,7 @@ the prefix `wharf-runs/label-prefix`, else `org.regatta.claude`) on that host (o
 peer) shows the calendar interval.
 The first run on a host gets a probe first: the same command with `--probe --at <two minutes
 from now>` (it has its own label, `….probe.<minute>`, so it cannot cancel the real job). It takes
-the visible path — Remote Control in its own screen, the prompt "reply with the single word ok",
+the visible path — interactive in its own screen, the prompt "reply with the single word ok",
 ended by the watcher a minute after it answers. Read its log for `probe answered: ok`: that proves a
 launchd-started `claude` is logged in and the interactive run works (`--probe --headless` tests
 `claude -p` alone). Schedule the real job after the probe has fired.
