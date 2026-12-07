@@ -122,6 +122,20 @@ Blueprints written by `pickup seed` use `steps:`. `wharf check` and `wharf apply
 legacy `blocks:` too, refuse a blueprint containing both keys, and keep existing accepted
 digests valid. New plan records use `steps` and task fields use `step`.
 
+A ledger finish's `finished` word carries its PR, readied head, job ID and lease number. `pr ready` freezes
+that head in the owning finish's protected state; a later commit in the same session cannot replace it. `launched` becomes
+`landing`, kept until that PR merges at the recorded head. A different merged head parks; a closed unmerged PR
+or 48 hours without merge proof parks with the lander's wake. A stopped finish keeps its gate, and the lander's
+existing road predicates and caps still judge a wake. A run that never started queues again under its host budget.
+The supervisor's end and waiter's result fold into one attempt in either order. A hand landing needs
+`landed.judge`; non-GitHub finishes verify their own session's recorded final head on local main (`none`)
+or current origin main (`git`). Queued local-only work and a finish without a confirmed first push stay queued.
+First-death parks reach the existing automatic retry; its second-death cap and same-tip refusals still hold.
+Done entries alone expire after seven days. A vendor pre-flight
+fallback and every automatic vendor failure retry settle the same job; retries use its common step budget and
+backoff, and keep the sole builder eligible after that backoff. Held and capped vendor ends park as unfinished.
+These words and the moves log stay in the confidential scope's own shared store or local store when it has none.
+
 ## Switching a host's lanes off and on
 
 `dispatch host off [HOST] [--lane builds|finishes] [--why TEXT]` holds HOST's new claims from every
@@ -162,7 +176,7 @@ One fleet queue lease records who declared it (the caller's OS login), when, why
 alongside freeing its fleet entries. Scope claims are reconciled against that declaration with writes
 conditional on their entry id, claim, job and last activity. A retry of `retire`, a sweep (including a
 writes-only sweep), or a peer's next claim retries interrupted scoped cleanup. Running builds end with a recovery card; running
-finishes leave a `died` tombstone, keeping the existing one-retry limit for that tip. Claimed and
+finishes keep a `died` record, parked when the ledger recovers its outcome, with the existing one-retry limit for that tip. Claimed and
 waiting entries, and a queued next step held for its run there, return to queued with their rank,
 place and needs intact. Pins remain: a host-local login or work held on the gone disk still needs
 recovery and a fresh dispatch. Cards name `refs/wip/<branch>`: fetch that ref from origin where it
@@ -662,12 +676,13 @@ with `/finish`. A failed, held or capped build reports its reason, last round,
 tip, host, log path and next move on its existing PR through the landing's
 commenter; no PR is opened. A refused comment is one line in the run log.
 The queue keeps the outcome and reason for `dispatch --queue --all`. A failed
-build that started a vendor turn gets one automatic retry on the same branch
-and arm, with the same priority, needs, routing and original note. Failure
+ledger build that started a vendor turn retries within its step budget and backoff on the same branch
+and arm, with the same priority, needs, routing and original note. Holds and caps park as unfinished.
+Legacy entries retain their one automatic retry and leave a second failure ended for inspection.
+Failure
 context travels separately to the retry's first prompt. A retry of a run that had committed
 its build resumes it: the first turn may add nothing and the loop goes on at the check. The retry entry
-retains the first end's details; a second failure
-stays ended for inspection and a manual dispatch. Stops by signal or the queue
+retains the preceding end's details. Stops by signal or the queue
 and before-turn waits neither comment nor request this retry.
 A moved main that does not merge cleanly, at the start merge or at the check's CI-road merge, takes one road
 (`merge_main`, merge-hold-heal): a conflict confined to keel's plan headers is settled by keel's rule (`planmerge`);

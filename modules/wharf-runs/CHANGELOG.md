@@ -23,6 +23,21 @@
   else holds it off the node with an owed line, and names it in `FENCE_HOLD_UNBOUND` so node-up keeps it off its
   fence where the handover does not stand. A scope node's existing `logins` key, ignored until now, is read from this
   change: a scope node with none walks its scope's login alone, as before.
+- queue-no-eat S8 landing review: a landing whose PR stays conflicted past two sweeps (`DIRTY_WAIT`, restack's
+  chance) unlands to the lander's wake; only a lander-wake finish park is taken by an unattended put, a person-class
+  one (head moved, branch-gone, a spent budget) by a person's alone; a finish stop spends no step budget; an
+  outcome-less tombstone converts after a sweep, a failed one under its own words with no second card; the sweep
+  cards the park an op made, from one host for `finish-pending`; `park_spent`'s (road, why) keeps main's landed and
+  closed-PR proofs, and only a gone branch parks branch-gone; a parked vendor cut keeps its own arguments.
+- queue-no-eat S8 review: supervisor-only and retirement death tombstones retain the first retry and same-tip
+  death cap when converted to parks. Repeated vendor retries retain their step's earlier build marker. The
+  supported `landed` result alias now passes the same completion verification as `launched`.
+
+- queue-no-eat S8 review: first-death finish parks reach the existing same-tip retry, while a second death
+  and a refused same-tip person put stay held. Queued local-only builds and failed finish pushes retain
+  their provenance. Non-GitHub finishes settle from their owning session's final head verified on local
+  main (`none`) or current origin main (`git`), including recovery of older missing-proof parks.
+
 - `pickup seed` judges only the branches its topic can clash with (`collect(..., only=)`), before the seed and
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
@@ -32,6 +47,14 @@
   unread online read as failed (S17 build review).
 - Tidy writes its daily census after the ledger and the mark, catching any failure as unverified; an overflow
   read that fails no longer holds C9's count or the window's mark; a CRLF issue body reads (S17 landing review).
+- queue-no-eat S8: finish outcomes carry their readied head, pull request, job and lease into the ledger. A launched
+  finish waits in `landing` for that head's merge; another head, a closed PR or 48 hours without proof parks it.
+  A start that ran no turn queues again. The sweep proves hand landings, parks an unproved missing branch and
+  expires only done jobs. Stopped landings keep their gates and the existing capped lander wakes; fix builds get
+  their own step budget. Vendor holds and caps are classed, pre-flight fallback settles the same job, and vendor
+  failure retries spend its shared budget/backoff without skipping their sole builder for an hour. Confidential
+  jobs and their moves stay in their own store.
+
 - finish-two-phase S2 review: hand-over preflight inspects review refs without fetching, replaying or publishing,
   including logged-skip coverage. Unsent rounds stay local; diverged or unavailable remote history refuses
   until the ordinary review workflow synchronizes it. Dry runs and later fact refusals leave the refs untouched.

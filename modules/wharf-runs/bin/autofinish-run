@@ -633,7 +633,7 @@ WAITER = "autofinish-waiter.json"   # {"pid", "start"}: the detached waiter, for
 NOTIFY = "autofinish-notify.json"   # {"session", "targets", "ts"}: who `notify` tells (the header)
 KEYS = ("started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate")
 OPTIONAL_KEYS = ("merge", "hold", "keel_hold", "host", "from", "eff_mode", "land_mode", "arm",
-                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended")   # written only when set: a launch without --merge or a hold keeps the file it always had
+                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n")   # written only when set: a launch without --merge or a hold keeps the file it always had
 # hold_from: the session whose hold this run carries rather than judged (a chain or lander relaunch, a retry of a died
 # or refused run), so a later retry carries only a hold no rule of its own would recompute (the S1 landing's review:
 # a sweep's own mode-ask hold, refused by dispatch, outlived the owner's raise of the mode)
@@ -3510,6 +3510,18 @@ def landing_fields(t, sid, *, end_tip=None):
     return {"pushed": pushed, "base": base, "base_tip": heads.get(base)}
 
 
+def readied_head(t, sid, pr):
+    """pr ready's receipt, bound to this session, branch and PR; never a later HEAD."""
+    try:
+        row = json.loads((pathlib.Path(t.state_dir) / STATE).read_text())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(row, dict) and row.get("session") == sid and row.get("ready_branch") == t.branch
+            and str(row.get("ready_pr")) == str(pr) and re.fullmatch(r"[0-9a-f]{40}", str(row.get("ready_head") or ""))):
+        return row["ready_head"]
+    return None
+
+
 def tail_lines(path, offset=0, n=8):
     try:
         with open(path, errors="replace") as f:
@@ -4056,6 +4068,11 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
             notes = list(notes) + ["automerge unread (%s)" % type(e).__name__]
     elif isinstance(st.get("_prev_stop"), dict):
         st["prev_stop"] = st["_prev_stop"]
+    if outcome in common.LAUNCHED_OUTCOMES:
+        # The ready action froze this head; even this session can commit again afterwards.
+        st["ready_head"] = readied_head(t, sid, pr)
+        if st["ready_head"]:
+            st.update(ready_pr=pr, ready_branch=t.branch)
     st.update(outcome=outcome, pr=pr, gate=gate)
     write_state(t, st)
     if gate in REFUSED_GATES and st.get("by") == "lander":
@@ -4291,7 +4308,10 @@ def finished_word(st, outcome, gate, pr, line=None):
     if not st.get("queue"):
         return
     rc, out, err = queue_word("finished", st["queue"], "--session", st["session"], "--outcome", str(outcome),
-                              "--gate", str(gate or ""), "--pr", str(pr or ""), *(["--line", line[:500]] if line else []))
+                              "--gate", str(gate or ""), "--pr", str(pr or ""),
+                              "--head", str(st.get("ready_head") or ""),
+                              *(["--job-id", st["queue_job_id"], "--lease-n", str(st["queue_lease_n"])]
+                                if st.get("queue_job_id") else []), *(["--line", line[:500]] if line else []))
     if rc:
         print("autofinish-run: the queue did not take %s's outcome (exit %d: %s)" % (st["queue"], rc, (err or out)[-200:]))
 
@@ -4770,7 +4790,7 @@ def queued_main(argv):
         worktree=wt, rule=f.get("rule") or "C", by=f.get("by") or "sweep", merge=bool(f.get("merge")),
         hold=bool(f.get("hold")), digest=f.get("digest") or None, session=own, on="here",
         priority=e.get("priority") if e.get("priority") in ("high", "force") else None, dry=False,
-        queue=a.qid, job=label, sent=sent, sent_from=f["from"] if sent else None,
+        queue=a.qid, job=label, queue_job_id=e.get("job_id"), queue_lease_n=e.get("lease_n"), sent=sent, sent_from=f["from"] if sent else None,
         road=f.get("road") if f.get("by") == "lander" else None, entry_land_by=f.get("land_by"),
         entry_chain_by=f.get("chain_by") if f.get("by") == "chain" else None,
         skip_login=list(f.get("skip") or []) if f.get("by") == "chain" else [],
@@ -8433,6 +8453,8 @@ def start_here(t, args, prev, by, via):
     if not spent:
         give_back_hold(t)
         return refuse(t, args, "the lander's store %s does not write: the %s road cannot be spent" % (lander_path(), args.road))
+    if getattr(args, "queue_job_id", None):
+        st.update(queue_job_id=args.queue_job_id, queue_lease_n=args.queue_lease_n)
     try:
         write_state(t, st)
     except OSError:

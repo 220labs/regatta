@@ -1149,7 +1149,9 @@ def run(a):
         def remaining():
             left = deadline - time.monotonic()
             if left <= 0:
-                raise v.Refused("vendor build exceeded its time cap")
+                ex = v.Refused("vendor build exceeded its time cap")
+                ex.turn_cap = True
+                raise ex
             return left
 
         def br_call(*args):
@@ -1317,8 +1319,10 @@ def run(a):
                                     conversation=state["conversation"], origin=a.origin, on_pid=pid,
                                     on_usage=usage, on_thread=thread, timeout=remaining, home=home,
                                     _identity=ident)
-                except subprocess.TimeoutExpired as ex:
-                    ex.turn_cap = True   # the turn's own cap: the end reads it as the time cap, never a git timeout
+                except (v.Refused, subprocess.TimeoutExpired) as ex:
+                    # The adapters raise different errors at this deadline; an earlier refusal keeps its cause.
+                    if isinstance(ex, subprocess.TimeoutExpired) or deadline - time.monotonic() <= 0:
+                        ex.turn_cap = True
                     raise
             state["last_builder_call"] = int(time.time())
             # `effort` is the one asked for (the arm's); `effort_run` the one the turn was sent, which an agy model's
@@ -2128,6 +2132,9 @@ def run(a):
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
+            state["failure_class"] = "unfinished" if isinstance(ex, v.Held) or getattr(ex, "turn_cap", False) else "unknown"
+            state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
+                                     "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
             # a usage limit (account-drain S5, R16): `limit`, which the queue's vendor end puts back for any host with
             # the work kept (its snapshot published first), never a park for a person or the one failure retry
             limit = isinstance(ex, v.LimitStop)
@@ -2184,8 +2191,8 @@ def run(a):
             if "initial" not in state and state.get("last_builder_call") is not None:
                 state["initial"] = dict(cut=state["last_builder_call"], rule="no-review-in-run",
                                         cost=json.loads(json.dumps(state["cost"])))
-            # The queue releases the original entry for one retry after this
-            # claim ends. A person's or the queue's stop requests none.
+            # The queue owns retry decisions after this claim ends.
+            # A person's or the queue's stop requests none.
             merge_disk()
             stopped = why.startswith("launcher stopped by signal") or bool(state.get("ending"))
             if state.get("ending"):

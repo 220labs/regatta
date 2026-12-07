@@ -121,3 +121,23 @@ Read `README.md` first: it is the chart. For an agent:
 - The landing judge runs before the build settle. Carry its refusal with that settle; an earlier standalone
   reclassification finds no park. Asked settles keep the freed host fields that protect unpublished work.
   prose: the judge, queue write and answer can interleave; the supervisor and ledger cases cover their order.
+- A finish's supervisor end and its waiter result can arrive in either order. `finish-result` folds the second
+  word into the same lease's history row; `pr ready` freezes its head in the owning finish's protected state,
+  bound to session, branch and PR. A deleted branch alone parks, and a merged PR's different head stays parked across sweeps.
+  Preserve the job/lease/session fence and the same-tip death count when adding a lander wake.
+  A first-death park must reach the shared reader's tombstone retry, including a supervisor-only or retirement
+  tombstone converted without a waiter. Preserve its `died` park code and count; a person's put still respects `tomb_holds`,
+  except over a `finish-pending` park, which only an explicit `--person` put clears (R6). Only a finish park whose wake
+  is `lander` (a stop, a death, a timeout, a closed or conflicted PR) is taken by the lander, a new tip or a fix round;
+  `head moved`, `branch-gone` and a spent budget stay a person's, `tomb_holds` aside. An outcome-less tombstone converts
+  only after a sweep. A finish stop spends no step budget (`finish_stop`); a conflicted landing unlands only after
+  `DIRTY_WAIT`, restack's chance; `park_spent` answers (road, why), and only its gone answers park branch-gone.
+  The supported `landed` result alias takes `launched`'s completion verification before any done transition.
+  Queued origin absence is no deletion while the owning host holds work or a finish never proved its first push.
+  prose: outcome ordering and another writer's head are runtime races covered by the S8 cases.
+- A vendor lifetime cap must retain its marker through both adapters: Codex raises `TimeoutExpired`,
+  while Antigravity raises a refusal at the deadline. Mark the shared deadline's expiry too; an earlier
+  refusal keeps its own cause. prose: otherwise the same cut is unfinished on one arm and unknown on the other.
+- A vendor retry's built marker stays sticky within its step: a later failed check or review may commit nothing
+  while the earlier build remains. A fresh build put must not inherit it.
+  prose: repeated retries can add no commits, which only the runtime records and branch reveal.

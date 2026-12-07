@@ -1094,5 +1094,395 @@ finally:
 cleared = [o for o in loc.ops if "migrate_parked" in (o.get("fields") or {}) and not o["fields"]["migrate_parked"]]
 ok(not cleared, "a sweep whose store does not answer keeps the copy's parked hold (%s)" % loc.ops)
 
+
+print("  S8: finish outcomes settle in either order, and only their recorded head proves completion")
+from unittest.mock import patch
+from types import SimpleNamespace
+
+
+def finished(E, k, **kw):
+    op = dict(op="finish-result", key=k, job_id=E[k]["job_id"], n=E[k]["lease_n"],
+              session="sess-run", at=400, outcome="launched", pr="7", head=SHA, gate="")
+    op.update(kw)
+    return apply(E, op)
+
+
+for end_first in (False, True):
+    E, k = claimed("s8-order", kind="finish", tip=SHA)
+    end = q.end_op(k, E[k], {"session": "sess-run"})
+    if end_first:
+        apply(E, end)
+    r = finished(E, k)
+    ok(r == (True, "landing") and E[k]["head"] == SHA and E[k]["pr"] == 7,
+       "finished carries the PR/head into landing, end first=%s (%s)" % (end_first, r))
+    if not end_first:
+        apply(E, end)
+    ok(E[k]["state"] == "landing" and len(E[k]["history"]) == 1,
+       "a late end never overwrites landing or records a second attempt")
+    old = copy.deepcopy(E)
+    ok(not finished(E, k)[0] and E == old, "a finished replay changes nothing")
+    moved = dict(op="prove", key=k, job_id=E[k]["job_id"], at=500, proof={"head": "b" * 40, "pr": 7})
+    ok(apply(E, moved) == (True, "parked") and E[k]["park"]["code"] == "head moved", "another merged head parks")
+    ok(not apply(E, moved)[0] and E[k]["state"] == "parked", "a repeated wrong-head proof never marks done")
+
+for end_first in (False, True):
+    E, k = claimed("s8-start", kind="finish", tip=SHA)
+    if end_first:
+        apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+    r = finished(E, k, outcome="never-started", gate="never-started")
+    ok(r == (True, "queued") and len(q.step_counted(E[k])) == 1 and len(E[k]["history"]) == 1,
+       "never-started queues under its host budget, either end order (%s)" % (r,))
+    old = copy.deepcopy(E)
+    ok(not finished(E, k, n=0)[0] and E == old, "a stale lease result cannot change a queued retry")
+
+E, k = claimed("s8-stop", kind="finish", tip=SHA)
+r = finished(E, k, outcome="stopped", gate="G1r")
+ok(r == (True, "parked") and E[k]["park"]["code"] == "G1r" and E[k]["park"]["wake"] == "lander",
+   "a stopped landing parks with its gate and lander wake")
+old = copy.deepcopy(E)
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": job("s8-stop", id="typed-finish", kind="finish", tip=SHA, finish={"by": "typed"})})
+ok(not r[0] and r[1].startswith("ran ") and E == old,
+   "a person's finish put cannot bypass the same-tip stopped refusal")
+new = job("s8-stop", id="fix-round")
+r = apply(E, {"op": "put", "key": k, "entry": new})
+ok(r == (True, "replaced") and E[k]["job_id"] == "job-s8-stop" and E[k]["step"] == 2 and not q.step_counted(E[k]),
+   "a fix round over a finish park starts its own step, retaining the job and lease")
+
+E, k = claimed("s8-tomb", kind="finish", tip=SHA)
+apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+r = apply(E, {"op": "put", "key": k, "entry": job("s8-tomb", id="fix-tomb")})
+ok(r[0] and E[k]["step"] == 2 and E[k]["job_id"] == "job-s8-tomb" and not q.step_counted(E[k]),
+   "a fix build over a raw finish tombstone also starts its own step")
+
+E, k = claimed("s8-no-head", kind="finish", tip=SHA)
+ok(finished(E, k, head="")[1] == "parked" and E[k]["park"]["code"] == "landing-proof-missing",
+   "a launched reply with no owned head never becomes done")
+for outcome in ("launched", "landed"):
+    for end_first in (False, True):
+        for pr, head in (("", ""), ("7", ""), ("", SHA), ("7", SHA)):
+            E, k = claimed("s8-alias", kind="finish", tip=SHA)
+            if end_first:
+                apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+            r = finished(E, k, outcome=outcome, pr=pr, head=head)
+            proved = bool(pr and head)
+            ok(r == (True, "landing" if proved else "parked") and E[k]["outcome"] == "launched"
+               and len(E[k]["history"]) == 1,
+               "%s verifies the receipt, end first=%s, PR=%s head=%s" % (outcome, end_first, bool(pr), bool(head)))
+            if proved:
+                ok(apply(E, dict(op="prove", key=k, job_id=E[k]["job_id"], at=500,
+                                 proof={"head": SHA, "pr": 7})) == (True, "done"),
+                   "%s completes only after the recorded head's merge" % outcome)
+            else:
+                ok(E[k]["park"]["code"] == "landing-proof-missing", "%s with an incomplete receipt stays parked" % outcome)
+E, k = claimed("s8-proof", kind="finish", tip=SHA)
+finished(E, k)
+with patch.object(q, "repo_path", return_value=T / "missing-landing-checkout"):
+    ok(q.landing_sweep_op(k, E[k], 500, "buildbox") is None, "a missing checkout proves no merge")
+    op = q.landing_sweep_op(k, E[k], 400 + q.LANDING_MAX, "buildbox")
+    C = copy.deepcopy(E)
+    ok(apply(C, op) == (True, "parked") and C[k]["park"]["code"] == "landing-timeout",
+       "the landing bound still parks when the checkout is missing")
+with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.git")):
+    for head, merged, state, expected in ((SHA, None, "open", None), (SHA, "today", "closed", "prove"),
+                                          ("b" * 40, "today", "closed", "prove"), (SHA, None, "closed", "unland")):
+        pr = {"head": {"ref": E[k]["branch"], "sha": head}, "merged_at": merged, "merge_commit_sha": "c" * 40, "state": state}
+        with patch.object(q.common, "api", return_value=(200, pr)):
+            op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+        ok((op or {}).get("op") == expected, "the sweep reads merge/close proof (%s, %s)" % (merged, state))
+        if merged and head == SHA:
+            C = copy.deepcopy(E)
+            ok(apply(C, op) == (True, "done") and C[k]["proof"]["head"] == SHA, "an exact merged head proves done")
+    # S8's landing review: a conflicted open PR unlands to the lander's wake, which a new tip's put then takes
+    dirty = {"head": {"ref": E[k]["branch"], "sha": SHA}, "merged_at": None, "state": "open", "mergeable_state": "dirty"}
+    with patch.object(q.common, "api", return_value=(200, dirty)):
+        op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+    ok((op or {}).get("op") == "set" and op["fields"] == {"dirty_since": 500},
+       "a conflicted open PR is first noted, giving pr restack its chance (%s)" % (op,))
+    C = copy.deepcopy(E)
+    ok(apply(C, op)[0] and C[k]["state"] == "landing" and C[k]["dirty_since"] == 500, "the note keeps it landing")
+    with patch.object(q.common, "api", return_value=(200, dirty)):
+        ok(q.landing_sweep_op(k, C[k], 500 + q.DIRTY_WAIT - 1, "buildbox") is None, "inside two sweeps nothing moves")
+        op = q.landing_sweep_op(k, C[k], 500 + q.DIRTY_WAIT, "buildbox")
+    ok((op or {}).get("op") == "unland" and op.get("code") == "pr-dirty", "still conflicted past two sweeps, it unlands (%s)" % (op,))
+    clean = dict(dirty, mergeable_state="clean")
+    with patch.object(q.common, "api", return_value=(200, clean)):
+        op2 = q.landing_sweep_op(k, C[k], 600, "buildbox")
+    ok((op2 or {}).get("op") == "set" and op2["fields"] == {"dirty_since": None}, "a restacked, clean PR clears the note")
+    ok(apply(C, op) == (True, "parked") and C[k]["park"]["code"] == "pr-dirty" and C[k]["park"]["wake"] == "lander",
+       "a conflicted landing parks with the lander's wake")
+    r = apply(C, {"op": "put", "key": k,
+                  "entry": job("s8-proof", id="new-tip", kind="finish", tip="d" * 40, finish={"by": "sweep"})})
+    ok(r == (True, "replaced") and C[k]["job_id"] == E[k]["job_id"],
+       "a new tip's unattended finish takes the conflicted landing's park, the job kept (%s)" % (r,))
+    C = copy.deepcopy(E)
+    moved = dict(op="prove", key=k, job_id=E[k]["job_id"], at=500, proof={"head": "b" * 40, "pr": 7})
+    apply(C, moved)
+    new = job("s8-proof", id="new-tip-2", kind="finish", tip="d" * 40, finish={"by": "sweep"})
+    r = apply(C, {"op": "put", "key": k, "entry": new})
+    ok(not r[0] and r[1].startswith("busy parked") and C[k]["park"]["code"] == "head moved",
+       "a person-class park (head moved) refuses an unattended put (R6) (%s)" % (r,))
+    r = apply(C, {"op": "put", "key": k, "person": True, "entry": dict(new, id="new-tip-3")})
+    ok(r == (True, "replaced"), "a person's put clears the head-moved park (%s)" % (r,))
+    C = copy.deepcopy(E)
+    apply(C, moved)
+    r = apply(C, {"op": "put", "key": k, "person": True, "entry": dict(new, id="same-tip-person", tip=SHA)})
+    ok(r == (True, "replaced"), "a person's same-tip put clears a person-class park too (round 2) (%s)" % (r,))
+    with patch.object(q.common, "api", return_value=(503, {})):
+        ok(q.landing_sweep_op(k, E[k], 500, "buildbox") is None, "an unread PR leaves the landing waiting")
+        op = q.landing_sweep_op(k, E[k], 400 + q.LANDING_MAX, "buildbox")
+        ok(apply(E, op) == (True, "parked") and E[k]["park"]["code"] == "landing-timeout", "48 hours without proof parks")
+E, k = claimed("s8-hand", tip=SHA)
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "hand proof", {}))):
+    op = q.landing_sweep_op(k, E[k], 500, "laptop")
+    ok(apply(E, op) == (True, "done"), "a parked built job can be proved landed by hand")
+E, k = claimed("s8-gone", tip=SHA)
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("gone", "no proof", {}))), \
+        patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+    op = q.landing_sweep_op(k, E[k], 500, "laptop")
+    ok(apply(E, op) == (True, "parked") and E[k]["park"]["code"] == "branch-gone", "branch deletion alone parks, never proves done")
+    ok(apply(E, dict(op="expire", key=k, at=9999999)) == (False, "kept"), "expiry refuses an unproved departure")
+
+print("  S8's landing review, round 2: stops spend nothing, park_spent's roads, legacy failed tombstones")
+E, k = claimed("s8-stops", kind="finish", tip=SHA)
+for n in range(3):
+    if n:
+        E[k].update(state="running", running_on="laptop", session="sess-%d" % n, lease_n=n + 1)
+        E[k].pop("park", None)
+    finished(E, k, outcome="stopped", gate="G1r", session=E[k]["session"], n=E[k]["lease_n"])
+ok(E[k]["state"] == "parked" and not q.step_counted(E[k]), "three gate stops spend no step budget (%s)"
+   % [a.get("cls") for a in E[k]["history"]])
+E, k = claimed("s8-budget", kind="finish", tip=SHA)
+for n in range(q.STEP_ATTEMPTS + 1):
+    if E[k]["state"] != "running":
+        if E[k]["state"] == "parked":
+            break
+        E[k].update(state="running", running_on="laptop", session="sess-b%d" % n, lease_n=E[k]["lease_n"] + 1)
+    finished(E, k, outcome="never-started", gate="never-started", session=E[k]["session"], n=E[k]["lease_n"])
+ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "budget", "never-started ends park at the budget (%s)" % E[k].get("park"))
+r = apply(E, {"op": "put", "key": k, "person": True,
+              "entry": job("s8-budget", id="person-budget", kind="finish", tip=SHA, finish={"by": "typed"})})
+ok(r == (True, "replaced"), "a person's same-tip put clears a spent budget's park (R6, round 2) (%s)" % (r,))
+E, k = claimed("s8-roads", tip=SHA)
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("unknown", "no read", {}))), \
+        patch.object(q, "git_in", return_value=(0, "c" * 40)):
+    with patch.object(q, "park_spent", return_value=("landed", "merged by hand")):
+        op = q.landing_sweep_op(k, E[k], 500, "laptop")
+    ok((op or {}).get("op") == "prove" and op["proof"]["sha"] == "c" * 40, "park_spent's landed road proves done (%s)" % (op,))
+    with patch.object(q, "park_spent", return_value=("superseded", "its pull request closed unmerged")):
+        op = q.landing_sweep_op(k, E[k], 500, "laptop")
+    ok((op or {}).get("op") == "prove" and op.get("road") == "superseded",
+       "a closed unmerged PR over a park keeps main's superseded proof (%s)" % (op,))
+    with patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+        op = q.landing_sweep_op(k, E[k], 500, "laptop")
+    ok((op or {}).get("op") == "branch-gone" and op.get("why"), "only a gone branch parks branch-gone, with its why")
+legacy = dict(job("s8-legacy", kind="finish", tip=SHA), state="ended", outcome="failed", gate=None,
+              end_why="refused for good", session="sess-run", ran_on="laptop", ended_at=100)
+op = q.legacy_finish_op("repo--s8-legacy", legacy, 900, "laptop")
+ok(op["fields"]["park"]["code"] == "failed" and op["why"] == "refused for good" and op["nocard"],
+   "a failed tombstone parks under its own words, with no second card (%s)" % (op,))
+op = q.legacy_finish_op("repo--s8-legacy", dict(legacy, outcome="launched"), 900, "laptop")
+ok(op["fields"]["park"]["code"] == "landing-proof-missing" and not op["nocard"], "a legacy launched one keeps its proof-missing park")
+
+print("  S8: vendor failures use the same job budget; a sole builder stays eligible after its backoff")
+E, k = claimed("s8-vendor")
+rec = dict(mode="vendor", outcome="failed", turns=1, ended=300, session="sess-run", model="model-x", effort="high", end_reason="failed")
+with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", return_value=300):
+    for n in range(q.STEP_ATTEMPTS):
+        E[k].update(state="running", running_on="laptop", session="sess-run", lease_n=n + 1)
+        op = q.vendor_end_op(k, E[k], dict(rec, built=n == 0), str(REPO), "laptop", "fleet:" + k)
+        r = apply(E, op)
+        ok(E[k]["job_id"] == "job-s8-vendor" and len(q.step_counted(E[k])) == n + 1,
+           "vendor retry %d spends one attempt of this job" % (n + 1))
+        ok(E[k].get("vendor_retry_built") is True, "vendor retry %d retains this step's earlier build" % (n + 1))
+        if n < q.STEP_ATTEMPTS - 1:
+            ok(r[1] == "queued" and not E[k].get("refused_until") and E[k].get("not_before", 0) > 300,
+               "retry backs off without skipping its only builder for an hour")
+    ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "budget", "vendor retries park at the common step budget")
+    ok(E[k].get("vendor_end_session") == rec["session"] and E[k].get("vendor_next", "").startswith("parked for a person"),
+       "a budget park retains its end receipt and tells a replay that it parked")
+    r = apply(E, dict(op="put", key=k, person=True, entry=job("s8-vendor", id="next-build")))
+    ok(r[0] and not E[k].get("vendor_retry_built"), "a fresh build put does not inherit the previous step's built marker")
+for out, code in (("held", "vendor-held"), ("cap", "vendor-review-cap")):
+    E, k = claimed("s8-" + out)
+    op = q.vendor_end_op(k, E[k], dict(rec, outcome=out), str(REPO), "laptop", "fleet:" + k)
+    ok(apply(E, op)[1] == "parked" and E[k]["history"][-1]["cls"] == "unfinished"
+       and E[k]["history"][-1]["code"] == code, "vendor %s is classed unfinished" % out)
+E, k = claimed("s8-lifecap", args=["--tier", "worker"])
+with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", return_value=300):
+    op = q.vendor_end_op(k, E[k], dict(rec, turns=3, failure_class="unfinished", failure_code="vendor-lifetime-cap"),
+                         str(REPO), "laptop", "fleet:" + k)
+r = apply(E, op)
+ok(r[1] == "parked" and E[k]["vendor_next"].startswith("parked for a person (vendor-lifetime-cap)")
+   and "--model" not in (E[k].get("args") or []) and not E[k].get("vendor_retries"),
+   "a parked vendor cut keeps its own arguments and says its park, never the retry's (%s, %s)"
+   % (E[k].get("vendor_next"), E[k].get("args")))
+
+E, k = claimed("s8-fallback", needs=["codex", "keep"], host="laptop", pin_kind="typed")
+E[k]["host"] = "laptop"
+loc = q.Local("s8-fallback")
+loc.do([dict(op="put", key=k, entry=E[k])], "fallback fixture")
+with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "unreserve"), patch.object(q, "event"):
+    q.cmd_fire(SimpleNamespace(verb="vendor-fallback", qid=loc.name + ":" + k, label="lab.s8-fallback", why="pre-flight"), {})
+fallback = loc.entries()[k]
+ok(fallback["state"] == "queued" and fallback["job_id"] == E[k]["job_id"] and fallback["lease_n"] == E[k]["lease_n"]
+   and fallback["history"][-1]["cls"] == "wait" and not q.step_counted(fallback) and fallback["host"] == "laptop"
+   and "codex" not in fallback["needs"], "the fallback handler settles the same job, preserves its pin and spends no budget")
+
+E, k = claimed("s8-death", kind="finish", tip=SHA)
+finished(E, k, outcome="died")
+qh = importlib.machinery.SourceFileLoader("qh_s8", str(B / "queue_holds.py")).load_module()
+holds = qh.Holds("/nonexistent")
+holds._got = ([E[k]], [], None)
+ok(holds.why(str(REPO), E[k]["branch"], finish_holds=True) is None
+   and holds.ended(str(REPO), E[k]["branch"])["died_n"] == 1,
+   "the first death park reaches autofinish's tombstone retry logic")
+ok(not qh.retryable_finish_death(dict(E[k], job_id=None))
+   and not qh.retryable_finish_death(dict(E[k], park={"code": "died", "cls": "budget"})),
+   "the death exception clears neither legacy parks nor budget parks")
+r = apply(E, dict(op="put", key=k, entry=job("s8-death", id="retry-death", kind="finish", tip=SHA, finish={"by": "sweep"})))
+ok(r[0] and E[k].get("died_n") == 1, "a same-tip death retry carries its count across the parked put")
+E[k].update(state="running", running_on="laptop", session="retry-run", lease_n=2)
+finished(E, k, outcome="died", session="retry-run")
+holds._got = ([E[k]], [], None)
+ok(holds.why(str(REPO), E[k]["branch"], finish_holds=True) and E[k]["died_n"] == 2,
+   "the second death remains held at the same-tip cap")
+old = copy.deepcopy(E)
+r = apply(E, dict(op="put", key=k, entry=job("s8-death", id="third-death", kind="finish", tip=SHA, finish={"by": "sweep"})))
+ok(not r[0] and E == old, "a third automatic same-tip death put is refused")
+
+print("  S8 review: supervisor-only and retirement death parks retain the retry and its same-tip cap")
+for retired in (False, True):
+    topic = "s8-convert-" + str(retired)
+    E, k = claimed(topic, kind="finish", tip=SHA, gate="old-gate")
+    for count in (1, 2):
+        sid = E[k]["session"]
+        if retired:
+            ops, freed = q.retirement_ops(E, "laptop", {"why": "gone", "at": 300 + count})
+            ok(len(ops) == len(freed) == 1, "retirement emits the running finish's end")
+            op = ops[0]
+        else:
+            op = q.end_op(k, E[k], {"session": sid}, outcome="died", at=300 + count)
+        ok(apply(E, op)[0] and E[k]["state"] == "ended", "death %d leaves a tombstone, retired=%s" % (count, retired))
+        op = q.legacy_finish_op(k, E[k], 400 + count, "buildbox")
+        ok(apply(E, op)[0] and E[k]["park"]["code"] == "died" and E[k]["park"]["cls"] == "unfinished"
+           and E[k]["died_n"] == count and len(E[k]["history"]) == count
+           and E[k]["history"][-1]["code"] == "died" and E[k]["history"][-1]["cls"] == "host",
+           "conversion preserves the death park/count and its one attempt, retired=%s" % retired)
+        holds._got = ([E[k]], [], None)
+        ok(bool(holds.why(str(REPO), E[k]["branch"], finish_holds=True)) == (count == 2)
+           and bool(holds.ended(str(REPO), E[k]["branch"])) == (count == 1),
+           "without a waiter, death %d reaches the reader's retry/cap, retired=%s" % (count, retired))
+        if retired:
+            before = copy.deepcopy(E)
+            ok(finished(E, k, outcome="died", session=sid) == (False, "stale") and E == before,
+               "retirement fences the gone session's late waiter result")
+        before = copy.deepcopy(E)
+        r = apply(E, dict(op="put", key=k, entry=job(topic, id="death-put-%d" % count, kind="finish",
+                                                    tip=SHA, finish={"by": "sweep"})))
+        if count == 1:
+            ok(r[0] and E[k]["died_n"] == 1, "the first converted death retries with its count intact")
+            E[k].update(state="running", running_on="laptop", session="retry-run", lease_n=2)
+        else:
+            ok(not r[0] and E == before, "the second converted death refuses another automatic same-tip put")
+
+print("  S8 review: a missing origin branch preserves the putting host's queued work")
+for kind, provenance, should_park in (("build", False, False), ("finish", False, False), ("finish", True, True)):
+    e = job("s8-origin-" + kind + str(provenance), kind=kind, host="laptop",
+            finish={"origin_has_tip": provenance})
+    with patch.object(q, "git_in", return_value=(0, SHA)), patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+        op = q.landing_sweep_op(e["key"], e, 500, "laptop")
+    ok(bool(op and op.get("op") == "branch-gone") == should_park,
+       "queued %s with origin_has_tip=%s preserves its local/provenance rights" % (kind, provenance))
+    if kind == "build":
+        with patch.object(q, "git_in", return_value=(1, "")), patch.object(q, "held_here", return_value="pending answers"), \
+                patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+            ok(q.landing_sweep_op(e["key"], e, 500, "laptop") is None, "held work survives a missing local branch")
+        with patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+            ok(q.landing_sweep_op(e["key"], e, 500, "buildbox") is None, "a peer cannot judge the owner's local-only build deleted")
+        with patch.object(q, "git_in", return_value=(1, "")), patch.object(q, "held_here", return_value=None), \
+                patch.object(q, "park_spent", return_value=("superseded", "origin's branch is gone")):
+            ok(q.landing_sweep_op(e["key"], e, 500, "laptop")["op"] == "branch-gone",
+               "confirmed deletion with no local or held work still parks")
+
+print("  S8 review: non-GitHub finishes prove their own final head against verified main")
+proof_repo = T / "main-proof"
+subprocess.run(["git", "init", "-q", "-b", "main", str(proof_repo)], check=True)
+
+
+def proof_git(*args):
+    return subprocess.run(["git", "-C", str(proof_repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+(proof_repo / "work").write_text("base\n")
+proof_git("add", "work"); proof_git("commit", "-qm", "base")
+base = proof_git("rev-parse", "HEAD")
+bn = branch("main-proof")
+proof_git("checkout", "-qb", bn)
+(proof_repo / "work").write_text("built\n")
+proof_git("commit", "-qam", "build")
+queued_tip = proof_git("rev-parse", "HEAD")
+proof_git("commit", "--amend", "-qm", "curated build")
+final_tip = proof_git("rev-parse", "HEAD")
+proof_git("update-ref", "refs/heads/main", final_tip)
+state_path = proof_repo / ".git/claude/autofinish.json"
+state_path.parent.mkdir()
+state = {"session": "sess-run", "tip": queued_tip, "end_tip": final_tip, "ended": 400, "outcome": "launched"}
+state_path.write_text(json.dumps(state))
+for fg in ("none", "git"):
+    for end_first in (False, True):
+        E, k = claimed("s8-main-" + fg + str(end_first), kind="finish", tip=queued_tip, repo=str(proof_repo), branch=bn)
+        if end_first:
+            apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+        loc = q.Local("s8-main-" + fg + str(end_first))
+        loc.do([dict(op="put", key=k, entry=E[k])], "non-GitHub fixture")
+        with patch.object(q, "split_qid", return_value=(loc, k)), patch.object(q, "host_name", return_value="laptop"), \
+                patch.object(q.common, "forge", return_value=fg), patch.object(q, "origin_tip", return_value=final_tip), \
+                patch.object(q, "event"), patch.object(q, "park_card") as card:
+            q.cmd_finished(SimpleNamespace(qid=loc.name + ":" + k, session="sess-run", outcome="launched",
+                                           gate="", pr="", head="", line=None, job_id=E[k]["job_id"], lease_n=1), {})
+        done = loc.entries()[k]
+        ok(done["state"] == "done" and done["proof"]["head"] == final_tip and done["proof"]["sha"] == final_tip
+           and done["proof"]["forge"] == fg and len(done["history"]) == 1 and not card.called,
+           "forge %s completion verifies curated head on main without a false park, end first=%s" % (fg, end_first))
+        C = copy.deepcopy(E)
+        finished(C, k, head="", pr="")
+        with patch.object(q.common, "forge", return_value=fg), patch.object(q, "origin_tip", return_value=final_tip):
+            op = q.landing_sweep_op(k, C[k], 500, "laptop")
+        ok(apply(C, op) == (True, "done") and C[k]["proof"]["sha"] == final_tip,
+           "the sweep recovers an older non-GitHub missing-proof park from verified main")
+    with patch.object(q.common, "forge", return_value=fg), patch.object(q, "origin_tip", return_value=base):
+        proof_git("update-ref", "refs/heads/main", base)
+        ok(q.finish_main_proof(E[k], "laptop") is None, "forge %s never proves a head main lacks" % fg)
+        proof_git("update-ref", "refs/heads/main", final_tip)
+        if fg == "git":
+            ok(q.finish_main_proof(E[k], "laptop") is None, "local main alone cannot prove a failed remote-main push")
+    with patch.object(q.common, "forge", return_value=fg), patch.object(q, "origin_tip", return_value=final_tip):
+        state_path.write_text(json.dumps(dict(state, session="another-run")))
+        ok(q.finish_main_proof(E[k], "laptop") is None, "another finish session's record supplies no proof")
+        state_path.write_text(json.dumps(state))
+        ok(q.finish_main_proof(E[k], "buildbox") is None, "another host's local main supplies no proof")
+
+print("  S8: a confidential scope settles and logs only in its own shared store")
+private = T / "s8-private.git"
+subprocess.run(["git", "init", "-q", "--bare", str(private)], check=True)
+reset()
+sc = q.Scope("sealed-project", str(private))
+E, k = claimed("s8-private", kind="finish", tip=SHA)
+sc.do([{"op": "put", "key": k, "entry": E[k]}], "private put")
+sc.do([dict(op="finish-result", key=k, job_id=E[k]["job_id"], n=1, session="sess-run",
+            outcome="launched", head=SHA, pr="7", at=400)], "private finish")
+sc.do([dict(op="prove", key=k, job_id=E[k]["job_id"], proof={"head": SHA, "pr": 7, "merge": "c" * 40}, at=500)], "private merge")
+log = subprocess.run(["git", "--git-dir=" + str(private), "ls-tree", "-r", "--name-only", q.REF, "log/"], capture_output=True, text=True)
+ok(sc.entries()[k]["state"] == "done" and "log/" in log.stdout, "private store has its completion and moves log")
+sc.do([dict(op="expire", key=k, job_id=E[k]["job_id"], at=500 + q.ENDED_TTL)], "private expiry")
+ok(k not in sc.entries(), "only a proved done private job expires after seven days")
+r = subprocess.run(QGIT + ["rev-parse", "--verify", q.REF], capture_output=True)
+ok(r.returncode != 0, "private puts and completion wrote no fleet ref")
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

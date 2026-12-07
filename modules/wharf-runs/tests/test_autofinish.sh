@@ -2718,6 +2718,13 @@ chmod +x "$T/dq-fin"
 check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin" LV "$SHOP_WT")" \
   "lands by lander [keys: wharf-runs/queue-repo]" \
   "queued finish entry in dispatch-queue reports lands by lander (not waits)"
+cat > "$T/dq-fin-park" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:s--f", "job_id": "job-fin", "kind": "finish", "repo": "%s", "branch": "%s", "state": "parked", "park": {"code": "G1r", "wake": "lander"}}]}\n' "$T/projects/shop/app" "$(br feat)"
+EOF
+chmod +x "$T/dq-fin-park"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin-park" LV "$SHOP_WT" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["wait_kind"])')" \
+  "waits queued" "a parked ledger finish with no run state waits; it never reports lands by lander (queue-no-eat S8)"
 printf '{"branch": "%s", "repo": "%s", "task_mode": "yolo", "started": 1}\n' "$(br feat)" "$T/projects/shop/app" > "$T/st-fin.json"
 check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin" python3 "$B/autofinish" landing "$SHOP_WT" --json --state "$T/st-fin.json" --mode-hint yolo | python3 -c 'import json,sys; print(json.load(sys.stdin)["wait_kind"])')" \
   "queued" "  …while --state keeps queued finish entry as wait_kind=queued"

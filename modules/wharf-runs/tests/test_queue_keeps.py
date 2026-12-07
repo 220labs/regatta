@@ -895,7 +895,7 @@ before = E[k]["history"][-1].get("cls")
 with patch.object(q, "split_qid", return_value=(ViewStore(E), k)), patch.object(q, "host_name", return_value="laptop"), \
         patch.object(q, "event"), contextlib.redirect_stdout(io.StringIO()):
     q.cmd_finished(SimpleNamespace(qid="fleet:" + k, session="sess-run", outcome="died", gate=None, pr=None, line=None), {})
-ok(before is None and E[k]["state"] == "ended" and E[k]["outcome"] == "died" and E[k]["history"][-1].get("cls") == "host"
+ok(before is None and E[k]["state"] == "parked" and E[k]["outcome"] == "died" and E[k]["history"][-1].get("cls") == "host"
    and len(q.step_counted(E[k])) == 1 and len(E[k]["history"]) == 1,
    "a finish's death said after its end word (cmd_finished) is counted as the sweep's would be, its row reclassed (%s)"
    % E[k]["history"][-1].get("cls"))

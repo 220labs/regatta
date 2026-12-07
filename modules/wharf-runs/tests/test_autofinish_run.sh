@@ -1624,6 +1624,35 @@ assert list(rec_written[0].keys()) == ["started", "session", "tip", "by", "rule"
                                        "ended", "outcome", "pr", "gate", "base", "base_tip"], rec_written[0]
 assert rec_written[1].get("end_tip") == t.tip, rec_written[1]
 assert "end_tip" not in rec_written[2], rec_written[2]   # no trusted snapshot: never infer one from a later HEAD
+# S8: neither a later writer nor a later commit in this session supplies the readied head.
+ready_path = os.path.join(t.state_dir, af.STATE)
+ready_before = open(ready_path).read() if os.path.isfile(ready_path) else None
+with open(ready_path, "w") as f:
+    json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
+assert af.readied_head(t, "another-session", 7) is None
+assert af.readied_head(t, sid, 8) is None
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "read_outcome", return_value=("launched", 7, None, ["Shipped: #7"])), \
+        patch.object(af, "landing_fields", return_value={"pushed": "c" * 40}), \
+        patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
+        patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))), \
+        patch.object(af, "queue_word", return_value=(0, "landing", "")) as word:
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    saved = rec_written[0]
+    assert saved["ready_head"] == "a" * 40, saved
+    args = word.call_args.args
+    assert args[args.index("--head") + 1] == "a" * 40, args
+    assert args[args.index("--pr") + 1] == "7", args
+    assert args[args.index("--job-id") + 1] == "job-demo" and args[args.index("--lease-n") + 1] == "3", args
+os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
+if ready_before is None:
+    os.remove(ready_path)
+else:
+    with open(ready_path, "w") as f:
+        f.write(ready_before)
 # An up-to-date push has no named SHA: a later writer's HEAD on origin is not the stopped session's push.
 with patch.object(af, "RECORD", "reput-record.tmp"), \
         patch.object(af, "read_outcome", return_value=("stopped", None, "no-landing", ["You've hit your 5-hour limit"])), \

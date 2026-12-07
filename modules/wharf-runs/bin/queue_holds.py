@@ -63,12 +63,19 @@ def key_of(repo, branch):
     return re.sub(r"[^A-Za-z0-9._-]", "_", "%s--%s" % (os.path.basename(str(repo).rstrip("/")), topic_of(branch)))
 
 
+def retryable_finish_death(e):
+    """Only the first death park is the sweep's existing automatic same-tip retry."""
+    park = e.get("park") if isinstance(e.get("park"), dict) else {}
+    return (bool(e.get("job_id")) and e.get("kind") == "finish" and e.get("state") == "parked" and e.get("outcome") == "died"
+            and e.get("died_n") == 1 and park.get("code") == "died" and park.get("cls") == "unfinished")
+
+
 def holds_no_step(e):
     """True when queue entry E holds no step its branch waits for: a finish's tombstone, a build kept relayed for its
     answer, or a ledger job done or parked built (`land`), whose landing's put is the park's own wake (queue-no-eat S3:
     the run's end parks the job there, so a reader that held the branch for it would never hand the landing on)."""
     st = e.get("state")
-    if st in ("ended", "relayed", "done"):
+    if st in ("ended", "relayed", "done") or retryable_finish_death(e):
         return True
     park = e.get("park") if isinstance(e.get("park"), dict) else {}
     return st == "parked" and park.get("code") in ("land", "launch-declined", "no-handover")
@@ -80,6 +87,8 @@ def holds_finish(e):
     let the branch land would put and be refused every tick (queue-no-eat S3's landing review, round 2). Only a
     reader about to land the branch asks this (autofinish); helm's stalls and sextant's soundings keep holds_no_step."""
     if not e.get("job_id"):
+        return False
+    if retryable_finish_death(e):
         return False
     st = e.get("state")
     if st == "relayed":
@@ -199,7 +208,7 @@ class Holds:
         for e in self._of(repo, branch) if entries else ():
             if e.get("kind") != "finish":
                 continue
-            if e.get("state") == "ended":
+            if e.get("state") == "ended" or retryable_finish_death(e):
                 return e
             if e.get("state") == "done" and e.get("job_id"):
                 road = (e.get("proof") if isinstance(e.get("proof"), dict) else {}).get("road")
