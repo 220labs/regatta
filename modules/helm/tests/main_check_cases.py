@@ -787,7 +787,7 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
         self.assertEqual([p["part"] for p in parts], ["%d/%d" % (i + 1, len(parts)) for i in range(len(parts))])
         check_job = text[text.index("\n  check:\n"):text.index("\n  carry:\n")]
         names = re.findall(r"\n      - name: nightly ([^\n]+)\n", check_job)
-        self.assertEqual(len(names), 23)
+        self.assertEqual(len(names), 24)
         self.assertEqual(names[-1], "macos-share")
         for name in names[:-1]:
             self.assertEqual(sum(" %s " % name in p["suites"] for p in parts), 1, name)
@@ -867,11 +867,12 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
         chain = canonical[2].split(" && ")
         steps = re.findall(r"      - name: nightly ([^\n]+)\n        if: ([^\n]+)\n        run: \|\n          ([^\n]+)", text)
         self.assertEqual([s[2] for s in steps], chain)
-        self.assertEqual(len(steps), 22)
+        self.assertEqual(len(steps), 23)
         # each step's name is the suite it runs, so a card's "Failed: wharf" means wharf's suite
         named = {"marketplace": "claude plugin validate --strict .", "regatta": "bash modules/regatta/tests/check.sh",
                  "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint .",
-                 "quality": "python3 modules/wharf/bin/quality . --base auto"}
+                 "quality": "python3 modules/wharf/bin/quality . --base auto",
+                 "bro": "{ [ ! -f bro/pyproject.toml ] || bash .github/ci/bro.sh; }"}
         for name, _, command in steps:
             self.assertIn(named.get(name, "bash modules/%s/tests/check.sh" % name), command, name)
         # the setup gate: the last setup step carries the id the nightly conditions read, before any nightly step
@@ -913,6 +914,13 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
                     p = top / "modules/wharf/bin/quality"
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text("import os, sys\nassert sys.argv[1:] == ['.', '--base', 'auto']\nopen(os.environ['SUITE_LOG'], 'a').write('quality\\n')\n")
+                if name == "bro":
+                    # the sidecar's step runs only where bro/ is (the builder pilot's CI, 2026-12-07)
+                    (top / "bro").mkdir(exist_ok=True)
+                    (top / "bro/pyproject.toml").touch()
+                    p = top / ".github/ci/bro.sh"
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text('[ "$#" -eq 0 ] || exit 2\n' + "printf 'bro\\n' >> \"$SUITE_LOG\"\n")
             env = dict(os.environ, SUITE_LOG=str(log), PATH=str(binpath) + os.pathsep + os.environ["PATH"])
             # Actions starts each nightly step (`!cancelled()`, so past a red) in its own -e shell, and keeps any failure.
             codes = [subprocess.run(["bash", "-e", "-c", cmd], cwd=top, env=env).returncode for _, _, cmd in steps]

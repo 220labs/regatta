@@ -13,7 +13,9 @@ ignores (wharf's `pr route` calls such an entry local state: a scope pass's reco
 records PR) reaches no suite either, as docs/ does (evolve-in-place's landing review, 2026-12-04: regatta's records PRs
 ran the whole line); the base is CHECK_SCOPE_BASE, else the <base> argument where it names a commit, and the judge is
 `pr`'s base_ignores, the one pr route, review-gate and build-review read; anything that does not read keeps the
-whole line. Moved out of `check`'s heredoc
+whole line. bro's sidecar (bro/ and .bro/, the builder pilot's) reaches no module's suite either, as docs/ does,
+and runs the line's one sidecar command, the one naming .github/ci/bro.sh, which is a SKIP for any other change (the
+pilot's CI, 2026-12-07: a bro/ pull request ran every suite). Moved out of `check`'s heredoc
 (2026-10-30) so the Linux PR trigger (.github/workflows/check-linux.yml) asks the same question.
 
 A repo's own scope map (check-scope-repos, 2026-11-24; regatta#159's reader on today's code) scopes a line that
@@ -141,6 +143,10 @@ if mapsrc:
                 cover.setdefault(i, []).extend(globs(gs)); hit = True
         if not hit: notes.append("%s names %s, which the check line has not" % (mapsrc, key))
 matches = lambda p, gs: any(fnmatch.fnmatchcase(p, g) for g in gs)
+# bro's sidecar: its paths, and the command that checks them (a word of the line, guarded or not)
+SIDECAR = ("bro/", ".bro/")
+sidecar_cmd = lambda c: re.search(r"(^|\s)\.github/ci/bro\.sh(;|\s|$)", c) is not None
+side = None   # the first changed sidecar path
 claimed, mapped = {}, []   # claimed: command index -> the first changed path its globs match; mapped: paths the map placed
 # own: modules whose own suite runs; deep: changes other modules' suites follow (code, not a suite or prose)
 own, deep, roots, why_all = set(), set(), False, None
@@ -160,6 +166,8 @@ for p in changed:
             # a suite or prose is the module's own; a skill or an agent is behaviour another suite may read
             if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
             if not mapsrc or name in suited: continue
+        # with a map, the sidecar's paths are the map's to place, as docs/ is
+        if p.startswith(SIDECAR) and not mapsrc: side = side or p; continue
         m = re.match(r"\.([^/]+)/", p)
         if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); continue
         # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)
@@ -218,9 +226,12 @@ for i, c in enumerate(cmds):
     elif i in claimed: out.append("RUN\t%s changed, which %s gives it" % (claimed[i], mapsrc))
     elif i in cover: out.append("SKIP\tno change in what %s gives it since %s" % (mapsrc, base))
     elif s is not None: out.append("SKIP\tno change under modules/%s or what it uses since %s" % (s, base))
+    elif modrepo and not mapsrc and sidecar_cmd(c):
+        out.append("RUN\t%s changed, which bro's sidecar check reads" % side if side
+                   else "SKIP\tno change under bro/ or .bro/ since %s" % base)
     elif modrepo: out.append("RUN\tnot a module's suite: runs every time")
     else: out.append("RUN\tnot in %s: runs every time" % mapsrc)
 n = sum(1 for v in out if v.startswith("RUN"))
-what = ["modules/" + m for m in sorted(own)] + (["a root Markdown file"] if roots else [])
+what = ["modules/" + m for m in sorted(own)] + (["a root Markdown file"] if roots else []) + ([side] if side else [])
 if mapped: what.append(mapped[0] + (" and %d more" % (len(mapped) - 1) if len(mapped) > 1 else ""))
 say("%d of %d script(s): %s changed since %s" % (n, len(cmds), ", ".join(what), base), out)
