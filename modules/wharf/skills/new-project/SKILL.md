@@ -69,9 +69,9 @@ Then add this line as the last item of `AGENTS.md`'s session contract, below `op
 ```markdown
 - autofinish: all — a branch launches by itself through `/finish`, every gate run, by the start
   rules in `bin/autofinish`'s header (wharf-runs; A records, B small, E any text diff, L a
-  deployed branch at once, D a design doc that stood); never a binary, and never a branch
-  touching this repo's `in_place` or `autofinish_exclude`, which launches by `/finish` or
-  `/autofinish`. `autofinish --dry-run <repo>` says what would start
+  deployed branch at once, D a design doc that stood); never a binary. A branch touching this
+  repo's `in_place` or `autofinish_exclude` lands by the same roads, its review at the top tier
+  (`review-gate`). `autofinish --dry-run <repo>` says what would start
   today. Why: `docs/autofinish-everything-2026-10-11.md` in the knowledge layer.
 ```
 
@@ -87,9 +87,9 @@ until its TODO.md's `[check]` item fills the check, every launch stops at a read
 step 6 report. Until step 4's protection holds (a machine-account Mac: the owner applies it on
 the laptop), a merge has no check to wait for — which is why that path removes `automerge.yml`
 too. A repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
-a branch must never change unwatched (autofinish-everything-2026-10-11, D1-A). The exclude
-starts with `.claude/workflow.json` itself, so no unwatched branch can widen the next one's
-rules (`GATES` holds it for the layer, the vault lists it). The line points at
+whose every change gets the top-tier review (autofinish-everything-2026-10-11, D1-A; since the
+owner's word of 2026-12-05 no road holds them for a typed `/finish`). The exclude starts with
+`.claude/workflow.json` itself, so a branch that widens the next one's rules meets that review. The line points at
 the rules instead of restating them: a copy in every repo's `AGENTS.md` goes stale with the
 next rule (rule L launched the day this default did). A shared repo starts at `"all"` too: the safety
 is its CI, not a slower launch (the owner's D2-B there, on the first shared repo).

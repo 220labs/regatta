@@ -325,7 +325,7 @@ if [ -z "$AF" ]; then
   echo "  skip the gate cases: autofinish (wharf-runs) is not installed — a sweep record fails closed instead"
   state sweep 5e55-run
   sw run "$T/sw-noaf.out" ready --title t --body-file /dev/null
-  has "$T/sw-noaf.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and its gates could not be read (autofinish (wharf-runs) is not installed)" "no autofinish to read the gates: refused"
+  has "$T/sw-noaf.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and its config could not be read (autofinish (wharf-runs) is not installed)" "no autofinish to read the gates: refused"
   lacks "$T/sw-noaf.out" "READIED" "  and it stays a draft"
 else
   state sweep 5e55-run
@@ -343,7 +343,7 @@ else
   has "$T/sw-myolo.out" "READIED" "a yolo launch, still yolo, no gate in the diff: readied"
   mplan default
   PLANS_DIR="$T/mplans" sw run "$T/sw-mlow.out" ready --title t --body-file /dev/null
-  has "$T/sw-mlow.out" "touches a gate (held: mode default" "  the ship lowered to default since the start: held"
+  has "$T/sw-mlow.out" "is held (held: mode default" "  the ship lowered to default since the start: held"
   lacks "$T/sw-mlow.out" "READIED" "    and it stays a draft"
   mplan dnd; state dnd 5e55-run
   PLANS_DIR="$T/mplans" sw run "$T/sw-mdnd.out" ready --title t --body-file /dev/null
@@ -352,13 +352,13 @@ else
   mkdir -p "$T/noplans"
   state yolo 5e55-run
   PLANS_DIR="$T/noplans" sw run "$T/sw-bare.out" ready --title t --body-file /dev/null
-  has "$T/sw-bare.out" "touches a gate (held: mode default" "a mode-less by: yolo run with no eff_mode (landing() gave it no standing yes): held"
+  has "$T/sw-bare.out" "is held (held: mode default" "a mode-less by: yolo run with no eff_mode (landing() gave it no standing yes): held"
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"
   PLANS_DIR="$T/noplans" sw run "$T/sw-e12.out" ready --title t --body-file /dev/null
   has "$T/sw-e12.out" "READIED" "  …with eff_mode yolo (E12's standing yes, judged at the start): readied"
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan default
   PLANS_DIR="$T/mplans" sw run "$T/sw-e12low.out" ready --title t --body-file /dev/null
-  has "$T/sw-e12low.out" "touches a gate (held: mode default" "  …but a mode set since is the mode now: held"
+  has "$T/sw-e12low.out" "is held (held: mode default" "  …but a mode set since is the mode now: held"
   # a ship launch (the keel's yes): a mode-less ship reads `default` from branch_mode, so the re-check takes
   # landing()'s eff_mode, not the plain fallback (the follow-ups landing review)
   printf '{"by": "ship", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan default
@@ -366,15 +366,15 @@ else
   has "$T/sw-ship.out" "READIED" "a ship launch on a ship with no landing mode, judged yolo at the start: readied"
   printf '{"by": "ship", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan ask
   PLANS_DIR="$T/mplans" sw run "$T/sw-shipask.out" ready --title t --body-file /dev/null
-  has "$T/sw-shipask.out" "touches a gate (held: mode ask" "  …but a ship set to ask since: held"
+  has "$T/sw-shipask.out" "is held (held: mode ask" "  …but a ship set to ask since: held"
   # item 5: a mode that cannot be read now holds, whatever the start judged (the eff_mode yolo below would ready it)
   printf '{"by": "yolo", "session": "5e55-run", "ended": null, "eff_mode": "yolo"}\n' > "$ST"; mplan yolo
   PR_HELM=raise PLANS_DIR="$T/mplans" sw run "$T/sw-torn.out" ready --title t --body-file /dev/null
-  has "$T/sw-torn.out" "touches a gate (held: the mode is unreadable now (the mode is unreadable (RuntimeError))" \
+  has "$T/sw-torn.out" "is held (held: the mode is unreadable now (the mode is unreadable (RuntimeError))" \
     "a yolo launch whose mode reader raises at the re-check: held (follow-ups' landing review, item 5)"
   lacks "$T/sw-torn.out" "READIED" "  and it stays a draft"
   PR_HELM=absent PLANS_DIR="$T/mplans" sw run "$T/sw-nohelm.out" ready --title t --body-file /dev/null
-  has "$T/sw-nohelm.out" "touches a gate (held: the mode is unreadable now (helm is not installed here)" "  helm absent at the re-check: held"
+  has "$T/sw-nohelm.out" "is held (held: the mode is unreadable now (helm is not installed here)" "  helm absent at the re-check: held"
   PLANS_DIR="$T/mplans" sw run "$T/sw-readable.out" ready --title t --body-file /dev/null
   has "$T/sw-readable.out" "READIED" "  the same record with the mode readable: readied"
   # item 8: a hold names the mode landing() read at the start beside the mode now
@@ -402,46 +402,54 @@ else
   lacks "$T/sw-tap.out" "held at a ready PR" "  the owner's pr merge from a terminal (no session id) is not that run"
   state sweep 5e55-run
   mkdir -p "$R/hooks"; echo x > "$R/hooks/x.py"; g add -A; g commit -qm "Fix: a hook, in step 1"; g branch -f claude/t/topic-raw HEAD
+  # the owner, 2026-12-05: no road holds a gated path for a typed /finish (autofinish's GATES comment)
   sw run "$T/sw-ready.out" ready --title t --body-file /dev/null
-  has "$T/sw-ready.out" "pr: NOT readied — this /finish was started by the autofinish sweep, and the curated diff touches a gate (hooks/x.py)" "the run's own hook edit: pr ready refuses"
-  lacks "$T/sw-ready.out" "READIED" "  and it stays a draft"
+  has "$T/sw-ready.out" "READIED" "the run's own hook edit: pr ready readies it (no gated-path hold since 2026-12-05)"
   PR_HEAD=$(g rev-parse HEAD) sw run "$T/sw-merge.out" merge
-  has "$T/sw-merge.out" "pr: NOT merged — this /finish was started by the autofinish sweep" "  pr merge refuses it too"
-  has "$T/sw-merge.out" "API POST /repos/o/r/issues/7/labels" "  and labels the ready PR hold, so automerge leaves it"
-  has "$T/sw-merge.out" "the PR is labelled \`hold\`, so automerge leaves it" "  and says so"
+  lacks "$T/sw-merge.out" "NOT merged" "  and pr merge does not refuse it"
+  # the passkey pin holds on every unattended road, a run's own edit after its start included (the landing review's round 1)
+  echo "config_table() { echo 'regatta/board-keys cred.spki'; }" > "$R/bootstrap.sh"; g add -A; g commit -qm "Fix: pin a key"; g branch -f claude/t/topic-raw HEAD
+  for by in sweep tidy chain; do
+    state "$by" 5e55-run
+    sw run "$T/sw-pin-$by.out" ready --title t --body-file /dev/null
+    has "$T/sw-pin-$by.out" "is held (held: the passkey pin (bootstrap.sh's regatta/board-keys)" "  a $by run's own board-keys line: held at pr ready"
+  done
+  state typed 5e55-run
+  sw run "$T/sw-pin-typed.out" ready --title t --body-file /dev/null
+  has "$T/sw-pin-typed.out" "is held (held: the passkey pin" "  an unattended typed start too (a record without attended: true)"
+  g reset -q --hard HEAD~1; g branch -f claude/t/topic-raw HEAD
+  # a deployed dnd branch the sweep started by rule L: its mode's slice at the re-judge (the landing review's round 2)
+  mkdir -p "$R/.helloworld"; echo words > "$R/pubnew.md"; printf 'pubnew.md\n' > "$R/.helloworld/allowlist.txt"
+  g add -A; g commit -qm "Fix: list a new file"; g branch -f claude/t/topic-raw HEAD
+  printf '{"by": "sweep", "rule": "L", "session": "5e55-run", "ended": null}\n' > "$ST"; mplan dnd
+  PLANS_DIR="$T/mplans" sw run "$T/sw-l-pub.out" ready --title t --body-file /dev/null
+  has "$T/sw-l-pub.out" "is held (held: a public publish (pubnew.md" "a rule-L sweep start of a dnd branch that lists a new file: held at pr ready"
+  mplan default
+  PLANS_DIR="$T/mplans" sw run "$T/sw-l-default.out" ready --title t --body-file /dev/null
+  has "$T/sw-l-default.out" "READIED" "  the same in mode default: rule L's plain road, readied"
+  g reset -q --hard HEAD~1; g branch -f claude/t/topic-raw HEAD
   state tidy 5e55-run
   sw run "$T/sw-tidy.out" ready --title t --body-file /dev/null
-  has "$T/sw-tidy.out" "pr: NOT readied — this /finish was started by the tidy pass (by tidy), and the curated diff touches a gate (hooks/x.py)" \
-    "a tidy-pass landing is re-judged as the sweep's: its own hook edit holds it (tidy-pass S2)"
-  PR_HEAD=$(g rev-parse HEAD) sw run "$T/sw-tidy-merge.out" merge
-  has "$T/sw-tidy-merge.out" "pr: NOT merged — this /finish was started by the tidy pass (by tidy)" "  pr merge refuses it too"
+  has "$T/sw-tidy.out" "READIED" "a tidy-pass landing of a hook edit readies too"
   state brief 5e55-run
   sw run "$T/sw-brief.out" ready --title t --body-file /dev/null
-  has "$T/sw-brief.out" "touches a gate (held: the launcher's own gate (hooks/x.py))" "a brief run is judged by brief_held: the launcher's own gate holds it"
-  lacks "$T/sw-brief.out" "READIED" "  and it stays a draft"
+  has "$T/sw-brief.out" "READIED" "a brief run's hook edit: brief_held holds no path"
   state yolo 5e55-run
   sw run "$T/sw-yolo.out" ready --title t --body-file /dev/null
-  has "$T/sw-yolo.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "a sweep-started yolo retry is held to the same gate"
+  lacks "$T/sw-yolo.out" "hooks/x.py" "a sweep-started yolo retry is never held for the hook path"
   state dnd 5e55-run
   sw run "$T/sw-dnd.out" ready --title t --body-file /dev/null
-  has "$T/sw-dnd.out" "the curated diff touches a gate (hooks/x.py)" "a dnd launch is held to the same gate (landing review 1)"
-  lacks "$T/sw-merge.out" "MERGE CALLED" "  before asking GitHub"
+  lacks "$T/sw-dnd.out" "hooks/x.py" "nor a dnd launch"
   state typed 5e55-run
   sw run "$T/sw-typed.out" ready --title t --body-file /dev/null
-  has "$T/sw-typed.out" "READIED" "a /finish the owner typed launches a gate as before"
+  has "$T/sw-typed.out" "READIED" "a /finish the owner typed launches it as before"
   # task-shape S2 (D1-C): a hand-over is judged by autofinish's handed_held, whose slice is empty
-  state handed 5e55-run
-  sw run "$T/sw-handed-gate.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-gate.out" "pr: NOT readied — this /finish was started by a dispatch hand-over (by handed), and the curated diff touches a gate (held: the launcher's own gate (hooks/x.py))" \
-    "a handed run's own edit into the launcher's gate: held by handed_held, naming the hand-over"
-  state lander 5e55-run   # stuck-ships S1: the lander is judged as handed is (task-shape D1-C), at its start and here
-  sw run "$T/sw-lander-gate.out" ready --title t --body-file /dev/null
-  has "$T/sw-lander-gate.out" "pr: NOT readied — this /finish was started by the lander's road (by lander), and the curated diff touches a gate (held: the launcher's own gate (hooks/x.py))" \
-    "a lander run's own edit into the launcher's gate: held by handed_held, naming the lander's road"
-  state yard 5e55-run   # framework-overhead S8: the yard's record (no session; its id handed to pr) is judged as handed is
-  sw run "$T/sw-yard-gate.out" ready --title t --body-file /dev/null
-  has "$T/sw-yard-gate.out" "pr: NOT readied — this /finish was started by the yard's hand-over with no session (by yard), and the curated diff touches a gate (held: the launcher's own gate (hooks/x.py))" \
-    "a yard run's diff into the launcher's gate: held by handed_held, naming the yard"
+  mplan default
+  for by in handed lander yard; do
+    state "$by" 5e55-run
+    PLANS_DIR="$T/mplans" sw run "$T/sw-$by-gate.out" ready --title t --body-file /dev/null
+    has "$T/sw-$by-gate.out" "READIED" "a $by run's hook edit in the launcher's repo: readied (handed_held holds no gate)"
+  done
   printf '{"by": "handed", "session": "5e55-run", "ended": null, "hold": "the launcher'"'"'s own gate (hooks/x.py)"}\n' > "$ST"
   sw run "$T/sw-handed-startheld.out" ready --title t --body-file /dev/null
   has "$T/sw-handed-startheld.out" "READIED" "  a start handed_held held already: readied, not left a draft (the landing review)"
@@ -456,10 +464,10 @@ else
   has "$T/sw-handed.out" "READIED" "  outside the launcher's repo the same hook edit readies (D1-C: no slice)"
   mplan ask
   hw run "$T/sw-handed-ask.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-ask.out" "touches a gate (held: mode ask — nothing lands by itself)" "  a mode lowered to ask since the start: held (handed is no person)"
+  has "$T/sw-handed-ask.out" "is held (held: mode ask — nothing lands by itself)" "  a mode lowered to ask since the start: held (handed is no person)"
   state yard 5e55-run
   hw run "$T/sw-yard-ask.out" ready --title t --body-file /dev/null
-  has "$T/sw-yard-ask.out" "touches a gate (held: mode ask — nothing lands by itself)" "  the yard too: a mode lowered to ask holds it (no person's yes)"
+  has "$T/sw-yard-ask.out" "is held (held: mode ask — nothing lands by itself)" "  the yard too: a mode lowered to ask holds it (no person's yes)"
   printf '{"by": "handed", "session": "5e55-run", "ended": null, "hold": "mode ask — nothing lands by itself"}\n' > "$ST"
   hw run "$T/sw-handed-held.out" ready --title t --body-file /dev/null
   has "$T/sw-handed-held.out" "READIED" "  a start held under ask already: readied, not left a draft"
@@ -468,23 +476,24 @@ else
   has "$T/sw-handed-heldm.out" "pr: NOT merged — this launch is held at a ready PR (mode ask" "    and its merge refused by held_launch"
   lacks "$T/sw-handed-heldm.out" "MERGE CALLED" "    before asking GitHub"
   AUTOFINISH_LAUNCHER=elsewhere CLAUDE_CODE_SESSION_ID= PLANS_DIR="$T/mplans" run "$T/sw-handed-noid.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-noid.out" "touches a gate (held: mode ask — nothing lands by itself)" "    with no session id held_launch says nothing, so the mode is re-read: held"
+  has "$T/sw-handed-noid.out" "is held (held: mode ask — nothing lands by itself)" "    with no session id held_launch says nothing, so the mode is re-read: held"
   state handed 5e55-run
   mplan default
   PR_HELM=raise hw run "$T/sw-handed-torn.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-torn.out" "touches a gate (held: the mode is unreadable now" "  a mode that cannot be read now: held"
+  has "$T/sw-handed-torn.out" "is held (held: the mode is unreadable now" "  a mode that cannot be read now: held"
   mplan default
   printf '{"by": "handed", "rule": "M", "session": "5e55-run", "ended": null}\n' > "$ST"
   hw run "$T/sw-handed-m.out" ready --title t --body-file /dev/null
-  has "$T/sw-handed-m.out" "touches a gate (held: mode default — a taken answer never lands there" "  a handed run with rule M is re-judged as a mode launch, by the mode now"
+  has "$T/sw-handed-m.out" "is held (held: mode default — a taken answer never lands there" "  a handed run with rule M is re-judged as a mode launch, by the mode now"
   printf '{"by": "lander", "land_by": "dnd", "eff_mode": "dnd", "session": "5e55-run", "ended": null}\n' > "$ST"
   hw run "$T/sw-lander-flag.out" ready --title t --body-file /dev/null
-  has "$T/sw-lander-flag.out" "touches a gate (held: mode default — a taken answer never lands there" "  a lander run carrying --dnd is re-judged as a mode launch, by the mode now"
+  has "$T/sw-lander-flag.out" "is held (held: mode default — a taken answer never lands there" "  a lander run carrying --dnd is re-judged as a mode launch, by the mode now"
   rm -f "$T/mplans/ms/plan.json"
   state sweep 01d-run
   sw run "$T/sw-old.out" ready --title t --body-file /dev/null
   has "$T/sw-old.out" "READIED" "an earlier sweep run's record does not bind this session"
-  state sweep 5e55-run
+  # the binding cases below need a hold: a sweep's rule M re-judged under mode default (no plan) is one
+  printf '{"by": "sweep", "rule": "M", "session": "5e55-run", "ended": null}\n' > "$ST"
   AUTOFINISH_LAUNCHER=repo CLAUDE_CODE_SESSION_ID= run "$T/sw-noid.out" ready --title t --body-file /dev/null
   has "$T/sw-noid.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "no session id to compare: judged, fail closed"
   echo "  a sibling repo /finish launches: the run's record is in the worktree its transcript started in"
@@ -493,7 +502,7 @@ else
   mv "$ST" "$(git -C "$T/runwt" rev-parse --absolute-git-dir)/claude/"
   printf '{"type":"x"}\n{"cwd": "%s"}\n' "$T/runwt" > "$T/cfg/projects/x/5e55-run.jsonl"
   CLAUDE_CONFIG_DIR="$T/cfg" sw run "$T/sw-sib.out" ready --title t --body-file /dev/null
-  has "$T/sw-sib.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "  pr ready in the sibling refuses the gate"
+  has "$T/sw-sib.out" "pr: NOT readied — this /finish was started by the autofinish sweep" "  pr ready in the sibling finds the run's record and holds"
   CLAUDE_CONFIG_DIR="$T/cfg" AUTOFINISH_LAUNCHER=repo CLAUDE_CODE_SESSION_ID=0ther run "$T/sw-sib2.out" ready --title t --body-file /dev/null
   has "$T/sw-sib2.out" "READIED" "  another session's transcript binds nothing"
 fi

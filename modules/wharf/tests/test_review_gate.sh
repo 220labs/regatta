@@ -134,8 +134,22 @@ gated "$T/g1" autofinish_exclude; gated "$T/g2" review_xhigh
 check "$(plan "$T/g1")" "small normal reviewer xhigh main...HEAD"           "a one-line change to a listed path: xhigh + CR xhigh"
 check "$(plan "$T/g2")" "small normal reviewer xhigh main...HEAD"           "  review_xhigh counts as the list does (class 3 after S6)"
 python3 "$B/review-gate" plan --repo "$T/g1" > "$T/plan5.txt" 2>&1
-has "$T/plan5.txt" "path: hooks/h.py is on the base's autofinish_exclude" "  plan names the path"
+has "$T/plan5.txt" "path: hooks/h.py is on the base's gated lists" "  plan names the path"
 check "$(plan "$T/r50")" "small normal reviewer-high high main...HEAD"      "  no workflow.json on the base: the size rule alone"
+gated "$T/g4" in_place   # no-typed-finish: in_place lands unattended now, so its review is the top tier
+check "$(plan "$T/g4")" "small normal reviewer xhigh main...HEAD"           "  in_place counts as the list does (no road holds it since 2026-12-05)"
+lanecr() { python3 "$B/review-gate" plan --repo "$1" --json | python3 -c "import json,sys; p=json.load(sys.stdin); print(p['lane']['name'], p['code_review']['agent'])"; }
+check "$(lanecr "$T/g1")" "full code-reviewer"                                "  a listed path keeps the full lane and the code reviewer"
+check "$(lanecr "$T/g4")" "full code-reviewer"                                "  in_place too: the full lane, never the small lane's one reviewer"
+git init -q -b main "$T/g5"; mkdir -p "$T/g5/.claude" "$T/g5/hooks"   # a list entry spelled ./hooks/ names hooks/
+printf '{"autofinish_exclude": ["./hooks/"]}\n' > "$T/g5/.claude/workflow.json"; echo 'a = 1' > "$T/g5/hooks/h.py"
+git -C "$T/g5" add -A && git -C "$T/g5" -c user.email=t@t -c user.name=t commit -q -m init
+git -C "$T/g5" checkout -q -b claude/x; echo 'b = 2' >> "$T/g5/hooks/h.py"
+git -C "$T/g5" -c user.email=t@t -c user.name=t commit -qam add
+check "$(plan "$T/g5")" "small normal reviewer xhigh main...HEAD"           "  a ./ entry names the same path"
+gated "$T/glaunch" nothing_listed   # the launcher's own repo: bin/autofinish's gates, which its list does not repeat
+check "$(AUTOFINISH_LAUNCHER=glaunch plan "$T/glaunch")" "small normal reviewer xhigh main...HEAD" "  the launcher's own gates (hooks/) are the top tier in the launcher's repo"
+check "$(AUTOFINISH_LAUNCHER=elsewhere plan "$T/glaunch")" "small normal reviewer-high high main...HEAD" "  and only there"
 gated "$T/g3" nothing_listed   # main lists nothing; the branch lists the path itself
 printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/g3/.claude/workflow.json"
 git -C "$T/g3" -c user.email=t@t -c user.name=t commit -qam list

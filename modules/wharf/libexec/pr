@@ -17,10 +17,11 @@
                                   Both ready and merge refuse a PR that changes a path the
                                   branch's raw backup (or validated accepted-local tip) never changed — main's newer work
                                   undone by a stale rebuild (strays()); --drops-ok if meant.
-                                  Both also refuse, in an unattended /finish the autofinish sweep
-                                  started, a curated diff that touches a gate (bin/autofinish's
-                                  GATES and the repo's exclusions): the sweep judged the tip
-                                  before the run's own edits (refuse_sweep_gate()).
+                                  Both also refuse, in an unattended /finish, a curated diff its
+                                  launch's own slice holds, and on every unattended road one that
+                                  changes the passkey pin (bootstrap.sh's regatta/board-keys): the
+                                  start judged the tip before the run's own edits
+                                  (refuse_sweep_gate()). No gated path holds since 2026-12-05.
   pr hold                         label this branch's PR `hold` as build CI's own (check_ci.py's
                                   marker and ownership note), so `pr ready` releases it; an
                                   owner's unmarked hold is kept and nothing claimed. /finish
@@ -565,21 +566,19 @@ def lift_lander_hold(slug, tok, pr, branch):
 def refuse_sweep_gate(up, base, verb, hold=None):
     """Stop `ready`/`merge` in an unattended `/finish` the sweep started (autofinish-run's state:
     by=sweep, or yolo — a retry the sweep starts for a yolo run that died, bin/autofinish
-    runner_by — not ended, this session) whose curated diff touches a gate. The sweep judged the
-    tip before the start; the run's own edits (step 1's fix to a hook or to bin/pr) come after,
-    and could launch a gate unwatched (autofinish-widen item 3, the 2026-10-10 note).
-    autofinish's touches_gate and repo_config, so the gates are the sweep's own list; autofinish
-    is wharf-runs' (G1), found through common.tool(), and a sweep record with none found to read
-    the gates refuses, as an unreadable config does. `hold`: at merge the PR is ready already, so
+    runner_by — not ended, this session) whose curated diff its own slice holds. No road holds a gated path
+    (the launcher's GATES, `autofinish_exclude`, `in_place`) since the owner's word of 2026-12-05 (autofinish's
+    GATES comment); a sweep's plain road is refused only on a config that will not read. autofinish
+    is wharf-runs' (G1), found through common.tool(), and a sweep record with none found refuses. `hold`: at merge the PR is ready already, so
     automerge would launch it — labelled `hold` first.
     A mode launch (by yolo or dnd, or the sweep's rule M; skipper-modes S3b) is judged again here by
     autofinish's held_slice under the branch's mode now: a mode lowered since the start, or a run's
     own edit into the held slice, stops it as a gate does (landing review 1).
     A brief launch (by=brief: rule C from the yes at the brief, autofinish-exclude S7) is judged by
-    autofinish's brief_held, not the whole list: the yes covers class 1 and 3, never class 2 or the list.
+    autofinish's brief_held: since 2026-12-05 it holds only what does not read and the passkey pin, no gated path.
     A hand-over (by=handed: dispatch landing a done build, task-shape S2) is judged by autofinish's
     handed_held, as at its start: under D1-C its slice is empty, so a diff or config that will not read, a
-    binary, a `.gitattributes` change or the launcher's own gates stop it; with rule M it is a mode launch and
+    binary, a `.gitattributes` change or the passkey pin (bootstrap.sh's board-keys) stop it; with rule M it is a mode launch and
     re-judged as one. It is no person's yes, so mode ask now, or a mode that will not read now, stops it too,
     as landing() holds it at the start. A handed start held already, on its mode or by handed_held, is not
     re-judged: held_launch() keeps it from merging and `ready` labels it `hold` (a brief run's mode is not
@@ -619,11 +618,19 @@ def refuse_sweep_gate(up, base, verb, hold=None):
         return   # a FIX_ROADS label alone: no fix branch can be told without autofinish, so main's verdict (none) stands
     gate, problem = None, "autofinish (wharf-runs) is not installed"
     fix_up = False
+    pin = None
+    slice_road = False   # the mode road or rule L judged the held slice (narrow round 3)
     if found:
         af = common.load_source("autofinish", str(found))
         primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
         cfg = af.repo_config(primary, base)
-        _, _, problem, exclude = cfg
+        _, _, problem, _ = cfg
+        # the passkey pin holds on every unattended road, a run's own edit after its start included (the landing
+        # review's round 1): every label that reaches here is unattended (an attended override or typed returned above)
+        try:
+            pin = af.board_keys_change(primary, git("rev-parse", "--show-toplevel"), base)
+        except Exception as e:  # noqa: BLE001  # cq: broad-except an unread pin is a hold
+            pin = f"the passkey pin could not be judged ({type(e).__name__})"
         # the issue loop's S6 (R7): a fix branch on one of FIX_ROADS is re-judged as a hand-over, under its scope's
         # ops_mode (autofinish's handed_held), as landing() judged its start; it keeps the sweep road's refusal of a
         # config that does not read (fix_up), which a plain hand-over waives
@@ -634,9 +641,12 @@ def refuse_sweep_gate(up, base, verb, hold=None):
             own = "handed_held"
         elif st.get("by") not in ("sweep", "yolo", "dnd", "ship", "brief", "handed", "lander", "tidy", "yard") \
                 and not (is_fix and mode_launch):
-            # chain, override or typed on a plain branch: not this re-judge's, as before. A fix branch's mode launch
-            # (a chain relaunch under rule M) goes on to the mode road below, whose held_slice applies the fix checks
-            return
+            # chain, override or typed on a plain branch: not this re-judge's, as before, bar the passkey pin. A fix
+            # branch's mode launch (a chain relaunch under rule M) goes on to the mode road below, whose held_slice
+            # applies the fix checks
+            if not pin:
+                return
+            problem = None
         if own:
             try:
                 held = getattr(af, own)(primary, git("rev-parse", "--show-toplevel"), base, cfg=cfg)
@@ -651,7 +661,7 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                 # branch keeps only a problem handed_held would not waive, so its start and re-judge read one rule.
                 # A fix the sweep or the tidy pass started keeps main's rule for those roads: any problem refuses,
                 # as repo_config reads a failed `git show` of origin's workflow.json as "no .claude/workflow.json"
-                # with an empty exclude list, which would pass a gated path (the S6 landing's review)
+                # (the S6 landing's review)
                 problem = None
             # held_launch(), not the record's `hold`: it is what labels the PR and refuses the merge, and it
             # answers only for the launch's own session (S2's review round 4). A start held already, by the mode
@@ -667,10 +677,8 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                     gate = f"held: the mode is unreadable now ({why_mode})"
                 elif mode == "ask":
                     gate = "held: mode ask — nothing lands by itself"
-        else:
-            # read here only: a brief or handed run is judged by its own slice, and must() exits on a git failure
-            paths = must("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{up}...HEAD").splitlines()
-            gate = af.touches_gate(primary, base, exclude, paths)
+        # the sweep's own road holds on no path since the owner's word of 2026-12-05 (autofinish's GATES comment):
+        # what it re-judges is the mode road below and a config that will not read
         if not gate and not problem and not own and (st.get("by") in af.LAND_MODES or mode_launch
                                          or st.get("by") == "ship"):
             mode, why_mode = af.landing_mode(git("symbolic-ref", "--quiet", "--short", "HEAD"), primary)
@@ -685,11 +693,33 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                         else af.held_slice(primary, git("rev-parse", "--show-toplevel"), base, eff))
             except Exception as e:  # noqa: BLE001 — what it cannot read is a hold
                 held = f"the held slice could not be read ({type(e).__name__})"
+            slice_road = True
             if held:
                 was = st.get("land_mode")   # the mode landing() read at the start (item 8)
                 gate = f"held: {held}" + (f"; mode {was} at the start" if was and was != mode else "")
+    if not gate and not problem and not own and found and st.get("by") == "sweep" and st.get("rule") == "L" \
+            and not mode_launch:
+        # a deployed dnd or yolo branch the sweep started by rule L: its mode's slice now, as landing() judged its start
+        # (the landing review's round 2); a mode lowered since to default or none is rule L's plain road, as main's
+        mode, why_mode = af.landing_mode(git("symbolic-ref", "--quiet", "--short", "HEAD"), primary)
+        if af.mode_unreadable(why_mode):
+            gate = f"held: the mode is unreadable now ({why_mode})"
+        elif mode in af.LAND_MODES:
+            try:
+                held = af.held_slice(primary, git("rev-parse", "--show-toplevel"), base, mode)
+            except Exception as e:  # noqa: BLE001  # cq: broad-except what it cannot read is a hold
+                held = f"the held slice could not be read ({type(e).__name__})"
+            gate = f"held: {held}" if held else None
+        slice_road = True
+    if slice_road and gate and held_launch():
+        # a start held already (landing() judged the same slice) is left to held_launch() and the `hold` label, as the
+        # handed road leaves it: `ready` readies it for the owner's tap, and `merged` refused above (narrow round 3)
+        gate = None
+    if pin and not gate and not held_launch():
+        # a launch held already is left to held_launch() and the `hold` label, as above
+        gate = f"held: {pin}"
     if gate or problem:
-        why = f"the curated diff touches a gate ({gate})" if gate else f"its gates could not be read ({problem})"
+        why = f"the curated diff is held ({gate})" if gate else f"its config could not be read ({problem})"
         if hold is None:
             keep = "leave the PR a draft"
         else:
@@ -702,7 +732,7 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                "typed": "an unattended typed start (by typed)"}.get(
             st.get("by"), "the autofinish sweep")
         sys.exit(f"pr: NOT {verb} — this /finish was started by {who}, and {why}. "
-                 f"A gate launches by a /finish or /autofinish {common.OWNER_NAME or 'the owner'} starts, never unwatched: stop with "
+                 f"A held launch lands by {common.OWNER_NAME or 'the owner'}'s tap or a /finish they start: stop with "
                  f"`⚠ step 11 — {why}`; {keep}.")
 
 

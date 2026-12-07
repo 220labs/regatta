@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `review-gate`'s path rule reads the base's `in_place` and, in the launcher's repo, its own files (LAUNCHER_GATES)
+  beside `autofinish_exclude` and `review_xhigh`: since no road holds those paths, their review is the top tier at any size.
+  An entry spelled `./x` or `/x` names `x`, as autofinish's repo_config reads it; a repo with no workflow.json of its
+  own reads its registry entry; and an `in_place` path keeps the full lane with the code reviewer.
 - queue-no-eat S8: `pr ready` freezes the PR and checked head in the owning finish session's protected state
   before leaving draft. A mismatched head or failed receipt write refuses readiness; the queue can detect a
   later head change even in the same finish session.
@@ -53,6 +57,10 @@
   ruleset` would drop other services' tables. The runner user manager starts after cifence. A host
   read as a VM on a Mac with no recorded Mac is refused until `--parent <mac alias>` records it.
 
+- `pr`'s re-judge of an unattended `/finish` no longer refuses a curated diff for touching a gate (the owner,
+  2026-12-05: a typed `/finish` makes such a change no safer); it holds what the launch's own slice holds, and the
+  finish skill's dnd slice drops "a gated path". The passkey pin (bootstrap.sh's `regatta/board-keys`) is re-judged
+  on every unattended road, a sweep's, tidy's or chain's own later edit included.
 - one-sandbox S7: `bin/vendoruser.py`, the one account maker for a vendor CLI's macOS user (the group, the user, the
   deny entries, the runner's sudoers rule with its mode set), public; `council-arm-user` and wharf-runs' `builder-user`
   call it. council's agy arm takes its flags from the core's `fence.AGY_USE`.

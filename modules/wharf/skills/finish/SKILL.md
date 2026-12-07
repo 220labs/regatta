@@ -107,7 +107,7 @@ yours to judge: `autofinish-run` read the ship's mode from `plan.json` (only the
 held slice before it started you, and said so in the prompt. **Without `--hold`** — the mode is the
 yes: step 11 takes the laptop's path on any host, `bin/pr merge` included, and the report ends with
 the rollback line `pr merge` prints. **With `--hold`** — mode `ask`, the dnd slice (money, a public
-publish, a deletion of data, a gated path), a mode lowered since, or the keel's no (a ship's `--hold`, S6): step 11.3 as `bin/pr
+publish, a deletion of data), a mode lowered since, or the keel's no (a ship's `--hold`, S6): step 11.3 as `bin/pr
 ready --hold --body-file <report>`, always `--hold` (automerge would otherwise launch what the owner never
 saw; harmless where none runs), no step 11.4 — `bin/pr merge` is denied to this run. The reason is
 `hold` in `<git dir>/claude/autofinish.json`; put it in the report's first line. Then `rm` the

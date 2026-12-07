@@ -305,19 +305,51 @@ def inserted(repo, base, head="HEAD"):
     return n, (None if p.stdout.strip() else "no difference from %s: is this the branch's worktree?" % base)
 
 
+GATED_KEYS = ("autofinish_exclude", "review_xhigh", "in_place")
+
+
+def gated_entries(cfg, keys=GATED_KEYS):
+    """The listed prefixes of `keys` in a workflow object, each spelled as bin/autofinish's repo_config spells it (a
+    leading `./` or `/` dropped), so `./scripts/x.sh` names `scripts/x.sh` (the landing review's round 1)."""
+    out = []
+    for key in keys:
+        vals = cfg.get(key) if isinstance(cfg, dict) and isinstance(cfg.get(key), list) else []
+        for p in vals:
+            if isinstance(p, str) and p:
+                p = p[2:] if p.startswith("./") else p.lstrip("/")
+                if p:
+                    out.append(p)
+    return tuple(out)
+
+
 def gated_path(repo, base):
-    """The first path `base...HEAD` changes under the base's `autofinish_exclude` or `review_xhigh`, or
-    None. A list that will not read is no path: the size rule still holds, and the landing's own gates
-    (bin/autofinish, bin/pr) judge the list; this only prices the review."""
+    """The first path `base...HEAD` changes under the base's `autofinish_exclude`, `review_xhigh` or
+    `in_place`, or, in the launcher's own repo, under bin/autofinish's LAUNCHER_GATES; else None. Since the
+    owner's word of 2026-12-05 no landing road holds these paths for a typed /finish, so this top-tier
+    review is what guards them (no-typed-finish's landing review). A repo with no workflow.json of its own reads
+    its registry entry, as bin/autofinish's repo_config does (round 1). A list that will not read is no path:
+    the size rule still holds; this only prices the review."""
     show = subprocess.run(["git", "-C", repo, "show", "%s:.claude/workflow.json" % base],
                           capture_output=True, text=True)
     try:
-        cfg = json.loads(show.stdout) if show.returncode == 0 else {}
+        cfg = json.loads(show.stdout) if show.returncode == 0 else None
     except ValueError:
         cfg = {}
-    prefixes = tuple(p for key in ("autofinish_exclude", "review_xhigh")
-                     for p in (cfg.get(key) if isinstance(cfg, dict) and isinstance(cfg.get(key), list) else [])
-                     if isinstance(p, str) and p)
+    if cfg is None:
+        try:
+            reg = common.workflow_overlay(repo) if hasattr(common, "workflow_overlay") else None
+        except Exception:  # noqa: BLE001  # cq: broad-except a torn registry is no list
+            reg = None
+        cfg = reg if isinstance(reg, dict) else {}
+    prefixes = gated_entries(cfg)
+    try:
+        gd = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=30,
+                            capture_output=True, text=True).stdout.strip().rstrip("/")
+    except subprocess.TimeoutExpired:
+        gd = ""
+    primary = os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd
+    if gd and LAUNCHER_GATES and os.path.basename(primary) == launcher_repo():
+        prefixes += tuple(LAUNCHER_GATES)
     if not prefixes:
         return None
     d = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
@@ -468,11 +500,11 @@ def lane(repo, base, head="HEAD", full=False):
                 # Data inside a source folder counts too: helm_render reads its
                 # board's .js/.css/.html beside it, and hooks.json sits in hooks/
                 # (S6's second landing review). Only code there is the walk's.
-                declared = tuple(cfg.get("autofinish_exclude") or ()) + tuple(cfg.get("review_xhigh") or ())
+                declared = gated_entries(cfg)
                 protected.update(p for p in files if declared and p.startswith(declared)
                                  and (p not in classes.every or not walked_code(p)))
         else:
-            prefixes += tuple(cfg.get("autofinish_exclude") or ()) + tuple(cfg.get("review_xhigh") or ())
+            prefixes += gated_entries(cfg)
             # The launcher's own repo (the overlay) lands by bin/autofinish's GATES, which its workflow.json
             # does not repeat: the same paths stay on the full review (S6's landing review, R1)
             if os.path.basename(primary) == launcher_repo():
@@ -495,7 +527,8 @@ def lane(repo, base, head="HEAD", full=False):
             floor = judge
         # A gated path (the lists' own prefixes, case folded) keeps main's reach for the small lane and the one round,
         # whatever a live `one` says: a wider `one` reaches only paths no list names (the finish review of S5)
-        fdeclared = tuple(p.lower() for p in tuple(cfg.get("autofinish_exclude") or ()) + tuple(cfg.get("review_xhigh") or ()))
+        # in_place too: no road holds it either, so it keeps the full lane (the landing review's round 1)
+        fdeclared = tuple(p.lower() for p in gated_entries(cfg))
         gated = next((p for p in sorted(paths) if fdeclared and p.lower().startswith(fdeclared)), None)
         cut = min(one, FLOOR_ONE) if floor or gated else one
         result.update(judge=judge, floor=floor, gated=gated, round_cap=1 if n < cut else None)
@@ -831,7 +864,7 @@ def print_plan(p):
         print("⚠ " + p["warning"])
     print("size: %d inserted lines → %s tier · %s" % (p["inserted"], p["tier"], wk))
     if p.get("gated"):
-        print("path: %s is on the base's autofinish_exclude → %s" % (p["gated"], "the top tier at any size"
+        print("path: %s is on the base's gated lists (autofinish_exclude, review_xhigh, in_place, the launcher's gates) → %s" % (p["gated"], "the top tier at any size"
               if p["code_review"]["agent"] or p["lane"]["name"] not in ("small", "docs")
               else "top effort; off classes 1 and 2, so the small lane's one reviewer"))
     road = p["lane"]
