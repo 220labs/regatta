@@ -872,7 +872,7 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
         named = {"marketplace": "claude plugin validate --strict .", "regatta": "bash modules/regatta/tests/check.sh",
                  "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint .",
                  "quality": "python3 modules/wharf/bin/quality . --base auto",
-                 "bro": "{ [ ! -f bro/pyproject.toml ] || bash .github/ci/bro.sh; }"}
+                 "bro": "{ [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }"}
         for name, _, command in steps:
             self.assertIn(named.get(name, "bash modules/%s/tests/check.sh" % name), command, name)
         # the setup gate: the last setup step carries the id the nightly conditions read, before any nightly step
@@ -915,7 +915,7 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text("import os, sys\nassert sys.argv[1:] == ['.', '--base', 'auto']\nopen(os.environ['SUITE_LOG'], 'a').write('quality\\n')\n")
                 if name == "bro":
-                    # the sidecar's step runs only where bro/ is (the builder pilot's CI, 2026-12-07)
+                    # the sidecar's step runs only where its script is (the builder pilot's CI, 2026-12-07)
                     (top / "bro").mkdir(exist_ok=True)
                     (top / "bro/pyproject.toml").touch()
                     p = top / ".github/ci/bro.sh"

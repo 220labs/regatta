@@ -14,8 +14,8 @@ records PR) reaches no suite either, as docs/ does (evolve-in-place's landing re
 ran the whole line); the base is CHECK_SCOPE_BASE, else the <base> argument where it names a commit, and the judge is
 `pr`'s base_ignores, the one pr route, review-gate and build-review read; anything that does not read keeps the
 whole line. bro's sidecar (bro/ and .bro/, the builder pilot's) reaches no module's suite either, as docs/ does,
-and runs the line's one sidecar command, the one naming .github/ci/bro.sh, which is a SKIP for any other change (the
-pilot's CI, 2026-12-07: a bro/ pull request ran every suite). Moved out of `check`'s heredoc
+where the line has the sidecar command (the one naming .github/ci/bro.sh), and runs that command, a SKIP for any
+other change (the pilot's CI, 2026-12-07: a bro/ pull request ran every suite). Moved out of `check`'s heredoc
 (2026-10-30) so the Linux PR trigger (.github/workflows/check-linux.yml) asks the same question.
 
 A repo's own scope map (check-scope-repos, 2026-11-24; regatta#159's reader on today's code) scopes a line that
@@ -147,6 +147,8 @@ matches = lambda p, gs: any(fnmatch.fnmatchcase(p, g) for g in gs)
 SIDECAR = ("bro/", ".bro/")
 sidecar_cmd = lambda c: re.search(r"(^|\s)\.github/ci/bro\.sh(;|\s|$)", c) is not None
 side = None   # the first changed sidecar path
+# a line with no sidecar command (a fork, another repo) leaves bro/ a plain path, which runs the whole line
+has_side = any(sidecar_cmd(c) for c in cmds)
 claimed, mapped = {}, []   # claimed: command index -> the first changed path its globs match; mapped: paths the map placed
 # own: modules whose own suite runs; deep: changes other modules' suites follow (code, not a suite or prose)
 own, deep, roots, why_all = set(), set(), False, None
@@ -167,7 +169,7 @@ for p in changed:
             if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
             if not mapsrc or name in suited: continue
         # with a map, the sidecar's paths are the map's to place, as docs/ is
-        if p.startswith(SIDECAR) and not mapsrc: side = side or p; continue
+        if p.startswith(SIDECAR) and not mapsrc and has_side: side = side or p; continue
         m = re.match(r"\.([^/]+)/", p)
         if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); continue
         # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)

@@ -370,7 +370,7 @@ jobs:
       - name: nightly bro
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' bro ') }}
         run: |
-          { [ ! -f bro/pyproject.toml ] || bash .github/ci/bro.sh; }
+          { [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }
       # A weekday night with the Linux share on (the matrix above): only what no Linux runner can run, unscoped,
       # the same share a pull request's Mac takes. The Linux list's ids run in `nightly-linux`.
       - name: nightly macos-share
@@ -401,7 +401,7 @@ jobs:
       - name: check
         if: github.event_name == 'push' && needs.carry.outputs.carry != 'true' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
         run: |
-          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && bash modules/whatsapp-rig/tests/check.sh && bash modules/telegram-rig/tests/check.sh && bash modules/discord-rig/tests/check.sh && bash modules/tailscale-rig/tests/check.sh && bash modules/imessage-rig/tests/check.sh && bash modules/comms/tests/check.sh && bash modules/gmail-rig/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; } && python3 modules/wharf/bin/quality . --base auto && { [ ! -f bro/pyproject.toml ] || bash .github/ci/bro.sh; }
+          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && bash modules/whatsapp-rig/tests/check.sh && bash modules/telegram-rig/tests/check.sh && bash modules/discord-rig/tests/check.sh && bash modules/tailscale-rig/tests/check.sh && bash modules/imessage-rig/tests/check.sh && bash modules/comms/tests/check.sh && bash modules/gmail-rig/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; } && python3 modules/wharf/bin/quality . --base auto && { [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }
   # The carry (wharf's `pr restack`, 2026-11-04): a push whose patch is the previous head's, list files
   # (TODO.md, CHANGELOG.md) aside, keeps that head's green instead of the whole line: per file the same entry,
   # or the same added and removed lines in order in a file a clean merge onto main's copy makes. It is what

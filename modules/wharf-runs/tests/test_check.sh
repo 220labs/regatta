@@ -451,7 +451,7 @@ check "$(CHECK_MAP_SRC=m CHECK_MAP="$(cat "$R/.claude/check-scope.json")" sc too
   "SCOPE	2 of 2 script(s): tools/t.sh changed since main|RUN	not a module's suite: runs every time|RUN	tools/t.sh changed, which m gives it|" "…given the map, its verdicts"
 # bro's sidecar (the builder pilot's CI, 2026-12-07): bro/ and .bro/ reach no module's suite, as docs/ does, and run
 # the line's sidecar command, guarded as the line writes it; any other change leaves that command a SKIP
-bcmds="$(printf '%s\n' "bash always.sh" "bash modules/c/tests/check.sh" "{ [ ! -f bro/pyproject.toml ] || bash .github/ci/bro.sh; }")"
+bcmds="$(printf '%s\n' "bash always.sh" "bash modules/c/tests/check.sh" "{ [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }")"
 bc() { CHECK_CMDS="$bcmds" python3 "$B/check_scope.py" "$R" main "$(printf '%s\n' "$@")" | cut -f1 | tr '\n' ' '; }   # the paths: one argument, a line each
 check "$(bc bro/src/bros/x.py .bro/config.toml)" "SCOPE RUN SKIP RUN " "check_scope.py: a bro/ and .bro/ change runs the sidecar's command and no module's suite"
 check "$(CHECK_CMDS="$bcmds" python3 "$B/check_scope.py" "$R" main "$(printf '.bro/config.toml\nbro/setup.sh\n')" | sed -n '1p;4p' | tr '\n' '|')" \
@@ -462,6 +462,8 @@ check "$(bc bro/README.md tools/t.sh)" "SCOPE RUN RUN RUN " "…a path outside m
 check "$(bc broker/x.py | cut -d' ' -f1-4)" "SCOPE RUN RUN RUN" "…a folder that only starts with bro is no sidecar path"
 check "$(CHECK_MAP_SRC=m CHECK_MAP="$(cat "$R/.claude/check-scope.json")" bc bro/x.py)" "SCOPE RUN RUN RUN " \
   "…with a map the sidecar's paths are the map's to place: unplaced, the whole line"
+check "$(sc bro/x.py | head -1)" "SCOPE	the whole line: bro/x.py changed, outside modules/" \
+  "…and a line with no sidecar command leaves bro/ a plain path: the whole line"
 # an in_place entry the base's own .gitignore ignores is local state (pr route's judge): a records PR's paths under it
 # reach no suite, as docs/ does; the same entry tracked and not ignored is the vault's, and runs the whole line
 L="$T/lstate"; mkdir -p "$L/modules/c/tests" "$L/.claude"; : > "$L/modules/c/tests/check.sh"
