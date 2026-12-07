@@ -41,6 +41,10 @@
   else holds it off the node with an owed line, and names it in `FENCE_HOLD_UNBOUND` so node-up keeps it off its
   fence where the handover does not stand. A scope node's existing `logins` key, ignored until now, is read from this
   change: a scope node with none walks its scope's login alone, as before.
+- `lander reset --reset-id ID --if-reset-id PREVIOUS` replays a journalled reset without
+  clearing later counts, and refuses when another reset has changed its previous identity. A plain reset
+  writes no identity, so prune still drops a reset-only entry.
+
 - queue-no-eat S8 landing review: a landing whose PR stays conflicted past two sweeps (`DIRTY_WAIT`, restack's
   chance) unlands to the lander's wake; only a lander-wake finish park is taken by an unattended put, a person-class
   one (head moved, branch-gone, a spent budget) by a person's alone; a finish stop spends no step budget; an
@@ -68,6 +72,14 @@
   unread online read as failed (S17 build review).
 - Tidy writes its daily census after the ledger and the mark, catching any failure as unverified; an overflow
   read that fails no longer holds C9's count or the window's mark; a CRLF issue body reads (S17 landing review).
+- Cancellations requested with `DISPATCH_CANCEL_CONFIRM=1` return a completion receipt only
+  after the queue and every peer confirm them; pending jobs, outboxes and unread stores
+  return 4. Ordinary cancellation keeps its existing exit contract. A journalled lander reset
+  carries its identity and a plain one none, which still retires an earlier action's own reset receipt.
+
+- `autofinish-run lander stuck` records a stable episode time, cleared by the existing
+  resets, so Helm can distinguish another cap reached between two ticks from the old episode.
+
 - queue-no-eat S8: finish outcomes carry their readied head, pull request, job and lease into the ledger. A launched
   finish waits in `landing` for that head's merge; another head, a closed PR or 48 hours without proof parks it.
   A start that ran no turn queues again. The sweep proves hand landings, parks an unproved missing branch and

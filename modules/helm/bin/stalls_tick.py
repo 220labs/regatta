@@ -536,7 +536,8 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
         return {"action": "go", "what": "relay", "attempt": 1}
     spent = [ln for ln in mem.by_key.get(_k(s["key"]), []) if ln.get("road_spent")]
     if spent:
-        return {"action": "raise", "why": spent[-1].get("why") or "lander road spent — raised"}
+        return {"action": "raise", "why": spent[-1].get("road_why") or spent[-1].get("why") or "lander road spent — raised",
+                "road_spent": True, "rc": spent[-1].get("rc")}
     if what in ("redispatch", "start"):
         # a retry dispatch only queued (no room here, no login with room) has spent nothing yet: its run starts when
         # a claim takes the entry, maybe hours later. Counted, the next tick's retry queued beside it, and the one
@@ -1208,7 +1209,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
     except Exception as e:   # noqa: BLE001
         road_before = (False, "the fence did not read (%s)" % e.__class__.__name__)
     if asks_only:
-        res = {"hosts": [helmlib.host()], "stalls": [], "unsure": [], "notes": [],
+        res = {"hosts": [helmlib.host()], "stalls": [], "unsure": [], "notes": [], "asks_only": True,
                "unread": {k: True for k in ("hosts", "launches", "orca", "skippers", "canary", "queue")}}
     else:
         with helmlib.landed_cache_writable(not dry_run):
@@ -1237,6 +1238,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
     # stuck-ships S3: where the tick roads lander stops here (the relaunch gate on, the tick not disarmed), a stop of a
     # road's class leaves decide() for its road, on the lander's key; elsewhere it is raised on its landing key as today
     lander_live, lander_off = lander_tick.live(m, LANDER_ROADS)
+    lander_live = lander_live and not asks_only
     road_stalls = [s for s in res["stalls"] if s.get("lander_road")] if lander_live else []
     if road_stalls:
         res = dict(res, stalls=[s for s in res["stalls"] if not s.get("lander_road")])
@@ -1264,6 +1266,9 @@ def tick(dry_run=False, peer=True, asks_only=False):
 
     todo = [(s, None, None) for s in res["stalls"]] + unsure
     for s, c, pre in todo:
+        import stucklib
+        if s.get("key_kind") == "landing" and stucklib.revision_holds(s):
+            continue
         i = ident(s)
         extra = {}
         if c == "ask":
@@ -1467,7 +1472,7 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 ESCALATE_AFTER = 10 * 60      # a raised stall's first sight, a quiet owner's step: with the 5-minute tick, G2's 15 min
 RELAY_UNANSWERED = 15 * 60    # an open question on a yard's ship (skipperlib.DEAF's 15 minutes)
 NEVER = ("braked",)           # the brake is the owner's own hold: never escalated (no judge names this class yet; under the brake S11 holds the Orca read and the tick's own retries)
-OPEN_STATES = ("open", "class-changed")   # `unrouted` (no road by the config) and `closed` are not
+OPEN_STATES = ("open", "class-changed", "stuck")   # S8: one issue through a capped ship's episode
 ESCALATE_MAX = 5              # issues opened in one pass at most: the rest wait for the next (a yard's first pass may hold dozens)
 ESCALATE_LEFT = 60            # no GitHub call with less of the tick's kill time (STALLS_DEADLINE) left
 PR_SRC = "prs"                # a `pr stuck` row's escalation source: read per repo (lander_gap), never by judge_launches
@@ -1571,6 +1576,8 @@ def act_refusal(mode_now):
         return "the tick is %s" % mode_now
     if os.environ.get("CLAUDE_UNATTENDED"):
         return "an unattended caller (CLAUDE_UNATTENDED=%s)" % os.environ["CLAUDE_UNATTENDED"]
+    if os.environ.get("REGATTA_UNATTENDED"):
+        return "an unattended caller (REGATTA_UNATTENDED=%s)" % os.environ["REGATTA_UNATTENDED"]
     if os.environ.get("CLAUDE_CODE_SESSION_ID"):
         return "the tick runs inside session %s: the stall road is launchd's tick's" % os.environ["CLAUDE_CODE_SESSION_ID"][:8]
     return None
@@ -1620,7 +1627,8 @@ def wanted(res, decisions, mem, t, fetch=True):
             src = PR_SRC   # a pr stuck row (its run `pr:<head>`): its absence counts only where pr stuck read its repo
         ek = _k(["stall", s.get("key_kind"), s.get("key")])
         out[ek] = {"kind": "stall", "key": s.get("key"), "key_kind": s.get("key_kind"), "src": src, "class": cls,
-                   "rule": s.get("rule"), "plan": s.get("plan"), "step": s.get("task") or s.get("topic"), "since": since,
+                   "rule": s.get("rule"), "run": s.get("run"), "stop_at": s.get("since"),
+                   "plan": s.get("plan"), "step": s.get("task") or s.get("topic"), "since": since,
                    "after": ESCALATE_AFTER, "ready": t - since >= ESCALATE_AFTER, "title": title, "body": body, "guarded": g,
                    "ladder": "stall", "floor": 0, "frozen": 0}
     unread = {"ships": True, "plans": set(), "answered": set(), "document_answers": [], "live_reads": []}
@@ -1936,7 +1944,10 @@ def escalate(res, decisions, mem, t, dry=False, road_before=(True, None), mode_n
     ok_after, why_after = road_open(fresh=True)
     if not road_before[0] or not ok_after:
         why = road_before[1] if not road_before[0] else why_after
-        return [] if why == "no yard" else ["escalations: none this pass — %s" % why]
+        if why == "no yard":
+            import stucklib
+            return ["stuck ships: board cards only — no yard for the escalation road"] if stucklib.cards() else []
+        return ["escalations: none this pass — %s" % why]
     refusal = None if dry else act_refusal(mode_now)
     if dry:
         lines = _escalate(res, decisions, mem, t, True)   # --dry-run writes nothing
@@ -2026,6 +2037,11 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
     for row in rows_all:
         if row.get("state") not in RUNG_STATES:
             last[row["ekey"]] = row
+    import stucklib
+    if res.get("asks_only"):
+        stuck_reset, stuck_unread = set(), stucklib.ALL
+    else:
+        want, stuck_reset, stuck_unread = stucklib.reconcile(want, last, t)
     seen = read_seen()
     try:
         deadline = float(os.environ.get("STALLS_DEADLINE") or 0)
@@ -2184,6 +2200,14 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
              "key_kind": w.get("key_kind"), "kind": w.get("kind"), "src": w.get("src"), "class": w.get("class"),
              "rule": w.get("rule"), "title": w.get("title"), "guarded": bool(w.get("guarded")),
              "road": road, "issue": issue, "state": state, "why": why, "ladder": w.get("ladder")}
+        if w.get("run") is not None:
+            r["run"] = w["run"]
+        if w.get("stop_at") is not None:
+            r["stop_at"] = w["stop_at"]
+        if w.get("stuck"):
+            r.update({k: w[k] for k in ("stuck", "episode", "label_since", "repo_path", "branch", "since", "findings",
+                                       "label_action", "label_event", "action_done", "revision", "revision_sent", "labels_offered", "caps_reset", "source_tip", "action_error", "action_at", "reset_id", "reset_from") if k in w})
+            r["state"] = "stuck" if state in OPEN_STATES else state
         r.update({k: v for k, v in kw.items() if v is not None})
         return r
 
@@ -2192,6 +2216,47 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
 
     def late():
         return bool(deadline) and deadline - time.time() < ESCALATE_LEFT
+
+    # S8 acts only through the existing issue road, inside its lock and fences. Reset is
+    # evidence, not an absence: it closes even if an old stop or an unread census remains.
+    for ek, prev in list(last.items()):
+        if prev.get("state") not in OPEN_STATES or not prev.get("stuck"):
+            continue
+        if stucklib.unread(stuck_unread, ek):
+            want.pop(ek, None)
+            if stuck_unread is not stucklib.ALL:
+                lines.append("stuck ships: %s — its repo no longer resolves here; its issue waits" % " ".join(map(str, prev.get("key") or [ek])))
+            continue
+        if dry or late() or issue_hold(kind_of(prev)) or helmlib.brake_refusal() or res.get("asks_only"):
+            continue
+        def save_stuck(row):
+            last[ek] = dict(row, t=t)
+            append_escalation(last[ek])
+        w = want.get(ek)
+        if w and w.get("episode") != prev.get("episode"):
+            # A reset followed by another cap between ticks is a fresh episode.
+            ok, why = ask_mod().issue_state(int(prev["issue"]), "closed", "The previous stuck episode was reset.") if prev.get("issue") else (True, None)
+            if not ok:
+                want.pop(ek, None)
+                lines.append("stuck ships: the previous episode's issue could not be closed")
+                continue
+            pushes += 1 if prev.get("issue") else 0
+            save_stuck(dict(prev, state="closed", commented=t if prev.get("issue") else prev.get("commented")))
+            rungs.pop(ek, None)
+            continue
+        if ek not in stuck_reset and stucklib.merged(ask_mod(), prev):
+            stuck_reset.add(ek)
+            want.pop(ek, None)
+        if ek in stuck_reset or not prev.get("issue"):
+            continue
+        row, done, why = stucklib.take(ask_mod(), prev, save_stuck, late)
+        if done:
+            stuck_reset.add(ek)
+            want.pop(ek, None)
+        elif why:
+            if row.get("label_action") and row.get("action_error") != why:
+                save_stuck(dict(row, action_error=why))
+            lines.append("stuck ships: #%s — %s" % (prev["issue"], why))
 
     # under a cap the newest message goes first (the rest wait for the next hour); else the key order as before
     order = sorted(want.items(), key=(lambda kv: (-float(kv[1]["since"]), kv[0])) if cap is not None else (lambda kv: kv[0]))
@@ -2228,6 +2293,22 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         else:
             road_ok, road_why, gh_hold = None, None, None   # its rungs are pushes only: no issue for it
         prev = last.get(ek) or {}
+        if w.get("stuck") and prev.get("state") in OPEN_STATES and not prev.get("stuck"):
+            # A generic raise can reach its cap later: retain that issue and offer the
+            # label roads there. No class-change issue for the same ship's episode.
+            if not dry:
+                if issue_hold(kind) or late():
+                    continue   # promotion is a notification too; retry once delivery is allowed
+                if prev.get("issue"):
+                    st, _, why = ask_mod().gh_api("POST", "/repos/%s/issues/%s/comments" % (ask_mod().logbook()[0], prev["issue"]),
+                                                  {"body": "Stuck past the caps. The configured owner may label `drop` or `architect`."})
+                    if why:
+                        continue
+                    pushes += 1
+                    prev = dict(prev, commented=t)
+                prev = dict(prev, state="stuck", **{k: w[k] for k in ("stuck", "episode", "label_since", "repo_path", "branch", "source_tip", "findings", "since", "stop_at") if k in w})
+                append_escalation(prev)
+                last[ek] = prev
         state = prev.get("state")
         is_open = state in OPEN_STATES
         carry = []
@@ -2238,7 +2319,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             is_open = False
             # what a first close already closed is never closed again: after one, only what it left open
             carry = list(prev.get("close_left") or []) if prev.get("close_tries") else followed(prev)
-        same = prev.get("class") == w["class"]
+        same = prev.get("class") == w["class"] or bool(w.get("stuck") and prev.get("stuck"))
         if is_open and prev.get("close_tries") and not dry:
             # back before its close's retry: the next clear starts with a fresh try. close_left names what
             # the first try failed to close; the rest is closed on GitHub: its own issue is reopened (a live
@@ -2300,7 +2381,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             continue
         moved = is_open and not same
         # the same key and class back after it cleared: its own issue reopened, never a second
-        back = state == "closed" and same and prev.get("road") == "github-issue" and prev.get("issue")
+        back = state == "closed" and same and not prev.get("stuck") and prev.get("road") == "github-issue" and prev.get("issue")
         # back after a clear, the issues its close left open (carded) are carried, still carded
         left_open = [n for n in (prev.get("close_failed_issues") or []) if n != prev.get("issue")] if state == "closed" else []
         if not road_ok:
@@ -2412,12 +2493,14 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         if prev.get("state") in OPEN_STATES and ek in unlanded_skips:
             continue   # age-skipped unlanded S3 run: keep its raised issue open until the branch lands or goes
         src = prev.get("src") or ("ships" if prev.get("kind") in ("block", "ask") else "runs")
-        if gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek):
+        if prev.get("stuck") and stucklib.unread(stuck_unread, ek):
+            continue
+        if ek not in stuck_reset and (gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek)):
             continue   # its source unread this pass: a key missing from it may still be there
         v = seen.get(ek)
         last_p, absent, was_answer = (list(v) + [None, None, None])[:3] if isinstance(v, list) else (v, None, None)
         last_p = float(last_p or prev.get("t") or t)
-        if absent is None:
+        if absent is None and ek not in stuck_reset:
             # the first miss on a pass that read its source: never a clear by itself (its third field: an answer)
             seen[ek] = [last_p, t, ek in answered]
             continue
@@ -2425,11 +2508,11 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             # a plain miss, then an answer: the next answered pass closes it; an answer, then a plain miss: no
             # longer two in a row
             seen[ek] = [last_p, absent, ek in answered]
-        if t - last_p < CLEAR_AFTER and not (was_answer and ek in answered):
+        if ek not in stuck_reset and t - last_p < CLEAR_AFTER and not (was_answer and ek in answered):
             continue   # one pass's absence is no clear: a glitch would close and reopen it
         # (an answered question, or a step that no longer waits on the owner, read so on two passes in a row,
         # closes then, with no CLEAR_AFTER waited: an answer is read, not an absence — charterer S3)
-        why = "cleared" if prev.get("guarded") else cleared(prev, mem)
+        why = "cleared" if prev.get("guarded") else "stuck episode reset or owner label taken" if ek in stuck_reset else cleared(prev, mem)
         note = None
         # its own issue where it has one, and the one it followed while that is still open, whatever its road
         live = [n for n in ((prev.get("issue") if prev.get("road") == "github-issue" and prev.get("state") != "unrouted" else None),

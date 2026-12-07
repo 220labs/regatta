@@ -12,6 +12,20 @@
   an `S3` that ended on a closing line or with open asks is still raised past the cap, and live unlanded
   `max lifetime` records still retry.
 
+- Stuck ships, the landing review's fixes: a drop's ended runs speak on stderr, never in the tick's JSON, and wait
+  for a pass with time; a stuck key whose repo no longer resolves waits alone, named in the tick, while the others go
+  on; an architect action whose caps were reset survives a fresh PR row until it is done; the revision's hold reads
+  the key's newest architect row, and keeps it through a fresh PR row whether or not its reset's receipt was
+  journalled; receipts and tips are read from stdout alone; the gh-api road's 404 and 422 read by message; the
+  revision's dispatch waits for the tool's whole time and is tried again when it never started; an unchanged PR head
+  is retired evidence; a finished drop's card says dropped; a stuck episode's stop is judged by its source and time,
+  never its rule text, so a drop's own stop opens no second issue; a dead limit road's raise keeps the road's reason;
+  the board's stuck card stands only for this Mac's stop cards on the branch. A stuck episode's evidence is the commit
+  its runs name (a PR row's head and the landing stop's tip alike), so a drop after a PR row opened the issue opens no
+  second one; a key stuck before `stuck_at` takes its episode from its first stop, or the ladder's first sight, and
+  the label road's cutoff never moves with the row; a merged PR resets a branch behind its head or gone after the
+  merge; the revision brief quotes the source's fix-round section, so dispatch never reads it as its own.
+
 - `helm adopt` and `bin/adoptlib.py` (ships-default S1, the yard's net): ask poll's wharf step on a scope's yard (the
   tick where that step did not run) adopts every build job of a queue it reads into a ship (a Course doc's steps into
   that doc's one ship, read from the put's line or, as the put reads it, the branch's brief), held by the yard under a
@@ -27,6 +41,24 @@
   the tick running it when the step had too little (`PLAN_ADOPT_OWED`, which ask's poll hands on). A guarded list that
   does not read adopts nothing; a repo listed by a confidential scope or guarded since its adoption fences its ship;
   an adopted ship the net ended rolls off the board the day after.
+
+- Architect revisions are published and read back at their exact tip before dispatch.
+  Their reset identity is journalled before execution, so a lost receipt resumes without
+  clearing counts twice. Escalations retain the actual stop time separately from retry age.
+
+- Replacing a stuck episode counts its issue's closing comment toward the hourly
+  notification cap. A later explicit reset releases a completed architect revision's
+  suppression of the old stop, including DIRTY PRs on that head.
+
+- Stuck-issue promotion waits for notification policy, hourly allowance and deadline room.
+  Closed episodes preserve fresh failures; a later explicit reset retires an unfinished
+  architect action. Drop keeps its issue and lander hold until queue and peer cancellation
+  are confirmed.
+
+- Stuck ships keep one escalation issue per cap episode. Only label events from the
+  configured owner take `drop` (end runs and transfer the PR to an owner hold) or
+  `architect` (reset caps and seed a design revision). Resets and merged heads close
+  the episode; without a notification road the store still supplies a board card.
 
 - Stall retries retain the builder coin's `neon-xhigh:10:…` word, including its two-digit coin.
 

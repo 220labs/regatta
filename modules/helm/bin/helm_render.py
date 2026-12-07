@@ -1602,7 +1602,18 @@ def stall_cards(states=None):
         # an unlanded S3 the tick skips for its age: no card, but a count of its own (stalls_aged), never lost
         if isinstance(x, dict) and x.get("class") == "S3" and not x.get("landed"):
             hidden["aged"] += 1
+    import stucklib
+    try:
+        stuck = stucklib.cards()
+    except Exception as e:   # noqa: BLE001  # cq: broad-except a failed stuck read costs its cards, never the board
+        stuck, res = [], dict(res, error="stuck ships: %s: %s" % (e.__class__.__name__, str(e)[:200]))
+    stuck_keys = {(e["repo"], e["branch"]) for e in stuck}
     for s in res["stalls"]:
+        if s.get("key_kind") in ("landing", "lander") and (s.get("repo"), s.get("branch")) in stuck_keys \
+                and str(s.get("host") or "").lower() == str(helmlib.host()).lower():
+            # the stuck card stands for this Mac's stop cards: a run's own stall on the branch, and a peer's stop
+            # (the stuck store is this Mac's alone), keep their cards
+            continue
         if stall_gone(s, states or {}):
             hidden["landed"] += 1
             continue
@@ -1618,6 +1629,11 @@ def stall_cards(states=None):
                            branch=s.get("branch"), guarded=s.get("guarded"),
                            _cwd=(s.get("dispatch") or {}).get("repo") or (s.get("dispatch") or {}).get("wt")))
     res["hidden"] = hidden
+    for e in stuck:
+        # The lander store survives the stop census's age window and a missing yard.
+        cards.append(_card("stall", "stuck ship" if e["guarded"] else e["branch"] + " · stuck", helmlib.columns()[0],
+                           repo=e["repo"], branch=e["branch"], guarded=e["guarded"], by=helmlib.host(),
+                           rule=e.get("why") or "past the lander's caps: owner label drop or architect", action="raise", stall="S5"))
     return cards, res
 
 

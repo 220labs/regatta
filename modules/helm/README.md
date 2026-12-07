@@ -372,6 +372,17 @@ launchctl), `hooks.sh` (both hooks fed their events), then `test_ask.sh` and `te
 
 ## Without GitHub
 
+The lander's stuck ships keep a board card even without a yard notification road.
+On an armed yard, their escalation issues offer `drop` and `architect`. Only an issue
+label event by the login in `helm/mention` (with its optional leading `@` removed)
+takes either road; the machine account's labels do nothing. Drop cancels pending work,
+ends this host's branch runs, replaces `lander-hold` with the owner's `hold`, and removes
+the tool's hold-ownership notes so a later `pr ready` preserves it. Architect resets the
+source branch's caps and dispatches a committed design revision brief on a separate branch,
+including the stopped finish's committed fix-round findings. A reset or the merge of the
+current head closes the episode. A dispatch whose reply is lost stays carded for inspection,
+without another put each tick. Guarded issues retain only class and host, with generic instructions.
+
 Relays, the board and the ask's answer travel by the repo's path and need no GitHub; the ask card's
 `github` link is left out. The pull request's "Asks" section and the `github-issue` stall road need
 GitHub, and are skipped without it. The ask poll scans repos that have an origin.

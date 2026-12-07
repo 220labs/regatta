@@ -27,7 +27,7 @@ M="$(cd "$D/.." && pwd)"
 rc=0
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
-SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py"
+SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py"
 SIDE="test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
@@ -98,6 +98,7 @@ label() {
     test_vendor_records.sh) echo "vendor records" ;;
     test_main_check.sh) echo "main check" ;;
     test_lander_tick.sh) echo "lander tick" ;;   # stuck-ships S3: the tick's lander roads
+    test_stuck.sh) echo "stuck ships" ;;
     test_backlog.py) echo backlog ;;
     test_backlog_course.py) echo "backlog course" ;;
     test_backlog_start.py) echo "backlog start" ;;

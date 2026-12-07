@@ -11,6 +11,8 @@
   Updated `README.md`, `AGENTS.md` (explicit `wharf-runs/bin/` entries in `.claude/workflow.json`) and isolation docs
   with each arm's S1 seatbelt verdict.
 
+- The leak gate's dependency list includes Helm's stuck-ship escalation library.
+
 - one-sandbox S7: one Codex table in `hooks/fence.py`. `CODEX_FEATURES` gives each feature a verdict per use (build,
   arm, vendor), `in_app_browser` judged once for all three, and `CODEX_USE` each use's wall, flags and closed folders;
   `codex_off`, `codex_flags(use)` and `codex_closed(use)` read a column (`codex_flags()` stays the arm's, `CODEX_NEVER`

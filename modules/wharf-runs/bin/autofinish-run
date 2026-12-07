@@ -1151,13 +1151,17 @@ def fresh_entry():
             "refinishes": 0, "rounds": 0, "refusals": None, "hold": None, "state": None}
 
 
-def reset_entry(e):
+def reset_entry(e, reset_id=None):
     """The counts and the state fresh; the hold kept until `lift` takes the label off (S1's resets), and the kept stop,
     which records the last stop, not a count (a lander start refused after a reset still has it to judge: review 3)."""
     # the hold, and the last stop: no counts; a kept key in a shape no writer makes is dropped (entry_problem)
     keep = {k: e[k] for k in ("hold", "stop", "stop_for") if k in e and (k == "stop_for" or isinstance(e[k], dict))}
     e.clear()
     e.update(fresh_entry(), **keep)
+    # A journalled reset (S8's architect) carries its id; any other reset leaves none, which differs from every
+    # journalled id and so still retires an earlier action's receipt, and lets prune drop a reset-only entry.
+    if reset_id:
+        e["reset_id"] = reset_id
 
 
 def lander_update(key, fn, replace=False, aside=False):
@@ -1212,7 +1216,7 @@ def prune_entries(d, keep=None):
     now = time.time()
     for k in [k for k in d if k != keep]:
         e = d[k]
-        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at", "verdict")):
+        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at", "reset_id", "verdict")):
             continue
         if any(e.get(n) for n in COUNTERS) or any((e.get("relaunches") or {}).values()):
             continue
@@ -1253,6 +1257,10 @@ def entry_problem(e):
         return "has relaunches %r, no counts" % (rel,)
     if e.get("state") not in (None, "stuck"):
         return "has state %r, which no writer writes" % (e.get("state"),)
+    if "reset_id" in e and not (isinstance(e["reset_id"], str) and re.fullmatch(r"[0-9a-f]{32}", e["reset_id"])):
+        return "has reset_id %r, no reset receipt" % (e["reset_id"],)
+    if "stuck_at" in e and not round_at_reads(e["stuck_at"]):
+        return "has stuck_at %r, no time" % (e["stuck_at"],)
     if "round_at" in e and not round_at_reads(e.get("round_at")):
         # the round's spend time (lander round): the tick reads a round as out by it, so one that does not read
         # narrows, never reads as no round (the S3 landing's fix round); a time no clock prints (inf, milliseconds)
@@ -6993,6 +7001,8 @@ def lander_cmd(argv):
     ap.add_argument("--reason", choices=HOLD_REASONS, help="hold: why the lander holds the PR")
     ap.add_argument("--started", action="store_true", help="hold: the road's session has started")
     ap.add_argument("--session", help="hold: the session id whose end lets settle lift the hold")
+    ap.add_argument("--reset-id", help="reset: journalled identity, replayed without resetting counts twice")
+    ap.add_argument("--if-reset-id", help="reset: expected previous identity, or none for its absence")
     ap.add_argument("--aside", action="store_true",
                     help="reset: set a lander.json that does not parse aside and start a new store — every branch's caps "
                          "and stuck states with it, so a person's or the tick's word only")
@@ -7000,6 +7010,10 @@ def lander_cmd(argv):
                     help="stand: say what it would mark and stand; write nothing. round: judge it and say the dispatch, "
                          "spending nothing")
     a = ap.parse_args(argv)
+    if a.reset_id is not None or a.if_reset_id is not None:
+        if (a.verb != "reset" or not re.fullmatch(r"[0-9a-f]{32}", a.reset_id or "")
+                or not re.fullmatch(r"none|[0-9a-f]{32}", a.if_reset_id or "") or a.aside):
+            ap.error("--reset-id and --if-reset-id require reset, valid identities and no --aside")
     if a.road and a.verb != "armed":
         ap.error("--road verdict goes with armed only")
     if a.verb != "handover" and (a.summary or a.body_file or a.here or a.keep_local):
@@ -7102,9 +7116,17 @@ def lander_cmd(argv):
         elif a.verb == "lift":
             e["hold"] = None
         elif a.verb == "stuck":
+            if e.get("state") != "stuck":
+                e["stuck_at"] = time.time()   # S8: one escalation per episode, even across an unseen reset
             e["state"] = "stuck"
         elif a.verb == "reset":
-            reset_entry(e)
+            if a.reset_id and e.get("reset_id") == a.reset_id:
+                pass   # replay after a lost receipt: later counter changes stay intact
+            elif a.reset_id and (e.get("reset_id") or "none") != a.if_reset_id:
+                said.append("another reset changed this key: the planned reset is not applied")
+                return 3
+            else:
+                reset_entry(e, a.reset_id)
         elif a.verb == "spend":
             if e.get("state") == "stuck":
                 said.append("%s is stuck: no %s spent until reset" % (key, a.what))

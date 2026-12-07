@@ -10754,6 +10754,8 @@ def find(repo, branch, torn=None, judged=None, scopes_word=False):
                 torn.append((s, str(x)))
             event("store-torn", store=s.name, why=str(x))
             continue
+        if off and torn is not None and os.environ.get("DISPATCH_CANCEL_CONFIRM") == "1":
+            torn.append((s, str(off)))   # a cached absence cannot confirm cancellation at the queue home
         if k in entries and same_branch(entries[k], repo, branch):
             out.append((s, k, entries[k], off))
     return out
@@ -14484,7 +14486,7 @@ def cmd_cancel(a, ctx):
             # lacks it ('gone'), and the next flush then lands the cancelled run (the second review's item 14)
             flush(s)
     torn = []
-    refused = outboxed = False
+    refused = outboxed = pending = False
     mine = None
     # --for-session SID: dispatch's peer leg for an unattended caller, which no marker crosses ssh to say — this host
     # judges as that caller, SID its run's session ("-" none), every store the fleet included (the finish review: a
@@ -14557,8 +14559,11 @@ def cmd_cancel(a, ctx):
                 print(owners_word("cancelling another session's queue entry (%s:%s)" % (s.name, k), "cancel it"))
                 refused = True
                 continue
-        if cancel_entry(ctx, s, k, e, a.branch, h, person=not forced, mine=mine if forced else None) and s.offline:
+        removed = cancel_entry(ctx, s, k, e, a.branch, h, person=not forced, mine=mine if forced else None)
+        if removed and s.offline:
             outboxed = True   # in the outbox: a replay may still meet it moved (claimed meanwhile), so no receipt
+        elif not removed and not done:
+            pending = True
         said = True
     for s, why in torn:
         print("queue unreadable — %s: %s" % (s.name, why))
@@ -14566,6 +14571,8 @@ def cmd_cancel(a, ctx):
         return 2   # an entry refused stays, whatever else was said: no receipt reads the cancel as done
     if outboxed:
         return 4   # the cancel waits in the outbox (the QID road's 4; engine-room-s4's fix round)
+    if os.environ.get("DISPATCH_CANCEL_CONFIRM") == "1" and (torn or pending):
+        return 4   # no receipt while any authoritative store or peer entry remains unconfirmed
     return 0 if said else (4 if torn else 1)
 
 

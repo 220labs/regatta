@@ -55,6 +55,11 @@ login flags. Exceptional `--model` or `--effort` pins need `--model-why TEXT`, a
 (a preference) or `--account-pin` (a bind) needs `--account-why TEXT`. Reasons travel with the entry and appear in the queue and board;
 `--why` remains the host pin's reason.
 
+A caller that needs cancellation completed sets `DISPATCH_CANCEL_CONFIRM=1` on `dispatch BRANCH --cancel`.
+It requires exit zero and the line `dispatch: cancellation confirmed`. The queue and each peer must
+confirm completion; an unread queue, pending outbox, live entry, remaining job or unconfirmed peer returns 4.
+Peers running an older dispatcher cannot supply a receipt. Ordinary cancellation retains its best-effort exit.
+
 Before the last whole build review, complete the wrap-up and run `build-review prepare WORKTREE
 --message-file FILE --brief FILE --base origin/main` (use the configured main ref). The message file
 holds the final subject, why and co-author trailer. Preparation keeps checkpoints on `<branch>-raw`,

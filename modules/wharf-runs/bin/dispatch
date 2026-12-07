@@ -2268,7 +2268,7 @@ fi
 if [ "$qonly" = 1 ] && [ -n "$on" ]; then
   echo "dispatch: $branch is refused, not queued — --queue-only takes no --on or --pin of a peer: that road schedules a one-shot there" >&2; exit 2
 fi
-default_on="${DISPATCH_DEFAULT_ON-auto}"; dpeer=""
+default_on="${DISPATCH_DEFAULT_ON-auto}"; dpeer=""; cancel_peer_unread=0
 if [ -z "$on" ] && [ "$on_here" = 0 ] && [ "$on_auto" = 0 ] && [ -n "$default_on" ] && [ "$(lc "$self_host")" != "$(lc "$default_on")" ] \
    && [ -z "${DISPATCH_LABEL:-}" ] && [ "$start$yolo" = 00 ] && [ -z "$waitwhy" ] && [ "$replace" = 0 ] && [ "$person" = 0 ] \
    && ! { [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ]; }; then
@@ -2288,12 +2288,14 @@ if [ "$on_default" = 1 ] && [ -z "$on" ] && [ -n "$default_on" ]; then
   if peer_of "$default_on"; then dpeer="$peer"; default_on="$pname"
   elif [ "$cancel" = 1 ]; then
     echo "dispatch: the dispatch host $default_on has no line in wharf-runs/ssh (<host>:<ssh alias>) — looking here only" >&2
+    cancel_peer_unread=1
   fi
 fi
 if [ "$on_default" = 1 ] && [ -n "$on" ]; then
   if ! peer_of "$on"; then
     echo "dispatch: the dispatch host $on has no line in wharf-runs/ssh (<host>:<ssh alias>) — running here" >&2
     on=""; fallback=""; on_default=0
+    [ "$cancel" != 1 ] || cancel_peer_unread=1
   else
     [ -n "${DISPATCH_DEFAULT_ON+x}" ] || [ -z "$dh_note" ] || echo "$dh_note" >&2
     dpeer="$peer"
@@ -2434,6 +2436,10 @@ clear_jobs() {   # KEEP-PLIST VERB
 log="${DISPATCH_LOG:-$HOME/Library/Logs/claude-weekly/$(date +%Y-%m-%d)-dispatch-$topic.log}"
 
 if [ "$cancel" = 1 ]; then
+  # S8's drop asks for a receipt, not the legacy best-effort zero. An older peer
+  # cannot confirm it: every peer leg must return this same receipt as well as zero.
+  cancel_pending=$cancel_peer_unread
+  cancel_receipt='dispatch: cancellation confirmed'
   # a ship step's cancel says what keeps it cancelled: the doc is the one durable record, and a later --ship (a step's
   # run re-runs it) seeds and puts a `not started` step again once its seed is reaped (ship-queue's sixth landing review)
   ship_line=""
@@ -2468,6 +2474,7 @@ if [ "$cancel" = 1 ]; then
   elif [ -n "${DISPATCH_CANCEL_NO_FLEET:-}" ]; then
     nofleet="DISPATCH_CANCEL_NO_FLEET=1 "
   fi
+  [ "${DISPATCH_CANCEL_CONFIRM:-}" != 1 ] || nofleet="DISPATCH_CANCEL_CONFIRM=1 $nofleet"
   # A cancel whose repo is meant exactly (a typed --repo, or a sender's marker; below, the primary's one-shot cleared here)
   # reads no other repo's entry back. A peer leg is told so by DISPATCH_CANCEL_EXACT=1 — --on HOST's where exact, the
   # dispatch host's always (the read-back is decided here, below) — which with the primary's entry already cancelled here
@@ -2484,9 +2491,19 @@ if [ "$cancel" = 1 ]; then
     if [ -n "$here_unattended" ] && queue_on; then
       python3 "$Q" cancel --repo "$repo" --branch "$branch" --fleet-only "${qctx[@]}"; lrc=$?
     fi
-    ${DISPATCH_SSH:-ssh} "$peer" "$nofleet$rbin $(printf '%q' "$branch") --cancel$rel"; rrc=$?
+    if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
+      pout=$(${DISPATCH_SSH:-ssh} "$peer" "$nofleet$rbin $(printf '%q' "$branch") --cancel$rel"); rrc=$?
+      [ -z "$pout" ] || printf '%s\n' "$pout"
+      if [ "$rrc" = 0 ] && printf '%s\n' "$pout" | grep -Fx "$cancel_receipt" >/dev/null; then :; else cancel_pending=1; fi
+    else
+      ${DISPATCH_SSH:-ssh} "$peer" "$nofleet$rbin $(printf '%q' "$branch") --cancel$rel"; rrc=$?
+    fi
     [ "$rrc" = 5 ] && rrc=2
     [ "$lrc" = 2 ] || [ "$rrc" = 2 ] && exit 2
+    if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
+      [ "$cancel_pending" = 0 ] && { [ "$lrc" = 0 ] || [ "$lrc" = 1 ]; } || exit 4
+      echo "$cancel_receipt"
+    fi
     exit "$rrc"
   fi
   out=$(clear_jobs "" cancelled); echo "${out:-nothing scheduled for $branch here}"
@@ -2525,6 +2542,9 @@ if [ "$cancel" = 1 ]; then
     rel=""; [ "$repo" != "$primary" ] && rel=" --repo \$HOME/projects/$(printf '%q' "${repo#"$projects"/}")"
     pout=$(${DISPATCH_SSH:-ssh} -o ConnectTimeout=10 -o BatchMode=yes "$dpeer" "DISPATCH_CANCEL_EXACT=1 $nofleet$rbin $(printf '%q' "$branch") --cancel$rel"); prc=$?
     [ -z "$pout" ] || printf '%s\n' "$pout"
+    if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
+      if [ "$prc" = 0 ] && printf '%s\n' "$pout" | grep -Fx "$cancel_receipt" >/dev/null; then :; else cancel_pending=1; fi
+    fi
     case $prc in
       0) ;;
       255) echo "dispatch: $default_on did not answer — a job scheduled there stays (dispatch $branch --cancel --on $default_on later)" >&2;;
@@ -2554,6 +2574,13 @@ if [ "$cancel" = 1 ]; then
   # own branch road answers 4, and issue [engine-room-s4-review] (13) is teaching the lookout a pending stop)
   if [ "$qrc" = 2 ] && [ -z "$here_unattended" ] && [ -n "${DISPATCH_CANCEL_BY:-}" ]; then exit 5; fi
   [ "$qrc" = 2 ] && exit 2
+  if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
+    [ "$qrc" = 0 ] || [ "$qrc" = 1 ] || cancel_pending=1
+    remaining=$(jobs)
+    [ -z "$remaining" ] || cancel_pending=1
+    [ "$cancel_pending" = 0 ] || { echo "dispatch: cancellation not confirmed — queue, job or peer still pending" >&2; exit 4; }
+    echo "$cancel_receipt"
+  fi
   exit 0
 fi
 

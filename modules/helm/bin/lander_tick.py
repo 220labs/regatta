@@ -19,8 +19,9 @@ The roads, by class (the design's stop table; each an `autofinish-run` exit read
               `autofinish-run W --by lander --road refinish`
     settle    each pass, every hold this Mac's store keeps on a branch with a worktree here: `lander settle` (S5)
     reset     a store entry with counts or a state whose branch is gone from this repo: `lander reset` (S1's list)
-No `--road limit` here: a landing's usage-limit stop stays decide()'s S4 (overhead S12: a chain relaunch, or
-`--by lander --road limit` for a curated stop origin lacks), its caps on the landing key until S8.
+A landing's usage-limit stop stays decide()'s S4 (overhead S12: a chain relaunch, or
+`--by lander --road limit` for a curated stop origin lacks). S8 moves a spent/dead limit road
+onto the lander's escalation key, just as it moves the chain's cap.
 
 Exits: 0 the road started (or was queued, or may be going: spent by the tool); 3 a plain wait, asked again next tick;
 REFUSED_RC (5, dispatch refused) and ORIGIN_RC (6, the origin gate) waits too; DEAD_ROAD_RC (8) the predicate can
@@ -437,6 +438,9 @@ def road_decisions(stalls_in, mem, t, mode_now, write, deadline=0, brake=None):
     import stalls_tick
     out = []
     for s0 in stalls_in:
+        import stucklib
+        if stucklib.revision_holds(s0):
+            continue
         s = road_stall(s0)
         road = s0.get("lander_road")
         prior = _raised_already(mem, s)
@@ -509,15 +513,22 @@ def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
     key. None otherwise; else (the landing line, the lander stall, its line)."""
     why = str(line.get("why") or "")
     text_cap = line.get("action") == "refused" and bool(CHAIN_CAP_RE.search(why))
-    if not (capped or text_cap or already):
+    road_spent = line.get("road_spent") and line.get("rc") in (DEAD_ROAD_RC, STUCK_RC)
+    if road_spent and line.get("rc") == DEAD_ROAD_RC:
+        ls = lander_stall(s, "the limit road can never hold here (DEAD_ROAD_RC) — the owner's")
+        # the landing line keeps the road's own reason (road_why), which decide() hands back next pass: its why
+        # alone would make the next raise's reason this conversion's text (round-1 build review)
+        return (dict(line, action="wait", why="the limit road is raised on the lander's key", road_why=why), ls,
+                {"action": "raise", "lander": "dead", "rc": DEAD_ROAD_RC, "why": why})
+    if not (capped or text_cap or already or road_spent):
         return None
     wt = s.get("worktree")
     st_rc = None
-    if (capped or text_cap) and write and mode_now == "armed" and wt and not raised_stuck(mem, s):
+    if (capped or text_cap or road_spent) and write and mode_now == "armed" and wt and not raised_stuck(mem, s):
         # once per tip: a person's `lander reset` after it stands (round 2: decide() still counts the tip's RETRIES)
         st_rc = set_stuck(wt)
     landing = {k: v for k, v in line.items() if k != "cap"}
-    if capped or already:
+    if capped or already or road_spent:
         note = ("%s; the lander's key is stuck, raised there (stuck-ships S3)" % why if capped else
                 "the lander's key for %s is stuck: no chain relaunch until a reset" % s.get("branch"))
         if landing.get("action") == "dry":
@@ -526,7 +537,7 @@ def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
             landing.update(action="wait", why=note)
     cut_cap = text_cap and "of any cause" in why
     rule = "stuck: the %s relaunches are spent on this tip (%s)" % (
-        "lifetime-cap cut's" if cut_cap else "API-error end's",
+        "usage-limit road's" if road_spent else "lifetime-cap cut's" if cut_cap else "API-error end's",
         "CUT_RELAUNCHES" if cut_cap else "CHAIN_RELAUNCHES" if text_cap else "the tick's RETRIES" if capped
         else "the store reads it stuck")
     ls = lander_stall(s, rule, lander_state="stuck")
@@ -675,6 +686,9 @@ def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=N
                     "evidence": ["pr stuck: #%s %s — %s" % (r.get("number"), kind, str(r.get("reason") or "")[:TEXT_LINE])],
                     "since": t, "title": "%s · PR #%s %s" % (branch, r.get("number"), kind),
                     "column": helmlib.columns()[0]}
+            import stucklib
+            if kind == "dirty" and stucklib.revision_holds(base, pr=True):
+                continue
             req = r.get("request") if isinstance(r.get("request"), dict) else None
             if kind == "dirty" and req and req.get("road") == "refinish" and req.get("worktree") and req.get("head") == head:
                 s = lander_stall(base, "a ready PR conflicting after main moved (DIRTY): the refinish road", run_id=prun,
