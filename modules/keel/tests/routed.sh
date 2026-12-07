@@ -766,6 +766,59 @@ else
   echo "  --   skipped: no pickup beside keel (wharf-runs absent)"
 fi
 
+echo "R24b — routed_docs under keys (lookout-only-routed): a one-doc pass reads only its docs' routed history"
+# a second doc routed on its own branch, and a repo whose doc has landed on main (its branch's line held by main)
+cat > "$E/docs/f.md" <<EOF2
+# F — another routed doc
+
+Status: proposed — 0 of 1 decisions answered
+Routed: $(ago 1) · page sp-f · claude/testhost/2026-10-27-f
+EOF2
+git -C "$E" add -A; git -C "$E" commit -qm "f, routed"
+FKEY="two@claude/testhost/2026-10-27-f:docs/f.md"
+LR="$T/three"; mkdir -p "$LR/docs"; git -C "$LR" init -q; git -C "$LR" checkout -q -b main
+printf '# L\n' > "$LR/README.md"; git -C "$LR" add -A; git -C "$LR" commit -qm "three"
+git -C "$LR" checkout -q -b claude/testhost/2026-10-27-l
+printf '# L — landed\n\nStatus: proposed\nRouted: %s · page sp-l · claude/testhost/2026-10-27-l\n' "$(ago 1)" > "$LR/docs/l.md"
+git -C "$LR" add -A; git -C "$LR" commit -qm "l, routed"; git -C "$LR" checkout -q main; git -C "$LR" merge -q --ff-only claude/testhost/2026-10-27-l
+cat > "$S/r24b.py" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+E, LR, EK, FK = sys.argv[2:6]
+calls = []
+real = m.git
+def spy(top, *a, **k):
+    calls.append((str(top), a))
+    return real(top, *a, **k)
+m.git = spy
+tops, since = {"two": E, "three": LR}, m.now_ts() - 86400
+def run(keys):
+    del calls[:]
+    out = m.routed_docs(tops, since, keys=keys)
+    return sorted((k, v["space"]) for k, v in out.items())
+logs = lambda: [a for t, a in calls if a[0] == "log"]
+shows = lambda: [a[1] for t, a in calls if a[0] == "show"]
+full = run(None)
+print([k for k, _ in full])
+print(run({EK}), [a[-1] for a in logs()], any("f.md" in s for s in shows()))
+print(run({FK}), [a[-1] for a in logs()])
+print(run({"nowhere@claude/x:docs/e.md"}), calls)
+print(run(set()), calls)
+print(run({"three@main:docs/l.md"}), [(a[0], a[-1]) for a in logs()])
+print(run({EK, "three@main:docs/l.md"}) == [r for r in full if r[0] in (EK, "three@main:docs/l.md")])
+print(run({EK, "two@claude/x:/etc/x.md", "two@claude/x:../x.md"}), len(logs()))
+EOF
+check "$(py "$E" "$LR" "$EK" "$FKEY" < "$S/r24b.py")" "['three@main:docs/l.md', '$EK', '$FKEY']
+[('$EK', 'sp-e')] [':(literal)docs/e.md'] False
+[('$FKEY', 'sp-f')] [':(literal)docs/f.md']
+[] []
+[] []
+[('three@main:docs/l.md', 'sp-l')] [('log', ':(literal)docs/l.md')]
+True
+[('$EK', 'sp-e')] 1" \
+  "routed_docs under keys: the one doc's path is the whole pathspec and no other doc is shown; a repo no key names is not read; a landed doc (branch main) resolves to its routing; the keyed result is the full scan's for those docs; a key outside its repo reads nothing and costs the repo's other keys nothing"
+
 echo "R25 — keel routed bench (S4): the evidence's ten through the rules and the one call; the call off here"
 GATE_LOG="$T/gate-bench.jsonl" K routed bench --json > "$T/r25.out" 2>&1; rc=$?
 check "$rc:$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["of"], d["right"], " ".join("%s=%s/%s" % (r["n"], r["label"], r["by"]) for r in d["rows"] if r["by"] == "rules"))' "$T/r25.out")" \

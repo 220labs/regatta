@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A Save's one-doc pass (`keel lookout --only`, which the watch runs on every Save) reads only its own docs' routed
+  history (lookout-only-routed): `routed_docs` takes the pass's keys and scans just the repos they name, each with the
+  docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's
+  104 s on 2026-12-06) was read and then cut to the keys. On this node regatta's scan: 26.6 s and 955 git calls whole,
+  0.5 s and 1 for a doc with no routed history, about 2 s and 120 for the busiest (23 routed commits). The 15-minute whole pass and the watch's page refresh keep the full scan.
 - `lint --strict` reads a council Receipt's `<arm>, before redo #N` and `<arm>, examine before re-run #N` rows as
   earlier tries, as it reads `, examine #N`: council's completion skips them, so a complete council after a redo or an
   `examine --arms` no longer fails the lint (council-hardstop).

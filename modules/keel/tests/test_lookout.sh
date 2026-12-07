@@ -2972,7 +2972,7 @@ import sys
 from importlib.machinery import SourceFileLoader as L
 m = L("k", sys.argv[1]).load_module()
 bk, mk, ok = "r@claude/x:docs/a.md", "r@main:docs/a.md", "other@main:x.md"
-m.routed_docs = lambda tops, since: {mk: {"space": "sp1", "landed": "claude/x"}}   # landed: read under the main key
+m.routed_docs = lambda tops, since, keys=None: {mk: {"space": "sp1", "landed": "claude/x"}}   # landed: read under the main key
 def unread(*a, **k):
     raise RuntimeError("no page here")
 m.sheep_comments = unread
@@ -2986,6 +2986,20 @@ EOF
 )" "[] ['other@main:x.md', 'r@claude/x:docs/a.md'] ['other@main:x.md', 'r@claude/x:docs/a.md']
 [] []" \
   "a one-doc pass prunes nothing it did not read: a landed doc's branch key keeps its words and read for the full pass's baseline under main's key (the landing's D1-A); the full pass prunes it"
+check "$(SPACESHEEP_KEY=x python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+bk = "r@claude/x:docs/a.md"
+seen = []
+m.routed_docs = lambda tops, since, keys=None: (seen.append(keys), {})[1]
+prev = {"open": {}, "comments": {}, "pending": [], "read": {}}
+m.lookout_events({}, prev, {}, {}, [None, 0], True, [], only={bk})
+m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
+print(seen)
+EOF
+)" "[{'r@claude/x:docs/a.md'}, None]" \
+  "the one-doc pass hands its keys to the routed read (only its docs' routed history is scanned); the full pass reads every doc's"
 check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])).get("read") or {}; print(sys.argv[2] in r)' "$MEMO_STATE_DIR/lookout-state.json" "$K3")" "True" \
   "…and the state keeps each page's newest words at its last read, the one-doc pass's included"
 

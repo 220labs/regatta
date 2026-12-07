@@ -15212,20 +15212,38 @@ def landed_line(top, rel, ln):
     return False
 
 
-def routed_docs(tops, horizon):
+def routed_docs(tops, horizon, keys=None):
     """{pin key: {space, at}} of every doc whose `Routed:` line is newer than `horizon`, on any ref the
-    repos' checkouts hold (their origin refs included): one `git log -G` per repo over the window. The
+    repos' checkouts hold (their origin refs included): one `git log -G` per repo over the window. KEYS
+    (lookout-only-routed, the one-doc pass): the doc keys a pass reads, which narrow the scan to the repos
+    they name and each repo's `git log` to their doc paths — the whole repo's history was about 110 s of a
+    Save's pass (306 commits, 437 `git show`s in regatta alone), the one doc's 1.4 s. The paths are the keys'
+    whatever their branch, so a doc routed again to another branch still shows its newest line to the same
+    dedupe as the whole scan, and the result is that scan's for those docs, bar a doc renamed inside the window (the
+    keyed log sees no old name, so it reads the rename as an add and finds the routing at its new path, which
+    the whole scan misses). A key outside its repo (an absolute or `..` path) reads nothing. None: every doc, the full pass's. The
     key names the line's branch; one key per page — the newest line wins, so a doc routed again is read
     once, under its newest routing. A line taken back since (line_stands) names no page. A landed
     routing (landed_line) is read under `main`'s key, its line's branch kept as `landed`: no run holds a
     landed doc, and a host whose checkout still has the branch reads the key every other host reads
     (routed comments S5)."""
     out, page = {}, {}
+    paths = None   # {repo name: [doc paths]} under KEYS
+    if keys is not None:
+        paths = {}
+        for k in sorted(keys):
+            try:
+                n, _, rel = key_parts(k)
+            except Stop:
+                continue
+            if rel.startswith("/") or ".." in rel.split("/"):
+                continue   # outside the repo: git exits 128 on it and the repo's other keys would read nothing
+            paths.setdefault(n, []).append(":(literal)" + rel)
     for name, top in sorted(tops.items()):
-        if not Path(top).is_dir():
+        if not Path(top).is_dir() or (paths is not None and name not in paths):
             continue
         r = git(top, "log", "--all", "--since=@%d" % int(horizon), "-G", "^Routed: ", "--format=%x1e%H",
-                "--name-only", "--", "*.md", check=False)
+                "--name-only", "--", *(paths[name] if paths is not None else ["*.md"]), check=False)
         for rec in r.stdout.split("\x1e"):
             lines = [l for l in rec.strip().splitlines() if l.strip()]
             for rel in lines[1:]:
@@ -21272,7 +21290,7 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     # routed pages (routed comments S2, finding C): every doc whose `Routed:` line is within ROUTED_DAYS,
     # open items or none, landed or not, read on every host — from this host's pin, else from the line;
     # its first read here counts every open thread as new, and the prune below keeps it
-    routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400)
+    routed = routed_docs(tops, now_ts() - ROUTED_DAYS * 86400, keys=only)
     # a landed routed doc's commits on main are answer events (routed comments S5: the cutover's "after
     # landing"), read from its first pass here on: that pass is the baseline, so the landing's own commits
     # are never an answer, nor is an answer typed before it (the branch's run had it)
@@ -21348,7 +21366,8 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             page_key[(key_parts(k)[0], key_parts(k)[2], v["space"])] = k
         except Stop:
             pass
-    # page_key reads every routed doc (a page's owner may be a key outside `only`); the pages read are scoped
+    # page_key reads every routed doc (a page's owner is a key of the same repo and path, outside `only` by branch,
+    # which the keyed scan holds too); the pages read are scoped
     for key in sorted(scope(set(asks) | talked | set(routed))):
         pin = pinned.get(key)
         if key in routed and not (pin and pin.get("space")) and routed[key].get("landed"):
