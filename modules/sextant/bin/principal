@@ -59,9 +59,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 DEFAULT_ARMS = ("opus", "codex", "antigravity")   # council's ARMS less antigravity-claude, off by default
 RANK = {"incomplete": 0, "complete with limitation": 1, "complete": 2}
 LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-# The council's arm calls are bounded per arm by council's own table (its ARM_TIMEOUT: the longest is the Gemini arm's
-# 3,000 s), or by --timeout here for every arm; this bounds the verb as a whole: three calls of the longest arm and a grace.
-ARM_MAX = 3000
+# The council's arm calls are bounded per arm by council's own table (its ARM_TIMEOUT: the longest is the Claude arm's
+# 7,200 s since 2026-12-06), or by --timeout here for every arm; this bounds the verb as a whole: three calls of the longest arm and a grace.
+ARM_MAX = 7200
 GRACE = 600
 
 

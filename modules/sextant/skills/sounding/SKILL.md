@@ -172,7 +172,7 @@ replace step 1's head and step 4's one spawn, and add to step 5.
    Where background work is off (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, a dispatched run), the Agent call
    comes first and `principal run` after it, started detached in one call (`nohup <principal> run … > <scratch>/run.out 2>&1 &`), with `echo $! > <scratch>/run.pid` in the same call, then
    waited on by polling `kill -0 "$(cat <scratch>/run.pid)"` (each poll a call of its own under 30 minutes), and `<scratch>/run.out` read when it ends: a refusal (exit 2) is only there: council's longest arm
-   is the Gemini arm's 3,000 s, past a foreground call's 1800000 (a Bash call past it is killed, its arms orphaned). Either way the head stays blind: `principal
+   is the Claude arm's 7,200 s (since 2026-12-06), past a foreground call's 1800000 (a Bash call past it is killed, its arms orphaned). Either way the head stays blind: `principal
    run` leaves the papers in the council's run dir, outside the doc's folder. Wait for the run to end before
    step 3.
 3. `<principal> examine --doc <doc> --draft <scratch>/draft.md [--research] [--approved …, as step 2]`, detached and polled as in step 2 where background work is off, else with

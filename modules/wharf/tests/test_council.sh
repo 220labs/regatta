@@ -1605,7 +1605,7 @@ cutdeadline failed | agy status ERROR: API error (attempt 1): UNAVAILABLE (code 
 recovered-empty failed | agy status ERROR: API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.; a reply stood after it but the response is empty" \
   "agy_result(): an empty SUCCESS fails and names the denied tool; a 503 agy got past to a reply is delivered; one that ended the run, or left no response, fails with agy's own error (issue [council-user-road] (10), (11))"
 check "$(council_py 'print(c.row_timeout("opus", None), c.row_timeout("codex", None), c.row_timeout("antigravity", None), c.row_timeout("x", None), c.row_timeout("antigravity", 600.0))')" \
-  "1800 1800 3000 1200 600.0" "each arm has its own bound (the Codex arm's is harness's unattended ceiling, the Gemini arm's covers a 1,774 s real answer), a caller's --timeout wins for every arm"
+  "7200 1800 3000 1200 600.0" "each arm has its own bound (the Claude arm's lets a Fable xhigh design finish, the Codex arm's is harness's unattended ceiling, the Gemini arm's covers a 1,774 s real answer), a caller's --timeout wins for every arm"
 check "$(council_py 'import re; m = re.search(r"RESEARCH_TIMEOUT, RESEARCH_MAX = \d+, (\d+)", open(c.harness_bin()).read()); print(c.ARM_TIMEOUT["codex"] <= int(m.group(1)))')" "True" "  the Codex arm's bound never passes harness's unattended 1800: a longer ask would refuse it"
 check "$(council_py 'print(c.AGY_REPLY.count("final reply"), "never put the answer" in c.AGY_REPLY)')" "1 True" "the agy arm's prompt tells it to deliver the answer as its reply, not a file"
 # finding 24: the unattended rule and the marker have one home, the core's common

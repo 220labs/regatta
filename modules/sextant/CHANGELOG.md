@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `principal`'s whole-verb bound follows council's longest arm, now the Claude arm's 7,200 s.
+
 - The portfolio predicts `lands: auto` for a build touching `autofinish_exclude` (it lands with the top-tier review
   since 2026-12-05); a torn workflow.json or unread paths still predict `held`.
 - The sounding skill's preflight check requires refused runs to relay the printed ways forward

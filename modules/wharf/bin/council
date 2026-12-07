@@ -275,7 +275,10 @@ AGY_REPLY = ("\n\nHow you deliver: your answer is the text of your final reply i
 # the 1,200 s every arm had, which also ended the first real sounding's Codex arm at xhigh. The Codex arm's 1,800 s is
 # harness's own ceiling for an unattended research run (harness's RESEARCH_MAX), which it takes whatever the caller asks,
 # its wait for a free slot (COUNCIL_SLOT_WAIT: 600 s by harness's default: 661 s was waited against it, 1,104.5 s against COUNCIL_SLOT_WAIT=900, cause of the overrun not measured) coming out of it, so a Codex turn that waited has that much less of the 1800 s: asking more refuses the arm.
-ARM_TIMEOUT = {"opus": 1800, "codex": 1800, "antigravity": 3000, "antigravity-claude": 3000}
+# The Claude arm's 7,200 s (owner, 2026-12-06: "increase the limit so we don't cut Fable off in future"): a Fable `xhigh`
+# arm on a brand sounding (SVGs, a prototype, probes) was cut at the old 1,800 s with a 5 MB transcript and
+# no paper. Raised per arm, not by a caller's --timeout, which would also raise the Codex arm past harness's ceiling.
+ARM_TIMEOUT = {"opus": 7200, "codex": 1800, "antigravity": 3000, "antigravity-claude": 3000}
 
 
 def row_timeout(arm, given):

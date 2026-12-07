@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
+  arm keeps harness's 1,800 s ceiling.
+
 - one-sandbox S9: updated `README.md` with the exact S1 probe lines keeping Claude and Antigravity on the seatbelt
   and documenting `council`'s `hooks/vendorbox.py` box routing (`vendorbox_lint.py`).
 
