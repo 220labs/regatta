@@ -306,7 +306,7 @@ cat > "$T/dispatch-start" <<EOF
 printf '%s\n' "\$@" > "$T/start.args"
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.consume_finish_pick(target="dispatch"))' "$B/../../regatta/hooks" > "$T/start.receipt"
 sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; prev=\$a; done
-echo "== claude 4242, session \$sid, screen s, Remote Control \"finish · e\""
+echo "== claude 4242, session \$sid, screen s, name \"finish-e\""
 EOF
 chmod +x "$T/dispatch-start"
 cat > "$T/api_stub.py" <<'PY'

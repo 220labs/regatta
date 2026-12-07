@@ -269,8 +269,8 @@ regatta session-name --lead work "finish · vendor-hooks"  # finish-vendor-hooks
 `regatta/session-name-max` in the config dir sets the cap; a value under 12, or not a number, is one
 stderr line and the default. A launcher names a session through `common.session_name(verb, topic)`,
 never its own format; an agent that names one (`/rename`, `--name`) follows the same shape and cap.
-A dispatched run's Remote Control name is the session name plus ` · <machine>`; its window keeps the
-whole topic, `run · <topic> · <repo>`. The skipper's stays `skipper · <scope>`, which asks are addressed to.
+A dispatched run opens no Remote Control session of its own; its window keeps the whole topic,
+`run · <topic> · <repo>`. The skipper's Remote Control name stays `skipper · <scope>`, which asks are addressed to.
 
 ## Scope publishing
 

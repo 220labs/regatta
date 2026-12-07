@@ -40,7 +40,7 @@ The mapping (contract section 3, S1–S7), exactly its table:
     registry waiting                → input-required; attention.kind from `waitingFor` (_WAITING)
     registry idle                   → idle, attention.kind idle
     any other registry status       → working (the safe side, as dispatch-rc's parked() counts it)
-    a live run, no registry entry   → submitted (`--remote-control` before its first registry
+    a live run, no registry entry   → submitted (an interactive run before its first registry
                                       write); a headless run → working (`claude -p` keeps none)
     a run that is over              → completed, failed or canceled by its end (_end_state)
     no run record, no process       → completed, or failed when the last record is an API error

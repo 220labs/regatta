@@ -118,8 +118,8 @@
                                needs name chrome only (chrome_onboard); exit 0 marked or already, 3 not
 
 bin/dispatch starts the run (the owner, 2026-10-04: "How can I see these runs?", option C, "place it on
-another desktop in a grid with others"): an interactive `claude --remote-control` inside a
-detached `screen`, so the session shows on the phone (Remote Control), in VS Code's side panel
+another desktop in a grid with others"): an interactive `claude` inside a
+detached `screen` (no Remote Control since 2026-12-05), so the session shows in VS Code's side panel
 (its transcript says entrypoint cli; the extension hides sdk-cli, i.e. every `claude -p`) and in a
 window the owner can type into. STATE is the run's JSON in ~/Library/Logs/claude-weekly/run-seed-runs/,
 written by dispatch and updated here.
@@ -667,8 +667,8 @@ def idle_limit(path, st):
     # included: a run whose work is done holds a slot the queue could use (the owner: "They should exit
     # as soon as their work is done"). A RELAYED run too: the answer no longer needs the asker alive —
     # `ask answer` hands it to a fresh run of the branch when nothing listens (helm's bin/ask). Busy, it
-    # is never ended: the watcher's own test. Not a run a person has typed into since its start (the owner on
-    # the phone, asking a follow-up): its closing line answers that person, who may type again, so the warm
+    # is never ended: the watcher's own test. Not a run a person has typed into since its start (the owner in
+    # its window, asking a follow-up): its closing line answers that person, who may type again, so the warm
     # hour holds for it as it does after a hand-off (left_behind's "used again"; round 1 of the build review)
     if said_its_end(st, rec) and (st.get("idle") or not used_again(st)):
         return min(base, NEXT_IDLE)

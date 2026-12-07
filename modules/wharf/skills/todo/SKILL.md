@@ -133,7 +133,7 @@ time to copy-paste prompts for you"):
 dispatch '<branch>' --next [--repo ~/projects/<repo>]
 ```
 
-with a Bash timeout of 300000: a visible session (Remote Control, screen run-<repo>-<topic>, never
+with a Bash timeout of 300000: a visible session (screen run-<repo>-<topic>, never
 headless) **on the Mac dispatch picks for unattended runs** within two minutes — from the laptop too; the laptop only when that Mac does
 not answer — confirmed from its log over ssh (dispatch's header, Where; the owner, 2026-10-13). Never a
 pre-filled VS Code tab: dispatch is the default. dispatch refuses a chain past five runs, a full run

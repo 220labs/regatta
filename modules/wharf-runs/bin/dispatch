@@ -55,9 +55,9 @@
 # visible to --status and the reaper; bin/run-seed is a shim for callers of the old name.
 #
 # The run is visible (the owner, 2026-10-04: "How can I see these runs?"): an interactive
-# `claude -n <verb>-<topic> --remote-control "<verb>-<topic> · <machine>"` (session_label: build,
+# `claude -n <verb>-<topic>` (session_label: build,
 # design, finish, work, probe) inside a detached `screen -S run-<repo>-<topic>` (no
-# tmux: a new dependency), so it shows on the phone, in VS Code's side panel (whose list hides
+# tmux: a new dependency), so it shows in VS Code's side panel (whose list hides
 # every `claude -p` transcript — entrypoint sdk-cli, extension 2.1.289) and, on the laptop, in a
 # Terminal window titled "run · <topic> · <repo>" tiled on Desktop 5 (bin/tiling). Once its session record
 # has said idle after it was first busy — a minute on its closing line, else DISPATCH_IDLE (Limits,
@@ -481,7 +481,7 @@
 #            caller's directory in a confidential scope the repo is not in — is refused, exit 2, unless
 #            its seed's review vouches for the brief (the core's spawn_gate, spawn_review_ok): before any
 #            write, and again on the tree it launches. A branch's review supplies its origin unasked, so a
-#            --next or a re-dispatch of a spawn carries it. The run starts unconfined: no --settings, its
+#            --next or a re-dispatch of a spawn carries it. The run starts unconfined: no confining --settings, its
 #            ssh kept for its own --next (outward D5 is A, the rules file, the sandbox and the fence, not E,
 #            the seeded run sandboxed inward). Whose brief: a caller inside a confidential scope needs the
 #            newest brief reviewed and may send no --note or --start prompt; an open caller (a --next, a
@@ -514,7 +514,7 @@
 #            log, and its tests already stand in for launchd. A worktree lock marked `handover`
 #            (pickup next, 96f3c9d) counts as free.
 #   --probe  the visible path with the prompt "reply with the single word ok", in the repo, no
-#            worktree: Remote Control in a screen, ended by the watcher once idle (1 min), the answer
+#            worktree: interactive in a screen, ended by the watcher once idle (1 min), the answer
 #            logged as "probe answered: ok". Proves a launchd-started claude is logged in and the
 #            interactive path works. Under launchd the login is the GUI session's, not the SSH
 #            shell's CLAUDE_CODE_OAUTH_TOKEN, and that difference is exactly what to test.
@@ -529,7 +529,7 @@
 #            branch, its repo), now and in this process, which returns once the watcher has ended
 #            the session (exit 3: never busy; no headless retry — the caller decides about another
 #            start). The session is named after NAME (session_label: "finish · <topic>" reads
-#            finish-<topic>), Remote Control "<that name> · <machine>", window "run · NAME · <repo>",
+#            finish-<topic>), window "run · NAME · <repo>",
 #            the run's topic NAME as a slug. --session-id is the caller's, so it can write the worktree lock before
 #            the start; --allow adds to the allowlist below and --undeny takes an exact entry off the
 #            denied list (an entry not there is refused: the lists stay this file's). The start lock,
@@ -570,7 +570,7 @@
 # web and curl in four of seven runs on 2026-10-04 (docs/record/run-seed-permissions-2026-10-04.md).
 # The allowlist only spares the classifier read-only and commit calls. Interactive (the default
 # since 2026-10-04), a call that would prompt may wait at its prompt instead of being denied —
-# answerable from the phone — and the watcher ends only an idle session; neither is probed yet.
+# answerable in its window — and the watcher ends only an idle session; neither is probed yet.
 # `reset` is read from THIS
 # Mac's plan cache: it is the reset of the account signed in here, so state which account the
 # job will run under. Log: the path printed when scheduled (~/Library/Logs/claude-weekly/).
@@ -5519,7 +5519,7 @@ session_label() {   # TOPIC [probe]
   fi
   printf '%s-%s\n' "$verb" "$(printf '%s' "$t" | LC_ALL=C tr -cs 'A-Za-z0-9-' '-' | sed 's/^-*//; s/-*$//' | tr 'A-Z' 'a-z')"
 }
-runner_text() {   # PROMPT DIR REMOTE-CONTROL-NAME PIDFILE — the name is "<session name> · <machine>" — with $sid set; claude-host writes claude's pid to PIDFILE.claude
+runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-host writes claude's pid to PIDFILE.claude
   echo '#!/bin/bash'
   printf 'echo $$ $PPID > %q\n' "$4"   # claude (exec'd below) and its SCREEN master
   echo 'for v in $(env | sed -n "s/^\(CLAUDE[A-Z_]*\)=.*/\1/p"); do case $v in CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v";; esac; done'
@@ -5529,12 +5529,16 @@ runner_text() {   # PROMPT DIR REMOTE-CONTROL-NAME PIDFILE — the name is "<ses
   [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && echo 'export CLAUDE_HOOK_NO_PUSH=1'
   printf 'cd %q || exit 1\n' "$2"
   printf 'exec env'
-  local hw rcf=(--remote-control "$3"); hw=($(hpf_env "$4.claude"))
-  # A setup-token login (CLAUDE_CODE_OAUTH_TOKEN) is inference-only and refuses --remote-control;
-  # screen, --session-id and dispatch-rc watch still run as before.
-  { [ "${token_login:-0}" = 1 ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } && rcf=()
-  printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} ${rcf[@]+"${rcf[@]}"} --model "$model" --effort "$effort" \
-    --permission-mode auto -n "${3% · *}" --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
+  local hw; hw=($(hpf_env "$4.claude"))
+  # No --remote-control (the owner, 2026-12-05: "I never connect to them that way"): a run is reached by its
+  # window, its screen and VS Code's side panel. Until then every OAuth run opened a Remote Control session
+  # "<name> · <machine>", and a setup-token login, which refuses the flag, ran without one. Dropping the flag is
+  # not enough: a login whose settings turn remoteControlAtStartup on opens one by itself (the overlay sets it for
+  # one laptop host; Claude Code 2.1.337), so the run's own --settings turns it off. Flag settings outrank a
+  # login's user settings (Claude Code's settings precedence, from its docs, not probed); the owner's own
+  # sessions on that host keep the key (the owner's pick A, 2026-12-06).
+  printf ' %q' "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" "$1" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
+    --permission-mode auto -n "$3" --settings '{"remoteControlAtStartup":false}' --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}"
   echo
 }
 
@@ -5562,7 +5566,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   if [ -n "${4:-}" ]; then sname=$(session_label "${name%-probe}" probe); else sname=$(session_label "$name"); fi
   runner="$cache/$scr.sh"; pidf="$cache/$scr.$sid.pid"
   rm -f "$pidf.claude"   # claude-host's answer of an earlier run must not be read as this one's
-  runner_text "$1" "$2" "$sname · $shown" "$pidf" > "$runner"
+  runner_text "$1" "$2" "$sname" "$pidf" > "$runner"
   TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { drop_lock; host_fail "screen did not start" screen; return 1; }
   for _ in $(seq 1 20); do [ -s "$pidf" ] && break; sleep 0.5; done
   [ -s "$pidf" ] || { drop_lock; "$S" -S "$scr" -X quit >/dev/null 2>&1; host_fail "the run's screen started no claude ($runner); its screen quit" screen; return 1; }
@@ -5579,13 +5583,9 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   # run sat its whole warm hour before its launch). On the hand-over line it ends at once (dispatch-rc's
   # said_its_end reads the `handed` kind as an end).
   local idle_for=""; { [ "$start" = 1 ] || [ "$yolo" = 1 ] || [ "$mode" = dnd ]; } && idle_for=600
-  # a setup-token run has no Remote Control (runner_text dropped the flag): no rc_name, which readers
-  # (autofinish-run's notice) would name as a door, and no_rc, which they read
-  local rcrec=(rc_name="$sname · $shown") rcsay="Remote Control \"$sname · $shown\""
-  { [ "${token_login:-0}" = 1 ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } && { rcrec=(no_rc=1); rcsay="no Remote Control (a setup-token login)"; }
   why_probe="${4:-}"; chain_record
   record mode=rc background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" \
-    started="$(date +%s)" log="$log" screen="$scr" screendir="$SCREENDIR" runner="$runner" "${rcrec[@]}" \
+    started="$(date +%s)" log="$log" screen="$scr" screendir="$SCREENDIR" runner="$runner" \
     title="$title" wt="$2" screen_pid="$spid" ${4:+probe=1} ${4:+${acct_label:+probe_login="$acct_label"}} ${idle_for:+idle="$idle_for"} "${crec[@]}" \
     ${CLAUDE_CONFIG_DIR:+config_dir="$CLAUDE_CONFIG_DIR"} ${acct_label:+login="$acct_label"}   # the run's registry: dispatch-rc's registry_dirs; login: the pick's label, the default login's included (the Engine room's row)
   drop_lock
@@ -5593,7 +5593,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   # at a first-run dialog as if it ran (coin-fixes, 2026-11-05)
   queue_started
   owed_claim
-  echo "== claude $cpid, session $sid, screen $scr, $rcsay; state $state"
+  echo "== claude $cpid, session $sid, screen $scr, name \"$sname\"; state $state"
   [ -n "${4:-}" ] || overdraw_started   # a probe is no job
   # the window: the laptop only (regatta/laptop; the build Mac has nobody at its screen); a failure
   # here never stops the run
@@ -6379,7 +6379,7 @@ if [ "$start" = 1 ] && [ "$dry" = 1 ]; then
   else
     run_env rc >&2
     echo "# screen -U -dmS run-$rname-$topic /bin/bash $cache/run-$rname-$topic.sh, which holds:"
-    runner_text "$lprompt" "$ldir" "$(session_label "$lname") · $shown" "$cache/run-$rname-$topic.$sid.pid"
+    runner_text "$lprompt" "$ldir" "$(session_label "$lname")" "$cache/run-$rname-$topic.$sid.pid"
   fi
   exit 0
 fi
@@ -6556,7 +6556,7 @@ fi
     }
   }
   if [ "$dry" = 1 ] && vendor_pending; then vendor_model_default; echo "DRY RUN: would run_vendor ${harness:-$arm_word} in $wt with $model $effort${needs:+, needs $needs}" >&3; exit 0; fi
-  if [ "$dry" = 1 ]; then echo "DRY RUN: would fetch $branch, use $wt, run $C $([ "$headless" = 1 ] && echo "-p <brief>" || { { [ "${token_login:-0}" = 1 ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; } && echo "<brief> in screen run-$rname-$topic" || echo "<brief> --remote-control in screen run-$rname-$topic"; }) --model $model --effort $effort${tiershow}, background ${bg:-deny}$([ "${#chrome[@]}" -gt 0 ] && echo ", --chrome (needs chrome)"), account ${acct_label:-the default login}${mode:+, mode $mode}$([ "$yolo" = 1 ] && echo ", --yolo: memo yolo's gate in the prompt, then autofinish-run --by yolo")$([ "$mode" = dnd ] && echo ", dnd: keel yolo --dnd's gate in the prompt, then autofinish-run --by dnd")" >&3; exit 0; fi
+  if [ "$dry" = 1 ]; then echo "DRY RUN: would fetch $branch, use $wt, run $C $([ "$headless" = 1 ] && echo "-p <brief>" || echo "<brief> in screen run-$rname-$topic") --model $model --effort $effort${tiershow}, background ${bg:-deny}$([ "${#chrome[@]}" -gt 0 ] && echo ", --chrome (needs chrome)"), account ${acct_label:-the default login}${mode:+, mode $mode}$([ "$yolo" = 1 ] && echo ", --yolo: memo yolo's gate in the prompt, then autofinish-run --by yolo")$([ "$mode" = dnd ] && echo ", dnd: keel yolo --dnd's gate in the prompt, then autofinish-run --by dnd")" >&3; exit 0; fi
   # scheduled from inside an earlier run of this branch (--next's usual case): that run is in its
   # last turn, or idle in its screen, in this same worktree. Wait for it rather than share it.
   # a claim that waits for its branch's earlier run gives its slot back meanwhile (that run holds one)

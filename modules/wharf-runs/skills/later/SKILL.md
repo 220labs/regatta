@@ -14,7 +14,7 @@ skill's base directory, passed as one path, never through `cd`. Below, `dispatch
 mean whichever of the two you have. `dispatch` writes a one-shot
 launchd job that starts the run in a worktree of the branch and removes itself. It needs a
 branch with a handoff brief (`docs/handoff/<YYYY-MM-DD>-<topic>.md`, what `/todo handoff` writes).
-The run is a visible session (Remote Control, screen run-<repo>-<topic>; never headless — an
+The run is a visible session (screen run-<repo>-<topic>; never headless — an
 untrusted repo is trusted first): it builds, tests and commits; the checkpoint hook pushes; it never launches, and it is
 ended once idle (at the latest after 8 h). With the landing switch on, a done build hands its landing to dispatch. Never write or relay
 a D-item asking to land, launch or finish the build's own branch, and never ask whether to land
@@ -88,7 +88,7 @@ the prefix `wharf-runs/label-prefix`, else `org.regatta.claude`) on that host (o
 peer) shows the calendar interval.
 The first run on a host gets a probe first: the same command with `--probe --at <two minutes
 from now>` (it has its own label, `….probe.<minute>`, so it cannot cancel the real job). It takes
-the visible path — Remote Control in its own screen, the prompt "reply with the single word ok",
+the visible path — interactive in its own screen, the prompt "reply with the single word ok",
 ended by the watcher a minute after it answers. Read its log for `probe answered: ok`: that proves a
 launchd-started `claude` is logged in and the interactive run works (`--probe --headless` tests
 `claude -p` alone). Schedule the real job after the probe has fired.

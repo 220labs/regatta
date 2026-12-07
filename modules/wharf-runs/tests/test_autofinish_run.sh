@@ -168,7 +168,7 @@ stub_pid() {
   local sid pid
   sid=$(field session) || return 1
   for _ in $(seq 1 150); do
-    if [ -s "$T/at-ready.$sid.pid" ] && grep -qs '"rc_name"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json; then
+    if [ -s "$T/at-ready.$sid.pid" ] && grep -qs '"title"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json; then
       read -r pid < "$T/at-ready.$sid.pid"
       if [ "$(field session)" = "$sid" ] && [ "$(field ended)" = null ] && kill -0 "$pid" 2>/dev/null; then
         printf '%s\n' "$pid"; return 0
@@ -202,7 +202,7 @@ has "$T/out" 'started: /finish' "a direct finish starts under a force floor (its
 # The elapsed call includes preflight, then the configured verdict wait. The positive started assertion
 # above still refuses a not-confirmed result; a valid verdict near 20 s must not fail an earlier 15 s bound.
 check "$(( $(date +%s) - start <= AUTOFINISH_VERDICT_S + 10 ))" "1" "  the caller returned after dispatch spoke, within its verdict window and setup allowance"
-has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window and Remote Control "finish-demo"' "  and said where to watch"
+has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window "finish-demo"' "  and said where to watch"
 SID=$(field session)
 ended
 S0="$T/at-start.$SID"
@@ -232,8 +232,9 @@ has "$CD/claude/autofinished" "stopped $BR G4 ⚠ step 4 — 2 open items before
 has "$AFLOG" " run repo $BR started session=${SID:0:8}" "the log: the start"
 has "$AFLOG" " run repo $BR stopped gate=G4 pr=#7 session=${SID:0:8}" "  and the end, in <iso> run <repo> <branch> <outcome> form"
 check "$([ -f "$LOCK" ] && echo kept || echo gone)" "gone" "the lock released after the end"
-has "$T/claude.calls" "claude /finish $BR --unattended --session-id $SID --remote-control finish-demo · buildbox --model opus" \
-    "claude: the prompt, the chosen id, Remote Control \"finish-<topic> · <machine>\" (the session name), opus"
+has "$T/claude.calls" "claude /finish $BR --unattended --session-id $SID --model opus" \
+    "claude: the prompt, the chosen id, opus, and no Remote Control (the owner, 2026-12-05)"
+has "$T/claude.calls" "-n finish-demo " "  the session named finish-<topic>"
 has "$T/claude.calls" "--permission-mode auto" "  auto mode"
 for a in "EnterWorktree" "Bash(git:*)" "Agent Bash(./bootstrap.sh --check)"; do
   has "$T/claude.calls" "$a" "  allowed: $a"
@@ -1035,7 +1036,7 @@ af --dry > "$T/out" 2>&1; check "$?" "0" "--dry exits 0"
 has "$T/out" "would write $STATE" "  names the state it would write"
 has "$T/out" "would write $LOCK: session" "  and the lock"
 has "$T/out" "exec env REGATTA_UNATTENDED=dispatch CLAUDE_UNATTENDED=dispatch" "  dispatch's dry run: the runner's exec line, the marker under both names (vendor-fence)"
-has "$T/out" "--remote-control finish-demo\\ ·\\ buildbox" "  with the whole claude command line"
+has "$T/out" "-n finish-demo " "  with the whole claude command line"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  starts nothing"
 check "$(cmp -s "$STATE" "$T/state.before" && echo same || echo changed)" "same" "  writes no state"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "free" "  takes no lock"
@@ -2232,7 +2233,7 @@ af --dry > "$T/out" 2>&1
 has "$T/out" "autofinish-notify.json: tell 11111111, 22222222" "--dry says whom it would tell"
 CP=$(STUB_RUN=busy start_stub --rule A --by sweep); check "$?" "0" "the notification run's stub is ready"
 SID=$(field session)
-# stub_pid waited for dispatch's rc_name too: notify reads that name.
+# stub_pid waited for dispatch's record too: notify reads it.
 has "$GD/claude/autofinish-notify.json" "\"$PANEL\"" "the panels open on the worktree are recorded at the start"
 hasnt "$T/claude.calls" "SendMessage" "  no allow rule for SendMessage: the classifier judges each send"
 # a session elsewhere with the panel's name: ListAgents needs its row, not the bare name
@@ -2246,7 +2247,7 @@ CLAUDE_CODE_SESSION_ID=$SID "$B/autofinish-run" notify "$W" > "$T/out" 2>&1; che
 has "$T/out" "SendMessage to demo-panel  — 1 other live session(s) share the name: send to the ListAgents row whose cwd is $W" "  names the panel, and its cwd where the name is shared"
 has "$T/out" "skip demo-mute — binds no inbox" "  skips a session with no inbox, naming the backstop"
 has "$T/out" "autofinish picked up this session's branch $BR" "  says the branch is taken"
-has "$T/out" "The run: session $SID (ListAgents lists it by its cwd, $(git -C "$W" rev-parse --show-toplevel)), window and Remote Control \"finish-demo · buildbox\"" "  the run's id, how to find it, and the Remote Control name dispatch recorded"
+has "$T/out" "The run: session $SID (ListAgents lists it by its cwd, $(git -C "$W" rev-parse --show-toplevel)), window \"finish-demo\"" "  the run's id, how to find it, and its window"
 has "$T/out" "rule A (by sweep)" "  its rule"
 has "$T/out" "/autofinish off stops only the next start" "  and how to stop it, honestly"
 has "$AFLOG" "notify session=${SID:0:8} asked=11111111 skipped=1" "  the day's log says who was asked"
@@ -2656,13 +2657,13 @@ echo "the verdict: what the caller prints is what dispatch reached, never predic
 cat > "$T/dispatch-header" <<EOF
 #!/bin/bash
 echo \$PPID > "$T/hdr.waiter"
-echo "== claude 4242, session \$6, screen s, Remote Control \"finish · demo\"; state /x"
+echo "== claude 4242, session \$6, screen s, name \"finish-demo\"; state /x"
 exec sleep 60
 EOF
 cat > "$T/dispatch-sibling" <<EOF
 #!/bin/bash
 echo \$PPID > "$T/sib.waiter"
-echo "== claude 999, session aaaaaaaa-0000-4000-8000-000000000000, screen s, Remote Control \"finish · demo\"; state /x"
+echo "== claude 999, session aaaaaaaa-0000-4000-8000-000000000000, screen s, name \"finish-demo\"; state /x"
 echo "FAILED: buildbox: no room: 86 % free, under 101 % (wharf-runs/headroom buildbox:); not starting another"
 exec sleep 60
 EOF
@@ -2674,7 +2675,7 @@ chmod +x "$T/dispatch-header" "$T/dispatch-sibling" "$T/dispatch-noroom"
 
 next_tip "verdict: header"; : > "$T/api.log"
 AUTOFINISH_DISPATCH="$T/dispatch-header" af > "$T/out" 2> "$T/err"; check "$?" "0" "a run's header in the log: started, exit 0"
-has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window and Remote Control "finish-demo"' "  the line is the started one"
+has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window "finish-demo"' "  the line is the started one"
 check "$(field ended)" "null" "  the run goes on: not ended"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "held" "  and holds the lock"
 kill -TERM "$(cat "$T/hdr.waiter")"; ended
@@ -2703,7 +2704,7 @@ AUTOFINISH_DISPATCH="$T/dispatch-noroom" af > /dev/null 2>&1; check "$?" "5" "  
 next_tip "verdict: silent"; : > "$T/api.log"; rm -f "$T/hang.waiter"
 AUTOFINISH_VERDICT_S=2 AUTOFINISH_DISPATCH="$T/dispatch-hang" af > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch silent past the bound: exit 0, as callers read a start that may begin"
 has "$T/out" "not confirmed after 2 s: dispatch has not said whether the run began" "  not confirmed, on stdout"
-has "$T/out" 'Remote Control "finish-demo"; read '"$LOGS/$AUTOFINISH_DAY-dispatch-finish-demo.log" "  naming the window and the log"
+has "$T/out" 'window "finish-demo"; read '"$LOGS/$AUTOFINISH_DAY-dispatch-finish-demo.log" "  naming the window and the log"
 hasnt "$T/out" "started:" "  no \"started\" line"
 check "$(field ended)" "null" "  the run is not ended: the waiter settles it"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "held" "  the lock stays"

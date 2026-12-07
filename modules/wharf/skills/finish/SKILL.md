@@ -89,7 +89,7 @@ bar the review's real findings, which this run fixes itself, taking a reversible
 where a fix needs a choice (step 1, "Unattended, the landing fixes what it can"):
 end with the ⚠ block, its first line naming the step (`⚠ step 4 — …`), never a DONE line; the
 launcher posts it on the PR, and nothing retries on this tip. The report is the PR body (step
-11.3). The owner may be watching from the phone or the window `finish · <topic>` and may type: answer
+11.3). The owner may be watching the window `finish · <topic>` and may type: answer
 them as in any session. A launch with `autofinish-run --merge` carries the owner's `--merge` (the prompt ends
 `--unattended --merge`): step 11.4 then merges on the other Mac without asking, this branch's PR only.
 So does a ship's launch by the yard's tick (`autofinish-run --merge --by ship`: the keel's merge

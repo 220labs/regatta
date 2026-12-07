@@ -303,10 +303,10 @@ def decide(data):
                          f"(start /finish again: its gate takes origin's tip in)")
     if run.returncode:
         return None  # refused or failed: the typed /finish runs here, as before
-    m = re.search(r'Remote Control "([^"]+)"', run.stdout)
+    # "window and Remote Control" is the older launcher's wording (until 2026-12-05), which a peer may still print
+    m = re.search(r'window (?:and Remote Control )?"([^"]+)"', run.stdout)
     window = m.group(1) if m else "finish · …"
-    # The phone lists Remote Control sessions of its own login only, and the pool may pick the work login
-    # (docs/work-account-2026-10-06.md, R4): name the account rather than promise the phone.
+    # the pool may pick the work login (docs/work-account-2026-10-06.md, R4): name the account
     a = re.search(r", account ([^;]+);", run.stdout)
     on = f" on {a.group(1)}" if a and a.group(1) != "None" else ""
     peer = sent_to(run.stdout)
@@ -322,7 +322,7 @@ def decide(data):
         return "block", (f"{why} — /finish is queued ({q}): the first host with room runs it, in the window \"{window}\" "
                          f"there (dispatch --queue); its PR carries the report. To run it in this tab instead, cancel that "
                          f"one first (dispatch <branch> --cancel), then /finish --here — never both")
-    return "block", (f"{why} — /finish runs by itself in the window \"{window}\"{on} (the phone shows it on its own login); "
+    return "block", (f"{why} — /finish runs by itself in the window \"{window}\"{on}; "
             f"its PR carries the report; {here}")
 
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A dispatched run asks for no Remote Control session any more (the owner never connected to one): `dispatch` drops
+  `--remote-control` from every visible run and passes `--settings '{"remoteControlAtStartup":false}'`, since a login
+  whose settings turn that key on opens one by itself (the overlay sets it for one laptop host; the owner's own
+  sessions there keep it), a landing's and a probe's included; the session keeps its `-n
+  <verb>-<topic>` name, its screen and its window. The run's record no longer carries `rc_name` or `no_rc`, its
+  log's `== claude` line says `name "<session>"`, and `autofinish-run`'s lines and notice name the window alone
+  (`window "<name>"`); cold_prompt reads both that and the older "window and Remote Control" wording.
 - `dispatch-queue`: a builder whose owner's fresh slot-share publication carries no Antigravity block (or the
   publisher's "no enabled antigravity row" answer) is ineligible for an agy step at claim, said on its queue line,
   and its sweep's `inelig_<host>` word names why on the card; its claim lets go of a preference for the step

@@ -41,7 +41,7 @@ with open(p, "w") as f:
 print(p)
 EOF
 cptr() { python3 "$T/tr.py" "$CP/t-$1-$2-$3.jsonl" "$CPNOW" "$1" "$2" "$3"; }
-printf '#!/bin/sh\necho "$@" >> "%s"\necho "started: /finish b --unattended — window and Remote Control \\"finish · cold · host\\", session x; state s; log l"\n' "$CP/calls" > "$CP/runner"
+printf '#!/bin/sh\necho "$@" >> "%s"\necho "started: /finish b --unattended — window \\"finish · cold · host\\", session x; state s; log l"\n' "$CP/calls" > "$CP/runner"
 printf '#!/bin/sh\necho "autofinish-run: not starting — no retry on the same tip" >&2\nexit 3\n' > "$CP/refuser"
 printf '#!/bin/sh\necho "$@" >> "%s"\nexec sleep 5\n' "$CP/calls" > "$CP/hanger"
 chmod +x "$CP/runner" "$CP/refuser" "$CP/hanger"

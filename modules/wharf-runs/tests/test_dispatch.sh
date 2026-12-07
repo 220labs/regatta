@@ -19,7 +19,7 @@ unset $(compgen -v | grep '^DISPATCH_')
 export BUILDERCOIN_PUBLISH=off   # a coin row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 # The caller's login dir too: from a acct-c session (~/.acct-c) dispatch read the real dir's
 # trust, took the headless path, and 26 screen cases failed (2026-10-06). Cases that want one set it.
-unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN   # dispatch drops --remote-control under an inherited token
+unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN   # an inherited token would make every run a token login
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
@@ -1222,7 +1222,7 @@ has "$T/err" "cannot be told (fails closed)" "  saying why"
 # the fired spawn's own worktree, made above: as git lists it
 WTS=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree //p' | grep '/spawn$' | head -1)
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "a --start on a reviewed spawn's worktree: judged and let through"
-hasnt "$T/out" "--settings" "  and started with no inward --settings"
+check "$(grep -o -- '--settings [^ ]*' "$T/out" | tr '\n' ' ')" '--settings \{\"remoteControlAtStartup\":false\} ' "  and started with no inward --settings: its one is the Remote Control switch-off"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-stale" "finish · stale" --dry-run > /dev/null 2> "$T/err"); check "$?" "2" "  a --start from inside the node on an unvouched tree: refused"
 echo "confidential-reach S6's landing review: whose brief needs the review, whose scope the caller is in"
 s6pl() { ls "$S6LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null; }
@@ -1529,7 +1529,7 @@ ls "$HOME"/.local/state/wharf-runs/jobs/ | grep -qE "demo\.($M0|$M1|$M2)\.plist"
 "$B/dispatch" $BR --repo "$T/repo" --cancel >/dev/null
 
 fi
-echo "the visible run: interactive claude with Remote Control in screen, a window, an end"
+echo "the visible run: interactive claude in screen, a window, an end"
 # A named process for the stuck-hook tree: Darwin uses argv[0]; Linux uses the executable's
 # basename. Never link/copy a coreutils binary on Linux (the uutils multicall trap).
 if [ "$(uname)" = Darwin ]; then
@@ -1726,8 +1726,7 @@ wait_run() {    # wait_run <dispatch pid> [claude pid] [secs]: wait for the run 
 }
 if part_on 2; then
 : > "$T/claude.calls"; : > "$T/env.calls"
-# an OAuth start (no CLAUDE_CODE_OAUTH_TOKEN): Remote Control is named here; a caller's token, which a
-# setup-token login is and which refuses --remote-control, is the token block's case below
+# an OAuth start (no CLAUDE_CODE_OAUTH_TOKEN); a caller's token, which a setup-token login is, is the token block's case below
 STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CONFIG_DIR="$HOME/.claude-pro" \
   YABAI_OFF=1 DISPATCH_LOG="$HOME/rc.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --note "build only"
 SID=$(field session)
@@ -1740,8 +1739,10 @@ print(d.get("mode"), d.get("brief"), " ".join("%s:%s" % (k, type(d.get(k)).__nam
   "rc docs/handoff/2026-10-02-demo.md depth:int pid:int started:int watcher:int screen_pid:int" "  the rc record carries the chain fields, numbers typed by the time anyone reads it (B2)"
 has "$T/claude.calls" "claude You are an unattended session" "interactive, the prompt first (the tool lists take every word after them)"
 grep -q -- " -p " "$T/claude.calls"; check "$?" "1" "  no -p"
-has "$T/claude.calls" "--remote-control build-demo · laptop" "Remote Control named <verb>-<topic> · <machine>: a brief with no tier builds"
-has "$T/claude.calls" "-n build-demo " "  the session named <verb>-<topic> (the owner, 2026-11-01), never run-<topic>"
+hasnt "$T/claude.calls" "--remote-control" "no Remote Control (the owner, 2026-12-05: never connected that way)"
+has "$T/claude.calls" '--settings {"remoteControlAtStartup":false} ' "  and none from a login's remoteControlAtStartup either (the owner's pick A, 2026-12-06)"
+has "$T/claude.calls" "-n build-demo " "the session named <verb>-<topic> (the owner, 2026-11-01), never run-<topic>: a brief with no tier builds"
+has "$HOME/rc.log" ", name \"build-demo\"; state " "  and its log line names the session"
 has "$T/claude.calls" "--session-id $SID" "the session id is dispatch's, recorded in the run's state"
 has "$T/claude.calls" "--model opus --effort high --permission-mode auto" "same tier and mode"
 has "$T/claude.calls" "Bash(*bin/pr merge*)" "same disallowed tools"
@@ -1799,7 +1800,6 @@ git -C "$DWF" commit -qam "brief: an Issue line" && git -C "$DWF" push -q origin
 : > "$T/claude.calls"
 STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop YABAI_OFF=1 DISPATCH_LOG="$T/rc-fix.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" > /dev/null 2>&1
 has "$T/claude.calls" "-n fix-demo " "  the session is named fix-demo, never build-demo"
-has "$T/claude.calls" "--remote-control fix-demo · laptop" "  and so is its Remote Control name"
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("why", {}).get("kind"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "issue" \
   "  the rc road's record states the reason too"
 git -C "$DWF" reset -q --hard HEAD~1 && git -C "$DWF" push -q -f origin "$BR" && git -C "$T/repo" fetch -q origin "+$BR:refs/remotes/origin/$BR"   # the later cases read the tip as it was
@@ -2151,7 +2151,8 @@ echo "--probe takes the visible path"
 : > "$T/claude.calls"; : > "$T/screen.calls"
 STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/probe.log" "$B/dispatch" $BR --repo "$T/repo" --probe
 has "$T/claude.calls" "claude reply with the single word ok --session-id" "interactive, the probe prompt"
-has "$T/claude.calls" "--remote-control probe-demo · buildbox" "  with Remote Control, named probe-<topic>"
+has "$T/claude.calls" "-n probe-demo " "  named probe-<topic>, with no Remote Control"
+hasnt "$T/claude.calls" "--remote-control" "  …none at all"
 has "$T/screen.calls" "-dmS run-repo-demo-probe" "  in a screen of its own"
 has "$HOME/probe.log" "probe answered: ok" "  the answer logged"
 has "$HOME/probe.log" "ended session" "  ended by the watcher once idle"
@@ -2169,7 +2170,7 @@ printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$T/repo" > "$H
 : > "$T/claude.calls"
 DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/untrusted.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$HOME/untrusted.log" "not trusted: $T/repo — trusting it" "an untrusted repo is trusted first, not run headless (2026-10-13)"
-has "$T/claude.calls" "--remote-control" "  then runs visible"
+has "$T/claude.calls" "-n build-demo " "  then runs visible"
 check "$(grep -c -- ' -p ' "$T/claude.calls")" "0" "  never as claude -p"
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$T/repo" > "$HOME/.claude.json"
 : > "$T/claude.calls"
@@ -2197,7 +2198,7 @@ DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/
 has "$T/unanswered.log" "not trusted: $T/repo — trusting it and answering its external-imports dialog" "  a trusted repo with the dialog unanswered takes the trust road"
 TJ="$HOME/.claude.json"
 has "$T/trust.calls" "trust $TJ" "  the writer runs for the login"
-has "$T/claude.calls" "--remote-control" "  then runs visible"
+has "$T/claude.calls" "-n build-demo " "  then runs visible"
 tj ''; : > "$T/claude.calls"
 STUB_TRUST_NOANSWER=1 DISPATCH_TRUST="$T/trust" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/unanswered2.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$T/unanswered2.log" "FAILED: $T/repo is still not trusted after bin/trust-projects (trust and the external-imports dialog's answer" "  a writer that leaves the dialog unanswered: FAILED, a host failure"
@@ -3326,7 +3327,7 @@ has "$T/trust.calls" "trust $HOME/.acct-c/.claude.json" "  in the picked dir"
 rm "$HOME/.claude.json"
 STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --dry-run | grep -qF "account acct-c" && echo "  ok   a dry run names the account" || fail "dry run account"
 
-echo "token-backed Claude login in dispatch (screen without --remote-control, --needs chrome, env scrub)"
+echo "token-backed Claude login in dispatch (screen, --needs chrome, env scrub)"
 mkdir -p "$T/acct-tok" "$T/acct-c"
 printf 't-disp\n' > "$T/acct-tok/.oauth-token"; chmod 600 "$T/acct-tok/.oauth-token"   # account names the file, never the token
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$T/acct-tok/.claude.json"
@@ -3338,8 +3339,7 @@ has "$T/acct-tok1.log" "== account acct-tok ($T/acct-tok): week 10% < 30%" "toke
 hasnt "$T/acct-tok1.log" "t-disp" "  secret value never appears in dispatch log"
 grep -q "^CLAUDE_CODE_OAUTH_TOKEN=t-disp$" "$T/env.calls"; check "$?" "0" "  CLAUDE_CODE_OAUTH_TOKEN reaches claude's environment"
 grep -q "^CLAUDE_CONFIG_DIR=$T/acct-tok$" "$T/env.calls"; check "$?" "0" "  beside CLAUDE_CONFIG_DIR"
-hasnt "$T/claude.calls" "--remote-control" "  screen run omits --remote-control on an inference-only token login"
-has "$T/acct-tok1.log" "no Remote Control (a setup-token login)" "  and its log names no Remote Control door"
+has "$T/claude.calls" "-n build-demo " "  screen run on an inference-only token login"
 : > "$T/env.calls"; : > "$T/claude.calls"; mv "$TOKF" "$TOKF.away"
 DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=tok DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok5.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$T/acct-tok5.log" "does not read — not run" "  a token row whose file does not read is refused, never started logged out"
@@ -3348,11 +3348,11 @@ mv "$TOKF.away" "$TOKF"
 : > "$T/env.calls"; : > "$T/claude.calls"
 CLAUDE_CODE_OAUTH_TOKEN=old DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok2.log" "$B/dispatch" $BR --repo "$T/repo"
 hasnt "$T/env.calls" "CLAUDE_CODE_OAUTH_TOKEN=" "  switching to an OAuth row strips any caller CLAUDE_CODE_OAUTH_TOKEN"
-has "$T/claude.calls" "--remote-control" "  and OAuth row keeps --remote-control"
+has "$T/claude.calls" "-n build-demo " "  and the OAuth row runs the same visible start"
 : > "$T/env.calls"; : > "$T/claude.calls"
 CLAUDE_CODE_OAUTH_TOKEN=tok DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok6.log" "$B/dispatch" $BR --repo "$T/repo"
 grep -q "^CLAUDE_CODE_OAUTH_TOKEN=tok$" "$T/env.calls"; check "$?" "0" "  a caller's CLAUDE_CODE_OAUTH_TOKEN, no account picked, reaches the run"
-hasnt "$T/claude.calls" "--remote-control" "  and that inference-only start omits --remote-control"
+has "$T/claude.calls" "-n build-demo " "  and that inference-only start runs visible"
 : > "$T/acct.calls"; : > "$T/claude.calls"
 git init -q --bare "$T/tokq.git"
 echo "$T/tokq.git" > "$(cfg_own wharf-runs/queue-repo)"
@@ -4542,11 +4542,11 @@ check "$(grep -c -- '--session-id' "$T/out")" "0" "  and no --session-id beside 
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --fork --session-id $NEW --headless --dry-run > "$T/out" 2>/dev/null
 has "$T/out" " -p go --session-id $NEW --resume $OLD --fork-session --model" "a fork: the caller's new id, --resume and --fork-session"
 "$B/dispatch" --start go "$T/repo" "again · demo" --resume $OLD --dry-run > "$T/out" 2>/dev/null
-has "$T/out" " go --resume $OLD --remote-control" "the visible path takes --resume the same way, in its screen's runner"
+has "$T/out" " go --resume $OLD --model" "the visible path takes --resume the same way, in its screen's runner"
 # session names (the owner, 2026-11-01): a --start's NAME keeps the verb it leads with, else it is work
 "$B/dispatch" --start go "$T/repo" "finish · vendor-hooks-names" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n finish-vendor-hooks-names " "a landing's session is finish-<topic>, never the run-finish every landing shared"
-has "$T/out" "--remote-control finish-vendor-hooks-names\ ·\ " "  and its Remote Control name leads the same"
+hasnt "$T/out" "--remote-control" "  and no Remote Control"
 "$B/dispatch" --start go "$T/repo" "principal-council-fences-round-two" --dry-run > "$T/out" 2>/dev/null
 has "$T/out" "-n work-principal-council " "a harness task's name with no verb: work-<topic>, whole words dropped to fit 27"
 "$B/dispatch" --start go "$T/repo" "finish · finish-stale-tip" --dry-run > "$T/out" 2>/dev/null

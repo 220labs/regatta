@@ -424,8 +424,8 @@ next getaddrinfo on macOS (waiter-fork-crash, 2026-11-03; detach()'s docstring):
     PR — at `<git dir>/claude/autofinish-bundle.md`: the conversation's record for /finish's
     learnings and open-items gates (design section 7). Written here, not before returning: it
     reads every transcript of the repo, seconds the caller should not wait;
-  - `dispatch --start "/finish <branch> --unattended[ --yolo| --dnd][ --hold][ --merge]" <worktree> "finish · <topic>"`: Remote
-    Control "finish-<topic> · laptop" (the session's name, dispatch's session_label), a window tiled on Desktop 5 (bin/tiling), ended by dispatch-rc's watcher
+  - `dispatch --start "/finish <branch> --unattended[ --yolo| --dnd][ --hold][ --merge]" <worktree> "finish · <topic>"`: the
+    session "finish-<topic>" (dispatch's session_label, no Remote Control), a window tiled on Desktop 5 (bin/tiling), ended by dispatch-rc's watcher
     10 min after it goes idle — dispatch writes that `idle` into the run's record for every
     --start run, because this waiter blocks on the watcher and nobody picks a launch up again; a
     seeded branch run is kept the prompt cache's hour instead (2026-10-06), and is ended before
@@ -502,7 +502,7 @@ and no CLI verb sends one (2.1.302), so the run's own session sends them, as its
 prints, per target still live, `SendMessage to <name>` (with its cwd where another live session
 shares the name) and the text: the branch is taken, and the run's session id, how ListAgents lists
 it (by its name, finish-<topic> fitted to the core's session_name_max, and by its cwd too), its
-Remote Control name as dispatch recorded it, account, rule, start, tip, record and log. A target with no inbox, or gone since, is
+window's name, account, rule, start, tip, record and log. A target with no inbox, or gone since, is
 named and skipped: checkpoint.py's once-notice at its next prompt carries the run's session,
 account and rule. So does a send across logins that SendMessage refuses — unproven either way
 (docs/session-asks-2026-10-09.md, B0c), which is why the day's log line says `asked=`, not sent.
@@ -834,7 +834,7 @@ class Tree:
         self.state_dir = os.path.join(self.gitdir, "claude")
         # dispatch's NAME, whole: its slug is the run's topic, finish-<topic>, which stalls and dispatch-rc
         # match. The session's name is dispatch's fit of it (the core's session_name), which every line
-        # here quotes: the Remote Control name is it plus " · <machine>", the window "run · " it " · <repo>"
+        # here quotes: the window is "run · " it " · <repo>"
         self.window = "finish · %s" % self.topic
         # the very call dispatch makes of the NAME (`--lead work`), so the two never disagree: a topic
         # `finish-x` is finish-x in both. Guarded: a core older than this module names it as before
@@ -2156,13 +2156,13 @@ def write_targets(t, sid, targets, told=None):
 
 def notify_text(t, st, me):
     """The message: what happened to the branch, then the run — enough to find, watch or reach it.
-    Every name is read back, never built: the Remote Control name from dispatch's record (it spells
-    the host as the config keys do), the run's name from the registry — finish-<topic>, fitted, so two
+    Every name is read back, never built: the window's name (an older record's Remote Control name, which
+    dispatch wrote until 2026-12-05), the run's name from the registry — finish-<topic>, fitted, so two
     branches whose topics share a head may share it: the session id and the worktree go with it."""
     rec = run_record(st["session"])[1] or {}
     rc = rec.get("rc_name") or common.autofinish_window(st, t.branch)
-    # a setup-token run (dispatch's no_rc) has a window and no Remote Control
-    door, reach_in = ("window", "its window") if rec.get("no_rc") else ("window and Remote Control", "its window or Remote Control session")
+    # dispatch opens no Remote Control since 2026-12-05 (the owner never connected that way): the window is the door
+    door, reach_in = "window", "its window"
     name = (me or {}).get("name")
     reach = ("ListAgents lists it as %s, cwd %s" % (name, t.path)) if name else "ListAgents lists it by its cwd, %s" % t.path
     return ("autofinish picked up this session's branch %s: a fresh unattended /finish is launching it now. "
@@ -4539,7 +4539,7 @@ def enqueue(t, args, by, via):
             except (subprocess.TimeoutExpired, OutOfTime):
                 # never killed mid-put (a CAS, a claim): it finishes on its own, and one run per tip stays the queue's
                 print("not confirmed: the queue took longer than the start's budget to answer, and the put goes on; read it with "
-                      "dispatch --queue — window and Remote Control \"%s\" once it starts" % t.session)
+                      "dispatch --queue — window \"%s\" once it starts" % t.session)
                 return None, {}
             outf.seek(0)
             said = outf.read()
@@ -4595,7 +4595,7 @@ def enqueue(t, args, by, via):
         # which cold_prompt reads as "not started" and runs the typed /finish beside a queued one (AGENTS.md's trap on
         # a new non-zero exit; the landing review, 2026-11-03)
         print("not confirmed: the queue could not say whether the finish was put (exit %d); read it with dispatch --queue "
-              "— /finish --here only if nothing is queued; window and Remote Control \"%s\" once it starts" % (r.returncode, t.session))
+              "— /finish --here only if nothing is queued; window \"%s\" once it starts" % (r.returncode, t.session))
         return UNCONFIRMED_RC
     res = str(d.get("result") or "")
     if args.by == "chain" and r.returncode == 0 and res in ("queued", "replaced"):
@@ -4605,7 +4605,7 @@ def enqueue(t, args, by, via):
     if res.startswith("busy") and res.endswith("(a finish)"):
         # the branch's finish is live, or queued by another live session: in hand, exit 0 — a refusal would let a typed
         # /finish run in its tab beside it
-        print("queued: %s, in hand — window and Remote Control \"%s\" where it runs (dispatch --queue)" % (res, t.session))
+        print("queued: %s, in hand — window \"%s\" where it runs (dispatch --queue)" % (res, t.session))
         return 0
     if r.returncode or not res or res.startswith(("busy", "ran ", "clash")):
         return refuse(t, args, "the queue: %s" % (res or (r.stderr or r.stdout).strip()[-300:] or "exit %d" % r.returncode))
@@ -4618,7 +4618,7 @@ def enqueue(t, args, by, via):
         res, "pinned here: %s" % pin if pin else "claimed here" if d.get("qid") in (d.get("claimed") or []) else
         "any host with room"))
     here = d.get("qid") in (d.get("claimed") or [])
-    print("queued: %s (a finish of %s), %s — window and Remote Control \"%s\" once it starts%s" % (
+    print("queued: %s (a finish of %s), %s — window \"%s\" once it starts%s" % (
         d.get("qid"), t.tip[:7], "claimed here: its job starts it now" if here else
         "%s: its rights stand (dispatch %s --cancel, then a new /finish, to change them)" % (res, t.branch)
         if res.startswith("queued already") else
@@ -8483,7 +8483,7 @@ def start_here(t, args, prev, by, via):
         if not args.sent:   # a finish another host put: its caps are that host's store, reset at its put (enqueue)
             lander_after_start(t, args, prev)
     return report_verdict(t, kind, detail, bound, "state %s; log %s" % (os.path.join(t.state_dir, STATE), t.runlog),
-                          "started: %s — window and Remote Control \"%s\", session %s, account %s; state %s; log %s" % (
+                          "started: %s — window \"%s\", session %s, account %s; state %s; log %s" % (
                               finish_prompt(t.branch, by, args.merge, hold=hold, sent_from=args.sent_from,
                                             land_by=st["land_by"]), t.session, sid,
                               label or "unchanged", os.path.join(t.state_dir, STATE), t.runlog))
@@ -8499,8 +8499,8 @@ def report_verdict(t, kind, detail, bound, where, started_line):
     if kind in ("refused", "no-account"):
         print(not_started_text(str(detail)) + "; " + where, file=sys.stderr)
         return REFUSED_RC
-    line = ("not confirmed after %d s: dispatch has not said whether the run began, and it may still — window and "
-            "Remote Control \"%s\"; read %s" % (bound, t.session, t.runlog))
+    line = ("not confirmed after %d s: dispatch has not said whether the run began, and it may still — window "
+            "\"%s\"; read %s" % (bound, t.session, t.runlog))
     print(line)
     return UNCONFIRMED_RC
 

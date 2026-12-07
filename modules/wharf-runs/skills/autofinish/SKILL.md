@@ -51,8 +51,8 @@ Lead with the branch and the verdict exactly as printed (R17: typed in the wrong
 where the owner sees it — `/autofinish off`, then `/autofinish <branch>`). Then what happens next:
 
 - `start (C)` — it launches by itself: `now` at this turn's end; otherwise at the next sweep (every
-  10 min) or session end. The runner is a fresh `/finish` in the window `finish · <topic>`, also on
-  the phone; its report is the PR body.
+  10 min) or session end. The runner is a fresh `/finish` in the window `finish · <topic>`; its
+  report is the PR body.
 - `wait: idle N min` — the sweep starts it once the branch has been idle 40 minutes (`now` skips
   the wait; so does ending a reply with the line in section 3).
 - `skip: not pushed …` or `skip: no PR` — the turn's end pushes first (the checkpoint hook, which
