@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- one-sandbox S9: `tests/vendorbox_lint.py`, wired into `tests/check.sh` and allowlisted, fails any Seatbelt profile,
+  proxy, or vendor CLI turn composed outside `hooks/vendorbox.py` and `hooks/fence.py` (`renderrelay.py` keeps
+  `fence.profile`), checks callers keep routing through `vendorbox` (their code, never their comments), and keeps CLI
+  argv/stream parsing in the adapters. It reads an argv through a variable, `args=`, an import alias or a module's own
+  wrapper, and reports a code file it cannot decode or parse; its header names what it exempts by name and what it
+  does not read.
+  Updated `README.md`, `AGENTS.md` (explicit `wharf-runs/bin/` entries in `.claude/workflow.json`) and isolation docs
+  with each arm's S1 seatbelt verdict.
+
 - one-sandbox S7: one Codex table in `hooks/fence.py`. `CODEX_FEATURES` gives each feature a verdict per use (build,
   arm, vendor), `in_app_browser` judged once for all three, and `CODEX_USE` each use's wall, flags and closed folders;
   `codex_off`, `codex_flags(use)` and `codex_closed(use)` read a column (`codex_flags()` stays the arm's, `CODEX_NEVER`

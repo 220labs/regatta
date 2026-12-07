@@ -7,6 +7,9 @@ dependency by bare name.
 | --- | --- |
 | `hooks/common.py` | the shared library: host name, the GitHub client on the token git already holds, the worktree lock, the fixed closing lines and their readers, the money formatter, and discovery (below) |
 | `hooks/path_classes.py` | the class 1/2 judges and leak gates, their import and exec walk shared by the class check and small review lane |
+| `hooks/fence.py` | the macOS Seatbelt profile compiler (`profile`), the council arms' `CONNECT` and plain-http proxy (`Proxy`) and their scratch homes (`arm_home`); loaded by `vendorbox.py`, `wharf`'s `council`, `wharf-runs`' `harness`, its adapters, `builder-host` and `renderrelay.py` |
+| `hooks/vendorbox.py` | the one turn-box composer (`Spec`, `Box` with its `wrap`, `run`, `command` and `seatbelt`, `listing`, `turn_env`) used by `wharf`'s `council` and `wharf-runs`'s builders and adapters (enforced by `tests/vendorbox_lint.py`). The seatbelt is the council arms' wall (builds run under each vendor's own): agy's arm keeps the seatbelt because in S1 "`read_file` read a canary outside the workspace and the one beside the login (agy's stream: 17 and 24 bytes)"; Claude's arm keeps it because in S1 "`Read` and the sandboxed `Bash` read a canary no deny rule named; `WebFetch` connected to a loopback listener"; Codex's arm stays on the seatbelt by default (held off its own wall by S6's start probe, D3-A / p10) until a held `council fences --arms codex --wall vendor` verdict enables its wall |
+| `hooks/agy_hook.py` | the council's Antigravity arm's pre-tool hook, copied into the arm's box by `fence.arm_home` |
 | `bin/gate` | which provider and model each call site uses, read from one table (`show`, `set`, `check`) |
 | `bin/jev` | the client for TypeSafe's Jev, the gate's classifier |
 | `bin/cost` | a model cost as list and effective, `$1.33 ($0.02 effective)`; `cost lint <doc>` |

@@ -2683,6 +2683,68 @@ check "$(python3 -I "$M/tests/load_source.py" copies "$T/ls" | sed 's/: .*//' | 
   "modules/x/bin/drift:2 modules/x/bin/old.sh:2 modules/x/bin/sig:2 " \
   "  …and names a drifted body, a changed signature and a shell's call; not an equal copy, a comment or a suite"
 
+# One sandbox (S9): a seatbelt profile, proxy, or vendor CLI turn composed outside vendorbox.py and fence.py fails
+echo "vendorbox_lint: one turn-box composition in vendorbox.py and fence.py (one-sandbox S9)"
+vl_out=$(python3 -I "$M/tests/vendorbox_lint.py" "$ROOT" 2>&1); vl_rc=$?
+check "$vl_rc:$vl_out" "0:" \
+  "  no seatbelt profile, proxy or vendor CLI start is composed outside vendorbox.py and fence.py; callers route through vendorbox and adapters keep argv/stream code (else: <file>:<line>: <what>)"
+python3 - "$T/vl" "$T/vla" <<'PY'
+import os, sys
+
+vl, vla = sys.argv[1], sys.argv[2]
+for d in ("modules/regatta/hooks", "modules/wharf-runs/bin/harness_adapters", "modules/wharf-runs/node", "modules/wharf/bin", "modules/x/bin", "modules/x/tests"):
+    os.makedirs(os.path.join(vl, d), exist_ok=True)
+open(os.path.join(vl, "modules/regatta/hooks/fence.py"), "w").write('P = "(version 1) (deny default)"\nclass Proxy:\n    def do_CONNECT(self): pass\n')
+open(os.path.join(vl, "modules/regatta/hooks/vendorbox.py"), "w").write('fence.wrap()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/renderrelay.py"), "w").write('import vendorbox\nSANDBOX_EXEC = "/usr/bin/sandbox-exec"\np = f.profile("/tmp/w")\nsubprocess.run([SANDBOX_EXEC, "-p", p, "chrome"])\n')
+open(os.path.join(vl, "modules/wharf-runs/node/node-up.py"), "w").write('import tempfile\ndef codex_probe():\n    return tempfile.TemporaryDirectory(prefix="vendor-turn.")\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/agy.py"), "w").write('import subprocess, vendorbox\nvendorbox.Box(0).run()\ndef _argv(): return []\nEV = ("step_update", "result")\ndef sandbox_probe(): subprocess.run(["agy", "--input-format", "stream-json"])\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/codex.py"), "w").write('import subprocess, vendorbox\nb = vendorbox.Box(0); b.run(); b.seatbelt(); b.wrap()\ndef _argv(): return []\nEV = "turn.completed"\ndef _add_usage(): pass\ndef _wrap_run(box):\n    if box: return subprocess.run(["codex", "exec", "x"])\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/vendorlib.py"), "w").write('import vendorbox\nvendorbox.Box(0).run()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/agybuild.py"), "w").write('import vendorbox\nvendorbox.Box(0).run()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/orca.py"), "w").write('import vendorbox\nvendorbox.Box(0).command()\n')
+open(os.path.join(vl, "modules/wharf/bin/council"), "w").write('#!/usr/bin/env python3\nimport subprocess, vendorbox\nb = vendorbox.Box(0); b.seatbelt(); b.wrap(); vendorbox.listing()\ndef run_cli(argv): return subprocess.run(["codex", "exec", "x"])\n')
+open(os.path.join(vl, "modules/x/bin/ok.py"), "w").write('"""(version 1) (deny default)"""\nimport subprocess\n# sandbox-exec -f x\nsubprocess.run(["claude", "-p", "--tools", "", "hi"])\n')
+open(os.path.join(vl, "modules/x/tests/t.py"), "w").write('P = "(version 1) (deny default)"\n')
+open(os.path.join(vl, "modules/x/bin/sbpl.py"), "w").write('P = "(version 1)\\n(deny default)\\n"\n')
+open(os.path.join(vl, "modules/x/bin/wrap.py"), "w").write('fence.write_profile("/tmp/p", "")\n')
+open(os.path.join(vl, "modules/x/bin/prof.py"), "w").write('fence.profile("/tmp/w")\n')
+open(os.path.join(vl, "modules/x/bin/proxy.py"), "w").write('class Proxy:\n    def do_CONNECT(self): pass\n')
+open(os.path.join(vl, "modules/x/bin/turn_codex.py"), "w").write('import subprocess\nsubprocess.run(["codex", "exec", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/turn_agy.py"), "w").write('import subprocess\nsubprocess.run(["agy", "--input-format", "stream-json"])\n')
+open(os.path.join(vl, "modules/x/bin/turn_claude.py"), "w").write('import subprocess\nsubprocess.run(["claude", "-p", "--tools", "Bash", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/scratch.py"), "w").write('import tempfile\ntempfile.mkdtemp(prefix="vendor-turn.")\n')
+open(os.path.join(vl, "modules/x/bin/var.py"), "w").write('import subprocess\ndef go():\n    argv = ["codex", "exec"] + ["hi"]\n    subprocess.Popen(argv)\n')
+open(os.path.join(vl, "modules/x/bin/alias.py"), "w").write('import subprocess as sp\nfrom subprocess import run\nsp.run(["claude", "--print", "--tools", "Bash", "hi"])\nrun(args=["codex", "review"])\n')
+open(os.path.join(vl, "modules/x/bin/door.py"), "w").write('import socketserver\nclass Door(socketserver.StreamRequestHandler):\n    def handle(self):\n        if self.rfile.readline().split()[0] == b"CONNECT":\n            pass\n')
+open(os.path.join(vl, "modules/x/bin/sbx.py"), "w").write('SBX = "/usr/bin/sandbox-exec"\n')
+open(os.path.join(vl, "modules/x/bin/toolless.py"), "w").write('import subprocess\nsubprocess.run(["claude", "-p", "--tools", "", "x"])\nsubprocess.run(["claude", "-p", "--tools", "Bash", "--append-system-prompt", "", "x"])\n')
+open(os.path.join(vl, "modules/x/bin/esc.py"), "w").write('import re\nR = re.compile("\\d+")  # claude\n')
+open(os.path.join(vl, "modules/x/bin/bad.py"), "wb").write(b'import subprocess  # \xff\n')
+open(os.path.join(vl, "modules/x/bin/helper.py"), "w").write('import subprocess\ndef run(cmd, **kw):\n    return subprocess.run(cmd, **kw)\nrun(["codex", "exec", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/tools2.py"), "w").write('import subprocess\nNONE = ""\nsubprocess.run(["claude", "-p", "--tools", "", "--tools", "Bash", "x"])\nsubprocess.run(["claude", "-p", "--tools", NONE, "--allowedTools", NONE, "x"])\n')
+open(os.path.join(vl, "modules/x/bin/broker.py"), "w").write('# see vendorbox\nimport renderrelay as rr\nrr.Broker(1)\n')
+open(os.path.join(vl, "modules/x/bin/sh_turn.sh"), "w").write('#!/bin/sh\n# sandbox-exec -f p x\nsandbox-exec -f p x\ncodex exec hi\ncodex -m o3 exec hi\nclaude -p --tools "" x\n')
+
+for d in ("modules/regatta/hooks", "modules/wharf-runs/bin/harness_adapters", "modules/wharf/bin"):
+    os.makedirs(os.path.join(vla, d), exist_ok=True)
+open(os.path.join(vla, "modules/regatta/hooks/fence.py"), "w").write("")
+open(os.path.join(vla, "modules/regatta/hooks/vendorbox.py"), "w").write('FLAGS = ["--input-format"]\n')
+open(os.path.join(vla, "modules/wharf-runs/bin/harness_adapters/codex.py"), "w").write("import vendorbox\n")
+open(os.path.join(vla, "modules/wharf-runs/bin/harness_adapters/agy.py"), "w").write("import vendorbox\n")
+open(os.path.join(vla, "modules/wharf-runs/bin/vendorlib.py"), "w").write("import subprocess as sp, vendorbox\nB = vendorbox.Box\ndef turn(argv): return sp.run(argv)\n")
+open(os.path.join(vla, "modules/wharf/bin/council"), "w").write("#!/usr/bin/env python3\nimport vendorbox\n# vendorbox.Box seatbelt wrap listing\n")
+PY
+vl_syn=$(python3 -I "$M/tests/vendorbox_lint.py" "$T/vl" 2>&1); vl_syn_rc=$?
+check "$vl_syn_rc:$(printf '%s\n' "$vl_syn" | sed 's/: .*//' | tr '\n' ' ')" \
+  "1:modules/wharf-runs/bin/harness_adapters/agy.py:5 modules/wharf-runs/bin/harness_adapters/codex.py:7 modules/wharf/bin/council:4 modules/x/bin/alias.py:3 modules/x/bin/alias.py:4 modules/x/bin/bad.py:1 modules/x/bin/broker.py:3 modules/x/bin/door.py:4 modules/x/bin/helper.py:4 modules/x/bin/prof.py:1 modules/x/bin/proxy.py:1 modules/x/bin/proxy.py:2 modules/x/bin/sbpl.py:1 modules/x/bin/sbx.py:1 modules/x/bin/scratch.py:2 modules/x/bin/sh_turn.sh:3 modules/x/bin/sh_turn.sh:4 modules/x/bin/sh_turn.sh:5 modules/x/bin/toolless.py:3 modules/x/bin/tools2.py:3 modules/x/bin/turn_agy.py:2 modules/x/bin/turn_claude.py:2 modules/x/bin/turn_codex.py:2 modules/x/bin/var.py:4 modules/x/bin/wrap.py:1 " \
+  "  …and flags seatbelt profiles, fence/proxy calls (a socketserver CONNECT too), temp scratch, vendor turns through a variable argv, an import alias or a module's own wrapper, a second --tools, a sandbox-exec name, shell starts, a Broker beside a comment and an undecodable file; not renderrelay, docstrings, comments, toolless probes (a Name's \"\" too), an escape warning or tests; the dropped exemptions (run_cli, _wrap_run, sandbox_probe) fail"
+vla_syn=$(python3 -I "$M/tests/vendorbox_lint.py" "$T/vla" 2>&1); vla_syn_rc=$?
+check "$vla_syn_rc:$(printf '%s\n' "$vla_syn" | sed 's/: .*//' | tr '\n' ' ')" \
+  "1:modules/regatta/hooks/vendorbox.py:1 modules/wharf-runs/bin/harness_adapters/agy.py:1 modules/wharf-runs/bin/harness_adapters/agy.py:1 modules/wharf-runs/bin/harness_adapters/codex.py:1 modules/wharf-runs/bin/harness_adapters/codex.py:1 modules/wharf-runs/bin/vendorlib.py:1 modules/wharf/bin/council:1 " \
+  "  …and fails when adapter CLI flags leak into vendorbox, adapters drop argv/stream code, or a caller names vendorbox only in comments or never calls Box"
+rm -rf "$T/vl" "$T/vla"
+
 echo "in_place_ignored: a .gitignore with a negation rule is judged against main's tree (evolve-in-place-followups)"
 # 220labs' home ignores dreams/ and evolve/ beside `!.env.example`; every such repo had read as writing main in place.
 cat > "$T/ipi.py" <<'PY'
