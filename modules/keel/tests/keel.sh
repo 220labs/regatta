@@ -4907,6 +4907,9 @@ has "$T/kpr.out" "did not answer" "  naming it"
 lacks "$T/kpr.out" "under three" "  …and the second table's arms count"
 check "$(pd p4d.md "$PA" "$RH" "$RS" "$R1" "$R2" "$R3" '| codex, examine #1 (—) | x | — | — | timeout: cut |' '| codex, examine (—) | x | — | — | ok |' "" "**Completion:** **complete** — the second examine answered.")" "rc=0" \
   "principal: an earlier examine round's timeout beside a later answer is no arm that did not answer (council's completion); the bold label reads"
+check "$(pd p4d2.md "$PA" "$RH" "$RS" "$R1" '| codex, before redo #1 (—) | x | — | — | failed: F5 |' "$R2" "$R3" '| opus, examine before re-run #2 (acct-a) | x | — | — | timeout: cut |' '| antigravity (—) | x | — | — | ok |' "" "Completion: **complete**")" "rc=0" \
+  "principal: an arm's try before its redo, or an examiner's before its re-run, is no arm that did not answer (council-hardstop)"
+lacks "$T/kpr.out" "holds 4 arms" "  …nor counted as an arm"
 check "$(pd p4e.md "$PA" "$RH" "$RS" "$R1" "$R2" '| Opus 5.5, this session (the parent) | Opus `high` | — | x | complete |' "" "Completion: **complete**")" "rc=0" \
   "principal: the parent's row is not an arm"
 has "$T/kpr.out" "holds 2 arms, under three" "  …two arms counted"

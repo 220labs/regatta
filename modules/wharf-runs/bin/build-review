@@ -314,7 +314,8 @@ lander's own round cap, counted as `park` trailers on the round ref since its la
 continue (never D11-B's own `continue … by=rule`, which answers nobody: S8) (so every
 host reads one count; a clean end gives the next step its own) — it appends a `## Build fix round <date>` section to the
 branch's newest brief (the last round's confirmed findings verbatim, fenced), commits it alone (the branch's last
-commit, as dispatch --next's brief-last rule wants), writes the `park` trailer, and runs `dispatch <branch> --next --repo
+commit, as dispatch --next's brief-last rule wants; a spawn's brief with its `.review` re-judged beside it, below), writes
+the `park` trailer, and runs `dispatch <branch> --next --repo
 <main checkout>` from the worktree, so dispatch hands this run off and it ends a minute after its turn; it prints the line
 dispatch gave it. Not `## Fix round`: that heading is a stopped landing's (handover.fix_round), which hands its landing
 over whatever the landing switch says, and a build's cap asked no landing; under a brief that is such a fix round the
@@ -325,7 +326,14 @@ D-item under the findings in the brief (A one more fix round, B split and redo, 
 (ask poll's banner and board card; never numbered blind: a brief keel cannot read gets the findings and a WAITING
 line, no item) and relays it with helm's `bin/ask relay`, printing the line the relay gives (RELAYED
 or the WAITING line, both ends dispatch-rc ends a run on), else a WAITING line of its own naming the item. The record
-keeps `parked` {road, line, at}, and a second `park` of the loop prints the same line and writes nothing. Exit 0 with
+keeps `parked` {road, line, at}, and a second `park` of the loop prints the same line and writes nothing. A spawn's
+brief (council-hardstop-fix, 2026-12-06: the road picked is re-review, not a separate file): one whose `.review` names a
+confidential origin vouches for its seed text only, and the spawn gate judges a scope queue's claim on the tip's newest
+brief, so a section appended to it left the branch refused for good. `park_vouch` re-judges the new text through
+pickup's `review_brief`, the seed's own judge, and rewrites the `.review` in the same commit; where that cannot pass (a
+leak, a scan hit, a host without the scope's words) no round is dispatched and the park asks, saying why without the
+scope. A separate file was the other road: every reader of the section (dispatch's fix-round prompt, `parked`, the
+round count) reads the brief, so it would have moved the findings out of the run's sight. Exit 0 with
 the line to end on last, 2 refused (another session's loop, one not ended cap, uncommitted work), nothing written, or a
 commit that failed (a fix round's section, once committed, stands with its trailer; the item's commit failing writes
 the findings alone and a WAITING line, as for a brief keel cannot read).
@@ -6334,13 +6342,72 @@ def park_tool(env_key, *fallback):
     return next((str(f) for f in fallback if f and Path(f).is_file()), None)
 
 
-def park_commit(wt, rel, subject, trailers_):
-    """Commit `rel` alone; None or git's last line."""
-    c = subprocess.run(["git", "-C", str(wt), "add", "--", rel], capture_output=True, text=True)
+def park_commit(wt, rel, subject, trailers_, also=()):
+    """Commit `rel` alone (and ALSO's paths: the brief's re-judged `.review`, park_vouch); None or git's last line."""
+    rels = [rel] + [r for r in also if r]
+    c = subprocess.run(["git", "-C", str(wt), "add", "--", *rels], capture_output=True, text=True)
     if c.returncode == 0:
         c = subprocess.run(["git", "-C", str(wt), "commit", "-q", "--only", "-m",
-                            subject + "\n\n" + "\n".join(trailers_), "--", rel], capture_output=True, text=True)
+                            subject + "\n\n" + "\n".join(trailers_), "--", *rels], capture_output=True, text=True)
     return None if c.returncode == 0 else last_line(c.stderr or c.stdout)
+
+
+def park_vouch(wt, p, branch):
+    """((review's rel, its old text), None) once the brief P's `.review` vouches again for the text the park just wrote
+    into it, (None, None) where nothing needs it, (None, why) where it could not be done (council-hardstop-fix,
+    2026-12-06). A spawn's brief carries a `.review` whose `sha256` is its seed text's, and the spawn gate judges a
+    caller inside a confidential scope (a scope queue's claim) on the tip's newest brief: the park's appended section
+    made that text one no review read, and the branch was refused for good ("not the text … reviewed"), its fix round
+    never ran. The smallest road: the new text re-judged through the same judge as the seed's, pickup's
+    `review_brief` (aurora's scope-pass scan with the scope's words, then the gate's scope.brief judge), and the
+    `.review` rewritten beside it in the park's own commit. The seed commit keeps its own review and text, so the open
+    road's verdict is unchanged. Only a review whose `origin` is a confidential marker this host's registry resolves;
+    a judge's leak, a scan hit or a host without the scope's words is a why, never an override. A why never names the
+    scope or quotes the refusal (pickup's words name it, and the why reaches the brief, an open repo's text)."""
+    rv = p.with_suffix(".review")
+    try:
+        rec = json.loads(rv.read_text(encoding="utf-8")) if rv.is_file() else None
+    except (OSError, ValueError):
+        rec = None
+    origin = rec.get("origin") if isinstance(rec, dict) else None
+    if not (isinstance(origin, str) and origin.startswith("confidential:")):
+        return None, None   # no spawn's review here (or one that does not read, which the gate refuses as before)
+    common = core()
+    scope = common.scope_of_marker(origin) if common is not None else None
+    if not scope:
+        return None, ("its brief's `.review` vouches for a confidential origin this host's registry does not name, so "
+                      "the fix round's text could not be judged here, and the spawn gate would refuse its run")
+    pk = park_tool("BUILD_REVIEW_PICKUP", HERE / "pickup")
+    try:
+        m = _load_source("build_review_pickup", str(pk))
+        body = m.review_brief(scope, p.read_text(encoding="utf-8"), m.outbound_tail(branch, "build-review park"))
+        old = rv.read_text(encoding="utf-8")
+        # whole or not at all: a write cut short (a full disk) would leave a `.review` that does not read, which a
+        # later checkpoint commits and the gate refuses for good (the fix round's review)
+        tmp = rv.with_name(rv.name + ".park-tmp")
+        try:
+            tmp.write_text(body, encoding="utf-8")
+            os.replace(tmp, rv)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    except (Exception, SystemExit) as e:   # noqa: BLE001  # cq: broad-except pickup's Stop or no pickup: no review either way
+        return None, ("the fix round's text was not judged clean out of its confidential origin (%s), so the spawn gate "
+                      "would refuse its run" % type(e).__name__)
+    top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
+    return (rv.relative_to(top).as_posix(), old), None
+
+
+def park_unvouch(wt, vouched):
+    """park_vouch's `.review` back to its old text where the commit it was for failed; unstaged."""
+    if not vouched:
+        return
+    top = Path(git(wt, "rev-parse", "--show-toplevel") or wt)
+    subprocess.run(["git", "-C", str(wt), "reset", "-q", "--", vouched[0]], capture_output=True, timeout=60)
+    try:
+        (top / vouched[0]).write_text(vouched[1], encoding="utf-8")
+    except OSError:
+        pass
 
 
 def park_restore(wt, p, rel, text, existed):
@@ -6542,12 +6609,22 @@ def park(wt, d, branch, repo, session, dry=False):
         return 0
     stood = "Stood-By: build-review park, %s session %s" % (os.environ.get("REGATTA_BUILD_AGENT") or "claude",
                                                              session or "?")
+    vouch_tried, vouched = False, None
     if not why_ask:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text.rstrip("\n") + "\n\n" + park_section(d, last, n, None, session, park_mark(text)),
                      encoding="utf-8")
-        err = park_commit(wt, rel, "Docs: build fix round %d — %s's review stopped at its cap" % (n + 1, topic), [stood])
+        # a spawn's brief: its `.review` vouches for the new text too, or no round is dispatched that the gate would
+        # refuse for good (park_vouch); the ask road below then writes the section and the item, unvouched
+        vouched, vwhy = park_vouch(wt, p, branch)
+        if vwhy:
+            park_restore(wt, p, rel, text, existed)
+            why_ask, vouch_tried = vwhy, True
+    if not why_ask:
+        err = park_commit(wt, rel, "Docs: build fix round %d — %s's review stopped at its cap" % (n + 1, topic), [stood],
+                          also=[vouched[0] if vouched else None])
         if err:
+            park_unvouch(wt, vouched)
             park_restore(wt, p, rel, text, existed)
             print("build-review: not parked: the fix round's brief was not committed (%s)" % err, file=sys.stderr)
             return 2
@@ -6610,9 +6687,14 @@ def park(wt, d, branch, repo, session, dry=False):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text.rstrip("\n") + "\n\n" + section + dlist + park_item(k, topic, (last or {}).get("left"), why_ask),
                  encoding="utf-8")
+    # the item's text vouched for too where it can be (park_vouch), never twice where it just failed; a why here leaves
+    # the item as written. The owner's answer is a later commit to this brief, which no review read: the run it starts
+    # from inside the scope is refused until something re-vouches where answers land (not built)
+    vouched = park_vouch(wt, p, branch)[0] if not vouch_tried else None
     err = park_commit(wt, rel, "Docs: Cap park D%d — %s's review stopped at its cap" % (k, topic),
-                      ["Ask: %s#D%d" % (rel, k), stood])
+                      ["Ask: %s#D%d" % (rel, k), stood], also=[vouched[0] if vouched else None])
     if err:
+        park_unvouch(wt, vouched)
         # the findings without the item: on the fix-round road the committed section says a round runs, so its note
         # must still be written (the third run's verifier); a commit that fails again refuses, the section standing
         park_restore(wt, p, rel, text, existed)

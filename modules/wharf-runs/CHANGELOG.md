@@ -45,6 +45,12 @@
   (ships-default S2 on a yard node's builder). The gate's fail-closed rule is unchanged: a block that holds for another
   reason (a torn registry, a repo's own refused verdict) is still the pre-flight's. A builder's sweep no longer turns a
   held-pinned vendor entry to the Claude road its `only` line refuses. `dispatch-rc`'s `builder_agy_refusal` reads it.
+- `build-review park` no longer strands a spawn's branch (council-hardstop-fix, 2026-12-06): a brief whose `.review`
+  names a confidential origin has the text the park writes into it (the fix round's section, the cap's D-item)
+  re-judged through pickup's `review_brief`, the seed's own scan and judge, and its `.review` rewritten in the same
+  commit, so the spawn gate's claim from inside the scope reads a brief its review vouches for. Where the judge will
+  not pass it, or the host's registry does not name the origin, no round is dispatched and the park asks, saying why
+  without the scope; before, the fix round ran into "not the text … reviewed" and the branch was refused for good.
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),
@@ -124,6 +130,13 @@
   both vendor arms. An answered cap question resumes on the Claude road, which alone acts on a Cap park answer.
   Sweep recovery also takes a cap's recorded fix round without spending failure budget; clean ends still require
   completion proof, including clean retries carrying an older cap receipt.
+- harness's Codex research mode ends its codex (as the arm's user where it has one) when its waiter gets TERM, INT
+  or HUP, and fails saying it was stopped, never leaving codex to its deadline (council-hardstop); a stop in the
+  slot wait or the box's setup ends through the box's close, and a stopped turn's record still names its files for
+  council's F7 scan. A codex that ended by itself before the stop keeps its answer: an exited leader not yet
+  reaped (`ps` Z; macOS's killpg answers EPERM there) is never signalled, and either road waits up to the kill
+  grace for the wrapper's end and takes back only the stop's own `ending`; a turn that completed and exited 0 with
+  its reply before a delivered signal reads as ended by itself too (council-hardstop-fix2).
 - A yard node installs its own lookout (node-ask-poll, 2026-12-05): node-up's `up` schedules helm's ask poll, which runs
   keel's 15-minute lookout pass, and arms the lookout where it is not armed, which also writes and loads its watch. A node
   rebuilt from its definition had neither until both were run by hand. An armed node is never armed again, since a new arm

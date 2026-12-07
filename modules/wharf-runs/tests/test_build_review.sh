@@ -3967,6 +3967,87 @@ check "$(grep -c 'No fix round was dispatched after all' "$W8/docs/handoff/2026-
   "  a refused round under a brief keel cannot read: the note still corrects the section, committed"
 has "$(cat "$T/wt-capdeny/docs/handoff/2026-11-20-capdeny.md")" "fixes the findings above only on answer A" \
   "  and says the section's order holds only on answer A (the third run's verifier)"
+# a spawn's brief (council-hardstop-fix): its `.review` vouches for the seed text alone, and the spawn gate judges a
+# scope queue's claim on the tip's newest brief, so the park re-judges its new text through pickup's review_brief (a
+# stand-in here) and rewrites the `.review` in the same commit; a judge that will not pass sends the park to its ask
+PV="$T/park-vouch"; mkdir -p "$PV"
+printf '{"scopes": {"qz-sealed": {"confidential": true, "repos": ["qz-node"]}}, "repos": {}}\n' > "$PV/repos.json"
+cat > "$PV/pickup" <<'PY'
+import hashlib, json, os
+
+
+class Stop(Exception):
+    pass
+
+
+def outbound_tail(name, by):
+    return "\nBranch: %s\nSeeded-By: %s\n" % (name, by)
+
+
+def review_brief(scope, text, extra, override=False):
+    with open(os.environ["PV_CALLS"], "a") as f:
+        f.write("%s|%s\n" % (scope, extra.strip().replace("\n", "|")))
+    if os.environ.get("PV_LEAK"):
+        raise Stop("the brief judged a leak out of %s" % scope)
+    mark = "confidential:" + hashlib.sha256(scope.encode()).hexdigest()[:8]
+    return json.dumps({"review": "confidential-reach S5", "origin": mark,
+                       "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "scan": "clean",
+                       "judge": "clean", "reason": "a stand-in", "judged_sha256": "0" * 64}, indent=1) + "\n"
+PY
+spawnrepo() {   # NAME: pkrepo's worktree, its brief with a seed `.review` of confidential scope qz-sealed
+  pkrepo "$1"; local b="$T/wt-$1/docs/handoff/2026-11-20-$1"
+  python3 - "$b.md" > "$b.review" <<'PY'
+import hashlib, json, sys
+print(json.dumps({"review": "confidential-reach S5", "origin": "confidential:" + hashlib.sha256(b"qz-sealed").hexdigest()[:8],
+                  "sha256": hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), "scan": "clean", "judge": "clean",
+                  "reason": "seed", "judged_sha256": "0" * 64}, indent=1))
+PY
+  git -C "$T/wt-$1" add docs; git -C "$T/wt-$1" commit -q -m "its review"; }
+gate() {   # WORKTREE NAME: the core's verdict on the tip's newest brief, as the inside road reads it
+  CLAUDE_REPOS_JSON="$PV/repos.json" python3 - "$B/../../regatta/hooks" "$1" "docs/handoff/2026-11-20-$2.review" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import common
+reg, _ = common.read_registry()
+sha = common._git_out(sys.argv[2], "rev-parse", "HEAD")
+ok, why = common._review_verdict(sys.argv[2], sha, [sys.argv[3]], None, reg)[:2]
+print("ok" if ok else why)
+PY
+}
+spawnrepo capspawn; WS="$T/wt-capspawn"; RS="$WS/docs/handoff/2026-11-20-capspawn.review"
+capped "$WS" pk20; n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' ')
+out=$(CLAUDE_REPOS_JSON="$PV/repos.json" BUILD_REVIEW_PICKUP="$PV/pickup" PV_CALLS="$PV/calls" CLAUDE_CODE_SESSION_ID=pk20 br park "$WS")
+check "$?" "0" "a spawn's capped loop: exit 0"
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 ))" "1" "  its fix round dispatched"
+check "$(cat "$PV/calls")" "qz-sealed|Branch: claude/laptop/2026-11-20-capspawn|Seeded-By: build-review park" \
+  "  the new text judged out of the scope its .review's origin names, with what leaves beside it"
+check "$(gate "$WS" capspawn)" "ok" "  the tip's newest brief is the text its .review vouches for (the spawn gate's inside road)"
+check "$(git -C "$WS" show --name-only --format= HEAD | sort | tr '\n' ' ')" \
+  "docs/handoff/2026-11-20-capspawn.md docs/handoff/2026-11-20-capspawn.review " "  the brief and its .review in the park's one commit"
+git -C "$WS" checkout -q HEAD~1 -- docs/handoff/2026-11-20-capspawn.review
+git -C "$WS" commit -q -m "the seed's review back" -- docs/handoff/2026-11-20-capspawn.review
+check "$(gate "$WS" capspawn | grep -c 'is not the text')" "1" "  (without the re-judge, the gate's refusal for good)"
+git -C "$WS" reset -q --hard HEAD~1
+spawnrepo capleak; WL="$T/wt-capleak"; RL="$WL/docs/handoff/2026-11-20-capleak.review"; rl0=$(cat "$RL")
+capped "$WL" pk21; n0=$(wc -l < "$PK/dispatch.calls" | tr -d ' '); a0=$(wc -l < "$PK/ask.calls" | tr -d ' ')
+out=$(PV_LEAK=1 CLAUDE_REPOS_JSON="$PV/repos.json" BUILD_REVIEW_PICKUP="$PV/pickup" PV_CALLS="$PV/calls" CLAUDE_CODE_SESSION_ID=pk21 br park "$WL")
+check "$?" "0" "a spawn whose new text the judge will not pass: exit 0"
+check "$(( $(wc -l < "$PK/dispatch.calls" | tr -d ' ') - n0 )) $(( $(wc -l < "$PK/ask.calls" | tr -d ' ') - a0 ))" "0 1" \
+  "  no fix round the gate would refuse: the park asks instead"
+has "$(cat "$WL/docs/handoff/2026-11-20-capleak.md")" "was not judged clean out of its confidential origin (Stop)" "  the item saying why"
+check "$(grep -c 'qz-sealed' "$WL/docs/handoff/2026-11-20-capleak.md") $(git -C "$WL" log -1 --format=%B "refs/build-review/claude/laptop/2026-11-20-capleak" | grep -c '^Build-review: park')" "0 0" \
+  "  never naming the scope; no round counted"
+check "$(cat "$RL")" "$rl0" "  the seed's .review untouched"
+check "$(grep -c '^qz-sealed|' "$PV/calls")" "2" "  judged once only on the ask road's text: never again after a refusal"
+out=$(CLAUDE_REPOS_JSON="$PV/no-repos.json" BUILD_REVIEW_PICKUP="$PV/pickup" PV_CALLS="$PV/calls" python3 - "$B" "$WS" <<'PY'
+import importlib.machinery, importlib.util, sys
+from pathlib import Path
+ld = importlib.machinery.SourceFileLoader("br", sys.argv[1] + "/build-review")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("br", ld)); ld.exec_module(m)
+print(m.park_vouch(Path(sys.argv[2]), Path(sys.argv[2]) / "docs/handoff/2026-11-20-capspawn.md", "b")[1])
+PY
+)
+has "$out" "a confidential origin this host's registry does not name" "a host whose registry lacks the origin's scope: a why, never a guess"
 # the D-item's commit fails after the fix round's: the note is still written, alone, and the run ends on a WAITING line
 pkrepo capnocommit; W9="$T/wt-capnocommit"; HK="$(git -C "$T/repo" rev-parse --absolute-git-dir)/hooks"; mkdir -p "$HK"
 printf '#!/bin/sh\ngrep -q "Cap park" "$1" && exit 1\nexit 0\n' > "$HK/commit-msg"; chmod +x "$HK/commit-msg"

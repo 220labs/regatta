@@ -66,7 +66,7 @@ file per harness).
           finite, ahead and within --timeout, so the waits below come out of the caller's bound; one Codex run
           per council verb. Unattended (the core's common.unattended_caller(): REGATTA_UNATTENDED, CLAUDE_UNATTENDED or
           AUTOFINISH_CALLER_UNATTENDED) only bounded: --timeout of at most 1800 s, --council RUN:VERB, at most two
-          Codex runs per council run (its arms and one examine) and twelve on this Mac in any 24 h (the adapter's
+          Codex runs per council run and phase kind (its arms, its examine: the first try and one redo) and twelve on this Mac in any 24 h (the adapter's
           research_counts, read by mtime before any lock), the counts and the cap read from their defaults
           (HARNESS_RUNS_DIR and HARNESS_DISPATCH only beside a stand-in HARNESS_CODEX), and a free slot under
           dispatch's cap (`dispatch --cap` against dispatch-queue's busy(), runs and reservations, counted under
@@ -1079,7 +1079,13 @@ def research_room(ctx, hold=True, req=None, own_only=False):
                 req["waited"] = waited
             return "%s (waited %.1f s)" % (why, waited)
         polls += 1
-        time.sleep(min(slot_poll(), max(0.05, dl - now)))
+        end = time.time() + min(slot_poll(), max(0.05, dl - now))
+        while time.time() < end:
+            if (getattr(ctx, "stop", None) or {}).get("sig"):
+                # a stop (council's, forwarded) ends the wait at once: the adapter fails the turn before codex starts
+                # and closes its box, where sleeping on met council's SIGKILL first (council-hardstop-fix's review)
+                return "stopped by signal %d while waiting for a slot" % ctx.stop["sig"]
+            time.sleep(min(0.25, max(0.01, end - time.time())))
 
 
 def release_slot():

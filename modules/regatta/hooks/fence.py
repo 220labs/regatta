@@ -3733,6 +3733,75 @@ def leave_text(text):
     return out
 
 
+def leave_lines(text):
+    """[(kind, line number)] for each line of TEXT holding a credential shape, as leave_text names the kind: where a
+    paper or a brief holds one, so the owner can find a fake fixture without the value ever being printed (the owner,
+    2026-12-05, council-hardstop: a whole paper dropped for a test's stand-in key, its place unsaid)."""
+    out = []
+    for n, line in enumerate((text or "").split("\n"), 1):
+        for kind in leave_text(line):
+            out.append((kind, n))
+    return out
+
+
+def leave_where(text, name):
+    """leave_text's kinds with their lines, for a message: "a private key (NAME line 12)"; [] when TEXT holds none.
+    A shape split over lines (none of CREDENTIAL's are) would name its kind with no line."""
+    at = {}
+    for kind, n in leave_lines(text):
+        at.setdefault(kind, []).append(n)
+    out = []
+    for kind in leave_text(text):
+        lines = at.get(kind) or []
+        out.append("%s (%s%s)" % (kind, name, " line %s" % ", ".join(map(str, lines[:5])) if lines else ""))
+    return out
+
+
+def signin_why(cli, cfg=None, token_env=None, until=None):
+    """Why CLI's arm ("claude", "codex", "agy") has no sign-in to start with here, or None: the same read its start makes
+    (arm_home's), made before any box, so a preflight names a missing keychain item rather than the arm's start
+    (council-hardstop: `principal run --check` said ready while agy's item was gone). Only whether a value is there
+    and its length are used: nothing read is returned, printed or kept. UNTIL: the run's end, by which a Claude access
+    token must still hold (CLAUDE_EXPIRY_MARGIN past it, as the start judges it); without it, now."""
+    try:
+        if cli == "agy":
+            kind, secret = agy_signin()
+            n = len(secret or b"")
+            if not n:
+                return "agy's sign-in (%s) is empty" % kind
+            return None
+        if cli == "codex":
+            src = os.path.join(os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"), "auth.json")
+            try:
+                with open(src, "rb") as x:
+                    data = x.read(AGY_SIGNIN_MAX + 1)
+            except OSError as e:
+                return "Codex's %s does not read (%s): no sign-in" % (src, e.strerror or e)
+            if not secret_strings(data):
+                return "Codex's %s holds no login (no key named token, secret, key or password)" % src
+            return None
+        if cli == "claude":
+            src, svc, _meta = claude_source(cfg)
+            if token_env or _common().token_login_env({"CLAUDE_CONFIG_DIR": src}):
+                return None
+            data, where, _others, _every = _claude_login(src, svc)
+            oauth = json.loads(data).get("claudeAiOauth") or {}
+            if not oauth.get("accessToken"):
+                return "the Claude login in %s holds no access token" % where
+            exp = _expiry(oauth)
+            if exp == 0:   # _expiry's word for an expiresAt it cannot read: never a time of 1970 (the build review)
+                return "the Claude login in %s names an expiry no clock reads: a session on that login refreshes it" % where
+            if exp is not None and exp / 1000.0 < (until + CLAUDE_EXPIRY_MARGIN if until else time.time()):
+                return ("the Claude login's access token in %s expires at %s, before the run can end: a session on that "
+                        "login refreshes it" % (where, time.strftime("%H:%M", time.localtime(exp / 1000.0))))
+            return None
+    except FenceError as e:
+        return str(e)
+    except (OSError, ValueError, AttributeError) as e:
+        return "the %s sign-in does not read (%s)" % (cli, type(e).__name__)
+    return "no sign-in reader for %r" % cli
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["holders"]:
     # user_holders' scan, run as the arm's user from its source on stdin: the names, as JSON, never a value
     print(json.dumps(env_holders()))

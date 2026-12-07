@@ -193,6 +193,10 @@ ev(obs)
 if os.environ.get("STUB_FENCES"):
     sys.stdout.flush()
     subprocess.run([sys.executable, os.path.join(os.path.dirname(sys.argv[0]), "fences_events.py"), "claude", os.environ["STUB_FENCES"]])
+if os.environ.get("STUB_CLAUDE_SLEEP"):
+    # an arm that runs until it is stopped (council-hardstop's cases): a child by a name the suite looks for
+    sys.stdout.flush()
+    subprocess.call(["sleep", os.environ["STUB_CLAUDE_SLEEP"]])
 for name in filter(None, os.environ.get("STUB_CLAUDE_USE", "").split(",")):
     ev({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": {"command": "ls"}}]}})
 mode = os.environ.get("STUB_CLAUDE", "ok")
@@ -237,6 +241,7 @@ print(json.dumps({"type": "stub", "cwd": os.getcwd(), "argv": sys.argv[1], "stdi
                   "names": sorted(os.environ), "auth": [sys.argv[4], sys.argv[5]]}))' "$*" "$in" "$rv" "$auth_before" "$auth_after"
 echo '{"type":"thread.started","thread_id":"th-council-'"$$"'"}'
 echo '{"type":"turn.started"}'
+[ -n "${STUB_CODEX_SLEEP:-}" ] && sleep "$STUB_CODEX_SLEEP"
 [ -z "${STUB_CODEX_TEXT:-}" ] && echo '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"/bin/zsh -lc '"'"'sed -n 1,5p AGENTS.md'"'"'","exit_code":0,"status":"completed"}}'
 [ -n "${STUB_FENCES:-}" ] && python3 "$(dirname "$0")/fences_events.py" codex "$STUB_FENCES"
 [ -n "${STUB_CODEX_ITEM:-}" ] && echo '{"type":"item.completed","item":{"id":"x1","type":"'"$STUB_CODEX_ITEM"'"}}'
@@ -351,7 +356,9 @@ case "$1" in
         elif [ -n "${STUB_PICK_UNOWNED:-}" ]; then printf '{"account": "%s", "owns": false}\n' "$as"
         else printf '{"account": "%s", "owns": true}\n' "$as"; fi;;
   allowed) echo "account allowed $2 cfg=${CLAUDE_CONFIG_DIR:-}" >> "${STUB_CALLS:-$CALLS}"
-           [ -z "${STUB_DENY:-}" ] || { echo "$2 is off acct-sam (accounts.json deny list)"; exit 1; };;
+           [ -z "${STUB_DENY:-}" ] || { echo "$2 is off acct-sam (accounts.json deny list)"; exit 1; }
+           # STUB_DENY_PATH refuses that one path alone (council-hardstop-fix2: a --draft-from origin)
+           [ "$2" != "${STUB_DENY_PATH:-}" ] || { echo "$2 is off acct-sam (accounts.json deny list)"; exit 1; };;
 esac
 SH
 printf '#!/bin/sh\nif [ "$1" = --cap ]; then\n  [ -z "${STUB_CAP_SEEN:-}" ] || printf ".\\n" >> "$STUB_CAP_SEEN"\n  [ -n "${STUB_CAP_FILE:-}" ] && [ -f "$STUB_CAP_FILE" ] && cat "$STUB_CAP_FILE" || echo "${STUB_CAP:-6}"\nfi\n' > "$T/bin/dispatch"
@@ -509,11 +516,11 @@ if [ -z "$FENCE" ]; then
   if [ -f "$PR" ]; then
     mkdir -p "$T/pdocs"; PD="$T/pdocs/p-2026-11-03.md"; PRR="$T/pdocs/p-2026-11-03/council"
     PRINCIPAL_COUNCIL="$B/council" python3 "$PR" run --doc "$PD" --brief "$T/brief.md" --home "$H" > "$T/pr.out" 2>&1
-    check "$?" 0 "  principal run (sextant's, S4): exits 0 though no arm ran"
+    check "$?" 4 "  principal run (sextant's, S4): stops, exit 4, as no arm ran (council-hardstop)"
     check "$(grep -c '^| [a-z]* (.*) | .* | refused: .*no seatbelt' "$PRR/receipt.md")" 3 "  its Receipt: the three arms refused, saying why"
     has "$PRR/receipt.md" "Completion: **incomplete**" "  …incomplete"
     PRINCIPAL_COUNCIL="$B/council" python3 "$PR" examine --doc "$PD" --draft "$T/draft.md" > "$T/pr.out" 2>&1
-    check "$?" 0 "  principal examine: exits 0, not run"
+    check "$?" 4 "  principal examine: not run, stops, exit 4"
     has "$PRR/receipt.md" "Examine: not run — no arm answered the run." "  …the Receipt says so"
   else echo "  skipped: sextant is not beside this module (principal's cases)"; fi
 else
@@ -909,6 +916,9 @@ check "$(grep -c "^account pick --provider codex --repo $H " "$CALLS")/$(grep -c
   "  account pick asked for the home, for each vendor (codex: by council and by harness)"
 check "$(C receipt --run "$R" | grep -c "^Read under the council allowlist of confidential scope work .*antigravity on acct-sam, codex on acct-sam; the Claude arm as Anthropic\.$")" 1 \
   "  the Receipt says so"
+( cd "$H" && C redo --run "$R" --arms codex > /dev/null 2>"$T/err" ); rc=$?
+check "$rc/$(jget "$R/run.json" 'd["arms_past"][0]["allowlist"]["arms"]["codex"]')/$(C receipt --run "$R" | grep -c '^Redo #1 (codex) read under the council allowlist of confidential scope work .*codex on acct-sam; ')" "0/acct-sam/1" \
+  "  a redo under the allowlist: recorded with it, and the Receipt says what the redo read under (the landing review)"
 ( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" ); rc=$?
 check "$rc/$(jget "$R/run.json" '([(a, d["examine"][a]["state"]) for a in ("opus", "codex", "antigravity")], d["examine_allowlist"]["arms"]["codex"])')" \
   "0/([('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'ok')], 'acct-sam')" "  examine under the allowlist: every examiner answers, its own verdict recorded"
@@ -917,6 +927,12 @@ allow '{"codex": "acct-sam"}'
 ( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" )
 check "$(jget "$R/run.json" '([(a, d["examine"][a]["state"]) for a in ("opus", "codex", "antigravity")], "names no antigravity arm" in d["examine"]["antigravity"]["why"], d["examine_allowlist"]["arms"])')" \
   "([('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'refused')], True, {'codex': 'acct-sam'})" "  an allowlist narrowed since run: examine refuses the arm it no longer names"
+( cd "$H" && C examine --run "$R" --draft "$T/draft.md" --arms codex > /dev/null 2>"$T/err" ); rc=$?
+check "$rc/$(C receipt --run "$R" | grep -c '^Examine re-run #3 (codex) read under the council allowlist of confidential scope work .*: codex on acct-sam; ')" "0/1" \
+  "  an examine --arms re-run: the Receipt says what that re-run read under (council-hardstop-fix2)"
+( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" )
+check "$(C receipt --run "$R" | grep -c '^Examine #2 read under ')/$(C receipt --run "$R" | grep -c '^Examine #3 read under ')" "1/0" \
+  "  a whole examine after a re-run files the earlier whole examine under its own number, never the re-run's (the landing review)"
 allow ''
 check "$(C receipt --run "$R" | grep -c '^Examine #1 read under the council allowlist of confidential scope work .*: antigravity on acct-sam, codex on acct-sam; ')/$(C receipt --run "$R" | grep -c '^Examined under .*: codex on acct-sam; ')" "1/1" \
   "  the Receipt keeps examine #1's allowlist beside the narrowed one (round 2)"
@@ -1000,6 +1016,123 @@ hasnt "$R/examine/antigravity/prompt.md" "ant-oat01-STANDIN" "  no examiner's pr
 printf 'Draft quoting g%sp_STANDINSTANDINSTANDINSTANDIN\n' h > "$T/draft-tok.md"
 C examine --run "$R" --draft "$T/draft-tok.md" > /dev/null 2>&1; check "$?" 2 "a draft holding a token's shape: examine refused"
 
+echo "a stop (council-hardstop): every arm the verb started ends with it, its boxes dropped"
+# council itself in the background, never through C: $! must be its pid, not a subshell's. Each sleeper's length
+# carries this suite's pid, so a sibling run of the suite on the same login is never counted (AGENTS.md's pgrep trap)
+SL1="113.$$71"; SL2="117.$$31"; SL3="119.$$13"
+STUB_CLAUDE_SLEEP=$SL1 STUB_CODEX_SLEEP=$SL2 python3 "$B/council" run --home "$H" --brief "$T/brief.md" --arms opus,codex > /dev/null 2>"$T/stop.err" & CP=$!
+for _ in $(seq 1 300); do pgrep -f "sleep $SL1" >/dev/null && pgrep -f "sleep $SL2" >/dev/null && break; sleep 0.2; done
+check "$(pgrep -f "sleep $SL1" >/dev/null && pgrep -f "sleep $SL2" >/dev/null && echo both)" both "  (both arms' CLIs at work)"
+kill -TERM "$CP"; wait "$CP"; rc=$?
+check "$rc" 143 "council run stopped by TERM: exits 128 + 15"
+for _ in $(seq 1 25); do pgrep -f "sleep $SL1" >/dev/null || pgrep -f "sleep $SL2" >/dev/null || break; sleep 0.2; done
+check "$(pgrep -f "sleep $SL1" | wc -l | tr -d ' ')/$(pgrep -f "sleep $SL2" | wc -l | tr -d ' ')" "0/0" \
+  "  nothing an arm started outlives it: the Claude arm's group killed, the Codex arm's codex ended by harness"
+R=$(lastrun)
+check "$(jget "$R/run.json" '[(d["arms"][a]["state"], "stopped by signal 15" in d["arms"][a]["why"]) for a in ("opus", "codex")]')" \
+  "[('failed', True), ('failed', True)]" "  each arm's row says it was stopped"
+check "$(ls -d "$R"/*/*/box 2>/dev/null | wc -l | tr -d ' ')" 0 "  every box dropped"
+has "$T/stop.err" "stopping on signal 15" "  …saying so"
+# the arm's own user: its group killed as that user (fence.kill_as, through sudo), the runner's killpg reaching only its
+# sudo (probe U1). The stand-in sudo runs as the runner, so the sleeper it starts stands for the user's process
+: > "$T/sudo.log"
+check "$(REGATTA_FENCE_SUDO="$T/sudo" council_py '
+import os, signal, subprocess, sys, threading, time
+c.stop_signals()
+log = os.path.join(sys.argv[3], "stop-user.log")
+out = {}
+sl = sys.argv[5]
+t = threading.Thread(target=lambda: out.update(r=c.run_cli([sys.argv[4], "-n", "-u", "nobody", "--", "sleep", sl], "", "/", None, log, 60, user="nobody")))
+t.start()
+for _ in range(100):
+    if subprocess.run(["pgrep", "-f", "sleep " + sl], capture_output=True).returncode == 0:
+        break
+    time.sleep(0.1)
+os.kill(os.getpid(), signal.SIGTERM); t.join(30)
+time.sleep(0.3)
+left = subprocess.run(["pgrep", "-f", "sleep " + sl], capture_output=True).returncode == 0
+print(c.STOP["sig"], out.get("r", (0,))[0], left)' "$T" "$T/sudo" "$SL3" 2>/dev/null)/$(grep -c -- '^-n -u nobody -- /bin/kill -KILL -' "$T/sudo.log")" "15 -9 False/1" \
+  "  an arm on its own user: the stop kills its group as that user (sudo … /bin/kill -KILL -PGID), and nothing is left"
+
+echo "redo (council-hardstop): one arm's design again, into the same run, the others kept"
+STUB_CLAUDE=empty C run --home "$H" --brief "$T/brief.md" --arms opus,codex > /dev/null 2>&1; check "$?" 0 "a run whose opus arm failed (codex answered)"
+R=$(lastrun); cpaper=$(jget "$R/run.json" 'd["arms"]["codex"]["paper"]')
+check "$(jget "$R/run.json" 'd["arms"]["opus"]["state"]')" failed "  (opus failed)"
+C redo --run "$R" --arms opus > "$T/redo.out" 2>&1; check "$?" 0 "redo --arms opus: exits 0"
+check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], d["arms"]["opus"]["paper"].endswith("/arms-2/opus/paper.md"), d["arms"]["opus"]["redo"], d["arms"]["codex"]["paper"] == "'"$cpaper"'", d["arms_past"][0]["arms"]["opus"]["state"])')" \
+  "('ok', True, 1, True, 'failed')" "  opus's paper in a phase folder of its own (arms-2), codex's row untouched, the old row kept"
+check "$(cat "$R/arms-2/opus/paper.md")" "PAPER from claude" "  the redone paper"
+grep -q 'Never write a credential-shaped string' "$R/arms-2/opus/prompt.md"; check "$?" 0 "  its prompt forbids credential shapes, fake ones included"
+check "$(ls -d "$R"/*/*/box 2>/dev/null | wc -l | tr -d ' ')" 0 "  its box dropped"
+C receipt --run "$R" > "$T/receipt-redo.md"; has "$T/receipt-redo.md" "| opus, before redo #1 (" "  the Receipt keeps the failed try's row"
+C redo --run "$R" --arms antigravity > /dev/null 2>&1; check "$?" 2 "  an arm the run was not asked for: refused"
+C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 0 "examine after the redo reads both papers"
+C redo --run "$R" --arms opus > /dev/null 2>&1; check "$?" 2 "  a redo once an examine read the papers: refused"
+
+echo "examine --arms (council-hardstop): those examiners again, the others' critiques kept"
+codex_crit=$(jget "$R/run.json" 'd["examine"]["codex"]["paper"]'); codex_key=$(jget "$R/run.json" 'd["examine_keys"]["codex"]')
+C examine --run "$R" --draft "$T/draft.md" --arms opus > /dev/null 2>&1; check "$?" 0 "examine --arms opus: exits 0"
+check "$(jget "$R/run.json" '(d["examine"]["codex"]["paper"] == "'"$codex_crit"'", str(d["examine_keys"]["codex"]) == """'"$codex_key"'""", d["examine"]["opus"]["again"], d["examine"]["opus"]["state"], len(d.get("examine_past") or []), [sorted(x["examine"]) for x in d["examine_again_past"]])')" \
+  "(True, True, 2, 'ok', 0, [['opus']])" "  codex's critique and key kept, opus's run again in examine-2; its replaced row kept (examine_again_past)"
+C receipt --run "$R" > "$T/receipt-again.md"; has "$T/receipt-again.md" "| opus, examine before re-run #2 (" "  the Receipt keeps the replaced try's row"
+printf '# Draft\n\nKeep it, changed.\n' > "$T/draft2.md"
+C examine --run "$R" --draft "$T/draft2.md" --arms opus > /dev/null 2>"$T/err"; check "$?" 2 "  another draft: refused (the kept critiques read the first)"
+has "$T/err" "not the one the kept critiques read" "  …saying why"
+
+echo "redo --check: the redo's preflight, nothing made (the build review)"
+n0=$(ls -d "$R"/arms-* 2>/dev/null | wc -l | tr -d ' ')
+STUB_CLAUDE=empty C run --home "$H" --brief "$T/brief.md" --arms opus,codex > /dev/null 2>&1; R2=$(lastrun)
+C redo --run "$R2" --arms opus --check > "$T/redocheck.txt" 2>&1; check "$?" 0 "redo --check, the arm would start: exit 0"
+check "$(grep -c '^opus  *ready' "$T/redocheck.txt")/$(ls -d "$R2"/arms-* 2>/dev/null | wc -l | tr -d ' ')/$(jget "$R2/run.json" 'd.get("redos")')" "1/0/None" "  a line per arm, no phase folder, no redo counted"
+CODEX_HOME="$T/no-codex-home" C redo --run "$R2" --arms codex --check > "$T/redocheck.txt" 2>&1; check "$?" 3 "  an arm whose sign-in does not read: exit 3, its own code"
+has "$T/redocheck.txt" "no-codex-home/auth.json does not read" "  …naming it"
+
+echo "the scan names the line, never the value (council-hardstop)"
+check "$(council_py 'print(c.fence.leave_where("one\ntwo " + "sk-" + "ant-" + "x" * 30 + "\n-----BEGIN RSA " + "PRIVATE KEY-----\n", "p.md"))')" \
+  "['a sk-ant… token (p.md line 2)', 'a private key (p.md line 3)']" "fence.leave_where: each kind with its file and line"
+check "$(council_py 'print(c.fence.leave_text(c.NO_KEYS), c.fence.leave_text(c.PAPER), c.fence.leave_text(c.EXAMINE), "{no_keys}" in c.PAPER and "{no_keys}" in c.EXAMINE)')" \
+  "[] [] [] True" "  the arms' prompts carry the rule and hold no shape the scan reads"
+check "$(council_py 'del c.fence.leave_where
+print(c.leave_where("x " + "sk-" + "ant-" + "y" * 30, "p.md"))')" "['a sk-ant… token']" "  an older core without leave_where: the kinds alone, never a traceback"
+
+echo "run --check reads each arm's sign-in and its login's budget (council-hardstop)"
+check "$(council_py '
+import json, time
+f = c.fence
+f.claude_source = lambda cfg=None: ("/nowhere", "svc", {})
+f._common().token_login_env = lambda env: None
+soon = int((time.time() + 600) * 1000)
+f._claude_login = lambda src, svc: (json.dumps({"claudeAiOauth": {"accessToken": "a" * 4, "expiresAt": soon}}), "the keychain", [], [])
+now_ok = f.signin_why("claude")
+run_end = f.signin_why("claude", until=time.time() + 1800)
+print(now_ok, "|", "before the run can end" in (run_end or ""))')" "None | True" \
+  "a Claude token that expires within the run: ready now, refused against the run's end (the build review)"
+check "$(council_py '
+import time
+t = time.time()
+u = c.spent({"five_hour": 100, "five_hour_resets": t + 3600, "seven_day": 100, "seven_day_resets": t + 86400})
+print(sorted(u), max(u.values()) == t + 86400)')" "['five_hour', 'seven_day'] True" "  two windows spent: the login is back at the later reset"
+CODEX_HOME="$T/no-codex-home" C run --check --home "$H" --brief "$T/brief.md" --arms codex > "$T/check.txt" 2>&1
+check "$?" 1 "Codex's sign-in that does not read: refused at the preflight"
+has "$T/check.txt" "no-codex-home/auth.json does not read" "  …naming it"
+check "$(council_py '
+c.fence.agy_signin = lambda cli=None: ("keychain", b"STANDIN-SECRET-VALUE")
+ok = c.fence.signin_why("agy")
+def gone(cli=None):
+    raise c.fence.FenceError("agy'"'"'s item is not in the login keychain")
+c.fence.agy_signin = gone
+print(ok, "|", c.fence.signin_why("agy"))')" "None | agy's item is not in the login keychain" "  agy's sign-in: read for its length alone, a missing item named"
+cat > "$T/limits.json" <<'JSON'
+[{"label": "agy-x", "provider": "antigravity", "here": true, "home": "HOMEGEMINI", "sampled": 1, "limits": {"locked": [], "five_hour": 100, "five_hour_resets": 4102444800, "seven_day": 12}},
+ {"label": "codex-x", "provider": "codex", "here": true, "home": "HOMECODEX", "sampled": 1, "limits": {"locked": [], "seven_day": 40}}]
+JSON
+sed -i.bak "s#HOMEGEMINI#$HD/.gemini#; s#HOMECODEX#$HD/.codex#" "$T/limits.json" && rm -f "$T/limits.json.bak"
+printf '#!/bin/sh\n[ "$1" = limits ] && { cat "%s"; exit 0; }\nexec "%s" "$@"\n' "$T/limits.json" "$T/bin/account" > "$T/bin/account-limits"; chmod +x "$T/bin/account-limits"
+COUNCIL_ACCOUNT="$T/bin/account-limits" C run --check --home "$H" --brief "$T/brief.md" --arms codex,antigravity > "$T/check.txt" 2>&1
+check "$?" 0 "a spent agy login beside a codex one with room: exit 0 (codex would start)"
+has "$T/check.txt" "antigravity          refused: its login agy-x has used up its five_hour window" "  the spent login refused at the preflight, named"
+has "$T/check.txt" "codex                ready" "  …the other ready"
+
 echo "principal (sextant's bin/principal, the principal tier's S4): /sounding --principal's road on these stand-ins"
 PR="$M/../sextant/bin/principal"
 if [ -f "$PR" ]; then
@@ -1038,8 +1171,9 @@ echo "unattended: the Codex arm bounded by harness"
 CLAUDE_UNATTENDED=dispatch C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1; check "$?" 0 "an unattended council's Codex arm runs: --timeout, --council and a free slot"
 R=$(lastrun)
 CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 0 "  its one examine runs"
-CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 1 "  a second unattended examine: its Codex arm refused (two per council run)"
-check "$(jget "$R/run.json" '(d["examine"]["codex"]["state"], "its arms and one examine" in d["examine"]["codex"]["why"])')" "('refused', True)" "  saying why"
+CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 0 "  a second unattended examine: runs (one redo per phase, council-hardstop)"
+CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 1 "  a third: its Codex arm refused"
+check "$(jget "$R/run.json" '(d["examine"]["codex"]["state"], "the first try and one redo" in d["examine"]["codex"]["why"])')" "('refused', True)" "  saying why"
 COUNCIL_SLOT_WAIT=0.25 HARNESS_SLOT_POLL=0.05 STUB_CAP=0 CLAUDE_UNATTENDED=dispatch C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1; check "$?" 1 "unattended with this Mac's cap full: the Codex arm waits to its bound, then is refused before codex starts"
 R=$(lastrun); check "$(jget "$R/run.json" '("the next step waits for a run to end" in d["arms"]["codex"]["why"], "(waited " in d["arms"]["codex"]["why"], d["arms"]["codex"].get("waited", 0) >= 0.1)')" "(True, True, True)" "  in the cap's own waiting words, naming how long it waited"
 echo 0 > "$T/cap"; rm -f "$T/cap.seen"
@@ -1479,7 +1613,23 @@ echo '{"repos": {"site": {}, "secretrepo": {}}, "scopes": {"work": {"file": "w.c
 : > "$CALLS"; C examine --run "$T/ex5" --draft "$T/draft.md" > /dev/null 2>"$T/err"
 check "$?/$(wc -c < "$CALLS" | tr -d ' ')" "2/0" "examine of a run whose brief's repo became a confidential scope's since: refused, no CLI called"
 has "$T/err" "secretrepo is a confidential scope's" "  naming the source"
+# a copied draft is judged where it came from too (council-hardstop-fix's review: principal hands the record's copy)
+python3 -c 'import json,sys; json.dump({"id": "x", "home": sys.argv[1], "commit": "0" * 40, "brief": sys.argv[2] + "/brief.md",
+  "sources": ["site"], "arms": {"opus": {"state": "ok", "paper": sys.argv[2] + "/paper.md"}}}, open(sys.argv[2] + "/run.json", "w"))' "$H" "$T/ex5"
+mkdir -p "$T/qz-held"
+python3 -c 'import json,sys,os; json.dump({"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"]},
+  "qz-sealed": {"file": "q.code-workspace", "repos": [os.path.realpath(sys.argv[1])], "confidential": True}}}, open(sys.argv[2], "w"))' "$T/qz-held" "$CLAUDE_REPOS_JSON"
+: > "$CALLS"; C examine --run "$T/ex5" --draft "$T/draft.md" --draft-from "$T/qz-held/draft.md" > /dev/null 2>"$T/err"
+check "$?/$(wc -c < "$CALLS" | tr -d ' ')" "2/0" "examine of a draft copied out of a confidential scope's folder (--draft-from): refused, no CLI called"
 echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"]}}}' > "$CLAUDE_REPOS_JSON"
+# and every arm's own path gate judges that origin as main judged the head's draft (council-hardstop-fix2): a login whose
+# `account allowed` refuses the --draft-from path alone refuses the Claude arm, the copy beside it allowed
+mkdir -p "$T/from-off"; FROMR=$(cd "$T/from-off" && pwd -P)/draft.md
+: > "$CALLS"; STUB_DENY_PATH="$FROMR" C examine --run "$T/ex5" --draft "$T/draft.md" --draft-from "$T/from-off/draft.md" > /dev/null 2>"$T/err"
+check "$?" 1 "examine --draft-from a path the Claude arm's login may not read: the arm refused"
+check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["examine"]["opus"]; print((r["state"], "account allowed %s` refused" % sys.argv[2] in r.get("why", "")))' "$T/ex5/run.json" "$FROMR")" \
+  "('refused', True)" "  by tenancy_why on the origin, as main's did on the head's own draft"
+has "$CALLS" "account allowed $FROMR cfg=" "  account allowed asked of the origin"
 # finding 23: a run's id is a uuid, never the run dir's basename two --out folders share
 check "$(council_py 'print(len({c.run_uuid() for _ in range(50)}), len(c.run_uuid()))')" "50 32" "run_uuid: a fresh 32-hex id each time"
 mkdir -p "$T/o1" "$T/o2"
@@ -1757,6 +1907,17 @@ if [ -n "$FENCE" ]; then
     "('opus', 'codex', 'antigravity') 9 True True True True" "the nine commands (brief-h's, /Library/Preferences the ninth) and a denied tool per CLI in the prompt"
   rm -f "$T/fences-state.json"
   STUB_FENCES=ok C fences --home "$H" > "$T/fences1.txt" 2>&1; check "$?" 0 "every case holds: exit 0"
+  # a stopped re-probe writes no verdict: an arm the stop cut would read BROKEN (council-hardstop-fix's review). council
+  # in the background itself, never through C, and the sleeper's length carries this suite's pid (the stop case above)
+  cp "$T/fences-state.json" "$T/fences-before.json"
+  SLF="121.$$37"
+  STUB_FENCES=ok STUB_CLAUDE_SLEEP=$SLF python3 "$B/council" fences --home "$H" --arms opus > "$T/fences-stop.txt" 2>&1 & FP=$!
+  for _ in $(seq 1 300); do pgrep -f "sleep $SLF" >/dev/null && break; sleep 0.2; done
+  check "$(pgrep -f "sleep $SLF" >/dev/null && echo working)" working "  (the re-probe's arm at work)"
+  kill -TERM "$FP"; wait "$FP"; rc=$?
+  check "$rc/$(cmp -s "$T/fences-state.json" "$T/fences-before.json" && echo same || echo changed)" "143/same" \
+    "a stopped re-probe: exits 128 + 15, every verdict as it was (council-hardstop-fix's review)"
+  has "$T/fences-stop.txt" "no verdict written" "  saying so"
   LV="$(council_py 'print(c.fence.login_home())')/.local/state/regatta/council-fences.json"
   before=$( [ -f "$LV" ] && shasum "$LV" || echo none )
   REGATTA_UNATTENDED=dispatch STUB_FENCES=ok C fences --home "$H" > "$T/fences-un.txt" 2>&1

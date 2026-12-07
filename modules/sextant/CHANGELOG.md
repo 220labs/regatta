@@ -8,6 +8,20 @@
   since 2026-12-05); a torn workflow.json or unread paths still predict `held`.
 - The sounding skill's preflight check requires refused runs to relay the printed ways forward
   and restart from the brief in a new session when that is the selected way (preflight-fix carry).
+- `principal` stops at any failure (council-hardstop, 2026-12-05: the owner's "you should never continue one if either
+  component or step fails"): `run` and `examine` exit 4 when an arm did not answer ok, a paper or critique was held
+  back, or critiques fall short of the arms that answered, naming each failure and its fix; the preflight stops when
+  any arm would not start. `run --redo ARM` and `examine --arms ARM` resume with only the failed part redone, the
+  other papers, critiques and labels kept; `run --redo ARM --check` judges the redo first, spending nothing, and
+  `keep --doc DOC --draft FILE` puts the blind draft into the record so a stop before examine keeps it. A stop signal
+  reaches council, which ends every arm; the record keeps council's run and says so. Council examines the record's
+  own draft, byte for byte, so a resume from `<stem>/council/draft.md` passes its check; an arm the gate table turns
+  off stays the Receipt's stated limitation, never a stop. /sounding's section 6b states
+  the rule and the resume road. draft.md records where its text came from with whatever last wrote it (an
+  examine, `keep`, a put-back), and that is the `--draft-from` council judges; the record's own draft.md holding a
+  credential's shape gets the note written over it and no examine; a whole examine's resume line names draft.md
+  where it holds the draft given, and never names the note; `examine` and `keep` refuse the note as a draft, and
+  `keep` never writes over a draft that kept critiques read (council-hardstop-fix2).
 - `sparks` restores intake stdin and both log streams even when its caller closed standard
   descriptors. A held intake pass lock stays quiet on a hand run unless verbose, and says
   the whole pass is left to its owner; background runs keep their dated status line.

@@ -142,8 +142,11 @@ assert "relay the lines it prints" in sec[pre:run] and "ways forward it prints" 
 session_way = sec[pre:run].split("a new session", 1)[1]
 assert "from step 1" in session_way and "in that session" in session_way
 assert "`answered: 0`" in sec and "spawn none unless the owner asks for one" in sec
+# the hard stop (council-hardstop, 2026-12-05): dated, the owner quoted, its resume verbs named
+assert "**The hard stop** (council-hardstop, 2026-12-05)" in sec and "never continue one if either component or step fails" in sec
+assert "--redo <arm>" in sec and "--arms <arm>" in sec and "keep every asset" in sec
 ORDER
-ok $? "  the preflight stops before any spawn, relays its ways and restarts in a new session where needed; no synthesis on answered: 0"
+ok $? "  the preflight stops before any spawn, relays its ways and restarts in a new session where needed; no synthesis on answered: 0; the hard stop"
 python3 "$D/bin/principal" run --help | grep -q -- '--check'; ok $? "  …and --check is principal run's"
 if [ -n "$KEEL" ]; then python3 "$KEEL" lint --help >/dev/null 2>&1 && grep -q '^PRINCIPAL_SINCE' "$KEEL"; ok $? "  keel's principal rule, which --strict runs, is there"; fi
 # the sounding queue (the Sounding's S7): scratch dirs and git only, any OS

@@ -24,6 +24,10 @@
 - `regatta check` reads the queue's audit (queue-no-eat S6): a verdict with findings is a finding; legacy findings,
   none yet, an old one (its findings too), a store unread or one read from this host's last fetch a note, and "no job
   eaten" only where a store read fresh and none was missed.
+- fence: `leave_where` names the file and line each credential shape sits on (never the value), and `signin_why`
+  reads a CLI's sign-in for the council's preflight: agy's keychain item by its length alone, Codex's auth.json, the
+  Claude login and its expiry (council-hardstop).
+
 - Limit-reader cases cover eleven builder weights, named Neon xhigh and the 2026-12-05 size defaults.
 
 - `hooks/cgroup.py` (`ci-solid` S2, R16): `cgroup_quota`, `cgroup_cpus` and `pool_jobs` read cgroup v2 `cpu.max`

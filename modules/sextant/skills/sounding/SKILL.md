@@ -138,10 +138,27 @@ replace step 1's head and step 4's one spawn, and add to step 5.
   `council` is its peer). Its record goes in the doc's folder, `<stem>/council/`. A council that would refuse
   every arm (a confidential scope's home, D2-B; broken fences; no arm installed; off macOS until the isolation
   design's S6) stops the sounding at step 2's preflight, before any head is spawned: nothing is spent until the
-  owner picks a way forward (the owner, 2026-11-16: a blind draft spent twice on a council that refused). One arm
-  refused or failed while another runs: `principal` records it, prints it and exits 0 — the sounding goes on,
-  and the Receipt says so. Never retry a refused arm by another road; a broken arm's way out is `council
-  fences` (the owner's), or row C.
+  owner picks a way forward (the owner, 2026-11-16: a blind draft spent twice on a council that refused). Never
+  retry a refused arm by another road; a broken arm's way out is `council fences` (the owner's), or row C.
+- **The hard stop** (council-hardstop, 2026-12-05). The owner: "I'm tired of half-working councils." / "you should
+  never continue one if either component or step fails." / "you can finish any step that's not dependent on the
+  failure, and keep all the assets. Then ask me. Usually the goal is to fix all the failures and resume, with as
+  little duplicated or wasted work as possible." So any arm that did not answer ok, a paper or critique the secret
+  scan held back (named by file and line, never the value), or fewer critiques than arms answered stops the
+  sounding where it is: `principal run` and `principal examine` exit 4, printing each failure and its fix. Then
+  finish only the steps that do not depend on the failure (the head's blind draft does not: let it end, then
+  `<principal> keep --doc <doc> --draft <scratch>/draft.md`, which puts it in the record, since a scratch folder does
+  not outlive the session), keep every asset (the record, the papers and critiques that answered, the draft), commit
+  `<stem>/council/` and nothing new to the doc, and ask the owner: relay the printed lines and the fix commands.
+  Once fixed, resume with the least rework: `<principal> run --redo <arm> --check --doc <doc>` judges the redo
+  first (nothing spent), then `<principal> run --redo <arm> --doc <doc>` redoes only that arm's design into the same
+  council run (the other papers and labels kept), and `<principal> examine --doc <doc> --draft <draft> --arms <arm>`
+  re-runs only that examiner on the same draft (the other critiques kept; `<stem>/council/draft.md` where the
+  scratch draft is gone, unless draft.md holds the not-copied note, when the draft is written again); a guarded home takes the owner's `--approved` again. Then go on from the step that
+  stopped. A stopped run (a signal) ends every arm it started, keeps the council's run and says so; resume it the
+  same way. Resume before the machine restarts: the answered papers live in council's run dir under the scratch
+  root, which a restart empties, and then only `principal run --again`, every arm, is left (issue
+  [council-run-snapshot]). An arm the gate table turns off is no failure: the Receipt names it as a limitation. Unattended, end the run on a `WAITING FOR YOU` line quoting the printed lines, the record committed.
 - **The home.** The repo the doc is in, at its committed HEAD (council copies a commit, never the working
   tree: commit the brief first). A venture's is the vault's worktree; a guarded home needs the owner's quote
   per vendor (`--approved google=<quote>`, typed by the owner in this request), never an unattended caller's:
@@ -156,11 +173,12 @@ replace step 1's head and step 4's one spawn, and add to step 5.
    doc, and autofinish reads each as an open ask the owner never answers.
 2. **The preflight, then the draft and the council, side by side.** First, before any spawn, Bash
    `<principal> run --check --doc <doc> --brief <stem>/brief.md --home <repo>` with the flags `run` will get
-   (foreground; it copies nothing and calls no model). Exit 0: at least one arm would start, go on. Any other
+   (foreground; it copies nothing and calls no model). Exit 0: every arm would start, go on. Any other
    exit: **stop here** — spawn no head, start no `principal run`. Exit 2 is a usage error, the session's to fix
    (a record from an earlier try: a retry on the same doc passes `--again` to both `run --check` and `run`), then
    the preflight again. Any other exit: relay the lines it prints (each arm and why it would not start, and the
-   ways forward it prints, picked by what refused), and spend nothing until the owner picks; after the pick, run
+   ways forward it prints, picked by what refused — leaving an arm out is the owner's word, said as `--arms`
+   naming the rest, never the session's), and spend nothing until the owner picks; after the pick, run
    the preflight again (a new home: from step 1; a new session, the way for the spawn gate's refusal: from step 1
    in that session). Unattended there is no one to relay to and no doc for `ask relay` yet: end the run on a
    `WAITING FOR YOU` line quoting the preflight's lines, nothing spent. Off macOS every arm refuses (no
@@ -174,18 +192,19 @@ replace step 1's head and step 4's one spawn, and add to step 5.
    waited on by polling `kill -0 "$(cat <scratch>/run.pid)"` (each poll a call of its own under 30 minutes), and `<scratch>/run.out` read when it ends: a refusal (exit 2) is only there: council's longest arm
    is the Claude arm's 7,200 s (since 2026-12-06), past a foreground call's 1800000 (a Bash call past it is killed, its arms orphaned). Either way the head stays blind: `principal
    run` leaves the papers in the council's run dir, outside the doc's folder. Wait for the run to end before
-   step 3.
+   step 3. Exit 4 is the hard stop above: let the head's draft end, keep it, ask, and resume with `--redo`.
 3. `<principal> examine --doc <doc> --draft <scratch>/draft.md [--research] [--approved …, as step 2]`, detached and polled as in step 2 where background work is off, else with
    `run_in_background: true`; wait for it to end before step 4: the draft and the papers reach `<stem>/council/` (`draft.md`, `papers/`), each D-item and answer
    box rewritten so none reads as an ask, then the agreement round — each arm that answered reads
    the draft and every design, blind, adopts what is better, and concedes, holds with evidence or compromises
    where they disagree. Each critique opens with a line saying which of its own labels is the draft and which
-   `papers/<label>.md`.
+   `papers/<label>.md`. Exit 4 is the hard stop above: no step after it runs until the failures are fixed and
+   resumed (`examine --arms` for an examiner, `run --redo` for a run arm, then examine again).
 4. `<principal> receipt --doc <doc>`: the council's rows and completion line.
 5. **The synthesis: a fresh head** — only when step 3's examine printed `answered:` above 0. On `answered: 0`
    (no arm answered the run) spawn none unless the owner asks for one: commit `<stem>/council/` (the blind draft
    and the incomplete Receipt are kept), relay that no arm answered with each arm's state and reason and the ways
-   forward examine prints (an arm that failed or timed out: `principal run --again` once the cause is fixed), and
+   forward examine prints (an arm that failed or timed out: `principal run --redo <arm>` once the cause is fixed), and
    stop; on `answered: unknown` (the run dir does not read on this host) the same, relaying `principal run
    --again` as the way forward. Otherwise a fresh head (never the drafter, never continued), same agent and effort, briefed with
    the brief, `<stem>/council/draft.md`, `papers/` and `critiques/` (labels only: the key in

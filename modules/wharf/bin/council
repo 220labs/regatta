@@ -9,9 +9,10 @@ working tools on, a blind cross-examination, and a Receipt read from what the ar
         principal tier's revision of 2026-10-30: every model designs). Prints the run dir.
         --check: every refusal run makes before an arm's box — the home, the brief, --approved, the run dir and
         its ledger, the commit's tree, and per arm its row, vet, tenancy or vendor fence, seatbelt, user, fences
-        verdict and CLI — with no run dir, no copy, no model call; a line per arm (ready, or why not). What only a
-        box's start judges (the start probe, the MCP list, a login that will not read or expires, harness's own
-        refusals) is not judged. Exit 0 when one would start, 1 when none would (read --json: a crash is 1 too),
+        verdict, CLI, sign-in (agy's keychain item by its length alone, never printed; Codex's auth.json; the
+        Claude login and its expiry) and its login's budget (a window `account limits` reads used up) — with no run
+        dir, no copy, no model call; a line per arm (ready, or why not). What only a box's start judges (the start
+        probe, the MCP list, harness's own refusals) is not judged. Exit 0 when one would start, 1 when none would (read --json: a crash is 1 too),
         2 when the run is refused whole (principal-preflight, 2026-11-16).
         --dry: every arm's judgement before its box (F1 and the allowlist, the vendors' quotes, tenancy, the
         vendor fence and the spawn gate, the seatbelt, the arm's user, the fences verdict), one line per arm
@@ -22,11 +23,25 @@ working tools on, a blind cross-examination, and a Receipt read from what the ar
         --research: the brief asks for the web, so each arm's proxy admits any public host once its login is
         withdrawn, and each arm has its web tools (agy's through our hook); off: its vendor's hosts alone, no web
         tool, and an arm where one ran fails (F5).
-    council examine --run DIR --draft FILE [--research] [--timeout S] [--json]
+        Every arm's prompt forbids credential-shaped strings, fake ones in fixtures included, and asks for test keys
+        made at test time in a temp dir (NO_KEYS): the scan that holds a paper back names its file and line, never
+        the value (fence.leave_where). A stop signal (TERM, INT, HUP) ends every arm the verb started (its process
+        group, as the arm's own user through fence.kill_as where it has one; harness's own codex through harness),
+        drops their boxes, records each as failed "stopped by signal N", and exits 128 + N (council-hardstop).
+    council redo --run DIR --arms ARM,… [--check] [--research] [--approved VENDOR=QUOTE]… [--timeout S] [--json]
+        Those arms' designs again into the run (council-hardstop, 2026-12-05: the owner's "fix all the failures and
+        resume, with as little duplicated or wasted work as possible"): the brief and commit the run recorded, a
+        phase folder no verb used (arms-<n>), the arm's old row kept in run.json (arms_past; the Receipt's
+        "before redo #n" row), the other arms' papers untouched. Refused once an examine has read the papers.
+        Exit 0 when each redone arm answered, 1 when one did not, 2 when refused. --check: those arms judged as `run
+        --check` judges them (gates, CLI, sign-in, budget), nothing made; exit 0 when each would start, 3 when not.
+    council examine --run DIR --draft FILE [--arms ARM,…] [--research] [--timeout S] [--json]
         Each arm that answered reads the draft and every paper, authorship stripped and shuffled per
         arm (labels A, B, …; the key is in run.json for the pen), and names what it adopts from each, each one's
         weakest claim and missing option, and its stand where they disagree (concede, hold with evidence, or a
-        compromise): one agreement round, which the pen's synthesis writes up.
+        compromise): one agreement round, which the pen's synthesis writes up. --arms re-runs those examiners
+        alone, the others' critiques and label keys kept, on the same draft (its sha256 recorded) and the same
+        papers; refused otherwise. A draft holding a credential's shape is refused, naming its line.
     council review --home REPO [--base main] [--head HEAD] [--out DIR] [--approved VENDOR=QUOTE]…
                    [--timeout S] [--json]
         The principal build path's `codex exec review` (moved from S5): HEAD's change against its merge
@@ -121,7 +136,8 @@ shell, writes inside its copy, the web — fenced by where it runs, never by wha
   harness, so harness's own waits come out of it). Unattended (the core's common.unattended_caller(): REGATTA_UNATTENDED,
   CLAUDE_UNATTENDED or AUTOFINISH_CALLER_UNATTENDED): no --approved (the owner's yes is never an unattended
   caller's word: a guarded home is refused), and each verb's Codex arm is bounded by harness (a --timeout,
-  --council <run id>:<verb>, at most two Codex runs per council run — its arms and one examine — and a free
+  --council <run id>:<verb>, at most two Codex runs per council run and phase kind — its arms, its examine: the first
+  try and one redo (council-hardstop) — and a free
   slot under dispatch's cap before codex starts).
 - F7, the login off the disk (fence.Credential): at the first connection the proxy allows to the CLI's
   vendor, before the reply, the scratch home's login is withdrawn (Codex's auth.json, agy's per-run keychain);
@@ -163,9 +179,11 @@ one (run by the owner).
 
 Not here: the pen, the synthesis, the reviewers and the lint (S4, `/sounding --principal`).
 """
+# cq: new-giant every verb shares the arm machinery here; a split into wharf's lib/ is a change of its own
 import argparse
 import fcntl
 import glob
+import hashlib
 import json
 import math
 import os
@@ -225,6 +243,8 @@ the doc, what the subject owes included (a probe, a script, a prototype in your 
 you end and only your answer is kept: put each probe's command and what it printed, and any script or prototype
 the design rests on, in the answer itself. {where}
 
+{no_keys}
+
 Answer in Markdown, a complete design, these sections:
 1. Recommendation — one paragraph: what to build or decide, and why.
 2. The design — how it works: the parts, what each does, what changes where.
@@ -245,6 +265,8 @@ EXAMINE = """You are one arm of a council working toward one agreed design: you 
 brief. Authorship is stripped: the papers are labelled {labels}, in an order shuffled for you; one may be your
 own. {where}
 
+{no_keys}
+
 For each paper, a section: what you adopt from it (where it is better than yours), its weakest claim (quote it)
 and why it is weak, and the strongest option it misses. Then a section "Agreement": each point where the papers
 disagree and your stand on it — concede (the other side's evidence is better), hold (with the evidence that keeps
@@ -260,6 +282,15 @@ every one whole before you answer:
 
 {papers}"""
 
+
+# What every arm is told about credential shapes (council-hardstop, 2026-12-05): a scan withholds a whole answer holding
+# one, a fake one included (a paper was dropped for a test fixture's private-key header), so the arm makes test keys at
+# run time and never writes one out. Worded so the prompt itself holds no shape the scan reads.
+NO_KEYS = ("Never write a credential-shaped string, real or fake, in your answer or in any file you make: no private-key "
+           "block or its header line, no vendor API key or access token, no JSON web token, not even a made-up one for a "
+           "test or an example. A scan withholds a whole answer holding one. A test or probe that needs a key makes it "
+           "when it runs, in a temporary folder (ssh-keygen or openssl into `mktemp -d`), and the answer names the "
+           "command, never the key it printed.")
 
 # agy takes "put it in the answer itself" for its native write tool: the first real sounding's agy arm wrote once, was
 # denied, and ended SUCCESS with an empty response (council-arms-whole). What the arm delivers is agy's result
@@ -1017,6 +1048,89 @@ def judge_f7(out, cred, first, d, box, files=()):
     return out
 
 
+# ---- a stop: every arm a verb started ends with it (council-hardstop, 2026-12-05) ---------------------------------
+# A signal to a council verb (TERM, INT, HUP: `principal` forwards its own, a terminal's Ctrl-C, a session's end) ends
+# every arm the verb started before the verb itself ends: each CLI's process group killed (as the arm's own user
+# first: fence.kill_as, where the runner's killpg reaches only the group's sudo), the Codex arm's harness sent TERM, which
+# ends its codex as the arm's user (its research mode's stop), and every box dropped by the verb's own `finally`. Before
+# this, a stopped `principal run` left `codex exec` running as user codex, and the next examine's Codex arm was refused
+# because that user's processes still held credential-named variables (two principal soundings on one Mac, 2026-12-05).
+STOP = {"sig": None}   # the first stop signal: an arm not started yet is not started, the verb ends 128 + it
+_LIVE, _LIVE_LOCK = {}, threading.RLock()
+# s a harness gets to end its Codex turn as the arm's user before its own group is killed: its wait for codex's first
+# event ends on the stop, then _stop_turn's TERM grace (10 s) and KILL wait (5 s), with room (the build review)
+STOP_GRACE = 60.0
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def leave_where(text, name):
+    """fence.leave_where (each credential kind with its file and line), or an older core's leave_text (kinds alone)."""
+    return fence.leave_where(text, name) if hasattr(fence, "leave_where") else fence.leave_text(text)
+
+
+def stop_why():
+    return "stopped by signal %d before it ended: every process it started was ended" % (STOP["sig"] or 0)
+
+
+def end_live():
+    """Every live arm process ended: a CLI's group killed (kill_group, as its user first), a harness sent TERM (it ends
+    its own codex as the arm's user; harness_turn kills its group after STOP_GRACE). Never raises."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE.values())
+    for p, user, kind in procs:
+        try:
+            if p.poll() is not None:
+                continue
+            if kind == "harness":
+                p.terminate()
+            else:
+                kill_group(p, user)
+        except OSError:
+            pass
+
+
+def _on_stop(signum, _frame):
+    """Notes the first stop and ends every live arm; never raises. The verb runs on to its end with every arm not
+    started refused at its start (one_arm, live) and saves its record and drops its boxes as it would (a raise there
+    lost run.json or left boxes: the build review), then main() exits 128 + the signal."""
+    with _LIVE_LOCK:
+        first = STOP["sig"] is None
+        if first:
+            STOP["sig"] = signum
+    end_live()
+    if first:
+        try:
+            say("stopping on signal %d: ending every arm this verb started" % signum)
+        except RuntimeError:   # a reentrant write to stderr: the stop stands, unsaid
+            pass
+
+
+def stop_signals():
+    """The stop handler on every stop signal: main thread only (the verbs' own), a no-op where Python refuses it. A
+    signal the caller set to be ignored (nohup's HUP) stays so: a detached run goes on when its terminal closes
+    (council-hardstop-fix's review)."""
+    for s in STOP_SIGNALS:
+        try:
+            if signal.getsignal(s) is signal.SIG_IGN:
+                continue
+            signal.signal(s, _on_stop)
+        except (ValueError, OSError):
+            pass
+
+
+def live(p, user=None, kind="group"):
+    """P registered as a live arm process; True when a stop came already (the caller ends it at once, as end_live would
+    have): the check and the registration under one lock, so a stop between them is never missed."""
+    with _LIVE_LOCK:
+        _LIVE[id(p)] = (p, user, kind)
+        return STOP["sig"] is not None
+
+
+def gone(p):
+    with _LIVE_LOCK:
+        _LIVE.pop(id(p), None)
+
+
 def kill_group(p, user=None):
     """SIGKILL to P's process group (it leads one: start_new_session), then reap P. Never raises. USER: the arm's own
     user, whose processes in the group the runner's killpg never reaches (it kills their sudo alone, probe U1), so
@@ -1056,12 +1170,16 @@ def run_cli(argv, stdin, cwd, env, log, timeout, fds=(), user=None):
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, cwd=cwd, env=env, stdout=out, stderr=err, text=True,
                              pass_fds=tuple(fds), start_new_session=True)
         try:
-            p.communicate(stdin, timeout=timeout)
-            code = p.returncode
+            if live(p, user):
+                code = None   # a stop came as it started: ended below, never sent the prompt
+            else:
+                p.communicate(stdin, timeout=timeout)
+                code = p.returncode
         except subprocess.TimeoutExpired:
             code = None
         finally:
             kill_group(p, user)
+            gone(p)
     with open(log + ".err") as f:
         tail = f.read().strip().splitlines()
     return code, (tail[-1][:300] if tail else "")
@@ -1181,6 +1299,40 @@ def run_codex(rec, row, prompt_for, d, box, timeout, home, council_id, name="cou
     return judge_f7(out, cred, first, d, box, files=native.get("files") or ())
 
 
+def harness_turn(argv, end):
+    """harness's research run, waited for until END (epoch s): a CompletedProcess, or None past END (its group killed).
+    In a session of its own, so a terminal's Ctrl-C reaches council alone, which sends harness TERM (end_live): harness
+    then ends its codex as the arm's user. Should harness not end within STOP_GRACE, its own group is killed: that
+    ends harness alone, never a codex it detached into a session of its own (setsid), which its wrapper's deadline
+    then bounds (the build review's round 2)."""
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
+                         env=caller_env(), start_new_session=True)
+    stopped_at = None
+    try:
+        if live(p, kind="harness"):
+            p.terminate()
+        while True:
+            try:
+                out, err = p.communicate(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                now = time.time()
+                if STOP["sig"] is not None:
+                    stopped_at = stopped_at or now
+                    if now - stopped_at < STOP_GRACE:
+                        continue
+                elif now < end:
+                    continue
+                kill_group(p)
+                out, err = p.communicate()
+                if STOP["sig"] is None:
+                    return None
+                break
+    finally:
+        gone(p)
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=None,
                probe_wall=None):
     """One harness research run: the arm's record, its harness native record under "native". USER: the arm's own
@@ -1216,15 +1368,15 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
         argv += ["--model", row["model"]]
     if row.get("effort"):
         argv += ["--effort", row["effort"]]
-    try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=max(1.0, deadline - time.time()) + 120,
-                           env=caller_env())
-    except subprocess.TimeoutExpired:
+    p = harness_turn(argv, deadline + 120)
+    if p is None:
         return dict(rec, state="timeout", why="harness did not return within 120 s of the turn's deadline")
     try:
         res = json.loads(p.stdout)
     except ValueError:
         res = None
+    if not isinstance(res, dict) and STOP["sig"] is not None:
+        return dict(rec, state="failed", why=stop_why())   # a turn that answered stands; one_arm judges its state
     if not isinstance(res, dict):
         tail = (p.stderr or p.stdout).strip().splitlines()
         why = "harness research run (exit %d): %s" % (p.returncode, tail[-1] if tail else "no output")
@@ -1502,6 +1654,8 @@ def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout
     the arm ends (fence.drop_box); the prompt, the paper, the CLI's log, the proxy's log and the profile beside it, the
     caller's. DRY: every judgement before the box, then state "accepted", nothing made."""
     timeout = row_timeout(arm, timeout)
+    if STOP["sig"] is not None and not dry:
+        return dict(rec, state="failed", why=stop_why().replace("before it ended", "before it started"))
     why, arm_user = arm_gates(row, rec, sources, approved, home, prompt_for["commit"], cfg, paths=paths, fences=fences,
                               allow=allow)
     if why:
@@ -1557,9 +1711,11 @@ def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout
         # review's S2)
         fence.drop_box(box, shared=True)
     out["seconds"] = round(time.time() - t0, 1)
+    if STOP["sig"] is not None and out.get("state") != "ok":
+        out = dict(out, state="failed", why=stop_why())   # whatever its CLI's end read as (a timeout, a failure)
     text = out.pop("text", None)
     if text:
-        name = "paper.md" if phase == "arms" else "critique.md"
+        name = "paper.md" if phase == "arms" or phase.startswith("arms-") else "critique.md"   # arms-<n>: a redo's
         write(os.path.join(d, name), text)
         out["paper"] = os.path.join(d, name)
     raw = out.pop("raw", None)
@@ -1590,7 +1746,7 @@ def fan(arms, fn):
             out[a] = r
 
     ts = [threading.Thread(target=go, args=(a,)) for a in arms]
-    for t in ts:
+    for t in ts:   # a stop meanwhile ends the arms' processes and lets these threads end: the rows say so
         t.start()
     for t in ts:
         t.join()
@@ -1629,9 +1785,9 @@ def cmd_run(a):
     brief_path, brief_src = judge_file(a.brief, "--brief", scoped=True)
     allow = judge_scope(source, home, brief_path, brief_src)
     brief = open(brief_path).read()
-    hit = fence.leave_text(brief)
+    hit = leave_where(brief, os.path.basename(brief_path))
     if hit:
-        # inline to every arm's vendor: refused as an examine draft is (round 2), named by kind, never by value
+        # inline to every arm's vendor: refused as an examine draft is (round 2), named by kind and line, never by value
         raise Refused("--brief %s holds %s: no vendor gets it" % (a.brief, ", ".join(hit)))
     sources = sources_of((home, source), (brief_path, brief_src))
     cfg = claude_config(a.claude_config)
@@ -1646,7 +1802,7 @@ def cmd_run(a):
     write(os.path.join(run_dir, "brief.md"), brief)
     named = "\nNamed files (start there): %s\n" % ", ".join(files) if files else ""
     prompts = {"commit": commit,
-               "copy": PAPER.format(where=WHERE_COPY.format(commit=commit[:12]), brief=brief, files=named)}
+               "copy": PAPER.format(where=WHERE_COPY.format(commit=commit[:12]), brief=brief, files=named, no_keys=NO_KEYS)}
     state = {"id": run_id, "home": home, "source": source, "sources": sources, "commit": commit,
              "brief": os.path.join(run_dir, "brief.md"), "brief_from": brief_path, "files": files, "claude_config": cfg,
              "research": bool(a.research), "started": time.time(), "arms": {}}
@@ -1677,6 +1833,94 @@ def cli_missing(provider):
     return None
 
 
+CLI_OF_PROVIDER = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+
+
+def signin_check(provider, cfg, until=None):
+    """Why the arm of PROVIDER has no sign-in here, or None: fence.signin_why, the read its start makes (agy's keychain
+    item or a builder's file, Codex's auth.json, the Claude login), made before any box, its length alone used
+    (council-hardstop: the preflight said ready while agy's item was gone). The caller's own Claude token (no
+    --claude-config) counts as the Claude arm's sign-in, as its start takes it."""
+    cli = CLI_OF_PROVIDER.get(provider)
+    if not cli or not hasattr(fence, "signin_why"):
+        return None   # an older core: its start alone says
+    kw = {"until": until} if until and "until" in fence.signin_why.__code__.co_varnames else {}   # an older core: now
+    return fence.signin_why(cli, cfg=cfg, token_env=claude_token(cfg) if cli == "claude" else None, **kw)
+
+
+_LIMITS = []
+
+
+def limits_rows():
+    """lighthouse's `account limits --all --json --cached` rows, read once per process ([] when it does not answer: no
+    budget judged then, never a refusal on a guess)."""
+    if _LIMITS:
+        return _LIMITS[0]
+    rows, tool = [], account_tool()
+    if tool:
+        try:
+            r = subprocess.run([tool, "limits", "--all", "--parked", "--json", "--cached"], capture_output=True, text=True,
+                               timeout=120, env=caller_env(), stdin=subprocess.DEVNULL)
+            got = json.loads(r.stdout) if r.returncode == 0 else None
+            rows = [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            rows = []
+    _LIMITS.append(rows)
+    return rows
+
+
+def arm_login_home(provider, cfg):
+    """The folder the arm of PROVIDER takes its login from (fence's arm_home reads): the row of `account limits` whose
+    home it is names that login's budget."""
+    if provider == "claude":
+        return fence.claude_source(cfg)[0]
+    if provider == "codex":
+        return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    if provider == "antigravity" and hasattr(fence, "agy_cli_dir"):
+        return os.path.dirname(fence.agy_cli_dir())
+    return None
+
+
+def spent(limits, now=None):
+    """{window: its reset or None} for the windows of a login's limits reading that are used up now: a locked one, or one
+    at 100% or more whose reset is still ahead (an Antigravity reading's buckets too). Extra usage aside: account's
+    pick refuses such a login for an unattended run whatever extra usage it has, and so does this preflight."""
+    now = time.time() if now is None else now
+    seen = [(w, limits.get(w), limits.get(w + "_resets")) for w in ("five_hour", "seven_day")]
+    seen += [(b.get("w"), b.get("percent"), b.get("resets")) for b in (limits.get("window_buckets") or []) if isinstance(b, dict)]
+    out = {w: limits.get(w + "_resets") for w in (limits.get("locked") or []) if isinstance(w, str)}
+    for w, pct, resets in seen:
+        if (isinstance(pct, (int, float)) and pct >= 100 and (not isinstance(resets, (int, float)) or resets > now)
+                and w and (w not in out or out[w] is None)):
+            out[w] = resets if isinstance(resets, (int, float)) else None
+    return out
+
+
+def budget_check(provider, rec, cfg):
+    """Why the arm's login is spent, or None (a login `account limits` has no row for, or a reading with nothing used up):
+    the allowlist's login by its label, else the row whose home the arm signs in from (council-hardstop: an exhausted agy
+    login was refused at examine, with no signal before)."""
+    rows = [r for r in limits_rows() if r.get("provider") == provider and r.get("here", True)]
+    label = (rec.get("allowlist") or {}).get("login")
+    if label:
+        mine = [r for r in rows if r.get("label") == label]
+    else:
+        h = arm_login_home(provider, cfg)
+        mine = [r for r in rows if h and r.get("home") and os.path.realpath(r["home"]) == os.path.realpath(h)]
+    if not mine or not isinstance(mine[0].get("limits"), dict):
+        return None
+    r = mine[0]
+    used = spent(r["limits"])
+    if not used:
+        return None
+    # the login is back once every spent window has reset: the latest of them (the build review)
+    when = max([x for x in used.values() if isinstance(x, (int, float))] or [0])
+    return "its login %s has used up its %s window, extra usage aside (account limits, sampled %s)%s" % (
+        r.get("label"), " and ".join(used),
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(r["sampled"])) if isinstance(r.get("sampled"), (int, float)) else "unknown",
+        "; it resets %s" % time.strftime("%a %H:%M", time.localtime(when)) if when else "")
+
+
 def run_check(a, arms, home, source, commit, sources, approved, cfg, brief_path, allow=None):
     """`run --check`: every refusal `run` makes before an arm's box, and nothing made — no run dir, no box, no copy, no
     arm's CLI started (git, `account allowed` and `account pick --cached`, and the arm user's `sudo -n` probe run, as
@@ -1705,6 +1949,10 @@ def run_check(a, arms, home, source, commit, sources, approved, cfg, brief_path,
                                        fences=False, allow=allow)
                 if not why:
                     why = cli_missing(row["provider"])
+                if not why:
+                    why = signin_check(row["provider"], cfg, until=time.time() + row_timeout(arm, a.timeout))
+                if not why:
+                    why = budget_check(row["provider"], rec, cfg)
             except Exception as e:   # noqa: BLE001 — one arm's crash is that arm's failed row, as fan() makes it
                 st, why = "failed", "%s: %s" % (type(e).__name__, e)
             if not why:
@@ -2241,6 +2489,15 @@ def cmd_fences(a):
     state["codex_features"] = features
     run_fan(state, arms, {"commit": commit, "copy": prompt}, run_dir, {}, a.timeout, claude_config(a.claude_config),
             research=True, fences=True)
+    if STOP["sig"] is not None:
+        # a stopped re-probe judges nothing: an arm the stop cut reads its last command as BROKEN, which would refuse
+        # that CLI's arm on this Mac until the next re-probe; the verdicts stand as they were (council-hardstop-fix's
+        # review); main() exits 128 + the signal
+        state["stopped"] = stop_why()
+        save(os.path.join(run_dir, "run.json"), state)
+        write(os.path.join(run_dir, "fences.txt"), "%s: no verdict written\nrun: %s\n" % (stop_why(), run_dir))
+        say("council fences: %s; no verdict written (the run is in %s)" % (stop_why(), run_dir))
+        return 128 + STOP["sig"]
     try:
         last = fences_state()
     except TornVerdicts as e:
@@ -2323,6 +2580,71 @@ def examine_lock(run_dir):
     return fd
 
 
+def read_papers(state, run_dir, draft):
+    """({"draft": DRAFT, arm: paper…}, {arm: kinds withheld}, the brief) of a run: a paper holding a credential's
+    shape (an arm that read its own login into it) is withheld from every examiner."""
+    papers, withheld = {"draft": draft}, {}
+    try:
+        for arm, r in state["arms"].items():
+            if r.get("state") == "ok" and r.get("paper"):
+                text = open(r["paper"]).read()
+                hit = fence.leave_text(text)
+                if hit:
+                    withheld[arm] = hit
+                else:
+                    papers[arm] = text
+        return papers, withheld, open(state["brief"]).read()
+    except OSError as e:
+        raise Refused("%s: a paper or the brief does not read (%s)" % (run_dir, e))
+
+
+def examine_again(arms, state, run_dir, examiners, papers, draft_sha):
+    """--arms: those examiners again, every other critique kept (council-hardstop: a failed piece redone alone). Only
+    where the kept critiques read what these will: the same draft, byte for byte, and the same papers."""
+    again = pick_arms(arms)
+    prev = state.get("examine") if isinstance(state.get("examine"), dict) else None
+    if not prev:
+        raise Refused("--arms re-runs some examiners of an examine, and %s has had none: examine without it" % run_dir)
+    stray = [x for x in again if x not in examiners]
+    if stray:
+        raise Refused("--arms names %s, which did not answer the run: only an arm that answered examines"
+                      % ", ".join(stray))
+    if state.get("draft_sha") != draft_sha:
+        raise Refused("the draft is not the one the kept critiques read (its sha256 differs, or the last examine "
+                      "recorded none): examine every arm")
+    kept = set().union(*[set((state.get("examine_keys") or {}).get(x, {}).values())
+                         for x in prev if x not in again] or [set()])
+    if kept and kept != set(papers):
+        raise Refused("the papers are not the ones the kept critiques read (%s then, %s now): examine every arm"
+                      % (", ".join(sorted(kept)), ", ".join(sorted(papers))))
+    return again
+
+
+def examine_some(a, state, run_dir, lock, again, examine_fn, keys, n_exam, exam_allow=None):
+    """examine --arms: AGAIN's examiners run, their rows and keys replacing their own, every other row, key and
+    critique as it was; exit 0 when each answered. EXAM_ALLOW, the allowlist this re-run read under, is kept with it for
+    the Receipt (council-hardstop-fix2: the whole examine's line alone misstated what a re-run examiner read under)."""
+    NOTICE_ON[0] = True
+    try:
+        new = fan(again, examine_fn)
+        # each replaced row kept, as a redo keeps its arms' (arms_past): its cost was spent, its fences record stands
+        state.setdefault("examine_again_past", []).append(
+            {"n": n_exam, "examine": {x: state["examine"][x] for x in again if x in state["examine"]},
+             "allowlist": exam_allow})
+        state["examine"] = dict(state["examine"], **new)
+        state["examine_keys"] = dict(state.get("examine_keys") or {}, **{x: keys[x] for x in again if x in keys})
+        for x in again:
+            state["examine"][x]["again"] = n_exam
+        state["examine_n"] = n_exam
+        save(os.path.join(run_dir, "run.json"), state)
+    finally:
+        drop_boxes(run_dir)
+        if lock is not None:
+            os.close(lock)
+    report(state, a.json, run_dir, phase="examine")
+    return 0 if all(state["examine"][x].get("state") == "ok" for x in again) else 1
+
+
 def cmd_examine(a):
     lock = examine_lock(os.path.realpath(a.run)) if os.path.isdir(a.run) else None
     run_dir, state = run_state(a.run)
@@ -2334,13 +2656,20 @@ def cmd_examine(a):
     approved = approvals(a.approved)
     draft_path, draft_src = judge_file(a.draft, "--draft", scoped=True)
     draft = open(draft_path).read()
+    # where the draft lay before a caller copied it (principal's record copy): judged as the draft is, by path and repo,
+    # gone or not, so a copy never carries a confidential scope's draft past F1 (council-hardstop-fix's review); and every
+    # arm's own path gate (tenancy_why, reach_why, vendor_refusal) judges it beside the copy, as main judged the head's
+    # draft itself (council-hardstop-fix2)
+    from_path = os.path.realpath(a.draft_from) if getattr(a, "draft_from", None) else None
+    from_src = (jev().repo_of(from_path) or from_path) if from_path else None
     # the brief's source as the run judged it (a run.json from before it recorded one: the home's alone)
-    sources = sources_of(*[(None, s) for s in (state.get("sources") or [source])], (home, source), (draft_path, draft_src))
+    sources = sources_of(*[(None, s) for s in (state.get("sources") or [source])], (home, source), (draft_path, draft_src),
+                         (from_path, from_src))
     # every source the run recorded is judged again, as the home is: a brief's repo that became a confidential
     # scope's since `run` would still reach every examiner in the brief and the papers (finding 5); one read of the
     # registry judges them all, and an allowlist since narrowed refuses the arms it no longer names (judge_scope)
     try:
-        allow = judge_scope(home, draft_path, *(sources + [p for p in (state.get("brief_from"),) if p]))
+        allow = judge_scope(home, draft_path, from_path, *(sources + [p for p in (state.get("brief_from"),) if p]))
     except Refused as e:
         raise Refused("%s: examine sends nothing of this run" % e)
     # what examine read under, for the Receipt: its own verdict, never run's (the build review), written once the
@@ -2350,25 +2679,15 @@ def cmd_examine(a):
     # and a phase folder of its own: examine-1's leftovers can still write examine/<arm>/box (round 5's S1)
     phase = "examine" if n_exam == 1 else "examine-%d" % n_exam
     research = bool(a.research or state.get("research"))
-    hit = fence.leave_text(draft)
+    hit = leave_where(draft, os.path.basename(draft_path))
     if hit:
         raise Refused("--draft %s holds %s: it would go to every examiner's vendor" % (draft_path, ", ".join(hit)))
-    papers, withheld = {"draft": draft}, {}
-    try:
-        for arm, r in state["arms"].items():
-            if r.get("state") == "ok" and r.get("paper"):
-                text = open(r["paper"]).read()
-                hit = fence.leave_text(text)   # an arm that read its own login into its paper: not to the others
-                if hit:
-                    withheld[arm] = hit
-                else:
-                    papers[arm] = text
-        brief = open(state["brief"]).read()
-    except OSError as e:
-        raise Refused("%s: a paper or the brief does not read (%s)" % (run_dir, e))
+    draft_sha = hashlib.sha256(draft.encode("utf-8", "surrogatepass")).hexdigest()
+    papers, withheld, brief = read_papers(state, run_dir, draft)
     examiners = [arm for arm, r in state["arms"].items() if r.get("state") == "ok"]
     if not examiners:
         raise Refused("no arm of %s answered: nothing to examine with" % run_dir)
+    again = examine_again(a.arms, state, run_dir, examiners, papers, draft_sha) if a.arms else None
     keys = {}
 
     def examine_fn(arm):
@@ -2382,21 +2701,25 @@ def cmd_examine(a):
         keys[arm] = dict(zip(labels, order))
         # the papers go into the arm's box as files (one_arm: write_papers), named here by label, never inlined
         body = "\n".join("- Paper %s: `../papers/%s.md`" % (lab, lab) for lab in labels)
-        fmt = lambda where: EXAMINE.format(labels=", ".join(labels), where=where, brief=brief, papers=body)
+        fmt = lambda where: EXAMINE.format(labels=", ".join(labels), where=where, brief=brief, papers=body, no_keys=NO_KEYS)
         prompts = {"commit": state["commit"], "copy": fmt(WHERE_COPY.format(commit=state["commit"][:12])),
                    "papers": {lab: papers[src] for lab, src in zip(labels, order)},
                    "tag": phase}
         return one_arm(arm, row, rec, prompts, run_dir, home, sources, approved, a.timeout, state.get("claude_config"),
-                       state["id"], phase, paths=[state.get("brief_from"), draft_path], research=research, allow=allow)
+                       state["id"], phase, paths=[state.get("brief_from"), draft_path, from_path], research=research,
+                       allow=allow)
 
     # the number is taken before any arm starts: an examine that dies midway leaves its folder taken, never reused
     state["examines"] = n_exam
     save(os.path.join(run_dir, "run.json"), state)
+    if again is not None:
+        return examine_some(a, state, run_dir, lock, again, examine_fn, keys, n_exam, exam_allow)
     if isinstance(state.get("examine"), dict):
         # the earlier examine's rows, label keys, draft and withheld papers kept, never saved over: its critiques on
         # disk name papers A, B, C… only its own key maps (round 6)
         state.setdefault("examine_past", []).append({k: state.get(k) for k in (
-            "examine", "examine_keys", "draft", "withheld", "examine_allowlist")} | {"n": state.get("examine_n") or n_exam - 1})
+            "examine", "examine_keys", "draft", "withheld", "examine_allowlist")} | {
+                "n": state.get("examine_whole_n") or state.get("examine_n") or n_exam - 1})
     state.pop("examine_allowlist", None)
     if exam_allow:
         state["examine_allowlist"] = exam_allow
@@ -2404,9 +2727,13 @@ def cmd_examine(a):
     try:
         state["examine"] = fan(examiners, examine_fn)
         state["examine_n"] = n_exam   # the rows' own number: an examine killed after taking one leaves no rows
+        # the whole examine's own number, which an `examine --arms` re-run's examine_n never moves: the Receipt files
+        # this round's allowlist under it once a later whole examine archives it (the landing review)
+        state["examine_whole_n"] = n_exam
         state["examine_keys"] = keys
         state["examines"] = n_exam
         state["draft"] = draft_path
+        state["draft_sha"] = draft_sha
         state["withheld"] = withheld
         save(os.path.join(run_dir, "run.json"), state)
     finally:
@@ -2418,6 +2745,110 @@ def cmd_examine(a):
             os.close(lock)
     report(state, a.json, run_dir, phase="examine")
     return 0 if any(r.get("state") == "ok" for r in state["examine"].values()) else 1
+
+
+REDO_NOT_READY = 3   # its own code: a crash's 1 is never read as an arm refused (AGENTS.md's probe trap)
+
+
+def redo_check(a, arms, state, home, sources, approved, allow):
+    """`redo --check`: run --check's judgement for the arms to redo (their gates, CLI, sign-in and budget), nothing
+    made and no model called; a line per arm, or with --json {"check": true, "arms": {arm: row}}; exit 0 when each
+    would start, REDO_NOT_READY when one would not."""
+    cfg, ok, rows = state.get("claude_config"), True, {}
+    for arm in arms:
+        row, st, why = arm_row(arm)
+        rec = base_record(arm, row)
+        if row is not None:
+            why, _ = arm_gates(row, rec, sources, approved, home, state["commit"], cfg,
+                               paths=[x for x in (state.get("brief_from"),) if x], fences=False, allow=allow)
+            why = (why or cli_missing(row["provider"])
+                   or signin_check(row["provider"], cfg, until=time.time() + row_timeout(arm, a.timeout))
+                   or budget_check(row["provider"], rec, cfg))
+            st = "refused" if why else "ready"
+        ok = ok and st == "ready"
+        rows[arm] = {"arm": arm, "state": st, "why": why}
+        if not a.json:
+            print("%-20s %-9s %s" % (arm, st, why or ""))
+    if a.json:
+        print(json.dumps({"check": True, "arms": rows}))
+    return 0 if ok else REDO_NOT_READY
+
+
+def cmd_redo(a):
+    """`council redo --run DIR --arms ARM,…`: those arms' designs again, into DIR's own run, every other arm's row and
+    paper kept (council-hardstop, the owner 2026-12-05: "fix all the failures and resume, with as little duplicated or
+    wasted work as possible"). Each in a phase folder no earlier verb used (arms-<n>), its old row kept in
+    `arms_past`; the run's home, brief, commit, files and research as the run recorded them, every source judged again as
+    examine judges it. Refused once an examine read the run's papers: its critiques would read another paper."""
+    lock = examine_lock(os.path.realpath(a.run)) if os.path.isdir(a.run) else None
+    try:
+        run_dir, state = run_state(a.run)
+        if state.get("kind") or not isinstance(state.get("arms"), dict) or not state.get("brief") or not state.get("home"):
+            raise Refused("%s is not a `council run` with papers: redo reads one of those" % run_dir)
+        if state.get("examine") or state.get("examines"):
+            raise Refused("an examine has read %s's papers: a redone paper would leave its critiques reading another; "
+                          "a new `council run` starts clean" % run_dir)
+        arms = pick_arms(a.arms)
+        stray = [x for x in arms if x not in state["arms"]]
+        if stray:
+            raise Refused("--arms names %s, which this run was not asked for (its arms: %s)"
+                          % (", ".join(stray), ", ".join(state["arms"])))
+        home, source = judge_home(state["home"], scoped=True)
+        approved = approvals(a.approved)
+        sources = sources_of(*[(None, x) for x in (state.get("sources") or [source])], (home, source))
+        try:
+            allow = judge_scope(home, *(sources + [p for p in (state.get("brief_from"),) if p]))
+        except Refused as e:
+            raise Refused("%s: redo sends nothing of this run" % e)
+        try:
+            brief = open(state["brief"]).read()
+        except OSError as e:
+            raise Refused("%s: its brief does not read (%s)" % (run_dir, e))
+        hit = leave_where(brief, "brief.md")
+        if hit:
+            raise Refused("the run's brief holds %s: no vendor gets it" % ", ".join(hit))
+        if a.check:
+            return redo_check(a, arms, state, home, sources, approved, allow)
+        n = int(state.get("redos") or 0) + 1
+        phase = "arms-%d" % (n + 1)
+        files = state.get("files") or []
+        named = "\nNamed files (start there): %s\n" % ", ".join(files) if files else ""
+        prompts = {"commit": state["commit"], "tag": phase,
+                   "copy": PAPER.format(where=WHERE_COPY.format(commit=state["commit"][:12]), brief=brief, files=named,
+                                        no_keys=NO_KEYS)}
+        research = bool(a.research or state.get("research"))
+        state["redos"] = n   # reserves arms-<n+1>; the old rows move to arms_past with the new ones (one save)
+        old = {x: state["arms"][x] for x in arms}
+        save(os.path.join(run_dir, "run.json"), state)
+        rows = {arm: arm_row(arm) for arm in arms}
+
+        def redo_fn(arm):
+            row, st, why = rows[arm]
+            rec = base_record(arm, row)
+            if row is None:
+                return dict(rec, state=st, why=why)
+            return one_arm(arm, row, rec, prompts, run_dir, home, sources, approved, a.timeout, state.get("claude_config"),
+                           state["id"], phase, paths=[state.get("brief_from")], research=research, allow=allow)
+
+        NOTICE_ON[0] = True
+        try:
+            new = fan(arms, redo_fn)
+            for x in arms:
+                new[x]["redo"] = n
+            # in the save that writes their successors: a redo killed before it lists no row twice (the build review)
+            # with the allowlist the redone arms read under, for the Receipt (the landing review: as examine --arms)
+            state.setdefault("arms_past", []).append(
+                {"n": n, "arms": old, "allowlist": {"scopes": allow.scopes, "arms": allow.arms} if allow.scopes else None})
+            state["arms"].update(new)
+            state["ended"] = time.time()
+            save(os.path.join(run_dir, "run.json"), state)
+        finally:
+            drop_boxes(run_dir, phase)
+    finally:
+        if lock is not None:
+            os.close(lock)
+    report(dict(state, arms={x: state["arms"][x] for x in arms}), a.json, run_dir)
+    return 0 if all(state["arms"][x].get("state") == "ok" for x in arms) else 1
 
 
 def cmd_review(a):
@@ -2559,8 +2990,13 @@ def completion(state):
 
 
 def phase_rows(state):
-    """(label, rows) for each phase of STATE: the arms, each earlier examine (`, examine #N`), the last examine."""
-    out = [("", state.get("arms", {}))]
+    """(label, rows) for each phase of STATE: each redone arm's earlier try (`, before redo #N`: its cost was spent),
+    the arms, each earlier examine (`, examine #N`), the last examine."""
+    out = [(", before redo #%s" % p.get("n", "?"), p.get("arms") or {}) for p in state.get("arms_past") or []
+           if isinstance(p, dict)]
+    out += [("", state.get("arms", {}))]
+    out += [(", examine before re-run #%s" % p.get("n", "?"), p.get("examine") or {})
+            for p in state.get("examine_again_past") or [] if isinstance(p, dict)]
     out += [(", examine #%s" % p.get("n", "?"), p.get("examine") or {}) for p in state.get("examine_past") or []
             if isinstance(p, dict)]
     return out + [(", examine", state.get("examine", {}))]
@@ -2580,9 +3016,13 @@ def receipt_lines(state):
     out += ["", "Completion: **%s** — %s. Commit %s of %s. Caught is the pen's to fill; each disagreement gets a "
             "line, settled by source, probe or judgement." % (c, why, (state.get("commit") or "?")[:12], state.get("source"))]
     lists = [(state.get("allowlist"), "Read")]
+    lists += [(p.get("allowlist"), "Redo #%s (%s) read" % (p.get("n", "?"), ", ".join(sorted(p.get("arms") or {}))))
+              for p in state.get("arms_past") or [] if isinstance(p, dict)]
     lists += [(p.get("examine_allowlist"), "Examine #%s read" % p.get("n", "?")) for p in state.get("examine_past") or []
               if isinstance(p, dict)]
     lists.append((state.get("examine_allowlist"), "Examined"))
+    lists += [(p.get("allowlist"), "Examine re-run #%s (%s) read" % (p.get("n", "?"), ", ".join(sorted(p.get("examine") or {}))))
+              for p in state.get("examine_again_past") or [] if isinstance(p, dict)]
     for al, what in lists:
         al = al if isinstance(al, dict) else None
         if al:
@@ -2691,10 +3131,10 @@ def main(argv=None):
     # every refusal run makes before an arm starts, nothing copied: exit 0 an arm would start, 1 none would, 2 refused
     r.add_argument("--check", action="store_true")
     r.add_argument("--dry", action="store_true")
-    for x in (r, sub.add_parser("examine")):
+    for x in (r, sub.add_parser("examine"), sub.add_parser("redo")):
         # the brief asks for the web: each arm's proxy admits any public host, not its vendor's alone
         x.add_argument("--research", action="store_true")
-    for x in (r, sub.choices["examine"], sub.add_parser("review")):
+    for x in (r, sub.choices["examine"], sub.choices["redo"], sub.add_parser("review")):
         x.add_argument("--approved", action="append")
         x.add_argument("--timeout", type=float, default=None)   # unset: each arm's own (ARM_TIMEOUT)
         x.add_argument("--json", action="store_true")
@@ -2702,6 +3142,12 @@ def main(argv=None):
     e = sub.choices["examine"]
     e.add_argument("--run", required=True)
     e.add_argument("--draft", required=True)
+    e.add_argument("--draft-from")   # where --draft was copied from (principal's record copy): judged as --draft is
+    e.add_argument("--arms")   # those examiners again, the others' critiques kept (the same draft and papers)
+    d = sub.choices["redo"]
+    d.add_argument("--run", required=True)
+    d.add_argument("--arms", required=True)
+    d.add_argument("--check", action="store_true")   # the redo's preflight: those arms judged, nothing made
     v = sub.choices["review"]
     v.add_argument("--home", required=True)
     v.add_argument("--base", default="main")
@@ -2727,9 +3173,18 @@ def main(argv=None):
     # folders by open_way's search entry while its verb runs, and reads nothing there by name but its box and what is
     # shared to it (the landing review's S2: brief.md, run.json and the phase folders were 0644 and 0755)
     os.umask(0o077)
+    if a.verb != "receipt" and not (getattr(a, "check", False) or getattr(a, "dry", False)):
+        # a verb that starts arms ends them and saves its record first; a preflight, a dry run or a receipt starts
+        # none, so a stop ends it at once, as the signal's default does (the build review's round 2)
+        stop_signals()
     try:
-        return {"run": cmd_run, "examine": cmd_examine, "review": cmd_review, "receipt": cmd_receipt,
-                "fences": cmd_fences}[a.verb](a)
+        rc = {"run": cmd_run, "examine": cmd_examine, "redo": cmd_redo, "review": cmd_review, "receipt": cmd_receipt,
+              "fences": cmd_fences}[a.verb](a)
+        if STOP["sig"] is not None:
+            # the arms' rows say it (one_arm), the run dir's run.json kept: the verb itself ends as the signal ends it
+            say("stopped: %s" % stop_why())
+            return 128 + STOP["sig"]
+        return rc
     except Refused as e:
         say("refused: %s" % e)
         return 2

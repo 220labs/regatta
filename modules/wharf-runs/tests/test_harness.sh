@@ -1782,10 +1782,14 @@ CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scra
 check "$?" 2 "  the same council verb's second Codex run: refused"
 has "$T/err" "one per council verb" "  saying why"
 CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c1:examine > /dev/null 2>&1
-check "$?" 0 "  its examine: runs (two per council run)"
-CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c1:examine-2 > /dev/null 2>"$T/err"
-check "$?" 2 "  a third, under a fresh verb name: refused"
-has "$T/err" "its arms and one examine" "  saying why"
+check "$?" 0 "  its examine: runs"
+CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c1:examine-2 > /dev/null 2>&1
+check "$?" 0 "  one redo of its examine (council-hardstop's examine --arms): runs"
+CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c1:arms-2 > /dev/null 2>&1
+check "$?" 0 "  one redo of its arms (council redo): runs"
+CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c1:examine-3 > /dev/null 2>"$T/err"
+check "$?" 2 "  a third of one phase, under a fresh verb name: refused"
+has "$T/err" "the first try and one redo" "  saying why"
 n0=$(nrec)
 STUB_DISPATCH_CAP=0 CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council c4:arms > /dev/null 2>"$T/err"
 check "$?" 2 "unattended with this Mac's cap full: refused before codex starts"
@@ -1850,6 +1854,130 @@ kill -9 "$RSP" 2>/dev/null; wait "$RSP" 2>/dev/null
 OR=$(ls -t "$HARNESS_RUNS_DIR"/codex-*-orphan.json | head -1); OP=$(jget "$OR" 'd.get("pid")')
 st=alive; for i in $(seq 1 60); do kill -0 "$OP" 2>/dev/null || { st=gone; break; }; sleep 0.25; done
 check "$st/$(jget "$OR" 'd.get("end_reason")')" "gone/timeout after 2 s" "the deadline holds with its waiter killed: the wrapper ends codex itself"
+
+# council-hardstop: a stop of the waiter (council's TERM) ends its codex at once, as the arm's user where it has one
+STUB_CODEX_THREAD=th-rs-stop STUB_CODEX_HOLD=1 python3 "$B/harness" run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 300 --name stopped --json > "$T/rstop.json" 2>"$T/rstop.err" &
+RSP=$!; for i in $(seq 1 60); do ls "$HARNESS_RUNS_DIR"/codex-*-stopped.json > /dev/null 2>&1 && \
+  [ -n "$(jget "$(ls -t "$HARNESS_RUNS_DIR"/codex-*-stopped.json | head -1)" 'd.get("pid") or ""')" ] && break; sleep 0.25; done
+kill -TERM "$RSP"; wait "$RSP"; rc=$?
+SR=$(ls -t "$HARNESS_RUNS_DIR"/codex-*-stopped.json | head -1); SP=$(jget "$SR" 'd.get("pid")')
+st=alive; for i in $(seq 1 20); do kill -0 "$SP" 2>/dev/null || { st=gone; break; }; sleep 0.25; done
+check "$rc/$st" "1/gone" "a research run stopped by TERM: exit 1, its codex gone within seconds, never at the 300 s deadline"
+has "$T/rstop.err" "stopped by signal 15" "  saying it was stopped"
+cat > "$T/stopturn.py" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from harness_adapters import codex as c
+p = os.path.join(sys.argv[2], "stopturn.json")
+def fresh():
+    json.dump({"pid": 999999, "proc_start": "Mon Jan  1 00:00:00 2026", "arm_user": "codex"}, open(p, "w"))
+sent = []
+def live(pid, sig, user):   # a live group whose codex ends on the TERM: the wrapper says `ended`
+    sent.append(int(sig))
+    c._update(p, ended=1.0)
+def gone(pid, sig, user):
+    sent.append(int(sig))
+    raise ProcessLookupError
+c._pstart = lambda pid: None   # ps cannot read: no answer, the turn taken as running
+c.KILL_GRACE = 0.5   # the ESRCH road waits this long for an `ended` no stand-in writes
+fresh(); c._killpg = live; a = c._stop_turn(p, "stopped"); n1 = len(sent)
+fresh(); c._killpg = gone; b = c._stop_turn(p, "stopped"); left = json.load(open(p)).get("ending"); n2 = len(sent)
+c._pstart = lambda pid: "Tue Jan  2 00:00:00 2026"
+fresh(); d = c._stop_turn(p, "stopped")
+print(a, sent[:n1], b, sent[n1:n2], left, d, sent[n2:])
+PY
+check "$(python3 "$T/stopturn.py" "$B" "$T")" "True [15] False [15] None False []" \
+  "a stop whose ps cannot read the start time still ends a live codex; a gone one's answer stands, its ending cleared; another process is never signalled (the fix round's review)"
+# council-hardstop-fix2: a codex that exited before the stop keeps its answer, whichever way its exit reads
+cat > "$T/stopturn2.py" <<'PY'
+import json, os, signal, subprocess, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+from harness_adapters import codex as c
+c.KILL_GRACE = 3
+p = os.path.join(sys.argv[2], "stopturn2.json")
+sent = []
+real = c._killpg
+def counted(pid, sig, user=None):
+    sent.append(int(sig))
+    return real(pid, sig, user)
+c._killpg = counted
+# (a) an exited, unreaped leader of its own group, its parent not this process: `ps` reads Z, and on macOS killpg
+# from here fails EPERM; the stop sends nothing and reads the turn as ended by itself
+par = subprocess.Popen([sys.executable, "-c", "import subprocess, time\n"
+                        "ch = subprocess.Popen(['true'], start_new_session=True)\n"
+                        "print(ch.pid, flush=True)\ntime.sleep(30)"], stdout=subprocess.PIPE, text=True)
+zpid = int(par.stdout.readline())
+for _ in range(40):
+    if (c._pstat(zpid) or "").startswith("Z"):
+        break
+    time.sleep(0.1)
+zstat = (c._pstat(zpid) or "")[:1]
+json.dump({"pid": zpid, "proc_start": c._pstart(zpid), "arm_user": None}, open(p, "w"))
+def wrapper_end(delay):   # the wrapper reaps codex and writes its end as codex.py's own end write does
+    time.sleep(delay)
+    with c._RECORD_LOCK:
+        cur = c._load(p) or {}
+        c._update(p, ended=time.time(), exit=0, ending=cur.get("ending"), end_reason=cur.get("ending") or "exit 0")
+th = threading.Thread(target=wrapper_end, args=(0.6,)); th.start()
+t0 = time.time(); a = c._stop_turn(p, "stopped by signal 15: harness was stopped"); th.join(); r = json.load(open(p))
+par.kill(); par.wait()
+print(zstat, a, sent, r.get("ending"), c._end_state(r), time.time() - t0 < 3)
+# (b) the group gone before the TERM (ESRCH), the wrapper's `ended` landing after it: waited for, the stop's own
+# ending taken back from the end write too, the turn completed
+json.dump({"pid": 999999, "proc_start": "Mon Jan  1 00:00:00 2026", "arm_user": None}, open(p, "w"))
+c._pstart = lambda pid: None
+c._pstat = lambda pid: None
+def gone(pid, sig, user=None):
+    sent.append(int(sig))
+    raise ProcessLookupError
+c._killpg = gone
+th = threading.Thread(target=wrapper_end, args=(0.6,)); th.start()
+b = c._stop_turn(p, "stopped by signal 15: harness was stopped"); th.join(); r = json.load(open(p))
+print(b, sent, bool(r.get("ended")), r.get("ending"), r.get("end_reason"), c._end_state(r))
+# (c) another's ending (the deadline's) stays: only the stop's own is taken back
+json.dump({"pid": 999999, "proc_start": "Mon Jan  1 00:00:00 2026", "ending": "timed out after 9s"}, open(p, "w"))
+c.KILL_GRACE = 0.3
+print(c._ended_by_itself(p, "stopped by signal 15: harness was stopped"), json.load(open(p)).get("ending"))
+# (d) the TERM delivered to a group whose codex had already answered (its wrapper in teardown): exit 0, a completed
+# turn, its reply written, so the turn ended by itself; (e) a codex the TERM ended (exit 143) was the stop's
+reply = os.path.join(sys.argv[2], "stopturn2.reply.md"); open(reply, "w").write("the paper")
+for code in (0, 143):
+    json.dump({"pid": 999999, "proc_start": "Mon Jan  1 00:00:00 2026", "arm_user": None, "reply": reply,
+               "turns": 1 if code == 0 else 0}, open(p, "w"))
+    def landed(pid, sig, user=None, code=code):
+        sent.append(int(sig))
+        with c._RECORD_LOCK:
+            cur = c._load(p) or {}
+            c._update(p, ended=time.time(), exit=code, ending=cur.get("ending"), end_reason=cur.get("ending") or "exit %d" % code)
+    c._killpg = landed
+    r0 = c._stop_turn(p, "stopped by signal 15: harness was stopped"); r = json.load(open(p))
+    print(r0, r.get("ending"), r.get("end_reason"), c._end_state(r))
+# (f) the leader exits after its answer between the stat and the TERM: the TERM meets EPERM (a member as the arm's user
+# left), the KILL ESRCH, the wrapper's end landing after it: an answered turn ended by itself; (g) one that never
+# answered (exit 143) was the stop's (the landing review)
+for code in (0, 143):
+    json.dump({"pid": 999999, "proc_start": "Mon Jan  1 00:00:00 2026", "arm_user": None, "reply": reply,
+               "turns": 1 if code == 0 else 0}, open(p, "w"))
+    def eperm_gone(pid, sig, user=None, code=code):
+        sent.append(int(sig))
+        if sig == signal.SIGTERM:
+            raise PermissionError
+        threading.Thread(target=lambda: (time.sleep(0.4), c._RECORD_LOCK.acquire(), c._update(
+            p, ended=time.time(), exit=code, ending=(c._load(p) or {}).get("ending"),
+            end_reason=(c._load(p) or {}).get("ending") or "exit %d" % code), c._RECORD_LOCK.release())).start()
+        raise ProcessLookupError
+    c._killpg = eperm_gone
+    r0 = c._stop_turn(p, "stopped by signal 15: harness was stopped"); r = json.load(open(p))
+    print(r0, r.get("ending"), r.get("end_reason"), c._end_state(r))
+PY
+check "$(python3 "$T/stopturn2.py" "$B" "$T")" "Z False [] None completed True
+False [15] True None exit 0 completed
+False timed out after 9s
+False None exit 0 completed
+True stopped by signal 15: harness was stopped stopped by signal 15: harness was stopped canceled
+False None exit 0 completed
+True stopped by signal 15: harness was stopped stopped by signal 15: harness was stopped canceled" \
+  "a stop meets a codex that ended by itself: an unreaped leader (ps Z) is never signalled, and the ESRCH road waits for the wrapper's end; the answer stands, only the stop's own ending taken back (council-hardstop-fix2)"
 
 echo "research mode: the council's S3 one-liners (the third landing review)"
 # finding 12: a --timeout that is no finite number passes no bound

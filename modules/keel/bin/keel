@@ -2528,8 +2528,11 @@ PRINCIPAL_RE = re.compile(r"\bWritten by\s+`?(principal-architect|sr-architect|a
 RECEIPT_COMPLETION_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*(?:the\s+)?completion(?:\s+state)?[*_]*\s*[:—–-]\s*[*_`]*\s*[*_`]*"
                                    r"(complete with limitation|incomplete|complete)\b", re.I)
 RECEIPT_BAD_RE = re.compile(r"\b(refused|failed|timeout|timed out|capped|incomplete)\b", re.I)
-RECEIPT_NOT_ARM_RE = re.compile(r"^[*_`]*(?:reviewer|parent)\b|\bthe parent\b|\bthis session\b|, examine\b", re.I)
-RECEIPT_PAST_RE = re.compile(r", examine #\d+\b", re.I)   # an earlier examine round, which council's completion skips
+RECEIPT_NOT_ARM_RE = re.compile(r"^[*_`]*(?:reviewer|parent)\b|\bthe parent\b|\bthis session\b|, examine\b|, before redo\b",
+                                re.I)
+# an earlier try council's completion skips: an earlier examine round, an arm's try before its redo, an examiner's
+# before its `--arms` re-run (council-hardstop's Receipt rows; the build review's round 2)
+RECEIPT_PAST_RE = re.compile(r", (?:examine #\d+|before redo #\d+|examine before re-run #\d+)\b", re.I)
 SETTLED_RE = re.compile(r"\b(?:source|probe|judge?ment)\b|\bthe owner's words?\b", re.I)
 JUDGED_RE = re.compile(r"\bjudge?ment\b", re.I)
 

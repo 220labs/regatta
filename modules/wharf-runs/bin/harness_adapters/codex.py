@@ -119,9 +119,11 @@ TAIL_BYTES = 256 * 1024
 TEXT_CAP = 4000
 COMMANDS_CAP = 200   # command_execution items kept on a record: the Receipt prints a research run's (F5)
 KILL_GRACE = 10   # s between the deadline's SIGTERM and its SIGKILL
-# an unattended research run's counts, from the run records (bin/harness has judged the rest): a council
-# run's arms and one examine (a review is a council run of its own); and runs started on this Mac in a day
-UNATTENDED_PER_COUNCIL = 2
+# an unattended research run's counts, from the run records (bin/harness has judged the rest): per council run and
+# phase kind (its arms, its examine), the first try and one redo of it (council-hardstop: `council redo` runs a phase
+# `arms-<n>`, `examine --arms` an `examine-<n>`, so the resume road a hard stop prints is open unattended too); a
+# review is a council run of its own; and runs started on this Mac in a day
+UNATTENDED_PER_COUNCIL = 2   # per phase kind: the first try and one redo
 UNATTENDED_PER_DAY = 12
 COUNCIL_HORIZON = 7 * 86400   # s of records the counts read (research_counts)
 # the deadline's timer thread and the wrapper's loop both write the record: one read-modify-write at a time
@@ -1554,6 +1556,8 @@ def _detach(fn, close=()):
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)
+        for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sg, signal.SIG_DFL)   # research()'s noting handler is the waiter's alone, never the wrapper's
         fn()
     except BaseException:   # noqa: BLE001 — the grandchild has nobody to tell but its record
         code = 1
@@ -1611,7 +1615,7 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
             time.sleep(0.05)
         _startup_result(path)   # acknowledge or cancel before research gives back its slot
         getattr(ctx, "started", lambda: None)()
-    while time.time() < end:
+    while time.time() < end and not (_STOP[0] or {}).get("sig"):
         rec = _load(path) or {}
         if rec.get("thread") or rec.get("ended"):
             break
@@ -1661,10 +1665,17 @@ def _recent(horizon):
     return out
 
 
+def _council_kind(council):
+    """(run id, phase kind) of a council tag `<id>:<phase>`: `arms`, `arms-2` -> arms; `examine`, `examine-3` ->
+    examine; a review's `<id>:review` -> review; a tag with no phase its own kind, ''."""
+    run_id, _, phase = str(council or "").partition(":")
+    return run_id, re.sub(r"-\d+$", "", phase)
+
+
 def research_counts(req, unattended):
     """Why REQ may not start a research run by the counts, or None — bin/harness asks before it takes dispatch's
     start lock. One Codex run per council verb; unattended, UNATTENDED_PER_COUNCIL per council run and
-    UNATTENDED_PER_DAY on this Mac in 24 h. Read over COUNCIL_HORIZON of records: a council run's id is a uuid
+    UNATTENDED_PER_DAY on this Mac in 24 h (per phase kind: _council_kind). Read over COUNCIL_HORIZON of records: a council run's id is a uuid
     (council's cmd_run), so no older run's record can match it, and a verb run a week after its council run is
     counted by the day's cap alone."""
     recs = _recent(COUNCIL_HORIZON)
@@ -1673,11 +1684,12 @@ def research_counts(req, unattended):
         if held:
             return "council run %s has its Codex run already (%s): one per council verb" % (req["council"], held[0])
     if unattended:
-        run_id = str(req.get("council") or "").split(":", 1)[0]
-        mine = [p for p, r in recs if str(r.get("council") or "").split(":", 1)[0] == run_id]
+        run_id, kind = _council_kind(req.get("council"))
+        mine = [p for p, r in recs if _council_kind(r.get("council")) == (run_id, kind)]
         if len(mine) >= UNATTENDED_PER_COUNCIL:
-            return ("council run %s has had %d Codex runs (%s): an unattended council run gets %d, its arms and one "
-                    "examine" % (run_id, len(mine), ", ".join(os.path.basename(p) for p in mine), UNATTENDED_PER_COUNCIL))
+            return ("council run %s has had %d Codex runs of its %s (%s): an unattended council run gets %d per phase, "
+                    "the first try and one redo; a further one runs attended"
+                    % (run_id, len(mine), kind or "verb", ", ".join(os.path.basename(p) for p in mine), UNATTENDED_PER_COUNCIL))
         day = [p for p, r in recs if r.get("unattended") and (r.get("started") or 0) > time.time() - 86400]
         if len(day) >= UNATTENDED_PER_DAY:
             return "%d unattended research runs started on this Mac in the last 24 h: the cap is %d; the next step waits for a run to end" % (len(day), UNATTENDED_PER_DAY)
@@ -1717,6 +1729,131 @@ S6_CORE = ("fences_state", "codex_wall", "fences_broken", "TornVerdicts", "probe
 S6_OLD_CORE = "the core predates one-sandbox S6 (no fences verdict reader): update the regatta plugin"
 
 
+def _stop_signals():
+    """{"sig": None}, set by TERM, INT or HUP from here on (main thread only; elsewhere none is caught): research()
+    reads it in its wait and ends the turn itself (_stop_turn)."""
+    stop = {"sig": None}
+
+    def note(signum, _frame):
+        stop["sig"] = stop["sig"] or signum
+
+    for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            if signal.getsignal(sg) is signal.SIG_IGN:
+                continue   # nohup's HUP stays ignored (council-hardstop-fix's review)
+            signal.signal(sg, note)
+        except (ValueError, OSError):
+            pass
+    _STOP[0] = stop
+    return stop
+
+
+_STOP = [None]   # research()'s stop note, which _start's wait for codex's first event reads: a stop ends that wait
+
+
+def _pstat(pid):
+    """`ps -o stat=` of PID ("Z…" an exited process its parent has not reaped), or None where ps cannot read it."""
+    try:
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           env=dict(os.environ, LC_ALL="C"), stdin=subprocess.DEVNULL)
+        return r.stdout.strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _ended_by_itself(path, why):
+    """codex exited before the stop signalled it (no group left, or a leader its wrapper has not reaped yet): KILL_GRACE
+    s for the wrapper's `ended`, so research's next read finds the turn's end rather than "nobody wrote an end", then
+    the stop's own `ending` taken back (an end written while it stood is read as by exit code again), never another's:
+    the deadline's or a later stop's stays (council-hardstop-fix2). False: the turn ended by itself, its answer stands."""
+    t = time.time() + KILL_GRACE
+    while time.time() < t and not (_load(path) or {}).get("ended"):
+        time.sleep(0.25)
+    try:
+        with _RECORD_LOCK:
+            cur = _load(path) or {}
+            if cur.get("ending") == why:
+                kw = {"ending": None}
+                if cur.get("ended") and cur.get("end_reason") == why and isinstance(cur.get("exit"), int):
+                    kw["end_reason"] = "exit %d" % cur["exit"]
+                _update(path, **kw)
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
+
+
+def _stop_turn(path, why):
+    """The run at PATH ended now, as the deadline's timer ends it: TERM to codex's group (its sudo relays it), KILL_GRACE
+    s for codex to go, then KILL as the arm's user (_killpg), waiting each time for the wrapper's `ended`. Only the
+    process the run started (its start time checked, as `stop` checks it). True when it ended the turn, False when the
+    turn had ended by itself (its answer stands). Never raises."""
+    cur = _load(path) or {}
+    pid, user = cur.get("pid"), cur.get("arm_user")
+    if not isinstance(pid, int) or cur.get("ended"):
+        return False
+    # a start time that reads and differs is another process; one `ps` could not read (a timeout, a refusal) is no
+    # answer, and the wrapper has not said `ended`, so the turn is still taken as running and ended: the kill goes as the
+    # arm's user only (_killpg), and an orphaned codex was what this stop exists to end (the fix round's review)
+    started = _pstart(pid) if cur.get("proc_start") else None
+    if started is not None and started != cur["proc_start"]:
+        return False
+    if (_pstat(pid) or "").startswith("Z"):
+        # codex's leader exited and its wrapper has not reaped it: on macOS a non-parent's killpg of that group fails
+        # EPERM, not ESRCH, which read as a live arm user's group and ended an answered turn (council-hardstop-fix2)
+        return _ended_by_itself(path, why)
+    try:
+        with _RECORD_LOCK:
+            if not (_load(path) or {}).get("ended"):
+                _update(path, ending=why)
+    except (OSError, ValueError, TypeError) as e:   # a record that cannot be written never stops the kill
+        sys.stderr.write("harness: the run's record did not take its end (%s); ending its codex anyway\n" % e)
+    for sig, wait in ((signal.SIGTERM, KILL_GRACE), (signal.SIGKILL, 5)):
+        try:
+            _killpg(pid, sig, user)
+        except ProcessLookupError:
+            if sig == signal.SIGKILL:
+                return _killed(path, why, wait)   # the group is gone after its TERM: the stop ended it, unless it answered
+            # nothing was there for the TERM: codex had exited, its wrapper not yet saying `ended`, so its answer stands
+            # and the `ending` written above goes (a gone pid reads no start time either: the fix round's review), once
+            # the wrapper's end is in or KILL_GRACE has passed (council-hardstop-fix2)
+            return _ended_by_itself(path, why)
+        except OSError:
+            if sig == signal.SIGKILL:
+                return _killed(path, why, wait)
+            # EPERM: only the arm user's processes are left, which the runner's TERM cannot reach: the KILL goes as
+            # that user (_killpg)
+            continue
+        t = time.time() + wait
+        while time.time() < t and not (_load(path) or {}).get("ended"):
+            time.sleep(0.25)
+        cur = _load(path) or {}
+        if cur.get("ended"):
+            # the signal reached a group whose codex had already answered (its wrapper in teardown, sudo or a member
+            # still there): a completed turn, exit 0, its reply written, ended by itself (council-hardstop-fix2)
+            return _ended_by_itself(path, why) if _answered(cur) else True
+    return True
+
+
+def _killed(path, why, wait):
+    """_stop_turn's end where the KILL met no group it could signal (ESRCH, EPERM): the wrapper's `ended` waited for up
+    to WAIT s, then a turn that completed, exit 0 and its reply written, reads as ended by itself, as the delivered
+    signal's road reads it (the landing review: the leader can exit after its answer between the stat and the TERM)."""
+    t = time.time() + wait
+    while time.time() < t and not (_load(path) or {}).get("ended"):
+        time.sleep(0.25)
+    return _ended_by_itself(path, why) if _answered(_load(path) or {}) else True
+
+
+def _answered(rec):
+    """REC's codex completed its turn and exited 0 with its reply written: an answer no signal made."""
+    if rec.get("exit") != 0 or not rec.get("turns"):
+        return False
+    try:
+        return os.path.getsize(rec.get("reply") or "") > 0
+    except (OSError, TypeError):
+        return bool(rec.get("last_message"))
+
+
 def research(ctx, req):
     """Research mode (this file's header): the fenced turn over req["cwd"], waited for; its last record.
     bin/harness's research_guard() has judged req before this runs. The fence is the core's (fence.py): the
@@ -1736,7 +1873,7 @@ def research(ctx, req):
         ctx.fail("no seatbelt here (%s has no sandbox-exec): research mode runs on macOS only, until a guest (the "
                  "isolation design's S6)" % sys.platform, 2)
     if not all(hasattr(fence, n) for n in S6_CORE):
-        # an older installed core (unpinned) reads no fences verdict: refused, never a traceback (the build review's round 1)
+        # an older installed core (unpinned) reads no fences verdict: refused, never a traceback (the fix round's review)
         ctx.fail(S6_OLD_CORE, 2)
     if not all(hasattr(fence, n) for n in S7_CORE):
         ctx.fail(S7_OLD_CORE, 2)   # research_argv reads the table's column (one-sandbox S7)
@@ -1785,7 +1922,7 @@ def research(ctx, req):
     # on the user road, git's ownership check refuses the review's scratch repo (the runner made it) to codex and its
     # shell: safe.directory for COPY alone, in git's command scope (protected config; probed on git 2.54: 128 → 0, both
     # GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS),
-    # as RESEARCH_ENV points git's global and system config at nothing (the build review's round 1)
+    # as RESEARCH_ENV points git's global and system config at nothing (the fix round's review)
     git_safe = _git_safe(cwd) if user else {}
     cred = fence.Credential.in_box("codex", box)
     cred.user = user   # withdrawn as that user: its folders in the box are its to swap for a link
@@ -1802,7 +1939,14 @@ def research(ctx, req):
             broker=rr.arm_broker(binary) if binary else None), fence=fence)
     except vendorbox.Refused as e:
         ctx.fail("no fence: %s" % e, 2)
-    first = None
+    first, ended_it = None, False
+    # a stop (TERM, INT, HUP: council's own stop, which sends it here) is noted from here on, and acted on at once before
+    # codex starts (through vb.close() below: a TERM in the slot wait once killed harness with its box and broker left,
+    # the build review's round 2), or once codex's record is known: codex runs detached, in a session of its own and as
+    # the arm's user, so harness dying of the signal left it running (council-hardstop: an orphaned `codex exec` as
+    # user codex refused the next examine)
+    stop = _stop_signals()
+    ctx.stop = stop   # harness's slot wait (research_room) ends at once on it (council-hardstop-fix's review)
     try:
         ro = fence.codex_ro(home)   # the scratch configs and auth.json, read-only as council's arm_home names them
         try:
@@ -1824,6 +1968,8 @@ def research(ctx, req):
         # research meets both caps (and waits for a slot as --wait-slot says); attended research meets the owner's
         # own ceiling alone (ctx.claim: bin/harness's research_room, own_only for an attended run)
         why = _claim_slot(ctx, req)
+        if stop["sig"]:
+            ctx.fail("stopped by signal %d before codex started" % stop["sig"], 1)   # vb.close() below drops the box
         if req.get("unattended"):
             if not why and req.get("waited") and deadline - time.time() < (deadline - t_start) / 4.0:
                 # a slot that came too late to run in: refused before codex starts, so no run is spent on a turn its
@@ -1840,6 +1986,8 @@ def research(ctx, req):
                  "wall": vb.spec.wall, "wall_fallback": getattr(vb, "fallback", [])}
         argv = vb.wrap(research_argv(req, cwd, vb.real, port, extra_set=dict(git_safe, **vb.relay_env),
                                      wall=vb.spec.wall, rows=vb.rows if vb.spec.wall == "vendor" else ()))
+        if stop["sig"]:
+            ctx.fail("stopped by signal %d before codex started" % stop["sig"], 1)
         try:
             # the box stays here, its door with it: the detached wrapper gets the wrapped argv and closes the proxy's
             # socket and any broker pipes (holding them kept the port bound or stalled ArmBroker.__exit__; round 6 / S5)
@@ -1852,8 +2000,10 @@ def research(ctx, req):
         first = fence.FirstTool("codex", rec["native"].get("events"), cred)
         # the wrapper kills codex at the deadline (TERM, then KILL); this wait only watches it
         end = extra["deadline"] + KILL_GRACE + _start_wait()
-        while time.time() < end and not (_load(path) or {}).get("ended"):
+        while time.time() < end and not (_load(path) or {}).get("ended") and not stop["sig"]:
             time.sleep(0.25)
+        if stop["sig"]:
+            ended_it = _stop_turn(path, "stopped by signal %d: harness was stopped" % stop["sig"])
     finally:
         vb.close()
         if first:
@@ -1867,8 +2017,15 @@ def research(ctx, req):
     out["native"]["net"] = net
     out["native"]["credential"] = credential
     out["native"].update(wall=vb.spec.wall, wall_fallback=getattr(vb, "fallback", []))
-    # what the turn wrote outside the arm's dir: council scans them for the login's strings (F7)
+    # what the turn wrote outside the arm's dir: council scans them for the login's strings (F7), a stopped turn's too
     out["native"]["files"] = [x for x in (path, final.get("events"), final.get("log"), final.get("reply")) if x]
+    if ended_it:
+        # only a turn the stop ended fails: one whose codex had ended by itself keeps its answer (the build review). Its
+        # record is still printed, so council's F7 reads its files (the build review's round 2); bin/harness exits 1
+        why = "stopped by signal %d: its codex was ended (%s)" % (stop["sig"], final.get("end_reason") or "no end read")
+        sys.stderr.write("harness: %s\n" % why)
+        out.update(state="failed", why=why)
+        return out
     try:
         with open(final.get("reply") or "") as f:
             out["last_message"] = f.read()

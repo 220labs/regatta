@@ -71,6 +71,18 @@
   deny entries, the runner's sudoers rule with its mode set), public; `council-arm-user` and wharf-runs' `builder-user`
   call it. council's agy arm takes its flags from the core's `fence.AGY_USE`.
 
+- `council redo --run DIR --arms ARM` redoes those arms' designs into the run (`arms-<n>`, the old rows kept and on
+  the Receipt), and `council examine --arms ARM` re-runs those examiners on the same draft and papers, the other
+  critiques kept, each replaced row on the Receipt; `council redo --check` is the redo's preflight. A stop signal ends every arm the verb started, an arm's own user's group through `kill_as`, and
+  drops their boxes. Every arm's prompt forbids credential-shaped strings, fake ones included; the scan names a
+  held paper's file and line. `run --check` reads each arm's sign-in (agy's by length alone) and its login's
+  budget (council-hardstop). `council examine --draft-from PATH` judges where a copied draft came from as the draft
+  is judged; a stopped `council fences` writes no verdict, and a signal its caller ignores (nohup's HUP) stays
+  ignored (council-hardstop-fix). Every arm's own path gate (the Claude arm's tenancy, another vendor's fence) judges
+  the `--draft-from` origin beside the copy, as main judged the head's draft itself, and the Receipt names the
+  allowlist each `examine --arms` re-run read under (council-hardstop-fix2).
+  An unattended council's Codex runs are capped per council run and phase kind (its arms, its examine), two each,
+  so up to four in one run where main allowed two: the resume road's re-runs need the room (council-hardstop).
 - Online TODO lint reads up to 100 pages of the logbook (ask's lookups stop at 30), and a repo whose route is off by
   policy (guarded, a confidential scope without its own logbook, a never-destination, no logbook writer), judged on the
   repo alone, reads no issues, where a route that did not read, or one only the calling session fences, stays unread (S17 build review).
