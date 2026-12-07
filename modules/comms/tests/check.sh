@@ -17,4 +17,5 @@ export HOME="$T/hm" REGATTA_CONFIG="$T/config" REGATTA_STATE="$T/state" GIT_CONF
 mkdir -p "$HOME" "$(cfg_own)" "$REGATTA_STATE"
 printf '[user]\n\tname = CI\n\temail = ci%sexample.invalid\n[init]\n\tdefaultBranch = main\n' '@' > "$GIT_CONFIG_GLOBAL"
 echo "== comms"
-python3 "$D/comms.py" "$T"
+python3 "$D/comms.py" "$T" || exit $?
+python3 "$D/migration.py" "$T"

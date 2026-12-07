@@ -15,11 +15,29 @@ comms contact propose NAME --channel whatsapp|imessage|telegram|discord [--accou
 comms contact accept ID
 comms drafts [--json]
 comms sends --report [--days N] [--json]
+comms migrate --check|--apply
 ```
 
 Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or `FAIL`), `2` refused or usage error.
 
 No verb takes or prints an e-mail address or a phone number on stdout, stderr or `--json` (the single exception is `comms contact accept` on the owner's terminal before confirmation). Rigs load `modules/comms/lib/commslib.py` in process through the core (`common.module_path("comms")` and `common.load_source`), check `commslib.API == 1`, and receive resolved handles on `Decision.handles`.
+
+## Moving existing messenger configs
+
+`comms migrate --check` writes nothing and reports `ok`, `owed` or `FAIL` per rig (inside a confidential scope, `skip` for the shared
+WhatsApp and Telegram accounts, judged from outside). Exit `1`
+means migration is owed or a source entry needs repair; exit `2` means the registry or a
+book does not read. WhatsApp's preview counts today's readable chats and those remaining
+after migration, without naming them. List contacts with `comms contact add NAME --channel
+whatsapp`, or set the account's `read` to `all` to keep read reach; sends still need contacts.
+
+The owner runs `comms migrate --apply` at a terminal on each host. It adds public messenger
+accounts and copies iMessage people and group identities into contacts with `send=confirm`.
+An existing contact with the same scopes gains its iMessage handle and keeps its policy;
+conflicting identities refuse the apply. Inside a confidential scope it copies only that
+scope's list into its ignored, 0600 book. Repeated applies preserve existing entries.
+The rigs' old configs, self settings, ideas and transport settings stay in place. WhatsApp
+starts using the book when its account is present; iMessage and Telegram integrate separately.
 
 ## Where the book lives
 

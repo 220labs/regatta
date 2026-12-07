@@ -18,6 +18,25 @@ Desktop on the Mac. It is the first messenger rig; Telegram and iMessage follow 
 | `skills/whatsapp/` | `/whatsapp`: read a chat, message yourself, or message a person on your word |
 | `tests/check.sh` | the suite: a synthetic store, with stand-ins for the app, `shortcuts` and the keystroke; macOS and Linux |
 
+## Reach from comms
+
+Until the book holds a WhatsApp account, reach and `send.unattended_to` work as before;
+`check` prints `owed  not on the book: comms migrate --check`. The owner previews and applies
+migration at a terminal on each host. Its default account uses `read=listed`: `chats` and
+`read` reach self and contacts whose WhatsApp handle names the stored chat. Use
+`chats --unlisted [--match TEXT]` to discover others, then `comms contact add NAME --channel whatsapp`.
+`read=all` widens reads; sends still require a listed contact. Contact names and `#N` both work.
+
+After migration, comms supplies scope and send policy: unattended sends need `send=auto`
+and room under the account's daily cap. A `confirm` contact needs the owner's word in an
+attended session. A confidential caller reads public chats and cannot send from the public
+account, including to self. Other confidential scopes' handles stay hidden, including on
+`read=all`. The switch is the shared book's raw account: before it, a registry or another
+scope's book that does not read leaves the rig as it was; after it, a closed account or an
+unreadable book refuses, and legacy reach never returns on an invalid entry. A placeholder
+name or a name two chats share is never a listed chat. The core and comms API 1 are required. Ideas and transport settings stay
+in the rig's own config; confidential or mixed callers cannot file ideas after migration.
+
 ## How WhatsApp is reached, and its limits
 
 WhatsApp has no API for a personal account. whatsapp-rig uses only the WhatsApp Desktop app that is

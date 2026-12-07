@@ -12,6 +12,7 @@
   comms contact accept ID
   comms drafts [--json]                           waiting drafts per visible account
   comms sends --report [--days N] [--json]        send outcomes and reply-call cost per visible account
+  comms migrate --check|--apply                   preview migration, or apply at the owner's terminal
 
 No verb takes or prints an address or a phone number. Rigs load `commslib` (`API == 1`) in
 process to ask who the caller is and whether a verb sends, drafts or refuses; handles stay
@@ -99,6 +100,15 @@ def cmd_accounts(a: argparse.Namespace) -> int:
     for r in rows:
         print(_clean_out("%-16s %-10s %-12s %s" % (r["id"], r["rig"], r["tier"], r["read"])))
     return 0
+
+
+def cmd_migrate(a: argparse.Namespace) -> int:
+    import comms_migrate
+    caller, book = _open_book()
+    lines, code = comms_migrate.migrate(book, caller, apply=a.apply)
+    for line in lines:
+        print(_clean_out(line))
+    return code
 
 
 def _reject_address_arg(val: str) -> None:
@@ -281,6 +291,11 @@ def build_parser() -> SafeParser:
     acc.add_argument("--rig", choices=tuple(commslib.CHANNEL))
     acc.add_argument("--json", action="store_true")
     acc.set_defaults(fn=cmd_accounts)
+    mig = ws.add_parser("migrate")
+    mode = mig.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    mig.set_defaults(fn=cmd_migrate)
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)
     con.add_argument("--match")

@@ -216,7 +216,7 @@ def run_cases(T: Path, now: float):
                      'exit "${APP_EXIT:-0}"\n' % os.getuid())
     pgrep.chmod(0o755)
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("WHATSAPP_RIG_", "REGATTA_")) and k not in UNATTENDED}
+           if not k.startswith(("WHATSAPP_RIG_", "REGATTA_", "CLAUDE", "DISPATCH_", "AUTOFINISH_"))}
     env.update({"WHATSAPP_RIG_WHATSAPP_DIR": str(base), "REGATTA_CONFIG": str(cfgdir),
                 "REGATTA_STATE": str(T / "state"), "WHATSAPP_RIG_WHATSAPP_APP": str(T / "app"),
                 "HOME": str(T / "user"), "PATH": str(stubs) + os.pathsep + os.environ["PATH"],
@@ -397,6 +397,206 @@ def run_cases(T: Path, now: float):
     run_landing_cases(T, now, stubs, opener, osa, run)
     run_job_cases(T, now, stubs, run)
     run_intent_cases(T, now, stubs, run)
+    run_book_cases(T, now, run)
+
+
+def run_book_cases(T, now, run):
+    """Book activation, legacy compatibility, scope subtraction and the actual send boundary."""
+    base = T / "book-store"
+    make_store(base, now)
+    cfg = T / "book-config"
+    (cfg / "comms").mkdir(parents=True)
+    (cfg / "whatsapp-rig").mkdir()
+    legacy = cfg / "whatsapp-rig/config.json"
+    legacy.write_text(json.dumps({"send": {"road": "intent", "unattended_to": ["Twin"]}}))
+    path = cfg / "comms/book.json"
+    book = {"v": 1, "accounts": [], "contacts": []}
+    env = {"REGATTA_CONFIG": str(cfg), "REGATTA_STATE": str(T / "book-state"),
+           "WHATSAPP_RIG_WHATSAPP_DIR": str(base), "CLAUDE_REPOS_JSON": str(T / "book-registry")}
+    regpath = Path(env["CLAUDE_REPOS_JSON"])
+    regpath.write_text('{"repos": {}, "scopes": {}}')
+
+    def w(*args, **extra):
+        path.write_text(json.dumps(book))
+        return run(*args, **dict(env, **extra))
+
+    rc, out, err = w("chats", "--json")
+    check("B1 empty book keeps all legacy chats", (rc, len(json.loads(out))), (0, 7))
+    rc, out, err = w("check")
+    contains("B1 check names migration", out, "owed  not on the book: comms migrate --check")
+    rc, out, err = w("chats", "--unlisted")
+    check("B1 unlisted before migration says why", (rc, "not on the book yet" in err), (2, True))
+    # Before migration a fault outside the shared book changes nothing (the landing's promise).
+    regpath.write_text("{")
+    rc, out, err = w("chats", "--json")
+    check("B0 torn registry keeps legacy reach", (rc, len(json.loads(out)) if rc == 0 else 0), (0, 7))
+    other = T / "book-other"
+    (other / ".regatta").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    (T / "book-elsewhere.json").write_text('{"v": 1, "scope": "other", "accounts": [], "contacts": []}')
+    (other / ".regatta" / "comms.json").symlink_to(T / "book-elsewhere.json")
+    regpath.write_text(json.dumps({"repos": {}, "scopes": {"other": {"confidential": True, "repos": [str(other)]}}}))
+    rc, out, err = w("chats", "--json")
+    check("B0 another scope's bad book keeps legacy reach", (rc, len(json.loads(out)) if rc == 0 else 0), (0, 7))
+    regpath.write_text('{"repos": {}, "scopes": {}}')
+    book["accounts"] = [{"id": "whatsapp", "rig": "WhatsApp ", "scopes": ["public"], "read": "listed"}]
+    check("B0 a near-miss rig never restores legacy reach", w("chats")[0], 2)
+    account = {"id": "whatsapp", "rig": "whatsapp", "scopes": ["public"], "read": "listed"}
+    contact = {"name": "Ada Example", "scopes": ["public"], "send": "confirm", "handles": {"whatsapp": "Ada"}}
+    book.update(accounts=[account], contacts=[contact])
+    rc, out, err = w("chats", "--json")
+    check("B2 listed chats plus self", (rc, {r["id"] for r in json.loads(out)}), (0, {1, 5}))
+    rc, out, err = w("chats", "--unlisted", "--match", "Twin", "--json")
+    check("B2 unlisted discovery", (rc, {r["id"] for r in json.loads(out)}), (0, {6, 7}))
+    for ref in ("Ada Example", "Ada", "#1"):
+        check("B2 reads contact, stored name and id", w("read", "--chat", ref)[0], 0)
+    for ref in ("#6", "Twin", "Missing"):
+        rc, out, err = w("read", "--chat", ref)
+        check("B2 unlisted or missing same refusal", (rc, "no such chat" in err), (2, True))
+    # `self` and `#N` are the rig's own refs: a contact named after one never captures it.
+    for name, ref in (("Self", "self"), ("#5", "#5")):
+        book["contacts"] = [contact, dict(contact, name=name)]
+        rc, out, err = w("send", "--to", ref, "hello", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")
+        check("B2 %s stays yourself" % ref, (rc, "yourself" in out, "Ada" in out), (0, True, False))
+    book["contacts"] = [contact]
+    check("B3 attended confirm uses existing send road", w("send", "--to", "Ada Example", "hello", "--dry-run",
+                                                           CLAUDE_CODE_SESSION_ATTENDED="1")[0], 0)
+    check("B3 unattended confirm refused", w("send", "--to", "#1", "hello", "--dry-run", REGATTA_UNATTENDED="1")[0], 2)
+    contact["send"] = "auto"
+    check("B3 auto ignores legacy unattended list", w("send", "--to", "#1", "hello", "--dry-run", REGATTA_UNATTENDED="1")[0], 0)
+    contact["send"] = "confirm"
+    rc, out, err = w("send", "--to", "#1", "hello", "--dry-run", WHATSAPP_RIG_SCHEDULED="1")
+    check("B3 scheduled marker also refuses confirm", (rc, "confirm on a messenger" in err), (2, True))
+    contact["send"] = "auto"
+    # A handle two store chats share lists neither: the contact is named by no single chat.
+    book["contacts"] = [contact, {"name": "Twin", "scopes": ["public"], "send": "auto", "handles": {"whatsapp": "Twin"}}]
+    rc, out, err = w("chats", "--json")
+    check("B3 twins stay unlisted", (rc, {6, 7} & {r["id"] for r in json.loads(out)}), (0, set()))
+    rc, out, err = w("send", "--to", "#7", "hello", "--dry-run", REGATTA_UNATTENDED="1")
+    check("B3 twin never auto-sent", (rc, "no such chat" in err), (2, True))
+    book["contacts"] = [contact]
+    account["read"] = "all"
+    check("B4 read all", w("read", "--chat", "#6")[0], 0)
+    check("B4 all never widens send", w("send", "--to", "#6", "hello", "--dry-run", CLAUDE_CODE_SESSION_ATTENDED="1")[0], 2)
+    account["read"] = "typo"
+    check("B4 bad read narrows to listed", w("read", "--chat", "#6")[0], 2)
+    account["read"] = "all"
+    account["cap"] = 0
+    check("B4 auto cap holds", w("send", "--to", "#1", "hello", "--dry-run", REGATTA_UNATTENDED="1")[0], 2)
+    account["cap"] = 1
+    # A real stand-in send consumes the comms cap, including exit 3's uncertain delivery.
+    rc, out, err = w("send", "--to", "#1", "book proof", REGATTA_UNATTENDED="1", SC_PLAY="1")
+    check("B5 stand-in send proved", rc, 0)
+    check("B5 next auto send meets disk cap", w("send", "--to", "#1", "again", "--dry-run", REGATTA_UNATTENDED="1")[0], 2)
+    account["cap"] = 10
+    # A confidential handle overrides the shared handle even on read=all.
+    anchor = T / "book-sealed"
+    anchor.mkdir()
+    subprocess.run(["git", "init", "-q", str(anchor)], check=True)
+    (anchor / ".regatta").mkdir()
+    scopepath = anchor / ".regatta/comms.json"
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": [
+        {"name": "Private Person", "scopes": ["sealed"], "send": "confirm", "handles": {"whatsapp": "Ada"}}]}))
+    scopepath.chmod(0o600)
+    (anchor / ".git/info/exclude").write_text("/.regatta/comms.json\n")
+    regpath.write_text(json.dumps({"repos": {}, "scopes": {"sealed": {"confidential": True, "repos": [str(anchor)]}}}))
+    rc, out, err = w("chats", "--json")
+    check("B6 hidden scope subtracted from all", (rc, 1 in {r["id"] for r in json.loads(out)}), (0, False))
+    for ref in ("#1", "Missing"):
+        rc, out, err = w("read", "--chat", ref)
+        check("B6 hidden and missing same refusal", (rc, "no such chat" in err), (2, True))
+    check("B6 confidential caller sends to none", w("send", "--self", "hello", "--dry-run", cwd=anchor)[0], 2)
+    # A closed scope contact still hides its chat: an owner's typo must not open it.
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": [
+        {"name": "Private Person", "kind": "robot", "scopes": ["sealed"], "send": "confirm",
+         "handles": {"whatsapp": "Ada"}}]}))
+    rc, out, err = w("chats", "--json")
+    check("B6 closed scope contact still hides", (rc, 1 in {r["id"] for r in json.loads(out)}), (0, False))
+    # A scope's checkout reached through a link whose target moved is unreadable, never "not on
+    # this host": its handles would drop out, and read=all would open its chats.
+    sealed_link = T / "book-sealed-link"
+    sealed_link.symlink_to(anchor)
+    regpath.write_text(json.dumps({"repos": {}, "scopes": {"sealed": {"confidential": True, "repos": [str(sealed_link)]}}}))
+    rc, out, err = w("chats", "--json")
+    check("B6 linked scope checkout still hides", (rc, 1 in {r["id"] for r in json.loads(out)}), (0, False))
+    anchor.rename(T / "book-sealed-aside")
+    try:
+        rc, out, err = w("chats", "--json")
+    finally:
+        (T / "book-sealed-aside").rename(anchor)
+    check("B6 dangling scope checkout refuses", (rc, "does not read" in err, "Ada" in out), (2, True, False))
+    regpath.write_text(json.dumps({"repos": {}, "scopes": {"sealed": {"confidential": True, "repos": [str(anchor)]}}}))
+    # decide must judge the chat's own contact, never a same-named entry of the caller's scope.
+    saved_accounts = book["accounts"]
+    book["accounts"] = []
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [
+        {"id": "wa-sealed", "rig": "whatsapp", "scopes": ["sealed"]}], "contacts": [
+        {"name": "Ada Example", "scopes": ["sealed"], "send": "auto", "handles": {"whatsapp": "Ada L"}}]}))
+    rc, out, err = w("send", "--to", "#1", "hello", "--dry-run", REGATTA_UNATTENDED="1", cwd=anchor)
+    check("B6 a namesake's policy never sends", (rc, "names another entry" in err), (2, True))
+    book["accounts"] = saved_accounts
+    scopepath.write_text(json.dumps({"v": 1, "scope": "sealed", "accounts": [], "contacts": []}))
+    # A dry run of an auto send judges the cap and writes nothing, the ledger's folder included.
+    dry_state = T / "book-drystate"
+    dry_state.mkdir()
+    rc, out, err = w("send", "--to", "#1", "dry proof", "--dry-run", REGATTA_UNATTENDED="1", REGATTA_STATE=str(dry_state))
+    check("B5 auto dry run writes no state", (rc, sorted(os.listdir(dry_state))), (0, []))
+    if os.geteuid() != 0:  # root writes through any mode
+        # The cap is read from the ledger: an auto send waits until its row can be written,
+        # and a ledger error after a send never replaces that send's exit code.
+        ro = T / "book-rostate"
+        ro.mkdir()
+        ro.chmod(0o500)
+        rc, out, err = w("send", "--to", "#1", "ledger proof", REGATTA_UNATTENDED="1", SC_PLAY="1", REGATTA_STATE=str(ro))
+        check("B5 unwritable ledger holds an auto send", (rc, "cannot be written" in err), (2, True))
+        rc, out, err = w("send", "--self", "ledger proof", REGATTA_UNATTENDED="1", SC_PLAY="1", REGATTA_STATE=str(ro))
+        ro.chmod(0o700)
+        check("B5 unwritable ledger keeps the send's code", (rc, "Traceback" in err, "never retry" in err), (0, False, True))
+    # An invalid account closes the rig instead of bringing back legacy reads.
+    account["scopes"] = []
+    check("B7 closed account cannot fall back", w("chats")[0], 2)
+    account["scopes"] = ["public"]
+    # A shared book that is a link whose target is gone is unreadable, never "no book".
+    path.unlink()
+    path.symlink_to(T / "book-gone" / "book.json")
+    rc, out, err = run("chats", **env)
+    check("B7 dangling book link refuses", (rc, "does not read" in err), (2, True))
+    # A book whose folder cannot be read, or is no folder, is unreadable, never "no book".
+    if os.geteuid() != 0:  # root reads through any mode
+        path.parent.chmod(0)
+        try:
+            rc, out, err = run("chats", **env)
+        finally:
+            path.parent.chmod(0o700)
+        check("B7 unreadable book folder refuses", (rc, "does not read" in err), (2, True))
+    folder = path.parent
+    folder.rename(T / "book-comms-aside")
+    folder.write_text("")
+    try:
+        rc, out, err = run("chats", **env)
+    finally:
+        folder.unlink()
+        (T / "book-comms-aside").rename(folder)
+    check("B7 a file where the book folder stands refuses", (rc, "does not read" in err), (2, True))
+    path.unlink()
+    # The config dir itself a link to an overlay folder that moved: the same refusal.
+    path.write_text(json.dumps(book))
+    cfg_link = T / "book-config-link"
+    cfg_link.symlink_to(cfg)
+    check("B7 linked config dir reads the book", run("chats", **dict(env, REGATTA_CONFIG=str(cfg_link)))[0], 0)
+    moved = T / "book-config-moved"
+    cfg.rename(moved)
+    try:
+        rc, out, err = run("chats", **dict(env, REGATTA_CONFIG=str(cfg_link)))
+    finally:
+        moved.rename(cfg)
+    check("B7 dangling config dir link refuses", (rc, "does not read" in err), (2, True))
+    path.write_text("{")
+    check("B7 torn book refuses", run("chats", **env)[0], 2)
+    rc, out, err = run("check", **env)
+    check("B7 check reports torn book", (rc, "FAIL  the shared comms book does not read" in out), (1, True))
+    regpath.write_text("{")
+    check("B7 torn registry refuses", w("chats")[0], 2)
 
 
 def run_landing_cases(T: Path, now: float, stubs: Path, opener: Path, osa: Path, run):

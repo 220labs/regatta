@@ -259,6 +259,27 @@ def anchor_checkout(
     projects_dir: Path | str | None = None,
     config_dir: Path | str | None = None,
 ) -> Path | None:
+    top = anchor_path(scope_name, reg, projects_dir=projects_dir, config_dir=config_dir)
+    return top if top is not None and safe_isdir(top) else None
+
+
+def anchor_unreadable(top: Path | None) -> bool:
+    """A scope's anchor path that is there but is no folder (a link whose target moved, a file, a
+    folder it cannot stat), or that sits under a dangling link: unreadable, never "not on this host"."""
+    if top is None:
+        return False
+    if os.path.lexists(top):
+        return not safe_isdir(top)
+    return any(os.path.islink(p) and not os.path.exists(p) for p in top.parents)
+
+
+def anchor_path(
+    scope_name: str,
+    reg: dict[str, Any] | None,
+    projects_dir: Path | str | None = None,
+    config_dir: Path | str | None = None,
+) -> Path | None:
+    """Where a scope's anchor checkout stands, whether or not it is a folder here."""
     scopes = (reg or {}).get("scopes") or {}
     repos = (reg or {}).get("repos") or {}
     sc = scopes.get(scope_name)
@@ -274,7 +295,7 @@ def anchor_checkout(
         return None
     else:
         top = projects_root(projects_dir, config_dir) / key
-    return top if safe_isdir(top) else None
+    return top
 
 
 
@@ -1183,6 +1204,8 @@ def _tally_send_rows(a: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], cu
         if road == "auto" and rc == 0:
             sent += 1
             confirm_auto += int(bool(r.get("confirm_recipient")))
+        elif road in ("confirm", "self") and rc == 0:
+            sent += 1  # a messenger's send on the owner's word, or to the owner
         elif road == "attended-draft" and rc == 0:
             attended_draft += 1
         elif rc == 2:

@@ -41,7 +41,12 @@ have gone. "misrouted" (exit 3 too) means it went to another chat: say so and se
 Say which, and never retry in a loop: at most one retry, after reading the chat.
 
 An unattended run (a dispatched session, a scheduled job) may send only to the user, or to a chat
-the config's `send.unattended_to` names; the rig refuses the rest. A refusal naming a missing
+the config's `send.unattended_to` names; the rig refuses the rest. Once `comms migrate --apply` has
+put the WhatsApp account on the comms book (`whatsapp-rig check` says `reach from the comms book`),
+the book decides instead: an unattended send goes only to a contact whose `send` is `auto`, under
+the account's daily cap; a `confirm` contact takes the user's yes in chat; a chat no contact lists
+is refused as "no such chat", or as "no such contact" for a send where the account reads all (`whatsapp-rig chats --unlisted` finds it, and the user adds it with
+`comms contact add NAME --channel whatsapp`). A refusal naming a missing
 shortcut or extension is the user's to fix (`whatsapp-rig check` says how; `whatsapp-rig install
 --shortcuts` writes the shortcuts, which the user signs and adds), never a reason to
 switch `send.road` to `keys` yourself.

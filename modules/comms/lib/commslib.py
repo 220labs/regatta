@@ -813,6 +813,8 @@ def compile_book(
         "disagree": [],
         "labels": set(),
         "state": {},
+        "configured_rigs": set(),
+        "scope_handles": [],
     }
     files: list[tuple[str | None, dict[str, Any]]] = [
         (None, shared if shared is not None else {"v": 1, "accounts": [], "contacts": []})
@@ -831,6 +833,13 @@ def compile_book(
                     book["finding_rows"].append((file_scope, label, "not an object", frozenset()))
                     continue
                 e, want = dict(raw_e), raw_e.get("_closed")
+                # Raw marks, taken before any closure: a near-miss rig ("WhatsApp ") or a closed
+                # scope contact must still switch a rig to the book and still hide its chat.
+                if kind == "accounts" and isinstance(e.get("rig"), str):
+                    book["configured_rigs"].add(e["rig"].strip().casefold())
+                if kind == "contacts" and file_scope is not None and isinstance(e.get("handles"), dict):
+                    book["scope_handles"].extend((file_scope, ch, h) for ch, h in e["handles"].items()
+                                                 if isinstance(ch, str) and isinstance(h, str))
                 for internal_k in ("_twin", "_over", "_file", "_closed_by", "_notes",
                                    "_want", "_label", "_default_read", "_default_send", "_index"):
                     e.pop(internal_k, None)
@@ -999,6 +1008,11 @@ def _load_scope_books(
             continue
         anchor = anchor_checkout(sname, reg, projects_dir=pj, config_dir=cfg)
         if anchor is None:
+            # A checkout not on this host adds nothing; one that is there but does not read (a link
+            # whose target moved) would drop the scope's handles, and hidden chats with them.
+            if comms_state.anchor_unreadable(comms_state.anchor_path(sname, reg, projects_dir=pj, config_dir=cfg)):
+                scope_present.add(sname)
+                scope_errors[sname] = "anchor checkout does not read"
             continue
         real_a = _safe_realpath(anchor)
         if real_a is not None:

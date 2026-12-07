@@ -61,6 +61,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,195 @@ def state_dir() -> Path:
 
 def config_root() -> Path:
     return Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config/regatta").expanduser()
+
+
+def shared_marks_whatsapp():
+    """Whether the shared comms book's raw accounts name the rig: read without the core,
+    the registry or any scope's book, so a fault in those before migration changes nothing."""
+    path = config_root() / "comms" / "book.json"
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        # nothing there; a dangling overlay link on the way, the config dir's own included, is unreadable
+        if not any(os.path.islink(p) and not os.path.exists(p) for p in path.parents):
+            return False
+    except OSError:
+        pass  # EACCES, ENOTDIR, ELOOP: present and unreadable, never absent (the open below refuses)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO swapped in never blocks the rig
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise Refused("the shared comms book does not read")
+            data = json.loads(stream.read())
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        raise Refused("the shared comms book does not read")
+    accounts = data.get("accounts", []) if isinstance(data, dict) else None
+    if not isinstance(accounts, list):
+        raise Refused("the shared comms book does not read")
+    # folded as comms folds it: a closed near-miss ("WhatsApp ") must not restore legacy reach
+    return any(isinstance(e, dict) and isinstance(e.get("rig"), str)
+               and e["rig"].strip().casefold() == "whatsapp" for e in accounts)
+
+
+def load_comms():
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load the rig's core finder
+        import find_core
+        hooks = next((str(c) for c in find_core.candidates() if (c / "common.py").is_file()), None)
+        if hooks is None:
+            raise Refused("the regatta core is missing")
+        sys.path.insert(0, hooks)  # cq: path-load the core resolves the comms peer
+        import common
+        mod = common.module_path("comms")
+        if not mod:
+            raise Refused("comms API 1 is required")
+        lib = common.load_source("whatsapp_comms", str(Path(mod) / "lib/commslib.py"))
+        if lib.API != 1:
+            raise Refused("comms API 1 is required")
+        try:
+            caller = lib.caller_scope()
+            book = lib.load_book(reg=caller.reg, torn_reg=caller.kind == "torn")
+        except lib.Refused as e:
+            raise Refused(str(e))
+        if not all(k in book for k in ("configured_rigs", "scope_handles")):
+            raise Refused("comms API 1 is required")  # a comms older than this rig's book keys
+        return lib, caller, book
+    except Refused:
+        raise
+    except Exception:  # cq: broad-except any comms that does not load: legacy before migration, a refusal after
+        raise Refused("comms API 1 could not be loaded")
+
+
+def book_context():
+    """No account means legacy reach; a closed account must never restore that reach.
+
+    The shared book's raw marker decides first. Without it, a core, registry or book that
+    does not read leaves the rig as it was before comms (the landing changes nothing); with
+    it, every such fault refuses. A scope-only account (no road writes one) is read only
+    when the whole book reads, and then refuses as every other caller's ambiguity does."""
+    shared_on = shared_marks_whatsapp()
+    try:
+        lib, caller, book = load_comms()
+    except Refused:
+        if shared_on:
+            raise
+        return None
+    if caller.kind == "torn" or book["shared_error"] or book["scope_errors"]:
+        if shared_on:
+            raise Refused("the registry or a comms book does not read")
+        return None
+    if not shared_on and "whatsapp" not in book["configured_rigs"]:
+        return None
+    accounts = [a for a in book["accounts"] if a["rig"] == "whatsapp" and lib.sees(caller, a)]
+    if len(accounts) != 1:
+        raise Refused("no such account, or the WhatsApp account is ambiguous")
+    # A standing ideas job carries its own unattended marker too.
+    if unattended():
+        caller.attended = caller.terminal = False
+    return lib, caller, book, accounts[0]
+
+
+# Names the store gives a chat it knows no name for: never a contact's handle.
+PLACEHOLDERS = ("(number hidden)", "(unnamed)", "(you)")
+
+
+def book_listing(s, ctx):
+    """Each chat with its state under the book: `self`; `hidden` (a handle another scope's
+    book lists, a closed entry included); `listed` (one visible contact, one chat by that
+    name, no placeholder); else `unlisted`. A twin or placeholder is never listed."""
+    lib, caller, book, _acct = ctx
+    chats = s.chats()
+    counts = {}
+    for chat in chats:
+        k = lib._messenger_handle_key(chat["name"])
+        counts[k] = counts.get(k, 0) + 1
+    out = []
+    for chat in chats:
+        name = chat["name"]
+        if chat["kind"] == "self":
+            out.append((chat, "self", None))
+            continue
+        matches = [r for r in book["contacts"] if "whatsapp" in r["handles"]
+                   and lib._same_handle("whatsapp", r["handles"]["whatsapp"], name)]
+        foreign = any(ch == "whatsapp" and lib._same_handle("whatsapp", h, name)
+                      and not (caller.confidential and caller.scope == sc)
+                      for sc, ch, h in book["scope_handles"])
+        if foreign or any(not lib.sees(caller, r) for r in matches):
+            out.append((chat, "hidden", None))
+        elif (len(matches) == 1 and name not in PLACEHOLDERS
+              and counts[lib._messenger_handle_key(name)] == 1):
+            out.append((chat, "listed", matches[0]))
+        else:
+            out.append((chat, "unlisted", None))
+    return out
+
+
+def book_chats(s, ctx):
+    if ctx is None:
+        return s.chats(), []
+    read_all = ctx[3]["read"] == "all"
+    listing = book_listing(s, ctx)
+    visible = [c for c, st, _r in listing if st in ("self", "listed") or (st == "unlisted" and read_all)]
+    return visible, [c for c, st, _r in listing if st == "unlisted"]
+
+
+def resolve_book_chat(s, ref, ctx, *, sending=False):
+    """The chat `ref` names, and the contact a send goes to (None for yourself)."""
+    if ctx is None:
+        return s.chat(ref), None
+    lib, caller, book, acct = ctx
+    # `self` and `#N` are the rig's own refs, read before any name: a contact named "Self" never captures them
+    reserved = ref == "self" or re.fullmatch(r"#(\d+)", ref.strip())
+    contacts = [] if reserved else [
+        r for r in book["contacts"] if lib.sees(caller, r) and "whatsapp" in r["handles"]
+        and lib.comms_state.name_key(r["name"]) == lib.comms_state.name_key(ref)]
+    listing = book_listing(s, ctx)
+    # a contact's name goes to the one chat the listing gave it, matched as comms matches handles
+    named = [c for c, st, r in listing if st == "listed" and len(contacts) == 1 and r is contacts[0]]
+    try:
+        chat = named[0] if named else s.chat(contacts[0]["handles"]["whatsapp"] if len(contacts) == 1 else ref)
+    except Refused:
+        raise Refused("no such chat")
+    state, contact = next(((st, r) for c, st, r in listing if c["id"] == chat["id"]), ("hidden", None))
+    if state == "hidden" or (state == "unlisted" and acct["read"] != "all"):
+        raise Refused("no such chat")
+    if sending and state not in ("self", "listed"):
+        raise Refused("no such contact")
+    return chat, contact
+
+
+def book_send(ctx, chat, contact, dry_run=False):
+    """True for an auto send, False on the owner's word; refuses everything else. A dry run
+    judges the same, and writes nothing to find out whether the ledger can be written."""
+    lib, caller, book, acct = ctx
+    if chat is None or chat["kind"] == "self":
+        if caller.kind == "mixed" or (caller.confidential and not lib.is_conf(acct)):
+            raise Refused("read only")
+        return False
+    if contact is None:
+        raise Refused("no such contact, or an ambiguous WhatsApp handle")
+    decision = lib.decide(book, caller, "send", acct["id"], [contact["name"]])
+    if decision not in ("send", "send on the owner's word"):
+        raise Refused(str(decision))
+    # decide finds the name again, own scope first: it must have judged the chat's own contact
+    judged = getattr(decision, "recipients", ())
+    if len(judged) != 1 or (judged[0].get("_file"), judged[0].get("_index")) != (
+            contact.get("_file"), contact.get("_index")):
+        raise Refused("the contact's name names another entry: send to it by #N after renaming one")
+    if decision == "send" and not dry_run:
+        ledger_writable(lib, acct, book)
+    return decision == "send"
+
+
+def ledger_writable(lib, acct, book):
+    """The cap is read from the ledger, so an auto send waits until its row can be written."""
+    try:
+        cdir = lib.comms_state._account_comms_dir(acct, book=book, create=True)
+        with lib.comms_state.file_lock(cdir / ".sends.lock"):  # makes the folder as log_send will
+            with tempfile.NamedTemporaryFile(dir=str(cdir), prefix=".probe-"):
+                pass
+    except (OSError, TypeError, lib.Refused):
+        raise Refused("the comms send ledger cannot be written: an auto send waits until it can")
 
 
 def quiet_run(args, env=None):
@@ -252,7 +442,7 @@ def cmd_install(a):
         inbox = (config().get("ideas") or {}).get("inbox")
         if inbox and not Path(str(inbox)).expanduser().is_absolute():
             raise Refused("ideas.inbox must be an absolute path for a scheduled intake")
-        cmd_ideas(argparse.Namespace(dry_run=True, backfill=0))
+        cmd_ideas(argparse.Namespace(dry_run=True, backfill=0, book=getattr(a, "book", None)))
         print("ok    ideas dry run")
         initial_after = Store(container()).max_pk()
         env = scheduled_env()
@@ -565,7 +755,16 @@ def cmd_check(a):
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         try:
-            code = check_readiness()
+            ctx = book_context()
+            print("ok    reach from the comms book" if ctx else "owed  not on the book: comms migrate --check")
+            book_ok = True
+        except Refused as e:
+            print("FAIL  %s" % e)
+            ctx, book_ok = None, False
+        try:
+            code = check_readiness(ctx)
+            if not book_ok:
+                code = 1
         except Refused as e:
             print("FAIL  %s" % e)
             code = 1
@@ -584,7 +783,7 @@ def cmd_check(a):
     return code
 
 
-def check_readiness():
+def check_readiness(ctx=None):
     base = container()
     app = app_path()
     ok = app.exists()
@@ -616,11 +815,14 @@ def check_readiness():
              else "none yet (ideas from \"self\" start once you message yourself)"))
     try:
         # named, never counted: a `#N` follows the store's row, which a re-link renumbers
-        allowed = unattended_chats(s)  # once: each call reads the config and scans every chat
-        extra = [c for c in s.chats() if c["id"] in allowed]
-        print("ok    unattended sends: to yourself%s" % (
-            " and %s (send.unattended_to)" % ", ".join("#%d %s (%s)" % (c["id"], c["name"], c["kind"]) for c in extra)
-            if extra else " only"))
+        if ctx:
+            print("ok    unattended sends: comms contact policy and account cap")
+        else:
+            allowed = unattended_chats(s)
+            extra = [c for c in s.chats() if c["id"] in allowed]
+            print("ok    unattended sends: to yourself%s" % (
+                " and %s (send.unattended_to)" % ", ".join("#%d %s (%s)" % (c["id"], c["name"], c["kind"]) for c in extra)
+                if extra else " only"))
     except Refused as e:
         print("FAIL  %s" % e)
         ok = False
@@ -664,7 +866,14 @@ def cmd_chats(a):
     if a.limit < 1:
         raise Refused("--limit takes 1 or more")
     s = Store(container())
-    rows = s.chats()[: a.limit]
+    if a.unlisted and a.book is None:
+        raise Refused("--unlisted lists what the comms book leaves out, and this rig is not on the book yet: "
+                      "every chat is listed (comms migrate --check)")
+    visible, unlisted = book_chats(s, a.book)
+    rows = unlisted if a.unlisted else visible
+    if a.match:
+        rows = [r for r in rows if a.match.casefold() in r["name"].casefold()]
+    rows = rows[:a.limit]
     if a.json:
         for r in rows:
             r.pop("jid", None)
@@ -677,7 +886,7 @@ def cmd_chats(a):
 
 def cmd_read(a):
     s = Store(container())
-    chat = s.chat(a.chat)
+    chat, _contact = resolve_book_chat(s, a.chat, a.book)
     since = parse_since(a.since) if a.since else None
     last = None if since is not None and not a.last_given else a.last
     msgs = s.messages(chat["id"], since=since, last=last, everything=a.all)
@@ -881,7 +1090,11 @@ def cmd_send(a):
     except UnicodeEncodeError:
         raise Refused("the text is not valid UTF-8: nothing sent")
     s = Store(container())
-    if not a.self and s.chat(a.to)["kind"] == "self":
+    chat, contact = (None, None) if a.self else resolve_book_chat(s, a.to, a.book, sending=True)
+    if a.book:
+        auto = book_send(a.book, chat, contact, dry_run=a.dry_run)
+        a.book_road = "self" if chat is None or chat["kind"] == "self" else ("auto" if auto else "confirm")
+    if chat is not None and chat["kind"] == "self":
         a.self = True  # the chat with yourself by name or #N: the same road as --self, every own id
     if a.self:
         own = [j for j in s.own_jids() if j.endswith("@s.whatsapp.net")]
@@ -892,14 +1105,13 @@ def cmd_send(a):
         jid, label = own[0], "yourself"
         proof_jids = set(s.own_jids())
     else:
-        chat = s.chat(a.to)
         if chat["kind"] == "group":
             # neither road reaches a group: the link has none, and the intent's group case is unproved
             raise Refused("#%d is a group: whatsapp-rig sends to a person only" % chat["id"])
         if chat["kind"] not in ("person", "person (private id)", "self"):
             raise Refused("#%d is a chat of kind %s: whatsapp-rig sends to a person only" % (chat["id"], chat["kind"]))
         who = unattended()
-        if who and chat["id"] not in unattended_chats(s):
+        if who and not a.book and chat["id"] not in unattended_chats(s):
             # a headless send shows nothing on screen: nobody would see it go to the wrong person
             raise Refused("an unattended caller (%s) sends only to yourself or to a chat send.unattended_to "
                           "names; #%d is not one" % (who, chat["id"]))
@@ -1236,6 +1448,8 @@ def write_atomic(path: Path, body: str):
 
 
 def cmd_ideas(a):
+    if a.book and a.book[1].kind in ("conf", "mixed"):
+        raise Refused("a confidential or mixed caller files no public ideas")
     cfg = config().get("ideas") or {}
     if not cfg.get("inbox"):
         raise Refused("no ideas.inbox in the config: where Sparks reads written notes")
@@ -1348,6 +1562,8 @@ def main(argv=None):
     c = ws.add_parser("chats")
     c.add_argument("--limit", type=int, default=30)
     c.add_argument("--json", action="store_true")
+    c.add_argument("--unlisted", action="store_true")
+    c.add_argument("--match")
     c.set_defaults(fn=cmd_chats)
     r = ws.add_parser("read")
     r.add_argument("--chat", required=True, help="a chat's name, its #N, or self")
@@ -1381,6 +1597,7 @@ def main(argv=None):
         return 2
     started, code = time.monotonic(), 1
     try:
+        a.book = None if a.verb == "check" else book_context()
         code = a.fn(a)
         return code
     except Refused as e:
@@ -1394,6 +1611,13 @@ def main(argv=None):
     finally:
         if a.verb == "send" and not a.dry_run:
             log_send(started, code, getattr(a, "road", None) or "unknown")
+            if getattr(a, "book", None):
+                lib, caller, book, acct = a.book
+                try:
+                    lib.log_send(acct, verb="send", road=getattr(a, "book_road", None) or "confirm", exit_code=code,
+                                 caller=caller, book=book, seconds=time.monotonic() - started)
+                except Exception:  # cq: broad-except a ledger error must never replace a send's exit code
+                    print("whatsapp-rig: the comms send ledger could not be written; never retry a send", file=sys.stderr)
         if a.verb == "ideas" and code != 0 and os.environ.get("WHATSAPP_RIG_SCHEDULED") == "1":
             report_intake_failure()
 
