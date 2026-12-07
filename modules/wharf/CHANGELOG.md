@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- one-sandbox S9: updated `README.md` with the exact S1 probe lines keeping Claude and Antigravity on the seatbelt
+  and documenting `council`'s `hooks/vendorbox.py` box routing (`vendorbox_lint.py`).
+
 - `review-gate`'s path rule reads the base's `in_place` and, in the launcher's repo, its own files (LAUNCHER_GATES)
   beside `autofinish_exclude` and `review_xhigh`: since no road holds those paths, their review is the top tier at any size.
   An entry spelled `./x` or `/x` names `x`, as autofinish's repo_config reads it; a repo with no workflow.json of its

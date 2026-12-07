@@ -614,7 +614,18 @@ read `share.sh linux-ids`; CircleCI's static matrix must match `.github/ci/linux
 ## Vendor builds
 
 `dispatch BRANCH --harness agy|codex`, typed Gemini/GPT models and the vendor
-coin arms use `run-vendor`. A typed `--harness agy` with no model runs `gemini-4-neon-high`, Antigravity's own default
+coin arms use `run-vendor`. Every builder and harness runner (`vendorlib.py`,
+`agybuild.py`, `harness_adapters/codex.py`, `harness_adapters/agy.py` and
+`harness_adapters/orca.py`) composes its box (scratch home, temp folder, environment
+and wrapped command) through `modules/regatta/hooks/vendorbox.py` (enforced by
+`modules/regatta/tests/vendorbox_lint.py`), keeping only argv building and stream
+parsing in the adapters. A build runs under its vendor's own wall with no proxy;
+the seatbelt and its proxy are the council arms' (wharf's `council`, and
+`harness_adapters/codex.py` when it runs one), and each arm stays on it by S1 and
+S6: agy's ("`read_file` read a canary outside the workspace and the one beside the
+login (agy's stream: 17 and 24 bytes)"), Claude's ("`Read` and the sandboxed `Bash`
+read a canary no deny rule named; `WebFetch` connected to a loopback listener"), and
+Codex's until a held host/user vendor verdict enables its own wall (D3-A / S6 / p10). A typed `--harness agy` with no model runs `gemini-4-neon-high`, Antigravity's own default
 (`agybuild.MODEL`, which the cross-vendor Antigravity review of a Codex or Claude build follows too; Carbon before
 google-models S3). On Neon and Hydrogen a turn asked `xhigh` (a review the gate plans at xhigh) runs that family's
 `-xhigh` id; Argon and Carbon top at `high` and run it there (the agy adapter's `model_for` and `effort_for`). The
@@ -770,7 +781,8 @@ each folder from the root's descriptor and following no link. Every call runs
 on a fresh profile of the broker's own, in place of any `--user-data-dir` asked
 for, whose downloads go to the call's own folder: without one, a page's scripted
 `<a download>` landed in the builder's Downloads folder (probed, 2026-11-08). On
-a Mac, Chrome and its helpers run under a `sandbox-exec` file wall: no data read
+a Mac, Chrome and its helpers run under a `sandbox-exec` file wall compiled by
+`fence.profile` (`modules/regatta/hooks/fence.py`): no data read
 under the builder's home or the launcher's temp folder (the run's agy box and its
 sign-in token) but in the two roots and the call's own folder, with Chrome's own
 sandbox off (`--no-sandbox`: it cannot start inside another), the renderer

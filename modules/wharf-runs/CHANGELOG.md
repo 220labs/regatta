@@ -43,6 +43,9 @@
   their provenance. Non-GitHub finishes settle from their owning session's final head verified on local
   main (`none`) or current origin main (`git`), including recovery of older missing-proof parks.
 
+- one-sandbox S9: updated `README.md` to record `hooks/vendorbox.py` composition for `vendorlib.py`, `agybuild.py`,
+  `codex.py`, `agy.py` and `orca.py`, `fence.profile` for `renderrelay.py`, and the S1/S6 seatbelt verdicts per arm.
+
 - `pickup seed` judges only the branches its topic can clash with (`collect(..., only=)`), before the seed and
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
