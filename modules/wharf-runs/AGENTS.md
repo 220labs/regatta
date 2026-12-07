@@ -96,6 +96,9 @@ Read `README.md` first: it is the chart. For an agent:
   landing; a deferred yard launch requires a successful settle exit and one confirmed built park, even
   without a finish spec. An ended clean record recovered by the sweep stays unproved;
   a capped record's fix-round receipt with a recorded next hands off that next without proving completion.
+  A Claude cap's receipt is `ended --cap-park`, read from `build-review show`: judge its recorded next by who put it
+  and when (the session's own put, between the loop's cap end and park's record), never by its presence, which an
+  earlier --next or a park whose put was not recorded would also give (issue 1277).
   The queue's prescribed pending ending completes a build only with this run's recorded continuation;
   that continuation clears no open ask or owed stamp. Stamp-only pending endings keep the hand-over judge's waivers.
   prose: the worktree and lease can move between a record, its proof and the settle, which the S4 cases exercise.

@@ -3918,6 +3918,30 @@ def relayed_end(k, e, cond, closing, repo, h, qid, at=None):
     return op
 
 
+def cap_park_receipt(text):
+    """`ended --cap-park`'s receipt: build-review's `parked` of the run's own capped loop, as dispatch's supervisor read
+    it (road, at, the loop's `ended`, its session), or {} for none or one that does not read (today's person park)."""
+    try:
+        d = json.loads(text) if isinstance(text, str) and text.strip() else {}
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def park_wrote_next(e, receipt):
+    """True when E's recorded --next is the fix round build-review park dispatched (issue 1277): its receipt says the
+    fix-round road for E's own session, and the next was put by that session between the loop's cap end and the park's
+    record, both stamped on this host's clock as the put was. Never a --next the park road did not write: one put
+    before the cap end, after the park, or by anyone else leaves the cap a person's park."""
+    nxt = e.get("next")
+    if not isinstance(nxt, dict) or receipt.get("road") != "fix-round":
+        return False
+    sess = e.get("session") or ""
+    ended, parked, put = _num(receipt.get("ended")), _num(receipt.get("at")), _num(nxt.get("put_at"))
+    return bool(sess and receipt.get("session") == sess and nxt.get("by") == sess
+                and ended > 0 and put > 0 and ended <= put <= parked)
+
+
 def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=None):
     """Construct the S4 settle op for a build run's end word (clean/built with optional finish handover or next step,
     or a classed failure/cut/waiting/cap-review end). WHY_DEFAULT stands for a word that carries no why of its own."""
@@ -3944,6 +3968,13 @@ def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=Non
                          finish=spec.get("finish") if isinstance(spec.get("finish"), dict) else None,
                          finish_meta=spec.get("meta") if isinstance(spec.get("meta"), dict) else None,
                          free=free)
+    receipt = cap_park_receipt(getattr(a, "cap_park", None))
+    if (cls, code) == ("unfinished", "cap-review") and park_wrote_next(e, receipt):
+        # issue 1277: a Claude build's cap whose park dispatched fix round N with --next, recorded as the holder's next:
+        # the run's end, as vendor_end_settle takes a vendor cap's (`ended`, no failure counted, never built), so the
+        # fix round starts once the run ends instead of the job parking for a person with its next never taken
+        return settle_op(k, e, cond, "ended", None, "cap fix-round", why or "its review loop ended cap", at=at,
+                         fields=fields, free=free_fields(dict(e["next"], key=k), repo, h, at, qid))
     # A supervisor started before this policy may still send --park for a cut or owner wait.
     # Decide here in the fresh queue process, so that old shell cannot bypass the budget or answer wake.
     if cls == "unfinished" and code == "waiting":
@@ -3955,6 +3986,12 @@ def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=Non
     park = None
     if getattr(a, "park", False) and (cls, code) != ("unfinished", "cut"):
         park = {"reason": (why or code or "its run parked")[:200], "cls": cls or "unfinished"}
+        if code == "cap-review" and receipt.get("road") == "fix-round":
+            # as vendor_end_settle says it: park's fix round is not this entry's recorded next, so a person's
+            park["reason"] += ("; a fix round was counted on the round ref but not recorded as this entry's next"
+                               if not isinstance(e.get("next"), dict) else
+                               "; its recorded next is not park's fix round (put outside the cap end and park's record, "
+                               "or by another session)")
     ws = getattr(a, "wait_s", 0) or 0
     until = (at + (ws if ws > 0 else 600)) if (cls == "wait" or ws > 0) else None
     return settle_op(k, e, cond, out or "failed", cls or "unknown", code or cls or "failed",
@@ -18548,6 +18585,9 @@ def main(argv=None):
             sp.add_argument("--code", default=None)
             sp.add_argument("--why", default=None)
             sp.add_argument("--park", action="store_true")
+            # a Claude build's cap: build-review park's receipt (dispatch's cap_park_receipt), so its fix round's
+            # recorded --next is taken at the end (park_wrote_next; issue 1277)
+            sp.add_argument("--cap-park", default=None)
             sp.add_argument("--wait-s", type=int, default=0)
             sp.add_argument("--tip", default=None)
             sp.add_argument("--tip-on-origin", action="store_true")

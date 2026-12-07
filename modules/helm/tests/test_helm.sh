@@ -1666,6 +1666,22 @@ SAM, THIS SESSION IS WAITING FOR SOMETHING — dispatch's launch (autofinish-run
   rec 14-handed.json handed-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 10 min" "launch=started: autofinish-run --rule M --by yolo"
   check "$(STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json | python3 -c "import json,sys; print([s['class'] for s in json.load(sys.stdin)['stalls'] if s['topic']=='handed-step'])")" \
     "[]" "  its launch started: no card here (a launch that stops is S4 or S5)"
+  # issue 1277: a review cap whose fix round build-review park dispatched and the queue took as the job's next step
+  say sid-handed-step "Capped.
+SAM, THIS SESSION IS WAITING FOR SOMETHING — queued claude/t/2026-10-14-handed-step (normal); the next step waits for a run to end"
+  printf '#!/bin/sh\necho %s\n' "'{\"entries\": [{\"repo\": \"$(basename "$D")\", \"branch\": \"claude/t/2026-10-14-handed-step\", \"state\": \"queued\"}], \"unreadable\": false, \"why\": []}'" > "$T/dq-capfix"
+  chmod +x "$T/dq-capfix"
+  for launch in "no launch — its review loop ended cap; to land: run /finish on this branch" \
+      "no launch — a next step is queued: the fix round build-review park dispatched after the review cap"; do
+    rec 14-handed.json handed-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 10 min" "launch=$launch"
+    hj=$(STALLS_DISPATCH_QUEUE="$T/dq-capfix" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+    case "$launch" in
+      *"ended cap"*) check "$(echo "$hj" | python3 -c "import json,sys; print([s['class'] for s in json.load(sys.stdin)['stalls'] if s['topic']=='handed-step'])")" \
+        "['S6']" "issue 1277: a cap's refusal note alone is S6, as before" ;;
+      *) check "$(echo "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); print([s['class'] for s in d['stalls'] if s['topic']=='handed-step'], [q['topic'] for q in d['queued']].count('handed-step'))")" \
+        "[] 1" "  dispatch's note once the queue took park's fix round: no S6, a queued card" ;;
+    esac
+  done
   rm -f "$R/14-handed.json" "$HOME/.claude/projects/-t/sid-handed-step.jsonl"
   # typed-send's deaf rule (Do 3): a RELAYED run whose skipper is a typed session kept on dispatch's own road
   # (manager_typed), its ask unanswered 15 min while that session sits idle, moves to the scope's live skipper here

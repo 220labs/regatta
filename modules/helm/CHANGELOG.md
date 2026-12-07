@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `digestlib.py`: a run whose review loop ended at its cap and whose fix round the queue holds (build-review park's
+  `--next`, taken by the settle since wharf-runs' cap fix-round road) owes its next step to the queue, no decision
+  hailed; dispatch's launch note for it, "a next step is queued", already reads to `stalls.py` as the queue's
+  (logbook #1277).
 - `stalls.py` / `stalls_tick.py` / `helmlib.py`: ended or gone run records whose branches already landed (`landed.py`'s
   content, proof-file or `pr merge` roads, or a merged pull request via `landed.py` or `helmlib`'s PR cache, including
   pre-curation local tips before the merge) are skipped rather than emitted, whatever their class (`S1`, `S2`, `S3`,

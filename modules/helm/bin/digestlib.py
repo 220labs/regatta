@@ -147,6 +147,10 @@ def owed(end):
         return s.get("rule") or "a raised stall", s.get("raise_to") or "owner", True, None
     if s.get("action") in RETRIES:
         return RETRIES[s["action"]], "the tick", False, None
+    if loop == "cap" and end.get("queued") and not relayed:
+        # a cap whose fix round build-review park dispatched, held by the queue as the job's next step (#1277): no
+        # decision is owed while it waits; a park that asked relayed or wrote its D-item instead, read below
+        return "its review cap's fix round", "the queue", False, None
     if loop in LOOP_STOPS:
         what = "its review loop stopped (%s)" % loop
         return (what, "skipper", True, "relayed: the relay's hail carried it") if relayed else (what, "owner", True, None)

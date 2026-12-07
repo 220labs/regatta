@@ -8698,8 +8698,13 @@ if [ "${S4CAPREV:-0}" = 1 ]; then
   gd=$(git rev-parse --absolute-git-dir)
   mkdir -p "$gd/claude"
   br=$(git branch --show-current)
-  python3 -c 'import json, sys; json.dump({"session": sys.argv[1], "branch": sys.argv[2], "ended": 100, "outcome": "cap", "why": "2 rounds at cap", "rounds": [{"round": 5}]}, open(sys.argv[3], "w"))' \
-    "$sid" "$br" "$gd/claude/build-review.json"
+  # S4CAPPARK: build-review park's receipt, its loop ended just before and its record a little after S4AFTER's put
+  python3 -c 'import json, sys, time
+t = int(time.time())
+d = {"session": sys.argv[1], "branch": sys.argv[2], "ended": 100, "outcome": "cap", "why": "2 rounds at cap", "rounds": [{"round": 5}]}
+if sys.argv[4]:
+    d.update(ended=t - 5, parked={"road": sys.argv[4], "line": "the fix round (dispatch --next)", "at": t + 3600})
+json.dump(d, open(sys.argv[3], "w"))' "$sid" "$br" "$gd/claude/build-review.json" "${S4CAPPARK:-}"
 fi
 if [ -n "${S4AFTER:-}" ]; then
   S4SID="$sid" sh -c "$S4AFTER"
@@ -8814,6 +8819,29 @@ QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_GATE=/usr/bin/true DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4CAPREV=1 S4COMMIT=1 S4REPLY="At review cap."; qfire "$QP") > /dev/null 2>&1
 check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished cap-review" "S4 fromq: review cap parks immediately as unfinished/cap-review"
+
+# issue 1277: the run's build-review park put fix round 1 with --next; the supervisor hands park's receipt to the settle
+S4PARKNEXT="DISPATCH_HOST=laptop python3 '$QB' enqueue --repo '$T/repo' --branch '$S4B' --by \"\$S4SID\" --arg=--note --arg=fix-round-1 --cap 3 --launchctl '$T/launchctl' --prefix org.example.claude --jobbin '$B/dispatch' > /dev/null"
+for S4ROAD in fix-round ask; do
+  s4reset
+  python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+  QP=$(qplists "$HA" | head -1)
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_GATE=/usr/bin/true DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+    AUTOFINISH_STATE_DIR="$T/s4afstate" S4CAPREV=1 S4CAPPARK="$S4ROAD" S4COMMIT=1 S4AFTER="$S4PARKNEXT" S4REPLY="At review cap."; qfire "$QP") > /dev/null 2>&1
+  if [ "$S4ROAD" = fix-round ]; then
+    S4CPST=$(s4get repo--s4q state)
+    case "$S4CPST" in queued|claimed) S4CPST=ready;; esac   # the fix round may be claimed already
+    check "$S4CPST $(s4get repo--s4q step history.-1.outcome history.-1.code park args)" "ready 2 ended cap fix-round - [\"--note\", \"fix-round-1\"]" \
+      "issue 1277: a Claude cap whose park put fix round 1 settles ended, its next queued as step 2, never parked"
+    check "$(grep -c '"card": "queue-parked"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null)" "0" "  and files no queue-parked card"
+    check "$(python3 -c 'import glob, json, sys
+f = [p for p in glob.glob(sys.argv[1] + "/*-repo.s4q.*.json") if json.load(open(p)).get("launch")]
+print(bool(f) and json.load(open(max(f, key=lambda p: __import__("os").path.getmtime(p))))["launch"].startswith("no launch — a next step is queued"))' "$RUNS")" \
+      "True" "  its record's launch says the next step is queued, which helm's stalls read as no S6"
+  else
+    check "$(s4get repo--s4q state park.cls park.code step)" "parked unfinished cap-review 1" "  a park that asked (its fix rounds spent) still parks for a person, its next not taken"
+  fi
+done
 
 # 6. unknown: unclassified non-zero exit
 s4reset

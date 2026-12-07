@@ -1367,6 +1367,59 @@ for code in ("waiting", "cut", "cap-review"):
 ok(sum(1 for ev in events("card") if ev.get("card") == "queue-parked" and str(ev.get("branch") or "").startswith("claude/laptop/2026-11-14-s4u-")) == 2,
    "  filing R18 queue-parked cards for the answer and review stops")
 
+print("  issue 1277: a Claude build's cap takes the fix round build-review park recorded as its next")
+
+
+def cap_end(tp, receipt, put_at=10020, next_put=True):
+    """TP's Claude build ends at its review cap, as dispatch's supervisor says it, after its run put a --next at PUT_AT
+    (park's fix round) and build-review's park left RECEIPT (a dict, raw text, or None for no --cap-park)."""
+    sid = "s-" + tp
+    e, _ = s4_start(tp, host="laptop", at=10000, sid=sid)
+    if next_put:
+        rc_n, out_n, _ = enqueue(tp, "--by", sid, "--arg=--note", "--arg=fix round 1", host="laptop", at=put_at)
+        assert rc_n == 0 and "next recorded" in out_n, (rc_n, out_n)
+    extra = [] if receipt is None else ["--cap-park", receipt if isinstance(receipt, str) else json.dumps(receipt)]
+    rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", sid,
+                       "--outcome", "failed", "--cls", "unfinished", "--code", "cap-review",
+                       "--why", "its review loop ended cap", "--park", *extra, *CTX, host="laptop", at=10050)
+    return rc, out, err, entry(tp)
+
+
+def fix_receipt(tp, **kw):
+    return dict({"road": "fix-round", "at": 10025, "ended": 10015, "session": "s-" + tp}, **kw)
+
+
+rc, out, err, cp = cap_end("s4cp-take", fix_receipt("s4cp-take"))
+last = (cp.get("history") or [{}])[-1]
+ok(rc == 0 and "settled: next-taken" in out and cp["state"] == "queued" and cp.get("step") == 2
+   and "--note" in (cp.get("args") or []) and not cp.get("park") and not cp.get("next"),
+   "a Claude cap whose park put fix round 1 as next: the settle frees it, queued as step 2, never parked (%s %s)" % (out, cp))
+ok(last.get("outcome") == "ended" and last.get("cls") is None and last.get("code") == "cap fix-round"
+   and cp.get("kind") != q.FINISH and not cp.get("tip") and not cp.get("proof"),
+   "  the end is no failure spent and no build: no tip, no proof, no landing (%s)" % (last,))
+ok(not any(ev.get("card") == "queue-parked" and str(ev.get("branch") or "").endswith("s4cp-take")
+           for ev in events("card")), "  no queue-parked card: nothing waits on a person (no S6 stall)")
+
+for tp, receipt, kw, why in (
+        ("s4cp-none", None, {}, "no --cap-park (an older supervisor)"),
+        ("s4cp-ask", fix_receipt("s4cp-ask", road="ask"), {}, "park asked (its fix rounds spent)"),
+        ("s4cp-early", fix_receipt("s4cp-early", ended=10030, at=10040), {}, "a --next put before the loop's cap end"),
+        ("s4cp-late", fix_receipt("s4cp-late", at=10018), {}, "a --next put after park's record"),
+        ("s4cp-sess", fix_receipt("s4cp-sess", session="s-other"), {}, "another session's receipt"),
+        ("s4cp-bad", "{not json", {}, "a receipt that does not read"),
+        ("s4cp-noend", fix_receipt("s4cp-noend", ended=None), {}, "a receipt with no cap end"),
+        ("s4cp-nonext", fix_receipt("s4cp-nonext"), {"next_put": False}, "no recorded next")):
+    rc, out, err, cp = cap_end(tp, receipt, **kw)
+    ok(rc == 0 and cp["state"] == "parked" and cp["park"]["cls"] == "unfinished" and cp["park"]["code"] == "cap-review"
+       and cp.get("step", 1) == 1 and "settled: next-taken" not in out,
+       "  %s: the cap still parks for a person (%s)" % (why, cp.get("park")))
+    if tp == "s4cp-nonext":
+        ok("not recorded as this entry's next" in cp["park"]["reason"],
+           "  a fix round park counted with no recorded next says so on the park (%s)" % (cp["park"]["reason"],))
+    elif tp in ("s4cp-early", "s4cp-late", "s4cp-sess"):
+        ok("its recorded next is not park's fix round" in cp["park"]["reason"],
+           "  a recorded next park did not write is named so on the park (%s)" % (cp["park"]["reason"],))
+
 e = s4_claim("s4unk", at=10000)
 rc, _, err = cli("failed", "fleet:repo--s4unk", "--label", e["job"], "--cls", "unknown", "--code", "crash",
                  "--why", "unexpected failure", *CTX, host="laptop", at=10050)

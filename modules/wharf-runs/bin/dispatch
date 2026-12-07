@@ -4036,6 +4036,22 @@ else:
     print("clean\x1f\x1f\x1f0\x1f")
 PY
 }
+cap_park_receipt() {   # build-review park's receipt of this run's own capped loop, one JSON line, or nothing (issue 1277)
+  # dispatch-queue's park_wrote_next takes the fix round's recorded --next only on it: the road park took, its record's
+  # time, the loop's cap end and its session, read from `build-review show`, never from the run's words
+  [ -n "${p_review:-}" ] && [ -f "$p_review" ] && [ -n "${wt:-}" ] && [ -n "${sid:-}" ] || return 0
+  python3 -c 'import json, subprocess, sys
+try:
+    p = subprocess.run([sys.executable, sys.argv[1], "show", sys.argv[2]], capture_output=True, text=True, timeout=120)
+    d = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() not in ("", "none") else {}
+except (OSError, ValueError, subprocess.SubprocessError):
+    d = {}
+pk = d.get("parked") if isinstance(d, dict) else None
+if isinstance(pk, dict) and d.get("session") == sys.argv[3] and d.get("branch") == sys.argv[4] \
+        and d.get("outcome") == "cap" and d.get("phase", "build") == "build":
+    print(json.dumps({"road": pk.get("road"), "at": pk.get("at"), "ended": d.get("ended"), "session": d.get("session")}))
+' "$p_review" "$wt" "$sid" "$branch" 2>/dev/null || true
+}
 queue_ended() {   # [rc|vendor]
   local queue_end_pending=1 ho_decline_reason="" ho_decline_code="" decline_args=()
   [ "$start$probe" = 00 ] && [ -n "${sid:-}" ] || return 0
@@ -4133,10 +4149,25 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       declined "$ewhy"
       ho_judged=1
     fi
-    python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
+    local cpark=""
+    [ "$ecode" != cap-review ] || cpark=$(cap_park_receipt)
+    eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
       --outcome failed --cls "${ecls:-unknown}" --code "${ecode:-failed}" --why "$ewhy" \
-      $([ "$epark" = 1 ] && echo --park) "${qctx[@]}"
-    return $?
+      $([ "$epark" = 1 ] && echo --park) ${cpark:+--cap-park "$cpark"} "${qctx[@]}"); erc=$?
+    [ -z "$eout" ] || printf '%s\n' "$eout"
+    if [ "$erc" = 0 ] && [ -n "$cpark" ]; then
+      # the queue took park's fix round as the job's next step: the record says so in the words helm's stalls read as
+      # a queued next step (LAUNCH_OWN_RULES), never the cap's refusal, which raised S6 while the round waited (#1277).
+      # An offline queue home takes the same fix-round settle into its outbox (`settled: outbox`: park's other, failed
+      # settle prints no settled line), so it is noted alike. A case, never a grep -q pipe under pipefail (Traps).
+      case $'\n'"$eout"$'\n' in
+        *$'\n''settled: next-taken'$'\n'*)
+          note_launch "no launch — a next step is queued: the fix round build-review park dispatched after the review cap";;
+        *$'\n''settled: outbox'$'\n'*)
+          note_launch "no launch — a next step is queued: the fix round build-review park dispatched after the review cap (the queue home's outbox)";;
+      esac
+    fi
+    return "$erc"
   fi
   local specf="$state.spec.json" hjrc=0 tip_on="" tip="" on="0"
   rm -f "$specf"

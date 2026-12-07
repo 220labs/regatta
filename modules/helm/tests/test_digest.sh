@@ -85,6 +85,7 @@ ENDS = {
     "raised": end("raised", "waiting on the owner", stall={"class": "S6", "rule": "closing line: WAITING", "action": "raise", "raise_to": "owner"}),
     "retry": end("retry", None, stall={"class": "S1", "rule": "gone, no closing line", "action": "retry", "raise_to": None}),
     "queued": end("queued", "waiting on its own work", queued=True),
+    "capq": end("capq", "waiting on its own work", queued=True, review={"rounds": 2, "check": "green", "outcome": "cap"}),
     "other": end("other", None, plan="elsewhere", manager_host="peer"),
     "secret": end("secret", "waiting on the owner", repo="transcripts", repo_path="/x/transcripts", topic="secret", plan="d4", guarded=True),
     "old": end("old", "waiting on the owner", ended=NOW - 2 * 86400),
@@ -98,7 +99,7 @@ def talk(e, d):
 def prs(repo, branch, tip=None):
     return {"number": 12, "state": "draft", "url": "https://github.com/o/r/pull/12"} if branch.endswith("-done") else None
 if mode == "owed":
-    for k in ("done", "handed", "relayed", "waits", "loop", "raised", "retry", "queued", "other"):
+    for k in ("done", "handed", "relayed", "waits", "loop", "raised", "retry", "queued", "capq", "other"):
         d = digestlib.build(ENDS[k], prs("regatta", ENDS[k]["branch"]))
         print("%s|%s|%s|%s|%s" % (k, d["by"], d["decision"], bool(d.get("quiet")), d["line"]))
 elif mode == "pass":
@@ -142,6 +143,7 @@ check "$(printf '%s\n' "$out" | grep '^loop|' | grep -c 'check red · 2 rounds, 
 check "$(row raised)" "owner|True|False" "a raised stall: a decision, by its raise_to"
 check "$(row retry)" "the tick|False|False" "a stall the tick retries itself: no decision"
 check "$(row queued)" "the queue|False|False" "a queued next step: the queue owes it"
+check "$(row capq)" "the queue|False|False" "a review cap whose fix round the queue holds: the queue owes it, no decision (#1277)"
 check "$(row other)" "the tick|False|False" "an end the rules cannot read: the tick's next reading, no decision"
 
 echo "the first pass seeds"
