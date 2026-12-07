@@ -9,8 +9,8 @@ Privacy first: the repo's scope's ordered `berths` (repos.json `scopes.<name>.be
 the core's scope_of_repo — editable data, because "these rules may change", the owner, 2026-10-21),
 crossed with the repo's clone `hosts`. Missing clone hosts inherit scope berths; an open scope
 with no berths admits every fleet host (lighthouse/hosts plus registered, non-retired nodes on
-the cached hosts ref sampled within a day, and a host a wharf-runs/features line names; builder rows for Regatta
-alone; this host last). Explicit lists narrow. Then load: the first candidate with a free
+the cached hosts ref sampled within a day, and a host a wharf-runs/features line names; builder rows for an open
+scope's repo, as builder-host's open-repo rule gives each builder every one; this host last). Explicit lists narrow. Then load: the first candidate with a free
 slot (its own `dispatch --slots`: busy runs under its cap, the one rule for the cap) and a 5-minute
 load per core under `wharf-runs/load-max`; a later one only when every earlier one fails and its
 own load per core is lower than the lightest earlier one's by `wharf-runs/load-margin`. When none
@@ -125,7 +125,7 @@ def _ref_hosts():
     starts a dispatch-queue (1.4-2.4 s on a node), and a claim pass judges every entry through candidates(); an answer
     that did not read is kept REF_HOSTS_UNREAD_TTL. No queue home, no ref: nothing is started. A row is a safe host name
     sampled within a day (ROW_MAX_AGE_S); one the sampler marks a builder (`builder: true`, lighthouse's hosts) is
-    returned apart, for fleet_hosts to offer Regatta alone. A scope node's row (the sampler's `scope` marker) is kept,
+    returned apart, for fleet_hosts to offer an open scope's repo alone. A scope node's row (the sampler's `scope` marker) is kept,
     unlike message_peers, which drops one marked with no open scope: placement is the registry's to narrow (a confidential
     scope's own berths and fence, dispatch-queue's scope_fence), and the owner's berths today name such a shared node in
     every open scope, so dropping it would narrow the open scopes once their berths go (the finish loop's (c), judged)."""
@@ -189,8 +189,8 @@ def feature_hosts():
 
 def fleet_hosts(me, builders=False):
     """Configured hosts plus registered nodes from the sweep's cached hosts ref; no network.
-    Retired rows are removed by hosts get. Builder rows are offered only for Regatta,
-    whose installer keeps their clone and queue fences Regatta-only. ME goes last, main's "each peer, then H",
+    Retired rows are removed by hosts get. Builder rows are offered only where BUILDERS (candidates: an open scope's
+    repo, whose clone and queue fence builder-host's open-repo rule gives every builder). ME goes last, main's "each peer, then H",
     and joins the fleet only when it is this host (here(): BERTH_HOST, DISPATCH_HOST, else the host name, as berth itself
     runs as): dispatch-queue judges other hosts by name through ME, and a
     name no fleet list holds (a mistyped pin, a builder for another repo) must not vouch for itself.
@@ -255,7 +255,16 @@ def candidates(repo, me):
     if order is None and deciding:   # a confidential scope without berths: this host alone, never the fleet
         order, source = [me.lower()], "confidential scope %s without berths: this host alone" % deciding
     elif order is None:
-        order = fleet_hosts(me, builders=key == "regatta")
+        # an open scope's repo offers the builder rows too (the open-repo rule: every builder takes every open repo,
+        # builder-host's queue-repos and clones), judged by the rule's own core half (open_scope_repos: no GitHub-only,
+        # guarded or confidential repo), and never the vault's (lighthouse/vault): an entry no builder will claim is
+        # refused at the put rather than queued for good (the build review). A repo in no scope stays off them.
+        order = fleet_hosts(me, builders=key == "regatta" or builder_takes(key, reg))
+        if key != "regatta" and not antigravity_takes(key):
+            # builder-host leaves it off every Antigravity builder's list (the owner's routing confinement): offered
+            # there, an agy draw would stand and its build be claimed and held for a person (the build review)
+            mine = (me or "").strip().lower()
+            order = [h for h in order if not h.endswith("-antigravity") or h == mine]
     elif not deciding:   # clone hosts narrow the fleet's order, as before
         allowed = {h.lower() for h in order}
         fleet = [h for h in fleet_hosts(me) if h.lower() in allowed]
@@ -266,6 +275,53 @@ def candidates(repo, me):
                       or h.lower() == (me or "").lower())]
         order = list(dict.fromkeys(fleet + extra))
     return order, {"repo": key, "scope": name, "berths": berths, "hosts": hosts, "source": source}
+
+
+def builder_takes(key, reg):
+    """Whether the open-repo rule's core half gives KEY to a builder (open_scope_repos for a builder row, berths unset
+    by the caller's order), less the vault's repo; a registry that does not read gives none."""
+    try:
+        if key not in common.open_scope_repos(reg, "berth-codex"):
+            return False
+    except (TypeError, ValueError, AttributeError):
+        return False
+    vault = (common.config_line("lighthouse/vault") or "").strip().strip("/")
+    return not (vault and (key == vault or key.startswith(vault + "/") or vault.startswith(key + "/")))
+
+
+_AGY_HELD = []
+
+
+def antigravity_takes(key):
+    """Whether the owner's routing confinement of its antigravity rows lets an Antigravity builder take KEY (the core's
+    antigravity_confinement, as builder-host's open set reads it). Read once a process; the tenants file's local copy
+    first where tenants.json is a link, never through the link itself (the hooks' trap). A file that does not read gives False (fails
+    closed: the codex builders still take the repo)."""
+    if not _AGY_HELD:
+        base = common.CONFIG / "lighthouse"
+        try:
+            accounts = None
+            if os.path.lexists(base / "accounts.json"):
+                accounts = json.loads((base / "accounts.json").read_text(encoding="utf-8"))
+            copy, live = base / ".tenants.json.last", base / "tenants.json"
+            tenants = None
+            if live.is_symlink():
+                # a Drive link: its local copy, never the link itself (the hooks' trap); a plain file reads as it is,
+                # as builder-host's tenants() reads it (round 2's review: the copy may be older than a plain file)
+                if not os.path.exists(copy):
+                    raise ValueError("tenants.json is a link and no local copy stands")
+                tenants = json.loads(copy.read_text(encoding="utf-8"))
+            elif os.path.lexists(live):
+                tenants = json.loads(live.read_text(encoding="utf-8"))
+            elif os.path.exists(copy):
+                tenants = json.loads(copy.read_text(encoding="utf-8"))
+            _AGY_HELD.append(common.antigravity_confinement(accounts, tenants))
+        except (OSError, ValueError):
+            _AGY_HELD.append(False)
+    held = _AGY_HELD[0]
+    if held is False:
+        return False
+    return held is None or common.confinement_holds(key, held)
 
 
 def parse_sample(text):

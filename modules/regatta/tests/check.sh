@@ -840,6 +840,96 @@ PY2
 check "$(python3 -I "$T/clones.py" "$M/hooks")" \
   "open=True berthed=True berthed=False closed=False lone=False stray=False listed=True web=False" \
   "repo_clones_on(): an open scope with no berths, the fleet; inherited berths, case-blind; berths [] and a confidential scope without berths clone nothing; no scope, nowhere; explicit lists stand"
+cat > "$T/builders.py" <<'PY2'
+import sys
+sys.path.insert(0, sys.argv[1]); import common
+g = {"github": "o/x"}
+reg = {"repos": {"open": dict(g), "new": dict(g), "hidden": dict(g), "secret": dict(g), "listed": dict(g, hosts=["laptop"]),
+                 "named": dict(g, hosts=["Box-Codex"]), "web": dict(g, hosts=[]), "nogh": {}, "glob-a": dict(g),
+                 "berthed": dict(g), "stray": dict(g)},
+       "scopes": {"u": {"repos": ["open", "new", "hidden", "listed", "named", "web", "nogh", "glob-*"]},
+                  "b": {"repos": ["berthed"], "berths": ["box-codex", "laptop"]},
+                  "c": {"repos": ["secret", "hidden"], "confidential": True}}}
+print(" ".join(common.open_scope_repos(reg, "box-codex")))
+print(" ".join(common.open_scope_repos(reg, "box-antigravity")))
+abs_reg = {"repos": {"alpha": dict(g), "deep/beta": dict(g), "secret": dict(g), "nx/one": dict(g)},
+           "scopes": {"u": {"repos": ["*"]}, "o": {"repos": ["/owner/projects/alpha", "/owner/projects/deep/*"]},
+                      "c": {"repos": ["/owner/projects/secret", "/owner/projects/nx/*"], "confidential": True}}}
+# as root, whose projects folder is not the owner's: the confidential absolute entries still hide their repos
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/root/projects")))
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/owner/projects")))
+print(common.confidential_takes(abs_reg, "secret", "/owner/projects"), common.confidential_takes(abs_reg, "nx/one", "/root/projects"),
+      common.confidential_takes(abs_reg, "alpha", "/owner/projects"))
+del abs_reg["scopes"]["u"]
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/owner/projects")))
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/root/projects")) or "-")
+span = {"repos": {"alpha": dict(g), "secret": dict(g)},
+        "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/owner/*"], "confidential": True}}}
+# a confidential glob spanning the owner's projects folder takes every repo there, as the owner's own process reads it
+print(" ".join(common.open_scope_repos(span, "box-codex", projects_dir="/owner/projects")) or "-")
+outside = {"repos": {"client-a": dict(g), "other": dict(g)},
+           "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/srv/p/client-*"], "confidential": True}}}
+# an absolute glob outside the judged folder whose last part mixes text and a pattern still takes its keys
+print(" ".join(common.open_scope_repos(outside, "box-codex", projects_dir="/elsewhere/projects")))
+print(" ".join(common.open_scope_repos(reg, "box-codex", guarded=["Open", "new"])))
+wt = {"repos": {"foo": dict(g), "bar": dict(g)},
+      "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/".join(["/owner/projects/foo", ".claude", "worktrees", "x"])],
+                                             "confidential": True}}}
+# a confidential entry naming a worktree takes its checkout's key, as repo_key folds it
+print(" ".join(common.open_scope_repos(wt, "box-codex", projects_dir="/owner/projects")))
+reg["scopes"]["c"]["repos"] = "secret"
+try:
+    common.open_scope_repos(reg, "box-codex")
+    print("no raise")
+except TypeError:
+    print("TypeError")
+PY2
+check "$(python3 -I "$T/builders.py" "$M/hooks")" "berthed glob-a named new open
+glob-a new open
+alpha deep/beta
+alpha deep/beta
+True True False
+alpha deep/beta
+-
+-
+other
+berthed glob-a named
+bar
+TypeError" \
+  "open_scope_repos(): every open scope's repo, a glob's and a new one's included; never a confidential scope's (an open one listing it too), a GitHub-only or remote-less one, or one whose own lists leave the builder out; a confidential absolute entry hides its repo whoever's projects folder reads it; an open one names its key in the owner's; a confidential glob spanning the owner's folder takes all; a torn confidential scope raises"
+echo "antigravity_confinement: the owner's routing confinement of its agy rows, as a builder's list reads it"
+cat > "$T/agyc.py" <<'PY2'
+import json, sys
+sys.path.insert(0, sys.argv[1]); import common
+for case in sys.argv[2:]:
+    acc, ten = json.loads(case)
+    try:
+        held = common.antigravity_confinement(acc, ten)
+    except ValueError as x:
+        held = "ValueError"
+    print(json.dumps(held), common.confinement_holds("nx/kids/start", held) if isinstance(held, list) else "-")
+PY2
+AGR='{"accounts": [{"label": "acct-g", "provider": "antigravity"}, {"label": "acct-c", "provider": "codex"}]}'
+check "$(python3 -I "$T/agyc.py" "$M/hooks" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"./nx/*/\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"../up\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": []}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"a\"]}}, \"u\": {\"confine\": {\"acct-g\": [\"b\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-x\": [\"a\"]}}}]" \
+  "[{\"accounts\": [{\"label\": \"acct-g\", \"provider\": \"antigravity\", \"enabled\": false}]}, {}]" \
+  "[null, {\"t\": {\"confined\": {\"acct-x\": [\"a\"]}}}]" \
+  "[null, null]" \
+  "[{\"rows\": []}, null]")" \
+'["nx/*", "regatta"] True
+[] False
+[] False
+[] False
+null -
+[] False
+["a"] False
+null -
+"ValueError" -' \
+  "antigravity_confinement(): a confined row's entries (normalised, a glob over a nested key); an entry with .. or a confined that is no object confines to nothing; two names of one label to nothing; an unconfined row narrows nothing; no enabled row, none; no accounts registry, every label's union; no rows list raises"
 echo "the coins' scope rule (scope-rotation): scope_rotates, one rule both rotation fences ask"
 cat > "$T/rot.py" <<'PY2'
 import json, sys

@@ -71,6 +71,29 @@
   <verb>-<topic>` name, its screen and its window. The run's record no longer carries `rc_name` or `no_rc`, its
   log's `== claude` line says `name "<session>"`, and `autofinish-run`'s lines and notice name the window alone
   (`window "<name>"`); cold_prompt reads both that and the older "window and Remote Control" wording.
+- The open-repo rule (builder-open-repos, the owner's of 2026-12-06): `builder-host make` writes a builder's
+  `wharf-runs/queue-repos` with every open-scope repo (the core's `open_scope_repos`, less the vault's repo and any
+  repo another tenant may hold; on a node, less any the node user has no checkout of) and clones each as the builder;
+  a registry or tenancy that does not read writes regatta alone. `builder-host check` and the new read-only
+  `builder-host repos` FAIL on a builder missing one, naming it (exit 1, the feature kept), and `yard-node check` runs
+  `repos` as root in each running guest that holds a builder. berth offers builder rows for every open scope's repo,
+  not Regatta alone. Each clone is made beside its place (`.<name>.cloning`) and renamed in once git ends well,
+  so a killed clone is drift and no claim meets a half-made checkout; `yard-node up` sends the owner tenant's opaque
+  name (`OWNER_TENANT`), which node-up records as `wharf-runs/node/owner-tenant` and builder-host reads on a node that
+  clones no vault (the landing review). A clone in the builder's projects folder that the rule no longer admits (a
+  scope turned confidential, the vault's repo, another tenant's) is named and never deleted: make says it as owed,
+  check and `repos` FAIL on it, which holds the feature until a person moves it aside (the fix round's D1-A; lstat
+  only, as deep as the registry's deepest key, never through a link or inside a checkout; a walk that cannot finish
+  is a FAIL from check). A guarded repo (the registry's or the owner's `regatta/guarded`) stays off builders, as the
+  vendor fence refuses vendor runs on it; a scope's absolute entries are read against the owner's `regatta/projects`;
+  berth offers builder rows only for repos the rule gives a builder (never the vault's, a guarded or a GitHub-less
+  one); `yard-node up` sends the owner tenant's name with every tenancy it hands, so a node drops an old one. On a Mac, make
+  itself fails on a stale clone and takes the feature off; a finished clone is renamed in as the builder.
+  The second fix round's build review: an Antigravity builder's set (and berth's offer of its row) follows the owner's
+  routing confinement of its agy rows, the core's `antigravity_confinement`, so no agy build is claimed only to be
+  held at agybuild's start gate (regatta alone today); a Mac's stale-clone hold runs whatever the clone steps did; a
+  check whose tenancy does not read still walks clones against the registry alone; a node's missing open repos, a
+  `pinned` key, an unsafe key and a crashed check are named; an empty open set writes a line naming no repo.
 - `dispatch-queue`: a builder whose owner's fresh slot-share publication carries no Antigravity block (or the
   publisher's "no enabled antigravity row" answer) is ineligible for an agy step at claim, said on its queue line,
   and its sweep's `inelig_<host>` word names why on the card; its claim lets go of a preference for the step

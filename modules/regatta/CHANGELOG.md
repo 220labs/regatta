@@ -14,6 +14,14 @@
   Updated `README.md`, `AGENTS.md` (explicit `wharf-runs/bin/` entries in `.claude/workflow.json`) and isolation docs
   with each arm's S1 seatbelt verdict.
 
+- `open_scope_repos(reg, host)`: the repos a builder host takes, every open scope's repo bar one a confidential scope
+  takes, one the guarded list names (`guarded=`, default this process's), one with no GitHub remote and one the repo's
+  own lists leave the host out of (builder-open-repos). `confidential_takes(reg, key, projects_dir)`: a confidential
+  scope takes KEY, its absolute entries read against the owner's projects folder, one outside it taking each key a tail
+  with literal text matches (`client-*`). `antigravity_confinement(accounts, tenants)` and `confinement_holds(key,
+  entries)`: the entries the owner's routing confinement narrows an Antigravity builder to (None for none; fails
+  closed), as builder-host's set and berth's builder rows read it.
+
 - The leak gate's dependency list includes Helm's stuck-ship escalation library.
 
 - one-sandbox S7: one Codex table in `hooks/fence.py`. `CODEX_FEATURES` gives each feature a verdict per use (build,

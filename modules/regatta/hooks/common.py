@@ -717,6 +717,171 @@ def repo_clones_on(repo, reg, host):
     return me in {h.lower() for h in order}
 
 
+def owner_scopes(reg, projects_dir=None):
+    """REG's scopes with each absolute entry under PROJECTS_DIR (the owner's projects folder; default this process's
+    PROJECTS) rewritten to the key the owner's process makes of it, so scope_members, scope_of_repo and repo_clones_on
+    read it as the owner's would; an entry outside that folder stays as written. For a root process judging the owner's
+    registry (builder-host): root's projects folder is not the owner's."""
+    base = os.path.normpath(str(projects_dir or PROJECTS))
+
+    def rel(entry):
+        if not (isinstance(entry, str) and entry.startswith("/")):
+            return entry
+        e = os.path.normpath(entry)
+        if not e.startswith(base + "/"):
+            return entry
+        # a worktree's path is its checkout's key, folded as repo_key folds it (the build review)
+        parts = os.path.relpath(e, base).split("/")
+        for i in range(len(parts) - 1):
+            if parts[i] == ".claude" and parts[i + 1] == "worktrees":
+                return "/".join(parts[:i]) or entry
+        return "/".join(parts)
+
+    return {n: (dict(sc, repos=[rel(e) for e in sc["repos"]]) if isinstance(sc, dict) and isinstance(sc.get("repos"), list)
+                else sc) for n, sc in (reg.get("scopes") or {}).items()}
+
+
+def confidential_takes(reg, key, projects_dir=None):
+    """True when a confidential scope of REG takes repo key KEY, each scope judged alone (an open umbrella hides none),
+    its absolute entries read against PROJECTS_DIR (owner_scopes), and one outside that folder taking every key that is
+    a tail of its path keeping a literal part (`nx/*`, `client-*`; never a bare `*`, `?` or `[…]` alone): fails closed
+    whoever runs it. A
+    confidential scope whose `repos` is no list raises TypeError (scope_of_repo)."""
+    repos = reg.get("repos") or {}
+    base = os.path.normpath(str(projects_dir or PROJECTS))
+    bases = {base, os.path.realpath(base)}
+    for s, c in owner_scopes(reg, projects_dir).items():
+        if not (isinstance(c, dict) and c.get("confidential") is True):
+            continue
+        if scope_of_repo(key, reg={"scopes": {s: c}, "repos": repos})[0] == s:
+            return True
+        for e in c.get("repos") or []:
+            if isinstance(e, str) and e.startswith("/"):
+                # an absolute glob spanning the owner's projects folder (`/owner/*`): owner_scopes keeps it absolute,
+                # and entry_takes matches it against this process's PROJECTS, not the owner's (the landing review)
+                if is_glob(e) and any(fnmatch.fnmatchcase(os.path.join(b, key), e) for b in bases):
+                    return True
+                parts = [x for x in e.split("/") if x]
+                # a part with any literal text counts (`client-*`, the build review): only a tail of bare patterns
+                # (`*`, `?`, `[ab]`) would take every key
+                if any(fnmatch.fnmatchcase(key, "/".join(parts[i:])) for i in range(len(parts))
+                       if any(re.sub(r"\[[^]]*\]|[*?]", "", x) for x in parts[i:])):
+                    return True
+    return False
+
+
+def open_scope_repos(reg, host, projects_dir=None, guarded=None):
+    """The repo keys a builder host HOST (`<host>-codex`, `<host>-antigravity`) takes, sorted: every registry key a scope
+    not marked confidential lists (scope_members: listed keys, and globs over the registry's keys), bar a key any
+    confidential scope takes (each judged alone by scope_of_repo, so an open umbrella hides none), one with no GitHub
+    remote, one the guarded list names (GUARDED, case-folded names; default this process's guarded_names: the vendor
+    fence refuses a vendor run on such a repo, fenced_scopes, so a builder never holds its text), and one repo_clones_on
+    leaves HOST out of (a repo's own `hosts`, `[]` GitHub-only included, or its scopes' berths: the owner's lists narrow
+    a builder as they narrow any host). The rule behind builder-host's queue-repos,
+    its clones and its check (the owner, 2026-12-06: every open repo on every builder). REG: one readable parse; a
+    confidential scope whose `repos` is no list raises TypeError (scope_of_repo), which a caller reads as unread.
+
+    An absolute entry depends on whose projects folder reads it, and builder-host judges as root, whose folder is not
+    the owner's (builder-open-repos' review): a confidential scope's absolute entry also takes every key that is a
+    tail of its path where it is outside PROJECTS_DIR (fails closed, whoever runs it), and an entry inside PROJECTS_DIR
+    (the owner's projects folder; default this process's PROJECTS) is the key the owner's process makes of it."""
+    repos, scopes = reg.get("repos") or {}, reg.get("scopes") or {}
+    if not isinstance(repos, dict) or not isinstance(scopes, dict):
+        raise TypeError("the registry's repos or scopes is no object")
+    scopes = owner_scopes(reg, projects_dir)
+    reg = dict(reg, scopes=scopes)
+    shut = {n for n, sc in scopes.items() if isinstance(sc, dict) and sc.get("confidential") is True}
+    folded = guarded_names(reg) if guarded is None else {x.casefold() for x in guarded}
+    out = set()
+    for n, sc in scopes.items():
+        if not isinstance(sc, dict) or n in shut:
+            continue
+        for key in scope_members(sc, repos):
+            spec = repos.get(key)
+            if not isinstance(spec, dict) or not isinstance(spec.get("github"), str) or not spec["github"].strip():
+                continue
+            if key.casefold() in folded or os.path.basename(key).casefold() in folded:
+                continue   # fenced_scopes' own guarded match
+            if confidential_takes(reg, key, projects_dir):
+                continue
+            if repo_clones_on(key, reg, host):
+                out.add(key)
+    return sorted(out)
+
+
+def _confine_key(e):
+    """A `confined` entry as lighthouse's account reads it (confine_entry): a relative key, "./" and "/" stripped;
+    None for a non-string, an absolute or `~` entry, or one with a `.` or `..` segment."""
+    if not isinstance(e, str) or e.startswith(("/", "~")):
+        return None
+    while e.startswith("./"):
+        e = e[2:]
+    e = e.strip("/")
+    return e if e and not any(s in (".", "..") for s in e.split("/")) else None
+
+
+def antigravity_confinement(accounts, tenants):
+    """The entries an Antigravity builder's repos are narrowed to by the owner's routing confinement, or None for none.
+
+    A builder signs in to Antigravity on its own home, but its builds are judged at the start by the owner's published
+    routing verdict for the owner's enabled antigravity rows (agybuild's _builder_fence_gate: dispatch-rc's
+    _antigravity_fences, a repo allowed where one row's account fence allows it), and a refused repo is held for a
+    person, never refused at the claim. So a builder whose rows the owner's tenancy confines (a tenants-file entry's
+    `confined`, or its first-form `confine`) takes only what one of those rows may run (builder-open-repos' build
+    review, 2026-12-06: the owner's agy row was confined to one of 46 open repos, and every other open repo's agy draw
+    would have been claimed and held).
+
+    ACCOUNTS: the owner's accounts registry object, or None where there is none; TENANTS: the owner's tenants object,
+    or None. Narrowing only, so it fails closed: an enabled antigravity row no confinement names narrows nothing
+    (None); with every row confined, the union of their entries; with no enabled row, [] (the owner publishes no
+    verdict, so every build is held); with no accounts registry, the union of every label's confinement where any is
+    written. A value that is no non-empty list of entries that read confines its label to nothing, a `confined` that is
+    no object confines every row to nothing, and a label two tenants name to nothing. Raises ValueError where ACCOUNTS
+    or TENANTS is no object, or ACCOUNTS has no `accounts` list."""
+    per, broken = {}, False
+    if tenants is not None:
+        if not isinstance(tenants, dict):
+            raise ValueError("the tenants file is no object")
+        for t in tenants.values():
+            if not isinstance(t, dict):
+                continue
+            for field in ("confined", "confine"):
+                c = t.get(field)
+                if c is None:
+                    continue
+                if not isinstance(c, dict):
+                    broken = True
+                    continue
+                for label, v in c.items():
+                    if not isinstance(label, str):
+                        continue
+                    keys = [_confine_key(x) for x in v] if isinstance(v, list) and v else [None]
+                    keys = [] if None in keys else list(dict.fromkeys(keys))
+                    if label in per and per[label] != keys:
+                        keys = []   # two tenants (or both fields) name it otherwise: account's doctor case, to nothing
+                    per[label] = keys
+    if accounts is None:
+        if broken:
+            return []
+        return sorted({k for v in per.values() for k in v}) if per else None
+    rows = accounts.get("accounts") if isinstance(accounts, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("the accounts registry has no accounts list")
+    labels = [r["label"] for r in rows if isinstance(r, dict) and r.get("provider") == "antigravity"
+              and r.get("enabled", True) is not False and isinstance(r.get("label"), str) and r["label"].strip()]
+    if broken:
+        return []
+    if any(l not in per for l in labels):
+        return None
+    return sorted({k for l in labels for k in per[l]})
+
+
+def confinement_holds(key, entries):
+    """KEY is covered by one of ENTRIES (antigravity_confinement's), as account's confine matches: equal, a glob over
+    the key (its `*` spans `/`), or a literal entry that is a folder above it."""
+    return any(key == e or fnmatch.fnmatchcase(key, e) or key.startswith(e + "/") for e in entries if e)
+
+
 def configured_hosts():
     """The host names this host's own config gives, lower-cased: `lighthouse/hosts`, `wharf/hosts`,
     `wharf-runs/dispatch-host`, and the host half of each `wharf-runs/ssh` and `wharf-runs/features` line (a line with

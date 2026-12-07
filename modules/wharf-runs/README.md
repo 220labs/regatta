@@ -861,13 +861,36 @@ any do), the run-cap row and the fleet-ssh alias stay the owner's (owed). The ha
 
 Open scopes without `berths` admit every fleet host: lighthouse's configured hosts, each host a
 `wharf-runs/features` line names, and registered, non-retired nodes whose row on the locally cached
-hosts ref was sampled within a day. Builders remain eligible for Regatta alone,
-under their installer's existing clone and queue fences. A repo
+hosts ref was sampled within a day. Builders are eligible for every open scope's repo, under the open-repo rule
+below (a repo no scope takes stays off them). A repo
 without `hosts` inherits its scope's berths; `hosts: []` is GitHub-only. Every matching scope
 narrows placement, so an open umbrella cannot hide a confidential scope. A confidential scope
 without `berths` never inherits the fleet: its repos stay on the judging host (its node-local
 queue) and clone only where their `hosts` name. A fleet row is taken when its name is a plain
-host name; a row the sampler marks a builder counts for Regatta alone, and this host goes last.
+host name; a row the sampler marks a builder counts for an open scope's repo alone, and this host goes last.
+
+**The open-repo rule** (the owner, 2026-12-06: every open repo on every builder; builder-open-repos). A builder
+host, a Mac's `<host>-codex` / `<host>-antigravity` and a node's, made by `builder-host make` (node-up's step 9 on a
+node, so `yard-node up` too), takes every repo of a scope not marked confidential: its `wharf-runs/queue-repos` lists
+each and its projects folder clones each, as the builder through its gh. The set is the core's `open_scope_repos`
+for the builder's host row (never a repo any confidential scope takes, an open umbrella's included; a repo's own
+`hosts` and its scopes' `berths` narrow a builder as any host, `hosts: []` keeps a repo GitHub-only), less the
+vault's repo (`lighthouse/vault`), less any repo a tenant other than the owner tenant may hold (yard-node's
+tenancy rule, as a node's expansion reads it), and on a node less any repo the node user has no checkout of (its
+clones are the rendering host's tenancy verdict). A registry or tenancy that does not read writes regatta alone.
+`builder-host check` and `builder-host repos` (read only) FAIL on a builder missing an open repo from its list or its
+clones, or holding a clone unfinished or without wharf's pre-push template, naming it, with exit 1 but its feature
+kept; a list naming a confidential scope's repo or one the rule leaves out, or no list at all, is a failure that
+holds the feature, as on main, and so is a checkout in the builder's projects folder that the rule no longer admits
+(a scope turned confidential, the vault's repo, another tenant's): named, never deleted, as it may hold unpushed
+work, so a node's `make` says it as owed (its feature check holds the builder) and a Mac's make FAILs and takes the
+feature off, whatever its clone steps did, until a person moves it aside. An Antigravity builder's set is narrowed
+further by the owner's routing confinement of its agy rows (the core's `antigravity_confinement`), as agybuild's start
+gate would hold every build of a repo those rows are confined out of; berth leaves its row off such a repo. `repos` exits 3 where it reached no verdict (owed), never 0. `yard-node check` runs
+`repos` as root in each running guest that holds a builder, from the node user's own checkout: the user is
+yard-node's config, never the builder's receipt, and a tool path anyone but root or that user can write is not run. The rule needs root on a Mac (the builder's home and the owner's tenancy) and the guest's root on
+a node, so neither health's daily pass nor the hourly sweep, which run as the owner, runs it: a drift shows at the
+next `builder-host check`, `yard-node check` or `up`, never in the logbook by itself (TODO.md [builder-open-drift]).
 
 `yard-node up` grows a non-builder node's clones to the open scopes' repos the owner tenant (the one
 holding the configured vault) holds, and to the open scopes' repos no tenant holds (`CLONES_OPEN`: left in no
