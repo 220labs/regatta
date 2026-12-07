@@ -701,6 +701,8 @@ printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0}\n'
 HOME="$T/home-b" python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-12-06-nag --host buildbox --needs agy "${QC[@]}" > /dev/null
 DISPATCH_RC_ME=builder-agy DISPATCH_QUEUE_NOW=$now python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
 check "$(qget repo--nag state inelig_laptop)" "queued $now" "a fresh owner publication with no Antigravity block: the builder's sweep claims nothing and writes its word"
+check "$(qget repo--nag inelig_why_laptop)" "laptop's owner publishes no Antigravity block in the slot share, so agy's pre-flight would hold the build" \
+  "  and its reason beside it, which only that host can read (agy-lanes-idle)"
 DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
 has "$T/out" "not here: laptop's owner publishes no Antigravity block in the slot share" "  the queue line names why"
 printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "probed_at": %s, "eligible": false, "why": "no enabled antigravity row in owner accounts.json", "repos": {}}}\n' \
@@ -715,12 +717,52 @@ printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0}\n'
 DISPATCH_RC_ME=builder-agy python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
 DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
 check "$(qget repo--nag state):$(grep -c "not here: laptop's owner publishes no Antigravity block" "$T/out")" "queued:1" "  its claim pass refuses it too, for that reason"
+# agy-lanes-idle (2026-12-07): every other agy lane wrote no word and claimed nothing for hours, its slots full with its
+# Mac's owner's runs (a builder counts the whole Mac against its cap): the queue line names each lane that may take it
+abrow() {   # buildbox's row on the hosts ref, a builder's: BUSY of CAP slots, none of its runs its own
+  printf '{"host": "buildbox", "at": %s, "builder": true, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": %s, "cap": %s}, "runs": []}\n' \
+    "$(date +%s)" "$1" "$2" > "$T/brow.json"
+  DISPATCH_HOST=buildbox python3 "$QB" hosts put --file "$T/brow.json" --refresh > /dev/null 2>&1; }
+abrow 2 2
+DISPATCH_HOST=deskhost python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+has "$T/out" "takers: buildbox full: 2 of 2 slots busy (0 its own; a builder counts its whole Mac's runs against its cap); laptop refuses: laptop's owner publishes no Antigravity block" \
+  "  a host that may not take it lists each agy lane: one full at its Mac's shared cap, one refusing with its own reason"
+abrow 0 2
+DISPATCH_HOST=deskhost python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+has "$T/out" "takers: buildbox has room: its next sweep or claim judges it; laptop refuses" "  the lane's slots free: the line says so, and leaves the claim to its pass"
+cat > "$T/takers.py" <<'PY2'
+import importlib.machinery, sys, time
+q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
+t = int(time.time())
+row = {"at": t, "builder": True, "slots": {"busy": 0, "cap": 2}, "runs": []}
+e = {"state": "queued", "needs": ["agy"], "repo": "repo"}
+sw = {"rows": {}, "bad": set(), "unreadable": None, "offline": None}
+print(q.taker_word(dict(e, refused_by={"buildbox": t - 60}, last_refusal="its pre-flight failed"), "buildbox", row, t, sw))
+print(q.taker_word(e, "buildbox", row, t, dict(sw, unreadable="never fetched here")))
+print(q.taker_word(e, "buildbox", row, t, dict(sw, bad={"buildbox"})))
+print(q.taker_word(e, "buildbox", dict(row, slots={"busy": 2, "cap": 2, "reserved": 1}, runs=None), t, sw))
+class St:
+    name = "fleet"
+q.fleet_hosts = lambda e, local=False, scope=None: ["laptop"]
+q.eligibility = lambda e, x, feats=None: None
+print(q.takers_line(e, St(), "laptop", {}, {}, sw, t))
+print(q.takers_line(dict(e, not_before=t + 3600), St(), "laptop", {}, {}, sw, t).split(" (")[0])
+PY2
+python3 "$T/takers.py" "$QB" > "$T/out" 2>&1
+check "$(sed -n 1p "$T/out")" "refused it at its start within the hour (last: its pre-flight failed)" "  a lane that refused the step at its start says so, never room (round 1's finding)"
+check "$(sed -n 2p "$T/out")" "has room: its next sweep or claim judges it" "  a switch copy that does not read here says nothing of the lane's switch"
+check "$(sed -n 3p "$T/out")" "its lane switch does not read: its claims held" "  a lane's own switch entry that does not read: held, said as such"
+check "$(sed -n 4p "$T/out")" "full: 2 of 2 slots busy (its own runs unread, 1 reserved; a builder counts its whole Mac's runs against its cap)" \
+  "  a builder whose runs are unread is never said to hold none"
+check "$(sed -n 5p "$T/out")" "takers: none but this host" "  the reading host the only lane: never 'none the config names'"
+check "$(sed -n 6p "$T/out")" "takers: each held: not before its retry time" "  a hold every lane meets is said once"
 # buildbox, another builder whose owner publishes the block (its own slot share)
 echo "$T/bshare2" > "$(cfg_own wharf-runs/slot-share)"
 printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "eligible": true, "why": "allowed", "repos": {}, "fence": {"at": %s, "repos": {}}}}\n' \
   "$now" "$rsha" "$now" "$now" > "$T/bshare2/$me_u/runs.json"
 DISPATCH_HOST=buildbox DISPATCH_RC_ME=builder-agy python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
 check "$(qget repo--nag state claimed_by inelig_laptop)" "claimed buildbox $now" "  another agy host, whose owner publishes the block, claims it"
+"${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null
 rm_own "$T/bshare" "$T/bshare2"
 rm -f "$(cfg_own wharf/repos.json)" "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/builder-source)"
 
@@ -833,6 +875,42 @@ check "$(python3 "$T/peerset.py" "$QB" "$T/pk-ut.json" "laptop-$me_u" 2>/dev/nul
   "peer_holds_settle: kept passes in a row run the grace; a started run or nothing to take forgets it; it lapses at PEER_GRACE for SKIP; the peer takes it unless a --next, the owner's own Antigravity refusal, a finish, its own -store or no granted need; only a run counts as started"
 qreset; rm_own "$PH" "$T/pshare"
 rm -f "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/features)"
+
+echo "  a sweep's reason rides beside its stamp: written once, kept while it holds, cleared with it (agy-lanes-idle)"
+qreset
+echo "buildbox:feat-r" > "$(cfg_own wharf-runs/features)"
+now=$(date +%s)
+HOME="$T/home-b" python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-12-07-rw --host buildbox --needs feat-r "${QC[@]}" > /dev/null
+DISPATCH_QUEUE_NOW=$now python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--rw state inelig_laptop):$(qget repo--rw inelig_why_laptop)" "queued $now:laptop has no feature line, so lacks feat-r" \
+  "a host without the entry's feature writes its stamp and its reason"
+DISPATCH_HOST=deskhost python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+check "$(grep -E '^rw +queue' "$T/out" | grep -oE 'takers: [a-z]+ ' ):$(grep -E '^rw +queue' "$T/out" | grep -c 'laptop refuses')" "takers: buildbox :0" \
+  "  the line names the one host the config lets take it, never the one its config says lacks the feature"
+sha1=$("${QGIT[@]}" rev-parse -q --verify refs/regatta/queue)
+DISPATCH_QUEUE_NOW=$(( now + 600 )) python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$("${QGIT[@]}" rev-parse -q --verify refs/regatta/queue)" "$sha1" "  the next sweep, the same verdict: nothing written"
+"${QGIT[@]}" show refs/regatta/queue:queue/repo--rw.json | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("inelig_why_laptop"); print(json.dumps(d))' > "$T/rw.json"
+python3 - "$T/queue.git" "$T/rw.json" <<'PY2'
+import subprocess, sys
+g = ["git", "--git-dir=" + sys.argv[1]]
+blob = subprocess.run(g + ["hash-object", "-w", sys.argv[2]], capture_output=True, text=True, check=True).stdout.strip()
+idx = {"GIT_INDEX_FILE": sys.argv[2] + ".idx"}
+import os
+env = dict(os.environ, **idx)
+subprocess.run(g + ["read-tree", "refs/regatta/queue"], env=env, check=True)
+subprocess.run(g + ["update-index", "--cacheinfo", "100644,%s,queue/repo--rw.json" % blob], env=env, check=True)
+tree = subprocess.run(g + ["write-tree"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+c = subprocess.run(g + ["commit-tree", tree, "-p", "refs/regatta/queue", "-m", "an older host's stamp"], capture_output=True, text=True, check=True).stdout.strip()
+subprocess.run(g + ["update-ref", "refs/regatta/queue", c], check=True)
+PY2
+DISPATCH_QUEUE_NOW=$(( now + 1200 )) python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--rw inelig_laptop):$(qget repo--rw inelig_why_laptop)" "$now:laptop has no feature line, so lacks feat-r" \
+  "  a stamp an older host wrote alone gets its reason at the next sweep, the stamp kept"
+printf 'buildbox:feat-r\nlaptop:feat-r\n' > "$(cfg_own wharf-runs/features)"
+DISPATCH_QUEUE_NOW=$(( now + 1800 )) python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
+check "$(qget repo--rw state inelig_laptop inelig_why_laptop)" "queued None None" "  its line came back (a full host claims nothing): the stamp and its reason both go"
+rm -f "$(cfg_own wharf-runs/features)"
 
 echo "  the poll's pass: one ls-remote; a claim only when the ref moved or an entry is claimable here"
 qreset

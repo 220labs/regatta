@@ -8325,6 +8325,130 @@ def eligibility(e, h, feats=None):
     return None
 
 
+INELIG_WHY = "inelig_why_"   # inelig_why_<host>: the reason beside a sweep's inelig_<host> stamp (agy-lanes-idle)
+INELIG_WHY_MAX = 160
+
+
+def inelig_text(why):
+    """A sweep's own reason as the entry keeps it: one line, at most INELIG_WHY_MAX characters."""
+    return " ".join(str(why).split())[:INELIG_WHY_MAX]
+
+
+def inelig_moved(old, new):
+    """Whether a kept reason differs from NEW by more than its numbers (a count, a percentage, a time), so a reason
+    that carries a clock is rewritten when its words change, never at every sweep. No kept reason (older code wrote
+    the stamp alone) is a change: the next sweep writes it."""
+    return re.sub(r"\d+", "#", str(old or "")) != re.sub(r"\d+", "#", str(new or ""))
+
+
+def inelig_said(e, x):
+    """Host X's own reason for not taking E, as its sweep wrote it, or None."""
+    w = e.get(INELIG_WHY + x)
+    return w if isinstance(w, str) and w.strip() else None
+
+
+TAKERS_MAX = 8   # the queue line names at most this many hosts that may take an entry; more is no narrowed need
+
+
+def taker_word(e, x, row, t, sw=None):
+    """Why host X, which the config lets take queued entry E, has not taken it, read from what X itself wrote: its
+    sweep's word on the entry (inelig_<x>, with its reason), its fire-time refusal (refused_by), a preference for
+    another host, its lane switch, and its row on the hosts ref (its age, its slots). A builder's slots count its whole
+    Mac's runs, its owner's included, against its own cap (shared_cap), so a builder with no run of its own reads full
+    while its owner's runs hold every slot (agy-lanes-idle, 2026-12-07). Room is said as room, never as a claim: X's
+    own pass still judges what only X reads (its clone, an --after hold, its arm)."""
+    if e.get("inelig_" + x):
+        return "refuses: " + (inelig_said(e, x) or "its own sweep says it may not (its reason unwritten)")
+    if refusal_active(e, x, t):
+        last = " ".join(str(e.get("last_refusal") or "").split())[:80]
+        return "refused it at its start %s%s" % ("until its retry time" if _as_dict(e.get("refused_until")).get(x)
+                                                   else "within the hour", " (last: %s)" % last if last else "")
+    try:
+        why = prefer_wait(e, x, t)
+    except Exception:   # noqa: BLE001  # cq: broad-except a config read is no reason to fail a listing
+        why = None
+    if why:
+        return why
+    try:
+        # a view that does not read here (never fetched, torn) says nothing of X's switch: main's switched_off reads
+        # it as holding nothing here, and only an entry of X's own that does not read holds X's claims
+        off = switch_off(x, switch_lane(e), sw) if isinstance(sw, dict) and not sw.get("unreadable") else None
+    except Exception:   # noqa: BLE001  # cq: broad-except a switch read is no reason to fail a listing
+        off = None
+    if off:
+        return ("its %s lane is switched off" % switch_lane(e) if off[1] is not None
+                else "its lane switch does not read: its claims held")
+    if not isinstance(row, dict):
+        return "no row on the hosts ref here"
+    at = _num(row.get("at"))
+    if not at or t - at > 3 * SWEEP:
+        # this host's copy of the ref, fetched at its own sweep: a row past three sweeps is the lane's silence, not the copy's
+        return "silent: its row here is %s old" % (ago(at).replace(" ago", "") if at else "of no age")
+    sl = row.get("slots") if isinstance(row.get("slots"), dict) else {}
+    busy, cap = sl.get("busy"), sl.get("cap")
+    if isinstance(busy, int) and isinstance(cap, int) and busy >= cap:
+        if not row.get("builder"):
+            return "full: %d of %d slots busy" % (busy, cap)
+        runs = row.get("runs")
+        own = ("%d its own" % len(runs)) if isinstance(runs, list) else "its own runs unread"
+        held = sl.get("reserved") if isinstance(sl.get("reserved"), int) and sl.get("reserved") > 0 else 0
+        return "full: %d of %d slots busy (%s%s; a builder counts its whole Mac's runs against its cap)" % (
+            busy, cap, own, ", %d reserved" % held if held else "")
+    return "has room: its next sweep or claim judges it"
+
+
+def takers_narrowed(e):
+    """Whether queued E's needs include a feature no host meets built in (agy's, a vendor's): its takers are few."""
+    needs = e.get("needs") if isinstance(e.get("needs"), list) else []
+    return any(isinstance(n, str) and n not in BUILTIN_NEEDS and not n.endswith(STORE_SUFFIX) for n in needs)
+
+
+def entry_hold(e, t):
+    """A hold of E's own that every host meets alike (the landing floor, a run of its branch, a retry time), or None:
+    said once on the takers word, never as each lane's."""
+    why = floor_refusal(e)
+    if why:
+        return why
+    if e.get("running_on"):
+        return "its branch runs on %s" % e["running_on"]
+    if _num(e.get("not_before")) > t:
+        try:
+            return "not before its retry time (%s)" % time.strftime("%H:%M", time.localtime(_num(e["not_before"])))
+        except (OverflowError, OSError, ValueError):
+            return "not before its retry time"
+    return None
+
+
+def takers_line(e, s, h, feats, rows, sw, t, seen=None):
+    """The queue line's word on who else may take queued E: each host the config lets take it, bar this one, with
+    taker_word's reason; that only this host may; or that none may. Only for an entry a feature narrows
+    (takers_narrowed), whose takers are few: an entry any host may take says nothing more. SEEN caches the config's
+    verdicts by what eligibility reads of an entry for another host, so a listing judges each shape once."""
+    if not takers_narrowed(e):
+        return None
+    hold = entry_hold(e, t)
+    if hold:
+        return "takers: each held: %s" % hold
+    key = json.dumps([e.get("repo"), e.get("host"), e.get("needs"), e.get("kind"), e.get("arm_need"), s.name, h],
+                     sort_keys=True, default=str)
+    got = (seen or {}).get(key)
+    if got is None:
+        try:
+            hosts = fleet_hosts(e, local=isinstance(s, Local), scope=scope_of_store(s))
+            got = ([x for x in hosts if x != h and eligibility(e, x, feats) is None],
+                   h in hosts and eligibility(e, h, feats) is None)
+        except Exception:   # noqa: BLE001  # cq: broad-except a config read is no reason to fail a listing
+            return None
+        if seen is not None:
+            seen[key] = got
+    may, mine = got
+    if not may:
+        return "takers: none but this host" if mine else "takers: none the config names"
+    if len(may) > TAKERS_MAX:
+        return None
+    return "takers: " + "; ".join("%s %s" % (x, taker_word(e, x, rows.get(row_name(x)), t, sw)) for x in may)
+
+
 def entry_account(e):
     """The named login (preference or constraint), including entries put before it had its own field."""
     args = e.get("args") if isinstance(e.get("args"), list) else []   # an entry is data any host may put
@@ -13403,15 +13527,22 @@ def _sweep(a, ctx, vendor_rescued=()):
             # (S5's landing review: each tear wrote inelig_ on every entry and cleared it the next sweep)
             # a login account could not read is the same: no verdict on this host (finish review, 2026-11-12)
             torn = why_h == UNREAD_WHY or bool(why_h and why_h.endswith(LOGIN_UNREAD))
-            if st == "queued" and not torn and not turned and not why_h and e.get("inelig_" + h):
-                # its line came back (or the berth did): the word it gave is stale
-                ops.append({"op": "set", "key": k, "fields": {"inelig_" + h: None}, "cond": {"id": e.get("id"), "state": "queued"}})
-                e = dict(e, **{"inelig_" + h: None})
-            if st == "queued" and not torn and not turned and why_h and not e.get("inelig_" + h):
+            if st == "queued" and not torn and not turned and not why_h and (e.get("inelig_" + h) or e.get(INELIG_WHY + h)):
+                # its line came back (or the berth did): the word it gave is stale, and its reason with it
+                gone = {"inelig_" + h: None, INELIG_WHY + h: None}
+                ops.append({"op": "set", "key": k, "fields": gone, "cond": {"id": e.get("id"), "state": "queued"}})
+                e = dict(e, **gone)
+            said_why = inelig_text(why_h) if st == "queued" and not torn and not turned and why_h else None
+            if said_why and (not e.get("inelig_" + h) or inelig_moved(e.get(INELIG_WHY + h), said_why)):
                 # S5: each host trusts its own config for itself alone, and writes that it may not take the
-                # entry (one flat field per host, so two hosts' writes never overwrite each other)
-                ops.append({"op": "set", "key": k, "fields": {"inelig_" + h: t}, "cond": {"id": e.get("id"), "state": "queued"}})
-                e = dict(e, **{"inelig_" + h: t})
+                # entry (one flat field per host, so two hosts' writes never overwrite each other). Its reason rides
+                # beside the stamp (agy-lanes-idle): a verdict only this host can read (its owner's Antigravity block,
+                # its `only` line, its logins) was said nowhere, and `dispatch --queue` names it for every reader
+                fields = {INELIG_WHY + h: said_why}
+                if not e.get("inelig_" + h):
+                    fields["inelig_" + h] = t
+                ops.append({"op": "set", "key": k, "fields": fields, "cond": {"id": e.get("id"), "state": "queued"}})
+                e = dict(e, **fields)
             age = t - int(e.get("queued_at") or t)
             if st == "queued" and not torn and age > 2 * SWEEP:
                 # no host may claim it: every host the config names has said so (its own word, above, or this
@@ -13427,7 +13558,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                         return why_h
                     mine_says = eligibility(e, x, feats)
                     if e.get("inelig_" + x):
-                        return mine_says or "its own sweep says it may not"
+                        return inelig_said(e, x) or mine_says or "its own sweep says it may not"
                     if mine_says and age > SILENT_SWEEPS * SWEEP:
                         return "no word from its sweep in %d min (by %s's config: %s)" % (age // 60, h, mine_says)
                     return None
@@ -14304,7 +14435,7 @@ def cmd_list(a, ctx):
         if a.all:
             print(switch_footer())
         return 0
-    h = host_name()
+    h, memo = host_name(), []   # memo: takers_bit's reads, once a listing
     for i, (s, k, e) in enumerate(rs):
         bits = ["%s %s" % (e.get("state"), e.get("priority"))]
         if e.get("state") == "queued":
@@ -14313,8 +14444,8 @@ def cmd_list(a, ctx):
             if hold:
                 bits.append(hold)
             why = claimable(e, h, fleet=open_fleet(s), floor=floor, scope=scope_of_store(s))
-            if why and why != hold:
-                bits.append("not here: " + why)
+            if why and why != hold:   # and who else may take it, and why each has not (takers_bit, agy-lanes-idle)
+                bits += ["not here: " + why] + [w for w in [takers_bit(s, e, h, memo)] if w]
             if e.get("kind") == FINISH:
                 bits.append("a finish of %s" % str(e.get("tip") or "?")[:7])
             said = after_said().get("%s:%s" % (s.name, k)) or [None, 0]
@@ -14372,6 +14503,32 @@ def cmd_list(a, ctx):
     if a.all:
         print(switch_footer())
     return 0
+
+
+def takers_bit(s, e, h, memo):
+    """takers_line for `dispatch --queue`, its reads (features, the hosts ref, the switches, the clock) taken once a
+    listing into MEMO and only when an entry asks, from the copies here: 56 agy steps waited while every lane that could
+    take them sat at its Mac's shared cap, and the line named only this host's verdict (agy-lanes-idle, 2026-12-07)."""
+    if not takers_narrowed(e):
+        return None
+    if not memo:
+        try:
+            memo.append((features(), hosts_rows_cached(), switch_view(cached=True), now()))
+        except Exception:   # noqa: BLE001  # cq: broad-except a listing every reader polls never fails on a note
+            memo.append(None)
+        memo.append({})   # takers_line's verdicts by entry shape
+    return takers_line(e, s, h, *memo[0], seen=memo[1]) if memo[0] else None
+
+
+def hosts_rows_cached():
+    """{row name: row} of this host's last fetched copy of the hosts ref, no fetch (a listing's advisory read); {} when
+    none reads."""
+    try:
+        hs = Hosts(home()) if home() else None
+        sha = hs.cached() if hs else ""
+        return hs.rows(sha) if sha else {}
+    except (Unreachable, Torn, OSError):
+        return {}
 
 
 def switch_footer():

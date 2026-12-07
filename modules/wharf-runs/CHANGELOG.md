@@ -20,6 +20,16 @@
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`
   attribute, a NUL byte or a colour setting cannot hide it; `autofinish landing` reads it too, so the board says
   held where the sweep skips.
+- `dispatch-queue`: a sweep's `inelig_<host>` stamp carries its reason beside it (`inelig_why_<host>`, one line of at
+  most 160 characters, rewritten only when its words change, filled in where an older host wrote the stamp alone,
+  cleared with it), and the unclaimed card quotes it; `dispatch --queue` names, for a queued entry this host may not
+  take whose needs include a feature, each host the config lets take it and why it has not (`takers:` — its own
+  refusal, its fire-time refusal within the hour, a preference, its lane switch, a silent row, `full: B of C slots
+  busy` with a builder's own runs and reservations, since a builder counts its whole Mac against its cap, or room),
+  a hold every lane meets said once, read from the copies here with no fetch (agy-lanes-idle, 2026-12-07). 35 agy
+  steps waited while three Macs' Antigravity lanes sat full of their owners' runs and two refused for a reason
+  written nowhere, and the queue line named only the reading host's verdict. docs/agy-lanes-idle-2026-12-07.md.
+
 - A dispatched run asks for no Remote Control session any more (the owner never connected to one): `dispatch` drops
   `--remote-control` from every visible run and passes `--settings '{"remoteControlAtStartup":false}'`, since a login
   whose settings turn that key on opens one by itself (the overlay sets it for one laptop host; the owner's own
