@@ -277,6 +277,7 @@
     else if (sn) { if (sn.length) n.push(['wait', (sn.length === 1 ? 'the stall check could not read: ' : 'the stall check could not read ' + sn.length + ' things, first: ') + sn[0], sn.join('\n')]); }
     else if (h.stalls_note) n.push(['wait', h.stalls_note]);   // a state from before board-fixes: its one line
     if (h.stalls_old) n.push(['park', h.stalls_old + ' stalls over ' + (h.stall_days || 7) + 'd (oldest ' + ago(h.stalls_oldest) + ')']);
+    if (h.stalls_aged) n.push(['park', h.stalls_aged + ' S3 past ' + (h.s3_max_age_h || 48) + 'h, not retried']);
     if (h.wip_idle) n.push(['park', plural(h.wip_idle, 'WIP PR') + ' idle']);
     return n.length ? '<ul class="hnotes" data-k="notes">' + n.map(function (x, i) { return '<li data-k="note-' + i + '"><span class="st ' + x[0] + '"' + (x[2] ? ' title="' + esc(x[2]) + '"' : '') + '>' + esc(x[1]) + '</span></li>'; }).join('') + '</ul>' : '';
   }

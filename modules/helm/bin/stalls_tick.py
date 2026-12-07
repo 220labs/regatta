@@ -9,8 +9,8 @@ docs/chain-manager-2026-10-11.md section 4 and E3; D4 = C, the owner 2026-10-14,
 What it may do (A1/A2), everything else raised (A3, a card and a line, nothing called):
     S1   a build step gone without an end: re-dispatched fresh from its brief with a note
     S3   a run cut at its max lifetime: retried as S1 is (issue loop S13, docs/issue-loop-2026-11-21/settled.md
-         "the tick's retry, as for a run gone"); raised when its last reply ended on a closing line or its
-         D-items are open asks
+         "the tick's retry, as for a run gone"), while younger than helm/s3-max-age-h (48 h) and unlanded; raised
+         when its last reply ended on a closing line or its D-items are open asks; skipped and logged otherwise
     S2   a step whose --next the run cap refused: its next step started once the cap has room
     S4   a launch stopped by the network, sleep, a usage limit or the lifetime cap: `autofinish-run <worktree> --by chain`
          (on a usage limit: `--skip-login <stopped login>`, or `--by lander --road limit` when origin lacks HEAD)
@@ -348,8 +348,7 @@ class Memory:
         return ls[-1] if ls else None
 
     def first_t(self, i):
-        ls = self.by_ident.get(i)
-        return ls[0].get("t") if ls else None
+        return next((ln.get("t") for ln in self.by_ident.get(i) or () if ln.get("action") != "skip"), None)
 
     def retries(self, key):
         """The retries performed for this key that were not refused when they fired. One per tick
@@ -1153,6 +1152,35 @@ def acted_elsewhere(res):
     return {y for y in sj if y.lower() not in mine} | {h for h in others if str(h).lower() in sj_owned}
 
 
+def _skip_owned(host_name: object, res: dict) -> bool:
+    if not host_name:
+        return False
+    me = helmlib.host()
+    if str(host_name).lower() in _owned_hosts(me):
+        return True
+    if res.get("registry_torn") or (me and me.lower() in {y.lower() for y in helmlib.yard_hosts()[0]}):
+        return False
+    sj_owned = {b for y in (res.get("self_judging") or ()) for b in _owned_hosts(y)}
+    return str(host_name).lower() not in sj_owned
+
+
+def log_skipped(res: dict, mem: Memory, t: float, write: bool) -> Memory:
+    """Record each newly skipped run once in stalls.jsonl (R6: never repeated on later ticks, never on --dry-run)."""
+    if not write:
+        return mem
+    added = []
+    for x in res.get("skipped") or ():
+        if not isinstance(x, dict) or not _skip_owned(x.get("host"), res):
+            continue
+        last = mem.last(ident(x))
+        if last is not None and last.get("action") == "skip":
+            continue
+        line = dict(base_line(x, t), action="skip", why=x.get("why"))
+        append(line)
+        added.append(line)
+    return Memory(mem.lines + added) if added else mem
+
+
 def tick(dry_run=False, peer=True, asks_only=False):
     """Judge, gate, act: {"mode", "mode_why", "decisions": [(stall, line)], "followups", "notes", …}.
     dry_run: the verdicts as an armed tick would reach them, nothing called past the judge and
@@ -1179,9 +1207,12 @@ def tick(dry_run=False, peer=True, asks_only=False):
         road_before = road_open()
     except Exception as e:   # noqa: BLE001
         road_before = (False, "the fence did not read (%s)" % e.__class__.__name__)
-    res = ({"hosts": [helmlib.host()], "stalls": [], "unsure": [], "notes": [],
-            "unread": {k: True for k in ("hosts", "launches", "orca", "skippers", "canary", "queue")}}
-           if asks_only else stalls.judge(peer=peer, orca_held=brake))
+    if asks_only:
+        res = {"hosts": [helmlib.host()], "stalls": [], "unsure": [], "notes": [],
+               "unread": {k: True for k in ("hosts", "launches", "orca", "skippers", "canary", "queue")}}
+    else:
+        with helmlib.landed_cache_writable(not dry_run):
+            res = stalls.judge(peer=peer, orca_held=brake)
     # S8: the judge judges every store it read (the board shows a yard's stalls); the tick acts on none
     # of a host that runs its own tick, and on no peer's while the registry cannot tell (fail closed)
     left = acted_elsewhere(res)
@@ -1197,6 +1228,8 @@ def tick(dry_run=False, peer=True, asks_only=False):
     followups = [] if asks_only else follow_up(mem, res, t, write, m)
     if followups:
         mem = Memory(mem.lines + followups)
+    if not asks_only:
+        mem = log_skipped(res, mem, t, write)
     decisions = []
     # judge()'s own reader when it ran this pass (one queue fetch per tick); read only if a stall has a retry the
     # queue may hold (decide)
@@ -2370,10 +2403,14 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             "orca": bool(unread.get("orca")), "skippers": bool(unread.get("skippers")), "canary": bool(unread.get("canary")),
             "queue": bool(unread.get("queue")),
             "ships": not ships_unread["ships"]}
+    unlanded_skips = {_k(["stall", x.get("key_kind"), x.get("key")])
+                      for x in res.get("skipped") or () if isinstance(x, dict) and not x.get("landed")}
     closed_now = set()   # the keys this pass closed: their rungs are withdrawn and forgotten now
     for ek, prev in sorted(last.items()):
         if prev.get("state") not in OPEN_STATES + ("unrouted",) or ek in want or prev.get("yard") not in (None, me):
             continue
+        if prev.get("state") in OPEN_STATES and ek in unlanded_skips:
+            continue   # age-skipped unlanded S3 run: keep its raised issue open until the branch lands or goes
         src = prev.get("src") or ("ships" if prev.get("kind") in ("block", "ask") else "runs")
         if gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek):
             continue   # its source unread this pass: a key missing from it may still be there

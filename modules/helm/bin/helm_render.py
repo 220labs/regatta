@@ -1587,16 +1587,21 @@ def stall_cards(states=None):
     titled `<topic> · S1 gone 40h`, Blocked for a class the tick acts on (A1/A2) or a raise to a
     live skipper, the owner's column for every other raise, with the evidence line and the rule that
     decided. A classifier that fails costs its cards, never the board: judged carries the error.
-    The board's view only (board-cleanup S1): a stall whose work landed is no card, and one older than
-    STALL_DAYS is counted in judged["hidden"] with the oldest's start; stalls.py --json and the tick
-    still see every record."""
+    Ended landed runs and expired S3 runs arrive in judged["skipped"]; any remaining stall whose work
+    landed joins hidden["landed"] beside landed skipped stalls, and stalls older than STALL_DAYS join hidden["old"]."""
     try:
         import stalls
         res = stalls.judge(peer=not os.environ.get("PLAN_NO_PEER"), orca_held=helmlib.brake_refusal())
     except Exception as e:
         return [], {"error": "stalls: %s: %s" % (e.__class__.__name__, str(e)[:200])}
     cards, now, days = [], time.time(), stall_days()
-    hidden = {"landed": 0, "old": 0, "oldest": None}
+    landed_skipped = sum(1 for x in res.get("skipped") or () if isinstance(x, dict) and x.get("class", True) is not None
+                         and (x.get("landed") or str(x.get("detail") or x.get("why") or "").startswith("branch landed")))
+    hidden = {"landed": landed_skipped, "old": 0, "oldest": None, "aged": 0}
+    for x in res.get("skipped") or ():
+        # an unlanded S3 the tick skips for its age: no card, but a count of its own (stalls_aged), never lost
+        if isinstance(x, dict) and x.get("class") == "S3" and not x.get("landed"):
+            hidden["aged"] += 1
     for s in res["stalls"]:
         if stall_gone(s, states or {}):
             hidden["landed"] += 1
@@ -2921,9 +2926,9 @@ def overview_state(scope_take=None):
     cards += memo_cards({Path((c.get("ref") or "").split("#")[0]).name for c in polled})
     cards += lookout_cards(prs)
     stalled, judged = stall_cards(prs)
-    # a stall replaces the run's own card (an ask guard's, a permission prompt's): one card per run —
-    # every stall's, a landed or old one's too, whose run must not come back as a card of its own
-    covered = {s.get("session") for s in judged.get("stalls") or [] if s.get("session")}
+    # a stall replaces the run's own card (ask guard, permission prompt), a landed, skipped or old stall's too
+    covered = ({s.get("session") for s in (judged.get("stalls") or []) + (judged.get("skipped") or [])
+                if isinstance(s, dict) and s.get("session")})
     cards += [c for c in run_cards() if not (c.get("session") and c["session"] in covered)]
     cards += stalled
     # a WAITING session a stall already cards (a run's S6) keeps the stall's card alone
@@ -2999,6 +3004,8 @@ def overview_state(scope_take=None):
                        "stalls_old": (judged.get("hidden") or {}).get("old") or 0,
                        "stalls_oldest": (judged.get("hidden") or {}).get("oldest"),
                        "stalls_landed": (judged.get("hidden") or {}).get("landed") or 0,
+                       "stalls_aged": (judged.get("hidden") or {}).get("aged") or 0,
+                       "s3_max_age_h": helmlib.s3_max_age_h(),
                        "stall_days": (lambda d: int(d) if d == int(d) else d)(stall_days()),
                        "wip_idle": wip_idle,
                        "stalls_note": judged.get("error") or stalls_note(judged.get("notes")),
@@ -3010,10 +3017,10 @@ def overview_state(scope_take=None):
             **({"receipts": rcpts} if rcpts else {})}
 
 
-# stalls' notes that only report ("host-a: 617 records read", "queued: … ; not a stall (dispatch --queue)"): a debug
-# line, never the header's (board-fixes, 2026-11-14: the amber banner printed every peer's read count)
+# stalls' notes that only report ("host-a: 617 records read", "queued: … ; not a stall", "skipped: … ; not a stall"):
+# a debug line, never the header's (board-fixes, 2026-11-14: the amber banner printed every peer's read count)
 READ_COUNT_NOTE = re.compile(r"^\S+: \d+ records? read$")
-QUEUED_NOTE = re.compile(r"^queued: .*\bnot a stall\b")
+QUEUED_NOTE = re.compile(r"^(?:queued|skipped): .*\bnot a stall\b")
 
 
 def stalls_notes(notes):
@@ -4951,7 +4958,7 @@ function planView(s){var h='<div class="tasks"><table><tr><th>Task</th><th>Statu
  return h+'</table></div>'}
 function draw(){document.documentElement.dataset.view=view;var o=S.kind==='overview';
  document.getElementById('title').textContent=o?'Helm · board':'Helm · '+(S.topic||S.id);
- var hd=o?[S.header.needs_owner+' need '+(S.header.owner||'the owner'),S.header.stalled?S.header.stalled+' stalled':'',S.header.stalls_old?S.header.stalls_old+' stalls over '+(S.header.stall_days||7)+'d (oldest '+ago(S.header.stalls_oldest)+')':'',S.header.wip_idle?S.header.wip_idle+' WIP PRs idle':'',S.header.today_cost?'today '+money(S.header.today_cost):'',S.header.week||'',S.header.talk||'',S.header.sheep||'']:['started '+(S.started?when(S.started):'none'),'due '+(S.due?when(S.due):'none'),S.cost!=null?money(S.totals.cost)+' of '+money(S.cost)+' est.':money(S.totals.cost)+' so far',S.totals.est_to_go?money(S.totals.est_to_go)+' to go':'',S.totals.open_asks+' open asks'];
+ var hd=o?[S.header.needs_owner+' need '+(S.header.owner||'the owner'),S.header.stalled?S.header.stalled+' stalled':'',S.header.stalls_old?S.header.stalls_old+' stalls over '+(S.header.stall_days||7)+'d (oldest '+ago(S.header.stalls_oldest)+')':'',S.header.stalls_aged?S.header.stalls_aged+' S3 past '+(S.header.s3_max_age_h||48)+'h, not retried':'',S.header.wip_idle?S.header.wip_idle+' WIP PRs idle':'',S.header.today_cost?'today '+money(S.header.today_cost):'',S.header.week||'',S.header.talk||'',S.header.sheep||'']:['started '+(S.started?when(S.started):'none'),'due '+(S.due?when(S.due):'none'),S.cost!=null?money(S.totals.cost)+' of '+money(S.cost)+' est.':money(S.totals.cost)+' so far',S.totals.est_to_go?money(S.totals.est_to_go)+' to go':'',S.totals.open_asks+' open asks'];
  document.getElementById('head').textContent=hd.filter(Boolean).join(' · ');
  var op=document.getElementById('ops');if(o&&S.header.ops){op.textContent=S.header.ops;op.className=S.header.ops_stale?'stale':''}else op.className='hidden';
  document.getElementById('lanes').className=o&&view==='board'?'':'hidden';

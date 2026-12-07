@@ -138,6 +138,8 @@ def _cut(text, n=40):
 
 def owed(end):
     """(what, by whom, decision, why no hail or None) — the module's table, first rule that holds."""
+    if end.get("landed"):
+        return "nothing", "nobody", False, None
     s, kind = end.get("stall") or {}, end.get("kind") or ""
     loop = (end.get("review") or {}).get("outcome")
     relayed = kind in RELAYED
@@ -159,8 +161,10 @@ def owed(end):
         return "its landing (autofinish-run)", "the yard", False, None
     if kind == LANDER:
         return "the stopped landing's road", "the lander", False, None
-    if kind.startswith("done"):
+    if kind.startswith("done") or end.get("landed"):
         return "nothing", "nobody", False, None
+    if end.get("skipped"):   # skipped for its age alone: its cut work stands unmerged, and no tick retries it
+        return "its cut work, past helm/s3-max-age-h: no retry", "owner", True, None
     return "a reading of its end", "the tick", False, None
 
 

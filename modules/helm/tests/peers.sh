@@ -60,6 +60,8 @@ check "$(py 'import asklib; print(asklib.log_relay("answered", "d", session="s",
 1" "G26: no attention (plumb) — the relay row is written by hand, to the same file"
 check "$(py 'import stalls; j = stalls.judge(peer=False, live_call=False); print(j["stalls"], j["notes"])')" \
       "[] ['stalls: wharf-runs not installed (dispatch-rc, its harness adapter) — no runs to judge']" "no wharf-runs: stalls judges nothing, and says so"
+check "$(py 'import helmlib, stalls; print(stalls.s3_max_age_h(), repr(helmlib.run_branch_landed("/x", "demo", "claude/x", "testhost")))')" \
+      "48.0 ''" "no wharf-runs: S3 max age defaults to 48 h and run_branch_landed returns empty"
 "$S/modules/helm/libexec/helm" ship demo --id d1 --repo /x/demo > /dev/null 2>&1; check "$?" "0" "helm ship with no peer"
 check "$(cd "$T" && "$S/modules/helm/libexec/helm" render d1 2>&1 | grep -c 'local:')" "1" "helm render with no peer: the local page"
 check "$(py 'import importlib.machinery as m; h = m.SourceFileLoader("h", "'"$S"'/modules/helm/libexec/helm").load_module(); print(h.keel("list")[2]); print(h.wharf_once(True))')" \
@@ -148,6 +150,8 @@ check "$(python3 -c "import sys; sys.path.insert(0, '$N/helm/bin'); import askli
       "None None" "asklib without a core: None, never an exit (keel's Stop lint loads it)"
 check "$(python3 -c "import sys; sys.path.insert(0, '$N/helm/bin'); import helmlib; print(helmlib.peer('keel'), helmlib.GUARDED)" 2>/dev/null)" \
       "None ()" "helmlib without a core: imports, no list to guard by"
+check "$(python3 -c "import sys; sys.path.insert(0, '$N/helm/bin'); import helmlib, stalls; print(stalls.s3_max_age_h(), repr(helmlib.run_branch_landed('/x', 'demo', 'claude/x', 'testhost')))" 2>/dev/null)" \
+      "48.0 ''" "stalls.s3_max_age_h and helmlib.run_branch_landed without a core: default and empty"
 out=$(python3 "$N/helm/bin/stalls_tick.py" --status 2>&1); has "$out" "the regatta core is missing" "stalls_tick without a core: the line that names it"
 
 echo "install.sh: the ask poll's plist, never the real launchd"

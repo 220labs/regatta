@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `stalls.py` / `stalls_tick.py` / `helmlib.py`: ended or gone run records whose branches already landed (`landed.py`'s
+  content, proof-file or `pr merge` roads, or a merged pull request via `landed.py` or `helmlib`'s PR cache, including
+  pre-curation local tips before the merge) are skipped rather than emitted, whatever their class (`S1`, `S2`, `S3`,
+  `S5`, `S6`, unsure); a fault in that check reads as unlanded. Unclosed `S3` (`max lifetime`) records older than
+  `helm/s3-max-age-h` / `STALLS_S3_MAX_AGE_H` (default `48` hours) are skipped with a logged reason (`skip` in
+  `stalls.jsonl`, once per record), counted on the board apart from its old stalls (`stalls_aged`, "N S3 past 48h, not retried") (a run-end digest, inside its 24 h horizon, owes the owner the cut work only
+  where `helm/s3-max-age-h` is shorter than that);
+  an `S3` that ended on a closing line or with open asks is still raised past the cap, and live unlanded
+  `max lifetime` records still retry.
+
 - `helm adopt` and `bin/adoptlib.py` (ships-default S1, the yard's net): ask poll's wharf step on a scope's yard (the
   tick where that step did not run) adopts every build job of a queue it reads into a ship (a Course doc's steps into
   that doc's one ship, read from the put's line or, as the put reads it, the branch's brief), held by the yard under a

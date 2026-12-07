@@ -5,8 +5,9 @@
     stalls.py [--json] [--no-peer]   every stall on this Mac and each peer that is no yard, one line each
 
 `helm board` draws a card per stall and `helm tick --dry-run` prints what it would do; both call
-judge(). Nothing here acts: the one live call is `dispatch-rc live --no-reap` (the run count an S2
-needs; it never reaps), and the build box is read over one ssh, never written (ssh runs laptop → build
+judge(). Nothing here acts: the live calls are `dispatch-rc live --no-reap` (the run count an S2
+needs; it never reaps) and the landed check's GitHub ask (at most GH_LANDED_CAP a pass; the tick's judge alone
+writes landed.py's proof file, under landed_cache_writable), and the build box is read over one ssh, never written (ssh runs laptop → build
 box only) — while it is no scope's yard: a yard judges its own store on its own tick (skipper-resilience
 S8), and the laptop leaves it out (peers()). The actions are B3's, bin/stalls_tick.py, and so are the gates (armed, the week, `account
 pick`, the lock, the depth cap, the retry memory in stalls.jsonl): a stall here carries the class's
@@ -29,6 +30,8 @@ What is read:
                      that ended failed is an S1 card, raised (the Codex section below; vendor-fence)
     Orca             `bin/harness list --harness orca --unsettled`, and the orca adapter's task-list,
                      run-show and `check --peek` (this Mac only; the Orca section below, B8)
+    landed proofs    helmlib.run_branch_landed: landed.py's roads and proof file (`.git/claude/after-landed.json`),
+                     helm's PR cache and GitHub's pulls list (capped, never for a guarded repo)
     the canary       wharf-runs' `clock canary check --json` (this Mac only; the class `start path dead`,
                      orca-launcher S7): one stall per canary beat that fails, raised
 
@@ -52,13 +55,16 @@ A stall record — the shape B3 acts on and its classifier (D4 = C, `bin/gate cl
 Which records are judged: a build step (topic not `finish-*`; S1, S2, S6 apply to build steps
 only, launches are autofinish's, and S5 to a step whose login was signed out and not put back), whose branch still exists where it ran (a launched branch moves to
 refs/archive) and that nothing has superseded — no later record of the same repo on the same topic
-or branch, on either Mac (a step run again, by hand or by the chain, or a launch started on it).
+or branch, on either Mac (a step run again, by hand or by the chain, or a launch started on it). An ended or
+gone record whose branch already landed is skipped (`skipped`, a note), and so is an unclosed S3 older than
+helm/s3-max-age-h, which reads only the kept proofs.
 
 Stdlib only, Python 3.9. STALLS_PEERS (`buildbox=buildbox-ssh`; empty: none;
 unset: the config dir's `wharf-runs/ssh`), STALLS_SSH,
 STALLS_REPOS (colon-separated repo paths), STALLS_ORCA (0: no Orca read, and so no canary read unless
 STALLS_CANARY names a stand-in), STALLS_CANARY (0: no canary read; a command: stands in for `clock
-canary check --json`), STALLS_HARNESS (bin/harness stands in) and the HOME the tests move are the knobs.
+canary check --json`), STALLS_HARNESS (bin/harness stands in), STALLS_S3_MAX_AGE_H (`helm/s3-max-age-h`, default 48)
+and the HOME the tests move are the knobs.
 """
 import argparse
 import glob
@@ -94,6 +100,8 @@ TOOL_USE_STALL = 35 * 60  # a live run whose newest transcript entry is an unans
                           # above dispatch's BASH_DEFAULT_TIMEOUT_MS (30 min), so a long foreground Bash still
                           # inside its own cap is working, not stuck
 S7_QUIET = 30 * 60      # a ready task nobody reported on for this long (S7)
+S3_MAX_AGE_H = helmlib.S3_MAX_AGE_H
+s3_max_age_h = helmlib.s3_max_age_h
 TEXT_LINE = 160         # an evidence line's length
 # dispatch's `no launch` reasons the later rules judge as on main: a queued or requeued next step (the queue-first
 # rule), a crash or an API error (S1's retry), its own pending work, an ask or a relay (asks N, the live skipper)
@@ -263,9 +271,17 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
             return None
         if repo not in refs:
             try:
-                r = sp.run(["git", "-C", repo, "for-each-ref", "--format=%(refname)", "refs/heads/"],
+                r = sp.run(["git", "-C", repo, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", "refs/heads/"],
                            capture_output=True, text=True, timeout=15)
-                refs[repo] = set(r.stdout.split()) if r.returncode == 0 else None
+                if r.returncode == 0:
+                    rmap = {}
+                    for ln in r.stdout.splitlines():
+                        ps = ln.split()
+                        if ps:
+                            rmap[ps[0]] = [ps[1], int(ps[2])] if len(ps) >= 3 and ps[2].lstrip("-").isdigit() else None
+                    refs[repo] = rmap
+                else:
+                    refs[repo] = None
             except (OSError, sp.TimeoutExpired):
                 refs[repo] = None
         return None if refs[repo] is None else ("refs/heads/" + branch) in refs[repo]
@@ -331,6 +347,10 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
         except Exception:
             f["watcher"] = False
         f["branch"] = has_branch(st.get("repo"), st.get("branch"))
+        if f["branch"] and refs.get(st.get("repo")):
+            bt = refs[st.get("repo")].get("refs/heads/" + str(st.get("branch") or ""))
+            if bt:
+                f["branch_tip"] = bt
         reason = str(st.get("end_reason") or "")
         topic = str(st.get("topic") or "")
         if st.get("session") and not topic.startswith("finish-") and f["branch"] \
@@ -569,6 +589,18 @@ def _ago(t, now):
 
 def _num(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def _epoch(x: object) -> object:
+    n = _num(x)
+    if n is not None:
+        return float(n)
+    if isinstance(x, str) and x.strip():
+        try:
+            return float(x.strip())
+        except ValueError:
+            return helmlib._iso_ts(x)
+    return None
 
 
 def poll_asks():
@@ -955,16 +987,27 @@ def _launch_line(launch):
     return why[:max(40, TEXT_LINE - len(act))] + act[:TEXT_LINE]
 
 
-def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, read=None, queued=None, queued_out=None):
+def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, read=None, queued=None, queued_out=None,
+               skipped_out=None, max_s3_age_h=None, gh_state=None, top_cache=None):
     """(stalls, unsure) of one host's run records. `all_records` is every record of both Macs, as
     (host, name, st), for the superseded test; `live_ids` every live session id on both; `read` the
     hosts this one has a road to (itself and its peers, read or not; None: no rule) — a skipper on any
     other host cannot be seen from here, so its RELAYED run is never called orphaned (a yard reads no
     laptop; skipper-resilience S8). A peer that did not answer this pass keeps the rule it had. `queued`
     (a QueueRead) says whether dispatch's queue holds a branch: such a run is put in `queued_out` (a
-    `queued` line in the pass's notes), never an S1 or S2 stall (dispatch-queue S3)."""
+    `queued` line in the pass's notes), never an S1 or S2 stall (dispatch-queue S3). Ended runs whose
+    branch already landed, and S3 runs older than `max_s3_age_h` (`s3_max_age_h()`), go to `skipped_out`."""
     stalls, unsure = [], []
     raw = view.get("raw") or {}
+    s3_cap_h = s3_max_age_h() if max_s3_age_h is None else float(max_s3_age_h)
+    extra_tops = tuple(repos()) if os.environ.get("STALLS_REPOS") is not None else ()
+    hide_unread = helmlib.guard_unread_safe()
+    if gh_state is None:
+        gh_state = {"calls": 0, "down": False}
+    if top_cache is None:
+        top_cache = {}
+    landed_state: list = []
+    landed_memo: dict = {}
     # a stall B3 may act on carries its worktree's lock as facts() read it on its host (`owner`):
     # the tick's lock gate reads it, and a peer's run's lock can only be read there
     for name, f in sorted((view.get("records") or {}).items()):
@@ -998,6 +1041,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
         kind = reply_kind(text)
         last = _last_line(text)
         guarded = helmlib.guarded(repo)
+        hide = guarded or hide_unread
         ev = ["record %s" % name]
         if reason:
             ev.append("ended %s: %s" % (_ago(st.get("ended"), now), reason))
@@ -1006,6 +1050,22 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
         since = s.get("last_at") or s.get("last_message_at") or started
         ended, alive = bool(st.get("ended")), bool(f.get("alive"))
         skipper = st.get("manager")
+        ptip = f.get("branch_tip") or f.get("tip")
+
+        def branch_landed(cheap: bool = False) -> str:
+            return helmlib.stall_branch_landed(
+                landed_memo, landed_state, _load_bin, st.get("repo"), repo, st.get("branch"), host,
+                peer_tip=ptip, extra_tops=extra_tops, gh_state=gh_state, top_cache=top_cache, cheap=cheap)
+
+        def emit(dest: list, item: dict) -> None:
+            lwhy = branch_landed() if (ended or not alive) else ""
+            if lwhy:
+                if skipped_out is not None:
+                    skipped_out.append(helmlib.stall_skip_item(
+                        item.get("class"), host, st, name, repo, hide,
+                        "branch landed" if hide else "branch landed: %s" % lwhy, "branch landed: %s" % lwhy, landed=True))
+                return
+            dest.append(item)
 
         if st.get("mode") == "vendor":
             # The launcher stays alive during checks/reviews and between CLI
@@ -1031,8 +1091,8 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                     rule = "done, no hand-over: it waits for /finish"
                 else:
                     rule = "closing line: hand-over, its launch never started"
-                stalls.append(_stall("S6", host, st, name, rule, detail + ev, now,
-                                     _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
+                emit(stalls, _stall("S6", host, st, name, rule, detail + ev, now,
+                                    _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
                 continue
             retry = st.get("retry_claude") or st.get("retry_vendor")
             # a usage limit after a turn (account-drain S5) ends exit 1 with no retry flag, and the queue's vendor end
@@ -1051,8 +1111,8 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 # ask, never a stall (S2's review). `ask relay` exits 0 with no skipper too, so its exit is no proof
                 # (round 4: no card anywhere)
                 continue
-            stalls.append(_stall("S1", host, st, name, "vendor build %s" % (st.get("outcome") or "gone without an end"),
-                                 ev, now, _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
+            emit(stalls, _stall("S1", host, st, name, "vendor build %s" % (st.get("outcome") or "gone without an end"),
+                                ev, now, _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
             continue
 
         if st.get("mode") == "agy" or st.get("harness") == "agy":
@@ -1063,11 +1123,29 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             if not alive and (ended or not f.get("watcher")):
                 ev.append("its edits, if any, wait uncommitted in %s" % (st.get("wt") or "its worktree"))
                 rule = "agy build ended (%s)" % (reason or "no end reason") if ended else "agy build gone without an end"
-                stalls.append(_stall("S1", host, st, name, rule, ev, now, _num(st.get("ended")) or since, action="raise",
-                                     harness="agy"))
+                emit(stalls, _stall("S1", host, st, name, rule, ev, now, _num(st.get("ended")) or since, action="raise",
+                                    harness="agy"))
             continue
 
         if reason.startswith("max lifetime"):
+            said = kind or ("handed" if _handed_reply(text, kind) else None)
+            closed = bool(said) or (repo, st.get("branch")) in asked
+            s3_at = _epoch(st.get("ended")) or _epoch(since)
+            aged = bool(not closed and s3_at and now - s3_at > s3_cap_h * 3600)
+            lwhy = branch_landed(cheap=aged)   # an aged record reads only the kept proofs: no git roads, no GitHub
+            if aged and not lwhy:
+                if skipped_out is not None:
+                    age_s = "S3 max lifetime ended %s ago, older than %gh" % (_ago(s3_at, now), s3_cap_h)
+                    skipped_out.append(helmlib.stall_skip_item(
+                        "S3", host, st, name, repo, hide, "S3 max lifetime older than %gh" % s3_cap_h, age_s,
+                        since=s3_at))
+                continue
+            if lwhy:
+                if skipped_out is not None:
+                    skipped_out.append(helmlib.stall_skip_item(
+                        "S3", host, st, name, repo, hide,
+                        "branch landed" if hide else "branch landed: %s" % lwhy, "branch landed: %s" % lwhy, landed=True))
+                continue
             # what the cap cut (dispatch-rc's cut_at_cap): a check whose verdict nobody read, a login out of room
             cut = st.get("cut") if isinstance(st.get("cut"), dict) else {}
             for c in cut.get("checks") or []:
@@ -1081,8 +1159,6 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             # the cap fires whatever the session's status, inside a closing line's idle minute (autofinish-run's
             # cut_reason): a run that ended done, handed over, waiting or asking is raised as before S13, never
             # retried from its brief — the closing-line rules below never see an S3
-            said = kind or ("handed" if _handed_reply(text, kind) else None)
-            closed = bool(said) or (repo, st.get("branch")) in asked
             if closed:
                 ev.append("raised, never retried: %s" % (
                     "its last reply ended on a closing line (%s)" % said if said else "its D-items are open asks"))
@@ -1131,7 +1207,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             # /finish, one card; any other ending is judged by the rules below, as before the note existed
             if done_kind:
                 detail = ["guarded — open it"] if guarded else ["dispatch: %s" % _launch_line(launch)]
-                stalls.append(_stall("S6", host, st, name, "done, no hand-over: it waits for /finish", detail + ev, now, since))
+                emit(stalls, _stall("S6", host, st, name, "done, no hand-over: it waits for /finish", detail + ev, now, since))
                 continue
         elif (ended or not alive) and launch.startswith("no launch") and kind in (
                 WAITING_ON_OWNER, "waiting on skipper", "waiting on manager") and not launch.startswith(ASK_REFUSALS) \
@@ -1139,7 +1215,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             # the judge passed its landing-only ask and a later gate refused the launch (a review cap, origin, the
             # week): the refusal is the card, never the obsolete landing ask the asks rule would leave alone
             detail = ["guarded — open it"] if guarded else ["dispatch: %s" % _launch_line(launch)]
-            stalls.append(_stall("S6", host, st, name, "closing line: WAITING, its launch refused", detail + ev, now, since))
+            emit(stalls, _stall("S6", host, st, name, "closing line: WAITING, its launch refused", detail + ev, now, since))
             continue
         elif (ended or not alive) and launch.startswith("no launch") and kind in (
                 WAITING_ON_OWNER, "waiting on skipper", "waiting on manager"):
@@ -1154,22 +1230,22 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                     and (repo, st.get("branch")) in asked:
                 continue   # its D-items are open asks already (asks N), not a second card
             detail = ["guarded — open it"] if guarded else ["dispatch: %s" % _launch_line(launch)]
-            stalls.append(_stall("S6", host, st, name, "closing line: hand-over, its launch never started",
-                                 detail + ev, now, since))
+            emit(stalls, _stall("S6", host, st, name, "closing line: hand-over, its launch never started",
+                                detail + ev, now, since))
             continue
         if ended and SIGNED_OUT_STOP in reason:
             # read from the record alone, so a guarded repo gets the same card (K6)
             named = st.get("login") or st.get("config_dir")
             who = named or "its login"   # the title words a missing name itself ("its login was signed out")
-            stalls.append(_stall("S5", host, st, name, "login", ev + [
+            emit(stalls, _stall("S5", host, st, name, "login", ev + [
                 "%s was signed out on %s, and the run was not put back: %s" % (who, host, reason[:TEXT_LINE])], now, since,
                 owner=f.get("owner"), login=named,
                 suggested="sign %s in on %s (claude auth login in its config dir), then dispatch the step again" % (who, host)))
             continue
         if guarded:
             if gone:   # its text is never read (K6): the record alone says gone
-                stalls.append(_stall("S1", host, st, name, "gone, guarded — not read", ev + ["guarded — open it"], now, since,
-                                     owner=f.get("owner")))
+                emit(stalls, _stall("S1", host, st, name, "gone, guarded — not read", ev + ["guarded — open it"], now, since,
+                                    owner=f.get("owner")))
             continue
         if kind == "done" or (kind or "").startswith("done"):
             continue
@@ -1191,12 +1267,13 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             continue
         if kind == WAITING_ON_OWNER:
             if CAP_RE.search(last):
-                stalls.append(_stall("S2", host, st, name, "closing line: the run cap", ev + (
-                    ["runs busy now: %s" % live_count(st)] if live_count else []), now, since, owner=f.get("owner")))
+                busy = (["runs busy now: %s" % live_count(st)]
+                        if live_count and not ((ended or not alive) and branch_landed()) else [])
+                emit(stalls, _stall("S2", host, st, name, "closing line: the run cap", ev + busy, now, since, owner=f.get("owner")))
             elif (repo, st.get("branch")) in asked:
                 continue   # its D-items are open asks already (asks N), not a second card
             else:
-                stalls.append(_stall("S6", host, st, name, "closing line: deep()" if DEEP_RE.search(last) else "closing line: WAITING", ev, now, since))
+                emit(stalls, _stall("S6", host, st, name, "closing line: deep()" if DEEP_RE.search(last) else "closing line: WAITING", ev, now, since))
             continue
         # session_status.RELAYED, and its word from a peer whose checkout predates rename S5
         if kind in ("waiting on skipper", "waiting on manager"):
@@ -1218,7 +1295,7 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             far = st.get("manager_host")
             if skipper and read is not None and far and far not in read:
                 continue   # its skipper runs on a host with no road from here (a yard to the laptop): unknown, never "gone" (S8)
-            stalls.append(_stall("S6", host, st, name, "closing line: RELAYED, its skipper gone", ev, now, since))
+            emit(stalls, _stall("S6", host, st, name, "closing line: RELAYED, its skipper gone", ev, now, since))
             continue
         # session_status.HANDED: a yolo or dnd run handed its landing to dispatch's launch, and no launch
         # record superseded it (`later`, above) — dispatch declined, and says why in the record's `launch`.
@@ -1227,15 +1304,15 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
         if kind == "handed to its launch":
             why = str(st.get("launch") or "")
             if (ended or not alive) and not why.startswith("started"):   # a launch that stopped is S4/S5's card
-                stalls.append(_stall("S6", host, st, name, "closing line: hand-over, its launch never started",
-                                     ev + ["dispatch: %s" % (why[:TEXT_LINE] if why else "no launch recorded")], now, since))
+                emit(stalls, _stall("S6", host, st, name, "closing line: hand-over, its launch never started",
+                                    ev + ["dispatch: %s" % (why[:TEXT_LINE] if why else "no launch recorded")], now, since))
             continue
         if kind == "waiting on its own work":   # session_status.PENDING: ended, or idle past A4, and nothing woke it
             if ended or not alive:   # S1 retries: never under a live process
-                stalls.append(_stall("S1", host, st, name, "closing line: WAITING FOR SOMETHING, nothing woke it", ev, now, since,
-                                     owner=f.get("owner")))
+                emit(stalls, _stall("S1", host, st, name, "closing line: WAITING FOR SOMETHING, nothing woke it", ev, now, since,
+                                    owner=f.get("owner")))
             else:
-                stalls.append(_stall("S6", host, st, name, "closing line: WAITING FOR SOMETHING, idle past the warm hour", ev, now, since))
+                emit(stalls, _stall("S6", host, st, name, "closing line: WAITING FOR SOMETHING, idle past the warm hour", ev, now, since))
             continue
         if gone:
             api_or_lim = bool(s.get("api_error") or lim_end)
@@ -1244,13 +1321,13 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
             if not s.get("transcript"):
                 ev.append("no transcript on %s" % host)
             lim = bool(LIMIT_END in reason or (api_or_lim and last and LIMIT_RE.match(last)))
-            stalls.append(_stall("S1", host, st, name, why, ev, now, since, owner=f.get("owner"),
-                                 **({"limit": True} if lim else {})))
+            emit(stalls, _stall("S1", host, st, name, why, ev, now, since, owner=f.get("owner"),
+                                **({"limit": True} if lim else {})))
             continue
         # ended idle (or exit 0) with no closing line, no WAITING, no error: the rules cannot tell
-        unsure.append(_stall(None, host, st, name, "no closing line" if s.get("transcript") or s.get("record") else "no transcript on %s" % host,
-                             ev, now, since, action="classify", reply=text[-REPLY_CHARS:] or None,
-                             end_reason=reason or None, owner=f.get("owner")))
+        emit(unsure, _stall(None, host, st, name, "no closing line" if s.get("transcript") or s.get("record") else "no transcript on %s" % host,
+                            ev, now, since, action="classify", reply=text[-REPLY_CHARS:] or None,
+                            end_reason=reason or None, owner=f.get("owner")))
     return stalls, unsure
 
 
@@ -1260,7 +1337,7 @@ DIGEST_HORIZON = 24 * 3600   # digestlib's: an end older than this is never dige
 NO_DIGEST = re.compile(r"^(?:never started)")
 
 
-def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None):
+def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None, skipped_runs=None):
     """The ended runs a skipper or a ship follows, one light row each, for the tick's run-end digest (digestlib):
     every build record (a launch is autofinish's, a probe nobody's) with `ended` inside DIGEST_HORIZON, a skipper
     (`manager`) or a ship (`plan`), and an end that is a run's (never `never started`, never a requeue: its step
@@ -1270,6 +1347,7 @@ def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None):
     and launch words, the review loop facts() read on the run's host, whether the poll holds its D-items (`asked`),
     whether the queue holds what it queued (`queued`), and this pass's stall or unsure verdict on it (`stall`)."""
     by_run = {(s.get("host"), s.get("run")): s for s in list(stalls) + list(unsure) if s.get("run")}
+    skipped_by = {(x.get("host"), x.get("run")): x for x in skipped_runs or () if isinstance(x, dict) and x.get("run")}
     held = {(q.get("host"), q.get("run")) for q in queued_runs or []}
     if all_records is None:
         all_records = [(h, n, st) for h, v in views.items() for n, st in (v.get("raw") or {}).items() if isinstance(st, dict)]
@@ -1299,7 +1377,7 @@ def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None):
             if now - ended < HANDOVER_GRACE and (launch.startswith("no launch yet") or not launch and (
                     guarded or kind is None or kind == "handed to its launch" or kind.startswith("done"))):
                 continue   # dispatch writes `launch` after `ended` (its hand-over, a refusal): the judge's verdict waits for it, so does the digest
-            s = by_run.get((h, name))
+            s, sk = by_run.get((h, name)), skipped_by.get((h, name))
             out.append({"host": h, "run": name, "repo": repo, "repo_path": st.get("repo"), "topic": st.get("topic"),
                         "branch": st.get("branch"), "session": st.get("session"), "manager": st.get("manager"),
                         "manager_host": st.get("manager_host"), "manager_account": st.get("manager_account"),
@@ -1307,6 +1385,8 @@ def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None):
                         "end_reason": reason[:TEXT_LINE], "launch": str(st.get("launch") or "")[:TEXT_LINE],
                         "kind": kind, "guarded": guarded, "review": f.get("review"), "tip": f.get("tip"),
                         "asked": (repo, st.get("branch")) in asked, "queued": (h, name) in held,
+                        "landed": bool(sk and (sk.get("landed") or str(sk.get("detail") or sk.get("why") or "").startswith("branch landed"))),
+                        "skipped": bool(sk),
                         "stall": {k: s.get(k) for k in ("class", "rule", "action", "raise_to")} if s else None})
     return out
 
@@ -1324,7 +1404,8 @@ def repos():
 
 def _git(repo, *args):
     try:
-        r = subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["git", "-C", str(repo)] + list(args),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -2809,12 +2890,14 @@ def judge(peer=True, live_call=True, orca_held=None):
         except (OSError, subprocess.TimeoutExpired):
             return "?"
 
-    stalls, unsure = [], []
+    stalls, unsure, skipped_runs = [], [], []
+    gh_state, top_cache = {"calls": 0, "down": False}, {}
     # every store read is judged, a yard's too: the board shows its stalls; only the tick's acting is
     # left to the yard's own tick (stalls_tick, by `self_judging` below) — S8
     for h, v in views.items():
         s, u = judge_runs(h, v, all_records, live_ids, asked, now, live_count if h == me else None,
-                          read=set(views) | set(peers()) if peer else None, queued=queued, queued_out=queued_runs)
+                          read=set(views) | set(peers()) if peer else None, queued=queued, queued_out=queued_runs,
+                          skipped_out=skipped_runs, gh_state=gh_state, top_cache=top_cache)
         stalls += s
         unsure += u
     # what this pass could not read, by source: the stall road closes no issue on an absence it cannot vouch for
@@ -2880,12 +2963,14 @@ def judge(peer=True, live_call=True, orca_held=None):
     # the queue's cards: a run that queued its step and ended, waiting on the queue, not a stall (S3)
     for x in queued_runs:
         notes.append("queued: %s on %s — %s (%s); not a stall (dispatch --queue)" % (x.get("topic"), x["host"], x.get("branch"), x["why"]))
+    for x in skipped_runs:
+        notes.append(helmlib.stall_skip_note(x))
     if queued.bad:
         notes.append("queue: unreadable (%s) — every run on the queue's closing line whose branch the unread store may hold counts as queued" % queued.bad)
-    ends = run_ends(views, stalls, unsure, asked, queued_runs, now, all_records)
+    ends = run_ends(views, stalls, unsure, asked, queued_runs, now, all_records, skipped_runs=skipped_runs)
     return {"as_of": now, "host": me, "hosts": sorted(views), "stalls": stalls, "unsure": unsure, "notes": notes,
             "runs": runs, "ends": ends, "waiting": waiting, "prompts": prompts, "live": live, "unread": unread, "orca_dead": dead,
-            "self_judging": sorted(own), "registry_torn": torn, "queued": queued_runs,
+            "self_judging": sorted(own), "registry_torn": torn, "queued": queued_runs, "skipped": skipped_runs,
             # the landings this pass holds with no stall: one live on a host, or one judge_launches holds on purpose
             "launch_held": sorted({tuple(x) for x in launch_held} | set(live_branches), key=lambda x: (str(x[0]), str(x[1])))}
 

@@ -3996,9 +3996,9 @@ cat > "$BC/gh" <<'PY'
 #!/usr/bin/env python3
 import json, os, sys
 state = sys.argv[sys.argv.index("--state") + 1]
-prs = {"bcrepo": [{"number": 3, "state": "OPEN", "headRefName": "claude/a/open"},
-                  {"number": 2, "state": "CLOSED", "headRefName": "claude/a/closed", "closedAt": "2026-01-01T00:00:00Z"},
-                  {"number": 1, "state": "MERGED", "headRefName": "claude/a/merged", "mergedAt": "2026-01-01T00:00:00Z"}],
+prs = {"bcrepo": [{"number": 3, "state": "OPEN", "baseRefName": "main", "headRefName": "claude/a/open"},
+                  {"number": 2, "state": "CLOSED", "baseRefName": "main", "headRefName": "claude/a/closed", "closedAt": "2026-01-01T00:00:00Z"},
+                  {"number": 1, "state": "MERGED", "baseRefName": "main", "headRefName": "claude/a/merged", "mergedAt": "2026-01-01T00:00:00Z"}],
        "bctwin": []}.get(os.path.basename(os.getcwd()), [])
 with open(os.environ["BC_CALLS"], "a") as fh:
     fh.write("%s %s\n" % (os.path.basename(os.getcwd()), state))

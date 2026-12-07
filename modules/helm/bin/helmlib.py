@@ -23,6 +23,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 
@@ -1110,6 +1111,14 @@ def guard_unread(fresh=False, missing_ok=False, *, include_scopes=True):
         return True
 
 
+def guard_unread_safe() -> bool:
+    """guard_unread(missing_ok=True), tolerating a stub or older caller without missing_ok."""
+    try:
+        return bool(guard_unread(missing_ok=True))
+    except TypeError:
+        return bool(guard_unread())
+
+
 def state(pid, at=None):
     """The merged plan: header, tasks (with blockers, asks, parked, cost, estimate), milestones."""
     plan = load_plan(pid)
@@ -1536,7 +1545,7 @@ def ssh_peers():
 PR_TTL = 600
 PR_RECENT = 300
 PR_STALE = 86400   # a cache this old is no answer when GitHub cannot be read
-PR_FIELDS = "number,state,headRefName,headRefOid,title,url,isDraft,updatedAt,mergedAt,closedAt"
+PR_FIELDS = "number,state,baseRefName,headRefName,headRefOid,title,url,isDraft,updatedAt,mergedAt,closedAt"
 
 
 def pr_cache_dir():
@@ -1694,6 +1703,566 @@ def branch_ended(states, repo, branch, tip=None, tip_time=None):
             return None
         ended = ended or (s if s in ("merged", "closed") else None)
     return ended
+
+
+_LANDED_CACHE_WRITE = False
+GH_LANDED_CAP = 20
+
+
+@contextlib.contextmanager
+def landed_cache_writable(enabled: bool) -> object:
+    global _LANDED_CACHE_WRITE
+    prev = _LANDED_CACHE_WRITE
+    _LANDED_CACHE_WRITE = bool(enabled)
+    try:
+        yield
+    finally:
+        _LANDED_CACHE_WRITE = prev
+
+
+def _git_out(top: Path, *args: str) -> Optional[str]:
+    try:
+        r = subprocess.run(["git", "-C", str(top)] + list(args),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _git_rc(top: Path, *args: str) -> int:
+    try:
+        return subprocess.run(["git", "-C", str(top)] + list(args),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return -1
+
+
+def _top_refs(top: Path, top_cache: Optional[dict] = None) -> Optional[dict]:
+    key = ("refs", str(top))
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    out = _git_out(top, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)",
+                   "refs/heads/", "refs/remotes/origin/", "refs/archive/")
+    if out is None:
+        return None
+    rmap: dict = {}
+    for ln in out.splitlines():
+        parts = ln.split()
+        if len(parts) == 3:
+            rmap[parts[0]] = (parts[1], int(parts[2]) if parts[2].lstrip("-").isdigit() else None)
+    if top_cache is not None:
+        top_cache[key] = rmap
+    return rmap
+
+
+def _ref_tips(top: Path, branch: str, peer_tip: object = None, top_cache: Optional[dict] = None) -> list:
+    seen: dict = {}
+    refs = ("refs/heads/" + branch, "refs/remotes/origin/" + branch,
+            "refs/archive/" + branch, "refs/archive/origin/" + branch)
+    rmap = _top_refs(top, top_cache)
+    if rmap is not None:
+        for ref in refs:
+            if ref in rmap:
+                sha, ct = rmap[ref]
+                seen[sha] = ct
+    if isinstance(peer_tip, (list, tuple)) and len(peer_tip) == 2 and peer_tip[0]:
+        try:
+            seen.setdefault(str(peer_tip[0]), int(peer_tip[1]))
+        except (TypeError, ValueError):
+            seen.setdefault(str(peer_tip[0]), None)
+    return list(seen.items())
+
+
+def _pr_holds_tips(top: Path, head: str, merged_at: object, tips: list) -> bool:
+    """True when TIPS is non-empty and every known tip in TIPS is held by a merged PR at HEAD (merged at MERGED_AT),
+    without fetching: either an ancestor of HEAD, or not a descendant of HEAD and committed before MERGED_AT."""
+    if not head or not tips:
+        return False
+    has_head = bool(_git_out(top, "cat-file", "-t", head))
+    shallow = (_git_out(top, "rev-parse", "--is-shallow-repository") == "true") if not has_head else False
+    merged_ts = _iso_ts(merged_at) if merged_at else None
+    for sha, ct in tips:
+        if sha == head:
+            continue
+        has_sha = bool(_git_out(top, "cat-file", "-t", sha))
+        if has_head and has_sha:
+            if _git_rc(top, "merge-base", "--is-ancestor", sha, head) == 0:
+                continue
+            desc = _git_rc(top, "merge-base", "--is-ancestor", head, sha)
+            if desc == 1 and merged_ts is not None and ct is not None and ct < merged_ts:
+                continue
+            return False
+        elif not has_head and has_sha and not shallow:
+            # In a non-shallow object store, sha present while head is absent means head cannot be an ancestor of sha.
+            if merged_ts is not None and ct is not None and ct < merged_ts:
+                continue
+            return False
+        else:
+            return False
+    return True
+
+
+def _prs_merged(top: Path, prs: list, main: str, tips: list) -> tuple:
+    if any(str(p.get("state") or "").lower() == "open" for p in prs):
+        return "open", "", None
+    ordered = sorted(prs, key=lambda p: str(p.get("merged_at") or p.get("mergedAt") or ""), reverse=True)
+    for p in ordered:
+        head = str((p.get("head") or {}).get("sha") or p.get("headRefOid") or "")
+        merged_at = p.get("merged_at") or p.get("mergedAt")
+        base = str((p.get("base") or {}).get("ref") or p.get("baseRefName") or "")
+        state = str(p.get("state") or "").lower()
+        if (bool(merged_at) or state == "merged") and base == main and head:
+            if _pr_holds_tips(top, head, merged_at, tips):
+                return ("its PR #%s merged into %s at %s" % (p.get("number"), main, head[:7]),
+                        head, merged_at)
+    return "", "", None
+
+
+def _landed_mod(lm: object = None) -> object:
+    if lm is not None:
+        return lm or None
+    lib = peer("landed.py")
+    if not lib:
+        return None
+    try:
+        m = _common().load_source("wharf_landed", str(lib))
+        m.reset()
+        return m
+    except (ImportError, OSError, SyntaxError, ValueError, AttributeError):
+        return None
+
+
+def _gh_allowed(gh_state: Optional[dict], has_stub: bool, top: object = None) -> bool:
+    """GitHub may be asked: under the pass's call cap, its deadline, and not for a checkout whose ask failed this
+    pass (`down` is per checkout: one repo's 404 or 403 never turns GitHub off for the others)."""
+    if has_stub:
+        return True
+    if gh_state is not None and (str(top) in (gh_state.get("down_tops") or ())
+                                 or int(gh_state.get("calls") or 0) >= GH_LANDED_CAP):
+        return False
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0.0
+    return not (dl and dl - time.time() < 60)
+
+
+def _git_exists(p: Path) -> bool:
+    try:
+        return (p / ".git").exists()
+    except OSError:
+        return False
+
+
+def _git_is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+def _top_main(top: Path, lm: object, top_cache: Optional[dict] = None) -> str:
+    key = ("main", str(top), bool(lm))   # a name read without landed.py never stands for one read with it
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    if _git_is_dir(top / ".git") and not (top / ".claude" / "workflow.json").is_file():
+        res = "main"
+    else:
+        res = lm.main_name(str(top)) if lm else "main"
+    if top_cache is not None:
+        top_cache[key] = res
+    return res
+
+
+def _top_proofs(top: Path, lm: object, top_cache: Optional[dict] = None) -> dict:
+    key = ("proofs", str(top))
+    if top_cache is not None and key in top_cache:
+        return top_cache[key]
+    gdir = top / ".git"
+    if _git_is_dir(gdir) and not (gdir / "claude" / "after-landed.json").is_file():
+        res: dict = {}
+    else:
+        res = lm.proofs(str(top)) or {}
+    if top_cache is not None:
+        top_cache[key] = res
+    return res
+
+
+def _merge_tips(base_tips: list, extra: list) -> list:
+    seen: dict = {}
+    for sha, ct in list(base_tips) + list(extra):
+        if not sha:
+            continue
+        s = str(sha)
+        if s not in seen or (seen[s] is None and ct is not None):
+            seen[s] = ct
+    return list(seen.items())
+
+
+def _launched_sha(top: Path, branch: str, lm: object, tips: list = (), merged_at: object = None) -> str:
+    """The launched record's sha for BRANCH that holds every one of TIPS, read in launched_lines' own order
+    (the launched file, then the legacy landed file), as landed.py's road 2 proves it: never a reversed walk,
+    which put the legacy file's last line ahead of a newer launched entry."""
+    bm = lm.branches_mod() if hasattr(lm, "branches_mod") else None
+    if not bm:
+        return ""
+    for line in bm.launched_lines(str(top)):
+        name, sha, _ = bm.parse_launched(line)
+        if name == branch and sha and _git_out(top, "cat-file", "-t", str(sha)) \
+                and _pr_holds_tips(top, str(sha), merged_at, tips):
+            return str(sha)
+    return ""
+
+
+def _road1_holds_tips(top: Path, branch: str, p_head: str, tips: list, lm: object) -> bool:
+    if not p_head or not tips or not _git_out(top, "cat-file", "-t", p_head):
+        return False
+    orig_keep = lm.keep_proof
+    lm.keep_proof = lambda *a, **k: None
+    try:
+        for sha, _ in tips:
+            if sha == p_head:
+                continue
+            if not _git_out(top, "cat-file", "-t", sha):
+                return False
+            if _git_rc(top, "merge-base", "--is-ancestor", sha, p_head) == 0:
+                continue
+            if lm.judge(str(top), branch, [sha], "", fetch=False, github=False, required_tip=sha)[0] != "landed":
+                return False
+    finally:
+        lm.keep_proof = orig_keep
+    return True
+
+
+def _repo_prs_cached(top: Path) -> tuple:
+    if os.environ.get("PLAN_NO_GH"):
+        return None, False
+    import hashlib
+    cache = pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+    try:
+        ttl = float(os.environ.get("HELM_PR_TTL") or PR_TTL)
+    except ValueError:
+        ttl = PR_TTL
+    try:
+        d = json.loads(cache.read_text())
+        age = time.time() - float(d["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, False
+    if age < PR_STALE:
+        return d.get("prs"), age < ttl
+    return None, False
+
+
+def _judge_top_landed(top: Path, branch: str, tips: list, is_guarded: bool, no_gh: bool, lm: object,
+                      gh_state: Optional[dict] = None, top_cache: Optional[dict] = None,
+                      local_only: bool = False) -> str:
+    if not tips:
+        return ""
+    pf = _top_proofs(top, lm, top_cache).get(branch) or {}
+    if pf.get("landed") and pf.get("head") and _pr_holds_tips(top, str(pf["head"]), pf.get("merged_at"), tips):
+        return str(pf["landed"])
+    has_stub = not local_only and not is_guarded and bool(os.environ.get("LANDED_PRS"))
+    can_gh = not local_only and (has_stub or not no_gh) and _gh_allowed(gh_state, has_stub, top)
+    gh_arg: object = True if has_stub else ("cached" if can_gh else False)
+    main = _top_main(top, lm, top_cache)
+    rmap = _top_refs(top, top_cache)
+    if rmap is not None and ("refs/remotes/origin/" + main) not in rmap and not gh_arg:
+        return ""
+    kept: dict = {}
+    seen_prs: list = []
+    asked_prs = False
+    gh_called = False
+    orig_keep, orig_prs = lm.keep_proof, lm._prs
+
+    def write_proof(r: object, b: object, **kw: object) -> None:
+        orig_keep(r, b, **kw)
+        if top_cache is not None:
+            top_cache.pop(("proofs", str(top)), None)
+
+    def tap_keep(r: object, b: object, **kw: object) -> None:
+        if "landed" in kw or "head" in kw:
+            kept.update(kw)
+        elif _LANDED_CACHE_WRITE and kw:
+            write_proof(r, b, **kw)
+
+    def tap_prs(r: object, b: object) -> object:
+        nonlocal asked_prs, gh_called
+        asked_prs = True
+        try:
+            res = orig_prs(r, b)
+        except lm.Unknown:
+            if not has_stub:
+                gh_called = True
+                if gh_state is not None:
+                    gh_state["calls"] = int(gh_state.get("calls") or 0) + 1
+                    gh_state.setdefault("down_tops", set()).add(str(top))
+            raise
+        if isinstance(res, list):
+            if not has_stub:
+                gh_called = True
+                if gh_state is not None:
+                    gh_state["calls"] = int(gh_state.get("calls") or 0) + 1
+            seen_prs.append(res)
+        return res
+
+    sights = [sha for sha, _ in tips if sha]
+    lm.keep_proof, lm._prs = tap_keep, tap_prs
+    try:
+        v, why, _ = lm.judge(str(top), branch, sights, "", fetch=False, github=gh_arg)
+        holds = False
+        p_head = ""
+        if v == "landed":
+            is_pr_merge = str(why or "").startswith("bin/pr merge recorded it:")
+            p_head = str(kept.get("head") or "")
+            p_at = kept.get("merged_at")
+            if not p_head and pf.get("landed") == why and pf.get("head"):
+                p_head, p_at = str(pf["head"]), pf.get("merged_at")
+            if is_pr_merge:
+                p_head = _launched_sha(top, branch, lm, tips, p_at) or p_head
+            holds = bool(p_head) and (_pr_holds_tips(top, p_head, p_at, tips)
+                                      or (p_at is None and not is_pr_merge
+                                          and _road1_holds_tips(top, branch, p_head, tips, lm)))
+        if (v != "landed" or not holds) and not asked_prs and gh_arg and _gh_allowed(gh_state, has_stub, top):
+            recheck = getattr(lm, "GH_RECHECK", 600)
+            if gh_arg is True or time.time() - int(pf.get("gh_checked") or 0) >= recheck:
+                try:
+                    tap_prs(str(top), branch)
+                except lm.Unknown:
+                    v = "unknown"
+                finally:
+                    if gh_called and gh_arg == "cached" and _LANDED_CACHE_WRITE:
+                        write_proof(str(top), branch, gh_checked=int(time.time()))
+    finally:
+        lm.keep_proof, lm._prs = orig_keep, orig_prs
+    if v == "landed" and holds:
+        if _LANDED_CACHE_WRITE and kept.get("landed"):
+            write_proof(str(top), branch, **dict(kept, head=p_head))
+        return str(why or "landed")
+    if seen_prs:
+        hit, m_head, m_at = _prs_merged(top, seen_prs[0], main, tips)
+        if hit and hit != "open" and _LANDED_CACHE_WRITE:
+            write_proof(str(top), branch, landed=hit, head=m_head, merged_at=m_at, gh_checked=int(time.time()))
+        return hit
+    return ""
+
+
+def _top_landed(top: Path, repo: str, branch: str, tips: list, lm: object,
+                gh_state: Optional[dict] = None, top_cache: Optional[dict] = None,
+                repo_path: object = None) -> str:
+    is_guarded = guarded(repo) or guarded(str(repo_path or "")) or guarded(str(top)) or guard_unread_safe()
+    no_gh = is_guarded or bool(os.environ.get("PLAN_NO_GH") or os.environ.get("CLAUDE_HOOK_NO_GITHUB")
+                               or os.environ.get("LANDED_NO_GH"))
+    if not is_guarded and not os.environ.get("PLAN_NO_GH"):
+        pkey = ("prs_meta", str(top))
+        if top_cache is not None and pkey in top_cache:
+            prs, prs_fresh = top_cache[pkey]
+        else:
+            prs, prs_fresh = _repo_prs_cached(top)
+            if top_cache is not None:
+                top_cache[pkey] = (prs, prs_fresh)
+        if prs is not None:
+            b_prs = [p for p in prs if isinstance(p, dict) and p.get("headRefName") == branch]
+            hit, _, _ = _prs_merged(top, b_prs, _top_main(top, lm, top_cache), tips)
+            if hit == "open":
+                if prs_fresh:
+                    if lm:
+                        open_extra = []
+                        for p in b_prs:
+                            if str(p.get("state") or "").lower() == "open":
+                                oid = str((p.get("head") or {}).get("sha") or p.get("headRefOid") or "")
+                                uts = _iso_ts(p.get("updatedAt") or p.get("updated_at")
+                                              or p.get("createdAt") or p.get("created_at"))
+                                if oid:
+                                    open_extra.append((oid, int(uts) if uts is not None else None))
+                        local_hit = _judge_top_landed(top, branch, _merge_tips(tips, open_extra), is_guarded, True, lm,
+                                                      gh_state, top_cache, local_only=True)
+                        if local_hit:
+                            return local_hit
+                    return "open"
+            elif hit:
+                return hit
+    return _judge_top_landed(top, branch, tips, is_guarded, no_gh, lm, gh_state, top_cache) if lm else ""
+
+
+S3_MAX_AGE_H = 48.0   # an S3 record older than this (STALLS_S3_MAX_AGE_H, helm/s3-max-age-h) is skipped, logged
+
+
+def s3_max_age_h() -> float:
+    """Hours past an S3 run's end beyond which it is skipped: STALLS_S3_MAX_AGE_H, else helm/s3-max-age-h, else 48 h."""
+    raw = os.environ.get("STALLS_S3_MAX_AGE_H")
+    if not raw:
+        try:
+            raw = _common().config_line("helm/s3-max-age-h")
+        except (ImportError, OSError, ValueError, TypeError):
+            raw = ""
+    try:
+        val = float(str(raw or "").strip())
+        return val if val > 0 else S3_MAX_AGE_H
+    except ValueError:
+        return S3_MAX_AGE_H
+
+
+def stall_skip_item(cls: object, run_host: str, st: dict, name: str, repo: str, is_guarded: bool,
+                    why: str, detail: str, landed: bool = False, since: object = None) -> dict:
+    item = {"class": cls, "host": run_host, "repo": repo, "topic": st.get("topic"), "branch": st.get("branch"),
+            "session": st.get("session"), "run": name,
+            "key": [run_host, repo, st.get("topic"), st.get("brief_blob")], "key_kind": "step",
+            "guarded": is_guarded, "landed": bool(landed), "why": why, "detail": detail}
+    if since is not None:
+        item["since"] = since
+    return item
+
+
+def stall_skip_note(x: dict) -> str:
+    if x.get("guarded"):
+        return "skipped: guarded repo on %s — %s; not a stall" % (x.get("host"), x.get("why"))
+    return "skipped: %s on %s — %s (%s); not a stall" % (
+        x.get("topic") or x.get("branch"), x.get("host"), x.get("branch"), x.get("detail") or x.get("why"))
+
+
+def _projects_root() -> Path:
+    try:
+        return Path(_common().PROJECTS)
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        return Path(os.environ.get("HOME") or Path.home()) / "projects"
+
+
+def _checkout_path(raw: object) -> Optional[Path]:
+    s = str(raw or "").strip()
+    if not s.startswith(("/", "~")):
+        return None
+    p = Path(os.path.expanduser(s))
+    if ".claude" in p.parts:
+        i = p.parts.index(".claude")
+        if p.parts[i + 1:i + 2] == ("worktrees",):
+            p = Path(*p.parts[:i])
+    return p
+
+
+def _projects_key_parts(p: Path, base: Path) -> Optional[tuple]:
+    pairs = [(p, base)]
+    try:
+        pairs.append((p.resolve(), base.resolve()))
+    except (OSError, RuntimeError):   # RuntimeError: a symlink loop (landed.after_canon's pair)
+        pairs = pairs[:1]
+    for cand_p, cand_b in pairs:
+        try:
+            rel = cand_p.relative_to(cand_b).parts
+        except ValueError:
+            rel = ()
+        if rel:
+            return rel
+    for i in range(1, len(p.parts) - 1):
+        if p.parts[i] == base.name:
+            return p.parts[i + 1:]
+    return None
+
+
+def _dedup_git_tops(paths: list) -> list:
+    seen, out = set(), []
+    for p in paths:
+        if str(p) not in seen and _git_exists(p):
+            seen.add(str(p))
+            out.append(p)
+    return out
+
+
+def _resolve_run_tops(repo_path: object, repo: str, run_host: str, extra_tops: tuple,
+                      top_cache: Optional[dict]) -> list:
+    me = str(host() or "").lower()
+    same_host = bool(me) and str(run_host or "").lower() == me
+    p = _checkout_path(repo_path)
+    base = _projects_root()
+    extra = [Path(str(x)) for x in extra_tops]
+    if p is not None:
+        if same_host and _git_exists(p):
+            return [p]
+        key_parts = _projects_key_parts(p, base)
+        if key_parts:
+            tail = (base.name,) + key_parts
+            matched = [base.joinpath(*key_parts)] + [x for x in extra if x.parts[-len(tail):] == tail]
+            return _dedup_git_tops(matched)
+        matched_extra = _dedup_git_tops([x for x in extra if x.name == repo])
+        if matched_extra:
+            return matched_extra
+    else:
+        matched_extra = _dedup_git_tops([x for x in extra if x.name == repo])
+        if matched_extra:
+            return matched_extra
+    if top_cache is not None:
+        if "repo_tops" not in top_cache:
+            top_cache["repo_tops"] = repo_tops()
+        tops_by_repo = top_cache["repo_tops"]
+    else:
+        tops_by_repo = repo_tops()
+    cands = _dedup_git_tops(list(tops_by_repo.get(repo, [])))
+    return cands if len(cands) == 1 else []
+
+
+def stall_branch_landed(memo: dict, state: list, load: object, *args: object, **kw: object) -> str:
+    """run_branch_landed for stalls.judge_runs, memoised per (repo path, repo, branch, peer tip) for the pass, with
+    landed.py loaded once into STATE. A fault reads as unlanded (main's retry), never a failed pass (dep_landed's
+    rule); within 120 s of STALLS_DEADLINE a pass reads only the kept proofs (the cheap road): the local proofs
+    have no bound of their own, and a judge past its kill time acts on nothing."""
+    key = (args[0], args[1], args[2], tuple(kw.get("peer_tip") or ()), bool(kw.get("cheap")))
+    if key in memo:
+        return memo[key]
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0.0
+    if dl and dl - time.time() < 120 and not kw.get("cheap"):   # near the deadline: only the kept proofs
+        return stall_branch_landed(memo, state, load, *args, **dict(kw, cheap=True))
+    try:
+        if not state:
+            m = load("landed.py")
+            if m:
+                m.reset()
+            state.append(m or False)
+        memo[key] = run_branch_landed(*args, lm=state[0], **kw)
+    except Exception:  # cq: broad-except a landed fault reads unlanded, main's retry
+        memo[key] = ""
+    return memo[key]
+
+
+def run_branch_landed(repo_path: object, repo: str, branch: object, run_host: str,
+                      peer_tip: object = None, extra_tops: tuple = (), lm: object = None,
+                      gh_state: Optional[dict] = None, top_cache: Optional[dict] = None, cheap: bool = False) -> str:
+    """Why `(repo, branch)` has already landed (landed.py's proof or a merged PR), or "" while it has not.
+    Never fetches; writes landed.py's proof file only inside landed_cache_writable(True). An open PR unproved
+    locally in a resolved checkout keeps the branch live (""). CHEAP reads only what is kept already (landed.py's
+    proof file and helm's PR cache), never landed.py's git roads or GitHub: an aged S3's escalation still closes."""
+    br = str(branch or "")
+    if not (repo and br) or br in ("main", "master", "HEAD"):
+        return ""
+    tops = _resolve_run_tops(repo_path, repo, run_host, extra_tops, top_cache)
+    if not tops:
+        return ""
+    tips: list = []
+    for t in tops:
+        tips = _merge_tips(tips, _ref_tips(t, br, None, top_cache))
+    if isinstance(peer_tip, (list, tuple)) and len(peer_tip) == 2 and peer_tip[0]:
+        try:
+            pct: Optional[int] = int(peer_tip[1])
+        except (TypeError, ValueError):
+            pct = None
+        tips = _merge_tips(tips, [(str(peer_tip[0]), pct)])
+    if not tips:
+        return ""
+    mod = _landed_mod(lm)
+    proved = ""
+    for top in tops:
+        if cheap:
+            pf = (_top_proofs(top, mod, top_cache).get(br) or {}) if mod else {}
+            held = pf.get("landed") and pf.get("head") and _pr_holds_tips(top, str(pf["head"]), pf.get("merged_at"), tips)
+            verdict = str(pf["landed"]) if held else _top_landed(top, repo, br, tips, False, gh_state, top_cache,
+                                                                  repo_path=repo_path)
+        else:
+            verdict = _top_landed(top, repo, br, tips, mod, gh_state, top_cache, repo_path=repo_path)
+        if verdict == "open":
+            return ""
+        proved = proved or verdict
+    return proved
 
 
 ASK_SKIP_NAMES = ("TEMPLATE.md",)

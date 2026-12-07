@@ -5790,10 +5790,12 @@ elif case == "stalls":
     recs = [rec("alpha", "claude/x"), rec("beta", "claude/x"), rec("alpha", "claude/c"), rec("alpha", "claude/o"),
             rec("gamma", "claude/g/landed"), rec("gamma", "claude/g/empty"), rec("gamma", "claude/g/live"),
             rec("beta", "claude/old", now - 8 * 86400), rec("beta", "claude/older", now - 10 * 86400)]
-    stalls.judge = lambda **k: {"stalls": recs, "notes": []}
+    skips = [{"class": "S3", "landed": False, "since": now - 3 * 86400, "why": "S3 max lifetime older than 48h"},
+             {"class": "S3", "landed": True, "why": "branch landed"}]
+    stalls.judge = lambda **k: {"stalls": recs, "notes": [], "skipped": skips}
     cards, judged = r.stall_cards(states)
     h = judged["hidden"]
-    print([c["title"] for c in cards], h["landed"], h["old"], round((now - h["oldest"]) / 86400), len(judged["stalls"]))
+    print([c["title"] for c in cards], h["landed"], h["old"], round((now - h["oldest"]) / 86400), len(judged["stalls"]), h["aged"])
 elif case == "asks":
     rows = [{"repo": "alpha", "branch": "claude/x", "rel": "docs/a.md", "item": "D1", "title": "merged"},
             {"repo": "beta", "branch": "claude/x", "rel": "docs/b.md", "item": "D1", "title": "same name, open"},
@@ -5820,8 +5822,8 @@ PY
 BCP() { PLAN_NO_MEMO=1 PLAN_NO_PEER=1 ASK_CACHE_DIR="$BC/askcache" PLAN_KEEL="$BC/keel" python3 "$BC/bc.py" "$B" "$BC/projects" "$1" 2>&1; }
 check "$(BCP state)" "merged None closed None None None merged" \
   "(repo, branch): alpha's claude/x merged, beta's open of the same name live; closed; open; no PR; a tip that moved past a merged PR is live, the PR's own head is not"
-check "$(BCP stalls)" "['beta claude/x', 'alpha claude/o', 'gamma claude/g/empty', 'gamma claude/g/live'] 3 2 10 9" \
-  "stall cards: a merged, a closed and a landed-without-PR branch drop off; the open one, the same name in another repo, a branch with nothing of its own and live work stay; two over 7 days are a count with the oldest's age; judged keeps all 9"
+check "$(BCP stalls)" "['beta claude/x', 'alpha claude/o', 'gamma claude/g/empty', 'gamma claude/g/live'] 4 2 10 9 1" \
+  "stall cards: a merged, a closed and a landed-without-PR branch drop off (a landed skip counts with them); the open one, the same name in another repo, a branch with nothing of its own and live work stay; two over 7 days are a count with the oldest's age; judged keeps all 9; an unlanded S3 the tick skipped for its age is a count of its own"
 check "$(BCP asks)" "[('beta', 'same name, open'), ('alpha', 'open'), ('alpha', 'shared, newer')]" \
   "ask cards: no merged or closed branch (beta's same name stays), no fixture or template, one card per doc item — the newest branch's"
 check "$(BCP prs)" "[('alpha', '#8 held by a session', 'Running'), ('alpha', '#7 ready', 'Needs Sam'), ('beta', '#4 same name, open', 'Needs Sam')] 1" \
@@ -5830,7 +5832,7 @@ check "$(BCP done)" "[('alpha', '#6 landed today', 'Done today'), ('alpha', 'cla
   "Done today: today's merge, and a launched line of today whose PR is not carded; neither an older merge or launch, a stop, nor a launch whose PR is still open (#9, readied for a tap)"
 check "$(BCP lookout)" "[('beta', 'claude/x')]" "lookout cards: one on a merged branch drops off; the same branch name in another repo stays"
 hdr=$("$HM" $BOARD --json | python3 -c 'import json,sys; h=json.load(sys.stdin)["header"]; print(sorted(k for k in h if k.startswith(("stalls_", "wip"))))')
-check "$hdr" "['stalls_error', 'stalls_landed', 'stalls_note', 'stalls_notes', 'stalls_old', 'stalls_oldest', 'wip_idle']" "the header counts what the board leaves off"
+check "$hdr" "['stalls_aged', 'stalls_error', 'stalls_landed', 'stalls_note', 'stalls_notes', 'stalls_old', 'stalls_oldest', 'wip_idle']" "the header counts what the board leaves off"
 check "$(BCP topic)" "board-cleanup tidy 01234567" "a waiting card names its topic: the branch's, else the worktree's, else the session"
 
 echo "the canary class (orca-launcher S7): a failing canary beat is the stall \`start path dead\`"
@@ -8823,6 +8825,698 @@ check "$rc" "0" "the sidecar's pass over a torn adopted ship: exit 0"
 has "$out" "$sec: its need does not read (TypeError)" "  that ship costs itself this pass, never the sidecar"
 unset HELM_DISPATCH_QUEUE ADQ CLAUDE_REPOS_JSON
 rm -f "$(cfg_own helm/adopt)"
+echo "== stalls-landed-skip: landed branches and S3 records past the max age are skipped; live unlanded S3 retries"
+LS="$T/landed-skip"
+mkdir -p "$LS/hm/Library/Logs/claude-weekly/run-seed-runs" "$LS/hm/.claude/projects/-ls" \
+         "$LS/peer-hm/Library/Logs/claude-weekly/run-seed-runs" \
+         "$LS/cache/prs" "$LS/state" "$LS/dlogs" "$LS/af" "$LS/plans"
+git init -q --bare -b main "$LS/origin.git"
+git init -q -b main "$LS/demo"
+git -C "$LS/demo" remote add origin "$LS/origin.git"
+echo base > "$LS/demo/base.txt"
+git -C "$LS/demo" add base.txt
+git -C "$LS/demo" commit -qm "init main"
+git -C "$LS/demo" push -q -u origin main
+echo "Brief" > "$LS/brief.md"
+
+git init -q -b main "$LS/transcripts"
+git -C "$LS/transcripts" commit -q --allow-empty -m "init guarded"
+git -C "$LS/transcripts" branch claude/t/2026-12-05-secret-old
+
+ls_now=$(date +%s)
+python3 - "$LS" "$ls_now" <<'PY'
+import datetime as dt, hashlib, json, os, shutil, subprocess, sys
+
+ls, now = sys.argv[1], int(sys.argv[2])
+demo = os.path.join(ls, "demo")
+origin = os.path.join(ls, "origin.git")
+runs = os.path.join(ls, "hm/Library/Logs/claude-weekly/run-seed-runs")
+
+def g(cwd, *args, ts=None):
+    env = dict(os.environ)
+    if ts is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % ts
+    subprocess.run(["git", "-C", cwd] + list(args), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+
+def iso(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+def write_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+
+# 1 & 8: branches whose changes rebase-merged onto origin/main with docs/handoff/ dropped (landed.py road 1)
+for slug, fname in (("content-landed", "feat_a.txt"), ("s1-landed", "feat_s1.txt")):
+    br = "claude/t/2026-12-05-" + slug
+    g(demo, "checkout", "-q", "-b", br, "main")
+    write_file(os.path.join(demo, "docs/handoff/2026-12-05-" + slug + ".md"), "# brief\n")
+    write_file(os.path.join(demo, fname), slug + "\n")
+    g(demo, "add", ".")
+    g(demo, "commit", "-qm", "seed and work " + slug, ts=now - 7200)
+
+other = os.path.join(ls, "other")
+subprocess.run(["git", "clone", "-q", origin, other], check=True)
+for slug, fname in (("content-landed", "feat_a.txt"), ("s1-landed", "feat_s1.txt")):
+    write_file(os.path.join(other, fname), slug + "\n")
+    g(other, "add", fname)
+    g(other, "commit", "-qm", "land " + slug, ts=now - 5400)
+
+# 2: branch merged via curated PR (LANDED_PRS), with origin/main later modifying its file AND origin/<br> still unpruned
+br_pr = "claude/t/2026-12-05-pr-merged"
+g(demo, "checkout", "-q", "-b", br_pr, "main")
+write_file(os.path.join(demo, "docs/handoff/2026-12-05-pr-merged.md"), "# brief\n")
+write_file(os.path.join(demo, "feat_b.txt"), "v1\n")
+g(demo, "add", ".")
+g(demo, "commit", "-qm", "pre-curation work", ts=now - 7200)
+g(demo, "push", "-q", "origin", br_pr)
+write_file(os.path.join(other, "feat_b.txt"), "v2 after another PR\n")
+g(other, "add", "feat_b.txt")
+g(other, "commit", "-qm", "later edit on main", ts=now - 3000)
+g(other, "push", "-q", "origin", "main")
+g(demo, "fetch", "-q", "origin", "main")
+
+# 3: branch merged via helmlib's cached repo_prs (curated headRefOid not in local objects)
+br_cache = "claude/t/2026-12-05-cache-merged"
+g(demo, "checkout", "-q", "-b", br_cache, "main")
+write_file(os.path.join(demo, "feat_c.txt"), "c1\n")
+g(demo, "add", "feat_c.txt")
+g(demo, "commit", "-qm", "cache-merged work", ts=now - 7200)
+
+# 4: closed unmerged PR (must remain an S3 stall)
+br_closed = "claude/t/2026-12-05-pr-closed"
+g(demo, "checkout", "-q", "-b", br_closed, "main")
+write_file(os.path.join(demo, "feat_d.txt"), "d1\n")
+g(demo, "add", "feat_d.txt")
+g(demo, "commit", "-qm", "unmerged closed PR", ts=now - 7200)
+
+# 5: new commit after a merged PR's merged_at (must remain an S3 stall)
+br_moved = "claude/t/2026-12-05-moved-after"
+g(demo, "checkout", "-q", "-b", br_moved, "main")
+write_file(os.path.join(demo, "feat_e.txt"), "post-merge work\n")
+g(demo, "add", "feat_e.txt")
+g(demo, "commit", "-qm", "work after merge", ts=now - 1800)
+
+# 6 & 7: unlanded S3 >48h old (49h) vs unlanded live S3 (2h) vs 25h S3 (for 24h config check)
+for slug, age_h in (("old-s3", 49), ("mid-s3", 25), ("live-s3", 2)):
+    br = "claude/t/2026-12-05-" + slug
+    g(demo, "checkout", "-q", "-b", br, "main")
+    write_file(os.path.join(demo, "feat_" + slug + ".txt"), slug + "\n")
+    g(demo, "add", ".")
+    g(demo, "commit", "-qm", slug, ts=now - age_h * 3600)
+g(demo, "checkout", "-q", "main")
+
+# Peer clone ("buildbox") holding an unpushed post-merge commit on a branch absent from testhost's demo clone
+peer_demo = os.path.join(ls, "peer-demo/demo")
+os.makedirs(os.path.dirname(peer_demo), exist_ok=True)
+subprocess.run(["git", "clone", "-q", origin, peer_demo], check=True)
+br_peer = "claude/t/2026-12-05-peer-after"
+g(peer_demo, "checkout", "-q", "-b", br_peer, "main")
+write_file(os.path.join(peer_demo, "feat_peer.txt"), "unpushed post-merge work\n")
+g(peer_demo, "add", "feat_peer.txt")
+g(peer_demo, "commit", "-qm", "peer work after merge", ts=now - 1200)
+write_file(os.path.join(ls, "peer-hm/Library/Logs/claude-weekly/run-seed-runs/01-peer.json"), json.dumps({
+    "mode": "rc", "repo": peer_demo, "topic": "peer-after", "branch": br_peer,
+    "session": "sid-peer", "started": now - 1500, "ended": now - 900, "end_reason": "max lifetime 8.0 h",
+    "depth": 1, "brief": os.path.join(peer_demo, "brief.md"), "brief_blob": "bb-peer"}))
+
+prs_stub = {
+    br_pr: [{"number": 661, "state": "closed", "merged_at": iso(now - 3600),
+             "base": {"ref": "main"}, "head": {"ref": br_pr, "sha": "deadbeef" * 5}}],
+    br_closed: [{"number": 662, "state": "closed", "merged_at": None,
+                 "base": {"ref": "main"}, "head": {"ref": br_closed, "sha": "feedface" * 5}}],
+    br_moved: [{"number": 500, "state": "closed", "merged_at": iso(now - 3600),
+                "base": {"ref": "main"}, "head": {"ref": br_moved, "sha": "12345678" * 5}}],
+}
+write_file(os.path.join(ls, "prs.json"), json.dumps(prs_stub))
+
+h = hashlib.sha1(demo.encode()).hexdigest()[:8]
+cache_prs = [
+    {"number": 1214, "state": "MERGED", "baseRefName": "main", "headRefName": br_cache, "headRefOid": "cafebabe" * 5, "mergedAt": iso(now - 3600)},
+    {"number": 1215, "state": "MERGED", "baseRefName": "main", "headRefName": br_peer, "headRefOid": "deadc0de" * 5, "mergedAt": iso(now - 3600)},
+    {"number": 662, "state": "CLOSED", "baseRefName": "main", "headRefName": br_closed, "headRefOid": "feedface" * 5, "mergedAt": None, "closedAt": iso(now - 3600)},
+]
+write_file(os.path.join(ls, "cache/prs/demo-%s.json" % h), json.dumps({"t": now, "prs": cache_prs}))
+
+def add_rec(idx, topic, repo_dir, ended_ago_h, reason="max lifetime 8.0 h", extra=None):
+    end_t = now - int(ended_ago_h * 3600)
+    rec = {"mode": "rc", "repo": repo_dir, "topic": topic, "branch": "claude/t/2026-12-05-" + topic,
+           "session": "sid-" + topic, "started": end_t - 3600, "ended": end_t, "end_reason": reason,
+           "depth": 1, "brief": os.path.join(ls, "brief.md"), "brief_blob": "bb-" + topic}
+    if extra:
+        rec.update(extra)
+    write_file(os.path.join(runs, "%02d-%s.json" % (idx, topic)), json.dumps(rec))
+
+add_rec(1, "content-landed", demo, 2)
+add_rec(2, "pr-merged", demo, 2)
+add_rec(3, "cache-merged", demo, 2)
+add_rec(4, "pr-closed", demo, 2)
+add_rec(5, "moved-after", demo, 0.5)
+add_rec(6, "old-s3", demo, 49)
+add_rec(7, "live-s3", demo, 2)
+add_rec(8, "s1-landed", demo, 2, reason="tidied: its claude was gone")
+add_rec(9, "secret-old", os.path.join(ls, "transcripts"), 49)
+PY
+
+printf '#!/bin/sh\ntouch "%s/gh-ran"\nexit 1\n' "$LS" > "$LS/gh-fail"
+printf '#!/bin/sh\nfor a; do last=$a; done\nHOME="%s/peer-hm" exec sh -c "$last"\n' "$LS" > "$LS/ssh-peer"
+printf '#!/bin/sh\necho %s\n' "'{\"entries\": [], \"unreadable\": false, \"why\": []}'" > "$LS/dq-empty"
+printf '#!/bin/sh\necho %s\n' "'{\"prs\": []}'" > "$LS/pr-empty"
+cat > "$LS/dispatch-stub" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["LS_CALLS"], "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+log = os.path.join(os.environ["LS_DLOGS"], "r.log")
+open(log, "a").close()
+print("started here: claude is running %s (opus high) in screen run-ls; dispatch --status; log %s" % (sys.argv[1], log))
+PY
+cat > "$LS/account-stub" <<'PY'
+#!/usr/bin/env python3
+import json, sys
+if sys.argv[1] == "pick":
+    print(json.dumps({"account": "acct-a", "primary": False, "reason": "ok"}))
+    sys.exit(0)
+if sys.argv[1] == "limits":
+    print(json.dumps([{"limits": {"seven_day": 20}}]))
+    sys.exit(0)
+sys.exit(2)
+PY
+chmod +x "$LS/gh-fail" "$LS/ssh-peer" "$LS/dq-empty" "$LS/pr-empty" "$LS/dispatch-stub" "$LS/account-stub"
+
+ls_env() {
+  env -u PLAN_NO_GH HOME="$LS/hm" PLAN_CACHE_DIR="$LS/cache" PLANS_DIR="$LS/plans" \
+      STALLS_PEERS= STALLS_REPOS="$LS/demo:$LS/transcripts" STALLS_ORCA=0 STALLS_CANARY=0 \
+      STALLS_DISPATCH_QUEUE="$LS/dq-empty" LANDED_PRS="$LS/prs.json" LANDED_NO_GH=1 HELM_GH="$LS/gh-fail" \
+      STALLS_LOG="$LS/stalls.jsonl" STALLS_STATE_DIR="$LS/state" STALLS_DISPATCH="$LS/dispatch-stub" \
+      AUTOFINISH_ACCOUNT="$LS/account-stub" AUTOFINISH_STATE_DIR="$LS/af" STALLS_PR="$LS/pr-empty" \
+      DISPATCH_MAX_RUNS=9 PLAN_NO_RENDER=1 PLAN_NO_WHARF=1 PLAN_NO_SKIPPERS=1 \
+      LS_CALLS="$LS/calls.jsonl" LS_DLOGS="$LS/dlogs" "$@"
+}
+
+ls_j=$(ls_env python3 "$B/stalls.py" --json)
+check "$(printf '%s\n' "$ls_j" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sorted((s["class"], s["topic"], s["action"]) for s in d["stalls"]), d["unsure"])')" \
+  "[('S3', 'live-s3', 'retry'), ('S3', 'moved-after', 'retry'), ('S3', 'pr-closed', 'retry')] []" \
+  "landed branches (content on main, LANDED_PRS, cached repo_prs) and S3 >48h are never S3/S1 stalls; unmerged closed PR, post-merge work and live unlanded S3 remain S3 retry"
+check "$(ls_env STALLS_PEERS=buildbox=fake STALLS_SSH="$LS/ssh-peer" python3 "$B/stalls.py" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("peer-after" in [s["topic"] for s in d["stalls"]])')" \
+  "True" "  an unpushed post-merge branch tip on a peer is not dropped by an older merged PR when absent locally"
+check "$(printf '%s\n' "$ls_j" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sorted((x["class"], x["topic"]) for x in d["skipped"]))')" \
+  "[('S1', 's1-landed'), ('S3', 'cache-merged'), ('S3', 'content-landed'), ('S3', 'old-s3'), ('S3', 'pr-merged'), ('S3', 'secret-old')]" \
+  "  every landed record and >48h S3 record is accounted for in skipped"
+check "$([ -e "$LS/gh-ran" ] && echo ran || echo no) $([ -e "$LS/demo/.git/claude/after-landed.json" ] && echo wrote || echo clean)" \
+  "no clean" "  stalls.judge spawns no gh for cached PRs and writes no after-landed.json proof file"
+has "$ls_j" "skipped: content-landed on testhost — claude/t/2026-12-05-content-landed (branch landed: every file it changed read so on origin/main" \
+  "  logs landed.py content proof reason"
+has "$ls_j" "skipped: pr-merged on testhost — claude/t/2026-12-05-pr-merged (branch landed: its PR #661 merged into main" \
+  "  logs merged PR reason even when curated head is absent locally and origin/<branch> is unpruned"
+has "$ls_j" "skipped: cache-merged on testhost — claude/t/2026-12-05-cache-merged (branch landed: its PR #1214 merged into main" \
+  "  logs cached repo_prs merged PR reason"
+has "$ls_j" "skipped: old-s3 on testhost — claude/t/2026-12-05-old-s3 (S3 max lifetime ended 2d ago, older than 48h); not a stall" \
+  "  logs >48h S3 skip reason"
+has "$ls_j" "skipped: guarded repo on testhost — S3 max lifetime older than 48h; not a stall" \
+  "  redacts guarded repo topic and branch in skip notes (K6)"
+hasnt "$ls_j" "skipped: secret-old" "  guarded topic never appears in notes"
+check "$(printf '%s\n' "$ls_j" | python3 -c 'import json,sys; sys.path.insert(0, sys.argv[1]); import helm_render; d=json.load(sys.stdin); print(helm_render.stalls_note(d["notes"]))' "$B")" \
+  "None" "  skip notes do not light up the board header banner (helm_render.stalls_note)"
+
+# A fault in the landed check reads as unlanded (main's retry), never a failed pass
+cat > "$LS/boom.py" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls
+def boom(*a, **k):
+    raise RuntimeError("Symlink loop")
+helmlib.run_branch_landed = boom
+d = stalls.judge(peer=False)
+print("content-landed" in [s["topic"] for s in d["stalls"]], "live-s3" in [s["topic"] for s in d["stalls"]])
+PY
+check "$(ls_env python3 "$LS/boom.py" "$B" 2>&1 | tail -1)" "True True" \
+  "a landed check that raises reads as unlanded: the record retries and the pass goes on"
+
+# One checkout's failed GitHub ask leaves GitHub on for the others; a pass near its deadline proves nothing
+cat > "$LS/gh-down.py" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import helmlib
+st = {"calls": 1, "down_tops": {"/r/a"}}
+calls = []
+kws = []
+helmlib.run_branch_landed = lambda *a, **k: calls.append(a) or kws.append(k) or "landed"
+os.environ["STALLS_DEADLINE"] = str(time.time() + 30)
+near = helmlib.stall_branch_landed({}, [], lambda n: None, "/r/a", "a", "b", "h")
+os.environ["STALLS_DEADLINE"] = str(time.time() + 900)
+far = helmlib.stall_branch_landed({}, [], lambda n: None, "/r/a", "a", "b", "h")
+import tempfile, types
+from pathlib import Path
+wf = Path(tempfile.mkdtemp(dir=os.environ.get("LS_TMP") or None))
+(wf / ".claude").mkdir()
+(wf / ".claude" / "workflow.json").write_text('{"main": "trunk"}')
+cache = {}
+mains = (helmlib._top_main(wf, False, cache), helmlib._top_main(wf, types.SimpleNamespace(main_name=lambda t: "trunk"), cache))
+print(helmlib._gh_allowed(st, False, "/r/a"), helmlib._gh_allowed(st, False, "/r/b"), near, far, len(calls),
+      [bool(k.get("cheap")) for k in kws], mains)
+PY
+check "$(LS_TMP="$LS" python3 "$LS/gh-down.py" "$B" 2>&1 | tail -1)" "False True landed landed 2 [True, False] ('main', 'trunk')" \
+  "a failed GitHub ask stops only its own checkout's asks; within 120 s of STALLS_DEADLINE the landed check reads only the kept proofs; a main name read without landed.py never stands for one read with it"
+
+# Configurable S3 max age: STALLS_S3_MAX_AGE_H env var and helm/s3-max-age-h config key
+check "$(ls_env STALLS_S3_MAX_AGE_H=72 python3 "$B/stalls.py" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sorted(s["topic"] for s in d["stalls"]))')" \
+  "['live-s3', 'moved-after', 'old-s3', 'pr-closed', 'secret-old']" "STALLS_S3_MAX_AGE_H=72 keeps a 49h S3 record eligible"
+check "$(ls_env STALLS_S3_MAX_AGE_H=1 python3 "$B/stalls.py" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sorted(s["topic"] for s in d["stalls"]), any("older than 1h" in n for n in d["notes"]))')" \
+  "['moved-after'] True" "STALLS_S3_MAX_AGE_H=1 skips a 2h S3 record with logged 1h threshold"
+
+python3 - "$LS/hm/Library/Logs/claude-weekly/run-seed-runs/10-mid-s3.json" "$LS" "$LS/demo" "$ls_now" <<'PY'
+import json, os, sys
+path, ls, demo, now = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+end_t = now - 25 * 3600
+with open(path, "w") as fh:
+    json.dump({"mode": "rc", "repo": demo, "topic": "mid-s3", "branch": "claude/t/2026-12-05-mid-s3",
+               "session": "sid-mid-s3", "started": end_t - 3600, "ended": end_t, "end_reason": "max lifetime 8.0 h",
+               "depth": 1, "brief": os.path.join(ls, "brief.md"), "brief_blob": "bb-mid"}, fh)
+PY
+mkdir -p "$(cfg_own helm)"
+echo 24 > "$(cfg_own helm/s3-max-age-h)"
+check "$(ls_env python3 "$B/stalls.py" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("mid-s3" in [s["topic"] for s in d["stalls"]], "live-s3" in [s["topic"] for s in d["stalls"]], any("mid-s3" in n and "older than 24h" in n for n in d["notes"]))')" \
+  "False True True" "config key helm/s3-max-age-h=24 skips a 25h S3 record and keeps a 2h one"
+rm_own "$(cfg_own helm/s3-max-age-h)" "$LS/hm/Library/Logs/claude-weekly/run-seed-runs/10-mid-s3.json"
+
+# End-to-end helm tick: dry-run writes nothing; armed tick logs skip once (R6), caches landed proofs, and retries live unlanded S3 past backoff
+rm_own "$LS/hm/Library/Logs/claude-weekly/run-seed-runs/04-pr-closed.json" \
+       "$LS/hm/Library/Logs/claude-weekly/run-seed-runs/05-moved-after.json"
+dry_out=$(ls_env "$HM" tick --dry-run)
+has "$dry_out" "skipped: old-s3 on testhost" "helm tick --dry-run prints skipped S3 reason"
+check "$([ -e "$LS/stalls.jsonl" ] && echo wrote || echo clean) $([ -e "$LS/demo/.git/claude/after-landed.json" ] && echo wrote || echo clean)" "clean clean" "  and writes neither stalls.jsonl nor after-landed.json"
+
+printf '{"by": "suite", "ts": "2026-01-01T00:00:00Z", "t": %d}\n' "$((ls_now - 20000))" > "$LS/state/armed"
+t1_out=$(ls_env STALLS_NOW="$ls_now" "$HM" tick)
+has "$t1_out" "S3 testhost demo live-s3: waits — redispatch 1 of 2 due" "armed tick pass 1: live unlanded S3 enters retry backoff"
+echo '{}' > "$LS/prs.json"
+t2_out=$(ls_env STALLS_NOW="$((ls_now + 700))" "$HM" tick)
+has "$t2_out" "S3 testhost demo live-s3: re-dispatched (retry 1 of 2):" "armed tick pass 2 (past backoff): live unlanded S3 retries while cached after-landed proof still skips pr-merged"
+check "$(python3 -c 'import json,sys; c=[json.loads(l) for l in open(sys.argv[1])]; print(len(c), c[0][0], "--note" in c[0])' "$LS/calls.jsonl")" \
+  "1 claude/t/2026-12-05-live-s3 True" "  dispatch is called only for live-s3 (never for landed or >48h records)"
+check "$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; skips=[x for x in L if x.get("action")=="skip"]; print(len(skips), sorted(x["topic"] for x in skips), any("secret-old" in str(x.get("why")) for x in skips))' "$LS/stalls.jsonl")" \
+  "6 ['cache-merged', 'content-landed', 'old-s3', 'pr-merged', 's1-landed', 'secret-old'] False" \
+  "  stalls.jsonl logs each skipped record once across two ticks (R6), never repeating on pass 2"
+
+cat > "$LS/review_edges.py" <<'PY'
+import datetime as dt, hashlib, json, os, shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import digestlib, helmlib, helm_render, stalls, stalls_tick
+
+ls, now = Path(sys.argv[2]), int(sys.argv[3])
+
+def g(cwd, *args, ts=None):
+    env = dict(os.environ)
+    if ts is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "%d +0000" % ts
+    r = subprocess.run(["git", "-C", str(cwd)] + list(args), check=True, capture_output=True, text=True, env=env)
+    return r.stdout.strip()
+
+def iso(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+def write_pr_cache(cache_dir, top_dir, prs_list, cache_t=None):
+    hh = hashlib.sha1(str(top_dir).encode()).hexdigest()[:8]
+    p = Path(cache_dir) / "prs" / ("%s-%s.json" % (Path(top_dir).name, hh))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"t": now if cache_t is None else cache_t, "prs": prs_list}))
+
+# 1. helm_render.overview_state: skipped landed/aged runs keep session in covered (suppressing ask_guard run_cards) and count in stalls_landed
+bd = ls / "board_case"
+(bd / "hm/Library/Logs/claude-weekly/run-seed-runs").mkdir(parents=True)
+(bd / "hm/.claude/projects/-bd").mkdir(parents=True)
+(bd / "plans").mkdir()
+(bd / "sess").mkdir()
+(bd / "ask").mkdir()
+b_orig = bd / "orig.git"
+b_repo = bd / "repo"
+g(ls, "init", "-q", "--bare", "-b", "main", str(b_orig))
+g(ls, "init", "-q", "-b", "main", str(b_repo))
+g(b_repo, "remote", "add", "origin", str(b_orig))
+(b_repo / "base.txt").write_text("b\n")
+g(b_repo, "add", "base.txt")
+g(b_repo, "commit", "-qm", "init", ts=now - 9000)
+g(b_repo, "push", "-q", "-u", "origin", "main")
+for slug, ct_off in (("ag-landed", 5000), ("ag-aged", 8000)):
+    br = "claude/t/2026-12-05-" + slug
+    g(b_repo, "checkout", "-q", "-b", br, "main")
+    (b_repo / (slug + ".txt")).write_text(slug + "\n")
+    g(b_repo, "add", slug + ".txt")
+    g(b_repo, "commit", "-qm", slug, ts=now - ct_off)
+g(b_repo, "checkout", "-q", "main")
+write_pr_cache(bd / "cache", b_repo, [
+    {"number": 10, "state": "MERGED", "baseRefName": "main", "headRefName": "claude/t/2026-12-05-ag-landed",
+     "headRefOid": "abcd1234" * 5, "mergedAt": iso(now - 3600)}
+])
+(bd / "hm/.claude/projects/-bd/sid-ag-landed.jsonl").write_text(json.dumps({
+    "type": "assistant", "timestamp": iso(now - 3600),
+    "message": {"content": [{"type": "text", "text": "SAM, THIS SESSION IS WAITING FOR YOU — check it"}]}}) + "\n")
+runs_b = bd / "hm/Library/Logs/claude-weekly/run-seed-runs"
+(runs_b / "1-landed.json").write_text(json.dumps({
+    "mode": "rc", "repo": str(b_repo), "topic": "ag-landed", "branch": "claude/t/2026-12-05-ag-landed",
+    "session": "sid-ag-landed", "started": now - 4000, "ended": now - 3600, "end_reason": "idle 60 min",
+    "ask_guard": "failed: ended on the WAITING line with skipper", "depth": 1, "brief_blob": "b1"}))
+(runs_b / "2-aged.json").write_text(json.dumps({
+    "mode": "rc", "repo": str(b_repo), "topic": "ag-aged", "branch": "claude/t/2026-12-05-ag-aged",
+    "session": "sid-ag-aged", "started": now - 7600, "ended": now - 7200, "end_reason": "max lifetime 8.0 h",
+    "ask_guard": "failed: ended on the WAITING line with skipper", "depth": 1, "brief_blob": "b2"}))
+saved = dict(os.environ)
+try:
+    os.environ.update({
+        "HOME": str(bd / "hm"), "PLAN_CACHE_DIR": str(bd / "cache"), "PLANS_DIR": str(bd / "plans"),
+        "ASK_SESSIONS_DIR": str(bd / "sess"), "ASK_CACHE_DIR": str(bd / "ask"),
+        "STALLS_REPOS": str(b_repo), "STALLS_PEERS": "", "STALLS_ORCA": "0", "STALLS_CANARY": "0",
+        "STALLS_S3_MAX_AGE_H": "1", "PLAN_NO_PEER": "1", "PLAN_NO_DEPLOY": "1", "PLAN_NO_MEMO": "1",
+        "LANDED_NO_GH": "1", "LANDED_PRS": ""
+    })
+    os.environ.pop("PLAN_NO_GH", None)
+    ov = helm_render.overview_state()
+finally:
+    os.environ.clear()
+    os.environ.update(saved)
+run_sids = [c.get("session") for col in ov["columns"] for c in col["cards"] if c.get("kind") in ("run", "waiting")]
+print("board:", run_sids, ov["header"]["stalls_landed"])
+
+# 2. _judge_top_landed: Road 1 + unpushed peer_tip never writes after-landed.json or passes on pass 2; Road 2 launched checks peer_tip and older local ancestor
+r2 = ls / "r2_case"
+r2_orig, r2_top, r2_other = r2 / "orig.git", r2 / "top", r2 / "other"
+g(ls, "init", "-q", "--bare", "-b", "main", str(r2_orig))
+g(ls, "init", "-q", "-b", "main", str(r2_top))
+g(r2_top, "remote", "add", "origin", str(r2_orig))
+(r2_top / "f.txt").write_text("0\n")
+g(r2_top, "add", "f.txt")
+g(r2_top, "commit", "-qm", "init", ts=now - 9000)
+g(r2_top, "push", "-q", "-u", "origin", "main")
+
+br_sq = "claude/t/2026-12-05-sq"
+g(r2_top, "checkout", "-q", "-b", br_sq, "main")
+(r2_top / "sq.txt").write_text("sq\n")
+g(r2_top, "add", "sq.txt")
+g(r2_top, "commit", "-qm", "sq", ts=now - 7000)
+sq_sha = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "push", "-q", "origin", br_sq)
+subprocess.run(["git", "clone", "-q", str(r2_orig), str(r2_other)], check=True)
+(r2_other / "sq.txt").write_text("sq\n")
+g(r2_other, "add", "sq.txt")
+g(r2_other, "commit", "-qm", "squash land sq", ts=now - 6000)
+g(r2_other, "push", "-q", "origin", "main")
+g(r2_top, "fetch", "-q", "origin", "main")
+
+br_ln = "claude/t/2026-12-05-ln"
+g(r2_top, "checkout", "-q", "-b", br_ln, "main")
+(r2_top / "ln.txt").write_text("ln1\n")
+g(r2_top, "add", "ln.txt")
+g(r2_top, "commit", "-qm", "ln1", ts=now - 5500)
+ln_c1 = g(r2_top, "rev-parse", "HEAD")
+(r2_top / "ln.txt").write_text("ln2\n")
+g(r2_top, "add", "ln.txt")
+g(r2_top, "commit", "-qm", "ln2", ts=now - 5000)
+ln_sha = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "checkout", "-q", "main")
+g(r2_top, "branch", "-f", br_ln, ln_c1)   # local ref at older ancestor c1 while launched merged descendant c2
+(r2_top / ".git/claude").mkdir(parents=True, exist_ok=True)
+(r2_top / ".git/claude/launched").write_text("%s %s via #1\n" % (br_ln, ln_sha))
+
+# Road 1 sibling pre-curation (with docs/handoff/) and curated tips without PR cache, plus Road 1 -> Road 3 fallback
+br_sib = "claude/t/2026-12-05-sib"
+g(r2_top, "checkout", "-q", "-b", br_sib, "main")
+(r2_top / "docs/handoff").mkdir(parents=True, exist_ok=True)
+(r2_top / "docs/handoff/2026-12-05-sib.md").write_text("# brief\n")
+(r2_top / "sib.txt").write_text("sib\n")
+g(r2_top, "add", ".")
+g(r2_top, "commit", "-qm", "pre-curation", ts=now - 7200)
+sib_pre = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "checkout", "-q", "-B", br_sib, "main")
+(r2_top / "sib.txt").write_text("sib\n")
+g(r2_top, "add", "sib.txt")
+g(r2_top, "commit", "-qm", "curated", ts=now - 7000)
+sib_cur = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "push", "-q", "origin", br_sib)
+g(r2_top, "checkout", "-q", "main")
+g(r2_top, "branch", "-f", br_sib, sib_pre)
+(r2_other / "sib.txt").write_text("sib\n")
+g(r2_other, "add", "sib.txt")
+g(r2_other, "commit", "-qm", "land sib", ts=now - 6500)
+
+br_sib2 = "claude/t/2026-12-05-sib2"
+g(r2_top, "checkout", "-q", "-b", br_sib2, "main")
+(r2_top / "sib2.txt").write_text("draft\n")
+g(r2_top, "add", "sib2.txt")
+g(r2_top, "commit", "-qm", "sib2 pre", ts=now - 7200)
+sib2_pre = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "checkout", "-q", "-B", br_sib2, "main")
+(r2_top / "sib2.txt").write_text("final\n")
+g(r2_top, "add", "sib2.txt")
+g(r2_top, "commit", "-qm", "sib2 cur", ts=now - 7000)
+sib2_cur = g(r2_top, "rev-parse", "HEAD")
+g(r2_top, "checkout", "-q", "main")
+g(r2_top, "update-ref", "refs/archive/" + br_sib2, sib2_pre)
+g(r2_top, "update-ref", "refs/archive/origin/" + br_sib2, sib2_cur)
+g(r2_top, "branch", "-D", br_sib2)
+(r2_other / "sib2.txt").write_text("final\n")
+g(r2_other, "add", "sib2.txt")
+g(r2_other, "commit", "-qm", "land sib2", ts=now - 6400)
+g(r2_other, "push", "-q", "origin", "main")
+g(r2_top, "fetch", "-q", "origin", "main")
+sib2_prs = ls / "sib2_prs.json"
+sib2_prs.write_text(json.dumps({br_sib2: [
+    {"number": 444, "state": "MERGED", "baseRefName": "main", "headRefName": br_sib2,
+     "headRefOid": sib2_cur, "mergedAt": iso(now - 6000)}
+]}))
+
+with helmlib.landed_cache_writable(True):
+    p1 = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "buildbox",
+                                   peer_tip=["bb195200" * 5, now - 1000], extra_tops=(r2_top,))
+    af_wrote = (r2_top / ".git/claude/after-landed.json").exists()
+    p2 = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "buildbox",
+                                   peer_tip=["bb195200" * 5, now - 1000], extra_tops=(r2_top,))
+    ln_bad = helmlib.run_branch_landed(str(r2_top), "top", br_ln, "buildbox",
+                                       peer_tip=["deadbeef" * 5, now - 1000], extra_tops=(r2_top,))
+    ln_ok = helmlib.run_branch_landed(str(r2_top), "top", br_ln, "buildbox",
+                                      peer_tip=[ln_sha, now - 5000], extra_tops=(r2_top,))
+    sib_ok = helmlib.run_branch_landed(str(r2_top), "top", br_sib, "testhost")
+    prev_lprs = os.environ.get("LANDED_PRS")
+    os.environ["LANDED_PRS"] = str(sib2_prs)
+    try:
+        sib2_ok = helmlib.run_branch_landed(str(r2_top), "top", br_sib2, "testhost")
+    finally:
+        if prev_lprs is None:
+            os.environ.pop("LANDED_PRS", None)
+        else:
+            os.environ["LANDED_PRS"] = prev_lprs
+print("r2:", repr(p1), af_wrote, repr(p2), repr(ln_bad), ln_ok.startswith("bin/pr merge recorded it:"),
+      bool(sib_ok), "#444" in sib2_ok)
+
+# 3. Cross-checkout tips union, empty-tips refusal, and non-main / missing baseRefName refusal
+c_a, c_b = ls / "cA/demo", ls / "cB/demo"
+c_a.parent.mkdir(parents=True); c_b.parent.mkdir(parents=True)
+subprocess.run(["git", "clone", "-q", str(r2_orig), str(c_a)], check=True)
+subprocess.run(["git", "clone", "-q", str(r2_orig), str(c_b)], check=True)
+br_x = "claude/t/2026-12-05-cross"
+g(c_a, "checkout", "-q", "-b", br_x, "main")
+(c_a / "x.txt").write_text("v1\n")
+g(c_a, "add", "x.txt")
+g(c_a, "commit", "-qm", "v1", ts=now - 7000)
+h1 = g(c_a, "rev-parse", "HEAD")
+(c_a / "x.txt").write_text("v2\n")
+g(c_a, "add", "x.txt")
+g(c_a, "commit", "-qm", "v2", ts=now - 1000)
+write_pr_cache(ls / "cache", c_b, [
+    {"number": 21, "state": "MERGED", "baseRefName": "main", "headRefName": br_x, "headRefOid": h1, "mergedAt": iso(now - 3600)}
+])
+cross_union = helmlib.run_branch_landed(None, "demo", br_x, "buildbox", peer_tip=[h1, now - 7000], extra_tops=(c_a, c_b))
+pruned_local = helmlib.run_branch_landed(str(c_b), "demo", br_x, "testhost", peer_tip=None)
+pruned_remote = helmlib.run_branch_landed(str(c_b), "demo", br_x, "buildbox", peer_tip=None, extra_tops=(c_b,))
+write_pr_cache(ls / "cache", c_a, [
+    {"number": 22, "state": "MERGED", "baseRefName": "release", "headRefName": br_x, "headRefOid": g(c_a, "rev-parse", "HEAD"), "mergedAt": iso(now - 500)},
+    {"number": 23, "state": "MERGED", "headRefName": br_x, "headRefOid": g(c_a, "rev-parse", "HEAD"), "mergedAt": iso(now - 500)},
+])
+non_main = helmlib.run_branch_landed(str(c_a), "demo", br_x, "testhost")
+gh_st = {"calls": 0, "down": False}
+saved_gh = (os.environ.pop("LANDED_PRS", None), os.environ.pop("LANDED_NO_GH", None))
+try:
+    _ = helmlib.run_branch_landed(str(c_a), "demo", br_x, "testhost", gh_state=gh_st)
+finally:
+    if saved_gh[0] is not None:
+        os.environ["LANDED_PRS"] = saved_gh[0]
+    if saved_gh[1] is not None:
+        os.environ["LANDED_NO_GH"] = saved_gh[1]
+print("cross:", repr(cross_union), repr(pruned_local), repr(pruned_remote), repr(non_main), gh_st["calls"])
+
+# 4. Cached OPEN PR: fresh (<PR_TTL) yields to local proof or holds on newer unfetched SHA; stale (>PR_TTL) falls through to Road 1/3
+write_pr_cache(ls / "cache", r2_top, [
+    {"number": 7, "state": "OPEN", "baseRefName": "main", "headRefName": br_sq, "headRefOid": sq_sha, "updatedAt": iso(now - 120)}
+], cache_t=now - 120)
+open_merged = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "testhost")
+write_pr_cache(ls / "cache", r2_top, [
+    {"number": 8, "state": "OPEN", "baseRefName": "main", "headRefName": br_sq, "headRefOid": "cafef00d" * 5, "updatedAt": iso(now - 60)}
+], cache_t=now - 60)
+open_newer = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "testhost")
+write_pr_cache(ls / "cache", r2_top, [
+    {"number": 9, "state": "OPEN", "baseRefName": "main", "headRefName": br_sq, "headRefOid": "cafef00d" * 5, "updatedAt": iso(now - 3600)}
+], cache_t=now - 3600)
+open_stale = helmlib.run_branch_landed(str(r2_top), "top", br_sq, "testhost")
+print("open_cache:", bool(open_merged), repr(open_newer), bool(open_stale))
+
+# 5. Same-basename checkouts & vendor builder seats (0000 permission + projects/<key> mapping) inside contained scratch proot
+proot = helmlib._projects_root()
+assert ls.resolve() in proot.resolve().parents, "proot outside scratch: %s" % proot
+priv_r = proot / "regatta"
+pub_r = proot / "220labs/regatta"
+priv_orig = ls / "priv_orig.git"
+g(ls, "init", "-q", "--bare", "-b", "main", str(priv_orig))
+for d in (priv_r, pub_r):
+    d.parent.mkdir(parents=True, exist_ok=True)
+    g(ls, "init", "-q", "-b", "main", str(d))
+g(priv_r, "remote", "add", "origin", str(priv_orig))
+(priv_r / "p.txt").write_text("base\n")
+g(priv_r, "add", "p.txt")
+g(priv_r, "commit", "-qm", "init", ts=now - 9000)
+g(priv_r, "push", "-q", "-u", "origin", "main")
+br_sh = "claude/t/2026-12-05-shared"
+g(priv_r, "checkout", "-q", "-b", br_sh, "main")
+(priv_r / "sh.txt").write_text("sh\n")
+g(priv_r, "add", "sh.txt")
+g(priv_r, "commit", "-qm", "sh", ts=now - 7000)
+sh_sha = g(priv_r, "rev-parse", "HEAD")
+priv_other = ls / "priv_other"
+subprocess.run(["git", "clone", "-q", str(priv_orig), str(priv_other)], check=True)
+(priv_other / "sh.txt").write_text("sh\n")
+g(priv_other, "add", "sh.txt")
+g(priv_other, "commit", "-qm", "land sh", ts=now - 6000)
+g(priv_other, "push", "-q", "origin", "main")
+g(priv_r, "fetch", "-q", "origin", "main")
+
+br_un = "claude/t/2026-12-05-unlanded"
+g(priv_r, "checkout", "-q", "-b", br_un, "main")
+(priv_r / "un.txt").write_text("un\n")
+g(priv_r, "add", "un.txt")
+g(priv_r, "commit", "-qm", "un", ts=now - 7000)
+un_sha = g(priv_r, "rev-parse", "HEAD")
+
+vhome = ls / "vhome"
+(vhome / "projects/regatta").mkdir(parents=True)
+vhome.chmod(0)
+
+repos_reg = ls / "twin-repos.json"
+repos_reg.write_text(json.dumps({"repos": {"regatta": {}, "220labs/regatta": {}}, "scopes": {}}))
+write_pr_cache(ls / "cache", pub_r, [
+    {"number": 99, "state": "OPEN", "baseRefName": "main", "headRefName": br_sh, "headRefOid": "11112222" * 5, "updatedAt": iso(now - 60)},
+    {"number": 101, "state": "MERGED", "baseRefName": "main", "headRefName": br_un, "headRefOid": "33334444" * 5, "mergedAt": iso(now - 3600)},
+])
+os.environ["CLAUDE_REPOS_JSON"] = str(repos_reg)
+try:
+    with helmlib.landed_cache_writable(True):
+        tw1 = helmlib.run_branch_landed(str(priv_r), "regatta", br_sh, "testhost")
+        tw2 = helmlib.run_branch_landed(str(priv_r), "regatta", br_un, "testhost")
+        tw_peer = helmlib.run_branch_landed("/other-host/projects/regatta", "regatta", br_un, "buildbox",
+                                            peer_tip=[un_sha, now - 7000])
+        tw_ambig = helmlib.run_branch_landed(None, "regatta", br_un, "buildbox", peer_tip=[un_sha, now - 7000])
+        tw_vendor = helmlib.run_branch_landed(str(vhome / "projects/regatta"), "regatta", br_sh, "testhost-antigravity",
+                                              peer_tip=[sh_sha, now - 7000])
+        pub_af = (pub_r / ".git/claude/after-landed.json").exists()
+finally:
+    vhome.chmod(0o700)
+    os.environ.pop("CLAUDE_REPOS_JSON", None)
+    if ls.resolve() in proot.resolve().parents:
+        shutil.rmtree(priv_r, ignore_errors=True)
+        shutil.rmtree(pub_r.parent, ignore_errors=True)
+print("twin:", bool(tw1), repr(tw2), repr(tw_peer), repr(tw_ambig), bool(tw_vendor), pub_af)
+
+# 6. >48h S3: landed >48h carries landed=True; unlanded closed=True >48h raises; unlanded age-skipped S3 keeps open escalation; run_ends + digestlib
+br_w49 = "claude/t/2026-12-05-w49"
+g(c_a, "checkout", "-q", "-b", br_w49, "main")
+(c_a / "w49.txt").write_text("w49\n")
+g(c_a, "add", "w49.txt")
+g(c_a, "commit", "-qm", "w49", ts=now - 50 * 3600)
+w49_sha = g(c_a, "rev-parse", "HEAD")
+raw_s3 = {
+    "1-land49.json": {"mode": "rc", "repo": str(r2_top), "topic": "sq", "branch": br_sq, "session": "s-l49",
+                      "started": now - 50 * 3600, "ended": now - 49 * 3600, "end_reason": "max lifetime 8.0 h",
+                      "depth": 1, "brief_blob": "bl49"},
+    "2-wait49.json": {"mode": "rc", "repo": str(c_a), "topic": "w49", "branch": br_w49, "session": "s-w49",
+                      "started": now - 50 * 3600, "ended": now - 49 * 3600, "end_reason": "max lifetime 8.0 h",
+                      "depth": 1, "brief_blob": "bw49"},
+    "3-skip2.json": {"mode": "rc", "repo": str(c_a), "topic": "sk2", "branch": br_x, "session": "s-sk2",
+                     "started": now - 7500, "ended": now - 7200, "end_reason": "max lifetime 8.0 h",
+                     "manager": "mgr-1", "plan": "p1", "depth": 1, "brief_blob": "bsk2"},
+    "4-landcap.json": {"mode": "rc", "repo": str(r2_top), "topic": "lcap", "branch": br_sib, "session": "s-lcap",
+                       "started": now - 3600, "ended": now - 1800, "end_reason": "tidied: its claude was gone",
+                       "manager": "mgr-1", "plan": "p1", "depth": 1, "brief_blob": "blcap"},
+}
+recs_s3 = {
+    "1-land49.json": {"alive": False, "branch": True, "branch_tip": [sq_sha, now - 7000], "status": {}},
+    "2-wait49.json": {"alive": False, "branch": True, "branch_tip": [w49_sha, now - 50 * 3600],
+                      "status": {"transcript": True, "last_message": "SAM, THIS SESSION IS WAITING FOR YOU — D1"}},
+    "3-skip2.json": {"alive": False, "branch": True, "branch_tip": [h1, now - 7000], "status": {}},
+    "4-landcap.json": {"alive": False, "branch": True, "branch_tip": [sib_cur, now - 7000], "review": {"outcome": "cap"}, "status": {}},
+}
+view_s3 = {"raw": raw_s3, "records": recs_s3}
+with helmlib.landed_cache_writable(True):   # the tick proved sq landed while its record was young: its proof is kept
+    helmlib.run_branch_landed(str(r2_top), "top", br_sq, "testhost")
+sk_out = []
+st_out, un_out = stalls.judge_runs("testhost", view_s3, [("testhost", k, v) for k, v in raw_s3.items()],
+                                   set(), set(), now, skipped_out=sk_out, max_s3_age_h=1.0)
+ends_s3 = stalls.run_ends({"testhost": view_s3}, st_out, un_out, set(), [], now, skipped_runs=sk_out)
+by_r = {e["run"]: digestlib.build(e) for e in ends_s3}
+print("s3_digest:", [(s["topic"], s["action"]) for s in st_out],
+      sorted((x["topic"], x["landed"]) for x in sk_out),
+      by_r["4-landcap.json"]["owed"], by_r["4-landcap.json"]["decision"],
+      by_r["3-skip2.json"]["owed"], by_r["3-skip2.json"]["decision"])
+
+esc_dir = ls / "esc_case"
+esc_dir.mkdir()
+esc_log = esc_dir / "esc.jsonl"
+ek_un = stalls_tick._k(["stall", "step", ["testhost", "demo", "sk2", "bsk2"]])
+ek_ld = stalls_tick._k(["stall", "step", ["testhost", "top", "sq", "bl49"]])
+for ek, num, topic, key in ((ek_un, 201, "sk2", ["testhost", "demo", "sk2", "bsk2"]),
+                            (ek_ld, 202, "sq", ["testhost", "top", "sq", "bl49"])):
+    stalls_tick.append({"t": now - 3600, "yard": "testhost", "ekey": ek, "kind": "stall", "src": "runs",
+                        "key_kind": "step", "key": key, "class": "S3", "state": "open",
+                        "road": "github-issue", "issue": num, "title": topic}, esc_log)
+closed_issues = []
+orig_esc_path = stalls_tick.escalations_path
+orig_seen_path = stalls_tick.seen_path
+orig_rungs_path = stalls_tick.rungs_path
+orig_yard_here = stalls_tick.yard_here
+orig_ask_mod = stalls_tick.ask_mod
+try:
+    stalls_tick.escalations_path = lambda: esc_log
+    stalls_tick.seen_path = lambda: esc_dir / "seen.json"
+    stalls_tick.rungs_path = lambda: esc_dir / "rungs.json"
+    stalls_tick.yard_here = lambda: True
+    stalls_tick.ask_mod = lambda: type("A", (), {
+        "stall_road": staticmethod(lambda me: (True, "github-issue")),
+        "rung_road": staticmethod(lambda via: (False, "none")),
+        "issue_state": staticmethod(lambda n, st_, body: (closed_issues.append(n) or True, "ok")),
+    })()
+    res_esc = {"hosts": ["testhost"], "stalls": [], "unsure": [], "skipped": sk_out, "unread": {}}
+    stalls_tick._escalate(res_esc, [], stalls_tick.Memory([]), now, False)
+    stalls_tick._escalate(res_esc, [], stalls_tick.Memory([]), now + 700, False)
+finally:
+    stalls_tick.escalations_path = orig_esc_path
+    stalls_tick.seen_path = orig_seen_path
+    stalls_tick.rungs_path = orig_rungs_path
+    stalls_tick.yard_here = orig_yard_here
+    stalls_tick.ask_mod = orig_ask_mod
+print("esc_keep:", closed_issues)
+PY
+cp -R "$REGATTA_CONFIG" "$LS/re-cfg"
+mkdir -p "$LS/re-cfg/regatta" "$LS/hm/projects"
+printf '%s\n' "$LS/hm/projects" > "$LS/re-cfg/regatta/projects"
+re_out=$(ls_env REGATTA_CONFIG="$LS/re-cfg" python3 "$LS/review_edges.py" "$B" "$LS" "$ls_now")
+check "$re_out" \
+"board: [] 1
+r2: '' False '' '' True True True
+cross: '' '' '' '' 0
+open_cache: True '' True
+twin: True '' '' '' True False
+s3_digest: [('w49', 'raise')] [('lcap', True), ('sk2', False), ('sq', True)] nothing False its cut work, past helm/s3-max-age-h: no retry True
+esc_keep: [202]" \
+  "review edges: board covers skipped sessions; Road 1 sibling tips & Road 2 ancestor refs pass while unpushed peer tips hold; non-main PRs & local origins safe; stale OPEN cache expires at PR_TTL; vendor seats & twin checkouts isolated; >48h closed S3 raises, unlanded skips keep escalations open, landed digests owe nothing and age-skipped ones owe the owner their cut work"
+rm_own "$LS"
 
 echo
 [ "$fails" = 0 ] && echo "test_helm ($HELM_NAMES names): all passed" || {
