@@ -1104,7 +1104,7 @@ fx "repos/acme/logbook/issues/1" "$(lbi 1 'L:2,2,xs,clear' acme-bot bug alpha ye
    "repos/acme/logbook/issues/4" "$(lbi 4 'L:2,2,xs,clear' acme-bot bug alpha yes unknown 'a typo')" \
    "repos/acme/logbook/issues/5" "$(lbi 5 'L:2,2,xs,clear' acme-bot bug alpha 'no — needs a design call' yes 'a typo')" \
    "repos/acme/logbook/issues/6" "$(lbi 6 'L:2,2,xs,clear' acme-bot bug secret yes yes 'a typo')" \
-   "repos/acme/logbook/issues/7" "$(lbi 7 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'modules/x/hooks/tool.py prints twice')" \
+   "repos/acme/logbook/issues/7" "$(lbi 7 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'the production tool prints twice')" \
    "repos/acme/logbook/issues/8" "$(lbi 8 'L:2,2,xs,clear' acme-bot bug beta yes yes 'see below
 Repo: alpha')" \
    "repos/acme/logbook/issues/10" "$(lbi 10 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'a typo' m)" \
@@ -1138,14 +1138,14 @@ acme/logbook#5 2 skipper - alpha
 acme/logbook#6 1 skipper - None
 acme/logbook#7 1 skipper - alpha
 acme/logbook#8 1 skipper - beta
-acme/logbook#10 2 skipper - alpha" "a logbook bug placed by its head's Repo line, its scope's yard elsewhere; rung 1 the machine account's or the owner's alone; Reversible unknown and Auto no keep it rung 2; a confidential target and a gated path are no lay"
+acme/logbook#10 2 skipper - alpha" "a logbook bug placed by its head's Repo line, its scope's yard elsewhere; rung 1 the machine account's or the owner's alone; Reversible unknown and Auto no keep it rung 2; a confidential target and a held class are no lay"
 check "$(verd key rung_why | grep -E '^acme/logbook#(3|4|5|10) ' | cut -d' ' -f2-)" "a clear xs bug at importance 2, not rung 1: Size is not xs or s
 a clear xs bug at importance 2, not rung 1: filed by neither the machine account nor the owner
 a clear xs bug at importance 2, not rung 1: Reversible is not yes
 a clear xs bug at importance 2, not rung 1: Auto is not yes" "…each rung 2 saying which part of rung 1 it misses: the head's Size (#10, written in key order), the filer, Reversible, Auto"
 check "$(verd key caps.place | grep '#6 ')" "acme/logbook#6 in a confidential scope" "a target in a confidential scope: no place, the scope unnamed"
 check "$(grep -c 'secret\|conf"' "$T/logs/ops-verdicts.jsonl")" "0" "…and neither its repo nor its scope in a verdict"
-check "$(verd key caps.held | grep '#7 ')" "acme/logbook#7 held: a gated path" "a gated path of the target named in the text: held, never takeable"
+check "$(verd key caps.held | grep '#7 ')" "acme/logbook#7 held: a live system" "a live system named in the text: held, never takeable (a gated path is none since 2026-12-05)"
 check "$(verd key caps.repos | grep '#8 ')" "acme/logbook#8 beta is not in repos" "the target is the head's Repo line, never a Repo line in the evidence below it"
 check "$(wc -l < "$T/gh.writes" | tr -d ' ')" "0" "a first pass writes nothing, armed or not"
 fx "repos/acme/secret/issues/4" "$(lbi 4 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'a typo')"
@@ -1182,19 +1182,19 @@ fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:take
 intake acme/logbook:9:bug:self:t9
 cls7 "$((t0 + 3 * D + 400))" classify > "$T/out" 2>&1
 check "$(verd key pass takeable labelled_before laid | tr '\n' ' ') $(wr | wc -l | tr -d ' ')" "acme/logbook#9 - - True False  0" "an issue labelled ops:takeable already: kept as labelled, never labelled twice"
-fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:takeable alpha yes yes 'modules/x/hooks/tool.py has a stray space')"
+fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:takeable alpha yes yes 'the production tool has a stray space')"
 python3 -c 'import json,sys; r={"seen": 1800000009, "event": "edited", "repo": "acme/logbook", "number": 9, "kind": "bug", "label": "bug", "state": "open", "author": "self", "body_sha": "t9b"}; open(sys.argv[1], "a").write(json.dumps(r) + "\n")' "$T/logs/intake.jsonl"
 cls7 "$((t0 + 3 * D + 500))" classify > "$T/out" 2>&1
-check "$(verd key would unlabel | tr '\n' ' ') $(wr | wc -l | tr -d ' ')" "acme/logbook#9 skipper -  0" "edited to name a gated path: no longer takeable, but a label the desk did not put stays (the owner's word)"
+check "$(verd key would unlabel | tr '\n' ' ') $(wr | wc -l | tr -d ' ')" "acme/logbook#9 skipper -  0" "edited to name a live system: no longer takeable, but a label the desk did not put stays (the owner's word)"
 python3 -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["cand"]["acme/logbook#9"]={"row": {"repo": "acme/logbook", "number": 9}, "slug": "acme/logbook", "target": "alpha", "state": "labelled", "by": "desk", "ts": 1}; json.dump(s, open(p, "w"))' "$T/logs/classify-state.json"
 edit9() { python3 -c 'import json,sys; r={"seen": 1800000019, "event": "edited", "repo": "acme/logbook", "number": 9, "kind": "bug", "label": "bug", "state": "open", "author": "self", "body_sha": sys.argv[2]}; open(sys.argv[1], "a").write(json.dumps(r) + "\n")' "$T/logs/intake.jsonl" "$1"; }
 fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:takeable alpha yes yes 'a stray space, twice')"
 edit9 t9c; cls7 "$((t0 + 3 * D + 520))" classify > "$T/out" 2>&1
 check "$(verd key labelled_before | tr '\n' ' ')$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cand"]["acme/logbook#9"].get("by"))' "$T/logs/classify-state.json")" "acme/logbook#9 True desk" "the desk's label, its bug edited and still takeable: kept as the desk's"
-fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:takeable alpha yes yes 'modules/x/hooks/tool.py has a stray space')"
+fx "repos/acme/logbook/issues/9" "$(lbi 9 'L:1,1,xs,clear' acme-bot bug,ops:takeable alpha yes yes 'the production tool has a stray space')"
 echo 'issues/9/labels' > "$T/gh.wfail"; edit9 t9d; cls7 "$((t0 + 3 * D + 550))" classify > "$T/out" 2>&1
 check "$(verd key would unlabel unlabelled | tr '\n' ' ')$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cand"]["acme/logbook#9"]["state"])' "$T/logs/classify-state.json")" "acme/logbook#9 skipper True - unlabel" \
-  "then edited to name a gated path, the DELETE failing: the label owed back, kept"
+  "then edited to name a live system, the DELETE failing: the label owed back, kept"
 rm -f "$T/gh.wfail"; cls7 "$((t0 + 3 * D + 560))" classify > "$T/out" 2>&1
 check "$(wr) $(python3 -c 'import json,sys; print("acme/logbook#9" in json.load(open(sys.argv[1]))["cand"])' "$T/logs/classify-state.json")" "DELETE repos/acme/logbook/issues/9/labels/ops%3Atakeable - False" "…the next pass takes it back with no edit, and forgets it"
 has "$(cat "$T/out")" "1 label(s) the desk owed taken back" "…saying so"

@@ -1530,7 +1530,10 @@ def run_portfolio(common, sextant_bin, candidates_data, cycle=None, now_dt=None,
                 )
                 continue
 
-            lands = "held" if _touches_autofinish_exclude(cand, exclude_prefixes) else "auto"
+            # no landing road holds an autofinish_exclude path since the owner's word of 2026-12-05: it lands with
+            # review-gate's top-tier review; a torn workflow.json or unread paths still hold (no-typed-finish's review)
+            gated = _touches_autofinish_exclude(cand, exclude_prefixes)
+            lands = "held" if exclude_prefixes == ("",) or not paths_readable(cand) else "auto"
             builds_count += 1
             builds_usd += forecast
             selected_build_repos.add(repo_key)
@@ -1548,7 +1551,8 @@ def run_portfolio(common, sextant_bin, candidates_data, cycle=None, now_dt=None,
             })
             emit(
                 "build",
-                "eligible unattended build" + (" (lands held: autofinish_exclude)" if lands == "held" else ""),
+                "eligible unattended build" + (" (lands held: config or paths unread)" if lands == "held"
+                                                else " (top-tier review: autofinish_exclude)" if gated else ""),
                 lands=lands,
                 forecast=forecast,
             )

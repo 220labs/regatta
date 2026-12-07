@@ -2156,7 +2156,7 @@ def repo_paths(key):
 
 def held_classes(text, paths):
     """The held classes the issue's text names ([word]); `paths` repo_paths()' answer. A class it cannot read
-    (no autofinish for money, no clone for the gated paths) is named as unread: a hold, never a pass."""
+    (no autofinish for money) is named as unread: a hold, never a pass. `paths` is kept for callers."""
     import re
     out = [name for name, pat in HELD_TEXT if re.search(pat, text, re.I)]
     af = autofinish()
@@ -2164,12 +2164,8 @@ def held_classes(text, paths):
         out.append("money unread (no autofinish)")
     elif af.MONEY_RE.search(text):
         out.append("money")
-    named = named_paths(text)
-    if paths is None:
-        if named:
-            out.append("gated paths unread (no clone here)")
-    elif any(p.startswith(tuple(paths[0])) for p in named if paths[0]):
-        out.append("a gated path")
+    # a gated path (`autofinish_exclude`, `in_place`) is no held class since the owner's word of 2026-12-05
+    # (autofinish's GATES comment): a fix to one lands unattended as any other does, its review at the top tier
     return out
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The portfolio predicts `lands: auto` for a build touching `autofinish_exclude` (it lands with the top-tier review
+  since 2026-12-05); a torn workflow.json or unread paths still predict `held`.
 - The sounding skill's preflight check requires refused runs to relay the printed ways forward
   and restart from the brief in a new session when that is the selected way (preflight-fix carry).
 - `sparks` restores intake stdin and both log streams even when its caller closed standard

@@ -360,8 +360,8 @@ check(by_p["f-40"]["route"], "park", "breached 4-week error budget parks non-urg
 has(by_p["f-40"]["reason"], "the next step waits for a run to end", "  error-budget refusal keeps waiting words")
 check(by_p["f-41"]["route"], "build", "security fix passes even when scope's error budget is breached")
 check(by_p["f-42"]["route"], "propose", "Ring-0 path routes to held owner proposal, never unattended build")
-check((by_p["f-43"]["route"], by_p["f-43"]["lands"]), ("build", "held"),
-      "autofinish_exclude path outside Ring 0 builds unattended and lands held")
+check((by_p["f-43"]["route"], by_p["f-43"]["lands"]), ("build", "auto"),
+      "autofinish_exclude path outside Ring 0 builds unattended and lands with the top-tier review (2026-12-05)")
 # Note: modules/helm/bin/board.js vs modules/helm/bin/engine.js are sibling files (disjoint!), let's check both and test directory prefix overlap too!
 check(by_p["f-45"]["route"], "build", "disjoint paths in same monorepo both build")
 check(by_p["f-46"]["route"], "park", "1 open auto-PR per repo parks second PR")
