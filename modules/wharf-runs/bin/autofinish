@@ -62,8 +62,8 @@ rules; E3, the triggers; E6's half, the /autofinish override.
         the brief (autofinish-exclude S7, D2-C): the marker waits in the repo's
         <common git dir>/claude/autofinish-briefs/ until a worktree carries that branch, which is then
         judged by rule C and started `--by brief`; `now` is refused for one. The yes predates the
-        diff, so the landing re-judges it (brief_held: autofinish-run's landing(), bin/pr): class 2,
-        the base's `autofinish_leaks`, and the list itself hold it at a ready PR; class 1 and 3 land.
+        diff, so the landing re-judges it (brief_held: autofinish-run's landing(), bin/pr) for what does
+        not read; no path holds it since the owner's word of 2026-12-05.
   autofinish landing [<worktree>] [--json]
         gate-asks S1: reads whether <worktree>'s claude/* branch may land from config and state on
         this Mac — landing()'s mode-and-slice core, this Mac's `armed` and `landings` switches
@@ -171,11 +171,10 @@ D3-C), checked in this order, first veto wins:
             shape, size and host, no launch door, never a binary, an `open item` tip, a deploy
             with no `taken` doc (rule L's, which launches it at once; a deploy with one starts M at
             once, as L), a busy session, a reply that asks, the idle clock or the
-            GitHub gates. Gates are not skipped: autofinish-run's landing() reads the
+            GitHub gates. autofinish-run's landing() reads the
             mode again and holds at a ready PR what held_slice names — under dnd money in the
-            prose added, `autofinish_exclude` and `in_place`, a path the public
-            twin's allowlist publishes, a deleted data file, a yolo-taken answer; under both the
-            launcher's own GATES. A branch whose mode is `ask` is judged by the rules here and
+            prose added, a path the public twin's allowlist publishes, a deleted data file, a
+            yolo-taken answer; under yolo nothing. A branch whose mode is `ask` is judged by the rules here and
             every start of it holds (`--hold`). No mode (no sent task; a session the owner types in):
             the rules here, unchanged.
   tip       the tip's message carries no "open item".
@@ -186,7 +185,7 @@ D3-C), checked in this order, first veto wins:
             `on merge`, `after …`, `once …`): the live system runs this branch, so it launches at
             once, the drift being the risk (the owner, 2026-10-13: "If the code is deployed already, it
             should be launched ASAP - no wait"). Any shape and size, any host, and a `/autofinish`
-            marker does not bring the idle wait back; still never a binary, a gate (below), an `off`
+            marker does not bring the idle wait back; still never a binary, an `off`
             repo, a busy session, an ask, a reply that asks, or anything the GitHub check refuses.
             Its idle is none: the Stop hook of a turn whose own commit says `Deployed:` pushes at
             once and hands the branch to the launcher (checkpoint.py, autofinish_at_stop), else the
@@ -216,19 +215,10 @@ D3-C), checked in this order, first veto wins:
             beside code launches by no rule here but M (a `stood` one, under dnd or yolo). Elsewhere its stand is the lander's alone, after a G4 landing stop,
             where the tick roads lander stops and the relaunch gate is on (autofinish-run's `lander stand`);
             keel's stand sweep skips such a doc outside dnd and yolo. Until then the answer is the owner's.
-  gates     A, B, D, E and L never start a branch touching a gate: in the launcher's repo only, the launcher's
-            own files (`hooks/`, `bin/autofinish*`, `skills/finish/`, `skills/autofinish/`,
-            `bin/review-gate`, `bin/pr`, `bin/keel`, `bin/account`, `repos.json`,
-            `.claude/workflow.json`, `bootstrap.sh`, the git-hook template; GATES), and in every
-            repo its `in_place` paths and the prefixes in the base's `autofinish_exclude`
-            (workflow.json or the repos.json overlay; either not a list → the repo reads off) →
-            `skip: touches a gate (<path>) — launches by /finish or /autofinish only`. The owner's D1-A
-            (2026-10-13) lifted the rest — `.github/`, `.claude/` elsewhere, AGENTS.md /
-            CLAUDE.md, repo-level git hooks, the check line's scripts — for CI and /finish's own
-            gates to hold; so the runner no longer pre-approves the check command. Prefixes, on
-            the --no-renames diff, so a gate moved away counts. C (the owner's override) launches a gate.
-            Checked before B's and E's host and door. Gates are judged on the tip before the
-            start; a run's own later edits are not re-judged (open: docs/autofinish-widen-2026-10-06.md).
+  gates     none since the owner's word of 2026-12-05 ("I can type finish when I want to, but I should never
+            have to"): no rule skips a branch for touching the launcher's own files (GATES), a repo's
+            `in_place` or its `autofinish_exclude`. Those lists now raise review-gate's review to the top
+            tier at any size; /finish runs the check and that review on every road, typed or not.
   account   a login may run it — `bin/account pick --for finish --repo <repo> --overdraw`, dispatch's own pick:
             the work login first in the walk unless the repo is routed off it (work-account E5),
             each row's ceilings (a finish's higher one included) applied by the pick. No row may run
@@ -321,17 +311,16 @@ LOG_DIR = Path(os.environ.get("AUTOFINISH_LOG_DIR") or Path.home() / "Library/Lo
 IDLE_MIN = 40          # D2: "the owner is done" (40 min, decoupled from the lock)
 SMALL_LINES = 100      # rule B: under this many inserted lines
 E_LAUNCHES = 5         # the launch door: E (and B where no B ran at the first arm) after this many sweep launches since the first arm (widen doc D1-A, D2-C, item 2)
-# The launcher's own gates (path prefixes), in the launcher's repo only: B, D and E never start a branch that
-# touches one. The owner's D1-A (docs/autofinish-everything-2026-10-11.md, 2026-10-13) lifted every
-# other gate — .github/, .claude/, AGENTS.md / CLAUDE.md, the repo-level git hooks, the check
-# line's scripts — in every repo: "secure it through tests on CI, not by slowing down
-# development"; /finish still runs every gate, and the base's workflow.json, never the branch's,
-# is what this reads (R8). What stays is what the widen doc's item 3 named first: hooks/, which
-# every session runs, and the launcher, which must not widen itself unwatched (bin/autofinish*,
-# skills/finish/, skills/autofinish/, bin/review-gate, bin/pr, the config it reads — repos.json and
-# the overlay's own .claude/workflow.json, whose records or merge key would widen it — bootstrap.sh,
-# which decides which hooks every account runs, bin/keel and bin/account, which decide rule D and
-# the account pick, and the git-hook template; code review, 2026-10-13). A repo adds its own with `autofinish_exclude`.
+# The launcher's own gates (path prefixes), in the launcher's repo only, and a repo's `autofinish_exclude` and
+# `in_place`: no landing road holds on them any more (the owner, 2026-12-05: "me typing finish does not make those
+# changes any safer. You need to remove this rule. I can type finish when I want to, but I should never have to",
+# and "dispatched changes should always take care of themselves, for any normal circumstance"). Before that, every
+# unattended road held a branch touching one for a typed /finish (the widen doc's item 3, 2026-10-13), though the
+# typed /finish ran the same check and review as the unattended one. What guards them now is what guarded them then:
+# the check line, and review-gate, which reads these same lists (`autofinish_exclude`, `review_xhigh`, `in_place`,
+# and LAUNCHER_GATES in the launcher's repo: its gated_path) to run a gated path's review at the top tier at any size,
+# bar a week the budget lowers. GATES stays for the board's keys and the readers that name it; it holds nothing.
+# One path still holds on every unattended road: bootstrap.sh's regatta/board-keys lines (board_keys_change).
 # The list lives in the core's path_classes (LAUNCHER_GATES) since S6's landing review, so review-gate's lane
 # keeps the same paths on the full review; an older core without it keeps this copy.
 try:
@@ -482,8 +471,9 @@ def repo_config(repo, main, at=None):
     if raw_ex is not None and not isinstance(raw_ex, list):  # a safety list must not fail open
         return "off", records, f"autofinish_exclude is not a list ({type(raw_ex).__name__})", []
     exclude = []
-    # in-place paths never launch from a branch (knowledge-commit refuses them): gated in every repo,
-    # so a repo need not copy its `in_place` into `autofinish_exclude` (review, 2026-10-13)
+    # in-place paths are read beside `autofinish_exclude` in every repo, so a repo need not copy its `in_place`
+    # there (review, 2026-10-13); since the owner's word of 2026-12-05 neither list holds a landing (GATES' comment),
+    # though knowledge-commit still refuses an in-place path from a vault branch, which /finish takes off first
     raw_ip = cfg.get("in_place")
     if raw_ip is not None and not isinstance(raw_ip, list):  # a safety list must not fail open
         return "off", records, f"in_place is not a list ({type(raw_ip).__name__})", []
@@ -502,15 +492,9 @@ def touches_gate(repo, main, exclude, paths):
     """The first of `paths` under one of the repo's gates — GATES in the launcher's own repo, the
     repo's `autofinish_exclude` everywhere — as plain prefixes (`bin/autofinish` is
     bin/autofinish-run too), or None. The diff runs --no-renames, so a gate moved away shows
-    under its old path."""
+    under its old path. A reader only: no rule or landing holds on it (the owner, 2026-12-05; GATES above)."""
     gates = (tuple(GATES) if Path(repo).name == LAUNCHER else ()) + tuple(exclude)
     return next((p for p in sorted(paths) if gates and p.startswith(gates)), None)
-
-
-def gate_skip(repo, main, exclude, paths):
-    """touches_gate's verdict line, or None — the one wording for rules A, B, D, E and L."""
-    gate = touches_gate(repo, main, exclude, paths)
-    return f"skip: touches a gate ({gate}) — launches by /finish or /autofinish only" if gate else None
 
 
 # ---- the landing ladder (skipper-modes S3b) -----------------------------------------------
@@ -518,7 +502,7 @@ def gate_skip(repo, main, exclude, paths):
 # mode (helmlib, plan.json the authority) decides how far its branch lands by itself: `ask` never (every
 # launch holds at a ready PR: autofinish-run adds --hold), `default` by the rules above, `dnd` every
 # branch of the ship bar the held slice (held_slice), `yolo` whatever passes the check and the review
-# gate bar the launcher's gates and the repo's `autofinish_exclude` and `in_place` (the landing review). Rule M is the sweep's start for a dnd or yolo branch: any shape, any host, `taken` docs
+# gate bar the passkey pin (no gated path holds since 2026-12-05). Rule M is the sweep's start for a dnd or yolo branch: any shape, any host, `taken` docs
 # included, a deploy only with one (without, rule L launches it at once); never a binary, an open item, a busy session or the GitHub gates. Whether
 # that start merges or holds is autofinish-run's, which reads the mode again itself (never the sweep's
 # word, nor a caller's --by): a mode only the owner raises (helmlib.raise_refusal) is the yes to merge.
@@ -581,10 +565,86 @@ def effective_mode(by, mode, standing_yes=False, recorded=False, unreadable=Fals
     return mode
 
 
-def published(repo, main):
-    """The paths origin/<main>'s .helloworld/allowlist.txt sends to the public twin (one per line)."""
-    text = git(repo, "show", f"{base_ref(repo, main)}:.helloworld/allowlist.txt") or ""
+ALLOWLIST = ".helloworld/allowlist.txt"
+
+
+def _list_paths(text):
     return {l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")}
+
+
+def _allowlist_at(where, rev):
+    """REV's allowlist paths: an empty set where REV has no list, None where it did not read (a hold to the caller)."""
+    if git(where, "ls-tree", "--name-only", rev, "--", ALLOWLIST) == "":
+        return set()
+    text = git(where, "show", f"{rev}:{ALLOWLIST}")
+    return None if text is None else _list_paths(text)
+
+
+def published(repo, main, wt=None, tip=None):
+    """The paths .helloworld/allowlist.txt sends to the public twin (one per line): origin/<main>'s list, and with
+    WT and TIP the branch's own list too, so a path the branch adds to it reads as published and a line's removal
+    does not (the owner's D1-B, no-typed-finish's landing, 2026-12-06: with the gated-path hold gone, a new file
+    plus its allowlist line would land under dnd and the nightly would publish it with no tap). Callers with two
+    arguments read the base alone, as before."""
+    lists = [git(repo, "show", f"{base_ref(repo, main)}:{ALLOWLIST}") or ""]
+    if wt and tip:
+        lists.append(git(wt, "show", f"{tip}:{ALLOWLIST}") or "")
+    return {p for text in lists for p in _list_paths(text)}
+
+
+def allowlist_added(wt, base, tip):
+    """(the paths the branch's own commits add to the allowlist, against its merge BASE, so a line main dropped since
+    the fork is not the branch's; None, why) — or (None, why) when either side's list did not read: a hold, never a
+    pass (the landing review's round 2)."""
+    old, new = _allowlist_at(wt, base), _allowlist_at(wt, tip)
+    if old is None or new is None:
+        return None, f"{ALLOWLIST} did not read"
+    return new - old, None
+
+
+BOARD_KEYS = "regatta/board-keys"
+
+
+def _bootstrap_text(wt, rev):
+    """bootstrap.sh's bytes at REV as text (a NUL or a stray byte read as boardsign's bash would), "" where REV has no
+    such file, or None when it did not read. `git show` of the blob: no diff attribute, textconv or colour reaches it."""
+    if git(wt, "ls-tree", "--name-only", rev, "--", "bootstrap.sh") == "":
+        return ""
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "show", f"{rev}:bootstrap.sh"], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode("utf-8", "replace").replace("\0", "") if r.returncode == 0 else None
+
+
+def board_keys_change(repo, wt, main):
+    """The one path every unattended road still holds (no-typed-finish's landing review, 2026-12-06): in the launcher's
+    repo, a branch whose bootstrap.sh changes what names BOARD_KEYS. boardsign trusts any passkey the overlay's
+    committed bootstrap.sh pins, so a run that lands its own key there could sign board landings, mode ask included;
+    such a change lands by a person's /finish only. It compares the two sides' files, never a diff's text, so a
+    `.gitattributes` line, a NUL byte or a colour setting cannot blind it (the landing review's round 1): the words
+    boardsign's `committed_words` reads, and every line naming the key. Returns the hold's words, or None. A side that
+    will not read is a hold."""
+    if Path(repo).name != LAUNCHER:
+        return None
+    tip = git(wt, "rev-parse", "HEAD")
+    base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
+    if not base:
+        return "the passkey pin could not be judged (no merge base)"
+    old, new = _bootstrap_text(wt, base), _bootstrap_text(wt, tip)
+    if old is None or new is None:
+        return "the passkey pin could not be judged (bootstrap.sh did not read)"
+    try:
+        bs = common.load_source("boardsign", str(Path(__file__).resolve().parent / "boardsign.py"))
+        words = bs.committed_words
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a reader that will not load is a hold
+        return f"the passkey pin could not be judged (boardsign did not load: {type(e).__name__})"
+
+    def named(text):
+        return [l.strip() for l in text.splitlines() if BOARD_KEYS in l]
+    if words(old) != words(new) or named(old) != named(new):
+        return f"the passkey pin (bootstrap.sh's {BOARD_KEYS}): lands by a person's /finish only"
+    return None
 
 
 # The issue loop's fix branches (docs/issue-loop-2026-11-21.md S6, R7). A bug the backlog's starter takes is built on
@@ -596,7 +656,7 @@ def published(repo, main):
 # `scopes set --ops-mode`, the key's one writer), whatever mode or label its launch carries, and in either mode a
 # ready PR holds it past FIX_MAX_INSERTED inserted lines (the size cap, the lander's hold), on a diff that does not
 # read in full, or on a symlink it adds, changes or deletes (a link's path says nothing of what it reaches). The cap
-# is a constant, not a live limit: a gate no run may loosen lands by a person's /finish (autofinish_exclude).
+# is a constant, not a live limit (a change to it lands as any other, its review at the top tier: autofinish_exclude).
 FIX_TOPIC = "bl-bug-"
 FIX_MAX_INSERTED = 100
 
@@ -664,10 +724,8 @@ def fix_link(wt, base, tip):
 
 def held_slice(repo, wt, main, mode, cfg=None, branch=None):
     """Why a dnd or yolo landing stops at a ready PR, or None when it may merge (the ladder, S3b).
-    Every mode: the launcher's own gates (GATES, in the overlay) and a path in the base's
-    `autofinish_exclude` or `in_place` — a branch never lands the gate it is judged by, nor what every
-    session's hooks run; yolo's "all the way" stops there (the landing review, 2026-10-22; bin/pr
-    refuses it end to end anyway). dnd adds the slice the owner kept for themself:
+    No mode holds a gated path (the launcher's GATES, `autofinish_exclude`, `in_place`) since the owner's
+    word of 2026-12-05 (GATES' comment): yolo lands all the way. dnd holds the slice the owner kept for themself:
     a path the public twin publishes, a data file the branch deletes, money in the prose
     it adds, and an answer taken under yolo (no holds applied).
     Any other mode holds everything: `ask` by its rule, `default` because a taken answer never lands
@@ -704,23 +762,27 @@ def held_slice(repo, wt, main, mode, cfg=None, branch=None):
         link = fix_link(wt, base, tip)
         if link is None or link:
             return f"a fix's symlink ({link})" if link else "a fix's file modes unread"
-    if Path(repo).name == LAUNCHER:
-        g = next((p for p in sorted(status) if p.startswith(GATES)), None)
-        if g:
-            return f"the launcher's own gate ({g})"
-    _, records, problem, exclude = cfg or repo_config(repo, main)
-    # a list that will not read fails closed; a repo with no workflow config at all has no gates to name
+    _, records, problem, _ = cfg or repo_config(repo, main)
+    # a config that will not read fails closed (dnd's data slice reads its records); a repo with none has nothing to name
     if problem and not problem.startswith(("no .claude/workflow.json", "unknown autofinish value")):
         return f"the repo's config ({problem})"
-    g = next((p for p in sorted(status) if exclude and p.startswith(tuple(exclude))), None)
-    if g:
-        return f"a gated path ({g}: autofinish_exclude or in_place)"
+    board = board_keys_change(repo, wt, main)
+    if board:
+        return board
     if mode == "yolo":
         return None
-    pub = published(repo, main)
+    pub = published(repo, main, wt, tip)
     g = next((p for p in sorted(status) if p in pub), None)
     if g:
         return f"a public publish ({g} goes to the public twin)"
+    # D1-B in full: a path the branch adds to the allowlist holds whether or not the file itself changes (the
+    # landing review's round 1: an existing private file listed alone would otherwise publish at the next nightly)
+    listed, unread = allowlist_added(wt, base, tip)   # never `added`: the diff's own lines, read below
+    if unread:
+        return f"a public publish unread ({unread})"
+    g = next(iter(sorted(listed)), None)
+    if g:
+        return f"a public publish ({g} added to {ALLOWLIST})"
     g = next((p for p in sorted(status) if status[p] == "D" and (p.endswith(DATA_SUFFIXES) or under(p, records))), None)
     if g:
         return f"a deletion of data ({g})"
@@ -760,11 +822,9 @@ def brief_yes(repo, branch):
 
 def brief_held(repo, wt, main, cfg=None):
     """Why a `--by brief` landing stops at a ready PR, or None when it may merge. The yes was given
-    before the diff existed (the trap on a yes older than the diff), so it lands class 1 and class 3
-    and never: the launcher's own gates, the repo's `in_place`, its `.claude/workflow.json` (the list
-    a yes to an unborn branch must not reshape), `.github/workflows/`, a binary, or a path under the
-    base's `autofinish_leaks` — class 2, a leak with no undo. A base with no readable `autofinish_leaks`
-    holds every listed path, as a sweep would, and a diff that will not read holds too: fails closed."""
+    before the diff existed, and since the owner's word of 2026-12-05 (GATES' comment) it lands what a typed
+    /finish lands, as a hand-over does: no path is held (the launcher's gates, `in_place`, the workflow lists,
+    `.github/` and `autofinish_leaks` included). Held only on what does not read: a diff, a binary, the config."""
     tip = git(wt, "rev-parse", "HEAD")
     base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
     if not base:
@@ -778,31 +838,10 @@ def brief_held(repo, wt, main, cfg=None):
         return "the branch's diff could not be read (or is empty)"
     if binary:
         return f"a binary ({binary[0]}): no landing carries one unread"
-    paths = sorted(status)
-    if Path(repo).name == LAUNCHER:
-        g = next((p for p in paths if p.startswith(GATES)), None)
-        if g:
-            return f"the launcher's own gate ({g})"
-    _, _, problem, exclude = cfg or repo_config(repo, main)
+    _, _, problem, _ = cfg or repo_config(repo, main)
     if problem:
         return f"the repo's config ({problem})"
-    try:
-        raw = json.loads(git(repo, "show", f"{base_ref(repo, main)}:.claude/workflow.json") or "{}")
-    except ValueError:
-        raw = {}
-    leaks = raw.get("autofinish_leaks") if isinstance(raw, dict) else None
-    inplace = raw.get("in_place") if isinstance(raw, dict) and isinstance(raw.get("in_place"), list) else []
-    if not isinstance(leaks, list):
-        held = tuple(exclude)
-        why = "no autofinish_leaks on the base: every listed path holds"
-    else:
-        # `.github/workflows/` beside the list: check.yml and automerge.yml run from the PR's own copy, so a
-        # branch could loosen the check or the hold brake it is judged by (finding 4); `.github/ci/` too, the
-        # shares' scripts and list those workflows run from the same copy (free CI's S2)
-        held = tuple(p for p in leaks + inplace + [".claude/workflow.json", ".github/workflows/", ".github/ci/"] if isinstance(p, str) and p)
-        why = "class 2, in_place, the list or the workflows: a yes at the brief never lands it"
-    g = next((p for p in paths if held and p.startswith(held)), None)
-    return f"a held path ({g}; {why})" if g else None
+    return board_keys_change(repo, wt, main)
 
 
 # The slice a `--by handed` landing holds (task-shape D1). The owner answered C on 2026-10-29: a handed
@@ -881,9 +920,8 @@ def handed_held(repo, wt, main, cfg=None, slice_=None, branch=None):
     a binary added or changed (the contract's "never a binary"; deleting one lands), a `.gitattributes` the
     branch changes (numstat reads the worktree's attributes, so `*.bin diff` would hide a binary; an
     uncommitted one or `info/attributes` still would: an accident guard, not a wall) bar a root one that only
-    adds the TODO.md / CHANGELOG.md union lines (union_lines_only), and the
-    launcher's own gates in the launcher's repo, which every unattended landing leaves to a person (the
-    git-workflow rule; held_slice holds them in every mode). Paths only, but for that one file's lines: no
+    adds the TODO.md / CHANGELOG.md union lines (union_lines_only). The launcher's own gates held here until the
+    owner's word of 2026-12-05 (GATES' comment). Paths only, but for that one file's lines: no
     other line of the diff is read, so a stray CR or byte never holds what a typed /finish lands (S2's review).
     A fix branch (fix_branch: BRANCH, else the worktree's own) is also judged by held_slice under its scope's
     ops_mode (the issue loop's S6, R7): `dnd` where the key is absent or does not read, and the size cap either way;
@@ -915,11 +953,9 @@ def handed_held(repo, wt, main, cfg=None, slice_=None, branch=None):
     binary = [p for p in paths if counts[p] == "-" and status[p] != "D"]
     if binary:
         return f"a binary ({binary[0]}): no landing carries one unread"
-    if Path(repo).name == LAUNCHER:
-        # case folded for the same disk: `Hooks/x.py` lands over hooks/ in a main checkout on APFS (round 4)
-        g = next((p for p in paths if p.casefold().startswith(tuple(x.casefold() for x in GATES))), None)
-        if g:
-            return f"the launcher's own gate ({g})"
+    board = board_keys_change(repo, wt, main)
+    if board:
+        return board
     cfg = cfg or repo_config(repo, main)
     _, _, problem, exclude = cfg
     # a repo with no list of its own (none, or one that opted out) has nothing to hold, as a typed /finish there
@@ -2195,9 +2231,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             elif v not in ("stood", "answered"):
                 when = f" {s['deadline']}" if s.get("deadline") else ""
                 return f"skip: asks ({doc}: memo {v}{when})"
-        skip = gate_skip(repo, main, exclude, status)  # a records prefix can hold a gate
-        if skip:
-            return skip
         _due[str(wt)] = due
         rule = "D"
     else:
@@ -2208,7 +2241,7 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             rule = "C"
         elif lmode in LAND_MODES and (taken or not live):
             # rule M (S3b): the mode is the owner's word for this ship — any shape, size and host, no launch
-            # door; gates are held at a ready PR by the runner (held_slice), never skipped here. A deployed
+            # door; its held slice is judged at a ready PR by the runner (held_slice), never skipped here. A deployed
             # one only when it holds taken docs: rule L's start would be `--by sweep`, its taken docs read
             # as open by /finish and its held slice never applied (landing review 18); it keeps L's at-once
             # clock, as rule L's. A deployed one without taken docs is rule
@@ -2233,9 +2266,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             # code and the live state"). Until then a deploy was a skip that waited on /finish.
             if binary:
                 return f"skip: binary ({binary[0]})"
-            skip = gate_skip(repo, main, exclude, status)
-            if skip:
-                return skip
             rule = "L"
         else:
             if binary:
@@ -2243,9 +2273,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             outside = next((p for p in sorted(status) if p not in ua and not under(p, records)), None)
             untext = next((p for p in sorted(status) if p not in ua and not p.endswith(TEXT_SUFFIXES)), None)
             if not outside and not untext:
-                skip = gate_skip(repo, main, exclude, status)  # in_place and excluded paths too
-                if skip:
-                    return skip
                 rule = "A"
             elif mode not in ("small", "all"):
                 return f"skip: not records ({outside})" if outside else f"skip: not text ({untext})"
@@ -2253,10 +2280,6 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
                 return f"skip: too big for B ({inserted} inserted lines, needs < {SMALL_LINES})"
             else:
                 rule = "B" if inserted < SMALL_LINES else "E"  # under "all", B first where it fits
-                # first: it holds on any host and any count, so it is the reason worth naming
-                skip = gate_skip(repo, main, exclude, status)
-                if skip:
-                    return skip
                 if host() != LAPTOP:
                     return f"skip: {rule} is laptop only (host {host()})"
                 # the door: E always; B too unless B already ran there at the first arm. Records
@@ -2277,6 +2300,10 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             if kind == "none":
                 return f"skip: no account ({detail})"
 
+        if rule != "C":  # the owner's /autofinish override is a person's yes
+            board = board_keys_change(repo, wt, main)
+            if board:
+                return f"skip: {board}"
         # the last reply, then the idle clock
         sid = owner or queue_session(state) or (trailer.group(1) if trailer else None) \
             or next((e["sessionId"] for e in on), None)
@@ -2932,8 +2959,8 @@ def set_brief(branch, mode, here):
     tmp.write_text(json.dumps({"by": common.OVERRIDE_BY, "ts": int(now()), "branch": branch, "brief": True}) + "\n")
     os.replace(tmp, path)
     print(f"the yes at the brief set: {branch} in {name} — rule C once a worktree carries it, after 40 min "
-          f"idle or at once on the declared line; it lands class 1 and 3, and holds class 2, in_place and "
-          f"the list at a ready PR")
+          f"idle or at once on the declared line; it lands what a typed /finish lands, gated paths with the "
+          f"top-tier review, and holds only a diff, binary or config that does not read, or the passkey pin")
     print(switch_line())
     return 0
 
@@ -2957,6 +2984,8 @@ def _held_key(held, mode):
     h = str(held or "")
     if "launcher's own gate" in h:
         return "autofinish:GATES"
+    if "the passkey pin" in h:
+        return f"bootstrap.sh:{BOARD_KEYS}"
     if "a gated path" in h:
         return ".claude/workflow.json:autofinish_exclude"
     if "a public publish" in h:
@@ -3513,7 +3542,7 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
         mbase = git(wt, "merge-base", omain, tip) if tip else None
         raw_live = (deployed_on(wt, mbase, tip)[0] or "") if mbase else ""
 
-        def _live_info(check_exclude=False):
+        def _live_info():
             if not raw_live:
                 return "", False
             st_map, _, _, add_map, unp = diff_facts(wt, mbase, tip)
@@ -3523,13 +3552,12 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
             c_res, c_torn = _resolve_cfg(cfg_in)
             prob = c_res[2] if c_res else None
             bad_cfg = bool(prob and not prob.startswith(("no .claude/workflow.json", "unknown autofinish value")))
-            gated = c_torn or bad_cfg or bool(
-                touches_gate(repo, main, (c_res[3] if c_res else ()) if check_exclude else (), st_map))
+            gated = c_torn or bad_cfg
             clean = "" if (sk or tk or unp or gated) else raw_live
             return clean, not (unp or gated)
 
         if mode in LAND_MODES:
-            live, _ = _live_info(check_exclude=True)
+            live, _ = _live_info()
             if not armed():
                 return row("waits", [mkey, "autofinish:armed"],
                            why="autofinish is disarmed on this Mac (bin/autofinish arm)",
@@ -3549,6 +3577,13 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
                     held = handed_held(repo, wt, main, branch=branch)
                     if held:
                         return row("held", [mkey, "git:Deployed", _held_key(held, None)], why=held, deployed=live)
+                pin = board_keys_change(repo, wt, main)   # verdict() skips it on every rule but C
+                if pin:
+                    return row("held", [mkey, "git:Deployed", _held_key(pin, None)], why=pin, deployed=live)
+                # rule L's start judges the mode's slice (autofinish-run's landing(), the landing review's round 2)
+                held = held_slice(repo, wt, main, mode) if mode in LAND_MODES else None
+                if held:
+                    return row("held", [mkey, "git:Deployed", _held_key(held, mode)], why=held, deployed=live)
                 return row("lands", [mkey, "git:Deployed"], road="L", deployed=live)
             cfg_in, cfg_torn = _resolve_cfg(cfg_in)
             if cfg_torn:
@@ -3599,7 +3634,9 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
                                why="the registry is unreadable (repos.json)", deployed=live, wait_kind="registry")
                 held = brief_held(repo, wt, main, cfg_in)
                 if held:
-                    return row("held", [ov_key, ".claude/workflow.json:autofinish_leaks"], why=held, deployed=live)
+                    key = _held_key(held, None)
+                    return row("held", [ov_key, "autofinish:brief_held" if key == "autofinish:handed_held" else key],
+                               why=held, deployed=live)
                 return row("lands", [ov_key], road="brief", deployed=live)
             return row("lands", [ov_key], road="override", deployed=live)
 
@@ -3677,10 +3714,6 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
                     continue
                 return row("nobody", ["autofinish:landings", ".claude/workflow.json:records", mkey],
                            why=f"mode default with {sw_off} ({doc}: memo {v})")
-            gate = touches_gate(repo, main, exclude, status)
-            if gate:
-                return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish_exclude", mkey],
-                           why=f"touches a gate ({gate}) and {sw_is_off}")
             via_rule_d = True
             sweep_rule, sweep_keys = "D", [".claude/workflow.json:records", mkey]
         else:
@@ -3693,19 +3726,11 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
                 return row("nobody", ["autofinish:landings", mkey],
                            why=f"deployed before rule L and {sw_is_off}")
             if live:
-                gate = touches_gate(repo, main, exclude, status)
-                if gate:
-                    return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish_exclude", mkey],
-                               why=f"touches a gate ({gate}) and {sw_is_off}")
                 sweep_rule, sweep_keys = "L", [".claude/workflow.json:autofinish", "git:Deployed", mkey]
             else:
                 outside = next((p for p in sorted(status) if p not in ua and not under(p, records)), None)
                 untext = next((p for p in sorted(status) if p not in ua and not p.endswith(TEXT_SUFFIXES)), None)
                 if not outside and not untext:
-                    gate = touches_gate(repo, main, exclude, status)
-                    if gate:
-                        return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish_exclude", mkey],
-                                   why=f"touches a gate ({gate}) and {sw_is_off}")
                     sweep_rule, sweep_keys = "A", [".claude/workflow.json:records", mkey]
                 elif af_mode not in ("small", "all"):
                     return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish", mkey],
@@ -3715,10 +3740,6 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
                                why=f"mode default with {sw_off}, and diff is too big for B ({inserted} inserted lines)")
                 else:
                     cand = "B" if inserted < SMALL_LINES else "E"
-                    gate = touches_gate(repo, main, exclude, status)
-                    if gate:
-                        return row("nobody", ["autofinish:landings", ".claude/workflow.json:autofinish_exclude", mkey],
-                                   why=f"touches a gate ({gate}) and {sw_is_off}")
                     if host() != LAPTOP:
                         return row("nobody", ["autofinish:landings", "regatta/laptop", ".claude/workflow.json:autofinish", mkey],
                                    why=f"mode default with {sw_off} on {host()} (rule {cand} is laptop-only)")
@@ -3730,6 +3751,10 @@ def land_verdict(repo, wt, branch, main, *, session=None, state_file=None, exclu
             held = handed_held(repo, wt, main, branch=branch)
             if held:
                 return row("held", sweep_keys + [_held_key(held, None)], why=held)
+        # verdict() skips a passkey-pin change on every sweep rule, so the board says so rather than "lands"
+        pin = board_keys_change(repo, wt, main)
+        if pin:
+            return row("nobody", sweep_keys + [_held_key(pin, None)], why=pin)
         if not armed():
             return row("waits", ["autofinish:armed"] + sweep_keys,
                        why="autofinish is disarmed on this Mac (bin/autofinish arm)", wait_kind="disarmed")

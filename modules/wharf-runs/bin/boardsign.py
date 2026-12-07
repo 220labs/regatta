@@ -20,7 +20,8 @@ Where the key is pinned: the core's `regatta/board-keys`, one `<credential id>.<
 browser (no space: the overlay's values split on spaces), read as the overlay commits it — its `bootstrap.sh`'s
 config table (`config_table`, or `config_values` in the older shape) on the overlay's `main`, through git — and refused when the config dir's copy differs, so a plain
 file write (a fixture leaked into a live config dir) pins nothing. A key swapped in the overlay is a commit to its
-bootstrap.sh, which the launcher's own gates keep from landing unattended. The overlay is the one the config dir's
+bootstrap.sh, whose `regatta/board-keys` lines bin/autofinish's `board_keys_change` holds on every unattended road
+(no road holds the rest of the launcher's gates since the owner's word of 2026-12-05). The overlay is the one the config dir's
 `regatta/overlay` marker names: a process that rewrites the marker to a repo of its own making, or the overlay clone's
 refs, has set out to defeat the gates (the design's second bar), as one holding the token has. Nothing here holds against a process that
 sets out to defeat the gates (it holds the login's GitHub token); it holds against a run that reaches for a road it

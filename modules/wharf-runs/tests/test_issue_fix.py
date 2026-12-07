@@ -140,10 +140,10 @@ try:
 
     reg(work={"repos": [R], "ops_mode": "yolo"})
     gated = wt("bl-bug-2-gated", add_line("modules/gated/g.py"))
-    starts(af.handed_held(R, str(gated), MAIN), "a gated path (modules/gated/g.py", "yolo still holds an autofinish_exclude path")
+    check(af.handed_held(R, str(gated), MAIN), None, "an autofinish_exclude path lands under yolo (the owner, 2026-12-05)")
     inplace_cfg = ("all", [], None, ["modules/gated/", "memory/"])
     mem = wt("bl-bug-3-mem", lambda w: write(w, "memory/m.md", "x\n"))
-    starts(af.handed_held(R, str(mem), MAIN, cfg=inplace_cfg), "a gated path (memory/m.md", "  and an in_place path")
+    check(af.handed_held(R, str(mem), MAIN, cfg=inplace_cfg), None, "  and an in_place path")
 
     big = wt("bl-bug-4-big", add_line("src/x.py", "y\n" * af.FIX_MAX_INSERTED))
     check(af.handed_held(R, str(big), MAIN), None, "the size cap: %d inserted lines land under yolo" % af.FIX_MAX_INSERTED)
@@ -162,10 +162,9 @@ try:
           "  a plain branch's link lands, as a typed /finish does")
 
     out_of_gate = wt("bl-bug-7-mv-out", lambda w: git(w, "mv", "modules/gated/g.py", "src/g.py"))
-    starts(af.handed_held(R, str(out_of_gate), MAIN), "a gated path (modules/gated/g.py",
-           "a rename out of a gated path reads its old side (no rename detection)")
+    check(af.handed_held(R, str(out_of_gate), MAIN), None, "a rename out of a gated path lands")
     into_gate = wt("bl-bug-8-mv-in", lambda w: git(w, "mv", "src/x.py", "modules/gated/x.py"))
-    starts(af.handed_held(R, str(into_gate), MAIN), "a gated path (modules/gated/x.py", "  and a rename into one its new side")
+    check(af.handed_held(R, str(into_gate), MAIN), None, "  and a rename into one")
 
     reg(work={"repos": [R], "ops_mode": "dnd"})
     data = wt("bl-bug-10-data", lambda w: (w / "data/d.json").unlink())
@@ -243,11 +242,11 @@ try:
     check("the repo's config (.claude/workflow.json does not parse" in str(rejudge(money, "sweep")), True,
           "a fix's config that does not read: refused at pr, held by handed_held's own config read")
     af_torn.repo_config = lambda *a, **k: ("off", [], "no .claude/workflow.json on origin/main, none in repos.json", [])
-    check("its gates could not be read" in str(rejudge(money, "chain")), False,
+    check("its config could not be read" in str(rejudge(money, "chain")), False,
           "  a repo with no list of its own: waived at pr as handed_held waives it at the start (round 2's review)")
     gated = wt("bl-bug-14-gated", add_line("modules/gated/g.py"))
     for by in ("sweep", "tidy"):
-        check("its gates could not be read (no .claude/workflow.json" in str(rejudge(gated, by)), True,
+        check("its config could not be read (no .claude/workflow.json" in str(rejudge(gated, by)), True,
               "  a %s start's fix whose config read failed: refused at pr, as main's sweep road refused (the landing's review)" % by)
     prm.common.load_source = real_load
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)

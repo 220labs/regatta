@@ -807,12 +807,11 @@ check "$(line "$T/out-e5" e-big)" "start (E)" "the fifth, in another workflow re
 check "$(line "$T/out-e5" e-small)" "start (B)" "  and B behind the same door"
 check "$(line "$T/out-e5" e-bin)" "skip: binary (bin/blob.dat)" "  a binary still vetoes"
 check "$(line "$T/out-e5" e-noowner)" "start (E)" "  a worktree with no owner.json: the session from the tip's trailer"
-GL="— launches by /finish or /autofinish only"
-check "$(line "$T/out-e5" e-hooks)" "skip: touches a gate (hooks/big.py) $GL" "E never launches hooks/ (item 3: rule C only)"
-check "$(line "$T/out-e5" e-self)" "skip: touches a gate (bin/autofinish-run) $GL" "  nor the launcher's own gates"
-check "$(line "$T/out-e5" e-wf)" "skip: touches a gate (.claude/workflow.json) $GL" "  nor the launcher's own workflow.json (records or merge would widen it)"
-check "$(line "$T/out-e5" e-boot)" "skip: touches a gate (bootstrap.sh) $GL" "  nor bootstrap.sh, which wires every account's hooks"
-check "$(line "$T/out-e5" e-hooks-small)" "skip: touches a gate (hooks/tool.py) $GL" "  nor B, under 100 lines (the gates never launch unwatched)"
+check "$(line "$T/out-e5" e-hooks)" "start (E)" "E launches the launcher's hooks/ (the owner, 2026-12-05: no gated-path hold)"
+check "$(line "$T/out-e5" e-self)" "start (E)" "  and the launcher's own files"
+check "$(line "$T/out-e5" e-wf)" "start (B)" "  and the launcher's own workflow.json"
+check "$(line "$T/out-e5" e-boot)" "start (B)" "  and bootstrap.sh"
+check "$(line "$T/out-e5" e-hooks-small)" "start (B)" "  and B, under 100 lines"
 echo "D1-A (2026-10-13): outside the launcher only a repo's autofinish_exclude and in_place gate; C launches a gate"
 mkdir -p "$T/overlay/launcher-repo"; rm -rf "$T/cfg-launch"; cp -R "$REGATTA_CONFIG" "$T/cfg-launch"; echo "$T/overlay/launcher-repo" > "$T/cfg-launch/regatta/overlay"
 for k in guarded orca-deny log-dir projects; do [ -e "$T/cfg-launch/regatta/$k" ] || echo "$T/$k" > "$T/cfg-launch/regatta/$k"; done
@@ -822,7 +821,7 @@ from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
 print(m.LAUNCHER, bool(m.touches_gate("/x/launcher-repo", "main", [], ["hooks/a.py"])), bool(m.touches_gate("/x/shop", "main", [], ["hooks/a.py"])))
 EOF
-)" "launcher-repo True False" "the launcher is the repo named for the overlay checkout by default: hooks/ gated there, not elsewhere"
+)" "launcher-repo True False" "the launcher is the repo named for the overlay checkout by default: touches_gate reads hooks/ there, not elsewhere (a reader only)"
 # rename S4 (M10): AUTOFINISH_LANDER is the old name of AUTOFINISH_LAUNCHER, read until S8; the new one wins
 lname() { env -u AUTOFINISH_LAUNCHER -u AUTOFINISH_LANDER "$@" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("autofinish", sys.argv[1]).load_module().LAUNCHER)' "$B/autofinish" 2>&1; }
 check "$(lname)" "None" "  no overlay installed: no repo is the launcher's"
@@ -837,16 +836,16 @@ check "$(line "$T/out-g" g-test)" "start (E)" "  nor its scripts/test.py"
 check "$(line "$T/out-g" g-nested)" "start (B)" "  nor a CLAUDE.md in a folder"
 check "$(line "$T/out-g" g-githook)" "start (B)" "  nor the repo-level git hooks"
 check "$(line "$T/out-g" g-hooks)" "start (B)" "  and hooks/ outside the launcher's repo is plain code"
-check "$(line "$T/out-g" g-excl)" "skip: touches a gate (deploy/run.py) $GL" "autofinish_exclude adds a folder"
-check "$(line "$T/out-g" g-excl2)" "skip: touches a gate (scripts/release.sh) $GL" "  and a ./-spelled file; an empty or non-string entry gates nothing"
+check "$(line "$T/out-g" g-excl)" "start (B)" "an autofinish_exclude folder starts as any code (the owner, 2026-12-05: no gated-path hold)"
+check "$(line "$T/out-g" g-excl2)" "start (B)" "  and a ./-spelled file"
 check "$(line "$T/out-g" g-app)" "start (B)" "a file only the check line's prose names is plain code"
 ae badexcl > "$T/out-bx"
 check "$(line "$T/out-bx" bx-code)" "skip: off (autofinish_exclude is not a list (str))" "a non-list autofinish_exclude turns the repo off, never open"
 ae inplace > "$T/out-ip"
-check "$(line "$T/out-ip" ip-log)" "skip: touches a gate (memory/note.md) $GL" "an in_place path is a gate with no autofinish_exclude entry (review, 2026-10-13)"
+check "$(line "$T/out-ip" ip-log)" "start (B)" "an in_place path starts too (the owner, 2026-12-05: no gated-path hold)"
 check "$(line "$T/out-ip" ip-code)" "start (B)" "  and code beside it is not"
 ae inplacerec > "$T/out-ipr"
-check "$(line "$T/out-ipr" ipr-log)" "skip: touches a gate (log.md) $GL" "  rule A too: an in-place path listed as a record never launches from a branch"
+check "$(line "$T/out-ipr" ipr-log)" "start (A)" "  rule A too: an in-place path listed as a record launches as A"
 check "$(line "$T/out-ipr" ipr-docs)" "start (A)" "  while the other records launch as A"
 ae badinplace > "$T/out-bi"
 check "$(line "$T/out-bi" bi-code)" "skip: off (in_place is not a list (str))" "a non-list in_place turns the repo off, never open"
@@ -854,7 +853,7 @@ ae khome > "$T/out-kh"
 check "$(line "$T/out-kh" kh-docs)" "start (A)" "a knowledge home (in_place all git-ignored): a doc launches as A, a plain PR repo"
 check "$(line "$T/out-kh" kh-todo)" "start (A)" "  TODO.md too"
 check "$(line "$T/out-kh" kh-code)" "start (B)" "  and code by autofinish: all"
-check "$(line "$T/out-kh" kh-wf)" "skip: touches a gate (.claude/workflow.json) $GL" "  while its workflow.json stays held"
+check "$(line "$T/out-kh" kh-wf)" "start (B)" "  and its workflow.json"
 check "$(line "$T/out-g" g-agents)" "start (A)" "rule A unchanged: a record launches as one"
 check "$(line "$T/out-g" g-docs)" "start (A)" "  records stay A"
 check "$(line "$T/out-g" g-d)" "start (D)" "rule D with the contract in its records: no gate any more"
@@ -863,7 +862,7 @@ echo '{"by": "sam", "ts": 1}' > "$(gd $G g-excl)/claude/autofinish"
 check "$(line "$(ae gaterepo > "$T/out-gc"; echo "$T/out-gc")" g-excl)" "start (C)" "rule C (Sam's /autofinish) launches a gate"
 rm "$(gd $G g-excl)/claude/autofinish"
 AUTOFINISH_HOST=buildbox ae gaterepo > "$T/out-gi"
-check "$(line "$T/out-gi" g-excl)" "skip: touches a gate (deploy/run.py) $GL" "the gate is named before the host"
+check "$(line "$T/out-gi" g-excl)" "skip: B is laptop only (host buildbox)" "off the laptop the host decides, as for any code"
 check "$(line "$T/out-e5" e-dans)" "start (E)" "a D-list doc answered in full, beside code in an all repo: judged as code"
 check "$(line "$T/out-e5" e-ddue)" "skip: asks (docs/due-plus-code.md: memo due, beside code — launches once answered)" "  a due one there is still an ask, never stood in for Sam"
 ae smallrepo > "$T/out-e5s"
@@ -875,7 +874,7 @@ check "$(line "$T/out-et" e-big)" "start (E)" "a tight week does not pause E (20
 AUTOFINISH_HOST=buildbox ae $AL > "$T/out-ei"
 check "$(line "$T/out-ei" e-big)" "skip: E is laptop only (host buildbox)" "E off the laptop"
 check "$(line "$T/out-ei" e-small)" "skip: B is laptop only (host buildbox)" "  and B, as before"
-check "$(line "$T/out-g" g-excl-dep)" "skip: touches a gate (deploy/live.py) $GL" "rule L never launches a gate"
+check "$(line "$T/out-g" g-excl-dep)" "start (L)" "rule L launches a deployed gated path at once (the owner, 2026-12-05: no gated-path hold)"
 ae badkey > "$T/out-u"
 check "$(line "$T/out-u" u-dep)" "skip: off (unknown autofinish value 'everything')" "  nor in a repo that is off (rule L)"
 check "$(line "$T/out-u" u-code)" "skip: off (unknown autofinish value 'everything')" "an unknown value is still off"
@@ -1198,10 +1197,8 @@ echo "{\"repos\": {\"bf\": {}, \"bn\": {}}}" > "$T/repos-bf.json"
 AUTOFINISH_REPOS="$T/repos-bf.json" $AF --dry-run "$T/projects/bf" > "$T/out-bf" 2>&1
 AUTOFINISH_REPOS="$T/repos-bf.json" $AF --dry-run "$T/projects/bn" > "$T/out-bn" 2>&1
 check "$(line "$T/out-bf" bf-hook)" "start (C)" "  a worktree on that branch is judged by rule C: a gated path starts"
-case "$(line "$T/out-bf" bf-none)" in "skip: touches a gate (hooks/n.py)"*) echo "  ok     a branch with no yes still skips the gate";;
-  *) echo "  FAIL   no yes, gated: $(line "$T/out-bf" bf-none)"; fails=$((fails+1));; esac
-case "$(line "$T/out-bn" bf-hook)" in "skip: touches a gate (hooks/h.py)"*) echo "  ok     a sibling repo's same-named branch never takes the yes";;
-  *) echo "  FAIL   the sibling's verdict: $(line "$T/out-bn" bf-hook)"; fails=$((fails+1));; esac
+check "$(line "$T/out-bf" bf-none)" "start (B)" "  a branch with no yes starts by its own rule: no gate to skip"
+check "$(line "$T/out-bn" bf-hook)" "start (B)" "  a sibling repo's same-named branch starts by its own rule, never rule C"
 (cd "$(wtp bf bf-none)" && $AF override > /dev/null 2>&1)   # the worktree's own marker, after the dry runs: --by override
 python3 - "$B/autofinish" "$T/projects/bf" "$T/projects/bn" <<'PYBRIEF' > "$T/brief-held" 2>&1
 import os, sys
@@ -1219,14 +1216,44 @@ m.raw = lambda *a, **k: None   # git failing or timing out: the diff reads empty
 print(m.brief_held(bf, w(bf, "bf-hook"), "main"))
 PYBRIEF
 check "$(sed -n 1p "$T/brief-held")" "None" "brief_held: class 1 and 3 land on the yes at the brief"
-check "$(sed -n 2,4p "$T/brief-held" | sed 's/ (\([^;]*\);.*/ \1/' | tr '\n' '|')" "a held path leak/l.py|a held path .claude/workflow.json|a held path memory/m.md|" \
-  "  class 2 (autofinish_leaks), the list itself and in_place hold at a ready PR"
-check "$(sed -n 5p "$T/brief-held")" "a held path (hooks/h.py; no autofinish_leaks on the base: every listed path holds)" \
-  "  a base with no autofinish_leaks holds every listed path: the class-2 list fails closed"
+check "$(sed -n 2,4p "$T/brief-held" | tr '\n' '|')" "None|None|None|" \
+  "  class 2 (autofinish_leaks), the list itself and in_place land too (the owner, 2026-12-05: no gated-path hold)"
+check "$(sed -n 5p "$T/brief-held")" "None" "  a base with no autofinish_leaks holds nothing either"
 check "$(sed -n 6p "$T/brief-held")" "brief override" "  runner_by: rule C from the yes at the brief starts --by brief; the worktree's marker stays --by override"
 check "$(sed -n 7p "$T/brief-held")" "a binary (docs/b.bin): no landing carries one unread" "  a binary holds (finding 7)"
-check "$(sed -n 8p "$T/brief-held" | cut -d';' -f1)" "a held path (.github/workflows/automerge.yml" "  .github/workflows/ holds: check and the hold brake run from the PR's copy (finding 4)"
+check "$(sed -n 8p "$T/brief-held")" "None" "  .github/workflows/ lands, its check run as on every road"
 check "$(sed -n 9p "$T/brief-held")" "the branch's diff could not be read (or is empty)" "  a diff that will not read holds, never merges (finding 7)"
+
+echo "the passkey pin (no-typed-finish's landing review): bootstrap.sh's regatta/board-keys holds on every unattended road"
+mk bf bf-board bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"
+mk bf bf-boot bootstrap.sh "config_table() { echo 'regatta/owner sam'; }"
+mk bf bf-attr bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"   # its diff hidden by an attribute
+printf 'bootstrap.sh -diff\n' > "$(wtp bf bf-attr)/.gitattributes"
+git -C "$(wtp bf bf-attr)" add -A && git -C "$(wtp bf bf-attr)" commit -qm "hide the diff" -m "Deployed: no" && git -C "$(wtp bf bf-attr)" push -q
+mk bf bf-nul bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"    # a NUL makes git read it binary
+printf '# \0\n' >> "$(wtp bf bf-nul)/bootstrap.sh"
+git -C "$(wtp bf bf-nul)" commit -qam "a NUL" -m "Deployed: no" && git -C "$(wtp bf bf-nul)" push -q
+python3 - "$B/autofinish" "$T/projects/bf" <<'PYBOARD' > "$T/board-held" 2>&1
+import os, sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
+bf = sys.argv[2]
+w = lambda t: os.path.join(bf, ".claude", "worktrees", t)
+print(m.board_keys_change(bf, w("bf-board"), "main"))
+m.LAUNCHER = "bf"
+for t in ("bf-board", "bf-boot"):
+    print("|".join(str(x) for x in (m.board_keys_change(bf, w(t), "main"), m.held_slice(bf, w(t), "main", "yolo"),
+                                    m.brief_held(bf, w(t), "main"), m.handed_held(bf, w(t), "main"))))
+print("|".join(str(m.board_keys_change(bf, w(t), "main")) for t in ("bf-attr", "bf-nul")))
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="color.diff", GIT_CONFIG_VALUE_0="always")
+print(m.board_keys_change(bf, w("bf-board"), "main"))
+PYBOARD
+check "$(sed -n 1p "$T/board-held")" "None" "  outside the launcher's repo bootstrap.sh is no pin"
+PIN="the passkey pin (bootstrap.sh's regatta/board-keys): lands by a person's /finish only"
+check "$(sed -n 2p "$T/board-held")" "$PIN|$PIN|$PIN|$PIN" "  in it, a board-keys line holds under yolo, at the brief and handed"
+check "$(sed -n 3p "$T/board-held")" "None|None|None|None" "  another bootstrap.sh line lands"
+check "$(sed -n 4p "$T/board-held")" "$PIN|$PIN" "  a -diff attribute or a NUL byte cannot hide it: both sides' files are read (round 1)"
+check "$(sed -n 5p "$T/board-held")" "$PIN" "  nor a colour setting in the user's git config"
 
 echo "--by handed (task-shape S2, D1-C): handed_held holds nothing that reads, bar what does not"
 python3 - "$B/autofinish" "$T/projects/bf" <<'PYHANDED' > "$T/handed-held" 2>&1
@@ -1297,19 +1324,19 @@ check "$(sed -n 2p "$T/handed-held")" "None None None None None" \
 check "$(sed -n 3p "$T/handed-held")" "a binary (docs/b.bin): no landing carries one unread" "  a binary holds, whatever the slice (the contract: never a binary)"
 check "$(sed -n 4p "$T/handed-held")" "a held path (hooks/h.py; the handed slice, task-shape D1)" \
   "  D1-A is one constant, \"exclude\": the base's autofinish_exclude holds a class-1 path"
-check "$(sed -n 5p "$T/handed-held" | sed 's/ (\([^;]*\);[^|]*/ \1/')" "a held path leak/l.py| None" \
-  "  D1-B is \"brief\": brief_held's class 2 holds, class 1 lands"
+check "$(sed -n 5p "$T/handed-held")" "None | None" \
+  "  D1-B is \"brief\": brief_held holds no path since 2026-12-05, so it reads as D1-C"
 check "$(sed -n 6p "$T/handed-held")" "None | a held path (leak/l.py; the handed slice, task-shape D1)" "  a bare string is one prefix, never its characters (hooks/zz holds no hooks/h.py)"
 check "$(sed -n 7p "$T/handed-held")" "the repo's config (autofinish_exclude is not a list (str))" "  a config that will not read holds, whatever the slice"
 check "$(sed -n 8p "$T/handed-held")" "None | None" "  a repo with no workflow.json of its own (a repos.json opt-in), or one opted out, holds nothing"
-check "$(sed -n 9p "$T/handed-held")" "the launcher's own gate (hooks/h.py) | None" "  in the launcher's repo its own gates hold, as every unattended landing's do"
+check "$(sed -n 9p "$T/handed-held")" "None | None" "  in the launcher's repo its own files land too (the owner, 2026-12-05: no gated-path hold)"
 check "$(sed -n 10p "$T/handed-held")" "None" "  a branch that only deletes a binary lands (S2's review round 2)"
 check "$(sed -n 11p "$T/handed-held")" "a .gitattributes change (.gitattributes): a binary cannot be told from text by the branch's own attributes" \
   "  a .gitattributes the branch changes holds: \`*.bin diff\` would hide a binary from numstat"
 check "$(sed -n 12p "$T/handed-held")" "a .gitattributes change (docs/.GitAttributes): a binary cannot be told from text by the branch's own attributes" \
   "  in any folder and any case: a case-insensitive disk reads .GitAttributes (S2's review round 3)"
 check "$(sed -n 13p "$T/handed-held")" "a .gitattributes change (docs/.gitattributeſ)" "  casefold, not lower: APFS reads .gitattributeſ as the file (round 4)"
-check "$(sed -n 14p "$T/handed-held")" "the launcher's own gate (Hooks/x.py)" "  the launcher's gates case folded too: Hooks/ lands over hooks/ on APFS"
+check "$(sed -n 14p "$T/handed-held")" "None" "  Hooks/ in any case lands"
 check "$(sed -n 15p "$T/handed-held")" "the branch's diff could not be read in full" "  a numstat that lacks a path the list names holds"
 check "$(sed -n 16p "$T/handed-held")" "the branch's diff could not be read (or is empty)" "  a diff that will not read holds, never merges"
 check "$(sed -n 17p "$T/handed-held")" "None" \
@@ -1637,6 +1664,15 @@ CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" --dry-run "
 check "$(line "$T/out-mt" m-code)" "start (M)" "a tight week does not pause rule M (2026-11-17)"
 check "$(line "$T/out-mt" m-live)" "start (M)" "  …a deployed one neither"
 check "$(line "$T/out-mt" m-live-code)" "start (L)" "  …and a deployed one without a taken doc is L's"
+mk $M hs-newpub new.md "new public words"
+printf 'new.md\n' >> "$(wtp $M hs-newpub)/.helloworld/allowlist.txt"
+git -C "$(wtp $M hs-newpub)" commit -qam "list it" -m "Deployed: no" && git -C "$(wtp $M hs-newpub)" push -q
+mk $M hs-unpub docs/why.md "unpublished"
+printf '# published\n' > "$(wtp $M hs-unpub)/.helloworld/allowlist.txt"
+git -C "$(wtp $M hs-unpub)" commit -qam "unlist pub.md" -m "Deployed: no" && git -C "$(wtp $M hs-unpub)" push -q
+mk $M hs-listonly docs/listed.md "a note"   # lists AGENTS.md, a file main has and the branch leaves alone
+printf 'AGENTS.md\n' >> "$(wtp $M hs-listonly)/.helloworld/allowlist.txt"
+git -C "$(wtp $M hs-listonly)" commit -qam "list AGENTS.md" -m "Deployed: no" && git -C "$(wtp $M hs-listonly)" push -q
 python3 - "$B/autofinish" "$T/projects/$M" "$T/projects/demo" "$(wtp $M m-code)" "$(wtp $D a-ok)" "$T/projects/$M/.claude/worktrees" <<'PYHELD' > "$T/held" 2>&1
 import os, sys
 from importlib.machinery import SourceFileLoader
@@ -1651,19 +1687,28 @@ print(m.held_slice(demo, aok, "main", "dnd"))
 m.LAUNCHER = "modes"
 print(m.held_slice(repo, w("hs-gate"), "main", "yolo"))
 print(m.runner_by(code, "M"), m.runner_by(w("hs-cost"), "M"))
+m.LAUNCHER = "nothing-here"
+print(m.held_slice(repo, w("hs-newpub"), "main", "dnd"))
+print(m.held_slice(repo, w("hs-unpub"), "main", "dnd"))
+print(m.held_slice(repo, w("hs-listonly"), "main", "dnd"))
 PYHELD
 check "$(sed -n 1,5p "$T/held" | tr '\n' '|')" "None|None|mode ask — nothing lands by itself|mode default — a taken answer never lands there (yolo-veto D1)|mode default — a taken answer never lands there (yolo-veto D1)|" \
   "held_slice: plain code lands under dnd and yolo; ask, default and no mode hold"
 check "$(sed -n 6p "$T/held")" 'money in the diff (docs/cost.md: $4)' "dnd holds money in the prose a branch adds"
 check "$(sed -n 7p "$T/held")" "None" "  a model cost (\$list (\$eff effective)), a bare \$0 and a code span are no money"
-check "$(sed -n 8,9p "$T/held" | tr '\n' '|')" "a gated path (hooks/h.py: autofinish_exclude or in_place)|a gated path (hooks/h.py: autofinish_exclude or in_place)|" \
-  "dnd and yolo both hold autofinish_exclude: yolo stops at what every session's hooks run (the landing review)"
+check "$(sed -n 8,9p "$T/held" | tr '\n' '|')" "None|None|" \
+  "dnd and yolo land an autofinish_exclude path (the owner, 2026-12-05: no gated-path hold)"
 check "$(sed -n 10p "$T/held")" "a public publish (pub.md goes to the public twin)" "dnd holds a path the public twin's allowlist publishes"
 check "$(sed -n 11p "$T/held")" "a deletion of data (docs/old.json)" "dnd holds a deleted data file"
 check "$(sed -n 12,13p "$T/held" | tr '\n' '|')" "an answer taken under yolo, the ship now dnd (docs/y.md)|None|" "dnd holds a yolo-taken answer (no holds were applied to it); yolo lands it"
 check "$(sed -n 14p "$T/held")" "None" "dnd in a repo with no contract field lands plain work"
-check "$(sed -n 15p "$T/held")" "the launcher's own gate (hooks/h.py)" "yolo still holds the launcher's own gates: no branch lands the gate it is judged by"
+check "$(sed -n 15p "$T/held")" "None" "yolo lands the launcher's own gates too"
 check "$(sed -n 16p "$T/held")" "dnd sweep" "runner_by for rule M: the branch's mode, or sweep where it has none (the runner then holds)"
+check "$(sed -n 17p "$T/held")" "a public publish (new.md goes to the public twin)" \
+  "dnd holds a new file the branch itself adds to the allowlist (D1-B, no-typed-finish's landing)"
+check "$(sed -n 18p "$T/held")" "None" "  and a line's removal alone is no publish"
+check "$(sed -n 19p "$T/held")" "a public publish (AGENTS.md added to .helloworld/allowlist.txt)" \
+  "  a line that lists a file the branch leaves alone holds too (D1-B, the landing review's round 1)"
 # a sibling repo's newer record of the same branch name, in mode ask, is not this branch's (re-review of the landing fixes)
 printf '{"branch": "%s", "started": 2, "task_mode": "ask", "repo": "%s"}\n' "$(br m-code)" "$T/projects/demo" > "$RUNS/m-code-sibling.json"
 check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("autofinish", sys.argv[1]).load_module(); print(m.runner_by(sys.argv[2], "M"))' "$B/autofinish" "$(wtp $M m-code)" 2>&1)" "dnd" \
@@ -2418,14 +2463,23 @@ check "$(LV "$(wtp $M m-code)")" "lands by dnd [keys: plan.json:mode, autofinish
   "mode dnd on plain code → lands by dnd"
 check "$(LV "$(wtp $M hs-pub)")" "held: a public publish (pub.md goes to the public twin) [keys: plan.json:mode, .helloworld/allowlist.txt]" \
   "mode dnd on a public file → held, naming .helloworld/allowlist.txt"
-check "$(LV "$(wtp $M hs-gate)")" "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
-  "a gated path (autofinish_exclude) in dnd → held, naming .claude/workflow.json:autofinish_exclude"
+check "$(LV "$(wtp $M hs-gate)")" "lands by dnd [keys: plan.json:mode, autofinish:armed]" \
+  "a gated path (autofinish_exclude) in dnd → lands (the owner, 2026-12-05: no gated-path hold)"
 printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"g": {"branch": "%s"}}}\n' "$(br hs-gate)" > "$PLANS_DIR/ship-s1/plan.json"
-check "$(LV "$(wtp $M hs-gate)")" "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
-  "  …and in yolo too → held"
+check "$(LV "$(wtp $M hs-gate)")" "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "  …and in yolo too → lands"
 printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br m-live-code)" > "$PLANS_DIR/ship-s1/plan.json"
 check "$(LV "$(wtp $M m-live-code)")" "lands by L [keys: plan.json:mode, git:Deployed]" \
   "deployed dnd branch with no taken doc → lands by L"
+# the landing review's round 2: rule L's start judges the mode's slice, so a deployed dnd branch's new allowlist line holds
+mk $M m-live-pub new2.md "new public words" "Deployed: the pack to Drive"
+printf 'new2.md\n' >> "$(wtp $M m-live-pub)/.helloworld/allowlist.txt"
+git -C "$(wtp $M m-live-pub)" commit -qam "list it" -m "Deployed: the pack to Drive" && git -C "$(wtp $M m-live-pub)" push -q
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br m-live-pub)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-live-pub)")" "held: a public publish (new2.md goes to the public twin) [keys: plan.json:mode, git:Deployed, .helloworld/allowlist.txt]" \
+  "  a deployed dnd branch that lists a new file → held, as rule L's start holds it (D1-B)"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("autofinish", sys.argv[1]).load_module(); print(m.allowlist_added(sys.argv[2], "HEAD", "0" * 40))' "$B/autofinish" "$(wtp $M m-live-pub)" 2>&1)" \
+  "(None, '.helloworld/allowlist.txt did not read')" "  an allowlist that does not read is a hold, never an empty list (round 2)"
 # the issue loop's S6: a deployed fix branch starts as rule L --by sweep, which landing() judges as a hand-over
 mk $M bl-bug-9-live bin/f.py "$(seq 1 150)" "Deployed: the pack to Drive"
 printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br bl-bug-9-live)" > "$PLANS_DIR/ship-s1/plan.json"
@@ -2473,13 +2527,12 @@ check "$(LV "$(wtp $M m-bin)")" "held: a binary (docs/blob.bin): no landing carr
 $AF disarm --landings > /dev/null
 $AF arm --by tester > /dev/null
 
-# deployed gated dnd branch → held, never lands by L
+# deployed gated dnd branch → lands by L at once (the owner, 2026-12-05)
 GPRE=$(git -C "$(wtp $M hs-gate)" rev-parse HEAD)
 git -C "$(wtp $M hs-gate)" commit -q --allow-empty -m "Deployed: shop"
 printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"g": {"branch": "%s"}}}\n' "$(br hs-gate)" > "$PLANS_DIR/ship-s1/plan.json"
-check "$(LV "$(wtp $M hs-gate)")" \
-  "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
-  "deployed dnd branch touching autofinish_exclude → held, never lands by L"
+check "$(LV "$(wtp $M hs-gate)")" "lands by L [keys: plan.json:mode, git:Deployed]" \
+  "deployed dnd branch touching autofinish_exclude → lands by L"
 git -C "$(wtp $M hs-gate)" reset -q --hard "$GPRE"
 
 # a tight week lands (the owner, 2026-11-17: no budget guard on autofinish); an exhausted account pool → waits

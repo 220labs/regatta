@@ -3625,9 +3625,6 @@ def c8_rule(repo, main_br, gone):
         else:
             return None, "the repo's mode %s lands records only, and %s is not one" % (
                 mode, next(p for p in gone if not (af.under(p, records) and p.endswith(af.TEXT_SUFFIXES))))
-        skip = af.gate_skip(repo, main_br, exclude, {p: "D" for p in gone})
-        if skip:
-            return None, skip
         if rule == "B":
             # the sweep's B, judged as the sweep judges it (D1-A, 2026-11-20): the laptop only, then its launch door;
             # off the laptop such a stray (a brief's `.review` sibling) is listed, never landed

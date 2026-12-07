@@ -60,14 +60,13 @@ off cold (E7), the end of a `dispatch --yolo` or dnd build run (E12, `--by yolo|
 The landing ladder (skipper-modes S3b; the owner, 2026-10-21: "dnd: I want to automerge as well"): before
 the start, landing() reads the branch's mode from plan.json itself (bin/autofinish's landing_mode) and
 decides whether this run may merge. `ask`: every launch but a person's stops at a ready PR. A mode
-launch (`--by yolo|dnd`, or the sweep's rule M): `yolo` merges on any host bar the launcher's gates and
-the repo's `autofinish_exclude` and `in_place`, `dnd` bar the held slice (bin/autofinish's held_slice:
-money, a public publish, a deleted data file, `autofinish_exclude`), and a mode
+launch (`--by yolo|dnd`, or the sweep's rule M): `yolo` merges on any host, `dnd` bar the held slice
+(bin/autofinish's held_slice: money, a public publish, a deleted data file), and a mode
 lowered since holds — but a yolo launch with no mode at all in a `"merge": "auto"` repo, from a caller
 without CLAUDE_UNATTENDED, keeps that standing yes (E12). A hand-over (`--by handed`: dispatch landing a
 done `default` build; task-shape S2) is judged as a typed /finish under that design's D1-C — no slice holds
-it (bin/autofinish's handed_held, an empty HANDED_SLICE), bar a diff or config that will not read, a binary and
-the launcher's own gates, a `.gitattributes` change and a mode that will not read, and for a fix branch (topic
+it (bin/autofinish's handed_held, an empty HANDED_SLICE), bar a diff or config that will not read, a binary,
+a `.gitattributes` change and a mode that will not read, and for a fix branch (topic
 `bl-bug-`, the issue loop's S6) held_slice under its scope's ops_mode and the size cap — yet it is no person's yes: mode
 ask holds it, `--merge` is refused, rule M makes it a
 mode launch, and its finish is pinned to the host that put it (ladder_stay; off a host that cannot claim a finish it
@@ -3072,27 +3071,35 @@ def flag_rides(t, flag, stop, mode):
     return flag in LAND_BY and mode == flag
 
 
+def rule_l_held(af, t, mode):
+    """A deployed dnd or yolo branch with no taken docs starts by rule L at once, as `--by sweep`; with no gated path
+    holding any more, its mode's slice (dnd's publish, data and money) is judged as a mode launch's is, so a new
+    allowlist line still waits for the tap (no-typed-finish's landing review, round 2, D1-B). What it cannot read holds."""
+    try:
+        return af.held_slice(t.primary, t.path, main_of(t), mode)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except what it cannot read is a hold
+        return "the held slice could not be read (%s)" % type(e).__name__
+
+
 def landing(t, by, rule):
     """(hold, mode, eff) for this launch — the landing ladder (skipper-modes S3b), read here from plan.json
     (bin/autofinish's landing_mode), never from the caller: `--by` is a label any caller may type, and
     every dispatched run's allow rules pass bin/* unseen (AGENTS.md's unattended-caller trap). `hold` is
     why the run stops at a ready PR, or None when it may merge:
       - mode `ask`: every launch holds but a person's (`override` or `typed`, no CLAUDE_UNATTENDED);
-      - a mode launch (`--by yolo|dnd`, or rule M): held_slice under the mode now — `yolo` merges bar the
-        launcher's own gates and the repo's `autofinish_exclude`/`in_place`, `dnd` bar the held slice, any
+      - a mode launch (`--by yolo|dnd`, or rule M): held_slice under the mode now — `yolo` merges, `dnd` bar the held slice, any
         other mode holds (a taken answer never lands there, yolo-veto D1) — except that a yolo launch
         with no mode at all (a run from before the mode) in a `"merge": "auto"` repo keeps its standing
         yes (E12), and only from a caller without CLAUDE_UNATTENDED: a lowered mode is a mode, and a run
         typing `--by yolo` is no person (landing review 3, 4c);
       - a ship launch (`--by ship`, the keel's yes): held_slice as a mode launch, under `yolo` when the
-        ship has no landing mode — the yes was given to a blueprint before any diff, so the launcher's
-        gates and the repo's `autofinish_exclude`/`in_place` still hold it (S6's finish review);
+        ship has no landing mode, so it merges as a yolo launch does;
       - a brief launch (`--by brief`, rule C from the yes at the brief; autofinish-exclude S7): the yes
-        predates the diff, so bin/autofinish's brief_held judges it — class 2, `in_place` and the list
-        hold it, class 1 and 3 land — and mode ask holds it as any launch that is not a person's;
+        predates the diff, so bin/autofinish's brief_held judges it — what does not read holds it, no
+        path does (the owner, 2026-12-05) — and mode ask holds it as any launch that is not a person's;
       - a handed launch (`--by handed`, dispatch's hand-over of a done build; task-shape S2): judged as a
         typed /finish under D1-C — bin/autofinish's handed_held, whose slice is empty, holds only a diff or
-        config that will not read, a binary, a `.gitattributes` change or the launcher's own gates — yet no
+        config that will not read, a binary or a `.gitattributes` change — yet no
         person's yes: mode ask
         holds it (and a mode that cannot be read), `--merge` is refused, and with rule M it is a mode launch,
         judged by held_slice as one, so held in mode default (dispatch never sends that pair);
@@ -3160,6 +3167,8 @@ def landing(t, by, rule):
             return af.handed_held(t.primary, t.path, main_of(t), branch=t.branch), mode, None
         except Exception as e:  # noqa: BLE001  # cq: broad-except what it cannot read is a hold
             return "the fix branch's slice could not be read (%s)" % type(e).__name__, mode, None
+    if by == "sweep" and rule == "L" and mode in af.LAND_MODES and not unread:
+        return rule_l_held(af, t, mode), mode, None
     if by not in LAND_BY and rule != "M" and by != "ship":
         return None, mode, None
     # bin/autofinish's effective_mode: the one rule bin/pr's re-check reads too (follow-ups' landing review, item 8)

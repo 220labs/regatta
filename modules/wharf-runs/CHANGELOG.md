@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- One path still holds on every unattended road: a change to `regatta/board-keys` in the overlay's `bootstrap.sh`
+  (`board_keys_change`), the passkey pin boardsign trusts, lands by a person's `/finish` only. It compares the two
+  sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`
+  attribute, a NUL byte or a colour setting cannot hide it; `autofinish landing` reads it too, so the board says
+  held where the sweep skips.
 - A dispatched run asks for no Remote Control session any more (the owner never connected to one): `dispatch` drops
   `--remote-control` from every visible run and passes `--settings '{"remoteControlAtStartup":false}'`, since a login
   whose settings turn that key on opens one by itself (the overlay sets it for one laptop host; the owner's own
@@ -88,6 +93,15 @@
   A node whose queue is paused (`wharf-runs/queue-repo` off) stays disarmed until the up after the pause, since with no
   queue home an armed pass would start runs on it. `up`'s verdict fails a node with no ask-poll timer, or one disarmed
   without that key or a pause (a key present that will not read counts as off, and says so).
+- No landing road holds a gated path for a typed `/finish` any more (the owner, 2026-12-05): the sweep's rules
+  A, B, D, E and L start a branch touching the launcher's own files, a repo's `in_place` or its
+  `autofinish_exclude`; `held_slice` (yolo and dnd), `brief_held` and `handed_held` hold none of them; `tidy`'s
+  own landing neither. The lists now mean review-gate's top tier. Still held: mode `ask`, dnd's money, publish and
+  data slice, a binary, an unread diff or config, a fix branch's size cap.
+- dnd's public-publish hold reads the branch's own `.helloworld/allowlist.txt` beside the base's (`published()`):
+  a new file plus its allowlist line holds for the owner's tap, and so does a line that lists a file the branch
+  leaves alone; a line's removal alone does not (the owner's D1-B, no-typed-finish's landing, 2026-12-06: the
+  removed gated-path hold had been the only thing holding it).
 - one-sandbox S7: the Codex adapter's `APPS_OFF` and `ARM_VENDOR_OFF` are gone: an exec run, an Orca worker and a
   research turn read their column of the core's one table (`codex.use_argv`, `codex.off_argv`), and agy's `_argv` its
   agy column (`fence.AGY_USE`). `builder-user` makes the account through wharf's `vendoruser.py`, so it runs from a
