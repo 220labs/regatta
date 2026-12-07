@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- Runner-add's landing review, after the owner's one more cap (2026-12-06): `--runner install` indexes the caps
+  row it resolved, so an instance listed through its base or host no longer crashes; a reinstall adds no unit and
+  is refused on a host past R6 only where it raises the memory charge, while a fresh name beside an uncapped unit
+  is refused; a parent's bound counts every guest recorded under it; another account's linked dotfiles no longer
+  refuse the inventory unless they hold runner files; an add raises slots to its highest instance number and
+  refuses a base name listed with no capabilities; ci-provider takes no abbreviated flag; the token guard reads a
+  multi-line commit message or PR body as one word, not its lines as commands. Its second round: `--new mac`
+  and `--new linux` count a parent's other guests before provisioning, and a Linux parent's own runners count
+  toward it (one route per machine: `--parent` refuses a host another route reads); a re-provision keeps its
+  recorded parent; the inventory on an admin route selects the runner login's home; the ssh config is replaced
+  whole, never truncated first; a caps row is the runner's name or its base, never its host's, since `--runner
+  caps` reads GitHub's list, which names no host (round 3's host fallback is withdrawn).
+  Its narrow round: a Linux parent's own runners count at a guest's bound whether the parent has no route
+  (read directly) or an `--admin` route by another name; `--new linux` takes a parent any route on that machine
+  recorded, counts the machine once, and its VM hint names `--new linux <alias> --parent`.
+- Runner-add's landing review, round 2: guest provisioning writes `ci`'s key as `ci` and refuses a link or a
+  foreign owner in its home; cifence takes the fleet fence's `ci_out` chain (loopback, the host's own addresses,
+  DNS to its resolvers); `--runner add` refuses an unattended caller; `--admin` and `--parent` without a count
+  record only, and `--admin` must reach the same machine; `--new linux` judges a VM's parent before provisioning
+  and takes `--parent`, and `--new mac` refuses a stopped VM; a reservation holds the default cap's room and an
+  uncapped unit refuses all but its own reinstall; `--labels` on an add may hold only automatic labels; the probe
+  survives a host without `free` or `lscpu`; a negative count, a non-UTF-8 slots file and a provisioning timeout
+  are refusals, never a skip or a traceback; the token guard reads lines after a `<<` in a comment, a string or a
+  hyphenated delimiter, and a remove-token request is pointed at `--runner remove`.
+- Runner-add's landing review, round 3: add, install and caps read one caps row (the runner's name, then its
+  base without `-N`, then its host), so an added instance stays reinstallable; a reinstall caps an uncapped unit
+  while others stay uncapped; a slots file that does not read refuses; the token guard's expansion limit no longer
+  denies a loop over the home folder's `actions-runners`, and its arithmetic strip leaves quoted text alone; runner-user and the
+  node's berth name the one-time `--admin` step before `--runner install`.
+- Runner-add's landing review: the inventory reads actions/runner's `.runner` past its UTF-8 BOM;
+  `--parent` takes the space form and a Linux parent; `--admin <alias>` records a sudo login for a host
+  whose runner login cannot read other logins (the refusal names it); an add without a caps row for its
+  base name or host refuses as `--runner install` does; `--runner remove` and `seed` no longer refuse on an
+  unread unit count; a recorded parent keeps the route's inventory login; a `--new` guest alias is checked
+  before provisioning; re-provisioning reloads the fence rather than restarting the runners with it. The
+  token guard reads an arithmetic `<<` as a shift, survives a heredoc delimiter shlex cannot split, and
+  past 512 expansions denies only text that could name a runners path.
+
+- Runner provisioning retains its admin inventory connection and Lima parent in private config for
+  subsequent additions, reinstalls and recommendations; R6 checks both guest and parent capacity.
+  Inventory scans an account below `UID_MIN` only where its home holds a runner's files, so system
+  pseudo-homes are skipped and low-UID runners still count; root and the selected runner login always
+  count. Cifence loads through its own `cifence.service`, which touches only its table and follows the
+  host firewall's restarts and reloads; provisioning never reloads `/etc/nftables.conf`, whose `flush
+  ruleset` would drop other services' tables. The runner user manager starts after cifence. A host
+  read as a VM on a Mac with no recorded Mac is refused until `--parent <mac alias>` records it.
+
 - one-sandbox S7: `bin/vendoruser.py`, the one account maker for a vendor CLI's macOS user (the group, the user, the
   deny entries, the runner's sudoers rule with its mode set), public; `council-arm-user` and wharf-runs' `builder-user`
   call it. council's agy arm takes its flags from the core's `fence.AGY_USE`.
@@ -12,6 +59,16 @@
 - Online TODO lint reads an issue body edited on github.com, whose lines end in CRLF (S17 landing review).
 - `repos --clone` leaves out trust-projects' `answered …` lines (an entry given the external-imports dialog's No) as it
   leaves out `trusted …`, printing only the summary and what failed.
+- Runner-add excludes every existing repository runner name and refuses incomplete runner lists.
+  R6 uses all logins' installed units and memory caps for adds, installs and recommendations; valid
+  inventory-directory links also refuse the read. The token guard retains reassigned values across
+  nested shells. Mac provisioning accepts balloon builds by configured SHA-256 and otherwise verifies
+  its pinned archive and installed binary before use.
+
+- Runner-add's guest inventory refuses dangling links and files where runner directories belong,
+  before provisioning can treat them as empty capacity under R6. Its provisioning templates join
+  `autofinish_exclude` with the live installer that loads them.
+
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
   before and after taking answers in.
 
@@ -21,6 +78,14 @@
   the fixture source itself, so its synthetic keys cannot become real logbook dependencies (S17 review).
 - Online TODO lint recognizes an issue's body key after a title edit, while retaining title-key matching for older
   issues and the source-repo and pull-request checks (S17 review).
+- Runner-add refuses failed or incomplete inventories and enforces a running Lima guest's aggregate
+  runner count against the Mac's physical cores. Linux aliases retain the selected SSH identity;
+  generated aliases precede defaults and are checked with `ssh -G`. The token guard inspects
+  substitutions in unquoted reader heredocs while preserving quoted bodies as literal data.
+- `ci-provider --runner add --new linux` counts the separate `ci` login's existing runners before
+  provisioning through an admin SSH login. Failed scans and missing guest unit counts refuse R6,
+  including on an already running Lima VM, before provisioning or writing SSH config. New Lima VMs
+  allow for guest boot reservations above R6's 2 GB reserve; existing VM allocations stay as they are.
 - one-sandbox S6's round 1: council loads against a core older than S6, keeping its own verdict reader and the
   seatbelt; the vendor monthly canary is judged by the wall's own words, whatever the umask.
 - council saves its records unwritable by group and others, whatever the umask: under 002 (a Linux node's)
@@ -70,6 +135,8 @@
   or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;
   `test_ci_provider.sh` holds its guards, a status function in its `if` among them (it would run past plan's
   private-repo refusal, billed at macOS rates).
+- ci-provider (--runner add): add read-only headroom listing, `--host <alias>`, `--new mac <alias>` (pinned Lima `v2.3.0`, `~/.local/lima` fallback, `templates/runner/{lima-ci.yaml,cifence.nft,guest-provision.sh}`), `--new linux <alias>`, R6 physical-core/RAM-less-2-GB enforcement before slots/tokens, R9 preservation of existing labels, and dynamic `--runner` help naming `wharf/linux-runner-slots`
+- checkpoint.py (runner-road-guard): refuse Bash calls asking GitHub for runner registration or removal tokens outside `ci-provider`
 - sync.py (evolve-in-place): a tracked in_place record this checkout holds with origin's very bytes is staged
   before the fast-forward, so main moves; any other local change stays and git refuses over it as before. A record
   that cannot be written stages nothing, and an index read that does not answer keeps the record for the next pass.

@@ -152,6 +152,25 @@ chmod +x "$T/bin/gh"
 # A fake ssh: records its argv and stdin in $T/ssh, then runs the remote command here, as the runner Mac
 # would, with HOME=$T/ssh/home and $T/ssh/rbin (fake launchctl, curl, stat) first on PATH.
 mkdir -p "$T/ssh/home" "$T/ssh/rbin"
+export TEST_RUNNER_ADD_LIB="$M/lib/runner_add.py"
+# Model the complete host with fixture accounts only; never enumerate this machine's logins.
+cat > "$T/ssh/inventory.py" <<'PY'
+import json, os, pathlib, runpy, sys
+module = runpy.run_path(os.environ["TEST_RUNNER_ADD_LIB"])
+scope = {"__name__": "host_fixture"}
+exec(module["HOST_INVENTORY_PY"], scope)
+base = pathlib.Path(sys.argv[1]) / "home"
+accounts = [(1005, str(base))]
+guest = os.environ.get("AD_GHOME")
+if guest:
+    accounts.append((1006, guest))
+try:
+    data = scope["collect"](accounts, 1005, str(base), str(base / ".config/containers/systemd"))
+except (ValueError, OSError) as exc:
+    print("fixture inventory unreadable: %s" % exc, file=sys.stderr)
+    sys.exit(2)
+print("host_inventory " + json.dumps(data))
+PY
 # The runner script read a size with BSD `stat -f %z` until it learnt Linux (linux-runner): GNU stat's -f is
 # the file system's status, so on CI's ubuntu every size read 0. It reads `wc -c` now; this stat stays, so a
 # script that went back to the BSD form would still read right here, and fails on any other form.
@@ -164,6 +183,9 @@ cat > "$T/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 D="$FAKE_SSH"
 printf '%s\n' "$@" >> "$D/argv"
+case "${@: -1}" in
+  *ci-provider-host-inventory|*ci-provider-lima-inventory) exec python3 "$D/inventory.py" "$D" ;;
+esac
 tee -a "$D/stdin" | env -u XDG_CONFIG_HOME HOME="$D/home" PATH="$D/rbin:$PATH" bash -c "${@: -1}"
 EOF
 # scp to the fake host: its last two words a local file and <host>:<path under the fake home>; scp.fail cuts it
@@ -231,6 +253,11 @@ esac
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$T/bin/git"
+# The runner probe runs on this host under the fake ssh: give it an empty root and no hypervisor, or a
+# runner that is itself a Lima guest reads as a Mac's guest and every R6 verdict refuses (the landing's CI).
+mkdir -p "$T/probe-root"
+printf '#!/bin/sh\necho none\n' > "$T/bin/systemd-detect-virt"; chmod +x "$T/bin/systemd-detect-virt"
+export CI_PROBE_ROOT="$T/probe-root"
 export PATH="$T/bin:$PATH" FAKE_GH="$T/gh" FAKE_SSH="$T/ssh" FAKE_TOKEN="$TOKEN" REAL_GIT
 echo '{"strict": false, "contexts": ["check"]}' > "$T/gh/rsc.json"
 
@@ -4146,6 +4173,24 @@ for c in newuidmap newgidmap slirp4netns; do printf '#!/bin/sh\nexit 0\n' > "$T/
 # an eth0 and a tailscale0 address, loopback, a wildcard sshd on both families, a listener on the Tailscale
 # address alone, and resolved's stub on loopback, in iproute2's one-line forms
 printf '#!/bin/sh\necho "${FAKE_NPROC:-4}"\n' > "$T/ssh/rbin/nproc"
+cat > "$T/ssh/rbin/lscpu" <<'EOF'
+#!/bin/sh
+p=${FAKE_PHYS_CORES:-${FAKE_NPROC:-4}}
+if [ "${1:-}" = "-p=CORE,SOCKET" ]; then
+  i=0
+  while [ "$i" -lt "$p" ]; do
+    echo "$i,0"
+    i=$((i + 1))
+  done
+  exit 0
+fi
+printf 'Core(s) per socket: %s\nSocket(s): 1\n' "$p"
+EOF
+cat > "$T/ssh/rbin/free" <<'EOF'
+#!/bin/sh
+echo "               total        used        free"
+echo "Mem:     ${FAKE_RAM_BYTES:-34359738368}  1000000000  33359738368"
+EOF
 cat > "$T/ssh/rbin/ip" <<'EOF'
 #!/bin/sh
 [ "$1 $2 $3" = "-o addr show" ] || exit 1
@@ -4161,7 +4206,7 @@ cat > "$T/ssh/rbin/ss" <<'EOF'
 printf '%s\n' 'LISTEN 0      4096   127.0.0.53%lo:53        0.0.0.0:*' 'LISTEN 0      4096         0.0.0.0:22        0.0.0.0:*' \
   'LISTEN 0      511    198.51.100.7:7400      0.0.0.0:*' 'LISTEN 0      4096            [::]:22           [::]:*'
 EOF
-chmod +x "$T/ssh/rbin/nproc" "$T/ssh/rbin/ip" "$T/ssh/rbin/ss"
+chmod +x "$T/ssh/rbin/nproc" "$T/ssh/rbin/lscpu" "$T/ssh/rbin/free" "$T/ssh/rbin/ip" "$T/ssh/rbin/ss"
 chmod +x "$T/ssh/rbin/sudo" "$T/ssh/rbin/podman" "$T/ssh/rbin/systemctl" "$T/ssh/rbin/loginctl" "$T/ssh/rbin/newuidmap" "$T/ssh/rbin/newgidmap" "$T/ssh/rbin/slirp4netns"
 fakelinux() { # fakelinux <dir>: the Linux build's config.sh and run.sh, as the image holds them
   mkdir -p "$1/bin"
@@ -4435,7 +4480,7 @@ mkdir -p "$RH/actions-runners/other/repo"; echo '{"gitHubUrl": "https://github.c
 : > "$T/gh/calls"; FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>&1; check "$?" "2" "another repo's runner on the Linux host: refused"
 grep -q "node-ci holds a runner already (.*actions-runners/other/repo): one runner a Linux host" "$T/out"; check "$?" "0" "…naming it"
 check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…nothing minted"
-rm -rf "$RH/actions-runners/other"; mkdir -p "$UNITS"; : > "$UNITS/ci-runner-lnx9.container"; : > "$T/gh/calls"
+rm -rf "$RH/actions-runners/other"; mkdir -p "$UNITS"; printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx9.container"; : > "$T/gh/calls"
 FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>&1; check "$?" "2" "another runner's unit on the Linux host: refused"
 grep -q "node-ci holds a runner already (.*ci-runner-lnx9.container)" "$T/out"; check "$?" "0" "…naming it"
 # a dedicated runner host may hold more (wharf/linux-runner-slots, 2026-11-05): the probe passes the count, and
@@ -4450,7 +4495,7 @@ FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>
 grep -q "holds a runner already" "$T/out"; check "$?" "1" "…never refused for it"
 grep -q "lacks what a rootless runner container needs" "$T/out"; check "$?" "0" "…stopped at the next check, the case's missing podman"
 grep -q "^CI_RUNNER_SLOTS=2 bash -c " "$T/ssh/argv"; check "$?" "0" "…the count handed to the host's script"
-: > "$UNITS/ci-runner-lnx8.container"
+printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx8.container"
 FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>&1; check "$?" "2" "two others under 2 slots: refused"
 grep -q "node-ci holds a runner already (.*): 2 runners a host its wharf/linux-runner-slots names" "$T/out"; check "$?" "0" "…naming the count"
 rm -f "$UNITS/ci-runner-lnx8.container"; mkdir -p "$RH/actions-runners/other/repo"; echo '{"agentName": "lnx7"}' > "$RH/actions-runners/other/repo/.runner"
@@ -4469,7 +4514,7 @@ grep -q "node-ci holds another runner (.*ci-runner-lnx9.container), not other1: 
 check "$(test -e "$UNITS/ci-runner-lnx9.container" && echo kept || echo gone)" "kept" "…the unit it holds kept"
 # the repo's directory registered under another name: never room for a second name, which would orphan the first
 D="$RH/actions-runners/acme/demo"; mkdir -p "$D"; rm -f "$T/demo.keep"; [ ! -e "$D/.runner" ] || mv "$D/.runner" "$T/demo.keep"
-echo '{"agentName": "lnx1-3", "gitHubUrl": "https://github.com/acme/demo"}' > "$D/.runner"; : > "$UNITS/ci-runner-lnx1-3.container"
+echo '{"agentName": "lnx1-3", "gitHubUrl": "https://github.com/acme/demo"}' > "$D/.runner"; printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx1-3.container"
 cksum "$D/.runner" "$UNITS/ci-runner-lnx1-3.container" > "$T/own.before"; : > "$T/gh/calls"; : > "$T/ssh/systemctl"
 FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>&1; check "$?" "2" "under 2 slots, the repo's directory registered as lnx1-3: an install as lnx1 refused"
 grep -q "node-ci: this repo's runner there is lnx1-3, not lnx1: --runner remove --name lnx1-3 first" "$T/out"; check "$?" "0" "…naming the runner to remove first"
@@ -4492,7 +4537,7 @@ check "$(test -s "$T/ssh/systemctl" && echo changed || echo untouched)" "untouch
 rm -f "$D/.runner" "$UNITS/ci-runner-lnx1-3.container"; [ ! -e "$T/demo.keep" ] || mv "$T/demo.keep" "$D/.runner"
 # a name another repo's runner holds is never room, slots or not: its unit, image and volume are the name's
 echo 'node-ci:3' > "$SLOTS"; echo '{"lnx1": ["linux-share"], "lnx9-2": ["linux-share"]}' > "$CAPS"
-mv "$UNITS/ci-runner-lnx9.container" "$T/lnx9.keep"; : > "$UNITS/ci-runner-lnx9-2.container"; touch "$T/ssh/nopodman"
+mv "$UNITS/ci-runner-lnx9.container" "$T/lnx9.keep"; printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx9-2.container"; touch "$T/ssh/nopodman"
 mkdir -p "$RH/actions-runners/other/repo"; echo '{"agentName": "lnx9-2"}' > "$RH/actions-runners/other/repo/.runner"; : > "$T/gh/calls"
 FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1; check "$?" "2" "under 3 slots, a name another repo's runner holds: refused"
 grep -q "node-ci holds runner name lnx9-2 for another registration: nothing minted" "$T/out"; check "$?" "0" "…naming it"
@@ -4539,7 +4584,7 @@ check "$(test -s "$T/ssh/systemctl" && echo changed || echo untouched)" "untouch
 # A lone unit or volume has no `other` line: the name's refusal must stand alone.
 rm -rf "$RH/actions-runners/other" "$VOL" "$IMG"; rm -f "$UNITS/ci-runner-lnx9-2.container"
 for held in unit volume; do
-  if [ "$held" = unit ]; then : > "$UNITS/ci-runner-lnx9-2.container"; else mkdir -p "$VOL"; fi
+  if [ "$held" = unit ]; then printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx9-2.container"; else mkdir -p "$VOL"; fi
   : > "$T/gh/calls"
   FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1; check "$?" "2" "a held name's $held alone, with no other runner directory: refused"
   grep -q "holds runner name lnx9-2 for another registration: nothing minted" "$T/out"; check "$?" "0" "…the name guard stands without an other-runner line"
@@ -4587,7 +4632,7 @@ for failure in configure copy; do
     # A partial install also occupies the default host's one slot.
     rm -f "$SLOTS"; FAKE_SYSTEM=Linux "$CP" "$OTHER" --runner install --host node-ci --name lnx2 --labels self-hosted,Linux > "$T/out" 2>&1; check "$?" "2" "…a pending registration occupies the default host's one slot"
     grep -q 'holds a runner already' "$T/out"; check "$?" "0" "…another name is refused by capacity"
-    echo 'node-ci:2' > "$SLOTS"; : > "$UNITS/ci-runner-lnx9.container"
+    echo 'node-ci:2' > "$SLOTS"; printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-lnx9.container"
     mkdir -p "$RH/actions-runners/sibling/repo"
     echo '{"agentName": "lnx9", "gitHubUrl": "https://github.com/sibling/repo"}' > "$RH/actions-runners/sibling/repo/.runner"
     FAKE_SYSTEM=Linux "$CP" "$OTHER" --runner install --host node-ci --name lnx2 --labels self-hosted,Linux > "$T/out" 2>&1; check "$?" "2" "…a pending registration and sibling fill two slots"
@@ -5712,6 +5757,732 @@ cp "$T/lanes.ms" "$LANES"; cp "$T/budgets.ms" "$BUDGETS"; cp "$T/gh/rsc.ms" "$T/
 echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
 
 numeric_limit_cases || fails=$((fails+1))
+
+echo "ci-provider --runner add, R6/R9, --new mac|linux, and shared-VM help (runner-add)"
+runner_add_cases() {
+  local AD
+  AD="$T/runner_add"
+  mkdir -p "$AD/bin" "$AD/macbin" "$AD/linbin" "$AD/dl" "$AD/ssh" "$AD/guest_etc/systemd/system/user@.service.d" "$AD/guest_home/ci/.ssh"
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  rm -rf "$RH/actions-runners" "$UNITS" "$T/ssh/podman" "$T/ssh/vol" "$T/ssh/img" "$T/ssh/config" "$T/ssh/calls"
+  mkdir -p "$RH/actions-runners/.dist" "$UNITS"
+  : > "$SLOTS"
+  rm -f "$CAPS"
+
+  # Make fake config.sh also update $T/gh/runners.json so wait_online sees added runners immediately.
+  cat > "$AD/config.sh" <<'EOF'
+#!/usr/bin/env bash
+[ "${ACTIONS_RUNNER_INPUT_TOKEN:-}" = "$FAKE_TOKEN" ] && echo "$1" >> "$FAKE_SSH/envtoken"
+echo "config.sh $*" >> "$FAKE_SSH/config"
+if [ "$1" = remove ]; then rm -f .runner .credentials; exit 0; fi
+if [ "$1" = --unattended ]; then
+  [ -e "$FAKE_SSH/configure.fail" ] && { echo "fake config: registration failed" >&2; exit 23; }
+  url=""; nm=""; lbl=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --url) url=$2; shift 2 ;;
+      --name) nm=$2; shift 2 ;;
+      --labels) lbl=$2; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  printf '{"agentName": "%s", "gitHubUrl": "%s"}\n' "$nm" "$url" > .runner
+  echo cred > .credentials
+  printf 'LANG=en_US.UTF-8\n' > .env
+  python3 - "$T_GH_RUNNERS" "$nm" "$lbl" <<'PY'
+import json, sys
+p, name, raw = sys.argv[1], sys.argv[2], sys.argv[3]
+d = json.load(open(p))
+labels = [{"name": "self-hosted", "type": "read-only"}, {"name": "Linux", "type": "read-only"}, {"name": "X64", "type": "read-only"}]
+for l in [x.strip() for x in raw.split(",") if x.strip()]:
+    labels.append({"name": l, "type": "custom"})
+runners = [r for r in d.get("runners") or [] if r.get("name") != name]
+runners.append({"id": 100 + len(runners), "name": name, "os": "Linux", "status": "online", "busy": False, "labels": labels})
+json.dump({"total_count": len(runners), "runners": runners}, open(p, "w"))
+PY
+fi
+EOF
+  chmod +x "$AD/config.sh"
+  mkdir -p "$AD/lxtar/bin"
+  cp "$AD/config.sh" "$AD/lxtar/config.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$AD/lxtar/bin/Runner.Listener"
+  chmod +x "$AD/lxtar/bin/Runner.Listener"
+  tar czf "$AD/fake-linux.tar.gz" -C "$AD/lxtar" config.sh bin
+  cp "$AD/fake-linux.tar.gz" "$RH/actions-runners/.dist/fake-linux.tar.gz"
+
+  # Fake Lima v2.3.0 arm64 + x86_64 tarballs + SHA256SUMS
+  mkdir -p "$AD/lima_pkg/bin"
+  cat > "$AD/lima_pkg/bin/limactl" <<'EOF'
+#!/usr/bin/env bash
+echo "TARBALL_LIMACTL $*" >> "$AD_LOG/limactl"
+case "$1" in
+  list)
+    if [ -e "$AD_LOG/vm_running" ]; then
+      case "$*" in *SSHLocalPort*) printf 'ci:%s\n' "${AD_VM_PORT:-60022}" ;; *) printf 'ci:Running\n' ;; esac
+    fi ;;
+  create) echo "$*" > "$AD_LOG/lima_create" ;;
+  start) touch "$AD_LOG/vm_running" ;;
+  shell)
+    shift 2
+    case "$*" in *ci-provider-host-inventory*) exec python3 "$FAKE_SSH/inventory.py" "$FAKE_SSH" ;; esac
+    if [ "$1" = bash ] && [ "$2" = -c ]; then
+      body=${3//\/home\/ci/$AD_GHOME}; shift 3
+      PATH="$AD_LINBIN:$PATH" bash -c "$body" "$@"; exit $?
+    fi
+    PATH="$AD_LINBIN:$PATH" "$@"
+    ;;
+esac
+EOF
+  chmod +x "$AD/lima_pkg/bin/limactl"
+  tar czf "$AD/dl/lima-2.3.0-Darwin-arm64.tar.gz" -C "$AD/lima_pkg" .
+  tar czf "$AD/dl/lima-2.3.0-Darwin-x86_64.tar.gz" -C "$AD/lima_pkg" .
+  local LIMA_SHA LIMA_X86_SHA
+  LIMA_SHA=$(shasum -a 256 "$AD/dl/lima-2.3.0-Darwin-arm64.tar.gz" | awk '{print $1}')
+  LIMA_X86_SHA=$(shasum -a 256 "$AD/dl/lima-2.3.0-Darwin-x86_64.tar.gz" | awk '{print $1}')
+  printf '%s  lima-2.3.0-Darwin-arm64.tar.gz\n%s  lima-2.3.0-Darwin-x86_64.tar.gz\n' "$LIMA_SHA" "$LIMA_X86_SHA" > "$AD/dl/SHA256SUMS"
+
+  # Fake drydock balloon limactl
+  cat > "$AD/balloon_limactl" <<'EOF'
+#!/usr/bin/env bash
+echo "BALLOON_LIMACTL $*" >> "$AD_LOG/limactl"
+case "$1" in
+  list)
+    if [ -e "$AD_LOG/vm_running" ]; then
+      case "$*" in *SSHLocalPort*) printf 'ci:%s\n' "${AD_VM_PORT:-60022}" ;; *) printf 'ci:Running\n' ;; esac
+    fi ;;
+  create) echo "$*" > "$AD_LOG/lima_create" ;;
+  start) touch "$AD_LOG/vm_running" ;;
+  shell)
+    shift 2
+    case "$*" in *ci-provider-host-inventory*) exec python3 "$FAKE_SSH/inventory.py" "$FAKE_SSH" ;; esac
+    if [ "$1" = bash ] && [ "$2" = -c ]; then
+      body=${3//\/home\/ci/$AD_GHOME}; shift 3
+      PATH="$AD_LINBIN:$PATH" bash -c "$body" "$@"; exit $?
+    fi
+    PATH="$AD_LINBIN:$PATH" "$@"
+    ;;
+esac
+EOF
+  chmod +x "$AD/balloon_limactl"
+
+  # Mac target stubs (sysctl, uname, id, curl, tar, shasum, sudo forbidden!)
+  cat > "$AD/macbin/uname" <<'EOF'
+#!/bin/sh
+[ "$1" = -m ] && { echo "${AD_MAC_ARCH:-arm64}"; exit 0; }
+[ "$1" = -s ] && { echo Darwin; exit 0; }
+exec /usr/bin/uname "$@"
+EOF
+  cat > "$AD/macbin/sysctl" <<'EOF'
+#!/bin/sh
+case "$2" in
+  hw.physicalcpu) echo "${AD_MAC_CORES:-8}" ;;
+  hw.memsize) echo "${AD_MAC_MEM:-68719476736}" ;;
+  *) echo 0 ;;
+esac
+EOF
+  cat > "$AD/macbin/id" <<'EOF'
+#!/bin/sh
+[ "$1" = "-un" ] && { echo "hostowner"; exit 0; }
+exec /usr/bin/id "$@"
+EOF
+  cat > "$AD/macbin/curl" <<'EOF'
+#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -fsSL|--retry) [ "$1" = "--retry" ] && shift 2 || shift ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+echo "curl $url" >> "$AD_LOG/mac_curl"
+case "$url" in
+  */SHA256SUMS)
+    [ -e "$AD_LOG/bad_sha" ] && printf '0000000000000000000000000000000000000000000000000000000000000000  lima-2.3.0-Darwin-arm64.tar.gz\n' > "$out" || cp "$AD_DL/SHA256SUMS" "$out" ;;
+  *lima-2.3.0-Darwin-arm64.tar.gz)
+    if [ -e "$AD_LOG/bad_sha" ]; then echo "corrupt" > "$out"; else cp "$AD_DL/lima-2.3.0-Darwin-arm64.tar.gz" "$out"; fi ;;
+  *lima-2.3.0-Darwin-x86_64.tar.gz)
+    if [ -e "$AD_LOG/bad_sha" ]; then echo "corrupt" > "$out"; else cp "$AD_DL/lima-2.3.0-Darwin-x86_64.tar.gz" "$out"; fi ;;
+  *) exit 22 ;;
+esac
+EOF
+  cat > "$AD/macbin/sudo" <<'EOF'
+#!/bin/sh
+echo "MAC_SUDO_CALLED $*" >> "$AD_LOG/mac_sudo"
+exit 99
+EOF
+  cat > "$AD/macbin/brew" <<'EOF'
+#!/bin/sh
+echo "MAC_BREW_CALLED $*" >> "$AD_LOG/mac_brew"
+exit 99
+EOF
+  chmod +x "$AD/macbin/"*
+
+  # Linux guest/host provisioning stubs (uname, id, apt-get, dpkg-query, groupadd, useradd, loginctl, systemctl, nft, install, chmod, chown, touch)
+  cp "$T/ssh/rbin/"* "$AD/linbin/"
+  cat > "$AD/linbin/uname" <<'EOF'
+#!/bin/sh
+[ "$1" = -m ] && { echo "${FAKE_ARCH:-x86_64}"; exit 0; }
+[ "$1" = -s ] && { echo Linux; exit 0; }
+exec /usr/bin/uname "$@"
+EOF
+  cat > "$AD/linbin/id" <<'EOF'
+#!/bin/sh
+case "$*" in
+  "-u") echo 0 ;;
+  "-nG ci") echo ci ;;
+  "-u ci") echo 1005 ;;
+  "ci") [ -e "$AD_LOG/ci_user" ] && { echo 'uid=1005(ci) gid=1005(ci)'; exit 0; }; exit 1 ;;
+  *) exec /usr/bin/id "$@" ;;
+esac
+EOF
+  cat > "$AD/linbin/sudo" <<'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+  cat > "$AD/linbin/dpkg-query" <<'EOF'
+#!/bin/sh
+grep -qx "$3" "$AD_LOG/installed_pkgs" 2>/dev/null && printf 'install ok installed' && exit 0
+exit 1
+EOF
+  cat > "$AD/linbin/apt-get" <<'EOF'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "$AD_LOG/guest_apt"
+if echo "$*" | grep -q "install"; then
+  for a in "$@"; do
+    case "$a" in podman|uidmap|slirp4netns|passt|nftables|lsof) echo "$a" >> "$AD_LOG/installed_pkgs" ;; esac
+  done
+fi
+EOF
+  cat > "$AD/linbin/getent" <<'EOF'
+#!/bin/sh
+[ "$1" = group ] && [ "$2" = ci ] && [ -e "$AD_LOG/ci_group" ] && echo "ci:x:1005:" && exit 0
+[ "$1" = passwd ] && [ "$2" = ci ] && [ -e "$AD_LOG/ci_user" ] && echo "ci:x:1005:1005::/home/ci:/bin/bash" && exit 0
+exit 2
+EOF
+  cat > "$AD/linbin/groupadd" <<'EOF'
+#!/bin/sh
+touch "$AD_LOG/ci_group"
+EOF
+  cat > "$AD/linbin/useradd" <<'EOF'
+#!/bin/sh
+touch "$AD_LOG/ci_user"
+EOF
+  cat > "$AD/linbin/loginctl" <<'EOF'
+#!/bin/sh
+case "$1" in
+  enable-linger) echo "linger $2" >> "$AD_LOG/guest_calls" ;;
+  show-user) [ -e "$FAKE_SSH/nolinger" ] && echo no || echo yes ;;
+esac
+EOF
+  cat > "$AD/linbin/nft" <<'EOF'
+#!/usr/bin/env bash
+echo "nft $*" >> "$AD_LOG/guest_calls"
+case " $* " in *" -c "*) exit 0 ;; esac
+for source; do :; done
+if grep -q '^include ' "$source"; then source="$AD_GETC/cifence.nft"; fi
+cp "$source" "$AD_LOG/applied_cifence.nft"
+EOF
+  # Rewrite guest-provision.sh in AD/linbin tests? Even better: provide fake /etc and /home/ci via PATH wrappers only when needed, OR check guest-provision.sh args/stdin via stubbed bash wrapper in $AD/linbin/bash? Wait: no, real guest-provision.sh writes /etc/cifence.nft unless ROOT or chroot.
+  # Instead, keep a thin testable PATH stub ONLY for sudo inside MAC/LINUX new-host test OR stub coreutils (mkdir/chmod/chown/touch/cat? no!). Wait: look how clean `sudo` stub in $AD/linbin/sudo is: if `-c` runs `guest-provision`, redirect `/etc/` and `/home/ci/` paths in a copy in `$AD` into `$AD/guest_etc/` and `$AD/guest_home/ci/` before executing REAL `guest-provision.sh`!
+  cat > "$AD/linbin/sudo" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "bash" ] && [ "$2" = "-c" ] && [ "$4" = "guest-provision" ]; then
+  sc="$AD_LOG/prov_under_test.sh"
+  printf '%s' "$3" | sed -e "s#/home/ci#$AD_GHOME#g" -e "s#/etc/subuid#$AD_GETC/subuid#g" \
+    -e "s#/etc/subgid#$AD_GETC/subgid#g" -e "s#/etc/cifence.nft#$AD_GETC/cifence.nft#g" \
+    -e "s#/etc/nftables.conf#$AD_GETC/nftables.conf#g" \
+    -e "s#/etc/systemd/system#$AD_GETC/systemd/system#g" > "$sc"
+  echo "guest_provision pubkey=$5" >> "$AD_LOG/guest_calls"
+  exec /bin/bash "$sc" "$5"
+fi
+exec "$@"
+EOF
+  cat > "$AD/linbin/chown" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  # ci's key is written as ci (runner-add's landing review): runuser runs it as this login, stat says ci owns it
+  cat > "$AD/linbin/runuser" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3" = "-u ci --" ] || exit 9
+shift 3
+exec "$@"
+EOF
+  cat > "$AD/linbin/stat" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "-c %U" ] && { echo ci; exit 0; }
+[ "$1" = -f ] && [ "$2" = %z ] && [ -f "$3" ] && { wc -c < "$3" | tr -d ' '; exit 0; }
+echo "fake stat: only -f %z FILE or -c %U (got: $*)" >&2; exit 1
+EOF
+  cat > "$AD/linbin/find" <<'EOF'
+#!/bin/sh
+if [ "${AD_GUEST_FIND_FAIL:-0}" = 1 ]; then
+  case "$1" in "$AD_GHOME"/*) exit 1 ;; esac
+fi
+exec /usr/bin/find "$@"
+EOF
+  cat > "$AD/linbin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "--user" ]; then exec "$AD_USER_SYSTEMCTL" "$@"; fi
+echo "sys_systemctl $*" >> "$AD_LOG/guest_calls"
+# cifence.service's ExecStart, as systemd would run it (the unit names /etc/cifence.nft, rewritten here)
+if [ "$*" = "reload-or-restart cifence.service" ]; then exec nft -f "$AD_GETC/cifence.nft"; fi
+exit 0
+EOF
+  cat > "$AD/linbin/install" <<'EOF'
+#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+  case "$a" in -o|-g) skip=1 ;; *) if [ "${skip:-0}" = 1 ]; then skip=0; else args+=("$a"); fi ;; esac
+done
+exec /usr/bin/install "${args[@]}"
+EOF
+  chmod +x "$AD/linbin/"*
+
+  # Host-aware ssh & ssh -G wrapper in $AD/bin
+  cat > "$AD/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "-G" ]; then
+  if [ "${2:-}" = "-F" ]; then exec /usr/bin/ssh "$@"; fi
+  printf 'hostname 198.51.100.20\nport 2222\nproxyjump none\nidentityfile ~/.ssh/id_ed25519\n'
+  [ -n "${AD_SSH_IDENTITY_FILE:-}" ] && printf 'identityfile %s\n' "$AD_SSH_IDENTITY_FILE"
+  exit 0
+fi
+D="$FAKE_SSH"
+printf '%s\n' "$@" >> "$D/argv"
+host="${@: -2:1}"
+cmd="${@: -1}"
+case "$cmd" in
+  *ci-provider-host-inventory|*ci-provider-lima-inventory) exec python3 "$D/inventory.py" "$D" ;;
+esac
+if [[ "$cmd" == *ci-provider-guest-probe ]]; then
+  if [ "${AD_GUEST_INCOMPLETE:-0}" = 1 ]; then
+    printf 'guest_phys_cpus 4\nguest_mem_bytes 68719476736\n'
+    exit 0
+  fi
+  # Read the separate ci login, while the admin login's runner tree stays empty.
+  cmd=${cmd//\/home\/ci/$AD_GHOME}
+fi
+case "$host" in
+  mac-host)
+    [ -e "$AD_LOG/mac_unreachable" ] && { echo "ssh: connect to mac-host failed" >&2; exit 255; }
+    tee -a "$D/stdin" | env HOME="$AD_MACHOME" PATH="$AD_MACBIN:$PATH" bash -c "$cmd"
+    ;;
+  mac-host-ci|box-a|box-b|lin-host|lin-host-ci)
+    [ -e "$AD_LOG/unreachable_$host" ] && { echo "ssh: unreachable $host" >&2; exit 255; }
+    tee -a "$D/stdin" | env -u XDG_CONFIG_HOME HOME="$D/home" PATH="$AD_LINBIN:$PATH" bash -c "$cmd"
+    ;;
+  *)
+    tee -a "$D/stdin" | env -u XDG_CONFIG_HOME HOME="$D/home" PATH="$D/rbin:$PATH" bash -c "$cmd"
+    ;;
+esac
+EOF
+  chmod +x "$AD/bin/ssh"
+
+  # Fresh test helper that pins our fake runner tarballs for x86_64 and arm64
+  cat > "$AD/runadd.py" <<'PY'
+import hashlib, importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("cp", sys.argv[1])
+spec = importlib.util.spec_from_loader("cp", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+tgz = sys.argv[2]
+sha = hashlib.sha256(open(tgz, "rb").read()).hexdigest()
+sz = os.path.getsize(tgz)
+m.RUNNER_LINUX_X64_URL = m.RUNNER_LINUX_ARM64_URL = "https://example.invalid/fake-linux.tar.gz"
+m.RUNNER_LINUX_X64_SIZE = m.RUNNER_LINUX_ARM64_SIZE = sz
+m.RUNNER_LINUX_X64_SHA256 = m.RUNNER_LINUX_ARM64_SHA256 = sha
+sys.exit(m.main(sys.argv[3:]))
+PY
+
+  export T_GH_RUNNERS="$T/gh/runners.json" AD_LOG="$AD" AD_DL="$AD/dl" AD_MACBIN="$AD/macbin"
+  export AD_LINBIN="$AD/linbin" AD_GHOME="$AD/guest_home/ci" AD_GETC="$AD/guest_etc"
+  export AD_MACHOME="$AD/machome" AD_USER_SYSTEMCTL="$T/ssh/rbin/systemctl"
+  export REGATTA_SSH_CONFIG="$AD/ssh/config"
+  mkdir -p "$AD/machome/.ssh" "$AD/clienthome/.ssh"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeAddTestKey00000000000000000000000 test@mac\n' > "$AD/clienthome/.ssh/id_ed25519.pub"
+  export REGATTA_CI_SSH_KEY="$AD/clienthome/.ssh/id_ed25519.pub"
+
+  # 1. --runner help names hosts from wharf/linux-runner-slots (never hard-coded) and the container rule
+  printf 'box-a:2\nbox-b:4\n' > "$SLOTS"
+  rc=0; "$CP" --help > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--help exits 0"
+  tr '\n' ' ' < "$T/out" | tr -s ' ' | grep -qF 'a runner is a container in one shared Linux VM or host, never a VM per runner'
+  check "$?" "0" "--help states shared-VM container rule"
+  grep -q 'box-a, box-b' "$T/out"
+  check "$?" "0" "--help names hosts dynamically from wharf/linux-runner-slots"
+
+  # 2. R6 refusal on --runner install (physical cores < vCPUs; RAM - 2 GB < memory)
+  # --new's guest aliases have rows too: an add registers by capabilities (runner-add's landing review)
+  echo '{"box-a": ["linux-share"], "box-a-2": ["linux-share"], "box-a-3": ["linux-share"], "box-a-4": ["linux-share"], "mac-host-ci": ["linux-share"], "lin-host-ci": ["linux-share"]}' > "$CAPS"
+  : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=1 FAKE_RAM_BYTES=34359738368 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "R6: 1 unit fits on 1 physical core (with 8 vCPUs)"
+  : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=1 FAKE_RAM_BYTES=34359738368 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6: 2nd unit refused on 1 physical core even with 8 vCPUs"
+  grep -q "R6 limit on box-a: 2 runner units exceed its 1 physical core(s)" "$T/out"; check "$?" "0" "…names physical core R6 limit"
+  check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…no registration token minted on R6 core refusal"
+  : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=15032385536 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner install --host box-a --name box-a --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6: 2nd unit (24g) refused on 14 GB RAM host (12 GB usable after 2 GB reserve)"
+  grep -q "12 GB installed + 1 × 12g exceeds RAM less 2 GB" "$T/out"; check "$?" "0" "…names RAM-less-2GB R6 limit"
+  check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…no registration token minted on R6 RAM refusal"
+
+  # 3. --runner add N (no --host): read-only fleet listing + recommended command
+  printf 'box-a:1\nbox-b:4\n' > "$SLOTS"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 2 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--runner add 2 (no --host) succeeds read-only"
+  tr '\n' ' ' < "$T/out" | tr -s ' ' | grep -qF 'a runner is a container in one shared Linux VM or host, never a VM per runner'; check "$?" "0" "…states shared-VM rule"
+  grep -q 'box-a: units=1 slots=1 cores=4 ram=64 GB .*free=3 cap=4' "$T/out"; check "$?" "0" "…lists box-a units, slots, physical cores, RAM, and R6 room"
+  grep -q 'box-b: units=1 slots=4 cores=4 ram=64 GB .*free=3 cap=4' "$T/out"; check "$?" "0" "…lists box-b too"
+  RP="$(cd "$R" && pwd -P)"
+  grep -qF "next: ci-provider $RP --runner add 2 --host box-a" "$T/out"; check "$?" "0" "…prints single command where 2 fit"
+
+  # 4. --runner add N --host <alias>: dry-run, R6 refusal, live raise of slots + R9 label output
+  rc=0; "$CP" "$R" --runner add 2 --host box-a --dry-run > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--runner add 2 --host box-a --dry-run exits 0"
+  grep -q 'would: add 2 runner instance(s) on box-a' "$T/out"; check "$?" "0" "…prints dry-run plan"
+  check "$(cat "$SLOTS")" "$(printf 'box-a:1\nbox-b:4')" "…dry-run leaves wharf/linux-runner-slots untouched"
+
+  # Refuses past R6 physical cores without raising slots
+  : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=2 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 2 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6: --runner add 2 --host box-a refused (1+2=3 > 2 physical cores)"
+  grep -q "R6 limit on box-a: 3 runner units exceed its 2 physical core(s)" "$T/out"; check "$?" "0" "…names R6 physical core limit"
+  check "$(cat "$SLOTS")" "$(printf 'box-a:1\nbox-b:4')" "…slots unchanged on R6 refusal"
+  check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…no token minted on R6 refusal"
+
+  # Refuses past R6 RAM without raising slots
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=30064771072 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 2 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6: --runner add 2 --host box-a refused on 28 GB RAM (26 GB usable < 36g)"
+  grep -q "12 GB installed + 2 × 12g exceeds RAM less 2 GB" "$T/out"; check "$?" "0" "…names R6 RAM limit"
+  check "$(cat "$SLOTS")" "$(printf 'box-a:1\nbox-b:4')" "…slots still unchanged"
+
+  # Succeeds within R6, raises slots from 1 -> 3, installs instances 2 & 3, prints labels, keeps box-a labels untouched (R9)
+  python3 - "$T/gh/runners.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for r in d["runners"]:
+    if r["name"] == "box-a":
+        r["labels"].append({"name": "keep-existing", "type": "custom"})
+json.dump(d, open(sys.argv[1], "w"))
+PY
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 2 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--runner add 2 --host box-a succeeds within R6"
+  grep -qxF "box-a:3" "$SLOTS"; check "$?" "0" "…raised box-a slots to 3 (within R6)"
+  grep -q "added box-a-2 on box-a (instance 2, labels: self-hosted, Linux, linux-share)" "$T/out"; check "$?" "0" "…prints labels for instance 2 (R9)"
+  grep -q "added box-a-3 on box-a (instance 3, labels: self-hosted, Linux, linux-share)" "$T/out"; check "$?" "0" "…prints labels for instance 3 (R9)"
+  rc=0; test -f "$UNITS/ci-runner-box-a-2.container" && test -f "$UNITS/ci-runner-box-a-3.container" && test ! -e "$UNITS/ci-runner-box-a-2-2.container" && test ! -e "$UNITS/ci-runner-box-a-3-3.container" || rc=$?
+  check "$rc" "0" "…created exact unit filenames box-a-2 and box-a-3 (never double suffix)"
+  python3 - "$T/gh/runners.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+names = {r["name"] for r in d["runners"]}
+assert "box-a-2" in names and "box-a-3" in names, names
+assert "box-a-2-2" not in names and "box-a-3-3" not in names, names
+b1 = [r for r in d["runners"] if r["name"] == "box-a"][0]
+assert any(l["name"] == "keep-existing" for l in b1["labels"]), b1
+PY
+  check "$?" "0" "R9: existing runner box-a labels untouched and agentName matches box-a-2/3"
+
+  # 4a. Failed _install_linux_unit leaves wharf/linux-runner-slots unmutated; unread phys_cpus/RAM fail closed
+  printf 'box-a:1\nbox-b:4\n' > "$SLOTS"
+  : > "$T/gh/calls"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=0 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6 fail-closed: unreadable physical cores refused even with 8 vCPUs"
+  grep -q "physical CPU core count unreadable" "$T/out"; check "$?" "0" "…names unreadable physical cores"
+  check "$(cat "$SLOTS")" "$(printf 'box-a:1\nbox-b:4')" "…slots unchanged on fail-closed refusal"
+  rc=0; FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=0 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6 fail-closed: unreadable RAM size refused"
+  grep -q "RAM size unreadable" "$T/out"; check "$?" "0" "…names unreadable RAM"
+  touch "$T/ssh/configure.fail"
+  rc=0; FAKE_NPROC=4 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 1 --host box-a > "$T/out" 2>&1 || rc=$?
+  rm -f "$T/ssh/configure.fail"
+  check "$rc" "2" "--runner add fails cleanly when install fails"
+  check "$(cat "$SLOTS")" "$(printf 'box-a:1\nbox-b:4')" "…failed install leaves wharf/linux-runner-slots untouched"
+
+  # 4b. Trust boundary & CLI positional placement before --runner add
+  echo false > "$T/gh/private"
+  rc=0; PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --host box-a > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "refuse_forks rejects public repo on --runner add --host"
+  grep -q "is public" "$T/out"; check "$?" "0" "…says repo is public"
+  rc=0; PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "refuse_forks rejects public repo on --runner add --new mac"
+  echo true > "$T/gh/private"
+  rc=0; (cd "$R" && "$CP" --new mac mac-host --runner add 2 --dry-run) > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac <alias> before --runner add parses cleanly without REPO"
+  grep -q "ProxyJump mac-host" "$T/out"; check "$?" "0" "…kept mac-host as alias, not repo"
+  rc=0; "$CP" --new mac --host extra --runner add 2 --dry-run > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new mac --host without <alias> refused"
+  grep -q "requires a host alias" "$T/out"; check "$?" "0" "…says --new requires a host alias"
+
+  # 5. --runner add N --new mac <alias>
+  rc=0; "$CP" "$R" --runner add 2 --new mac mac-host --dry-run > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac --dry-run exits 0"
+  rc=0; grep -q "would: use the balloon limactl" "$T/out" && grep -q "the owner's own Mac hardening step" "$T/out" || rc=$?
+  check "$rc" "0" "…dry-run names balloon/tarball Lima and the owner's hardening step"
+  check "$(test -e "$AD/ssh/config" && echo wrote || echo clean)" "clean" "…dry-run writes no ssh config"
+
+  # 5a. Pre-flight R6 refusal on Mac with too little RAM or unreadable cores
+  rc=0; AD_MAC_CORES=0 AD_MAC_MEM=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6 fail-closed: --new mac refused when Mac physical cores unreadable (0)"
+  grep -q "physical CPU core count unreadable" "$T/out"; check "$?" "0" "…names unreadable Mac physical cores"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=17179869184 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 2 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "R6: --new mac refused on 16 GB Mac for 2×12g runners"
+  grep -q "R6 limit on mac-host" "$T/out"; check "$?" "0" "…names R6 limit"
+  check "$(test -e "$AD/ssh/config" && echo wrote || echo clean)" "clean" "…no ssh config written on refusal"
+
+  # 5b. With balloon limactl present (even alongside ~/.local/lima/bin/limactl): skips tarball download, provisions VM + HostKeyAlias
+  rm -rf "$AD/limactl" "$AD/mac_curl" "$AD/mac_sudo" "$AD/mac_brew" "$AD/guest_apt" "$AD/guest_calls" "$AD/vm_running" \
+         "$AD/ssh/config" "$AD/ssh/known_hosts" "$AD/installed_pkgs" "$AD/ci_group" "$AD/ci_user"
+  mkdir -p "$AD/machome/.local/bin" "$AD/machome/.local/lima/bin" "$AD/guest_home/ci/.ssh" "$AD/guest_etc/systemd/system/user@.service.d"
+  cp "$AD/balloon_limactl" "$AD/machome/.local/bin/limactl"
+  shasum -a 256 "$AD/machome/.local/bin/limactl" | awk '{print $1}' > "$(cfg_own wharf/ci-lima-balloon-sha256)"
+  cp "$AD/lima_pkg/bin/limactl" "$AD/machome/.local/lima/bin/limactl"
+  rm -rf "$RH/actions-runners/acme/demo"* "$UNITS"/*.container "$T/ssh/vol"/* "$T/ssh/img"/*
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 2 --new mac mac-host --ssh-port 60122 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac with balloon limactl succeeds"
+  python3 - "$(cfg_own wharf/ci-runner-hosts.json)" <<'PY'
+import json, sys
+route = json.load(open(sys.argv[1]))["mac-host-ci"]
+assert route["kind"] == "lima" and route["host"] == "mac-host" and route["user"] == "ci", route
+PY
+  check "$?" "0" "…retained the Mac parent and admin inventory route for later commands"
+  check "$(test -e "$AD/mac_curl" && echo curled || echo none)" "none" "…skipped Lima download when balloon limactl installed"
+  grep -q 'BALLOON_LIMACTL create' "$AD/limactl" && ! grep -q 'TARBALL_LIMACTL' "$AD/limactl"
+  check "$?" "0" "…preferred drydock balloon ~/.local/bin/limactl over ~/.local/lima/bin/limactl"
+  check "$(test -e "$AD/mac_sudo" && echo sudo || echo clean)" "clean" "…never ran sudo on the Mac"
+  check "$(test -e "$AD/mac_brew" && echo brew || echo clean)" "clean" "…never ran brew on the Mac"
+  grep -q 'BALLOON_LIMACTL create --name=ci --tty=false template://ubuntu-26.04 --vm-type=vz .*--set .*\.ssh\.localPort = 60122' "$AD/limactl"; check "$?" "0" "…created Lima VM using template vz/--set with parameterized ssh port"
+  grep -q "apt-get -o DPkg::Lock::Timeout=300 install -y -q podman uidmap slirp4netns passt nftables lsof" "$AD/guest_apt"; check "$?" "0" "…installed guest packages"
+  rc=0; grep -q "linger ci" "$AD/guest_calls" && grep -q "nft -f " "$AD/guest_calls" || rc=$?; check "$rc" "0" "…enabled linger and applied cifence"
+  rc=0; grep -q '100.64.0.0/10' "$AD/applied_cifence.nft" && grep -q 'fc00::/7' "$AD/applied_cifence.nft" && grep -q 'meta oifname "lo" counter drop' "$AD/applied_cifence.nft" || rc=$?; check "$rc" "0" "…cifence blocks tailnet CGNAT, ULA (the tailnet's range inside it) and the host's own addresses"
+  grep -q 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeAddTestKey' "$AD/guest_home/ci/.ssh/authorized_keys"; check "$?" "0" "…installed pubkey in /home/ci/.ssh/authorized_keys"
+  rc=0; grep -q 'Host mac-host-ci' "$AD/ssh/config" && grep -q 'Port 60122' "$AD/ssh/config" && grep -q 'ProxyJump mac-host' "$AD/ssh/config" && grep -q 'HostKeyAlias mac-host-ci' "$AD/ssh/config" || rc=$?; check "$rc" "0" "…wrote ssh alias mac-host-ci with HostKeyAlias"
+  grep -qxF 'mac-host-ci:2' "$SLOTS"; check "$?" "0" "…wrote mac-host-ci:2 in wharf/linux-runner-slots"
+  rc=0; grep -q "added mac-host-ci on mac-host-ci (instance 1" "$T/out" && grep -q "added mac-host-ci-2 on mac-host-ci (instance 2" "$T/out" || rc=$?; check "$rc" "0" "…installed 2 runners and printed labels"
+  grep -q "the owner's own Mac hardening step" "$T/out"; check "$?" "0" "…ended by naming the owner's hardening step"
+
+  # 5c. Without limactl installed: downloads pinned Lima release tarball checked against SHA256SUMS into ~/.local/lima
+  # First verify existing Running VM port conflict and guest R6 headroom fail BEFORE provisioning or mutating ssh config
+  : > "$AD/limactl"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --new mac mac-host --ssh-port 60123 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new mac refuses conflicting --ssh-port 60123 against existing ssh alias Port 60122"
+  grep -q "conflicts with Port 60123" "$T/out"; check "$?" "0" "…names port conflict before provisioning"
+  check "$(wc -l < "$AD/limactl" | tr -d ' ')" "0" "…did not invoke limactl provision on ssh port conflict"
+  rm -f "$AD/guest_calls" "$AD/limactl"
+  touch "$AD/vm_running"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 AD_VM_PORT=60122 FAKE_NPROC=8 FAKE_PHYS_CORES=2 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --new mac mac-host --ssh-port 60122 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new mac checks existing Running VM headroom (2 existing + 1 > 2 cores) before provisioning"
+  grep -q "3 runner units exceed its 2 physical core(s)" "$T/out"; check "$?" "0" "…names existing VM R6 refusal"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…no provisioning on existing VM R6 refusal"
+
+  rm -rf "$AD/machome/.local" "$AD/limactl" "$AD/mac_curl" "$AD/vm_running" "$AD/ssh/config"
+  mkdir -p "$AD/machome/.ssh"
+  cat > "$AD/wrap_lima_sha.py" <<'PY'
+import hashlib, importlib.machinery, importlib.util, os, sys
+import runner_add
+orig = runner_add.load_lima_template
+arm_sha, x86_sha = sys.argv[2], sys.argv[3]
+def patched(ssh_port=60022, cpus=8, memory_gb=32, disk_gb=80):
+    d = orig(ssh_port=ssh_port, cpus=cpus, memory_gb=memory_gb, disk_gb=disk_gb)
+    d["sha256"]["arm64"] = arm_sha
+    d["sha256"]["x86_64"] = x86_sha
+    return d
+runner_add.load_lima_template = patched
+loader = importlib.machinery.SourceFileLoader("cp", sys.argv[1])
+spec = importlib.util.spec_from_loader("cp", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+tgz = sys.argv[4]
+m.RUNNER_LINUX_X64_URL = m.RUNNER_LINUX_ARM64_URL = "https://example.invalid/fake-linux.tar.gz"
+m.RUNNER_LINUX_X64_SIZE = m.RUNNER_LINUX_ARM64_SIZE = os.path.getsize(tgz)
+m.RUNNER_LINUX_X64_SHA256 = m.RUNNER_LINUX_ARM64_SHA256 = hashlib.sha256(open(tgz, "rb").read()).hexdigest()
+sys.exit(m.main(sys.argv[5:]))
+PY
+  rm -rf "$RH/actions-runners/acme/demo"* "$UNITS"/*.container "$T/ssh/vol"/* "$T/ssh/img"/*
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=68719476736 \
+    PYTHONPATH="$M/lib" PATH="$AD/bin:$PATH" python3 "$AD/wrap_lima_sha.py" "$CP" "$LIMA_SHA" "$LIMA_X86_SHA" "$AD/fake-linux.tar.gz" \
+    "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac without balloon limactl installs pinned Lima into ~/.local/lima"
+  check "$(test -x "$AD/machome/.local/lima/bin/limactl" && echo yes || echo no)" "yes" "…unpacked into ~/.local/lima"
+  rc=0; grep -q 'SHA256SUMS' "$AD/mac_curl" && grep -q 'lima-2.3.0-Darwin-arm64.tar.gz' "$AD/mac_curl" || rc=$?; check "$rc" "0" "…fetched SHA256SUMS and tarball"
+  grep -q 'TARBALL_LIMACTL create' "$AD/limactl"; check "$?" "0" "…used ~/.local/lima/bin/limactl"
+
+  # 5d. Intel Mac (x86_64): loads @lima-sha256-darwin-x86_64 and downloads x86_64 Lima tarball
+  rm -rf "$AD/machome/.local" "$AD/limactl" "$AD/mac_curl" "$AD/vm_running" "$AD/ssh/config" \
+         "$RH/actions-runners/acme/demo"* "$UNITS"/*.container "$T/ssh/vol"/* "$T/ssh/img"/*
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  rc=0; AD_MAC_ARCH=x86_64 AD_MAC_CORES=8 AD_MAC_MEM=68719476736 FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=68719476736 \
+    PYTHONPATH="$M/lib" PATH="$AD/bin:$PATH" python3 "$AD/wrap_lima_sha.py" "$CP" "$LIMA_SHA" "$LIMA_X86_SHA" "$AD/fake-linux.tar.gz" \
+    "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac on x86_64 Mac succeeds"
+  grep -q 'lima-2.3.0-Darwin-x86_64.tar.gz' "$AD/mac_curl"; check "$?" "0" "…fetched x86_64 Lima tarball"
+
+  # 6. --runner add N --new linux <alias>: dry-run, invalid caps preflight, live provisioning + IdentityFile preservation
+  rc=0; "$CP" "$R" --runner add 2 --new linux lin-host --dry-run > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new linux --dry-run exits 0"
+  grep -q "would: run guest provisioning over ssh sudo on lin-host" "$T/out"; check "$?" "0" "…prints Linux provision dry-run steps"
+  rm -rf "$AD/ssh/config" "$AD/guest_calls" "$AD/guest_apt" "$AD/installed_pkgs" "$AD/ci_group" "$AD/ci_user" \
+         "$AD/applied_cifence.nft" "$RH/actions-runners/acme/demo"* "$UNITS"/*.container "$T/ssh/vol"/* "$T/ssh/img"/*
+  echo '{bad json' > "$CAPS"
+  rc=0; FAKE_NPROC=4 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" "$CP" "$R" --runner add 1 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new linux refuses invalid ci-runner-caps.json before provisioning"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…did not provision on invalid caps"
+  check "$(test -e "$AD/ssh/config" && echo wrote || echo clean)" "clean" "…did not write ssh config on invalid caps"
+  echo '{"box-a": ["linux-share"], "lin-host-ci": ["linux-share"], "mac-host-ci": ["linux-share"]}' > "$CAPS"
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  touch "$AD/ci_user"
+  mkdir -p "$AD/guest_home/ci/.config/containers/systemd"
+  for n in 1 2 3 4; do
+    printf 'PodmanArgs=--memory=12g\n' > "$AD/guest_home/ci/.config/containers/systemd/ci-runner-existing-$n.container"
+  done
+  rc=0; FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new linux counts existing ci units before provisioning through an admin login"
+  grep -q '5 runner units exceed its 4 physical core(s)' "$T/out"; check "$?" "0" "…names the actual ci login's R6 limit"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…no provisioning on ci capacity refusal"
+  check "$(test -e "$AD/ssh/config" && echo wrote || echo clean)" "clean" "…no ssh config on ci capacity refusal"
+  rm -f "$AD/guest_home/ci/.config/containers/systemd/ci-runner-existing-4.container"
+  printf 'PodmanArgs=--memory=12g\n' > "$UNITS/ci-runner-admin.container"
+  rc=0; FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new linux counts runners in both the admin and ci logins"
+  grep -q '5 runner units exceed its 4 physical core(s)' "$T/out"; check "$?" "0" "…separate logins' unit counts are added"
+  rm -f "$UNITS/ci-runner-admin.container"
+  rc=0; AD_GUEST_FIND_FAIL=1 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new linux refuses a ci runner directory scan that fails"
+  grep -q 'R6 refused fail-closed' "$T/out"; check "$?" "0" "…failed find never becomes zero units"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…no provisioning after failed ci scan"
+  rm -f "$AD/guest_home/ci/.config/containers/systemd/"*.container "$AD/ci_user"
+  rc=0; AD_GUEST_INCOMPLETE=1 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new linux refuses an incomplete ci unit reading"
+  grep -q 'R6 refused fail-closed' "$T/out"; check "$?" "0" "…missing unit count never means zero"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…no provisioning on incomplete reading"
+  : > "$AD/guest_home/ci/.ssh/authorized_keys"
+  rc=0; AD_SSH_IDENTITY_FILE='~/.ssh/special_key' FAKE_NPROC=4 FAKE_PHYS_CORES=4 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 2 --new linux lin-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new linux provisions Linux host and adds 2 runners"
+  python3 - "$(cfg_own wharf/ci-runner-hosts.json)" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1]))["lin-host-ci"] == {"kind": "linux", "host": "lin-host", "user": "ci"}
+PY
+  check "$?" "0" "…retained the Linux admin inventory route for later commands"
+  grep -q 'guest_provision pubkey=ssh-ed25519' "$AD/guest_calls"; check "$?" "0" "…ran guest-provision over ssh sudo"
+  grep -q 'nft -f ' "$AD/guest_calls"; check "$?" "0" "…applied cifence on Linux host"
+  rc=0; grep -q 'Host lin-host-ci' "$AD/ssh/config" && grep -q 'Port 2222' "$AD/ssh/config" && grep -q 'IdentityFile ~/.ssh/special_key' "$AD/ssh/config" || rc=$?; check "$rc" "0" "…wrote ssh alias lin-host-ci preserving non-default IdentityFile"
+  grep -q 'IdentityFile ~/.ssh/id_ed25519' "$AD/ssh/config"; check "$?" "1" "…did not emit default OpenSSH IdentityFile"
+  grep -qxF 'lin-host-ci:2' "$SLOTS"; check "$?" "0" "…wrote lin-host-ci:2 in slots"
+  rc=0; grep -q 'added lin-host-ci on lin-host-ci (instance 1' "$T/out" && grep -q 'added lin-host-ci-2 on lin-host-ci (instance 2' "$T/out" || rc=$?; check "$rc" "0" "…installed 2 runners on lin-host-ci"
+
+  # 5e. Size above R6's 50 GB for four runners so guest boot reservations leave usable RAM.
+  rm -rf "$AD/machome/.local" "$AD/limactl" "$AD/lima_create" "$AD/vm_running" "$AD/ssh/config" "$AD/ssh/known_hosts" \
+         "$AD/guest_calls" "$AD/installed_pkgs" "$AD/ci_group" "$AD/ci_user" \
+         "$RH/actions-runners/acme/demo"* "$UNITS"/*.container "$T/ssh/vol"/* "$T/ssh/img"/*
+  mkdir -p "$AD/machome/.local/bin" "$AD/guest_home/ci/.ssh" "$AD/guest_etc/systemd/system/user@.service.d"
+  cat > "$AD/machome/.local/bin/limactl" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "shell" ] && [ "$2" = "ci" ] && echo "$*" | grep -q "HOSTKEY"; then
+  printf 'HOSTKEY ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuestHostKey0000000000000000000000000\n'
+  exit 0
+fi
+exec "$AD_LOG/balloon_limactl" "$@"
+EOF
+  chmod +x "$AD/machome/.local/bin/limactl"
+  shasum -a 256 "$AD/machome/.local/bin/limactl" | awk '{print $1}' >> "$(cfg_own wharf/ci-lima-balloon-sha256)"
+  echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 FAKE_NPROC=8 FAKE_PHYS_CORES=8 FAKE_RAM_BYTES=68719476736 \
+    PATH="$AD/bin:$PATH" python3 "$AD/runadd.py" "$CP" "$AD/fake-linux.tar.gz" "$R" --runner add 4 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--new mac on 64 GB Mac scales VM RAM for 4 runners"
+  grep -q -- '--memory=53' "$AD/lima_create"; check "$?" "0" "…sized Lima VM memory to 53 GB for 4x12g + 2g and guest boot reservations"
+  grep -q '^mac-host-ci ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuestHostKey' "$AD/ssh/known_hosts"; check "$?" "0" "…seeded known_hosts under HostKeyAlias mac-host-ci"
+
+  # 5f. Existing Running VM whose /home/ci units cannot be read refuses fail-closed when guest ssh alias absent
+  rm -rf "$AD/ssh/config" "$AD/guest_calls"
+  touch "$AD/vm_running"
+  cat > "$AD/machome/.local/bin/limactl" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "shell" ] && [ "$2" = "ci" ]; then
+  printf 'guest_phys_cpus 8\nguest_mem_bytes 68719476736\n'
+  [ "${AD_GUEST_INCOMPLETE:-0}" = 1 ] || printf 'guest_units_unread 1\n'
+  exit 0
+fi
+exec "$AD_LOG/balloon_limactl" "$@"
+EOF
+  chmod +x "$AD/machome/.local/bin/limactl"
+  rc=0; AD_MAC_CORES=8 AD_MAC_MEM=68719476736 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new mac refuses fail-closed on guest_units_unread"
+  grep -q 'R6 refused fail-closed' "$T/out"; check "$?" "0" "…explains fail-closed /home/ci read refusal"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…did not provision on unreadable guest units"
+  rc=0; AD_GUEST_INCOMPLETE=1 PATH="$AD/bin:$PATH" \
+    "$CP" "$R" --runner add 1 --new mac mac-host > "$T/out" 2>&1 || rc=$?
+  check "$rc" "2" "--new mac refuses a running VM whose guest probe omits the unit count"
+  grep -q 'R6 refused fail-closed' "$T/out"; check "$?" "0" "…incomplete VM probe never becomes zero units"
+  check "$(test -e "$AD/guest_calls" && echo ran || echo clean)" "clean" "…no provisioning after incomplete VM probe"
+
+  # 7. Empty slots still prints live GitHub Linux runners; /bin/bash -n parses all embedded runner scripts
+  : > "$SLOTS"
+  python3 - "$T/gh/runners.json" <<'PY'
+import json, sys
+json.dump({"total_count": 1, "runners": [{"id": 999, "name": "orphan-lin", "os": "Linux", "status": "online", "busy": False, "labels": [{"name": "self-hosted", "type": "read-only"}, {"name": "Linux", "type": "read-only"}]}]}, open(sys.argv[1], "w"))
+PY
+  rc=0; "$CP" "$R" --runner add 2 > "$T/out" 2>&1 || rc=$?
+  check "$rc" "0" "--runner add 2 with empty slots exits 0"
+  rc=0; grep -q 'other GitHub Linux runners: orphan-lin(online)' "$T/out" && grep -q 'no Linux runner hosts configured' "$T/out" || rc=$?
+  check "$rc" "0" "…empty slots still surfaces unmatched live GitHub Linux runners"
+  python3 - "$M" "$CP" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+mod_dir, cp_path = sys.argv[1], sys.argv[2]
+sys.path.insert(0, mod_dir + "/lib")
+import runner_add
+loader = importlib.machinery.SourceFileLoader("cp_chk", cp_path)
+spec = importlib.util.spec_from_loader("cp_chk", loader); cp_mod = importlib.util.module_from_spec(spec); loader.exec_module(cp_mod)
+tpl = runner_add.load_lima_template()
+from unittest.mock import patch
+with patch.object(runner_add, "ssh_alias_conflict", return_value=None), patch.object(
+    runner_add, "ssh_probe_mac", return_value={"system": "Darwin", "phys_cpus": 8, "mem_bytes": 64 * runner_add.GB}
+):
+    _, _, planned_gb = cp_mod._preflight_new_mac("acme/demo", "mac-host", "mac-host-ci", 4, 60022, ("3", "12g"))
+assert planned_gb == 53, planned_gb
+assert runner_add.r6_check("mac-host-ci", 4, 8, (planned_gb - 1) * runner_add.GB, "12g")[1] is None
+scripts = [
+    ("RUNNER_SH", cp_mod.RUNNER_SH),
+    ("_GUEST_PROBE_SH", runner_add._GUEST_PROBE_SH),
+    ("_MAC_PROBE_SH", runner_add._MAC_PROBE_SH),
+    ("HOST_INVENTORY_SH", runner_add.HOST_INVENTORY_SH),
+    ("remote_lima_install_script", runner_add.remote_lima_install_script("arm64", tpl, None)),
+    ("remote_lima_create_script", runner_add.remote_lima_create_script(tpl, 8, 32)),
+    ("guest-provision.sh", runner_add.read_template_file("guest-provision.sh")),
+]
+for name, src in scripts:
+    r = subprocess.run(["/bin/bash", "-n", "-s"], input=src, text=True, capture_output=True)
+    assert r.returncode == 0, f"/bin/bash -n failed for {name}: {r.stderr}"
+PY
+  check "$?" "0" "/bin/bash -n accepts RUNNER_SH and every embedded runner_add shell script"
+
+  unset T_GH_RUNNERS AD_LOG AD_DL AD_MACBIN AD_LINBIN AD_GHOME AD_GETC AD_MACHOME AD_USER_SYSTEMCTL REGATTA_SSH_CONFIG REGATTA_CI_SSH_KEY
+}
+runner_add_cases
 
 echo "the review of 2026-10-21: the suite's own git config (15)"
 check "$(git config --global --list 2>/dev/null | wc -l | tr -d ' ')" "0" "git reads the suite's global config, not the caller's (15)"

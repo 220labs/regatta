@@ -37,6 +37,14 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               only: below); with a
                                               Mac's labels, the tools its login's python3 must have
                                               (PyYAML), named, refused when one is missing
+    ci-provider [REPO] --runner add [N] [--host ALIAS] [--new mac|linux ALIAS] [--labels L,…]
+                     [--name NAME] [--ssh-port PORT] [--dry-run]
+                                              a runner is a container in one shared Linux VM or host,
+                                              never a VM per runner; no --host lists Linux runner hosts
+                                              and free room under R6; --host adds N instances raising
+                                              wharf/linux-runner-slots up to R6; --new mac|linux creates
+                                              one shared Lima VM (vz, inet cifence) or provisions an
+                                              existing Linux host first
     ci-provider REPO --runner seed --host ALIAS --name NAME --labels self-hosted,Linux [--dry-run]
                                               send origin/main's checkout seed and the repo's lockfiles
                                               to a Linux runner's host again, and build its image's
@@ -419,6 +427,7 @@ sys.path.insert(0, os.path.join(MOD, "lib"))
 import core_path  # noqa: E402 — the regatta core; none: one line, exit 2
 core_path.require()
 import common  # noqa: E402
+import runner_add  # noqa: E402
 # The self-hosted kind's name, and the older names ci.json and --to read as it (the header): a kind
 # named after a machine is a host name in CI logic (the owner, 2026-10-31). The aliases are the
 # overlay's `wharf/ci-runner-kind`, read once, at import, like the rest of the table.
@@ -2849,19 +2858,30 @@ def automerge_runner(repo, s, var):
         print("  runs-on variable %s (automerge.yml): %s" % (name, value))
 
 
-def runners_of(s):
+def runners_of(s, complete=False):
     """The repo's self-hosted runners from GitHub, or None when unread (it needs admin rights:
     gh_read, so the desk's read token serves where the login cannot). Every page: GitHub answers 30 a
     page by default, and with 32 runners the first page alone left two runners out of --runner caps
     ("no runner of that name", 2026-11-11), so it pages at 100 until total_count is met or a page is empty."""
-    got, page = [], 1
+    got, page, expected = [], 1, None
     while True:
         ok, out = gh_read("repos/%s/actions/runners?per_page=100&page=%d" % (s, page))
         if not ok or not isinstance(out, dict):
             return None, out
         batch = out.get("runners") or []
-        got += batch
         total = out.get("total_count")
+        if complete:
+            if (not isinstance(out.get("runners"), list) or type(total) is not int or total < 0
+                    or (expected is not None and total != expected)
+                    or any(not isinstance(r, dict) or not isinstance(r.get("name"), str)
+                           or not r["name"] for r in batch)):
+                return None, "repository runner inventory is incomplete or changed while paging"
+            expected = total
+        got += batch
+        if complete and len({r["name"].lower() for r in got}) != len(got):
+            return None, "repository runner inventory contains duplicate names"
+        if complete and (len(got) > total or (len(got) < total and (not batch or page >= 50))):
+            return None, "repository runner inventory ended before its total_count"
         if not batch or not isinstance(total, int) or len(got) >= total or page >= 50:
             return got, None
         page += 1
@@ -3225,7 +3245,85 @@ probe)
     else state=absent; fi
   elif [ -f "$dir/.runner" ]; then state=configured; else state=absent; fi
   echo "$state $(uname -m) $system $dir"
-  if [ "$system" = Linux ]; then echo "cpus $(nproc 2>/dev/null || echo 0)"; fi
+  if [ "$system" = Linux ]; then
+    cpus=$(nproc 2>/dev/null || echo 0)
+    pcores=$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -E '^[0-9]+,' | sort -u | wc -l | tr -d ' ' || true)
+    case "$pcores" in
+      ""|0)
+        cps=$(lscpu 2>/dev/null | awk -F: '/^Core\(s\) per socket:/ {gsub(/[^0-9]/,"",$2); print $2; exit}' || true)
+        socks=$(lscpu 2>/dev/null | awk -F: '/^Socket\(s\):/ {gsub(/[^0-9]/,"",$2); print $2; exit}' || true)
+        if [ -n "$cps" ] && [ -n "$socks" ] && [ "$cps" -gt 0 ] 2>/dev/null && [ "$socks" -gt 0 ] 2>/dev/null; then
+          pcores=$((cps * socks))
+        else
+          pcores=0
+        fi ;;
+    esac
+    mem=$(free -b 2>/dev/null | awk '/^Mem:/ {print $2; exit}' || true)
+    [ -n "$mem" ] || mem=$(awk '/^MemTotal:/ {print $2 * 1024; exit}' /proc/meminfo 2>/dev/null || true)
+    echo "cpus $cpus"
+    echo "phys_cpus ${pcores:-0}"
+    if [ -n "$mem" ]; then echo "mem_bytes $mem"; fi
+    # A VM on a Mac (Apple's Virtualization framework, or any Lima guest): R6 must also hold the Mac's
+    # cores and RAM, which this guest cannot see (review round 3, item 1). Read live on a Lima vz guest:
+    # sys_vendor "Apple Inc.", /mnt/lima-cidata, systemd-detect-virt "apple".
+    # CI_PROBE_ROOT: a suite's fixture root, which ssh never forwards: a suite runs this probe on its own
+    # host, and a CI runner that is itself a Lima guest would read as one (the landing's CI, 2026-12-06).
+    vroot=${CI_PROBE_ROOT:-}
+    if [ -d "$vroot/mnt/lima-cidata" ] || [ "$(systemd-detect-virt 2>/dev/null || true)" = apple ] \
+        || grep -q '^Apple' "$vroot/sys/class/dmi/id/sys_vendor" 2>/dev/null; then echo "mac_guest"; fi
+    linux_unit_names() {
+      for d in "${1%/systemd}" "${1%/containers/systemd}" "$1" "$2"; do
+        [ ! -L "$d" ] || return 1
+        if [ -e "$d" ] || [ -L "$d" ]; then
+          [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ] || return 1
+        fi
+      done
+      if [ -d "$1" ]; then
+        paths=$(find "$1" -maxdepth 1 -name 'ci-runner-*.container' 2>/dev/null) || return 1
+        printf '%s\n' "$paths" | sed '/^$/d; s,.*/ci-runner-,,; s,\.container$,,'
+      fi
+      paths=""
+      if [ -d "$2" ]; then
+        links=$(find "$2" -mindepth 1 -maxdepth 2 -type l -print -quit 2>/dev/null) || return 1
+        [ -z "$links" ] || return 1
+        paths=$(find "$2" -mindepth 2 -maxdepth 3 \( -name .runner -o -name .runner-pending \) 2>/dev/null) || return 1
+      fi
+      while IFS= read -r rf; do
+          [ -n "$rf" ] || continue
+          [ -r "$rf" ] || return 1
+          an=""
+          case "$rf" in
+            (*/.runner) an=$(grep -o '"agentName":[[:space:]]*"[^"]*"' "$rf" 2>/dev/null | head -n1 | sed 's/.*"agentName":[[:space:]]*"//; s/"$//' || true) ;;
+            (*/.runner-pending) an=$(sed -n 2p "$rf" 2>/dev/null || true) ;;
+          esac
+          printf '%s\n' "${an:-dir:${rf%/*}}"
+      done <<< "$paths"
+    }
+    if ulines=$(linux_unit_names "$qdir" "${dist%/.dist}"); then
+      ulines=$(printf '%s\n' "$ulines" | sed '/^$/d' | sort -u)
+      ucount=$(printf '%s\n' "$ulines" | grep -c . || true)
+      echo "units ${ucount:-0}"
+      if [ -n "$ulines" ]; then echo "unit_names $(printf '%s' "$ulines" | tr '\n' ' ' | sed 's/ *$//')"; fi
+    else echo "units_unread"; fi
+    inst_base=${dist%/.dist}/$slug
+    ri=""
+    for d in "$inst_base" "$inst_base"-[0-9]*; do
+      [ -d "$d" ] || continue
+      case "$d" in
+        "$inst_base") ik=1 ;;
+        "$inst_base"-[0-9]*) ik=${d#"$inst_base-"}; case "$ik" in *[!0-9]*) continue ;; esac ;;
+        *) continue ;;
+      esac
+      an=""
+      if [ -f "$d/.runner" ]; then
+        an=$(grep -o '"agentName":[[:space:]]*"[^"]*"' "$d/.runner" 2>/dev/null | head -n1 | sed 's/.*"agentName":[[:space:]]*"//; s/"$//' || true)
+      elif [ -f "$d/.runner-pending" ]; then
+        an=$(sed -n 2p "$d/.runner-pending" 2>/dev/null || true)
+      fi
+      if [ -n "$an" ]; then ri="${ri:+$ri }${ik}:${an}"; fi
+    done
+    if [ -n "$ri" ]; then echo "repo_instances $ri"; fi
+  fi
   o=$(other_runner)
   if [ -n "$o" ]; then echo "other $o"; fi
   if [ "$system" = Linux ] && name_held; then echo held; fi
@@ -3546,7 +3644,10 @@ class Probe:
     holds one) and lacks (what a Linux host lacks for a rootless runner container, in LACKS' words)."""
 
     def __init__(self, done, arch, system, other, lacks=(), noimage=False, room=False, held=False,
-                 pending=False, own=None, cpus=None):
+                 pending=False, own=None, cpus=None, phys_cpus=None, mem_bytes=None, units=0,
+                 unit_names=(), repo_instances=(), mac_guest=False, units_read=True):
+        self.units_read = units_read   # False: a Linux login's unit count unread, so no R6 verdict rests on it
+        self.mac_guest = mac_guest   # a VM on a Mac: R6 needs its Mac parent's capacity too
         self.done, self.arch, self.system, self.other, self.lacks = done, arch, system, other, list(lacks)
         self.room = room         # fewer others than the host's wharf/linux-runner-slots: install may add one
         self.held = held         # this name belongs to another registration: never a write target
@@ -3554,6 +3655,11 @@ class Probe:
         self.own = own           # the other name this repo's directory registered, which an install never replaces
         self.noimage = noimage   # a Linux runner registered whose image is gone: remove needs it
         self.cpus = cpus         # a Linux host's cores (nproc), which the runner's cap is fitted to; None unread
+        self.phys_cpus = phys_cpus
+        self.mem_bytes = mem_bytes
+        self.units = units
+        self.unit_names = list(unit_names)
+        self.repo_instances = list(repo_instances)
 
 
 # What each `lacks` word asks of the owner, with sudo, before a Linux install (Ubuntu's names)
@@ -3584,10 +3690,26 @@ def configured(s, t):
     other = next((l[len("other "):] for l in lines[1:] if l.startswith("other ")), None)
     lacks = [l[len("lacks "):] for l in lines[1:] if l.startswith("lacks ")]
     cpus = next((int(l[5:]) for l in lines[1:] if re.match(r"^cpus [1-9][0-9]*$", l)), None)
+    phys_cpus = next((int(l[10:]) for l in lines[1:] if re.match(r"^phys_cpus [1-9][0-9]*$", l)), None)
+    mem_bytes = next((int(l[10:]) for l in lines[1:] if re.match(r"^mem_bytes [1-9][0-9]*$", l)), None)
+    units = next((int(l[6:]) for l in lines[1:] if re.match(r"^units [0-9]+$", l)), None)
+    # an unread unit count refuses only where R6 is judged (need_units): remove, seed and check add no load
+    units_read = not (words[2] == "Linux" and (units is None or "units_unread" in lines[1:]))
+    unames_raw = next((l[11:] for l in lines[1:] if l.startswith("unit_names ")), "")
+    unit_names = tuple(unames_raw.split()) if unames_raw else ()
+    ri_raw = next((l[15:] for l in lines[1:] if l.startswith("repo_instances ")), "")
+    repo_instances = []
+    for tok in ri_raw.split():
+        k_str, _, an = tok.partition(":")
+        if k_str.isdigit() and an:
+            repo_instances.append((int(k_str), an))
     return Probe(words[0] == "configured", words[1], words[2], other, lacks,
                  noimage="noimage" in lines[1:], room="room" in lines[1:], held="held" in lines[1:],
                  pending="pending" in lines[1:],
-                 own=next((l[4:] for l in lines[1:] if l.startswith("own ")), None), cpus=cpus)
+                 own=next((l[4:] for l in lines[1:] if l.startswith("own ")), None), cpus=cpus,
+                 phys_cpus=phys_cpus, mem_bytes=mem_bytes, units=units or 0, unit_names=unit_names,
+                 mac_guest="mac_guest" in lines[1:],
+                 repo_instances=tuple(repo_instances), units_read=units_read)
 
 
 def mac_lacks(probe, host):
@@ -3748,7 +3870,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
     var = runs_on_var(text)
     capped, kept, stays, key_labels = False, [], [], t.labels
     table = load_caps() if verb == "install" and (labels is None or linux) else None
-    listed = table is not None and t.name in table
+    key = caps_key(table, t.name, t.host)
+    listed = key is not None
     if linux and verb == "install" and not listed:
         raise Refusal("a Linux runner registers by its capabilities, never a label of the host's own: list %s "
                       "in %s (its capabilities, e.g. the one CI_LINUX_RUNS_ON asks for)"
@@ -3762,10 +3885,10 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
     if listed and linux:
         # its automatic labels (self-hosted, Linux) and its capabilities: no label of its own to keep, and
         # no runs-on variable it moves
-        if not table[t.name]:
+        if not table[key]:
             raise Refusal("%s lists %s with no capabilities: a runner that takes no job; list one"
                           % (CAPS_KEY, t.name))
-        t.route = capped_labels(t.name, t.labels, table)
+        t.route = capped_labels(t.name, t.labels, table, t.host)
         t.labels = t.route
         capped = True
     elif listed:
@@ -3774,7 +3897,7 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         # still asks for it (`[self-hosted, macOS, <the Mac's label>]`, as --to self-hosted wrote before
         # 2026-10-31, or a file no reader here can judge that names it): that one stays beside them,
         # never instead of them, or no runner would carry it (the landing reviews, 2026-10-31 and 11-01)
-        if not table[t.name]:
+        if not table[key]:
             raise Refusal("%s lists %s with no capabilities: a runner that takes no job; list one, "
                           "or give --labels" % (CAPS_KEY, t.name))
         # the variables a job routes on: a split form's _FULL, automerge's own. The one route_variable
@@ -3792,10 +3915,10 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             else:
                 asked.append(want)
         wanted = {l.lower() for one in asked for l in one}
-        own = [l for l in own_labels(t.labels) if l.lower() not in lowered(table[t.name])]
+        own = [l for l in own_labels(t.labels) if l.lower() not in lowered(table[key])]
         kept = [l for l in own if l.lower() in wanted or any(names_label(x, l) for _, _, x in unread)]
         stays = [l for l in own if l.lower() in moving and l not in kept]
-        t.route = capped_labels(t.name, t.labels, table)
+        t.route = capped_labels(t.name, t.labels, table, t.host)
         t.labels = t.route + tuple(kept)
         capped = True
         if kept:
@@ -3963,6 +4086,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         refuse_lacks(probe, host)
         for line in mac_lacks(probe, host):
             print("  ⚠ " + line)
+        if linux:
+            check_runner_capacity(host, probe, 1, limits[1], replace_name=name)
         # the build only for a fresh install: a configured runner fetches nothing. A Linux one rebuilds its
         # image on every install (the build cached, the tarball kept), so a reinstall takes a changed image
         asset = runner_asset(arch, system) if linux or not done else None
@@ -4078,6 +4203,708 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
                   "labels is back; %s sends the check to ubuntu-latest" % (var, value, delete))
 
 
+def runner_hosts_listed() -> list:
+    """Host aliases currently listed in wharf/linux-runner-slots (read dynamically from config)."""
+    try:
+        return runner_add.hosts_from_slots(str(common.CONFIG / "wharf" / "linux-runner-slots"))
+    except (OSError, AttributeError):
+        return []
+
+
+def runner_help() -> str:
+    """Help text for --runner, naming hosts from config and the shared-VM runner rule."""
+    hosts = runner_hosts_listed()
+    where = ", ".join(hosts) if hosts else "none yet in wharf/linux-runner-slots"
+    return ("a runner is a container in one shared Linux VM or host, never a VM per runner; "
+            "hosts in wharf/linux-runner-slots: %s; `add [N]` lists room or adds N (`--host`, `--new mac|linux`)"
+            % where)
+
+
+def _add_labels_for(host: str, base: str, inst_name: str, given_labels: object, table: object) -> list:
+    """Choose registration labels for one added Linux runner without changing any existing runner's labels."""
+    if given_labels is not None:
+        if not linux_labels(given_labels):
+            raise Refusal("adding a Linux runner needs Linux among --labels (got %s)" % ", ".join(given_labels))
+        extra = list(own_labels(given_labels))
+        if extra:
+            # as --runner install registers it: by the caps row, never a label of the host's own
+            raise Refusal("a Linux runner registers by its capabilities in %s, never by --labels (got %s): list "
+                          "them there; nothing written" % (CAPS_KEY, ", ".join(extra)))
+    # the row install and caps read for this name later (caps_key), so an added instance stays reinstallable
+    for name in (inst_name, base):
+        capped = capped_labels(name, ["self-hosted", "Linux"], table, host)
+        if capped:
+            return list(capped)
+    return ["self-hosted", "Linux"]
+
+
+def _pick_add_instances(base: str, probe: Probe, count: int, repository_names=()) -> list:
+    """Pick the next `count` free (instance, name) pairs on this host for repo."""
+    used_insts = {k for k, _ in probe.repo_instances}
+    used_names = {name.lower() for name in list(probe.unit_names) + list(repository_names)}
+    chosen, k = [], 1
+    while len(chosen) < count:
+        nm = base if k == 1 else "%s-%d" % (base, k)
+        if not LINUX_NAME.match(nm):
+            raise Refusal("%r names a Linux runner's image, unit and volume: lower-case letters and digits, a `.`, "
+                          "`_` or `-` only between them, at most 53" % nm)
+        if k not in used_insts and nm.lower() not in used_names:
+            chosen.append((k, nm))
+            used_names.add(nm.lower())
+        k += 1
+    return chosen
+
+
+def _install_linux_unit(repo: str, s: str, t: object, limits: tuple, probe: Probe) -> None:
+    """Build image, mint one registration token, install unit, and wait for it online on GitHub."""
+    cpus, memory, note = fit_limits(limits, probe.cpus)
+    if note:
+        print("  " + note)
+    asset = runner_asset(probe.arch, probe.system)
+    files = linux_files(s, t.name, (cpus, memory), repo)
+    ship_seed(repo, s, t)
+    rc = ssh_runner("install", s, t, runner_token(s, "registration"), asset=asset, files=files)
+    if rc:
+        raise Refusal("ssh %s exited %d: the output above says where it stopped" % (t.host, rc))
+    wait_online(s, t)
+
+
+def inventory_route(host: str) -> dict:
+    """Resolve a provisioned host's saved admin connection and optional Lima parent."""
+    try:
+        return runner_add.inventory_routes(str(common.CONFIG / "wharf" / "ci-runner-hosts.json")).get(host, {})
+    except ValueError as exc:
+        raise Refusal(str(exc)) from exc
+
+
+def remember_inventory_route(host: str, route: dict) -> None:
+    try:
+        runner_add.save_inventory_route(str(common.CONFIG / "wharf" / "ci-runner-hosts.json"), host, route)
+    except (OSError, ValueError) as exc:
+        raise Refusal("cannot retain runner inventory connection: %s; no runner installed" % exc) from exc
+
+
+def aggregate_inventory(host: object) -> dict:
+    """All runner logins on one host, with each unit's installed memory limit."""
+    try:
+        if isinstance(host, tuple):
+            return runner_add.ssh_lima_inventory(*host)
+        route = inventory_route(host)
+        if route.get("kind") == "lima":
+            return runner_add.ssh_lima_inventory(route["host"], route["limactl"], runner_user=route.get("user", "ci"))
+        return runner_add.ssh_host_inventory(route.get("host", host), runner_user=route.get("user"))
+    except ValueError as exc:
+        if not isinstance(host, tuple) and not inventory_route(host).get("user"):
+            # a runner login has no sudo by design: it cannot read the other logins' homes R6 counts
+            raise Refusal("%s; a runner login without sudo cannot read other logins' runners: record a login "
+                          "that can with `--runner add --host %s --admin <ssh alias with sudo>` (records it, adds nothing)"
+                          % (exc, host)) from exc
+        raise Refusal(str(exc)) from exc
+
+
+def charged_bytes(host: str, rows: list, memory: str, repair: bool = False) -> int:
+    """Memory the host's runners hold: a reservation (a registration whose unit is not written yet) takes the
+    unit size it will run at, never 0. A unit with no cap refuses an addition, as its room is unknown; a
+    reinstall (repair), which adds no unit, charges it at the cap, so uncapped units are capped one by one
+    (round 3: two of them refused each other's reinstall)."""
+    uncapped = sorted(row["name"] for row in rows if row.get("uncapped"))
+    if uncapped and not repair:
+        raise Refusal("R6 limit on %s: runner unit(s) %s carry no memory cap; reinstall each with `--runner install "
+                      "--host %s --name <base> [--instance N]`, which writes one; nothing written or minted"
+                      % (host, ", ".join(uncapped), host))
+    unit = runner_add.parse_mem_bytes(memory)
+    return sum(unit if row.get("reservation") or row.get("uncapped") else row["memory"] for row in rows)
+
+
+def capacity_check(host: str, inventory: dict, cores: object, ram: object, count: int,
+                   memory: str, replace_name: object = None) -> None:
+    """Account for installed caps, replacing only this login's unit on a reinstall. A reinstall (a name that is
+    this login's installed unit) adds no unit: it is refused only where it would raise the memory charge on a
+    host already past R6; a fresh name is an addition, uncapped units refusing it (the landing review,
+    2026-12-06)."""
+    rows = inventory["runners"]
+    replaced = [row for row in rows if replace_name is not None and row["uid"] == inventory["current_uid"]
+                and row["name"] == replace_name]
+    if replaced:
+        rest = [row for row in rows if row not in replaced]
+        before = charged_bytes(host, rows, memory, repair=True)
+        after = charged_bytes(host, rest, memory, repair=True) + runner_add.parse_mem_bytes(memory)
+        _, error = runner_add.r6_check(host, len(rows), cores, ram, memory, existing_units=len(rest),
+                                       installed_bytes=charged_bytes(host, rest, memory, repair=True))
+        if error and after > before:
+            raise Refusal(error + "; nothing written or minted")
+        return
+    _, error = runner_add.r6_check(host, len(rows) + count, cores, ram, memory,
+                                   existing_units=len(rows),
+                                   installed_bytes=charged_bytes(host, rows, memory))
+    if error:
+        raise Refusal(error + "; nothing written or minted")
+
+
+def route_machine(name: str, route: dict) -> object:
+    """The machine a saved route's runners run on, by the alias its inventory reads: a Linux route's admin
+    `host`, or the route's own name where none is kept; None for a Lima guest, whose machine is its VM."""
+    if route.get("kind") == "lima":
+        return None
+    return route.get("host") or name
+
+
+def parent_inventory(host: str, parent: str, inventory: dict, machine: object = None) -> dict:
+    """The runners a machine holds across every route on it or under it: this host's inventory, each other saved
+    route naming it as parent, and the runners of that machine itself (a Linux parent that also runs runners:
+    through its routes, by their names or admin hosts, else read directly where its bound read as Linux), so a
+    guest and its siblings or its host cannot each pass a bound they overcommit together (the landing review,
+    2026-12-06). `machine` names the judged host's own machine (an unrecorded guest's admin alias); a route on it
+    is that inventory already, not counted twice. An unreadable route refuses, as an unread inventory does."""
+    try:
+        routes = runner_add.inventory_routes(str(common.CONFIG / "wharf" / "ci-runner-hosts.json"))
+    except ValueError as exc:
+        raise Refusal(str(exc)) from exc
+    mine = machine if machine is not None else (route_machine(host, routes[host]) if host in routes else host)
+    # every name the parent machine goes by: its alias, and each parentless route on it, by name and admin host
+    names, on_parent = {parent}, []
+    for other, route in sorted(routes.items()):
+        if route.get("kind") != "lima" and not route.get("parent") and parent in (other, route_machine(other, route)):
+            names |= {other, route_machine(other, route)}
+            on_parent.append(other)
+    rows, counted = list(inventory["runners"]), {mine}
+    for other, route in sorted(routes.items()):
+        if other == host or (mine is not None and route_machine(other, route) == mine):
+            continue
+        theirs = route["host"] if route.get("kind") == "lima" else route.get("parent")
+        if theirs not in names and other not in on_parent:
+            continue
+        sib = aggregate_inventory(other)
+        counted.add(route_machine(other, route))
+        rows += [dict(row, uid=("guest", other, row.get("uid"))) for row in sib["runners"]]
+    if PARENT_SYSTEM.get(parent) == "Linux" and not names & counted:
+        # an unrouted Linux parent (`--runner add --host P` saves no route): its own runners, read once
+        own = aggregate_inventory(parent)
+        rows += [dict(row, uid=("guest", parent, row.get("uid"))) for row in own["runners"]]
+    return dict(inventory, runners=rows)
+
+
+# `--runner add --new linux <guest> --parent <host>` names a guest's parent for this run before its route is
+# saved, so the run's R6 check reads the parent's bound before the route records it.
+PARENT_OVERRIDE: dict = {}
+# the system each parent bound read as in this run (capacity_limits), so a Linux parent's own runners count
+PARENT_SYSTEM: dict = {}
+
+
+def capacity_limits(host: str, probe: Probe, hint: object = None) -> list:
+    """Every physical capacity bound for this host, including its parent: one `--new mac` saved (a lima
+    route), one `--parent` recorded (a Mac or a Linux host), or a refusal where the probe says the host is a
+    VM (a Lima guest, Apple's framework) and none is known (a hand-made guest: its vCPUs are not its parent's
+    cores; review round 3, item 1)."""
+    limits = [(host, probe.phys_cpus, probe.mem_bytes)]
+    route = inventory_route(host)
+    parent_alias = (PARENT_OVERRIDE.get(host) or (route["host"] if route.get("kind") == "lima" else None)
+                    or route.get("parent"))
+    if parent_alias:
+        parent = runner_add.ssh_parent_hardware(parent_alias)
+        if parent.get("error") or parent.get("system") not in ("Darwin", "Linux"):
+            raise Refusal("R6 parent hardware on %s unreadable: %s; nothing written or minted"
+                          % (parent_alias, parent.get("error") or parent.get("system")))
+        PARENT_SYSTEM[parent_alias] = parent.get("system")
+        limits.append((parent_alias, parent.get("phys_cpus"), parent.get("mem_bytes")))
+    elif getattr(probe, "mac_guest", False):
+        raise Refusal("R6 limit on %s: it is a VM (a Lima guest) and no parent host is recorded for it, so its "
+                      "host's cores and RAM are unknown; record it with %s; nothing written or minted"
+                      % (host, hint or "`--runner add --host %s --parent <its host's ssh alias>` (records it, adds "
+                         "nothing)" % host))
+    return limits
+
+
+def need_units(host: str, probe: Probe) -> None:
+    """R6 rests on the probe's unit count: unread, it refuses (configured() itself no longer does)."""
+    if not getattr(probe, "units_read", True):
+        raise Refusal("R6 limit on %s: runner inventory unreadable or incomplete; nothing written or minted" % host)
+
+
+def check_runner_capacity(host: str, probe: Probe, count: int, memory: str,
+                          replace_name: object = None, inventory_host: object = None) -> dict:
+    need_units(host, probe)
+    inventory = aggregate_inventory(inventory_host or host)
+    machine = route_machine(host, inventory_route(host))
+    for i, (endpoint, cores, ram) in enumerate(capacity_limits(host, probe)):
+        # a machine's own bound counts the guests recorded under it too (a Linux parent that runs runners)
+        judged = parent_inventory(host, machine if i == 0 else endpoint, inventory) if (i or machine) else inventory
+        capacity_check(endpoint, judged, cores, ram, count, memory, replace_name=replace_name)
+    return inventory
+
+
+def add_list(repo: str, s: str, count: int) -> None:
+    """List fleet Linux runner hosts, slots, cores, RAM, GitHub runners, and free room under R6."""
+    slots_path = str(common.CONFIG / "wharf" / "linux-runner-slots")
+    if os.path.isfile(slots_path):   # one that does not read refuses, never lists as "no hosts" (round 3)
+        try:
+            with open(slots_path, encoding="utf-8") as fh:
+                fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Refusal("%s unreadable (%s)" % (slots_path, exc)) from exc
+    hosts = runner_add.hosts_from_slots(slots_path)
+    limits = runner_limits()
+    runners, rerr = runners_of(s)
+    if runners is None:
+        print("  ⚠ GitHub runners unread (%s)" % rerr)
+    print("a runner is a container in one shared Linux VM or host, never a VM per runner")
+    best_host, best_free, matched = None, -1, set()
+    for host in hosts:
+        slots = linux_slots(host)
+        try:
+            pr = configured(s, Target(host, ["self-hosted", "Linux"], name=host))
+            need_units(host, pr)
+            inventory = aggregate_inventory(host)
+            bounds = capacity_limits(host, pr)
+        except Refusal as exc:
+            print("  %s: slots=%d (%s)" % (host, slots, exc))
+            continue
+        rows = inventory["runners"]
+        try:
+            charged = charged_bytes(host, rows, limits[1])
+        except Refusal as exc:
+            print("  %s: slots=%d (%s)" % (host, slots, exc))
+            continue
+        summaries = [runner_add.r6_summary(cores, ram, len(rows), limits[1],
+                     installed_bytes=charged) for _, cores, ram in bounds]
+        cap = min(c for c, _ in summaries) if all(c is not None for c, _ in summaries) else None
+        free = max(0, cap - len(rows)) if cap is not None else None
+        unit_set = {row["name"] for row in rows}
+        gh_here = [r for r in (runners or []) if r.get("name") in unit_set]
+        for r in gh_here:
+            matched.add(r.get("name"))
+        gh_desc = ", ".join("%s(%s)" % (r.get("name"), r.get("status")) for r in gh_here) or "none"
+        free_s = "?" if free is None else str(free)
+        cap_s = "?" if cap is None else str(cap)
+        cores_s = "?" if pr.phys_cpus is None else str(pr.phys_cpus)
+        print("  %s: units=%d slots=%d cores=%s ram=%s github=[%s] free=%s cap=%s (at %sc/%s)"
+              % (host, len(rows), slots, cores_s, runner_add.format_gb(pr.mem_bytes),
+                 gh_desc, free_s, cap_s, limits[0], limits[1]))
+        if isinstance(free, int) and free >= count and free > best_free:
+            best_host, best_free = host, free
+    unmatched = [r for r in (runners or [])
+                 if "linux" in {l.lower() for l in labels_of(r)} and r.get("name") not in matched]
+    if unmatched:
+        print("  other GitHub Linux runners: %s"
+              % ", ".join("%s(%s)" % (r.get("name"), r.get("status")) for r in unmatched))
+    if not hosts:
+        print("no Linux runner hosts configured in %s" % slots_path)
+        print("add one with: ci-provider %s --runner add %d --new mac <alias>" % (repo, count))
+    elif best_host:
+        print("next: ci-provider %s --runner add %d --host %s" % (repo, count, best_host))
+    else:
+        print("no configured host has R6 room for %d runner(s); provision one with: "
+              "ci-provider %s --runner add %d --new mac <alias>" % (count, repo, count))
+
+
+def _validate_add_caps_and_labels(host: str, labels: object, name: object) -> object:
+    """Validate wharf/ci-runner-caps.json and optional --labels before any host mutation. A Linux runner
+    registers by its capabilities, as `--runner install` judges it: with no non-empty row for its base name
+    or its host, a runner would sit online and take no routed job, so the add refuses before any probe."""
+    caps_path = common.CONFIG / "wharf" / CAPS_KEY
+    table = load_caps() if os.path.isfile(caps_path) else None
+    base = str(name) if name else host
+    if isinstance(table, dict) and base in table and not table[base]:
+        # caps_key reads a listed name as its own row: an empty one would register instance 1 with no capability
+        raise Refusal("%s lists %s with no capabilities: a runner that takes no job; list one; nothing written"
+                      % (CAPS_KEY, base))
+    if not (isinstance(table, dict) and table.get(base)):
+        raise Refusal("a Linux runner registers by its capabilities, never a label of the host's own: list %s "
+                      "in %s with its capabilities, e.g. the one CI_LINUX_RUNS_ON asks for; nothing written"
+                      % (base, caps_path))
+    if labels is not None:
+        _add_labels_for(host, base, base, labels, table)
+    return table
+
+
+def add_on_host(repo: str, s: str, host: str, count: int, dry: bool,
+                labels: object = None, name: object = None, _check_trust: bool = True,
+                _inventory_host=None) -> None:
+    """Add `count` Linux runner instances on `host` within R6, printing labels without altering existing ones."""
+    host = runner_host(host)
+    limits = runner_limits()
+    slots_path = str(common.CONFIG / "wharf" / "linux-runner-slots")
+    table = _validate_add_caps_and_labels(host, labels, name)
+    if _check_trust:
+        refuse_forks(s, "a Linux CI runner")
+        warn_writers(s, runner_user(host))
+    if dry:
+        base = str(name) if name else host
+        preview_labels = _add_labels_for(host, base, base, labels, table)
+        print("would: probe %s (physical cores, free -b RAM, existing units) and check R6 (%s/%s, RAM - 2 GB)"
+              % (host, limits[0], limits[1]))
+        print("would: raise %s in %s only as far as R6 allows (currently %d)"
+              % (host, slots_path, linux_slots(host)))
+        print("would: read the complete repository runner inventory and select unused runner names")
+        print("would: add %d runner instance(s) on %s (repo %s, labels: %s), printing each new runner's "
+              "labels and leaving existing runners untouched" % (count, host, s, ", ".join(preview_labels)))
+        print(LINUX_ROUTE % s)
+        return
+    probe = configured(s, Target(host, ["self-hosted", "Linux"], name=name or host))
+    if probe.system != "Linux":
+        raise Refusal("%s is %s, not Linux: `--runner add --host` installs rootless Linux containers only"
+                      % (host, probe.system))
+    refuse_lacks(probe, host)
+    inventory = check_runner_capacity(host, probe, count, limits[1], inventory_host=_inventory_host)
+    target_units = len(inventory["runners"]) + count
+    runners, error = runners_of(s, complete=True)
+    if runners is None:
+        raise Refusal("repository runner inventory unreadable: %s; no names selected or tokens minted" % error)
+    inst1_name = next((an for k, an in probe.repo_instances if k == 1), None)
+    base = str(name) if name else (inst1_name or host)
+    chosen = _pick_add_instances(base, probe, count, [r["name"] for r in runners])
+    plan = [(k, inst_name, _add_labels_for(host, base, inst_name, labels, table)) for k, inst_name in chosen]
+    try:
+        # an instance number past the unit total (a name another host's runner holds) stays reinstallable:
+        # install refuses an instance above the host's slots (the landing review, 2026-12-06)
+        _, new_slots, _ = runner_add.upsert_slots(slots_path, host, max([target_units] + [k for k, _ in chosen]),
+                                                  dry=True)
+    except ValueError as exc:
+        raise Refusal(str(exc)) from exc
+    installed, top = 0, 0
+    try:
+        for k, inst_name, inst_labels in plan:
+            t_inst = Target(host, inst_labels, base, k)
+            t_inst.slots = new_slots
+            _install_linux_unit(repo, s, t_inst, limits, probe)
+            installed, top = installed + 1, max(top, k)
+            print("  added %s on %s (instance %d, labels: %s)" % (inst_name, host, k, ", ".join(inst_labels)))
+    finally:
+        if installed > 0:
+            _, _, slot_msg = runner_add.upsert_slots(slots_path, host, max(len(inventory["runners"]) + installed, top),
+                                                     dry=False)
+            print("  " + slot_msg)
+    print(LINUX_ROUTE % s)
+
+
+def _preflight_new_mac(s: str, alias: str, guest_alias: str, count: int,
+                       ssh_port: int, limits: tuple) -> tuple:
+    """Validate ssh alias conflicts, Mac hardware, and existing VM R6 headroom before provisioning."""
+    pj = None if alias in ("localhost", "127.0.0.1") else alias
+    conflict = runner_add.ssh_alias_conflict(guest_alias, "127.0.0.1", port=ssh_port, proxy_jump=pj, user="ci")
+    if conflict:
+        raise Refusal("%s; nothing created on %s" % (conflict, alias))
+    info = runner_add.ssh_probe_mac(alias)
+    if "error" in info:
+        raise Refusal(str(info["error"]))
+    if info.get("system") != "Darwin":
+        raise Refusal("%s is %s, not Darwin (`--new mac` targets a Mac)" % (alias, info.get("system")))
+    balloon_pins = config_key("ci-lima-balloon-sha256") or []
+    if any(not re.fullmatch(r"[a-fA-F0-9]{64}", value) for value in balloon_pins):
+        raise Refusal("wharf/ci-lima-balloon-sha256 must list SHA-256 digests of supported balloon builds")
+    info["limactl_trusted"] = bool(info.get("limactl_sha256") and
+                                   info["limactl_sha256"].lower() in {value.lower() for value in balloon_pins})
+    mac_phys = info.get("phys_cpus")
+    mac_bytes = info.get("mem_bytes")
+    if not isinstance(mac_phys, int) or mac_phys <= 0:
+        raise Refusal("physical CPU core count unreadable on %s: R6 refused fail-closed" % alias)
+    if not isinstance(mac_bytes, int) or mac_bytes <= 0:
+        raise Refusal("RAM size unreadable on %s: R6 refused fail-closed" % alias)
+    vm_status = info.get("vm_status")
+    if vm_status and vm_status != "Running":
+        # its runners can be counted only while it runs; starting it here would provision before R6 read them
+        raise Refusal("existing Lima VM `ci` on %s is %s: start it there (`limactl start ci`), then run this again, "
+                      "so its runners are counted first; nothing created" % (alias, vm_status))
+    vm_port = info.get("vm_ssh_port")
+    if vm_status and isinstance(vm_port, int) and vm_port != ssh_port:
+        raise Refusal("existing Lima VM `ci` on %s uses SSH port %d, conflicts with --ssh-port %d"
+                      % (alias, vm_port, ssh_port))
+    mac_gb = mac_bytes // runner_add.GB
+    vm_cpus = (info["vm_cpus"] if vm_status and isinstance(info.get("vm_cpus"), int) and info["vm_cpus"] > 0
+               else min(mac_phys, max(8, count)))
+    needed_gb = ((count * runner_add.parse_mem_bytes(limits[1]) + runner_add.RESERVE_BYTES + runner_add.GB - 1)
+                 // runner_add.GB)
+    # Linux's MemTotal excludes boot reservations; leave room above R6's usable-RAM reserve.
+    needed_gb += max(1, (needed_gb + 19) // 20)
+    default_mem = min(max(4, mac_gb - 4), max(32, needed_gb)) if mac_gb >= 36 else max(4, mac_gb - 4)
+    vm_mem_gb = (info["vm_mem_gb"] if vm_status and isinstance(info.get("vm_mem_gb"), int) and info["vm_mem_gb"] > 0
+                 else default_mem)
+    _, r6_err = runner_add.r6_check(alias, count, vm_cpus, vm_mem_gb * runner_add.GB, limits[1])
+    if r6_err:
+        raise Refusal(r6_err + "; nothing created on %s" % alias)
+    if vm_status == "Running":
+        try:
+            inventory = runner_add.host_inventory(info, alias)
+        except ValueError as exc:
+            raise Refusal(str(exc)) from exc
+        if runner_add.parse_ssh_alias_block(guest_alias) is not None:
+            g_pr = configured(s, Target(guest_alias, ["self-hosted", "Linux"], name=guest_alias))
+            need_units(guest_alias, g_pr)
+            capacity_check(guest_alias, inventory, g_pr.phys_cpus, g_pr.mem_bytes, count, limits[1])
+        else:
+            try:
+                runner_add.guest_units(info, alias)
+            except ValueError as exc:
+                raise Refusal(str(exc))
+            capacity_check(guest_alias, inventory, info.get("guest_phys_cpus"), info.get("guest_mem_bytes"), count, limits[1])
+        capacity_check(alias, parent_inventory(guest_alias, alias, inventory), mac_phys, mac_bytes, count, limits[1])
+    else:
+        # no VM yet: the Mac's bound still holds every guest recorded under it (the landing review, 2026-12-06)
+        capacity_check(alias, parent_inventory(guest_alias, alias, {"current_uid": None, "runners": []}),
+                       mac_phys, mac_bytes, count, limits[1])
+    return info, vm_cpus, vm_mem_gb
+
+
+def add_new_mac(repo: str, s: str, alias: str, count: int, dry: bool,
+                host_override: object = None, labels: object = None, name: object = None,
+                ssh_port: int = 60022) -> None:
+    """Provision one shared Lima VM on target Mac `alias` over ssh (no Mac sudo/Homebrew), then add `count` runners."""
+    if not runner_add.SAFE_ALIAS_RE.fullmatch(alias):
+        raise Refusal("invalid ssh alias %r" % alias)
+    guest_alias = str(host_override) if host_override else "%s-ci" % alias
+    if not runner_add.SAFE_ALIAS_RE.fullmatch(guest_alias):
+        raise Refusal("invalid guest ssh alias %r; nothing provisioned" % guest_alias)
+    _validate_add_caps_and_labels(guest_alias, labels, name)
+    refuse_forks(s, "a Linux CI runner")
+    warn_writers(s, "ci")
+    tpl = runner_add.load_lima_template(ssh_port=ssh_port)
+    limits = runner_limits()
+    if dry:
+        print("would: probe Mac %s over ssh for arch, physical cores, RAM, and balloon limactl" % alias)
+        print("would: use the balloon limactl with an approved SHA-256, else install Lima %s into ~/.local/lima "
+              "(verified against SHA256SUMS, no Homebrew, no Mac sudo)" % tpl["tag"])
+        print("would: create/start shared Lima VM `ci` (vz, --set %r) checking R6 (%s/%s, RAM - 2 GB)"
+              % (tpl["set"], limits[0], limits[1]))
+        print("would: provision guest (podman uidmap slirp4netns passt nftables lsof, useradd -m ci, "
+              "enable-linger ci, /home/ci/.ssh/authorized_keys, table inet cifence)")
+        print("would: write ssh alias %s (ci@127.0.0.1:%d, ProxyJump %s) and %s:%d in wharf/linux-runner-slots"
+              % (guest_alias, ssh_port, alias, guest_alias, count))
+        add_on_host(repo, s, guest_alias, count, dry=True, labels=labels, name=name, _check_trust=False)
+        print("would end with the owner's own Mac hardening step, where the owner keeps one")
+        return
+    try:
+        pubkey, priv_key = runner_add.read_local_pubkey_info()
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    info, vm_cpus, vm_mem_gb = _preflight_new_mac(s, alias, guest_alias, count, ssh_port, limits)
+    arch = str(info.get("arch") or "arm64")
+    try:
+        install_sh = runner_add.remote_lima_install_script(arch, tpl, info.get("limactl"),
+            balloon_sha256=info.get("limactl_sha256") if info.get("limactl_trusted") else None)
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    create_sh = runner_add.remote_lima_create_script(tpl, vm_cpus, vm_mem_gb, vm_status=info.get("vm_status"))
+    prov_sh = runner_add.read_template_file("guest-provision.sh")
+    nft_text = runner_add.read_template_file("cifence.nft")
+    hostkey_sh = (
+        'for hk in /etc/ssh/ssh_host_*_key.pub; do '
+        '[ -r "$hk" ] && awk \'{print "HOSTKEY " $1 " " $2}\' "$hk"; done; true'
+    )
+    remote_body = (
+        "set -euo pipefail\n" + install_sh + create_sh
+        + 'printf "LIMACTL %s\\n" "$limactl"\n'
+        + '"$limactl" shell ci sudo bash -c %s guest-provision %s\n'
+        % (shlex.quote(prov_sh), shlex.quote(pubkey))
+        + '"$limactl" shell ci bash -c %s </dev/null || true\n' % shlex.quote(hostkey_sh)
+    )
+    rc, out, err = runner_add.provision_via_ssh(alias, "bash -c %s ci-provider-lima" % shlex.quote(remote_body), nft_text)
+    if rc:
+        raise Refusal("ssh %s Lima/guest provision exited %d: %s" % (alias, rc, err.strip()[:300]))
+    selected_limactl = next((line[8:] for line in out.splitlines() if line.startswith("LIMACTL ")), None)
+    if not selected_limactl:
+        raise Refusal("the provisioner did not report the verified limactl it used; no runner installed")
+    pj = None if alias in ("localhost", "127.0.0.1") else alias
+    id_files = (priv_key,) if isinstance(priv_key, str) and priv_key else ()
+    try:
+        _, ssh_msg = runner_add.ensure_ssh_alias(
+            guest_alias, "127.0.0.1", port=ssh_port, proxy_jump=pj, dry=False,
+            identity_files=id_files, host_key_alias=guest_alias,
+        )
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    runner_add.ensure_known_hosts(
+        guest_alias, [ln[8:].strip() for ln in out.splitlines() if ln.startswith("HOSTKEY ")], dry=False,
+    )
+    print("  " + ssh_msg)
+    inventory_source = (alias, selected_limactl)
+    remember_inventory_route(guest_alias, {"kind": "lima", "host": alias, "limactl": selected_limactl, "user": "ci"})
+    inventory = aggregate_inventory(inventory_source)
+    capacity_check(alias, parent_inventory(guest_alias, alias, inventory), info.get("phys_cpus"),
+                   info.get("mem_bytes"), count, limits[1])
+    add_on_host(repo, s, guest_alias, count, dry=False, labels=labels, name=name, _check_trust=False)
+    print("  next on %s: the owner's own Mac hardening step, where the owner keeps one" % alias)
+
+
+def add_new_linux(repo: str, s: str, alias: str, count: int, dry: bool,
+                  host_override: object = None, labels: object = None, name: object = None,
+                  parent: object = None) -> None:
+    """Provision an existing Linux host `alias` over ssh (ci user, podman, linger, cifence), then add `count` runners."""
+    if not runner_add.SAFE_ALIAS_RE.fullmatch(alias):
+        raise Refusal("invalid ssh alias %r" % alias)
+    guest_alias = str(host_override) if host_override else "%s-ci" % alias
+    if not runner_add.SAFE_ALIAS_RE.fullmatch(guest_alias):
+        raise Refusal("invalid guest ssh alias %r; nothing provisioned" % guest_alias)
+    _validate_add_caps_and_labels(guest_alias, labels, name)
+    refuse_forks(s, "a Linux CI runner")
+    warn_writers(s, "ci")
+    limits = runner_limits()
+    # a re-provision keeps the parent the guest's route recorded (the landing review, 2026-12-06: without it the
+    # run was refused, and the refusal's hint recorded a second route for the same machine)
+    parent = parent or inventory_route(guest_alias).get("parent") or machine_parent(alias)
+    if parent:
+        PARENT_OVERRIDE[alias] = PARENT_OVERRIDE[guest_alias] = str(parent)
+    if dry:
+        print("would: probe Linux host %s over ssh and check R6 (%s/%s, RAM - 2 GB%s)"
+              % (alias, limits[0], limits[1], ", and its parent %s's" % parent if parent else ""))
+        print("would: run guest provisioning over ssh sudo on %s (podman uidmap slirp4netns passt nftables lsof, "
+              "ci login, enable-linger ci, /home/ci/.ssh/authorized_keys, table inet cifence)" % alias)
+        print("would: write ssh alias %s (User ci) and %s:%d in wharf/linux-runner-slots"
+              % (guest_alias, guest_alias, count))
+        add_on_host(repo, s, guest_alias, count, dry=True, labels=labels, name=name, _check_trust=False)
+        return
+    try:
+        pubkey, priv_key = runner_add.read_local_pubkey_info()
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    ep = runner_add.resolve_ssh_endpoint(alias)
+    conflict = runner_add.ssh_alias_conflict(
+        guest_alias, str(ep["hostname"]), port=ep["port"], proxy_jump=ep["proxy_jump"], user="ci"
+    )
+    if conflict:
+        raise Refusal("%s; nothing provisioned on %s" % (conflict, alias))
+    probe = configured(s, Target(alias, ["self-hosted", "Linux"], name=alias))
+    if probe.system != "Linux":
+        raise Refusal("%s is %s, not Linux (`--new linux` targets a Linux host)" % (alias, probe.system))
+    need_units(alias, probe)
+    try:
+        guest = runner_add.ssh_probe_guest(alias)
+        existing_units = runner_add.guest_units(guest, alias)
+        if guest.get("guest_login_is_ci") not in (0, 1):
+            raise ValueError("runner login identity on %s is unreadable; R6 refused fail-closed" % alias)
+        if not guest["guest_login_is_ci"]:
+            existing_units += probe.units
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    slots_path = str(common.CONFIG / "wharf" / "linux-runner-slots")
+    if runner_add.parse_ssh_alias_block(guest_alias) is not None and guest_alias in runner_add.hosts_from_slots(slots_path):
+        g_probe = configured(s, Target(guest_alias, ["self-hosted", "Linux"], name=guest_alias))
+        need_units(guest_alias, g_probe)
+        existing_units = max(existing_units, g_probe.units)
+    inventory = aggregate_inventory(alias)
+    if len(inventory["runners"]) < existing_units:
+        raise Refusal("R6 aggregate inventory on %s disagrees with the runner login counts; nothing provisioned" % alias)
+    # every bound before anything is provisioned: a VM's parent too, or one with none known is refused here
+    hint = "`--runner add %d --new linux %s --parent <its host's ssh alias>`" % (count, alias)
+    for i, (endpoint, cores, ram) in enumerate(capacity_limits(alias, probe, hint=hint)):
+        judged = parent_inventory(guest_alias, alias if i == 0 else endpoint, inventory, machine=alias)
+        capacity_check(endpoint, judged, cores, ram, count, limits[1])
+    prov_sh = runner_add.read_template_file("guest-provision.sh")
+    nft_text = runner_add.read_template_file("cifence.nft")
+    remote_cmd = "sudo bash -c %s guest-provision %s" % (shlex.quote(prov_sh), shlex.quote(pubkey))
+    rc, _, err = runner_add.provision_via_ssh(alias, remote_cmd, nft_text)
+    if rc:
+        raise Refusal("ssh %s guest provision exited %d: %s" % (alias, rc, err.strip()[:300]))
+    try:
+        _, ssh_msg = runner_add.ensure_ssh_alias(
+            guest_alias, str(ep["hostname"]), port=ep["port"], proxy_jump=ep["proxy_jump"],
+            dry=False, identity_files=list(dict.fromkeys(([priv_key] if priv_key else []) + ep["identity_files"])),
+        )
+    except ValueError as exc:
+        raise Refusal(str(exc))
+    print("  " + ssh_msg)
+    remember_inventory_route(guest_alias, dict({"kind": "linux", "host": alias, "user": "ci"},
+                                               **({"parent": str(parent)} if parent else {})))
+    add_on_host(repo, s, guest_alias, count, dry=False, labels=labels, name=name, _check_trust=False)
+
+
+def machine_parent(alias: str) -> object:
+    """The parent any saved Linux route on machine `alias` recorded (a route by another name, an `--admin` one or
+    one an earlier hint saved), so `--new linux <alias>` reads it rather than refusing (the landing review,
+    2026-12-06: the hints looped)."""
+    try:
+        routes = runner_add.inventory_routes(str(common.CONFIG / "wharf" / "ci-runner-hosts.json"))
+    except ValueError as exc:
+        raise Refusal(str(exc)) from exc
+    return next((r["parent"] for name, r in sorted(routes.items())
+                 if r.get("kind") != "lima" and r.get("parent") and route_machine(name, r) == alias), None)
+
+
+def record_parent(host: str, parent: str, dry: bool) -> None:
+    """`--parent`: the Mac or Linux host a hand-made guest runs on, read for its physical cores and RAM, then
+    kept in its route (a dry run names it only), so every later add, install and listing holds them too. The
+    route keeps the inventory's login as it was: no `user` is invented for a route that had none."""
+    route = inventory_route(host)
+    try:
+        routes = runner_add.inventory_routes(str(common.CONFIG / "wharf" / "ci-runner-hosts.json"))
+    except ValueError as exc:
+        raise Refusal(str(exc)) from exc
+    owner = next((name for name, r in sorted(routes.items())
+                  if name != host and r.get("kind") != "lima" and r.get("host") == host), None)
+    if owner:
+        # one machine, one route: a second would count its runners twice (the landing review, 2026-12-06)
+        raise Refusal("%s is the machine %s's route reads; record its parent there: `--runner add --host %s "
+                      "--parent %s`; nothing written" % (host, owner, owner, parent))
+    if route.get("kind") == "lima" and route.get("host") != parent:
+        raise Refusal("%s's saved parent is %s, not %s; nothing written" % (host, route["host"], parent))
+    hw = runner_add.ssh_parent_hardware(parent)
+    if hw.get("error") or hw.get("system") not in ("Darwin", "Linux"):
+        raise Refusal("--parent %s is not a readable Mac or Linux host (%s); nothing written"
+                      % (parent, hw.get("error") or hw.get("system")))
+    PARENT_OVERRIDE[host] = parent
+    if route.get("kind") == "lima" or route.get("parent") == parent:
+        return
+    if dry:
+        print("would: record %s as %s's parent in wharf/ci-runner-hosts.json" % (parent, host))
+        return
+    remember_inventory_route(host, dict(route or {"kind": "linux", "host": host}, parent=parent))
+    print("recorded %s as %s's parent (wharf/ci-runner-hosts.json)" % (parent, host))
+
+
+def record_admin(host: str, admin: str, dry: bool) -> None:
+    """`--admin`: a login on the same machine that can read every login's runners (sudo), kept as the host's
+    inventory route with the runner login's name, so R6 counts the other logins' units an isolated runner
+    login cannot read. The runner login's name is read from the host itself, never guessed."""
+    route = inventory_route(host)
+    if route.get("kind") == "lima":
+        raise Refusal("%s's inventory is read through its Mac %s already; nothing written" % (host, route["host"]))
+    who = runner_add.ssh_login_name(host)
+    if not who:
+        raise Refusal("the runner login on %s is unreadable; nothing written" % host)
+    # a typo naming another node with a login of that name would count that node's runners against this one
+    ids = (runner_add.ssh_machine_id(host), runner_add.ssh_machine_id(admin))
+    if not all(ids) or ids[0] != ids[1]:
+        raise Refusal("%s and %s are not one machine (machine-id %s, %s); nothing written"
+                      % (host, admin, ids[0] or "unread", ids[1] or "unread"))
+    if route.get("host") == admin and route.get("user") == who:
+        return
+    if dry:
+        print("would: record %s (runner login %s) as %s's inventory login in wharf/ci-runner-hosts.json"
+              % (admin, who, host))
+        return
+    remember_inventory_route(host, dict(route, kind="linux", host=admin, user=who))
+    print("recorded %s as %s's inventory login, reading runner login %s (wharf/ci-runner-hosts.json)"
+          % (admin, host, who))
+
+
+def runner_add_cmd(repo: str, count: object, dry: bool, host: object = None, new_kind: object = None,
+                   new_alias: object = None, labels: object = None, name: object = None,
+                   ssh_port: int = 60022, parent: object = None, admin: object = None) -> None:
+    """Dispatch `--runner add`: host list when no host/--new, else add on host or provision Mac/Linux first."""
+    s = slug(repo)
+    who = common.unattended_caller() if (host or new_kind) and not dry else None
+    if who:
+        # it provisions hosts as root, mints tokens and writes ssh config: the owner's word, as --runner seed
+        raise Refusal("--runner add writes runner hosts, tokens and ssh config: an unattended caller is refused it "
+                      "(%s); the bare listing and --dry-run say what it would do" % who)
+    if admin and host and not new_kind:
+        record_admin(str(host), str(admin), dry)
+    if parent and host and not new_kind:
+        record_parent(str(host), str(parent), dry)
+    if (admin or parent) and host and not new_kind and count is None:
+        return   # recorded only: an inventory login or a parent is no reason to add a runner
+    want_n = count if isinstance(count, int) else 1
+    if new_kind == "mac":
+        add_new_mac(repo, s, str(new_alias or host), want_n, dry,
+                    host_override=host if new_alias else None, labels=labels, name=name, ssh_port=ssh_port)
+    elif new_kind == "linux":
+        add_new_linux(repo, s, str(new_alias or host), want_n, dry,
+                      host_override=host if new_alias else None, labels=labels, name=name, parent=parent)
+    elif host:
+        add_on_host(repo, s, str(host), want_n, dry, labels=labels, name=name)
+    else:
+        add_list(repo, s, want_n)
+
+
 # --- capabilities: what a runner can do, never which machine it is (the owner, 2026-10-31) -------
 #
 # "let's stop using host names in CI logic … use the concept of capabilities, not host names", and
@@ -4143,12 +4970,29 @@ def readable_caps():
         return None
 
 
-def capped_labels(name, labels, table):
+def caps_key(table, name, host=None):
+    """The caps row a runner reads, one rule for add, install and caps: its own name; else its base name,
+    an instance's `-N` taken off (`--runner add` names instances `<base>-N`). A name listed with an empty row
+    is its own (listed, no capabilities); a fallback must list some (runner-add's landing review, round 3: an
+    added instance had no row install or caps would read). No host row: GitHub's runner list, which caps reads,
+    carries no host (the landing review of 2026-12-06); `host` is kept for callers and not read."""
+    if not isinstance(table, dict) or not name:
+        return None
+    if name in table:
+        return name
+    key = re.sub(r"-[0-9]+$", "", name)
+    if key != name and table.get(key):
+        return key
+    return None
+
+
+def capped_labels(name, labels, table, host=None):
     """What a runner registers with by the table: the labels key's automatic labels and its
     capabilities, never the Mac's own label. None when the table does not list it, or lists nothing."""
-    if not table or not table.get(name):
+    key = caps_key(table, name, host)
+    if not key or not table.get(key):
         return None
-    return tuple(l for l in labels if l.lower() in AUTOMATIC_LABELS) + tuple(table[name])
+    return tuple(l for l in labels if l.lower() in AUTOMATIC_LABELS) + tuple(table[key])
 
 
 def custom_labels(r):
@@ -4337,10 +5181,11 @@ def caps(repo, dry, only=None, keep=(), texts=None):
         after[name] = lowered(labels_of(r))
         if only is not None and name != only:
             continue
-        if name not in table:
+        key = caps_key(table, name)
+        if key is None:
             print("  runner %s: not in %s, left at %s" % (name, CAPS_KEY, ", ".join(old) or "no custom labels"))
             continue
-        new = table[name] + list(keep)
+        new = table[key] + list(keep)
         if lowered(old) == lowered(new) and len(old) == len(new):
             print("  runner %s: already %s" % (name, ", ".join(new) or "no capabilities"))
             continue
@@ -6239,8 +7084,9 @@ def show_overflow(repo, s, target=None):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(prog="ci-provider", description=__doc__.split("\n\n")[0])
-    ap.add_argument("repo", nargs="?", default=".")
+    # no abbreviations: `--runner add` reads its own flags by their full names (the landing review, 2026-12-06)
+    ap = argparse.ArgumentParser(prog="ci-provider", description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    ap.add_argument("repo", nargs="?", default=None)
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--to", choices=sorted((*CONTEXT, *KIND_ALIASES)))
     g.add_argument("--protect", action="store_true")
@@ -6254,7 +7100,18 @@ def main(argv):
                     help="with --limit set/unset: refuse if the guarded raw value changed (null means absent)")
     ap.add_argument("--no-read-back", action="store_true",
                     help="with --limit set/unset: answer at GitHub's acknowledgement; the caller reads back")
-    g.add_argument("--runner", choices=["install", "status", "remove", "caps", "check", "limits", "token", "seed"])
+    g.add_argument("--runner", choices=["install", "status", "remove", "caps", "check", "limits", "token", "seed", "add"],
+                   help=runner_help())
+    ap.add_argument("--new", choices=["mac", "linux"], metavar="KIND",
+                    help="with --runner add: provision a shared Lima VM on mac <alias> or prep linux <alias> first")
+    ap.add_argument("--ssh-port", type=int, default=None, metavar="PORT",
+                    help="with --runner add --new mac: Lima guest local ssh port (default 60022)")
+    ap.add_argument("--parent", default=None, metavar="ALIAS",
+                    help="with --runner add --host: the ssh alias of the Mac or Linux host a VM guest runs on, "
+                         "recorded in wharf/ci-runner-hosts.json so R6 holds that host's cores and RAM too")
+    ap.add_argument("--admin", default=None, metavar="ALIAS",
+                    help="with --runner add --host: an ssh alias for a login on the same machine that can read "
+                         "every login's runners (sudo), recorded so R6 counts what the runner login cannot read")
     g.add_argument("--overflow", choices=["on", "off", "tick", "reading"],
                    help="the overflow runners: on|off sets the live switch (CI_RUNNER_OVERFLOW; --check, --dry-run), "
                         "tick is the desk's minute pass, reading prints what a tick reads from GitHub as JSON (read-only)")
@@ -6281,7 +7138,37 @@ def main(argv):
     ap.add_argument("--apply", action="store_true", help="with --pick: set the runs-on variable to the pick")
     ap.add_argument("--usage", metavar="FILE", help="with --pick: the desk's usage file (default: the log dir's ci-usage.json)")
     ap.add_argument("--dry-run", action="store_true")
-    a = ap.parse_args(argv)
+    a, extras = ap.parse_known_args(argv)
+    bad_flags = [tok for tok in extras if tok.startswith("-") and tok != "--"]
+    if bad_flags:
+        ap.error("unrecognized arguments: %s" % " ".join(bad_flags))
+    positionals = ([a.repo] if a.repo is not None else []) + [tok for tok in extras if tok != "--"]
+    add_count, add_alias = None, None
+    if a.runner == "add":
+        if a.instance != 1:
+            ap.error("--runner add chooses free instances automatically; omit --instance")
+        try:
+            a.repo, add_count, add_alias = runner_add.parse_add_args(argv, positionals, a.new)
+        except ValueError as e:
+            ap.error(str(e))
+        if a.new and not add_alias:
+            ap.error("--new requires a host alias (e.g. --new mac <alias>)")
+        if a.ssh_port is not None and (a.ssh_port < 1 or a.ssh_port > 65535):
+            ap.error("--ssh-port must be 1..65535")
+        if a.parent is not None and (a.new == "mac" or not (a.host or a.new == "linux")):
+            ap.error("--parent goes with --runner add --host or --new linux only (`--new mac` records its own parent)")
+        if a.parent is not None and not runner_add.SAFE_ALIAS_RE.fullmatch(a.parent):
+            ap.error("--parent must be an ssh alias")
+        if a.admin is not None and (a.new or not a.host):
+            ap.error("--admin goes with --runner add --host only (`--new` records its own)")
+        if a.admin is not None and not runner_add.SAFE_ALIAS_RE.fullmatch(a.admin):
+            ap.error("--admin must be an ssh alias")
+    else:
+        if a.new is not None or a.ssh_port is not None or a.parent is not None or a.admin is not None:
+            ap.error("--new, --ssh-port, --parent and --admin go with --runner add only")
+        if len(positionals) > 1:
+            ap.error("unrecognized arguments: %s" % " ".join(positionals[1:]))
+        a.repo = positionals[0] if positionals else "."
     if bool(a.key) != bool(a.limit) or (a.value is not None and a.limit not in ("set", "trial")):
         ap.error("--limit needs --key; --value goes with --limit set or trial")
     if a.receipt is not None and a.limit not in ("set", "unset"):
@@ -6303,7 +7190,7 @@ def main(argv):
         ap.error("--apply and --usage go with --pick only")
     if (a.host is not None or a.labels is not None or a.name is not None or a.instance != 1) and not a.runner:
         ap.error("--host, --labels, --name and --instance go with --runner only")
-    if a.host is not None and a.name is None:
+    if a.host is not None and a.name is None and a.runner != "add":
         # named after its first own label, every Mac of a fleet would register under the shared
         # label's name, and config.sh --replace would take another Mac's registration (review 2026-10-27)
         ap.error("--host needs --name: the runner's name on GitHub, its own")
@@ -6386,6 +7273,11 @@ def main(argv):
             if a.host is not None or a.labels is not None or a.instance != 1 or a.name is not None:
                 ap.error("--runner token takes no --host, --labels, --instance or --name")
             token_out(repo, a.dry_run)
+        elif a.runner == "add":
+            labels = None if a.labels is None else [l.strip() for l in a.labels.split(",") if l.strip()]
+            runner_add_cmd(repo, add_count, a.dry_run, a.host, a.new, add_alias, labels, a.name,
+                           a.ssh_port if a.ssh_port is not None else 60022, parent=a.parent,
+                           admin=a.admin)
         elif a.runner:
             labels = None if a.labels is None else [l.strip() for l in a.labels.split(",") if l.strip()]
             runner(repo, a.runner, a.dry_run, a.host, labels, a.name, a.instance)

@@ -46,4 +46,6 @@ for s in peers test_pr test_pr_local_pass test_forge test_restack test_stuck tes
 done
 echo "== Linux suite routing"
 python3 -B "$D/test_linux_routing.py" || rc=1
+echo "== runner-add regressions"
+python3 -B "$D/test_runner_add.py" || rc=1
 exit $rc
