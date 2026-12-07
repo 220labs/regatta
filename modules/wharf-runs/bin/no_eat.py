@@ -25,8 +25,9 @@ A departure is a moves-log `depart` line whose action is `removed` or `replaced`
       left with no line at all (an older writer's commit, a hand edit of the ref).
   N4  a key's lease numbers only rise: no two claims of one key carry one number, and leases.json never holds a
       lower number for a key than its claims in the log.
-  N5  no branch (its queue key) has two starts with no end between them: a run whose entry was claimed and started
-      again elsewhere while it never said it ended. An end in the same second as the second start counts as before
+  N5  no branch (its queue key) has two starts with no end between them: two starts with no line of the entry between
+      them (a claim needs a queued entry, so a re-claim always follows a line that ended the run; a sweep's requeue of
+      a run still alive is S5's G6). An end in the same second as the second start counts as before
       it: a hand-off across hosts can write both in one second, in either order.
   cut a log line lost: a departure in the removal log with no line in the moves log (both are written in the one
       commit that makes it: an older writer's commit cut the log, or the writer's own log did not build, which
@@ -125,6 +126,10 @@ def judge_departure(d: dict, next_job: object = None) -> tuple:
         else:
             bad = proof_problem(proof)
             out = [("N1", bad)] if bad else []
+            if bad == "landed, naming no commit" and proof.get("why") and proof.get("by"):
+                # main's park_spent proved a landed park with its why alone (162bfad25's road, before S8
+                # carried the commit): listed, never failed (the landing review)
+                out, legacy = [("N1", "a landed park proved by its why alone (a writer before S8)")], True
         label = (proof or {}).get("road") or "no proof"
     else:
         proof, label = legacy_proof(d)

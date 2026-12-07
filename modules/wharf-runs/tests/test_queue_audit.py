@@ -396,6 +396,18 @@ finally:
     q.audit_all = real_all
 ok(ran is not None and q._jread(q.AUDIT_FILE).get("at") == now,
    "an `at` in audit.json that is no number reads as never: the pass runs and its stamp heals it (%s)" % q._jread(q.AUDIT_FILE))
+q._jupdate(q.AUDIT_FILE, lambda d: d.update(at=now + 86400))
+q.audit_all = lambda: ([], {}, [])
+try:
+    ran = q.audit_pass()
+finally:
+    q.audit_all = real_all
+ok(ran is not None and q._jread(q.AUDIT_FILE).get("at") == now,
+   "an `at` in the future (a clock ahead, then stepped back) reads as never: the pass runs and restamps (%s)" % q._jread(q.AUDIT_FILE))
+f, _ = NE.judge([mv("depart", id="lp", action="removed", op="remove", state="done", job_id="jl",
+                    proof={"road": "landed", "by": "h", "why": "its PR #7 merged into main at 26e6eba"})])
+ok(rules(f) == ["N1"] and f[0].get("legacy"),
+   "a landed park proved by its why alone (main's park_spent before S6 landed): listed legacy, never failed (%s)" % f)
 st = fleet()
 
 

@@ -13698,7 +13698,9 @@ def _audit_store(s, own_copy):
     if snap is not None:
         d = s.log_dir()
         now_days = [p.name[:-len(".jsonl")] for p in d.glob("*.jsonl")] if d.is_dir() else []
-        keep = set(log_kept(sorted(set(snap[0]) | set(now_days)), log_day(now())))
+        # trimmed as a writer LOG_SKEW_DAYS ahead trims it (log_tree's backstop moves with the writer's day): a day a
+        # peer past UTC midnight already dropped is no `cut` (the landing review)
+        keep = set(log_kept(sorted(set(snap[0]) | set(now_days)), day_shift(log_day(now()), LOG_SKEW_DAYS)))
         snap = ({k: v for k, v in snap[0].items() if k in keep}, snap[1])
     try:
         entries = s.read(sha, cached=cached) or {}
@@ -13851,7 +13853,9 @@ def audit_pass(force=False):
     def gate(d):
         # the read and the stamp under one lock: two sweeps at once never both pass the hour (round 1 of the fix round)
         # an `at` that is no whole number (a hand edit) reads as never, so the next stamp heals it (fix round)
-        if force or t - _whole(d.get("at")) >= AUDIT_EVERY:
+        # a stamp in the future (a clock ahead, then stepped back) reads as never too (the landing review)
+        at = _whole(d.get("at"))
+        if force or at > t or t - at >= AUDIT_EVERY:
             d["at"] = t   # stamped first: a pass that cannot read waits its hour too
             won.append(1)
     _jupdate(AUDIT_FILE, gate)
