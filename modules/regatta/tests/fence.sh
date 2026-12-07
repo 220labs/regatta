@@ -450,6 +450,30 @@ print(fence.record("agy", p)["bad"], [b for b in fence.record("agy", q)["bad"] i
 PY
 )" "[] [\"agy's step type 'checkpoint' is none the probes saw: F5 cannot judge it\"] False True [True, True, True]" \
   "agy: a bare checkpoint step (1.5.14's context checkpoint) is talk; one carrying a tool's field, or any key no bare step was seen with (toolCall), still fails the arm"
+check "$(F <<PY
+import json
+def run(name, *updates):
+    p = "$T/agy-sub-%s.jsonl" % name
+    open(p, "w").write("\\n".join(json.dumps(e) for e in [
+        {"event": "step_update", "step_update": {"step_index": 1, "step_type": "agent_response", "state": "DONE"}}]
+        + [{"event": "step_update", "step_update": dict(u, step_index="66", step_type="subagent", tool_name="invoke_subagent")} for u in updates]
+        + [{"event": "result", "result": "PAPER"}]) + "\\n")
+    r = fence.record("agy", p)
+    return (len([b for b in r["bad"] if "subagent" in b]), r.get("subagents_unstarted"))
+started = {"state": "ACTIVE", "subagent_info": "{'subagents': [{'type_name': 'image-generator'}]}"}
+print(run("unstarted", started, {"state": "ERROR", "subagent_info": "{'subagents': []}"}),
+      run("done", started, {"state": "DONE", "subagent_info": "{'subagents': [{'type_name': 'image-generator'}]}"}),
+      run("cut", started), run("garbled", {"state": "ERROR", "subagent_info": "subagents: none"}))
+p = "$T/agy-sub-noindex.jsonl"
+open(p, "w").write("\\n".join(json.dumps({"event": "step_update", "step_update": u}) for u in [
+    {"step_type": "subagent", "state": "DONE", "subagent_info": "{'subagents': [{'type_name': 'image-generator'}]}"},
+    {"step_type": "subagent", "state": "ERROR", "subagent_info": "{'subagents': []}"}]) + "\\n")
+r = fence.record("agy", p)
+print(len([b for b in r["bad"] if "no index" in b]), r.get("subagents_unstarted"))
+PY
+)" "(0, ['66']) (1, None) (1, None) (1, None)
+1 None" \
+  "agy: a subagent step that ended ERROR naming no subagent ran nothing (the 2026-12-06 image-generator); one that ran, was cut ACTIVE, or does not read, fails the arm; an unindexed one fails it too (two could not be told apart)"
 echo "what may not leave"
 mkdir -p "$T/tree/_secrets" "$T/tree/docs"; touch "$T/tree/.env" "$T/tree/.env.example" "$T/tree/docs/.env.local" "$T/tree/_secrets/k" "$T/tree/ok.md"
 check "$(F <<PY

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `hooks/fence.py`: an agy subagent step whose last update is ERROR naming no subagent ran nothing and passes F5; one
+  that ran, was cut ACTIVE, or whose info does not read still fails the arm.
+
 - one-sandbox S9: `tests/vendorbox_lint.py`, wired into `tests/check.sh` and allowlisted, fails any Seatbelt profile,
   proxy, or vendor CLI turn composed outside `hooks/vendorbox.py` and `hooks/fence.py` (`renderrelay.py` keeps
   `fence.profile`), checks callers keep routing through `vendorbox` (their code, never their comments), and keeps CLI

@@ -3501,6 +3501,18 @@ def _agy_event(e, rec):
             rec["_unindexed"] = True   # a step with no place in the order: where the run ended cannot be told
         if _agy_talk(s):
             return
+        if s.get("step_type") == "subagent":
+            # agy 1.5.25's invoke_subagent (its image-generator, a brand sounding's council, 2026-12-06): judged in
+            # _agy_judge on the step's LAST update, since agy streams ACTIVE (naming the subagents) before the outcome.
+            # The owner's D1 A, 2026-12-06: only an unstarted one passes; any other fails the arm.
+            if idx is None:
+                # unindexed steps would share one key, a later update hiding one that ran (the landing review): fail it
+                why = "agy's subagent step has no index: F5 cannot tell its updates from another's"
+                if why not in rec["bad"]:
+                    rec["bad"].append(why)
+                return
+            rec.setdefault("_subagents", {})[str(idx)] = (s.get("state"), s.get("subagent_info"))
+            return
         if s.get("step_type") != "tool":
             # skipped, it would be a tool no one judged (the fourth landing review's S3): the arm fails, named
             why = "agy's step type %r is none the probes saw: F5 cannot judge it" % s.get("step_type")
@@ -3532,8 +3544,30 @@ def agy_hook():
         return _AGY_HOOK[0]
 
 
+def _agy_subagent_ran(info):
+    """Whether a subagent step's subagent_info names any subagent: agy logs it as a dict's repr, {'subagents': [...]}.
+    Anything that does not read as exactly that dict with an empty list counts as one that ran (fail closed)."""
+    if isinstance(info, str):
+        try:
+            import ast
+            info = ast.literal_eval(info)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return True
+    return not (isinstance(info, dict) and set(info) == {"subagents"} and info["subagents"] == [])
+
+
 def _agy_judge(rec, research=False):
     hook = agy_hook()
+    # A subagent step ran nothing only when its last update is ERROR and names no subagent (the 2026-12-06 run: agy's
+    # image-generator was invoked, ended ERROR in 5 s, `{'subagents': []}`). Any other one is a second agent F5 never
+    # judged: it fails the arm, as an unseen step type always did.
+    for idx, (state, info) in sorted((rec.pop("_subagents", None) or {}).items()):
+        if state == "ERROR" and not _agy_subagent_ran(info):
+            rec.setdefault("subagents_unstarted", []).append(idx)
+        else:
+            why = "agy's subagent step %s (%s) started a subagent F5 cannot judge" % (idx, state)
+            if why not in rec["bad"]:
+                rec["bad"].append(why)
     order = rec.pop("_order", None) or {}
     unindexed = rec.pop("_unindexed", False)
     errors = sorted(i for i, (t, _) in order.items() if t == "error_message")
