@@ -679,11 +679,14 @@ jobs:
         id: ids
         env:
           CI_LINUX_RUNS_ON: ${{ vars.CI_LINUX_RUNS_ON }}
-        # the whole list: a night judges main, not a change; a refusal fails here, never as an empty matrix
+          CI_LINUX_ROUTING: ${{ vars.CI_LINUX_ROUTING }}
+        # the whole list: a night judges main, not a change; a refusal fails here, never as an empty matrix.
+        # Routing never fails planning (R19): linux-routing.py warns, routes every id onto the bare lane and exits 0.
         run: |
           ids="$(bash .github/ci/share.sh linux-ids)" || { echo "::error::share.sh gave no Linux list"; exit 1; }
           echo "ids=$ids" >> "$GITHUB_OUTPUT"
-          routes="$(python3 .github/ci/linux-routing.py "$ids")"
+          routes="$(python3 .github/ci/linux-routing.py "$ids")" || routes="[]"
+          [ -n "$routes" ] || routes="[]"
           echo "routing=$routes" >> "$GITHUB_OUTPUT"
   nightly-linux:
     # The same temporary policy as PRs: main's heavy suites face the same runners and host load.

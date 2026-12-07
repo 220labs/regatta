@@ -20,6 +20,8 @@
   `-stale-<sha>`, `-local-pre-reset`, `-local-pre-reset-<n>`) fold to their owning branch in brief, commit, and direct
   branch discovery and drop when that branch is absent; a step whose `elsewhere` discovery names two or more distinct
   branches is held naming them until settled by the doc's status line or own topic (ship-steps S1, 2026-12-07).
+- ci-solid S3: updated `tests/test_check.sh` workflow matrix cases for `.github/ci/linux-routing.py` emitting bare-lane rows
+  for every requested id (light-only, disabled and `CI_LINUX_ROUTING=off`), while keeping the empty-include fallback check.
 - The owner's claim keeps a slot for a slot-share peer (`<host>-antigravity`, `<host>-codex`) whose entry ranks ahead:
   an entry this host lacks a feature for, which a live peer on this Mac would take, holds one slot per peer at its rank.
   Until now the owner skipped it, so every slot its runs freed went to its next Claude entry at once, ranked behind; on

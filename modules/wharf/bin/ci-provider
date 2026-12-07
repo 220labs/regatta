@@ -4919,6 +4919,9 @@ def runner_add_cmd(repo: str, count: object, dry: bool, host: object = None, new
 CAPS_KEY = "ci-runner-caps.json"
 CAP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MATRIX_LED = re.compile(r"\bmatrix\.", re.I)   # a runs-on whose value a matrix row may set
+JOB_KEY_RE = re.compile(r"^( *)[\"']?([A-Za-z0-9_.-]+)[\"']?[ \t]*:")
+LINUX_ROUTING_VAR = "CI_LINUX_ROUTING"
+LINUX_ARCH = {"x64", "arm", "arm64"}
 VAR_IN_RUNS_ON = re.compile(r"vars\.([A-Za-z_][A-Za-z0-9_]*)", re.I)   # GitHub's contexts ignore case
 BY_VARIABLE = re.compile(r"\$\{\{\s*(?:fromJSON\(\s*(?:matrix\.runs_on\s*\|\|\s*)?)?vars\.\w+(?:\s*\|\|\s*vars\.\w+)*"
                          r"(?:\s*\|\|\s*'\"(?:ubuntu|macos|windows)-[\w.-]+\"')?\s*\)?\s*\}\}", re.I)
@@ -5004,6 +5007,11 @@ def custom_labels(r):
     return own_labels(labels_of(r))
 
 
+class _WorkflowList(list):
+    """Workflow `(name, text)` list carrying the fetched remote default-branch ref, if any."""
+    remote_ref = None
+
+
 def workflows(repo, remote=True):
     """(name, text) for each workflow GitHub may run: the checkout's, and with remote those of origin's
     default branch where they differ, named `origin/<branch>:<file>`. A push and every other pull
@@ -5012,7 +5020,7 @@ def workflows(repo, remote=True):
     reads origin/main for the same reason). Fetched first, and a refusal when it cannot be read: a
     write follows, and unread is never taken for absent (variable(), load_caps()). An origin with no
     default branch yet runs nothing: said, and the checkout's stand alone."""
-    out, mine = [], {}
+    out, mine = _WorkflowList(), {}
     wdir = p(repo, ".github", "workflows")
     for f in sorted(os.listdir(wdir)) if os.path.isdir(wdir) else []:
         if f.endswith((".yml", ".yaml")):
@@ -5036,6 +5044,7 @@ def workflows(repo, remote=True):
     if listed.returncode:
         raise Refusal("could not read %s's workflows (%s), which GitHub runs until a branch lands: nothing "
                       "written" % (ref, listed.stderr.strip()[:200] or "no output"))
+    out.remote_ref = ref
     for path in filter(None, listed.stdout.split("\0")):
         f = os.path.basename(path)
         if f.endswith((".yml", ".yaml")):
@@ -5081,15 +5090,270 @@ def block_labels(text, end):
     return tuple(l for one in items for l in one)
 
 
+def parse_yaml_doc(text):
+    """Parse a workflow YAML document with PyYAML, else ruby; None when unreadable."""
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            d = yaml.safe_load(text)
+            return d if isinstance(d, dict) else None
+        except (yaml.YAMLError, ValueError, TypeError):
+            return None
+    ruby = shutil.which("ruby")
+    if not ruby:
+        return None
+    prog = ("require 'yaml'; require 'json'; begin; "
+            "d = YAML.safe_load(STDIN.read, aliases: true); "
+            "puts JSON.generate(d) if d.is_a?(Hash); rescue => e; exit 1; end")
+    try:
+        r = subprocess.run([ruby, "-e", prog], input=text, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode or not r.stdout.strip():
+        return None
+    try:
+        d = json.loads(r.stdout)
+        return d if isinstance(d, dict) else None
+    except ValueError:
+        return None
+
+
+def enclosing_job_id(text, start, indent):
+    """Job key enclosing a `runs-on:` line at offset start with leading indent, or None."""
+    for line in reversed(text[:start].splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = JOB_KEY_RE.match(line)
+        if m and len(m.group(1)) < indent:
+            return m.group(2)
+        if len(line) - len(line.lstrip(" ")) < indent:
+            return None
+    return None
+
+
+def matrix_scan_text(text, match, parsed):
+    """Text to scan for a matrix-led runs-on: that job's runs-on plus its strategy.matrix, failing
+    closed to the whole workflow text when the job or YAML cannot be matched or when a dynamic
+    matrix expression sits outside a CI_LINUX_RUNS_ON route (heavy-routing-left 1)."""
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("jobs"), dict):
+        return text
+    jid = enclosing_job_id(text, match.start(), len(match.group(1)))
+    job = parsed["jobs"].get(jid) if jid else None
+    if not isinstance(job, dict):
+        return text
+    ro = job.get("runs-on")
+    try:
+        ro_s = ro if isinstance(ro, str) else json.dumps(ro) if isinstance(ro, list) else None
+    except TypeError:
+        return text
+    if ro_s is None or not MATRIX_LED.search(ro_s):
+        return text
+    strategy = job.get("strategy")
+    if strategy is not None and not isinstance(strategy, dict):
+        return text
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if matrix is None:
+        return ro_s
+    try:
+        mat_s = json.dumps(matrix, sort_keys=True)
+    except TypeError:
+        return text
+    if "${{" in mat_s and not (by_variable(ro_s) and LINUX_RUNS_VAR in map(str.upper, VAR_IN_RUNS_ON.findall(ro_s))):
+        return text
+    return ro_s + "\n" + mat_s
+
+
+def _routing_words(value):
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(v, str) and v.strip() == v and v for v in value)
+            and len({v.lower() for v in value}) == len(value))
+
+
+def _ci_tree_names(repo: str, ref: str) -> set:
+    """Relative paths in <ref>:.github/ci/ via git ls-tree; raises Refusal on any git/read error."""
+    try:
+        listed = subprocess.run(["git", "-C", repo, "ls-tree", "-z", "--name-only", ref, "--", ".github/ci/"],
+                                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refusal("could not read %s's .github/ci/ (%s): nothing written" % (ref, e))
+    if listed.returncode:
+        raise Refusal("could not read %s's .github/ci/ (%s): nothing written"
+                      % (ref, listed.stderr.strip()[:200] or "no output"))
+    return set(filter(None, listed.stdout.split("\0")))
+
+
+def _read_ci_blob(repo, name, ref=None, strict=False, tree_names=None):
+    if ref is None:
+        path = p(repo, ".github", "ci", name)
+        # Open directly: an exists()/islink() pre-check reads a parent's PermissionError, ELOOP or dangling link as
+        # absence, and strict caps would then fail open. Only a plain missing name (no dangling link on the way) or
+        # a file where a folder belongs is absent.
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read(), True
+        except UnicodeDecodeError:
+            return None, True
+        except FileNotFoundError as e:
+            if not any(os.path.islink(q) and not os.path.exists(q)
+                       for q in (p(repo, ".github"), p(repo, ".github", "ci"), path)):
+                return None, False
+            if strict:
+                raise Refusal("could not read %s (%s): nothing written" % (path, e))
+            return None, True
+        except NotADirectoryError:
+            return None, False
+        except OSError as e:
+            if strict:
+                raise Refusal("could not read %s (%s): nothing written" % (path, e))
+            return None, True
+    rel = ".github/ci/%s" % name
+    if strict:
+        if tree_names is None:
+            tree_names = _ci_tree_names(repo, ref)
+        if rel not in tree_names:
+            return None, False
+    try:
+        r = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (ref, rel)],
+                           stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        if strict:
+            raise Refusal("could not read %s:%s (%s): nothing written" % (ref, rel, e))
+        return None, False
+    if r.returncode:
+        if strict:
+            raise Refusal("could not read %s:%s (%s): nothing written"
+                          % (ref, rel, r.stderr.strip()[:200] or "no output"))
+        return None, False
+    return r.stdout, True
+
+
+def _read_ci_list(raw):
+    return [line.split("#", 1)[0].strip() for line in raw.splitlines() if line.split("#", 1)[0].strip()]
+
+
+def load_linux_routing(repo, ref=None, strict=False):
+    """(labels, rest_labels) from an enabled, valid .github/ci/linux-fast.json, else None (R19 fallback).
+    With strict=True, git/file read errors raise Refusal instead of reading as absent."""
+    tree_names = _ci_tree_names(repo, ref) if (strict and ref is not None) else None
+    raw_pol, has_pol = _read_ci_blob(repo, "linux-fast.json", ref=ref, strict=strict, tree_names=tree_names)
+    if not has_pol or not raw_pol:
+        return None
+    raw_ids, has_ids = _read_ci_blob(repo, "linux-ids", ref=ref, strict=strict, tree_names=tree_names)
+    if not has_ids or not raw_ids:
+        return None
+    known = set(_read_ci_list(raw_ids))
+    raw_caps, has_caps = _read_ci_blob(repo, "linux-capabilities", ref=ref, strict=strict, tree_names=tree_names)
+    caps = set()
+    if has_caps:
+        if raw_caps is None:
+            return None
+        for item in _read_ci_list(raw_caps):
+            low = item.lower()
+            if not CAP_RE.fullmatch(item) or low in LINUX_ARCH or low in caps:
+                return None
+            caps.add(low)
+    try:
+        pol = json.loads(raw_pol)
+    except ValueError:
+        return None
+    if (not isinstance(pol, dict) or pol.get("enabled") is not True
+            or not _routing_words(pol.get("suites")) or not set(pol["suites"]) <= known
+            or not _routing_words(pol.get("labels"))):
+        return None
+    rest = pol.get("rest_labels", [])
+    if rest != [] and not _routing_words(rest):
+        return None
+    if lowered(rest) & lowered(pol["labels"]):
+        return None
+    allowed = LINUX_ARCH | caps
+    for group in (pol["labels"], rest):
+        if not group:
+            continue
+        if any(v.lower() not in allowed for v in group):
+            return None
+        arches = [v for v in group if v.lower() in LINUX_ARCH]
+        custom = [v for v in group if v.lower() not in LINUX_ARCH]
+        if len(arches) > 1 or len(custom) > 1 or (arches and custom):
+            return None
+    return list(pol["labels"]), list(rest)
+
+
+def routed_label_sets(labels, extra_pair):
+    """Effective runner label sets for a self-hosted lane under linux-fast.json, strict subsets dropped."""
+    base = list(labels)
+    if extra_pair is None or not base or hosted_name(lowered(base)):
+        return [base]
+    have = lowered(base)
+    pinned = bool(have & LINUX_ARCH)
+    def expand(extras):
+        return base + [v for v in extras if v.lower() not in have and not (pinned and v.lower() in LINUX_ARCH)]
+    candidates = [expand(extra_pair[0]), expand(extra_pair[1]) if extra_pair[1] else base]
+    out, seen = [], []
+    for cand in candidates:
+        low = lowered(cand)
+        if low in seen:
+            continue
+        out.append(cand)
+        seen.append(low)
+    # Any runner carrying a superset also carries its subsets, so only maximal label sets constrain eligibility.
+    return [c for i, c in enumerate(out) if not any(seen[i] < seen[j] for j in range(len(seen)) if i != j)]
+
+
+def caps_routing_asks(repo, s, texts, var_lists):
+    """Extra label sets asked by enabled linux-fast.json when a matrix-led runs-on reads CI_LINUX_RUNS_ON."""
+    lane = var_lists.get(LINUX_RUNS_VAR)
+    if not lane or hosted_name(lowered(lane)):
+        return []
+    uses_matrix = any(
+        MATRIX_LED.search(yaml_value(m.group(2))) and LINUX_RUNS_VAR in map(str.upper, VAR_IN_RUNS_ON.findall(yaml_value(m.group(2))))
+        for _, text in texts for m in RUNS_ON_LINE.finditer(text))
+    if not uses_matrix:
+        return []
+    rval, rerr = variable(s, LINUX_ROUTING_VAR)
+    if rerr:
+        raise Refusal("could not read %s's variable %s (%s): nothing written" % (s, LINUX_ROUTING_VAR, rerr))
+    if (rval or "").strip().lower() == "off":
+        return []
+    refs = [(None, "checkout")]
+    remote_ref = getattr(texts, "remote_ref", None)
+    if remote_ref:
+        refs.append((remote_ref, remote_ref))
+    for name, _ in texts:
+        if ":" in name and name.startswith("origin/"):
+            ref = name.split(":", 1)[0]
+            if all(r != ref for r, _ in refs):
+                refs.append((ref, ref))
+    asks, seen = [], {frozenset(lowered(lane))}
+    for ref, src in refs:
+        pair = load_linux_routing(repo, ref=ref, strict=True)
+        if pair is None:
+            continue
+        for req in routed_label_sets(lane, pair):
+            key = frozenset(lowered(req))
+            if key in seen:
+                continue
+            seen.add(key)
+            asks.append(("linux-fast.json (%s)" % src, json.dumps(req), lowered(req),
+                         "Update linux-fast.json or set %s=off first" % LINUX_ROUTING_VAR))
+    return asks
+
+
 def literal_runs_on(texts):
     """(workflow, value, labels, its text) for each runs-on in workflows()' texts that names its
     labels: `[self-hosted, macOS, x]`, `[macOS, x]`, the label alone (the header reads each as a
     runner's) and a block list. labels None: anything else, whatever it is (an expression, a runner
     group's mapping, a YAML anchor, tag or block scalar, a flow list over two lines, a variable mixed
     with labels): a value reads only as plain labels, so a shape nobody listed is unread, never a
-    label no runner carries. A runs-on that is variables alone, by_variable's, is routed_vars'."""
+    label no runner carries. For a matrix-led runs-on, the returned scan text is narrowed to that
+    job's runs-on and strategy.matrix (failing closed to the full file when unread). A runs-on that
+    is variables alone, by_variable's, is routed_vars'."""
     found = []
     for f, text in texts:
+        parsed, parsed_ready = None, False
         for m in RUNS_ON_LINE.finditer(text):
             v = yaml_value(m.group(2))
             # a matrix value ahead of the variable (`fromJSON(matrix.runs_on || vars.X)`) is routed_vars'
@@ -5099,7 +5363,13 @@ def literal_runs_on(texts):
             labels = flow_labels(v) if v else block_labels(text, m.end())
             if not all(CAP_RE.fullmatch(l) for l in labels or ()):
                 labels = None
-            found.append((f, v or ("[%s]" % ", ".join(labels) if labels else "a block of its own"), labels, text))
+            scan = text
+            if labels is None and (MATRIX_LED.search(v)
+                                   or (not v and any(MATRIX_LED.search(i) for i in runs_on_items(text, m.end())))):
+                if not parsed_ready:
+                    parsed, parsed_ready = parse_yaml_doc(text), True
+                scan = matrix_scan_text(text, m, parsed)
+            found.append((f, v or ("[%s]" % ", ".join(labels) if labels else "a block of its own"), labels, scan))
     return found
 
 
@@ -5107,13 +5377,10 @@ def by_variable(value):
     """Whether a runs-on routes on repository variables alone: this tool's forms, or a chain of `vars.`
     with at most a hosted image behind it (`${{ fromJSON(vars.A || vars.B) }}`, `${{ vars.A }}`). Inside
     fromJSON, `matrix.runs_on` alone may lead the chain (`fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON
-    || …)`): the Linux jobs' temporary routing (heavy-suites-fast, `.github/ci/linux-fast.json`), whose
-    helper narrows the variable's labels only with GitHub's automatic ones (ARM64 for the heavy suites, X64 for
-    the rest: `rest_labels`, x64-light) and refuses any other,
-    so the variable's labels are all caps can strand. literal_runs_on still lists that form as unread, so a
-    label its text names keeps caps' refusal and install's keep in any repo; what caps does not judge is
-    whether some runner still carries the variable's labels plus the automatic one; any other matrix key
-    stays unread."""
+    || …)`): Linux suite routing (`.github/ci/linux-fast.json`), which narrows the variable's labels with
+    checked capabilities (`.github/ci/linux-capabilities`) or temporary architecture labels. literal_runs_on
+    lists that form as unread and scans only its job's strategy.matrix (failing closed to the file when
+    unparsed), while caps also checks linux-fast.json's routed label sets."""
     return bool(var_form(value) or BY_VARIABLE.fullmatch(value))
 
 
@@ -5200,7 +5467,7 @@ def caps(repo, dry, only=None, keep=(), texts=None):
             print("  %s lists %s: %s has no runner of that name" % (CAPS_KEY, name, s))
     before = {r.get("name"): lowered(labels_of(r)) for r in runners}
     texts = workflows(repo) if texts is None else texts
-    asks, unread = [], []
+    asks, unread, var_lists = [], [], {}
     for var in routed_vars(texts):
         value, verr = variable(s, var)
         if verr:
@@ -5210,6 +5477,10 @@ def caps(repo, dry, only=None, keep=(), texts=None):
             unread.append(("variable %s" % var, value, value))
         elif want:
             asks.append(("variable %s" % var, value, want, "Point the variable at capabilities first"))
+            parsed = runs_value(value)
+            if isinstance(parsed, tuple):
+                var_lists[var] = list(parsed)
+    asks.extend(caps_routing_asks(repo, s, texts, var_lists))
     # a literal runs-on routes on its labels as a variable does (`[self-hosted, macOS, <a runner's
     # label>]`, as --to self-hosted wrote it before 2026-10-31): judged the same way, or caps strands it
     # (landing review, 2026-10-31: twelve repos' check.yml were literal that day)
@@ -5835,6 +6106,9 @@ class ShareCtx:
         self.repo, self.s, self.budgets, self.usage, self.usage_why, self.now = repo, s, budgets, usage, usage_why, now
         self.trust = self.runners = None
         self.reads_runs = trigger_reads_runs_on(repo)
+        self.routing = load_linux_routing(repo)
+        self.routing_var = None
+        self.routing_unread = set()
         self.on = False
         self.at = lambda lane: False
         self.changed = False
@@ -5849,6 +6123,19 @@ class ShareCtx:
             self.offline = {k: v for k, v in (d.get(s) or {}).items() if isinstance(v, (int, float))}
         except (OSError, ValueError, AttributeError):
             self.offline = {}
+
+    def _offline_verdict(self, lane: dict, missing: list) -> tuple:
+        name = lane["name"]
+        since = self.offline.get(name)
+        if since is None:
+            since = self.now
+            self.seen(name, since)
+        mins = int(max(0, self.now - since) // 60)
+        if self.now - since >= SHARE_GRACE:
+            return None, "its runner labelled %s has been offline %d min: gone" % (", ".join(missing), mins)
+        if self.on and self.at(lane):
+            return RUNNER_LEFT, "its runner is offline %d min, held a sweep before the share leaves it" % mins
+        return None, "its runner labelled %s is offline: never a lane to come on at" % ", ".join(missing)
 
     def left(self, lane):
         """(left, why) for one share lane: an account's budget, or for a self-hosted lane its runner."""
@@ -5870,22 +6157,39 @@ class ShareCtx:
         if runners is None:
             return None, "the repo's runners are unread (%s)" % err
         labels, name = lane["runs_on"], lane["name"]
-        if any(runs_check(r, labels) for r in runners):
+        extra = self.routing
+        reqs = routed_label_sets(labels, extra)
+        missing_online = [req for req in reqs if not any(runs_check(r, req) for r in runners)]
+        if not missing_online:
             self.seen(name, None)
-            return RUNNER_LEFT, "a runner labelled %s is online" % ", ".join(labels)
-        if not any(lowered(labels) <= lowered(labels_of(r)) for r in runners):
+            if len(reqs) == 1:
+                return RUNNER_LEFT, "a runner labelled %s is online" % ", ".join(reqs[0])
+            return RUNNER_LEFT, "online runners cover %s" % " and ".join(", ".join(r) for r in reqs)
+        if extra is not None:
+            if not any(lowered(labels) <= lowered(labels_of(r)) for r in runners):
+                self.seen(name, None)
+                return None, "no runner labelled %s" % ", ".join(labels)
+            if not any(runs_check(r, labels) for r in runners):
+                res = self._offline_verdict(lane, labels)
+                if res[0] is None or all(any(lowered(req) <= lowered(labels_of(r)) for r in runners) for req in missing_online):
+                    return res
+            if self.routing_var is None:
+                self.routing_var = variable(self.s, LINUX_ROUTING_VAR)
+            rval, rerr = self.routing_var
+            if rerr is not None:
+                self.routing_unread.add(name)
+                return None, "variable %s is unread (%s)" % (LINUX_ROUTING_VAR, rerr)
+            if (rval or "").strip().lower() == "off":
+                reqs = routed_label_sets(labels, None)
+                missing_online = [req for req in reqs if not any(runs_check(r, req) for r in runners)]
+                if not missing_online:
+                    self.seen(name, None)
+                    return RUNNER_LEFT, "a runner labelled %s is online" % ", ".join(reqs[0])
+        no_reg = next((req for req in missing_online if not any(lowered(req) <= lowered(labels_of(r)) for r in runners)), None)
+        if no_reg is not None:
             self.seen(name, None)
-            return None, "no runner labelled %s" % ", ".join(labels)
-        since = self.offline.get(name)
-        if since is None:
-            since = self.now
-            self.seen(name, since)
-        mins = int(max(0, self.now - since) // 60)
-        if self.now - since >= SHARE_GRACE:
-            return None, "its runner labelled %s has been offline %d min: gone" % (", ".join(labels), mins)
-        if self.on and self.at(lane):
-            return RUNNER_LEFT, "its runner is offline %d min, held a sweep before the share leaves it" % mins
-        return None, "its runner labelled %s is offline: never a lane to come on at" % ", ".join(labels)
+            return None, "no runner labelled %s" % ", ".join(no_reg)
+        return self._offline_verdict(lane, missing_online[0])
 
     def seen(self, name, since):
         if self.offline.get(name) != since:
@@ -6124,6 +6428,15 @@ def pick_share_on(repo, s, text, lanes, ctx, apply, dry, now):
     refused = bool(not named and held and reads and held != file_project(repo))
     if refused:
         left, why = None, "%s holds %s, which no lane names" % (PROJECT_VAR, held)
+    standing = None if perr else next((l for l in rows if at(l)), None)
+    if on and not refused and (
+        (standing is not None and standing["name"] in ctx.routing_unread)
+        or (perr and left is None and ctx.routing_unread
+            and not any(l["projects"].get(s) and ctx.left(l)[0] is None and l["name"] not in ctx.routing_unread for l in rows))
+    ):
+        print("  share %s: %s, stays (%s is unread (%s); nothing moves)" % (
+            SHARE_VAR, have, LINUX_ROUTING_VAR, ctx.routing_var[1]))
+        return False
     if left is not None:
         req, rwhy = requires_share(s, main_branch(repo))
         if on and req is False:
@@ -6134,7 +6447,8 @@ def pick_share_on(repo, s, text, lanes, ctx, apply, dry, now):
             # where the share stands is unknown: nothing moves or comes on, and it goes off, which needs no
             # project, when it may stand on a lane that is out
             print("  share %s: unread (%s); nothing moves" % (PROJECT_VAR, perr))
-            out = next((l for l in rows if l["projects"].get(s) and ctx.left(l)[0] is None), None)
+            out = next((l for l in rows if l["projects"].get(s) and ctx.left(l)[0] is None
+                        and l["name"] not in ctx.routing_unread), None)
             if not on or out is None:
                 return False
             why, lane = "%s is unread, and a lane it may stand on is out" % PROJECT_VAR, out

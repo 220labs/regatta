@@ -1298,7 +1298,7 @@ lane = ["self-hosted", "lx"]
 known = [l.split("#", 1)[0].strip() for l in open(os.path.join(ci, "linux-ids"))]
 night_ids = [fast["suites"][0], next(i for i in known if i and i not in fast["suites"])]
 routing = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(night_ids)], capture_output=True,
-                         text=True, check=True, env=dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane))).stdout.strip()
+                         text=True, check=True, env=dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane), CI_LINUX_ROUTING="")).stdout.strip()
 plan_out = {"ids": json.dumps(night_ids), "routing": routing}
 # x64-light (2026-12-03): any other id takes the lane's labels plus linux-fast.json's rest_labels, where it has any
 def night_lane(i):
@@ -1336,50 +1336,58 @@ for event, cron, whole, elsewhere, target, want_mac, want_linux in (
     if lx != ([("nightly-plan", "nightly-plan", ["quick"])] + [("nightly-linux (%s)" % i, "nightly-linux", night_lane(i))
                                                               for i in night_ids] if want_linux else []):
         print("  FAIL %s: the Linux jobs %s" % (said, lx)); bad += 1
-# An empty include list (enabled false, or light-only ids with rest_labels empty) still expands every id onto the bare lane
+# S3: every id gets a bare-lane include row when routing is off, disabled or light-only (include is never empty),
+# and an empty include fallback still expands every id onto the bare lane (S2's contract).
 pr_wf = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "check-linux.yml")
 pr_jobs = yaml.safe_load(open(pr_wf))["jobs"] if os.path.isfile(pr_wf) else {}
-for empty_case in ("disabled", "light-only"):
-    empty_ids = night_ids if empty_case == "disabled" else [night_ids[1]]
-    empty_env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane))
-    if empty_case == "light-only":
-        empty_rows = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(empty_ids)],
-                                    capture_output=True, text=True, check=True, env=empty_env).stdout.strip()
+for bare_case in ("disabled", "light-only", "routing-off", "empty-fallback"):
+    bare_ids = [night_ids[1]] if bare_case == "light-only" else night_ids
+    bare_env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane),
+                    CI_LINUX_ROUTING="off" if bare_case == "routing-off" else "")
+    if bare_case == "empty-fallback":
+        bare_rows = "[]"
+    elif bare_case in ("light-only", "routing-off"):
+        bare_rows = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(bare_ids)],
+                                   capture_output=True, text=True, check=True, env=bare_env).stdout.strip()
     else:
         with tempfile.TemporaryDirectory() as tmp_ci:
-            for fname in ("linux-routing.py", "linux-ids"):
-                with open(os.path.join(ci, fname)) as src, open(os.path.join(tmp_ci, fname), "w") as dst:
-                    dst.write(src.read())
+            for fname in ("linux-routing.py", "linux-ids", "linux-capabilities"):
+                src_p = os.path.join(ci, fname)
+                if os.path.exists(src_p):
+                    with open(src_p) as src, open(os.path.join(tmp_ci, fname), "w") as dst:
+                        dst.write(src.read())
             with open(os.path.join(tmp_ci, "linux-fast.json"), "w") as dst:
                 json.dump(dict(fast, enabled=False), dst)
-            empty_rows = subprocess.run([sys.executable, os.path.join(tmp_ci, "linux-routing.py"), json.dumps(empty_ids)],
-                                        capture_output=True, text=True, check=True, env=empty_env).stdout.strip()
-    if empty_rows != "[]":
-        print("  FAIL empty routing (%s): stdout %r, want '[]'" % (empty_case, empty_rows)); bad += 1
-        continue
-    empty_ctx = {"github": {"event_name": "schedule", "event": {"schedule": "17 9 * * 1-6", "repository": {"private": True}}},
-                 "vars": {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": '["full"]', "CI_RUNS_ON_AUTOMERGE": '["quick"]',
-                          "CI_SKIP_MAIN_PUSH": "", "CI_LINUX_ELSEWHERE": "true", "CI_LINUX_TARGET": "actions",
-                          "CI_LINUX_RUNS_ON": json.dumps(lane)},
-                 "needs": {"nightly-plan": {"result": "success", "outputs": {"ids": json.dumps(empty_ids), "routing": empty_rows}}},
-                 "inputs": {}}
-    empty_ctx["matrix"] = matrix_of(jobs["nightly-linux"], empty_ctx)
-    got_empty = [(ev(jobs["nightly-linux"]["name"], dict(empty_ctx, matrix=r)), ev(jobs["nightly-linux"]["runs-on"], dict(empty_ctx, matrix=r)))
-                 for r in matrix_rows(jobs["nightly-linux"], empty_ctx)]
-    want_empty = [("nightly-linux (%s)" % i, lane) for i in empty_ids]
-    if got_empty != want_empty:
-        print("  FAIL empty routing nightly (%s): got %s, want %s" % (empty_case, got_empty, want_empty)); bad += 1
+            bare_rows = subprocess.run([sys.executable, os.path.join(tmp_ci, "linux-routing.py"), json.dumps(bare_ids)],
+                                       capture_output=True, text=True, check=True, env=bare_env).stdout.strip()
+    if bare_case != "empty-fallback":
+        want_rows = [{"id": i, "runs_on": json.dumps(lane)} for i in bare_ids]
+        if json.loads(bare_rows) != want_rows:
+            print("  FAIL bare routing (%s): stdout %r, want %r" % (bare_case, bare_rows, want_rows)); bad += 1
+            continue
+    bare_ctx = {"github": {"event_name": "schedule", "event": {"schedule": "17 9 * * 1-6", "repository": {"private": True}}},
+                "vars": {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": '["full"]', "CI_RUNS_ON_AUTOMERGE": '["quick"]',
+                         "CI_SKIP_MAIN_PUSH": "", "CI_LINUX_ELSEWHERE": "true", "CI_LINUX_TARGET": "actions",
+                         "CI_LINUX_RUNS_ON": json.dumps(lane)},
+                "needs": {"nightly-plan": {"result": "success", "outputs": {"ids": json.dumps(bare_ids), "routing": bare_rows}}},
+                "inputs": {}}
+    bare_ctx["matrix"] = matrix_of(jobs["nightly-linux"], bare_ctx)
+    got_bare = [(ev(jobs["nightly-linux"]["name"], dict(bare_ctx, matrix=r)), ev(jobs["nightly-linux"]["runs-on"], dict(bare_ctx, matrix=r)))
+                for r in matrix_rows(jobs["nightly-linux"], bare_ctx)]
+    want_bare = [("nightly-linux (%s)" % i, lane) for i in bare_ids]
+    if got_bare != want_bare:
+        print("  FAIL bare routing nightly (%s): got %s, want %s" % (bare_case, got_bare, want_bare)); bad += 1
     if "suite" in pr_jobs:
         pr_ctx = {"github": {"event_name": "pull_request", "event": {"repository": {"private": True}}},
-                  "vars": dict(empty_ctx["vars"]),
-                  "needs": {"trigger": {"result": "success", "outputs": {"ids": json.dumps(empty_ids), "routing": empty_rows}}},
+                  "vars": dict(bare_ctx["vars"]),
+                  "needs": {"trigger": {"result": "success", "outputs": {"ids": json.dumps(bare_ids), "routing": bare_rows}}},
                   "inputs": {}}
         pr_ctx["matrix"] = matrix_of(pr_jobs["suite"], pr_ctx)
         got_pr = [(ev(pr_jobs["suite"]["name"], dict(pr_ctx, matrix=r)), ev(pr_jobs["suite"]["runs-on"], dict(pr_ctx, matrix=r)))
                   for r in matrix_rows(pr_jobs["suite"], pr_ctx)]
-        want_pr = [("suite (%s)" % i, lane) for i in empty_ids]
+        want_pr = [("suite (%s)" % i, lane) for i in bare_ids]
         if got_pr != want_pr:
-            print("  FAIL empty routing pr (%s): got %s, want %s" % (empty_case, got_pr, want_pr)); bad += 1
+            print("  FAIL bare routing pr (%s): got %s, want %s" % (bare_case, got_pr, want_pr)); bad += 1
 print("bad=%d" % bad)
 PYJOBS
   python3 "$T/jobs.py" "$ROOT/.github/workflows/check.yml" > "$T/jobs.out" 2>&1

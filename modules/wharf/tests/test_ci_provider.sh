@@ -3022,13 +3022,10 @@ WF="$M/../../.github/workflows/check-linux.yml"
 if [ -f "$WF" ]; then
   W="$T/ciwf"; mkdir -p "$W/bin" "$W/tmp"
   cat > "$W/extract.py" <<'PY'
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-at = next(i for i, l in enumerate(lines) if l.strip() == "run: |")
-pad = len(lines[at + 1]) - len(lines[at + 1].lstrip())
-# the trigger's step only: up to the next job key (two spaces, a name, a colon), never the jobs after it
-end = next((i for i in range(at + 1, len(lines)) if lines[i][:2] == "  " and lines[i][2:3].isalpha() and lines[i].rstrip().endswith(":")), len(lines))
-open(sys.argv[2], "w").write("\n".join(l[pad:] for l in lines[at + 1:end]) + "\n")
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+step = next(s for s in d["jobs"]["trigger"]["steps"] if s.get("id") == "plan")
+open(sys.argv[2], "w", encoding="utf-8").write(step["run"])
 PY
   python3 "$W/extract.py" "$WF" "$W/step.sh"
   cat > "$W/bin/curl" <<'PY'
@@ -5302,6 +5299,347 @@ except c.Refusal as e:
     print("refused" if "names gpu" in str(e) else "refused otherwise: %s" % e)
 PY
   check "$(python3 "$T/gpu.py" "$CP" 2>&1 | tail -1)" "refused" "…a matrix-led runs-on whose rows name gpu: caps refuses to take gpu off its only runner"
+  # ci-solid S3 (heavy-routing-left 1, 4): matrix-led runs-on scans only that job's strategy.matrix (not comments
+  # elsewhere in check.yml/check-linux.yml), caps protects linux-fast.json's active capability, and ShareCtx.left
+  # checks every routed pool (lane+labels and lane+rest_labels).
+  cat > "$T/s3_matrix.py" <<'PY'
+import datetime, glob, importlib.machinery as m, importlib.util as u, json, os, pathlib, subprocess, sys, tempfile
+l = m.SourceFileLoader("cp", sys.argv[1]); c = u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c)
+root = sys.argv[2]
+texts = [(os.path.basename(f), open(f).read()) for f in sorted(glob.glob(root + "/.github/workflows/*.yml"))]
+scans = [scan for _, _, labels, scan in c.literal_runs_on(texts) if labels is None]
+assert scans and all(not c.names_label(s, "browser") and not c.names_label(s, "whole-line") for s in scans), scans
+
+# Non-JSON PyYAML values (dates, mixed bool/str keys) in runs-on or strategy.matrix fail closed to full text.
+for wf_bad, parsed_bad in (
+    ("jobs:\n  t:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        release: [2026-12-01]\n",
+     {"jobs": {"t": {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": {"release": [datetime.date(2026, 12, 1)]}}}}}),
+    ("jobs:\n  t:\n    runs-on: [self-hosted, 2026-12-01, '${{ matrix.pool }}']\n",
+     {"jobs": {"t": {"runs-on": ["self-hosted", datetime.date(2026, 12, 1), "${{ matrix.pool }}"]}}}),
+    ("jobs:\n  t:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        true: yes\n        os: [self-hosted, gpu]\n",
+     {"jobs": {"t": {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": {True: True, "os": ["self-hosted", "gpu"]}}}}}),
+):
+    m_ro = c.RUNS_ON_LINE.search(wf_bad)
+    assert c.matrix_scan_text(wf_bad, m_ro, parsed_bad) == wf_bad
+    rows_bad = c.literal_runs_on([("bad.yml", wf_bad)])
+    assert len(rows_bad) == 1 and rows_bad[0][2] is None and rows_bad[0][3] == wf_bad, rows_bad
+
+# Retiring browser and whole-line succeeds despite comments outside strategy.matrix.
+wf_retire = (
+    "# comment naming browser and whole-line\n"
+    "jobs:\n"
+    "  suite:\n"
+    "    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}\n"
+    "    strategy:\n"
+    "      matrix:\n"
+    "        id: ${{ fromJSON(needs.trigger.outputs.ids) }}\n"
+    "        include: ${{ fromJSON(needs.trigger.outputs.routing || '[]') }}\n"
+    "    steps:\n"
+    "      - run: echo browser whole-line\n"
+)
+lab = lambda n, t="custom": {"name": n, "type": t}
+c.slug = lambda repo: "o/r"
+with tempfile.TemporaryDirectory() as td:
+    ci = pathlib.Path(td) / ".github/ci"
+    ci.mkdir(parents=True)
+    (ci / "linux-ids").write_text("wharf\natlas\n")
+    (ci / "linux-capabilities").write_text("linux-heavy\n")
+    (ci / "linux-fast.json").write_text(json.dumps({"enabled": True, "suites": ["wharf"], "labels": ["linux-heavy"], "rest_labels": []}))
+    c.load_caps = lambda: {"box1": ["linux-share", "linux-heavy"]}
+    c.runners_of = lambda s: ([{"id": 1, "name": "box1", "status": "online", "labels": [
+        lab("self-hosted", "read-only"), lab("Linux", "read-only"),
+        lab("linux-share"), lab("linux-heavy"), lab("browser"), lab("whole-line")]}], None)
+    vars_map = {"CI_LINUX_RUNS_ON": '["self-hosted","Linux","linux-share"]', "CI_LINUX_ROUTING": None}
+    c.variable = lambda s, name, timeout=None: (vars_map.get(name), None)
+    c.caps(td, True, texts=[("check-linux.yml", wf_retire)])
+    # Dropping linux-heavy while linux-fast.json asks for it is refused.
+    c.load_caps = lambda: {"box1": ["linux-share"]}
+    try:
+        c.caps(td, True, texts=[("check-linux.yml", wf_retire)])
+        raise AssertionError("dropping active linux-heavy should be refused")
+    except c.Refusal as e:
+        assert "linux-fast.json" in str(e), str(e)
+    # Setting CI_LINUX_ROUTING=off allows dropping linux-heavy.
+    vars_map["CI_LINUX_ROUTING"] = "off"
+    c.caps(td, True, texts=[("check-linux.yml", wf_retire)])
+
+    # When workflows match origin/main and only linux-fast.json differs (disabled locally, enabled on origin/main),
+    # caps and install's caps(..., texts=texts) still refuse dropping origin/main's active capability.
+    orig = pathlib.Path(td) / "orig"
+    work = pathlib.Path(td) / "work"
+    (orig / ".github/workflows").mkdir(parents=True)
+    (orig / ".github/ci").mkdir(parents=True)
+    (orig / ".github/workflows/check-linux.yml").write_text(wf_retire)
+    (orig / ".github/ci/linux-ids").write_text("wharf\natlas\n")
+    (orig / ".github/ci/linux-capabilities").write_text("linux-heavy\n")
+    (orig / ".github/ci/linux-fast.json").write_text(json.dumps({"enabled": True, "suites": ["wharf"], "labels": ["linux-heavy"], "rest_labels": []}))
+    git_id = ["-c", "user.name=Test", "-c", "user.email=t@t"]
+    subprocess.run(["git", "-C", str(orig), *git_id, "init", "-q", "-b", "main"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(orig), *git_id, "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(orig), *git_id, "commit", "-q", "-m", "init"], check=True, timeout=15)
+    subprocess.run(["git", "clone", "-q", str(orig), str(work)], check=True, timeout=15)
+    (work / ".github/ci/linux-fast.json").write_text(json.dumps({"enabled": False, "suites": ["wharf"], "labels": ["linux-heavy"], "rest_labels": []}))
+    vars_map["CI_LINUX_ROUTING"] = None
+    wfs = c.workflows(str(work), remote=True)
+    assert [f for f, _ in wfs] == ["check-linux.yml"] and wfs.remote_ref == "origin/main", (wfs, getattr(wfs, "remote_ref", None))
+    for call_texts in (None, wfs):
+        try:
+            c.caps(str(work), True, texts=call_texts)
+            raise AssertionError("dropping origin/main active linux-heavy should be refused")
+        except c.Refusal as e:
+            assert "linux-fast.json (origin/main)" in str(e), str(e)
+
+    # caps fails closed (Refusal) when git show or git ls-tree errors on origin/main's .github/ci/,
+    # or when local linux-fast.json raises OSError, while genuinely absent .github/ci/ on origin/main passes.
+    orig_sub_run = c.subprocess.run
+    def fail_show(cmd, *a, **kw):
+        if len(cmd) >= 4 and cmd[3] == "show" and "linux-fast.json" in cmd[4]:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to read blob object")
+        return orig_sub_run(cmd, *a, **kw)
+    c.subprocess.run = fail_show
+    try:
+        try:
+            c.caps(str(work), True, texts=wfs)
+            raise AssertionError("git show read error on origin/main linux-fast.json must raise Refusal")
+        except c.Refusal as e:
+            assert "origin/main:.github/ci/linux-fast.json" in str(e), str(e)
+    finally:
+        c.subprocess.run = orig_sub_run
+
+    def fail_lstree(cmd, *a, **kw):
+        if len(cmd) >= 4 and cmd[3] == "ls-tree":
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: bad object origin/main")
+        return orig_sub_run(cmd, *a, **kw)
+    c.subprocess.run = fail_lstree
+    try:
+        try:
+            c.caps(str(work), True, texts=wfs)
+            raise AssertionError("git ls-tree read error on origin/main .github/ci/ must raise Refusal")
+        except c.Refusal as e:
+            assert "origin/main's .github/ci/" in str(e), str(e)
+    finally:
+        c.subprocess.run = orig_sub_run
+
+    # Dangling local symlink for linux-fast.json raises Refusal under strict caps, while R19 non-strict returns None.
+    bad_local = pathlib.Path(td) / "bad_local"
+    (bad_local / ".github/ci").mkdir(parents=True)
+    os.symlink(str(bad_local / "missing-target"), str(bad_local / ".github/ci/linux-fast.json"))
+    assert c.load_linux_routing(str(bad_local)) is None
+    try:
+        c.caps(str(bad_local), True, texts=[("check-linux.yml", wf_retire)])
+        raise AssertionError("unreadable local linux-fast.json must raise Refusal in caps")
+    except c.Refusal as e:
+        assert "linux-fast.json" in str(e), str(e)
+
+    # A dangling or looping .github/ci link, or an unreadable .github/ci folder, is no absent policy: strict caps
+    # refuses (ci-solid S3's fix round), while a plain repo with no .github/ci still reads as absent.
+    def strict_refuses(repo, why):
+        try:
+            c.caps(str(repo), True, texts=[("check-linux.yml", wf_retire)])
+            raise AssertionError(why)
+        except c.Refusal as e:
+            assert "linux-fast.json" in str(e), str(e)
+    dang_ci = pathlib.Path(td) / "dang_ci"
+    (dang_ci / ".github").mkdir(parents=True)
+    os.symlink(str(dang_ci / "nowhere"), str(dang_ci / ".github/ci"))
+    assert c.load_linux_routing(str(dang_ci)) is None
+    strict_refuses(dang_ci, "a dangling .github/ci link must raise Refusal in caps")
+    loop_ci = pathlib.Path(td) / "loop_ci"
+    (loop_ci / ".github").mkdir(parents=True)
+    os.symlink(str(loop_ci / ".github/ci"), str(loop_ci / ".github/ci"))
+    strict_refuses(loop_ci, "a looping .github/ci link must raise Refusal in caps")
+    if os.geteuid() != 0:
+        shut_ci = pathlib.Path(td) / "shut_ci"
+        (shut_ci / ".github/ci").mkdir(parents=True)
+        (shut_ci / ".github/ci/linux-fast.json").write_text("{}")
+        os.chmod(str(shut_ci / ".github/ci"), 0)
+        try:
+            strict_refuses(shut_ci, "an unreadable .github/ci folder must raise Refusal in caps")
+        finally:
+            os.chmod(str(shut_ci / ".github/ci"), 0o755)
+    no_ci = pathlib.Path(td) / "no_ci"
+    no_ci.mkdir()
+    assert c._read_ci_blob(str(no_ci), "linux-fast.json", strict=True) == (None, False)
+    (no_ci / ".github").write_text("a file where the folder belongs")
+    assert c._read_ci_blob(str(no_ci), "linux-fast.json", strict=True) == (None, False)
+
+    # Genuinely absent .github/ci/ on origin/main is not an error in caps.
+    no_ci_orig = pathlib.Path(td) / "no_ci_orig"
+    no_ci_work = pathlib.Path(td) / "no_ci_work"
+    (no_ci_orig / ".github/workflows").mkdir(parents=True)
+    (no_ci_orig / ".github/workflows/check-linux.yml").write_text(wf_retire)
+    subprocess.run(["git", "-C", str(no_ci_orig), *git_id, "init", "-q", "-b", "main"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(no_ci_orig), *git_id, "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(no_ci_orig), *git_id, "commit", "-q", "-m", "init"], check=True, timeout=15)
+    subprocess.run(["git", "clone", "-q", str(no_ci_orig), str(no_ci_work)], check=True, timeout=15)
+    c.caps(str(no_ci_work), True, texts=c.workflows(str(no_ci_work), remote=True))
+
+    # ShareCtx.left checks lane+labels and lane+rest_labels (heavy-routing-left 4).
+    (pathlib.Path(td) / ".github/workflows").mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(td) / ".github/workflows/check-linux.yml").write_text(wf_retire)
+    lane = {"name": "lx", "self_hosted": True, "runs_on": ["self-hosted", "Linux", "linux-share"]}
+    mk = lambda name, status, extra: {"id": 1, "name": name, "status": status, "busy": False,
+                                      "labels": [lab("self-hosted", "read-only"), lab("Linux", "read-only"),
+                                                 lab("linux-share")] + [lab(x) for x in extra]}
+    c.refuse_forks = lambda s, why: None
+
+    # (a) ARM64 heavy + X64 rest_labels: ARM64 alone fails; both online passes; X64 offline refused.
+    (ci / "linux-fast.json").write_text(json.dumps({"enabled": True, "suites": ["wharf"], "labels": ["ARM64"], "rest_labels": ["X64"]}))
+    vars_map["CI_LINUX_ROUTING"] = None
+    c.runners_of = lambda s: ([mk("r-arm", "online", ["ARM64"])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left is None and "X64" in why, (left, why)
+    c.runners_of = lambda s: ([mk("r-arm", "online", ["ARM64"]), mk("r-x64", "online", ["X64"])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left == c.RUNNER_LEFT and "ARM64" in why and "X64" in why, (left, why)
+    c.runners_of = lambda s: ([mk("r-arm", "online", ["ARM64"]), mk("r-x64", "offline", ["X64"])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left is None and "X64" in why and "offline" in why, (left, why)
+
+    # (b) linux-heavy capability: bare runner alone fails; linux-heavy runner passes; CI_LINUX_ROUTING=off passes on bare.
+    (ci / "linux-fast.json").write_text(json.dumps({"enabled": True, "suites": ["wharf"], "labels": ["linux-heavy"], "rest_labels": []}))
+    c.runners_of = lambda s: ([mk("r-bare", "online", [])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left is None and "linux-heavy" in why, (left, why)
+    c.runners_of = lambda s: ([mk("r-heavy", "online", ["linux-heavy"])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left == c.RUNNER_LEFT and "linux-heavy" in why, (left, why)
+    vars_map["CI_LINUX_ROUTING"] = "off"
+    c.runners_of = lambda s: ([mk("r-bare", "online", [])], None)
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left == c.RUNNER_LEFT, (left, why)
+
+    # Non-CI_LINUX_RUNS_ON dynamic matrix (needs.*.outputs) fails closed to whole workflow so producer-job labels stay guarded.
+    wf_dyn = (
+        "jobs:\n"
+        "  plan:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        '      - run: echo \'rows=[{"id":"a","os":["self-hosted","gpu"]}]\'\n'
+        "  work:\n"
+        "    needs: plan\n"
+        "    runs-on: ${{ matrix.os }}\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include: ${{ fromJSON(needs.plan.outputs.rows) }}\n"
+        "    steps:\n"
+        "      - run: echo ok\n"
+    )
+    c.load_caps = lambda: {"box1": ["linux-share"]}
+    c.runners_of = lambda s: ([{"id": 1, "name": "box1", "status": "online", "labels": [
+        lab("self-hosted", "read-only"), lab("Linux", "read-only"), lab("linux-share"), lab("gpu")]}], None)
+    try:
+        c.caps(td, True, texts=[("dyn.yml", wf_dyn)])
+        raise AssertionError("dropping gpu referenced by dynamic needs.*.outputs matrix producer should be refused")
+    except c.Refusal as e:
+        assert "names gpu" in str(e), str(e)
+
+    # (c) broken policy (R19 fallback) falls back to bare lane in ShareCtx.left too.
+    vars_map["CI_LINUX_ROUTING"] = None
+    (ci / "linux-fast.json").write_text("{broken")
+    left, why = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0).left(lane)
+    assert left == c.RUNNER_LEFT, (left, why)
+
+    # (d) unread CI_LINUX_ROUTING: skipped when online runners cover routed pools; otherwise preserves offline grace
+    # and stops pick_share_on from flipping off or moving a running lane.
+    (ci / "linux-fast.json").write_text(json.dumps({"enabled": True, "suites": ["wharf"], "labels": ["linux-heavy"], "rest_labels": []}))
+    routing_reads = []
+    def var_unread(s, name, timeout=None):
+        if name == "CI_LINUX_ROUTING":
+            routing_reads.append(name)
+            return None, "HTTP 502 Bad Gateway"
+        return vars_map.get(name), None
+    c.variable = var_unread
+    c.runners_of = lambda s: ([mk("r-heavy", "online", ["linux-heavy"])], None)
+    ctx_ok = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0)
+    left, why = ctx_ok.left(lane)
+    assert left == c.RUNNER_LEFT and not routing_reads, (left, why, routing_reads)
+
+    c.runners_of = lambda s: ([mk("r-bare", "online", [])], None)
+    ctx_err = c.ShareCtx(td, "o/r", {}, {}, None, 1000.0)
+    ctx_err.offline = {"lx": 900.0}
+    left, why = ctx_err.left(lane)
+    assert left is None and "CI_LINUX_ROUTING" in why and "HTTP 502" in why, (left, why)
+    assert ctx_err.offline == {"lx": 900.0} and not ctx_err.changed and "lx" in ctx_err.routing_unread, (
+        ctx_err.offline, ctx_err.changed, ctx_err.routing_unread)
+
+    # pick_share_on leaves an active self-hosted lane alone (neither flips CI_LINUX_ELSEWHERE off nor moves to hosted).
+    (pathlib.Path(td) / ".github/workflows/check-linux.yml").write_text(
+        "# PROJECT: ${{ vars.CI_LINUX_TARGET }}\n" + wf_retire)
+    vars_map["CI_LINUX_ELSEWHERE"] = "true"
+    vars_map["CI_LINUX_TARGET"] = "actions"
+    vars_map["CI_LINUX_RUNS_ON"] = json.dumps(lane["runs_on"])
+    lx_row = {"name": "lx", "provider": "actions", "self_hosted": True, "runs": ["linux"],
+              "projects": {"o/r": "actions"}, "runs_on": lane["runs_on"], "account": "lx"}
+    gh_row = {"name": "gh", "provider": "actions", "self_hosted": False, "runs": ["linux"],
+              "projects": {"o/r": "actions"}, "runs_on": "ubuntu-latest", "account": "gh"}
+    orig_req, orig_move = c.requires_share, c.share_move
+    moves = []
+    c.requires_share = lambda s, b: (True, "")
+    c.share_move = lambda *a, **kw: (moves.append(a), False)[1]
+    gh_budget = {"gh": {"cap": 2000, "reserve": 0.1, "margin": 0.0, "unit": "min", "week_share": 0}}
+    gh_usage = {"gh": {"state": "ok", "month_used": 100, "week_used": 100, "net_amount": 0}}
+    try:
+        for test_rows in ([lx_row], [lx_row, gh_row]):
+            ctx_pick = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+            ctx_pick.offline = {"lx": 900.0}
+            bad = c.pick_share_on(td, "o/r", "CI_LINUX_ELSEWHERE", test_rows, ctx_pick, False, False, 1000.0)
+            assert bad is False and ctx_pick.after is True and ctx_pick.offline == {"lx": 900.0} and not moves, (
+                bad, ctx_pick.after, ctx_pick.offline, moves)
+        # Also when CI_LINUX_TARGET is unread (perr) beside unread CI_LINUX_ROUTING: nothing flips off.
+        c.variable = lambda s, name, timeout=None: (
+            (None, "HTTP 502 Bad Gateway") if name in ("CI_LINUX_ROUTING", "CI_LINUX_TARGET")
+            else (vars_map.get(name), None))
+        for test_rows in ([lx_row], [lx_row, gh_row]):
+            ctx_pick = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+            ctx_pick.offline = {"lx": 900.0}
+            bad = c.pick_share_on(td, "o/r", "CI_LINUX_ELSEWHERE", test_rows, ctx_pick, False, False, 1000.0)
+            assert bad is False and ctx_pick.after is True and ctx_pick.offline == {"lx": 900.0} and not moves, (
+                bad, ctx_pick.after, ctx_pick.offline, moves)
+
+        # Bare lane non-viable (no runner registered, or offline past SHARE_GRACE): never queries CI_LINUX_ROUTING,
+        # never marks routing_unread, and pick_share_on moves to eligible hosted gh (or flips off alone).
+        c.variable = var_unread
+        for runners_case, init_off, expect_substr in (
+            ([], {"lx": 900.0}, "no runner labelled"),
+            ([mk("r-bare", "offline", [])], {"lx": 1000.0 - 33 * 60}, "offline 33 min: gone"),
+        ):
+            routing_reads.clear()
+            moves.clear()
+            c.runners_of = lambda s, r=runners_case: (r, None)
+            ctx_dead = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+            ctx_dead.offline = dict(init_off)
+            left, why = ctx_dead.left(lane)
+            assert left is None and expect_substr in why and not routing_reads and not ctx_dead.routing_unread, (
+                left, why, routing_reads, ctx_dead.routing_unread)
+            # With hosted gh eligible, pick_share_on moves off the dead self-hosted lane onto gh.
+            ctx_move = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+            ctx_move.offline = dict(init_off)
+            bad = c.pick_share_on(td, "o/r", "CI_LINUX_ELSEWHERE", [lx_row, gh_row], ctx_move, False, False, 1000.0)
+            assert bad is False and ctx_move.after is True and len(moves) == 1 and moves[0][1]["name"] == "gh" and not routing_reads, (
+                bad, ctx_move.after, moves, routing_reads)
+            # Alone, pick_share_on flips CI_LINUX_ELSEWHERE off.
+            moves.clear()
+            ctx_off = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+            ctx_off.offline = dict(init_off)
+            bad = c.pick_share_on(td, "o/r", "CI_LINUX_ELSEWHERE", [lx_row], ctx_off, False, False, 1000.0)
+            assert bad is False and ctx_off.after is False and not routing_reads and not ctx_off.routing_unread, (
+                bad, ctx_off.after, routing_reads, ctx_off.routing_unread)
+
+        # Bare and heavy runners both registered & offline within grace on the running lane: returns RUNNER_LEFT
+        # directly without querying CI_LINUX_ROUTING.
+        routing_reads.clear()
+        c.runners_of = lambda s: ([mk("r-heavy", "offline", ["linux-heavy"])], None)
+        ctx_grace = c.ShareCtx(td, "o/r", gh_budget, gh_usage, None, 1000.0)
+        ctx_grace.on, ctx_grace.at = True, lambda l: l["name"] == "lx"
+        ctx_grace.offline = {"lx": 1000.0 - 5 * 60}
+        left, why = ctx_grace.left(lane)
+        assert left == c.RUNNER_LEFT and "offline 5 min" in why and not routing_reads, (left, why, routing_reads)
+    finally:
+        c.requires_share, c.share_move = orig_req, orig_move
+print("s3-ok")
+PY
+  check "$(python3 "$T/s3_matrix.py" "$CP" "$M/../.." 2>&1 | tail -1)" "s3-ok" "…matrix-led scan skips comments, caps guards linux-heavy, ShareCtx.left checks routed pools"
   check "$(grep -c 'export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp"' "$WF")" "1" "…a self-hosted job's suite step keeps to the job's own HOME and TMPDIR"
   check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("cp", sys.argv[1]); c=u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c); print(c.LINUX_RUNS_VAR, c.trigger_reads_runs_on(sys.argv[2]))' "$CP" "$M/../..")" \
     "CI_LINUX_RUNS_ON True" "…the variable the pick moves, which it reads this checkout's workflow for"

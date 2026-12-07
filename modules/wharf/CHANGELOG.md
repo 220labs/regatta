@@ -5,6 +5,17 @@
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.
 
+- ci-solid S3: `.github/ci/linux-routing.py` now checks non-architecture routing labels against `.github/ci/linux-capabilities`
+  (`linux-heavy`, added to `.helloworld/allowlist.txt`), emits a matrix `include` row for every requested id (bare share lane
+  included, so `include` is never empty), honours `CI_LINUX_ROUTING=off` with no policy commit, and warns while falling back to
+  the bare share lane (exit 0) on any broken/missing file, unknown capability or unreadable input (R1, R4, R19).
+  `.github/workflows/check-linux.yml` reads policy, capabilities, base ids and the routing helper from `origin/$BASE` while
+  keeping head suite ids schedulable; `.github/workflows/check.yml`'s `nightly-plan` passes `CI_LINUX_ROUTING` and stays
+  non-failing on routing. Today's `.github/ci/linux-fast.json` policy stays unchanged until S9.
+  `ci-provider` narrows matrix-led `runs-on` scans in `literal_runs_on` to that job's `strategy.matrix` (so comments outside
+  the matrix no longer block `--runner caps` or `--runner install`), protects active `linux-fast.json` capabilities in `caps`
+  (an unreadable `.github/ci` folder, or a dangling or looping link on the way to the policy, refuses rather than reading as absent),
+  and checks every routed label set (`lane+labels` and `lane+rest_labels`) in `ShareCtx.left` (issue [heavy-routing-left] 1, 4).
 - one-sandbox S9: updated `README.md` with the exact S1 probe lines keeping Claude and Antigravity on the seatbelt
   and documenting `council`'s `hooks/vendorbox.py` box routing (`vendorbox_lint.py`).
 

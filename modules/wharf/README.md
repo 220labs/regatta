@@ -313,6 +313,7 @@ open to any label and a typo reads as a capability.
 | `git-2.43` | has git 2.43 or newer | `merge-tree --write-tree` (2.38), `--merge-base` (2.40), `merge_adds`' `-X` (2.43): wharf's rebase cases and plumb's trim cases |
 | `whole-line` | runs the whole check line inside the `check` job's limit in check.yml (its `timeout-minutes`) | a push, the nightly run, a hand start, and a pull request while the Linux share is off |
 | `linux-share` | is a Linux host's runner, the only one on its host, for the Linux share | check-linux.yml's `suite` jobs, where `CI_LINUX_RUNS_ON` names it (the pick's self-hosted Linux lane; the name is an example: the lane's list is what counts) |
+| `linux-heavy` | carries the heavy Linux suites within half their step cap | check-linux.yml's `suite` and check.yml's `nightly-linux` heavy ids once `.github/ci/linux-fast.json` asks for it (checked against `.github/ci/linux-capabilities`; `CI_LINUX_ROUTING=off` routes every id onto the bare share lane) |
 | `automerge` | is kept for automerge.yml's short job alone | so that job never queues behind hour-long checks (docs/ci-queue-health-2026-10-27.md); give it nothing else |
 
 The OS and the architecture are GitHub's own labels (`macOS`, `Linux`, `ARM64`, `X64`), read-only,
