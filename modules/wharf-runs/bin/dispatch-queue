@@ -300,6 +300,20 @@ a migration's superseded local copy is proved and leaves in the same round (its 
 relayed job past its time parks for a person. The outbox keeps what it cannot send, read or
 replay under its `kept/` folder with a card (R15), never deleting it.
 
+The audit (S6 of the same doc): `audit --no-eat` judges the fleet's store and every scope store this host reaches,
+over the window every writer of the moves log still keeps (audit_floor), by bin/no_eat.py's rules (R17): N1 a proof
+on every departure (landed, cancelled, superseded or transferred: a migration's removal of a ledger copy now carries
+one, departure_proof), N2 none from a live state but a cancel, a transfer or a word that ended the lease and handed
+the key on, N3 every job put an entry or a departure, N4 no lease number twice, N5 no two unended starts of one key,
+and `cut`, a moves-log line lost (the removal log against the moves log: an older writer's commit, or a write whose
+log did not build; this host's copy, read before the fetch, against the ref). An entry from before the ledger is
+read by its `why`, and its N1 and N2 are `legacy`: listed, never failed. Exit 3 on a finding, 4 when a store does
+not read. Every claiming host's sweep runs it at most hourly, after its claim (audit_pass), and writes its verdict,
+counts only, to queue-audit.json beside queue.jsonl, which `regatta check` reads; the host the weekly jobs run on
+(the core's weekly_host) files the findings, one `queue-audit` logbook issue per title while it is open (the open
+fleet's, or one for stores kept from the logbook) and a comment each pass after, naming each finding once its card
+was sent (AUDIT_FILE's `seen`, per store; a store's first read seeds it, as what stands then is history).
+
 A put the home refuses (a hook, a lapsed grant: the home answered, and said no) is tried PUT_TRIES times, PUT_PAUSE
 seconds apart and longer each time, then exits 6, not queued, with a `queue-not-queued` card (the logbook's too):
 dispatch says so and schedules nothing in its place (S14: a one-shot it once scheduled instead never ran). A fired
@@ -3880,8 +3894,9 @@ def spent_op(k, e, why, t, state="ended", road="superseded"):
     if state == PARKED:
         cond.update(lease_n=e.get("lease_n"), park=copy.deepcopy(e.get("park")))
     if not ledger(e) or ledger_state(e) == DONE:
-        # a ledger entry done already (a cancelled finish's tombstone an older host wrote) has its proof: a prove is
-        # refused `done already`, every pass, and it never left (S3's review); the gate lets its removal through
+        # a ledger entry done already (a cancelled finish's tombstone an older host wrote) is done: a prove is refused
+        # `done already`, every pass, and it never left (S3's review); the gate lets its removal through, and its
+        # departure's proof is its own, or for a cancelled tombstone with none, its cancel (departure_proof)
         return {"op": "remove", "key": k, "cond": cond, "why": why}
     return {"op": "prove", "key": k, "road": road, "job_id": e.get("job_id"), "cond": cond, "at": t,
             "proof": {"why": str(why)[:200], "by": host_name()}, "why": why}
@@ -5837,7 +5852,7 @@ def op_moves(op, before, after, action):
             ("move", "depart"), ("key", k), ("action", action), ("op", kind), ("id", before.get("id")),
             ("state", before.get("state")), ("kind", before.get("kind") or "build"), ("branch", before.get("branch")),
             ("running_on", before.get("running_on")), ("next_id", (after or {}).get("id") if action == "replaced" else None),
-            ("job_id", before.get("job_id")), ("proof", departure_proof(before, after, action)),
+            ("job_id", before.get("job_id")), ("proof", departure_proof(before, after, action, op)),
             ("why", op.get("why"))) if v not in (None, "")})
     if after is None or (action == "tombstoned" and not (kind == "settle" and ledger(after))):
         return out
@@ -5856,8 +5871,13 @@ def op_moves(op, before, after, action):
                     priority=e.get("priority") or "normal", steps=op.get("steps") or None)
         if held == "next":
             line["job_id"] = after.get("job_id")   # the job's next step: the same job
-        elif not line["job_id"]:
-            line.pop("job_id")   # a replacement with no job id of its own takes one at its settle: never the live job's
+        else:
+            if not line["job_id"]:
+                line.pop("job_id")   # a replacement with no job id of its own takes one at its settle: never the live job's
+            # S6 (its build review, round 1): a second --replace over the first drops it, and says so for N3
+            was = _as_dict(before.get("replace")).get("id")
+            if was and was != e.get("id"):
+                line["dropped_replace"] = was
     elif kind == "put" or (kind == "resume" and (before or {}).get("id") != after.get("id")):
         # the job: until S2 gives a job its own id across re-puts, a put's job is its entry; a resume that makes an
         # entry (the absent case's fallback, a relayed or live entry's copy under a new id) is a put road too
@@ -5901,13 +5921,26 @@ def op_moves(op, before, after, action):
     return out
 
 
-def departure_proof(before, after, action):
-    """The proof a ledger job leaves with (S2; ledger.py's `gone`, no_eat's N1): its own once done, or `superseded`
-    naming the job that took its key; None for today's entries, a tombstone, or a put that carried the same job on."""
+def departure_proof(before, after, action, op=None):
+    """The proof a ledger job leaves with (S2; ledger.py's `gone`, no_eat's N1): its own once done, `superseded`
+    naming the job that took its key, or `transferred` for a copy OP's removal moves between a node-local folder and
+    its scope's store (the removal gate's `transferred`, naming the migration and, where the migration knows it, the
+    store; S6: such a removal left with no proof); None for today's entries, a tombstone, or a put that carried the
+    same job on."""
     if not ledger(before) or action in (None, "tombstoned"):
         return None
     if ledger_state(before) == DONE:
-        return _as_dict(before.get("proof")) or None
+        own = _as_dict(before.get("proof"))
+        if own:
+            return own
+        if before.get("state") == "ended" and before.get("outcome") == "cancelled":
+            # a finish tombstone `finished --outcome cancelled` ended (_settle_finish_tombstone writes no proof): its
+            # cancel is its proof, by the host it ran on (S6's build review, round 2)
+            return {"road": "cancelled", "by": before.get("ran_on") or before.get("from") or "its tombstone's outcome"}
+        # done with no proof of its own: a put of another job over it supersedes it; a removal has none (N1)
+    if action == "removed" and op and op.get("transferred") and op.get("migration") == before.get("id"):
+        return {f: v for f, v in (("road", "transferred"), ("migration", op.get("migration")), ("to", op.get("to")))
+                if v}
     if action == "replaced" and after is not None and after.get("job_id") != before.get("job_id"):
         return {"road": "superseded", "next_id": after.get("id"), "next_job": after.get("job_id")}
     return None
@@ -5941,7 +5974,7 @@ def apply_changes(entries, ops, moves=None):
                                "next_id": after.get("id") if after else None})
             if before.get("migration"):
                 departures[-1]["migration"] = before["migration"]
-            proof = departure_proof(before, after, action)
+            proof = departure_proof(before, after, action, op)
             if proof:
                 departures[-1].update(job_id=before.get("job_id"), proof=proof)
     return res, departures
@@ -6880,6 +6913,8 @@ def ledger_ready(store=None):
             sha = s.fetch()
         except Unreachable:
             s.offline = was
+            # the mark the failed fetch set, which the finally takes back: ledger_stamp keeps it for an outbox replay
+            _LEDGER["unreached"] = (s.down_key(), _DOWN.get(s.down_key()))
             raise
         entries = s.read(sha)
         writers = moves_writers(s, sha)
@@ -7031,6 +7066,7 @@ def flush(fleet, ready=(), replay=False):
         keep.append(p)
     if not ops:
         return []
+    ledger_stamp(fleet, ops)
     try:
         res = fleet.do(ops, "outbox of %s" % host_name(), defer=False)
     except (Unreachable, Torn):   # a torn ref: the outbox waits, and the caller's own read says so
@@ -7064,6 +7100,40 @@ def flush(fleet, ready=(), replay=False):
                 continue
         p.unlink(missing_ok=True)
     return list(zip(ops, res))
+
+
+def ledger_stamp(fleet, ops):
+    """queue-no-eat S6 (its build review, round 2): a put or a resume that went to the outbox while the switch did not
+    read (its fetch failed: ledger_ready is never ready then) carries no job; at its replay, where the switch reads now,
+    it takes the fields cmd_enqueue and cmd_resume give it, so its end is judged as a ledger job's (a job-less one's
+    reads as legacy to the audit). Its id stays: a held answer names it."""
+    todo = [op for op in ops if (op.get("op") == "put" and isinstance(op.get("entry"), dict) and not op["entry"].get("job_id"))
+            or (op.get("op") == "resume" and isinstance(op.get("fallback"), dict) and not op["fallback"].get("job_id"))]
+    if not todo:
+        return
+    down = _DOWN.get(fleet.down_key())
+    if down and time.monotonic() - down[0] < DOWN_S:
+        return   # the home is marked down: the do below goes back to the outbox, and no second wait on it (round 3)
+    fresh = "v" not in _LEDGER
+    if not ledger_ready(fleet)[0]:
+        # this read's own fetch found the home down: the replay's do would wait the same timeout again, and set the
+        # same mark when it ended, so the mark stands now (the fix round of S6's build review). A switch read before
+        # this flush, or one that failed past the fetch, leaves the do its own try (ledger_ready's rule)
+        key, mark = _LEDGER.get("unreached") or (None, None)
+        if fresh and mark and key == fleet.down_key():
+            _DOWN[key] = mark
+        return
+    for op in todo:
+        e = op["entry"] if op.get("op") == "put" else op["fallback"]
+        e.update(job_id=uuid.uuid4().hex, step=1, step_since=0, history=[], lease_n=0, needs=keep_needs(e.get("needs")))
+        if op.get("op") == "resume" and isinstance(op.get("judged_needs"), list):
+            # a guarded resume was judged against its fallback's needs before the stamp: the same need it now
+            # carries, or resume_shape refuses the replay (round 3 of S6's build review)
+            op["judged_needs"] = sorted(keep_needs(op["judged_needs"]))
+        if not op.get("seed_n"):
+            n = ledger_seed(fleet, op.get("key"))
+            if n:
+                op["seed_n"] = n
 
 
 # the words a put or a resume answers when its replay changed nothing because it had landed, or the queue holds what it
@@ -12646,6 +12716,23 @@ def vendor_tend() -> set[tuple]:
         return set()
 
 
+def kicks_mid_pass(ctx, h):
+    """A kick heard while this pass ran: its kickstart found this job running and started nothing (launchctl
+    kickstart without -k), and the pass may have fetched before its entry existed — one more hold and claim, or the
+    entry waited for the next interval (the S8 review, G3's 30 s). Called after the claims and after the hourly audit."""
+    if not any(kicks_dir().glob("*.json")):
+        return
+    kick_hold(ctx, h)
+    for s in stores():
+        if isinstance(s, Fleet):
+            try:
+                flush(s)
+            except (Unreachable, Torn):   # as the pass's own loop: a torn ref skips the flush, not the claim
+                pass
+    for qid, label, log in claim(ctx):
+        print("claimed %s: job %s, log %s (a kick heard mid-pass)" % (qid, label, log))
+
+
 def _sweep(a, ctx, vendor_rescued=()):
     """The outbox, this host's own entries reconciled against its records (the claimer alone returns its
     own claim), other hosts' silent claims carded (never re-claimed: an unmoved tip proves nothing), then
@@ -13142,19 +13229,19 @@ def _sweep(a, ctx, vendor_rescued=()):
         answers_sweep(h, now())
     except Exception as x:   # noqa: BLE001 — never stops a sweep
         event("answers-sweep-error", host=h, why="%s: %s" % (type(x).__name__, x))
-    if any(kicks_dir().glob("*.json")):
-        # a kick heard while this pass ran: its kickstart found this job running and started nothing (launchctl
-        # kickstart without -k), and the pass may have fetched before its entry existed — one more hold and claim,
-        # or the entry waited for the next interval (the S8 review, G3's 30 s)
-        kick_hold(ctx, h)
-        for s in stores():
-            if isinstance(s, Fleet):
-                try:
-                    flush(s)
-                except (Unreachable, Torn):   # as the pass's own loop: a torn ref skips the flush, not the claim
-                    pass
-        for qid, label, log in claim(ctx):
-            print("claimed %s: job %s, log %s (a kick heard mid-pass)" % (qid, label, log))
+    kicks_mid_pass(ctx, h)
+    audited = False
+    try:
+        # queue-no-eat S6: the audit, at most hourly per host (audit_pass), after the claims, a kick's included: its
+        # fetches and log reads never hold a queued or kicked build back (its build review, rounds 1 and 2); every
+        # host's verdict for `regatta check`, the weekly host's cards
+        audited = audit_pass() is not None
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the audit never stops a sweep
+        event("audit-unread", host=h, why="%s: %s" % (type(x).__name__, x))
+    if audited:
+        # a kick heard while the audit ran waits no interval (round 3), outside the audit's own guard, as the first
+        # call is: its error is a claim's, never the audit's (the fix round)
+        kicks_mid_pass(ctx, h)
     if not _SKIPPED[0]:
         # after the claims (the build review's fourth round): the row's slots hold what the sweep just claimed (its run
         # is listed once its record exists: the next claim's sample or sweep), and
@@ -13418,20 +13505,30 @@ def ref_moves(s, sha, since=0):
     return sorted(out, key=lambda x: (x["at"], str(x.get("host")), x["day"], x["index"]))
 
 
-def moves_audit(s, sha, leases_read=True, entries=None):
-    """S1's `moves --audit`: [finding] where this host's copy of the moves log and the lease numbers holds what store
-    S's commit SHA lacks (an older writer's commit dropped them: this host's next write restores them), and the lines
-    that say so."""
-    out, findings = [], []
-    me = row_name(host_name()) + ".jsonl"
+def log_copy(s):
+    """This host's copy of store S's moves log, within log_tree's window ({day: text}: an older day the ref dropped by
+    design), and of its lease numbers. Read before a fetch, every line in it was pushed before that fetch's tip
+    (Fleet.do pushes, then saves the copy), so an audit that compares it with that tip races no write of this host's
+    (S6's build review, round 1)."""
     d = s.log_dir()
     held = [p.name[:-len(".jsonl")] for p in d.glob("*.jsonl")] if d.is_dir() else []
-    days = sorted(log_kept(held, log_day(now())))   # log_tree's window: an older day the ref dropped by design
-    for day in days:
+    days = {}
+    for day in sorted(log_kept(held, log_day(now()))):
         try:
-            local = (d / (day + ".jsonl")).read_text(encoding="utf-8")
+            days[day] = (d / (day + ".jsonl")).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+    return days, s.lease_copy()
+
+
+def moves_audit(s, sha, leases_read=True, entries=None, snap=None):
+    """S1's `moves --audit`: [finding] where this host's copy of the moves log and the lease numbers holds what store
+    S's commit SHA lacks (an older writer's commit dropped them: this host's next write restores them), and the lines
+    that say so. SNAP is log_copy()'s, read before SHA's fetch (read now when not given)."""
+    out, findings = [], []
+    me = row_name(host_name()) + ".jsonl"
+    days, lease_copy = snap if snap is not None else log_copy(s)
+    for day, local in sorted(days.items()):
         r = s.git("cat-file", "blob", "%s:%s/%s/%s" % (sha, LOG_DIR, day, me)) if sha else None
         ref = r.stdout if r is not None and r.returncode == 0 else ""
         held = set(ref.splitlines(True))
@@ -13439,12 +13536,13 @@ def moves_audit(s, sha, leases_read=True, entries=None):
         if ref.startswith(local) or not lost:
             out.append("%s %s: the ref holds this host's %d line(s)" % (day, me[:-6], len(local.splitlines())))
         else:
-            findings.append("%s %s: %d of this host's %d line(s) are missing from the ref (an older writer's commit); "
+            findings.append("%s %s: %d of this host's %d line(s) are missing from the ref (an older writer's commit, "
+                            "or a write of this host's whose log did not build); "
                             "this host's next write restores them" % (day, me[:-6], lost, len(local.splitlines())))
     if not leases_read:
         return out, findings   # the entries did not read: s.leases says nothing (cmd_moves names the torn read)
     # the ref drops older ones by design, bar a key whose entry is still queued (move_lines keeps it at any age)
-    mine = {k: v for k, v in s.lease_copy().items() if k in (entries or {}) or now() - lease_since(v) < LEASE_KEEP}
+    mine = {k: v for k, v in lease_copy.items() if k in (entries or {}) or now() - lease_since(v) < LEASE_KEEP}
     low = sorted(k for k, v in mine.items() if (s.leases.get(k) or {}).get("n", 0) < v["n"])
     if low:
         findings.append("%d key(s) read a lower lease number than this host's copy (%s): its next write raises them"
@@ -13505,6 +13603,11 @@ def cmd_moves(a, ctx):
             out.append("protocol %d: %s (%d host row(s); a row older than %d h counts as retired)"
                        % (QUEUE_PROTOCOL, "every live host" if ready else "not every host", len(live), RETIRE_FLOOR // 3600))
             out += ["  %s: %s" % (h, why) for h, why in behind]
+            # S6 (S2's landing review): the ledger's switch beside the protocol, judged as ledger_ready judges it
+            on = QUEUE_PROTOCOL >= LEDGER_PROTOCOL and protocol_ready(
+                rows, s.retirements, want=LEDGER_PROTOCOL, starts=starts, entries=entries, writers=writers)[0]
+            out.append("ledger (protocol %d): %s" % (LEDGER_PROTOCOL, "on — a put writes a job (job_id, lease_n)" if on
+                                                    else "off — a put writes today's entry, no job"))
             seen_here = protocol_active(now(), entries, writers)   # the switch's own set (protocol_ready)
             for h in live:
                 if h not in dict(behind):
@@ -13539,6 +13642,305 @@ def cmd_moves(a, ctx):
     if not rows and not a.json:
         print("no moves%s in the queue's log" % (" of %s" % want if want else ""))
     return 0
+
+
+# ---- S6 of docs/queue-no-eat-2026-11-16.md: the audit — no job eaten (`audit --no-eat`) ----
+
+AUDIT_EVERY = 3600               # the sweep's audit runs at most this often per host (AUDIT_FILE holds its last pass)
+AUDIT_FILE = "audit.json"        # this host's pass: its time, and on the filer every finding it has said, first seen
+AUDIT_VERDICT = "queue-audit.json"   # in logdir(): the last pass's verdict, which `regatta check` reads as text
+AUDIT_SEEN_KEEP = 2 * LOG_DAYS * 86400   # a finding said is kept this long: its line leaves the log in LOG_DAYS
+AUDIT_SAY = 20                   # findings named in one card or comment; the rest counted
+_NO_EAT = []
+
+
+def no_eat():
+    """bin/no_eat.py, the audit's pure judge, loaded once from beside this file."""
+    if not _NO_EAT:
+        _NO_EAT.append(common.load_source("dq_no_eat", str(HERE / "no_eat.py")))
+    return _NO_EAT[0]
+
+
+def audit_floor(t=None):
+    """The epoch from which every writer still keeps its moves-log lines: the UTC start of the day LOG_DAYS-1-
+    LOG_SKEW_DAYS before T's. log_tree keeps each host's newest LOG_DAYS day files, so a host with quiet days keeps
+    older ones, which other hosts' departures no longer face (S6's build review, round 1); and a writer whose clock is
+    past UTC midnight already (up to LOG_SKEW_DAYS ahead) has dropped this host's oldest day (round 2 of its fix
+    round)."""
+    day = dt.datetime.strptime(log_day(now() if t is None else t), "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+    return int((day - dt.timedelta(days=LOG_DAYS - 1 - LOG_SKEW_DAYS)).timestamp())
+
+
+def audit_store(s, own_copy=False):
+    """(findings, counts, None) for ref store S (the fleet's or a scope's), or (None, None, why) when it does not read
+    (anything that raises in it: a clone that will not write, a line the judge cannot read; never a sweep's exception,
+    nor another store's). A home that does not answer reads this host's last fetch (counts' `cached`). OWN_COPY adds
+    this host's copy of the moves log against the ref (moves_audit) under the rule `cut`: a line an older writer's
+    commit dropped."""
+    try:
+        return _audit_store(s, own_copy)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except one store that fails is that store unread
+        return None, None, "%s: %s" % (type(x).__name__, str(x)[:160])
+
+
+def _audit_store(s, own_copy):
+    # the copy is read before the fetch (every line in it was pushed before that fetch's tip: Fleet.do pushes, then
+    # saves the copy), and after it keeps only the days log_tree still keeps: a write of this host's between the two
+    # that opened a new UTC day pruned its oldest by design (S6's build review, rounds 1 and 2)
+    snap = log_copy(s) if own_copy else None
+    cached = False
+    try:
+        sha = s.fetch()
+    except Unreachable as x:
+        sha, cached = s.cached(), True
+        if not sha:
+            return None, None, "the home did not answer (%s), and this host never fetched it" % x
+    if snap is not None:
+        d = s.log_dir()
+        now_days = [p.name[:-len(".jsonl")] for p in d.glob("*.jsonl")] if d.is_dir() else []
+        keep = set(log_kept(sorted(set(snap[0]) | set(now_days)), log_day(now())))
+        snap = ({k: v for k, v in snap[0].items() if k in keep}, snap[1])
+    try:
+        entries = s.read(sha, cached=cached) or {}
+        moves = ref_moves(s, sha)
+    except (Torn, Unreachable) as x:
+        return None, None, str(x)
+    try:
+        findings, counts = no_eat().judge(moves, s.removals, entries, s.leases, store=s.name, floor=audit_floor())
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a judge crash is that store unread
+        return None, None, "the judge could not read its lines (%s: %s)" % (type(x).__name__, str(x)[:120])
+    counts["cached"] = cached
+    # a cached tip can predate lines this host pushed (Fleet.push skips its update-ref on a busy lock and saves the copy
+    # anyway): the copy is compared with a fetched tip only (round 1 of the fix round)
+    if own_copy and not cached:
+        _, cut = moves_audit(s, sha, entries=entries, snap=snap)
+        for why in cut:
+            # a day's finding names its day and this host; the lease numbers' names keys, kept off the card: its text
+            # here is the count alone. Either's identity is this incident's whole text (a day's lines lost of the
+            # lines then held, the keys and count), so a later loss on the same day is said too: the write that
+            # restored the first grew the day's count (the fix round of S6's build review)
+            lease = "lease number" in why
+            text = ("this host's copy of the lease numbers holds higher numbers than the ref (an older writer's "
+                    "commit); its next write raises them" if lease else why)
+            findings.append({"rule": "cut", "key": s.name, "id": None, "job_id": None, "host": host_name(),
+                             "at": None, "why": text, "copy": True, "fid": no_eat().fid("cut", "copy", host_name(), why)})
+    for f in findings:
+        f["store"] = s.name
+    return findings, counts, None
+
+
+def audit_all():
+    """([finding], {store name: counts}, [(store name, why unread)]) over the fleet's store and every scope store this
+    host reaches: the stores with a ref, so a moves log (a node-local folder keeps none: its departures are
+    queue.jsonl events). The registry read once (stores()' fence rule); a torn one is a store unread, never a scope
+    skipped unsaid."""
+    reg, torn = common.read_registry()
+    out, counts, unread = [], {}, []
+    if torn:
+        unread.append(("scopes", "the registry does not read, so no scope's store was judged"))
+    # no registry file reads as no scopes here, never as a second read in stores() (the fix round of S6's review)
+    for s in [st for st in stores({} if torn or reg is None else reg) if isinstance(st, Fleet)]:
+        # every ref store's own copy too: a scope's card names nothing (audit_card), so none is skipped
+        f, c, why = audit_store(s, own_copy=True)
+        if why:
+            unread.append((s.name, why))
+            continue
+        out += f
+        counts[s.name] = c
+    return out, counts, unread
+
+
+def audit_line(f):
+    """One finding as `FINDING` prints it: rule, key, entry and job, writer and time where known, why."""
+    bits = [f["rule"], str(f.get("key") or f.get("store") or "?")]
+    if f.get("id"):
+        bits.append(str(f["id"])[:8])
+    if f.get("job_id") and f.get("job_id") != f.get("id"):
+        bits.append("job %s" % str(f["job_id"])[:8])
+    if f.get("host"):
+        bits.append("on %s" % f["host"])
+    if isinstance(f.get("at"), int):
+        try:
+            bits.append(time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(f["at"])))
+        except (OverflowError, OSError, ValueError):
+            bits.append("at ?")   # a time past the platform's (a foreign row): said, never a crash
+    return "%s: %s" % (" ".join(bits), f["why"])
+
+
+def rule_counts(findings):
+    """`N1 2, cut 1`: FINDINGS counted by rule, in RULES' order."""
+    by = {}
+    for f in findings:
+        by[f["rule"]] = by.get(f["rule"], 0) + 1
+    return ", ".join("%s %d" % (r, by[r]) for r in no_eat().RULES if r in by)
+
+
+def cmd_audit(a, ctx):
+    """S6: `audit --no-eat` — no job was eaten (bin/no_eat.py's rules N1 to N5 and `cut`) over the fleet's store and
+    every scope store this host reaches, the window every writer of the moves log still keeps (audit_floor); --since
+    EPOCH names only the findings from then on (a finding of the store's state now, which has no time, always), --json
+    prints one object. An entry from before the ledger has no proof to judge: its N1 and N2 print as LEGACY and never
+    fail. Exit 0 clean, 3 a finding, 4 a store that did not read (no home, a ref or a line that does not read), beside
+    one that did or not: nothing judged is no clean audit, and the findings of what did read are printed all the same.
+    It writes the verdict `regatta check` reads, as the sweep's pass does (the whole window, whatever --since says)."""
+    if not a.no_eat:
+        print("dispatch-queue audit: name the audit (--no-eat)", file=sys.stderr)
+        return 2
+    if not home():
+        print("dispatch-queue audit: no queue home here (wharf-runs/queue-repo)", file=sys.stderr)
+        return 4
+    findings, counts, unread = audit_all()
+    audit_verdict(findings, counts, unread, now())
+    findings = [f for f in findings if not a.since or not isinstance(f.get("at"), int) or f["at"] >= a.since]
+    real = [f for f in findings if not f.get("legacy")]
+    if a.json:
+        print(json.dumps({"findings": findings, "stores": counts, "unread": [{"store": n, "why": w} for n, w in unread]},
+                         sort_keys=True))
+    else:
+        for name, c in sorted(counts.items()):
+            deps = c["departures"]
+            print("%s: %d departure(s) (%s), %d put(s), %d claim(s), %d start(s) in the moves log%s%s" % (
+                name, sum(deps.values()), ", ".join("%d %s" % (n, k) for k, n in sorted(deps.items(), key=lambda x: -x[1]))
+                or "none", c["puts"], c["claims"], c["starts"],
+                "; %d malformed line(s) not judged" % c["malformed"] if c.get("malformed") else "",
+                " (this host's last fetch: the home did not answer)" if c.get("cached") else ""))
+        for n, w in unread:
+            print("UNREAD %s: %s" % (n, w))
+        for f in findings:
+            print(("LEGACY " if f.get("legacy") else "FINDING ") + audit_line(f))
+        legacy = len(findings) - len(real)
+        print("no-eat: %s%s" % ("clean" if not real else "%d finding(s): %s" % (len(real), rule_counts(real)),
+                                "; %d legacy (an entry from before the ledger: no proof to judge)" % legacy if legacy else ""))
+    if unread:
+        return 4
+    return 3 if real else 0
+
+
+def audit_verdict(findings, counts, unread, t):
+    """The pass's verdict in logdir()'s AUDIT_VERDICT, for `regatta check`: counts only, no key (a scope's names stay in
+    its own store's listing); `findings` counts the ledger's, `legacy` the rest, `cached` names the stores read from
+    this host's last fetch. Never raises."""
+    real = [f for f in findings if not f.get("legacy")]
+    by = {}
+    for f in real:
+        by[f["rule"]] = by.get(f["rule"], 0) + 1
+    try:
+        logdir().mkdir(parents=True, exist_ok=True)
+        p = logdir() / AUDIT_VERDICT
+        tmp = p.with_name(p.name + ".tmp.%d" % os.getpid())
+        # a store read from this host's last fetch is named: `regatta check` says no "no job eaten" of a copy that
+        # may be days old (the fix round of S6's build review)
+        tmp.write_text(json.dumps({"at": t, "findings": len(real), "legacy": len(findings) - len(real), "rules": by,
+                                   "stores": sorted(counts), "unread": [n for n, _ in unread],
+                                   "cached": sorted(n for n, c in counts.items() if c.get("cached"))}, sort_keys=True))
+        os.replace(tmp, p)
+    except OSError as x:
+        event("audit-unwritten", host=host_name(), why=str(x)[:200])
+
+
+def audit_pass(force=False):
+    """The sweep's audit, at most AUDIT_EVERY per host unless FORCE: every claiming host writes its verdict
+    (audit_verdict; a writes-only or retired host's sweep ends before it, so the weekly host must claim);
+    the one host the weekly jobs run on (the core's weekly_host) files the findings, one card per store (audit_card)
+    naming only findings it has not said before (a legacy one never: it has no proof to judge). A store's first pass
+    that reads says none: what stands then is history (`audit --no-eat` lists it). A finding is said once its card
+    was sent; one standing is kept said while it stands. → the findings, or None when not run."""
+    t = now()
+    won = []
+
+    def gate(d):
+        # the read and the stamp under one lock: two sweeps at once never both pass the hour (round 1 of the fix round)
+        # an `at` that is no whole number (a hand edit) reads as never, so the next stamp heals it (fix round)
+        if force or t - _whole(d.get("at")) >= AUDIT_EVERY:
+            d["at"] = t   # stamped first: a pass that cannot read waits its hour too
+            won.append(1)
+    _jupdate(AUDIT_FILE, gate)
+    if not won:
+        return None
+    findings, counts, unread = audit_all()
+    audit_verdict(findings, counts, unread, t)
+    for n, why in unread:
+        event("audit-unread", host=host_name(), store=n, why=str(why)[:200])
+    # a builder login is no filer: its config holds no aurora/host, so weekly_host answers run there, and each builder
+    # would card the fleet's findings again (its make receipt, as kicklib and dispatch-rc know a builder)
+    if os.path.lexists(os.path.join(str(common.CONFIG), "wharf-runs/builder-source")):
+        return findings
+    if common.weekly_host("queue-audit")[0] != "run":
+        return findings
+    real = [f for f in findings if not f.get("legacy")]
+    seen = _jread(AUDIT_FILE).get("seen")
+    seen = seen if isinstance(seen, dict) else {}
+    sent = {}
+    for name in sorted(counts):
+        mine = seen.get(name) if isinstance(seen.get(name), dict) else None
+        new = [f for f in real if f["store"] == name and (mine is not None and f["fid"] not in mine)]
+        if mine is None or not new or audit_card(name, new, t):
+            # the store's first read seeds it; a card sent (or with nowhere to go) says its findings; every standing
+            # finding's time moves on, so none is said again while it stands
+            sent[name] = [f["fid"] for f in real if f["store"] == name]
+
+    def said(d):
+        old = d.get("seen") if isinstance(d.get("seen"), dict) else {}
+        for name, fids in sent.items():
+            m = old.get(name) if isinstance(old.get(name), dict) else {}
+            m.update({x: t for x in fids})
+            old[name] = m
+        d["seen"] = {n: {k: v for k, v in m.items() if isinstance(v, int) and t - v < AUDIT_SEEN_KEEP}
+                     for n, m in old.items() if isinstance(m, dict)}
+    _jupdate(AUDIT_FILE, said)
+    return findings
+
+
+def audit_card(store, found, t):
+    """One `queue-audit` card for STORE's new findings FOUND: a line in queue.jsonl, and in the logbook one issue per
+    title while it is open, a comment each pass after (helm's issue_note, labelled stall, so the owner hears the first
+    once). A scope's store, a finding whose repo the log does not name or that is guarded, or any while the guard list
+    does not read, names nothing but counts, under a title of its own (logbook_card's fail-closed rule, which judges
+    the repo, never the key's basename). → True when the logbook took it or there is no logbook; never raises."""
+    count = rule_counts(found)
+    event("card", card="queue-audit", key=store, host=host_name(), why="%d new finding(s): %s" % (len(found), count))
+    print("card queue-audit: %s — %d new finding(s): %s" % (store, len(found), count))
+    try:
+        if not [x for x in (common.config_lines("helm/logbook-repo") or []) if x.strip()]:
+            return True
+        mod, err = helm_ask()
+        if mod is None:
+            event("logbook", card="queue-audit", key=store, host=host_name(), why=err)
+            return False
+        hl = getattr(mod, "helmlib", None)
+        # a finding of the store itself (an empty log, this host's copy) names no repo and no key
+        keyed = [f for f in found if ":" in str(f.get("key") or "")]
+        shut = (not open_fleet_name(store) or hl is None or hl.guard_unread()
+                or any(not f.get("repo") or hl.guarded(str(f["repo"])) for f in keyed))
+        h = host_name()
+        if shut:
+            title = "Queue: the audit found jobs without a proof in a store kept from the logbook (queue-audit)"
+            lines = ["%d new finding(s) on %s's pass: %s. They name a confidential scope's store or a repo kept from "
+                     "the logbook, so `dispatch-queue audit --no-eat` on a host of that store lists them."
+                     % (len(found), h, count)]
+        else:
+            title = "Queue: the audit found jobs without a proof (queue-audit)"
+            lines = ["%d new finding(s) on %s's pass: %s." % (len(found), h, count), ""]
+            lines += ["- " + audit_line(f) for f in found[:AUDIT_SAY]]
+            if len(found) > AUDIT_SAY:
+                lines.append("- … %d more: `dispatch-queue audit --no-eat` lists every one" % (len(found) - AUDIT_SAY))
+        rules_text = ("N1 a departure with no proof, N2 one from a live state, N3 a put gone with no departure, N4 a "
+                      "lease number handed out twice, N5 two starts of one branch with no end, cut a moves-log line "
+                      "lost: an older writer's commit, or a write whose log did not build "
+                      "(docs/queue-no-eat-2026-11-16.md, R17).")
+        body = "\n".join(lines + ["", "The rules: " + rules_text,
+                                  "Each finding is said once; the audit runs hourly from the sweep."])
+        n, opened, err = mod.issue_note(title, body, "\n".join(lines), labels=("stall",))
+        event("logbook", card="queue-audit", key=store, host=h, issue=n, opened=opened or None, why=err)
+        return not err
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the card is in queue.jsonl already
+        event("logbook", card="queue-audit", key=store, host=host_name(), why="%s: %s" % (type(x).__name__, x))
+        return False
+
+
+def open_fleet_name(name):
+    """True when store NAME is the open fleet's (a scope's store and a node-local folder are kept from the logbook)."""
+    return name == Fleet.name
 
 
 MOVE_NOTE = "this host only until the next sweep moves it into"   # store_notes' word of a folder whose scope has a store
@@ -17276,6 +17678,8 @@ def migrate_local(h=None):
                     # landed there now, or its transfer did before. A superseded copy is no transfer: a ledger job's stays
                     # until it settles, S3's (S2's build review, round 2)
                     moved = {"transferred": True} if r in ("queued", "replaced") or transferred else {}
+                    if moved:
+                        moved["to"] = st.name   # S6: the transfer's proof names the store its job lives on in
                     m_ops = [dict(drop, why="moved into %s (scope-queue): %s" % (st.name, r), **moved)]
                     if ledger(e) and not moved:
                         # S3 (S2's landing review): a superseded copy of a ledger job is proved so before it goes, its
@@ -17648,6 +18052,11 @@ def main(argv=None):
     mv.add_argument("--since", type=int, default=0)
     mv.add_argument("--json", action="store_true")
     mv.add_argument("--audit", action="store_true")
+    au = sub.add_parser("audit")
+    ctxargs(au)
+    au.add_argument("--no-eat", action="store_true")
+    au.add_argument("--since", type=int, default=0)
+    au.add_argument("--json", action="store_true")
     li = sub.add_parser("list")
     ctxargs(li)
     li.add_argument("--all", action="store_true")
@@ -17861,6 +18270,8 @@ def main(argv=None):
             return cmd_closers(a, a)
         if a.verb == "moves":
             return cmd_moves(a, a)
+        if a.verb == "audit":
+            return cmd_audit(a, a)
         if a.verb == "cancel":
             return cmd_cancel(a, a)
         if a.verb == "repin":

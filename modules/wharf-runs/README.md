@@ -269,6 +269,15 @@ card whose title names no queue id (a guarded or node-local entry's) is never re
 `dispatch-queue closers --dry-run` lists what it would close and why it keeps the rest, writing to no issue (it
 fetches the queue ref, and landed's cached GitHub road may stamp its proof file).
 
+The audit says whether any job was eaten: `dispatch-queue audit --no-eat` reads each queue ref this host reaches
+(the moves log, the removal log, the entries, the lease numbers) and names every departure with no proof, every put
+gone with no departure, a lease number handed out twice, two unended starts of one branch and a moves-log line lost
+(`bin/no_eat.py`'s rules N1 to N5 and `cut`); it exits 3 on a finding. Each claiming host's sweep runs it at most hourly and
+writes its verdict to `queue-audit.json` beside `queue.jsonl`, which `regatta check` reads; the host the weekly jobs
+run on files each new finding once, in one `queue-audit` logbook issue (a second, counts only, for a confidential
+store or a guarded repo). It judges only the days every host still keeps in the log, and an entry from before the
+ledger, which never carried a proof, is listed as `LEGACY` and never fails it.
+
 The dead fleet entry is put again once: the host that ended it keeps its snapshot (the queue cache's `dead.json`)
 and, at its sweep a sweep later, puts it with a new id and `reputs` 1, under the queue's compare-and-swap into
 an empty key alone. Nothing is put when the key holds anything (a person's new put, a tombstone), when another

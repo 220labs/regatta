@@ -254,7 +254,7 @@ elif case == "hold":
     for i, full in enumerate(sys.argv[6:]):
         (q.kicks_dir() / ("%d-k%d.json" % (q.now(), i))).write_text(json.dumps({"at": q.now(), "from": "x", "full": [f for f in full.split(",") if f]}))
     print(q.kick_hold(ctx, "laptop"), slept, len(list(q.kicks_dir().glob("*.json"))))
-elif case == "midpass":
+elif case in ("midpass", "midpass-audit"):
     # the S8 review: a kick heard while the sweep ran (its kickstart started nothing) gets one more hold and claim
     calls, held = [], []
     def claim(c, out=None):
@@ -264,8 +264,23 @@ elif case == "midpass":
             (q.kicks_dir() / ("%d-late.json" % q.now())).write_text(json.dumps({"at": q.now(), "from": "x", "full": ["x"]}))
         return []
     q.claim = claim
-    q.kick_hold = lambda c, h: held.append(h) or 0
+    def hold(c, h):
+        held.append(h)
+        for p in q.kicks_dir().glob("*.json"):
+            p.unlink()   # as the real kick_hold: a kick it read is spent
+        return 0
+    q.kick_hold = hold
     q.poll_tend = lambda *a, **k: None
+    if case == "midpass-audit":
+        # S6's build review, round 3: a kick heard while the hourly audit ran gets its own hold and claim
+        def audit_pass():
+            q.kicks_dir().mkdir(parents=True, exist_ok=True)
+            (q.kicks_dir() / ("%d-audit.json" % q.now())).write_text(json.dumps({"at": q.now(), "from": "x", "full": ["x"]}))
+            return []
+    else:
+        def audit_pass():
+            return None
+    q.audit_pass = audit_pass
     q.cmd_sweep(ctx, ctx)
     print(len(calls), len(held))
 elif case == "midpass-torn":
@@ -283,6 +298,7 @@ elif case == "midpass-torn":
     q.claim = claim
     q.kick_hold = lambda c, h: 0
     q.poll_tend = lambda *a, **k: tended.append(1)
+    q.audit_pass = lambda *a, **k: None   # the hour's audit not due: its own mid-pass is midpass-audit's
     print(q.cmd_sweep(ctx, ctx), len(calls), len(tended))
 elif case == "hold-fresh":
     # the S8 review, pass 2: the hold never reads the 5 s cached view, which may predate the kicked entry
@@ -2662,6 +2678,7 @@ check "$(HOLD_INELIG=beta qpy hold alpha,beta,laptop alpha)" "0 [] 0" "  a highe
 qreset; mkdir -p "$T/hA"; HOME="$T/hA" enq kh2
 check "$(qpy hold alpha,beta,laptop alpha)" "3 [3] 0" "  the entry put on another host a second ago: the hold fetches, and sees it (the S8 review: 0 from the cached view)"
 check "$(qpy midpass)" "2 2" "a kick heard while the sweep ran: one more hold and claim before the pass ends"
+check "$(qpy midpass-audit)" "3 3" "  a kick heard while the hourly audit ran: its own hold and claim after the audit"
 check "$(qpy midpass-torn)" "0 2 1" "  pass 2: a torn ref at that flush skips it, never the second claim or poll_tend"
 qreset; enq kh3
 check "$(qpy hold-fresh)" "3" "  pass 2: the hold fetches past a cached view a CAS round left 5 s fresh"
@@ -4277,6 +4294,11 @@ echo "queue-no-eat S2, the reducer: settle, parked, landing and done, the step b
 python3 "$(dirname "$0")/test_queue_ledger.py" "$QB" "$T" > "$T/ledger.out" 2>&1
 check "$?" "0" "S2's cases (tests/test_queue_ledger.py)"
 cat "$T/ledger.out"
+qreset
+echo "queue-no-eat S6, the audit: audit --no-eat's rules, the sweep's hourly verdict and card, the transfer's proof"
+python3 "$(dirname "$0")/test_queue_audit.py" "$QB" "$T" > "$T/audit.out" 2>&1
+check "$?" "0" "S6's cases (tests/test_queue_audit.py)"
+cat "$T/audit.out"
 qreset; rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the real-launcher guard (launchd-home-guard): the job install and the sweep and poll refuse a temp HOME's plist"

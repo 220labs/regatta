@@ -7,6 +7,9 @@
   `codex_off`, `codex_flags(use)` and `codex_closed(use)` read a column (`codex_flags()` stays the arm's, `CODEX_NEVER`
   the vendor column's flags). `AGY_USE` does the same for agy's build, harness and arm. Every flag set is unchanged.
 
+- `regatta check` reads the queue's audit (queue-no-eat S6): a verdict with findings is a finding; legacy findings,
+  none yet, an old one (its findings too), a store unread or one read from this host's last fetch a note, and "no job
+  eaten" only where a store read fresh and none was missed.
 - Limit-reader cases cover eleven builder weights, named Neon xhigh and the 2026-12-05 size defaults.
 
 - `hooks/cgroup.py` (`ci-solid` S2, R16): `cgroup_quota`, `cgroup_cpus` and `pool_jobs` read cgroup v2 `cpu.max`

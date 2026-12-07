@@ -107,6 +107,16 @@
   agy column (`fence.AGY_USE`). `builder-user` makes the account through wharf's `vendoruser.py`, so it runs from a
   checkout, never a copy in /tmp. agy.py's header no longer says a build never passes `--dangerously-skip-permissions`.
 
+- queue-no-eat S6, the audit: `dispatch-queue audit --no-eat` judges the fleet's store and each scope store this host
+  reaches by bin/no_eat.py's rules (N1 a proof on every departure, N2 none from a live state, N3 every put an entry or
+  a departure, N4 no lease number twice, N5 no two unended starts of one branch, `cut` a moves-log line lost);
+  exit 3 on a finding, an entry from before the ledger's N1 and N2 listed as LEGACY, never failed. Every claiming host's sweep runs it
+  at most hourly, after its claim, and writes `queue-audit.json` for `regatta check`; the weekly host files new
+  findings in one `queue-audit` logbook issue. A migration's removal of a ledger copy now departs proved `transferred`,
+  a second `--replace` over a held one names the one it dropped, an outbox put replayed once the ledger is on takes
+  its job (`ledger_stamp`), a kick heard during the hourly audit is claimed after it, a cancelled finish tombstone departs proved `cancelled`, and `moves --audit` names the
+  ledger's switch. A builder login writes its verdict and files no card, and a store read from this host's last
+  fetch is named in the verdict.
 - queue-no-eat S4's landing over account-drain S5: a vendor run's usage limit before any turn, at its pre-flight or
   run-vendor's own refusal, settles `wait vendor-limit` with its host skip, as S5's after-turn limit does, never a
   classless refusal; the sweep hands a claimed vendor entry's `limit` end to S5's limit settle, no budget counted.

@@ -37,6 +37,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
@@ -331,8 +332,66 @@ def rotation_problems():
 
 
 def queue_rows():
-    """The queue's rows: the home and its sweep (sweep_rows), and the kick listener (listener_row)."""
-    return sweep_rows() + listener_row()
+    """The queue's rows: the home and its sweep (sweep_rows), the kick listener (listener_row) and the audit
+    (audit_row)."""
+    return sweep_rows() + listener_row() + audit_row()
+
+
+AUDIT_STALE = 3 * 3600   # a verdict older than this is a note: the sweep writes one at most hourly
+
+
+def audit_row():
+    """The queue's audit (S6 of docs/queue-no-eat-2026-11-16.md): wharf-runs' sweep runs `dispatch-queue audit
+    --no-eat` at most hourly and writes its verdict beside the queue's log (queue-audit.json: counts, no key), read
+    here as text (the core loads no module). A finding (a job that left the queue with no proof) is a finding here;
+    legacy ones (an entry from before the ledger: no proof to judge), no verdict yet, an old one, a store that did
+    not read or one read from this host's last fetch are notes, and "no job eaten" is said only of a pass that read a
+    store fresh and missed none. No home, no row.
+    → the number of findings."""
+    v = (common.config_line("wharf-runs/queue-repo") or "").strip()
+    if not v or v.lower() == "off":
+        return 0
+    p = Path.home() / "Library" / "Logs" / "claude-weekly" / "queue-audit.json"
+    try:
+        d = json.loads(p.read_text())
+        assert isinstance(d, dict) and isinstance(d.get("at"), int) and isinstance(d.get("findings"), int)
+    except (OSError, ValueError, AssertionError):
+        print("  ..  queue audit: no verdict yet (a host that claims writes one hourly; `dispatch-queue audit --no-eat` "
+              "runs it now)")
+        return 0
+    age = int(time.time()) - d["at"]
+    when = "%d min ago" % (max(0, age) // 60) if age < 7200 else "%d h ago" % (age // 3600)
+    unread = [str(x) for x in d.get("unread") or []]
+    if unread:
+        print("  ..  queue audit: %s did not read at the last pass (%s)" % (", ".join(unread[:3]), when))
+    if age > AUDIT_STALE:
+        print("  ..  queue audit: no verdict for %d h (the sweep writes one hourly)" % (age // 3600))
+    legacy = d.get("legacy") if isinstance(d.get("legacy"), int) else 0
+    if legacy:
+        print("  ..  queue audit: %d legacy finding(s): entries from before the ledger, with no proof to judge (%s)"
+              % (legacy, when))
+    if age > AUDIT_STALE and not d["findings"]:
+        return 0   # an old clean verdict says nothing of now: no "no job eaten" (the fix round of S6's build review)
+    if d["findings"]:
+        rules = d.get("rules") if isinstance(d.get("rules"), dict) else {}
+        # an old verdict's findings are a note, as its age is: a host whose sweep stopped writing one (queue-mode
+        # `writes`, a retired host) would otherwise fail on findings long gone (S6's build review, round 2)
+        print("  %s  queue audit: %d finding(s)%s, %s — `dispatch-queue audit --no-eat` names each" % (
+            ".." if age > AUDIT_STALE else "--", d["findings"],
+            " (%s)" % ", ".join("%s %s" % (k, rules[k]) for k in sorted(rules)) if rules else "", when))
+        return 0 if age > AUDIT_STALE else 1
+    if unread or not d.get("stores"):
+        print("  ..  queue audit: no finding in what read, and not every store read (%s)" % when)
+        return 0
+    # a store read from this host's last fetch (the home did not answer) may be days old: no "no job eaten" of it
+    # (the fix round of S6's build review)
+    cached = [str(x) for x in d.get("cached") or []] if isinstance(d.get("cached"), list) else []
+    if cached:
+        print("  ..  queue audit: no finding, but %s read this host's last fetch: the home did not answer (%s)"
+              % (", ".join(cached[:3]), when))
+        return 0
+    print("  ok  queue audit: no job eaten (%s)" % when)
+    return 0
 
 
 def listener_row():
