@@ -8407,6 +8407,423 @@ check "$(HELM_ACCOUNT="$ER/account" python3 -c 'import sys; sys.path.insert(0, s
   "['acct-a']" "an eligible row with a probe verdict is skipped, as an ineligible one is"
 rm -rf "$ER"
 
+echo "the yard's net (ships-default S1): helm adopt, the adopted lease, statuses from the queue and main"
+AD="$T/adopt"; mkdir -p "$AD"; ADP="$PLANS_DIR"
+# the queue's stand-in: `list --all --json` and `moves --json --since N` alone, as the net calls them (a stub that took
+# any argument would hide a call the real tool refuses: AGENTS.md's Traps)
+cat > "$AD/dq" <<'SH'
+#!/bin/sh
+case "$*" in
+  "list --all --json") cat "$ADQ/queue.json" ;;
+  "moves --json --since "[0-9]*) [ -f "$ADQ/moves.rc" ] && { echo "the home did not answer" >&2; exit "$(cat "$ADQ/moves.rc")"; }; cat "$ADQ/moves.jsonl" ;;
+  *) echo "dq stand-in: no such call: $*" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$AD/dq"
+export HELM_DISPATCH_QUEUE="$AD/dq" ADQ="$AD"
+# open scope qz-open and confidential scope qz-sealed, both yarded here (a shared yard); qz-far another yard's; `both` in
+# two scopes. Names no temp path or ship id is likely to hold: a scope name is a fence word (AGENTS.md's Traps)
+cat > "$AD/repos.json" <<'JSON'
+{"repos": {"open-r": {}, "sec-r": {}, "far": {}, "both": {}},
+ "scopes": {"qz-open": {"repos": ["open-r", "both"], "yard": "testhost"}, "qz-far": {"repos": ["far", "both"], "yard": "otherhost"},
+            "qz-sealed": {"repos": ["sec-r"], "yard": "testhost", "confidential": true}}}
+JSON
+export CLAUDE_REPOS_JSON="$AD/repos.json"
+PR="$HOME/projects"; mkdir -p "$PR"
+mkrepo() {   # a clone with an origin of its own and one commit on main
+  git init -q --bare "$AD/$1.git" && git clone -q "$AD/$1.git" "$PR/$1" 2>/dev/null &&
+    (cd "$PR/$1" && echo a > a && git add a && git commit -qm a && git push -q origin HEAD:main)
+}
+mkrepo open-r; mkrepo sec-r
+# gamma landed: its one file reads on origin's main as on the branch; alpha's brief names no steps; delta is the
+# confidential job's, its brief naming a doc of its own (a doc's name is the scope's text, as its topic is)
+(cd "$PR/open-r" && git checkout -qb claude/testhost/2026-12-01-alpha && mkdir -p docs/handoff &&
+  printf '# alpha\nTask: one job\n' > docs/handoff/2026-12-01-alpha.md && git add docs && git commit -qm alpha &&
+  git push -q origin claude/testhost/2026-12-01-alpha && git checkout -q main)
+(cd "$PR/open-r" && git checkout -qb claude/testhost/2026-12-01-gamma && echo g > g && git add g && git commit -qm g &&
+  git push -q origin claude/testhost/2026-12-01-gamma && git checkout -q main && echo g > g && git add g && git commit -qm land-g &&
+  git push -q origin HEAD:main && git fetch -q origin)
+(cd "$PR/open-r" && git checkout -qb claude/testhost/2026-12-02-eps && mkdir -p docs/handoff &&
+  printf '# eps\nSteps: S3 of docs/plan.md\n' > docs/handoff/2026-12-02-eps.md && echo e > e && git add docs e && git commit -qm eps &&
+  git push -q origin claude/testhost/2026-12-02-eps && git checkout -q main)
+(cd "$PR/sec-r" && git checkout -qb claude/testhost/2026-12-01-delta-secret && mkdir -p docs/handoff &&
+  printf '# delta\nTask: a secret thing\nSteps: S1 of docs/secret-plan.md\n' > docs/handoff/2026-12-01-delta-secret.md && git add docs && git commit -qm d &&
+  git push -q origin claude/testhost/2026-12-01-delta-secret && git checkout -q main)
+now=$(date +%s)
+q() { local env="${5:-}"; [ -n "$env" ] || env='{}'   # never "${5:-{\}}": bash 3.2 keeps its backslash (AGENTS.md's Traps)
+  printf '{"qid": "fleet:%s", "key": "%s", "repo": "%s", "branch": "claude/testhost/%s", "state": "%s", "kind": "build", "env": %s, "put_at": %s}' \
+        "$1" "$1" "$2" "$3" "$4" "$env" "$now"; }
+cat > "$AD/queue.json" <<JSON
+{"entries": [$(q k1 open-r 2026-12-01-alpha queued), $(q k2 open-r 2026-12-01-step-one running), $(q k3 open-r 2026-12-01-step-two queued),
+ $(q k4 open-r 2026-12-01-sent running), $(q k5 open-r 2026-12-01-typed queued '{"DISPATCH_SHIP": "elsewhere-1"}'),
+ $(q k6 both 2026-12-01-twice queued), $(q k7 far 2026-12-01-far queued), $(q k8 sec-r 2026-12-01-delta-secret queued),
+ $(q k9 open-r 2026-12-02-eps queued), $(q k10 open-r 2026-12-01-nobrief queued)],
+ "unreadable": false, "why": [], "bad_stores": []}
+JSON
+mv_() { printf '{"move": "put", "key": "%s", "repo": "open-r", "branch": "claude/testhost/%s", "steps": %s, "at": %s}\n' "$1" "$2" "$3" "$now"; }
+{ mv_ k1 2026-12-01-alpha null; mv_ k2 2026-12-01-step-one '["docs/plan.md S1"]'; mv_ k3 2026-12-01-step-two '["docs/plan.md S2"]'
+  mv_ k4 2026-12-01-sent null; } > "$AD/moves.jsonl"
+"$HM" $SHIP sent --id sent-1 > /dev/null; "$HM" task sent-1 build --branch claude/testhost/2026-12-01-sent --repo "$PR/open-r" > /dev/null
+"$HM" $SHIP done-ish --id land-1 > /dev/null; "$HM" task land-1 g --branch claude/testhost/2026-12-01-gamma --repo "$PR/open-r" > /dev/null
+"$HM" report land-1 --task g --status done > /dev/null
+check "$("$HM" adopt 2>&1; echo "rc=$?")" "helm adopt: refused — helm/adopt says off; --dry-run reads it
+rc=2" "helm/adopt off (the default): a pass by hand that would write is refused"
+check "$("$HM" limit adopt)" "off" "  helm limit adopt: its trial read"
+dry=$("$HM" adopt --dry-run --json); check "$?" "0" "--dry-run --json: exit 0 whatever helm/adopt says"
+ja() { python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$dry" "$1"; }
+sid() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print(adoptlib.ship_id(sys.argv[2], sys.argv[3] or None, sys.argv[4] or None))' "$B" "$@"; }
+alpha=$(sid open-r claude/testhost/2026-12-01-alpha ""); docship=$(sid open-r "" docs/plan.md)
+check "$(ja '[(r["entry"], r["ship"], r["step"]) for r in d["adopted"] if r.get("entry") in ("fleet:k1", "fleet:k2", "fleet:k3", "fleet:k9")]')" \
+  "[('fleet:k1', '$alpha', None), ('fleet:k2', '$docship', 'S1'), ('fleet:k3', '$docship', 'S2'), ('fleet:k9', '$docship', 'S3')]" \
+  "  the dry run lists entry, ship and step: a one-step job, a doc's steps into its one ship, a brief's steps where no put line is"
+check "$(ja 'sorted((r["entry"], r["why"]) for r in d["named"])')" \
+  "[('fleet:k4', 'a plan here names it'), ('fleet:k5', 'its entry names ship elsewhere-1')]" \
+  "  a branch a sent ship holds, and a put naming another Mac's plan: named, never adopted"
+check "$(ja 'sorted((r["entry"], r["why"]) for r in d["skipped"])')" \
+  "[('fleet:k6', 'in 2 scopes'), ('fleet:k7', \"scope qz-far's yard is otherhost\")]" "  a repo in two scopes and another yard's job: not adopted"
+check "$(ja '[r["entry"] for r in d["waits"]]')" "['fleet:k10']" "  steps it cannot tell (no put line, no ref here): waits for the next pass"
+has "$(ja 'd["lines"]')" "both adopts nothing — 2 scopes list it" "  the two scopes said in one line"
+hasnt "$(ja 'd["lines"]')" "delta-secret" "  a confidential job's branch is in no line"
+hasnt "$(ja 'd["lines"]')" "secret-plan" "  …nor its doc"
+for w in delta-secret secret-plan sec-r qz-sealed fleet:k8; do hasnt "$dry" "$w" "  the whole JSON names none of it: $w"; done
+check "$(ja '[sorted(r) for r in d["adopted"] if r.get("confidential")]')" "[['confidential', 'ship', 'state']]" \
+  "  its row: ship, state and the mark alone"
+check "$(ls "$ADP" | grep -c '^\(job\|doc\)-')" "0" "  the dry run wrote nothing"
+printf 'on\n' > "$(cfg_own helm/adopt)"
+out=$("$HM" adopt); check "$?" "0" "helm/adopt on: the pass by hand acts"
+lk() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1] + "/" + sys.argv[2] + "/skipper.json")).get(sys.argv[3]))' "$ADP" "$1" "$2"; }
+check "$(lk "$alpha" holder)/$(lk "$alpha" kind)/$(lk "$alpha" scope)" "yard/adopted/qz-open" "  the one-step ship is the yard's, under the adopted lease, of its scope"
+check "$("$HM" state "$alpha" | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["topic"], [(t["id"], t["branch"], t["status"]) for t in s["tasks"]])')" \
+  "alpha [('alpha', 'claude/testhost/2026-12-01-alpha', 'planned')]" "  its task: the branch's topic, planned (queued)"
+check "$("$HM" state "$docship" | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["topic"], [(t["id"], t["status"]) for t in s["tasks"]])')" \
+  "plan [('S1', 'running'), ('S2', 'planned'), ('S3', 'planned')]" "  the doc's ship holds its steps, each its job's status"
+check "$("$HM" state sent-1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "running" \
+  "  a sent ship's task takes its job's word too (planned → running)"
+check "$("$HM" state land-1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "launched" \
+  "  a landed branch reads launched, from landed.py's proof on origin's main"
+n1=$(cat "$ADP"/*/events.jsonl | wc -l | tr -d ' '); "$HM" adopt > /dev/null; n2=$(cat "$ADP"/*/events.jsonl | wc -l | tr -d ' ')
+check "$n2" "$n1" "  a second pass: no branch adopted again, no event where nothing changed"
+check "$(ls "$ADP" | grep -c '^\(job\|doc\)-')" "3" "  ships: alpha, the doc's, the confidential job's"
+# R7: the confidential scope's job on this shared yard
+sec=$(sid sec-r "" docs/secret-plan.md)
+check "$("$HM" state "$sec" | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["topic"], s["tasks"][0]["guarded"])')" \
+  "a confidential scope's build True" "  a confidential job's ship: a fixed topic, its task guarded"
+ov=$("$HM" $BOARD --json 2>/dev/null)
+has "$ov" "$docship" "  the shared board carries the open scope's adopted ships (the control)"
+hasnt "$ov" "delta-secret" "  the shared board shows no branch or topic of it"
+hasnt "$ov" "$sec" "  …nor its ship"
+hasnt "$ov" "confidential scope's build" "  …nor its lane"
+check "$("$HM" page "$sec" 2>&1; echo "rc=$?")" "helm page: a confidential scope's adopted ship has no page (ships-default R7)
+rc=3" "  its page is refused, before any deploy"
+has "$("$HM" render "$sec")" "renders no page" "  and render writes none"
+# the lease kind: no skipper for an adopted ship until a run asks
+nd() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import skipperlib; print(skipperlib.needs(sys.argv[2])[0])' "$B" "$1"; }
+check "$(nd "$alpha")" "False" "skipperlib.needs: an adopted ship with no ask needs no skipper"
+sleep 300 & PARENT=$!
+check "$(CLAUDE_CODE_SESSION_ID=sk-ad HELM_HOLD_PARENT=$PARENT "$LX/helm" skipper --hold --scope qz-open --once | grep -c taken)" "0" \
+  "  the sidecar takes no adopted ship that needs none"
+"$HM" report "$alpha" --task alpha --status relayed --ask docs/x.md#D1 > /dev/null
+check "$(nd "$alpha")" "True" "  a run's open ask: it needs the scope's skipper"
+ns() { python3 -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import skipperlib; n = skipperlib.needed_since(sys.argv[2]); print(None if n is None else time.time() - n < 120)' "$B" "$1"; }
+check "$(ns "$alpha")/$(ns sent-1)" "True/None" \
+  "  its stale-sidecar clock starts at that ask, never at the adoption (a sent ship's at its lease)"
+has "$(CLAUDE_CODE_SESSION_ID=sk-ad HELM_HOLD_PARENT=$PARENT "$LX/helm" skipper --hold --scope qz-open --once)" "taken $alpha by skipper · qz-open" \
+  "  and the sidecar takes it then, the lease's kind kept"
+check "$(lk "$alpha" kind)" "adopted" "  …through the take"
+kill $PARENT 2>/dev/null
+"$HM" report "$docship" --task S1 --status done > /dev/null; "$HM" adopt > /dev/null
+check "$("$HM" state "$docship" | python3 -c 'import json, sys; print([t["status"] for t in json.load(sys.stdin)["tasks"]][0])')" "done" \
+  "a step its run reported built stays built while its job still reads running (the run's hand-over)"
+wq() { python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print(adoptlib.wanted(sys.argv[2], json.loads(sys.argv[3]), False))' "$B" "$@"; }
+check "$(wq done '{"state": "parked", "park": {"code": "land"}}') $(wq done '{"state": "queued"}') $(wq running '{"state": "parked", "park": {"code": "land"}}')" \
+  "None None done" "  wanted(): built stays built (a landing park, a put again); a run parked for its landing reads built"
+check "$(wq running '{"state": "ended", "outcome": "failed"}') $(wq running '{"state": "ended", "outcome": "cancelled"}') $(wq running '{"state": "ended", "outcome": "launched"}')" \
+  "parked None done" "  an ended job by its outcome, as the ledger reads it: failed parked, cancelled no word, launched built"
+check "$(wq running '{"state": "done", "proof": {"road": "cancelled"}}') $(wq running '{"state": "done", "proof": {"road": "landed"}}')" \
+  "None done" "  a ledger done is built only on origin's proof, never a cancel"
+# the end: every task launched → the ship reads ended, and the leases drop it
+(cd "$PR/open-r" && git checkout -q claude/testhost/2026-12-02-eps && git checkout -q main && git merge -q --ff-only claude/testhost/2026-12-02-eps 2>/dev/null ||
+  git cherry-pick -q claude/testhost/2026-12-02-eps; git push -q origin HEAD:main; git fetch -q origin)
+python3 - "$AD/queue.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["entries"] = [e for e in d["entries"] if e["key"] not in ("k3", "k9")]
+for e in d["entries"]:
+    if e["key"] == "k1":
+        e["state"] = "relayed"
+    if e["key"] == "k2":   # S1's run ended clean: the ledger parks it for its landing's put (settle_built)
+        e.update(state="parked", park={"reason": "its run ended", "cls": "person", "code": "land"})
+json.dump(d, open(sys.argv[1], "w"))
+PY
+"$HM" report "$docship" --task S2 --status launched > /dev/null
+"$HM" adopt > /dev/null
+check "$("$HM" state "$docship" | python3 -c 'import json, sys; print([(t["id"], t["status"]) for t in json.load(sys.stdin)["tasks"]])')" \
+  "[('S1', 'done'), ('S2', 'launched'), ('S3', 'launched')]" "  parked for its landing, a step built stays done; one landed launches; never failed"
+check "$("$HM" state "$alpha" | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "relayed" \
+  "  a relayed job: relayed kept (it said so already)"
+"$HM" report "$docship" --task S1 --status launched > /dev/null; "$HM" adopt > /dev/null
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import leaselib; print(sorted(p for p, _ in leaselib.leases("qz-open")))' "$B")" "['$alpha']" \
+  "  every task launched: the adopted ship reads ended, and the scope's leases drop it"
+bm() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; print(helmlib.branch_mode(sys.argv[2], sys.argv[3])[0])' "$B" "$@"; }
+check "$(bm claude/testhost/2026-12-01-alpha "$PR/open-r")" "None" "branch_mode: an adopted ship with no mode of its own says none (the run's record would)"
+"$HM" mode "$alpha" ask > /dev/null
+check "$(bm claude/testhost/2026-12-01-alpha "$PR/open-r")" "ask" "  the owner's ask on it reaches every landing reader (a ceiling over the run's record)"
+"$HM" mode "$alpha" --clear > /dev/null 2>&1 || "$HM" mode "$alpha" default > /dev/null
+# R3: a relay's record (asklib.standing_asks) names no branch; the brief read as the put reads it
+python3 - "$B" "$PR/open-r" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helmlib
+p = helmlib.new_plan("asks-zz", "asks", skipper={"session": None, "host": "testhost", "harness": "yard"})
+p = helmlib.load_plan("asks-zz")
+p["standing_asks"] = True
+p.setdefault("tasks", {})["ask"] = {"branch": "claude/testhost/2026-12-01-nobrief", "repo": sys.argv[2]}
+helmlib.save_plan(p)
+PY
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print("claude/testhost/2026-12-01-nobrief" in adoptlib.named_branches())' "$B")" "False" \
+  "a relay's record names no branch: its run is still adopted"
+(cd "$PR/open-r" && git checkout -qb claude/testhost/2026-12-03-zeta && mkdir -p docs/handoff &&
+  printf '# zeta\nSteps: S4 of docs/plan.md\n\351 a stray byte\n' > docs/handoff/2026-12-03-zeta.md && git add docs && git commit -qm z &&
+  git push -q origin claude/testhost/2026-12-03-zeta && git checkout -q main && git branch -qf claude/testhost/2026-12-03-zeta main)
+bs() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print(adoptlib.brief_steps(sys.argv[2], sys.argv[3]))' "$B" "$@"; }
+check "$(bs "$PR/open-r" claude/testhost/2026-12-03-zeta)" "['docs/plan.md S4']" \
+  "brief_steps: a local ref without the brief reads origin's, and a stray byte reads replaced, as the put's"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print(adoptlib.step_names("Steps: S1 of ~acct-a/x/docs/a.md\nSteps: S2 of ../docs/b.md\nSteps: S3 of /h/r/docs/c.md"))' "$B")" \
+  "['docs/c.md S3']" "  a doc under ~ or .. names no doc of this repo; an absolute one is cut to its docs/"
+# R5: what does not read adopts nothing and says so in one line
+printf '{"repos": ' > "$AD/torn.json"
+check "$(CLAUDE_REPOS_JSON="$AD/torn.json" "$HM" adopt --dry-run; echo "rc=$?")" "adopt: nothing adopted — the registry does not read
+rc=1" "a torn registry: nothing adopted, one line"
+cp "$AD/queue.json" "$AD/queue.ok"
+printf '{"entries": [], "unreadable": true, "why": ["fleet: the home did not answer"], "bad_stores": []}\n' > "$AD/queue.json"
+check "$("$HM" adopt --dry-run; echo "rc=$?")" "adopt: nothing adopted, no status set — the queue does not read (1 store(s): fleet: the home did not answer)
+rc=1" "an unread store: nothing adopted, no status set, one line"
+cp "$AD/queue.ok" "$AD/queue.json"; echo 4 > "$AD/moves.rc"
+has "$("$HM" adopt --dry-run)" "adopt: nothing adopted — the moves log does not read (exit 4)" "a moves log that does not answer: nothing adopted"
+rm -f "$AD/moves.rc"
+# the tick: helm/adopt off runs no pass; dry runs one that writes nothing
+ht() { python3 - "$LX/helm" "$1" <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("helm_cli", importlib.machinery.SourceFileLoader("helm_cli", sys.argv[1]))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.adopt_once(sys.argv[2] == "dry"))
+PY
+}
+printf 'off\n' > "$(cfg_own helm/adopt)"; check "$(ht act)" "[]" "the tick: helm/adopt off, no pass"
+python3 - "$AD/queue.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for e in d["entries"]:
+    if e["key"] == "k4":
+        e["state"] = "queued"   # sent-1's job put again: its task would go back to planned
+json.dump(d, open(sys.argv[1], "w"))
+PY
+printf 'dry\n' > "$(cfg_own helm/adopt)"; has "$(ht act)" "adopt: would set sent-1 build: running → planned" "  dry: the pass runs and says what it would set…"
+check "$("$HM" state sent-1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" "running" "  …and writes nothing"
+has "$("$HM" tick --wharf-only)" "adopt: would set sent-1 build: running → planned" "  ask poll's wharf step runs the net, before the stall judge"
+check "$("$HM" tick --dry-run --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["adopt"])')" "[]" \
+  "  and the tick after that step (PLAN_NO_WHARF) runs none of its own"
+printf 'on\n' > "$(cfg_own helm/adopt)"; check "$(PLAN_HOST=elsewhere ht act)" "[]" "  on a host that is no scope's yard: no pass"
+# round 2: a failed step moves only to a word wharf reads as ended (it writes failed over any other)
+check "$(wq failed '{"state": "parked"}') $(wq failed '{"state": "running"}') $(wq failed '{"state": "ended", "outcome": "launched"}')" \
+  "None None done" "wanted(): a failed step stays failed while its job reads open; a launched landing reads built"
+# a job cancelled unbuilt leaves its adopted ship, which ends; a new job of its branch reopens both
+(cd "$PR/open-r" && git checkout -qb claude/testhost/2026-12-04-kappa && mkdir -p docs/handoff &&
+  printf '# kappa\nTask: one job\n' > docs/handoff/2026-12-04-kappa.md && git add docs && git commit -qm kappa &&
+  git push -q origin claude/testhost/2026-12-04-kappa && git checkout -q main)
+cat > "$AD/qset.py" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = json.loads(sys.argv[3])
+hit = [e for e in d["entries"] if e.get("key") == sys.argv[2]]
+if hit:
+    hit[0].update(f)
+else:
+    d["entries"].append(dict(f, key=sys.argv[2], qid="fleet:" + sys.argv[2]))
+for e in d["entries"]:
+    for k in [k for k, v in e.items() if v is None]:
+        e.pop(k)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+qset() { python3 "$AD/qset.py" "$AD/queue.json" "$1" "$2"; }
+qset k11 "{\"repo\": \"open-r\", \"branch\": \"claude/testhost/2026-12-04-kappa\", \"state\": \"queued\", \"kind\": \"build\", \"env\": {}, \"put_at\": $now}"
+"$HM" adopt > /dev/null
+kappa=$(sid open-r claude/testhost/2026-12-04-kappa "")
+adk() { python3 -c 'import json, sys; a = json.load(open(sys.argv[1] + "/" + sys.argv[2] + "/plan.json"))["adopted"]; print(a.get("left") or {}, bool(a.get("ended")))' "$ADP" "$1"; }
+lq() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import leaselib; print(sys.argv[2] in [p for p, _ in leaselib.leases("qz-open")])' "$B" "$1"; }
+check "$(adk "$kappa") $(lq "$kappa")" "{} False True" "a one-step job adopted (the control): open, in its scope's leases"
+qset k11 '{"state": "done", "proof": {"road": "cancelled"}}'
+has "$("$HM" adopt)" "adopt: leave ${kappa:0:12} kappa out of its ship's end: its job was cancelled" \
+  "  its job cancelled unbuilt: the step leaves its ship, said in a line…"
+check "$(adk "$kappa") $(lq "$kappa") $("$HM" state "$kappa" | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" \
+  "{'kappa': 'cancelled'} True False planned" "  …which ends, and the scope's leases drop it (no failed written: its last word kept)"
+qset k11 '{"state": "queued", "proof": null}'
+"$HM" adopt > /dev/null
+check "$(adk "$kappa") $(lq "$kappa") $("$HM" state "$kappa" | python3 -c 'import json, sys; print(json.load(sys.stdin)["tasks"][0]["status"])')" \
+  "{} False True planned" "  a new job of its branch reopens the step and its ship"
+# needed_since counts the asks needs() counts; branch_mode reads the owner's mode on an adopted ship whatever sorts first
+"$HM" report "$kappa" --task kappa --status relayed --ask docs/x.md#D2 > /dev/null
+check "$(ns "$kappa")" "True" "needed_since: a run's ask a skipper may answer starts the clock (the control)"
+"$HM" mode "$kappa" ask > /dev/null
+check "$(ns "$kappa")/$(nd "$kappa")" "None/False" "  in mode ask that ask is the owner's: no need, and no clock read from it"
+"$HM" $SHIP hand --id aaa-hand > /dev/null; "$HM" task aaa-hand b --branch claude/testhost/2026-12-04-kappa --repo "$PR/open-r" > /dev/null
+check "$(bm claude/testhost/2026-12-04-kappa "$PR/open-r")" "ask" \
+  "branch_mode: the owner's ask on an adopted ship holds though a hand ship that sorts first names the branch"
+"$HM" mode "$kappa" --clear > /dev/null 2>&1 || "$HM" mode "$kappa" default > /dev/null
+# a scope flagged confidential after its ships were adopted fences them from then on; a torn registry fences every one
+python3 - "$AD/repos.json" "$AD/repos-sealed.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["scopes"]["qz-open"]["confidential"] = True
+json.dump(d, open(sys.argv[2], "w"))
+PY
+af() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; print(helmlib.adopted_fenced(helmlib.load_plan(sys.argv[2])))' "$B" "$1"; }
+check "$(af "$kappa") $(CLAUDE_REPOS_JSON="$AD/repos-sealed.json" af "$kappa") $(CLAUDE_REPOS_JSON="$AD/torn.json" af "$kappa")" \
+  "False True True" "adopted_fenced: an open scope's ship; its scope flagged confidential since; a torn registry"
+python3 - "$AD/repos.json" "$AD/repos-moved.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["scopes"]["qz-sealed"]["repos"].append("open-r")
+json.dump(d, open(sys.argv[2], "w"))
+PY
+check "$(CLAUDE_REPOS_JSON="$AD/repos-moved.json" af "$kappa")" "True" \
+  "  a confidential scope that lists its repo since the adoption fences it, its own scope still open"
+cp "$(cfg_own regatta/guarded)" "$AD/guarded.af"; printf 'open-r\n' > "$(cfg_own regatta/guarded)"
+check "$(af "$kappa")" "True" "  a repo guarded since fences a ship whose topic came from its branch"
+cp "$AD/guarded.af" "$(cfg_own regatta/guarded)"
+has "$("$HM" $BOARD --json 2>/dev/null)" "$kappa" "  the shared board carries it while its scope is open (the control)"
+hasnt "$(CLAUDE_REPOS_JSON="$AD/repos-sealed.json" "$HM" $BOARD --json 2>/dev/null)" "$kappa" "  …and drops it once the scope is flagged"
+# a doc ship whose plan.json does not read is never made anew: the new step's job is not adopted, the file untouched
+docp="$ADP/$docship/plan.json"; cp "$docp" "$AD/docplan.ok"; printf '{"tasks":' > "$docp"
+mv_ k12 2026-12-04-five '["docs/plan.md S5"]' >> "$AD/moves.jsonl"
+qset k12 "{\"repo\": \"open-r\", \"branch\": \"claude/testhost/2026-12-04-five\", \"state\": \"queued\", \"kind\": \"build\", \"env\": {}, \"put_at\": $now}"
+has "$("$HM" adopt)" "adopt: $docship not adopted — ValueError" "a doc ship whose plan does not read: its new step is not adopted…"
+check "$(cat "$docp")" '{"tasks":' "  …and its plan is never written anew"
+cp "$AD/docplan.ok" "$docp"; qset k12 '{"state": "done", "proof": {"road": "cancelled"}}'
+# K6: a guarded repo's job in an open scope: a fixed topic, and no branch or doc of it in a line, a JSON row or the board
+mkrepo gd-r
+python3 - "$AD/repos.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["gd-r"] = {}
+d["scopes"]["qz-open"]["repos"].append("gd-r")
+json.dump(d, open(sys.argv[1], "w"))
+PY
+printf '{"move": "put", "key": "k13", "repo": "gd-r", "branch": "claude/testhost/2026-12-04-zq-ledger", "steps": ["docs/zq-ledger.md S1"], "at": %s}\n' "$now" >> "$AD/moves.jsonl"
+qset k13 "{\"repo\": \"gd-r\", \"branch\": \"claude/testhost/2026-12-04-zq-ledger\", \"state\": \"queued\", \"kind\": \"build\", \"env\": {}, \"put_at\": $now}"
+cp "$(cfg_own regatta/guarded)" "$AD/guarded.orig" 2>/dev/null || : > "$AD/guarded.orig"
+printf 'gd-r\n' > "$(cfg_own regatta/guarded)"
+gd=$("$HM" adopt --json); gship=$(sid gd-r "" docs/zq-ledger.md)
+hasnt "$gd" "zq-ledger" "a guarded repo's job in an open scope: no branch or doc of it in the pass's JSON or lines"
+has "$gd" "adopt a guarded repo's job into ship $gship" "  its line names the ship alone"
+check "$("$HM" state "$gship" | python3 -c 'import json, sys; print(json.load(sys.stdin)["topic"])')" "a guarded repo's build" "  its ship: a fixed topic"
+hasnt "$("$HM" $BOARD --json 2>/dev/null)" "zq-ledger" "  the shared board shows no topic or branch of it"
+cp "$AD/guarded.orig" "$(cfg_own regatta/guarded)"
+# a step whose job left the queue and whose branch is off origin unproved leaves its ship too (landed.py's word, a stand-in)
+cat > "$AD/gone.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import adoptlib, helmlib
+helmlib.dep_landed = lambda dep, plan, fresh=False: ("gone" if dep["branch"].endswith("kappa") else "waiting", "a stand-in")
+res = {"lines": [], "statuses": [], "ended": []}
+adoptlib.statuses(res, {}, True, None)
+a = helmlib.load_plan(sys.argv[2])["adopted"]
+print(a.get("left"), bool(a.get("ended")), sys.argv[2] in res["ended"])
+PY
+check "$(python3 "$AD/gone.py" "$B" "$kappa")" "{'kappa': 'gone'} True True" \
+  "a step whose job left the queue, its branch off origin unproved: it leaves, and its ship ends"
+# a pass cut by its deadline starts the next at the plan and the step it stopped at (jobful steps, never memoed, so
+# only the cursor moves it on), and a jobless branch judged unproved waits JUDGED_TTL; a store of its own
+cat > "$AD/clock.py" <<'PY'
+import json, os, sys, tempfile
+os.environ["PLANS_DIR"] = tempfile.mkdtemp(dir=sys.argv[2])
+sys.path.insert(0, sys.argv[1])
+import adoptlib, helmlib
+jobs = {}
+for pid, ids in (("p1", "abc"), ("p2", "def"), ("p3", "ghi")):
+    helmlib.plan_dir(pid).mkdir(parents=True, exist_ok=True)
+    helmlib.new_plan(pid, pid)
+    p = helmlib.load_plan(pid)
+    for x in ids:
+        br = "claude/t/2026-12-06-" + x
+        p.setdefault("tasks", {})[x] = {"branch": br, "repo": "/r", "kind": "session"}
+        jobs[br] = [{"branch": br, "state": "zz-held", "kind": "build", "_path": "/r"}]
+    helmlib.save_plan(p)
+class Clock:
+    t = 1000.0
+    @classmethod
+    def time(cls):
+        return cls.t
+calls = []
+def judge(dep, plan, fresh=False):
+    calls.append(dep["branch"][-1])
+    Clock.t += 10
+    return ("waiting", "a stand-in")
+helmlib.dep_landed = judge
+adoptlib.time = Clock
+def one(js, act, dl):
+    res = {"lines": [], "statuses": [], "ended": []}
+    n = len(calls)
+    adoptlib.statuses(res, js, act, dl and Clock.t + dl)
+    return "".join(calls[n:])
+ref = one(jobs, False, None)
+c1 = one(jobs, True, 80)
+cur = json.load(open(os.path.join(os.environ["PLANS_DIR"], adoptlib.JUDGED)))
+c2 = one(jobs, True, 80)
+c3 = one({}, True, None)
+c4 = one({}, True, None)
+print(ref, c1, (cur["cursor"], cur["cursor_task"]), c2, c3, repr(c4))
+PY
+check "$(python3 "$AD/clock.py" "$B" "$AD")" "abcdefghi abcd ('p2', 'e') efgh iabcdef 'gh'" \
+  "statuses: a cut pass keeps its plan and step, the next starts there; a jobless unproved branch is judged once an hour"
+# NET_ID, the finish put, the leave rule and job_of's order, read alone
+pj() { python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import adoptlib; print(eval(sys.argv[2]))' "$B" "$1"; }
+check "$(pj '[sorted(adoptlib.public({"state": "q", "ship": s}, ["x"], ["x"])) for s in ("tax-return", "job-0123456789abcdef", "job-0123456789abcdef\n")]')" \
+  "[['confidential', 'state'], ['confidential', 'ship', 'state'], ['confidential', 'state']]" \
+  "public(): a fenced row names its ship only by an id the net made (no hand name, no trailing newline)"
+check "$(pj '[adoptlib._leaves(j, c, v) for j, c, v in (({"kind": "finish", "state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "gone"), ({"state": "done", "proof": {"road": "cancelled"}}, "running", "waiting"))]')" \
+  "[None, None, None, 'its job was superseded, its branch gone unproved', 'its job was cancelled']" \
+  "  _leaves(): no leave on a finish or a built step; a supersede only once its branch is gone; a cancel unbuilt"
+check "$(pj 'adoptlib.job_of({"b": [{"kind": "finish", "state": "done", "_path": "/r", "id": 1}, {"kind": "finish", "state": "queued", "_path": "/r", "id": 2}]}, "b", "/r")["id"]')" "2" \
+  "  job_of(): an open finish before a settled one"
+printf '{"move": "put", "key": "k14", "kind": "build", "repo": "open-r", "branch": "claude/testhost/2026-12-04-pf", "steps": ["docs/plan.md S7"], "at": %s}\n{"move": "put", "key": "k14", "kind": "finish", "repo": "open-r", "branch": "claude/testhost/2026-12-04-pf", "at": %s}\n' "$now" "$now" >> "$AD/moves.jsonl"
+check "$(pj 'adoptlib.read_moves(0, None).get(("open-r", "claude/testhost/2026-12-04-pf"))')" "['docs/plan.md S7']" \
+  "  read_moves(): a finish's put after the build's names no steps of its own"
+# the wait road: the step's net waits for time, says so, and the tick after it runs the net (ships-default S1 round 3)
+printf 'dry\n' > "$(cfg_own helm/adopt)"
+wj=$(STALLS_DEADLINE=$(( $(date +%s) + 540 )) "$HM" tick --wharf-only --json)
+check "$(printf '%s' "$wj" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("adopt"), any(l.startswith("adopt: waits for the tick") for l in d["wharf"]))')" \
+  "owed True" \
+  "the wharf step with less than ADOPT_LEAST past wharf's 520 s: its net waits, and its answer says the net is owed"
+printf '{"move": "put", "key": "k15", "kind": "build", "repo": "open-r", "branch": "claude/testhost/2026-12-04-owed", "steps": ["docs/plan2.md S1"], "at": %s}\n' "$now" >> "$AD/moves.jsonl"
+qset k15 "{\"repo\": \"open-r\", \"branch\": \"claude/testhost/2026-12-04-owed\", \"state\": \"queued\", \"kind\": \"build\", \"env\": {}, \"put_at\": $now}"
+tk() { "$HM" tick --dry-run --json | python3 -c 'import json, sys; print(any("2026-12-04-owed" in l for l in json.load(sys.stdin)["adopt"]))'; }
+check "$(PLAN_NO_WHARF=1 tk)/$(PLAN_NO_WHARF=1 PLAN_ADOPT_OWED=1 tk)" "False/True" \
+  "  the tick after it runs the net though not wharf's pass (PLAN_ADOPT_OWED), and none without it"
+qset k15 '{"state": "done", "proof": {"road": "cancelled"}}'
+printf 'on\n' > "$(cfg_own helm/adopt)"
+# a guarded list that does not read adopts nothing (guarded() would fail open)
+cp "$(cfg_own regatta/guarded)" "$AD/guarded.keep"; rm -f "$(cfg_own regatta/guarded)"
+check "$("$HM" adopt --dry-run; echo "rc=$?")" "adopt: nothing adopted, no status set — the guarded list does not read (keel's gate, regatta/guarded or the confidential roots)
+rc=1" "a guarded list that does not read: nothing adopted, no status set, one line"
+cp "$AD/guarded.keep" "$(cfg_own regatta/guarded)"
+# an ended adopted ship rolls off the board the day after its end, its left step's last word kept
+python3 - "$ADP/$kappa/plan.json" <<'PY'
+import json, sys, time
+p = json.load(open(sys.argv[1]))
+p["adopted"]["ended"] = time.time() - 2 * 86400
+json.dump(p, open(sys.argv[1], "w"))
+PY
+hasnt "$("$HM" $BOARD --json 2>/dev/null)" "$kappa" "the board: an adopted ship ended two days ago rolls off"
+printf '{"t": "not-a-number", "task": "S1", "status": "running"}\n' >> "$ADP/$sec/events.jsonl"
+sleep 300 & PARENT=$!
+out=$(CLAUDE_CODE_SESSION_ID=sk-se HELM_HOLD_PARENT=$PARENT "$LX/helm" skipper --hold --scope qz-sealed --once 2>&1); rc=$?
+kill $PARENT 2>/dev/null
+check "$rc" "0" "the sidecar's pass over a torn adopted ship: exit 0"
+has "$out" "$sec: its need does not read (TypeError)" "  that ship costs itself this pass, never the sidecar"
+unset HELM_DISPATCH_QUEUE ADQ CLAUDE_REPOS_JSON
+rm -f "$(cfg_own helm/adopt)"
+
 echo
 [ "$fails" = 0 ] && echo "test_helm ($HELM_NAMES names): all passed" || {
   echo "test_helm ($HELM_NAMES names): $fails failed"

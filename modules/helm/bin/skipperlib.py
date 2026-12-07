@@ -1078,6 +1078,21 @@ def tasks_of(pid):
     return tasks
 
 
+def needed_since(pid, rec=None):
+    """When an adopted ship (leaselib.KINDS) came to need the scope's skipper: the opening of its oldest open ask a
+    skipper may answer (open_asks, the asks needs() counts), the time the stale-sidecar rule counts from (ensure). None
+    for any other ship, or a state that does not read."""
+    try:
+        if leaselib.kind(pid, rec) != "adopted":
+            return None
+        # an older ask the owner holds (escalated, a mode ask or dnd) must not move the clock back past the need
+        # (round 2's item 17)
+        ts = [float(a.get("opened") or 0) for _, a in open_asks(pid)]
+    except Exception:   # noqa: BLE001  # cq: broad-except a torn ship's clock reads as the lease's own
+        return None
+    return min(ts) if ts else None
+
+
 def needs(pid, tasks=None):
     """(needs a skipper, [ids of open steps that wait on the owner]): a ship needs its scope's skipper
     while any step is open that is not the owner's alone — or one `helm send` sent and no skipper has
@@ -1089,6 +1104,11 @@ def needs(pid, tasks=None):
         return False, []
     live = [t for t in tasks if t["status"] not in helmlib.ENDED]
     owner = [t["id"] for t in live if waits_on_owner(t, pid)]
+    if leaselib.kind(pid) == "adopted":
+        # ships-default S1: a ship the yard's net adopted needs its skipper only once a run asks — an open question a
+        # skipper may answer — so adoption alone keeps no scope's skipper resident (the belt stops an idle one)
+        return any(a.get("open") and not owners_ask(pid, t, a) for t in live if not waits_on_owner(t, pid)
+                   for a in t.get("asks") or []), owner
     # S7: a task helm send sent and no skipper has picked up needs one, whoever its step waits on
     return len(owner) < len(live) or any(t.get("send") == "sent" for t in live), owner
 
@@ -1804,10 +1824,12 @@ def ensure_scope(scope, act, now, belt):
                 out += rehail(pid, lease, act)
         # waited since the yard's hold or the start, whichever is later, less the brake's time (S13a): a
         # sidecar the brake froze has taken nothing for that long through no fault of its own
-        def waited(r):
-            s = max(float(r.get("since") or 0), float(rec.get("started") or 0))
+        # ships-default S1: an adopted ship's lease is as old as its adoption, and it joins `work` only once a run asks,
+        # so its wait starts at that ask (needed_since), never at a since that predates the need (round 1's item 23)
+        def waited(p, r):
+            s = max(float(r.get("since") or 0), float(rec.get("started") or 0), needed_since(p, r) or 0)
             return real - s - helmlib.braked_within(s, real)
-        stale = [p for p, r in ls if r["holder"] == leaselib.YARD and p in work and waited(r) > leaselib.TTL]
+        stale = [p for p, r in ls if r["holder"] == leaselib.YARD and p in work and waited(p, r) > leaselib.TTL]
         if stale:
             stopped = "its sidecar has taken %s in %dm" % (", ".join(stale), leaselib.TTL // 60)
     b = belt.setdefault(scope, {})

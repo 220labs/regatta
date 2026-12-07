@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `helm adopt` and `bin/adoptlib.py` (ships-default S1, the yard's net): ask poll's wharf step on a scope's yard (the
+  tick where that step did not run) adopts every build job of a queue it reads into a ship (a Course doc's steps into
+  that doc's one ship, read from the put's line or, as the put reads it, the branch's brief), held by the yard under a
+  lease of kind `adopted` that `skipperlib.needs()` and the sidecar count only once a run asks (the stale-sidecar clock
+  from that ask), and sets every task's status from the queue as its ledger reads it and from `landed.py`'s proof on
+  main (`launched`); a built task stays built, and never `failed`. `helm/adopt` is `off` by default; `dry` logs the
+  yard's pass while a hand `helm adopt` still acts, `on` acts. A confidential scope's adopted ship carries a fixed topic
+  and is on no shared board, page or Talk, and named in no line or JSON row of the pass (a scope flagged since its
+  adoption too), and a guarded repo's a fixed topic; `branch_mode` reads no mode from an adopted ship but an owner's,
+  as a ceiling over every plan naming the branch. A step whose job is cancelled, or whose branch is off origin unproved,
+  leaves its ship, which ends without it until a new job reopens both; the pass resumes where a cut pass stopped and
+  judges a jobless unproved branch at most hourly, and the net takes only the wharf step's time past wharf's 520 s,
+  the tick running it when the step had too little (`PLAN_ADOPT_OWED`, which ask's poll hands on). A guarded list that
+  does not read adopts nothing; a repo listed by a confidential scope or guarded since its adoption fences its ship;
+  an adopted ship the net ended rolls off the board the day after.
+
 - Stall retries retain the builder coin's `neon-xhigh:10:…` word, including its two-digit coin.
 
 - The backlog's issue-reference fixture constructs its synthetic citation through a variable so online TODO

@@ -34,6 +34,11 @@
     helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed
     helm backlog --limit NAME       # a backlog live limit's trial read; no source reads
     helm limit skipper-wake         # the status-wake dial's trial read (helm/skipper-wake)
+    helm limit adopt                # the net's switch, helm/adopt: on, dry or off (the default); exit 2 for any other
+    helm adopt [--dry-run] [--json] # the yard's net (bin/adoptlib.py, ships-default S1): every build job on a queue this
+                                     #   yard reads a ship's task, every task's status the queue's and main's word;
+                                     #   --dry-run writes nothing; refused (2) while helm/adopt says off. The tick runs
+                                     #   it on a scope's yard after wharf's: dry while helm/adopt says dry, acting on on
     helm tick [--dry-run] [--json]   # every stall on both Macs (bin/stalls.py, S1–S7), gated, acted on
                                      # when armed (bin/stalls_tick.py; chain-manager E1/E3, D4 = C)
     helm tick --arm [--by WHO] | --disarm | --status   # the tick's switch; 3 h dry after arming
@@ -227,6 +232,9 @@ def cmd_page(a):
     def refused(why):
         print("helm page: %s" % why, file=sys.stderr)
         return PAGE_REFUSED
+
+    if helmlib.adopted_fenced(p):
+        return refused("a confidential scope's adopted ship has no page (ships-default R7)")
 
     if os.environ.get("PLAN_NO_DEPLOY"):
         return refused("no deploy here (PLAN_NO_DEPLOY)")
@@ -893,7 +901,9 @@ def cmd_tick(a):
             raise SystemExit("helm tick: --wharf-only and --asks-only are two different passes")
         ships, skipped = wharf_alone(a.dry_run)
         if a.json:
-            ans = dict({"wharf": ships}, **({"skipped": skipped} if skipped else {}))
+            # adopt owed: the net waited for time in this step, so ask hands the tick PLAN_ADOPT_OWED (round 3's item 4)
+            ans = dict({"wharf": ships}, **({"skipped": skipped} if skipped else {}),
+                       **({"adopt": "owed"} if ADOPT_WAIT in ships else {}))
             print(json.dumps(ans, ensure_ascii=False, sort_keys=True))
         elif ships:
             print("\n".join(ships))
@@ -916,6 +926,11 @@ def cmd_tick(a):
             # S5: the scopes' skippers, after wharf's pass has moved the ships (a hand-over, a start, the belt)
             brake = brake or helmlib.brake_refusal()
             # S13a: the brake's window first, so the skippers' deaf and lease clocks never charge a frozen skipper
+            # ships-default S1: the yard's net, before the skippers', which then see its leases; where ask poll's early
+            # step ran wharf's pass (PLAN_NO_WHARF) it ran the net too (wharf_alone), so the tick runs none
+            # PLAN_ADOPT_OWED: ask's wharf step ran wharf's pass, but its net waited for time (round 3's item 4)
+            adopted = [] if os.environ.get("PLAN_NO_WHARF") and not os.environ.get("PLAN_ADOPT_OWED") \
+                else adopt_once(a.dry_run or r["mode"] != "armed")
             skippers = stalls_tick.note_brake(brake, r["mode"]) + stalls_tick.ensure_skippers(r["mode"], brake)
     except Exception as e:   # noqa: BLE001 — a loud failure of the pass: told to the switch, then raised as before
         if not a.dry_run:
@@ -930,9 +945,58 @@ def cmd_tick(a):
     # S13a: the Orca read's outcome is counted there: three unread passes in a row turn the ping into a --fail
     ping = [] if a.dry_run else stalls_tick.deadman_ping(brake=brake, orca=r.get("orca_dead") or "")
     if a.json:
-        print(json.dumps(dict(stalls_tick.as_json(r), wharf=ships, skippers=skippers, deadman=ping), ensure_ascii=False, sort_keys=True))
+        print(json.dumps(dict(stalls_tick.as_json(r), wharf=ships, adopt=adopted, skippers=skippers, deadman=ping),
+                         ensure_ascii=False, sort_keys=True))
         return
-    print("\n".join(stalls_tick.lines_of(r) + ships + skippers + ping))
+    print("\n".join(stalls_tick.lines_of(r) + ships + adopted + skippers + ping))
+
+
+def adopt_once(dry, cap=None, reserve=60):
+    """The tick's net pass (ships-default S1): only on a host some scope names its yard, only while helm/adopt says dry
+    or on, acting only on `on` and an armed tick. Its deadline is STALLS_DEADLINE less RESERVE (the skippers' pass
+    after it in the tick), and at most CAP seconds from now (ask poll's wharf step, whose starts come after it).
+    Lines; a failure is a line, never the tick's."""
+    if os.environ.get("PLAN_NO_ADOPT"):
+        return []
+    try:   # the import and the switch too: a module that will not load is this pass's line (round 2's item 18)
+        import adoptlib
+        word, why = adoptlib.switch()
+        if word == "off":
+            return ["adopt: off — %s" % why] if why else []
+        hosts, torn = helmlib.yard_hosts()
+        if helmlib.host().lower() not in {str(h).lower() for h in hosts} and not torn:
+            return []
+        if cap is not None and cap < ADOPT_LEAST:
+            return [ADOPT_WAIT]
+        try:
+            dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+        except ValueError:
+            dl = 0
+        deadline = (dl - reserve) if dl else None
+        if cap is not None:
+            deadline = min(deadline or time.time() + cap, time.time() + cap)
+        return adoptlib.run(act=word == "on" and not dry, deadline=deadline, by="helm tick")["lines"]
+    except Exception as e:   # noqa: BLE001  # cq: broad-except one pass's fault is its line, never the tick's
+        return ["adopt: the pass failed (%s)" % type(e).__name__]
+
+
+def cmd_adopt(a):
+    """`helm adopt`: one pass of the net by hand (bin/adoptlib.py). Exit 2 while helm/adopt says off, unless --dry-run."""
+    import adoptlib
+    word, why = adoptlib.switch()
+    if word == "off" and not a.dry_run:
+        print("helm adopt: refused — %s says off%s; --dry-run reads it" % (adoptlib.KEY, " (%s)" % why if why else ""), file=sys.stderr)
+        return 2
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0
+    res = adoptlib.run(act=not a.dry_run, deadline=dl or None)
+    if a.json:
+        print(json.dumps(dict(res, switch=word), ensure_ascii=False, sort_keys=True))
+    else:
+        print("\n".join(res["lines"]) or "adopt: nothing to adopt, no status to set")
+    return 1 if res["unread"] and not res["adopted"] and not res["statuses"] else 0
 
 
 def wharf_alone(dry: bool) -> tuple:
@@ -950,7 +1014,28 @@ def wharf_alone(dry: bool) -> tuple:
     brake = helmlib.brake_refusal()
     if brake and not os.environ.get("PLAN_NO_WHARF"):
         return ["wharf: skipped — the studio brake holds (%s): its pass reads Orca" % brake], "brake"
-    return wharf_once(dry or m != "armed"), None
+    # ships-default S1: the yard's net, here for the same reason as wharf's pass (inside the tick it would meet the
+    # stall judge's minutes first; round 1's item 24), first and only in the step's time past what wharf_once needs
+    # (adopt_share). The tick that follows runs no net of its own
+    adopted = adopt_once(dry or m != "armed", cap=adopt_share(), reserve=0)
+    return adopted + wharf_once(dry or m != "armed"), None
+
+
+ADOPT_STEP = 75     # the net's share of ask poll's wharf step, at most
+ADOPT_LEAST = 60    # less than this, and the net waits for the tick: landed.py's reads stop 50 s before its deadline
+ADOPT_WAIT = "adopt: waits for the tick — wharf's session starts need the rest of this step"
+WHARF_NEEDS = 520   # what wharf_once needs of the step, bin/ask's WHARF_MIN: a session start's 400 s, its 30 s and 15 s
+                    # margins, and about 75 s for helm's start and the ships' reads
+
+
+def adopt_share():
+    """The net's seconds in this wharf step: ADOPT_STEP, less what of it WHARF_NEEDS takes before the step's kill time
+    (round 2's item 7: the 75 s helm's start and the ships' reads take are WHARF_MIN's own, never the net's)."""
+    try:
+        dl = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        dl = 0
+    return ADOPT_STEP if not dl else max(0, min(ADOPT_STEP, int(dl - time.time() - WHARF_NEEDS)))
 
 
 def wharf_once(dry):
@@ -1214,9 +1299,21 @@ def hold_pass(leaselib, scope, sid, parent, account, held):
         except (leaselib.Unreadable, OSError) as e:
             print("%s: %s" % (pid, e), flush=True)
     if not refused:
+        try:
+            import skipperlib
+        except Exception as e:   # noqa: BLE001  # cq: broad-except a skipperlib that will not load costs the takes, never the sidecar
+            print("takes: %s" % type(e).__name__, flush=True)
+            skipperlib = None
         for pid, rec in rows:
             if pid in held or rec["holder"] != leaselib.YARD:
                 continue   # ours, renewed above, or another skipper's: left alone
+            try:
+                # ships-default S1: an adopted ship is taken once a run asks, never only for being there
+                if leaselib.kind(pid, rec) == "adopted" and (skipperlib is None or not skipperlib.needs(pid)[0]):
+                    continue
+            except Exception as e:   # noqa: BLE001  # cq: broad-except a torn ship costs that ship this pass, never the sidecar
+                print("%s: its need does not read (%s)" % (pid, type(e).__name__), flush=True)
+                continue
             try:
                 got = leaselib.take(pid, scope, sid, parent, account)
             except leaselib.Refused as e:
@@ -1230,8 +1327,7 @@ def hold_pass(leaselib, scope, sid, parent, account, held):
         # typed-send D1-B: an ask moved here from a run that is no ship is taken as a ship is — the start's verdict
         # (skipperlib.took) reads the take, so a skipper started for a question alone is no failed start
         try:
-            import skipperlib
-            for ref in skipperlib.moved_take(scope, sid):
+            for ref in (skipperlib.moved_take(scope, sid) if skipperlib else ()):
                 print("taken moved ask %s by session %s" % (ref, sid[:8]), flush=True)
         except Exception as e:   # noqa: BLE001  # cq: broad-except a moved store that will not read costs its take, never the sidecar
             print("moved asks: %s" % e, flush=True)
@@ -1694,7 +1790,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="helm", description=__doc__.split("\n\n")[0])
     sp = ap.add_subparsers(dest="cmd")
     s = sp.add_parser("limit", help="read a status-wake live limit without starting work")
-    s.add_argument("key", choices=("skipper-wake", "helm/skipper-wake"))
+    s.add_argument("key", choices=("skipper-wake", "helm/skipper-wake", "adopt", "helm/adopt"))
+    s = sp.add_parser("adopt"); s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
     # `new` and `overview` are the verbs' names before rename S5, answered until S8 (bin/plan execs here)
     s = sp.add_parser("ship", aliases=["new"]); s.add_argument("topic"); s.add_argument("--id"); s.add_argument("--space")
     s.add_argument("--repo"); s.add_argument("--due", help="YYYY-MM-DD, an ISO time, or 3d / 40h from now")
@@ -1815,6 +1912,16 @@ def main(argv=None):
             a.plans = list(a.plans or []) + extra
         else:
             ap.error("unrecognized arguments: %s" % " ".join(extra))
+    if a.cmd == "limit" and a.key.endswith("adopt"):
+        import adoptlib
+        word, why = adoptlib.switch()
+        if why:
+            print("helm limit: %s" % why, file=sys.stderr)
+            return 2
+        print(word)
+        return 0
+    if a.cmd == "adopt":
+        return cmd_adopt(a)
     if a.cmd == "limit":
         try:
             print(helmlib.skipper_wake())

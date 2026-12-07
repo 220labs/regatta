@@ -612,6 +612,56 @@ def skipper_record(plan):
     return bool(pid) and plan.get("topic") == "skipper %s" % pid[:8]
 
 
+def adopted_fenced(plan):
+    """True for a ship the yard's net adopted from a confidential scope (ships-default S1, R7; bin/adoptlib.py): the
+    shared board, its page and Talk show nothing of it. An adoption whose mark does not read as False is fenced, and so
+    is one whose scope the registry flags confidential now, or any while the registry does not read (round 2's item 4:
+    a scope flagged after its ships were adopted)."""
+    ad = plan.get("adopted") if isinstance(plan, dict) else None
+    if ad is None:
+        return False
+    if not (isinstance(ad, dict) and ad.get("confidential") is False):
+        return True
+    now = _confidential_now()
+    if now is None or ad.get("scope") in now[0]:
+        return True
+    repo = plan.get("repo")
+    if not repo:
+        return True
+    try:   # a confidential scope that lists its repo now, each judged alone (round 3's item 1: a repo moved or added since)
+        common = _common()
+        key = common.repo_key(str(repo))
+        if any(common.scope_of_repo(key, reg={"scopes": {n: sc}})[0] == n for n, sc in now[1].items()):
+            return True
+    except Exception:   # noqa: BLE001  # cq: broad-except a repo that cannot be judged stays fenced
+        return True
+    # a repo guarded since its adoption, or a guarded list that does not read: its topic came from text now guarded,
+    # unless the net gave it the fixed one (round 3's item 2)
+    return plan.get("topic") != ADOPTED_GUARDED_TOPIC and (guard_unread() or guarded(repo))
+
+
+ADOPTED_GUARDED_TOPIC = "a guarded repo's build"   # adoptlib.GUARDED_TOPIC: an adopted ship of a guarded repo
+_CONF_NOW = {}
+
+
+def _confidential_now():
+    """(names, {name: scope}) of the confidential scopes as the registry reads now, kept 10 s in this process (a board
+    judges every adopted ship); None when it does not read, or no core loads."""
+    t = time.time()
+    key = (os.environ.get("CLAUDE_REPOS_JSON"), os.environ.get("REGATTA_CONFIG"))
+    if _CONF_NOW.get("key") == key and 0 <= t - _CONF_NOW.get("at", 0) < 10:
+        return _CONF_NOW["now"]
+    try:
+        common = _common()
+        reg, torn = common.read_registry()
+        conf = None if torn else common.confidential_scopes(reg=reg) if reg else {}
+        now = None if conf is None else (set(conf), conf)
+    except Exception:   # noqa: BLE001  # cq: broad-except a core that does not load fences, as a torn registry does
+        now = None
+    _CONF_NOW.update(key=key, at=t, now=now)
+    return now
+
+
 def new_plan(pid, topic, skipper=None, space=None, repo=None, due=None, cost=None, skipper_record=False):
     # salt: keys the guarded tasks' tokens in public() — kept in plan.json, never in a copy that leaves.
     # `manager` keeps its key on disk (the skipper's session); `due` and `cost` are the ship's (H1),
@@ -937,14 +987,31 @@ def branch_mode(branch, repo=None):
     if not branch:
         return None, "no branch"
     over = branch_override(branch, repo)
+    ceiling, match = None, None
     for pid in list_plans():
         plan = load_plan(pid) or {}
         if plan.get("standing_asks"):
             continue   # a relay's record never supplies or overrides the branch's execution mode
-        for tid, t in (plan.get("tasks") or {}).items():
-            if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch")) \
-                    and _same_repo(repo, t.get("repo") or plan.get("repo")):
-                return under_ship(over, task_mode(pid, tid, repo or t.get("repo")))
+        if plan.get("adopted"):
+            # a ship the yard's net adopted (ships-default S1) sends nothing, so the run's own record keeps saying its
+            # mode; a mode the owner set on it (`helm mode`, the board's switch) is a ceiling over that record's, as a
+            # ship's is over a branch entry (under_ship), never a word the landing readers skip (round 1's item 7)
+            for tid, t in (plan.get("tasks") or {}).items():
+                if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch")) \
+                        and _same_repo(repo, t.get("repo") or plan.get("repo")) \
+                        and (t.get("mode") in MODES or plan.get("mode") in MODES):
+                    tm = task_mode(pid, tid, repo or t.get("repo"))
+                    if ceiling is None or MODE_RANK.get(tm[0], 1) < MODE_RANK.get(ceiling[0], 1):
+                        ceiling = tm
+            continue
+        if match is None:
+            match = next(((pid, tid, repo or t.get("repo")) for tid, t in (plan.get("tasks") or {}).items()
+                          if isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch"))
+                          and _same_repo(repo, t.get("repo") or plan.get("repo"))), None)
+    if match is not None:
+        # the first plan naming it, judged once every adopted ship's ceiling is read: an adopted ship that sorts after
+        # it lowers it too (round 2's item 3)
+        return _lower(under_ship(over, task_mode(*match)), ceiling)
     best = None
     try:
         for f in runs_dir().glob("*.json"):
@@ -969,10 +1036,18 @@ def branch_mode(branch, repo=None):
         # a key-less entry may be another repo's (LEGACY): with no sent task here to lower, it is no mode
         # of this branch's — returned bare, it raised a mode-less branch (the second landing review)
         if over and str(over[1]).endswith(LEGACY):
-            return None, "no sent task on %s (a key-less helm mode --branch entry lowers only)" % branch
-        return over or (None, "no sent task on %s" % branch)
+            return ceiling or (None, "no sent task on %s (a key-less helm mode --branch entry lowers only)" % branch)
+        return _lower(over, ceiling) if over else (ceiling or (None, "no sent task on %s" % branch))
     # the ladder's one combiner (item 8): the entry beside the record's mode, as at fire time
-    return under_ship(over, task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"), best.get("task_mode")))
+    return _lower(under_ship(over, task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"), best.get("task_mode"))),
+                  ceiling)
+
+
+def _lower(tm, ceiling):
+    """The lower of a (mode, where) pair and an adopted ship's CEILING (branch_mode); either may be None."""
+    if not ceiling or not tm or not tm[0]:
+        return tm if (tm and tm[0]) else (ceiling or tm)
+    return ceiling if MODE_RANK.get(ceiling[0], 1) < MODE_RANK.get(tm[0], 1) else tm
 
 
 # ---------------------------------------------------------------------------- the merge

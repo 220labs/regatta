@@ -165,6 +165,9 @@ def board_page(state, title, engine=None, backlog_doc=None):
 def render(pid, deploy=None):
     """Write the local files; deploy per the live backend (deploy=None), now (True) or never (False).
     Returns the lines to print."""
+    if helmlib.adopted_fenced(helmlib.load_plan(pid)):
+        # ships-default R7: a confidential scope's adopted ship has no page, local or deployed
+        return ["local: none — a confidential scope's adopted ship renders no page (helm adopt)"]
     st = helmlib.state(pid)
     pub = dict(plan_view(st), kind="plan")
     d = cache_root() / pid
@@ -2550,8 +2553,8 @@ def doc_ship_top(branch, repo, pid_only=None, repoless_ok=True):
         tops = [str(t) for t in helmlib.repo_tops().get(repo) or [repo]]   # a nested repo's name never matches a path
         for pid in ([pid_only] if pid_only else helmlib.list_plans()):
             plan = helmlib.load_plan(pid) or {}
-            if plan.get("standing_asks"):   # a relay's record is no ship, as branch_mode and unship_standing say
-                continue
+            if plan.get("standing_asks") or helmlib.adopted_fenced(plan):   # a relay's record is no ship, as branch_mode
+                continue   # and unship_standing say; a confidential adopted ship lends no card its title (ships-default R7)
             for t in (plan.get("tasks") or {}).values():
                 if not (isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch"))):
                     continue
@@ -2870,7 +2873,12 @@ def overview_state(scope_take=None):
             ship_docs.update(str(t["doc"]) for t in (raw_plan.get("tasks") or {}).values()   # and never leaves this Mac
                              if isinstance(t, dict) and t.get("doc"))
         except (AttributeError, TypeError, ValueError):
-            pass
+            raw_plan = {}
+        if helmlib.adopted_fenced(raw_plan):
+            continue   # ships-default R7: a confidential scope's adopted ship is on no shared board, lane or card
+        ended = (raw_plan.get("adopted") or {}).get("ended") if isinstance(raw_plan.get("adopted"), dict) else None
+        if isinstance(ended, (int, float)) and not isinstance(ended, bool) and not _today(ended):
+            continue   # an adopted ship the net ended rolls off the day after, a step that left keeping its last word (round 3's item 15)
         try:
             st = helmlib.state(pid, at)
             ship_docs.update(st.get("docs") or [])

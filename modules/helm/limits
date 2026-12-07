@@ -14,3 +14,8 @@ helm/backlog-model plain off libexec/helm backlog --limit model
 # bounds: on-change|5min|off
 # Status reports only; questions, answers and settled events keep their own roads.
 helm/skipper-wake plain on-change libexec/helm limit skipper-wake
+
+# bounds: on|dry|off
+# The yard's net (ships-default S1): on, the tick adopts every build job into a ship; dry, the tick's pass logs what
+# it would, while a hand `helm adopt` still acts (a staged adoption before arming); off stops both.
+helm/adopt plain off libexec/helm limit adopt

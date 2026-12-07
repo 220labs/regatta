@@ -5778,7 +5778,7 @@ def _poll_term(signum, frame):
 
 
 def cmd_poll(a):
-    global _CHILDREN, _TICK_ROAD, _TICK_POLL, _WHARF_DONE
+    global _CHILDREN, _TICK_ROAD, _TICK_POLL, _WHARF_DONE, _ADOPT_OWED
     lock, holder = poll_lock(dry=bool(a.dry_run))
     if lock is None:
         print("ask poll: another poll is running (pid %s) — this one ends" % (holder or "unknown"), file=sys.stderr)
@@ -5805,6 +5805,7 @@ def cmd_poll(a):
     finally:
         _CHILDREN = None
         _TICK_ROAD, _TICK_POLL, _WHARF_DONE = False, False, False   # a later call in this process asks afresh
+        _ADOPT_OWED = False
         for sig, prev in saved:
             signal.signal(sig, prev)
         if not a.dry_run and hasattr(lock, "truncate"):
@@ -5857,8 +5858,8 @@ def poll_locked(a):
         print("ask poll: ASK_POLL_BUDGET=%r is no number of seconds — 1200 used" % os.environ["ASK_POLL_BUDGET"], file=sys.stderr)
         budget = 1200
     deadline = time.time() + budget
-    global _TICK_ROAD, _TICK_POLL, _WHARF_DONE   # this pass's own: the tick's road asked once, no wharf step yet
-    _TICK_ROAD, _TICK_POLL, _WHARF_DONE = False, True, False
+    global _TICK_ROAD, _TICK_POLL, _WHARF_DONE, _ADOPT_OWED   # this pass's own: the tick's road asked once, no wharf step yet
+    _TICK_ROAD, _TICK_POLL, _WHARF_DONE, _ADOPT_OWED = False, True, False, False
     first, rest = poll_jobs(a)
     run_jobs(first, deadline)
     if not (a.dry_run or a.repos):
@@ -6564,6 +6565,7 @@ def tick_road() -> "str | None":
 _TICK_ROAD = False    # tick_road()'s answer for this poll (False: not asked yet); poll_locked resets it
 _TICK_POLL = False    # inside poll_locked: tick_road() keeps its answer for the pass
 _WHARF_DONE = False   # this poll's own wharf step ended (poll_wharf): the tick then runs no second wharf pass
+_ADOPT_OWED = False   # that step's net waited for time (helm's adopt_share): the tick runs the net though not wharf's pass
 WHARF_STEP = 600      # the early wharf step's cap, as wharf_once's own: one start's 400 s and its margins, past the ships' reads
 REST_RESERVE = 120    # of the poll's budget a tick after a wharf step leaves to the jobs after it (the lookout, the board,
                       # poll_resume): the tick's passes run to its deadline, so without it they met MIN_LEFT
@@ -6595,7 +6597,7 @@ def poll_wharf(deadline: "float | None" = None) -> bool:
     included: a second `apply --all` in the tick would count TICK_STARTS afresh, and that ship waits a poll.
     True when a step was started: the scan and the tick then keep to their floors
     (scan_deadline, poll_tick's REST_RESERVE), so the step's time comes out of neither the ping nor the rest."""
-    global _WHARF_DONE
+    global _WHARF_DONE, _ADOPT_OWED
     try:
         road = tick_road()   # inside a try: a raise in the road's reads costs this step, and poll_tick asks again
     except Exception as e:  # cq: broad-except one step's fault never costs the poll before its scan
@@ -6631,6 +6633,7 @@ def poll_wharf(deadline: "float | None" = None) -> bool:
         ans = json.loads(out)
         lines = ans.get("wharf") or []
         _WHARF_DONE = not ans.get("skipped")   # a brake skip made no pass: the tick reads the brake again
+        _ADOPT_OWED = ans.get("adopt") == "owed"   # the step's net waited for time: the tick runs it (ships-default S1)
         for line in lines:
             print(str(line))
     except Exception as e:  # cq: broad-except one step's fault (a timeout, bad JSON) never costs the poll
@@ -6684,6 +6687,8 @@ def poll_tick(deadline=None, rest: float = 0):
         env = dict(os.environ, STALLS_DEADLINE=str(int(time.time() + limit)))
         if _WHARF_DONE and not asks_only:
             env["PLAN_NO_WHARF"] = "1"   # wharf's pass ran this poll already, as its own step (poll_wharf)
+            if _ADOPT_OWED:
+                env["PLAN_ADOPT_OWED"] = "1"
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
         try:
             out, err = proc.communicate(timeout=limit)
