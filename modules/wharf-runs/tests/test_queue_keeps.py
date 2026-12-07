@@ -2087,7 +2087,7 @@ rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "e
 cards = []
 word = SimpleNamespace(outcome="failed", cls="unfinished", code="cap", park=True, why=None, finish_spec=None, wait_s=0,
                        session="sess-run", tip=None, tip_on_origin=False)
-with patch.object(q, "park_card", lambda st, key, ent, host, why, at: cards.append(why)), \
+with patch.object(q, "park_card", lambda st, key, ent, host, why, at, **kw: cards.append(why)), \
         patch.object(q, "records", lambda *x, **kw: []), contextlib.redirect_stdout(io.StringIO()):
     q._branch_word_ended(CapStore(E), k, E[k], None, rec, word, REPO, "laptop", None)
 vc = E[k]
@@ -2141,9 +2141,10 @@ with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at"
                                                   "host": "buildbox", "pinned_why": "held here: worktree ahead"}):
     op = q.vendor_end_op(k, E[k], rec, REPO, "buildbox", "fleet:" + k)
 r = run(E, op)
-ok(r == (True, "parked") and E[k]["park"]["code"] == "vendor-ci-pending" and E[k]["park"]["cls"] == "unfinished"
+ok(r == (True, "parked") and E[k]["park"]["code"] == "ci" and E[k]["park"]["cls"] == "unfinished"
+   and E[k]["park"].get("wake") == "ci" and E[k].get("tip") == SHA3
    and E[k].get("host") == "buildbox" and E[k].get("pinned_why") == "held here: worktree ahead",
-   "third pending CI end parks for a person and keeps free_fields' held pin (%s, %s)" % (r, E[k]))
+   "third pending CI end parks with park-prevention S2's code and wake `ci` and keeps free_fields' held pin (%s, %s)" % (r, E[k]))
 # Cross-wait sticky built: a run stopped on limit (built=True), resumed into pending (built=False), then failed
 # (built=False) preserves built across all three transitions within the step.
 E_cw, k_cw = lrun("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
@@ -2258,6 +2259,308 @@ r = run(E, q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built",
 ok(r == (True, "queued") and E[k]["kind"] == q.FINISH
    and not any(f in E[k] for f in ("vendor_pending_retries", "vendor_pending_built", "vendor_pending_at")),
    "ledger_to_finish strips vendor_pending_* fields (%s, %s)" % (r, E[k]))
+# park-prevention S2 (docs/park-prevention-2026-12-06.md): a vendor hold's code, its sentence and its wake
+print("  park-prevention S2: a hold's code of the closed table, the sentence a park keeps, a `ci` wake a sweep proves")
+VARM = {"env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, "args": ["--harness", "codex"]}
+HOLDS = (("merge", "held", "held: origin/main does not merge cleanly; its merge run m1 did not settle it", None),
+         ("sandbox", "held", "builder held: the sandbox refused the commit", None),
+         ("scope-word", "held", "vendor verdict holds a confidential scope name", None),
+         ("ci", "held", "PENDING CI — no CI verdict within --ci-wait: no CI verdict on this tree", None),
+         ("cap", "cap", "its review loop ended cap: 3 rounds, 2 real left", None),
+         ("ask", "held", "builder held: THIS SESSION IS WAITING FOR YOU — D2 open", None),
+         ("ask", "held", "builder held: Built most of it. WAITING FOR docs/x-2026-12-06.md D2", None),
+         ("ask", "held", "builder held: the suite showed PENDING CI earlier. WAITING FOR docs/x-2026-12-06.md D2", None),
+         ("other", "held", "agy turn timed out", None),
+         ("merge", "held", "the launcher's own words", "merge"))
+for want, outcome, words, said in HOLDS:
+    E, k = lrun("h2" + want.replace("-", "") + str(len(words)), **VARM)
+    rec = {"mode": "vendor", "outcome": outcome, "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 270}
+    if said:
+        rec["hold_code"] = said
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    pk = E[k].get("park") or {}
+    ok(r == (True, "parked") and pk.get("code") == want and pk.get("why") == words
+       and pk.get("wake") == ("ci" if want == "ci" else None) and E[k].get("tip") == "a" * 40,
+       "  a vendor %s end%s parks with the code %s, its sentence and %s (%s)" % (
+           outcome, " its launcher named" if said else "", want, "the wake ci" if want == "ci" else "no wake", pk))
+# a wake spent WAKE_MAX times: its next ci hold parks with no wake, a person's
+E, k = lrun("h2wmax", **VARM)
+E[k]["woke_n"] = q.hold_mod().WAKE_MAX
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "tip": "a" * 40,
+                               "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci", "ended": 270},
+                     REPO, "laptop", "fleet:" + k)
+ok(op["code"] == "ci" and op["park"]["wake"] is None and not q.sweep_waked(op)
+   and "parked for a person" in q.vendor_said(op, "parked"),
+   "  a step its wake queued WAKE_MAX times parks its next ci hold with no wake, for a person (%s)" % op["park"])
+E, k = lrun("h2wsaid", **VARM)
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "tip": "a" * 40,
+                               "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci", "ended": 270},
+                     REPO, "laptop", "fleet:" + k)
+ok(q.sweep_waked(op) and "the sweep queues it again" in q.vendor_said(op, "parked")
+   and "--person" not in q.vendor_said(op, "parked"),
+   "  a ci park's comment says its sweep queues it again, never a person's re-dispatch (%s)" % q.vendor_said(op, "parked"))
+ok(q.hold_mod().code_of("held", "x holds a confidential scope name", "merge") == "scope-word"
+   and q.hold_mod().code_of("held", "x", "not-a-code") == "other",
+   "  a scope word outranks the launcher's class, and a code off the table reads `other`")
+ok(q.hold_mod().code_of("held", "held: origin/main does not merge cleanly into claude/x/2026-12-06-redesign-y") == "merge"
+   and q.hold_mod().code_of("held", "the check could not run: keel-redesign") == "sandbox"
+   and q.hold_mod().code_of("held", "D3 redesign in docs/x.md: RELAYED TO s") == "ask",
+   "  a branch's topic holding `redesign` reads its own cause; the launcher's `D<n> redesign` reads `ask`")
+
+SEALED = ({"repos": {}, "scopes": {"qz-sealed": {"confidential": True, "repos": []}}}, False)
+for words, why in (("held: a verdict quoting qz-sealed's notes", "a fixture scope's name"),
+                   ("held: it printed sk-ant-" + "q" * 24, "a credential shape")):
+    E, k = lrun("h2leak", **VARM)
+    rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 270}
+    with patch.object(q.common, "read_registry", return_value=SEALED):
+        op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    run(E, op)
+    seen = json.dumps(E[k]) + json.dumps(op)
+    ok(E[k]["park"]["why"] == "other" and "qz-sealed" not in seen and "sk-ant" not in seen,
+       "  a hold's sentence holding %s is its code alone, on the park, the entry and the settle (%s)" % (why, E[k]["park"]))
+with patch.object(q.common, "read_registry", return_value=(None, True)):
+    ok(q.hold_mod().park_why("plain words", "merge") == "merge",
+       "  a registry that does not read keeps no sentence: the code alone")
+
+E, k = lrun("h2job")
+sent = "refused for good: keel could not judge the step's no-pick hold (docs/x.md has no S9)"
+r = run(E, q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "job", "refused-for-good", sent, 280))
+ok(r == (True, "parked") and E[k]["park"]["reason"] == sent and E[k]["park"]["why"] == sent
+   and E[k]["park"]["code"] == "refused-for-good",
+   "  a job park keeps the refusal's sentence, where it kept only `the job cannot run as put: <code>` (%s)" % E[k]["park"])
+# a landing judge's declined words are scanned as a park's sentence (R6, R16)
+dl = dict(ljob("h2decl"), state=q.PARKED, lease_n=1, land_end_session="s-decl",
+          history=[{"i": 0, "n": 1, "host": "laptop", "at": 10, "end": 11, "outcome": "ended", "cls": None, "code": "ended", "step": 1}],
+          park={"reason": "built", "cls": "person", "code": "land", "at": 500, "by": "laptop", "wake": "landed"})
+with patch.object(q.common, "read_registry", return_value=SEALED):
+    op = q.launch_declined_op("repo--h2decl", dl, "s-decl", "/work/qz-sealed-sync has uncommitted changes", "declined")
+seen = json.dumps(op)
+ok(op and "qz-sealed" not in seen and op["fields"]["park"].get("why") == "declined",
+   "  a declined landing's words naming a fixture scope park as its code alone, the moves log's word too (%s)" % op)
+E, k = lrun("h2jobleak")
+with patch.object(q.common, "read_registry", return_value=SEALED):
+    op = q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "job", "refused-for-good",
+                     "refused for good: docs/qz-sealed/plan.md has no S9", 280)
+r = run(E, op)
+mv = q.op_moves(op, ljob("h2jobleak"), E[k], None)
+seen = json.dumps(E[k]) + json.dumps(op) + json.dumps(mv)
+ok(r == (True, "parked") and "qz-sealed" not in seen and op["why"] == "refused-for-good",
+   "  a job refusal naming a fixture scope rides as its code alone: the settle's words, the park and the moves log (%s)"
+   % op.get("why"))
+HB = [{"i": i, "n": i + 1, "host": "laptop", "at": 10 + i, "end": 11 + i, "outcome": "failed", "cls": "unknown",
+       "code": "end-unproved", "step": 1} for i in range(q.STEP_ATTEMPTS - 1)]
+E, k = lrun("h2bud", history=HB, lease_n=q.STEP_ATTEMPTS - 1)
+run(E, q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "unknown", "end-unproved", "the run left no word", 300))
+pk = E[k].get("park") or {}
+ok(E[k]["state"] == "parked" and pk.get("cls") == "budget" and str(pk.get("why", "")).startswith("the run "),
+   "  a spent budget's park keeps its last attempt's sentence beside the count (%s)" % pk)
+
+before = dict(ljob("h2mv"), state="running")
+after = dict(ljob("h2mv"), state=q.PARKED, park={"reason": "r", "why": "the whole sentence", "code": "ci", "wake": "ci"})
+mv = q.op_moves({"op": "settle", "key": "repo--h2mv", "outcome": "held", "code": "ci"}, before, after, None)
+ok(any(m.get("park_why") == "the whole sentence" for m in mv), "  the moves log's word line names the park's sentence (%s)" % mv)
+
+# the card: a `ci` park files none at its park; a merge park's card names its code and its scanned sentence
+class CardStore(ViewStore):
+    name = "fleet"
+
+
+for want, words in (("ci", "PENDING CI — no CI verdict within --ci-wait"),
+                    ("merge", "held: origin/main does not merge cleanly")):
+    E, k = lrun("h2card" + want, **VARM)
+    rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 300}
+    got = []
+    word = SimpleNamespace(outcome=None, cls=None, code=None, park=False, why=None, finish_spec=None, wait_s=0,
+                           session="sess-run", tip=None, tip_on_origin=False)
+    with patch.object(q, "card", lambda kind, qid, e, why, **kw: got.append(why)), \
+            patch.object(q, "records", lambda *x, **kw: []), contextlib.redirect_stdout(io.StringIO()):
+        q._branch_word_ended(CardStore(E), k, E[k], None, rec, word, REPO, "laptop", None)
+    ok(E[k]["state"] == "parked" and (got == [] if want == "ci" else
+                                      len(got) == 1 and "(merge)" in got[0] and "does not merge cleanly" in got[0]),
+       "  a %s hold's park %s (%s)" % (want, "files no card: its wake is a sweep's" if want == "ci"
+                                       else "files one card naming its code and sentence", got))
+got = []
+with patch.object(q, "card", lambda kind, qid, e, why, **kw: got.append(why)), \
+        patch.object(q.common, "read_registry", return_value=SEALED):
+    q.park_card(CardStore({}), "repo--h2c", ljob("h2c"), "laptop", "x says qz-sealed", 5, code="other")
+ok(got and "qz-sealed" not in got[0] and got[0].endswith(": other"),
+   "  a card whose text holds a fixture scope's name says the code alone (%s)" % got)
+
+# the wake: ci_wake reads the tip's required checks; green or red queues the same step again, pending waits
+pe = dict(ljob("h2wake", **VARM), state=q.PARKED, tip="b" * 40, vendor_end_session="v-1", vendor_next="resolve the hold",
+          park={"reason": "its vendor build ended held: PENDING CI", "why": "PENDING CI", "cls": None, "code": "ci",
+                "at": 500, "by": "laptop", "wake": "ci"})
+def git_noprot(repo, *argv):   # a main with no committed protection file: the API answers
+    return (128, "") if argv[0] == "show" else (0, "https://github.com/example/shop.git\n")
+gh = []
+def fake_state(state, words=""):
+    return lambda slug, sha, ctx, tok=None: gh.append((slug, sha, tuple(ctx))) or (state, words)
+for state, want in (("success", "green"), ("failure", "red"), ("pending", None)):
+    with patch.object(q, "no_origin", return_value=False), \
+            patch.object(q, "git_in", git_noprot), \
+            patch.object(q.common, "required_contexts", return_value=["check"]), \
+            patch.object(q.common, "check_state", fake_state(state, "the required check `check` ended failure")), \
+            patch.object(q.common, "api", lambda *a, **k: (404, None)):   # no job reads: a red stays red
+        got = q.ci_wake(pe)
+    ok((got or (None,))[0] == want and gh[-1] == ("example/shop", "b" * 40, ("check",)),
+       "  ci_wake on %s required checks: %s (%s)" % (state, want or "no wake yet", got))
+with patch.object(q, "no_origin", return_value=False), \
+        patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=[]):
+    ok(q.ci_wake(pe) is None, "  a main with no required checks proves no wake")
+ok(q.ci_wake(dict(pe, tip="")) is None, "  a park with no tip proves no wake")
+# a red no test made: GitHub never started the job (a billing stop), which check_ci holds PENDING on
+def gh_api(method, path, **kw):
+    if "/check-runs?" in path:
+        return 200, {"check_runs": [{"id": 77, "conclusion": "failure", "status": "completed"}]}
+    if path.endswith("/actions/jobs/77"):
+        return 200, {"id": 77, "status": "completed", "conclusion": "failure", "steps": [], "runner_name": None}
+    return 200, []
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check"]), \
+        patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended failure on bbbbbbbb")), \
+        patch.object(q.common, "api", gh_api):
+    ok(q.ci_wake(pe) is None, "  a required job GitHub never started is no verdict: no red wake")
+for words in ("the required check `check` ended cancelled on bbbbbbbb", "the required check `check` ended stale on bbbbbbbb"):
+    with patch.object(q, "no_origin", return_value=False), \
+            patch.object(q, "git_in", git_noprot), \
+            patch.object(q.common, "required_contexts", return_value=["check"]), \
+            patch.object(q.common, "check_state", fake_state("failure", words)):
+        ok(q.ci_wake(pe) is None, "  a CI run %s is no verdict, as check_ci reads it: no wake" % words.split()[4])
+# main's committed rule is read first, as check_ci's is: a token the protection API hides from still reads it
+PROT = json.dumps({"required_status_checks": {"contexts": ["ci/circleci: check-linux"], "checks": [{"context": "check"}]}})
+def fake_git(repo, *argv):
+    return (0, PROT) if argv[0] == "show" else (0, "https://github.com/example/shop.git\n")
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", fake_git), \
+        patch.object(q.common, "required_contexts", side_effect=AssertionError("the API, before the file")), \
+        patch.object(q.common, "check_state", fake_state("success")):
+    got = q.ci_wake(pe)
+ok(got and got[0] == "green" and gh[-1][2] == ("check", "ci/circleci: check-linux"),
+   "  ci_wake reads main's committed protection before the API (%s, %s)" % (got, gh[-1]))
+E = {"repo--h2wake": copy.deepcopy(pe)}
+r = run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+w = E["repo--h2wake"]
+ok(r == (True, "queued") and "park" not in w and "tip" not in w and "vendor_end_session" not in w
+   and w.get("woke", {}).get("wake") == "ci" and w.get("step_since") == 0,
+   "  a proved ci wake queues the same step again: no park, no held tip, its budget kept, the wake recorded (%s)" % (r,))
+ok(w.get("woke_n") == 1 and w.get("vendor_wake") == "CI green on bbbbbbbb: its review goes on",
+   "  the woken job counts its wake and keeps the resume word its fire hands the run (%s)" % {f: w.get(f) for f in ("woke_n", "vendor_wake")})
+E = {"repo--h2wake": dict(copy.deepcopy(pe), vendor_retry_why="old failure", vendor_retry_built=True)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI red on bbbbbbbb (x): queued for its fix round", 900))
+ok("vendor_retry_why" not in E["repo--h2wake"] and "vendor_retry_built" not in E["repo--h2wake"],
+   "  a wake drops a spent retry's words, which would tell the run to fix an older failure")
+# the fire hands the woken run its resume word (start_job's plist), as the retry's and the limit's are handed
+seen = []
+real_refusal, real_program = q.launch_refusal, q.program
+q.launch_refusal = lambda lc, p, plist: seen.append(plist["EnvironmentVariables"]) or "a stand-in: no launchd"
+q.program = lambda ctx, args: ["dispatch"] + list(args)
+try:
+    try:
+        q.start_job(type("C", (), {"launchctl": "launchctl"})(), type("S", (), {"name": "fleet"})(), "repo--h2wake", w, "lab.h2w")
+    except q.Refused:
+        pass
+finally:
+    q.launch_refusal, q.program = real_refusal, real_program
+ok(seen and seen[0].get("DISPATCH_VENDOR_WAKE") == "CI green on bbbbbbbb: its review goes on",
+   "  the woken job's fire hands its run DISPATCH_VENDOR_WAKE (%s)" % [x.get("DISPATCH_VENDOR_WAKE") for x in seen])
+# only a sweep's wake is a CI resume: an answer's wake of an ask park keeps today's road
+E = {"repo--h2ans": dict(ljob("h2ans"), state=q.PARKED, tip="b" * 40, vendor_wake="CI green on aaaaaaaa", woke_n=1,
+                         park={"reason": "waits for an answer", "cls": "person", "code": "ask", "at": 500, "wake": "answer"})}
+r = run(E, {"op": "unpark", "key": "repo--h2ans", "wake": "answer", "at": 900, "cond": {"id": E["repo--h2ans"]["id"]}})
+ok(r == (True, "queued") and not {"vendor_wake", "woke"} & set(E["repo--h2ans"]) and E["repo--h2ans"].get("woke_n") == 1,
+   "  an answer's wake is no CI resume: an earlier CI wake's resume word goes, its count stays, no wake record (%s)" % (r,))
+E = {"repo--h2wake": dict(copy.deepcopy(pe), vendor_wake="CI green on bbbbbbbb", woke_n=2, wake_carded=500)}
+r = run(E, {"op": "unpark", "key": "repo--h2wake", "person": True, "at": 950, "cond": {"id": pe["id"]}})
+ok(r == (True, "queued") and not {"vendor_wake", "woke_n", "wake_carded"} & set(E["repo--h2wake"]),
+   "  a person's unpark starts the step afresh: no earlier wake's resume word, count or card mark (%s)" % (r,))
+BAD = json.dumps({"required_status_checks": {"checks": [{"context": "check"}, {"context": ""}]}})
+with patch.object(q, "git_in", lambda repo, *argv: (0, BAD)), \
+        patch.object(q.common, "required_contexts", side_effect=AssertionError("a file that answered")):
+    ok(q.required_of("/nonexistent", "example/shop") == [],
+       "  a committed rule with a malformed name reads as no rule, as check_ci refuses it: never a narrower green")
+E = {"repo--h2wake": dict(copy.deepcopy(pe), park=dict(pe["park"], at=600))}
+ok(run(E, q.wake_op("repo--h2wake", pe, "ci", "late", 900)) == (False, "moved"),
+   "  a wake judged on an older park never clears a newer one")
+E = {"repo--h2wake": dict(copy.deepcopy(pe), park=dict(pe["park"], wake=None, code="merge"))}
+w2 = dict(pe, park=E["repo--h2wake"]["park"])
+ok(run(E, q.wake_op("repo--h2wake", w2, "ci", "x", 900))[0] is False,
+   "  a wake the park does not name is refused")
+
+# the sweep: a ci park waits silent, cards once past WAKE_BOUND, and a proved wake queues it again
+reset()
+s4_ledger_hosts(20000)
+subprocess.run(["git", "-C", REPO, "branch", "-f", "claude/laptop/2026-11-14-h2sw", "main"], check=True)
+e, _ = s4_start("h2sw", host="laptop", at=20000, sid="s-h2")
+vrec = T / "h2sw-vendor.json"
+vrec.write_text(json.dumps({"mode": "vendor", "outcome": "held", "turns": 2, "session": "s-h2", "ended": 20050,
+                            "repo": REPO, "branch": e["branch"],
+                            "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci",
+                            "tip": SHA3}))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-h2", "--vendor-record", str(vrec),
+                   *CTX, host="laptop", at=20060)
+pk = (entry("h2sw") or {}).get("park") or {}
+ok(rc == 0 and pk.get("code") == "ci" and pk.get("wake") == "ci"
+   and not [ev for ev in events("card") if ev.get("branch") == e["branch"]],
+   "  through `ended --vendor-record`: a ci hold parks with its wake and files no card (%s, %s)" % (pk, err[-200:]))
+
+
+def sweep_at(t, woke=None, host="laptop"):
+    with patch.object(q, "ci_wake", lambda ent: woke), \
+            patch.dict(os.environ, DISPATCH_HOST=host, DISPATCH_QUEUE_NOW=str(t)), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q._FRESH.clear(); q._DOWN.clear()
+        q.main(["sweep", *CTX])
+
+
+rc, out, err = cli("list", *CTX, host="laptop", at=20070)
+ok("why (ci): PENDING CI — no CI verdict within --ci-wait" in out,
+   "  `dispatch --queue` prints the park's code and its whole sentence (%s)" % out[-300:])
+pat = int(pk.get("at") or 20060)
+sweep_at(pat + 3600)
+ok((entry("h2sw") or {}).get("state") == "parked" and not [ev for ev in events("card") if ev.get("branch") == e["branch"]],
+   "  an unproved ci wake inside its bound: still parked, no card")
+sweep_at(pat + q.hold_mod().WAKE_BOUND + 10)
+sweep_at(pat + q.hold_mod().WAKE_BOUND + 700)
+wc = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(wc) == 1 and "unproved after 48 hours" in wc[0].get("why", ""),
+   "  unproved past its bound: one card, filed once (%s)" % (wc,))
+ok((entry("h2sw") or {}).get("wake_carded") == pat, "  the park records that it was carded (wake_carded)")
+sweep_at(pat + 2 * q.hold_mod().WAKE_BOUND + 10, host="buildbox")
+wc = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(wc) == 1 and (entry("h2sw") or {}).get("state") == "parked",
+   "  past twice the bound another host never cards a park its own host carded, nor wakes it (%s)" % (wc,))
+sweep_at(pat + q.hold_mod().WAKE_BOUND + 1400, woke=("red", "CI red on cccccccc (x): queued for its fix round"))
+w = entry("h2sw") or {}
+ok(w.get("state") in ("queued", "claimed") and "tip" not in w and (w.get("woke") or {}).get("wake") == "ci"
+   and [ev for ev in events("parked-woke") if ev.get("verdict") == "red"],
+   "  a red verdict proved by the sweep queues the step for its fix round, which a claim may take at once (%s)" % ({f: w.get(f) for f in ("state", "woke")},))
+
+# a ci park whose own host stopped sweeping (not retired): no other host cards it inside twice the bound, one
+# does past it, once, and none wakes it
+eo, _ = s4_start("h2off", host="buildbox", at=20000, sid="s-h2o")
+subprocess.run(["git", "-C", REPO, "branch", "-f", eo["branch"], "main"], check=True)
+vrec2 = T / "h2off-vendor.json"
+vrec2.write_text(json.dumps({"mode": "vendor", "outcome": "held", "turns": 2, "session": "s-h2o", "ended": 20050,
+                             "repo": REPO, "branch": eo["branch"], "hold_code": "ci",
+                             "end_reason": "PENDING CI — no CI verdict within --ci-wait", "tip": SHA3}))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", eo["branch"], "--session", "s-h2o", "--vendor-record", str(vrec2),
+                   *CTX, host="buildbox", at=20060)
+po = int(((entry("h2off") or {}).get("park") or {}).get("at") or 20060)
+def off_cards():
+    return [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == eo["branch"]]
+sweep_at(po + q.hold_mod().WAKE_BOUND + 10, woke=("green", "CI green on cccccccc: its review goes on"))
+ok(rc == 0 and not off_cards() and (entry("h2off") or {}).get("state") == "parked",
+   "  another host neither cards nor wakes a ci park inside twice the bound (%s)" % err[-200:])
+sweep_at(po + 2 * q.hold_mod().WAKE_BOUND + 10, woke=("green", "CI green on cccccccc: its review goes on"))
+sweep_at(po + 2 * q.hold_mod().WAKE_BOUND + 700, woke=("green", "CI green on cccccccc: its review goes on"))
+wo = entry("h2off") or {}
+ok(len(off_cards()) == 1 and wo.get("wake_carded") == po and wo.get("state") == "parked"
+   and not [ev for ev in events("parked-woke") if ev.get("key", "").endswith("h2off")],
+   "  past twice the bound another host cards it once, marks it, and never wakes it (%s)" % (off_cards(),))
 
 reset()
 print("%d failed" % len(fails) if fails else "  all S14, queue-no-eat S3 and S4 cases ok")

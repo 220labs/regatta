@@ -1069,8 +1069,10 @@ def park_word(park):
     cls, code = str(p.get("cls") or ""), str(p.get("code") or "")
     if code == "land":
         return "built: its landing takes it"
-    if code in ("ask", "relayed"):
-        return "waits for an answer"
+    if p.get("wake") == "answer":
+        return "waits for an answer"   # a vendor `ask` hold (park-prevention S2) has no wake: a person's, below
+    if p.get("wake") == "ci":
+        return "waits for its CI"   # park-prevention S2: its sweep queues it again once CI answers
     if cls == "job":
         return "cannot run as put"
     if cls == "budget":

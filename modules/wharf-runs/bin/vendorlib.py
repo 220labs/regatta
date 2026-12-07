@@ -20,6 +20,7 @@ import core_path
 core_path.require()
 import common
 import buildercoin
+import holdcode
 import agybuild
 import renderrelay
 import vendorbox   # the core's launcher: both builders' turns compose their box through it (one-sandbox S2)
@@ -109,12 +110,8 @@ def main_name(wt):
     return m if isinstance(m, str) and m.strip() else "main"
 
 
-def scope_named(name, text):
-    """At least what the publish gate holds: a name of 5 or more characters anywhere, a shorter one at a token's
-    start, where only a letter before it makes no start, as at the gate (so "ops" never holds "stops"; "acme" still
-    holds "acmecorp", and "v2acme" too)."""
-    n, t = name.casefold(), text.casefold()
-    return n in t if len(n) >= 5 else re.search(r"(?<![a-z])" + re.escape(n), t) is not None
+# The verdict fence's scope-name rule, one copy: a park's sentence is scanned by it too (park-prevention S2, holdcode)
+scope_named = holdcode.scope_named
 
 
 def fence(wt, cli, origin="", text=None, paths=False, text_limit=MESSAGE_CAP, snapshot=False):

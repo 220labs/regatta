@@ -4,6 +4,8 @@
 
 - `ops` no longer counts "a gated path" as a held class of an issue (the owner, 2026-12-05): a fix to a path on
   `autofinish_exclude` lands unattended as any other.
+- `hosts`' park word reads a park's wake (park-prevention S2): a `ci` park "waits for its CI", and "waits for an
+  answer" only where an answer wakes it (a vendor `ask` hold has no wake: "parked for a person").
 - `hosts sample` puts `lookout` on the host's row: whether this host's keel lookout acts (`keel lookout armed`'s
   `live`): true armed with a pass within the hour, false disarmed, null armed with no recent pass (a Mac just awake)
   or when keel does not answer. keel's host rule acts for a branch's run host only where the row says false, and

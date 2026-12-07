@@ -413,6 +413,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -3785,7 +3786,15 @@ def settle_op(k, e, cond, outcome=None, cls=None, code=None, why=None, at=None, 
           "n": _whole(e.get("lease_n")), "job_id": e.get("job_id"), "outcome": outcome, "cls": cls,
           "code": str(code or "")[:120], "at": _whole(at) or now(), "cond": dict(cond or {}, id=e.get("id"))}
     if why:
-        op["why"] = str(why)[:300]
+        # park-prevention S2 (R6, R16): the words ride to the fleet ref (the moves log's `why`), so they are scanned
+        # here, where the op is written, so a replay on another host reads the same: one holding a credential shape
+        # or a confidential scope's name is its code alone
+        fallback = str(code or outcome or "parked")[:120]
+        one = " ".join(str(why).split())
+        op["why"] = fallback if one and hold_mod().leaks(one) else str(why)[:300]
+        if outcome not in ("built", "launched", "landed", "cancelled", "ended"):
+            # the sentence a park of this settle keeps (a spent budget's, a job's refusal, an answer's wait)
+            op["park_why"] = hold_mod().park_why(op["why"], fallback)
     if fields:
         op["fields"] = dict(fields)
     for opt, val in (("until", until), ("finish", finish), ("finish_meta", finish_meta),
@@ -3826,6 +3835,10 @@ def ledger_tomb(e):
 def vendor_said(op, result):
     """The next move a vendor end's comment says, from its op's word and the result the queue gave it (S3's review): a
     ledger build's park says its park, a waiting --replace says it took the job, anything else the op's own words."""
+    if op.get("op") == "settle" and result == "parked" and op.get("outcome") != "ended" and sweep_waked(op):
+        # park-prevention S2 (R8): its sweep reads the tip's CI and queues it again; a card only past the bound
+        return ("parked on its wake `%s` (%s): the sweep queues it again once that is proved, a card asks a person "
+                "after %d hours" % (op["park"]["wake"], op.get("code"), hold_mod().WAKE_BOUND // 3600))
     if (op.get("op") == "settle" and result == "parked" and op.get("outcome") != "ended"
             and _as_dict(op.get("park")).get("wake") != "answer"):
         return "parked for a person (%s): `dispatch <branch> --person` queues it again" % (op.get("code") or "its end")
@@ -3870,6 +3883,84 @@ def park_spent(e, h):
         if why:
             return "superseded", why
     return None
+
+
+def ci_wake(e):
+    """park-prevention S2 (R8): the `ci` wake of parked job E, a vendor build held on a CI with no verdict, proved by
+    the required checks of its repo's main on the tip its end recorded: ("green", words) or ("red", words) once they
+    answered, None while any is pending or nothing reads (no tip, no origin on GitHub, no protection, no answer), so an
+    unproved wake waits, then cards at holdcode's WAKE_BOUND. Green goes on to its review and red to its fix round:
+    either way the same step is queued again, whose run's check reads the verdict CI now holds."""
+    tip = str(e.get("tip") or "")
+    if not SHA_RE.fullmatch(tip):
+        return None
+    repo = repo_path(e.get("repo") or "/nonexistent")
+    if not (repo / ".git").exists() or no_origin(str(repo)):
+        return None
+    rc, url = git_in(str(repo), "config", "--get", "remote.origin.url")
+    slug = common.repo_slug(url.strip()) if rc == 0 else None
+    if not slug:
+        return None
+    try:
+        ctx = required_of(str(repo), slug)
+        if not ctx:
+            return None
+        state, words = common.check_state(slug, tip, ctx)
+    except Exception:   # noqa: BLE001  # cq: broad-except a CI read that fails proves no wake
+        return None
+    if state == "success":
+        return "green", "CI green on %s: its review goes on" % tip[:8]
+    if state == "failure" and re.search(r"ended (?:cancelled|stale) on", words or ""):
+        return None   # check_ci reads a run cancelled whole as no verdict: the run's own check would hold PENDING again
+    if state == "failure" and red_never_ran(slug, tip, words):
+        return None   # a job GitHub never started (a billing stop): check_ci holds PENDING on it too
+    if state == "failure":
+        return "red", "CI red on %s (%s): queued for its fix round" % (tip[:8], words)
+    return None
+
+
+def red_never_ran(slug, tip, words):
+    """Why the failing required check WORDS names on TIP is a job GitHub never started (the core's job_not_started on
+    its Actions job, a check run's id being its job's, as check_ci reads it), or "" when it ran or nothing reads."""
+    m = re.search(r"`([^`]+)` ended", words or "")
+    if not m or not hasattr(common, "job_not_started"):
+        return ""
+    q = urllib.parse.quote(m.group(1), safe="")
+    st, body = common.api("GET", "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=20" % (slug, tip, q))
+    runs = (body.get("check_runs") if st == 200 and isinstance(body, dict) else None) or []
+    run = next((r for r in runs if isinstance(r, dict) and r.get("conclusion") != "skipped"), None)
+    if not run or not run.get("id"):
+        return ""
+    st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, run["id"]))
+    if st != 200 or not isinstance(job, dict):
+        return ""
+    st, notes = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, run["id"]))
+    return common.job_not_started(job, notes if st == 200 and isinstance(notes, list) else ())
+
+
+def required_of(repo, slug):
+    """The required checks of REPO's main, as check_ci reads them (its `required`): main's committed
+    `.github/main-protection.json` first, then the protection API (which a builder's token may not read), [] when
+    neither answers."""
+    main = _main_of_clone(repo)
+    rc, text = git_in(repo, "show", "origin/%s:.github/main-protection.json" % main)
+    if rc == 0 and text.strip():
+        try:
+            rule = json.loads(text)["required_status_checks"]
+            names = [r["context"] for r in rule.get("checks") or []] + list(rule.get("contexts") or [])
+            # a name that is no non-empty string makes the rule unread, as check_ci's `required` refuses it: a
+            # malformed entry never narrows the set a green is proved on
+            return list(dict.fromkeys(names)) if all(isinstance(n, str) and n for n in names) else []
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []
+    return common.required_contexts(slug, main)
+
+
+def wake_op(k, e, wake, why, t):
+    """The sweep's unpark of parked ledger job E on its own proved WAKE (apply_op's `unpark`: a person, or the park's
+    own wake), fenced to the park it judged: the same job, still parked, parked at the same time."""
+    return {"op": "unpark", "key": k, "wake": wake, "job_id": e.get("job_id"), "at": t, "why": str(why)[:300],
+            "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park")}}
 
 
 _RETIRED = {}
@@ -3985,7 +4076,8 @@ def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=Non
         ff.update({fk: fv for fk, fv in fields.items() if fk != "state"})
     park = None
     if getattr(a, "park", False) and (cls, code) != ("unfinished", "cut"):
-        park = {"reason": (why or code or "its run parked")[:200], "cls": cls or "unfinished"}
+        park = {"reason": hold_mod().park_why(why or code or "its run parked", code or "its run parked"),
+                "cls": cls or "unfinished"}
         if code == "cap-review" and receipt.get("road") == "fix-round":
             # as vendor_end_settle says it: park's fix round is not this entry's recorded next, so a person's
             park["reason"] += ("; a fix round was counted on the round ref but not recorded as this entry's next"
@@ -4123,12 +4215,13 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
             or str(rec.get("end_reason") or "").startswith("launcher stopped by signal")):
         return None
     retry = rec["outcome"] == "failed" and rec.get("turns", 0) > 0 and (ledger(e) or not e.get("vendor_retries"))
-    full_why = str(rec.get("end_reason") or "unknown vendor end")
-    why = " ".join(full_why.split())[:200]   # one line, end_op's cap: the record and the PR comment keep the whole text
+    code, why = vendor_hold_words(rec)   # S2: the table's code and the scanned sentence (one line, end_op's cap)
     recovery, note = vendor_recovery(e, rec)
     snapshot, completion = recovery.get("vendor_snapshot"), recovery.get("vendor_snapshot_completion")
     if note:
-        why = why[:max(0, 198 - len(note))] + "; " + note
+        # S2 (R16): the note names the snapshot's ref, a branch's topic included: the joined sentence is scanned again,
+        # as it rides on end_why and a retry's words to the fleet ref
+        why = hold_mod().park_why(why[:max(0, 198 - len(note))] + "; " + note, code or "vendor %s" % outcome)
     next_move = vendor_default_next(rec, e)
     if retry:
         next_move = "re-queued on the same vendor arm under the job budget" if ledger(e) else "re-queued once on the same vendor arm"
@@ -4189,19 +4282,20 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
                       vendor_retry_at=now())
     if not ledger(e):
         return {"op": "set", "key": k, "fields": fields, "cond": cond}
-    return vendor_end_settle(k, e, rec, repo, h, qid, cond, fields, why, retry)
+    return vendor_end_settle(k, e, rec, repo, h, qid, cond, fields, why, retry, code)
 
 
 def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
-                      cond: dict, fields: dict, why: str, retry: bool) -> dict:
-    """Settle a ledger build from its vendor end and any cap park receipt."""
+                      cond: dict, fields: dict, why: str, retry: bool, code: "str | None" = None) -> dict:
+    """Settle a ledger build from its vendor end and any cap park receipt; CODE is its hold's code of holdcode's
+    table (park-prevention S2), the park's code and wake."""
     outcome = rec["outcome"]
     end_at = int(_num(rec.get("ended"))) or None   # the run's own end, never the settling sweep's time (S3's review)
     # S3: a ledger build's vendor end settles; S8: the ledger owns retries and their budget, no second retry cap
     # beside it (vendor_retry_settle); a clean end is the run's end (its next, or parked built); a cap's park supplies
     # its next move; other held, capped or spent failures carry their class and park for a person
     if retry:
-        return vendor_retry_settle(k, e, cond, rec, why, end_at, fields)
+        return vendor_retry_settle(k, e, cond, rec, why, end_at, fields, code)
     cap_park = _as_dict(rec.get("cap_park")) if outcome == "cap" else {}
     if outcome == "clean" or (cap_park.get("road") == "fix-round" and isinstance(e.get("next"), dict)):
         # the run's end, as a plain build's: no tip on the settle, so its built park takes its landing's put at any tip
@@ -4220,12 +4314,14 @@ def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
         # `claude`: only a Claude run acts on the Cap park answer (a vendor fire's pre-flight refuses while the item
         # stands, the answered one included), so the parked entry turns to the Claude road (the landing review)
         op = settle_op(k, e, cond, "cap", None, "vendor cap ask", why, end_at, fields)
-        op["park"] = {"reason": "waits for an answer", "wake": "answer", "claude": True}
+        op["park"] = {"reason": "waits for an answer", "why": op.get("park_why") or "vendor cap ask", "wake": "answer",
+                      "claude": True}
         return op
+    # park-prevention S2: the park names its code of holdcode's table and, where a sweep proves one, its wake (the `ci`
+    # row); the rest are the owner's. queue-no-eat S8's class is the settle's `cls` (the table's first column): held,
+    # review-cap and lifetime-cap ends unfinished, an untyped exception unknown
     cls = rec.get("failure_class") or ("unfinished" if outcome in ("held", "cap") else "unknown")
-    code = rec.get("failure_code") or {"held": "vendor-held", "cap": "vendor-review-cap"}.get(outcome, "vendor-failed")
-    op = settle_op(k, e, cond, outcome, cls, code, why, end_at, fields)
-    op["park"] = {"reason": "its vendor build ended %s: %s" % (outcome, why), "cls": cls}
+    op = vendor_park(settle_op(k, e, cond, outcome, cls, code or "vendor %s" % outcome, why, end_at, fields), e, code, cls)
     if cap_park.get("road") == "fix-round":
         # park counted its fix round on the round ref, but the queue holds no next for it (a put the queue did not
         # record as this run's next): a person's, said so, since the branch's next cap asks rather than dispatching
@@ -4233,21 +4329,56 @@ def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
     return op
 
 
-def vendor_retry_settle(k, e, cond, rec, why, at, fields):
-    """The failed attempt's identity stays in history, not on the next run's entry."""
+def vendor_park(op, e, code, cls=None, reason=None):
+    """OP, a vendor hold's settle of job E, with its park (park-prevention S2): its scanned sentence and the wake of
+    CODE's row, none once the step's wakes have queued it holdcode's WAKE_MAX times (a person's, carded: no loop).
+    CLS is queue-no-eat S8's class of the end; REASON, where given, the park's reason in place of the outcome's."""
+    outcome = op.get("outcome")
+    pw = op.get("park_why") or op.get("why") or code or "vendor %s" % outcome
+    wake = hold_mod().wake_of(code)
+    if wake and int(_num(e.get("woke_n"))) >= hold_mod().WAKE_MAX:
+        wake = None
+    op["park"] = {"reason": reason or "its vendor build ended %s: %s" % (outcome, pw), "why": pw, "wake": wake}
+    if cls:
+        op["park"]["cls"] = cls
+    return op
+
+
+def vendor_hold_words(rec):
+    """park-prevention S2 (R5, R6, R16): (code, why) of vendor end REC: the hold's code of the closed table for a held,
+    capped or failed end (its launcher's `hold_code`, else its end's words read as run-vendor reads them; None for any
+    other end), and the end's sentence on one line, end_op's cap, scanned as the vendor fence scans a verdict, so one
+    holding a credential shape or a confidential scope's name is its code alone. The run record and the PR comment keep
+    the whole text, inside the run's own host."""
+    outcome, full_why = rec.get("outcome"), str(rec.get("end_reason") or "unknown vendor end")
+    code = hold_mod().code_of(outcome, full_why, rec.get("hold_code")) if outcome in ("held", "cap", "failed") else None
+    return code, hold_mod().park_why(full_why, code or "vendor %s" % outcome)
+
+
+def hold_mod():
+    """wharf-runs' holdcode.py, the hold's code table run-vendor writes by (park-prevention S2), through the core's one
+    loader (sys.modules keeps it)."""
+    return common.load_source("holdcode", str(HERE / "holdcode.py")) if "holdcode" not in sys.modules \
+        else sys.modules["holdcode"]
+
+
+def vendor_retry_settle(k, e, cond, rec, why, at, fields, code=None):
+    """The failed attempt's identity stays in history, not on the next run's entry. CODE is its end's code of
+    holdcode's table (park-prevention S2), the settle's and a park's code; S8's failure_code names the park's road."""
     rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
     cls = rec.get("failure_class") if rec.get("failure_class") in SETTLE_CLASSES else "unknown"
-    code = rec.get("failure_code") or "vendor-failed"
+    said = rec.get("failure_code") or "vendor-failed"
+    code = code or said
     if cls in ("job", "unfinished"):
         # a park is no retry: it keeps the job's own arguments and count, and says its park (S8's landing review)
         rf = {f: v for f, v in rf.items()
               if f not in ("args", "model_why", "vendor_retries", "vendor_started", "vendor_retry_at", "state")}
-        rf["vendor_next"] = "parked for a person (%s): `dispatch <branch> --person` queues it again" % code
+        rf["vendor_next"] = "parked for a person (%s): `dispatch <branch> --person` queues it again" % said
     op = settle_op(k, e, cond, "failed", cls, code, why, at, rf)
     # Retry the same arm under the ledger budget/backoff. Its sole builder must remain eligible.
     op["no_host_skip"] = True
     if cls in ("job", "unfinished"):
-        op["park"] = {"reason": why, "cls": cls}
+        vendor_park(op, e, code, cls, reason=why)   # S2: the scanned sentence and its code's wake ride on
     return op
 
 
@@ -4309,10 +4440,11 @@ def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
             return {"op": "set", "key": k, "fields": pf, "cond": cond}
         pf.update({f: v for f, v in free_fields(e, repo, h, end_at or t, qid).items()
                    if f not in ("running_on", "freed_at")})
-        op = settle_op(k, e, cond, "pending", "unfinished", "vendor-ci-pending", why, end_at, pf)
-        op["park"] = {"reason": ("its vendor build ended pending after %d CI waits: %s" % (n, why))[:200],
-                      "cls": "unfinished"}
-        return op
+        # park-prevention S2 (R5, R8): the park after the waits is the table's `ci`, whose wake a sweep proves on the
+        # tip's required checks (green or red queues the step again, a resume), carding a person past WAKE_BOUND
+        op = settle_op(k, e, cond, "pending", "unfinished", "ci", why, end_at, pf)
+        return vendor_park(op, e, "ci", cls="unfinished",
+                           reason=hold_mod().park_why("its vendor build ended pending after %d CI waits: %s" % (n, why), "ci"))
     snapshot = recovery.get("vendor_snapshot")
     if (isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed:
         waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
@@ -4444,10 +4576,14 @@ def ledger_free(cur):
     cur["session"] = ""
 
 
-def ledger_park(cur, t, reason, cls, code, by, wake=None):
+def ledger_park(cur, t, reason, cls, code, by, wake=None, why=None):
+    """CUR parked: REASON, the queue's own words for the park; WHY (park-prevention S2, R6), the sentence that says
+    why, scanned by its writer (settle_op's park_why), at most 200 characters, kept where one was given."""
     ledger_free(cur)
     cur.update(state=PARKED, park={"reason": str(reason)[:200], "cls": cls, "code": str(code or "")[:120], "at": t,
                                    "by": by or "-", "wake": wake})
+    if why:
+        cur["park"]["why"] = str(why)[:200]
 
 
 def ledger_restart(cur, person):
@@ -4754,6 +4890,7 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion",
+              "vendor_wake", "woke", "woke_n", "wake_carded",
               "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
@@ -4859,8 +4996,9 @@ def settle_built(cur, op, out, host, proof, t):
         ledger_park(cur, t, reason, "person", "land", host, wake="landed")
         code = op.get("code")
         if code in LAND_PARKS or code == "ask":
+            # its why is the settle's words, which settle_op scanned when the op was written (S2, R6)
             ledger_park(cur, t, op.get("why") or reason, "person", code, host,
-                        wake="answer" if code == "ask" else "landed")
+                        wake="answer" if code == "ask" else "landed", why=op.get("why") and " ".join(str(op["why"]).split())[:200])
         cur["land_end_session"] = (history_of(cur)[-1] if history_of(cur) else {}).get("session") or ""
         settle_fields(cur, op, claim=False)   # a vendor end's words ride on, as on the ended road (fix round, item 9)
     else:
@@ -4891,12 +5029,15 @@ def launch_declined_op(k, e, session, reason, code, at=None):
         return None
     c = copy.deepcopy(e)
     asked = code == "ask"
-    ledger_park(c, _whole(at) or _whole(park.get("at")) or now(), reason, "person", code,
+    # park-prevention S2 (R6, R16): the landing judge's words (a worktree's path, a gate's why) scanned as a park's
+    # sentence, here where the op is written: the park, its why and the moves log's word carry the scanned one
+    said = hold_mod().park_why(reason, code or "declined")
+    ledger_park(c, _whole(at) or _whole(park.get("at")) or now(), said, "person", code,
                 (e.get("running_on") or e.get("claimed_by")) if pending else park.get("by"),
-                wake="answer" if asked else "landed")
+                wake="answer" if asked else "landed", why=said)
     return {"op": "set", "key": k, "cond": {"id": e.get("id"), "job_id": e.get("job_id"),
             "state": PARKED, "lease_n": e.get("lease_n"), "land_end_session": session, **({} if pending else {"park": park})},
-            "fields": {"park": c["park"], "land_end_session": None}, "why": reason}
+            "fields": {"park": c["park"], "land_end_session": None}, "why": said}
 
 
 def park_budget(cur, op, t, unf, code, host):
@@ -4912,7 +5053,7 @@ def park_budget(cur, op, t, unf, code, host):
                 else:
                     cur[pf] = f[pf]
     ledger_park(cur, t, "its budget is spent (%d attempts, %d cut unfinished)" % (len(step_failed(cur)), unf),
-                "budget", code, host)
+                "budget", code, host, why=op.get("park_why"))   # S2: the last attempt's sentence beside the count
     settle_fields(cur, op, claim=False)
     if f.get("vendor_end_session") and "vendor_next" in f:
         cur["vendor_next"] = vendor_said(op, PARKED)
@@ -4994,14 +5135,16 @@ def ledger_settle(entries, k, cur, op):
             cur["state"] = RELAYED
             cur["session"] = ""
             return True, RELAYED
-        ledger_park(cur, t, op.get("why") or "waits for an answer", "person", code or "ask", a["host"], wake="answer")
+        ledger_park(cur, t, op.get("why") or "waits for an answer", "person", code or "ask", a["host"], wake="answer",
+                    why=op.get("park_why"))
         settle_fields(cur, op, claim=False)
         return True, PARKED
     if isinstance(op.get("park"), dict):
         # a park the road names (a vendor end held, capped, or failed with its retry spent; S4 cut, waiting, cap-review):
         # a person's by default, or the class named (unfinished), the end's words riding on
         ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
-                    op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"))
+                    op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"),
+                    why=op["park"].get("why") or op.get("park_why"))
         settle_fields(cur, op, claim=False)
         if op["park"].get("claude"):
             claude_turn(cur)   # a vendor cap's question: its answer is a Claude run's (vendor_end_settle)
@@ -5015,8 +5158,11 @@ def ledger_settle(entries, k, cur, op):
             cur["not_before"] = min(_whole(op.get("until")), t + STEP_WAIT_MAX)
         return True, "queued"
     if cls == "job":
-        # the job cannot run as put: a person's (D3-B's remedy run before it is S11's)
-        ledger_park(cur, t, "the job cannot run as put: %s" % (code or "no code"), "job", code, a["host"])
+        # the job cannot run as put: a person's (D3-B's remedy run before it is S11's). park-prevention S2: the park
+        # keeps the refusal's sentence, scanned, where it kept only its code
+        said = op.get("park_why")
+        ledger_park(cur, t, said or "the job cannot run as put: %s" % (code or "no code"), "job", code, a["host"],
+                    why=said)
         return True, PARKED
     unf = len([x for x in step_counted(cur) if x.get("cls") == "unfinished"])
     if len(step_counted(cur)) >= STEP_ATTEMPTS or unf > STEP_UNFINISHED or len(step_failed(cur)) >= STEP_HARD:
@@ -5161,15 +5307,38 @@ def ledger_op(entries, k, cur, op):
         cur.pop("park", None)
         return True, DONE
     if kind == "unpark":
-        if st != PARKED:
-            return False, "not parked"
-        if not op.get("person") and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
-            return False, "refused: a person, or its own wake"
-        ledger_restart(cur, bool(op.get("person")))
-        ledger_free(cur)
-        cur["state"] = "queued"
-        return True, "queued"
+        return ledger_unpark(cur, op, st, t)
     return False, "unknown op %s" % kind
+
+
+def ledger_unpark(cur, op, st, t):
+    """(changed, result) for an unpark word OP on ledger entry CUR in state ST at T: a person's, or the park's own wake
+    proved true (ledger_op)."""
+    if st != PARKED:
+        return False, "not parked"
+    if not op.get("person") and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
+        return False, "refused: a person, or its own wake"
+    if not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
+        # park-prevention S2: a proved wake queues the same step again, never with the held attempt's tip (a
+        # later built park would read that tip as the job's and refuse its landing's put at the new one), its
+        # end's words or a spent retry's. `vendor_wake` makes the next run a resume (run-vendor: the build is on
+        # the branch, the loop goes on from its check), and `woke_n` counts the wakes vendor_end_op bounds
+        for f in ("tip", "vendor_end_session", "vendor_next", "vendor_retry_why", "vendor_retry_built"):
+            cur.pop(f, None)
+        cur["woke"] = {"wake": op.get("wake"), "at": t, "why": str(op.get("why") or "")[:200]}
+        cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
+        cur["vendor_wake"] = str(op.get("why") or op.get("wake") or "")[:200]
+        step_fresh(cur)   # its claims so far were the held runs', never refusals: no queue-stuck count carried
+    else:
+        # a person's word starts the step afresh: no earlier wake's resume word or count (the S2 build review);
+        # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
+        for f in ("vendor_wake",) + (("woke_n",) if op.get("person") else ()):
+            cur.pop(f, None)
+    cur.pop("wake_carded", None)
+    ledger_restart(cur, bool(op.get("person")))
+    ledger_free(cur)
+    cur["state"] = "queued"
+    return True, "queued"
 
 
 # ---- the resume put (ask-resume-road S2: "The resume put") -----------------------------------------------------------
@@ -5520,7 +5689,8 @@ def apply_op(entries, op):
         got = ledger_put(entries, k, cur, new, op)
         unparked = got is UNPARKED
         was = cur.get("state")   # before an unpark reads it as queued: a relayed build's run ended (round 1's review)
-        was_pending_park = unparked and park_of(cur).get("code") == "vendor-ci-pending"
+        # the park after vendor-pending-retry's waits: `ci` since park-prevention S2, `vendor-ci-pending` before it
+        was_pending_park = unparked and park_of(cur).get("code") in ("ci", "vendor-ci-pending")
         if unparked:
             # read as the queued entry it now is; the clearing put is the person's or the wake's word, which no other
             # session's waiter holds back (its guard is for a queued step's put, never a park's answer)
@@ -6024,6 +6194,7 @@ def op_moves(op, before, after, action):
                     outcome=op.get("outcome"), cls=settled_class(op) if kind in ("settle", "finish-result") else None,
                     code=str(op.get("code") or "")[:120] or None, lease=op.get("n"),
                     park=(after.get("park") or {}).get("reason") if after.get("state") == PARKED else None,
+                    park_why=(after.get("park") or {}).get("why") if after.get("state") == PARKED else None,
                     # S3 (S2's build review): a person's cancel that drops a waiting --replace names it, for S6's N3
                     dropped_replace=_as_dict((before or {}).get("replace")).get("id")
                     if kind == "cancel" and not _as_dict(after.get("replace")) and (before or {}).get("replace")
@@ -9829,6 +10000,8 @@ def start_job(ctx, store, key, e, label):
         env["DISPATCH_VENDOR_LIMIT_BUILT"] = "1"   # a run stopped on a usage limit had committed: the next resumes it
     if e.get("vendor_pending_built"):
         env["DISPATCH_VENDOR_PENDING_BUILT"] = "1"   # a run waiting on CI had committed: the next resumes it
+    if e.get("vendor_wake"):
+        env["DISPATCH_VENDOR_WAKE"] = str(e["vendor_wake"])   # park-prevention S2: a proved wake's run resumes its build
     # one claim per chain (claim-after-failed-start's landing review, S1): a job a failed job's exit claim starts
     # carries the mark, and its own failed exit claims nothing, so a host-wide failure (origin down, a broken
     # worktree add) ends each chain at the slots free when its one exit claim ran, never a cascade through the
@@ -12424,14 +12597,24 @@ def retired_why(h, why):
     return why if why.startswith("host %s retired" % h) else "host %s retired: %s" % (h, why)
 
 
-def park_card(s, k, e, h, why, at, force_land=False):
+def park_card(s, k, e, h, why, at, force_land=False, code=None):
     """The one logbook card for ledger job E of store S parked on host H (R18; S3): marked by its job and the park's
     time, so a later park of the same job after a wake is said again. A built park (`land`) is no person's matter
-    while fresh (its landing's put takes it); once past LAND_PARK_BOUND without a landing, _sweep forces it."""
+    while fresh (its landing's put takes it); once past LAND_PARK_BOUND without a landing, _sweep forces it.
+    park-prevention S2 (R6, R16): the card says the park's code and its sentence, scanned as a park's is, so a card
+    never carries what the park may not."""
     if not force_land and _as_dict(e.get("park")).get("code") == "land":
         return
-    card("queue-parked", "%s:%s" % (s.name, k), e, "parked on %s: %s" % (h, str(why)[:300]),
-         mark="%s %s" % (e.get("job_id") or e.get("id"), at), say=False)
+    code = code or _as_dict(e.get("park")).get("code") or ""
+    text = hold_mod().park_why(why, code or "parked", limit=300)
+    card("queue-parked", "%s:%s" % (s.name, k), e, "parked on %s (%s): %s" % (h, code, text) if code and text != code
+         else "parked on %s: %s" % (h, text), mark="%s %s" % (e.get("job_id") or e.get("id"), at), say=False)
+
+
+def sweep_waked(op):
+    """True when OP's park names a wake a sweep proves (park-prevention S2, R8): no card at its park, only one once
+    that wake stays unproved past holdcode's WAKE_BOUND (_sweep)."""
+    return _as_dict(op.get("park")).get("wake") in hold_mod().SWEEP_WAKES
 
 
 def card(kind, qid, e, why, mark=None, say=True, after=None):
@@ -13338,7 +13521,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             event("sweep-unreachable", store=s.name, why=str(x))
             continue
         reconcile_reservations(ctx, s, entries)
-        ops = []
+        ops, woken, wake_cards = [], {}, {}   # S2: a wake's event and an unproved wake's card, each after its write
         t = now()
         owed = s.ob_ops() if isinstance(s, Fleet) else []
         for k, e in entries.items():
@@ -13394,6 +13577,26 @@ def _sweep(a, ctx, vendor_rescued=()):
                 if pk.get("code") in LAND_PARKS + ("ask",) and pat and t - pat >= LAND_PARK_BOUND \
                         and (pby in ("", "-", h.lower()) or pby in retired_hosts()):
                     park_card(s, k, e, pby if pby not in ("", "-") else h, pk.get("reason") or "built; its landing has not queued within %ds" % LAND_PARK_BOUND, pat, force_land=True)
+                own = pby in ("", "-", h.lower()) or pby in retired_hosts()
+                carded = pat and _num(e.get("wake_carded")) == pat
+                if pk.get("wake") in hold_mod().SWEEP_WAKES and (own or (pat and not carded
+                                                                         and t - pat >= 2 * hold_mod().WAKE_BOUND)):
+                    # park-prevention S2 (R8): a wake a sweep proves, judged by the host the park names: proved, the
+                    # same step is queued again; unproved past WAKE_BOUND, one card asks a person, and the park says it
+                    # was carded (`wake_carded`, its park's time). A park its own host has not carded by twice the bound
+                    # (offline, not retired) is carded by any host, once, never woken there
+                    woke = ci_wake(e) if pk["wake"] == "ci" and own else None
+                    if woke:
+                        ops.append(wake_op(k, e, pk["wake"], woke[1], t))
+                        woken[id(ops[-1])] = (qid, pk["wake"], woke)
+                        continue
+                    if pat and t - pat >= hold_mod().WAKE_BOUND and not carded:
+                        # the card goes with the mark's write: filed only where that write lands, so two hosts past
+                        # the bound together file one (the set is fenced on no mark yet)
+                        ops.append({"op": "set", "key": k, "fields": {"wake_carded": pat},
+                                    "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "wake_carded": None}})
+                        wake_cards[id(ops[-1])] = (k, e, pby if pby not in ("", "-") else h, "its wake `%s` is unproved after %d hours: %s" % (
+                            pk["wake"], hold_mod().WAKE_BOUND // 3600, pk.get("why") or pk.get("reason") or ""), pat, pk.get("code"))
             if st == RELAYED:
                 # ask-resume-road S1: kept for its skipper's answer, RELAYED_TTL at most, and never past its branch
                 # (S2 adds the card for one holding answers). Not gone: its held pin is judged again below
@@ -13708,9 +13911,15 @@ def _sweep(a, ctx, vendor_rescued=()):
                         except (Unreachable, Torn):
                             post = {}
                     pe = post.get(o["key"]) or entries.get(o["key"]) or {}
-                    if not o.get("nocard"):
+                    if not o.get("nocard") and not sweep_waked(o):   # park-prevention S2: a wake cards past its bound
                         park_card(s, o["key"], pe, h, _as_dict(pe.get("park")).get("reason") or o.get("why")
-                                  or "its budget is spent", o.get("at") or t)
+                                  or "its budget is spent", o.get("at") or t, code=o.get("code"))
+                if id(o) in wake_cards and r == "set" and not s.offline:   # S2: once its mark's write landed
+                    ck, ce, chost, ctext, cat, ccode = wake_cards[id(o)]
+                    park_card(s, ck, ce, chost, ctext, cat, code=ccode)
+                if id(o) in woken and r == "queued":   # S2: said once the wake's write landed (another's may have won)
+                    wq, ww, wv = woken[id(o)]
+                    event("parked-woke", key=wq, host=h, wake=ww, verdict=wv[0], why=wv[1])
                 if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
                     event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
                 if o.get("redraw") and r == "set":   # the re-draw, said once its write landed (another host's may have won)
@@ -14490,6 +14699,15 @@ def store_note_of(s, e, notes):
     return n
 
 
+def park_bits(pk):
+    """The listing's words for park PK: its reason (80 characters) and wake, then (park-prevention S2, R6) its code and
+    whole sentence, which the reason's cut may lose."""
+    out = ["parked: %s%s" % (str(pk.get("reason"))[:80], " (wakes on %s)" % pk["wake"] if pk.get("wake") else "")]
+    if pk.get("why"):
+        out.append("why (%s): %s" % (pk.get("code") or "?", str(pk["why"])[:200]))
+    return out
+
+
 def store_notes(rs):
     """{store name: why} for each node-local store among RS's ([(store, key, entry)]): its entries are this host's
     alone, and the owner sees which scope lacks a shared queue and why (scope-queue: never silently). A scope that has
@@ -14584,8 +14802,7 @@ def cmd_list(a, ctx):
             bits.append("job %s step %s lease %s, %d of its budget spent" % (e["job_id"][:8], e.get("step") or 1,
                                                                             e.get("lease_n") or 0, len(step_counted(e))))
             if e.get("state") == PARKED:
-                pk = park_of(e)
-                bits.append("parked: %s%s" % (str(pk.get("reason"))[:80], " (wakes on %s)" % pk["wake"] if pk.get("wake") else ""))
+                bits += park_bits(park_of(e))
             elif e.get("state") == LANDING:
                 bits.append("landing: pull request %s at %s" % (e.get("pr") or "?", str(e.get("head") or "?")[:7]))
             elif e.get("state") == DONE:
@@ -16280,7 +16497,7 @@ def cmd_fire(a, ctx):
             if r == "removed":
                 unreserve(a.qid, label=a.label)
                 if op["op"] == "settle" and parked and e.get("kind") != FINISH:
-                    park_card(s, k, e, h, why, now())   # S3: parked, not off the queue
+                    park_card(s, k, e, h, why, now(), code=op.get("code"))   # S3: parked, not off the queue
                 elif op["op"] != "settle" or parked:
                     card("queue-host-failed", a.qid, e, why)
                 said = "parked" if op["op"] == "settle" and parked and e.get("kind") != FINISH else r   # a park, said so
@@ -16295,7 +16512,7 @@ def cmd_fire(a, ctx):
                 op, why_text = _refused_settle_op(a, k, e, h, cond)
                 r = s.do([op], "refused %s on %s" % (k, h))[0]
                 if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
-                    park_card(s, k, e, h, why_text, op["at"])
+                    park_card(s, k, e, h, why_text, op["at"], code=op.get("code"))
             else:
                 r = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
                            "start_hold": bool(getattr(a, "start_held", False)),
@@ -16340,8 +16557,8 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
         return vendor_next, False
     result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
     if op["op"] == "settle" and result == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
-            and not s.offline:
-        park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"])
+            and not s.offline and not sweep_waked(op):
+        park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"], code=op.get("code"))
     if settled(result) and not s.offline:
         if op.get("outcome") == "built" and isinstance(op.get("finish"), dict) and not isinstance(e.get("next"), dict) and result == "queued":
             vendor_next = "landing queued with its build's settle"
@@ -16444,8 +16661,9 @@ def cmd_branch_word(a, ctx):
                 op = relayed_end(k, e, {"session": a.session}, getattr(a, "closing", None), repo, h, "%s:%s" % (s.name, k))
             r = s.do([op], "ended %s on %s" % (k, h))[0]
             if op["op"] == "settle" and r == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
-                    and not s.offline:
-                park_card(s, k, e, h, op.get("why") or _as_dict(op.get("park")).get("reason") or "its run ended", op["at"])
+                    and not s.offline and not sweep_waked(op):
+                park_card(s, k, e, h, op.get("why") or _as_dict(op.get("park")).get("reason") or "its run ended", op["at"],
+                          code=op.get("code"))
             event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=r,
                   closing=getattr(a, "closing", None) or None,
                   outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"))

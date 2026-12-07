@@ -1306,7 +1306,9 @@ with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", ret
        "a budget park retains its end receipt and tells a replay that it parked")
     r = apply(E, dict(op="put", key=k, person=True, entry=job("s8-vendor", id="next-build")))
     ok(r[0] and not E[k].get("vendor_retry_built"), "a fresh build put does not inherit the previous step's built marker")
-for out, code in (("held", "vendor-held"), ("cap", "vendor-review-cap")):
+# park-prevention S2: the settle's code is holdcode's table's (a held end of these words `other`, a cap `cap`); S8's
+# class is its cls
+for out, code in (("held", "other"), ("cap", "cap")):
     E, k = claimed("s8-" + out)
     op = q.vendor_end_op(k, E[k], dict(rec, outcome=out), str(REPO), "laptop", "fleet:" + k)
     ok(apply(E, op)[1] == "parked" and E[k]["history"][-1]["cls"] == "unfinished"

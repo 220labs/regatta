@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import vendorlib as v
+import holdcode
 import vendorreview
 import planmerge
 import common  # vendorlib's: already imported there, with the core's hooks on the path
@@ -35,7 +36,9 @@ class ForNow(v.Refused):
 class CheckPending(v.Held):
     """The check's CI gave no verdict (check --builder's `PENDING CI — …`, exit 75): the build ends `pending`, with no
     failure retry and no fix turn, as nothing was judged red; the queue puts it back as a timed wait (twice, then
-    parks) so a later dispatch checks again (builder-ci-only, 2026-11-28; vendor-pending-retry, 2026-12-05)."""
+    parks) so a later dispatch checks again (builder-ci-only, 2026-11-28; vendor-pending-retry, 2026-12-05). Its hold's
+    code is `ci` (park-prevention S2): a park after the waits names the wake `ci`, which a sweep proves on the tip's CI."""
+    code = "ci"
 
 
 class MainMoved(v.Held):
@@ -460,7 +463,9 @@ def builder_rows():
 
 
 class MergeHeld(v.Held):
-    """A merge the road could not settle: the hold the launcher had before it, its reason added."""
+    """A merge the road could not settle: the hold the launcher had before it, its reason added. Its hold's code is
+    `merge` (park-prevention S2), S3's remedy road."""
+    code = "merge"
 
 
 def merge_mode(hint, branch, repo):
@@ -1626,6 +1631,7 @@ def run(a):
                     raise   # a hold (a merge run's own MergeHeld included) holds as it is; a stop stays a stop
                 out = v.Held("held: the preparation could not merge main; %s" % ex)
                 out.no_push = getattr(ex, "no_push", False)   # a merge run that may still run: nothing pushed
+                out.code = "merge"   # park-prevention S2: as check_once's wrap, the class's code, never the branch's words
                 raise out
             name, addr = vendor_identity(a.cli)
             message = record.parent / (record.stem + ".message")
@@ -1742,11 +1748,16 @@ def run(a):
                         raise
                     out = v.Held("held: the check could not judge this tree (%s); %s" % (last[:200], ex))
                     out.no_push = getattr(ex, "no_push", False)   # a merge run that may still run: nothing pushed
+                    out.code = "merge"   # park-prevention S2: the class's code survives the wrap (a branch may say "redesign")
                     raise out
                 return check_once(merged + 1)
             if rc == 1 and last.startswith(("FAILED merge of origin/main", "FAILED CI head moved")):
-                raise v.Held("held: the check could not judge this tree; a person or a Claude build resolves it (%s)"
+                out = v.Held("held: the check could not judge this tree; a person or a Claude build resolves it (%s)"
                              % last[:300])
+                # a head moved under the check is no sandbox's fault: `other`, the owner's (the S2 build review: the
+                # words "could not judge" read `sandbox`)
+                out.code = "merge" if last.startswith("FAILED merge of origin/main") else "other"
+                raise out
             return rc in (0, 3)
 
         def check():
@@ -1820,6 +1831,7 @@ def run(a):
             v.fence(wt, a.cli, a.origin, paths=True)
 
         outcome, exit_code, why = "failed", 1, "launcher failed"
+        said_code = None   # the hold's code its exception's class names (park-prevention S2: MergeHeld, CheckPending)
         tainted = False
         base_tip = None
         # the review record's end, once taken: a stop raised after it (the restore push) must not end it again, as a
@@ -1892,12 +1904,21 @@ def run(a):
             retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
             limit_resume = str(state.get("vendor_limit_built") or "") in yes
             pending_resume = str(state.get("vendor_pending_built") or "") in yes
-            resuming = (retry_resume or limit_resume or pending_resume) and built_past_fork(wt, "origin/" + main)
+            # park-prevention S2: a `ci` park its sweep woke (CI answered on the held tip) resumes too: the build is on
+            # the branch, and the loop goes on from its check, which now reads CI's verdict (green: its review; red: its
+            # fix round)
+            wake_resume = bool(state.get("vendor_wake"))
+            resuming = (retry_resume or limit_resume or pending_resume or wake_resume) and built_past_fork(wt, "origin/" + main)
             if resuming and retry_resume:
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
                            "its check and review loop. Read what the branch holds, finish what the brief still asks and "
                            "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
                            "check and review rounds go on from this tip.")
+            elif resuming and wake_resume:
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and held for CI, "
+                           "which has answered since (" + str(state["vendor_wake"])[:200] + "). Read what the branch "
+                           "holds and finish what the brief still asks; commit nothing when nothing is left, and the "
+                           "launcher's check and review rounds go on from this tip.")
             elif resuming:
                 stopped_on = "waiting on CI" if pending_resume and not limit_resume else "on a usage limit"
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later %s, "
@@ -2164,6 +2185,7 @@ def run(a):
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
+            said_code = getattr(ex, "code", None) if isinstance(ex, v.Held) else None
             state["failure_class"] = "unfinished" if isinstance(ex, v.Held) or getattr(ex, "turn_cap", False) else "unknown"
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
@@ -2226,6 +2248,10 @@ def run(a):
             state.update(ended=int(time.time()), exit=exit_code, outcome=outcome,
                          end_reason=why, turn_pid=None, tip=tip,
                          built=bool(tip and base_tip and tip != base_tip))   # this run committed: a retry resumes it
+            if outcome in ("held", "cap", "failed", "pending"):
+                # park-prevention S2 (R5): the hold's code of the closed table, which the queue's park reads (a pending
+                # CI end's `ci`, its park after vendor-pending-retry's waits); a stop or a limit is no hold
+                state["hold_code"] = holdcode.code_of(outcome, why, said_code)
             if "initial" not in state and state.get("last_builder_call") is not None:
                 state["initial"] = dict(cut=state["last_builder_call"], rule="no-review-in-run",
                                         cost=json.loads(json.dumps(state["cost"])))
@@ -2426,6 +2452,8 @@ def main():
                          outcome="fallback" if code == 3 else "held", retry_claude=False,
                          end_reason=("vendor pre-flight fallback" if code == 3
                                      else ("vendor start refused: " + refusal_why if refusal_why else "vendor start refused")))
+            if code != 3:
+                state["hold_code"] = holdcode.code_of("held", state["end_reason"])   # park-prevention S2 (R5)
             v.save(args.record, state)
     return code
 

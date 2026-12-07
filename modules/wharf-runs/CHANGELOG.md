@@ -108,6 +108,22 @@
   commit, so the spawn gate's claim from inside the scope reads a brief its review vouches for. Where the judge will
   not pass it, or the host's registry does not name the origin, no round is dispatched and the park asks, saying why
   without the scope; before, the fix round ran into "not the text … reviewed" and the branch was refused for good.
+- A vendor hold carries a code of a closed table (park-prevention S2, `bin/holdcode.py`): `merge`, `sandbox`,
+  `scope-word`, `ci`, `cap`, `ask` or `other`. `run-vendor` records it as `hold_code` where the run ends (MergeHeld,
+  CheckPending and the launcher's merge wraps name theirs; the rest by the end's words, a redesign only in the
+  launcher's own `D<n> redesign`), and the queue's settle and park take it as their code, where
+  queue-no-eat S8 said `vendor-held`, `vendor-review-cap` or `vendor-failed`; S8's class (`unfinished`, `unknown`)
+  stays the settle's class, and its `failure_code` the run record's and a spent retry's `vendor_next`. A vendor hold's, a job's and a declined landing's park keep the sentence that says why (`park.why`, 200 characters), scanned as the vendor fence
+  scans a verdict: one holding a credential shape or a confidential scope's name, or one the scan cannot judge, is its
+  code alone, on the park, the settle's words, the moves log and the card. A job park keeps its refusal's sentence, where it
+  kept `the job cannot run as put: <code>`; a spent budget's keeps its last attempt's beside the count. `dispatch
+  --queue` prints the sentence and the parked card names the code. vendor-pending-retry's park after its CI waits is this `ci` park (it was `vendor-ci-pending`, a person's), and the run records `hold_code` `ci` for a pending end. A `ci` park names the wake `ci`: it files no card,
+  the sweep of the host it names reads the tip's required checks (main's committed rule first, as check_ci reads it; a
+  run cancelled whole, or a job GitHub never started, is no verdict), and green or red queues the same step again with the held tip dropped. The woken
+  run resumes (`vendor_wake`, handed on as `DISPATCH_VENDOR_WAKE`): the build is on the branch, and its check and review
+  loop go on (green: its review; red: its fix round). Unproved after 48 hours, one card asks a person (any host's after
+  96, where the park's own host stopped sweeping; the card goes with its mark's write, so one fleet-wide); a step woken twice parks its next hold for a person. lighthouse's
+  hosts page says "waits for its CI" for such a park, and "waits for an answer" only for a park an answer wakes.
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),

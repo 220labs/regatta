@@ -1984,10 +1984,12 @@ class VendorEndTests(unittest.TestCase):
                 self.assertEqual(cards, [])
                 self.assertIn('re-queued to check CI again in 30 min (%d/2)' % i, written['vendor_next'])
             else:
-                self.assertEqual((led['state'], led['park']['cls'], led['park']['code']),
-                                 ('parked', 'unfinished', 'vendor-ci-pending'))
-                self.assertEqual(len(cards), 1)
-                self.assertIn('parked for a person (vendor-ci-pending)', written['vendor_next'])
+                # park-prevention S2: the park after the waits is the table's `ci`, whose wake its sweep proves: no
+                # card at its park, one only once the wake stays unproved past holdcode's WAKE_BOUND
+                self.assertEqual((led['state'], led['park']['cls'], led['park']['code'], led['park'].get('wake')),
+                                 ('parked', 'unfinished', 'ci', 'ci'))
+                self.assertEqual(cards, [])
+                self.assertIn('parked on its wake `ci`', written['vendor_next'])
 
     def test_delayed_end_cannot_replace_a_newer_entry(self):
         op = self.op(self.entry(), self.record())
@@ -2052,7 +2054,7 @@ class VendorEndTests(unittest.TestCase):
                 patch.object(self.q, "host_name", return_value="laptop"), \
                 patch.object(self.q, "find", return_value=[(store, key, e, False)]), \
                 patch.object(self.q, "free_fields", return_value={"prefer": "buildbox", "freed_at": 20}), \
-                patch.object(self.q, "park_card", side_effect=lambda *args: cards.append(args)), \
+                patch.object(self.q, "park_card", side_effect=lambda *args, **kw: cards.append(args)), \
                 contextlib.redirect_stdout(io.StringIO()):
             # dispatch's queue_ended cap path, including the flags that once overwrote the receipt's settle.
             self.assertEqual(self.q.main(["ended", "--repo", str(root), "--branch", e["branch"],
@@ -2613,6 +2615,7 @@ class VendorTests(unittest.TestCase):
         self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
         s=self.state(); self.assertEqual(s["outcome"],"held",r.stdout+r.stderr)
         self.assertIn("the check could not run",s["end_reason"]); self.assertFalse(s["retry_claude"])
+        self.assertEqual(s.get("hold_code"),"sandbox")   # park-prevention S2: the hold's code of the closed table
         self.assertEqual(calls.read_text().splitlines(),["call","call"])
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
@@ -2627,6 +2630,7 @@ class VendorTests(unittest.TestCase):
         self.assertEqual((s["failure_class"], s["failure_code"], s["retry_vendor"], s["built"]),
                          ("wait", "vendor-ci-pending", False, True))
         self.assertIn("PENDING CI — no CI verdict within --ci-wait",s["end_reason"]); self.assertFalse(s["retry_claude"])
+        self.assertEqual(s.get("hold_code"),"ci")   # park-prevention S2: CheckPending's code, a wake a sweep proves
         self.assertEqual(calls.read_text().splitlines(),["call"])
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
@@ -2640,9 +2644,11 @@ class VendorTests(unittest.TestCase):
     def test_a_check_that_cannot_merge_main_holds_without_a_fix_turn(self):
         # check's CI road merges a moved main: a conflict is no tree a fix turn fixes (the prompt forbids merging)
         self.held_check("FAILED merge of origin/main conflicted: shared")
+        self.assertEqual(self.state().get("hold_code"), "merge")   # park-prevention S2
 
     def test_a_check_whose_head_moved_holds_without_a_fix_turn(self):
         self.held_check("FAILED CI head moved or PR closed; rerun check for the current head")
+        self.assertEqual(self.state().get("hold_code"), "other")   # park-prevention S2: no sandbox's fault
 
     def test_an_unrun_command_is_green_and_noted(self):
         r=self.launch(CLEAN_REVIEWS="1",CHECK_RC="3",CHECK_SUMMARY="UNRUN echo added\\nDONE 1/1\\n")
@@ -3154,6 +3160,21 @@ sys.exit(m.main())
         prompt = self.calls()[0]["prompt"]
         self.assertIn("stopped later waiting on CI", prompt)
         self.assertNotIn("Vendor retry after failed run", prompt)
+
+    def test_a_run_a_ci_wake_queued_over_its_build_resumes_and_may_commit_nothing(self):
+        # park-prevention S2's build review: a `ci` hold its sweep woke carries vendor_wake; the run is a resume, told
+        # CI answered, and a turn that adds nothing goes on to its check rather than failing "committed nothing"
+        self.small_seed()
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        d = self.state(); d.update(vendor_wake="CI green on bbbbbbbb: its review goes on"); self.record.write_text(json.dumps(d))
+        r = self.launch(NO_COMMIT="1", CLEAN_REVIEWS="1", BUILD_ANSWER="Nothing left to add.")
+        s = self.state()
+        self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
+        prompt = self.calls()[0]["prompt"]
+        self.assertIn("held for CI, which has answered since (CI green on bbbbbbbb", prompt)
+        self.assertNotIn("usage limit", prompt)
 
     def test_a_later_steps_retry_over_an_earlier_build_still_must_commit(self):
         # the failed run committed nothing (no vendor_retry_built), though the branch holds an earlier step's build
@@ -3773,6 +3794,7 @@ sys.exit(m.main())
         self.assertFalse(s["retry_claude"])
         self.assertIn("its merge run merge-build did not settle it", s["end_reason"])
         self.assertIn("the two edits of f.py contradict each other", s["end_reason"])
+        self.assertEqual(s.get("hold_code"), "merge")   # park-prevention S2: MergeHeld's code
         self.assertEqual(len(self.merge_calls()), 1)
         self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
         self.assertFalse(self.audit.exists(), "no vendor turn on a tree main does not merge into")
@@ -4437,6 +4459,8 @@ sys.exit(m.main())
         s = self.state()
         self.assertEqual((s["outcome"], s["stopped"]), ("held", False), r.stdout + r.stderr)
         self.assertIn("the preparation could not merge main", s["end_reason"])
+        # park-prevention S2: the wrap's code is `merge`, never read from words a branch's topic may hold
+        self.assertEqual(s.get("hold_code"), "merge", s["end_reason"])
 
     def test_header_only_start_merge_does_not_hold_without_driver(self, attrs=False):
         plan = """# Plan
