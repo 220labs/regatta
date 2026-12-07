@@ -2,6 +2,7 @@
 """discord-rig suite: strict loopback stand-in, custody, comms API 1, send proof, caps and G4 leak grep."""
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import pty
@@ -915,12 +916,377 @@ def test_scopes_and_send_failures(T: Path, srv: stub.StubServer) -> None:
     check("exit-3 send counts toward daily cap", (rc_e3_cap, len(srv.state.calls)), (2, calls_n))
 
 
+# ---------------------------------------------------------------- ideas (S4)
+
+IDEA_TEXTS = ("kettle-idea-one", "reply-idea-two", "uni-idea-three é\U0001F600")
+LEFT_TEXTS = ("bot-own-words", "stranger-words", "system-words", "forwarded-words")
+PAIRED = "2026-12-05T00:00:00Z"
+CUT = HERE / "cut.py"
+
+
+def snowflake(iso: str, seq: int = 0) -> str:
+    import datetime as _dt
+    when = _dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return str(((int(when.timestamp() * 1000) - 1420070400000) << 22) + seq)
+
+
+def msg(seq: int, content: str, *, author: dict[str, Any] | None = None, mtype: int = 0,
+        ref: dict[str, Any] | None = None, minute: int = 0) -> dict[str, Any]:
+    iso = "2026-12-05T01:%02d:%02dZ" % (minute // 60, minute % 60)
+    row: dict[str, Any] = {
+        "id": snowflake(iso, seq), "type": mtype, "channel_id": stub.DM_ID,
+        "author": author or {"id": stub.OWNER_ID, "username": "owner_ex", "flags": 0},
+        "content": content, "timestamp": iso.replace("Z", ".000000+00:00"),
+        "edited_timestamp": None, "attachments": [],
+    }
+    if ref is not None:
+        row["message_reference"] = ref
+    return row
+
+
+def kinds_fixture() -> list[dict[str, Any]]:
+    """Every kind the spec names, one each, with three ideas among them, and one owner message from before pairing."""
+    old = msg(1, "before-pairing-words")
+    old["id"] = snowflake("2026-12-04T23:00:00Z", 1)
+    return [
+        old,
+        msg(10, IDEA_TEXTS[0], minute=1),
+        msg(11, LEFT_TEXTS[0], author={"id": stub.BOT_ID, "username": "rigbot_ex", "bot": True}, minute=2),
+        msg(12, LEFT_TEXTS[1], author={"id": stub.OTHER_OWNER_ID, "username": "owner_ex"}, minute=3),
+        msg(13, LEFT_TEXTS[2], mtype=7, minute=4),
+        msg(14, LEFT_TEXTS[3], ref={"type": 1, "channel_id": stub.DM_ID, "message_id": "900000000000000555"}, minute=5),
+        dict(msg(15, "", minute=6), attachments=[{"id": "900000000000000777", "filename": "v.ogg"}]),
+        msg(16, "  \n\t ", minute=7),
+        msg(17, IDEA_TEXTS[1], mtype=19, ref={"type": 0, "message_id": "900000000000000556"}, minute=8),
+        msg(18, IDEA_TEXTS[2], minute=9),
+    ]
+
+
+def ideas_case(T: Path, name: str, srv: stub.StubServer, messages: list[dict[str, Any]],
+               host: str = "watchbox", ideas: bool = True) -> tuple[Path, dict[str, str], Path]:
+    c = T / name
+    write_host(c, host)
+    write_bot(c, dict(paired_bot_doc(), paired_at=PAIRED))
+    inbox = c / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    acct: dict[str, Any] = {"id": "discord", "rig": "discord", "scopes": ["public"], "watch": "watchbox"}
+    if ideas:
+        acct["ideas"] = {"inbox": str(inbox)}
+    write_book(c, [acct])
+    srv.state.reset()
+    srv.state.messages = list(messages)
+    return c, base_env(c, srv.base), inbox
+
+
+def notes(inbox: Path) -> list[str]:
+    return sorted(p.name for p in inbox.iterdir())
+
+
+def ideas_doc(c: Path) -> dict[str, Any]:
+    return json.loads((c / "state/discord-rig/ideas.json").read_text(encoding="utf-8"))
+
+
+def gets(srv: stub.StubServer) -> int:
+    return sum(1 for x in srv.state.calls if x["method"] == "GET")
+
+
+def test_ideas_gate(T: Path, srv: stub.StubServer) -> None:
+    # Another host: decide's watch refuses before any call or write
+    c, env, inbox = ideas_case(T, "i_other", srv, kinds_fixture(), host="otherbox")
+    rc, _, err = run_cli(["ideas"], env)
+    check("ideas on another host refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    has("another host refusal names the watch", err, "another host watches")
+    check("ideas on another host writes no state and no note", ((c / "state/discord-rig").exists(), notes(inbox)), (False, []))
+
+    # An account with no ideas inbox
+    c, env, inbox = ideas_case(T, "i_noinbox", srv, kinds_fixture(), ideas=False)
+    rc, _, err = run_cli(["ideas"], env)
+    check("ideas with no inbox on the account refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    has("no inbox refusal says so", err, "no ideas inbox")
+
+    # No account in the book, and no comms
+    c, env, inbox = ideas_case(T, "i_nobook", srv, kinds_fixture())
+    write_book(c, [])
+    rc, _, _ = run_cli(["ideas"], env)
+    check("ideas with no discord account refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    rc, _, _ = run_cli(["ideas"], env, tool=make_alt_tree(T / "tree_ideas_nc", with_comms=False))
+    check("ideas without comms refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+
+    # A confidential caller on the public account: read only
+    c, env, inbox = ideas_case(T, "i_conf", srv, kinds_fixture())
+    conf_repo = c / "projects" / "confrepo"
+    make_git_repo(conf_repo)
+    reg_p = c / "config/wharf/repos.json"
+    reg_p.parent.mkdir(parents=True, exist_ok=True)
+    reg_p.write_text(json.dumps({"repos": {"confrepo": {}}, "scopes": {
+        "qz-sealed": {"confidential": True, "repos": ["confrepo"]}}}) + "\n", encoding="utf-8")
+    (c / "config/regatta").mkdir(parents=True, exist_ok=True)
+    (c / "config/regatta/projects").write_text(str(c / "projects") + "\n", encoding="utf-8")
+    cenv = dict(env, CLAUDE_REPOS_JSON=str(reg_p))
+    rc, _, err = run_cli(["ideas"], cenv, cwd=conf_repo)
+    check("ideas from a confidential caller refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    has("confidential ideas refusal says read only", err, "read only")
+    check("confidential ideas refusal files nothing", notes(inbox), [])
+
+    # Unpaired bot, a 401 latch, a malformed state, an inbox or state folder that will not write: 0 calls
+    c, env, inbox = ideas_case(T, "i_unpaired", srv, kinds_fixture())
+    cred = stub.BOT_CRED
+    write_bot(c, {"token": cred, "bot_id": stub.BOT_ID})
+    rc, _, _ = run_cli(["ideas"], env)
+    check("ideas on an unpaired bot refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+
+    c, env, inbox = ideas_case(T, "i_badstate", srv, kinds_fixture())
+    sd = c / "state/discord-rig"
+    sd.mkdir(parents=True, exist_ok=True)
+    (sd / "ideas.json").write_text("{not json\n", encoding="utf-8")
+    os.chmod(sd / "ideas.json", 0o600)
+    rc, _, _ = run_cli(["ideas"], env)
+    check("a malformed ideas.json refuses with 0 calls, never a fresh start", (rc, len(srv.state.calls)), (2, 0))
+    rc, _, _ = run_cli(["ideas", "--dry-run"], env)
+    check("a malformed ideas.json refuses a dry run too", (rc, len(srv.state.calls)), (2, 0))
+
+    c, env, inbox = ideas_case(T, "i_roinbox", srv, kinds_fixture())
+    os.chmod(inbox, 0o500)
+    try:
+        rc, _, err = run_cli(["ideas"], env)
+    finally:
+        os.chmod(inbox, 0o700)
+    check("an inbox that will not write refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    has("unwritable inbox refusal says so", err, "not writable")
+
+    c, env, inbox = ideas_case(T, "i_rostate", srv, kinds_fixture())
+    sd = c / "state/discord-rig"
+    sd.mkdir(parents=True, exist_ok=True)
+    os.chmod(sd, 0o500)
+    try:
+        rc, _, _ = run_cli(["ideas"], env)
+    finally:
+        os.chmod(sd, 0o700)
+    check("a state folder that will not write refuses with 0 calls and no note", (rc, len(srv.state.calls), notes(inbox)), (2, 0, []))
+
+    # One run at a time: a held lock refuses
+    c, env, inbox = ideas_case(T, "i_lock", srv, kinds_fixture())
+    sd = c / "state/discord-rig"
+    sd.mkdir(parents=True, exist_ok=True)
+    os.chmod(sd, 0o700)
+    import fcntl
+    lfd = os.open(str(sd / "ideas.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(lfd, fcntl.LOCK_EX)
+    try:
+        rc, _, err = run_cli(["ideas"], env)
+    finally:
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        os.close(lfd)
+    check("a second ideas run on this host refuses with 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    has("the lock refusal says another run is going", err, "another `ideas` run")
+
+
+def test_ideas_kinds(T: Path, srv: stub.StubServer) -> None:
+    fixture = kinds_fixture()
+    c, env, inbox = ideas_case(T, "i_kinds", srv, fixture)
+    sd = c / "state/discord-rig"
+
+    rc, out, _ = run_cli(["ideas", "--dry-run"], env)
+    check("ideas --dry-run exits 0", rc, 0)
+    has("dry run counts three ideas", out, "3 ideas would file")
+    check("dry run writes nothing: no state, no lock, no note, no receipt",
+          (sd.exists(), notes(inbox), srv.state.reactions, {x["method"] for x in srv.state.calls}), (False, [], [], {"GET"}))
+    check("the first page starts at the pairing's time", srv.state.calls[0]["path"].split("after=")[1].split("&")[0], snowflake(PAIRED))
+
+    srv.state.calls.clear()
+    rc, out, _ = run_cli(["ideas"], env)
+    check("ideas exits 0", rc, 0)
+    has("ideas prints its summary with every kind left", out,
+        "3 ideas filed; left: 1 bot's own, 1 not the owner, 1 system, 1 forward, 1 not text, 1 blank")
+    ideas = [m for m in fixture if m["content"] in IDEA_TEXTS]
+    want = sorted("discord-%s.md" % m["id"] for m in ideas)
+    check("only the three ideas are filed, each as discord-<message id>.md", notes(inbox), want)
+    check("each note is the message's content as typed",
+          [(inbox / ("discord-%s.md" % m["id"])).read_text(encoding="utf-8") for m in ideas], [t + "\n" for t in IDEA_TEXTS])
+    check("each note is dated by its message",
+          [int(os.stat(inbox / ("discord-%s.md" % m["id"])).st_mtime) for m in ideas],
+          [calendar.timegm(time.strptime(m["timestamp"][:19], "%Y-%m-%dT%H:%M:%S")) for m in ideas])
+    check("each idea gets one receipt, the encoded thumbs up", srv.state.reactions, [(m["id"], "\U0001F44D") for m in ideas])
+    doc = ideas_doc(c)
+    check("ideas.json records the three filed ids", sorted(doc["filed"]), sorted(m["id"] for m in ideas))
+    check("the cursor is the last message read", doc["cursor"], fixture[-1]["id"])
+    for f in ("ideas.json", "last-run.json"):
+        check("%s is mode 0600" % f, stat.S_IMODE(os.lstat(sd / f).st_mode), 0o600)
+    last = json.loads((sd / "last-run.json").read_text(encoding="utf-8"))
+    check("last-run.json records exit 0 and counts by kind",
+          (last["exit"], last["counts"].get("idea"), last["counts"].get("forward"), last["counts"].get("system")), (0, 3, 1, 1))
+
+    # A second run files nothing twice and reads one page from the cursor
+    srv.state.calls.clear()
+    rc, out, _ = run_cli(["ideas"], env)
+    check("a second run files nothing and reacts to nothing",
+          (rc, notes(inbox), len(srv.state.reactions), gets(srv)), (0, want, 3, 1))
+    has("a second run says 0 ideas filed", out, "0 ideas filed")
+
+    # An edit of a filed message, read again after Sparks moved the note away: never filed twice
+    for n in notes(inbox):
+        (inbox / n).unlink()
+    srv.state.messages[1] = dict(srv.state.messages[1], content="kettle-idea-edited", edited_timestamp="2026-12-05T02:00:00.000000+00:00")
+    st = ideas_doc(c)
+    st["cursor"] = snowflake(PAIRED)
+    (sd / "ideas.json").write_text(json.dumps(st), encoding="utf-8")
+    rc, out, _ = run_cli(["ideas"], env)
+    check("a re-read of filed ids, one edited, files nothing", (rc, notes(inbox)), (0, []))
+    has("they are counted as filed before", out, "3 filed before")
+
+    # check's line 8 on the watch host: fresh and 0 is owed only for the schedule; stale or failed is FAIL
+    _, out_chk, _ = run_cli(["check"], env)
+    l8 = out_chk.splitlines()[7]
+    check("check line 8 owed with a fresh clean run (schedule S5)", (l8.startswith("owed"), "exited 0" in l8), (True, True))
+    last = json.loads((sd / "last-run.json").read_text(encoding="utf-8"))
+    (sd / "last-run.json").write_text(json.dumps(dict(last, at="2026-01-01T00:00:00Z")), encoding="utf-8")
+    _, out_chk, _ = run_cli(["check"], env)
+    has("check line 8 FAIL when the last run is over 12 h old", out_chk.splitlines()[7], "FAIL")
+    (sd / "last-run.json").write_text(json.dumps(dict(last, exit=2)), encoding="utf-8")
+    _, out_chk, _ = run_cli(["check"], env)
+    has("check line 8 FAIL when the last run exited 2", out_chk.splitlines()[7], "FAIL")
+    write_host(c, "otherbox")
+    _, out_chk, _ = run_cli(["check"], env)
+    has("check line 8 ok on another host whatever the last run", out_chk.splitlines()[7], "ok")
+
+    # A note of that name holding exactly the text is taken as its own; other text stops the run
+    c, env, inbox = ideas_case(T, "i_own", srv, [msg(30, "own-note-words", minute=1)])
+    mid = srv.state.messages[0]["id"]
+    (inbox / ("discord-%s.md" % mid)).write_text("own-note-words\n", encoding="utf-8")
+    rc, out, _ = run_cli(["ideas"], env)
+    check("an exact note of that name is taken as its own, never a second one",
+          (rc, notes(inbox), mid in ideas_doc(c)["filed"]), (0, ["discord-%s.md" % mid], True))
+    c, env, inbox = ideas_case(T, "i_clash", srv, [msg(31, "clash-new-words", minute=1)])
+    mid = srv.state.messages[0]["id"]
+    (inbox / ("discord-%s.md" % mid)).write_text("clash-old-words\n", encoding="utf-8")
+    rc, _, err = run_cli(["ideas"], env)
+    check("a note of that name with other text stops the run, no reaction",
+          (rc, (inbox / ("discord-%s.md" % mid)).read_text(encoding="utf-8"), srv.state.reactions), (2, "clash-old-words\n", []))
+    has("the clash refusal names other text", err, "other text")
+
+    # A cursor from another DM (a new bot or owner) starts again at this pairing; the same DM keeps its cursor
+    import hashlib
+    before, after_p = msg(40, "pre-pair-words", minute=1), msg(41, "post-pair-words", minute=1200)
+    for same, label in ((False, "another DM's cursor starts again at the pairing"), (True, "the same DM's cursor is kept")):
+        c, env, inbox = ideas_case(T, "i_repair_%s" % same, srv, [before, after_p])
+        write_bot(c, dict(paired_bot_doc(), paired_at="2026-12-05T01:10:00Z"))
+        tag = hashlib.sha256(stub.DM_ID.encode()).hexdigest()[:12] if same else "0123456789ab"
+        sd = c / "state/discord-rig"
+        sd.mkdir(parents=True, exist_ok=True)
+        os.chmod(sd, 0o700)
+        (sd / "ideas.json").write_text(json.dumps({"v": 1, "cursor": snowflake(PAIRED), "dm": tag, "filed": {}}), encoding="utf-8")
+        os.chmod(sd / "ideas.json", 0o600)
+        rc, _, _ = run_cli(["ideas"], env)
+        want_n = ["discord-%s.md" % m["id"] for m in ((before, after_p) if same else (after_p,))]
+        check(label, (rc, notes(inbox)), (0, sorted(want_n)))
+
+    # A refusal after the lock (an inbox that stopped writing) is recorded: check's line 8 fails
+    c, env, inbox = ideas_case(T, "i_lastfail", srv, [msg(42, "last-fail-words", minute=1)])
+    rc, _, _ = run_cli(["ideas"], env)
+    os.chmod(inbox, 0o500)
+    try:
+        rc2, _, _ = run_cli(["ideas"], env)
+    finally:
+        os.chmod(inbox, 0o700)
+    last = json.loads((c / "state/discord-rig/last-run.json").read_text(encoding="utf-8"))
+    _, out_chk, _ = run_cli(["check"], env)
+    check("a refusal after the lock writes last-run exit 2 and fails check line 8",
+          (rc, rc2, last["exit"], out_chk.splitlines()[7].startswith("FAIL")), (0, 2, 2, True))
+
+    # An account with no watch host: check says so, as ideas refuses
+    c, env, inbox = ideas_case(T, "i_nowatch", srv, [])
+    write_book(c, [{"id": "discord", "rig": "discord", "scopes": ["public"], "ideas": {"inbox": str(inbox)}}])
+    _, out_chk, _ = run_cli(["check"], env)
+    has("check line 8 FAIL names a missing watch host", out_chk.splitlines()[7], "FAIL  intake: the account names no watch host")
+
+    # A receipt Discord will not set leaves the note filed and the run whole
+    c, env, inbox = ideas_case(T, "i_noreceipt", srv, [msg(32, "receipt-less-words", minute=1)])
+    srv.state.fail_status = 403
+    rc, _, err = run_cli(["ideas"], env)
+    check("a refused receipt still files the idea and exits 0", (rc, len(notes(inbox))), (0, 1))
+    has("the refused receipt is warned about", err, "did not set")
+
+
+def test_ideas_pages(T: Path, srv: stub.StubServer) -> None:
+    many = [msg(100 + i, "page-idea-%03d" % i, minute=i) for i in range(150)]
+    c, env, inbox = ideas_case(T, "i_pages", srv, many)
+    rc, out, _ = run_cli(["ideas"], env)
+    check("two pages (150 messages) file every idea", (rc, len(notes(inbox)), gets(srv)), (0, 150, 2))
+    has("two pages summary", out, "150 ideas filed")
+    check("the second page starts after the first page's last id",
+          [x["path"].split("after=")[1].split("&")[0] for x in srv.state.calls if x["method"] == "GET"][1], many[99]["id"])
+
+    full = [msg(400 + i, "full-idea-%03d" % i, minute=i) for i in range(200)]
+    c, env, inbox = ideas_case(T, "i_full", srv, full)
+    rc, _, _ = run_cli(["ideas"], env)
+    check("two full pages read a third, empty, page and stop", (rc, len(notes(inbox)), gets(srv)), (0, 200, 3))
+
+    # A 429 on the second page: wait printed, exit 2, no retry, the cursor at the last whole idea
+    c, env, inbox = ideas_case(T, "i_429page", srv, many)
+    srv.state.fail_routes = {"/channels/{id}/messages": (1, 429)}
+    rc, _, err = run_cli(["ideas"], env)
+    check("a 429 on the second page exits 2 after one try", (rc, gets(srv)), (2, 2))
+    has("the 429 prints its wait", err, "1.5s")
+    check("the first page is filed and the cursor is its last idea", (len(notes(inbox)), ideas_doc(c)["cursor"]), (100, many[99]["id"]))
+    last = json.loads((c / "state/discord-rig/last-run.json").read_text(encoding="utf-8"))
+    check("last-run.json records exit 2 and the ideas filed", (last["exit"], last["counts"]["idea"]), (2, 100))
+    srv.state.fail_routes = {}
+    rc, _, _ = run_cli(["ideas"], env)
+    check("the next run files the rest", (rc, len(notes(inbox))), (0, 150))
+
+    # A 429 on a receipt mid-run: the idea it was for is whole (note, state, cursor), the run ends
+    three = [msg(600 + i, "rate-idea-%d" % i, minute=i) for i in range(3)]
+    c, env, inbox = ideas_case(T, "i_429react", srv, three)
+    srv.state.fail_routes = {"/channels/{id}/messages/{id}/reactions": (1, 429)}
+    rc, _, err = run_cli(["ideas"], env)
+    check("a 429 on the second receipt exits 2 with two ideas whole",
+          (rc, len(notes(inbox)), ideas_doc(c)["cursor"]), (2, 2, three[1]["id"]))
+    has("the receipt 429 prints its wait", err, "wait 1.5s")
+    srv.state.fail_routes = {}
+    rc, _, _ = run_cli(["ideas"], env)
+    check("the next run files the third and nothing twice", (rc, notes(inbox)), (0, sorted("discord-%s.md" % m["id"] for m in three)))
+
+    # A 401: the run ends, check fails until bot set, the next run calls nothing
+    c, env, inbox = ideas_case(T, "i_401", srv, three)
+    srv.state.fail_routes = {"/channels/{id}/messages/{id}/reactions": (1, 401)}
+    rc, _, err = run_cli(["ideas"], env)
+    check("a 401 mid-run ends it (exit 2)", (rc, len(notes(inbox))), (2, 2))
+    has("the 401 refusal says bot set", err, "bot set")
+    srv.state.fail_routes = {}
+    srv.state.calls.clear()
+    rc, _, _ = run_cli(["ideas"], env)
+    check("after a 401 the next ideas run makes 0 calls", (rc, len(srv.state.calls)), (2, 0))
+    _, out_chk, _ = run_cli(["check"], env)
+    has("after a 401 check line 2 fails", out_chk.splitlines()[1], "FAIL")
+
+
+def test_ideas_cuts(T: Path, srv: stub.StubServer) -> None:
+    three = [msg(700 + i, "cut-idea-%d" % i, minute=i) for i in range(3)]
+    want = sorted("discord-%s.md" % m["id"] for m in three)
+    # Cut after the cursor and before the receipt, the second idea never gets one: nothing reads it again
+    receipts = {"note": 3, "state": 3, "cursor": 2, "reaction": 3}
+    for stage in ("note", "state", "cursor", "reaction"):
+        c, env, inbox = ideas_case(T, "i_cut_%s" % stage, srv, three)
+        r = subprocess.run([sys.executable, str(CUT), str(TOOL), stage, "2"], capture_output=True, text=True,
+                           env=env, cwd=str(ROOT), timeout=30)
+        all_outputs.append(r.stdout + "\n" + r.stderr)
+        check("a run cut after the second idea's %s dies there" % stage, (r.returncode, len(notes(inbox))), (9, 2))
+        rc, _, _ = run_cli(["ideas"], env)
+        doc = ideas_doc(c)
+        check("after a cut at %s the next run files each idea once" % stage,
+              (rc, notes(inbox), sorted(doc["filed"]), doc["cursor"]), (0, want, sorted(m["id"] for m in three), three[-1]["id"]))
+        check("after a cut at %s the receipts" % stage, len({mid for mid, _ in srv.state.reactions}), receipts[stage])
+
+
 def test_g4_no_leaks(T: Path) -> None:
     forbidden = [
         stub.BOT_CRED, stub.USR_CRED, BAD_CRED,
         "rigbot_ex", "owner_ex", "team-example",
         stub.OWNER_ID, stub.DM_ID, stub.PSEUDO_ID,
         CANARY, "watchbox", "otherbox", "qz-sealed", "qz-sealed-two",
+        *IDEA_TEXTS, *LEFT_TEXTS, "before-pairing-words", "page-idea-", "full-idea-", "rate-idea-", "cut-idea-",
+        "own-note-words", "clash-", "receipt-less-words", "kettle-idea-edited", "pre-pair-words", "post-pair-words",
+        "last-fail-words",
     ]
     joined = "\n".join(all_outputs)
     for word in forbidden:
@@ -928,7 +1294,7 @@ def test_g4_no_leaks(T: Path) -> None:
     # State files across every case dir must hold none of the forbidden values either
     state_blob = ""
     for p in T.rglob("*"):
-        if p.is_file() and not p.is_symlink() and p.name in ("sends.jsonl", "auth-failed.json"):
+        if p.is_file() and not p.is_symlink() and p.name in ("sends.jsonl", "auth-failed.json", "ideas.json", "last-run.json"):
             state_blob += "\n" + p.read_text(encoding="utf-8", errors="replace")
     for word in forbidden:
         check("G4 state holds no %s" % word, word in state_blob, False)
@@ -948,6 +1314,10 @@ def main() -> int:
         test_send_self(T, srv)
         test_send_cap_counts(T, srv)
         test_scopes_and_send_failures(T, srv)
+        test_ideas_gate(T, srv)
+        test_ideas_kinds(T, srv)
+        test_ideas_pages(T, srv)
+        test_ideas_cuts(T, srv)
         test_g4_no_leaks(T)
     print("\ndiscord-rig: %d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1

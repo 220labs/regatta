@@ -71,6 +71,10 @@ class StubState:
         self.send_mode = "ok"
         self.stall_sec = 3.0
         self.on_send: Any = None  # a case's hook, run as a message send arrives
+        # route -> (calls that pass first, the status after them): a 429 or 401 part way through a run
+        self.fail_routes: dict[str, tuple[int, int]] = {}
+        self.fail_status = 0  # a non-429 failure every reaction meets (a receipt that will not set)
+        self.reactions: list[tuple[str, str]] = []
         self.messages: list[dict[str, Any]] = [
             {
                 "id": "900000000000001001",
@@ -137,6 +141,14 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                     hdrs = (("Retry-After", st.retry_after_hdr),) + RATE_429[1:]
                     self.say(429, {"message": "You are being rate limited.", "retry_after": st.retry_after_429, "global": False}, hdrs)
                     return False, ""
+                passes, status = st.fail_routes.get(route, (-1, 0))
+                if passes >= 0 and st.route_calls[route] > passes:
+                    if status == 429:
+                        hdrs = (("Retry-After", st.retry_after_hdr),) + RATE_429[1:]
+                        self.say(429, {"message": "You are being rate limited.", "retry_after": st.retry_after_429, "global": False}, hdrs)
+                    else:
+                        self.say(status, {"message": "%d: stub failure" % status, "code": 0})
+                    return False, ""
                 return True, cred
 
         def do_GET(self) -> None:
@@ -184,7 +196,7 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                         lim = int(q.get("limit", ["50"])[0])
                     except ValueError:
                         lim = 0
-                    if not 1 <= lim <= 100:
+                    if not 1 <= lim <= 100 or not all(re.fullmatch(r"\d{1,22}", v[0]) for k, v in q.items() if k != "limit"):
                         self.say(400, {"message": "Invalid Form Body", "code": 50035})
                         return
                     rows = sorted(st.messages, key=lambda r: int(r["id"]))
@@ -281,8 +293,14 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                 return
             with st.lock:
                 found = any(r["id"] == m.group(2) for r in st.messages)
+                fail = st.fail_status
+                if found and not fail:
+                    st.reactions.append((m.group(2), urllib.parse.unquote(m.group(3))))
             if not found:
                 self.say(404, {"message": "Unknown Message", "code": 10008})
+                return
+            if fail:
+                self.say(fail, {"message": "Missing Permissions", "code": 50013})
                 return
             self.say(204, None, RATE_OK)
 
