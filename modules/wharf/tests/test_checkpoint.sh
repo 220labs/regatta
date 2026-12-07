@@ -881,6 +881,149 @@ for shape in "gh pr ready 434" "gh pr view 434 --json isDraft" "git commit -m 'n
   ok "allowed: $shape" '[ "$(tool A Bash "{\"command\":\"$shape\"}" "$P")" = allow ]'
 done
 
+echo "actions/runners registration/remove tokens go through ci-provider --runner add, never raw gh/curl (runner-road-guard)"
+for shape in \
+  "gh api repos/o/r/actions/runners/registration-token" \
+  "gh api -X POST /repos/o/r/actions/runners/remove-token" \
+  "gh -R o/r api orgs/o/actions/runners/registration-token" \
+  "curl -X POST https://api.github.com/repos/o/r/actions/runners/registration-token" \
+  "curl 'https://api.github.com/repos/o/r/actions/runners/registration%2dtoken'" \
+  "curl 'https://api.github.com/repos/o/r/actions/runners/{registration,remove}-token'" \
+  "bash -c 'gh api repos/o/r/actions/runners/registration-token'" \
+  'eval "curl https://api.github.com/repos/o/r/actions/runners/remove-token"' \
+  'E=registration-token; gh api repos/o/r/actions/runners/$E' \
+  'for t in registration-token remove-token; do gh api repos/o/r/actions/runners/$t; done' \
+  'T=$(gh api repos/o/r/actions/runners/registration-token)' \
+  'echo "$(curl https://api.github.com/repos/o/r/actions/runners/remove-token)"' \
+  'T=`gh api repos/o/r/actions/runners/registration-token`' \
+  'cat <(curl https://api.github.com/repos/o/r/actions/runners/registration-token)' \
+  "echo 'gh api repos/o/r/actions/runners/remove-token' | sh" \
+  "echo 'https://api.github.com/repos/o/r/actions/runners/registration-token' | xargs curl -X POST" \
+  "ssh box 'E=registration-token; gh api repos/o/r/actions/runners/\$E'" \
+  'python3 -c '\''u="actions/runners/" + "registration-token"'\''' \
+  "bash -c 'EP=registration-token; gh api -X POST repos/o/r/actions/runners/\$EP'" \
+  "sh -c 'EP=remove-token; curl https://api.github.com/repos/o/r/actions/runners/\$EP'" \
+  "bash -c 'A=registration; B=token; gh api repos/o/r/actions/runners/\${A}-\${B}'" \
+  "eval 'EP=registration-token; gh api repos/o/r/actions/runners/\$EP'" \
+  'eval "E=remove-token; curl https://api.github.com/repos/o/r/actions/runners/$E"' \
+  'E=registration-token; curl -H "Authorization: Bearer $MY_TOKEN" -X POST https://api.github.com/repos/o/r/actions/runners/$E' \
+  'EP=registration-token; GH_TOKEN_HDR="Bearer $GH_TOKEN"; curl -H "$GH_TOKEN_HDR" https://api.github.com/repos/o/r/actions/runners/$EP' \
+  'E=registration-token; gh api repos/$OWNER/$REPO/actions/runners/$E'; do
+  ok "denied token request: $shape" \
+    'payload=$(jq -nc --arg c "$shape" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+done
+for shape in \
+  'E=registration-token; gh api -X POST repos/o/r/actions/runners/$E; E=unrelated' \
+  'E=unrelated; E=remove-token; gh api -X POST repos/o/r/actions/runners/$E; E=other' \
+  'E=registration-token; for E in unrelated; do echo x; done; gh api repos/o/r/actions/runners/$E' \
+  'E=registration-token; bash -c '\''gh api repos/o/r/actions/runners/$E; E=unrelated'\'''; do
+  ok "reassignment never hides an earlier token binding: $shape" \
+    'payload=$(jq -nc --arg c "$shape" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+done
+hd_sh=$(printf "bash <<'EOF'\ngh api repos/o/r/actions/runners/registration-token\nEOF\n")
+ok "denied token request inside shell heredoc" \
+  'payload=$(jq -nc --arg c "$hd_sh" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+hd_py=$(printf "python3 - <<'EOF'\nurl = 'https://api.github.com/repos/o/r/actions/runners/remove-token'\nEOF\n")
+ok "denied token request inside python heredoc" \
+  'payload=$(jq -nc --arg c "$hd_py" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+hd_reader=$(printf 'cat <<EOF\n$(gh api repos/o/r/actions/runners/registration-token)\nEOF\n')
+ok "denied token substitution inside unquoted reader heredoc" \
+  'payload=$(jq -nc --arg c "$hd_reader" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+hd_backtick=$(printf 'cat <<EOF\n`gh api repos/o/r/actions/runners/remove-token`\nEOF\n')
+ok "denied backtick substitution inside unquoted reader heredoc" \
+  'payload=$(jq -nc --arg c "$hd_backtick" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+hd_literal=$(printf "cat <<'EOF'\n\$(gh api repos/o/r/actions/runners/registration-token)\nEOF\n")
+ok "quoted reader heredoc keeps token substitution literal" \
+  'payload=$(jq -nc --arg c "$hd_literal" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+ml_pipe1=$(printf 'echo https://api.github.com/repos/o/r/actions/runners/registration-token |\nxargs curl -X POST')
+ok "denied multi-line pipe into xargs curl" \
+  'payload=$(jq -nc --arg c "$ml_pipe1" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+ml_pipe2=$(printf 'echo gh api repos/o/r/actions/runners/remove-token |\n  sh')
+ok "denied multi-line pipe into sh" \
+  'payload=$(jq -nc --arg c "$ml_pipe2" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+sub_q_deny="echo \"\$(echo ')' && gh api repos/o/r/actions/runners/registration-token)\""
+ok "denied token request after quoted paren inside command substitution" \
+  'payload=$(jq -nc --arg c "$sub_q_deny" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+awk_pipe='awk '\''BEGIN{print "curl https://api.github.com/repos/o/r/actions/runners/registration-token" | "sh"}'\'''
+ok "denied awk pipeline to sh requesting token" \
+  'payload=$(jq -nc --arg c "$awk_pipe" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+arith_deny=$(printf 'echo $((1<<2))\ncurl -X POST https://api.github.com/repos/o/r/actions/runners/registration-token')
+ok "denied token request after an arithmetic shift (no heredoc)" \
+  'payload=$(jq -nc --arg c "$arith_deny" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+arith_deny2='n=$((1<<2)); gh api -X POST repos/o/r/actions/runners/remove-token'
+ok "denied token request after an arithmetic shift on one line" \
+  'payload=$(jq -nc --arg c "$arith_deny2" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+odd_delim=$(printf 'cat <<"a\\"\nx\na\ngh api repos/o/r/actions/runners/registration-token')
+ok "a heredoc delimiter shlex cannot split still judges the lines after it" \
+  'payload=$(jq -nc --arg c "$odd_delim" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+# the final pass reads the guard's own stripped text: a second, quote-blind heredoc strip took these as
+# heredocs never closed and dropped the token line (the landing's review round 2)
+for hd in 'cat > f <<END-X\nbody\nEND-X' '# writes <<EOF here' 'echo "use <<EOF"'; do
+  hd_deny=$(printf "$hd"'\ngh api -X POST repos/o/r/actions/runners/registration-token')
+  ok "denied token request after: $hd" \
+    'payload=$(jq -nc --arg c "$hd_deny" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+done
+ok "  a remove-token request's reason names ci-provider --runner remove" \
+  'toolreason A Bash "{\"command\":\"gh api -X POST repos/o/r/actions/runners/remove-token\"}" "$P" | grep -q "ci-provider --runner remove"'
+many_loop='for a in 1 2 3 4 5 6 7 8; do for b in 1 2 3 4 5 6 7 8; do mv "$a/$b" "$a/$b.x"; done; done'
+ok "a loop past 512 expansions that names no runners path is allowed" \
+  'payload=$(jq -nc --arg c "$many_loop" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+# the endpoint split across values (round 3: an overflow stays closed only on the endpoint's own words)
+many_runner='for a in repos/o/r/actions/runners x y z w v u t; do for b in registration-token 2 3 4 5 6 7 8; do gh api "$a/$b" "$a/$b.x"; done; done'
+ssh_listing=$(printf 'for h in %s; do ssh "$h" "echo $h; ls ~ci/actions-runners"; done' "$(seq -s ' ' -f 'n%g' 0 22)")
+ok "a loop past 512 expansions listing ~ci/actions-runners over ssh is allowed" \
+  'payload=$(jq -nc --arg c "$ssh_listing" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+ok "a loop past 512 expansions whose values name runners stays denied" \
+  'payload=$(jq -nc --arg c "$many_runner" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+sub_q_allow="git commit -m \"fix \$(echo ')')\""
+ok "allowed commit message with quoted paren inside benign command substitution" \
+  'payload=$(jq -nc --arg c "$sub_q_allow" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+ok "  the reason names ci-provider --runner add" \
+  'toolreason A Bash "{\"command\":\"gh api repos/o/r/actions/runners/registration-token\"}" "$P" | grep -q "ci-provider --runner add"'
+for shape in \
+  "ci-provider . --runner add 2 --host box-ci" \
+  "ci-provider . --runner install --host box-ci" \
+  "ci-provider . --runner token" \
+  "grep -rn actions/runners/registration-token modules/" \
+  "git grep actions/runners/remove-token" \
+  "git log -S actions/runners/registration-token" \
+  "git commit -m 'wharf: guard actions/runners/registration-token'" \
+  "gh api repos/o/r/actions/runners" \
+  "echo 'never call actions/runners/registration-token'" \
+  "git grep actions/runners/registration-token || python3 -c 'print(1)'" \
+  "grep -q actions/runners/registration-token file || gh pr view 1" \
+  "grep -q actions/runners/remove-token file || bash -c 'echo ok'"; do
+  ok "allowed: $shape" \
+    'payload=$(jq -nc --arg c "$shape" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+done
+hd_git=$(printf "git commit -F - <<'EOF'\nguard actions/runners/registration-token\nEOF\n")
+ok "allowed commit heredoc naming token path" \
+  'payload=$(jq -nc --arg c "$hd_git" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+hd_gh_pr=$(printf "gh pr create --title t -F - <<'EOF'\nsee actions/runners/registration-token\nEOF\n")
+ok "allowed gh pr heredoc naming token path" \
+  'payload=$(jq -nc --arg c "$hd_gh_pr" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+hd_gh_issue=$(printf "gh issue comment 1 -F - <<'EOF'\nsee actions/runners/remove-token\nEOF\n")
+ok "allowed gh issue heredoc naming token path" \
+  'payload=$(jq -nc --arg c "$hd_gh_issue" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+# a multi-line message or body is one word, never its lines as commands (the landing review, 2026-12-06)
+ml_commit_sub=$(printf "git commit -m \"\$(cat <<'EOF'\nwharf: guard\nrefuses actions/runners/registration-token\nEOF\n)\"")
+ml_commit_sq=$(printf "git commit -m 'subj\n\nrefuses actions/runners/registration-token'")
+ml_commit_dq=$(printf 'git commit -m "first\n\nsecond actions/runners/registration-token"')
+ml_pr_sub=$(printf "gh pr create --body \"\$(cat <<'EOF'\nSummary\n- refuses actions/runners/remove-token\nEOF\n)\"")
+ml_pr_sq=$(printf "gh pr create --body 'Summary\n- refuses actions/runners/registration-token'")
+for v in ml_commit_sub ml_commit_sq ml_commit_dq ml_pr_sub ml_pr_sq; do
+  eval "shape=\$$v"
+  ok "allowed multi-line message naming token path: $v" \
+    'payload=$(jq -nc --arg c "$shape" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
+done
+ml_comment_deny=$(printf "# don't\ngh api -X POST repos/o/r/actions/runners/registration-token")
+ml_after_quote=$(printf 'echo "a\nb" && gh api -X POST repos/o/r/actions/runners/registration-token')
+for v in ml_comment_deny ml_after_quote; do
+  eval "shape=\$$v"
+  ok "denied token request after a quote or comment: $v" \
+    'payload=$(jq -nc --arg c "$shape" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = deny ]'
+done
+
 echo "deleting a claude/* branch or a worktree is the owner's act, never an agent's (D1, 2026-09-25)"
 del() { tool A Bash "{\"command\":\"$1\"}" "${2:-$WA}"; }
 for shape in "git branch -D claude/test-b" "git branch -d claude/test-b" "git branch --delete claude/test-b" \
@@ -2244,6 +2387,8 @@ out=$(nct Bash '{"command":"git push -u origin claude/laptop/2026-10-18-x"}' "$R
 ok "  even the allowed shape: no core, no check of the /move marker" '[ "$(dec "$out")" = deny ]'
 out=$(nct Bash '{"command":"cd /x && git commit -qm x"}' "$P")
 ok "a git verb that writes: denied" '[ "$(dec "$out")" = deny ]'
+out=$(nct Bash '{"command":"gh api repos/o/r/actions/runners/registration-token"}' "$P")
+ok "a runner token request with no core: denied" '[ "$(dec "$out")" = deny ]'
 # No file is written by nct. A synthetic path below / stays outside any checkout
 # around TMPDIR; that parent checkout correctly makes the missing-core guard deny $P.
 out=$(nct Edit '{"file_path":"/checkpoint-no-git-fixture/y.txt"}' /)

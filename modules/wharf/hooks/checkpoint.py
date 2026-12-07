@@ -130,6 +130,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -532,6 +533,425 @@ def ready_undo(command):
     return None
 
 
+RUNNER_TOKEN_EP_RE = re.compile(r"actions/runners/(?:registration|remove)-token\b", re.I)
+RUNNER_TOKEN_BRACE_RE = re.compile(
+    r"actions/runners/\{[^{}\s]*(?:registration|remove)[^{}\s]*\}(?:-token)?\b", re.I
+)
+VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+GH_SAFE_SUBCMDS = frozenset({"pr", "issue", "run", "search", "repo"})
+RUNNER_TOKEN_SAFE = frozenset({
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "git", "cat", "head", "tail", "less", "more",
+    "echo", "printf", "wc", "diff", "comm", "sort", "uniq", "tr", "cut", "awk", "gawk", "mawk",
+    "sed", "ls", "stat", "file", "test", "[", "[[", "ci-provider",
+})
+RUNNER_TOKEN_SHELLS = frozenset({
+    "bash", "sh", "zsh", "dash", "ksh", "ash", "python", "python2", "python3",
+    "node", "nodejs", "ruby", "perl", "php", "eval", "xargs",
+})
+RUNNER_TOKEN_NET = frozenset({"curl", "wget", "gh", "ssh", "scp", "http", "https", "xh", "fetch"})
+
+
+def _collect_vars(text: str) -> dict:
+    """Retain every possible simple binding; later assignments cannot erase earlier requests."""
+    out = {}
+    for m in re.finditer(r"(?:^|[\s;&|('\"])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|\"'()]+)", text):
+        val = m.group(2)
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        values = out.setdefault(m.group(1), [])
+        if val not in values:
+            values.append(val)
+    for m in re.finditer(r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n|&]+)", text):
+        vals = [w.strip("\"'") for w in m.group(2).split() if w.strip("\"'")]
+        if vals:
+            out[m.group(1)] = list(dict.fromkeys(out.get(m.group(1), []) + vals))
+    return out
+
+
+def _merged_vars(text: str, vars_map: dict) -> dict:
+    merged = {key: list(values) for key, values in vars_map.items()}
+    for key, values in _collect_vars(text).items():
+        merged[key] = list(dict.fromkeys(merged.get(key, []) + values))
+    return merged
+
+
+def _expand_vars(text: str, vars_map: dict) -> list:
+    """Expand `$VAR` / `${VAR}` across bindings (skipping unbound earlier variables). Past 512
+    candidates the expansion is unread: the guard stays closed only where the text or a value it
+    could take names `runners` (an ordinary loop is no request; finish review of runner-add)."""
+    merged = _merged_vars(text, vars_map)
+    results = [text]
+    for _ in range(6):
+        next_set, changed = [], False
+        for cur in results:
+            m = next((hit for hit in VAR_REF_RE.finditer(cur)
+                      if (hit.group(1) or hit.group(2)) in merged), None)
+            if not m:
+                next_set.append(cur)
+                continue
+            changed = True
+            key = m.group(1) or m.group(2)
+            for v in merged[key]:
+                next_set.append(cur[:m.start()] + v + cur[m.end():])
+                if len(next_set) > 512:
+                    words = (text + " " + " ".join(v for values in merged.values() for v in values)).lower()
+                    if "actions/runners" in words or ("runners" in words and re.search(r"registration|remove", words)):
+                        # an unread expansion that could form the endpoint keeps the guard closed; `actions-runners`,
+                        # the runner folder, alone does not (round 3: a loop listing it over ssh was denied)
+                        return ["actions/runners/registration-token"]
+                    return [text]
+        results = next_set
+        if not changed:
+            break
+    return results
+
+
+def _token_endpoint_hit(text: str, vars_map: dict) -> str:
+    """Return matched runner token endpoint string in text, or '' if none."""
+    for cand in _expand_vars(text, vars_map):
+        norm = urllib.parse.unquote(urllib.parse.unquote(cand))
+        norm = re.sub(r"""['"]\s*(?:\+\s*)?['"]""", "", norm)
+        norm = re.sub(r"/{2,}", "/", norm).replace("/./", "/")
+        m = RUNNER_TOKEN_EP_RE.search(norm) or RUNNER_TOKEN_BRACE_RE.search(norm)
+        if m:
+            return m.group(0)
+    return ""
+
+
+def _extract_substitutions(text: str, heredoc: bool = False, spans: object = None) -> list:
+    """Return command strings inside `$(...)`, `<(...)`, `>(...)`, and backticks outside single quotes;
+    `spans`, a list, also gets each one's (start, end) in `text`."""
+    out, i, n, in_sq, in_dq = [], 0, len(text), False, False
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_dq and not heredoc:
+            in_sq = not in_sq
+            i += 1
+            continue
+        if ch == '"' and not in_sq and not heredoc:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if not in_sq and text[i:i + 2] in (("$(",) if heredoc else ("$(", "<(", ">(")):
+            q_stack, start, j = [[False, False]], i + 2, i + 2
+            while j < n and q_stack:
+                sq, dq = q_stack[-1]
+                ch_j = text[j]
+                if ch_j == "\\" and not sq:
+                    j += 2
+                    continue
+                if ch_j == "'" and not dq:
+                    q_stack[-1][0] = not sq
+                elif ch_j == '"' and not sq:
+                    q_stack[-1][1] = not dq
+                elif not sq and text[j:j + 2] in ("$(", "<(", ">("):
+                    q_stack.append([False, False])
+                    j += 2
+                    continue
+                elif not sq and not dq:
+                    if ch_j == "(":
+                        q_stack.append([False, False])
+                    elif ch_j == ")":
+                        q_stack.pop()
+                j += 1
+            if not q_stack:
+                out.append(text[start:j - 1])
+                if spans is not None:
+                    spans.append((i, j))
+                i = j
+                continue
+        if not in_sq and ch == "`":
+            j = text.find("`", i + 1)
+            if j != -1:
+                out.append(text[i + 1:j])
+                if spans is not None:
+                    spans.append((i, j + 1))
+                i = j + 1
+                continue
+        i += 1
+    return out
+
+
+def _fold_quoted_newlines(text: str) -> str:
+    """Turn each newline inside a substitution or a quoted word into a space, so the line passes read a
+    multi-line commit message or PR body (`-m "$(cat <<'EOF' …)"`, `--body '…'`) as the one word it is,
+    never its lines as commands (the landing review of 2026-12-06). The text stays: the outer passes still
+    match an endpoint it holds, and the recursion has judged each substitution on its own. A `#` comment
+    opens no quote."""
+    spans: list = []
+    _extract_substitutions(text, spans=spans)
+    chars = list(text)
+    for start, end in spans:
+        for k in range(start, end):
+            if chars[k] == "\n":
+                chars[k] = " "
+    i, n, quote = 0, len(chars), None
+    while i < n:
+        ch = chars[i]
+        if quote:
+            if ch == "\n":
+                chars[i] = " "
+            elif ch == "\\" and quote == '"' and i + 1 < n and chars[i + 1] != "\n":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch == "\\":
+            i += 1
+        elif ch == "<" and RUNNER_HEREDOC_RE.match(text, i):
+            # a heredoc delimiter's quotes are its own (`<<"a\"`): they open no word across lines
+            i = RUNNER_HEREDOC_RE.match(text, i).end()
+            continue
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (i == 0 or chars[i - 1].isspace() or chars[i - 1] in ";&|()"):
+            while i < n and chars[i] != "\n":
+                i += 1
+            continue
+        i += 1
+    return "".join(chars)
+
+
+RUNNER_HEREDOC_RE = re.compile(r'''(?<!<)(<<-?)\s*((?:\\[^\n]|'[^']*'|"[^"]*"|[\w-])+)''')
+
+
+def _runner_heredoc_matches(line: str) -> list:
+    """Find redirections outside header quotes, leaving quoted shell payloads for recursion."""
+    matches, i, single, double = [], 0, False, False
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and not single:
+            i += 2
+            continue
+        if char == "'" and not double:
+            single = not single
+        elif char == '"' and not single:
+            double = not double
+        elif not single and not double:
+            if char == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|()"):
+                break
+            if line.startswith("$((", i) or line.startswith("((", i):
+                # arithmetic: its `<<` is a shift, never a heredoc that would hide the lines after it
+                depth, j = 0, i
+                while j < len(line):
+                    if line[j] == "(":
+                        depth += 1
+                    elif line[j] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                i = j + 1
+                continue
+            match = RUNNER_HEREDOC_RE.match(line, i)
+            if match:
+                matches.append(match)
+                i = match.end()
+                continue
+        i += 1
+    return matches
+
+
+def _runner_heredocs(command: str) -> tuple:
+    """Separate bodies from commands and retain whether each delimiter suppresses expansion."""
+    lines, pairs, kept, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        for match in _runner_heredoc_matches(line):
+            raw = match.group(2)
+            try:
+                term = shlex.split(raw)[0]
+            except (ValueError, IndexError):
+                # a delimiter shlex cannot split (`"a\"`): bash reads it unquoted, near enough here,
+                # and a crash would end the hook with no decision (finish review of runner-add)
+                term = raw.replace("\\", "").replace("'", "").replace('"', "")
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if match.group(1) == "<<-" else lines[i]) != term:
+                body.append(lines[i])
+                i += 1
+            if i < len(lines):
+                kept.append(lines[i])
+            i += 1
+            pairs.append((line, "\n".join(body), any(char in raw for char in "'\"\\")))
+    return "\n".join(kept), pairs
+
+
+def _split_line_units(line: str) -> list:
+    """Split `line` on sequential operators into lists of true `|`/`|&` pipeline stage token lists."""
+    units, cur = [], []
+    for tok in tokenize(line):
+        if tok in OPERATORS:
+            if cur:
+                units.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        units.append(cur)
+    out = []
+    for unit in units:
+        stages, stage = [], []
+        for tok in unit:
+            if tok in ("|", "|&"):
+                if stage:
+                    stages.append(stage)
+                    stage = []
+            else:
+                stage.append(tok)
+        if stage:
+            stages.append(stage)
+        if stages:
+            out.append(stages)
+    return out
+
+
+def _is_unsafe_runner_exe(exe: str) -> bool:
+    """True when exe is a shell, interpreter, or command runner rather than a plain text reader."""
+    return exe in RUNNER_TOKEN_SHELLS or exe.startswith("python3.")
+
+
+def _is_risky_token_stage(words: list) -> bool:
+    """True when a command stage can hit GitHub or run a shell/interpreter (skips safe `gh` subcommands)."""
+    cleaned = strip_wrappers(list(words))
+    if not cleaned:
+        return False
+    exe = os.path.basename(cleaned[0])
+    if exe == "gh":
+        return "api" in cleaned[1:] or not any(v in cleaned[1:] for v in GH_SAFE_SUBCMDS)
+    return _is_unsafe_runner_exe(exe) or exe in RUNNER_TOKEN_NET
+
+
+def _extract_shell_payloads(text: str) -> list:
+    """Extract single-level `-c` and `eval` payload strings from parsed commands in `text`."""
+    payloads = []
+    for line in text.split("\n"):
+        for stages in _split_line_units(line):
+            for raw in stages:
+                words = strip_wrappers(list(raw))
+                if not words:
+                    continue
+                exe = os.path.basename(words[0])
+                if exe in SHELLS:
+                    idx = next((k for k, w in enumerate(words[1:], 1) if SHELL_C_CLUSTER_RE.match(w)), None)
+                    if idx is not None and idx + 1 < len(words):
+                        payloads.append(words[idx + 1])
+                elif words[0] == "eval" and len(words) > 1:
+                    payloads.append(" ".join(words[1:]))
+    return payloads
+
+
+def _strip_arith(text: str) -> str:
+    """Replace `$((…))` and `((…))` with `0`: the shared tokenizer reads an arithmetic `<<` as a heredoc
+    and drops every word after it, which would hide a token request on a later line (finish review)."""
+    out, i, quote = [], 0, None
+    while i < len(text):
+        ch = text[i]
+        # quoted text is data to the shell: `python3 -c 'run(("gh", …))'` keeps its words (round 3)
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(ch)
+                i += 1
+                ch = text[i]
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("$((", i) or text.startswith("((", i):
+            depth, j = 0, i
+            while j < len(text):
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j < len(text):
+                out.append("0")
+                i = j + 1
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def runner_token_cmd(command: str, depth: int = 0, parent_vars: object = None) -> object:
+    """Describe a Bash call asking GitHub for a runner registration or remove token, or None."""
+    if not command or depth > 4:
+        return None
+    no_hd, heredocs = _runner_heredocs(command)
+    no_hd = re.sub(r"(\|&|\|(?!\|))[ \t]*\n\s*", r"\1 ", _strip_arith(no_hd).replace("\\\n", " "))
+    vars_map = dict(parent_vars) if isinstance(parent_vars, dict) else {}
+    for key, values in _collect_vars(no_hd).items():
+        vars_map[key] = list(dict.fromkeys(vars_map.get(key, []) + values))
+    for hdr, body, quoted in heredocs:
+        if not quoted:
+            for sub in _extract_substitutions(body, heredoc=True):
+                sub_hit = runner_token_cmd(sub, depth + 1, vars_map)
+                if sub_hit:
+                    return sub_hit
+        hdr_cmds = [w for w, _, _ in simple_commands(hdr) if w and w[0] not in ("(", ")")]
+        if any(_is_risky_token_stage(w) for w in hdr_cmds):
+            if any(os.path.basename(w[0]) in SHELLS or w[0] == "eval" for w in hdr_cmds):
+                sub_hit = runner_token_cmd(body, depth + 1, vars_map)
+                if sub_hit:
+                    return sub_hit
+            else:
+                ep = _token_endpoint_hit(body, vars_map)
+                if ep:
+                    return ep
+    for payload in _extract_shell_payloads(no_hd):
+        sub_hit = runner_token_cmd(payload, depth + 1, vars_map)
+        if sub_hit:
+            return sub_hit
+    for sub in _extract_substitutions(no_hd):
+        sub_hit = runner_token_cmd(sub, depth + 1, vars_map)
+        if sub_hit:
+            return sub_hit
+    folded = _fold_quoted_newlines(no_hd)
+    for line in folded.split("\n"):
+        for stages in _split_line_units(line):
+            if len(stages) > 1 and any(_is_risky_token_stage(st) for st in stages[1:]):
+                pipe_text = " ".join(tok for st in stages for tok in st)
+                ep = _token_endpoint_hit(pipe_text, vars_map)
+                if ep:
+                    return ep
+    for words, _, _ in simple_commands(folded, heredocs_stripped=True):
+        if not words or words[0] in ("(", ")"):
+            continue
+        exe = os.path.basename(words[0])
+        if exe == "gh":
+            if _is_risky_token_stage(words):
+                ep = _token_endpoint_hit(" ".join(words), vars_map)
+                if ep:
+                    return f"gh …/{ep}"
+            continue
+        if exe in RUNNER_TOKEN_SAFE:
+            if exe in ("awk", "gawk", "mawk", "sed"):
+                joined = " ".join(words)
+                if "system(" in joined or (
+                    exe != "sed" and re.search(r'\|\s*"?(?:/usr)?(?:/bin)?/(?:sh|bash)\b|\|\s*"?(?:sh|bash)\b', joined)
+                ):
+                    ep = _token_endpoint_hit(joined, vars_map)
+                    if ep:
+                        return f"{exe} …/{ep}"
+            continue
+        ep = _token_endpoint_hit(" ".join(words), vars_map)
+        if ep:
+            return f"{exe} …/{ep}"
+    return None
+
+
 def git(*args, input=None, check=True):
     return subprocess.run(["git", *args], cwd=ROOT, input=input,
                           capture_output=True, text=True, check=check)
@@ -783,13 +1203,16 @@ def strip_wrappers(words):
     return words
 
 
-def simple_commands(command):
+def simple_commands(command, heredocs_stripped=False):
     """Every simple command in `command`, in order, as (words, writes a file, a later stage of
     its pipeline applies): words with redirects, keywords and wrappers removed. Knowing the
     pipeline tells `git show <ref>:<p> | git apply` (a carry) from `git show <ref>:<p> | head`
     (a read). A `bash -c '…'` / `sh -c` / `eval` payload is parsed as its own command. A `(` or
     `)` is yielded as a one-word marker, so a caller can scope a `cd` to its subshell."""
-    for line in strip_heredocs(command).split("\n"):
+    # heredocs_stripped: the caller removed the bodies by its own, quote-aware reading; a second pass by
+    # HEREDOC_RE would take a `<<WORD` in a comment or string, or a `<<END-X` start, as a heredoc never closed
+    # and drop every later line (runner_token_cmd; the landing's review round 2)
+    for line in (command if heredocs_stripped else strip_heredocs(command)).split("\n"):
         units, current = [], []
         for t in tokenize(line):
             if t in OPERATORS:
@@ -4221,6 +4644,15 @@ def main():
                 "its failed jobs once where main has not moved; the armed sweep runs it each tick. A draft is "
                 "/finish's to ready."), ensure_ascii=False))
             return
+        tok_hit = runner_token_cmd((data.get("tool_input") or {}).get("command", ""))
+        if tok_hit:
+            print(json.dumps(deny(
+                f"⛔ `{tok_hit}` asks GitHub for a runner token directly — the road is `ci-provider --runner "
+                f"{'remove' if 'remove' in tok_hit else 'add'}`, the owner's to run (an unattended run is refused "
+                "it; its --dry-run shows the plan; a runner is a container in one shared Linux VM or host, never a "
+                "VM per runner)."),
+                ensure_ascii=False))
+            return
         if CONFIRMED_RE.search(cmd):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -4692,6 +5124,7 @@ def core_missing(exc):
         hit = (deletion_in(cmd) or RAW_DELETE_RE.search(cmd) or "worktree remove" in cmd
                or any(v != "pull" for v in verbs) or ("pull" in verbs and not PULL_FF_RE.search(cmd))
                or PUSH_ANY_RE.search(cmd) or inline
+               or runner_token_cmd(cmd)
                or (unattended_mark() and CONSENT_FLAG_RE.search(cmd)))
     elif tool in WRITE_TOOLS:
         wp = ti.get("file_path") or ti.get("notebook_path")
