@@ -172,7 +172,7 @@ GH_REFUSALS = (
     ("auth", re.compile(
         r"gh auth login|not logged into|authentication failed|bad credentials|requires authentication"
         r"|(?<!\.)\b(?:invalid|expired|revoked)\s+(?:oauth\s+|access\s+)?token\b"
-        r"|\btoken\b[^/\r\n]*?(?<!\.)\b(?:invalid|expired|revoked)\b"
+        r"|\btoken\s+(?:is\s+|was\s+|has\s+(?:been\s+)?)?(?:invalid|expired|revoked)\b"
         r"|insufficient[_ ]scopes|resource not accessible"
         r"|saml enforcement|\bhttp(?:/\d+(?:\.\d+)?)?\s+40[13]\b", re.I)),
     ("server error", re.compile(

@@ -1362,7 +1362,7 @@ def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None, s
             ended, reason = _num(st.get("ended")), str(st.get("end_reason") or "")
             if not ended or now - ended > DIGEST_HORIZON or not (st.get("manager") or st.get("plan")):
                 continue
-            if ((st.get("mode") == "vendor" and (h, name) in held)
+            if ((st.get("mode") == "vendor" and st.get("outcome") == "pending" and (h, name) in held)
                     or NO_DIGEST.match(reason) or REQUEUED_END.match(reason)
                     or REQUEUED_END.match(str(st.get("ending") or ""))):
                 continue

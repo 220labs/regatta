@@ -3206,6 +3206,8 @@ First step description.
             ('unclassified failure at https://secret.example.invalid/pull/403', 'command refused: gh pr checks (exit 1)'),
             ('unclassified failure at https://secret.example.invalid/pull/429', 'command refused: gh pr checks (exit 1)'),
             ('unclassified token note at https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1)'),
+            ("failed to get token: invalid character 'x' looking for beginning of value", 'command refused: gh pr checks (exit 1)'),
+            ('could not parse token: invalid JSON', 'command refused: gh pr checks (exit 1)'),
         )
         for stderr_msg, want in cases:
             with self.subTest(stderr_msg=stderr_msg):

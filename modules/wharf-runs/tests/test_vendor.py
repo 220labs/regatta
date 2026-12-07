@@ -1320,6 +1320,8 @@ for raw in re.findall(r"`(CHECK_SLOT_DIR=[^`]+ --only [^`]+ --out [^`]+)`", prom
     if r.returncode:
         suite = words[words.index("--only") + 1]
         said = "HELD: %s failed (exit %d)" % (suite, r.returncode); break
+if os.environ.get("MERGE_STATUS_TO"):   # what a later suite's untracked scan sees once the suites wrote their logs
+    open(os.environ["MERGE_STATUS_TO"], "w").write(git("ls-files", "--others", "--exclude-standard").stdout)
 if what == "link-check":
     check_dir = re.search(r"Create no other file outside ([^;]+);", prompt).group(1)
     if os.path.isdir(check_dir) and not os.path.islink(check_dir):
@@ -4189,9 +4191,13 @@ sys.exit(m.main())
                         'exit 0\n' % (nops, ro_home, ro_home, B / "check"))
         wrap.chmod(0o755)
         try:
-            r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=str(wrap), MERGE_TURN="addall", CLEAN_REVIEWS="1")
+            r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=str(wrap), MERGE_TURN="addall", CLEAN_REVIEWS="1",
+                            MERGE_STATUS_TO=str(self.root / "untracked.txt"))
         finally:
             ro_home.chmod(0o755)
+        # the suites' logs are ignored inside the turn: a later suite's `ls-files --others --exclude-standard` (todo-md
+        # lint's) never reads an earlier suite's log (the finish review's round 1)
+        self.assertNotIn(".merge-check-", (self.root / "untracked.txt").read_text())
         s = self.state()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(s["merge_runs"][-1]["outcome"], "merged", r.stdout + r.stderr)

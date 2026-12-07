@@ -787,6 +787,11 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                 initial, nontext = conflict_snapshot(wt, files)
                 marker_sizes = {f: merge_marker_size(wt, f) for f in files}
                 prompt = merge_turn_prompt(cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict, check_dir)
+                # the suites' logs under it are no untracked file to a later suite's scan (todo-md lint reads
+                # `ls-files --others --exclude-standard`, and an earlier suite's ok lines quote citations)
+                with contextlib.suppress(OSError):
+                    check_dir.mkdir(exist_ok=True)
+                    (check_dir / ".gitignore").write_text("*\n")
                 turn(prompt, max(1, min(timeout, MERGE_TIMEOUT)), lambda: began.append(1))
                 untouched = [f for f in nontext if conflict_state(wt, f) == initial[f]]
                 if untouched:
