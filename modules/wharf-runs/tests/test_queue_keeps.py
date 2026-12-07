@@ -888,6 +888,176 @@ for verdict, closed, road in (("landed", None, "landed"), ("waiting", "PR #7 clo
         ok(run(E, q.spent_op(pk["key"], pk, proof[1], 900, q.PARKED, road=proof[0])) == (True, "done")
            and E[pk["key"]]["proof"]["road"] == road, "the sweep preserves the proof road")
 
+print("  park-prevention S1: the landed gate asked at the claim and at an unattended put")
+S1R = own(T / "s1-repo")
+(S1R / ".git").mkdir(parents=True, exist_ok=True)
+s1_calls = []
+
+
+def s1_lm(verdict, closed=None, boom=False):
+    def judge(*a, **kw):
+        s1_calls.append(("judge", kw.get("github")))
+        s1_calls.append(("required_tip", kw.get("required_tip")))
+        if boom:
+            raise RuntimeError("a reader that crashed")
+        return verdict, "content proof", None
+
+    def closed_unmerged(*a, **kw):
+        s1_calls.append(("closed",))
+        return closed
+    return SimpleNamespace(judge=judge, closed_unmerged=closed_unmerged)
+
+
+def s1_proof(e, lm, up=SHA3, t=1000, brief=False):
+    del s1_calls[:]
+    with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "origin_tip", return_value=up), \
+            patch.object(q, "brief_past", return_value=brief), patch.object(q, "event"):
+        return q.own_proof("fleet:" + e["key"], e, t)
+
+
+unatt = ljob("s1-u", repo=str(S1R), put_unattended=True)
+person = ljob("s1-p", repo=str(S1R))
+got = s1_proof(unatt, s1_lm("landed"))
+ok(got and got[0] == "landed" and ("judge", "cached") in s1_calls and ("required_tip", SHA3) in s1_calls,
+   "a queued build whose branch landed is proved landed at its claim, judged with the cached GitHub road and origin's "
+   "tip as the tip the proof must hold (%s)" % (got,))
+got = s1_proof(dict(unatt, id="s1-brief"), s1_lm("landed"), brief=True)
+ok(got is None, "a brief committed past the landed head is new work: it runs (round 1)")
+for held in ({"pinned_why": "uncommitted work in its worktree here", "host": "laptop"},
+             {"next": {"id": "n1", "by": "sess-run", "args": []}}):
+    got = s1_proof(dict(unatt, id="s1-held-%d" % len(held), **held), s1_lm("landed"))
+    ok(got is None and not s1_calls, "an entry %s is never judged at the claim" % ("held here for what origin lacks"
+                                                                                  if "pinned_why" in held else "holding a recorded --next"))
+got = s1_proof(person, s1_lm("landed"))
+ok(got and got[0] == "landed", "a person's put on a landed branch is proved landed too: R1 has no carve-out (%s)" % (got,))
+got = s1_proof(unatt, s1_lm("waiting", "its PR #7 closed unmerged at ccccccc"))
+ok(got == ("superseded", "its PR #7 closed unmerged at ccccccc"),
+   "an unattended put whose closed unmerged PR covers its work is proved superseded (D2-B; %s)" % (got,))
+got = s1_proof(person, s1_lm("waiting", "its PR #7 closed unmerged at ccccccc"))
+ok(got is None and ("closed",) not in s1_calls, "a person's put on a closed one runs, its closed read never asked (R2)")
+got = s1_proof(dict(unatt, id="s1-u-put2"), s1_lm("waiting", "its PR #7 closed unmerged"), up="")
+ok(got is None and ("closed",) not in s1_calls, "a branch not on origin runs: the gone leg is the sweep's alone")
+got = s1_proof(dict(unatt, id="s1-u-put3"), s1_lm("waiting", None))
+ok(got is None, "a branch pushed past its closed head, or a reopened PR (closed_unmerged None), runs")
+for verdict in ("unknown", "gone", "waiting"):
+    got = s1_proof(dict(unatt, id="s1-v-" + verdict), s1_lm(verdict, None))
+    ok(got is None, "a %s verdict runs as today" % verdict)
+got = s1_proof(dict(unatt, id="s1-boom"), s1_lm("landed", boom=True))
+ok(got is None, "a reader that crashes is could-not-tell, never a proof")
+fin = dict(unatt, id="s1-fin", kind=q.FINISH, tip=SHA3)
+got = s1_proof(fin, s1_lm("landed"))
+ok(got is None and not s1_calls, "a finish is never judged here: its fire path reads its tip on main")
+got = s1_proof(dict(unatt, id="s1-noclone", repo=str(T / "s1-nowhere")), s1_lm("landed"))
+ok(got is None and not s1_calls, "no clone of the repo here: not judged, it runs")
+
+print("  park-prevention S1: the claim pays one cached read per job, never one per pass of a hand-back")
+cj = dict(unatt, id="s1-cache", key="repo--s1-cache")
+s1_proof(cj, s1_lm("waiting", None), t=5000)
+s1_proof(cj, s1_lm("landed"), t=5000 + q.LANDED_RECHECK - 1)
+ok(not s1_calls, "a job read as neither within LANDED_RECHECK is not read again")
+got = s1_proof(dict(cj, job_id="job-s1-cache-2"), s1_lm("landed"), t=5000 + 10)
+ok(got and got[0] == "landed", "a new job of the key is read afresh")
+got = s1_proof(cj, s1_lm("landed"), t=5000 + q.LANDED_RECHECK)
+ok(got and got[0] == "landed", "and the job itself once LANDED_RECHECK has passed")
+
+print("  park-prevention S1: the proof is written while the entry is queued, never over a live claim")
+for road in ("landed", "superseded"):
+    E = {"repo--s1w": ljob("s1w")}
+    ok(run(E, q.spent_op("repo--s1w", E["repo--s1w"], "proved at claim", 900, "queued", road=road)) == (True, "done")
+       and E["repo--s1w"]["proof"]["road"] == road, "a queued ledger job proved %s at its claim is done, its road kept" % road)
+E, k = lrun("s1c", state="claimed")
+ok(run(E, q.spent_op(k, ljob("s1c"), "proved", 900, "queued", road="landed"))[0] is False and E[k]["state"] == "claimed",
+   "a proof whose entry was claimed meanwhile moves nothing")
+old_shape = {k_: v_ for k_, v_ in ljob("s1o").items() if k_ not in q.LEDGER_FIELDS}
+ok(q.spent_op("repo--s1o", old_shape, "proved", 900, "queued", road="landed")["op"] == "remove",
+   "an entry of the old shape leaves by today's removal")
+
+print("  park-prevention S1: an unattended put's answer")
+with patch.object(q, "landed_or_closed", return_value=("landed", "every file it changed read so on origin/main")), \
+        patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") == ("already landed", "every file it changed read so on origin/main"),
+       "a landed branch: `already landed`")
+with patch.object(q, "landed_or_closed", return_value=("superseded", "its PR #9 closed unmerged at ccccccc")), \
+        patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") == ("closed unmerged", "its PR #9 closed unmerged at ccccccc"),
+       "a closed one: `closed unmerged`")
+with patch.object(q, "landed_or_closed", side_effect=RuntimeError("down")), patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") is None, "a read that fails queues it, as today")
+ok(q.put_proof(str(S1R), "main") is None, "no claude/* branch: never judged")
+
+print("  park-prevention S1: brief_past reads a brief origin's main lacks, on origin's tip or the local branch")
+BP = own(T / "s1-bp")
+subprocess.run(["git", "init", "-q", "-b", "main", str(BP)], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+bmain = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+(BP / "f").write_text("work\n")
+subprocess.run(["git", "-C", str(BP), "add", "f"], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "-m", "work"], check=True)
+bwork = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+(BP / "docs" / "handoff").mkdir(parents=True)
+(BP / "docs" / "handoff" / "2026-12-08-next.md").write_text("# the next round\n")
+subprocess.run(["git", "-C", str(BP), "add", "docs"], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "-m", "brief"], check=True)
+bbrief = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+blm = SimpleNamespace(heads=lambda *a, **k: (bmain, None), Unknown=RuntimeError)
+with patch.object(q, "landed_mod", return_value=blm):
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", bwork) is False, "a tip with no brief past main: no new round")
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", bbrief) is True, "a tip holding a brief main lacks: a new round")
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", "0" * 40) is True, "a tip that does not read: says new (it runs)")
+
+
+def bp_git(*a):
+    return subprocess.run(["git", "-C", str(BP)] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+
+
+def bp_commit(parent, files, msg):
+    """A commit on PARENT whose tree is PARENT's with FILES ({path: text, or None to drop}) applied: plumbing, no checkout."""
+    idx = str(T / "bp.idx")
+    env = dict(os.environ, GIT_INDEX_FILE=idx)
+    subprocess.run(["git", "-C", str(BP), "read-tree", parent], env=env, check=True)
+    for path, text in files.items():
+        if text is None:
+            subprocess.run(["git", "-C", str(BP), "update-index", "--force-remove", path], env=env, check=True)
+        else:
+            blob = subprocess.run(["git", "-C", str(BP), "hash-object", "-w", "--stdin"], input=text, capture_output=True,
+                                  text=True, check=True).stdout.strip()
+            subprocess.run(["git", "-C", str(BP), "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path)],
+                           env=env, check=True)
+    tree = subprocess.run(["git", "-C", str(BP), "write-tree"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    os.unlink(idx)
+    return bp_git("commit-tree", tree, "-p", parent, "-m", msg)
+
+
+BRIEF = "# park-prevention S9 — a step of a queued ship\nTask: build S9 of the doc.\nTier: sr-worker\n" * 4
+LB = "claude/laptop/2026-11-25-bplocal"
+seed = bp_commit(bmain, {"docs/handoff/2026-11-25-seed.md": BRIEF}, "Seed")
+raw = bp_commit(seed, {"f2": "work\n"}, "work after its seed brief")
+curated = bp_commit(bmain, {"f2": "work\n"}, "curated")
+landed_main = bp_commit(bmain, {"f2": "work\n"}, "landed")
+held = bp_commit(bmain, {"docs/handoff/2026-11-01-stray.md": "a stray brief main held\n"}, "main holds a stray brief")
+inh = bp_commit(held, {"f3": "work\n"}, "work over an inherited brief")
+held_main = bp_commit(bp_commit(held, {"f3": "work\n"}, "landed"), {"docs/handoff/2026-11-01-stray.md": None}, "main drops it")
+other_main = bp_commit(landed_main, {"docs/handoff/2026-12-06-other.md": BRIEF.replace("S9", "S8")}, "main gains a like brief")
+renamed = bp_commit(curated, {"docs/handoff/2026-12-08-round.md": BRIEF.replace("S9", "S7")}, "a fix round's brief")
+unpushed = bp_commit(curated, {"docs/handoff/2026-12-08-local.md": "# next\n"}, "an unpushed round")
+
+
+def bp(tip, main, local=None):
+    if local:
+        bp_git("update-ref", "refs/heads/" + LB, local)
+    else:
+        subprocess.run(["git", "-C", str(BP), "update-ref", "-d", "refs/heads/" + LB], capture_output=True)
+    with patch.object(q, "landed_mod", return_value=SimpleNamespace(heads=lambda *a, **k: (main, None), Unknown=RuntimeError)):
+        return q.brief_past(str(BP), LB, tip)
+
+
+ok(bp(raw, landed_main) is False, "a tip never curated, its seed brief before its work: its own brief, no new round (round 2)")
+ok(bp(inh, held_main) is False, "a brief inherited from main, which main dropped since: no new round")
+ok(bp(curated, landed_main, local=raw) is False, "an older raw copy here holding its seed brief, not past origin's tip: never read")
+ok(bp(renamed, other_main) is True, "a fix round's brief named like one main gained: never paired as a rename, a new round")
+ok(bp(curated, landed_main, local=unpushed) is True, "a brief committed here past origin's tip, unpushed: a new round")
+bp(curated, landed_main)
+
 
 E, k = lrun("n8", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
 run(E, q.end_op(k, E[k], {"session": "sess-run"}))

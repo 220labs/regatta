@@ -141,6 +141,13 @@
   reads taken there too, and prints no second wake line (park-wake-fix, 2026-12-07). A reviewed bare `➤ Answer:` line
   that keel's merge fills in place (a Cap park item park_vouch vouched for) is restamped, the filled line judged; a
   line only a restamp vouched for may change, judged again, the seed's own lines still standing.
+- The landed gate (park-prevention S1): a claim with room proves a queued build done before any run when its own
+  branch landed (`landed`), or, for an entry an unattended caller put, when a closed unmerged pull request covers its
+  known work (`superseded`); an unattended build put on such a branch queues nothing and answers `already landed` or
+  `closed unmerged`, exit 0, which dispatch says as done. A person's put is never refused by it, and a person's put on
+  a closed branch runs. A brief committed past the landed head, an older copy of the branch in the claimer's clone, a
+  held pin and a recorded `--next` never prove it done. `park_spent` shares the read (`landed_or_closed`); a job read
+  as neither is read again after `LANDED_RECHECK`. pickup and wharf read dispatch's `proved done, nothing runs` (wharf: a landed step `done`, a closed one raised).
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),

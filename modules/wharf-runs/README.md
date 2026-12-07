@@ -255,6 +255,21 @@ an absent brief without that proof refuses for good. The park sweep also settles
 remain on origin, or proves a park superseded by a closed unmerged PR holding every known tip. Open PRs,
 later work, missing objects and unanswered reads keep that closed-PR proof from settling the park.
 
+The same two proofs are asked before a build runs (S1 of docs/park-prevention-2026-12-06.md). A claim with room
+reads its entry's own branch, outside the start lock: landed, the entry is proved done (`landed`) while still
+queued, and no slot, job or start permission is taken; closed unmerged, it is proved `superseded`, but only for
+an entry an unattended caller put (`put_unattended`): a person's put on a closed branch still runs. A read that
+proves neither is not repeated for that job within `LANDED_RECHECK` (9 min, `landed-said.json`). An unattended
+build put on such a branch queues nothing and answers `already landed: …` or `closed unmerged: …`, exit 0, which
+dispatch says as done (`proved done, nothing runs`, which pickup and wharf read), in neither the cap's waiting
+words nor a failure's. A finish, a branch not on origin, `waiting`, `gone` and `unknown` run as before; so does a
+branch pushed past its landed or closed head, a brief committed past it included (judge's content road reads no
+`docs/handoff/`, so the gate asks for a brief added after the branch's newest other work, on origin's tip or unpushed
+here; a landing's own seed brief, one inherited from main or an older copy here is no new round), a closed branch whose pull request is open again, an entry held
+here for what origin lacks (`pinned_why`), and one holding a recorded `--next`. Origin's tip is the tip a proof must
+hold, so an older copy of the branch in this clone never proves work origin went on past. The log says
+`claim-proved` and `put-proved`.
+
 ## A dead entry's card, and its one re-put
 
 An entry that ends with nothing run (`queue-failed`, `queue-host-failed`, `queue-not-queued`) files one stall

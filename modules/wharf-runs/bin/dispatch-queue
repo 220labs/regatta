@@ -3870,16 +3870,35 @@ def park_spent(e, h):
             return None   # no remote: only this host's own park (never another or retired host's) can be judged locally
         rc, _ = git_in(str(repo), "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % e["branch"])
         return ("superseded", "its local branch is gone (forge none)") if rc == 1 else None
+    return landed_or_closed(str(repo), e["branch"], e.get("tip") or "", gone=True)
+
+
+def landed_or_closed(repo, branch, tip="", gone=False, github=None, closed=True, gate=False):
+    """(road, why) when BRANCH of REPO landed (landed.judge, `landed`) or a closed unmerged PR covers its known work
+    (landed.closed_unmerged, `superseded`), else None: park_spent's legs, which the claim and an unattended put ask too
+    (park-prevention S1). GONE adds the sweep's own leg, origin's branch gone (`superseded`), which the claim and the
+    put never ask: a branch not on origin runs as today. Every proof refuses the vacuous ones (landed.py's header): a
+    branch pushed past its landed or closed head, an open PR, an origin or GitHub that did not answer — None, the job
+    runs. GITHUB is judge's (the gate's "cached": road 3 at most once per GH_RECHECK per branch); CLOSED False skips
+    the closed read (a person's entry, which a close never ends). GATE (the claim's and the put's, before any run):
+    origin's tip is the tip the proof must hold, so an older copy of the branch here (a local or archived raw build)
+    never proves work origin went on past; and a brief past main (brief_past) is new work, though judge's content
+    road reads no brief: a round seeded onto a landed branch runs (the build review's round 1)."""
     lm = landed_mod()
-    v, why, _ = lm.judge(str(repo), e["branch"], required_tip=e.get("tip") or "")
-    if v == "landed":
+    up = origin_tip(repo, branch) if gate else None
+    if gate and not up:
+        return None   # not on origin, or origin did not answer: nothing to prove against, it runs
+    v, why, _ = lm.judge(repo, branch, required_tip=up if gate else tip, github=github)
+    if v == "landed" and not (gate and brief_past(repo, branch, up)):
         return "landed", why
+    if v == "landed":
+        return None
     # No disappearance proof when origin did not answer; a failed GitHub read may still leave an explicit gone ref.
-    up = origin_tip(str(repo), e["branch"])
-    if up == "":
+    up = origin_tip(repo, branch) if up is None else up
+    if up == "" and gone:
         return "superseded", "origin's branch is gone"
-    if up is not None:
-        why = lm.closed_unmerged(str(repo), e["branch"], required_tip=e.get("tip") or "", seen=up)
+    if up and closed:
+        why = lm.closed_unmerged(repo, branch, required_tip=tip, seen=up)
         if why:
             return "superseded", why
     return None
@@ -4065,6 +4084,95 @@ def wake_op(k, e, wake, why, t, verdict=None):
     if verdict:
         op["verdict"] = verdict
     return op
+
+
+def brief_past(repo, branch, up):
+    """True when BRANCH holds a new round's brief: a docs/handoff/ file added or changed after the branch's newest
+    commit of other work, on origin's tip UP, or on this clone's own branch where it descends from UP (unpushed). A
+    landing's own seed brief (committed before its work), a handoff file the branch inherited from main, or an older
+    raw copy of the branch here reads as no new round, so the landed proof stands (the build review's round 2); judge's
+    content road reads no brief (its DROPPED), so the gate asks this itself. Renames are never paired: a new brief
+    named like one of main's would hide as one. A read that fails says True: the gate's error is a run, never a proof."""
+    lm = landed_mod()
+    try:
+        main = lm.heads(repo, branch)[0]   # main as judge read it, in the same ls-remote (cached in this process)
+    except lm.Unknown:
+        return True
+    local = git_in(repo, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % branch)[1].strip()
+    tips = [up]
+    if local and local != up and git_in(repo, "merge-base", "--is-ancestor", up, local)[0] == 0:
+        tips.append(local)   # unpushed work past origin's tip; a diverged copy here is an older one, never read
+    for t in tips:
+        rc, base = git_in(repo, "merge-base", main, t)
+        if rc != 0 or not base.strip():
+            return True
+        rc, work = git_in(repo, "rev-list", "-1", "%s..%s" % (base.strip(), t), "--", ".", ":(exclude)docs/handoff")
+        if rc != 0:
+            return True
+        rc, out = git_in(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", work.strip() or base.strip(), t,
+                         "--", "docs/handoff/")
+        if rc != 0 or out.strip():
+            return True
+    return False
+
+
+LANDED_RECHECK = 9 * 60   # a claim reuses a job's "not landed, not closed" read this young (AFTER_RECHECK's bound)
+
+
+def own_proof(qid, e, t=None):
+    """(road, why) when queued build E's own branch is proved landed or closed unmerged (landed_or_closed): the claim's
+    gate before any run (park-prevention S1, R1-R3). None runs it as today: a finish (its fire path reads its tip on
+    main), no clone here, a branch not on origin, `waiting`, `gone` and `unknown`, any read that fails, and a closed PR
+    under an entry a person put (no `put_unattended`: D2-B, a person's put still runs it). A job read as neither within
+    LANDED_RECHECK is not read again (landed-said.json, by entry and job): the claim pays one cached read, never one per
+    pass of a hand-back. spent_op writes the proof: a ledger job's `prove`, done with its road, or today's removal for an
+    entry of the old shape."""
+    if e.get("kind") == FINISH or not BRANCH_OK.fullmatch(str(e.get("branch") or "")):
+        return None
+    if e.get("pinned_why") or isinstance(e.get("next"), dict):
+        # held here for what origin lacks (held_here: uncommitted work, waiting answers, a brief only this host can
+        # restore), as the put skips it; or a holder's recorded --next, which a landed prove would take as its next step
+        # and the next claim prove done unrun (round 1): the run, its end or the sweep judges them, as today
+        return None
+    t = now() if t is None else t
+    mark = [e.get("id"), e.get("job_id")]
+    said = _jread("landed-said.json").get(qid)
+    if isinstance(said, list) and len(said) == 3 and said[:2] == mark and t - _num(said[2]) < LANDED_RECHECK:
+        return None
+    repo = repo_path(e.get("repo") or "/nonexistent")
+    if not (repo / ".git").exists():
+        return None
+    try:
+        # D2-B: a closed PR ends only what an unattended put queued; a person's put runs (R2)
+        proof = landed_or_closed(str(repo), e["branch"], e.get("tip") or "", github="cached",
+                                 closed=bool(e.get("put_unattended")), gate=True)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a reader's crash is could-not-tell, never a proof
+        event("claim-proof-unread", key=qid, host=host_name(), why="%s: %s" % (type(x).__name__, x))
+        proof = None
+
+    def keep(d):
+        for q in [q for q, v in d.items() if not isinstance(v, list) or len(v) != 3 or t - _num(v[2]) >= LANDED_RECHECK]:
+            d.pop(q)   # an entry's line outlives its recheck only until the next write
+        if not proof:
+            d[qid] = mark + [t]
+    _jupdate("landed-said.json", keep)
+    return proof
+
+
+def put_proof(repo, branch):
+    """(word, why) for an unattended build put on BRANCH that landed (`already landed`) or whose closed unmerged PR covers
+    its known work (`closed unmerged`), else None (park-prevention S1, R2 and D2-B): nothing is queued, exit 0, in
+    neither the cap's waiting words nor a failure's. A read that fails queues it, as today."""
+    if not (Path(repo) / ".git").exists() or not BRANCH_OK.fullmatch(branch or ""):
+        return None
+    try:
+        proof = landed_or_closed(repo, branch, github="cached", gate=True)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a reader's crash is could-not-tell, never a proof
+        event("put-proof-unread", key=key_of(repo, branch), host=host_name(), why="%s: %s" % (type(x).__name__, x))
+        return None
+    if not proof:
+        return None
+    return ("already landed" if proof[0] == "landed" else "closed unmerged"), proof[1]
 
 
 _RETIRED = {}
@@ -10700,6 +10808,27 @@ def _claim(ctx, out=None):
         if full is not None or (build_full is not None and not is_fin):
             no_room.append(qid)
             continue
+        # park-prevention S1 (R1): a build whose own branch landed, or whose closed unmerged PR covers its known work, is
+        # proved done here, while it is queued, before a claim, a slot or a start permission: never run again. Outside the
+        # start lock (it reads origin), so before the locked count: on a full host the first entry is read too, once per
+        # LANDED_RECHECK (own_proof's cache), never once per pass
+        proof = None if is_fin else own_proof(qid, e)
+        if proof:
+            road, pwhy = proof
+            try:
+                r = s.do([spent_op(k, e, pwhy, now(), "queued", road=road)],
+                         "prove %s %s at claim by %s" % (k, road, h), defer=not isinstance(s, Fleet))[0]
+            except (Unreachable, Torn) as x:
+                r = "unreachable: %s" % x
+            # not claimed this pass either way: a proof the home did not take is read again at the next claim
+            event("claim-proved", key=qid, host=h, road=road, why=pwhy, result=r)
+            if qid == getattr(ctx, "own", None):
+                # enqueue --claim says why its put will not run, or that the proof waits for the queue to take it
+                ctx.own_proved = ("%s: %s" % (road, pwhy)) if r in (DONE, "removed") else None
+                ctx.own_unproved = None if r in (DONE, "removed") else \
+                    "its claim read it %s (%s), but the queue did not take the proof (%s): read again at the next claim" \
+                    % (road, pwhy, r)
+            continue
         # the count and the reservation under dispatch's start lock, which the fire path holds from its own
         # count to its record: a one-shot between them was invisible to a claim under a lock of the queue's
         # own (the third review's item 19), and the claimed job was refused at its cap
@@ -11970,6 +12099,20 @@ def cmd_enqueue(a, ctx):
             e["refused_by"] = {h: t}
             if until is not None:
                 e["refused_until"] = {h: until}
+    if fin is None and caller_unattended() and not a.refused:
+        # park-prevention S1 (R2, D2-B): an unattended build put on a branch that landed, or whose closed unmerged PR
+        # covers its known work, queues nothing and says so (exit 0, neither the cap's waiting words nor a failure's). Not
+        # beside a live run here (its end judges it), nor where this worktree holds what origin lacks (pinned_why); a
+        # person's put is never refused by it. The mark lets the claim end such an entry on a later close (own_proof)
+        e["put_unattended"] = True
+        # live here in any store, not only the fleet's live_here: a scope's run puts its own --next too (round 1)
+        running = live_here or branch_live_here(k, records())
+        said = None if running or pinned_why else put_proof(repo, a.branch)
+        if said:
+            event("put-proved", key="%s:%s" % (store.name, k), host=h, branch=a.branch, result=said[0], why=said[1])
+            print(json.dumps({"key": k, "qid": "", "store": store.name, "result": "%s: %s" % said, "confined": confined,
+                              "offline": None, "claimed": None, "no_room": None, "berth_prefer": None}))
+            return 0
     if ledger_ready(store)[0]:
         # S2: a ledger entry, once every live host reads it (R20): its job id from this first put to its proof, its
         # lease number from the key's high-water mark (the put op's seed_n, and the round's leases.json), and the need
@@ -12147,11 +12290,14 @@ def cmd_enqueue(a, ctx):
         if a.claim and not a.refused:
             ctx.own = out["qid"]
             ctx.no_room = None
+            ctx.own_proved = ctx.own_unproved = None
             got = claim(ctx)
             out["claimed"] = [q for q, _, _ in got]
             out["log"] = next((lg for q, _, lg in got if q == out["qid"]), None)
-            if out["qid"] not in out["claimed"]:
-                out["no_room"] = getattr(ctx, "no_room", None)
+            if out["qid"] not in out["claimed"] and getattr(ctx, "own_proved", None):
+                out["proved"] = ctx.own_proved   # park-prevention S1: done at the claim, its branch landed or closed
+            elif out["qid"] not in out["claimed"]:
+                out["no_room"] = getattr(ctx, "own_unproved", None) or getattr(ctx, "no_room", None)
                 # the entry the store kept: a re-put keeps the higher stored rank, which may pass the floor (round 3)
                 cur = entries.get(k) or e
                 out["start_hold"] = listed_hold(cur, fleet=open_fleet(store), scope=scope_of_store(store))
@@ -12161,7 +12307,7 @@ def cmd_enqueue(a, ctx):
                     out["elig_hold"] = elig_why
             poll_tend(ctx, closed=retired_skip())
         if open_fleet(store) and not store.offline and r in ("queued", "replaced") \
-                and out["qid"] not in (out["claimed"] or []):
+                and out["qid"] not in (out["claimed"] or []) and not out.get("proved"):
             # this host enqueued what it does not take now (full, refused at fire time, ineligible): kick the
             # peers that may (S8). Detached; a fleet entry only (route() keeps a confidential caller's local)
             kick_soon(out["qid"], a.cwd, ctx, full={h})

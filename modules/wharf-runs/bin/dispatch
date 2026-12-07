@@ -3328,7 +3328,7 @@ except ValueError:
 q = d.get("qid") or ""
 v = dict(q_res=d.get("result") or "", q_qid=q, q_ours="1" if q and q in (d.get("claimed") or []) else "0", q_berth=d.get("berth_prefer") or "",
          q_rank=str(d.get("rank") or "?"), q_off=d.get("offline") or "", q_why=d.get("no_room") or "", q_err=d.get("error") or "",
-         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "")
+         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "", q_proved=d.get("proved") or "")
 print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 }
 # A run now on this Mac, through the queue: enqueued and, with room here, claimed and started at once.
@@ -3342,7 +3342,7 @@ print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 # --next as a direct run (S3, queue_close); one branch live on another host stays a refusal, exit 2 with the cap's
 # waiting words (CAP_RE and ASK_EXEMPT_RE key on them), --replace naming the way past it.
 queue_dispatch() {
-  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth=""
+  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth="" q_proved=""
   # a direct run's start is read from the bytes its job writes after this (run_shown); a --next set it already
   [ "$next" = 1 ] || { size0=0; [ -f "$log" ] && size0=$(wc -c < "$log"); }
   [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && pref="$self_host"
@@ -3382,6 +3382,14 @@ queue_dispatch() {
     *) cat "$qerr" >&2; rm -f "$qerr"; own_lock_put   # it may have put the entry: the mark stays (round 1's review)
        echo "dispatch: the queue does not read (dispatch-queue exit $rc) — refused, not scheduled: a one-shot beside an entry it cannot see could run $branch twice. End with the WAITING line — the next step waits for a run to end and for the queue to read (dispatch --queue says why; dispatch again once it reads)" >&2; exit 2;;
   esac
+  if [ "$rc" = 0 ] && put_proved; then own_lock_back "its branch was proved done, nothing runs"; exit 0; fi
+  if [ "$rc" = 0 ] && [ -n "$q_proved" ] && [ "$q_ours" != 1 ]; then
+    # park-prevention S1: its claim here proved the entry done before any run (its work on main, or a closed PR over it):
+    # nothing runs, so the worktree's lock stays this session's (no own_lock_put)
+    echo "dispatch: $branch proved done, nothing runs — its claim read it ${q_proved} (entry $q_qid); new work pushed past that head runs"
+    own_lock_back "its branch was proved done, nothing runs"
+    exit 0
+  fi
   [ "$rc" = 0 ] && own_lock_put   # an entry put, or this host's job of the branch holds the step: either runs there
   if [ "$q_res" = "next recorded" ]; then
     # its run is live here and recorded our --next step (S3/S4): the caller ends cleanly, nothing queued again
@@ -3488,6 +3496,21 @@ queue_dispatch() {
     echo "queued as $q_qid ($prio), rank $q_rank: no room on this Mac now${q_why:+ ($q_why)} — it starts once a slot frees and a claim takes it (dispatch --queue; dispatch $branch --cancel takes it off)"
   fi
   queue_close; exit 0
+}
+# park-prevention S1 (R2, D2-B): dispatch-queue's answer to an unattended build put whose branch landed, or whose closed
+# unmerged PR covers its known work — nothing queued, exit 0. Said as done, in neither the cap's waiting words nor a
+# failure's: there is no run to wait for, and nothing failed. True (and said) for that answer alone.
+put_proved() {
+  case "$q_res" in
+    "already landed: "*|"closed unmerged: "*) ;;
+    *) return 1;;
+  esac
+  [ -s "${qerr:-}" ] && cat "$qerr" >&2
+  rm -f "${qerr:-}"
+  local how="new work pushed past that head runs"
+  case "$q_res" in "closed unmerged: "*) how="a person's dispatch still runs it; so does new work pushed past that head";; esac
+  echo "dispatch: $branch proved done, nothing runs — nothing queued, ${q_res} ($how)"
+  return 0
 }
 # A fire-time refusal — the cap, memory, no account may run it — back into the queue (G1: no run lost at
 # fire time): a claimed entry returns to queued with this host's refusal (it skips it an hour), a one-shot's
@@ -3645,7 +3668,7 @@ spawn_back() {
 # is FAILED. Called after the fire path's quiet refusals (fire_refusals), so a refusal the run would meet
 # here anyway — the depth, --if-room — files no queue card (S3's second landing review, item 5).
 queue_fire() {
-  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why=""
+  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_proved=""
   # the seconds spelled out: BSD date fills a field the format leaves out from the clock
   # GNU date reads no packed stamp: a one-shot's twelve digits spelled out for epochof (a claimed job's `q` stamp
   # reads on neither, as before)
@@ -3669,7 +3692,10 @@ queue_fire() {
   eval "$(qparse "$out")"
   case "$rc" in 0|1|2|3|6) ;; *) [ -n "$q_qid" ] && rc=0;; esac
   case "$rc" in
-    0) ;;
+    0) if put_proved; then exit 0; fi
+       if [ -n "$q_proved" ] && [ "$q_ours" != 1 ]; then
+         echo "== $branch proved done, nothing runs — its claim at its time read it ${q_proved} (entry $q_qid)"; return 0
+       fi;;
     3) case "$q_res" in "busy queued by"*)
          # a live session's own step of the branch waits in line already: this one-shot adds nothing to it
          echo "== the queue holds $branch already ($q_qid, ${q_res#busy }); this one-shot adds nothing"; return 0;; esac

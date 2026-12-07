@@ -2779,6 +2779,8 @@ S6_REFUSAL = "(confidential-reach S6)"   # every spawn-gate refusal of dispatch 
 # run goes on, and a later refusal of another kind then read as the gate's (the sixth review's first pass)
 S6_REFUSAL_RE = re.compile(r"^(?:dispatch|dispatch-queue): .*" + re.escape(S6_REFUSAL), re.M)
 QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+|the queue does not read|is a step of a queued ship")
+# dispatch's exit 0 when its put or its claim proved the branch landed or closed (park-prevention S1): nothing runs
+PROVED = re.compile(r"proved done, nothing runs")
 
 
 
@@ -2877,7 +2879,8 @@ def dispatch_fresh(root, b, args, origin=None):
     if r.returncode:
         raise Stop(f"dispatch failed (exit {r.returncode}) — nothing confirmed started:\n{said}")
     q = QUEUED_AS.search(said)
-    print(f"  dispatched {b['name']}: queued as {q.group(1)}, the queue starts it — not a tab" if q
+    print(f"  dispatched {b['name']}: proved done, nothing runs (its branch landed or closed)" if PROVED.search(said)
+          else f"  dispatched {b['name']}: queued as {q.group(1)}, the queue starts it — not a tab" if q
           else f"  dispatched {b['name']}: a fresh session runs it unattended, not a tab")
     print("\n".join(f"  {l}" for l in said.splitlines()))
     return True
@@ -2920,7 +2923,9 @@ def seed_next(me, args, where, branch, prompt, primary):
         raise Stop(f"dispatch refused or failed (exit {r.returncode}) — the brief is committed at "
                    f"{rel}{held}:\n{said}")
     q = QUEUED_AS.search(said)
-    print(f"seeded {branch} — the next stage " + (f"is queued as {q.group(1)}; the queue starts it" if q else "runs unattended")
+    print(f"seeded {branch} — the next stage " + ("was proved done, nothing runs (its branch landed or closed)"
+                                                  if PROVED.search(said) else
+                                                  f"is queued as {q.group(1)}; the queue starts it" if q else "runs unattended")
           + f" (dispatch --next, its brief {rel}); this session writes nothing more there")
     print("\n".join(f"  {l}" for l in said.splitlines()))
 

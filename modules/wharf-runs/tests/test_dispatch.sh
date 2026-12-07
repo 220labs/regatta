@@ -6822,10 +6822,13 @@ built_tip=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m built)
 landed_main=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m landed)
 git -C "$T/repo" update-ref "refs/heads/$BL" "$built_tip"
 git -C "$T/repo" update-ref refs/heads/landed-main-fixture "$landed_main"
-git -C "$T/repo" send-pack "$T/origin.git" "$BL:refs/heads/$BL" refs/heads/landed-main-fixture:refs/heads/main >/dev/null 2>&1
-check "$?" "0" "  the scratch origin holds both the built tip and its landed content"
+# it lands between its claim and its fire: a claim after the landing proves it there (park-prevention S1's gate,
+# test_after.sh), so the fire's own proof is the one left for a branch that lands while its job waits to fire
+git -C "$T/repo" send-pack "$T/origin.git" "$BL:refs/heads/$BL" >/dev/null 2>&1
 python3 "$QB" enqueue --repo "$T/repo" --branch "$BL" --needs keep --claim "${QC[@]}" > /dev/null
 check "$(qget repo--landed-no-brief state)" "claimed" "  the legacy build is claimed before its fire"
+git -C "$T/repo" send-pack "$T/origin.git" refs/heads/landed-main-fixture:refs/heads/main >/dev/null 2>&1
+check "$?" "0" "  the scratch origin holds both the built tip and its landed content"
 QPF=$(qplists "$HA" | head -1); QLF=$(qenv "$QPF" DISPATCH_LOG)
 DISPATCH_MAX_RUNS=5 qfire "$QPF" > /dev/null 2>&1
 has "$QLF" "no brief needed: $BL is landed" "  the fire proves the current tip landed before restoring a brief"

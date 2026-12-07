@@ -178,6 +178,7 @@ HAIL_TAKEN = ("delivered", "queued", "held")   # what hail exits 0 for: a road t
 # then judges the queue itself — the queue keeps one entry per branch
 QUEUED_AS = re.compile(r"queued as (\S+?:\S+?)[ ,(]")
 QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+")
+PROVED = re.compile(r"proved done, nothing runs")   # dispatch's exit 0 for a landed or closed branch (park-prevention S1)
 
 
 def brief_needs(text):
@@ -1556,6 +1557,16 @@ class Ship:
             # line with no branch, and started() never repairs a done one (on_main would read branch_of's name)
             self.task(sid)["seeded_branch"] = self.task(sid)["branch"] = br
             self.settle(e, crash, {"id": br})
+            if rc == 0 and PROVED.search(said) and not re.search(r"closed unmerged|superseded", said):
+                report(self.pid, sid, "done", "dispatched %s: proved done, nothing runs (its branch landed)" % br)
+                return "landed: %s proved done by dispatch, nothing runs" % br   # the tick's `done` kind
+            if rc == 0 and PROVED.search(said):
+                # its pull request closed unmerged: none of its work is on main, so never `done`, which would start the
+                # steps after it (read_merged_pr's rule); raised for the skipper, the tick's start handed back
+                if _cache.get("tick"):
+                    _cache["tick"] -= 1
+                report(self.pid, sid, "waiting", "dispatched %s: its pull request closed unmerged, nothing runs" % br)
+                return "raised: dispatched %s, its pull request closed unmerged — nothing runs" % br
             if rc == 0 or held:
                 q = QUEUED_AS.search(said)
                 how = ("queued as %s" % q.group(1)) if q else \

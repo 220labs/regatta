@@ -596,5 +596,88 @@ git -C "$T/repo" worktree add -q "$T/wt2" -b "$BR-xmsg" origin/main 2>/dev/null
 has "$T/out" "== --after: merged origin/main into $BR-xmsg" "a step whose predecessors are all in other repos: this repo's main merged"
 check "$(git -C "$T/wt2" log -1 --format=%B | grep -c -e "$R2" -e "$BR-xr")" "0" "  its merge message names no other repo's predecessor"
 
+echo "park-prevention S1: the landed gate — a landed or closed branch is proved done before any run"
+qreset
+pred zeta f-zeta > /dev/null; rebase_land zeta
+CLAUDE_UNATTENDED=dispatch enq zeta > "$T/out" 2> "$T/err"; check "$?" "0" "an unattended put on a landed branch: exit 0"
+has "$T/out" '"result": "already landed: every file it changed read so on origin/main' "  saying already landed"
+check "$(qget repo--zeta state)" "" "  nothing queued"
+hasnt "$T/err" "waits for a run to end" "  never the cap's waiting words"
+hasnt "$T/err" "FAILED" "  nor a failure's"
+enq zeta > /dev/null; check "$(qget repo--zeta state)" "queued" "a person's put on it is never refused by the put's rule"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--zeta state)" "" "  its claim proves it landed before any run (an old-shape entry leaves by removal)"
+check "$(ls "$JD"/org.example.claude.dispatch.repo.zeta.q*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  no job written for it"
+check "$(grep '"event": "claim-proved"' "$QL" | python3 -c 'import json,sys; e=json.loads(sys.stdin.readline()); print(e["road"], e["key"])')" \
+  "landed fleet:repo--zeta" "  the queue log names the proof's road"
+"${OG[@]}" checkout -q "$BR-zeta"; echo more > "$T/other/f-zeta-more"; "${OG[@]}" add -A; "${OG[@]}" commit -qm "more zeta"
+"${OG[@]}" push -q origin "$BR-zeta"; "${OG[@]}" checkout -q --detach
+CLAUDE_UNATTENDED=dispatch enq zeta > "$T/out"; has "$T/out" '"result": "queued"' "a branch pushed past its landed head: an unattended put queues it"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--zeta state)" "claimed" "  and its claim runs it"
+qreset
+CLAUDE_UNATTENDED=dispatch enq theta-never > "$T/out"; has "$T/out" '"result": "queued"' "a branch not on origin: an unattended put queues it"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--theta-never state)" "claimed" "  and its claim runs it"
+qreset
+pred iota f-iota > /dev/null; rebase_land iota
+"${OG[@]}" checkout -q "$BR-iota"; mkdir -p "$T/other/docs/handoff"; echo "# the next round" > "$T/other/docs/handoff/2026-12-08-iota.md"
+"${OG[@]}" add -A; "${OG[@]}" commit -qm "Seed: the next round of iota"; "${OG[@]}" push -q origin "$BR-iota"; "${OG[@]}" checkout -q --detach
+CLAUDE_UNATTENDED=dispatch enq iota > "$T/out"; has "$T/out" '"result": "queued"' "a brief committed past the landed head: an unattended put queues it (a new round)"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--iota state)" "claimed" "  and its claim runs it, though judge's content road reads no brief"
+qreset
+pred kappa f-kappa > /dev/null
+git -C "$T/repo" fetch -q origin "$BR-kappa:refs/heads/$BR-kappa"   # this clone keeps the raw build
+"${OG[@]}" checkout -q "$BR-kappa"; "${OG[@]}" commit -q --amend -m "build kappa, curated"; "${OG[@]}" push -q -f origin "$BR-kappa"
+"${OG[@]}" checkout -q --detach; rebase_land kappa
+"${OG[@]}" checkout -q "$BR-kappa"; echo more > "$T/other/f-kappa-more"; "${OG[@]}" add -A; "${OG[@]}" commit -qm "more kappa"
+"${OG[@]}" push -q origin "$BR-kappa"; "${OG[@]}" checkout -q --detach
+CLAUDE_UNATTENDED=dispatch enq kappa > "$T/out"; has "$T/out" '"result": "queued"' "an older raw copy here, origin past its landed head: an unattended put queues it"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--kappa state)" "claimed" "  and its claim runs it: origin's tip is the tip the proof must hold"
+git -C "$T/repo" branch -q -D "$BR-kappa"
+qreset
+SE=$(pred eta); SE=${SE%%:*}
+prs() {   # FILE STATE...: LANDED_PRS's stand-in, one PR of $BR-eta per state, its head the branch's tip
+  local f=$1; shift
+  python3 - "$f" "$BR-eta" "$SE" "$@" <<'PY'
+import json, sys
+f, br, sha = sys.argv[1:4]
+json.dump({br: [{"number": 21 + i, "state": st, "merged_at": None, "closed_at": "2026-12-01T12:00:00Z" if st == "closed" else None,
+                 "head": {"ref": br, "sha": sha}, "base": {"ref": "main"}} for i, st in enumerate(sys.argv[4:])]}, open(f, "w"))
+PY
+}
+prs "$T/prs-closed.json" closed; prs "$T/prs-reopened.json" closed open
+LANDED_PRS="$T/prs-closed.json" CLAUDE_UNATTENDED=dispatch enq eta > "$T/out"; check "$?" "0" "an unattended put whose closed unmerged PR covers its work: exit 0"
+has "$T/out" '"result": "closed unmerged: its PR #21 closed unmerged at' "  saying closed unmerged (D2-B)"
+check "$(qget repo--eta state)" "" "  nothing queued"
+LANDED_PRS="$T/prs-closed.json" enq eta > /dev/null; check "$(qget repo--eta state)" "queued" "a person's put on a closed one queues"
+LANDED_PRS="$T/prs-closed.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--eta state)" "claimed" "  and runs: a close ends only what an unattended put queued"
+qreset
+LANDED_PRS="$T/prs-reopened.json" CLAUDE_UNATTENDED=dispatch enq eta > "$T/out"; has "$T/out" '"result": "queued"' "a reopened pull request: an unattended put queues it"
+check "$(qget repo--eta put_unattended)" "True" "  marked an unattended put"
+LANDED_PRS="$T/prs-closed.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--eta state)" "" "  closed again before its claim: the claim proves it superseded, no run"
+check "$(grep '"event": "claim-proved"' "$QL" | python3 -c 'import json,sys; e=json.loads(sys.stdin.readlines()[-1]); print(e["road"])')" \
+  "superseded" "  its road superseded"
+"${OG[@]}" checkout -q "$BR-eta"; echo more > "$T/other/f-eta-more"; "${OG[@]}" add -A; "${OG[@]}" commit -qm "more eta"
+"${OG[@]}" push -q origin "$BR-eta"; "${OG[@]}" checkout -q --detach
+LANDED_PRS="$T/prs-closed.json" CLAUDE_UNATTENDED=dispatch enq eta > "$T/out"; has "$T/out" '"result": "queued"' "a branch pushed past its closed head: an unattended put queues it"
+LANDED_PRS="$T/prs-closed.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--eta state)" "claimed" "  and its claim runs it"
+
+eval "$(sed -n '/^put_proved() {/,/^}/p' "$B/dispatch")"
+( branch="$BR-zeta"; q_res="already landed: every file it changed read so on origin/main"; qerr=""
+  put_proved; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "dispatch: $BR-zeta proved done, nothing runs — nothing queued, already landed: every file" "dispatch says nothing queued, and why"
+has "$T/out" "(new work pushed past that head runs)" "  a landed branch's way on: new work, never a person's re-put"
+has "$T/out" "rc=0" "  as done (its caller exits 0)"
+hasnt "$T/out" "waits for a run to end" "  never the cap's waiting words"
+( branch="$BR-eta"; q_res="closed unmerged: its PR #21 closed unmerged at abc1234"; qerr=""; put_proved ) > "$T/out" 2>&1
+has "$T/out" "a person's dispatch still runs it" "  a closed one's: a person's dispatch runs it (D2-B)"
+( branch="$BR-zeta"; q_res="queued"; qerr=""; put_proved; echo "rc=$?" ) > "$T/out" 2>&1
+check "$(cat "$T/out")" "rc=1" "  any other answer is not its own"
 echo
 [ "$fails" = 0 ] && echo "test_after: all passed" || { echo "test_after: $fails failed"; exit 1; }
