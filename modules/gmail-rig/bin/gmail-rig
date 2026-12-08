@@ -13,8 +13,18 @@
         list readable threads, or discover unlisted senders, by local #N
     gmail-rig [--account ID] read --chat NAME|#N|self [--last N] [--since ISO] [--json]
         read mail as untrusted data, with addresses removed
+    gmail-rig [--account ID] send (--self | --to NAME[;NAME...]) [--subject S] TEXT [--dry-run]
+        ask comms; send (exit 0), save a draft (exit 4), refuse (exit 2), or unproved (exit 3)
+    gmail-rig [--account ID] send --draft #N [--dry-run]
+        send a rig-made waiting draft attended after all seven checks
+    gmail-rig [--account ID] reply --chat #N TEXT [--dry-run]
+        answer a thread's newest inbound message; Reply-To is never used
+    gmail-rig [--account ID] drafts [--json]
+        list the rig's waiting drafts (#N, recipients by name, age; never text)
+    gmail-rig [--account ID] propose --chat #N [--name NAME]
+        propose a thread's proven sender as a contact; never prints the address
 
-All configuration and books come from comms (API == 1). Exit 0 ok, 1 check fail, 2 refused.
+All configuration and books come from comms (API == 1). Exit 0 ok, 1 check fail, 2 refused, 3 not proved, 4 draft.
 """
 from __future__ import annotations
 
@@ -75,6 +85,31 @@ def _build_parser() -> argparse.ArgumentParser:
     read.add_argument("--since", default="")
     read.add_argument("--json", action="store_true")
     _add_account_flag(read)
+
+    snd = vs.add_parser("send", help="send mail, save a draft, or send a waiting draft attended")
+    mode = snd.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--self", dest="to_self", action="store_true", help="send to this account's own address")
+    mode.add_argument("--to", default="", help="contact name(s), separated by ';'")
+    mode.add_argument("--draft", default="", help="waiting draft ordinal #N (attended only)")
+    snd.add_argument("--subject", default="", help="message subject")
+    snd.add_argument("--dry-run", action="store_true", help="report would send/draft without writing")
+    snd.add_argument("text", nargs="?", default=None, help="message body (not used with --draft)")
+    _add_account_flag(snd)
+
+    rep = vs.add_parser("reply", help="reply to a thread's newest inbound message")
+    rep.add_argument("--chat", required=True, help="thread ordinal #N")
+    rep.add_argument("--dry-run", action="store_true", help="report would send/draft without writing")
+    rep.add_argument("text", help="reply body")
+    _add_account_flag(rep)
+
+    drf = vs.add_parser("drafts", help="list waiting drafts made by the rig")
+    drf.add_argument("--json", action="store_true", help="emit JSON list")
+    _add_account_flag(drf)
+
+    prp = vs.add_parser("propose", help="propose a thread's proven sender as a contact")
+    prp.add_argument("--chat", required=True, help="thread ordinal #N")
+    prp.add_argument("--name", default="", help="contact name (defaults to sanitized display name)")
+    _add_account_flag(prp)
     return p
 
 
@@ -104,6 +139,17 @@ def main(argv: list[str] | None = None) -> int:
             return gmaillib.cmd_chats(commslib, account_id, limit=a.limit, unlisted=a.unlisted, json_out=a.json)
         if a.verb == "read":
             return gmaillib.cmd_read(commslib, account_id, chat=a.chat, last=a.last, since=a.since, json_out=a.json)
+        if a.verb == "send":
+            return gmaillib.cmd_send(
+                commslib, account_id, to_self=a.to_self, to=a.to, draft_ref=a.draft,
+                subject=a.subject, text=a.text, dry_run=a.dry_run,
+            )
+        if a.verb == "reply":
+            return gmaillib.cmd_reply(commslib, account_id, chat=a.chat, text=a.text, dry_run=a.dry_run)
+        if a.verb == "drafts":
+            return gmaillib.cmd_drafts(commslib, account_id, json_out=a.json)
+        if a.verb == "propose":
+            return gmaillib.cmd_propose(commslib, account_id, chat=a.chat, name=a.name)
     except (gmaillib.Refused, comms_refused) as e:
         print(f"gmail-rig: {gmaillib.scrub_text(str(e), commslib)}", file=sys.stderr)
         return 1 if a.verb == "check" else int(getattr(e, "code", 2))

@@ -6,6 +6,7 @@ import base64
 import errno
 import hashlib
 import http.client
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -123,6 +124,7 @@ class StubGoogle:
                         parsed.path, urllib.parse.parse_qs(parsed.query),
                         outer.access_grants.get(tok) if tok in outer.access_tokens else None,
                         method="POST",
+                        body=raw.encode("utf-8"),
                     )
                     self._json(status, doc)
                     return
@@ -386,6 +388,42 @@ class BridgeRunner:
 
     def restore(self) -> None:
         http.client.HTTPConnection.connect = self._orig_connect  # type: ignore[method-assign]
+
+    def run_cli_net(self, args: list[str], env: dict[str, str], cwd: Path) -> tuple[int, str, str]:
+        if self.tcp_ok:
+            r = run_cli(args, env, cwd=cwd)
+            return r.returncode, r.stdout, r.stderr
+        old_cwd = os.getcwd()
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        loader = importlib.machinery.SourceFileLoader("gmail_cli_bridge", str(BIN))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec is not None
+        cli_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(cli_mod)
+        try:
+            os.chdir(cwd)
+            with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                 unittest.mock.patch.object(sys, "stdin", io.StringIO("")), \
+                 redirect_stdout(buf_out), redirect_stderr(buf_err):
+                _, common_mod, _ = gmaillib.load_comms()
+                old_cfg = getattr(common_mod, "CONFIG", None) if common_mod is not None else None
+                if common_mod is not None:
+                    if hasattr(common_mod, "_host"):
+                        common_mod._host = None
+                    if "REGATTA_CONFIG" in env and hasattr(common_mod, "CONFIG"):
+                        common_mod.CONFIG = Path(env["REGATTA_CONFIG"])
+                try:
+                    rc = cli_mod.main(list(args))
+                except SystemExit as exc:
+                    rc = int(exc.code or 0)
+                finally:
+                    if common_mod is not None and old_cfg is not None:
+                        common_mod.CONFIG = old_cfg
+                    if common_mod is not None and hasattr(common_mod, "_host"):
+                        common_mod._host = None
+        finally:
+            os.chdir(old_cwd)
+        return rc, buf_out.getvalue(), buf_err.getvalue()
 
     def run_net_cmd(
         self, verb: str, account: str, env: dict[str, str], cwd: Path,
@@ -1197,6 +1235,37 @@ def _test_review_regressions(
     finally:
         os.chmod(tpath, 0o600)
         shutil.move(str(bak_c), str(cpath_open))
+
+    # Real HTTP stand-in end-to-end sending, drafting, reply, drafts and attended send --draft (S6).
+    book_p = fix["cfg"] / "comms" / "book.json"
+    orig_book_txt = book_p.read_text(encoding="utf-8")
+    bdoc = json.loads(orig_book_txt)
+    bdoc["contacts"] = [
+        {"name": "Loop Auto", "scopes": ["public"], "send": "auto", "handles": {"mail": em("loop-auto", "example.com")}},
+        {"name": "Loop Confirm", "scopes": ["public"], "send": "confirm", "handles": {"mail": em("loop-conf", "example.com")}},
+    ]
+    book_p.write_text(json.dumps(bdoc, indent=2), encoding="utf-8")
+    try:
+        stub.mail.send_mode = "immediate"
+        env_att = {**env, "CLAUDE_CODE_SESSION_ATTENDED": "1", "GMAIL_RIG_SEND_WAIT": "2"}
+        rc_s, out_s, err_s = bridge.run_cli_net(
+            ["--account", "acct-open", "send", "--to", "Loop Auto", "--subject", "Hi", "Loop body"],
+            env_att, fix["open"],
+        )
+        assert rc_s == 0 and AT not in out_s and AT not in err_s, (rc_s, out_s, err_s)
+        rc_d, out_d, err_d = bridge.run_cli_net(
+            ["--account", "acct-open", "send", "--to", "Loop Confirm", "--subject", "Draft Hi", "Confirm body"],
+            env_att, fix["open"],
+        )
+        assert rc_d == 4 and "drafted #1" in out_d and AT not in out_d and AT not in err_d, (rc_d, out_d, err_d)
+        rc_l, out_l, err_l = bridge.run_cli_net(["--account", "acct-open", "drafts", "--json"], env_att, fix["open"])
+        assert rc_l == 0 and len(json.loads(out_l)) == 1 and "Confirm body" not in out_l, (rc_l, out_l, err_l)
+        rc_sd, out_sd, err_sd = bridge.run_cli_net(
+            ["--account", "acct-open", "send", "--draft", "#1"], env_att, fix["open"],
+        )
+        assert rc_sd == 0 and "sent draft #1" in out_sd and AT not in out_sd and AT not in err_sd, (rc_sd, out_sd, err_sd)
+    finally:
+        book_p.write_text(orig_book_txt, encoding="utf-8")
 
     # (#9 round 2) _LoopbackServer Handler times out stalled TCP connections cleanly without blocking past deadline
     with gmaillib._LoopbackServer(0, "st-wait") as lsrv:

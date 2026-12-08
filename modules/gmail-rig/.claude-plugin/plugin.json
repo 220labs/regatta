@@ -1,7 +1,7 @@
 {
   "name": "gmail-rig",
   "version": "0.1.0",
-  "description": "Gmail sign-in and credential custody over Google's loopback OAuth2 flow with PKCE, one custodian per account on comms' shared book and rules.",
+  "description": "Gmail sign-in, custody, reading, drafting, sending and /gmail skill over Google's API on comms' shared book and rules.",
   "author": {
     "name": "220 Labs"
   },

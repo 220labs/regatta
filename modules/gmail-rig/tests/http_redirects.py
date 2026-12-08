@@ -24,7 +24,7 @@ SPEC.loader.exec_module(gmail)
 def main() -> None:
     comms = SimpleNamespace(scrub_pii=lambda text: text)
     for is_local, status, method, scheme in product(
-        (True, False), (200, 301, 302, 303, 307, 308), ("GET", "POST"), ("http", "https"),
+        (True, False), (200, 301, 302, 303, 307, 308), ("GET", "POST", "POST_JSON"), ("http", "https"),
     ):
         calls: list[urllib.request.Request] = []
 
@@ -44,19 +44,26 @@ def main() -> None:
                 result, data = gmail._http_get_json(
                     f"{scheme}://127.0.0.1/profile", "at0", is_local=is_local, commslib=comms, timeout=1,
                 )
-            else:
+            elif method == "POST":
                 result, data = gmail._http_post_form(
                     f"{scheme}://127.0.0.1/token", {"refresh_token": "rt0"},
                     is_local=is_local, commslib=comms, timeout=1,
                 )
-        assert result == status and data == {"ok": True}, (method, status, result, data)
+            else:
+                result, data, err = gmail._http_post_json(
+                    f"{scheme}://127.0.0.1/gmail/v1/users/me/messages/send", "at0", {"raw": "e30"},
+                    is_local=is_local, commslib=comms, timeout=1,
+                )
+                assert err is None, (status, err)
+        want_data = {"ok": True} if (method != "POST_JSON" or status == 200) else None
+        assert result == status and data == want_data, (method, status, result, data)
         assert len(calls) == 1, (method, status, [c.full_url for c in calls])
-        assert calls[0].get_method() == method
-        if method == "GET":
+        assert calls[0].get_method() == ("GET" if method == "GET" else "POST")
+        if method in ("GET", "POST_JSON"):
             assert calls[0].get_header("Authorization") == "Bearer at0"
         else:
             assert calls[0].data == b"refresh_token=rt0"
-    print("gmail-rig: credential transport passed (48 cases)")
+    print("gmail-rig: credential transport passed (72 cases)")
 
 
 if __name__ == "__main__":

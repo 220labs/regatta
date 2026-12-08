@@ -6,6 +6,8 @@ import datetime as dt
 import email.errors
 import email.header
 import email.message
+import email.mime.text
+import email.policy
 import email.utils
 import fcntl
 import getpass
@@ -40,7 +42,9 @@ import find_core
 API = 1
 RIG_ID = "gmail"
 RIG_NAME = "gmail-rig"
-GMAIL_SCOPES = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
+GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
+GMAIL_SCOPES = f"{GMAIL_READ_SCOPE} {GMAIL_COMPOSE_SCOPE}"
 DEFAULT_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEFAULT_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -244,7 +248,28 @@ def _expires_in_seconds(raw: object) -> int:
     return 3600
 
 
-def _validate_token_claims(tok: Mapping[str, Any], expected_tag: str, expected_host: str) -> None:
+def _send_wait_seconds(env: Mapping[str, str] | None = None) -> float:
+    e = os.environ if env is None else env
+    raw = e.get("GMAIL_RIG_SEND_WAIT")
+    if raw is None or not str(raw).strip():
+        return 20.0
+    return _parse_pos_float(str(raw).strip(), "GMAIL_RIG_SEND_WAIT")
+
+
+def _token_has_compose(tok: Mapping[str, Any]) -> bool:
+    compose = {GMAIL_COMPOSE_SCOPE, "gmail.compose"}
+    raw_scope = tok.get("scope")
+    if isinstance(raw_scope, str) and not compose.intersection(raw_scope.split()):
+        return False
+    raw_scopes = tok.get("scopes")
+    if isinstance(raw_scopes, list):
+        return bool(compose.intersection(str(s) for s in raw_scopes))
+    return isinstance(raw_scope, str) and bool(compose.intersection(raw_scope.split()))
+
+
+def _validate_token_claims(
+    tok: Mapping[str, Any], expected_tag: str, expected_host: str, *, require_compose: bool = True
+) -> None:
     if not hmac.compare_digest(str(tok.get("mailbox_hash") or ""), expected_tag):
         raise Refused("token does not match the account's address; sign in again")
     tok_host = str(tok.get("host") or "").strip().lower()
@@ -254,11 +279,12 @@ def _validate_token_claims(tok: Mapping[str, Any], expected_tag: str, expected_h
         raise Refused("token was created on another host; sign in again")
     if tok.get("error") == "invalid_grant":
         raise Refused("refresh refused (invalid_grant); sign in again")
-    _validate_scopes(tok.get("scope"))
+    _validate_scopes(tok.get("scope"), require_compose=require_compose)
 
 
-def _validate_scopes(scope: object) -> None:
-    if not isinstance(scope, str) or not set(GMAIL_SCOPES.split()).issubset(scope.split()):
+def _validate_scopes(scope: object, *, require_compose: bool = True) -> None:
+    need = set(GMAIL_SCOPES.split()) if require_compose else {GMAIL_READ_SCOPE}
+    if not isinstance(scope, str) or not need.issubset(scope.split()):
         raise Refused("required Gmail scopes were not granted; sign in again")
 
 
@@ -537,13 +563,13 @@ def resolve_account(
         account_id = vis[0]["id"]
     dec = commslib.decide(book, caller, decide_verb, account_id)
     verdict = str(dec)
-    if verdict not in ("runs at the terminal", "all mail", "listed threads"):
+    if verdict not in ("runs at the terminal", "all mail", "listed threads", "lists drafts"):
         raise Refused(verdict)
     acct = dec.account
     if not acct or acct.get("rig") != RIG_ID:
         rig = acct.get("rig") if acct else "unknown"
         raise Refused(f"account {account_id} is registered for {rig}, not {RIG_ID}")
-    if decide_verb == "read" and commslib.is_conf(acct) and not commslib.on_berth(acct, caller.reg):
+    if decide_verb in ("read", "drafts") and commslib.is_conf(acct) and not commslib.on_berth(acct, caller.reg):
         raise Refused("this host is no berth of the account's scope")
     return caller, book, acct
 
@@ -897,7 +923,13 @@ def _exchange_and_verify(
 
 
 def ensure_token(
-    commslib: ModuleType, caller: Any, acct: Mapping[str, Any], *, force_refresh: bool = False, env: Mapping[str, str] | None = None
+    commslib: ModuleType,
+    caller: Any,
+    acct: Mapping[str, Any],
+    *,
+    force_refresh: bool = False,
+    require_compose: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Load `token.json`, enforce mailbox match & custody, and refresh under `token.lock` if expired."""
     e = os.environ if env is None else env
@@ -912,7 +944,7 @@ def ensure_token(
     )
     expected_tag = mailbox_tag(paths["salt"], acct, commslib)
     expected_host = _host_name(getattr(commslib, "common", None))
-    _validate_token_claims(tok, expected_tag, expected_host)
+    _validate_token_claims(tok, expected_tag, expected_host, require_compose=require_compose)
     exp = _parse_expires_at(tok.get("expires_at"))
     if not force_refresh and tok.get("access_token") and exp > time.time() + 60:
         return tok
@@ -923,7 +955,7 @@ def ensure_token(
         tok = _read_custody_json(
             paths["token_path"], "token.json", stop_at=paths["stop_st"], anchor=paths["anchor"], rel=paths["rel_token"]
         )
-        _validate_token_claims(tok, expected_tag, expected_host)
+        _validate_token_claims(tok, expected_tag, expected_host, require_compose=require_compose)
         if not force_refresh and tok.get("access_token") and _parse_expires_at(tok.get("expires_at")) > time.time() + 60:
             return tok
         refresh = str(tok.get("refresh_token") or "").strip()
@@ -959,7 +991,7 @@ def ensure_token(
         _atomic_write_json(
             paths["token_path"], updated, stop_at=paths["stop_st"], anchor=paths["anchor"], rel=paths["rel_token"]
         )
-        _validate_scopes(updated["scope"])
+        _validate_scopes(updated["scope"], require_compose=require_compose)
         return updated
 
 
@@ -1385,12 +1417,20 @@ def _mail_stamp(message: Mapping[str, Any]) -> int:
 class MailReader:
     """Metadata first, current book authorization, and account-local thread references."""
 
-    def __init__(self, commslib: ModuleType, account_id: str, env: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        commslib: ModuleType,
+        account_id: str,
+        env: Mapping[str, str] | None = None,
+        *,
+        require_compose: bool = True,
+    ) -> None:
         self.comms, self.env = commslib, env
+        self.require_compose = require_compose
         self.eps = resolve_endpoints(env)  # validate before opening credentials
         self.caller, self.book, self.acct = resolve_account(commslib, account_id, "read", env)
         self.paths = custody_paths(commslib, self.caller, self.acct, env=env)
-        self.token = ensure_token(commslib, self.caller, self.acct, env=env)
+        self.token = ensure_token(commslib, self.caller, self.acct, require_compose=require_compose, env=env)
         self.truncated = False
 
     def get(self, resource: str, params: Mapping[str, Any], *, missing_ok: bool = False) -> dict[str, Any] | None:
@@ -1399,7 +1439,10 @@ class MailReader:
                                      commslib=self.comms, timeout=_timeout_seconds(self.env),
                                      require_object=True)
         if status == 401:
-            self.token = ensure_token(self.comms, self.caller, self.acct, force_refresh=True, env=self.env)
+            self.token = ensure_token(
+                self.comms, self.caller, self.acct, force_refresh=True,
+                require_compose=self.require_compose, env=self.env,
+            )
             status, doc = _http_get_json(url, self.token["access_token"], is_local=self.eps["api_local"],
                                          commslib=self.comms, timeout=_timeout_seconds(self.env),
                                          require_object=True)
@@ -1843,4 +1886,884 @@ def cmd_read(commslib: ModuleType, account_id: str, *, chat: str, last: int = 20
                      "subject": _mail_text(subject, commslib),
                      "text": _mail_text(_mail_body(doc["payload"]), commslib, multiline=True)})
     _emit_mail(rows, json_out)
+    return 0
+
+
+_DRAFT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_DRAFT_CHANGED = "refused: the draft's recipients or text changed since the rig made it"
+
+
+def _draft_id(value: object) -> str:
+    if not isinstance(value, str) or not _DRAFT_ID_RE.fullmatch(value):
+        raise Refused("Gmail returned an invalid draft id")
+    return value
+
+
+def _has_header_ctrl(value: str) -> bool:
+    return any(
+        c in "\r\n\0"
+        or unicodedata.category(c) in ("Zl", "Zp")
+        or unicodedata.category(c).startswith("C")
+        for c in value
+    )
+
+
+def _decode_rfc2047(value: str, *, strict: bool = False) -> str:
+    unfolded = re.sub(r"\r?\n[ \t]+", " ", value)
+    try:
+        return str(email.header.make_header(email.header.decode_header(unfolded)))
+    except (ValueError, LookupError, UnicodeError, email.errors.HeaderParseError):
+        if strict:
+            raise Refused(_DRAFT_CHANGED) from None
+        return ""
+
+
+def _build_raw_message(
+    *,
+    from_addr: str,
+    to_addrs: Sequence[str],
+    subject: str,
+    text: str,
+    in_reply_to: str = "",
+    references: str = "",
+    auto_submitted: bool = False,
+) -> str:
+    if not to_addrs:
+        raise Refused("refused: no recipient")
+    for addr in (from_addr, *to_addrs):
+        if not isinstance(addr, str) or not addr.strip() or _has_header_ctrl(addr):
+            raise Refused("refused: invalid mail address")
+    if _has_header_ctrl(subject):
+        raise Refused("subject may not contain line breaks or control characters")
+    subject = subject.strip()
+    norm_text = text.replace("\r\n", "\n")
+    msg = email.mime.text.MIMEText(norm_text, "plain", "utf-8")
+    msg["From"] = from_addr
+    msg["To"] = ", ".join(to_addrs)
+    if subject:
+        if subject.isascii() and "=?" not in subject:
+            msg["Subject"] = subject
+        else:
+            msg["Subject"] = email.header.Header(subject, "utf-8", maxlinelen=10000).encode()
+    else:
+        msg["Subject"] = ""
+    if in_reply_to and not _has_header_ctrl(in_reply_to):
+        msg["In-Reply-To"] = in_reply_to
+    if references and not _has_header_ctrl(references):
+        msg["References"] = references
+    if auto_submitted:
+        msg["Auto-Submitted"] = "auto-generated"
+    raw = msg.as_bytes(policy=email.policy.compat32.clone(max_line_length=0))
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _http_post_json(
+    url: str,
+    access_token: str,
+    body: Mapping[str, Any],
+    *,
+    is_local: bool,
+    commslib: ModuleType,
+    timeout: float,
+) -> tuple[int, dict[str, Any] | None, str | None]:
+    opener = _credential_opener(is_local)
+    raw_body = json.dumps(body, ensure_ascii=True).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=raw_body, method="POST",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, None, None
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+        return 0, None, _scrub(str(getattr(e, "reason", None) or e), commslib, [access_token])
+    if status != 200:
+        return status, None, None
+    if not raw.strip():
+        return 200, None, "invalid JSON response"
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return 200, None, "invalid JSON response"
+    if not isinstance(doc, dict):
+        return 200, None, "invalid JSON response"
+    return 200, doc, None
+
+
+def _post_gmail_once(
+    reader: MailReader, resource: str, params: Mapping[str, str], body: Mapping[str, Any]
+) -> tuple[int, dict[str, Any] | None, str | None]:
+    """POST to Gmail; retry once on 401 auth refusal only, never on 5xx, timeout or 200."""
+    url = reader.eps["mail_url"] + "/" + resource + "?" + urllib.parse.urlencode(params)
+    timeout = _timeout_seconds(reader.env)
+    status, doc, err = _http_post_json(
+        url, reader.token["access_token"], body,
+        is_local=reader.eps["api_local"], commslib=reader.comms, timeout=timeout,
+    )
+    if status == 401:
+        reader.token = ensure_token(
+            reader.comms, reader.caller, reader.acct, force_refresh=True,
+            require_compose=reader.require_compose, env=reader.env,
+        )
+        status, doc, err = _http_post_json(
+            url, reader.token["access_token"], body,
+            is_local=reader.eps["api_local"], commslib=reader.comms, timeout=timeout,
+        )
+    return status, doc, err
+
+
+def _prove_sent(reader: MailReader, mid: str, wait_s: float) -> bool:
+    """Poll `messages.get` for `mid` until `SENT` appears in `labelIds`, or `wait_s` elapses (R15)."""
+    deadline = time.monotonic() + wait_s
+    url = reader.eps["mail_url"] + "/messages/" + mid + "?" + urllib.parse.urlencode(
+        {"format": "minimal", "fields": "id,labelIds"}
+    )
+    timeout = _timeout_seconds(reader.env)
+    refreshed = False
+    while True:
+        remaining = deadline - time.monotonic()
+        call_timeout = max(0.05, min(timeout, remaining if remaining > 0 else 0.05))
+        try:
+            status, doc = _http_get_json(
+                url, reader.token["access_token"], is_local=reader.eps["api_local"],
+                commslib=reader.comms, timeout=call_timeout, require_object=False,
+            )
+        except Refused:
+            status, doc = 0, {}
+        if status == 401 and not refreshed:
+            refreshed = True
+            try:
+                reader.token = ensure_token(
+                    reader.comms, reader.caller, reader.acct, force_refresh=True,
+                    require_compose=reader.require_compose, env=reader.env,
+                )
+            except (Refused, reader.comms.Refused, OSError):
+                return False
+            continue
+        if status == 200 and isinstance(doc, dict) and doc.get("id") == mid:
+            labels = doc.get("labelIds")
+            if isinstance(labels, list) and "SENT" in labels:
+                return True
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        time.sleep(min(0.1, max(0.0, deadline - now)))
+
+
+def _log_send_safe(
+    commslib: ModuleType,
+    acct: Mapping[str, Any],
+    *,
+    verb: str,
+    road: str,
+    exit_code: int,
+    started: float,
+    caller: Any,
+    message_id: str | None = None,
+    confirm_recipient: bool = False,
+    book: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    try:
+        commslib.log_send(
+            acct,
+            verb=verb,
+            road=road,
+            exit_code=exit_code,
+            seconds=max(0.0, time.monotonic() - started),
+            caller=caller,
+            message_id=message_id,
+            confirm_recipient=confirm_recipient,
+            book=book,
+            env=env,
+        )
+    except (commslib.Refused, OSError) as exc:
+        if exit_code in (0, 3, 4):
+            note = " (message already sent; do not retry)" if exit_code in (0, 3) else ""
+            print(f"gmail-rig: warning: could not log send{note}: {scrub_text(str(exc), commslib)}",
+                  file=sys.stderr)
+
+
+def _resolve_write_account(
+    commslib: ModuleType,
+    account_id: str,
+    env: Mapping[str, str] | None,
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Resolve account and verify registry, book, berth and write access before any write."""
+    e = os.environ if env is None else env
+    resolve_endpoints(e)
+    caller = commslib.caller_scope(env=e)
+    book = commslib.load_book(reg=caller.reg, torn_reg=(caller.kind == "torn"), env=e)
+    dec0 = commslib.decide(book, caller, "read", "")
+    if str(dec0).startswith("refused:"):
+        raise Refused(str(dec0))
+    if not account_id:
+        vis = commslib.visible_accounts(book, caller, rig=RIG_ID)
+        if not vis:
+            raise Refused("no visible gmail account in comms book")
+        if len(vis) > 1:
+            raise Refused(f"{len(vis)} visible gmail accounts; pass --account ID")
+        account_id = vis[0]["id"]
+    acct = commslib.find(book["accounts"], "id", account_id, caller)
+    if acct is None:
+        raise Refused("no such account")
+    if acct.get("rig") != RIG_ID:
+        raise Refused(f"account {account_id} is registered for {acct.get('rig')}, not {RIG_ID}")
+    if commslib.is_conf(acct) and not commslib.on_berth(acct, caller.reg):
+        raise Refused("this host is no berth of the account's scope")
+    if caller.kind == "mixed" or (caller.confidential and not commslib.is_conf(acct)):
+        raise Refused("read only")
+    return caller, book, acct
+
+
+def _reader_for_context(
+    commslib: ModuleType,
+    caller: Any,
+    book: dict[str, Any],
+    acct: dict[str, Any],
+    env: Mapping[str, str] | None,
+    *,
+    require_compose: bool = True,
+) -> MailReader:
+    reader = MailReader.__new__(MailReader)
+    reader.comms = commslib
+    reader.env = env
+    reader.require_compose = require_compose
+    reader.eps = resolve_endpoints(env)
+    reader.caller = caller
+    reader.book = book
+    reader.acct = acct
+    reader.paths = custody_paths(commslib, caller, acct, env=env)
+    reader.token = ensure_token(commslib, caller, acct, require_compose=require_compose, env=env)
+    reader.truncated = False
+    return reader
+
+
+def _send_via_gmail(
+    reader: MailReader,
+    *,
+    verb: str,
+    road: str,
+    raw_b64: str,
+    to_label: str,
+    thread_id: str = "",
+    confirm_recipient: bool = False,
+    started: float,
+) -> int:
+    payload: dict[str, Any] = {"raw": raw_b64}
+    if thread_id:
+        payload["threadId"] = thread_id
+    status, doc, err = _post_gmail_once(reader, "messages/send", {"fields": "id,threadId"}, payload)
+    if 400 <= status < 500:
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road=road, exit_code=2, started=started,
+            caller=reader.caller, confirm_recipient=confirm_recipient, book=reader.book, env=reader.env,
+        )
+        raise Refused(f"Gmail send refused (HTTP {status})", code=2)
+    if status != 200 or err is not None or doc is None:
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road=road, exit_code=3, started=started,
+            caller=reader.caller, confirm_recipient=confirm_recipient, book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: it may have gone; do not retry", code=3)
+    try:
+        mid = _mail_id(doc.get("id"))
+    except Refused:
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road=road, exit_code=3, started=started,
+            caller=reader.caller, confirm_recipient=confirm_recipient, book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: invalid message id; do not retry", code=3) from None
+    proved = _prove_sent(reader, mid, _send_wait_seconds(reader.env))
+    if not proved:
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road=road, exit_code=3, started=started,
+            caller=reader.caller, message_id=mid, confirm_recipient=confirm_recipient,
+            book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: message not confirmed in Sent; do not retry", code=3)
+    _log_send_safe(
+        reader.comms, reader.acct, verb=verb, road=road, exit_code=0, started=started,
+        caller=reader.caller, message_id=mid, confirm_recipient=confirm_recipient,
+        book=reader.book, env=reader.env,
+    )
+    print(f"gmail-rig: sent to {reader.comms.scrub_pii(to_label)}")
+    return 0
+
+
+def _preflight_draft_ledgers(reader: MailReader) -> None:
+    reader.comms.list_drafts(reader.acct, status=None, book=reader.book, env=reader.env)
+    cdir = reader.comms.account_paths(reader.acct, book=reader.book, env=reader.env, create=False).get("comms_state_dir")
+    if cdir is not None:
+        _, p_ok = reader.comms.comms_state._proposals_in_dir(cdir)
+        if not p_ok:
+            raise Refused("refused: proposals.json does not read cleanly", code=2)
+
+
+def _draft_via_gmail(
+    reader: MailReader,
+    *,
+    verb: str,
+    raw_b64: str,
+    to_names: Sequence[str],
+    to_addrs: Sequence[str],
+    subject: str,
+    text: str,
+    thread_id: str = "",
+    unknown_sender: bool = False,
+    started: float,
+) -> int:
+    _preflight_draft_ledgers(reader)
+    msg_obj: dict[str, Any] = {"raw": raw_b64}
+    if thread_id:
+        msg_obj["threadId"] = thread_id
+    status, doc, err = _post_gmail_once(reader, "drafts", {"fields": "id,message(id,threadId)"}, {"message": msg_obj})
+    if status != 200 or err is not None or doc is None:
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road="draft", exit_code=2, started=started,
+            caller=reader.caller, book=reader.book, env=reader.env,
+        )
+        detail = f"HTTP {status}" if status else (err or "request failed")
+        raise Refused(f"Gmail draft failed ({detail})", code=2)
+    draft_id = _draft_id(doc.get("id"))
+    msg_meta = doc.get("message") if isinstance(doc.get("message"), dict) else {}
+    raw_mid = msg_meta.get("id")
+    msg_id = _mail_id(raw_mid) if raw_mid is not None else None
+    raw_tid = msg_meta.get("threadId")
+    res_tid = _mail_id(raw_tid) if raw_tid is not None else (thread_id or None)
+    who = "unknown sender" if unknown_sender else (", ".join(to_names) if to_names else "self")
+    try:
+        row = reader.comms.record_draft(
+            reader.acct,
+            provider_id=draft_id,
+            to_names=list(to_names),
+            recipients_addrs=list(to_addrs),
+            text=text,
+            subject=subject.strip(),
+            thread_id=res_tid,
+            unknown_sender=unknown_sender,
+            book=reader.book,
+            env=reader.env,
+        )
+    except (reader.comms.Refused, OSError) as exc:
+        print(
+            f"gmail-rig: warning: draft was created in Gmail but could not update ledger "
+            f"({scrub_text(str(exc), reader.comms)})",
+            file=sys.stderr,
+        )
+        _log_send_safe(
+            reader.comms, reader.acct, verb=verb, road="draft", exit_code=4, started=started,
+            caller=reader.caller, message_id=msg_id, book=reader.book, env=reader.env,
+        )
+        print(f"gmail-rig: drafted (ledger warning) to {reader.comms.scrub_pii(who)}")
+        return 4
+    _log_send_safe(
+        reader.comms, reader.acct, verb=verb, road="draft", exit_code=4, started=started,
+        caller=reader.caller, message_id=msg_id, book=reader.book, env=reader.env,
+    )
+    print(f"gmail-rig: drafted #{row['n']} to {reader.comms.scrub_pii(who)}")
+    return 4
+
+
+def _decide_send_self(
+    commslib: ModuleType,
+    book: Mapping[str, Any],
+    caller: Any,
+    acct: Mapping[str, Any],
+    *,
+    can_send_fact: bool = True,
+) -> str:
+    can_send = commslib._account_can_send(book, acct, "mail", set(), {"can_send": can_send_fact})
+    eff_sends = commslib._effective_sends_today(book, acct, None, {})
+    if commslib.own(caller, acct) and can_send and eff_sends is not None and 0 <= eff_sends < acct["cap"]:
+        return "send"
+    return "draft"
+
+
+def cmd_send(
+    commslib: ModuleType,
+    account_id: str,
+    *,
+    to_self: bool = False,
+    to: str = "",
+    draft_ref: str = "",
+    subject: str = "",
+    text: str | None = None,
+    dry_run: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Send mail or save a draft according to comms' book rules, or send a waiting draft attended."""
+    if draft_ref:
+        if text is not None or subject:
+            raise Refused("send --draft takes no text or --subject")
+        return cmd_send_draft(commslib, account_id, draft_ref=draft_ref, dry_run=dry_run, env=env)
+    if text is None or not text.strip():
+        raise Refused("text is required")
+    if _has_header_ctrl(subject):
+        raise Refused("subject may not contain line breaks or control characters")
+    subject = subject.strip()
+    started = time.monotonic()
+    e = os.environ if env is None else env
+    _timeout_seconds(e)
+    _send_wait_seconds(e)
+    caller, book, acct = _resolve_write_account(commslib, account_id, e)
+    if to_self:
+        verdict = _decide_send_self(commslib, book, caller, acct)
+        if dry_run:
+            print(f"would {verdict}")
+            return 0
+        reader = _reader_for_context(commslib, caller, book, acct, e)
+        verdict = _decide_send_self(commslib, book, caller, acct, can_send_fact=_token_has_compose(reader.token))
+        raw_b64 = _build_raw_message(
+            from_addr=acct["address"], to_addrs=[acct["address"]], subject=subject, text=text,
+            auto_submitted=(verdict == "send" and not caller.attended),
+        )
+        if verdict == "send":
+            return _send_via_gmail(reader, verb="send", road="self", raw_b64=raw_b64, to_label="self", started=started)
+        return _draft_via_gmail(
+            reader, verb="send", raw_b64=raw_b64, to_names=[], to_addrs=[acct["address"]],
+            subject=subject, text=text, unknown_sender=False, started=started,
+        )
+    dec = commslib.decide(book, caller, "send", acct["id"], to)
+    verdict = str(dec)
+    if verdict not in ("send", "draft"):
+        if not dry_run:
+            _log_send_safe(
+                commslib, acct, verb="send", road="auto", exit_code=2, started=started,
+                caller=caller, book=book, env=e,
+            )
+        raise Refused(verdict)
+    if dry_run:
+        print(f"would {verdict}")
+        return 0
+    reader = _reader_for_context(commslib, caller, book, acct, e)
+    dec = commslib.decide(book, caller, "send", acct["id"], to, {"can_send": _token_has_compose(reader.token)})
+    verdict = str(dec)
+    if verdict not in ("send", "draft"):
+        _log_send_safe(
+            commslib, acct, verb="send", road="auto", exit_code=2, started=started,
+            caller=caller, book=book, env=e,
+        )
+        raise Refused(verdict)
+    to_names = [str(c["name"]) for c in dec.recipients]
+    confirm_recipient = any(c.get("send") != "auto" for c in dec.recipients)
+    raw_b64 = _build_raw_message(
+        from_addr=acct["address"], to_addrs=dec.handles, subject=subject, text=text,
+        auto_submitted=(verdict == "send" and not caller.attended),
+    )
+    if verdict == "send":
+        return _send_via_gmail(
+            reader, verb="send", road="auto", raw_b64=raw_b64, to_label=", ".join(to_names),
+            confirm_recipient=confirm_recipient, started=started,
+        )
+    return _draft_via_gmail(
+        reader, verb="send", raw_b64=raw_b64, to_names=to_names, to_addrs=dec.handles,
+        subject=subject, text=text, unknown_sender=False, started=started,
+    )
+
+
+def _has_attachment(part: Mapping[str, Any], *, _depth: int = 0) -> bool:
+    if _depth > _MAX_MIME_DEPTH:
+        return True
+    if not isinstance(part, dict):
+        return True
+    headers = _mail_headers({"payload": part})
+    if _is_attachment_part(part, headers):
+        return True
+    parts = part.get("parts", [])
+    if not isinstance(parts, list):
+        return True
+    return any(_has_attachment(p, _depth=_depth + 1) for p in parts)
+
+
+def _parse_addr_headers(vals: Sequence[str], commslib: ModuleType, *, allow_empty: bool) -> list[str]:
+    non_empty = [v for v in vals if v.strip()]
+    if not non_empty:
+        if allow_empty:
+            return []
+        raise Refused(_DRAFT_CHANGED)
+    parsed = email.utils.getaddresses(list(non_empty))
+    if not parsed:
+        raise Refused(_DRAFT_CHANGED)
+    out: list[str] = []
+    for _, raw_addr in parsed:
+        addr = raw_addr.strip()
+        if not addr or _has_header_ctrl(addr) or not commslib.ADDRESS.fullmatch(addr):
+            raise Refused(_DRAFT_CHANGED)
+        out.append(addr)
+    return out
+
+
+def _parse_draft_payload(
+    payload: Mapping[str, Any], commslib: ModuleType
+) -> tuple[list[str], list[str], list[str], str, str]:
+    if _has_attachment(payload):
+        raise Refused(_DRAFT_CHANGED)
+    mtype = str(payload.get("mimeType") or "").strip().lower()
+    if mtype != "text/plain" or payload.get("parts"):
+        raise Refused(_DRAFT_CHANGED)
+    headers = _mail_headers({"payload": payload})
+    to_vals = [v for n, v in headers if n.lower() == "to"]
+    cc_vals = [v for n, v in headers if n.lower() == "cc"]
+    bcc_vals = [v for n, v in headers if n.lower() == "bcc"]
+    subj_vals = [v for n, v in headers if n.lower() == "subject"]
+    if len(subj_vals) > 1:
+        raise Refused(_DRAFT_CHANGED)
+    to_addrs = _parse_addr_headers(to_vals, commslib, allow_empty=False)
+    cc_addrs = _parse_addr_headers(cc_vals, commslib, allow_empty=True)
+    bcc_addrs = _parse_addr_headers(bcc_vals, commslib, allow_empty=True)
+    subject = _decode_rfc2047(subj_vals[0], strict=True) if subj_vals else ""
+    body_text = _mail_body(payload)
+    return to_addrs, cc_addrs, bcc_addrs, subject, body_text
+
+
+def _refuse_send_draft(
+    commslib: ModuleType, acct: Mapping[str, Any], caller: Any, book: Mapping[str, Any],
+    env: Mapping[str, str] | None, *, started: float, dry_run: bool, message: str,
+) -> None:
+    if not dry_run:
+        _log_send_safe(
+            commslib, acct, verb="send-draft", road="attended-draft", exit_code=2,
+            started=started, caller=caller, book=book, env=env,
+        )
+    raise Refused(message, code=2)
+
+
+def cmd_send_draft(
+    commslib: ModuleType,
+    account_id: str,
+    *,
+    draft_ref: str,
+    dry_run: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Send a waiting draft made by the rig after verifying all 7 checks (`spec/verbs.md`)."""
+    started = time.monotonic()
+    e = os.environ if env is None else env
+    _timeout_seconds(e)
+    _send_wait_seconds(e)
+    caller, book, acct = _resolve_write_account(commslib, account_id, e)
+    if not caller.attended:
+        _refuse_send_draft(
+            commslib, acct, caller, book, e, started=started, dry_run=dry_run,
+            message="refused: unattended: the owner sends a draft, or says send in an attended session",
+        )
+    clean_ref = draft_ref.strip()
+    if not re.fullmatch(r"#[1-9][0-9]*", clean_ref):
+        _refuse_send_draft(commslib, acct, caller, book, e, started=started, dry_run=dry_run, message="no such draft")
+    rows = commslib.list_drafts(acct, status="waiting", book=book, env=e)
+    entry = next((r for r in rows if f"#{r.get('n')}" == clean_ref), None)
+    if entry is None:
+        _refuse_send_draft(commslib, acct, caller, book, e, started=started, dry_run=dry_run, message="no such draft")
+    provider_id = _draft_id(entry.get("provider_id"))
+    reader = _reader_for_context(commslib, caller, book, acct, e, require_compose=False)
+    doc = reader.get("drafts/" + provider_id, {"format": "full", "fields": "id,message(id,threadId,payload)"}, missing_ok=True)
+    if doc is None:
+        _refuse_send_draft(
+            commslib, acct, caller, book, e, started=started, dry_run=dry_run,
+            message="draft no longer exists in Gmail",
+        )
+    msg_obj = doc.get("message")
+    if doc.get("id") != provider_id or not isinstance(msg_obj, dict) or not isinstance(msg_obj.get("payload"), dict):
+        raise Refused("Gmail returned an invalid draft")
+    try:
+        to_addrs, cc_addrs, bcc_addrs, subject, body_text = _parse_draft_payload(msg_obj["payload"], commslib)
+    except Refused as exc:
+        _refuse_send_draft(commslib, acct, caller, book, e, started=started, dry_run=dry_run, message=str(exc))
+    dec = commslib.verify_draft(
+        book, caller, acct["id"], clean_ref,
+        to_addrs=to_addrs, cc_addrs=cc_addrs, bcc_addrs=bcc_addrs,
+        text=body_text, subject=subject,
+        facts={"can_send": _token_has_compose(reader.token)},
+    )
+    if str(dec) != "send":
+        _refuse_send_draft(commslib, acct, caller, book, e, started=started, dry_run=dry_run, message=str(dec))
+    to_names = [str(c["name"]) for c in dec.recipients]
+    sends_errors = (book.get("state") or {}).get("sends_errors") or ()
+    if commslib.comms_state.state_key(acct) in sends_errors:
+        raise Refused("refused: sends.jsonl does not read cleanly", code=2)
+    _validate_scopes(reader.token.get("scope"), require_compose=True)
+    if dry_run:
+        print(f"would send {clean_ref} to {commslib.scrub_pii(', '.join(to_names))}")
+        return 0
+    reader.require_compose = True
+    return _send_draft_resource(reader, entry, provider_id, to_names, started)
+
+
+def _mark_draft_unproved(reader: MailReader, entry: Mapping[str, Any]) -> None:
+    try:
+        reader.comms.update_draft_status(reader.acct, int(entry["n"]), "unproved", book=reader.book, env=reader.env)
+    except (reader.comms.Refused, OSError) as exc:
+        print(f"gmail-rig: warning: could not mark draft #{entry['n']} unproved ({scrub_text(str(exc), reader.comms)})",
+              file=sys.stderr)
+
+
+def _send_draft_resource(
+    reader: MailReader,
+    entry: Mapping[str, Any],
+    provider_id: str,
+    to_names: Sequence[str],
+    started: float,
+) -> int:
+    status, doc, err = _post_gmail_once(reader, "drafts/send", {"fields": "id,threadId"}, {"id": provider_id})
+    if 400 <= status < 500:
+        _log_send_safe(
+            reader.comms, reader.acct, verb="send-draft", road="attended-draft", exit_code=2,
+            started=started, caller=reader.caller, book=reader.book, env=reader.env,
+        )
+        raise Refused(f"Gmail draft send refused (HTTP {status})", code=2)
+    if status != 200 or err is not None or doc is None:
+        _mark_draft_unproved(reader, entry)
+        _log_send_safe(
+            reader.comms, reader.acct, verb="send-draft", road="attended-draft", exit_code=3,
+            started=started, caller=reader.caller, book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: it may have gone; do not retry", code=3)
+    try:
+        mid = _mail_id(doc.get("id"))
+    except Refused:
+        _mark_draft_unproved(reader, entry)
+        _log_send_safe(
+            reader.comms, reader.acct, verb="send-draft", road="attended-draft", exit_code=3,
+            started=started, caller=reader.caller, book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: invalid message id; do not retry", code=3) from None
+    if not _prove_sent(reader, mid, _send_wait_seconds(reader.env)):
+        _mark_draft_unproved(reader, entry)
+        _log_send_safe(
+            reader.comms, reader.acct, verb="send-draft", road="attended-draft", exit_code=3,
+            started=started, caller=reader.caller, message_id=mid, book=reader.book, env=reader.env,
+        )
+        raise Refused("send not proved: message not confirmed in Sent; do not retry", code=3)
+    try:
+        reader.comms.update_draft_status(reader.acct, int(entry["n"]), "sent", book=reader.book, env=reader.env)
+    except (reader.comms.Refused, OSError) as exc:
+        print(f"gmail-rig: warning: draft #{entry['n']} was sent (do not retry); could not update ledger: "
+              f"{scrub_text(str(exc), reader.comms)}", file=sys.stderr)
+    _log_send_safe(
+        reader.comms, reader.acct, verb="send-draft", road="attended-draft", exit_code=0,
+        started=started, caller=reader.caller, message_id=mid, book=reader.book, env=reader.env,
+    )
+    print(f"gmail-rig: sent draft #{entry['n']} to {reader.comms.scrub_pii(', '.join(to_names))}")
+    return 0
+
+
+def _unfold_header_tokens(raw: str) -> str:
+    unfolded = " ".join(re.sub(r"\r?\n[ \t]+", " ", raw).replace("\t", " ").split())
+    return "" if _has_header_ctrl(unfolded) else unfolded
+
+
+def _reply_headers_from(pairs: Sequence[tuple[str, str]]) -> tuple[str, str, str]:
+    subj_raw = next((v for n, v in pairs if n.lower() == "subject"), "")
+    subj = _decode_rfc2047(subj_raw, strict=False)
+    subj = " ".join(_LINE_BREAK_RE.sub(" ", subj).split())
+    subj = "".join(c for c in subj if c.isprintable())
+    if subj:
+        reply_subj = subj if subj.lower().startswith("re:") else f"Re: {subj}"
+    else:
+        reply_subj = "Re:"
+    raw_mid = next((v for n, v in pairs if n.lower() == "message-id"), "")
+    msg_id = _unfold_header_tokens(raw_mid)
+    raw_refs = next((v for n, v in pairs if n.lower() == "references"), "")
+    refs = _unfold_header_tokens(raw_refs)
+    ref_tokens = refs.split() if refs else []
+    new_refs = f"{refs} {msg_id}".strip() if (refs and msg_id and msg_id not in ref_tokens) else (refs or msg_id)
+    return reply_subj, msg_id, new_refs
+
+
+def cmd_reply(
+    commslib: ModuleType,
+    account_id: str,
+    *,
+    chat: str,
+    text: str,
+    dry_run: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Reply to a thread's newest inbound message; Reply-To is never used (R13)."""
+    if not re.fullmatch(r"#[1-9][0-9]*", chat.strip()):
+        raise Refused("reply --chat takes #N")
+    if not text or not text.strip():
+        raise Refused("text is required")
+    started = time.monotonic()
+    e = os.environ if env is None else env
+    _timeout_seconds(e)
+    _send_wait_seconds(e)
+    caller, book, acct = _resolve_write_account(commslib, account_id, e)
+    reader = _reader_for_context(commslib, caller, book, acct, e)
+    tid = reader.refs([], chat.strip())
+    thread = reader.thread(tid)
+    inbound = [m for m in thread["messages"] if not reader.own_sent(m)]
+    if not inbound:
+        if not dry_run:
+            _log_send_safe(
+                commslib, acct, verb="reply", road="auto", exit_code=2, started=started,
+                caller=caller, book=book, env=e,
+            )
+        raise Refused("no inbound message in chat")
+    newest = inbound[-1]
+    pairs = _mail_headers(newest)
+    dec = commslib.decide(
+        book, caller, "reply", acct["id"], {"headers": pairs},
+        {"can_send": _token_has_compose(reader.token)},
+    )
+    verdict = str(dec)
+    if verdict not in ("send", "draft"):
+        if not dry_run:
+            _log_send_safe(
+                commslib, acct, verb="reply", road="auto", exit_code=2, started=started,
+                caller=caller, book=book, env=e,
+            )
+        raise Refused(verdict)
+    if dry_run:
+        print(f"would {verdict}")
+        return 0
+    reply_subj, in_reply_to, references = _reply_headers_from(pairs)
+    to_names = [str(c["name"]) for c in dec.recipients]
+    confirm_recipient = any(c.get("send") != "auto" for c in dec.recipients)
+    raw_b64 = _build_raw_message(
+        from_addr=acct["address"], to_addrs=dec.handles, subject=reply_subj, text=text,
+        in_reply_to=in_reply_to, references=references,
+        auto_submitted=(verdict == "send" and not caller.attended),
+    )
+    if verdict == "send":
+        return _send_via_gmail(
+            reader, verb="reply", road="auto", raw_b64=raw_b64, to_label=", ".join(to_names),
+            thread_id=tid, confirm_recipient=confirm_recipient, started=started,
+        )
+    return _draft_via_gmail(
+        reader, verb="reply", raw_b64=raw_b64, to_names=to_names, to_addrs=dec.handles,
+        subject=reply_subj, text=text, thread_id=tid, unknown_sender=dec.unknown_sender, started=started,
+    )
+
+
+def _draft_sent_in_thread(reader: MailReader, row: Mapping[str, Any]) -> bool:
+    tid = row.get("thread_id")
+    if not isinstance(tid, str) or not re.fullmatch(r"[a-fA-F0-9]+", tid):
+        return False
+    fetched = reader._fetch_thread(tid, missing_ok=True)
+    if fetched is None:
+        return False
+    thread, _ = fetched
+    created = reader.comms.comms_state.parse_iso_utc(row.get("created_at"))
+    cutoff_ms = max(0, int(created.timestamp() * 1000) - 1000) if created else 0
+    return any(reader.own_sent(m) and _mail_stamp(m) >= cutoff_ms for m in thread["messages"])
+
+
+def cmd_drafts(
+    commslib: ModuleType,
+    account_id: str,
+    *,
+    json_out: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """List waiting drafts made by the rig (`#N`, recipient names, age; never text) and refresh card."""
+    e = os.environ if env is None else env
+    resolve_endpoints(e)
+    caller, book, acct = resolve_account(commslib, account_id, "drafts", e)
+    writable = caller.kind != "mixed" and not (caller.confidential and not commslib.is_conf(acct))
+    waiting = commslib.list_drafts(acct, status="waiting", book=book, env=e)
+    still_waiting: list[dict[str, Any]] = []
+    if waiting:
+        reader = _reader_for_context(commslib, caller, book, acct, e, require_compose=False)
+        for row in waiting:
+            pid = _draft_id(row.get("provider_id"))
+            doc = reader.get("drafts/" + pid, {"format": "minimal", "fields": "id,message(id,threadId)"}, missing_ok=True)
+            if doc is None:
+                if writable:
+                    new_st = "sent" if _draft_sent_in_thread(reader, row) else "discarded"
+                    commslib.update_draft_status(acct, int(row["n"]), new_st, book=book, env=e)
+                continue
+            still_waiting.append(row)
+    if writable and commslib.read_salt(env=e) is not None:
+        commslib.refresh_card(acct, book=book, env=e)
+    now = dt.datetime.now(dt.timezone.utc)
+    out: list[dict[str, Any]] = []
+    for row in still_waiting:
+        ts = commslib.comms_state.parse_iso_utc(row.get("created_at"))
+        age_s = max(0, int((now - ts).total_seconds())) if ts else None
+        out.append({
+            "draft": f"#{row['n']}",
+            "to": [commslib.scrub_pii(str(name)) for name in (row.get("to") or [])],
+            "unknown_sender": bool(row.get("unknown_sender")),
+            "age_s": age_s,
+            "age": commslib.comms_state.format_age(age_s),
+            "created_at": row.get("created_at"),
+        })
+    if json_out:
+        print(json.dumps(out, indent=2, ensure_ascii=True))
+        return 0
+    if not out:
+        print("no waiting drafts")
+        return 0
+    for item in out:
+        who = "(unknown sender)" if item["unknown_sender"] else (", ".join(item["to"]) or "self")
+        print(f"{item['draft']}  {commslib.scrub_pii(who)}  age={item['age']}")
+    return 0
+
+
+def cmd_propose(
+    commslib: ModuleType,
+    account_id: str,
+    *,
+    chat: str,
+    name: str = "",
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Record a thread's proven sender as a proposed contact; print id, display name and domain."""
+    if not re.fullmatch(r"#[1-9][0-9]*", chat.strip()):
+        raise Refused("propose --chat takes #N")
+    if name:
+        commslib.comms_state.validate_contact_name(name)
+    e = os.environ if env is None else env
+    caller, book, acct = _resolve_write_account(commslib, account_id, e)
+    reader = _reader_for_context(commslib, caller, book, acct, e, require_compose=False)
+    tid = reader.refs([], chat.strip())
+    thread = reader.thread(tid)
+    inbound = [m for m in thread["messages"] if not reader.own_sent(m)]
+    if not inbound:
+        raise Refused("no inbound message in chat to propose")
+    newest = inbound[-1]
+    pairs = _mail_headers(newest)
+    passed, proven = commslib.sender_ok(RIG_ID, acct, pairs)
+    if not passed or not proven:
+        raise Refused("sender is not proven by Gmail authentication; refusing to propose")
+    if commslib.contact_by_address(book, caller, proven) is not None:
+        raise Refused("sender is already a contact")
+    fields = [v for n, v in pairs if n.lower() == "from"]
+    raw_disp = email.utils.parseaddr(fields[0])[0] if len(fields) == 1 else ""
+    decoded_disp = _decode_rfc2047(raw_disp, strict=False)
+    clean_disp = str(commslib.sender_label(decoded_disp, ""))[:40]
+    usable_disp = (
+        clean_disp
+        if (clean_disp and clean_disp not in ("unknown", "…") and not commslib._bad_label_text(clean_disp))
+        else ""
+    )
+    if name:
+        prop_name = commslib.comms_state.validate_contact_name(name)
+    else:
+        if not usable_disp:
+            raise Refused("sender has no usable display name; pass --name NAME")
+        prop_name = usable_disp
+    row = commslib.record_proposal(
+        book, caller,
+        name=prop_name,
+        channel="mail",
+        handle=proven,
+        display=usable_disp or prop_name,
+        account_id=acct["id"],
+    )
+    raw_dom = row.get("domain") or ""
+    clean_dom = (commslib._scrub_label_part(raw_dom) if hasattr(commslib, "_scrub_label_part")
+                 else _mail_text(raw_dom, commslib))
+    dom_out = _mail_text(clean_dom, commslib)[:40] or "unknown"
+    disp_out = _mail_text(row.get("display") or prop_name, commslib)[:40] or "unknown"
+    print(f"proposed {row['id']}: {disp_out} ({dom_out})")
     return 0

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import copy
+import email
+import email.utils
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -23,7 +25,12 @@ HERE = Path(__file__).resolve().parent
 AT = "@"
 OWNER, KNOWN, UNKNOWN = [name + AT + "example.com" for name in ("acct-open", "friend", "stranger")]
 READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
 READ_SCOPES = {READ_SCOPE, "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"}
+DRAFT_READ_SCOPES = READ_SCOPES | {COMPOSE_SCOPE}
+SEND_SCOPES = {COMPOSE_SCOPE, "https://www.googleapis.com/auth/gmail.send",
+               "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"}
+DRAFT_WRITE_SCOPES = {COMPOSE_SCOPE, "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"}
 
 
 class ReadMailbox:
@@ -33,9 +40,18 @@ class ReadMailbox:
         self.calls = []
         self.requests = []
         self.status = 200
+        self.write_status = 200
+        self.transport_error = None
         self.page_size = 1
         self.queries = []
-        self.token_grants = {"at0": {READ_SCOPE}}
+        self.token_grants = {"at0": {READ_SCOPE, COMPOSE_SCOPE}}
+        self.send_mode = "immediate"
+        self.send_delay = 2.0
+        self.pending_sent = {}
+        self.drafts = {}
+        self.sent_raw = []
+        self._next_id = 0x100
+        self._last_stamp = 10000
         self.labels = [dict(id="INBOX", name="INBOX", type="system", messageListVisibility="show"),
                        dict(id="SENT", name="SENT", type="system", messageListVisibility="hide")]
         self.threads = {"a1": [self.message("b1", KNOWN, 1000), self.message("b2", KNOWN, 2000)],
@@ -90,16 +106,196 @@ class ReadMailbox:
         base["payload"] = copy.deepcopy(original["payload"])
         return base
 
-    def request(self, path, query, grants=None, method="GET"):
+    def _alloc_id(self):
+        self._next_id += 1
+        return format(self._next_id, "x")
+
+    def _next_stamp(self):
+        cur_max = max(
+            (int(m["internalDate"]) for msgs in self.threads.values() for m in msgs
+             if isinstance(m.get("internalDate"), (int, str)) and str(m["internalDate"]).isdigit()),
+            default=0,
+        )
+        self._last_stamp = max(self._last_stamp, cur_max) + 1
+        return str(self._last_stamp)
+
+    def _flush_pending_sent(self):
+        now = time.monotonic()
+        for mid, ready_at in list(self.pending_sent.items()):
+            if ready_at is not None and now >= ready_at:
+                for msgs in self.threads.values():
+                    for m in msgs:
+                        if m["id"] == mid and "SENT" not in m["labelIds"]:
+                            m["labelIds"].append("SENT")
+                del self.pending_sent[mid]
+
+    @staticmethod
+    def _parse_raw_email(raw_b64):
+        if not isinstance(raw_b64, str) or not raw_b64:
+            return None
+        try:
+            padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+            raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+        except (ValueError, UnicodeEncodeError):
+            return None
+        msg = email.message_from_bytes(raw_bytes)
+        headers = [{"name": k, "value": v} for k, v in msg.items()]
+        raw_rcpts = msg.get_all("To", []) + msg.get_all("Cc", []) + msg.get_all("Bcc", [])
+        to_addrs = [a.strip() for _, a in email.utils.getaddresses(raw_rcpts) if a.strip()]
+        if not to_addrs:
+            return None
+        payload_bytes = msg.get_payload(decode=True)
+        if payload_bytes is None:
+            raw_str = msg.get_payload()
+            payload_bytes = raw_str.encode("utf-8") if isinstance(raw_str, str) else b""
+        mtype = msg.get_content_type() or "text/plain"
+        payload = {
+            "mimeType": mtype,
+            "headers": headers,
+            "body": {"data": base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")},
+        }
+        return payload, to_addrs, payload_bytes.decode("utf-8", "replace")
+
+    def _store_sent(self, tid, payload, to_addrs, body_text, path):
+        mid = self._alloc_id()
+        stamp = self._next_stamp()
+        labels = ["SENT"] if self.send_mode == "immediate" else []
+        msg_obj = {"id": mid, "internalDate": stamp, "labelIds": labels, "payload": payload}
+        self.threads.setdefault(tid, []).append(msg_obj)
+        if self.send_mode == "delayed":
+            self.pending_sent[mid] = time.monotonic() + self.send_delay
+        elif self.send_mode == "never":
+            self.pending_sent[mid] = None
+        self.sent_raw.append({
+            "path": path, "id": mid, "threadId": tid, "headers": copy.deepcopy(payload["headers"]),
+            "to": list(to_addrs), "body": body_text,
+        })
+        return mid
+
+    def _handle_write(self, path, query, grants, body):
+        prefix = "/gmail/v1/users/me"
+        try:
+            doc = json.loads(body.decode("utf-8")) if body else {}
+        except (UnicodeDecodeError, ValueError):
+            return 400, {"error": "invalidArgument"}
+        if not isinstance(doc, dict):
+            return 400, {"error": "invalidArgument"}
+        if path == prefix + "/messages/send":
+            if not SEND_SCOPES.intersection(grants):
+                return 403, {"error": "insufficientPermissions"}
+            if not set(query) <= {"fields"} or query.get("fields", ["id,threadId"])[0] not in ("id,threadId", "id"):
+                return 400, {"error": "invalidArgument"}
+            if self.write_status != 200:
+                return self.write_status, {"error": {"message": UNKNOWN}}
+            parsed = self._parse_raw_email(doc.get("raw"))
+            if parsed is None:
+                return 400, {"error": "invalidArgument"}
+            payload, to_addrs, body_text = parsed
+            tid = doc.get("threadId") or self._alloc_id()
+            if not isinstance(tid, str) or not re.fullmatch(r"[a-fA-F0-9]+", tid):
+                return 400, {"error": "invalidArgument"}
+            mid = self._store_sent(tid, payload, to_addrs, body_text, path)
+            out = {"id": mid, "threadId": tid}
+            return 200, {"id": mid} if query.get("fields") == ["id"] else out
+        if path == prefix + "/drafts":
+            if not DRAFT_WRITE_SCOPES.intersection(grants):
+                return 403, {"error": "insufficientPermissions"}
+            if not set(query) <= {"fields"} or query.get("fields", ["id,message(id,threadId)"])[0] != "id,message(id,threadId)":
+                return 400, {"error": "invalidArgument"}
+            if self.write_status != 200:
+                return self.write_status, {"error": {"message": UNKNOWN}}
+            msg_in = doc.get("message")
+            if not isinstance(msg_in, dict):
+                return 400, {"error": "invalidArgument"}
+            parsed = self._parse_raw_email(msg_in.get("raw"))
+            if parsed is None:
+                return 400, {"error": "invalidArgument"}
+            payload, _, _ = parsed
+            tid = msg_in.get("threadId") or self._alloc_id()
+            if not isinstance(tid, str) or not re.fullmatch(r"[a-fA-F0-9]+", tid):
+                return 400, {"error": "invalidArgument"}
+            did = "r-" + self._alloc_id()
+            mid = self._alloc_id()
+            stamp = self._next_stamp()
+            draft_msg = {"id": mid, "threadId": tid, "internalDate": stamp, "labelIds": ["DRAFT"], "payload": payload}
+            self.threads.setdefault(tid, []).append(draft_msg)
+            self.drafts[did] = {"id": did, "threadId": tid, "message": draft_msg}
+            return 200, {"id": did, "message": {"id": mid, "threadId": tid}}
+        if path == prefix + "/drafts/send":
+            if not DRAFT_WRITE_SCOPES.intersection(grants):
+                return 403, {"error": "insufficientPermissions"}
+            if not set(query) <= {"fields"} or query.get("fields", ["id,threadId"])[0] not in ("id,threadId", "id"):
+                return 400, {"error": "invalidArgument"}
+            if self.write_status != 200:
+                return self.write_status, {"error": {"message": UNKNOWN}}
+            did = doc.get("id")
+            if not isinstance(did, str) or did not in self.drafts:
+                return 404, {"error": "notFound"}
+            draft = self.drafts.pop(did)
+            tid = draft["threadId"]
+            dmsg = draft["message"]
+            if tid in self.threads:
+                self.threads[tid] = [m for m in self.threads[tid] if m["id"] != dmsg["id"]]
+            payload = copy.deepcopy(dmsg["payload"])
+            hdrs = payload.get("headers", [])
+            raw_rcpts = [h["value"] for h in hdrs if h["name"].lower() in ("to", "cc", "bcc")]
+            to_addrs = [a.strip() for _, a in email.utils.getaddresses(raw_rcpts) if a.strip()]
+            body_b64 = payload.get("body", {}).get("data", "")
+            body_text = base64.urlsafe_b64decode(body_b64 + "=" * (-len(body_b64) % 4)).decode("utf-8", "replace")
+            mid = self._store_sent(tid, payload, to_addrs, body_text, path)
+            out = {"id": mid, "threadId": tid}
+            return 200, {"id": mid} if query.get("fields") == ["id"] else out
+        return 404, {"error": "notFound"}
+
+    def _handle_draft_get(self, path, query, grants):
+        if not DRAFT_READ_SCOPES.intersection(grants):
+            return 403, {"error": "insufficientPermissions"}
+        if not set(query) <= {"format", "fields"} or "fields" not in query:
+            return 400, {"error": "invalidArgument"}
+        fmt = query.get("format", ["full"])[0]
+        fields = query.get("fields", [""])[0]
+        allowed = {
+            "full": ("id,message(id,threadId,payload)",),
+            "minimal": ("id,message(id,threadId)",),
+            "metadata": ("id,message(id,threadId,payload/headers)",),
+        }
+        if fmt not in allowed or fields not in allowed[fmt]:
+            return 400, {"error": "invalidArgument"}
+        did = path.rsplit("/", maxsplit=1)[-1]
+        if did not in self.drafts:
+            return 404, {"error": "notFound"}
+        draft = self.drafts[did]
+        dmsg = draft["message"]
+        msg_out = {"id": dmsg["id"], "threadId": draft["threadId"]}
+        if fmt == "full":
+            msg_out["payload"] = copy.deepcopy(dmsg["payload"])
+        elif fmt == "metadata":
+            msg_out["payload"] = {"headers": copy.deepcopy(dmsg["payload"].get("headers", []))}
+        return 200, {"id": did, "message": msg_out}
+
+    def request(self, path, query, grants=None, method="GET", body=None):
         self.calls.append((path, query))
         self.requests.append(dict(method=method, path=path, query=query))
+        self._flush_pending_sent()
         prefix = "/gmail/v1/users/me"
         known_read = (path in (prefix + "/threads", prefix + "/labels")
                       or bool(re.fullmatch(prefix + r"/(?:threads|messages)/[a-fA-F0-9]+", path)))
+        known_draft_get = bool(re.fullmatch(prefix + r"/drafts/[A-Za-z0-9_-]+", path)) and path != prefix + "/drafts/send"
+        known_write = path in (prefix + "/messages/send", prefix + "/drafts", prefix + "/drafts/send")
         if grants is None:
             return 401, {"error": "invalid"}
+        if method == "POST":
+            if known_write:
+                return self._handle_write(path, query, grants, body)
+            return (405, {"error": "methodNotAllowed"}) if (known_read or known_draft_get) else (404, {"error": "notFound"})
         if method != "GET":
-            return (405, {"error": "methodNotAllowed"}) if known_read else (404, {"error": "notFound"})
+            return (405, {"error": "methodNotAllowed"}) if (known_read or known_draft_get or known_write) else (404, {"error": "notFound"})
+        if known_write:
+            return 405, {"error": "methodNotAllowed"}
+        if known_draft_get:
+            if self.status != 200:
+                return self.status, {"error": {"message": UNKNOWN}}
+            return self._handle_draft_get(path, query, grants)
         if not READ_SCOPES.intersection(grants):
             return 403, {"error": "insufficientPermissions"}
         if self.status != 200:
@@ -195,11 +391,18 @@ class ReadMailbox:
     def open(self, request, timeout):
         assert timeout > 0
         url = urllib.parse.urlsplit(request.full_url)
+        if request.get_method() == "POST" and self.transport_error is not None:
+            self.calls.append((url.path, urllib.parse.parse_qs(url.query)))
+            self.requests.append(dict(method="POST", path=url.path, query=urllib.parse.parse_qs(url.query)))
+            raise self.transport_error
         auth = request.get_header("Authorization") or ""
         token = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+        kwargs = {"method": request.get_method()}
+        if request.data is not None:
+            kwargs["body"] = request.data
         status, doc = self.request(
             url.path, urllib.parse.parse_qs(url.query), self.token_grants.get(token),
-            method=request.get_method(),
+            **kwargs,
         )
         stream = io.BytesIO(json.dumps(doc).encode())
         stream.status = status
