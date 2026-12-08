@@ -4692,6 +4692,14 @@ def enqueue(t, args, by, via):
                 # explicit cancel is the other road
                 next_step = "/finish on %s, where the work is, or drop the park with dispatch %s --repo %s --cancel" % (
                     m_held.group(1), shlex.quote(t.branch), shlex.quote(t.primary))
+            elif unsaid or res.endswith("(a finish)"):
+                # a finish's run is finish-<topic> (dispatch-queue's end_topic), never the build's bare topic
+                next_step = ("wait for it (dispatch --queue); a live finish ends with dispatch --end %s on the host "
+                             "that runs it" % shlex.quote("finish-" + t.topic))
+            elif res.startswith("busy queued"):
+                # a queued build step has no run to wait for: the person's cancel comes first (apply_op)
+                next_step = ("its build waits in the queue: dispatch %s --repo %s --cancel first, then /finish again"
+                             % (shlex.quote(t.branch), shlex.quote(t.primary)))
             else:
                 next_step = ("wait for it (dispatch --queue); a live build ends with dispatch --end %s on the host that "
                              "runs it" % shlex.quote(t.topic))

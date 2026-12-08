@@ -1140,6 +1140,24 @@ for held_kw, where in (({"host": "buildbox", "pinned_why": "its worktree there h
     ok(r_h[0] is False and r_h[1].endswith("(its work is held on %s, which origin lacks)" % where)
        and E[k]["state"] == q.PARKED and E[k].get("kind") != q.FINISH,
        "person finish over a park holding work on %s: refused, the park kept (%s)" % (where, r_h))
+# the same held test over a typed pin's diverged hold, a built park at another tip, and a parked finish at another
+# tip: a typed /finish's implicit --person never drops the work another host holds (the landing review's round 1)
+OTHER = "c" * 40
+for name, kind, code, tip, held_kw in (
+        ("fop-div", None, "budget", SHA, {"host": "buildbox", "pin_kind": "typed",
+                                          "pinned_why": "diverged work: its worktree there holds 2 local-only commits"}),
+        ("fop-land", None, "land", OTHER, {"host": "buildbox", "pinned_why": "its worktree there holds 2 commits origin lacks"}),
+        ("fop-ff", q.FINISH, "budget", OTHER, {"host": "buildbox", "pinned_why": "its worktree there holds 2 commits origin lacks"})):
+    E, k = claimed(name, **({"kind": kind} if kind else {}))
+    E[k].update(state=q.PARKED, tip=tip, park={"reason": "its budget is spent", "cls": "person", "code": code, "at": 500,
+                                               "by": "node1", "wake": None}, **held_kw)
+    E[k].pop("claimed_by", None)
+    E[k].pop("running_on", None)
+    r_x = apply(E, {"op": "put", "key": k, "entry": job(name, id=name + "-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                        needs=["finish-queue", "keep"]), "person": True, "queued_op_at": 501})
+    ok(r_x[0] is False and r_x[1].endswith("(its work is held on buildbox, which origin lacks)") and E[k]["state"] == q.PARKED
+       and E[k].get("pinned_why") == held_kw["pinned_why"],
+       "person finish over %s (%s park, tip %s): refused, the held work kept (%s)" % (name, code, tip[:4], r_x))
 # the same park put from the host that holds the work: that worktree's tip is what lands, so the park is taken
 E, k = claimed("fop-own")
 E[k].update(state=q.PARKED, park={"reason": "its budget is spent", "cls": "person", "code": "budget", "at": 500, "by": "node1", "wake": None},

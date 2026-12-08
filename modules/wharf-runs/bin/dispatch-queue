@@ -4949,14 +4949,20 @@ def parked_put(entries, k, cur, new, op):
         # /finish (op["person"], refused to unattended callers) takes any parked non-finish job of the branch — the
         # finish runs every gate anyway
         return False, "busy parked: %s (a landing takes a built park only)" % park.get("reason")
-    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS:
-        # a person's finish over an unbuilt park lands origin's tip; work the park holds that origin lacks (a held
-        # pin: a dead run's worktree there, park_budget; a vendor snapshot never published) would be dropped with the
-        # park and recorded nowhere, so the park stays and says where (autofinish-run reads "held on" as in hand)
+    if person and new.get("kind") == FINISH and (
+            (cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS)
+            or (cur.get("tip") and new.get("tip") != cur.get("tip"))):
+        # a person's finish over an unbuilt park, or over a built park or a parked finish at another tip, lands origin's
+        # tip; work the park holds that origin lacks (a held pin: a dead run's worktree there, park_budget, or a typed
+        # pin's "diverged work:" hold, which drop_held keeps beside the typed pin; a vendor snapshot never published)
+        # would be dropped with the park and recorded nowhere, so the park stays and says where (autofinish-run reads
+        # "held on" as held). Before the branch's typed /finish carried --person by itself only an explicit --person
+        # reached the built and finish parks here (the landing review's round 1).
         # A put from the host that holds it lands that worktree's tip, which autofinish-run pushed before the put
         # (and enqueue's held_here keeps the finish there): only another host's held work stays
         snap = cur.get("vendor_snapshot")
-        held = cur.get("host") if cur.get("pinned_why") and not cur.get("pin_kind") else None
+        why = str(cur.get("pinned_why") or "")
+        held = cur.get("host") if why and (not cur.get("pin_kind") or why.startswith("diverged work:")) else None
         if not held and isinstance(snap, dict) and not snap.get("consumed") and not snap.get("pushed"):
             held = cur.get("running_on") or cur.get("ran_on") or (park.get("by") if park.get("by") not in (None, "", "-")
                                                                    else None) or "its-builder"

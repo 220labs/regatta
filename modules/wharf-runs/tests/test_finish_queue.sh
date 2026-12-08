@@ -2191,6 +2191,12 @@ for ans in "busy queued: a build step of the branch waits" "ran aaaaaaa on build
   DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
     "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 [$ans]: held, exit 0"
   has "$T/out" "held: $ans — not started here" "  says it is held, word for word"
+  # the next step by the answer's kind: a finish's run is finish-<topic>, a queued build is cancelled first
+  case "$ans" in
+    *"not recorded yet"*|*"finish outcome"*) has "$T/out" "dispatch --end finish-fop" "  names the finish's run, finish-<topic>" ;;
+    "busy queued: a build step"*) has "$T/out" "--cancel first, then /finish again" "  names the cancel a queued build needs" ;;
+    *) hasnt "$T/out" "finish-fop" "  never names a finish's run for another answer" ;;
+  esac
 done
 ans_json "ran aaaaaaa on buildbox: launched, its landing stopped (pr-dirty)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
