@@ -3905,31 +3905,76 @@ def ci_wake(e):
         ctx = required_of(str(repo), slug)
         if not ctx:
             return None
-        state, words = common.check_state(slug, tip, ctx)
+        # each required context on its own (the landing review): check_state answers the first that is not green,
+        # so a cancelled first context would hide a real red behind it
+        reads = [common.check_state(slug, tip, [c]) for c in ctx]
+        if any(st == "pending" or st not in ("success", "failure") for st, _ in reads):
+            return None
+        reds = [w for st, w in reads if st == "failure"]
+        if not reds:
+            return "green", "CI green on %s: its review goes on" % tip[:8]
+        real = [w for w in reds if not red_no_verdict(slug, tip, w)]
     except Exception:   # noqa: BLE001  # cq: broad-except a CI read that fails proves no wake
         return None
-    if state == "success":
-        return "green", "CI green on %s: its review goes on" % tip[:8]
-    if state == "failure" and re.search(r"ended (?:cancelled|stale) on", words or ""):
-        return None   # check_ci reads a run cancelled whole as no verdict: the run's own check would hold PENDING again
-    if state == "failure" and red_never_ran(slug, tip, words):
-        return None   # a job GitHub never started (a billing stop): check_ci holds PENDING on it too
-    if state == "failure":
-        return "red", "CI red on %s (%s): queued for its fix round" % (tip[:8], words)
-    return None
+    if real:
+        return "red", "CI red on %s (%s): queued for its fix round" % (tip[:8], real[0])
+    return None   # every red is no verdict (a void cancel, a stale run, a job never started): check_ci holds PENDING too
+
+
+def red_no_verdict(slug, tip, words):
+    """True when the failing required check WORDS names on TIP is no verdict, as check_ci reads it: a stale run, a job
+    GitHub never started (a billing stop), or a cancel no test made (check_ci's void_cancel: cancelled before any step
+    ended, or by a person or a newer run with no failed step). A job cancelled past its timeout-minutes, a cancel after a
+    failed step, or a cancelled job that does not read stays a red."""
+    if re.search(r"ended stale on", words or ""):
+        return True
+    if re.search(r"ended cancelled on", words or ""):
+        return cancel_void(slug, tip, words)
+    return bool(red_never_ran(slug, tip, words))
+
+
+def _check_run(slug, tip, words):
+    """The newest non-skipped check run of the context WORDS names on TIP, or None when it does not read."""
+    m = re.search(r"`([^`]+)` ended", words or "")
+    if not m:
+        return None
+    q = urllib.parse.quote(m.group(1), safe="")
+    st, body = common.api("GET", "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=20" % (slug, tip, q))
+    runs = (body.get("check_runs") if st == 200 and isinstance(body, dict) else None) or []
+    run = next((r for r in runs if isinstance(r, dict) and r.get("conclusion") != "skipped"), None)
+    return run if run and run.get("id") else None
+
+
+TIMED_OUT_RE = re.compile(r"exceeded the maximum execution time", re.I)   # check_ci's: GitHub's words on a timeout
+
+
+def cancel_void(slug, tip, words):
+    """check_ci's void_cancel on the job behind the cancelled required check WORDS names: True for a cancel no test
+    made, False for a red (a timeout, a failed step, a job or annotations that do not read)."""
+    run = _check_run(slug, tip, words)
+    if not run:
+        return False
+    st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, run["id"]))
+    if st != 200 or not isinstance(job, dict) or job.get("status") != "completed" or job.get("conclusion") != "cancelled":
+        return False
+    steps = [x for x in job.get("steps") or () if isinstance(x, dict)]
+    if not any(x.get("conclusion") in ("success", "failure") for x in steps):
+        return True   # cancelled before any step ended: no test ran
+    if any(x.get("conclusion") == "failure" for x in steps):
+        return False
+    st, notes = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, run["id"]))
+    if st != 200 or not isinstance(notes, list):
+        return False
+    return not any(isinstance(a, dict) and TIMED_OUT_RE.search(str(a.get("message") or "")) for a in notes)
 
 
 def red_never_ran(slug, tip, words):
     """Why the failing required check WORDS names on TIP is a job GitHub never started (the core's job_not_started on
     its Actions job, a check run's id being its job's, as check_ci reads it), or "" when it ran or nothing reads."""
-    m = re.search(r"`([^`]+)` ended", words or "")
-    if not m or not hasattr(common, "job_not_started"):
+    if not hasattr(common, "job_not_started"):
         return ""
-    q = urllib.parse.quote(m.group(1), safe="")
-    st, body = common.api("GET", "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=20" % (slug, tip, q))
-    runs = (body.get("check_runs") if st == 200 and isinstance(body, dict) else None) or []
-    run = next((r for r in runs if isinstance(r, dict) and r.get("conclusion") != "skipped"), None)
-    if not run or not run.get("id"):
+    run = _check_run(slug, tip, words)
+    if not run:
         return ""
     st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, run["id"]))
     if st != 200 or not isinstance(job, dict):
@@ -3956,11 +4001,15 @@ def required_of(repo, slug):
     return common.required_contexts(slug, main)
 
 
-def wake_op(k, e, wake, why, t):
+def wake_op(k, e, wake, why, t, verdict=None):
     """The sweep's unpark of parked ledger job E on its own proved WAKE (apply_op's `unpark`: a person, or the park's
-    own wake), fenced to the park it judged: the same job, still parked, parked at the same time."""
-    return {"op": "unpark", "key": k, "wake": wake, "job_id": e.get("job_id"), "at": t, "why": str(why)[:300],
-            "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park")}}
+    own wake), fenced to the park it judged: the same job, still parked, parked at the same time. VERDICT rides on the
+    op, so an outboxed wake says its `parked-woke` at its replay (flush)."""
+    op = {"op": "unpark", "key": k, "wake": wake, "job_id": e.get("job_id"), "at": t, "why": str(why)[:300],
+          "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park")}}
+    if verdict:
+        op["verdict"] = verdict
+    return op
 
 
 _RETIRED = {}
@@ -4634,6 +4683,12 @@ def ledger_carry(new, cur, op, fresh=False):
         if f in cur:
             new[f] = cur[f]   # a recorded next step or a person's waiting --replace rides on with the job (ledger.py)
     new["lease_n"] = max(ledger_lease(cur, op), _whole(new.get("lease_n")))
+    if not op.get("person"):
+        # park-prevention S2's landing review: a re-put over a woken job keeps its wake count (WAKE_MAX's bound), and,
+        # on the same tip, the wake's resume word, or the run builds again and holds "the builder committed nothing"
+        for f in ("woke_n",) + (() if fresh else ("woke", "vendor_wake")):
+            if f in cur and f not in new:
+                new[f] = cur[f]
     if not op.get("person") and not fresh:
         # a host-ish end's skip is a wait too: a re-put from the failing host keeps it (today's put drops that host's)
         for f in ("refused_by", "refused_until"):
@@ -7356,6 +7411,10 @@ def flush(fleet, ready=(), replay=False):
     except (Unreachable, Torn):   # a torn ref: the outbox waits, and the caller's own read says so
         return []
     for p, op, r in zip(keep, ops, res):
+        if op.get("op") == "unpark" and op.get("wake") in hold_mod().SWEEP_WAKES and r == "queued":
+            # park-prevention S2's landing review: a sweep's wake the outbox held is said once its replay landed
+            event("parked-woke", key="%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")), host=host_name(),
+                  wake=op.get("wake"), verdict=op.get("verdict"), why=op.get("why"), replayed=True)
         if isinstance(r, str) and finish_in_hand(op, r):
             p.unlink(missing_ok=True)
             continue
@@ -13521,7 +13580,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             event("sweep-unreachable", store=s.name, why=str(x))
             continue
         reconcile_reservations(ctx, s, entries)
-        ops, woken, wake_cards = [], {}, {}   # S2: a wake's event and an unproved wake's card, each after its write
+        ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
         t = now()
         owed = s.ob_ops() if isinstance(s, Fleet) else []
         for k, e in entries.items():
@@ -13587,16 +13646,18 @@ def _sweep(a, ctx, vendor_rescued=()):
                     # (offline, not retired) is carded by any host, once, never woken there
                     woke = ci_wake(e) if pk["wake"] == "ci" and own else None
                     if woke:
-                        ops.append(wake_op(k, e, pk["wake"], woke[1], t))
+                        ops.append(wake_op(k, e, pk["wake"], woke[1], t, verdict=woke[0]))
                         woken[id(ops[-1])] = (qid, pk["wake"], woke)
                         continue
                     if pat and t - pat >= hold_mod().WAKE_BOUND and not carded:
                         # the card goes with the mark's write: filed only where that write lands, so two hosts past
-                        # the bound together file one (the set is fenced on no mark yet)
-                        ops.append({"op": "set", "key": k, "fields": {"wake_carded": pat},
-                                    "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "wake_carded": None}})
-                        wake_cards[id(ops[-1])] = (k, e, pby if pby not in ("", "-") else h, "its wake `%s` is unproved after %d hours: %s" % (
-                            pk["wake"], hold_mod().WAKE_BOUND // 3600, pk.get("why") or pk.get("reason") or ""), pat, pk.get("code"))
+                        # the bound together file one (the set is fenced on no mark yet). Written apart from the
+                        # sweep's batch and never outboxed (the landing review): a mark the outbox replayed later
+                        # would land with no card, and no host would card the park again
+                        mark = {"op": "set", "key": k, "fields": {"wake_carded": pat},
+                                "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "wake_carded": None}}
+                        wake_cards.append((mark, (k, e, pby if pby not in ("", "-") else h, "its wake `%s` is unproved after %d hours: %s" % (
+                            pk["wake"], hold_mod().WAKE_BOUND // 3600, pk.get("why") or pk.get("reason") or ""), pat, pk.get("code"))))
             if st == RELAYED:
                 # ask-resume-road S1: kept for its skipper's answer, RELAYED_TTL at most, and never past its branch
                 # (S2 adds the card for one holding answers). Not gone: its held pin is judged again below
@@ -13914,10 +13975,9 @@ def _sweep(a, ctx, vendor_rescued=()):
                     if not o.get("nocard") and not sweep_waked(o):   # park-prevention S2: a wake cards past its bound
                         park_card(s, o["key"], pe, h, _as_dict(pe.get("park")).get("reason") or o.get("why")
                                   or "its budget is spent", o.get("at") or t, code=o.get("code"))
-                if id(o) in wake_cards and r == "set" and not s.offline:   # S2: once its mark's write landed
-                    ck, ce, chost, ctext, cat, ccode = wake_cards[id(o)]
-                    park_card(s, ck, ce, chost, ctext, cat, code=ccode)
-                if id(o) in woken and r == "queued":   # S2: said once the wake's write landed (another's may have won)
+                if id(o) in woken and r == "queued" and not getattr(s, "offline", None):
+                    # S2: said once the wake's write landed (another's may have won); an outboxed one says it at its
+                    # replay (flush)
                     wq, ww, wv = woken[id(o)]
                     event("parked-woke", key=wq, host=h, wake=ww, verdict=wv[0], why=wv[1])
                 if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
@@ -13926,6 +13986,16 @@ def _sweep(a, ctx, vendor_rescued=()):
                     to = o["fields"]["env"]["DISPATCH_ARM"]
                     print("re-drew %s: %s unclaimed %d min — %s, for any host" % (o["qid"], o["redraw"], o["age"] // 60, to))
                     event("vendor-redraw", key=o["qid"], host=h, word=o["redraw"], to=to)
+        for mark, cargs in wake_cards:
+            # park-prevention S2: an unproved wake's card, once its mark's own write landed; a home that does not
+            # answer leaves both for the next sweep
+            try:
+                landed = (s.do([mark], "sweep by %s: an unproved wake's card" % h, defer=False) or [None])[0] == "set"
+            except (Unreachable, Torn):
+                landed = False
+            if landed:
+                ck, ce, chost, ctext, cat, ccode = cargs
+                park_card(s, ck, ce, chost, ctext, cat, code=ccode)
         if isinstance(s, Fleet) and s.name == "fleet":
             # S12 of the issue loop: this host's dead entries, each put again once (reput_dead); never stops the pass
             try:

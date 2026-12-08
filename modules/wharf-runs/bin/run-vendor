@@ -1515,7 +1515,9 @@ def run(a):
                     raise
                 except v.Refused:
                     pass
-                raise v.Held("builder held: " + result["last_answer"][-500:])
+                out = v.Held("builder held: " + result["last_answer"][-500:])
+                out.code = "ask"   # park-prevention S2: held_by proved the builder's own hold, a question for a person
+                raise out
             commit_dirty()
             push()
             checkpoints.completed()
@@ -1729,7 +1731,9 @@ def run(a):
             if rc == 2:
                 raise v.Held("the check refused: " + " ".join(summary()[-1:]))
             if rc == 75:
-                raise v.Held("the check could not run: " + " ".join(summary()[-1:]))
+                out = v.Held("the check could not run: " + " ".join(summary()[-1:]))
+                out.code = "other"   # no CI and no room on this host: no sandbox fault, the owner's (the landing review)
+                raise out
             # check's CI road merges a moved main and waits on the PR's head: a conflict there, or a head moved under
             # it, is no red tree a fix turn can answer (the prompt forbids merging). A conflict takes the start
             # merge's road (merge_main: a merge run, then the check again on the merged tip); a head moved holds
@@ -1779,14 +1783,18 @@ def run(a):
             merging = v.git(wt, "rev-parse", "origin/" + main)   # the sha merged, read once: a fetch may move the name
             left = merge_left(wt)
             if left:
-                raise v.Held("held: a merge run was left alive in this worktree (%s): a person ends that session, "
+                out = v.Held("held: a merge run was left alive in this worktree (%s): a person ends that session, "
                              "resets the worktree and removes the mark" % left)
+                out.code = "other"   # a person's to end, never the merge remedy beside a live run (the landing review)
+                raise out
             if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
                               capture_output=True).returncode == 0:
                 # a merge open before this one is no merge of ours to abort: a merge run whose session `dispatch --end`
                 # could not end leaves its merge open, and may still be working in it (merge_run's time-out hold)
-                raise v.Held("held: a merge is already open in this worktree (a merge run that may still run left "
+                out = v.Held("held: a merge is already open in this worktree (a merge run that may still run left "
                              "it): a person ends that session and resets the worktree")
+                out.code = "other"   # as the left-alive hold: a person's
+                raise out
             try:
                 git_id(wt, a.cli, "merge", "--no-edit", merging)   # the sha read above, the merge run's tip
             except v.Refused as refused:

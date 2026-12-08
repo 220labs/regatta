@@ -2615,7 +2615,7 @@ class VendorTests(unittest.TestCase):
         self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
         s=self.state(); self.assertEqual(s["outcome"],"held",r.stdout+r.stderr)
         self.assertIn("the check could not run",s["end_reason"]); self.assertFalse(s["retry_claude"])
-        self.assertEqual(s.get("hold_code"),"sandbox")   # park-prevention S2: the hold's code of the closed table
+        self.assertEqual(s.get("hold_code"),"other")   # park-prevention S2: no CI and no room is no sandbox fault, the owner's
         self.assertEqual(calls.read_text().splitlines(),["call","call"])
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
@@ -3112,8 +3112,11 @@ sys.exit(m.main())
         r=self.launch(DIRTY_TURN="1",BUILD_ANSWER="D1 written.\nWAITING FOR the owner on D1")
         s=self.state(); self.assertEqual(s["outcome"],"held",r.stdout+r.stderr)
         self.assertFalse(s["retry_claude"])
+        # park-prevention S2's landing review: a builder's own hold is a question for a person, whatever its words
+        self.assertEqual(s.get("hold_code"),"ask")
         r=self.launch(BUILD_ANSWER=v.common.WAITING_PREFIX + "D1\n[doc](https://example.invalid/doc)")
         s=self.state(); self.assertEqual((s["outcome"],s["retry_claude"]),("held",False),r.stdout+r.stderr)
+        self.assertEqual(s.get("hold_code"),"ask")
 
     def test_a_retry_over_a_built_branch_resumes_and_may_commit_nothing(self):
         # vendor-end-loud's landing review: a run that failed mid review loop is retried; its first turn finds the
@@ -4281,6 +4284,7 @@ sys.exit(m.main())
         s = self.state()
         self.assertEqual(s["outcome"], "held", r.stdout + r.stderr)
         self.assertIn("a merge is already open in this worktree", s["end_reason"])
+        self.assertEqual(s.get("hold_code"), "other")   # a person ends that session, never the merge remedy
         self.assertEqual(cmd("git", "-C", self.wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode, 0,
                          "the open merge is left as it was")
         self.assertFalse(self.audit.exists(), "no turn at all")
@@ -4309,6 +4313,7 @@ sys.exit(m.main())
         r = self.launch(MERGE_STUB="resolve")
         self.assertEqual(self.state()["outcome"], "held", r.stdout + r.stderr)
         self.assertIn("a merge run was left alive in this worktree", self.state()["end_reason"])
+        self.assertEqual(self.state().get("hold_code"), "other")   # a person's, never the merge remedy beside it
         remote = cmd("git", "ls-remote", self.root / "origin.git", "refs/heads/claude/laptop/build").stdout.split()
         self.assertEqual(remote, [], "the squash that session committed is never published")
 

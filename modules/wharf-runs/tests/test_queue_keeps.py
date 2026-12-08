@@ -2425,12 +2425,49 @@ with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in",
         patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended failure on bbbbbbbb")), \
         patch.object(q.common, "api", gh_api):
     ok(q.ci_wake(pe) is None, "  a required job GitHub never started is no verdict: no red wake")
-for words in ("the required check `check` ended cancelled on bbbbbbbb", "the required check `check` ended stale on bbbbbbbb"):
-    with patch.object(q, "no_origin", return_value=False), \
-            patch.object(q, "git_in", git_noprot), \
+with patch.object(q, "no_origin", return_value=False), \
+        patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check"]), \
+        patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended stale on bbbbbbbb")):
+    ok(q.ci_wake(pe) is None, "  a CI run gone stale is no verdict, as check_ci reads it: no wake")
+# a cancel is judged as check_ci's void_cancel: no step ended, or no failed step and no timeout, is no verdict;
+# a job GitHub cancelled past its timeout-minutes, or one that does not read, is a red (the landing review)
+def cancel_api(steps, notes, job_reads=True):
+    def api(method, path, **kw):
+        if "/check-runs?" in path:
+            return 200, {"check_runs": [{"id": 78, "conclusion": "cancelled", "status": "completed"}]}
+        if path.endswith("/actions/jobs/78"):
+            return (200, {"id": 78, "status": "completed", "conclusion": "cancelled", "steps": steps}) if job_reads \
+                else (502, None)
+        if path.endswith("/check-runs/78/annotations"):
+            return 200, notes
+        return 404, None
+    return api
+RAN = [{"name": "suite", "conclusion": "success"}, {"name": "tail", "conclusion": "cancelled"}]
+for steps, notes, reads, want, what in (
+        ([], [], True, None, "cancelled before any step ended"),
+        (RAN, [{"message": "The run was canceled by @someone."}], True, None, "cancelled by a person after steps ran"),
+        (RAN, [{"message": "The job running on runner x has exceeded the maximum execution time of 40 minutes."}], True,
+         "red", "cancelled past its timeout-minutes"),
+        (RAN + [{"name": "lint", "conclusion": "failure"}], [], True, "red", "cancelled after a failed step"),
+        (RAN, [], False, "red", "cancelled, its job unread")):
+    with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
             patch.object(q.common, "required_contexts", return_value=["check"]), \
-            patch.object(q.common, "check_state", fake_state("failure", words)):
-        ok(q.ci_wake(pe) is None, "  a CI run %s is no verdict, as check_ci reads it: no wake" % words.split()[4])
+            patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended cancelled on bbbbbbbb")), \
+            patch.object(q.common, "api", cancel_api(steps, notes, reads)):
+        got = q.ci_wake(pe)
+    ok((got or (None,))[0] == want, "  a required job %s: %s (%s)" % (what, want or "no verdict, no wake", got))
+# every required context is read: a void cancel first never hides a real red behind it
+def per_ctx(slug, sha, ctx, tok=None):
+    return ("failure", "the required check `%s` ended %s on bbbbbbbb" % (ctx[0], "cancelled" if ctx[0] == "check" else "failure"))
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check", "check-linux"]), \
+        patch.object(q.common, "check_state", per_ctx), \
+        patch.object(q.common, "api", lambda m, path, **kw: (200, {"check_runs": []}) if "check_name=check-linux" in path
+                     else cancel_api([], [])(m, path)):
+    got = q.ci_wake(pe)
+ok(got and got[0] == "red" and "check-linux" in got[1],
+   "  a void cancel in the first required check does not hide a red in the next (%s)" % (got,))
 # main's committed rule is read first, as check_ci's is: a token the protection API hides from still reads it
 PROT = json.dumps({"required_status_checks": {"contexts": ["ci/circleci: check-linux"], "checks": [{"context": "check"}]}})
 def fake_git(repo, *argv):
@@ -2477,6 +2514,23 @@ E = {"repo--h2wake": dict(copy.deepcopy(pe), vendor_wake="CI green on bbbbbbbb",
 r = run(E, {"op": "unpark", "key": "repo--h2wake", "person": True, "at": 950, "cond": {"id": pe["id"]}})
 ok(r == (True, "queued") and not {"vendor_wake", "woke_n", "wake_carded"} & set(E["repo--h2wake"]),
    "  a person's unpark starts the step afresh: no earlier wake's resume word, count or card mark (%s)" % (r,))
+# the landing review: a plain re-put over the woken, queued job keeps its wake count and its resume word
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+again = dict(ljob("h2wake"), id="h2wake-put2", queued_at=1000, put_at=1000, by="sess-other")
+for f in ("job_id", "step", "step_since", "history", "lease_n"):
+    again.pop(f, None)
+r = run(E, {"op": "put", "key": "repo--h2wake", "entry": again, "at": 1000})
+w = E["repo--h2wake"]
+ok(r[0] is True and w.get("woke_n") == 1 and w.get("vendor_wake") == "CI green on bbbbbbbb: its review goes on"
+   and (w.get("woke") or {}).get("wake") == "ci",
+   "  a re-put over a woken job keeps its wake count, its resume word and its wake (%s, %s)"
+   % (r, {f: w.get(f) for f in ("woke_n", "vendor_wake")}))
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+r = run(E, {"op": "put", "key": "repo--h2wake", "entry": dict(again, by="sess-person"), "person": True, "at": 1000})
+ok(r[0] is True and not {"woke_n", "vendor_wake", "woke"} & set(E["repo--h2wake"]),
+   "  a person's put starts afresh: no wake count or resume word rides on (%s)" % (r,))
 BAD = json.dumps({"required_status_checks": {"checks": [{"context": "check"}, {"context": ""}]}})
 with patch.object(q, "git_in", lambda repo, *argv: (0, BAD)), \
         patch.object(q.common, "required_contexts", side_effect=AssertionError("a file that answered")):
@@ -2523,7 +2577,18 @@ pat = int(pk.get("at") or 20060)
 sweep_at(pat + 3600)
 ok((entry("h2sw") or {}).get("state") == "parked" and not [ev for ev in events("card") if ev.get("branch") == e["branch"]],
    "  an unproved ci wake inside its bound: still parked, no card")
-sweep_at(pat + q.hold_mod().WAKE_BOUND + 10)
+# the landing review: the mark is written apart and never outboxed; a home that does not take it files no card and
+# leaves no mark, so the next sweep cards the park
+real_do = q.Fleet.do
+def mark_down(self, ops, why, defer=True):
+    if "an unproved wake's card" in why:
+        raise q.Unreachable("the home did not answer")
+    return real_do(self, ops, why, defer)
+with patch.object(q.Fleet, "do", mark_down):
+    sweep_at(pat + q.hold_mod().WAKE_BOUND + 10)
+ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+   and "wake_carded" not in (entry("h2sw") or {}),
+   "  a mark the home did not take files no card and leaves no mark behind")
 sweep_at(pat + q.hold_mod().WAKE_BOUND + 700)
 wc = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
 ok(len(wc) == 1 and "unproved after 48 hours" in wc[0].get("why", ""),
