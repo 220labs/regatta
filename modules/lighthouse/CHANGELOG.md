@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `account`: a token row's Fable room is read, no longer refused as unknown (fable-room-token). Its get_usage answers no
+  `limits[]` and its haiku headers name no Fable window, so `pick --room fable` (on a row judge would run), a ship's pick
+  and the new `limits --room fable` read it by one minimal call of the `fable` alias: answered as Fable, the room is open;
+  refused for the model (`model_not_found`, 403, 404), its plan lacks Fable (lasting); refused for limits, Fable's week
+  reads 100 % until the refusal's reset (it waits). The answer stands an hour in `<home>/fable-probe.json`, stamped with
+  its seat, an unclassified one 10 min before another call; `--cached` readers, doctor and plain `limits` read it and never
+  call, and no other row calls. `limits` shows the source: "fable: yes (probed 21:02, allowed)".
+  `seven_day_overage_included` is not read as Fable's week: what it measures is not known.
+
 - `ops` no longer counts "a gated path" as a held class of an issue (the owner, 2026-12-05): a fix to a path on
   `autofinish_exclude` lands unattended as any other.
 - `hosts`' park word reads a park's wake (park-prevention S2): a `ci` park "waits for its CI", and "waits for an

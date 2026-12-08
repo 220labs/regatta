@@ -116,6 +116,12 @@ if [ "$1" = auth ]; then
   else echo '{"loggedIn": false, "authMethod": "none", "loginExpiresAt": null}'; exit 1; fi   # 2.1.330's own shape
   exit 0
 fi
+# a token row's Fable room call (fable_room): <dir>/stub-fable-call is its stream-json answer, none an answer of nothing
+case " $* " in *" --model fable "*)
+  echo "$dir:fable" >> "$T_PROBES"
+  [ -f "$dir/stub-fable-call" ] && cat "$dir/stub-fable-call"
+  exit 0;;
+esac
 if [ "$1" = -p ] && [ "${2:-}" = ok ] && [ -f "$dir/stub-haiku-rl" ]; then
   echo "$dir:haiku" >> "$T_PROBES"
   cat "$dir/stub-haiku-rl"
@@ -6097,7 +6103,7 @@ has "$T/out" "cannot serve Claude in Chrome" "…naming Claude in Chrome limit"
 AK ships --pin ship-tok seat-tok > /dev/null
 check "$(AK pick --ship ship-tok --json) $(tok_field "['account']")" "0 seat-tok" "pinned ship stays on seat-tok for plain work"
 check "$(AK pick --ship ship-tok --chrome --json) $(tok_field "['account']")" "0 main" "pinned ship moves off seat-tok when --chrome is needed"
-AK ships --drop ship-tok > /dev/null
+AK ships --release ship-tok > /dev/null
 
 # Limits probing: get_usage first, fallback to probe_haiku unified rate-limit headers on refusal or null windows
 rm -f "$TK/usage-probe.json" "$TK/stub-usage" "$T/probes"
@@ -6157,6 +6163,120 @@ PY
 check "$(python3 "$T/tok-timeout.py" "$B/account" "$T")" \
   "None ['usage', 'usage'] None ['usage', 'usage', 'haiku']" \
   "a token row's probe falls back to haiku only after get_usage answered, in one try: two timeouts cost no haiku call (pickup's 150 s pick holds two rows)"
+
+# A token row's Fable room (fable-room-token, 2026-12-07): get_usage gives no limits[] and the haiku headers name no
+# Fable window, so `--room fable` reads it by one minimal Fable call (fable_room), cached per row for FABLE_PROBE_S
+echo "a token row's Fable room, read by one Fable call"
+fx_reset() { rm -f "$TK/fable-probe.json" "$P1/fable-probe.json" "$TK/usage-probe.json" "$P1/usage-probe.json" "$T/probes"; }
+fx_calls() { grep -c "^$1:fable\$" "$T/probes" 2>/dev/null; }
+p1_fable_was=0; [ -f "$P1/stub-fable" ] && p1_fable_was=1
+rm -f "$P1/stub-fable" "$P1/stub-nofable" "$TK/stub-usage" "$TK/stub-nologin"; tok_use "$P1" "10 10"
+cat > "$TK/stub-fable-call" <<'EOF'
+{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"model":"claude-fable-5-2","content":[{"type":"text","text":"ok"}]}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797246000,"rateLimitType":"seven_day","unifiedWindows":{"seven_day":{"utilization":0.56,"resetsAt":1797246000,"status":"allowed"},"seven_day_overage_included":{"utilization":0.02,"resetsAt":1797246000,"status":"allowed"}}}}
+{"type":"result","subtype":"success","is_error":false,"result":"ok","modelUsage":{"claude-fable-5-2":{}}}
+EOF
+cp "$TK/stub-fable-call" "$P1/stub-fable-call"   # were the primary ever called, it would answer: its count must stay 0
+fx_reset
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK") $(fx_calls "$P1")" "0 seat-tok 1 0" \
+  "--room fable on a token row with no limits[]: one Fable call answered as Fable opens its room; the non-token primary is never called"
+check "$(tok_fx "'Fable (probed' in d['reason'] and 'allowed' in d['reason']")" True "…the pick's reason names the probe, not a week figure"
+hasnt "$T/out" "$TOKVAL" "…and never the token"
+check "$(python3 -c "import json; c=json.load(open('$TK/fable-probe.json')); print(c['status'], c['why'], '$TOKVAL' in open('$TK/fable-probe.json').read())")" \
+  "allowed allowed False" "fable-probe.json keeps the answer, never the token"
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 seat-tok 1" "a second pick within the hour reads the cache: no second Fable call"
+check "$(AK limits seat-tok) $(fx_calls "$TK")" "0 1" "plain limits shows the probed room from the cache and never calls"
+has "$T/out" "fable: yes (probed " "…\"fable: yes (probed HH:MM, allowed)\""
+check "$(AK limits seat-tok --json) $(tok_field "[0]['limits']['fable']") $(tok_field "[0]['limits']['fable_probe']['status']") $(tok_field "[0]['limits']['fable_week']")" \
+  "0 True allowed None" "limits --json carries fable True, its source, and no invented week figure"
+check "$(AK limits seat-tok --room fable) $(fx_calls "$TK")" "0 1" "limits --room fable within the hour: the cache, no call"
+rm -f "$TK/fable-probe.json"
+check "$(AK limits seat-tok) $(fx_calls "$TK")" "0 1" "with no Fable answer cached, plain limits still never calls (the widget runs it every 10 min)"
+has "$T/out" "fable: unknown" "…and says unknown"
+check "$(AK pick --room fable --cached --json) $(fx_calls "$TK")" "3 1" "a --cached pick (hooks) never calls: the room stays unknown and nothing is picked"
+check "$(tok_field "['skipped'][0][1][:18]")" "Fable room unknown" "…naming the unknown room"
+check "$(AK limits seat-tok --room fable) $(fx_calls "$TK")" "0 2" "limits --room fable reads it by one call"
+has "$T/out" "fable: yes (probed " "…and shows it"
+# refused for the model: the plan lacks Fable, lasting, so a ship pinned there moves
+cat > "$TK/stub-fable-call" <<'EOF'
+{"type":"system","subtype":"init"}
+{"type":"assistant","error":"model_not_found","message":{"model":"<synthetic>","content":[{"type":"text","text":"There's an issue with the selected model (fable). It may not exist or you may not have access to it."}]}}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":404,"result":"There's an issue with the selected model (fable)."}
+EOF
+fx_reset; : > "$P1/stub-fable"
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 main 1" "a Fable call refused for the model: the token row has no Fable on its plan, the next row with Fable runs it"
+check "$(tok_fx "d['skipped'][0][0] + ' ' + str(d['skipped'][0][1].startswith('no Fable on its plan (plan unknown; probed ') and 'model_not_found' in d['skipped'][0][1])")" \
+  "seat-tok True" "…its skip names the plan and the probe's answer"
+AK ships --pin ship-fx seat-tok > /dev/null
+check "$(AK pick --room fable --ship ship-fx --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 main 1" \
+  "…lasting: a ship pinned to the token row moves (from the cached answer, no second call)"
+AK ships --release ship-fx > /dev/null
+# refused for limits: the room is full until the refusal's reset, and a ship pinned there waits
+cat > "$TK/stub-fable-call" <<EOF
+{"type":"system","subtype":"init"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":$SAT,"rateLimitType":"seven_day_fable","unifiedWindows":{"seven_day":{"utilization":0.6,"resetsAt":$SAT,"status":"allowed"}}}}
+{"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>","content":[{"type":"text","text":"limit reached"}]}}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limit reached"}
+EOF
+fx_reset
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 main 1" "a Fable call refused for limits: the token row's room is full, the next row with Fable runs it"
+check "$(tok_fx "d['skipped'][0][1][:18]")" "Fable's week 100% " "…read as Fable's week 100 %, which dispatch reads as a refusal its reset lifts"
+check "$(AK limits seat-tok --json) $(tok_field "[0]['limits']['fable_week_resets']") $(tok_field "[0]['limits']['fable_probe']['why']")" \
+  "0 $SAT rate-limited (seven_day_fable)" "…until the refusal's reset"
+AK ships --pin ship-fx seat-tok > /dev/null
+check "$(AK pick --room fable --ship ship-fx --json) $(fx_calls "$TK")" "3 1" "…not lasting: a ship pinned to the token row waits there"
+AK ships --release ship-fx > /dev/null
+# an answer of nothing classifiable (a sign-in failure): no room read, and no second call for FABLE_RETRY_S
+cat > "$TK/stub-fable-call" <<'EOF'
+{"type":"assistant","error":"authentication_failed","message":{"model":"<synthetic>","content":[]}}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"result":"Failed to authenticate"}
+EOF
+fx_reset
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 main 1" "an unclassified Fable answer leaves the room unknown: the token row is skipped"
+check "$(AK pick --room fable --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 main 1" "…and is not called again within FABLE_RETRY_S"
+# a plain pick and a row with limits[] never call
+fx_reset; rm -f "$TK/stub-fable-call"
+check "$(AK pick --json) $(tok_field "['account']") $(fx_calls "$TK")" "0 seat-tok 0" "a pick with no --room never makes a Fable call"
+cat > "$T/fx-unit.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+from pathlib import Path
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+home = Path(sys.argv[2]); a = {"provider": "claude", "home": home, "label": "x"}
+m.uses_token_mode = lambda r: True; m.login_ids = lambda h: ("tAAA", None); m.via_orca = lambda r: False
+calls = []
+m.probe_fable = lambda r: calls.append(1) or None
+lim = {"fable": None, "plan": None, "seven_day": 20}
+def put(rec):
+    m.write_json(m.fable_probe_path(a), dict({"account": "tAAA"}, **rec))
+put({"at": 1000.0, "status": "allowed", "why": "allowed"})
+r1 = m.fable_room(a, lim, cached=True, t=1000.0 + m.FABLE_PROBE_S - 1)["fable"]
+r2 = m.fable_room(a, lim, cached=True, t=1000.0 + m.FABLE_PROBE_S)["fable"]          # past the hour: none
+put({"at": 1000.0, "status": "full", "resets": 1500.0, "why": "rate-limited"})
+r3 = m.fable_room(a, lim, cached=True, t=1400.0)["fable_week"]
+r4 = m.fable_room(a, lim, cached=True, t=1500.0)["fable"]                             # its reset passed: none
+put({"at": 1000.0, "status": "allowed", "why": "allowed", "account": "tBBB"})
+r5 = m.fable_room(a, lim, cached=True, t=1000.0)["fable"]                            # another seat's answer: none
+r6 = m.fable_room(dict(a, provider="codex"), lim, cached=False, t=1000.0) is lim      # never a non-Claude row
+m.uses_token_mode = lambda r: False
+r7 = m.fable_room(a, lim, cached=False, t=1000.0) is lim                             # never a non-token row
+m.uses_token_mode = lambda r: True
+r8 = m.fable_room(a, {"fable": True, "fable_week": 10}, cached=False, t=1000.0)["fable_week"]   # limits[] read: as it is
+print(r1, r2, r3, r4, r5, r6, r7, r8, len(calls))
+c = m.classify_fable_call
+print(c(""), c('{"type":"result","is_error":false,"modelUsage":{"claude-haiku-4-5":{}}}')[0],
+      c('{"type":"result","is_error":true,"api_error_status":403}')[0],
+      c('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":"2026-10-10T20:00:00+00:00"}}')[:2],
+      c('{"type":"assistant","error":"authentication_failed","message":{"model":"<synthetic>"}}\n{"type":"result","is_error":true,"api_error_status":403}')[0],
+      c('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":5,"rateLimitType":"seven_day"}}\n{"type":"result","is_error":true,"api_error_status":429}'))
+PY
+check "$(python3 "$T/fx-unit.py" "$B/account" "$T/fx-home" 2>&1 | tr '\n' '|')" \
+  "True None 100 None None True True 10 0|('unknown', None, 'no answer') unknown unknown ('full', 1791662400.0) unknown ('full', None, 'rate-limited')|" \
+  "fable_room: an answer stands its hour, a full one until its reset, another seat's never; no call on --cached, a non-Claude, a non-token or a limits[] reading; classify: nothing, a non-Fable model, a bare 403, a rejected event, a 403 sign-in failure (unknown, never no Fable), a 429 after an allowed event (no reset borrowed from it)"
+rm -f "$TK/fable-probe.json" "$P1/fable-probe.json" "$P1/stub-fable-call" "$TK/stub-fable-call" "$T/fx-unit.py"
+rm -rf "$T/fx-home"; rm -f "$P1/stub-fable"; [ "$p1_fable_was" = 1 ] && : > "$P1/stub-fable"
+unset -f fx_reset fx_calls
 
 # Lend bar 0 on regatta + 30% hard week ceiling on a repo of the owner tenant (the brief's Done criteria)
 cat > "$T/tok-budgets.json" <<'EOF'

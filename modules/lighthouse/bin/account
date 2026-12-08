@@ -66,7 +66,8 @@ this tool's own starts (`run`, its probes) add `CLAUDE_CODE_OAUTH_TOKEN` from th
 to read the token from, and `account env` prints a shell substitution of the file. `login_ids` and
 `login_of` derive a stable non-secret seat prefix from the token, `login_ends` reads `mint + 365 d`
 (`doctor` warns 30 d before), and `probe` tries `get_usage` first and falls back to the unified
-rate-limit headers (`rate_limit_event`) of one minimal `haiku` call when `get_usage` is refused.
+rate-limit headers (`rate_limit_event`) of one minimal `haiku` call when `get_usage` is refused. Neither names Fable,
+so a Fable room asked of the row is read by one minimal Fable call (fable_room; "Room").
 Hard limit: a `claude setup-token` token is inference-only and CANNOT serve Remote Control
 (`--remote-control`), Claude in Chrome (`--chrome`), or account-bound (`--bound`) work.
 
@@ -145,8 +146,16 @@ row) is no refusal.
 Room (the principal tier's S6, docs/principal-tier-2026-10-26.md): `pick --room fable` takes only a
 Claude row whose reading carries a weekly window scoped to Fable (the plan runs it: a Pro plan's does
 not) with that week under the row's week ceiling, so a principal head (Fable at `xhigh`) never starts on a
-seat that cannot run it. A row whose Fable is unknown (no reading, none with `limits[]`) is skipped, the
-primary too: its "rather than nothing" would start a head that may not run. A ship pinned to a row whose plan
+seat that cannot run it. A token row's get_usage answers no `limits[]`, and its haiku headers name no Fable window, so
+its room is read by one minimal call of FABLE_PROBE_MODEL (fable_room, the token row's only Fable call, fable-room-token
+2026-12-07): answered as Fable, the room is open (`fable` True, no week figure); refused for the model, its plan lacks
+Fable (`fable` False, lasting); refused for limits, Fable's week reads 100 % until the refusal's reset (it waits). The
+answer stands FABLE_PROBE_S in `<home>/fable-probe.json`, stamped with its seat as usage-probe.json is; an answer this
+tool cannot classify is not asked again for FABLE_RETRY_S. A live `pick --room fable` calls it only on a row judge would
+run, a ship's pick likewise, and `limits --room fable` on every token row it lists; --cached readers, doctor and a plain
+`limits` read the file and never call, and no other row ever calls. Each reading so made carries `fable_probe` (when,
+what), which `limits` shows ("fable: yes (probed 14:58, allowed)"). A row whose Fable is still unknown (no reading,
+none with `limits[]` and no Fable call's answer) is skipped, the primary too: its "rather than nothing" would start a head that may not run. A ship pinned to a row whose plan
 lacks Fable, or whose Fable room is unknown (a cooling row's cached reading included), moves; one whose Fable
 week is full waits there. Any other value, and `--room` with a non-Claude
 provider or kind, refuses with exit 3 rather than fall back to the plain walk as an unknown `--kind` does
@@ -559,6 +568,16 @@ BUDGETS_SIBLING = "budgets.json"   # the name refresh links the budgets key to, 
 BIN = Path(__file__).resolve().parent
 CACHE_S = 60          # a probe answers for this long (R4: one probe per minute per account)
 PROBE_TIMEOUT = 30    # two tries per row (a token row's one haiku try only after an answer): pickup's 150 s covers two rows (review 2026-10-03)
+# A token row's Fable room (header, "Room"): get_usage answers it with no limits[] and the haiku headers name no Fable
+# window, so a room asked of it is read by one minimal call of this model. The CLI's alias, not a dated id: it is the
+# Fable a principal head starts on, and a retired id would read as a plan without Fable (fable-room-token, 2026-12-07:
+# the alias answered as claude-fable-5-2).
+FABLE_PROBE_MODEL = "fable"
+# How long that call's answer stands. An hour: whether a plan carries Fable changes with the plan, not the hour, and a
+# full room's answer carries its reset; the call costs about $0.06 ($0.0037 effective) a row (probed 2026-12-07), so a walk every few
+# minutes still makes at most one an hour per row. A full room is read again at its reset when that comes first.
+FABLE_PROBE_S = 3600
+FABLE_RETRY_S = 600   # a call that answered nothing this tool can classify is not made again for this long
 SAME_RESET = 300      # seconds: two exhaustion records whose resets are this close are one
 MARGIN = 10           # D6: points of 5-hour headroom an exhaustion asks for…
 MARGIN_DAYS = 7       # …for this long…
@@ -3217,6 +3236,137 @@ def probe_haiku(a, env):
         if got is not None:
             return got
     return None
+
+
+def fable_probe_path(a):
+    return Path(a["home"]) / "fable-probe.json"
+
+
+def classify_fable_call(stdout):
+    """A minimal Fable call's stream-json output → (status, resets, why): `allowed` when it answered as a Fable model,
+    `full` when it was refused for limits (a 429, a `rate_limit` error or a rejected rate_limit_event; resets from that
+    event's `resetsAt`, else None), `none` when the model was refused (`model_not_found`, or a 404 naming no other error: the
+    plan does not run it), else `unknown` (a sign-in failure, a server error, no answer). `why` names what decided it, never a header
+    or a token. `seven_day_overage_included`, which the allowed answer also carries, is not read as Fable's week: what
+    it measures is not known (probed 2026-12-07: 2 % beside a 56 % seven_day on the same answer)."""
+    info, err, status_code, is_error, models = None, None, None, None, set()
+    for line in (stdout or "").splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(m, dict):
+            continue
+        if m.get("type") == "rate_limit_event" and isinstance(m.get("rate_limit_info"), dict):
+            info = m["rate_limit_info"]
+        elif m.get("type") == "assistant":
+            if m.get("error") and not err:
+                err = str(m["error"])
+            mod = (m.get("message") or {}).get("model") if isinstance(m.get("message"), dict) else None
+            if isinstance(mod, str) and mod != "<synthetic>":
+                models.add(mod)
+        elif m.get("type") == "result":
+            is_error = bool(m.get("is_error"))
+            if isinstance(m.get("api_error_status"), int):
+                status_code = m["api_error_status"]
+            if isinstance(m.get("modelUsage"), dict):
+                models.update(str(k) for k in m["modelUsage"])
+    rl_status = str((info or {}).get("status") or "").lower()
+    # the reset and the window it names come from a rejected event alone: an allowed one says another window's figures
+    rej = info if rl_status == "rejected" else {}
+    if err == "rate_limit" or status_code == 429 or rl_status == "rejected":
+        return "full", epoch(rej.get("resetsAt")), ("rate-limited" + (f" ({rej['rateLimitType']})" if rej.get("rateLimitType") else ""))
+    # the model refused, never a sign-in or billing failure that happens to carry a 403 (round 1's review): those are
+    # unknown, asked again in FABLE_RETRY_S, never a lasting "no Fable on its plan"
+    if err == "model_not_found" or (status_code == 404 and err is None):
+        return "none", None, err or f"HTTP {status_code}"
+    if is_error is False and any("fable" in x.lower() for x in models):
+        return "allowed", None, "allowed"
+    return "unknown", None, err or (f"HTTP {status_code}" if status_code else "no answer")
+
+
+def probe_fable(a):
+    """One minimal Fable call on token row a, in probe_haiku's shape → the record fable-probe.json keeps, or None when
+    the call could not start. One try, never a loop; its env carries the row's token (start_env), which nothing here
+    prints or keeps."""
+    argv = [claude_bin(), "-p", "ok", "--output-format", "stream-json", "--verbose", "--model", FABLE_PROBE_MODEL,
+            "--max-turns", "1", "--tools", "", "--setting-sources", "", "--no-session-persistence",
+            "--strict-mcp-config"]
+    env = start_env(a)
+    for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(k, None)   # a probe from inside a session is still its own process
+    started = now()
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=PROBE_TIMEOUT, env=env, cwd=str(a["home"] if a["home"].is_dir() else HOME))
+        status, resets, why = classify_fable_call(r.stdout)
+    except subprocess.TimeoutExpired:
+        status, resets, why = "unknown", None, "timed out"
+    except OSError:
+        return None
+    rec = {"at": now(), "from": started, "status": status, "resets": resets, "why": why}
+    acct, org = login_ids(a["home"])   # stamped as usage-probe.json is: another seat's answer is no answer of this row's
+    if acct:
+        rec["account"] = acct
+        if org:
+            rec["org"] = org
+    try:
+        write_json(fable_probe_path(a), rec)
+    except OSError:
+        pass
+    return rec
+
+
+def read_fable_probe(a, t=None):
+    """The row's fable-probe.json while it stands (FABLE_PROBE_S; a full room until its reset if sooner; an unknown
+    answer FABLE_RETRY_S), of its own seat (own_reading), else None."""
+    t = now() if t is None else t
+    c = read_json(fable_probe_path(a), {})
+    at = c.get("at")
+    if (isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at)
+            or c.get("status") not in ("allowed", "full", "none", "unknown")):
+        return None
+    if not own_reading(c, login_ids(a["home"]), via_orca(a)):
+        return None
+    age = t - at
+    if age < 0 or age >= (FABLE_RETRY_S if c["status"] == "unknown" else FABLE_PROBE_S):
+        return None
+    r = c.get("resets")
+    if c["status"] == "full" and _finite(r) and r <= t:
+        return None
+    return c
+
+
+def fable_room(a, lim, cached=False, t=None):
+    """lim with a token row's Fable room read in, where its reading says nothing of Fable (header, "Room"): from
+    fable-probe.json while it stands, else, unless cached, by one probe_fable call. Allowed → `fable` True with the
+    room open; refused for the model → `fable` False; refused for limits → `fable` True and Fable's week read as 100 %
+    until its reset (dispatch reads `Fable's week <n>` as a refusal a reset lifts). Each carries `fable_probe` (when,
+    what). Any other row, a reading with limits[], or no reading at all is returned as it is; --cached callers (hooks)
+    read the file and never call."""
+    if (lim is None or lim.get("fable") is not None or a.get("provider") != "claude" or not uses_token_mode(a)
+            or not Path(a["home"]).is_dir()):
+        return lim
+    t = now() if t is None else t
+    fp = read_fable_probe(a, t)
+    if fp is None and not cached:
+        fp = probe_fable(a)
+    if not fp or fp.get("status") not in ("allowed", "full", "none"):
+        return lim
+    out = dict(lim)
+    out["fable_probe"] = {k: fp.get(k) for k in ("at", "status", "resets", "why")}
+    out["fable"] = fp["status"] != "none"
+    if fp["status"] == "full":
+        out["fable_week"], out["fable_week_resets"] = 100, fp.get("resets")
+    return out
+
+
+def fable_src(lim):
+    """`probed 14:58, allowed` for a Fable room fable_room read by its call, else None."""
+    fp = (lim or {}).get("fable_probe")
+    if not isinstance(fp, dict) or not _finite(fp.get("at")):
+        return None
+    return f"probed {dt.datetime.fromtimestamp(fp['at']).strftime('%H:%M')}, {fp.get('why') or fp.get('status')}"
 
 
 def probe(a, tries=2, fallback=True):
@@ -6186,10 +6336,13 @@ def room_short(a, lim, t, room, finish=False, at=None):
         return None
     if lim is None or lim.get("fable") is None:
         return "Fable room unknown (no reading with limits[]): a principal head is never started on a guess", False
+    src = fable_src(lim)   # a token row's room read by its own Fable call (fable_room)
     if not lim.get("fable"):
-        return f"no Fable on its plan ({lim.get('plan') or 'plan unknown'}): --room fable", True
+        return f"no Fable on its plan ({lim.get('plan') or 'plan unknown'}{'; ' + src if src else ''}): --room fable", True
     fw = lim.get("fable_week")
     if fw is None:
+        if src and (lim.get("fable_probe") or {}).get("status") == "allowed":
+            return None   # the call ran Fable: the room is open, its week's figure unread (none is reported)
         return "Fable room unknown (its week has no figure)", False
     fw_ok, fw_why = _judge_week_value(
         a, fw, lim.get("fable_week_resets"), lim, t, at or t, finish=finish, prefix="Fable's week"
@@ -6543,6 +6696,8 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
                 return None
         lim, at = limits(a, cached=cached, reg=reg)
         ok, why = judge(a, lim, t, allow_overage, at, finish=finish)
+        if room:   # a token row's Fable room: its call only where the row could run anyway (fable_room)
+            lim = fable_room(a, lim, cached=cached or not ok, t=t)
         seen = _DRAIN_SEEN.pop(a["label"], None)
         lent_seen = None
         if ok:
@@ -6574,7 +6729,8 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
             if lent_seen and lent_seen["granted"]:   # a loan past the static lend bar: logged as an overdraw is
                 why = f"{why}; {lent_seen['why']}"
                 a = {**a, "overdraw": lend_overdraw(lent_seen, rest)}
-            return a, (f"{why}; Fable's week {lim['fable_week']}%" if room else why), rest
+            return a, (f"{why}; " + (f"Fable's week {lim['fable_week']}%" if lim.get("fable_week") is not None
+                                     else f"Fable ({fable_src(lim)})") if room else why), rest
         unknown = why.startswith("limits unknown")
         # Taken unattended (the landing by typed, 2026-11-06; its review's pick B): on a live read an Antigravity row's
         # unknown is a failed or signed-out probe and no fresh Orca card, so neither fallback below runs it: an
@@ -6664,6 +6820,7 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
             # (dispatch's resets() reads a leading cooldown as a refusal a reset lifts); a login refusal leads
             # (the login guard): never the primary's at-once road, the tenant's unread one or the overdraw pass
             c_lim, c_at = limits(a, cached=True, reg=reg) if room and not a.get("same_as") and not login_refusal(a) else (None, None)
+            c_lim = fable_room(a, c_lim, cached=True, t=t) if room else c_lim
             rs = room_short(a, c_lim, t, room, finish, at=c_at) if room and not a.get("same_as") and not login_refusal(a) else None
             skipped.append((a["label"], rs[0] if rs and rs[1] else judge(a, None, t)[1]))   # same_as: its own fix leads
             continue
@@ -8180,12 +8337,13 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
                 rs = None
                 if room:
                     rs_lim, rs_at = limits(a, cached=True, reg=reg) if cooldown(a, t) else (lim, at)
+                    rs_lim = fable_room(a, rs_lim, cached=cached or cooldown(a, t) or not ok, t=t)
                     rs = room_short(a, rs_lim, t, room, finish, at=rs_at)
                 unknown = rs and rs[0].startswith("Fable room unknown")
                 if rs and cooldown(a, t) and not rs[1]:
                     rs = None   # a cooldown waits as before; a plan without Fable, or a Fable room unknown, moves the ship
                 if rs and rs[1]:   # its plan lacks the room: moved, as a disabled row is
-                    gone = rs[0].split(":")[0].replace("no Fable on its plan", "on a plan without Fable")
+                    gone = rs[0].rsplit(": --room", 1)[0].replace("no Fable on its plan", "on a plan without Fable")   # a probe's time holds a colon
                 elif unknown:   # as pick skips it: an unknown Fable is no room, so the ship moves rather than wait
                     gone = "of unknown Fable room (no reading with limits[])"
                 elif rs:
@@ -9359,7 +9517,7 @@ def doctor_local(reg, logins, peer=None, record=True):
                 problems += 1
                 f(lab, "fix", "no answer to a live call (get_usage, two tries): the login is dead, or the network is down"
                   + (f"; last answer {when(at)}" if at else ""), login_line(a, peer))
-            fb = (lim or {}).get("fable")
+            fb = (fable_room(a, lim, cached=True) or {}).get("fable")   # a token row's probed room, read, never called
             prim = next((n for n, r in enumerate(reg["accounts"]) if r.get("primary")), None)
             if fb is False and prim is not None and reg["accounts"].index(a) > prim:
                 # the owner, 2026-10-16: the Pro fallback back in the walk "after [the primary] — as the last resort"
@@ -9369,7 +9527,8 @@ def doctor_local(reg, logins, peer=None, record=True):
                 f(lab, "fix", "fable: no — not safe for main sessions (every one may spawn an architect)",
                   f"set \"enabled\": false on {lab} in {REGISTRY}, or build the fable-less rule (work-account section 2)")
             elif fb is None:
-                f(lab, "info", "fable: unknown (no probe answer with limits[])")
+                f(lab, "info", "fable: unknown (no probe answer with limits[])"
+                  + ("; `account limits --room fable` reads a token row's by one Fable call" if uses_token_mode(a) else ""))
         exp = credential_expiry(a)
         if exp is not None:
             left = exp - t
@@ -9553,9 +9712,10 @@ def run_on_peer(host, argv):
 
 def fable_word(lim):
     f = (lim or {}).get("fable")
+    src = fable_src(lim)   # a token row's room read by its own Fable call: its source beside the word
     if f and (lim or {}).get("fable_week") is not None:
-        return f"yes, its week {lim['fable_week']}%"
-    return "yes" if f else ("no" if f is False else "unknown")
+        return f"yes, its week {lim['fable_week']}%" + (f" ({src})" if src else "")
+    return ("yes" if f else ("no" if f is False else "unknown")) + (f" ({src})" if src else "")
 
 
 def routing_fence(a, repo, reg, own):
@@ -9691,6 +9851,9 @@ def main(argv):
                         " reading ages for every --cached reader (pick probes for itself); AGENT:FAMILY drops one bucket family"
                         " of an Orca agent's card (Antigravity's Claude/GPT); the widget passes plumb/widget-hide")
     p.add_argument("--repo")
+    p.add_argument("--room", choices=ROOMS,
+                   help="fable: read a token row's Fable room by one minimal Fable call where its reading says nothing of"
+                        " Fable (header, \"Room\"); without it a probed room is shown from its cache, never called")
     p.add_argument("--cached", action="store_true")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("env")
@@ -10070,6 +10233,7 @@ def main(argv):
                 a, cached=args.cached or (a["provider"] == "claude" and a["home"].is_dir() and logged_out(a["home"])), reg=reg)
             if not args.cached and not login_refusal(a):
                 login_ends(a, t=t)
+            lim = fable_room(a, lim, cached=args.cached or args.room != "fable", t=t)
             out.append(limits_json(a, lim, at, t, args.repo, reg, own))
         if fams:
             out = [hide_families(o, fams) for o in out]
