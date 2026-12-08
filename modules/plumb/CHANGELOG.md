@@ -19,6 +19,15 @@
   could have counted (those that ended on or before its day).
 - Trim's cases cover the Neon xhigh builder arm as `neon:xhigh`, with coin attribution and the existing Neon price.
 
+- `interruptions`, `hooks/attention.py` and `bench/decisions/corpus.py`: `"as recommended"` (plain, relayed or with a
+  non-contradicting note, and `"take the recommendation"`) counts as taking the recommendation rather than an
+  overrule or free text; `"superseded, no pick"` (and `"superseded"` without picking a listed option) is classified as
+  `superseded`, printed in its own column and left out of overrules, `predictable_pct`'s ranked denominator, `asks`'s
+  overrule and CUSUM rows, and the decisions bench's `known` items; replies ending on `WAITING FOR SOMETHING` or
+  `RELAYED TO` (marked or unmarked, addressed or unaddressed, an earlier `Do this now` block included) no longer
+  count as hand-offs to the owner. An answer that names another option or takes the pick back ("as recommended, but
+  B", "superseded in favour of B", "Recommended: Monday") still overrules, and a `corpus.py` that fails to load
+  costs the memo channel and the ask channel's readings, never the other channels.
 - `trim judge` (overhead-roi S10, `lib/judge.py`): evaluates every grouped overhead dial change in `limits.jsonl` /
   synced `limit-changes.jsonl` and each module's `limits` file git history against the dial stamps the landings' build
   rounds, finish/yard records and review gates read (`held`, `revert` or `thin`, in `trim judge`, `trim report`'s

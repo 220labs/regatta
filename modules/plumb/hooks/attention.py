@@ -87,9 +87,9 @@ LOG_DIR = _log_dir()
 # pick offered, the waste the weekly dream turns into a default (DESIGN.md, number 6).
 CHANNELS = {
     "ask": ("transcripts: AskUserQuestion tool_use + its answers",
-            ("recommended", "other-option", "free-text", "declined", "unranked")),
+            ("recommended", "other-option", "free-text", "declined", "unranked", "superseded")),
     "memo": ("docs: a `➤ Answer:` D-item that reached the owner (bench/decisions/corpus.py)",
-             ("recommended", "overruled", "question")),
+             ("recommended", "overruled", "question", "superseded")),
     "handoff": ("transcripts: a reply asking for the owner's hands",
                 ("paste", "login", "window", "handback")),
     "repeat": ("transcripts: a Stop hook's block that sent the reply round again — one more model run, "

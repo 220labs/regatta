@@ -138,5 +138,191 @@ check "$(py 'print(d["D6"]["recommendation"], "|", d["D6"]["kind"])')" "yes, pre
 # rename S2 (M25): a reply marked `**Launched**` settles an item like an old doc's `**Landed**`
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import corpus; print(bool(corpus.DONE_RE.match("  > **Landed** in #5")), bool(corpus.DONE_RE.match("  > **Launched** in #6")))' "$H")" \
   "True True" "DONE_RE: Landed and Launched both mark a reply"
+
+# interruptions-straight: "as recommended" agrees, "superseded, no pick" is neither overruled nor scored,
+# and contradictions or option picks in similar words still overrule
+S="$T/straight/overlay"; mkdir -p "$S/docs"
+gs() { git -C "$S" -c user.name=t -c user.email=t@t "$@"; }
+gs init -q
+SD="$S/docs/straight-2026-11-30.md"
+cat > "$SD" <<'EOF'
+# Fixture — straight counts
+
+## Decisions
+
+- **D1 — Plain as recommended.**
+  A — first
+  B — second
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D2 — As recommended with a note.**
+  A — first
+  B — second
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D3 — Yes, as recommended on a negative pick.**
+  ➤ Recommended: no, skip it
+  ➤ Answer:
+
+- **D4 — Take the recommendation.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D5 — Relayed as recommended.**
+  A — first
+  B — second
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D6 — As recommended, then the other option.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D7 — As recommended with parenthesised other option.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D8 — As recommended, then contradicted.**
+  ➤ Recommended: ship Friday
+  ➤ Answer:
+
+- **D9 — Negated.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D10 — Starts with the word Recommended as a noun.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D11 — As recommended with a question mark.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D12 — Superseded, no pick.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D13 — Superseded by a later design (indefinite article, not option A).**
+  A — first
+  B — second
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D14 — Relayed superseded.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D15 — Superseded by a listed option.**
+  A — first
+  B — second
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D16 — Old shape answered as recommended.**
+  ➤ Answer: wait
+
+- **D17 — Old shape superseded.**
+  ➤ Answer: wait
+
+## Open feedback
+EOF
+gs add -A; gs commit -qm doc
+python3 - "$SD" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+answers = [
+    ("Plain as recommended.", "as recommended"),
+    ("As recommended with a note.", "As recommended — keep the copy short."),
+    ("Yes, as recommended on a negative pick.", "yes, as recommended"),
+    ("Take the recommendation.", "Take the recommendation"),
+    ("Relayed as recommended.", "Relayed from skipper (skipper, 2026-11-30): as recommended"),
+    ("As recommended, then the other option.", "As recommended, B"),
+    ("As recommended with parenthesised other option.", "As recommended (option B)"),
+    ("As recommended, then contradicted.", "As recommended — no, wait until Monday"),
+    ("Negated.", "not as recommended"),
+    ("Starts with the word Recommended as a noun.", "Recommended option A is too slow; take B"),
+    ("As recommended with a question mark.", "as recommended?"),
+    ("Superseded, no pick.", "superseded, no pick"),
+    ("Superseded by a later design (indefinite article, not option A).", "Superseded by a later design"),
+    ("Relayed superseded.", "Relayed from Sam (Sam, chat, 2026-11-30): Superseded — no pick"),
+    ("Superseded by a listed option.", "Superseded by B"),
+]
+for title, ans in answers:
+    old = title + "**"
+    idx = s.index(old)
+    marker = "  ➤ Answer:\n"
+    at = s.index(marker, idx) + len(marker)
+    s = s[:at] + "  " + ans + "\n" + s[at:]
+s = s.replace("D16 — Old shape answered as recommended.**\n  ➤ Answer: wait",
+              "D16 — Old shape answered as recommended.**\n  ➤ Answer: as recommended")
+s = s.replace("D17 — Old shape superseded.**\n  ➤ Answer: wait",
+              "D17 — Old shape superseded.**\n  ➤ Answer: superseded, no pick (2026-11-26): "
+              "the cause was found without either option.")
+open(p, "w").write(s)
+EOF
+gs commit -qam answers
+CORPUS_ROOT="$T/straight" python3 "$H/corpus.py" --bench "$T/bench-straight" > "$T/out-straight" 2>&1
+rc=$?; [ "$rc" = 0 ] || tail -5 "$T/out-straight"
+check "$rc" "0" "corpus.py runs on the straight-counts fixture"
+pys() { python3 -c "import json; d={json.loads(l)['id']: json.loads(l) for l in open('$T/bench-straight/corpus.jsonl')}; $1"; }
+check "$(pys 'print(d["D1"]["kind"], d["D2"]["kind"], d["D3"]["kind"], d["D4"]["kind"], d["D5"]["kind"])')" \
+  "accepted-answered accepted+note accepted-answered accepted-answered accepted-answered" \
+  "as recommended (plain, with note, on negative rec, take the recommendation, relayed) all agree"
+check "$(pys 'print(sum(d["D%d" % i]["y_override"] for i in range(1, 6)), sum(d["D%d" % i]["known"] for i in range(1, 6)))')" \
+  "0 5" "  none of D1–D5 overrules, and all five are known"
+check "$(pys 'print(" ".join(d["D%d" % i]["kind"] for i in range(6, 11)))')" \
+  "overruled overruled overruled overruled overruled" \
+  "refusals: another option, parenthesised option, contradiction, negation and noun-phrase Recommended still overrule"
+check "$(pys 'print(d["D11"]["kind"], d["D11"]["y_override"])')" "accepted+question 0" \
+  "as recommended? is a question back, not a silent accept or an overrule"
+check "$(pys 'print([(d[k]["kind"], d[k]["known"], d[k]["y_touched"], d[k]["y_override"]) for k in ("D12", "D13", "D14")])')" \
+  "[('superseded', 0, 0, 0), ('superseded', 0, 0, 0), ('superseded', 0, 0, 0)]" \
+  "superseded (no pick, by a later design, relayed): kind superseded, excluded from known/touched/override"
+check "$(pys 'print(d["D15"]["kind"], d["D15"]["known"], d["D15"]["y_override"])')" "overruled 1 1" \
+  "Superseded by B (a listed option) still overrules"
+check "$(pys 'print(d["D16"]["kind"], d["D16"]["known"], d["D16"]["y_override"], d["D16"]["y_touched"], d["D17"]["kind"], d["D17"]["known"], d["D17"]["y_override"])')" \
+  "accepted-answered 1 0 1 superseded 0 0" "old-shape items handle as recommended (touched: the owner wrote it) and superseded, no pick too"
+# the build review's refusals (2026-12-08): an "as recommended" or "superseded by" that names another option,
+# or takes the recommendation back, still overrules; notes and real attested shapes still agree
+kinds=$(CORPUS_ROOT="$T/straight" python3 - "$H/corpus.py" <<'PY'
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("c", sys.argv[1]); c = importlib.util.module_from_spec(sp); sp.loader.exec_module(c)
+O = ["A — keep", "B — drop"]
+new = ["As recommended, but B", "As recommended, B is better", "recommended, but B", "as recommended, then switch to B next week",
+       "as recommended, but no", "As recommended, but scrap it", "Superseded in favour of B", "Superseded by **B**",
+       "superseded by b", "Superseded by D7: B"]
+print(" ".join(sorted(set(c.kind_new(False, "A", t, O) for t in new))))
+print(c.kind_new(False, "ship Friday", "Recommended: Monday", None), c.kind_new(False, "ship Friday", "recommended", None))
+print(c.kind_of(True, False, "B — keep the cache", "as recommended, but C"), c.kind_of(True, False, "B — keep the cache", "Recommended: C"))
+print(c.kind_new(False, "A", "As recommended. But note that the new CSS is ugly", O), c.kind_new(False, "A", "Superseded by a later design", O))
+L, R = ["A (Recommended)", "B"], {"A (Recommended)"}
+print(c.ask_as_recommended("As recommended, but keep it brief", L, R), c.ask_as_recommended("as recommended, B", L, R),
+      c.is_superseded("superseded by Wait", ("M", "W"), ["Merge (Recommended)", "Wait"]))
+PY
+)
+check "$kinds" "overruled
+overruled accepted-answered
+overruled overruled
+accepted+note superseded
+True False False" "another option or a take-back after as recommended / superseded by still overrules; a plain note and a later design do not"
 echo
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi
