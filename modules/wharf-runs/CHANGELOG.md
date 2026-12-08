@@ -102,6 +102,16 @@
   (ships-default S2 on a yard node's builder). The gate's fail-closed rule is unchanged: a block that holds for another
   reason (a torn registry, a repo's own refused verdict) is still the pre-flight's. A builder's sweep no longer turns a
   held-pinned vendor entry to the Claude road its `only` line refuses. `dispatch-rc`'s `builder_agy_refusal` reads it.
+- `yard-node up` grows a confidential scope's node's clones as it does a shared node's (the owner tenant's open-scope
+  repos and the untenanted ones) while a login of its `logins` key walks beside the scope's own (the owner, 2026-11-24:
+  that node takes the owner tenant's repos beside its scope's). The extras' verdict (`scope_extras`) is judged before
+  the expansion; the handover keeps the scope's repos on its login and the owner tenant's on that tenant's logins, and
+  no other confidential scope's repo is added, nor one of its own scope the render's set lacks; a node whose own login
+  the open repos' Codex hold would take does not expand. With no `logins` key, or no extra login walking, a node never
+  expanded keeps its scope and carry list and reads no owner tenancy, as before (an expanded one's way back is not
+  built: node-up's shrink guard refuses the render's set while the expanded checkouts stand). `up` now reads such a
+  node's `clones.open` too; where that read fails, the scope's own login keeps its fence unless this Mac's tenants
+  file is there but does not read. The Codex hold that lets the node expand is judged again after that read.
 - `build-review park` no longer strands a spawn's branch (council-hardstop-fix, 2026-12-06): a brief whose `.review`
   names a confidential origin has the text the park writes into it (the fix round's section, the cap's D-item)
   re-judged through pickup's `review_brief`, the seed's own scan and judge, and its `.review` rewritten in the same

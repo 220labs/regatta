@@ -929,10 +929,21 @@ place until deliberately removed.
 
 A scope node walks its scope's `login` and the labels its node folder's `logins` key names beside it (the owner,
 2026-12-06); a label that is another confidential scope's login refuses the render. Such an extra login serves the
-node's open carried repos alone: `up` sends it only where the tenancy it hands over holds every repo of the scope by
+node's open repos alone (its carry, and while one walks the expansion below): `up` sends it only where the tenancy it hands over holds every repo of the scope by
 tenants that do not name it (`scope_extras`), else holds it off `--fence`, `--label` and `--mapped` with an owed line,
-and asks node-up (`FENCE_HOLD_UNBOUND`) to keep it off its fence where that handover does not stand on the node. A
-scope node with no `logins` key walks its scope's login alone, as before.
+and asks node-up (`FENCE_HOLD_UNBOUND`) to keep it off its fence where that handover does not stand on the node.
+While one walks, `up` grows the node's clones as a shared node's (above: the owner tenant's open-scope repos and the
+untenanted ones), the scope's repos bound to the scope's login in the handover and the owner tenant's to that tenant's
+logins of the node; no other confidential scope's repo is added, nor one of its own scope that its render's set
+lacks (an absolute entry, a glob over an unlisted key). Where the open repos' Codex hold would take the scope's own
+login off its fence (a Codex login a tenant here confines), the node does not expand. A scope node with no `logins` key
+walks its scope's login alone and keeps its scope and carry list, as before, and so does one none of whose extra logins
+walks. The way back is not built: once expanded, an `up` that sends the render's set again is refused by node-up's
+shrink guard while the expanded checkouts stand (as for a shared node that loses its owner tenancy), and the node keeps
+its tenancy until they are moved aside there; meanwhile a login a tenant here confines as Codex, the scope's own
+included, stays off its fence, `up` still reading the node's `clones.open` with no `logins` key. Where that read
+fails, the scope's own login keeps its fence (held by node-up where the handover does not stand) unless this Mac's
+tenants file is there but does not read, which holds it, failing closed.
 
 The agy builder's fence reads the node owner's Antigravity verdict (dispatch-rc's
 `_publish_antigravity`), which needs an Antigravity row in the node's own walk, while
