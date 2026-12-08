@@ -9,6 +9,8 @@
   asked (its fix rounds spent), or whose next park did not write, still parks for a person. Once the queue took the
   round, the run's launch note says "a next step is queued", which helm's stalls read as the queue's, not the
   cap refusal's S6 (logbook #1277).
+- `clock` reads discord-rig's 15-minute ideas job, `dev.regatta.discord-rig.ideas`, as a script job by default, not as
+  an agent-run one that fails `clock check`.
 - `dispatch --ship` finds a hand-started step's branch from its `claude/*` commit messages past `origin/<main>`
   (`messages_naming`: `… (<slug> S<n>)`, `build(s) S<n> of/in <doc>`, `Ship:`, `Steps:`, `keel step`, ignoring revert
   commits and fenced/indented blocks), using `git log --stdin` and `git for-each-ref --contains` filtered to active
