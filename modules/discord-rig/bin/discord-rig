@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """discord-rig — your Discord from a session, over Discord's HTTP API v10.
 
-  discord-rig check                            eight readiness checks; exit 0 only with no owed and no FAIL
-  discord-rig bot set                          store the bot credential from an attended terminal without echo
-  discord-rig bot pair [--id [ID]] [--replace] pair with the application's owner and open the DM
-  discord-rig send --self TEXT [--dry-run]     send one message to yourself, proved by Discord's copy
-  discord-rig ideas [--dry-run]                file what the owner typed in the bot's DM into the Sparks inbox
+  discord-rig check                               eight readiness checks; exit 0 only with no owed and no FAIL
+  discord-rig bot set                             store the bot credential from an attended terminal without echo
+  discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
+  discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
+  discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
+  discord-rig install --schedule|--unschedule|--check|--dry-run  manage the 15-minute LaunchAgent/systemd job
 
 Exit codes: 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
 Stdlib only plus regatta core and comms (API == 1). No gateway, no UI automation, no retry loop.
@@ -20,15 +21,21 @@ import hashlib
 import http.client
 import json
 import os
+import platform
+import plistlib
 import re
 import secrets
+import shutil
 import stat
+import subprocess
 import sys
 import termios
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.parsers.expat as expat
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -47,6 +54,13 @@ SNOWFLAKE_RE = re.compile(r"[0-9]{15,22}")
 FLAG_TEAM_PSEUDO = 1 << 10
 FLAG_MESSAGE_CONTENT = 1 << 19
 ALLOW_SEND_VERDICTS = ("send", "send on the owner's word")
+DEFAULT_LABEL = "dev.regatta.discord-rig.ideas"
+SCHEDULE_INTERVAL = 900
+SCHEDULE_WORKDIR = "/"
+REPORT_DAYS = 7
+FAILURE_TITLE = "Discord ideas intake failed"
+UNATTENDED_MARKS = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISCORD_RIG_SCHEDULED")
+LOGBOOK_REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 RATE_HEADERS = (
     "x-ratelimit-limit",
     "x-ratelimit-remaining",
@@ -658,7 +672,7 @@ def _check_book_and_intake(
     lines: list[tuple[str, str]] = []
     if comms is None:
         lines.append(("owed", "not on the book (%s)" % comms_err))
-        lines.append(("owed", "intake: waits for the book account; schedule owed (S5)"))
+        lines.append(("owed", "intake: waits for the book account; schedule missing"))
         return lines
     if b_state == "fail":
         lines.append(("FAIL", "comms: %s" % b_why))
@@ -666,7 +680,7 @@ def _check_book_and_intake(
         return lines
     if b_state == "owed" or acct is None:
         lines.append(("owed", b_why))
-        lines.append(("owed", "intake: waits for the book account; schedule owed (S5)"))
+        lines.append(("owed", "intake: waits for the book account; schedule missing"))
         return lines
     lines.append(("ok", "comms: API 1, 1 discord account visible"))
     watch = str(acct.get("watch") or "").strip().lower()
@@ -680,21 +694,53 @@ def _check_book_and_intake(
     return lines
 
 
+def _plist_kind_err(p: Path) -> str:
+    return "schedule plist is not a regular file (%s)" % p if (p.is_symlink() or (p.exists() and not p.is_file())) else ""
+
+
+def _plist_schedule_state() -> tuple[str, str]:
+    """Read the LaunchAgent plist cleanly: ('ok', ''), ('owed', why), or ('fail', why)."""
+    p = plist_path()
+    if _plist_kind_err(p):
+        return "fail", "schedule plist is not a regular file"
+    if not p.exists():
+        return "owed", "schedule missing"
+    cur = _read_plist(p)
+    if cur is None:
+        return "fail", "schedule plist is unreadable or damaged"
+    env = cur.get("EnvironmentVariables")
+    ok = (
+        cur.get("Label") == tool_label()
+        and cur.get("StartInterval") == SCHEDULE_INTERVAL
+        and cur.get("WorkingDirectory") == SCHEDULE_WORKDIR
+        and cur.get("ProgramArguments") == ["/usr/bin/python3", str(main_tool()), "ideas"]
+        and isinstance(env, dict)
+        and env.get("DISCORD_RIG_SCHEDULED") == "1"
+    )
+    return ("ok", "") if ok else ("owed", "schedule differs; run `discord-rig install --schedule`")
+
+
 def _check_last_run_line() -> tuple[str, str]:
-    """Line 8 on the watch host: the last intake under 12 hours old and exited 0; the schedule stays owed (S5)."""
+    """Line 8 on the watch host: schedule plist valid, and the last intake under 12 hours old and exited 0."""
+    sched_state, sched_msg = _plist_schedule_state()
     try:
         doc = read_last_run()
     except Refused as e:
         return "FAIL", "intake: %s" % e
+    if sched_state == "fail":
+        return "FAIL", "intake: %s" % sched_msg
     if doc is None:
-        return "owed", "intake: no run here yet; schedule owed (S5)"
+        tail = "scheduled, no run here yet" if sched_state == "ok" else "no run here yet; %s" % sched_msg
+        return "owed", "intake: %s" % tail
     age = dt.datetime.now(dt.timezone.utc) - parse_utc_iso(doc["at"])  # type: ignore[operator]
     hours = max(age.total_seconds(), 0) / 3600
     if doc["exit"] != 0:
         return "FAIL", "intake: the last run exited %d (%.1f h ago)" % (doc["exit"], hours)
     if hours >= STALE_HOURS:
         return "FAIL", "intake: the last run was %.1f h ago, over %d h" % (hours, STALE_HOURS)
-    return "owed", "intake: the last run exited 0, %.1f h ago; schedule owed (S5)" % hours
+    if sched_state == "ok":
+        return "ok", "intake: scheduled, last run exited 0, %.1f h ago" % hours
+    return "owed", "intake: the last run exited 0, %.1f h ago; %s" % (hours, sched_msg)
 
 
 def _check_discord_lines(
@@ -1439,7 +1485,387 @@ def ideas_gate() -> tuple[dict[str, Any], Path]:
     return acct, ideas_inbox(acct)
 
 
+def _run_cmd(argv: list[str], env: dict[str, str] | None = None, cwd: str | None = None, timeout: int = 30) -> tuple[int, str, str]:
+    """Run a child with stdin closed and a hard timeout."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd, stdin=subprocess.DEVNULL, timeout=timeout)
+        return r.returncode, r.stdout or "", r.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def refuse_if_unattended(action: str) -> None:
+    """Refuse live schedule mutations under any unattended or scheduled marker."""
+    who = common.unattended_caller() or next((m for m in UNATTENDED_MARKS if os.environ.get(m)), "")
+    if who:
+        raise Refused("cannot %s from an unattended caller (%s): run from an owner terminal" % (action, who))
+
+
+def tool_label() -> str:
+    return os.environ.get("DISCORD_RIG_LABEL") or DEFAULT_LABEL
+
+
+def plist_path() -> Path:
+    raw = os.environ.get("DISCORD_RIG_LAUNCH_DIR")
+    return (Path(raw) if raw else Path.home() / "Library" / "LaunchAgents") / ("%s.plist" % tool_label())
+
+
+def main_tool() -> Path:
+    """Main checkout's discord-rig when resolved from a linked worktree, else this file."""
+    if os.environ.get("DISCORD_RIG_MAIN_TOOL"):
+        return Path(os.environ["DISCORD_RIG_MAIN_TOOL"])
+    here = Path(__file__).resolve()
+    rc, out, _ = _run_cmd(["git", "-C", str(here.parent), "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=15)
+    cdir = Path(out.strip()) if rc == 0 and out.strip() else None
+    cand = (cdir.parent / "modules" / "discord-rig" / "bin" / "discord-rig") if cdir and cdir.name == ".git" else None
+    return cand if cand is not None and cand.is_file() else here
+
+
+def launchd_domain() -> str:
+    return common.launchd_domain() if hasattr(common, "launchd_domain") else "gui/%d" % os.getuid()
+
+
+def launch_cmd() -> list[str] | None:
+    """Launcher command: DISCORD_RIG_LAUNCHCTL override, macOS launchctl, or wharf-runs systemd-launchctl."""
+    if os.environ.get("DISCORD_RIG_LAUNCHCTL"):
+        return [os.environ["DISCORD_RIG_LAUNCHCTL"]]
+    if (os.environ.get("DISCORD_RIG_OS") or platform.system()) == "Darwin":
+        return ["launchctl"] if shutil.which("launchctl") else None
+    sl = (common.tool("systemd-launchctl") if hasattr(common, "tool") else None) or str(
+        Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "systemd-launchctl")
+    return [str(sl)] if os.access(str(sl), os.X_OK) else None
+
+
+def jobguard_check(lc: list[str], p: Path) -> str | None:
+    """Ask wharf-runs' jobguard whether loading or unloading plist P through LC is safe."""
+    g = (common.tool("jobguard.py") if hasattr(common, "tool") else None) or str(
+        Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "jobguard.py")
+    if not Path(str(g)).is_file():
+        return None
+    rc, out, err = _run_cmd([sys.executable, str(g), "check", lc[0], str(p), "--timed"], timeout=20)
+    if rc == 0:
+        return None
+    lines = (err or out).strip().splitlines()
+    return lines[-1] if lines else "refused by jobguard (exit %d)" % rc
+
+
+def scheduled_env() -> dict[str, str]:
+    """Minimal deterministic environment saved into the scheduled job plist."""
+    default_path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s" % (Path.home() / ".local" / "bin")
+    return {
+        "PATH": os.environ.get("DISCORD_RIG_JOB_PATH") or default_path,
+        "HOME": str(Path.home()),
+        "DISCORD_RIG_SCHEDULED": "1",
+        "REGATTA_CONFIG": str(config_root().resolve()),
+        "REGATTA_STATE": str(state_dir().parent.resolve()),
+    }
+
+
+def _dry_run_env(job_env: dict[str, str]) -> dict[str, str]:
+    env = dict(job_env)
+    env.pop("DISCORD_RIG_SCHEDULED", None)
+    for k in ("DISCORD_RIG_API", "DISCORD_RIG_TIMEOUT", "TZ"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def wanted_plist(tool: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Build the LaunchAgent plist dictionary with a scope-free WorkingDirectory."""
+    log = str(state_dir().resolve() / "ideas-launchd.log")
+    p: dict[str, Any] = {
+        "Label": tool_label(),
+        "ProgramArguments": ["/usr/bin/python3", str(tool), "ideas"],
+        "StartInterval": SCHEDULE_INTERVAL,
+        "WorkingDirectory": SCHEDULE_WORKDIR,
+        "EnvironmentVariables": env,
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    }
+    if hasattr(common, "launchd_session_keys"):
+        p.update(common.launchd_session_keys(launchd_domain()))
+    return p
+
+
+def _read_plist(p: Path) -> dict[str, Any] | None:
+    try:
+        doc = plistlib.loads(p.read_bytes())
+        return doc if isinstance(doc, dict) else None
+    except (OSError, plistlib.InvalidFileException, expat.ExpatError, ValueError):
+        return None
+
+
+def _write_atomic_plist(p: Path, data: bytes) -> None:
+    err = _plist_kind_err(p)
+    if err:
+        raise Refused(err)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.parent.is_symlink():
+        raise Refused("LaunchAgents folder is a symlink (%s)" % p.parent)
+    tmp = p.parent / (".%s.tmp.%d" % (p.name, os.getpid()))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(str(tmp), str(p))
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def logbook_repo() -> str:
+    """Read and validate helm/logbook-repo from REGATTA_CONFIG."""
+    p = config_root() / "helm" / "logbook-repo"
+    if p.is_symlink() or not p.is_file():
+        raise Refused("missing helm/logbook-repo under %s" % config_root())
+    repo = p.read_text(encoding="utf-8").strip()
+    if not LOGBOOK_REPO_RE.fullmatch(repo):
+        raise Refused("invalid helm/logbook-repo entry")
+    return repo
+
+
+def check_logbook(env: dict[str, str]) -> str:
+    """Validate gh auth, repo issue flag, and bug label under the saved job environment."""
+    repo = logbook_repo()
+    gh = shutil.which("gh", path=env.get("PATH"))
+    if not gh:
+        raise Refused("gh not found on the scheduled PATH")
+    checks = (
+        ([gh, "auth", "status"], None, "gh auth status failed under the scheduled job PATH"),
+        ([gh, "api", "repos/%s" % repo, "--jq", ".has_issues"], "true", "logbook repo %s is unreachable or has issues disabled" % repo),
+        ([gh, "api", "repos/%s/labels/bug" % repo, "--jq", ".name"], "*", "logbook repo %s lacks the bug label" % repo),
+    )
+    for argv, want, msg in checks:
+        rc, out, _ = _run_cmd(argv, env=env, timeout=20)
+        val = out.strip()
+        if rc != 0 or (want == "*" and not val) or (want not in (None, "*") and val != want):
+            raise Refused(msg)
+    return repo
+
+
+def _format_counts(counts: object) -> str:
+    if not isinstance(counts, dict):
+        return "none"
+    parts = ["%s=%d" % (k, v) for k, v in sorted(counts.items()) if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)]
+    return ", ".join(parts) if parts else "none"
+
+
+def report_intake_failure(exit_code: int) -> None:
+    """File one quiet bug issue on helm/logbook-repo when a scheduled ideas run exits non-zero."""
+    try:
+        repo = logbook_repo()
+    except (Refused, OSError) as e:
+        print("discord-rig: logbook report skipped (%s)" % e, file=sys.stderr)
+        return
+    gh = shutil.which("gh")
+    if not gh:
+        print("discord-rig: logbook report skipped (gh not found)", file=sys.stderr)
+        return
+    rc, out, _ = _run_cmd([gh, "issue", "list", "--repo", repo, "--state", "open",
+                           "--search", "%s in:title" % FAILURE_TITLE, "--json", "title", "--limit", "100"], timeout=20)
+    if rc != 0:
+        print("discord-rig: logbook report skipped (gh issue list exit %d)" % rc, file=sys.stderr)
+        return
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        print("discord-rig: logbook report skipped (invalid gh JSON)", file=sys.stderr)
+        return
+    if not isinstance(rows, list):
+        print("discord-rig: logbook report skipped (unexpected gh JSON)", file=sys.stderr)
+        return
+    if any(isinstance(r, dict) and r.get("title") == FAILURE_TITLE for r in rows):
+        return
+    body = "The scheduled Discord ideas intake failed (exit %d). Run `discord-rig check` on the watch host." % exit_code
+    try:
+        last = read_last_run()
+    except (Refused, OSError):
+        last = None
+    if last is not None and last.get("exit") != 0:
+        body += "\nLast run (%s): exit %d; counts: %s." % (last["at"], last["exit"], _format_counts(last.get("counts")))
+    rc, _, _ = _run_cmd([gh, "issue", "create", "--repo", repo, "--title", FAILURE_TITLE, "--label", "bug", "--body", body], timeout=20)
+    if rc != 0:
+        print("discord-rig: logbook issue create failed (exit %d)" % rc, file=sys.stderr)
+
+
+def _percentile(vals: list[float], pct: int) -> float:
+    s = sorted(vals)
+    return s[min(len(s) - 1, max(0, (len(s) * pct + 99) // 100 - 1))]
+
+
+def cmd_ideas_report() -> int:
+    """Print filing lag (p50/p90/max) and last-run counts strictly from ideas.json and last-run.json."""
+    st, last = read_ideas_state(), read_last_run()
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=REPORT_DAYS)
+    lags_7d: list[float] = []
+    lags_all: list[float] = []
+    for mid, raw_at in st["filed"].items():
+        filed_at = parse_utc_iso(raw_at)
+        if not valid_snowflake(mid) or filed_at is None:
+            continue
+        lag = max((filed_at - snowflake_time(mid)).total_seconds(), 0.0) / 60.0
+        lags_all.append(lag)
+        if filed_at >= cutoff:
+            lags_7d.append(lag)
+    if lags_7d:
+        print("7d (%d filed): p50 %.1f min, p90 %.1f min, max %.1f min (target <= 20 min)"
+              % (len(lags_7d), _percentile(lags_7d, 50), _percentile(lags_7d, 90), max(lags_7d)))
+    else:
+        print("7d (0 filed): no ideas filed in the last %d days" % REPORT_DAYS)
+    if len(lags_all) != len(lags_7d):
+        print("retained (%d filed): p50 %.1f min, p90 %.1f min, max %.1f min"
+              % (len(lags_all), _percentile(lags_all, 50), _percentile(lags_all, 90), max(lags_all)))
+    if last is None:
+        print("last run: none recorded")
+    else:
+        ran = parse_utc_iso(last["at"])
+        hours = max((now - ran).total_seconds(), 0.0) / 3600 if ran else 0.0
+        print("last run: %s (%.1f h ago), exit %d (%s)" % (last["at"], hours, last["exit"], _format_counts(last.get("counts"))))
+    return 0
+
+
+def _preflight_ideas(env: dict[str, str]) -> str:
+    rc, out, err = _run_cmd([sys.executable, str(Path(__file__).resolve()), "ideas", "--dry-run"],
+                            env=_dry_run_env(env), cwd=SCHEDULE_WORKDIR, timeout=60)
+    return "" if rc == 0 else ((err or out).strip() or "exit %d" % rc).splitlines()[-1]
+
+
+def _install_ready() -> tuple[list[str], str, dict[str, str]]:
+    lc = launch_cmd()
+    if lc is None:
+        raise Refused("no launcher on this host (launchctl or systemd-launchctl)")
+    env = scheduled_env()
+    repo = check_logbook(env)
+    why = _preflight_ideas(env)
+    if why:
+        raise Refused("ideas --dry-run failed before install: %s" % why)
+    return lc, repo, env
+
+
+def _install_check() -> int:
+    problems: list[str] = []
+    main, env, lc = main_tool(), scheduled_env(), launch_cmd()
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        problems.append("owed: main checkout discord-rig differs from this one")
+    if lc is None:
+        problems.append("FAIL: no launcher on this host (launchctl or systemd-launchctl)")
+    s_state, s_msg = _plist_schedule_state()
+    if s_state != "ok":
+        problems.append("%s: %s" % ("FAIL" if s_state == "fail" else "owed", s_msg))
+    elif _read_plist(plist_path()) != wanted_plist(main, env):
+        problems.append("owed: schedule plist differs from current configuration")
+    if lc is not None and _run_cmd(lc + ["print", "%s/%s" % (launchd_domain(), tool_label())], timeout=20)[0] != 0:
+        problems.append("owed: schedule job not loaded (%s)" % tool_label())
+    try:
+        check_logbook(env)
+    except Refused as e:
+        problems.append("owed: logbook: %s" % e)
+    why = _preflight_ideas(env)
+    if why:
+        problems.append("owed: ideas --dry-run failed: %s" % why)
+    for line in problems:
+        print(line)
+    if not problems:
+        print("ok: %s scheduled, loaded, logbook and ideas --dry-run ready" % tool_label())
+    return 1 if problems else 0
+
+
+def _install_dry_run() -> int:
+    lc, repo, _ = _install_ready()
+    main = main_tool()
+    print("would write %s (StartInterval %d s, WorkingDirectory %s, launcher %s, logbook %s, target %s)"
+          % (plist_path(), SCHEDULE_INTERVAL, SCHEDULE_WORKDIR, Path(lc[0]).name, repo, main))
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        print("note: main checkout discord-rig differs from this one — land before install --schedule")
+    return 0
+
+
+def _install_unschedule() -> int:
+    refuse_if_unattended("unschedule")
+    p = plist_path()
+    err_kind = _plist_kind_err(p)
+    if err_kind:
+        raise Refused(err_kind)
+    if not p.exists():
+        print("not scheduled: %s" % tool_label())
+        return 0
+    lc = launch_cmd()
+    if lc is None:
+        raise Refused("no launcher on this host (launchctl or systemd-launchctl)")
+    why = jobguard_check(lc, p)
+    if why:
+        raise Refused("launcher guard refused bootout: %s" % why)
+    rc, out, err = _run_cmd(lc + ["bootout", "%s/%s" % (launchd_domain(), tool_label())], timeout=30)
+    if rc not in (0, 3, 113):
+        raise Refused("%s bootout failed (exit %d): %s" % (lc[0], rc, (err or out).strip()))
+    p.unlink()
+    print("unscheduled: %s" % tool_label())
+    return 0
+
+
+def _install_schedule() -> int:
+    refuse_if_unattended("install schedule")
+    main = main_tool()
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        raise Refused("the main checkout's discord-rig differs from this one — land this branch first")
+    lc, _, env = _install_ready()
+    ensure_state_dir()
+    p = plist_path()
+    err_kind = _plist_kind_err(p)
+    if err_kind:
+        raise Refused(err_kind)
+    dom, target = launchd_domain(), "%s/%s" % (launchd_domain(), tool_label())
+    prc, pout, _ = _run_cmd(lc + ["print", target], timeout=20)
+    loaded = prc == 0
+    if loaded and (re.search(r"\bpid = \d+", pout) or "state = running" in pout):
+        raise Refused("scheduled job %s is currently running; try again shortly" % tool_label())
+    want, cur = wanted_plist(main, env), (_read_plist(p) if p.exists() else None)
+    if loaded and cur == want:
+        print("already scheduled: %s (%s)" % (tool_label(), p))
+        return 0
+    before = p.read_bytes() if p.exists() else None
+    _write_atomic_plist(p, plistlib.dumps(want))
+    why = jobguard_check(lc, p)
+    if not why and loaded:
+        brc, bout, berr = _run_cmd(lc + ["bootout", target], timeout=30)
+        if brc not in (0, 3, 113):
+            why = "%s bootout failed (exit %d): %s" % (lc[0], brc, (berr or bout).strip())
+    if not why:
+        rc, out, err = _run_cmd(lc + ["bootstrap", dom, str(p)], timeout=30)
+        if rc != 0:
+            time.sleep(float(os.environ.get("DISCORD_RIG_RETRY_SEC") or "1"))
+            rc, out, err = _run_cmd(lc + ["bootstrap", dom, str(p)], timeout=30)
+        if rc != 0:
+            why = "%s bootstrap failed (exit %d): %s" % (lc[0], rc, (err or out).strip())
+    if why:
+        _write_atomic_plist(p, before) if before is not None else p.unlink(missing_ok=True)
+        raise Refused(why)
+    print("scheduled: %s (%s, every %d min)" % (tool_label(), p, SCHEDULE_INTERVAL // 60))
+    return 0
+
+
+def cmd_install(a: argparse.Namespace) -> int:
+    if not (a.schedule or a.unschedule or a.check or a.dry_run):
+        raise Refused("pass --schedule, --unschedule, --check, or --dry-run")
+    if a.schedule and a.unschedule:
+        raise Refused("choose either --schedule or --unschedule")
+    if a.check and a.dry_run:
+        raise Refused("choose either --check or --dry-run")
+    if a.unschedule and (a.check or a.dry_run):
+        raise Refused("do not combine --unschedule with --check or --dry-run")
+    if a.check:
+        return _install_check()
+    if a.dry_run:
+        return _install_dry_run()
+    if a.unschedule:
+        return _install_unschedule()
+    return _install_schedule()
+
+
 def cmd_ideas(a: argparse.Namespace) -> int:
+    if a.report:
+        return cmd_ideas_report()
     _, inbox = ideas_gate()
     bot = load_bot()
     if not all(valid_snowflake(bot.get(k)) for k in ("bot_id", "owner_id", "dm_id")):
@@ -1493,8 +1919,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_send)
     i = vs.add_parser("ideas")
-    i.add_argument("--dry-run", action="store_true", help="read and print what would file; write nothing, react to nothing")
+    ig = i.add_mutually_exclusive_group()
+    ig.add_argument("--dry-run", action="store_true", help="read and print what would file; write nothing, react to nothing")
+    ig.add_argument("--report", action="store_true", help="report filing lag and last-run counts from local state")
     i.set_defaults(fn=cmd_ideas)
+    ins = vs.add_parser("install")
+    ins.add_argument("--schedule", action="store_true", help="install and load the 15-minute ideas job")
+    ins.add_argument("--unschedule", action="store_true", help="unload and remove the scheduled ideas job")
+    ins.add_argument("--check", action="store_true", help="check whether the scheduled job and logbook are ready")
+    ins.add_argument("--dry-run", action="store_true", help="verify readiness and print what --schedule would write")
+    ins.set_defaults(fn=cmd_install)
     return p
 
 
@@ -1507,14 +1941,18 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 return 2
     a = build_parser().parse_args(argv)
+    code = 0
     try:
-        return int(a.fn(a))
+        code = int(a.fn(a))
     except Refused as e:
         print("discord-rig: %s" % e, file=sys.stderr)
-        return 2
+        code = 2
     except OSError as e:
         print("discord-rig: %s" % (e.strerror or type(e).__name__), file=sys.stderr)
-        return 2
+        code = 2
+    if code != 0 and a.verb == "ideas" and not a.dry_run and not a.report and os.environ.get("DISCORD_RIG_SCHEDULED") == "1":
+        report_intake_failure(code)
+    return code
 
 
 if __name__ == "__main__":

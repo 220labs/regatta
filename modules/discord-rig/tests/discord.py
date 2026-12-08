@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import json
 import os
+import plistlib
 import pty
 import select
 import shutil
@@ -1134,10 +1135,10 @@ def test_ideas_kinds(T: Path, srv: stub.StubServer) -> None:
     check("a re-read of filed ids, one edited, files nothing", (rc, notes(inbox)), (0, []))
     has("they are counted as filed before", out, "3 filed before")
 
-    # check's line 8 on the watch host: fresh and 0 is owed only for the schedule; stale or failed is FAIL
+    # check's line 8 on the watch host: fresh and 0 is owed only for missing schedule; stale or failed is FAIL
     _, out_chk, _ = run_cli(["check"], env)
     l8 = out_chk.splitlines()[7]
-    check("check line 8 owed with a fresh clean run (schedule S5)", (l8.startswith("owed"), "exited 0" in l8), (True, True))
+    check("check line 8 owed with fresh run and missing schedule", (l8.startswith("owed"), "exited 0" in l8, "(S5)" not in l8), (True, True, True))
     last = json.loads((sd / "last-run.json").read_text(encoding="utf-8"))
     (sd / "last-run.json").write_text(json.dumps(dict(last, at="2026-01-01T00:00:00Z")), encoding="utf-8")
     _, out_chk, _ = run_cli(["check"], env)
@@ -1278,6 +1279,280 @@ def test_ideas_cuts(T: Path, srv: stub.StubServer) -> None:
         check("after a cut at %s the receipts" % stage, len({mid for mid, _ in srv.state.reactions}), receipts[stage])
 
 
+def _write_install_stubs(c: Path) -> tuple[Path, Path]:
+    bdir = c / "bin"
+    bdir.mkdir(parents=True, exist_ok=True)
+    lc = bdir / "launchctl"
+    lc.write_text("""#!/usr/bin/env python3
+import os, pathlib, sys
+d = pathlib.Path(%r)
+(d / "lc.calls").open("a").write(" ".join(sys.argv[1:]) + "\\n")
+a = sys.argv[1:]
+if a and a[0] == "print":
+    if not (d / "lc.loaded").exists():
+        sys.exit(113)
+    print(f"{a[1]} = {{")
+    if (d / "lc.running").exists():
+        print("\\tstate = running")
+        print("\\tpid = 4242")
+    print("}")
+elif a and a[0] == "bootstrap":
+    (d / "lc.loaded").write_text("1")
+elif a and a[0] == "bootout":
+    if not (d / "lc.loaded").exists():
+        sys.exit(3)
+    (d / "lc.loaded").unlink()
+""" % str(c), encoding="utf-8")
+    lc.chmod(0o755)
+    gh = bdir / "gh"
+    gh.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+d = pathlib.Path(%r)
+mode = (d / "gh.mode").read_text().strip() if (d / "gh.mode").exists() else ""
+a = sys.argv[1:]
+(d / "gh.calls").open("a").write(" ".join(a) + "\\n")
+if a[:2] == ["auth", "status"]:
+    sys.exit(1 if mode == "auth_fail" else 0)
+if a[:1] == ["api"] and len(a) >= 2:
+    if a[1].endswith("/labels/bug"):
+        sys.exit(1 if mode == "no_bug" else 0) if mode == "no_bug" else print("bug")
+        sys.exit(0)
+    print("false" if mode == "no_issues" else "true")
+elif a[:2] == ["issue", "list"]:
+    if mode == "list_nonlist":
+        print("null")
+        sys.exit(0)
+    iss = d / "gh.issues"
+    rows = [json.loads(ln) for ln in iss.read_text().splitlines() if ln.strip()] if iss.exists() else []
+    print(json.dumps([{"title": r["title"]} for r in rows]))
+elif a[:2] == ["issue", "create"]:
+    if mode == "create_fail":
+        sys.exit(1)
+    row = {a[i].lstrip("-"): a[i + 1] for i in range(2, len(a) - 1, 2)}
+    (d / "gh.issues").open("a").write(json.dumps(row) + "\\n")
+""" % str(c), encoding="utf-8")
+    gh.chmod(0o755)
+    (c / "config/helm").mkdir(parents=True, exist_ok=True)
+    (c / "config/helm/logbook-repo").write_text("ci-org/logbook\n", encoding="utf-8")
+    return lc, gh
+
+
+def _test_install_and_scope(T: Path, srv: stub.StubServer) -> None:
+    c, env, _ = ideas_case(T, "s5_ins", srv, [msg(1, "s5-idea-note", minute=1)])
+    lc, _ = _write_install_stubs(c)
+    env.update({
+        "DISCORD_RIG_MAIN_TOOL": str(TOOL),
+        "DISCORD_RIG_LAUNCH_DIR": str(c / "launch"),
+        "DISCORD_RIG_LAUNCHCTL": str(lc),
+        "DISCORD_RIG_JOB_PATH": "%s:%s" % (c / "bin", env.get("PATH", "/usr/bin:/bin")),
+        "DISCORD_RIG_RETRY_SEC": "0",
+    })
+    check("install --check exits 1 before install", run_cli(["install", "--check"], env)[0], 1)
+    for bad in ("auth_fail", "no_issues", "no_bug"):
+        (c / "gh.mode").write_text(bad)
+        check("install --check owes on logbook %s" % bad, run_cli(["install", "--schedule", "--check"], env)[0], 1)
+        check("install --schedule refuses logbook %s" % bad, run_cli(["install", "--schedule"], env)[0], 2)
+    (c / "gh.mode").unlink()
+
+    stale = c / "stale_tool"
+    stale.write_text(TOOL.read_text(encoding="utf-8") + "\n# stale\n", encoding="utf-8")
+    mismatch = dict(env, DISCORD_RIG_MAIN_TOOL=str(stale))
+    check("install --check exits 1 on main-checkout mismatch", run_cli(["install", "--check"], mismatch)[0], 1)
+    check("install --schedule refuses main-checkout mismatch", run_cli(["install", "--schedule"], mismatch)[0], 2)
+
+    (c / "lc.calls").unlink(missing_ok=True)
+    rc_dry, out_dry, _ = run_cli(["install", "--dry-run"], env)
+    check("install --dry-run writes no plist", (rc_dry, (c / "launch").exists(), (c / "lc.calls").exists()), (0, False, False))
+    has("install --dry-run describes target and interval", out_dry, "StartInterval 900 s")
+
+    for var in ("REGATTA_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISCORD_RIG_SCHEDULED"):
+        check("install --schedule refuses %s" % var, run_cli(["install", "--schedule"], dict(env, **{var: "1"}))[0], 2)
+        check("install --unschedule refuses %s" % var, run_cli(["install", "--unschedule"], dict(env, **{var: "1"}))[0], 2)
+
+    check("send --self proves DM for check line 6", run_cli(["send", "--self", CANARY], env)[0], 0)
+    srv.state.calls.clear()
+    rc_in, _, _ = run_cli(["install", "--schedule"], env)
+    pl_p = c / "launch/dev.regatta.discord-rig.ideas.plist"
+    pl = plistlib.loads(pl_p.read_bytes())
+    check("install --schedule sets 900s interval and scope-free cwd",
+          (rc_in, pl["StartInterval"], pl["WorkingDirectory"], pl["ProgramArguments"]),
+          (0, 900, "/", ["/usr/bin/python3", str(TOOL), "ideas"]))
+    check("install --schedule --check exits 0 when ready", run_cli(["install", "--schedule", "--check"], env)[0], 0)
+
+    # Scheduled run fills last-run.json, then check exits 0 with all 8 lines ok; repeat install is idempotent
+    check("scheduled ideas run succeeds", run_cli(["ideas"], env)[0], 0)
+    rc_c8, out_c8, _ = run_cli(["check"], env)
+    check("check exits 0 once scheduled and last run exited 0", rc_c8, 0)
+    has("check line 8 ok when scheduled", out_c8.splitlines()[7], "ok    intake: scheduled")
+
+    calls_before = (c / "lc.calls").read_text()
+    check("repeat install --schedule is idempotent", run_cli(["install", "--schedule"], env)[0], 0)
+    check("idempotent install adds no bootstrap call", "bootstrap" in (c / "lc.calls").read_text()[len(calls_before):], False)
+
+    (c / "lc.running").write_text("1")
+    check("install --schedule refuses while job is running", run_cli(["install", "--schedule"], env)[0], 2)
+    (c / "lc.running").unlink()
+
+    # Scope-free working directory: open-scope repo cwd refuses watch; plist WorkingDirectory ('/') succeeds
+    proj = c / "projects"
+    open_repo = proj / "openrepo"
+    make_git_repo(open_repo)
+    reg_p = c / "config/wharf/repos.json"
+    reg_p.parent.mkdir(parents=True, exist_ok=True)
+    reg_p.write_text(json.dumps({
+        "repos": {"openrepo": {}},
+        "scopes": {"open-work": {"repos": ["openrepo"]}},
+    }), encoding="utf-8")
+    (c / "config/regatta").mkdir(parents=True, exist_ok=True)
+    (c / "config/regatta/projects").write_text(str(proj) + "\n", encoding="utf-8")
+    rc_sc, _, err_sc = run_cli(["ideas", "--dry-run"], env, cwd=open_repo)
+    check("ideas from open-scope repo refuses watch", rc_sc, 2)
+    has("scope refusal says watch runs in account scope", err_sc, "account's own scope")
+    job_env = dict(pl["EnvironmentVariables"], DISCORD_RIG_API=srv.base, DISCORD_RIG_TIMEOUT="5")
+    r_job = subprocess.run([sys.executable] + pl["ProgramArguments"][1:] + ["--dry-run"],
+                           cwd=pl["WorkingDirectory"], env=job_env, capture_output=True, text=True, timeout=30)
+    all_outputs.append(r_job.stdout + "\n" + r_job.stderr)
+    check("plist WorkingDirectory ('/') succeeds on watch", r_job.returncode, 0)
+
+    # Damaged plist fails check line 8; unschedule cleans plist & flips line 8 back to owed
+    raw_pl = pl_p.read_bytes()
+    pl_p.write_text("<broken", encoding="utf-8")
+    has("damaged plist fails check line 8", run_cli(["check"], env)[1].splitlines()[7], "FAIL")
+    pl_p.write_bytes(raw_pl)
+    check("install --unschedule exits 0 and removes plist", (run_cli(["install", "--unschedule"], env)[0], pl_p.exists()), (0, False))
+    has("check line 8 back to owed after unschedule", run_cli(["check"], env)[1].splitlines()[7], "owed")
+    check("repeat install --unschedule is idempotent", run_cli(["install", "--unschedule"], env)[0], 0)
+
+
+def _test_systemd_launchctl(T: Path, srv: stub.StubServer) -> None:
+    c, env, _ = ideas_case(T, "s5_sysd", srv, [msg(1, "s5-sysd-idea", minute=1)])
+    _write_install_stubs(c)
+    sd, un = c / "sd", c / "units"
+    sd.mkdir(parents=True, exist_ok=True)
+    sctl = c / "bin/systemctl"
+    sctl.write_text("""#!/usr/bin/env python3
+import pathlib, sys
+sd, un = pathlib.Path(%r), pathlib.Path(%r)
+a = [x for x in sys.argv[1:] if x != "--user"]
+verb = a[0] if a else ""
+units = [x for x in a[1:] if not x.startswith("-") and x not in ("Id", "LoadState", "ActiveState", "MainPID")]
+if verb == "show":
+    print("\\n\\n".join(f"Id={u}\\nLoadState={'loaded' if (un/u).exists() else 'not-found'}\\n"
+                        f"ActiveState={'active' if (sd/(u+'.on')).exists() else 'inactive'}\\nMainPID=0" for u in units))
+elif verb in ("start", "restart"):
+    [(sd / (u + ".on")).write_text("") for u in units]
+elif verb == "stop":
+    [(sd / (u + ".on")).unlink(missing_ok=True) for u in units]
+""" % (str(sd), str(un)), encoding="utf-8")
+    sctl.chmod(0o755)
+    srun = c / "bin/systemd-run"
+    srun.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    srun.chmod(0o755)
+    env.update({
+        "DISCORD_RIG_MAIN_TOOL": str(TOOL),
+        "DISCORD_RIG_OS": "Linux",
+        "DISCORD_RIG_LAUNCH_DIR": str(c / "launch"),
+        "DISCORD_RIG_JOB_PATH": "%s:%s" % (c / "bin", env.get("PATH", "/usr/bin:/bin")),
+        "DISCORD_RIG_RETRY_SEC": "0",
+        "SYSTEMD_LAUNCHCTL_UNITS": str(un),
+        "SYSTEMD_LAUNCHCTL_SYSTEMCTL": str(sctl),
+        "SYSTEMD_LAUNCHCTL_RUN": str(srun),
+    })
+    check("systemd-launchctl install --schedule exits 0", run_cli(["install", "--schedule"], env)[0], 0)
+    svc = (un / "dev.regatta.discord-rig.ideas.service").read_text(encoding="utf-8")
+    tmr = (un / "dev.regatta.discord-rig.ideas.timer").read_text(encoding="utf-8")
+    check("systemd unit sets WorkingDirectory=/ and timer=900",
+          ("WorkingDirectory=/" in svc, 'DISCORD_RIG_SCHEDULED=1' in svc, "OnUnitActiveSec=900" in tmr), (True, True, True))
+    check("systemd-launchctl install --check exits 0", run_cli(["install", "--check"], env)[0], 0)
+    # Without SYSTEMCTL stub in moved HOME, jobguard refuses before any real launcher runs
+    no_stub = dict(env)
+    no_stub.pop("SYSTEMD_LAUNCHCTL_SYSTEMCTL")
+    check("jobguard refuses unstubbed systemd-launchctl under moved HOME", run_cli(["install", "--unschedule"], no_stub)[0], 2)
+    check("systemd-launchctl install --unschedule exits 0", run_cli(["install", "--unschedule"], env)[0], 0)
+
+
+def _test_failure_logbook_and_report(T: Path, srv: stub.StubServer) -> None:
+    c, env, inbox = ideas_case(T, "s5_fail", srv, [msg(1, "s5-logbook-idea", minute=1)])
+    _write_install_stubs(c)
+    senv = dict(env, DISCORD_RIG_SCHEDULED="1", PATH="%s:%s" % (c / "bin", env.get("PATH", "/usr/bin:/bin")))
+    check("clean scheduled ideas files 0 issues", (run_cli(["ideas"], senv)[0], (c / "gh.issues").exists()), (0, False))
+    os.chmod(inbox, 0o500)
+    try:
+        rc1, _, _ = run_cli(["ideas"], senv)
+        rc2, _, _ = run_cli(["ideas"], senv)
+    finally:
+        os.chmod(inbox, 0o700)
+    rows = [json.loads(ln) for ln in (c / "gh.issues").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check("failed scheduled run opens 1 deduped bug issue", (rc1, rc2, len(rows)), (2, 2, 1))
+    check("issue holds bug label, title, and exit code",
+          (rows[0]["title"], rows[0]["label"], "exit 2" in rows[0]["body"]), ("Discord ideas intake failed", "bug", True))
+    (c / "gh.issues").unlink()
+    (c / "gh.mode").write_text("create_fail")
+    os.chmod(inbox, 0o500)
+    try:
+        rc3, _, err3 = run_cli(["ideas"], senv)
+    finally:
+        os.chmod(inbox, 0o700)
+    check("gh create failure warns without hiding exit 2", (rc3, "logbook issue create failed" in err3), (2, True))
+    (c / "gh.mode").write_text("list_nonlist")
+    os.chmod(inbox, 0o500)
+    try:
+        rc4, _, err4 = run_cli(["ideas"], senv)
+    finally:
+        os.chmod(inbox, 0o700)
+    check("non-list gh issue list skips cleanly without crash",
+          (rc4, "unexpected gh JSON" in err4, (c / "gh.issues").exists()), (2, True, False))
+    (c / "gh.mode").unlink()
+    # Pre-lock failure when last-run.json omits counts must still file cleanly without crashing
+    sd_f = c / "state/discord-rig"
+    lr_f = sd_f / "last-run.json"
+    lr_f.write_text('{"at": "2026-12-05T01:00:00Z", "exit": 2}\n', encoding="utf-8")
+    os.chmod(lr_f, 0o600)
+    bot_f = c / "config/discord-rig/bot.json"
+    raw_bot = bot_f.read_bytes()
+    bot_f.unlink()
+    try:
+        rc5, _, _ = run_cli(["ideas"], senv)
+    finally:
+        bot_f.write_bytes(raw_bot)
+        os.chmod(bot_f, 0o600)
+    rows5 = [json.loads(ln) for ln in (c / "gh.issues").read_text(encoding="utf-8").splitlines() if ln.strip()] if (c / "gh.issues").exists() else []
+    check("missing counts in last-run.json still reports failure cleanly",
+          (rc5, len(rows5), "counts: none" in (rows5[0]["body"] if rows5 else "")), (2, 1, True))
+
+    # ideas --report: empty state, then 7d p50/p90 + retained >7d row + last-run counts
+    c_r, env_r, _ = ideas_case(T, "s5_rep", srv, [])
+    has("empty ideas --report prints zero 7d", run_cli(["ideas", "--report"], env_r)[1], "7d (0 filed)")
+    import datetime as _dt
+    base = _dt.datetime.fromtimestamp(time.time(), _dt.timezone.utc).replace(microsecond=0)
+    filed_map: dict[str, str] = {}
+    for idx, lag_m in enumerate([2, 4, 6, 8, 10, 12, 14, 16, 18, 20]):
+        sent_t = base - _dt.timedelta(days=1, minutes=lag_m)
+        filed_t = sent_t + _dt.timedelta(minutes=lag_m)
+        filed_map[snowflake(sent_t.strftime("%Y-%m-%dT%H:%M:%SZ"), idx + 1)] = filed_t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_sent = base - _dt.timedelta(days=10, minutes=30)
+    filed_map[snowflake(old_sent.strftime("%Y-%m-%dT%H:%M:%SZ"), 99)] = (old_sent + _dt.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sd = c_r / "state/discord-rig"
+    sd.mkdir(parents=True, exist_ok=True)
+    for fn, obj in (
+        ("ideas.json", {"cursor": None, "dm": None, "filed": filed_map}),
+        ("last-run.json", {"at": (base - _dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           "exit": 0, "counts": {"idea": 10, "bot": 1}}),
+    ):
+        fp = sd / fn
+        fp.write_text(json.dumps(obj) + "\n", encoding="utf-8")
+        os.chmod(fp, 0o600)
+    rc_rep, out_rep, _ = run_cli(["ideas", "--report"], env_r)
+    check("ideas --report calculates 7d p50/p90, retained, and last-run counts",
+          (rc_rep, "7d (10 filed): p50 10.0 min, p90 18.0 min, max 20.0 min" in out_rep,
+           "retained (11 filed)" in out_rep, "exit 0 (bot=1, idea=10)" in out_rep), (0, True, True, True))
+    (sd / "last-run.json").write_text(json.dumps({"at": (base - _dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                  "exit": 0, "counts": "bad"}) + "\n", encoding="utf-8")
+    os.chmod(sd / "last-run.json", 0o600)
+    rc_badc, out_badc, _ = run_cli(["ideas", "--report"], env_r)
+    check("ideas --report tolerates missing or non-dict counts", (rc_badc, "exit 0 (none)" in out_badc), (0, True))
+
+
 def test_g4_no_leaks(T: Path) -> None:
     forbidden = [
         stub.BOT_CRED, stub.USR_CRED, BAD_CRED,
@@ -1286,15 +1561,18 @@ def test_g4_no_leaks(T: Path) -> None:
         CANARY, "watchbox", "otherbox", "qz-sealed", "qz-sealed-two",
         *IDEA_TEXTS, *LEFT_TEXTS, "before-pairing-words", "page-idea-", "full-idea-", "rate-idea-", "cut-idea-",
         "own-note-words", "clash-", "receipt-less-words", "kettle-idea-edited", "pre-pair-words", "post-pair-words",
-        "last-fail-words",
+        "last-fail-words", "s5-idea-note", "s5-sysd-idea", "s5-logbook-idea",
     ]
     joined = "\n".join(all_outputs)
     for word in forbidden:
         check("G4 output holds no %s" % word, word in joined, False)
-    # State files across every case dir must hold none of the forbidden values either
+    # State files, plists, unit files, and logbook stub issues across every case dir must hold no forbidden values
     state_blob = ""
     for p in T.rglob("*"):
-        if p.is_file() and not p.is_symlink() and p.name in ("sends.jsonl", "auth-failed.json", "ideas.json", "last-run.json"):
+        if p.is_file() and not p.is_symlink() and (
+            p.name in ("sends.jsonl", "auth-failed.json", "ideas.json", "last-run.json", "gh.issues")
+            or p.suffix in (".plist", ".service", ".timer")
+        ):
             state_blob += "\n" + p.read_text(encoding="utf-8", errors="replace")
     for word in forbidden:
         check("G4 state holds no %s" % word, word in state_blob, False)
@@ -1318,6 +1596,9 @@ def main() -> int:
         test_ideas_kinds(T, srv)
         test_ideas_pages(T, srv)
         test_ideas_cuts(T, srv)
+        _test_install_and_scope(T, srv)
+        _test_systemd_launchctl(T, srv)
+        _test_failure_logbook_and_report(T, srv)
         test_g4_no_leaks(T)
     print("\ndiscord-rig: %d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1
