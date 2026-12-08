@@ -3955,14 +3955,20 @@ def cancel_void(slug, tip, words):
     if not run:
         return False
     st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, run["id"]))
-    if st != 200 or not isinstance(job, dict) or job.get("status") != "completed" or job.get("conclusion") != "cancelled":
+    return st == 200 and job_void_cancel(slug, job)
+
+
+def job_void_cancel(slug, job):
+    """check_ci's void_cancel on one Actions job: True for a cancel no test made, False for a red (a timeout, a failed
+    step, a job not cancelled, annotations that do not read)."""
+    if not isinstance(job, dict) or job.get("status") != "completed" or job.get("conclusion") != "cancelled":
         return False
     steps = [x for x in job.get("steps") or () if isinstance(x, dict)]
     if not any(x.get("conclusion") in ("success", "failure") for x in steps):
         return True   # cancelled before any step ended: no test ran
     if any(x.get("conclusion") == "failure" for x in steps):
         return False
-    st, notes = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, run["id"]))
+    st, notes = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, job.get("id")))
     if st != 200 or not isinstance(notes, list):
         return False
     return not any(isinstance(a, dict) and TIMED_OUT_RE.search(str(a.get("message") or "")) for a in notes)
@@ -3988,9 +3994,10 @@ RUN_LINK_RE = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")   # check_ci's R
 
 def status_never_ran(slug, tip, words):
     """A required context posted as a commit status (check-linux's gather: `ci/circleci: check-linux`) that names no
-    check run: why its Actions run's failed jobs never started, as check_ci's never_started follows the status's run
-    link (a job link that job, a run link every failed job of the finished run, each one never started), or "" when
-    one ran, the run goes on, or nothing reads (the landing review)."""
+    check run: why its red is no verdict, as check_ci reads the status's run link (a job link that job, a run link every
+    failed job of the run): a run still going (check_ci's pend_going), every failed job never started (never_started),
+    or every one a cancel no test made (cancelled_whole); "" when one ran and failed, or nothing reads (the landing
+    reviews)."""
     m = re.search(r"`([^`]+)` ended", words or "")
     if not m:
         return ""
@@ -4005,8 +4012,10 @@ def status_never_ran(slug, tip, words):
         jobs = [job] if st == 200 and isinstance(job, dict) else None
     else:
         st, run = common.api("GET", "/repos/%s/actions/runs/%s" % (slug, link.group(1)))
-        if st != 200 or not isinstance(run, dict) or run.get("status") != "completed":
+        if st != 200 or not isinstance(run, dict):
             return ""
+        if run.get("status") != "completed":
+            return "its run goes on"   # a rerun: check_ci reads the row pending, so no wake yet
         st, body = common.api("GET", "/repos/%s/actions/runs/%s/jobs?per_page=100" % (slug, link.group(1)))
         jobs = [j for j in ((body.get("jobs") if st == 200 and isinstance(body, dict) else None) or [])
                 if isinstance(j, dict) and j.get("status") == "completed"
@@ -4015,6 +4024,9 @@ def status_never_ran(slug, tip, words):
         return ""
     whys = []
     for job in jobs:
+        if job_void_cancel(slug, job):
+            whys.append("cancelled whole")
+            continue
         notes = ()
         if job.get("id"):
             st, got = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, job["id"]))

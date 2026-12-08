@@ -2580,7 +2580,19 @@ with patch.object(q.common, "api", side_effect=status_api([NEVER, RAN])), \
        "  one failed job that ran keeps the status context's red")
 with patch.object(q.common, "api", side_effect=status_api([NEVER], run_status="in_progress")), \
         patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner"):
-    ok(q.red_never_ran("example/shop", "b" * 40, words) == "", "  a run still going is no never-ran verdict")
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "its run goes on",
+       "  the narrow round: a status context's run still going (a rerun) is no verdict, as check_ci's pend_going reads it")
+CANC = dict(NEVER, id=79, conclusion="cancelled", steps=[{"name": "t", "conclusion": "success"}])
+with patch.object(q.common, "api", side_effect=status_api([CANC, dict(CANC, id=80)])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "cancelled whole",
+       "  the narrow round: a status context's run cancelled whole, no test failed, is no verdict (cancelled_whole)")
+TIMED = {"message": "The job running on runner x has exceeded the maximum execution time of 40 minutes."}
+def timed_api(m, path, *a, **kw):
+    return (200, [TIMED]) if "/annotations" in path else status_api([CANC])(m, path)
+with patch.object(q.common, "api", side_effect=timed_api), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "", "  a status context's run cut at its timeout keeps its red")
 ok(tuple(qh.SWEEP_WAKES) == tuple(q.hold_mod().SWEEP_WAKES), "  queue_holds' copy of SWEEP_WAKES is holdcode's")
 BAD = json.dumps({"required_status_checks": {"checks": [{"context": "check"}, {"context": ""}]}})
 with patch.object(q, "git_in", lambda repo, *argv: (0, BAD)), \
