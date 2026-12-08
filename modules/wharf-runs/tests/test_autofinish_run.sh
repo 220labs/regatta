@@ -3196,6 +3196,18 @@ g(R, "worktree", "add", "-q", "-b", BR, W, "main")
 os.environ.update(YARD_ORIGIN=O, YARD_BRANCH=BR)
 m = SourceFileLoader("afr_yard", os.path.join(B, "autofinish-run")).load_module()
 REAL_LOAD = m.load_bin
+# the PR's mergeable_state after a restack (finding 3 of #1108): MERGE holds the answers of successive reads, the last one
+# kept ("unread": the read gives nothing, "stale": a clean answer for another head); no network, no wait between reads
+MERGE, READS = ["clean"], [0]
+def fake_detail(t):
+    READS[0] += 1
+    s = MERGE.pop(0) if len(MERGE) > 1 else MERGE[0]
+    if s == "unread":
+        return None
+    head = subprocess.run(["git", "ls-remote", O, "refs/heads/" + BR], capture_output=True, text=True).stdout.split()[0]
+    return {"mergeable_state": "clean" if s == "stale" else s, "head": {"sha": "0" * 40 if s == "stale" else head}}
+m.pr_detail, m.YARD_MERGE_WAIT_S = fake_detail, 0
+m.common.merged_pr = lambda s, b, sha, tok=None: None   # no network: no merged PR unless a case says so
 STATE = os.path.join(g(W, "rev-parse", "--absolute-git-dir"), "claude", "autofinish.json")
 n = [0]
 def tip(publish=True, code=None):
@@ -3407,6 +3419,54 @@ g(R, "commit", "-qam", "main publishes more")
 tip()
 rc, calls, after, before, t = run()
 say("allowlist", (rc, calls, after == before))
+# finding 1 of #1108: any file of the gate's folders moving on main since the fork is main publishing, the legacy folder too
+g(W, "merge", "-q", "--no-edit", "main")
+tip()
+rc, calls, after, before, t = run()
+say("synced", (rc, short(calls), after["outcome"]))
+for label, rel in (("exemptions", ".helloworld/exemptions.txt"), ("words", ".helloworld/words"),
+                   ("legacy", ".opensource/allowlist.txt")):
+    os.makedirs(os.path.dirname(os.path.join(R, rel)), exist_ok=True)
+    open(os.path.join(R, rel), "w").write("main publishes %s\n" % label)
+    g(R, "add", "-A"); g(R, "commit", "-qm", "main: %s" % rel)
+    tip()
+    rc, calls, after, before, t = run()
+    say(label, (rc, calls, after == before))
+    g(W, "merge", "-q", "--no-edit", "main")
+    tip()
+# finding 2: a pr that never started is no pr killed at its clock: the PR was never readied, so /finish, nothing held
+real_popen, real_tf = m.subprocess.Popen, m.tempfile.TemporaryFile
+def no_start(*a, **k):
+    argv = a[0] if a else k.get("args")
+    if isinstance(argv, list) and argv[1:3] == [os.environ["AUTOFINISH_PR"], "ready"]:
+        raise OSError(7, "Argument list too long")
+    return real_popen(*a, **k)
+def no_file(*a, **k):
+    raise OSError(24, "Too many open files")
+for label, patch in (("nostart-popen", lambda: setattr(m.subprocess, "Popen", no_start)),
+                     ("nostart-file", lambda: setattr(m.tempfile, "TemporaryFile", no_file))):
+    patch()
+    try:
+        rc, calls, after, before, t = run()
+    finally:
+        m.subprocess.Popen, m.tempfile.TemporaryFile = real_popen, real_tf
+    say(label, (rc, short(calls), after == before, t.reserve == m.STAY_RESERVE))
+# finding 3: pr restack's "nothing to do" right after pr ready may be GitHub's mergeable_state still unknown
+for label, answers in (("merge-dirty", ["dirty"]), ("merge-unknown", ["unknown"]), ("merge-unread", ["unread"]),
+                       ("merge-stale", ["stale"]), ("merge-settles", ["unknown", "unknown", "clean"]),
+                       ("merge-merged", ["unknown", "unread"])):
+    tip()
+    MERGE[:], READS[0] = answers, 0
+    # automerge merged the PR between the reads: no open PR reads, and GitHub holds the merged one for this very head
+    real_slug, real_merged = m.slug, m.common.merged_pr
+    if label == "merge-merged":
+        m.slug, m.common.merged_pr = (lambda t: "test/yard"), (lambda s, b, sha, tok=None: {"number": 7} if sha else None)
+    try:
+        rc, calls, after, before, t = run()
+    finally:
+        m.slug, m.common.merged_pr = real_slug, real_merged
+    say(label, (rc, short(calls), after == before, t.reserve == m.STAY_RESERVE, READS[0]))
+MERGE[:] = ["clean"]
 PYYARD
 python3 "$T/yard.py" "$B" "$T" "$(cfg_own wharf-runs/landing-road)" > "$T/yard.out" 2>&1
 for c in unset finish switch ask ruleL owed fixround unprepared preparing forge-git forge-none feedback; do
@@ -3453,6 +3513,22 @@ has "$T/yard.out" "ready-hang: (0, ['covers --base origin/main --json --road yar
 has "$T/yard.out" "end-crash: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'])" \
   "  a crash writing the end after pr ready readied the PR: exit 0, never a code read as not started"
 has "$T/yard.out" "the yard crashed after readying #7" "    said with the yard's mark"
+for c in exemptions words legacy; do
+  has "$T/yard.out" "$c: (None, [], True)" "  main's $c file moved since the fork (finding 1 of #1108): declined, asking nothing, the gate runs on /finish's rebased tip"
+done
+has "$T/yard.out" "synced: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched')" \
+  "  the fork taken up to main: still the yard's (the moved cases are the folder's own)"
+for c in nostart-popen nostart-file; do
+  has "$T/yard.out" "$c: (None, ['covers --base origin/main --json --road yard'], True, True)" \
+    "  a pr that never started ($c): the PR never readied, so /finish and the record put back, never a held or unheld stop (finding 2 of #1108)"
+done
+for c in "merge-dirty:1" "merge-unknown:4" "merge-unread:4" "merge-stale:4"; do
+  has "$T/yard.out" "${c%%:*}: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, ${c##*:})" "  a restack's \"nothing to do\" on a PR GitHub reads ${c%%:*}: held, /finish on the same tip (finding 3 of #1108)"
+done
+has "$T/yard.out" "merge-merged: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], False, False, 2)" \
+  "  a PR automerge merged between the reads: the landing is done, launched, never a pr hold on a merged PR (round 2's finding)"
+has "$T/yard.out" "merge-settles: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], False, False, 3)" \
+  "  a mergeable_state that settles clean within the reads: launched"
 has "$T/yard.out" "main-seed: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched')" \
   "  a seed brief main carries (inherited, not the branch's): still the yard's"
 grep -q Traceback "$T/yard.out" && { echo "  FAIL the yard's cases crashed"; sed 's/^/         | /' "$T/yard.out" | tail -20; fails=$((fails+1)); }

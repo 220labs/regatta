@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The yard landing road (`autofinish-run --by yard`) closes three findings of overhead-s8's review (logbook #1108): it
+  declines when main changed any file of `.helloworld/` or the legacy `.opensource/` since the tip's fork (exemptions
+  and words, not the allowlist alone); a `pr ready` that never started (Popen or its output file failing) goes on as the
+  handed start, nothing held, instead of a held or unheld stop; and a `pr restack` that exits 0 is
+  followed by a read of the PR's `mergeable_state`, held and handed on to /finish while it reads `unknown` (up to four
+  reads) or `dirty`, never recorded `launched`; a PR automerge merged meanwhile reads as launched, never as a
+  hold that finds no PR.
 - A Claude build whose review loop ends at its cap now starts the fix round `build-review park` dispatched with
   `--next`: dispatch hands park's receipt (`build-review show`'s `parked`) to `dispatch-queue ended --cap-park`, and
   the settle ends the step `ended` (`cap fix-round`: no failure counted, nothing built) and frees the recorded next,

@@ -143,8 +143,9 @@ gates each hold it); no `--hold` or keel's no; not rule L (/finish reads a deplo
 automerge.yml; a preparation vouches for the tip with nothing but prose changed since its curated tip, no docs/handoff/
 path is on the tip and no seed's `.review` in its history, and helloworld's check-message passes over the range
 (build-review prepare's work and /finish's steps 5 and 9, which /finish would otherwise do); handover.facts reads no open, landing-only, asked or relayed D-item and no open step
-on the branch (/finish's step 4, read here whoever typed --by yard); main's publish allowlist has not moved since the
-tip's fork point (the gate runs on the Macs only, and /finish would run it on the rebased tip); and `build-review covers
+on the branch (/finish's step 4, read here whoever typed --by yard); main's publish gate inputs (`.helloworld/` or the
+legacy `.opensource/`: allowlist, exemptions, words) have not moved since the tip's fork point (the gate runs on the Macs
+only, and /finish would run it on the rebased tip); and `build-review covers
 --road yard` vouches for the very tip: the loop's
 last whole review ended clean on this exact code hash (no narrow end, no tests-only move), and a vendor build only
 under 100 changed lines off the judges' paths (build-review's header). Then, with a run record whose `by` is `yard`
@@ -152,7 +153,10 @@ under 100 changed lines off the judges' paths (build-review's header). Then, wit
 restack <N>` rebases a PR that reads DIRTY on the list files onto main; automerge lands it once check passes. Every hold
 it asks (`pr hold`) is checked and asked once more; one that will not take is a stop, gate `unheld`, naming the ready PR,
 never a fallback automerge could overtake. A restack that moved the code hash past what covers judged holds the PR, moves the worktree to the new head (the old one
-kept on `<branch>-stale-<head7>`) and goes on to /finish; a restack refused or not now holds the PR and goes on too.
+kept on `<branch>-stale-<head7>`) and goes on to /finish; a restack refused or not now holds the PR and goes on too, and
+so does a restack that exits 0 on a PR GitHub still reads `unknown` or `dirty` (read up to YARD_MERGE_READS times in all
+while unknown: restack cannot vouch for a PR whose mergeability is not computed, and automerge never lands a dirty one).
+A `pr ready` that never started (YARD_NOSTART, no PR readied) goes on to /finish with nothing held.
 Anything else that keeps the yard from it — the road `finish`, unset or unreadable, a hold, coverage refused, `pr
 ready` refused — is today's handed start, untouched: the run record from before the yard is put back, so no
 same-tip refusal meets it, and the start's send budget is whole again (each yard step runs on its own YARD_STEP_S clock,
@@ -7748,6 +7752,10 @@ YARD_STEP_S = 100   # the yard's own clock for each of its steps (a pr call, the
 YARD_PR_S = {"ready": 300, "restack": 1500}   # a pr verb's own clock, above its steps' worst case (fix round 2):
                                               # ready's fetch, reads, mark and lander lift; restack's fetch, rebase,
                                               # each --continue, lint and push. Other verbs (hold) take YARD_STEP_S
+YARD_NOSTART = 125   # yard_tool's code for a pr that never started (Popen or its output file failed): not 124, a pr killed at its
+                    # clock, whose PR may be ready already; here nothing ran, so the record goes back and /finish follows
+YARD_MERGE_READS, YARD_MERGE_WAIT_S = 4, 6   # a readied PR's mergeable_state is read up to this often, this long apart, while
+                                             # GitHub still says unknown (it computes it on a read, and takes seconds)
 YARD_MARK = "the yard, no session"   # in every yard outcome line: dispatch's hand-over reads it (no session claims the slot)
 
 
@@ -7802,19 +7810,22 @@ def yard_coverage(t, base):
     return d if isinstance(d, dict) else None
 
 
+YARD_GATE_DIRS = (".helloworld", ".opensource")   # helloworld's CONFS: the gate's allowlist, exemptions and word files, in
+                                                   # either folder a repo keeps them in (the legacy one included)
+
+
 def yard_allowlist_moved(t, base, tip):
-    """True when base's publish allowlist differs from the one at tip's fork point (or does not read): main published a
-    file since the build's last check, so the branch's own lines there were never gated (AGENTS.md's rebase-over-a-publish
-    trap). The gate runs on the Macs, never in CI: /finish runs it on the rebased tip, the yard does not."""
+    """True when base's publish gate inputs differ from the ones at tip's fork point (or do not read): main published a
+    file, or changed what the gate exempts or scans for, since the build's last check, so the branch's own lines were
+    never gated against it (AGENTS.md's rebase-over-a-publish trap). Every file of YARD_GATE_DIRS counts, never the
+    allowlist alone (#1108's finding 1). The gate runs on the Macs, never in CI: /finish runs it on the rebased tip,
+    the yard does not."""
     fork = git(t.path, "merge-base", base, tip)
     if not fork:
         return True
-    path = ".helloworld/allowlist.txt"
-    def blob(rev):
-        r = subprocess.run(["git", "-C", t.path, "rev-parse", "--verify", "--quiet", "%s:%s" % (rev, path)],
-                           capture_output=True, text=True)
-        return r.stdout.strip() if r.returncode == 0 else None
-    return blob(fork) != blob(base)
+    # exit 0 the same, 1 different; any other (a bad rev, git failing) does not read, so moved
+    return subprocess.run(["git", "-C", t.path, "diff", "--quiet", fork, base, "--", *YARD_GATE_DIRS],
+                          capture_output=True).returncode != 0
 
 
 def yard_refusal(t, args, hold):
@@ -7914,7 +7925,7 @@ def yard_refusal(t, args, hold):
     if fb:
         return "pending board feedback on the branch (%d): /finish's step 4 applies it" % len(fb), None
     if yard_allowlist_moved(t, base, t.tip):
-        return "origin/%s's publish allowlist moved since this build's base: /finish runs the gate on the rebased tip" % m, None
+        return "origin/%s's publish gate inputs (.helloworld/ or .opensource/) moved since this build's base: /finish runs the gate on the rebased tip" % m, None
     yard_clock(t)
     cov = yard_coverage(t, "origin/" + m)
     if cov is None:
@@ -7939,7 +7950,7 @@ def yard_refusal(t, args, hold):
 
 def yard_tool(t, sid, *argv):
     """(rc, output) of wharf's pr in the worktree, as the yard's run (its record names sid, so pr's re-judge reads
-    `by` yard); rc 127 when pr is absent. Each call on the yard's own clock."""
+    `by` yard); rc 127 when pr is absent, YARD_NOSTART when it never started. Each call on the yard's own clock."""
     exe = pr_bin()
     if not exe:
         return 127, "wharf's pr is not installed"
@@ -7949,13 +7960,15 @@ def yard_tool(t, sid, *argv):
     # verb has a clock above its worst case; pr runs in its own group, killed whole at the clock (a killed child's
     # git push never goes on orphaned), and the start lock is touched while it runs (fix round 2)
     limit = YARD_PR_S.get(argv[0], YARD_STEP_S)
-    out_f = tempfile.TemporaryFile(mode="w+")
+    out_f = None
     try:
+        out_f = tempfile.TemporaryFile(mode="w+")
         p = subprocess.Popen([sys.executable, exe, *argv], cwd=t.path, env=env, stdout=out_f, stderr=subprocess.STDOUT,
                              text=True, start_new_session=True)
-    except OSError as e:
-        out_f.close()
-        return 124, "pr %s did not start (%s)" % (argv[0], type(e).__name__)
+    except OSError as e:   # the output file or the start itself failed: pr never ran, which is no 124 (#1108's finding 2)
+        if out_f:
+            out_f.close()
+        return YARD_NOSTART, "pr %s did not start (%s)" % (argv[0], type(e).__name__)
     end = time.time() + limit
     while True:
         try:
@@ -7975,6 +7988,41 @@ def yard_tool(t, sid, *argv):
     text = out_f.read().strip()
     out_f.close()
     return rc, text
+
+
+def yard_merge_state(t, head):
+    """GitHub's mergeable_state of the branch's PR as of `head`, lower case: "unknown" while it is not computed yet, does
+    not read (no PR, an API failure) or describes another head. Read again, YARD_MERGE_READS times at most, only while it
+    says unknown: GitHub works it out on a read, so a PR readied seconds ago has none for a while (#1108's finding 3).
+    "merged" where no open PR reads and GitHub holds a merged one for exactly `head`: automerge was quicker than the
+    reads, which is the landing done, never a PR to hold."""
+    state = "unknown"
+    for i in range(YARD_MERGE_READS):
+        yard_clock(t)
+        try:
+            d = pr_detail(t)
+        except Exception:  # cq: broad-except a read that fails is unknown
+            d = None
+        if isinstance(d, dict):
+            state = str(d.get("mergeable_state") or "unknown").lower()
+            if d.get("mergeable") is False:
+                state = "dirty"
+            sha = (d.get("head") or {}).get("sha") if isinstance(d.get("head"), dict) else None
+            if sha and head and sha != head:
+                state = "unknown"
+        else:
+            state = "unknown"
+            s_ = slug(t)
+            try:
+                if s_ and head and common.merged_pr(s_, t.branch, head):
+                    return "merged"
+            except Exception:  # cq: broad-except a read that fails is unknown
+                pass
+        if state != "unknown":
+            break
+        if i + 1 < YARD_MERGE_READS:
+            time.sleep(YARD_MERGE_WAIT_S)
+    return state
 
 
 def yard_code_hash(t, base, tip):
@@ -8080,6 +8128,8 @@ def yard_try(t, args, hold):
 
     try:
         rc, out = yard_tool(t, sid, "ready")
+        if rc == YARD_NOSTART:   # pr never ran, so no PR was readied: today's handed start, never a held or unheld stop
+            return back(out)
         if rc == 124:   # killed at its clock: the PR may be ready already, so held, never a fallback (fix round 2)
             return held_or_stop("pr ready did not end: %s; the PR may be ready: run /finish there" % (
                 out.splitlines()[-1][:300] if out else "no output"), stop=True)
@@ -8117,7 +8167,7 @@ def yard_try(t, args, hold):
                                     "/finish there" % head[:7], stop=True)
             if now != cov.get("code_hash") or yard_allowlist_moved(t, "origin/" + m, t.tip):
                 return held_or_stop("the restack onto origin/%s moved the code past what covers judged at %s, or main's "
-                                    "publish allowlist with it" % (m, t.tip[:7]), move_to=head)
+                                    "publish gate inputs with it" % (m, t.tip[:7]), move_to=head)
             st["end_tip"] = head
             st["pushed"] = head
         st["base"], st["base_tip"] = m, heads.get(m)
@@ -8135,6 +8185,13 @@ def yard_try(t, args, hold):
             pass
         if held:
             return yard_stop(t, st, "held", "held (the PR keeps `%s`): readied by the yard, it lands by the tap" % held[0])
+        # pr restack says "nothing to do" for a PR whose mergeable_state is still unknown, so it cannot vouch for one: a PR
+        # GitHub reads dirty runs no CI and automerge never lands it (the lander's refinish, with a session, recovers
+        # it, and a hold keeps the sweep's restack off it), so it is held and /finish's, the tree following the restacked head where there was one
+        merge_state = yard_merge_state(t, head)
+        if merge_state in ("unknown", "dirty"):
+            return held_or_stop("the PR reads %s on GitHub after the restack, so automerge may never land it" % merge_state,
+                                move_to=head if head != t.tip else None)
         st.update(ended=now_iso(), outcome="launched", gate=None)
         write_state(t, st)
         yard_record(t, st, "launched by the yard with no session — %s" % cov.get("why"))
