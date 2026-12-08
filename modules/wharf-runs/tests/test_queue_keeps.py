@@ -1208,6 +1208,10 @@ ok("spent" in (hq.why(REPO, br, finish_holds=True) or ""), "  a budget-parked on
 hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "land", "reason": "built", "wake": "landed"})], [], None)
 ok(hq.why(REPO, br, finish_holds=True) is None and not queue_holds.holds_finish(dict(state="relayed")),
    "  a land park stays the landing's own wake; an old-style relayed entry (no job) holds nothing")
+hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "ci", "reason": "pending", "wake": "ci"})], [], None)
+ok((hq.why(REPO, br) or "").startswith("its job waits on its wake `ci`")
+   and (hq.why(REPO, br, put_holds=True) or "").startswith("its job is parked"),
+   "  park-prevention S2: a `ci` park reads as waiting on its sweep's wake (helm queues it, no S1); a plain put is still held")
 
 print("  S3's landing review, round 3: the fixes it confirmed")
 reset()
@@ -2476,8 +2480,8 @@ with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in",
         patch.object(q.common, "required_contexts", side_effect=AssertionError("the API, before the file")), \
         patch.object(q.common, "check_state", fake_state("success")):
     got = q.ci_wake(pe)
-ok(got and got[0] == "green" and gh[-1][2] == ("check", "ci/circleci: check-linux"),
-   "  ci_wake reads main's committed protection before the API (%s, %s)" % (got, gh[-1]))
+ok(got and got[0] == "green" and [tuple(x[2]) for x in gh[-2:]] == [("check",), ("ci/circleci: check-linux",)],
+   "  ci_wake reads main's committed protection before the API, each context in turn (%s, %s)" % (got, gh[-2:]))
 E = {"repo--h2wake": copy.deepcopy(pe)}
 r = run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
 w = E["repo--h2wake"]
@@ -2531,6 +2535,53 @@ run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goe
 r = run(E, {"op": "put", "key": "repo--h2wake", "entry": dict(again, by="sess-person"), "person": True, "at": 1000})
 ok(r[0] is True and not {"woke_n", "vendor_wake", "woke"} & set(E["repo--h2wake"]),
    "  a person's put starts afresh: no wake count or resume word rides on (%s)" % (r,))
+# round 2's landing review: a woken step that built spent its wake, and a finish is another step
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+w = copy.deepcopy(E["repo--h2wake"])
+w["wake_carded"] = 500
+q.settle_built(w, {"outcome": "ended", "fields": {}}, "ended", "laptop", {}, 1200)
+ok(w.get("state") == q.PARKED and not {"vendor_wake", "woke", "woke_n", "wake_carded"} & set(w),
+   "  a woken step's clean end drops its resume word, wake, count and card mark (%s)" % sorted(w))
+cur = dict(copy.deepcopy(E["repo--h2wake"]), kind=None)
+fin = dict(ljob("h2wake", kind=q.FINISH, tip=SHA3), id="h2wake-fin")
+q.ledger_carry(fin, cur, {"op": "put"})
+ok(not {"vendor_wake", "woke", "woke_n"} & set(fin), "  a finish put over a woken build carries none of its wake (%s)" % sorted(fin))
+same = dict(ljob("h2wake"), id="h2wake-same")
+same.pop("kind", None)
+q.ledger_carry(same, dict(cur, kind="build"), {"op": "put"})
+ok(same.get("woke_n") == 1 and same.get("vendor_wake"), "  a build put over a build (one unnamed) keeps the wake count (%s)" % sorted(same))
+# a required status context (check-linux's gather) whose Actions run's failed jobs never started is no verdict
+NEVER = {"id": 77, "status": "completed", "conclusion": "failure", "steps": [], "runner_name": None}
+def status_api(jobs, run_status="completed"):
+    def api(method, path, *a, **kw):
+        if "/check-runs?" in path or path.endswith("/check-runs"):
+            return 200, {"check_runs": []}
+        if "/status" in path:
+            return 200, {"statuses": [{"context": "ci/circleci: check-linux", "state": "failure",
+                                       "target_url": "https://github.com/example/shop/actions/runs/55"}]}
+        if path.endswith("/actions/runs/55"):
+            return 200, {"status": run_status}
+        if "/actions/runs/55/jobs" in path:
+            return 200, {"jobs": jobs}
+        if "/annotations" in path:
+            return 200, []
+        return 404, None
+    return api
+words = "the required check `ci/circleci: check-linux` ended failure on " + "b" * 40
+with patch.object(q.common, "api", side_effect=status_api([NEVER])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner" if not job.get("steps") else ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "no runner",
+       "  a status context whose run's failed jobs never started reads as never ran")
+RAN = dict(NEVER, id=78, steps=[{"name": "t", "conclusion": "failure"}])
+with patch.object(q.common, "api", side_effect=status_api([NEVER, RAN])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner" if not job.get("steps") else ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "",
+       "  one failed job that ran keeps the status context's red")
+with patch.object(q.common, "api", side_effect=status_api([NEVER], run_status="in_progress")), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner"):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "", "  a run still going is no never-ran verdict")
+ok(tuple(qh.SWEEP_WAKES) == tuple(q.hold_mod().SWEEP_WAKES), "  queue_holds' copy of SWEEP_WAKES is holdcode's")
 BAD = json.dumps({"required_status_checks": {"checks": [{"context": "check"}, {"context": ""}]}})
 with patch.object(q, "git_in", lambda repo, *argv: (0, BAD)), \
         patch.object(q.common, "required_contexts", side_effect=AssertionError("a file that answered")):

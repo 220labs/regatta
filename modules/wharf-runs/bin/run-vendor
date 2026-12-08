@@ -2198,7 +2198,7 @@ def run(a):
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
             # CheckPending (vendor-pending-retry): `pending`, which the queue requeues as a timed wait (~30 min, twice)
-            # before parking for a person
+            # before parking on its `ci` wake (park-prevention S2; a person's once holdcode's WAKE_MAX wakes are spent)
             if isinstance(ex, CheckPending):
                 outcome = "pending"
                 state["failure_class"] = "wait"

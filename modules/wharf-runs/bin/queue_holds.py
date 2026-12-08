@@ -40,6 +40,11 @@ TIMEOUT = 90   # list's fetch may wait 45 s for the clone's lock and 30 s for th
 _COMMON = []
 
 
+# holdcode.SWEEP_WAKES (park-prevention S2): the wakes a sweep proves; a copy, as this reader loads in helm without
+# wharf-runs' bin on its path (test_queue_keeps holds the two equal)
+SWEEP_WAKES = ("ci",)
+
+
 def _common():
     """The regatta core, loaded once (None without one): its PROJECTS names a repo relative to it."""
     if not _COMMON:
@@ -191,6 +196,11 @@ class Holds:
                 continue
             if e.get("state") == "parked":
                 park = e.get("park") if isinstance(e.get("park"), dict) else {}
+                if park.get("wake") in SWEEP_WAKES:
+                    # park-prevention S2 (R8): a park its sweep wakes is no person's yet; the queue cards it once the
+                    # wake stays unproved past holdcode's WAKE_BOUND
+                    return "its job waits on its wake `%s` in dispatch's queue (%s: %s)" % (
+                        park["wake"], e.get("qid") or "an entry", park.get("reason") or "its sweep proves it")
                 return "its job is parked in dispatch's queue (%s: %s)" % (e.get("qid") or "an entry", park.get("reason") or "a person's word clears it")
             kind = "its finish" if e.get("kind") == "finish" else "its next step"
             hold = e.get("start_hold") if e.get("state") == "queued" else None

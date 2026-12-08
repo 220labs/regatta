@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
+  queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
+  no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.
 - `stalls.py`: a vendor run record that ends `pending` (`vendor-pending-retry`: CI gave no verdict within `--ci-wait` or
   a `gh` read was refused) reads as queued (`pending: queued again`), as a retry or `limit` stop does, and `run_ends`
   emits no digest row for requeued vendor attempts in `queued_runs` while the queue holds the branch; once its CI waits

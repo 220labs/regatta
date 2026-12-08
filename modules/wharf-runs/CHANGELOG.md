@@ -126,6 +126,10 @@
   loop go on (green: its review; red: its fix round). Unproved after 48 hours, one card asks a person (any host's after
   96, where the park's own host stopped sweeping; the card goes with its mark's own write, never outboxed, so one fleet-wide); a re-put over a woken job keeps its wake count and resume word; a step woken twice parks its next hold for a person. lighthouse's
   hosts page says "waits for its CI" for such a park, and "waits for an answer" only for a park an answer wakes.
+  The second landing review: a woken step that builds drops its wake (its resume word never rides into a landing
+  or a fix round, and a finish put carries no build's wake); the third pending end's own word is its park's (its
+  `ci` wake), never a person's `vendor-ci-pending` line; a required status context whose run's failed jobs never
+  started is no verdict, as check_ci reads it; `queue_holds` says a `ci` park waits on its wake, which helm queues.
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),

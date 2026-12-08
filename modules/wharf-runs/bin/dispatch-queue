@@ -3975,12 +3975,55 @@ def red_never_ran(slug, tip, words):
         return ""
     run = _check_run(slug, tip, words)
     if not run:
-        return ""
+        return status_never_ran(slug, tip, words)
     st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, run["id"]))
     if st != 200 or not isinstance(job, dict):
         return ""
     st, notes = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, run["id"]))
     return common.job_not_started(job, notes if st == 200 and isinstance(notes, list) else ())
+
+
+RUN_LINK_RE = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")   # check_ci's RUN_RE
+
+
+def status_never_ran(slug, tip, words):
+    """A required context posted as a commit status (check-linux's gather: `ci/circleci: check-linux`) that names no
+    check run: why its Actions run's failed jobs never started, as check_ci's never_started follows the status's run
+    link (a job link that job, a run link every failed job of the finished run, each one never started), or "" when
+    one ran, the run goes on, or nothing reads (the landing review)."""
+    m = re.search(r"`([^`]+)` ended", words or "")
+    if not m:
+        return ""
+    st, body = common.api("GET", "/repos/%s/commits/%s/status?per_page=100" % (slug, tip))
+    rows = (body.get("statuses") if st == 200 and isinstance(body, dict) else None) or []
+    row = next((r for r in rows if isinstance(r, dict) and r.get("context") == m.group(1)), None)
+    link = RUN_LINK_RE.search(str((row or {}).get("target_url") or ""))
+    if not link:
+        return ""
+    if link.group(2):
+        st, job = common.api("GET", "/repos/%s/actions/jobs/%s" % (slug, link.group(2)))
+        jobs = [job] if st == 200 and isinstance(job, dict) else None
+    else:
+        st, run = common.api("GET", "/repos/%s/actions/runs/%s" % (slug, link.group(1)))
+        if st != 200 or not isinstance(run, dict) or run.get("status") != "completed":
+            return ""
+        st, body = common.api("GET", "/repos/%s/actions/runs/%s/jobs?per_page=100" % (slug, link.group(1)))
+        jobs = [j for j in ((body.get("jobs") if st == 200 and isinstance(body, dict) else None) or [])
+                if isinstance(j, dict) and j.get("status") == "completed"
+                and j.get("conclusion") not in ("success", "neutral", "skipped")]
+    if not jobs:
+        return ""
+    whys = []
+    for job in jobs:
+        notes = ()
+        if job.get("id"):
+            st, got = common.api("GET", "/repos/%s/check-runs/%s/annotations" % (slug, job["id"]))
+            notes = got if st == 200 and isinstance(got, list) else ()
+        why = common.job_not_started(job, notes)
+        if not why:
+            return ""
+        whys.append(why)
+    return whys[0]
 
 
 def required_of(repo, slug):
@@ -4474,7 +4517,8 @@ def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
                       retirement_owed: bool, rescue_why: object = None) -> dict:
     """A vendor end on CheckPending (CI gave no verdict: a refused gh read or --ci-wait spent): requeued as a timed wait
     (~30 min out, at most twice per step) with its draw, routing, rank, arguments, work and sticky built flag kept and no
-    failure budget spent, once origin holds any snapshot; on the third pending end it parks for a person."""
+    failure budget spent, once origin holds any snapshot; on the third pending end it parks on its `ci` wake
+    (park-prevention S2), a person's once holdcode's WAKE_MAX wakes are spent."""
     n = _whole(e.get("vendor_pending_retries"))
     end_at = int(_num(rec.get("ended"))) or None
     t = now()
@@ -4492,8 +4536,12 @@ def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
         # park-prevention S2 (R5, R8): the park after the waits is the table's `ci`, whose wake a sweep proves on the
         # tip's required checks (green or red queues the step again, a resume), carding a person past WAKE_BOUND
         op = settle_op(k, e, cond, "pending", "unfinished", "ci", why, end_at, pf)
-        return vendor_park(op, e, "ci", cls="unfinished",
-                           reason=hold_mod().park_why("its vendor build ended pending after %d CI waits: %s" % (n, why), "ci"))
+        vendor_park(op, e, "ci", cls="unfinished",
+                    reason=hold_mod().park_why("its vendor build ended pending after %d CI waits: %s" % (n, why), "ci"))
+        # the entry's own word is the park's (its sweep's wake, or a person's once WAKE_MAX wakes are spent), never
+        # main's `vendor-ci-pending` person line, which the outbox road would quote into the run record
+        op.setdefault("fields", {})["vendor_next"] = vendor_said(op, PARKED)
+        return op
     snapshot = recovery.get("vendor_snapshot")
     if (isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed:
         waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
@@ -4687,6 +4735,8 @@ def ledger_carry(new, cur, op, fresh=False):
         # park-prevention S2's landing review: a re-put over a woken job keeps its wake count (WAKE_MAX's bound), and,
         # on the same tip, the wake's resume word, or the run builds again and holds "the builder committed nothing"
         for f in ("woke_n",) + (() if fresh else ("woke", "vendor_wake")):
+            if (new.get("kind") or "build") != (cur.get("kind") or "build"):
+                break   # a finish over a build (or a build over a finish) is another step: no wake of the old one
             if f in cur and f not in new:
                 new[f] = cur[f]
     if not op.get("person") and not fresh:
@@ -5032,7 +5082,10 @@ def settle_built(cur, op, out, host, proof, t):
     built job becomes its landing (the finish's rights) or parks built, and an `ended` one parks built until its
     landing's put takes it (ledger_put) or a person's word, a vendor end's words riding on."""
     nxt = cur.pop("next", None)
-    for f in ("not_before", "vendor_pending_retries", "vendor_pending_at", "vendor_pending_built"):
+    for f in ("not_before", "vendor_pending_retries", "vendor_pending_at", "vendor_pending_built",
+              "vendor_wake", "woke", "woke_n", "wake_carded"):
+        # park-prevention S2's landing review: a woken step that built spent its wake; its resume word, count and card
+        # mark never ride into its landing or a later build of the branch
         cur.pop(f, None)
     if isinstance(nxt, dict):
         ledger_take_next(cur, nxt, host, t)

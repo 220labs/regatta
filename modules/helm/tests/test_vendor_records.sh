@@ -138,6 +138,13 @@ with patch.object(stalls, "queue_reader", return_value=sholds):
     qout = []
     assert judge(view(False), queued=qr, queued_out=qout) == ([], [])
     assert len(qout) == 1 and qout[0]["why"] == "pending: queued again", qout
+    # park-prevention S2 (R8): a third pending end parked on its sweep's `ci` wake is queued, no S1 at its park
+    # (queue_holds words it apart from a person's park); the queue cards it once the wake stays unproved past 48 hours
+    st.update(vendor_next="parked on its wake `ci` (ci): the sweep queues it again once its CI answers")
+    sholds.why_text = "its job waits on its wake `ci` in dispatch's queue (fleet:repo--t: its sweep proves it)"
+    qout = []
+    assert judge(view(False), queued=qr, queued_out=qout) == ([], []) and not qr.last_parked
+    assert len(qout) == 1 and qout[0]["why"] == "pending: queued again", qout
 # A skippered/ship-tracked vendor build requeued on CheckPending (whose build-review.json ended `held` and whose
 # VENDOR_PENDING_WAIT == HANDOVER_GRACE) emits no run_ends row while in queued_runs (`held`), and digests once parked.
 import digestlib
