@@ -2401,6 +2401,13 @@ resolve_mode() {
 # Refusals say what to do instead. `pickup next` is the hand-over only in a repo dispatch refuses
 # (D1, 2026-10-05); here the step ends naming what it waits on (the overlay's working rules).
 deep() { echo "dispatch: this would be run $depth of a chain of unattended runs, each started by the one before (DISPATCH_DEPTH); past $maxdepth a person starts the next — end with the WAITING line: the next step waits for $who to start it (dispatch --next by hand starts a new chain)"; }
+# a cancel given a linked worktree as --repo resolves it to its primary checkout: both launchd labels and fleet
+# queue entries are keyed by the primary checkout, never a worktree's folder name (only when --git-common-dir ends in
+# /.git, so git submodules and bare-repo worktrees stay untouched)
+if [ "$cancel" = 1 ] && [ -f "$repo/.git" ]; then
+  cdir=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  case "$cdir" in */.git) [ -d "$cdir/.." ] && repo="$(cd "$cdir/.." && pwd -P)";; esac
+fi
 # the repo is in the label (two repos may seed one topic); a probe has its own, so it cannot cancel the real job
 # (the prefix: `wharf-runs/label-prefix`, read above; the overlay's jobs carry the one it names)
 base="$lprefix.dispatch.$(basename "$repo").$topic"
@@ -2482,8 +2489,22 @@ if [ "$cancel" = 1 ]; then
   # took a scope repo's of the same name (the landing review). A marker, not --repo: the primary is no path under the far
   # host's projects folder where it is the overlay or a test's
   exact=""; nl=$'\n'; { [ -n "$repo_given" ] || [ -n "${DISPATCH_CANCEL_EXACT:-}" ]; } && exact=1
+  # $repo may be physical (from worktree resolution above) while $projects / $primary are logical: match both when
+  # deriving the relative path under the peer's projects dir for a peer leg
+  projects_real="$(cd "$projects" 2>/dev/null && pwd -P)"
+  primary_real="$(cd "$primary" 2>/dev/null && pwd -P)"
+  peer_rel_repo() {
+    [ "$repo" = "$primary" ] || { [ -n "$primary_real" ] && [ "$repo" = "$primary_real" ]; } && return 0
+    local r
+    if [ -n "$projects_real" ] && [ "${repo#"$projects_real"/}" != "$repo" ]; then
+      r="${repo#"$projects_real"/}"
+    else
+      r="${repo#"$projects"/}"
+    fi
+    printf '%s' " --repo \$HOME/projects/$(printf '%q' "$r")"
+  }
   if [ -n "$on" ]; then
-    rel=""; [ "$repo" != "$primary" ] && rel=" --repo \$HOME/projects/$(printf '%q' "${repo#"$projects"/}")"
+    rel="$(peer_rel_repo)"
     [ -n "$exact" ] && nofleet="DISPATCH_CANCEL_EXACT=1 $nofleet"
     # --on HOST cancels there only, so the fleet (every host's) is judged here first, where the caller's record is;
     # its refusal (2) stands whatever the far leg answers (engine-room-s4's fix round). The far leg's refusal (5, a
@@ -2539,8 +2560,9 @@ if [ "$cancel" = 1 ]; then
   qa=(); [ "$rb" = now ] && qa=(--repo-default)
   qout=$(python3 "$Q" cancel --repo "$repo" --branch "$branch" ${qnf[@]+"${qnf[@]}"} ${qa[@]+"${qa[@]}"} "${qctx[@]}"); qrc=$?
   [ -z "$qout" ] || printf '%s\n' "$qout"
+  peer_fail=0
   if [ -n "$peerleg" ]; then   # a default run may sit on the peer: look there too, unreachable or not
-    rel=""; [ "$repo" != "$primary" ] && rel=" --repo \$HOME/projects/$(printf '%q' "${repo#"$projects"/}")"
+    rel="$(peer_rel_repo)"
     pout=$(${DISPATCH_SSH:-ssh} -o ConnectTimeout=10 -o BatchMode=yes "$dpeer" "DISPATCH_CANCEL_EXACT=1 $nofleet$rbin $(printf '%q' "$branch") --cancel$rel"); prc=$?
     [ -z "$pout" ] || printf '%s\n' "$pout"
     if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
@@ -2549,8 +2571,9 @@ if [ "$cancel" = 1 ]; then
     case $prc in
       0) ;;
       255) echo "dispatch: $default_on did not answer — a job scheduled there stays (dispatch $branch --cancel --on $default_on later)" >&2;;
-      # 5: a marked leg's refusal (below); 2 there is that dispatch's own usage or "no such repo"
+      # 5: a marked leg's refusal (below); 6: a queue cancel failure there; 2: that dispatch's own usage or "no such repo"
       5) echo "dispatch: $default_on refused an entry of this branch there (the line above says which)" >&2; qrc=2;;
+      6) echo "dispatch: $default_on's queue cancel failed — check dispatch --queue" >&2; peer_fail=1;;
       4) echo "dispatch: $default_on's queue did not read, or its cancel waits in its outbox there — not done yet" >&2;;
       *) echo "dispatch: $default_on could not look (no such repo there?) — nothing of this branch can be scheduled there" >&2;;
     esac
@@ -2569,12 +2592,19 @@ if [ "$cancel" = 1 ]; then
     fi
   fi
   # an entry refused (2) is no receipt. A marked peer leg (DISPATCH_CANCEL_BY from its sender) says its refusal as 5,
-  # which its sender reads apart from the 2 any dispatch exits on a usage error or a repo it lacks. A cancel that waits
-  # in the outbox, or a store that did not read, exits 0 as on main, its line said: keel's lookout, the one caller,
-  # reads any other exit as refused and would never record a stop that lands (engine-room-s4's fix round; dispatch-queue's
-  # own branch road answers 4, and issue [engine-room-s4-review] (13) is teaching the lookout a pending stop)
+  # which its sender reads apart from the 2 any dispatch exits on a usage error or a repo it lacks. Exit 5 stays
+  # reserved for that marked-leg refusal alone: an unexpected queue-cancel failure (such as dispatch-queue's crash exit 5)
+  # exits 6 so a peer leg never reads it as a permissions refusal. A cancel that waits in the outbox, or a store that
+  # did not read, exits 0 as on main, its line said: keel's lookout, the one caller, reads any other exit as refused
+  # and would never record a stop that lands (engine-room-s4's fix round; dispatch-queue's own branch road answers 4,
+  # and issue [engine-room-s4-review] (13) is teaching the lookout a pending stop)
   if [ "$qrc" = 2 ] && [ -z "$here_unattended" ] && [ -n "${DISPATCH_CANCEL_BY:-}" ]; then exit 5; fi
   [ "$qrc" = 2 ] && exit 2
+  if [ "$qrc" != 0 ] && [ "$qrc" != 1 ] && [ "$qrc" != 4 ]; then
+    [ -n "$qout" ] || echo "dispatch: queue cancel failed (exit $qrc) — check dispatch --queue" >&2
+    exit 6
+  fi
+  [ "$peer_fail" = 1 ] && exit 6
   if [ "${DISPATCH_CANCEL_CONFIRM:-}" = 1 ]; then
     [ "$qrc" = 0 ] || [ "$qrc" = 1 ] || cancel_pending=1
     remaining=$(jobs)

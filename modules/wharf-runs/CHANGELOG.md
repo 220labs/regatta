@@ -190,6 +190,22 @@
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
   fresh topic's dry run now takes about 6 s there; a taken topic still refuses.
+- finish-over-park: a person's attended typed `/finish` now lands a branch whose build sits parked in the fleet queue
+  (vendor cap, held, budget, or any non-finish park) with no hand step: `dispatch-queue`'s `parked_put` lets a person's
+  finish put (`--person`, refused to unattended callers and `SKIPPER_SCOPE`, keeping the `queued_op_at` replay guard)
+  replace any parked non-finish job of the same branch with a fresh step budget; `autofinish-run` passes `--person` on
+  `dispatch --queue-finish` only for an attended `--by typed` put; `autofinish-run` treats an rc 3 `busy ...` / `ran ...`
+  JSON answer (even with `qid`) as the queue's word instead of `"not confirmed"`: a finish or landing in hand, a tip
+  landed or its landing launched, or an answer where a run of the branch may be going (a live or queued build step, another session's queued
+  finish, a finish whose end is not recorded, a park whose work is held on another host, which the put never replaces; from the holding host itself it does)
+  exits 0 with its own `queued:`, `landed:` or `held:` line, which `cold_prompt.py` blocks on (a typed put's implicit
+  `--person` clears no `finish-pending` park before `UNSAID_S`, and an answer read offline from the cached view stays
+  "not confirmed", and a launch that parked again says its landing stopped, never read as landed); only an answer where
+  nothing of the branch runs (a park, another branch's job on the key, this tip's recorded end) prints the queue's
+  reason word for word with the next step and exits 3, so a typed `/finish` runs in the tab; `dispatch --cancel` and `dispatch-queue cancel` cancel parked/ended-parked
+  non-finish ledger entries, resolve linked worktrees passed via `--repo` to their primary checkout, and propagate
+  unexpected `dispatch-queue cancel` failures non-zero instead of exiting 0 silently (exit 6, before any
+  `DISPATCH_CANCEL_CONFIRM` receipt). Any other landing still takes a parked build only at a built park (`LAND_PARKS`).
 - Tidy's census skips a typed `--since`, `--all` or `--until` pass, names its file by day-report's own day
   (`DAY_REPORT_TZ`, else San Francisco's), and reads a crashed online lint as unread and an offline failure beside an
   unread online read as failed (S17 build review).

@@ -315,7 +315,19 @@ def decide(data):
     why = (f"cold {ctx // 1000}k ({age(idle)})" if idle > COLD_S else f"on Fable, {ctx // 1000}k" if fable
            else f"origin's branch moved on, {ctx // 1000}k")
     here = "/finish --here runs it in this tab" + ("" if moved else f" at the full re-write (~{price})")   # warm: no re-write
+    hm = re.search(r"^held: (.*)$", run.stdout or "", re.M)
+    if hm:
+        # the queue named a run of the branch that may be going (a build step, another session's finish, a finish
+        # whose end is not recorded yet, work held on another host): block, never a second run beside it
+        return "block", f"{why} — /finish did not start: {hm.group(1)}"
+    lm = re.search(r"^landed: (.*)$", run.stdout or "", re.M)
+    if lm:
+        # the queue already holds a landed record for this tip: block cleanly without suggesting /finish --here
+        return "block", f"{why} — /finish did not start ({lm.group(1)})"
     qm = re.search(r"^queued: (.*)$", run.stdout or "", re.M)
+    if qm and qm.group(1).startswith("busy landing ("):
+        # its landing's pull request is open and waits to merge: no queued run to cancel, and no second landing here
+        return "block", f"{why} — /finish did not start: {qm.group(1).split(', in hand')[0]} waits to merge (dispatch --queue)"
     if qm:
         # a finish in the fleet queue (finish-as-task): the first host with room runs it, maybe not this one
         q = qm.group(1).split(" — ")[0]

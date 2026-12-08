@@ -30,8 +30,12 @@ ship, a brief, a lander (whose caps are this host's lander.json), a prepared bri
 and a ladder hold rides as `hold`); a tip origin lacks after a push that failed, or a worktree
 holding what origin lacks (the queue's held_here at the put). Nothing of the run is written here: no state, no lock,
 no waiter. It prints `queued: QID (a finish of <tip>), …` with the window's name and exits 0 (every caller reads 0
-as the finish in hand, a live finish of the branch (`busy … (a finish)`) included); a put the queue refuses — a
-tombstone of this tip (`ran …`: one run per tip), a build step queued — is a refusal, exit 3; a put the queue alone could not take
+as the finish in hand, a live finish of the branch (`busy … (a finish)`) and its launched landing (`busy landing (`)
+included; a tip landed already prints `landed: …`, and an answer where a run of the branch may be going — a build step
+live or queued, another session's queued finish, a finish whose end is not recorded, work held on another host — prints
+`held: …`, both exit 0, which cold_prompt blocks on); a put the queue refuses with nothing of the branch running — a
+park, another branch's job on the topic's key, this tip's recorded end (`ran …`: one run per tip) — is a refusal, exit 3,
+which a typed /finish reads as "run it here"; a put the queue alone could not take
 (its exit 1, no JSON: no home after all; its exit 6, the home refused the write on each of its tries, S14) starts
 here when this host runs finishes (finish_runs_here()), as before the queue; on a host closed to finishes
 (`-finish-queue`, a builder, an unprepared node) it never starts here: refused (exit 3), with the `dispatch
@@ -4543,6 +4547,10 @@ def enqueue(t, args, by, via):
             "--priority", args.priority or "normal", "--cwd", t.path] + where_args
     if args.session:
         line += ["--by", args.session]
+    if args.by == "typed" and by0 == "typed" and not unattended_caller() and not any(os.environ.get(n) for n in PRIO_UNATTENDED):
+        # a person's typed /finish takes a parked build of its branch (dispatch-queue's parked_put); never for any
+        # other --by and never unattended (dispatch-queue enqueue --person also refuses unattended callers)
+        line += ["--person"]
     put_line = "dispatch --queue-finish %s" % " ".join(shlex.quote(x) for x in line)
     if args.dry:
         print("autofinish-run --dry: %s in %s, tip %s, rule %s, by %s%s" % (t.branch, t.path, t.tip[:7], args.rule, by, via))
@@ -4627,24 +4635,68 @@ def enqueue(t, args, by, via):
         print("autofinish-run: the queue did not take the finish (%s); starting it here, as before the queue"
               % ((r.stderr or r.stdout).strip()[-200:] or "exit 1"))
         return start_here(t, args, prev_now, by, via)
-    if r.returncode not in (0, 1, 2, 3) or (r.returncode and d.get("qid")):
+    res = str(d.get("result") or "")
+    # an answer read from the cached view while the home was unreachable (`offline`) is no word of the live queue: it
+    # stays "not confirmed" below, as every rc 3 was before
+    stated = r.returncode == 3 and res.startswith(("busy", "ran ")) and not d.get("offline")
+    if r.returncode not in (0, 1, 2, 3) or (r.returncode and d.get("qid") and not stated):
         # the queue could not tell whether the put took (a crash after it, a torn read, a signal): never a refusal,
         # which cold_prompt reads as "not started" and runs the typed /finish beside a queued one (AGENTS.md's trap on
-        # a new non-zero exit; the landing review, 2026-11-03)
+        # a new non-zero exit; the landing review, 2026-11-03). An rc 3 whose JSON states `busy ...` or `ran ...` is a
+        # refusal the queue explicitly returned (dispatch-queue enqueue always writes `qid` beside it), not unconfirmed
         print("not confirmed: the queue could not say whether the finish was put (exit %d); read it with dispatch --queue "
               "— /finish --here only if nothing is queued; window \"%s\" once it starts" % (r.returncode, t.session))
         return UNCONFIRMED_RC
-    res = str(d.get("result") or "")
     if args.by == "chain" and r.returncode == 0 and res in ("queued", "replaced"):
         # counted where its stop is judged (chain_refusal reads this host's CHAIN), once the put took: a relaunch
         # claimed elsewhere writes nothing here, and its claim here counts it no second time (chain_refusal's `claimed`)
         count_chain(t, read_state(t), "queued-%d" % int(time.time()))
-    if res.startswith("busy") and res.endswith("(a finish)"):
-        # the branch's finish is live, or queued by another live session: in hand, exit 0 — a refusal would let a typed
-        # /finish run in its tab beside it
+    if (res.startswith("busy") and res.endswith("(a finish)")) or res.startswith("busy landing ("):
+        # the branch's finish is live, queued by another live session, or its landing PR is already in hand:
+        # exit 0 — a refusal would let a typed /finish run in its tab beside it (never another branch's landing,
+        # which reads "busy landing: another branch's job (...)")
         print("queued: %s, in hand — window \"%s\" where it runs (dispatch --queue)" % (res, t.session))
         return 0
+    if res.startswith("ran ") and re.search(r": (?:launched|landed)(?: \S+)?$", res):
+        # this tip is already landed in the queue's ledger, or its landing launched (a tombstone's `launched`/`landed`
+        # end): exit 0 with its own `landed:` line so cold_prompt blocks rather than running /finish again beside an
+        # open landing, and never advise `/finish --here`
+        print("landed: %s — already landed or launched (dispatch --queue)" % res)
+        return 0
     if r.returncode or not res or res.startswith(("busy", "ran ", "clash")):
+        if stated:
+            m_other = re.search(r"^busy \w+: another branch's job \(([^)]+)\)", res)
+            m_held = re.search(r"\(its work is held on (.+?), which origin lacks\)", res)
+            if m_other:
+                # another branch's parked or landing job holds the topic's key: nothing of this branch runs
+                return refuse(t, args, "the queue refused the finish: %s — another branch (%s) holds this topic's queue "
+                                       "key; /finish --here lands this branch in this tab" % (res, m_other.group(1)))
+            # a finish whose end is not recorded (its tombstone, or the park a sweep made of it): its waiter may still be going
+            unsaid = res.endswith(("its end not recorded yet", "its end not recorded yet)")) \
+                or "its finish outcome has not arrived" in res
+            if res.startswith("busy parked") and not m_held and not unsaid:
+                # the park stays, and no run of the branch is going: the tab may land it
+                return refuse(t, args, "the queue refused the finish: %s — the park stays; /finish --here lands it in "
+                                       "this tab, or dispatch %s --repo %s --cancel clears the park first"
+                              % (res, shlex.quote(t.branch), shlex.quote(t.primary)))
+            if res.startswith("ran ") and not unsaid:
+                # this tip's finish ended, its end recorded: no run of it is going
+                return refuse(t, args, "the queue refused the finish: %s — /finish --here lands this tip in this tab, "
+                                       "or commit and /finish again" % res)
+            # every other stated answer may have a run of the branch going: a live or queued build step, another
+            # session's queued finish, a move to a scope's queue, a finish whose end is not recorded yet, or work held
+            # on another host. Exit 0 with its own line, which cold_prompt blocks on: a refusal (non-zero) reads as
+            # "nothing ran" to every caller, and a typed /finish would run in its tab beside it (AGENTS.md's trap)
+            if m_held:
+                # a parked entry's held pin is never judged again, so pushing elsewhere clears nothing: the person's
+                # explicit cancel is the other road
+                next_step = "/finish on %s, where the work is, or drop the park with dispatch %s --repo %s --cancel" % (
+                    m_held.group(1), shlex.quote(t.branch), shlex.quote(t.primary))
+            else:
+                next_step = ("wait for it (dispatch --queue); a live build ends with dispatch --end %s on the host that "
+                             "runs it" % shlex.quote(t.topic))
+            print("held: %s — not started here; %s" % (res, next_step))
+            return 0
         return refuse(t, args, "the queue: %s" % (res or (r.stderr or r.stdout).strip()[-300:] or "exit %d" % r.returncode))
     if not res.startswith("queued already"):
         # a person's finish put here resets this host's lander caps, the one store of the branch's (stuck-ships S1): a

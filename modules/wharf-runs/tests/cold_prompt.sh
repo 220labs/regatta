@@ -318,4 +318,49 @@ print("ok")
 PY
 check "$(python3 "$T/cp_budget.py" "$H" 2>&1)" "ok" "ORIGIN_RC from common, origin_moved's single deadline, and decide()'s deducted budget stay inside 45 s"
 
+# finish-over-park: autofinish-run's rc 3 stated queue refusal (busy parked) returns None so typed /finish runs here
+cat > "$T/cp_refused.py" <<'PY'
+import subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import cold_prompt as c
+def fake_run(cmd, **kw):
+    if cmd[0] == "git":
+        return subprocess.CompletedProcess(cmd, 0, "claude/acct-host/2026-10-05-cold\n" if "--abbrev-ref" in cmd else "/w\n", "")
+    return subprocess.CompletedProcess(cmd, 3, "", "autofinish-run: not starting b — the queue refused the finish: busy parked: its vendor build ended cap — run /finish --here\n")
+with patch.object(c.common, "autofinish_armed", return_value=True), \
+        patch.object(c, "last_call", return_value=(c.now() - 3600, "claude-opus-5-5", 100000)), \
+        patch.object(c, "origin_moved", return_value=False), \
+        patch.object(c.subprocess, "run", side_effect=fake_run):
+    dec = c.decide({"prompt": "/finish", "cwd": "/w", "transcript_path": "/t", "session_id": "s1"})
+assert dec is None, dec
+print("ok")
+PY
+check "$(python3 "$T/cp_refused.py" "$H" 2>&1)" "ok" "autofinish-run rc 3 queue refusal returns None so typed /finish runs here"
+
+cat > "$T/cp_landed.py" <<'PY'
+import subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import cold_prompt as c
+def run_with(out):
+    def fake_run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, "claude/acct-host/2026-10-05-cold\n" if "--abbrev-ref" in cmd else "/w\n", "")
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    with patch.object(c.common, "autofinish_armed", return_value=True), \
+            patch.object(c, "last_call", return_value=(c.now() - 3600, "claude-opus-5-5", 100000)), \
+            patch.object(c, "origin_moved", return_value=False), \
+            patch.object(c.subprocess, "run", side_effect=fake_run):
+        return c.decide({"prompt": "/finish", "cwd": "/w", "transcript_path": "/t", "session_id": "s1"})
+d1 = run_with("landed: ran aaaaaaa: landed — already landed or launched (dispatch --queue)\n")
+assert d1 and d1[0] == "block" and "already landed" in d1[1] and "/finish --here" not in d1[1], d1
+d2 = run_with('queued: busy landing (pull request #42), in hand — window and Remote Control "finish · cold" where it runs (dispatch --queue)\n')
+assert d2 and d2[0] == "block" and "busy landing (pull request #42) waits to merge" in d2[1] and "--cancel" not in d2[1], d2
+d3 = run_with("held: busy running on buildbox: a build step of the branch — not started here; wait for it (dispatch --queue)\n")
+assert d3 and d3[0] == "block" and "busy running on buildbox" in d3[1] and "/finish --here" not in d3[1], d3
+print("ok")
+PY
+check "$(python3 "$T/cp_landed.py" "$H" 2>&1)" "ok" "autofinish-run landed:, held: and busy landing (pull request) block in cold_prompt without running here"
+
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

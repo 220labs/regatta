@@ -2075,5 +2075,253 @@ print("ok")
 PY
 check "$(tail -1 "$T/out")" "ok" "chain_refusal's tip-bound words end the claim, its wait and the run cap hand it back"
 
+echo "finish-over-park: a typed attended /finish takes a cap-parked build; unattended/other --by stays busy parked; rc 3 busy is refused, not unconfirmed; cancel removes parked entries"
+qreset
+TFOP=$(mkbranch fop)
+git -C "$T/repo" worktree add -q "$T/wt-fop" "$BR-fop" 2>/dev/null
+seed_cap_park() {   # TOPIC [STATE] [held]: put a cap-parked ledger vendor build entry into the fleet queue (held: its
+  # worktree on buildbox holds what origin lacks, park_budget's held pin)
+  python3 -B - "$QB" "$T/repo" "$BR-$1" "${2:-parked}" "${3:-}" <<'PY'
+import importlib.machinery, importlib.util, sys, time
+ld = importlib.machinery.SourceFileLoader("dq_fop", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(q)
+repo, branch, st_name, held = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+k = q.key_of(repo, branch)
+t = int(time.time())
+e = {
+    "id": "e-fop-%d" % t, "job_id": "job-fop", "key": k, "repo": q.repo_word(repo),
+    "branch": branch, "topic": q.topic_of(branch), "priority": "normal", "needs": ["keep"],
+    "host": "", "pin_kind": "", "prefer": "", "confined": False, "state": st_name,
+    "queued_at": t - 200, "event_at": t - 200, "put_at": t - 200, "by": "s-build", "from": "laptop",
+    "waiter": "", "attempts": 2, "lease_n": 1, "step": 1, "step_since": 0,
+    "history": [{"i": 0, "cls": "host", "host": "buildbox", "outcome": "failed", "step": 1}],
+    "session": "", "args": [], "env": {}, "mode": "default", "account": "",
+    "outcome": "cap", "ended_at": t - 10,
+}
+if st_name == "parked":
+    e["park"] = {"reason": "its vendor build ended cap: 2 rounds left", "cls": "person", "code": "vendor cap", "at": t - 10, "by": "buildbox", "wake": None}
+if held:
+    e.update(host="buildbox", pinned_why="its worktree there holds 2 commits origin lacks")
+st = q.store_of("fleet")
+st.do([{"op": "remove", "key": k}], "test reset", defer=False)
+q._FRESH.clear()
+r = st.do([{"op": "put", "key": k, "entry": e}], "test seed cap park", defer=False)
+assert r == ["queued"], r
+PY
+  check "$?" "0" "  (the cap park seeded)"
+}
+# 1. attended --by typed dry run carries --person; --by override and unattended do not
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C --dry > "$T/out" 2>&1; check "$?" "0" "attended --by typed --dry: exit 0"
+has "$T/out" " --person" "  carries --person in the queue-finish put"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-ov \
+  "$B/autofinish-run" "$T/wt-fop" --by override --rule C --dry > "$T/out" 2>&1; check "$?" "0" "attended --by override --dry: exit 0"
+hasnt "$T/out" " --person" "  other --by never carries --person"
+CLAUDE_UNATTENDED=dispatch DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C --dry > "$T/out" 2>&1; check "$?" "0" "unattended --by typed --dry: exit 0"
+hasnt "$T/out" " --person" "  unattended --by typed never carries --person"
+SKIPPER_SCOPE=dock DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C --dry > "$T/out" 2>&1; check "$?" "0" "skipper --by typed --dry: exit 0"
+hasnt "$T/out" " --person" "  SKIPPER_SCOPE --by typed never carries --person"
+
+# 2. unattended --by typed and attended --by override over a cap park stay busy parked, exit 3 (not unconfirmed exit 0), printing the queue's reason + next step
+seed_cap_park fop
+CLAUDE_UNATTENDED=dispatch DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "3" "unattended --by typed over cap park: refused exit 3 (not unconfirmed exit 0)"
+has "$T/out" "busy parked: its vendor build ended cap: 2 rounds left" "  prints the queue's busy parked reason word for word"
+has "$T/out" "--cancel" "  prints the exact cancel next step"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+check "$(qget repo--fop state)" "parked" "  parked entry stays untouched"
+
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-ov \
+  "$B/autofinish-run" "$T/wt-fop" --by override --rule C > "$T/out" 2>&1; check "$?" "3" "attended --by override over cap park: refused exit 3"
+has "$T/out" "busy parked: its vendor build ended cap: 2 rounds left" "  prints the queue's busy parked reason word for word"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+check "$(qget repo--fop state)" "parked" "  parked entry stays untouched"
+
+# 3. attended --by typed over the same cap park replaces it cleanly
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "attended --by typed over cap park: replaced, exit 0"
+check "$(qget repo--fop state kind park)" "queued finish None" "  entry is now a queued finish with its park cleared"
+
+# 3b. a park whose work is held on another host (a held pin) stays: the typed /finish is held, exit 0, never run here
+qreset
+seed_cap_park fop parked held
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "attended --by typed over a park holding work on buildbox: held, exit 0"
+has "$T/out" "held: busy parked: its vendor build ended cap: 2 rounds left (its work is held on buildbox, which origin lacks)" "  says where the work is held"
+has "$T/out" "/finish on buildbox" "  names the host to finish on"
+check "$(qget repo--fop state host)" "parked buildbox" "  the park and its held pin stay"
+
+# 4. autofinish-run rc 3 handling: non-finish busy parked exits 3 with exact reason; busy (a finish) stays exit 0 in hand
+cat > "$T/dispatch-busy-parked" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"qid": "fleet:repo--fop", "result": "busy parked: another branch\u0027s job (claude/laptop/2026-11-02-other)"}'
+exit 3
+SH
+chmod +x "$T/dispatch-busy-parked"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-busy-parked" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "3" "typed /finish meeting rc 3 busy parked with qid: refused exit 3 (lets cold_prompt run here)"
+has "$T/out" "busy parked: another branch's job (claude/laptop/2026-11-02-other)" "  prints the queue's result word for word"
+has "$T/out" "another branch (claude/laptop/2026-11-02-other) holds this topic's queue key" "  names the branch holding the key"
+hasnt "$T/out" "--cancel" "  never advises cancelling another branch's job"
+has "$T/out" "/finish --here" "  names the exact next step"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+
+cat > "$T/dispatch-busy-running" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"qid": "fleet:repo--fop", "result": "busy running on buildbox: a build step of the branch"}'
+exit 3
+SH
+chmod +x "$T/dispatch-busy-running"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-busy-running" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 busy running build: held, exit 0 (never a /finish beside the build)"
+has "$T/out" "held: busy running on buildbox: a build step of the branch" "  prints the queue's running-build reason word for word"
+has "$T/out" "dispatch --end fop" "  directs to dispatch --end for a running build"
+hasnt "$T/out" "--cancel" "  never prints a no-op --cancel for a running build"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+
+printf '#!/bin/sh\ncat "%s"\nexit 3\n' "$T/ans.json" > "$T/dispatch-ans"; chmod +x "$T/dispatch-ans"
+ans_json() { python3 -c 'import json,sys; print(json.dumps({"qid": "fleet:repo--fop", "result": sys.argv[1]}))' "$1" > "$T/ans.json"; }
+for ans in "busy queued: a build step of the branch waits" "ran aaaaaaa on buildbox: its end not recorded yet" \
+           "busy queued by session s-other1" "busy transferring to its scope's queue" \
+           "busy parked: its finish outcome has not arrived (its end not recorded yet)" \
+           "busy parked: its finish outcome has not arrived"; do
+  ans_json "$ans"
+  DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
+    "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 [$ans]: held, exit 0"
+  has "$T/out" "held: $ans — not started here" "  says it is held, word for word"
+done
+ans_json "ran aaaaaaa on buildbox: launched, its landing stopped (pr-dirty)"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "3" "typed /finish over a launch that parked again: its recorded end, exit 3"
+hasnt "$T/out" "landed:" "  never read as landed"
+ans_json "ran aaaaaaa on buildbox: launched"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 ran …: launched: exit 0 (never a second landing beside it)"
+has "$T/out" "landed: ran aaaaaaa on buildbox: launched" "  says its landing launched"
+python3 -c 'import json; print(json.dumps({"qid": "fleet:repo--fop", "result": "ran aaaaaaa on buildbox: stopped no-landing", "offline": "the home did not answer"}))' > "$T/ans.json"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting an offline rc 3 answer (a cached view): not confirmed, exit 0"
+has "$T/out" "not confirmed" "  never read as the live queue's word"
+ans_json "ran aaaaaaa on buildbox: stopped no-landing"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ans" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "3" "typed /finish meeting rc 3 ran with a recorded end: refused exit 3 (runs here)"
+has "$T/out" "ran aaaaaaa on buildbox: stopped no-landing" "  prints the queue's answer word for word"
+
+cat > "$T/dispatch-busy-fin" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"qid": "fleet:repo--fop", "result": "busy running on buildbox (a finish)"}'
+exit 3
+SH
+chmod +x "$T/dispatch-busy-fin"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-busy-fin" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 busy (a finish) with qid: exit 0 (in hand)"
+has "$T/out" "queued: busy running on buildbox (a finish), in hand" "  says in hand, never not confirmed"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+
+cat > "$T/dispatch-busy-landing" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"qid": "fleet:repo--fop", "result": "busy landing (pull request #42)"}'
+exit 3
+SH
+chmod +x "$T/dispatch-busy-landing"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-busy-landing" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 busy landing (pull request): exit 0 (in hand)"
+has "$T/out" "queued: busy landing (pull request #42), in hand" "  treats this branch's landing PR as in hand"
+hasnt "$T/out" "--cancel" "  never suggests cancelling its own landing PR"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+
+cat > "$T/dispatch-ran-landed" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"qid": "fleet:repo--fop", "result": "ran aaaaaaa: landed"}'
+exit 3
+SH
+chmod +x "$T/dispatch-ran-landed"
+DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-typed AUTOFINISH_DISPATCH="$T/dispatch-ran-landed" \
+  "$B/autofinish-run" "$T/wt-fop" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "typed /finish meeting rc 3 ran <sha>: landed: exit 0 (blocks cold_prompt)"
+has "$T/out" "landed: ran aaaaaaa: landed — already landed or launched" "  reports the tip is already landed"
+hasnt "$T/out" "/finish --here" "  never suggests /finish --here on an already-landed tip"
+hasnt "$T/out" "not confirmed" "  never says not confirmed"
+
+# 5. attended dispatch --cancel removes a parked fleet entry (both --repo <primary> and --repo <worktree>, plus ended-parked ledger entry)
+qreset
+seed_cap_park fop parked
+"$B/dispatch" "$BR-fop" --repo "$T/repo" --cancel > "$T/out" 2>&1; check "$?" "0" "attended dispatch --repo <primary> --cancel on parked entry: exit 0"
+has "$T/out" "cancelled the queue entry fleet:repo--fop" "  says it cancelled the parked fleet entry"
+check "$(qget repo--fop state)" "done" "  parked entry transitions to done (cancelled)"
+
+qreset
+seed_cap_park fop parked
+"$B/dispatch" "$BR-fop" --repo "$T/wt-fop" --cancel > "$T/out" 2>&1; check "$?" "0" "attended dispatch --repo <worktree> --cancel on parked entry: exit 0"
+has "$T/out" "cancelled the queue entry fleet:repo--fop" "  resolves linked worktree to primary and cancels the parked entry"
+check "$(qget repo--fop state)" "done" "  parked entry transitions to done"
+
+qreset
+seed_cap_park fop ended
+"$B/dispatch" "$BR-fop" --repo "$T/repo" --cancel > "$T/out" 2>&1; check "$?" "0" "attended dispatch --cancel on ended non-finish ledger entry (ledger_state PARKED): exit 0"
+has "$T/out" "cancelled the queue entry fleet:repo--fop" "  cancels it instead of saying nothing to cancel"
+check "$(qget repo--fop state)" "done" "  transitions to done"
+
+# a bare-repo worktree (common dir ends in <name>.git, not /.git) must not rewrite repo to the bare repo's parent
+mkdir -p "$T/barewrap"
+git init -q --bare "$T/barewrap/bare.git"
+git --git-dir="$T/barewrap/bare.git" worktree add -q -b "$BR-bare" "$T/barewrap/bwt" --orphan 2>/dev/null \
+  || { git -C "$T/repo" push -q "$T/barewrap/bare.git" main:main 2>/dev/null && git --git-dir="$T/barewrap/bare.git" worktree add -q -b "$BR-bare" "$T/barewrap/bwt" main 2>/dev/null; }
+cat > "$T/qecho-repo.py" <<'PY'
+import sys
+i = sys.argv.index("--repo")
+print("QREPO=" + sys.argv[i + 1])
+sys.exit(1)
+PY
+DISPATCH_QUEUE_BIN="$T/qecho-repo.py" "$B/dispatch" "$BR-bare" --repo "$T/barewrap/bwt" --cancel > "$T/out" 2>&1; check "$?" "0" "bare-repo worktree --cancel: exit 0"
+has "$T/out" "QREPO=$(cd "$T/barewrap/bwt" && pwd)" "  does not misresolve bare-repo worktree to bare repo's parent"
+
+# a linked worktree under a symlinked projects dir resolves cleanly for peer-leg --repo (never a double-slash physical path)
+mkdir -p "$T/real/projects"
+git clone -q "$T/origin.git" "$T/real/projects/other" 2>/dev/null
+git -C "$T/real/projects/other" worktree add -q -b "$BR-sym" "$T/real/projects/other/wt-sym" main 2>/dev/null
+ln -s "$T/real/projects" "$T/h/projects"
+printf 'buildbox:bbox\n' > "$(cfg_own wharf-runs/ssh)"
+cat > "$T/ssh-peer-echo" <<EOF
+#!/bin/sh
+for a; do last=\$a; done
+printf '%s\n' "\$last" >> "$T/ssh-sym.calls"
+exit 0
+EOF
+chmod +x "$T/ssh-peer-echo"
+PH='$HOME'
+: > "$T/ssh-sym.calls"
+DISPATCH_SSH="$T/ssh-peer-echo" "$B/dispatch" "$BR-sym" --repo "$T/h/projects/other/wt-sym" --on buildbox --cancel > "$T/out" 2>&1; check "$?" "0" "linked worktree under symlinked projects dir --on buildbox --cancel: exit 0"
+has "$T/ssh-sym.calls" "--cancel --repo $PH/projects/other" "  strips physical projects dir and sends --repo for projects/other"
+hasnt "$T/ssh-sym.calls" "$PH/projects//" "  never sends a double-slash physical path"
+: > "$T/ssh-sym.calls"
+DISPATCH_DEFAULT_ON=buildbox DISPATCH_SSH="$T/ssh-peer-echo" "$B/dispatch" "$BR-sym" --repo "$T/h/projects/other/wt-sym" --cancel > "$T/out" 2>&1; check "$?" "0" "linked worktree under symlinked projects dir peerleg --cancel: exit 0"
+has "$T/ssh-sym.calls" "--cancel --repo $PH/projects/other" "  peerleg also sends --repo for projects/other"
+hasnt "$T/ssh-sym.calls" "$PH/projects//" "  peerleg never sends a double-slash physical path"
+rm -f "$T/h/projects" "$(cfg_own wharf-runs/ssh)"
+
+# a crashed dispatch-queue cancel (exit 5) exits 6 (distinct from exit 5's marked peer-leg refusal sentinel)
+cat > "$T/qcrash-fop.py" <<'PY'
+import sys
+sys.exit(5)
+PY
+DISPATCH_QUEUE_BIN="$T/qcrash-fop.py" "$B/dispatch" "$BR-fop" --repo "$T/repo" --cancel > "$T/out" 2>&1; check "$?" "6" "crashed dispatch-queue cancel: exits 6 (never silent 0, never colliding with peer refusal 5)"
+has "$T/out" "queue cancel failed (exit 5)" "  prints why it failed"
+
+# a peer leg whose queue cancel crashed exits 6: reported as a peer queue cancel failure (exit 6), never misread as refusal (2) or silent 0
+printf 'buildbox:bbox\n' > "$(cfg_own wharf-runs/ssh)"
+cat > "$T/ssh-peer-crash" <<'SH'
+#!/bin/sh
+echo "dispatch: queue cancel failed (exit 5) — check dispatch --queue" >&2
+exit 6
+SH
+chmod +x "$T/ssh-peer-crash"
+DISPATCH_DEFAULT_ON=buildbox DISPATCH_SSH="$T/ssh-peer-crash" "$B/dispatch" "$BR-fop" --repo "$T/repo" --cancel > "$T/out" 2>&1; check "$?" "6" "peer leg queue cancel crash (exit 6): sender exits 6, not 2 or 0"
+has "$T/out" "buildbox's queue cancel failed" "  names the peer queue cancel failure"
+hasnt "$T/out" "refused an entry" "  never misreported as a permissions refusal"
+rm -f "$(cfg_own wharf-runs/ssh)"
+git -C "$T/repo" worktree remove --force "$T/wt-fop" 2>/dev/null
+
 echo
 [ "$fails" = 0 ] && echo "test_finish_queue: all passed" || { echo "test_finish_queue: $fails failed"; exit 1; }

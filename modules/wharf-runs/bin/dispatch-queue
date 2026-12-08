@@ -4917,9 +4917,11 @@ UNPARKED = ("unparked",)   # ledger_put's word to apply_op: the park is cleared,
 
 def parked_put(entries, k, cur, new, op):
     """ledger_put's answer for the put NEW over CUR, a parked job (R6): only a person's put or the park's own wake clears
-    it (a built park's wake is its landing's put, S3), never one replayed from before the park; a landing takes a build
-    only at its built park; a build's park cleared is UNPARKED (apply_op's queued road), a landing or a finish carried."""
+    it (a built park's wake is its landing's put, S3), never one replayed from before the park; a non-person landing
+    takes a build only at its built park (a person's finish put takes any parked non-finish job of the branch); a
+    build's park cleared is UNPARKED (apply_op's queued road), a landing or a finish carried."""
     park = park_of(cur)
+    person = bool(op.get("person")) and not new.get("unattended")
     wake = op.get("wake")
     if park.get("code") in LAND_PARKS and new.get("kind") == FINISH and cur.get("kind") != FINISH \
             and (not cur.get("tip") or new.get("tip") == cur.get("tip")):
@@ -4928,17 +4930,38 @@ def parked_put(entries, k, cur, new, op):
         wake = park.get("wake")
     # ANSWER: a resume's copy put through the local fallback (cmd_resume), the skipper's relayed answer, which wakes any
     # park as ledger_resume does on the shared road (S3's landing review); only cmd_resume's local road sets it
-    if not op.get("person") and not op.get("answer") and not (wake and wake == park.get("wake")):
+    if not person and not op.get("answer") and not (wake and wake == park.get("wake")):
         # a re-put is no answer (R6): "busy" so the caller reads it as refused, never as queued
         return False, "busy parked: %s" % park.get("reason")
+    if person and park.get("code") == "finish-pending" and new.get("kind") == FINISH and cur.get("kind") == FINISH \
+            and _as_dict(new.get("finish")).get("by") == "typed" \
+            and now() - _num(cur.get("ended_at") or park.get("at")) < UNSAID_S:
+        # a typed /finish carries --person by itself (autofinish-run), which is no explicit word over a finish whose
+        # waiter may still be going (wharf-runs/AGENTS.md: only an explicit --person clears it): judged as tomb_holds
+        # judges its tombstone, past a run's longest life only; autofinish-run reads the answer as held
+        return False, "busy parked: %s (its end not recorded yet)" % park.get("reason")
     if op.get("queued_op_at") and _num(park.get("at") or cur.get("relayed_at") or cur.get("ended_at")) > _num(op["queued_op_at"]):
         # S3 (S2's build review): a person's or a wake's put replayed from the outbox is the word as it stood when
         # written; a park set after it is newer, and that put never clears it
         return False, "busy parked: %s (parked after this put was written)" % park.get("reason")
-    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS:
-        # S3 (S2's build review): a landing takes a parked build only at its built park; a build parked for any
-        # other reason has nothing built to land, whoever puts it
+    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS and not person:
+        # S3 (S2's build review): a non-person landing takes a parked build only at its built park; a person's typed
+        # /finish (op["person"], refused to unattended callers) takes any parked non-finish job of the branch — the
+        # finish runs every gate anyway
         return False, "busy parked: %s (a landing takes a built park only)" % park.get("reason")
+    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS:
+        # a person's finish over an unbuilt park lands origin's tip; work the park holds that origin lacks (a held
+        # pin: a dead run's worktree there, park_budget; a vendor snapshot never published) would be dropped with the
+        # park and recorded nowhere, so the park stays and says where (autofinish-run reads "held on" as in hand)
+        # A put from the host that holds it lands that worktree's tip, which autofinish-run pushed before the put
+        # (and enqueue's held_here keeps the finish there): only another host's held work stays
+        snap = cur.get("vendor_snapshot")
+        held = cur.get("host") if cur.get("pinned_why") and not cur.get("pin_kind") else None
+        if not held and isinstance(snap, dict) and not snap.get("consumed") and not snap.get("pushed"):
+            held = cur.get("running_on") or cur.get("ran_on") or (park.get("by") if park.get("by") not in (None, "", "-")
+                                                                   else None) or "its-builder"
+        if held and _low(held) != _low(new.get("from")):
+            return False, "busy parked: %s (its work is held on %s, which origin lacks)" % (park.get("reason"), held)
     if new.get("kind") != FINISH and cur.get("kind") != FINISH:
         # a build's park cleared: the same job queued again, so a put over it keeps what a put over a queued entry
         # keeps (its held pin, `after`, a better rank, its place; ledger.py keeps the parked entry); apply_op runs
@@ -4951,7 +4974,7 @@ def parked_put(entries, k, cur, new, op):
         step_fresh(new)
         ledger_restart(new, True)
     else:
-        ledger_restart(new, bool(op.get("person")))
+        ledger_restart(new, person)
     if new.get("kind") == FINISH and cur.get("kind") == FINISH and new.get("tip") == cur.get("tip") and cur.get("died_n"):
         new["died_n"] = cur["died_n"]
     new["step"] = (_whole(cur.get("step")) or 1) + (new.get("kind") != cur.get("kind"))
@@ -5006,6 +5029,10 @@ def ledger_put(entries, k, cur, new, op):
             # tomb_holds judges a stopped landing's same tip as it judged today's tombstone; a person-class park (a
             # spent budget, head moved, branch-gone) is R6's alone, so a person's put clears it (round 2)
             why = tomb_holds(new, cur) if new.get("kind") == FINISH and new.get("tip") == cur.get("tip") else None
+            if why and cur.get("outcome") in common.LAUNCHED_OUTCOMES:
+                # a launch that parked again (a conflicted, closed or timed-out PR, a proof missing) is no landing that
+                # stands: say so, so autofinish-run never reads it as landed (the build review's round 4)
+                why = "%s, its landing stopped (%s)" % (why, park_of(cur).get("code") or "?")
             if why:
                 return False, why
             # a stopped landing's park (its gate, a death, a timeout, a closed or conflicted PR): the lander's road, a
@@ -5977,6 +6004,10 @@ def apply_op(entries, op):
                 # S3: a ledger finish's tombstone (ledger_put leaves it to these rules): the same job goes on, its lease
                 # number, step and attempts carried, never a fresh job that resets them (R6)
                 ledger_carry(new, cur, op, True)
+                if tomb and fin and new.get("tip") == cur.get("tip") and cur.get("died_n"):
+                    # a person's put restarts the step (ledger_restart pops died_n): the tip's deaths still count, as
+                    # parked_put keeps them, or the sweep would retry a crashing tip again by itself
+                    new["died_n"] = cur["died_n"]
                 if tomb and not fin:
                     step_fresh(new)
                     ledger_restart(new, True)
@@ -11456,6 +11487,15 @@ def find(repo, branch, torn=None, judged=None, scopes_word=False):
     return out
 
 
+def entry_done(e: dict) -> bool:
+    """True when entry E holds nothing to cancel: a finish's tombstone, a non-ledger ended entry, or a done ledger job.
+    A non-finish ledger entry whose state is `ended` with an outcome other than `cancelled` reads as PARKED or LANDING
+    to ledger_state() and refuses plain puts, so it is live to cancel (not done)."""
+    if ledger(e):
+        return ledger_state(e) == DONE or (e.get("kind") == FINISH and e.get("state") == "ended")
+    return e.get("state") == "ended"
+
+
 def branch_elsewhere(branch, torn=None, judged=None):
     """[(store, key, entry, offline)] of BRANCH's entries in every store JUDGED passes, whatever their repo: the
     cancel road's read back of the repo an entry names when its caller named none (cmd_cancel's --repo-default).
@@ -11475,8 +11515,7 @@ def branch_elsewhere(branch, torn=None, judged=None):
             continue
         # a tombstone (an ended finish's) is no entry to cancel, and counts toward no "several repos" (the landing review)
         out += [(s, k, e, off) for k, e in sorted(entries.items())
-                if isinstance(e, dict) and e.get("branch") == branch and e.get("state") != "ended"
-                and not (ledger(e) and ledger_state(e) == DONE)]
+                if isinstance(e, dict) and e.get("branch") == branch and not entry_done(e)]
     return out
 
 
@@ -11880,8 +11919,8 @@ def cmd_enqueue(a, ctx):
         # No caller is exempt, as autofinish-run's unattended_caller() judges --merge: DISPATCH_LABEL is any
         # session's word, and no fired job carries --replace (FLAGS lacks it; S3's third landing review, item 3)
         why = "--replace takes over another run's step, and an unattended caller is refused it"
-    if not why and getattr(a, "person", False) and caller_unattended():
-        # S2 (R6): a person's put clears a park and starts a step's budget again; no run says it for one
+    if not why and getattr(a, "person", False) and (caller_unattended() or os.environ.get("SKIPPER_SCOPE")):
+        # S2 (R6): a person's put clears a park and starts a step's budget again; no run or skipper says it for one
         why = "--person is a person's word over a parked job, and an unattended caller is refused it"
     if why:
         # the cap's waiting words, so a skippered run that ends on it is not held at Stop for an ask it never
@@ -15306,10 +15345,18 @@ def cmd_cancel(a, ctx):
         forced = True
     elif forced:
         mine = given
+    if (Path(repo) / ".git").is_file():
+        # a linked worktree passed as --repo: resolve to its primary checkout before find() so torn stores are reported
+        # once; gate on /.git so git submodules (<super>/.git/modules/<sub>) and bare-repo worktrees stay untouched
+        rc_gd, gd = git_in(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if rc_gd == 0 and gd:
+            gd_p = Path(gd).resolve()
+            if gd_p.name == ".git":
+                repo = str(gd_p.parent)
     hits = find(repo, a.branch, torn, judged, scopes_word=True)
     # a tombstone (an ended finish's) is no entry of the primary's: under --repo-default it never stops the read-back (the
     # second review: a finish's tombstone, kept a week, left a scope repo's entry of the same name queued, said by nothing)
-    live = [x for x in hits if x[2].get("state") != "ended" and not (ledger(x[2]) and ledger_state(x[2]) == DONE)]
+    live = [x for x in hits if not entry_done(x[2])]
     if not live and a.repo_default and not torn:
         # --repo-default: REPO is dispatch's default (the primary), not the caller's word, and holds no entry of the
         # branch — a scope repo's entry, cancelled from inside that repo with no --repo, or from another host by
@@ -15349,8 +15396,9 @@ def cmd_cancel(a, ctx):
         # a relayed entry is judged as a queued one (ask-resume-road S1): its running_on is None, so the host test
         # alone would pass another session's to an unattended caller. A done ledger job, or an ended tombstone, holds
         # nothing to cancel (cancel_entry says so): its kept running_on is no other session's entry (S3's landing review)
-        done = e.get("state") == "ended" or (ledger(e) and ledger_state(e) == DONE)
+        done = entry_done(e)
         if not done and (forced or caller_unattended()) and (e.get("state") in ("queued", RELAYED, PARKED, LANDING)
+                                                or (ledger(e) and e.get("state") == "ended")
                                                 or (e.get("running_on") or "").lower() == h):
             if mine is None:
                 rec = callers_record()
@@ -15417,7 +15465,7 @@ def cancel_entry(ctx, s, k, e, branch, h, person=None, mine=None):
     nothing queued or running to cancel."""
     qid = "%s:%s" % (s.name, k)
     on = (e.get("running_on") or "").lower()
-    if e.get("state") == "ended":
+    if e.get("state") == "ended" and (not ledger(e) or e.get("kind") == FINISH):
         kind = "a finish" if e.get("kind") == FINISH else "a vendor build"
         print("the queue entry %s is %s that ended (%s): nothing to cancel; a put of the branch replaces it"
               % (qid, kind, e.get("outcome") or "its end not recorded yet"))
@@ -15462,9 +15510,11 @@ def cancel_entry(ctx, s, k, e, branch, h, person=None, mine=None):
         print("the queue entry %s is done (%s): nothing to cancel; a put of the branch starts a new job"
               % (qid, _as_dict(e.get("proof")).get("road") or "its proof"))
         return False
-    if e.get("state") in ("queued", RELAYED, PARKED, LANDING):
+    if e.get("state") in ("queued", RELAYED, PARKED, LANDING) or (
+            ledger(e) and e.get("state") == "ended" and ledger_state(e) in (PARKED, LANDING)):
         # a relayed build (ask-resume-road S1) goes as a queued one: no run of it is live, and its answer then takes
-        # the absent road; a parked job or a landing (S3) holds no run either
+        # the absent road; a parked job or a landing (S3, including an ended non-finish ledger entry whose ledger_state
+        # reads PARKED/LANDING) holds no run either
         r = s.do([gone({"id": e.get("id"), "state": e.get("state")})], "cancel %s by %s" % (k, h))[0]
         print("cancelled the queue entry %s%s" % (qid, " (in the outbox: the home is unreachable)" if s.offline else "")
               if did(r) else "the queue entry %s moved meanwhile (%s); look again: dispatch --queue" % (qid, r))

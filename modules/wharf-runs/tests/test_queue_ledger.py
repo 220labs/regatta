@@ -8,6 +8,7 @@ person's flag, and the switch (protocol_ready with S1's review note, ledger_read
 Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-in launchctl:
     python3 test_queue_ledger.py DISPATCH_QUEUE T
 Every name is synthetic. Deletes stay under T."""
+import argparse
 import copy
 import importlib.machinery
 import json
@@ -1094,6 +1095,185 @@ finally:
 cleared = [o for o in loc.ops if "migrate_parked" in (o.get("fields") or {}) and not o["fields"]["migrate_parked"]]
 ok(not cleared, "a sweep whose store does not answer keeps the copy's parked hold (%s)" % loc.ops)
 
+print("  finish-over-park: a person's finish put takes any parked build of its branch")
+# cap park and held park: a person's finish put takes them (step_fresh + ledger_restart), while non-person,
+# unattended, other-branch, and pre-park replayed puts stay refused busy parked
+for code in ("vendor cap", "vendor held", "budget"):
+    E, k = claimed("fop-" + code.replace(" ", "-"))
+    E[k]["history"] = [{"i": i, "cls": "host", "host": "x", "outcome": "failed", "step": 1} for i in range(4)]
+    E[k]["attempts"] = 4
+    E[k]["park"] = {"reason": "its vendor build ended %s: 2 rounds" % code, "cls": "person", "code": code, "at": 500, "by": "node1", "wake": None}
+    E[k]["state"] = q.PARKED
+    E[k].pop("claimed_by", None)
+    E[k].pop("running_on", None)
+    fin = job("fop-" + code.replace(" ", "-"), id="fop-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"}, needs=["finish-queue", "keep"])
+    # non-person put stays busy parked
+    r_np = apply(E, {"op": "put", "key": k, "entry": dict(fin)})
+    ok(r_np[0] is False and r_np[1].startswith("busy parked:") and E[k]["state"] == q.PARKED,
+       "non-person finish over %s park: refused busy parked (%s)" % (code, r_np))
+    # crafted person=True with unattended=True stays refused busy parked
+    r_un = apply(E, {"op": "put", "key": k, "entry": dict(fin, unattended=True), "person": True})
+    ok(r_un[0] is False and r_un[1].startswith("busy parked:") and E[k]["state"] == q.PARKED,
+       "unattended person finish over %s park: refused busy parked (%s)" % (code, r_un))
+    # replayed person put written before the park stays refused
+    r_old = apply(E, {"op": "put", "key": k, "entry": dict(fin), "person": True, "queued_op_at": 499})
+    ok(r_old[0] is False and "parked after this put was written" in r_old[1] and E[k]["state"] == q.PARKED,
+       "replayed person finish from before %s park: refused (%s)" % (code, r_old))
+    # attended person put replaces the park cleanly with a fresh step budget
+    r_ok = apply(E, {"op": "put", "key": k, "entry": dict(fin), "person": True, "queued_op_at": 501})
+    ok(r_ok == (True, "replaced") and E[k]["kind"] == q.FINISH and E[k]["state"] == "queued"
+       and "park" not in E[k] and E[k]["attempts"] == 0 and not q.step_counted(E[k]),
+       "person finish over %s park: replaced with fresh step budget (%s)" % (code, r_ok))
+
+# a park holding work origin lacks (a held pin, an unpublished vendor snapshot) stays: the person's finish would land
+# origin's tip and drop the park that records the work (the build review's round 1)
+for held_kw, where in (({"host": "buildbox", "pinned_why": "its worktree there holds 2 commits origin lacks"}, "buildbox"),
+                       ({"vendor_snapshot": {"ref": "refs/x", "sha": "b" * 40, "pushed": False}, "ran_on": "node2"}, "node2")):
+    E, k = claimed("fop-held")
+    E[k]["park"] = {"reason": "its budget is spent", "cls": "person", "code": "budget", "at": 500, "by": "node1", "wake": None}
+    E[k]["state"] = q.PARKED
+    E[k].pop("claimed_by", None)
+    E[k].pop("running_on", None)
+    E[k].update(held_kw)
+    fin = job("fop-held", id="fop-held-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"}, needs=["finish-queue", "keep"])
+    r_h = apply(E, {"op": "put", "key": k, "entry": dict(fin), "person": True, "queued_op_at": 501})
+    ok(r_h[0] is False and r_h[1].endswith("(its work is held on %s, which origin lacks)" % where)
+       and E[k]["state"] == q.PARKED and E[k].get("kind") != q.FINISH,
+       "person finish over a park holding work on %s: refused, the park kept (%s)" % (where, r_h))
+# the same park put from the host that holds the work: that worktree's tip is what lands, so the park is taken
+E, k = claimed("fop-own")
+E[k].update(state=q.PARKED, park={"reason": "its budget is spent", "cls": "person", "code": "budget", "at": 500, "by": "node1", "wake": None},
+            host="laptop", pinned_why="its worktree there holds 2 commits origin lacks")
+E[k].pop("claimed_by", None)
+E[k].pop("running_on", None)
+r_own = apply(E, {"op": "put", "key": k, "entry": job("fop-own", id="fop-own-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                       needs=["finish-queue", "keep"], **{"from": "laptop"}), "person": True, "queued_op_at": 501})
+ok(r_own == (True, "replaced"), "person finish from the host holding the park's work: replaced (%s)" % (r_own,))
+# an unpublished snapshot with no host recorded still reads as held, in one word autofinish-run's reader takes
+E, k = claimed("fop-anon")
+E[k].update(state=q.PARKED, park={"reason": "its run ended: cap", "cls": "person", "code": "vendor cap", "at": 500, "by": "-", "wake": None},
+            vendor_snapshot={"ref": "refs/x", "sha": "b" * 40, "pushed": False})
+for f in ("claimed_by", "running_on", "ran_on"):
+    E[k].pop(f, None)
+r_an = apply(E, {"op": "put", "key": k, "entry": job("fop-anon", id="fop-anon-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                      needs=["finish-queue", "keep"]), "person": True, "queued_op_at": 501})
+ok(r_an[0] is False and r_an[1].endswith("(its work is held on its-builder, which origin lacks)"),
+   "person finish over an unpublished snapshot with no host: refused, held on its-builder (%s)" % (r_an,))
+# a person's retry of a died tip keeps its deaths counted (ledger_restart would pop died_n)
+E, k = claimed("fop-died", kind=q.FINISH, tip=SHA)
+E[k].update(state="ended", outcome="died", died_n=2, ended_at=400, ran_on="node1")
+E[k].pop("claimed_by", None)
+E[k].pop("running_on", None)
+r_d = apply(E, {"op": "put", "key": k, "entry": job("fop-died", id="fop-died-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                     needs=["finish-queue", "keep"]), "person": True})
+ok(r_d[0] is True and E[k].get("died_n") == 2, "person retry of a died tip keeps died_n 2 (%s, %s)" % (r_d, E[k].get("died_n")))
+# a finish-pending park (a sweep's conversion of an outcome-less tombstone): a typed /finish's implicit --person waits
+# out UNSAID_S as the tombstone did, past it the person's word goes on, and another --by's explicit --person clears it
+for by, ended, want in (("typed", None, False), ("typed", -q.UNSAID_S - 60, True), ("manual", None, True)):
+    E, k = claimed("fop-fp", kind=q.FINISH, tip=SHA)
+    t_end = q.now() + (ended if ended is not None else -60)
+    E[k].update(state=q.PARKED, ended_at=t_end, ran_on="buildbox",
+                park={"reason": "its finish outcome has not arrived", "cls": "person", "code": "finish-pending",
+                      "at": t_end, "by": "buildbox", "wake": "finished"})
+    E[k].pop("claimed_by", None)
+    E[k].pop("running_on", None)
+    r_fp = apply(E, {"op": "put", "key": k, "entry": job("fop-fp", id="fop-fp-fin", kind=q.FINISH, tip=SHA, finish={"by": by},
+                                                          needs=["finish-queue", "keep"]), "person": True})
+    ok((r_fp[0] is True) == want and (want or r_fp[1].endswith("(its end not recorded yet)")),
+       "person finish by %s over a finish-pending park ended %s s ago: %s (%s)"
+       % (by, int(q.now() - t_end), "replaced" if want else "held", r_fp))
+# a launched landing that parked again (a conflicted PR): a typed same-tip put hears that it stopped, never a bare launched
+E, k = claimed("fop-unl", kind=q.FINISH, tip=SHA)
+E[k].update(state=q.PARKED, outcome="launched", ended_at=q.now() - 60, ran_on="buildbox",
+            park={"reason": "its pull request conflicts", "cls": "lander", "code": "pr-dirty", "at": q.now() - 60,
+                  "by": "buildbox", "wake": "lander"})
+E[k].pop("claimed_by", None)
+E[k].pop("running_on", None)
+r_unl = apply(E, {"op": "put", "key": k, "entry": job("fop-unl", id="fop-unl-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                       needs=["finish-queue", "keep"]), "person": True})
+ok(r_unl[0] is False and r_unl[1].endswith(": launched, its landing stopped (pr-dirty)"),
+   "a typed same-tip put over a launched landing parked again hears that it stopped: %s" % (r_unl,))
+E, k = claimed("fop-pub")
+E[k].update(state=q.PARKED, park={"reason": "its budget is spent", "cls": "person", "code": "budget", "at": 500, "by": "node1", "wake": None},
+            vendor_snapshot={"ref": "refs/x", "sha": "b" * 40, "pushed": True})
+E[k].pop("claimed_by", None)
+E[k].pop("running_on", None)
+r_p = apply(E, {"op": "put", "key": k, "entry": job("fop-pub", id="fop-pub-fin", kind=q.FINISH, tip=SHA, finish={"by": "typed"},
+                                                     needs=["finish-queue", "keep"]), "person": True, "queued_op_at": 501})
+ok(r_p == (True, "replaced"), "person finish over a park whose snapshot is published: replaced (%s)" % (r_p,))
+
+# another branch's parked job holding the same key is still refused even for a person finish put
+E = {"repo--fop-other": job("fop-other", branch=branch("fop-other-a"), state=q.PARKED,
+                            park={"reason": "its vendor build ended cap", "cls": "person", "code": "vendor cap", "at": 500, "by": "node1", "wake": None})}
+fin_other = job("fop-other", id="fop-other-fin", branch=branch("fop-other-b"), kind=q.FINISH, tip=SHA, finish={"by": "typed"}, needs=["finish-queue", "keep"])
+r_other = apply(E, {"op": "put", "key": "repo--fop-other", "entry": fin_other, "person": True})
+ok(r_other[0] is False and r_other[1].startswith("busy parked: another branch's job"),
+   "person finish over another branch's parked job: still refused (%s)" % (r_other,))
+
+# CLI: enqueue --kind finish --person refuses unattended and SKIPPER_SCOPE callers
+for env_name, env_val in (("CLAUDE_UNATTENDED", "dispatch"), ("REGATTA_UNATTENDED", "1"), ("SKIPPER_SCOPE", "dock")):
+    rc, _, err = cli("enqueue", "--kind", "finish", "--repo", str(REPO), "--branch", branch("fop-cli"),
+                     "--tip", SHA, "--finish", json.dumps({"by": "typed", "rule": "C", "from": "laptop"}),
+                     "--person", "--host", "laptop", "--cap", "2", "--launchctl", "/bin/true",
+                     "--prefix", "org.example.claude", "--jobbin", str(QB),
+                     env={env_name: env_val})
+    ok(rc == 2 and "--person" in err, "enqueue --kind finish --person under %s: refused exit 2 (%s %s)" % (env_name, rc, err.strip()))
+
+# cancel_entry cancels a non-finish ledger entry whose state is `ended` (which ledger_state reads as PARKED)
+E = {"repo--fop-ended": job("fop-ended", state="ended", outcome="cap", ended_at=500)}
+ok(not q.entry_done(E["repo--fop-ended"]) and q.ledger_state(E["repo--fop-ended"]) == q.PARKED,
+   "ended non-finish ledger entry is parked (not done) to cancel")
+r_can = apply(E, {"op": "cancel", "key": "repo--fop-ended", "cond": {"id": E["repo--fop-ended"]["id"], "state": "ended"},
+                  "job_id": E["repo--fop-ended"]["job_id"], "person": True, "by": "laptop", "at": 600})
+ok(r_can == (True, q.DONE) and E["repo--fop-ended"]["state"] == q.DONE and E["repo--fop-ended"]["proof"]["road"] == "cancelled",
+   "cancel op transitions ended-parked non-finish ledger entry to done (%s)" % (r_can,))
+
+# cmd_cancel with a linked worktree and a torn store reports the torn store once (not twice), and ignores non-/.git common dirs
+wt_fop = T / "wt-fop-torn"
+subprocess.run(["git", "-C", str(REPO), "worktree", "add", "-q", "-b", branch("fop-torn"), str(wt_fop)], check=True)
+try:
+    class _TornFleet:
+        name = "fleet"
+
+        def view(self):
+            raise q.Torn("corrupt ref")
+
+    ns = argparse.Namespace(qid=None, repo=str(wt_fop), branch=branch("fop-torn"), no_fleet=False, fleet_only=False,
+                            for_session=None, repo_default=False, host="laptop", cap=2, jobbin=str(QB),
+                            prefix="org.example.claude", prefix_previous="", launchctl="/usr/bin/true", rch="")
+    saved_st = q.stores
+    q.stores = lambda reg=None: [_TornFleet()]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc_t = q.cmd_cancel(ns, ns)
+    finally:
+        q.stores = saved_st
+    torn_lines = [line for line in buf.getvalue().splitlines() if line]
+    ok(rc_t == 4 and torn_lines == ["queue unreadable — fleet: corrupt ref"],
+       "cmd_cancel on linked worktree with torn store prints torn error once (%s %s)" % (rc_t, torn_lines))
+    # bare-repo worktree (common dir ends in <name>.git, not /.git): cmd_cancel must not fold repo to bare's parent
+    bare_wrap = T / "barewrap"
+    bare_git = bare_wrap / "bare.git"
+    bare_wt = bare_wrap / "bwt"
+    bare_wrap.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(bare_git)], check=True)
+    subprocess.run(["git", "-C", str(REPO), "push", "-q", str(bare_git), "main:main"], check=True)
+    subprocess.run(["git", "--git-dir=%s" % bare_git, "worktree", "add", "-q", "-b", branch("fop-bare"), str(bare_wt), "main"], check=True)
+    seen_repo = []
+    saved_find = q.find
+    q.find = lambda r, b, *a, **kw: (seen_repo.append(r), [])[1]
+    q.stores = lambda reg=None: []
+    try:
+        ns_bare = argparse.Namespace(**dict(vars(ns), repo=str(bare_wt), branch=branch("fop-bare")))
+        q.cmd_cancel(ns_bare, ns_bare)
+    finally:
+        q.find = saved_find
+        q.stores = saved_st
+    ok(seen_repo == [str(bare_wt.resolve())],
+       "cmd_cancel keeps bare-repo worktree path intact (does not rewrite to bare parent: %s)" % (seen_repo,))
+finally:
+    subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(wt_fop)], check=False)
 
 print("  S8: finish outcomes settle in either order, and only their recorded head proves completion")
 from unittest.mock import patch
