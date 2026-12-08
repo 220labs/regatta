@@ -3,6 +3,11 @@
 
   paste-paths FILE.md [FILE.md …]     one line per offending paste line, exit 1 if any; exit 0 clean
   paste-paths --self-test             the built-in cases (tests/paste-paths.sh runs it)
+  paste-paths --check-reply FILE [--transcript-path FILE] [--cwd DIR] [--session-id ID]
+                                     preflight a draft through the Stop hook's checks, even after
+                                     a previous block; exit 0 clean, 3 findings (Stop JSON), any other
+                                     non-zero (2: unreadable input or a check's diagnostic) could not check.
+                                     Defaults: $CLAUDE_CODE_SESSION_ID, its transcript by id, the cwd
   paste-paths --stop-hook             Stop hook (stdin JSON): the turn's last reply — paste blocks,
                                       a shell command backticked in the closing line or a line
                                       holding "your step" or "Do this now" that no fenced
@@ -4290,14 +4295,9 @@ def skipper_findings(session: str, env=None, runs=None, listening=None, cwd: str
             f"(run_in_background) so a relay wakes you, then end the turn as you meant to (said once until a listener runs)"]
 
 
-def stop_hook() -> int:
-    try:
-        data = json.load(sys.stdin)
-    except ValueError:
-        return 0
-    if data.get("stop_hook_active"):  # blocked once already: let it stop, never loop
-        return 0
-    entries = load_entries(str(data.get("transcript_path", "")))
+def turn_reply(entries: list, tail: str) -> str:
+    """The turn's reply as the Stop checks read it: the transcript's text, the payload's last message
+    appended where the file lacks it. Out of stop_hook, which --check-reply also runs, to keep it short."""
     # Both sources, unioned: neither alone is the turn's text (2026-10-07, review of this change).
     # The transcript holds every assistant message since the prompt, which the checks need — 287
     # of 473 turns since 2026-10-05 wrote text in two or more messages, so a paste block or a
@@ -4313,7 +4313,6 @@ def stop_hook() -> int:
     # 137 replies between 2026-10-04 and 2026-10-07, 15 of them for a D-list with no doc, and at
     # least four D-lists in chat still passed: the lag is intermittent, not a dead check.
     reply = last_reply("", entries)
-    tail = str(data.get("last_assistant_message") or "")
     if tail and not reply.rstrip().endswith(tail):
         lines = reply.splitlines()
         if lines and _common().fenced(lines + tail.splitlines())[len(lines)]:
@@ -4323,6 +4322,20 @@ def stop_hook() -> int:
             c = _common()
             lines.append(next((c.fence_opener(l) for l in reversed(lines) if c.fence_opener(l)), "```"))
         reply = "\n".join(lines + tail.splitlines()) if lines else tail
+    return reply
+
+
+def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
+    if data is None:
+        try:
+            data = json.load(sys.stdin)
+        except ValueError:
+            return 0
+    if data.get("stop_hook_active") and not checking:  # blocked once already: let it stop, never loop
+        return 0
+    entries = load_entries(str(data.get("transcript_path", "")))
+    tail = str(data.get("last_assistant_message") or "")
+    reply = turn_reply(entries, tail)
     found = stop_findings(reply, tail or None)
     cwd, root = str(data.get("cwd") or ""), start_dir(entries)
     facts = (None, (), tail or None, False)  # a turn_facts raise still leaves the ending judgeable
@@ -4388,11 +4401,77 @@ def stop_hook() -> int:
     except Exception as err:  # a path oddity: say nothing rather than block wrongly
         print(f"paste-paths: file links: {err}", file=sys.stderr)
     if found or links:
-        print(json.dumps({"decision": "block", "reason": owner_named(block_reason(reply, found, links))}))
-    return 0
+        print(json.dumps({"decision": "block", "reason": owner_named(block_reason(reply, found, links, checking=checking))}))
+    # --check-reply's findings exit 3, never 1: Python exits 1 on any uncaught error, and a crashed check
+    # must never read as findings to fix (AGENTS.md's trap "A probe's 'refuse' exit must not be 1")
+    return 3 if checking and (found or links) else 0
 
 
-def block_reason(reply: str, found: list, links: list, env=None) -> str:
+def session_transcript(session_id: str, env=None) -> str | None:
+    """The newest `<id>.jsonl` under the session's own config dir, else any `.claude*` login folder in the home folder.
+    By id, never by cwd slug: a session that entered a worktree keeps writing under the slug it
+    started in (wharf-runs' claude_code adapter, 2026-10-14), and an Orca profile's home is its own."""
+    import glob
+    env = os.environ if env is None else env
+    home = env.get("HOME") or str(Path.home())
+    roots = [env.get("CLAUDE_CONFIG_DIR", "")] + glob.glob(os.path.join(glob.escape(home), ".claude*"))
+    best, best_at = None, None
+    for root in dict.fromkeys(r for r in roots if r):
+        for hit in glob.glob(os.path.join(glob.escape(root), "projects", "*", glob.escape(session_id) + ".jsonl")):
+            try:  # a copy that vanished or a dangling link mid-walk is skipped, never the whole search
+                at = os.path.getmtime(hit)
+            except OSError:
+                continue
+            if best_at is None or at > best_at:
+                best, best_at = hit, at
+    return best
+
+
+def check_reply(argv: list[str]) -> int:
+    """The final draft as the Stop payload's tail; retain the real turn's earlier messages and facts."""
+    import argparse
+    import contextlib
+    import io
+
+    parser = argparse.ArgumentParser(prog="paste-paths --check-reply")
+    parser.add_argument("report")
+    parser.add_argument("--transcript-path")
+    parser.add_argument("--cwd")
+    parser.add_argument("--session-id")
+    args = parser.parse_args(argv)
+    # Defaults are the calling session's own, so /finish's preflight is one argument: a finisher asked
+    # to name its transcript path guessed wrong or spent a turn finding it (finish-stop-pass, 2026-12-08).
+    args.session_id = args.session_id or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    try:
+        args.cwd = args.cwd or os.getcwd()
+        if not args.session_id.strip():
+            raise ValueError("no session id: pass --session-id or run inside the session (CLAUDE_CODE_SESSION_ID)")
+        args.transcript_path = args.transcript_path or session_transcript(args.session_id)
+        if not args.transcript_path:
+            raise ValueError(f"no transcript for session {args.session_id} under any login's projects/")
+        report = Path(args.report).read_text(encoding="utf-8")
+        # load_entries deliberately tolerates missing hook input; a preflight must not certify that.
+        Path(args.transcript_path).read_text(encoding="utf-8")
+        if not load_entries(args.transcript_path):
+            raise ValueError("the transcript has no readable entries")
+        if not Path(args.cwd).is_dir() or not args.session_id.strip():
+            raise ValueError("a worktree directory and session id are required")
+        if not report.strip():
+            raise ValueError("the draft reply is empty")
+        data = dict(last_assistant_message=report, transcript_path=args.transcript_path,
+                    cwd=args.cwd, session_id=args.session_id, stop_hook_active=False)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            rc = stop_hook(data, checking=True)
+        if errors.getvalue():
+            print(errors.getvalue(), end="", file=sys.stderr)
+            return 2  # a check that could not run is no clean preflight
+        return rc
+    except Exception as err:  # cq: broad-except any crash is "could not check" (2), never exit 1, which reads as findings
+        print(f"paste-paths: check reply: {type(err).__name__}: {err}", file=sys.stderr)
+        return 2
+
+
+def block_reason(reply: str, found: list, links: list, env=None, checking: bool = False) -> str:
     """The Stop block's message: only the corrected lines, or — two cases — the whole reply again.
 
     A full resend puts the same answer on screen twice: twice the owner's attention for one answer, and
@@ -4411,6 +4490,8 @@ def block_reason(reply: str, found: list, links: list, env=None) -> str:
     re-checked (stop_hook_active)."""
     import os
     env = os.environ if env is None else env
+    if checking:  # --check-reply: nothing is on screen yet, so neither resend form applies (round 1's review)
+        return PREFLIGHT_HEAD + "; ".join(found[:6] + links)
     head = ("Before stopping, fix these in your reply (the overlay's rules 'How to talk'; "
             "owed items: skills/finish step 10)")
     # a paste finding (each line ends "(reply line N)") or a Do-this-now one: the block's top is wrong
@@ -4427,6 +4508,11 @@ def block_reason(reply: str, found: list, links: list, env=None) -> str:
 # The two forms' marker phrases: bin/interruptions' repeat_kind reads them back from transcripts
 # (its `repeat` channel), and test_interruptions.sh feeds it this function's real output.
 REPEAT_WHOLE, REPEAT_LINES = "resend it: ", "do not resend it"
+# --check-reply's form: the same findings, for a draft not yet sent. A finding that quotes only an earlier
+# message of the turn cannot be fixed in the draft (the gate reads the whole turn): the live hook blocks once.
+PREFLIGHT_HEAD = ("Preflight of a draft (paste-paths --check-reply): fix these in the draft, then check it again; "
+                  "a finding that quotes only text an earlier message of this turn already sent cannot be fixed "
+                  "in the draft — fix the rest, then send it: ")
 
 
 def main(argv: list[str]) -> int:
@@ -4435,6 +4521,8 @@ def main(argv: list[str]) -> int:
         return 2 if not argv else 0
     if argv == ["--self-test"]:
         return self_test()
+    if argv[0] == "--check-reply":
+        return check_reply(argv[1:])
     if argv == ["--stop-hook"]:
         try:
             return stop_hook()

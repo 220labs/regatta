@@ -84,6 +84,17 @@ read 2026-10-24):
 
 ## paste-paths: paste blocks that would fail in the owner's terminal
 
+`paste-paths --check-reply REPORT` checks a draft final reply with the same Stop checks and the
+current turn's earlier messages and tool calls. Run inside the session, it takes the session id from
+`CLAUDE_CODE_SESSION_ID`, finds that session's transcript by id under its config dir or any `.claude*` login
+folder in the home folder, and judges from the current directory; `--transcript-path`, `--cwd` and `--session-id` override
+each. Keep the session's environment: unattended and skipper markers affect what the reply owes.
+It prints the findings as Stop JSON, worded for a draft not yet sent, and exits 3; it stays silent and
+exits 0 for a clean draft; any other exit means it could not check (2: unreadable input, a check's
+diagnostic or a crash). A finding that quotes only an earlier message of the turn cannot be fixed in the
+draft, since the gate reads the whole turn: the live hook blocks once for it. It always checks, even after an earlier Stop block;
+the live `--stop-hook` retains its one-block limit. `/finish` uses this before sending its final report.
+
 `paste-paths` checks missing absolute command/input paths only in the Stop hook, on a host the core's
 `is_laptop` names (`regatta/laptop`, `regatta/laptops`, or `REGATTA_LAPTOP`/`REGATTA_LAPTOPS`); a file read
 (the CLI over a doc, as /finish runs it) never does, nor the wrong-login advice, which reads this host's

@@ -257,6 +257,15 @@
 - Quality's fallback regressions also run the core suite's reporting path, checking that its CI output retains
   the WAIVER and affected filename on success, lint failure and tool failure.
 
+- `/finish` step 10 drafts its report and closing in a scratch file, corrects the Stop gate's
+  own findings before sending, and checks the exact final draft again after the launch result.
+  Stops and refusals use the same template and preflight. The suite runs that template and its
+  command through the real gate for unattended merged, launched, stopped and refused reports,
+  while retaining the gate's existing denials. The template carries the shipped PR's link form, and
+  step 10 says every PR or issue number is `[repo#N (summary)](…)`: a bare or summary-less reference was
+  22 of 26 finish runs' first-Stop refusals in the week to 2026-12-08. The preflight is one line naming
+  `paste-paths` by its path, which autofinish-run's allow rules match (finish-stop-pass).
+
 - `quality` limits shellcheck's extended-analysis input to 256 KiB and retries an extended pass killed by
   SIGKILL once with `--extended-analysis=false`, printing a WAIVER with the file, reason and unavailable SC2319
   analysis. Both ends of a changed file's ratchet use the same mode; returned basic lint errors, a killed retry

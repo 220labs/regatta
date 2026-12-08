@@ -20,6 +20,14 @@ core's `regatta/owner`, upper-cased (`regatta check` shows the key); with none, 
 at its second word. "The other Mac" is any host but the laptop the config dir's
 `regatta/laptop` names (`scutil --get LocalHostName`, lower-cased, says which this is; `hostname -s` off a Mac).
 
+**Every PR or issue number is a link with its summary, in every message of this run** — a
+progress line ("waiting on its CI"), the shipped line, a held or carried PR, a filed bug:
+`[<repo>#<N> (<summary>)](https://github.com/<owner>/<repo>/pull/<N>)`, an issue's URL ending
+`/issues/<N>`. Never `PR #N`, `#N`, a bare `<repo>#N`, nor `[<repo>#N](…)` with no summary. The
+Stop gate reads the whole turn and refuses each, and step 10's preflight cannot clear one an
+earlier message already sent: these were 22 of the 26 first-Stop refusals of finish runs in the
+week to 2026-12-08 (docs/record/finish-stop-pass-2026-12-03.md).
+
 **Why `effort: medium`** (the owner, 2026-09-22): `/finish` was 11% of all spend in its first two
 weeks, and nearly all of it is mechanical and checks itself — step 9 proves the rewrite
 changed nothing. The one judgement-heavy part, the diff review in step 1, runs in two agents
@@ -193,6 +201,7 @@ that still carries a thought worth reading:
 
 Never use the first line when the second applies — a manual step the owner still owes counts as
 a note, so it takes the second line. A ⚠ stop is not a finished session and gets neither.
+A ⚠ stop's reply, sent before step 10 too, is drafted and preflighted as step 10 says.
 Choose its line by who owns the next move (stuck-ships S7):
 
 - **The lander:** a machine-class stop (G1r's fix round, a login or API/limit relaunch, a conflicting
@@ -849,7 +858,66 @@ session's work sharing the branch — note them; they're reported separately.
 
 ## Phase 3 — Report and merge
 
-10. Show the owner:
+10. Draft the complete final reply in a UTF-8 file in the session scratchpad. Account for
+   what is still owed before choosing its closing line: no owner action takes the completed
+   line after a merge, an automatic merge still running takes the note line (step 11), a
+   machine stop takes the proved lander's line, and a refused road takes the owner's line
+   with its **Do this now** block. An unattended run owes the same report, checks and ending.
+   Start from this template, replacing every `<…>` field and omitting empty optional lines;
+   use it for stops and refusals too, with only the evidence reached so far:
+
+   <!-- finish-report-template -->
+   ```markdown
+   <DO_THIS_NOW_BLOCK>
+   <OUTCOME>
+
+   <SHIP_EMOJI> **Shipped:** [<repo>#<N> (<summary>)](https://github.com/<owner>/<repo>/pull/<N>) — <merged | readied, automerge running>
+
+   Check: <CHECK_RESULT>
+   Learnings: <LEARNINGS>
+
+   **Open items carried forward:**
+   <OPEN_ITEMS>
+
+   <CLOSING_LINE>
+   ```
+
+   `<DO_THIS_NOW_BLOCK>` is empty unless the owner owes a command; then it is the heading
+   and fenced command at the top, including the external-finish line for a ⚠ owner stop.
+   `<OPEN_ITEMS>` is `None.` or one bullet per recorded item, each with its own
+   `checked: <how> → <result>` or `not checked: <why> — ask?`. `<CLOSING_LINE>` is verbatim
+   from "The closing line", with the matching mark, and is last. The **Shipped** line is
+   omitted when nothing launched; `<SHIP_EMOJI>` is three or four of the ship emoji, picked
+   as the no-op path above says, never the same three twice in a row. Fill the outcome and evidence from the report obligations
+   below; the template is their frame, not a reason to leave any out.
+
+   Every PR or issue number in it is a link with its summary (the rule at the top).
+
+   **Use the gate's own owed-items list.** Write the draft with the Write tool, then run this
+   preflight in the session itself (keep its environment: the unattended and skipper markers
+   change what the reply owes), `<draft>` being the draft's absolute path:
+
+   <!-- finish-report-preflight -->
+   ```bash
+   paste-paths --check-reply <draft>
+   ```
+
+   This runs the same checks as `--stop-hook`, with the draft as its last message and the
+   real turn's earlier messages and tool calls retained; it finds this session's transcript
+   by its id and judges from the current directory, as the hook does (after a `/clear`, pass
+   `--session-id` and `--transcript-path` of the session the hook will judge). Exit 3 prints
+   the gate's owed corrections as Stop JSON: fix each named item in the draft or its source,
+   then rerun until exit 0 with no output. A finding that quotes only text an earlier message
+   of this turn sent cannot be fixed in the draft: fix the rest, then send it, and the hook's
+   one block takes it. Any other exit (2) means the preflight could not check: rerun once,
+   then send the draft and name the preflight's error above the closing line. Never use
+   `stop_hook_active` to skip it. After step 11, update the draft with the actual launch
+   result and run the preflight again from wherever the session now is (the primary checkout
+   after `ExitWorktree`); send the passing draft unchanged, and write no other text after the
+   last preflight: the draft is the turn's last message. A later edit needs another
+   preflight. The real Stop hook still runs normally.
+
+   Include in the report:
    - `git log --stat main..HEAD`
    - the `check:` result: all-pass, or exactly what failed and why; past main's red, step 1's `main-red.md` first
    - **evidence per claim**: every "works" / "verified" in this report names how it was
@@ -1070,7 +1138,7 @@ session's work sharing the branch — note them; they're reported separately.
        `pr ready` already armed it, so the question would come after the answer. Run `bin/pr
        merge`, which waits for automerge to launch it, and say `merged by automerge` in the
        report; to stop one, label the PR `hold` before step 3.
-       One `AskUserQuestion`, after the step-10 report: *"Merge PR #N (<title>) into main
+       Send the step-10 draft, preflighted, as a message first, then one `AskUserQuestion`: *"Merge PR #N (<title>) into main
        now?"* — options **Merge now** / **Leave it for my tap**. **Merge now** → exactly the
        laptop's path above. Anything else, or no answer (a non-interactive session) → stop
        after step 3: remove the `finishing` marker, keep the branch and `-raw`, report the PR

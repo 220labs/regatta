@@ -7,6 +7,13 @@
   docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's
   104 s on 2026-12-06) was read and then cut to the keys. On this node regatta's scan: 26.6 s and 955 git calls whole,
   0.5 s and 1 for a doc with no routed history, about 2 s and 120 for the busiest (23 routed commits). The 15-minute whole pass and the watch's page refresh keep the full scan.
+- `paste-paths --check-reply` preflights a draft with the real Stop checks, current transcript,
+  worktree and session id. Findings return the hook's findings as Stop JSON, worded for an unsent
+  draft, with exit 3; unreadable input, a check's diagnostic or a crash returns 2, so no failure
+  reads as findings. The live hook keeps its one-block limit. Run inside a session it needs only
+  the draft: the session id, its transcript (found by id under the config dir or any `.claude*`
+  login folder in the home folder) and the cwd are the session's own (finish-stop-pass).
+
 - `lint --strict` reads a council Receipt's `<arm>, before redo #N` and `<arm>, examine before re-run #N` rows as
   earlier tries, as it reads `, examine #N`: council's completion skips them, so a complete council after a redo or an
   `examine --arms` no longer fails the lint (council-hardstop).
