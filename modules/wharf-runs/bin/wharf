@@ -181,7 +181,7 @@ QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+")
 PROVED = re.compile(r"proved done, nothing runs")   # dispatch's exit 0 for a landed or closed branch (park-prevention S1)
 # the closed road, read from dispatch's proof clause alone: a branch name or a stderr line holding "superseded"
 # must never turn a landed proof into a closed one (S1's landing review)
-PROVED_CLOSED = re.compile(r"proved done, nothing runs — (?:nothing queued, closed unmerged: |its claim read it superseded \(entry )")
+PROVED_CLOSED = re.compile(r"proved done, nothing runs — (?:nothing queued, closed unmerged: |its claim read it superseded: )")
 
 
 def brief_needs(text):

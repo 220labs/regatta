@@ -10851,8 +10851,11 @@ def _claim(ctx, out=None):
             event("claim-proved", key=qid, host=h, road=road, why=pwhy, result=r)
             if qid == getattr(ctx, "own", None):
                 # enqueue --claim says why its put will not run, or that the proof waits for the queue to take it
-                ctx.own_proved = ("%s: %s" % (road, pwhy)) if r in (DONE, "removed") else None
-                ctx.own_unproved = None if r in (DONE, "removed") else \
+                # `done already`: a peer's claim or sweep proved it first, during this claim's own reads; done either
+                # way, never "queued as", which would read as a run to come (S1's landing review, round 2)
+                taken = r in (DONE, "removed", "done already")
+                ctx.own_proved = ("%s: %s" % (road, pwhy)) if taken else None
+                ctx.own_unproved = None if taken else \
                     "its claim read it %s (%s), but the queue did not take the proof (%s): read again at the next claim" \
                     % (road, pwhy, r)
             continue
