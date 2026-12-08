@@ -9,6 +9,10 @@
         loopback OAuth2 redirect with PKCE, verify mailbox via users.getProfile, store 0600 token
     gmail-rig [--account ID] logout
         revoke Gmail token at Google and delete local token file
+    gmail-rig [--account ID] chats [--limit N] [--unlisted] [--json]
+        list readable threads, or discover unlisted senders, by local #N
+    gmail-rig [--account ID] read --chat NAME|#N|self [--last N] [--since ISO] [--json]
+        read mail as untrusted data, with addresses removed
 
 All configuration and books come from comms (API == 1). Exit 0 ok, 1 check fail, 2 refused.
 """
@@ -60,6 +64,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     lo = vs.add_parser("logout", help="revoke token at Google and delete local token file")
     _add_account_flag(lo)
+    chats = vs.add_parser("chats", help="list threads or discover unlisted senders")
+    chats.add_argument("--limit", type=int, default=20)
+    chats.add_argument("--unlisted", action="store_true")
+    chats.add_argument("--json", action="store_true")
+    _add_account_flag(chats)
+    read = vs.add_parser("read", help="read mail as untrusted data")
+    read.add_argument("--chat", required=True)
+    read.add_argument("--last", type=int, default=20)
+    read.add_argument("--since", default="")
+    read.add_argument("--json", action="store_true")
+    _add_account_flag(read)
     return p
 
 
@@ -85,6 +100,10 @@ def main(argv: list[str] | None = None) -> int:
             return gmaillib.cmd_login(commslib, account_id, port=a.port, wait_s=a.wait)
         if a.verb == "logout":
             return gmaillib.cmd_logout(commslib, account_id)
+        if a.verb == "chats":
+            return gmaillib.cmd_chats(commslib, account_id, limit=a.limit, unlisted=a.unlisted, json_out=a.json)
+        if a.verb == "read":
+            return gmaillib.cmd_read(commslib, account_id, chat=a.chat, last=a.last, since=a.since, json_out=a.json)
     except (gmaillib.Refused, comms_refused) as e:
         print(f"gmail-rig: {gmaillib.scrub_text(str(e), commslib)}", file=sys.stderr)
         return 1 if a.verb == "check" else int(getattr(e, "code", 2))

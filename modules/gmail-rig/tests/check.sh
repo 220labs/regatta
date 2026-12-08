@@ -28,4 +28,5 @@ printf '[user]\n\tname = Test\n\temail = test\100example.com\n[init]\n\tdefaultB
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
 python3 "$D/http_redirects.py"
 python3 "$D/security.py" "$T"
+python3 "$D/reading.py" "$T"
 python3 "$D/gmail.py" "$T"

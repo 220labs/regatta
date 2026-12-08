@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from reading import ReadMailbox
+
 HERE = Path(__file__).resolve().parent
 MOD = HERE.parent
 REPO = MOD.parent.parent
@@ -78,6 +80,7 @@ class StubGoogle:
                             "client_id": (qs.get("client_id") or [""])[0],
                             "redirect_uri": redir,
                             "email": outer.profile_email,
+                            "scope": (qs.get("scope") or [""])[0],
                         }
                         loc = f"{redir}?{urllib.parse.urlencode({'code': code, 'state': st})}"
                     self.send_response(302)
@@ -92,6 +95,13 @@ class StubGoogle:
                         return
                     self._json(200, {"emailAddress": outer.access_tokens[tok]})
                     return
+                if parsed.path.startswith("/gmail/v1/users/me/"):
+                    auth = self.headers.get("Authorization") or ""
+                    tok = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+                    status, doc = outer.mail.request(parsed.path, urllib.parse.parse_qs(parsed.query),
+                                                     outer.access_grants.get(tok) if tok in outer.access_tokens else None)
+                    self._json(status, doc)
+                    return
                 self._json(404, {"error": "unknown"})
 
             def do_POST(self) -> None:  # noqa: N802
@@ -105,6 +115,16 @@ class StubGoogle:
                 if parsed.path == "/revoke":
                     outer.revoked.append(form.get("token") or "")
                     self._json(400 if outer.revoke_400 else 200, {"error": "invalid_token"} if outer.revoke_400 else {})
+                    return
+                if parsed.path.startswith("/gmail/v1/users/me/"):
+                    auth = self.headers.get("Authorization") or ""
+                    tok = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+                    status, doc = outer.mail.request(
+                        parsed.path, urllib.parse.parse_qs(parsed.query),
+                        outer.access_grants.get(tok) if tok in outer.access_tokens else None,
+                        method="POST",
+                    )
+                    self._json(status, doc)
                     return
                 self._json(404, {"error": "unknown"})
 
@@ -128,6 +148,8 @@ class StubGoogle:
                     rt = f"rt.stub.{len(outer.refresh_tokens) + 1}"
                     outer.access_tokens[at] = info["email"]
                     outer.refresh_tokens[rt] = info["email"]
+                    outer.access_grants[at] = set(info["scope"].split())
+                    outer.refresh_grants[rt] = set(info["scope"].split())
                     self._json(200, {"access_token": at, "refresh_token": rt, "expires_in": 3600, "token_type": "Bearer"})
                     return
                 if gt == "refresh_token":
@@ -143,10 +165,12 @@ class StubGoogle:
                     outer.refresh_calls += 1
                     at = f"at.stub.{len(outer.access_tokens) + 1}"   # a dot: no base64url or query text holds it by chance
                     outer.access_tokens[at] = outer.refresh_tokens[rt]
+                    outer.access_grants[at] = set(outer.refresh_grants.get(rt, ()))
                     body: dict[str, Any] = {"access_token": at, "expires_in": 3600, "token_type": "Bearer"}
                     if outer.rotate_refresh_to:
                         new_rt = outer.rotate_refresh_to
                         outer.refresh_tokens[new_rt] = outer.refresh_tokens[rt]
+                        outer.refresh_grants[new_rt] = set(outer.access_grants[at])
                         body["refresh_token"] = new_rt
                     self._json(200, body)
                     return
@@ -170,11 +194,14 @@ class StubGoogle:
         self.thread.start()
 
     def reset(self) -> None:
+        self.mail = ReadMailbox()
         self.clients: dict[str, str] = {CID: CSEC}
         self.auth_requests: list[dict[str, str]] = []
         self.codes: dict[str, dict[str, str]] = {}
         self.access_tokens: dict[str, str] = {}
         self.refresh_tokens: dict[str, str] = {}
+        self.access_grants: dict[str, set[str]] = {}
+        self.refresh_grants: dict[str, set[str]] = {}
         self.revoked: list[str] = []
         self.profile_email = OPEN_ADDR
         self.auth_error: str | None = None
@@ -363,6 +390,7 @@ class BridgeRunner:
     def run_net_cmd(
         self, verb: str, account: str, env: dict[str, str], cwd: Path,
         *, port: int = 0, wait_s: float | None = None, browser_mode: str = "normal", json_out: bool = False,
+        chat: str = "",
     ) -> tuple[int, str, str]:
         if self.tcp_ok:
             e = dict(env)
@@ -373,7 +401,9 @@ class BridgeRunner:
                     args += ["--port", str(port)]
                 if wait_s is not None:
                     args += ["--wait", str(wait_s)]
-            if verb == "check":
+            if verb in ("check", "chats", "read"):
+                if verb == "read" and chat:
+                    args += ["--chat", chat]
                 if json_out:
                     args += ["--json"]
                 r = run_cli(args, e, cwd=cwd)
@@ -390,6 +420,9 @@ class BridgeRunner:
         class _FakeProc:
             def __init__(self, t: threading.Thread) -> None:
                 self._t = t
+
+            def poll(self) -> int | None:
+                return None if self._t.is_alive() else 0
 
             def wait(self, timeout: float | None = None) -> int:
                 self._t.join(timeout=timeout)
@@ -429,6 +462,10 @@ class BridgeRunner:
                             rc = gmaillib.cmd_login(commslib, account, port=port, wait_s=wait_s, env=env)
                         elif verb == "logout":
                             rc = gmaillib.cmd_logout(commslib, account, env=env)
+                        elif verb == "chats":
+                            rc = gmaillib.cmd_chats(commslib, account, json_out=json_out, env=env)
+                        elif verb == "read":
+                            rc = gmaillib.cmd_read(commslib, account, chat=chat, json_out=json_out, env=env)
                         else:
                             rc = 2
                     except gmaillib.Refused as ex:
@@ -605,6 +642,12 @@ def run_tests(root_str: str) -> None:
         rc_ck, out_ck, err_ck = bridge.run_net_cmd("check", "", env, fix["open"])
         assert rc_ck == 0, (rc_ck, out_ck, err_ck)
         assert_clean_text(out_ck, err_ck, extra=(key,))
+        rc_ch, out_ch, err_ch = bridge.run_net_cmd("chats", "", env, fix["open"], json_out=True)
+        assert rc_ch == 0 and json.loads(out_ch)["data"][0]["sender"] == "self", (rc_ch, out_ch, err_ch)
+        assert_clean_text(out_ch, err_ch, extra=(key,))
+        rc_rd, out_rd, err_rd = bridge.run_net_cmd("read", "", env, fix["open"], chat="self", json_out=True)
+        assert rc_rd == 0 and json.loads(out_rd)["data"][0]["sender"] == "self", (rc_rd, out_rd, err_rd)
+        assert_clean_text(out_rd, err_rd, extra=(key,))
 
         # StubGoogle OAuth checks: reused code, wrong client_id / redirect_uri / client_secret, real mismatched verifier
         stub.force_bad_verifier = False
@@ -881,6 +924,8 @@ def run_tests(root_str: str) -> None:
         assert run_fake(["--account", "acct-open", "login"]).returncode == 2
         assert run_fake(["--account", "acct-open", "client", "set"]).returncode == 2
         assert run_fake(["--account", "acct-open", "logout"]).returncode == 2
+        assert run_fake(["chats"]).returncode == 2
+        assert run_fake(["read", "--chat", "self"]).returncode == 2
         ck_nc = run_fake(["check"])
         assert ck_nc.returncode == 1 and "comms" in ck_nc.stdout.lower(), ck_nc.stdout
 
@@ -1051,18 +1096,20 @@ def _test_review_regressions(
 
     # (#7) Case-insensitive tracked check on Darwin (.regatta/COMMS-STATE/...)
     if sys.platform == "darwin":
+        sec_key_d = commslib.account_key({"_file": "sc-sec", "id": "acct-sec"}, env=env)
+        tracked_upper = f".regatta/COMMS-STATE/GMAIL-RIG/{sec_key_d.upper()}/CLIENT.JSON"
         bh = subprocess.run(["git", "-C", str(fix["anc"]), "hash-object", "-w", "--stdin"],
                             input="x\n", capture_output=True, text=True, check=True).stdout.strip()
         subprocess.run(["git", "-C", str(fix["anc"]), "update-index", "--add", "--cacheinfo",
-                        f"100644,{bh},.regatta/COMMS-STATE/COMMS/SALT"], check=True)
+                        f"100644,{bh},{tracked_upper}"], check=True)
         try:
             rc_gt, _, err_gt = run_pty(["--account", "acct-sec", "client", "set"], env, [CID, CSEC], cwd=fix["anc"])
-            assert rc_gt == 2 and "tracked by git" in err_gt.lower(), (rc_gt, err_gt)
+            assert rc_gt == 2 and "tracked in git" in err_gt.lower(), (rc_gt, err_gt)
             rc_gc, out_gc, _ = bridge.run_net_cmd("check", "", env, fix["anc"])
             assert rc_gc == 1 and "tracked by git" in out_gc.lower(), (rc_gc, out_gc)
         finally:
             subprocess.run(["git", "-C", str(fix["anc"]), "rm", "-f", "--cached", "--ignore-unmatch",
-                            ".regatta/COMMS-STATE/COMMS/SALT"], capture_output=True, check=False)
+                            tracked_upper], capture_output=True, check=False)
         shutil.move(str(anc_cs), str(anc_cs_bak))
         subprocess.run(["git", "-C", str(fix["anc"]), "update-index", "--add", "--cacheinfo",
                         f"100644,{bh},.regatta/COMMS-STATE/probe.txt"], check=True)
