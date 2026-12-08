@@ -1182,14 +1182,22 @@ def _review_verdict(repo, sha, revs, origin, reg, here_only=False):
         if body is None:
             return False, "%s vouches for %s, which the seed does not carry" % (rp, brief), None, True, None
         if rec.get("sha256") != hashlib.sha256(body).hexdigest():
-            return False, "%s is not the text %s reviewed (its sha256 differs)" % (brief, rp), None, True, None
+            return False, ("%s is not the text %s reviewed (its sha256 differs): text appended since its review is "
+                           "judged by `pickup restamp` from inside its scope; an edit of the reviewed text needs a new "
+                           "seed" % (brief, rp)), None, True, None
         # the judge's leak passes beside `override: owner` alone, which pickup writes only on the owner's own word
-        # that turn (scope-judge-override, 2026-11-19); the scan is never overruled
-        if rec.get("scan") != "clean" or not (rec.get("judge") == "clean"
-                                              or (rec.get("judge") == "leak" and rec.get("override") == "owner")):
+        # that turn (scope-judge-override, 2026-11-19); the scan is never overruled. A restamp (park-wake-review) is
+        # held to the same: each text appended since the seed was scanned and judged on its own
+        rs = rec.get("restamps", [])
+        if not isinstance(rs, list) or not all(isinstance(x, dict) for x in rs):
+            return False, "%s does not read as a review (its restamps are no list of records)" % rp, None, True, None
+        if not all(_review_clean(x) for x in [rec] + rs):
             return False, "%s does not say clean by both the scan and the judge (or the owner's override of the judge)" % rp, None, True, None
-        if rec.get("override") == "owner":
-            ov = (ov or []) + [override_key(rec, raw)]
+        if rs and rs[-1].get("sha256") != rec.get("sha256"):
+            return False, "%s's last restamp does not vouch for the text it names" % rp, None, True, None
+        codes = review_override_keys(rec, raw)
+        if codes:
+            ov = (ov or []) + codes
         m = rec.get("origin")
         if not (isinstance(m, str) and m.startswith(SCOPE_MARK)):
             return False, "%s names no confidential origin" % rp, None, True, None
@@ -1202,6 +1210,25 @@ def _review_verdict(repo, sha, revs, origin, reg, here_only=False):
     if not scope_of_marker(m, reg=reg):
         return False, "its origin %s names no confidential scope in this host's registry" % m, None, bool(here_only), None
     return True, "", m, False, ov
+
+
+def _review_clean(rec):
+    """True when review record REC (a `.review`, or one of its restamps) says `scan` clean and `judge` clean, or `leak`
+    beside `override: owner`."""
+    return rec.get("scan") == "clean" and (rec.get("judge") == "clean"
+                                           or (rec.get("judge") == "leak" and rec.get("override") == "owner"))
+
+
+def review_override_keys(rec, raw=b""):
+    """[notice code] of each `override: owner` in review REC (its JSON; RAW its bytes): its own, then each restamp's
+    (`pickup restamp`, park-wake-review), so the gate's pass and the daily read name every owner's word it rests on.
+    Never raises."""
+    out = [override_key(rec, raw)] if isinstance(rec, dict) and rec.get("override") == "owner" else []
+    rs = rec.get("restamps") if isinstance(rec, dict) else None
+    for x in rs if isinstance(rs, list) else []:
+        if isinstance(x, dict) and x.get("override") == "owner":
+            out.append(override_key(x))
+    return out
 
 
 def spawn_review_ok(seed_commit, repo=".", origin=None, path=None, reg=None, topic=None, strict=False):
@@ -1988,9 +2015,9 @@ def _override_read():
                 except (ValueError, TypeError):
                     r = None
                 done = done and bhow == "ok"
-                if isinstance(r, dict) and r.get("override") == "owner":
+                for code in review_override_keys(r, raw):   # a restamp's override too (park-wake-review)
                     found += 1
-                    line = override_notice(slug, {"code": override_key(r, raw), "seed": sha}, name, "the daily read",
+                    line = override_notice(slug, {"code": code, "seed": sha}, name, "the daily read",
                                            names=keys.get(slug.lower(), ()))
                     lines.append(line)
                     done = done and "not filed" not in line

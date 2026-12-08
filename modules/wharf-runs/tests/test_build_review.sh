@@ -4113,8 +4113,41 @@ pans "$W17/docs/handoff/2026-11-20-captaken.md" D1 A
 taken() { git -C "$W17" log --format=%B "refs/build-review/$B17" | grep -c '^Build-review: park-taken item=D1 pick=fix'; }
 out=$(br parked --read "$W17"); check "$?" "0" "parked --read on the owner's answer: exit 0"
 check "$(taken)" "0" "  a read records nothing"
+# park-wake-review: the read names the line the attended session holding the answer runs, so the owner types none
+BP="$(cd "$B" && pwd -P)"   # build-review prints its own resolved path
+has "$out" "wake: $BP/dispatch claude/laptop/2026-11-20-captaken --repo " "  the wake line: dispatch of the branch, its repo named"
+check "$(printf '%s\n' "$out" | grep '^wake: ' | sed 's/.* //')" "--person" "  ending in --person, the session's own word: the line runs as printed"
+has "$out" "  run it from the session that holds the owner's answer" "  the note on a line of its own"
+lacks "$out" "restamp" "  no restamp: no seed's review vouches for its brief"
+printf '{}\n' > "$W17/docs/handoff/2026-11-20-captaken.review"; git -C "$W17" add docs; git -C "$W17" commit -qm "Seed: a review beside the brief"
+out=$(br parked --read "$W17"); check "$?" "0" "  a branch a seed's review vouches for: still exit 0"
+has "$out" "wake: python3 $BP/pickup restamp claude/laptop/2026-11-20-captaken --repo " "  its wake line restamps the appended text first"
+has "$out" " && $BP/dispatch claude/laptop/2026-11-20-captaken --repo " "  then dispatches"
+git -C "$W17" reset -q --hard HEAD~1
 out=$(CLAUDE_CODE_SESSION_ID=pk31 br parked "$W17"); check "$?" "0" "a session's parked on the owner's answer: exit 0"
+lacks "$out" "wake:" "  the run the answer resumed reads no wake line: it is that run"
 check "$(taken)" "1" "  recording the taken answer on the round ref"
+out=$(br parked --read "$W17"); check "$?" "0" "  a read after it: exit 0"
+lacks "$out" "wake:" "  and no wake line: the answer woke its run already (round 2's verifier)"
+has "$out" "was taken already, so its run has started" "  saying so"
+# park-wake-fix: another host's run took the answer and pushed its record to origin only; this host's read finds it
+# there, through a ref of its own it removes, and moves no ref of this host's
+tk17=$(git -C "$W17" rev-parse "refs/build-review/$B17")
+git init -q --bare "$T/captaken-origin.git"; git -C "$T/repo" remote add origin "$T/captaken-origin.git"
+git -C "$T/repo" push -q origin "refs/build-review/$B17:refs/build-review/$B17"
+git -C "$W17" update-ref -d "refs/build-review/$B17"
+refs0=$(git -C "$W17" for-each-ref --format='%(refname) %(objectname)' | sort)
+out=$(br parked --read "$W17"); check "$?" "0" "  a read where the taken record is on origin only: exit 0"
+lacks "$out" "wake:" "  no wake line: another host's run took the answer"
+has "$out" "was taken already, so its run has started" "  saying so"
+check "$(git -C "$W17" for-each-ref --format='%(refname) %(objectname)' | sort)" "$refs0" "  and no ref moved, none left behind"
+git -C "$T/captaken-origin.git" update-ref -d "refs/build-review/$B17"
+out=$(br parked --read "$W17"); check "$?" "0" "  with no record on origin or here: exit 0"
+has "$out" "wake: " "  the wake line again: nobody took it"
+git -C "$T/repo" remote set-url origin "$T/captaken-gone.git"
+out=$(br parked --read "$W17" 2>&1); check "$?" "0" "  origin out of reach: still exit 0, this host's read"
+has "$out" "origin's round ref did not read" "  saying origin did not read"
+git -C "$T/repo" remote remove origin; git -C "$W17" update-ref "refs/build-review/$B17" "$tk17"
 cp "$W17/docs/handoff/2026-11-20-captaken.md" "$T/captaken.md"
 git -C "$W17" reset -q --hard main; mkdir -p "$W17/docs/handoff"; cp "$T/captaken.md" "$W17/docs/handoff/2026-11-20-captaken.md"
 git -C "$W17" add docs; git -C "$W17" commit -q -m "Docs: restore the dispatch brief for a stopped build" -m "Stood-By: build-review end"

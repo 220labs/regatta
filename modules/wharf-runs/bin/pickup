@@ -31,6 +31,11 @@ part — matching the owner's vague description to one branch, and asking when i
         (refs/archive/…, pruned after seven days; its clean worktree and its GitHub copy go).
         A seed no session has started is accepted too, with SEED_DROPPED as its reason.
         --confirmed records the owner's confirmation, so the checkpoint hook refuses it to agents.
+  pickup restamp BRANCH --repo PATH [--override] [--dry-run] [--no-fetch]
+        from inside a confidential scope: the text appended since its seed's review to BRANCH's brief (build-review
+        park's sections, the owner's answer) scanned and judged alone, as `seed --from` judges a brief, and the
+        `.review` rewritten to vouch for the whole, a `restamps` entry added; an edit of the reviewed text refuses
+        (see "restamp" below; park-wake-review, 2026-12-06)
   pickup seed TOPIC --file BRIEF [--repo PATH] [--start | --no-start] [--account auto|LABEL]
                   [--no-blueprint] [--routing THREAD…] [--beside BRANCH] [--dry-run] [--no-fetch]
         a follow-up for a session that does not exist yet (see "Seeds" below). A doc the brief names
@@ -189,6 +194,17 @@ only a host's registry reads back (scope_of_marker), never the cwd's repo; a bri
 scope is refused before the bundle is built. The run starts by `dispatch --next --origin <marker>` where
 dispatch takes the repo, never a tab or a window; elsewhere, and under --no-start, the dispatch line is
 printed with its --origin.
+
+Restamp (park-wake-review, 2026-12-06): regatta's own writers append to a seed's reviewed brief inside the open repo
+(build-review park's Build fix round and Cap park item, the owner's answer under it), and the spawn gate judges a caller
+inside the scope by the brief at the tip, so the session that woke a parked build there was refused for good.
+`restamp BRANCH --repo PATH`, from inside the review's scope (the seed's own fence, from_scope_refusal), finds the
+bytes the `.review` vouched for in the brief's history, refuses unless every line of them that holds text still stands,
+in order, and has the lines inserted around them scanned and judged alone (review_brief, `--override` on the owner's word as a seed's); clean, it commits the `.review`
+with the whole brief's sha256 and a `restamps` entry (the delta's hash, who by marker, both verdicts), the earlier
+verdicts kept, and pushes. A writer judges only where its host can (build-review's park_vouch); the rest, keel's
+answer write-back included, is restamped here. `build-review parked --read`
+prints the line that wakes the build, this verb first where a seed's review stands.
 
 Into a confidential scope (fence-start-door, 2026-10-31): the other way, an attended session outside a scope
 seeds a branch inside it by `seed TOPIC --file BRIEF --no-start --repo <the scope's checkout>` alone — the
@@ -5056,6 +5072,121 @@ def mid_operation(root, name):
     return None
 
 
+def branch_base(root, name, no_fetch, what="brief"):
+    """(has_origin, local, base, notes) for a commit onto NAME, an existing branch (`brief`, `restamp`): origin's copy
+    fetched (the one branch), then this machine's branch or origin's, whichever holds the other; a diverged pair
+    refuses, as nothing rebases here. WHAT names the verb in its refusals."""
+    has_origin = git(root, "remote", "get-url", "origin").returncode == 0
+    if has_origin and not no_fetch:   # the one branch only: a fetch of everything is the sync's work
+        r = git(root, "fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", timeout=60)
+        # a failed fetch leaves the old tracking ref in place: briefing on it would push a branch
+        # GitHub deleted at its landing back into being, or build on a tip origin has moved past
+        if r.returncode and "couldn't find remote ref" in r.stderr:
+            raise Stop(f"{name} is not on origin (landed and deleted, or never pushed): nothing to {what}"
+                       + ("" if what == "restamp" else f" — `git -C {root} push -u origin {name}` first if it is still wanted"))
+        if r.returncode:
+            raise Stop(f"could not fetch {name} from origin: {short(r.stderr, 160)} — "
+                       f"--no-fetch {what}s on what this machine has")
+    local = out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
+    remote = out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}")
+    if not local and not remote:
+        raise Stop(f"no branch {name} here or on origin — `pickup seed` starts a new one")
+    notes = []
+    if local and remote and local != remote:
+        if git(root, "merge-base", "--is-ancestor", local, remote).returncode == 0:
+            notes.append(f"fast-forwarded from origin ({local[:7]} → {remote[:7]})")
+            base = remote
+        elif git(root, "merge-base", "--is-ancestor", remote, local).returncode == 0:
+            base = local   # ahead of origin: the push sends it
+        else:
+            raise Stop(f"{name} has diverged from origin/{name} (local {local[:7]}, origin {remote[:7]}): "
+                       f"nothing rebases here — settle it with the session whose work it is")
+    elif local:
+        base = local
+    else:
+        base = remote
+        notes.append(f"no local branch: made from origin/{name} ({remote[:7]})")
+    return has_origin, local, base, notes
+
+
+def branch_worktree(root, name, topic, me, what="a brief"):
+    """NAME's worktree record (worktrees()'s) where a commit may move it, or None for none; refused where a commit
+    there would clash with somebody's work (mid-rebase, gone, elsewhere, dirty, moved, finishing, held). WHAT names
+    the commit in the refusals."""
+    busy = mid_operation(root, name)
+    if busy:
+        raise Stop(f"{name} is mid-{busy[1]} at {busy[0]} (the worktree is detached while it runs): "
+                   f"a ref moved under it is overwritten when it ends — let it finish first")
+    wt = worktrees(root).get(name)
+    if not wt:
+        return None
+    if wt["missing"]:
+        raise Stop(f"{name} is checked out at {wt['path']}, which is gone: `git -C {root} worktree prune`")
+    want = root / ".claude" / "worktrees" / topic
+    if wt["path"].resolve() != want.resolve():   # dispatch --next runs it there and nowhere else
+        raise Stop(f"{name} is checked out at {wt['path']}; the run needs it at {want} — dispatch would refuse it")
+    # unstripped: out() would cut the leading space of a first " M file" line, and a name with it
+    dirty = [l[3:] for l in git(wt["path"], "status", "--porcelain").stdout.splitlines() if l.strip()]
+    if dirty:
+        raise Stop(f"{name} is checked out at {wt['path']} with uncommitted changes ({', '.join(dirty[:3])}"
+                   f"{', …' if len(dirty) > 3 else ''}): its session commits them first — dispatch would refuse it too")
+    state = state_dir(wt["path"])
+    if not state:
+        raise Stop(f"cannot read the git dir of {wt['path']}: its lock is unknown, so nothing goes there")
+    if (state / common.MOVED_FILE).exists() or (state / "finishing").exists():
+        moved = (state / common.MOVED_FILE).exists()
+        raise Stop(f"{name} at {wt['path']} {'was moved to another machine (pickup move)' if moved else 'has a /finish in progress'}"
+                   f": its work is not settled here, so no {what.split(' ', 1)[-1]} goes there")
+    lock = common.read_owner(state)
+    if (lock and lock.get("session") != me["id"] and not lock.get("handover")
+            and time.time() - lock.get("seen", 0) < OWNER_TTL):
+        raise Stop(f"{name} is held by session {str(lock.get('session'))[:8]} at {wt['path']} "
+                   f"(seen {ago(int(lock.get('seen', 0)))}): it must end, or idle 2 h, before {what} goes there")
+    return wt
+
+
+def branch_put(root, name, local, base, wt, files, msg, has_origin, what="brief"):
+    """One commit of FILES ([(path, text)]) on BASE with message MSG, by git plumbing; NAME moved to it (its worktree WT
+    by a fast-forward, so its files move with the ref), then pushed. A refused push takes the commit back and refuses,
+    as a kept one would leave the branch diverged. Returns the push's state line. WHAT names the verb."""
+    def g(*a, **kw):
+        r = run(["git", "-C", str(root), *a], **kw)
+        if r.returncode:
+            raise Stop(f"{what}: git {a[0]} failed: {short(r.stderr, 160)}")
+        return r.stdout.strip()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        g("read-tree", base, env=env)
+        for rel, doc in files:
+            g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=doc)},{rel}", env=env)
+        tree = g("write-tree", env=env)
+    commit = g("commit-tree", tree, "-p", base, "-F", "-", input=msg)
+    if wt:
+        r = git(wt["path"], "merge", "-q", "--ff-only", commit)
+        if r.returncode:
+            raise Stop(f"could not move {wt['path']} to the {what}: {short(r.stderr or r.stdout, 160)}")
+    elif local:
+        g("update-ref", f"refs/heads/{name}", commit, local)   # refuses if the branch moved under us
+    else:
+        g("update-ref", f"refs/heads/{name}", commit, "0" * len(commit))
+    if not has_origin:
+        return "no origin: on this machine only"
+    if git(root, "push", "-q", "-u", "origin", f"refs/heads/{name}:refs/heads/{name}", timeout=60).returncode:
+        # unlike a seed's new branch, this push can be refused because origin moved after the fetch;
+        # a commit kept here would leave the branch diverged, the state brief itself refuses. So the
+        # ref goes back to where it was and the call fails: a caller's `brief && dispatch` stops, retries later
+        if wt:
+            git(wt["path"], "reset", "-q", "--keep", local)
+        elif local:
+            git(root, "update-ref", f"refs/heads/{name}", local, commit)
+        else:
+            git(root, "update-ref", "-d", f"refs/heads/{name}", commit)
+        raise Stop(f"the push of {name} failed, so the {what} was taken back; nothing changed — "
+                   f"origin may have moved: run it again")
+    return "pushed"
+
+
 def cmd_brief(root, me, args):
     name = args.ref
     if not name.startswith("claude/"):
@@ -5079,64 +5210,8 @@ def cmd_brief(root, me, args):
             raise Stop(f"brief: git {a[0]} failed: {short(r.stderr, 160)}")
         return r.stdout.strip()
 
-    has_origin = git(root, "remote", "get-url", "origin").returncode == 0
-    if has_origin and not args.no_fetch:   # the one branch only: a fetch of everything is the sync's work
-        r = git(root, "fetch", "-q", "origin", f"+refs/heads/{name}:refs/remotes/origin/{name}", timeout=60)
-        # a failed fetch leaves the old tracking ref in place: briefing on it would push a branch
-        # GitHub deleted at its landing back into being, or build on a tip origin has moved past
-        if r.returncode and "couldn't find remote ref" in r.stderr:
-            raise Stop(f"{name} is not on origin (landed and deleted, or never pushed): "
-                       f"nothing to brief — `git -C {root} push -u origin {name}` first if it is still wanted")
-        if r.returncode:
-            raise Stop(f"could not fetch {name} from origin: {short(r.stderr, 160)} — "
-                       f"--no-fetch briefs on what this machine has")
-    local = out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
-    remote = out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}")
-    if not local and not remote:
-        raise Stop(f"no branch {name} here or on origin — `pickup seed` starts a new one")
-    notes = []
-    if local and remote and local != remote:
-        if git(root, "merge-base", "--is-ancestor", local, remote).returncode == 0:
-            notes.append(f"fast-forwarded from origin ({local[:7]} → {remote[:7]})")
-            base = remote
-        elif git(root, "merge-base", "--is-ancestor", remote, local).returncode == 0:
-            base = local   # ahead of origin: the push sends it
-        else:
-            raise Stop(f"{name} has diverged from origin/{name} (local {local[:7]}, origin {remote[:7]}): "
-                       f"nothing rebases here — settle it with the session whose work it is")
-    elif local:
-        base = local
-    else:
-        base = remote
-        notes.append(f"no local branch: made from origin/{name} ({remote[:7]})")
-
-    busy = mid_operation(root, name)
-    if busy:
-        raise Stop(f"{name} is mid-{busy[1]} at {busy[0]} (the worktree is detached while it runs): "
-                   f"a ref moved under it is overwritten when it ends — let it finish first")
-    wt = worktrees(root).get(name)
-    if wt:
-        if wt["missing"]:
-            raise Stop(f"{name} is checked out at {wt['path']}, which is gone: `git -C {root} worktree prune`")
-        want = root / ".claude" / "worktrees" / topic
-        if wt["path"].resolve() != want.resolve():   # dispatch --next runs it there and nowhere else
-            raise Stop(f"{name} is checked out at {wt['path']}; the run needs it at {want} — dispatch would refuse it")
-        # unstripped: out() would cut the leading space of a first " M file" line, and a name with it
-        dirty = [l[3:] for l in git(wt["path"], "status", "--porcelain").stdout.splitlines() if l.strip()]
-        if dirty:
-            raise Stop(f"{name} is checked out at {wt['path']} with uncommitted changes ({', '.join(dirty[:3])}"
-                       f"{', …' if len(dirty) > 3 else ''}): its session commits them first — dispatch would refuse it too")
-        state = state_dir(wt["path"])
-        if not state:
-            raise Stop(f"cannot read the git dir of {wt['path']}: its lock is unknown, so nothing goes there")
-        if (state / common.MOVED_FILE).exists() or (state / "finishing").exists():
-            what = "was moved to another machine (pickup move)" if (state / common.MOVED_FILE).exists() else "has a /finish in progress"
-            raise Stop(f"{name} at {wt['path']} {what}: its work is not settled here, so no brief goes there")
-        lock = common.read_owner(state)
-        if (lock and lock.get("session") != me["id"] and not lock.get("handover")
-                and time.time() - lock.get("seen", 0) < OWNER_TTL):
-            raise Stop(f"{name} is held by session {str(lock.get('session'))[:8]} at {wt['path']} "
-                       f"(seen {ago(int(lock.get('seen', 0)))}): it must end, or idle 2 h, before a brief goes there")
+    has_origin, local, base, notes = branch_base(root, name, args.no_fetch)
+    wt = branch_worktree(root, name, topic, me)
 
     # the docs the brief names that have a page get their `Routed:` line in this commit, before dispatch
     # (routed comments S2, finding D); --unroute (a released start) takes it out. Never gated by the page:
@@ -5170,44 +5245,223 @@ def cmd_brief(root, me, args):
               + "".join(f"; {n}" for n in notes) + (f"; worktree {wt['path']} moves with it" if wt else "")
               + (", then push it" if has_origin else ", no origin: on this machine only"))
         return
-    blob = g("hash-object", "-w", "--stdin", input=text)
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        g("read-tree", base, env=env)
-        g("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
-        for rel, doc in routed:
-            g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=doc)},{rel}", env=env)
-        tree = g("write-tree", env=env)
-    commit = g("commit-tree", tree, "-p", base, "-F", "-", input=msg)
-    if wt:
-        r = git(wt["path"], "merge", "-q", "--ff-only", commit)
-        if r.returncode:
-            raise Stop(f"could not move {wt['path']} to the brief: {short(r.stderr or r.stdout, 160)}")
-    elif local:
-        g("update-ref", f"refs/heads/{name}", commit, local)   # refuses if the branch moved under us
-    else:
-        g("update-ref", f"refs/heads/{name}", commit, "0" * len(commit))
-    if not has_origin:
-        state = "no origin: on this machine only"
-    elif git(root, "push", "-q", "-u", "origin", f"refs/heads/{name}:refs/heads/{name}", timeout=60).returncode:
-        # unlike a seed's new branch, this push can be refused because origin moved after the fetch;
-        # a brief kept here would leave the branch diverged, the state brief itself refuses. So the
-        # ref goes back to where it was and the call fails: a caller's `brief && dispatch` stops, retries later
-        if wt:
-            git(wt["path"], "reset", "-q", "--keep", local)
-        elif local:
-            git(root, "update-ref", f"refs/heads/{name}", local, commit)
-        else:
-            git(root, "update-ref", "-d", f"refs/heads/{name}", commit)
-        raise Stop(f"the push of {name} failed, so the brief was taken back; nothing changed — "
-                   f"origin may have moved: run it again")
-    else:
-        state = "pushed"
+    state = branch_put(root, name, local, base, wt, [(path, text)] + list(routed), msg, has_origin)
     print(f"briefed {name} in {root.name} — {path}, {len(text.splitlines())} lines; {state}"
           + "".join(f"\n  {n}" for n in notes)
           + "".join(f"\n  {'unrouted' if args.unroute else 'routed'}: {r}" for r, _ in routed)
           + "".join(f"\n  {n}" for n in rnotes))
 
+
+# ---- restamp: a reviewed brief's later text, judged from inside its scope (park-wake-review) --------------------
+#
+# A seed's `.review` vouches for the brief's bytes by sha256, and the spawn gate judges a caller inside the scope by
+# the newest brief at the tip. Regatta's own writers append to that brief inside the open repo (build-review park's
+# `## Build fix round` and its Cap park D-item, keel's write-back of the owner's `➤ Answer:`), so every later dispatch
+# from inside the scope was refused for good (2026-12-06: three hand-run `dispatch --person` lines in a day). The
+# writers judge only where their host can (build-review's park_vouch); elsewhere they run in open runs on any host,
+# where the scope's scan would have to bring the scope's name and word list into an open run. So the session that wakes the build, inside the scope, judges what
+# was appended since the last stamp, alone: the scan, then the gate's scope.brief judge, as `seed --from` judges a
+# brief (review_brief), with the owner's override of a leak on the same word and terms. An edit or removal of a
+# reviewed line that holds text is refused: a new `seed --from` reviews a brief whole. A clean delta rewrites the
+# `.review`: its top-level sha256 the new brief's, its earlier verdicts kept, a `restamps` entry added (the delta's
+# hash, who, both verdicts), which the core's gate holds to the same clean rule and names in its override notice.
+
+def blob_or_stop(root, sha, path):
+    """PATH's bytes at commit SHA, None when the tree holds none there, or Stop when git could not answer (a timeout on
+    a loaded Mac): a read that failed is never an absence, or an edit, which would send the session to a new seed."""
+    body, absent, why = common._git_blob(str(root), sha, path)
+    if body is None and not absent:
+        raise Stop(f"git could not read {path} here ({why}, twice): nothing restamped — run it again")
+    return body
+
+
+def reviewed_text(root, base, brief, sha):
+    """The bytes of BRIEF a review vouched for (its sha256 SHA): the newest version of that path in BASE's history
+    whose hash is SHA, or None; Stop when git could not list the history (never read as "in none of its versions")."""
+    r = git(root, "log", "--no-renames", "--format=%H", base, "--", f":(top){brief}")
+    if r.returncode:
+        raise Stop(f"git could not list {brief}'s history here (exit {r.returncode}): nothing restamped — run it again")
+    for c in r.stdout.split():
+        body = blob_or_stop(root, c, brief)
+        if body is not None and hashlib.sha256(body).hexdigest() == sha:
+            return body
+    return None
+
+
+def inserted_text(prev, body):
+    """The lines BODY adds to PREV, the text a review vouched for, joined in order — or None when a line of PREV that
+    holds text is not in BODY, in order. Insertions anywhere are what regatta's writers make: park appends after the
+    brief with its trailing blank lines trimmed (`rstrip`), keel's merge places an owner's note under the line it was
+    made on. A changed or removed line of reviewed text is an edit, which a new seed reviews whole; a dropped blank
+    line adds no text, so it is allowed. Compared as bytes, line by line: PREV's text lines as a subsequence of BODY's,
+    each taken at its earliest place (which finds one wherever one exists: difflib's longest-block match does not,
+    round 2's verifier), then PREV's blank lines between two of them matched in BODY's lines between the same two. A
+    reviewed line an inserted copy of it takes the place of leaves the original judged as inserted: more is read,
+    never less. One reviewed line may gain text in place: a bare `➤ Answer:` line, which keel's merge fills on the
+    line itself for an item with no `➤ Recommended:` line (build-review park's Cap park item, once park_vouch vouched
+    for it: round 1's verifier, park-wake-fix); the whole filled line is then judged as inserted. A last reviewed
+    line with no line ending matches the same bytes with one, which park's append adds (round 2's verifier)."""
+    a, b = prev.splitlines(keepends=True), body.splitlines(keepends=True)
+    anchors, filled, j = [(-1, -1)], set(), 0
+    for i, line in enumerate(a):
+        if line.strip():
+            fill = answer_fill(line)
+            bare = line if not line.endswith((b"\n", b"\r")) else None   # the unterminated last line
+            while j < len(b) and b[j] != line and not (bare and b[j].rstrip(b"\r\n") == bare) \
+                    and not (fill and b[j].startswith(fill) and b[j][len(fill):].strip()):
+                j += 1
+            if j == len(b):
+                return None
+            if b[j] != line and b[j].rstrip(b"\r\n") != line.rstrip(b"\r\n"):
+                filled.add(j)
+            anchors.append((i, j))
+            j += 1
+    anchors.append((len(a), len(b)))
+    kept = set()
+    for (i0, k0), (i1, k1) in zip(anchors, anchors[1:]):
+        k = k0 + 1
+        for line in a[i0 + 1:i1]:   # blank lines only
+            while k < k1 and b[k] != line:
+                k += 1
+            if k < k1:
+                kept.add(k)
+                k += 1
+        kept.add(k1)
+    return b"".join(line for k, line in enumerate(b) if k not in kept or k in filled)
+
+
+ANSWER_LINE = "➤ Answer:".encode()
+
+
+def answer_fill(line):
+    """The prefix a filled answer line starts with, for a reviewed LINE that is a bare `➤ Answer:` (its indent kept, a
+    space after the colon), else None: no other reviewed line may change (inserted_text)."""
+    head = line.rstrip(b"\r\n")
+    return head + b" " if head.strip() == ANSWER_LINE else None
+
+
+def restamp_read(root, base, topic):
+    """(brief, review path, review record, brief bytes, scope) of BASE's reviewed brief, or Stop: the newest brief of
+    TOPIC with its `.review` beside it, which reads as a clean review out of a confidential scope this registry knows.
+    No refusal names the scope: the caller may be outside it."""
+    try:
+        brief = common.newest_brief(str(root), base, topic, strict=True)
+    except common.GitUnread as err:
+        raise Stop(f"git could not list the branch's briefs here ({err}): nothing restamped — run it again")
+    if not brief:
+        raise Stop(f"no brief of {topic} on the branch: nothing to restamp")
+    rpath = brief[:-len(".md")] + REVIEW_SUFFIX
+    raw = blob_or_stop(root, base, rpath)
+    try:
+        rec = json.loads((raw or b"null").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        rec = None
+    if not isinstance(rec, dict):
+        raise Stop(f"{rpath} is not on the branch beside its newest brief {brief}, or does not read as a review: "
+                   f"a brief written after the seed's review is reviewed whole, by a new seed --from")
+    rs = rec.get("restamps", [])
+    if not (isinstance(rs, list) and all(isinstance(x, dict) and common._review_clean(x) for x in rs)
+            and common._review_clean(rec) and isinstance(rec.get("sha256"), str)):
+        raise Stop(f"{rpath} does not read as a clean review: nothing builds on it")
+    scope = common.scope_of_marker(rec.get("origin"))
+    if not scope:
+        raise Stop(f"{rpath}'s origin names no confidential scope in this host's registry: run it where the seed was made")
+    body = blob_or_stop(root, base, brief)
+    if body is None:
+        raise Stop(f"no {brief} on the branch: nothing to restamp")
+    return brief, rpath, rec, body, scope
+
+
+def restamp_caller():
+    """The confidential scopes this session is inside (an empty set: an open caller, whose dispatch the gate judges by
+    the seed's own brief, so it needs no restamp), or Stop on a registry that cannot be read. Read before anything
+    else, the fetch and the branch's brief included, so the wake line's `&&` never stops an open caller's dispatch on a
+    refusal that is not its own (round 2's verifier); and before the seed's fence, whose refusals name the scope."""
+    reg, torn = common.read_registry()
+    if torn:
+        raise Stop("the scope registry cannot be read here, so whether this session is in the seed's scope cannot be "
+                   "told (fails closed): nothing restamped")
+    at = common.scope_resolver(reg or {})
+    return frozenset().union(*(at.scopes(c) for c in common.caller_dirs(os.getcwd(),
+                                                                       os.environ.get("CLAUDE_CODE_SESSION_ID"))))
+
+
+def cmd_restamp(root, me, args, repo_given):
+    name = args.ref
+    topic = common.branch_topic(name) if name.startswith("claude/") else None
+    if not topic:
+        raise Stop(f"restamp takes the full claude/<host>/<date>-<topic> branch name, not {name!r}")
+    if not repo_given:   # as seed --from: the open repo is named, never the cwd's, which is the scope's
+        raise Stop("restamp takes --repo: the open repo the seed went to, named, never the cwd's")
+    cs = restamp_caller()
+    if not cs:
+        print(f"this session is in no confidential scope: its dispatch of {name} is judged by its seed's own brief, "
+              f"so nothing to restamp")
+        return
+    has_origin, local, base, notes = branch_base(root, name, args.no_fetch, "restamp")
+    if not has_origin:
+        raise Stop("this repo has no origin: a restamp goes on origin's tip, which the open run reads")
+    # origin's tip, never this host's commits beyond it: the push would carry them out of the scope, and the gate's
+    # unpushed_beyond refusal reads only what origin lacks (round 1's verifier)
+    tip = git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}")
+    if tip.returncode not in (0, 1):   # 1: no such ref, which reads as origin lacking this host's commits
+        raise Stop(f"git could not read origin's tip of {name} here (exit {tip.returncode}): nothing restamped — "
+                   f"run it again")
+    if base != tip.stdout.strip():
+        raise Stop(f"this host's {name} holds commits origin lacks, which no review read: a restamp goes on origin's "
+                   f"tip alone — settle it with the session whose work they are, then run it again")
+    brief, rpath, rec, body, scope = restamp_read(root, base, topic)
+    if cs != {scope}:
+        raise Stop(f"this session is not inside {rec.get('origin')}'s scope alone: a restamp is judged from inside the "
+                   f"scope the seed left, so run it there")
+    why = from_scope_refusal(root, scope, repo_given)   # the target an open repo, not the vault, no tenant's
+    if why:
+        raise Stop(f"restamp: {why}")
+    if hashlib.sha256(body).hexdigest() == rec["sha256"]:
+        print(f"{brief} is the text {rpath} vouches for already: nothing to restamp")
+        return
+    # the text vouched for last, then each earlier one back to the seed's: a line only a restamp vouched for (an owner's
+    # answer changed from A to B, round 2's verifier) reads as inserted against a version before it, so it is judged
+    # again with everything since that version, while every line of the seed's own text still has to stand
+    prev = added = None
+    shas = [rec["sha256"]] + [r.get("from_sha256") for r in reversed(rec.get("restamps") or [])]
+    for sha in dict.fromkeys(s for s in shas if isinstance(s, str)):
+        text = reviewed_text(root, base, brief, sha)
+        prev = prev if text is None else text
+        added = None if text is None else inserted_text(text, body)
+        if added is not None:
+            break
+    if added is None:
+        raise Stop(f"{brief} is not the text {rpath} vouched for with lines inserted: "
+                   f"{'that text is in none of its versions here' if prev is None else 'a line of its reviewed text was changed or removed'}"
+                   f" — a new seed --from reviews a brief whole; nothing restamped")
+    try:
+        delta = added.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop(f"the text added to {brief} is not UTF-8: no review reads it, nothing restamped")
+    wt = branch_worktree(root, name, topic, me, "a restamp")
+    who = f"{common.scope_marker(scope)}/{me['id'][:8] or 'shell'} on {common.host_name()}"
+    tail = f"\nRestamped-By: {who}\n"   # what leaves beside the delta, judged with it as a seed's Seeded-By is
+    v = json.loads(review_brief(scope, delta, tail, override=args.override))
+    entry = {"by": f"pickup restamp, {who}", "from_sha256": rec["sha256"],
+             "delta_sha256": hashlib.sha256(added).hexdigest(), "sha256": hashlib.sha256(body).hexdigest()}
+    entry.update({k: v[k] for k in ("scan", "judge", "reason", "judged_sha256", "override", "site", "provider",
+                                    "model", "cost_usd", "time") if k in v})
+    new = dict(rec, sha256=entry["sha256"], restamps=list(rec.get("restamps") or []) + [entry])
+    said = "clean by its scan; the gate's judge said leak, passed on the owner's word" if v.get("override") else \
+        "clean by its scan and the gate's judge"
+    if args.dry_run:
+        print(f"would restamp {rpath} on {name}: the {len(delta.splitlines())} line(s) added to {brief} are {said}"
+              + "".join(f"; {n}" for n in notes) + ", then push it")
+        return
+    msg = (f"Docs: restamp {rpath.rsplit('/', 1)[-1]} — the text added to its brief, reviewed\n\n"
+           f"Restamped-By: {who}\nCo-Authored-By: Claude <noreply@anthropic.com>\n")
+    state = branch_put(root, name, local, base, wt, [(rpath, json.dumps(new, indent=1) + "\n")], msg, has_origin,
+                       "restamp")
+    if v.get("override"):
+        spend_overrule()   # one word, one judged text, as a seed spends it
+    print(f"restamped {rpath} on {name}: the {len(delta.splitlines())} line(s) added to {brief} leaving {scope} are "
+          f"{said}; {state}" + "".join(f"\n  {n}" for n in notes))
 
 def cmd_seeds(roots, me, args):
     """Seeds no session has started (no session linked, no worktree). --mine: those this
@@ -5566,7 +5820,7 @@ def main(argv):
         if rc != door.NOT_MINE:
             return rc
     cmd = argv.pop(0) if argv and argv[0] in ("list", "show", "open", "review", "archive", "seed", "seeds", "move",
-                                              "next", "brief", "transcript") else "list"
+                                              "next", "brief", "restamp", "transcript") else "list"
     repo_given = any(a == "--repo" or a.startswith("--repo=") for a in argv)
     ap = argparse.ArgumentParser(prog=f"pickup {cmd}")
     ap.add_argument("--repo", default=".")
@@ -5614,6 +5868,9 @@ def main(argv):
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--unroute", action="store_true")   # a released start: the docs' Routed: line comes out
         ap.add_argument("--no-route", action="store_true")   # dispatch --ship: a seed's brief refreshed, nothing routed
+    if cmd == "restamp":
+        ap.add_argument("--dry-run", action="store_true")
+        ap.add_argument("--override", action="store_true")   # the owner's overrule mark passes the judge's leak, as seed's
     if cmd == "seeds":
         ap.add_argument("--mine", action="store_true")
         ap.add_argument("--open", action="store_true")
@@ -5652,6 +5909,13 @@ def main(argv):
         if why:
             raise Stop(f"brief: {why}")
         cmd_brief(root, me, args)
+        return 0
+    if cmd == "restamp":
+        if args.override:   # judged before the judge is asked: no word, no call
+            why = overrule_refusal()
+            if why:
+                raise Stop(f"restamp: {why}")
+        cmd_restamp(root, me, args, repo_given)
         return 0
     if cmd == "seed":
         if args.save and (os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED")):

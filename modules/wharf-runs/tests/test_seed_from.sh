@@ -575,6 +575,251 @@ has "$T/out" "open --note: this session runs in a confidential scope" "  by conf
 (cd "$P/node-knowledge" && python3 "$B/pickup" open "$LN" --repo "$P/demo" --fresh --dry-run --no-fetch) > "$T/out" 2>&1
 hasnt "$T/out" "open --note:" "  the same open without a note: not refused by the gate (it hands on no text of the node's)"
 
+echo "park-wake-review: text regatta's writers append to a reviewed brief, restamped from inside its scope"
+# A spawned build parks at its review cap: build-review park appends its Build fix round and a Cap park D-item to the
+# seed's brief, and the owner's answer is written under it. The gate judges a caller inside the node by the brief at
+# the tip, so the session that wakes the build there was refused for good (2026-12-06). `pickup restamp`, run from
+# inside the node, judges the appended text alone (the scan, then the judge) and rewrites the .review.
+appendb() {   # appendb BRANCH TEXT MESSAGE: TEXT appended to the branch's brief as an open writer commits it, pushed
+  { git -C "$P/demo" show "$1:docs/handoff/$TODAY-${1##*"$TODAY"-}.md"; printf '%s' "$2"; } > "$T/app.body"
+  putb "$1" "$T/app.body" "$3"
+}
+putb() {   # putb BRANCH FILE MESSAGE: FILE as the branch's brief, committed as an open writer commits it, pushed
+  local br="$1" bp="docs/handoff/$TODAY-${1##*"$TODAY"-}.md" idx="$T/app.idx" blob tree c
+  blob=$(git -C "$P/demo" hash-object -w "$2"); rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$P/demo" read-tree "$br"
+  GIT_INDEX_FILE="$idx" git -C "$P/demo" update-index --add --cacheinfo "100644,$blob,$bp"
+  tree=$(GIT_INDEX_FILE="$idx" git -C "$P/demo" write-tree); c=$(git -C "$P/demo" commit-tree "$tree" -p "$br" -m "$3")
+  git -C "$P/demo" update-ref "refs/heads/$br" "$c"; git -C "$P/demo" push -q origin "refs/heads/$br:refs/heads/$br"
+}
+R() { (cd "${CWD:-$P/node-knowledge}" && python3 "$B/pickup" restamp "$@" --no-fetch) > "$T/out" 2>&1; echo $?; }
+rv() { git -C "$P/demo" show "$1:docs/handoff/$TODAY-${1##*"$TODAY"-}.review" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(eval(sys.argv[1]))' "$2"; }
+bsha() { git -C "$P/demo" show "$1:docs/handoff/$TODAY-${1##*"$TODAY"-}.md" | shasum -a 256 | cut -d' ' -f1; }
+PARK="
+## Build fix round 1 — after the build review's cap (2099-01-01)
+
+The build review stopped at its cap with 1 real finding left: fix it, then run the review loop.
+
+- bin/upload:12 — [S2] the retry never ends on a 500
+
+## D-list
+
+- **D1 — Cap park: kappa's build review stopped at its cap with 1 real finding(s) left** (a case).
+  - A — one more fix round: a fresh run fixes them
+  - B — split and redo: a design pass splits the step
+  - C — stop here: nothing more runs
+
+  Reversible: no
+
+  ➤ Answer:
+"
+KN=claude/laptop/$TODAY-kappa
+mark; check "$(S kappa --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a seed out of the node, reviewed"
+S0=$(bsha "$KN")
+appendb "$KN" "$PARK" "Docs: build fix round 1 — kappa's review stopped at its cap"
+appendb "$KN" "  A
+" "Docs: D1 answered"
+gate "$KN" > "$T/g.out"
+has "$T/g.out" "is not the text docs/handoff/$TODAY-kappa.review reviewed (its sha256 differs)" "park's section and the answer appended: refused from inside the node, as before"
+has "$T/g.out" "judged by \`pickup restamp\` from inside its scope" "  naming the road that judges the appended text"
+check "$(gate "$KN" "$P/demo")" "ok $NM" "  an open caller judges the seed's own brief, as before"
+K0=$(git -C "$P/demo" rev-parse "$KN")
+mark; check "$(CWD="$P/demo" R "$KN" --repo "$P/demo")" 0 "restamp from an open caller: nothing to do (its gate reads the seed's own brief)"
+has "$T/out" "is in no confidential scope" "  saying so"
+hasnt "$T/out" "node" "  and never the scope's name, which restamp read from the marker (round 1's verifier)"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(git -C "$P/demo" rev-parse "$KN")" "0 $K0" "  no judge, nothing written"
+mark; check "$(CWD="$P/other-conf" R "$KN" --repo "$P/demo")" 1 "restamp from another confidential scope: refused"
+has "$T/out" "is not inside $NM's scope alone" "  naming the marker"
+hasnt "$T/out" "node" "  never the scope's name"
+check "$(R "$KN")" 1 "restamp with no --repo: refused"
+has "$T/out" "restamp takes --repo" "  the open repo is named"
+mark; check "$(R "$KN" --repo "$P/demo" --dry-run)" 0 "restamp --dry-run: judged, says what it would do"
+has "$T/out" "would restamp docs/handoff/$TODAY-kappa.review on $KN: the 18 line(s) added to docs/handoff/$TODAY-kappa.md" "  naming the review and the appended text"
+check "$(git -C "$P/demo" rev-parse "$KN")" "$K0" "  nothing written"
+mark; check "$(R "$KN" --repo "$P/demo")" 0 "restamp from inside the node: exit 0"
+has "$T/out" "restamped docs/handoff/$TODAY-kappa.review on $KN" "  saying so"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" 1 "  one judge call"
+has "$T/claude.last" "the retry never ends on a 500" "  the judge read the appended text"
+hasnt "$T/claude.last" "Task: add a retry to the uploader" "  and the appended text alone, never the seeded brief again"
+has "$T/claude.last" "Restamped-By: $NM/abcdef12 on laptop" "  with the Restamped-By line it pushes, as a seed's Seeded-By (round 1's verifier)"
+check "$(rv "$KN" 'd["sha256"]')" "$(bsha "$KN")" "  the review vouches for the brief at the tip"
+check "$(rv "$KN" '(len(d["restamps"]), d["restamps"][0]["from_sha256"], d["restamps"][0]["scan"], d["restamps"][0]["judge"], d["restamps"][0]["sha256"] == d["sha256"])')" \
+  "(1, '$S0', 'clean', 'clean', True)" "  a restamp: from the seeded text's hash, both verdicts, to the tip's"
+check "$(rv "$KN" '(d["origin"], d["scan"], d["judge"], d["reason"])')" "('$NM', 'clean', 'clean', 'a generic engineering task')" "  the seed's own verdicts kept"
+check "$(rv "$KN" 'd["restamps"][0]["by"]')" "pickup restamp, $NM/abcdef12 on laptop" "  who restamped it, by the scope's marker"
+git -C "$P/demo" log -1 --format=%B "$KN" > "$T/msg"
+hasnt "$T/msg" "node" "  its commit never names the scope"
+check "$(git -C "$P/demo" grep -i -l node "$KN" -- docs | wc -l | tr -d ' ')" 0 "  nor does any file of the branch"
+check "$(git -C "$P/demo" rev-parse "origin/$KN")" "$(git -C "$P/demo" rev-parse "$KN")" "  pushed"
+check "$(gate "$KN")" "ok $NM" "the gate passes the woken build from inside the node (park-wake-review's done)"
+check "$(gate "$KN" "$P/demo")" "ok $NM" "  and from an open caller"
+mark; check "$(R "$KN" --repo "$P/demo")" 0 "a restamp with nothing appended since: exit 0"
+has "$T/out" "nothing to restamp" "  saying so"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" 0 "  no judge call"
+appendb "$KN" "
+## Build fix round 2
+
+- bin/upload:30 — [S2] the backoff overflows
+" "Docs: build fix round 2"
+mark; check "$(R "$KN" --repo "$P/demo")" 0 "a second append, restamped again"
+check "$(rv "$KN" '(len(d["restamps"]), d["restamps"][1]["from_sha256"] == d["restamps"][0]["sha256"])')" "(2, True)" "  a second restamp, chained from the first"
+check "$(gate "$KN")" "ok $NM" "  the gate passes"
+# round 1's verifier: this host's commits beyond origin's tip would leave the node with the restamp's push, unread
+git -C "$P/demo" show "$KN:docs/handoff/$TODAY-kappa.md" > "$T/ahead.md"; printf -- '- one more line\n' >> "$T/ahead.md"
+AB=$(git -C "$P/demo" hash-object -w "$T/ahead.md"); rm -f "$T/ahead.idx"
+GIT_INDEX_FILE="$T/ahead.idx" git -C "$P/demo" read-tree "$KN"
+GIT_INDEX_FILE="$T/ahead.idx" git -C "$P/demo" update-index --cacheinfo "100644,$AB,docs/handoff/$TODAY-kappa.md"
+printf 'not reviewed\n' | git -C "$P/demo" hash-object -w --stdin > "$T/x.sha"
+GIT_INDEX_FILE="$T/ahead.idx" git -C "$P/demo" update-index --add --cacheinfo "100644,$(cat "$T/x.sha"),bin/x.py"
+KO=$(git -C "$P/demo" rev-parse "$KN")
+git -C "$P/demo" update-ref "refs/heads/$KN" "$(git -C "$P/demo" commit-tree "$(GIT_INDEX_FILE="$T/ahead.idx" git -C "$P/demo" write-tree)" -p "$KN" -m "a local commit")"
+KA=$(git -C "$P/demo" rev-parse "$KN")
+mark; check "$(R "$KN" --repo "$P/demo")" 1 "this host's branch ahead of origin (a local commit beside the brief): restamp refused"
+has "$T/out" "holds commits origin lacks, which no review read" "  saying so"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(git -C "$P/demo" rev-parse "origin/$KN") $(git -C "$P/demo" rev-parse "$KN")" "0 $KO $KA" "  no judge, nothing pushed or written"
+git -C "$P/demo" update-ref "refs/heads/$KN" "$KO"
+git -C "$P/demo" show "$KN:docs/handoff/$TODAY-kappa.review" | python3 -c 'import json, sys; d = json.load(sys.stdin); d["restamps"][-1]["judge"] = "leak"; print(json.dumps(d))' > "$T/tamper.json"
+TB=$(git -C "$P/demo" hash-object -w "$T/tamper.json"); rm -f "$T/tamper.idx"
+GIT_INDEX_FILE="$T/tamper.idx" git -C "$P/demo" read-tree "$KN"
+GIT_INDEX_FILE="$T/tamper.idx" git -C "$P/demo" update-index --cacheinfo "100644,$TB,docs/handoff/$TODAY-kappa.review"
+TC=$(git -C "$P/demo" commit-tree "$(GIT_INDEX_FILE="$T/tamper.idx" git -C "$P/demo" write-tree)" -p "$KN" -m tamper)
+check "$(gate "$TC")" "refused: docs/handoff/$TODAY-kappa.review does not say clean by both the scan and the judge (or the owner's override of the judge)" \
+  "a restamp whose judge said leak with no override: refused, as a seed's own"
+LN2=claude/laptop/$TODAY-lambda
+mark; check "$(S lambda --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a second seed"
+git -C "$P/demo" show "$LN2:docs/handoff/$TODAY-lambda.md" | sed 's/add a retry to the uploader/drop the uploader/' > "$T/edited.md"
+EB=$(git -C "$P/demo" hash-object -w "$T/edited.md"); rm -f "$T/edit.idx"
+GIT_INDEX_FILE="$T/edit.idx" git -C "$P/demo" read-tree "$LN2"
+GIT_INDEX_FILE="$T/edit.idx" git -C "$P/demo" update-index --cacheinfo "100644,$EB,docs/handoff/$TODAY-lambda.md"
+git -C "$P/demo" update-ref "refs/heads/$LN2" "$(git -C "$P/demo" commit-tree "$(GIT_INDEX_FILE="$T/edit.idx" git -C "$P/demo" write-tree)" -p "$LN2" -m edit)"
+appendb "$LN2" "$PARK" "Docs: build fix round 1"
+L0=$(git -C "$P/demo" rev-parse "$LN2")
+mark; check "$(R "$LN2" --repo "$P/demo")" 1 "an edit of the seeded text, then park's append: restamp refused"
+has "$T/out" "a line of its reviewed text was changed or removed" "  saying so: a new seed reviews a brief whole"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(git -C "$P/demo" rev-parse "$LN2")" "0 $L0" "  no judge, nothing written"
+gate "$LN2" > "$T/g.out"; has "$T/g.out" "its sha256 differs" "  and the gate still refuses it from inside the node"
+# round 1's verifier: park trims a brief's trailing blank lines before its section, and keel's merge places an
+# owner's note under the line it was made on; both insert lines and change none, so the inserted lines are judged
+ON=claude/laptop/$TODAY-omicron
+{ cat "$T/clean.md"; printf '\n\n'; } > "$T/blank.md"
+mark; check "$(S omicron --from node --repo "$P/demo" --file "$T/blank.md" --no-start)" 0 "a seed whose brief ends in blank lines"
+git -C "$P/demo" show "$ON:docs/handoff/$TODAY-omicron.md" | python3 -c 'import sys; t = sys.stdin.read(); print(t.rstrip("\n") + "\n\n## Build fix round 1\n\n- bin/upload:12 — [S2] the retry never ends\n", end="")' > "$T/trimmed.md"
+python3 - "$T/trimmed.md" <<'PYN'
+import sys
+p = sys.argv[1]; t = open(p).read()
+open(p, "w").write(t.replace("Tier: Opus 5.5 high\n", "Tier: Opus 5.5 high\n**Owner, 2099-01-01:** keep it small\n", 1))
+PYN
+OB=$(git -C "$P/demo" hash-object -w "$T/trimmed.md"); rm -f "$T/trim.idx"
+GIT_INDEX_FILE="$T/trim.idx" git -C "$P/demo" read-tree "$ON"
+GIT_INDEX_FILE="$T/trim.idx" git -C "$P/demo" update-index --cacheinfo "100644,$OB,docs/handoff/$TODAY-omicron.md"
+git -C "$P/demo" update-ref "refs/heads/$ON" "$(git -C "$P/demo" commit-tree "$(GIT_INDEX_FILE="$T/trim.idx" git -C "$P/demo" write-tree)" -p "$ON" -m "Docs: park and a note")"
+git -C "$P/demo" push -q origin "refs/heads/$ON:refs/heads/$ON"
+mark; check "$(R "$ON" --repo "$P/demo")" 0 "its blank lines trimmed by park's append, an owner's note inserted mid-brief: restamped"
+has "$T/claude.last" "keep it small" "  the judge read the inserted note"
+has "$T/claude.last" "the retry never ends" "  and park's section"
+hasnt "$T/claude.last" "Task: add a retry to the uploader" "  never the reviewed lines again"
+check "$(gate "$ON")" "ok $NM" "  the gate passes"
+# inserted_text alone (round 2's verifier): the reviewed lines that hold text as a subsequence, wherever one exists
+cat > "$T/ins.py" <<'PYI'
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util
+ld = SourceFileLoader("pk", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk", ld)); ld.exec_module(m)
+for prev, body in ((b"A\nB\nC\n", b"A\nX\nB\nC\nY\nA\nB\n"), (b"A\nB\n", b"A\nB2\n"), (b"A\n\nB\n", b"A\nB\nZ\n"),
+                   (b"A\n\nB\n", b"A\n\nN\nB\n"), (b"A\nB\n", b"B\nA\n")):
+    print(repr(m.inserted_text(prev, body)))
+PYI
+check "$(python3 "$T/ins.py" "$B/pickup" | tr '\n' ' ')" "b'X\\nY\\nA\\nB\\n' None b'Z\\n' b'N\\n' None " \
+  "inserted_text: insertions around repeated reviewed lines read; an edited line refuses; a dropped blank passes; a kept blank is no insertion; a reorder refuses"
+# park-wake-fix: a bare `➤ Answer:` line may be filled in place (keel's merge on a Cap park item, which has no Recommended
+# line), the whole filled line judged; any other reviewed line, an answer line that held text included, still refuses
+cat > "$T/ins2.py" <<'PYI'
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util
+ld = SourceFileLoader("pk", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk", ld)); ld.exec_module(m)
+a = "  ➤ Answer:".encode()
+for prev, body in ((b"T\n" + a + b"\n", b"T\n" + a + b" A\n"), (b"T\n" + a + b" A\n", b"T\n" + a + b" B\n"),
+                   (b"T\nB\n", b"T\nB more\n"), (b"T\n" + a + b"\n", b"T\n" + a + b"  \n"),
+                   (b"T\nB", b"T\nB\nC\n"), (b"T\nB", b"T\nBx\nC\n")):
+    r = m.inserted_text(prev, body)
+    print("None" if r is None else r.decode().strip().replace("➤ ", ""))
+PYI
+check "$(python3 "$T/ins2.py" "$B/pickup" | tr '\n' ' ')" "Answer: A None None None C None " \
+  "inserted_text: a bare answer line filled in place reads as inserted; a changed answer, another changed line or a blank fill refuses; an unterminated last line gains its ending (round 2's verifier)"
+XN=claude/laptop/$TODAY-sigma
+mark; check "$(S sigma --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a seed whose park is vouched before the owner answers"
+appendb "$XN" "$PARK" "Docs: build fix round 1 — sigma's review stopped at its cap"
+mark; check "$(R "$XN" --repo "$P/demo")" 0 "  park's section and its bare answer line restamped (as park_vouch leaves it)"
+cat > "$T/kmerge.py" <<'PYK'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("keel", sys.argv[1]); k = importlib.util.module_from_spec(importlib.util.spec_from_loader("keel", ld))
+ld.exec_module(k)
+out = k.merge(open(sys.argv[2]).read(), {"items": {"D1": "A"}})
+sys.stdout.write(out[0] if isinstance(out, tuple) else out)
+PYK
+git -C "$P/demo" show "$XN:docs/handoff/$TODAY-sigma.md" > "$T/sigma.md"
+CLAUDE_HOOK_NO_SHEEP=1 python3 "$T/kmerge.py" "$B/../../keel/bin/keel" "$T/sigma.md" > "$T/sigma.answered"
+check "$(tail -1 "$T/sigma.answered" | sed 's/^ *//')" "➤ Answer: A" "  keel's merge fills the bare answer line in place"
+putb "$XN" "$T/sigma.answered" "Docs: D1 answered"
+mark; check "$(R "$XN" --repo "$P/demo")" 0 "  the owner's answer written there by keel's merge: restamped (round 1's verifier)"
+has "$T/claude.last" "Answer: A" "  the judge read the filled answer line"
+hasnt "$T/claude.last" "the retry never ends on a 500" "  and not park's section again"
+check "$(rv "$XN" 'len(d["restamps"])')" "2" "  a second restamp"
+check "$(gate "$XN")" "ok $NM" "  the gate passes the woken build from inside the node"
+# round 2's verifier: the owner changes the answer a restamp vouched for; only a restamp vouched for that line, so it
+# reads as inserted against the text before it, judged again with what followed; the seed's own lines still stand
+sed 's/➤ Answer: A$/➤ Answer: B/' "$T/sigma.answered" > "$T/sigma.b"
+putb "$XN" "$T/sigma.b" "Docs: D1 answered again"
+mark; check "$(R "$XN" --repo "$P/demo")" 0 "  the owner's answer changed from A to B: restamped"
+has "$T/claude.last" "Answer: B" "  the judge read the changed answer"
+check "$(gate "$XN")" "ok $NM" "  and the gate passes"
+sed 's/add a retry to the uploader/add a retry to the downloader/' "$T/sigma.b" > "$T/sigma.edit"
+putb "$XN" "$T/sigma.edit" "Docs: an edit of the seeded task"
+mark; check "$(R "$XN" --repo "$P/demo")" 1 "  an edit of the seeded text once restamps stand: refused"
+has "$T/out" "a line of its reviewed text was changed or removed" "  naming the edit"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" 0 "  no judge call"
+MN=claude/laptop/$TODAY-muon
+mark; check "$(S muon --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a third seed"
+appendb "$MN" "
+## Build fix round 1
+
+- the PLUMWORD export drops a row
+" "Docs: build fix round 1"
+M0=$(git -C "$P/demo" rev-parse "$MN")
+mark; check "$(R "$MN" --repo "$P/demo")" 1 "an appended section the scan refuses: restamp refused"
+has "$T/out" "the brief names confidential scope node" "  by the scan"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(git -C "$P/demo" rev-parse "$MN")" "0 $M0" "  no judge, nothing written"
+gate "$MN" > "$T/g.out"; has "$T/g.out" "its sha256 differs" "  and the gate still refuses it from inside the node"
+VN=claude/laptop/$TODAY-nova
+mark; check "$(S nova --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a fourth seed"
+appendb "$VN" "
+## Build fix round 1
+
+- the Larkspur depot's job drops a row
+" "Docs: build fix round 1"
+V0=$(git -C "$P/demo" rev-parse "$VN")
+mark; check "$(R "$VN" --repo "$P/demo")" 1 "an appended section the judge calls a leak: restamp refused"
+has "$T/out" "judged a leak by the gate's scope.brief judge: names the Larkspur depot" "  by the judge, its reason named"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(git -C "$P/demo" rev-parse "$VN")" "1 $V0" "  one judge call, nothing written"
+mark; check "$(R "$VN" --repo "$P/demo" --override)" 1 "--override with no overrule mark: refused before the judge"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" 0 "  no judge call"
+: > "$OM"
+mark; check "$(CLAUDE_UNATTENDED=1 R "$VN" --repo "$P/demo" --override)" 1 "an unattended run, a mark present: refused"
+has "$T/out" "an unattended run (CLAUDE_UNATTENDED=1) never has it" "  never the owner's word"
+mark; check "$(R "$VN" --repo "$P/demo" --override)" 0 "the owner's word for that leak: restamped"
+check "$(rv "$VN" '(d["restamps"][0]["judge"], d["restamps"][0]["override"], d["judge"], "override" in d)')" "('leak', 'owner', 'clean', False)" \
+  "  the restamp records the leak and the owner's override, the seed's own verdict untouched"
+check "$([ -f "$OM" ] && echo kept || echo spent)" "spent" "  the word spent: one word, one judged text"
+python3 "$T/ov.py" "$B/../lib" "$P/demo" "$VN" "$P/node-knowledge" verdict > "$T/ov.out"
+check "$(cut -d' ' -f1 "$T/ov.out") $(cut -d' ' -f2 "$T/ov.out" | grep -c -E '^[0-9a-f]{4}-[0-9a-f]{4}$')" "pass 1" \
+  "  the gate passes it, naming the override's code for its notice"
+check "$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(len(common.review_override_keys(json.loads(sys.stdin.read()))))' "$B/../lib" < <(git -C "$P/demo" show "$VN:docs/handoff/$TODAY-nova.review"))" \
+  "1" "  the daily read's codes include a restamp's override"
+
 echo "sandboxed-seed: every fence still refuses with ps refused, and the roads it lets by lay (docs/sandboxed-seed-2026-11-04.md)"
 # a sandboxed Mac session is refused the exec of ps (EPERM): ps_refused.py stands in, each refusal a line of
 # $T/ps.refused; a live registry entry with a start to check makes collect's walk reach ps (no other session's id)

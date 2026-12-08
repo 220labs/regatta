@@ -131,6 +131,16 @@
   `ci` wake), never a person's `vendor-ci-pending` line; a required status context whose run still goes on, or whose
   failed jobs never started or were cancelled before any test failed, is no verdict, as check_ci reads it;
   `queue_holds` says a `ci` park waits on its wake, which helm queues.
+- `pickup restamp BRANCH --repo PATH`, run from inside a confidential scope, has the text regatta appended to a seed's
+  reviewed brief (build-review park's Build fix round and Cap park item, the owner's answer) scanned and judged alone,
+  then rewrites the `.review` to vouch for the whole, adding a `restamps` entry; an edit of the reviewed text is
+  refused. `build-review parked --read` prints a `wake:` line on an answer of A or B: the restamp, where a seed's review
+  stands, then `dispatch <branch> --repo <repo> --person`, for the attended session holding the answer to run, so the
+  owner types no dispatch by hand (park-wake-review, 2026-12-06). `pickup brief`'s branch roads are shared helpers.
+  `--read` also reads origin's round ref, into a ref of its own it removes, so an answer a run on another host took
+  reads taken there too, and prints no second wake line (park-wake-fix, 2026-12-07). A reviewed bare `➤ Answer:` line
+  that keel's merge fills in place (a Cap park item park_vouch vouched for) is restamped, the filled line judged; a
+  line only a restamp vouched for may change, judged again, the seed's own lines still standing.
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),

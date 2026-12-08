@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- park-wake-review: the spawn gate reads a `.review`'s `restamps` (`pickup restamp`'s judgement of text appended to a
+  seed's brief since its review), each held to the review's own clean rule, the last vouching for the brief's hash;
+  `review_override_keys` names every owner's override a review rests on, a restamp's too, at the gate and in the
+  daily read. The sha256 refusal names the restamp road.
+
 - `hooks/fence.py`: an agy subagent step whose last update is ERROR naming no subagent ran nothing and passes F5; one
   that ran, was cut ACTIVE, or whose info does not read still fails the arm.
 

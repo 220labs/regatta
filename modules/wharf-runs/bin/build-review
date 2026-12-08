@@ -345,7 +345,8 @@ design brief to `pickup seed`, no code, a WAITING line naming the seed), C the l
 opening words, as a Redesign? item's), 3 no Cap park item. A session's call records an answer it reads as the
 owner's as a `park-taken item=D<n> pick=<kind> doc=<brief>` trailer on the round ref, which a later call trusts over the
 brief's history: a prepare drops the answer's commit and a restore brings the text back in an agent's commit (the
-landing review). `--read` (run-vendor's pre-flight) records nothing and syncs no round ref.
+landing review). `--read` (run-vendor's pre-flight) records nothing and syncs no round ref: it reads origin's
+into a ref of its own, removed once read, beside this host's, so an answer a run on another host took reads taken.
 
 `stands <repo> <branch>` is the same two questions read where no worktree of the branch is (D1-A, the skipper's pick,
 2026-11-21): helm's ask resume, on the skipper's host, asks it before it dispatches the answer's fresh run, and
@@ -6689,7 +6690,7 @@ def park(wt, d, branch, repo, session, dry=False):
                  encoding="utf-8")
     # the item's text vouched for too where it can be (park_vouch), never twice where it just failed; a why here leaves
     # the item as written. The owner's answer is a later commit to this brief, which no review read: the run it starts
-    # from inside the scope is refused until something re-vouches where answers land (not built)
+    # from inside the scope is refused until `pickup restamp` re-vouches it there (the wake line parked --read prints)
     vouched = park_vouch(wt, p, branch)[0] if not vouch_tried else None
     err = park_commit(wt, rel, "Docs: Cap park D%d — %s's review stopped at its cap" % (k, topic),
                       ["Ask: %s#D%d" % (rel, k), stood], also=[vouched[0] if vouched else None])
@@ -6739,17 +6740,48 @@ def park_taken(wt, branch, rel, iid, kind, sync):
     """True when the round ref records that a session's `parked` took D-item IID of REL as KIND already: its answer
     was read as the owner's then, so a later restore commit of the brief (prepare dropped the answer's commit from
     HEAD, `end` or dispatch's fire brought the text back) never hides it (the landing review). SYNC reads origin's
-    ref first, which is a write; a read without a session (run-vendor's pre-flight) reads this host's."""
-    tip = sync_ref(wt, branch)[0] if sync else ref_tip(wt, round_ref(branch) or "")
-    ts = trailers(wt, tip) if tip else None
+    ref first, which is a write; a read without a session (run-vendor's pre-flight, `--read`) reads this host's and
+    origin's as peeked (origin_trailers), which writes neither: the run that took the answer may be on another host,
+    which pushed its record to origin only (park-wake-review's verifier)."""
+    if sync:
+        tip = sync_ref(wt, branch)[0]
+        ts = trailers(wt, tip) if tip else None
+    else:
+        tip = ref_tip(wt, round_ref(branch) or "")
+        ts = (trailers(wt, tip) if tip else None) or []
+        ts = ts + origin_trailers(wt, branch)
     return any(t["kind"] == "park-taken" and t.get("item") == iid and t.get("pick") == kind and t.get("doc") == rel
                for t in ts or [])
 
 
-def parked(wt, branch, session=""):
+def origin_trailers(wt, branch):
+    """Origin's round-ref trailers for a read that moves no ref a reader judges: fetched into a ref of this call's own,
+    removed once read, `--refmap=` so no remote-tracking ref moves either (stands' road). [] for no origin, no round of
+    the branch there, or origin out of reach (said on stderr): the caller's own read of this host's ref stands."""
+    ref = round_ref(branch)
+    if not ref or git(wt, "remote", "get-url", "origin") is None:
+        return []
+    mine = "refs/build-review-read/%d/%s" % (os.getpid(), branch)
+    try:
+        rc, err = net(wt, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+                      "+%s:%s" % (ref, mine))
+        if rc:
+            if "couldn't find remote ref" not in err.lower():
+                print("build-review: origin's round ref did not read (%s): this host's alone" % last_line(err),
+                      file=sys.stderr)
+            return []
+        tip = ref_tip(wt, mine)
+        return (trailers(wt, tip) if tip else None) or []
+    finally:
+        git(wt, "update-ref", "-d", mine)
+
+
+def parked(wt, branch, session="", repo=None):
     """`parked`: what the owner's answer to the branch's newest Cap park item tells the run it starts (the third run's
     verifier: nothing carried out B or C, and any answer resumes a run of the branch). Exit 0 with what to do and, for
-    C, the line to end on; 2 the item stands open or its answer reads as none; 3 no Cap park item in the brief."""
+    C, the line to end on; 2 the item stands open or its answer reads as none; 3 no Cap park item in the brief. REPO
+    (the `--read` call's main checkout): on A or B, also the wake line (wake_line) the attended session that holds the
+    owner's answer runs to start that run."""
     p, _ = park_brief(wt, branch)
     if not p.is_file():
         print("build-review: no Cap park item: the branch holds no brief", file=sys.stderr)
@@ -6794,7 +6826,8 @@ def parked(wt, branch, session=""):
     # who wrote the pick, as the Redesign? road asks (answer_source): a fix round past the cap is a person's word, so
     # a builder's own commit of a pick is no answer (round 2's verifier)
     iid, title = it["id"], it.get("title")
-    if not park_taken(wt, branch, rel, iid, kind, bool(session)):
+    taken = park_taken(wt, branch, rel, iid, kind, bool(session))
+    if not taken:
         whose = answer_source(wt, rel, branch, lambda items: next(
             (i for i in items if i.get("id") == iid and i.get("title") == title), None), it)
         if whose:
@@ -6807,6 +6840,11 @@ def parked(wt, branch, session=""):
             if why:
                 print("build-review: the taken answer was not recorded (%s): a restore of the brief may ask it again"
                       % why, file=sys.stderr)
+    if repo and kind in ("fix", "split"):
+        # a taken answer has woken its run already: a second dispatch would start the round, or the redo seed, again
+        # (round 2's verifier)
+        print(wake_line(wt, branch, repo) if not taken else
+              "build-review: %s %s's answer was taken already, so its run has started: nothing to wake" % (rel, iid))
     if kind == "fix":
         print("build-review: one more fix round (%s %s, answered A): fix the findings in the Build fix round section "
               "above it on this branch, then run the review loop as the prompt says (a new cap; the branch's divergence "
@@ -6825,6 +6863,29 @@ def parked(wt, branch, session=""):
     print(park_line("waiting", "nothing to do: the owner stopped this branch at its build review's cap park; it waits "
                     "for someone to take it by hand"))
     return 0
+
+
+def wake_line(wt, branch, repo):
+    """The line an attended session runs to start the run an answered Cap park item resumes (park-wake-review: the
+    owner typed it by hand three times on 2026-12-06): `dispatch <branch> --repo <repo> --person`, `--person` being the
+    session's own word on a parked queue job, which dispatch refuses an unattended caller. A branch whose brief a seed's
+    `.review` vouches for (a seed out of a confidential scope) gets `pickup restamp` first: park's section and the
+    answer were appended to that brief since its review, and the spawn gate judges a caller inside the scope by the
+    brief at the tip, so the session, inside it, has that appended text judged before it dispatches."""
+    q = shlex.quote
+    run = "%s %s --repo %s --person" % (q(str(HERE / "dispatch")), q(branch), q(str(repo)))
+    c = core()
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    try:   # strict: a timed-out read is no "no review", whose plain dispatch the gate refuses (round 2's verifier)
+        reviews = c.spawn_reviews(str(wt), "HEAD", topic, strict=True) if c is not None else None
+    except getattr(c, "GitUnread", OSError) as err:
+        return "build-review: git could not read the branch's reviews here (%s): no wake line — run parked --read " \
+               "again" % err
+    if reviews:   # with no core here, pickup cannot run either
+        run = "python3 %s restamp %s --repo %s && %s" % (q(str(HERE / "pickup")), q(branch), q(str(repo)), run)
+    # the command alone on its line, so it runs as printed; the note under it (round 2's review)
+    return "wake: %s\n  run it from the session that holds the owner's answer, inside the seed's scope where it has " \
+           "one; never from an unattended run (Bash timeout 1500000: a judge may take minutes)" % run
 
 
 def stands(repo, branch):
@@ -7081,7 +7142,7 @@ def main(argv):
     pa.add_argument("--dry", action="store_true")
     pd = sub.add_parser("parked")
     pd.add_argument("worktree")
-    pd.add_argument("--read", action="store_true", help="a read only: no round-ref sync, no taken record (run-vendor)")
+    pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed")
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
     sd = sub.add_parser("stands")
@@ -7446,8 +7507,10 @@ def main(argv):
         return carried_verb(a.worktree, branch)
     if a.verb == "parked":
         # a read, as hit is, bar the taken answer a session's call records (the landing review); run-vendor's
-        # pre-flight asks it with --read, which records nothing and syncs no round ref (round 2's verifier)
-        return parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        # pre-flight asks it with --read, which records nothing and syncs no round ref (round 2's verifier), reading
+        # origin's as peeked (origin_trailers)
+        return parked(a.worktree, branch, "" if a.read else os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+                      repo if a.read else None)
     if a.verb == "checked":
         # any session, a tick's included: the run's files, the record and the commits are judged, never the caller's word
         return checked_verb(a.worktree, path, branch, repo, d, phase, a.summary)
