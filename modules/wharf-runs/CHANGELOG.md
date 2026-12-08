@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `build-review prepare`'s PR-hold read says what it got (logbook #1765): the HTTP status with GitHub's message and a
+  spent rate limit's reset, a refused or timed-out network, or no token, and where the token came from, where it
+  said only "the PR hold does not read". It keeps the host's proxies but a loopback one (a vendor box's door is the
+  turn's), and tries a failure a short wait may clear (no answer, 5xx, 429, a rate-limited 403) three times, 5 and
+  15 s apart (`BUILD_REVIEW_HOLD_WAITS`); a stop meanwhile ends it as the stop.
 - The yard landing road (`autofinish-run --by yard`) closes three findings of overhead-s8's review (logbook #1108): it
   declines when main changed any file of `.helloworld/` or the legacy `.opensource/` since the tip's fork (exemptions
   and words, not the allowlist alone); a `pr ready` that never started (Popen or its output file failing) goes on as the

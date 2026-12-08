@@ -3381,8 +3381,86 @@ def coverage(wt, base, record=None, road=None):
 
 
 
+HOLD_READ_TIMEOUT_S = 15
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}   # a proxy there is a vendor box's door, never the launcher's road
+HOLD_READ_WAITS_S = (5, 15)   # the pauses before the PR-hold read's second and third tries
+
+
+def hold_read_waits():
+    """HOLD_READ_WAITS_S, or BUILD_REVIEW_HOLD_WAITS (seconds, space-separated: the suites' `0 0`)."""
+    raw = os.environ.get("BUILD_REVIEW_HOLD_WAITS")
+    if raw is None:
+        return HOLD_READ_WAITS_S
+    try:
+        return tuple(max(0.0, float(w)) for w in raw.split())
+    except ValueError:
+        return HOLD_READ_WAITS_S
+
+
+def token_source():
+    """Where the core's token() found the token it answers, in its own order (said in a refusal, never the token)."""
+    for var in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if os.environ.get(var):
+            return var
+    return "the login's git credentials or gh"
+
+
+def github_get(common, path, tok, timeout=None):
+    """One GET of GitHub's API as (status, body, what it got): `HTTP <status>` with GitHub's message and a spent rate
+    limit's reset, `network refused (<reason>)` or `network timed out after N s`; status 0 when no answer came. The
+    core's api() keeps the status but drops the network's reason and the rate-limit headers, and the old refusal printed
+    neither, so a vendor build's park said only that the hold did not read (logbook #1765). The host's proxies are used
+    (the environment's, a Mac's system ones), bar a loopback one: a vendor box's door (vendorbox, fence's proxy) is a
+    turn's, never this launcher-side read's, as the login reads GitHub outside a run."""
+    import socket
+    import urllib.error
+    import urllib.request
+    timeout = HOLD_READ_TIMEOUT_S if timeout is None else timeout
+    from urllib.parse import urlsplit
+    req = urllib.request.Request(getattr(common, "API", "https://api.github.com") + path, headers={
+        "Authorization": "Bearer %s" % tok, "Accept": "application/vnd.github+json", "User-Agent": "build-review"})
+    proxies = {}
+    with contextlib.suppress(Exception):
+        proxies = {k: u for k, u in urllib.request.getproxies().items()
+                   if k != "no" and (urlsplit(u if "//" in u else "//" + u).hostname or "") not in LOOPBACK}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            raw = r.read()
+            try:
+                return r.status, (json.loads(raw) if raw else None), "HTTP %d" % r.status
+            except ValueError:
+                return r.status, None, "HTTP %d with a body that is not JSON" % r.status
+    except urllib.error.HTTPError as e:
+        msg = ""
+        with contextlib.suppress(Exception):
+            body = json.loads(e.read() or b"null")
+            msg = str(body.get("message") or "") if isinstance(body, dict) else ""
+        spent = ""
+        if (e.headers or {}).get("X-RateLimit-Remaining") == "0":
+            with contextlib.suppress(TypeError, ValueError, OverflowError, OSError):
+                spent = ", its rate limit spent until %s UTC" % time.strftime(
+                    "%H:%M", time.gmtime(int(e.headers.get("X-RateLimit-Reset"))))
+        return e.code, None, "HTTP %d%s%s" % (e.code, " (%s)" % " ".join(msg.split())[:160] if msg else "", spent)
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, (socket.timeout, TimeoutError)):
+            return 0, None, "network timed out after %d s" % timeout
+        return 0, None, "network refused (%s)" % (" ".join(str(e.reason).split())[:160] or type(e.reason).__name__)
+    except (socket.timeout, TimeoutError):
+        return 0, None, "network timed out after %d s" % timeout
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a reset connection or http.client error reads as refused
+        return 0, None, "network refused (%s)" % (" ".join(str(e).split())[:160] or type(e).__name__)
+
+
+def hold_read_transient(st, got):
+    """True for a failure a short wait may clear: no answer, GitHub's 5xx, 429 and a rate-limited 403."""
+    return st == 0 or st >= 500 or st == 429 or (st == 403 and "rate limit" in got.lower())
+
+
 def preparation_hold(wt, branch):
-    """An already-ready PR must stay held before a history rewrite is published."""
+    """An already-ready PR must stay held before a history rewrite is published. Every refusal names what the read
+    got (the HTTP status and GitHub's message, a refused or timed-out network, or no token) and where the token came
+    from; a failure a short wait may clear is tried again, up to three tries (hold_read_waits)."""
     import landingready
     from urllib.parse import quote
     common = core()
@@ -3391,16 +3469,36 @@ def preparation_hold(wt, branch):
         return
     tok = common.token()
     if not tok:
-        raise landingready.Refused("cannot judge the PR hold without a GitHub token")
-    st, prs = common.api("GET", "/repos/%s/pulls?state=open&head=%s:%s" % (
-        slug, slug.split("/")[0], quote(branch, safe="")), tok=tok)
+        raise landingready.Refused("cannot judge the PR hold without a GitHub token: no token (none in GH_TOKEN or "
+                                   "GITHUB_TOKEN, the login's git credentials or gh auth token)")
+    path = "/repos/%s/pulls?state=open&head=%s:%s" % (slug, slug.split("/")[0], quote(branch, safe=""))
+    waits = list(hold_read_waits())
+    tries = 0
+    while True:
+        tries += 1
+        st, prs, got = github_get(common, path, tok)
+        if st == 200 and not isinstance(prs, list) and got == "HTTP 200":   # parsed, but no list ("not JSON" kept)
+            got = "HTTP 200 with a body that is not a list"
+        if (st == 200 and isinstance(prs, list)) or not waits or not hold_read_transient(st, got):
+            break
+        # prepare's SIGTERM only marks STOP, and a sleep resumes after it (PEP 475): a stop ends the retries here, as
+        # git() would raise it, so the rollback runs and the refusal names the stop
+        until = time.monotonic() + waits.pop(0)
+        while True:
+            if landingready.STOP and not landingready.DEFER:
+                raise landingready.Stopped("preparation stopped by signal %d" % landingready.take_stop())
+            left = until - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(left, 0.25))
     if st != 200 or not isinstance(prs, list):
-        raise landingready.Refused("the PR hold does not read")
+        raise landingready.Refused("the PR hold does not read: %s, with a token from %s%s" % (
+            got, token_source(), ", after %d tries" % tries if tries > 1 else ""))
     if not prs:
         return
     pr = prs[0]
     if not isinstance(pr, dict):
-        raise landingready.Refused("the PR hold does not read")
+        raise landingready.Refused("the PR hold does not read: HTTP 200 with a pull request that is not an object")
     if pr.get("draft") or any(isinstance(l, dict) and l.get("name") == "hold" for l in pr.get("labels") or []):
         return
     tool = common.tool("pr")

@@ -1950,19 +1950,171 @@ class LandingReadyTests(unittest.TestCase):
 
     def test_pr_hold_read_is_fail_closed_and_drafts_need_no_write(self):
         from types import SimpleNamespace
-        common = SimpleNamespace(repo_slug=lambda remote: "o/r", token=lambda: "x",
-                                 api=lambda *a, **k: (200, [{"draft": True}]))
-        with patch.object(br, "core", return_value=common):
+        common = SimpleNamespace(repo_slug=lambda remote: "o/r", token=lambda: "x")
+        answer = [(200, [{"draft": True}], "HTTP 200")]
+        with patch.object(br, "core", return_value=common), \
+                patch.object(br, "github_get", side_effect=lambda *a, **k: answer[0]), \
+                patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": "0 0"}):
             br.preparation_hold(self.wt, self.branch)
-            common.api = lambda *a, **k: (503, None)
-            with self.assertRaisesRegex(ready.Refused, "does not read"):
+            answer[0] = (503, None, "HTTP 503")
+            with self.assertRaisesRegex(ready.Refused, "does not read: HTTP 503, .* after 3 tries"):
                 br.preparation_hold(self.wt, self.branch)
-            common.api = lambda *a, **k: (200, [{"draft": False, "labels": []}])
+            answer[0] = (200, [{"draft": False, "labels": []}], "HTTP 200")
             common.tool = lambda name: None
             with self.assertRaisesRegex(ready.Refused, "needs pr hold"):
                 br.preparation_hold(self.wt, self.branch)
-            common.api = lambda *a, **k: (200, [{"draft": False, "labels": [{"name": "hold"}]}])
+            answer[0] = (200, [{"draft": False, "labels": [{"name": "hold"}]}], "HTTP 200")
             br.preparation_hold(self.wt, self.branch)
+
+    def github(self, *answers):
+        """A stand-in for GitHub's API on a local port, answering each GET with the next of ANSWERS (status, body,
+        headers, delay; the last repeats); returns (its base URL, the requests it took)."""
+        import http.server
+        import threading
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                st, body, headers, delay = answers[min(len(seen), len(answers)) - 1]
+                time.sleep(delay)
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(st)
+                for k, val in headers.items():
+                    self.send_header(k, val)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "http://127.0.0.1:%d" % srv.server_address[1], seen
+
+    def closed_port(self):
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def hold_common(self, api, tok="tk"):
+        from types import SimpleNamespace
+        return SimpleNamespace(API=api, repo_slug=lambda remote: "o/r", token=lambda: tok, tool=lambda name: None)
+
+    def test_a_launcher_shaped_environment_reads_the_pr_hold(self):
+        # what run-vendor hands `build-review prepare`: the vendor-build marks, the builder's own token (here GH_TOKEN,
+        # the core's first source) and, should a box's proxy be left in the environment, a door that refuses
+        # api.github.com. The read goes direct, as the login reads GitHub outside a run (logbook #1765)
+        api, seen = self.github((200, [{"draft": False, "labels": [{"name": "hold"}]}], {}, 0))
+        door = "http://127.0.0.1:%d" % self.closed_port()
+        env = {"REGATTA_UNATTENDED": "vendor-build", "CLAUDE_UNATTENDED": "vendor-build", "GH_TOKEN": "tk",
+               "HTTPS_PROXY": door, "HTTP_PROXY": door, "https_proxy": door, "http_proxy": door,
+               "BUILD_REVIEW_HOLD_WAITS": "0 0"}
+        import urllib.request
+        common = br.core()
+        self.assertIsNotNone(common)
+        # urlopen's opener reads the proxies once and is kept: a fresh one here reads this case's environment
+        with patch.dict(os.environ, env), patch.object(common, "API", api), \
+                patch.object(common, "repo_slug", lambda remote: "o/r"), patch.object(urllib.request, "_opener", None):
+            for k in ("NO_PROXY", "no_proxy"):
+                os.environ.pop(k, None)
+            # the control: the core's api() goes through the environment's proxy, and its door refuses
+            self.assertEqual(common.api("GET", "/repos/o/r/pulls", tok="tk")[0], 0)
+            self.assertEqual(seen, [])
+            br.preparation_hold(self.wt, self.branch)   # labelled hold: no pr hold is asked
+        self.assertEqual(seen, [("/repos/o/r/pulls?state=open&head=o:claude%2Flaptop%2Fready", "Bearer tk")])
+
+    def test_each_pr_hold_refusal_names_what_it_got(self):
+        os.environ["BUILD_REVIEW_HOLD_WAITS"] = "0 0"
+        os.environ.pop("GH_TOKEN", None)
+        os.environ.pop("GITHUB_TOKEN", None)
+        with patch.object(br, "core", return_value=self.hold_common("http://127.0.0.1:9", tok=None)):
+            with self.assertRaisesRegex(ready.Refused, r"^cannot judge the PR hold without a GitHub token: no token"):
+                br.preparation_hold(self.wt, self.branch)
+        cases = [
+            # a refusal no wait clears is asked once
+            ([(401, {"message": "Bad credentials"}, {}, 0)], 1,
+             r"^the PR hold does not read: HTTP 401 \(Bad credentials\), with a token from the login's git credentials or gh$"),
+            ([(404, {"message": "Not Found"}, {}, 0)], 1, r"does not read: HTTP 404 \(Not Found\), with a token from"),
+            # a spent rate limit and GitHub's 5xx are tried three times, the reset said
+            ([(403, {"message": "API rate limit exceeded for user ID 1."},
+               {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "0"}, 0)], 3,
+             r"does not read: HTTP 403 \(API rate limit exceeded for user ID 1\.\), its rate limit spent until "
+             r"00:00 UTC, with a token from .*, after 3 tries$"),
+            ([(502, None, {}, 0)], 3, r"does not read: HTTP 502, .*after 3 tries$"),
+            # a transient failure that clears reads on its next try
+            ([(502, None, {}, 0), (200, [], {}, 0)], 2, None),
+            ([(200, {"message": "x"}, {}, 0)], 1, r"does not read: HTTP 200 with a body that is not a list, "),
+            ([(200, ["x"], {}, 0)], 1, r"does not read: HTTP 200 with a pull request that is not an object$"),
+        ]
+        for answers, hits, words in cases:
+            api, seen = self.github(*answers)
+            with self.subTest(answers=answers), patch.object(br, "core", return_value=self.hold_common(api)):
+                if words:
+                    with self.assertRaisesRegex(ready.Refused, words):
+                        br.preparation_hold(self.wt, self.branch)
+                else:
+                    br.preparation_hold(self.wt, self.branch)
+                self.assertEqual(len(seen), hits)
+        with patch.dict(os.environ, {"GH_TOKEN": "tk"}), patch.object(
+                br, "core", return_value=self.hold_common("http://127.0.0.1:%d" % self.closed_port())):
+            with self.assertRaisesRegex(ready.Refused, r"does not read: network refused \(.+\), with a token from "
+                                                       r"GH_TOKEN, after 3 tries$"):
+                br.preparation_hold(self.wt, self.branch)
+        # a 200 that is not JSON keeps its words; a reset no clock can show is left out, never a crash
+        for answers, words in (
+                ([(200, b"<html>portal</html>", {"Content-Type": "text/html"}, 0)],
+                 r"does not read: HTTP 200 with a body that is not JSON, "),
+                ([(403, {"message": "API rate limit exceeded"},
+                   {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1" + "0" * 20}, 0)],
+                 r"does not read: HTTP 403 \(API rate limit exceeded\), with a token from .*after 3 tries$")):
+            api, seen = self.github(*answers)
+            with self.subTest(words=words), patch.object(br, "core", return_value=self.hold_common(api)):
+                with self.assertRaisesRegex(ready.Refused, words):
+                    br.preparation_hold(self.wt, self.branch)
+        api, seen = self.github((200, [], {}, 3))
+        with patch.object(br, "HOLD_READ_TIMEOUT_S", 1), patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": ""}), \
+                patch.object(br, "core", return_value=self.hold_common(api)):
+            with self.assertRaisesRegex(ready.Refused, r"does not read: network timed out after 1 s, with a token from "
+                                                       r"the login's git credentials or gh$"):
+                br.preparation_hold(self.wt, self.branch)
+        self.assertEqual(len(seen), 1)
+
+    def test_a_stop_ends_the_pr_hold_retries(self):
+        # prepare's SIGTERM handler only marks STOP (a sleep resumes after it): the retries end on the stop, never
+        # after every try with "does not read" (round 1's verifier, item 4)
+        api, seen = self.github((502, None, {}, 0))
+        self.addCleanup(lambda: ready.take_stop())
+        with patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": "30 30"}), \
+                patch.object(br, "core", return_value=self.hold_common(api)):
+            ready.STOP.append(15)
+            started = time.monotonic()
+            with self.assertRaisesRegex(ready.Stopped, "stopped by signal 15"):
+                br.preparation_hold(self.wt, self.branch)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(ready.STOP, [])
+
+    def test_the_pr_hold_read_keeps_the_hosts_proxies_bar_a_loopback_door(self):
+        import urllib.request
+        made = []
+        real = urllib.request.build_opener
+
+        def opener(*handlers):
+            made.extend(h.proxies for h in handlers if isinstance(h, urllib.request.ProxyHandler))
+            return real(*handlers)
+        proxies = {"https": "http://127.0.0.1:9", "http": "http://egress.example.invalid:3128",
+                   "ftp": "localhost:21", "no": "example.org"}
+        with patch.object(urllib.request, "getproxies", return_value=proxies), \
+                patch.object(urllib.request, "build_opener", opener):
+            br.github_get(self.hold_common("http://127.0.0.1:%d" % self.closed_port()), "/x", "tk", timeout=2)
+        self.assertEqual(made, [{"http": "http://egress.example.invalid:3128"}])
 
     def test_an_abandoned_finishing_marker_is_replaced(self):
         # a marker older than FINISHING_TTL (a preparation killed past its finally) holds no later preparation
