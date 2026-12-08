@@ -9,6 +9,8 @@ below it. The updates come from fixtures/updates.json (synthetic: small invented
 `bot set` is typed on a pseudo-terminal, so its no-echo read is proved by what the terminal shows. Runs on macOS
 and Linux.
 """
+import hashlib
+import io
 import json
 import os
 import pty
@@ -18,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -88,6 +91,7 @@ class Stub:
         self.me_mode = "ok"
         self.overlaps = 0  # getUpdates answered 409 "terminated by other getUpdates request" this many times first
         self.next_id = 900
+        self.pypi = None  # PyPI's JSON for Telethon, served on GET
         self.lock = threading.Lock()
 
     def load_fixture(self):
@@ -191,6 +195,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):  # PyPI's JSON for `setup --check`, as STUB.pypi holds it
+        if self.path != "/pypi/Telethon/json" or STUB.pypi is None:
+            return self.reply(404, {"message": "Not Found"})
+        return self.reply(200, STUB.pypi)
+
     def do_POST(self):
         m = re.fullmatch(r"/bot([^/]+)/(\w+)", self.path)
         n = int(self.headers.get("Content-Length") or 0)
@@ -229,7 +238,7 @@ def clean_env(T: Path, base: str) -> dict:
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(drop) and k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
     env.update({"REGATTA_CONFIG": str(T / "config"), "REGATTA_STATE": str(T / "state"), "HOME": str(T / "home"),
-                "TELEGRAM_RIG_BOT_API": base, "TELEGRAM_RIG_HOST": "alpha", "TELEGRAM_RIG_POLL": "0.1",
+                "TELEGRAM_RIG_BOT_API": base, "TELEGRAM_RIG_PYPI": base, "TELEGRAM_RIG_HOST": "alpha", "TELEGRAM_RIG_POLL": "0.1",
                 "TELEGRAM_RIG_TIMEOUT": "5", "TZ": "UTC", "NO_PROXY": "127.0.0.1,localhost"})
     return env
 
@@ -298,12 +307,14 @@ def run_cases(T: Path, base: str):
                 if not chunk:
                     return
                 screen += chunk
-        deadline = time.time() + 15
-        while b"not shown" not in screen and p.poll() is None and time.time() < deadline:
-            drain(0.1)
-        if b"not shown" in screen:  # only past the prompt: a refusal before it never gets the text to echo
+        for i, answer in enumerate([text] if isinstance(text, str) else list(text)):
+            deadline = time.time() + 15
+            while screen.count(b"not shown") <= i and p.poll() is None and time.time() < deadline:
+                drain(0.1)
+            if screen.count(b"not shown") <= i:
+                break  # only past a prompt: a refusal before it never gets the text to echo
             try:
-                os.write(master, text.encode() + b"\n")
+                os.write(master, answer.encode() + b"\n")
             except OSError:
                 pass
         # read the screen while the tool lives: macOS drops what nobody read once its last terminal fd closes
@@ -477,8 +488,10 @@ def run_cases(T: Path, base: str):
         rc, out, err = run("send", "--self", "hello")
         check("T7 a %s answer exits %d" % (mode, want), (rc, word in out + err), (want, True))
     STUB.send_mode = "ok"
+    STUB.calls = []
     rc, _, err = run("send", "--to", "Ada", "hi")
-    check("T7 --to refused: the user road is not built", (rc, "user road" in err), (2, True))
+    check("T7 --to is the user road: refused with no api_id, the bot untouched",
+          (rc, "no api_id on this host" in err, STUB.calls), (2, True, []))
     rc, _, err = run("send", "--self", "   ")
     check("T7 empty text refused", rc, 2)
     write_bot(T, {"token": TK, "bot_id": BOT_ID, "bot_username": "rig_bot"})
@@ -754,8 +767,527 @@ def run_cases(T: Path, base: str):
     for word in ("osascript", "System Events", "xdg-open", "key code", "\"open\""):
         contains("T17 no %s in the tool" % word, src, word, present=False)
 
+    user_cases(T, run, typed)
+
     # T18 — the credential is in no output of any run above
     check("T18 the token printed nowhere", any(TK in t for t in seen_text), False)
+
+
+# ---------------------------------------------------------------- the user road, on the fake adapter
+
+API_ID = 4242
+API_HASH = "ab" * 16  # built, never a literal of a hash's length
+PHONE = "+0 12 345"  # typed at the fake login: printed, logged and kept nowhere
+CODE = "24680"
+TWO_STEP = "pw-x"
+ALLOWED_CALLS = {"connect", "disconnect", "session.get_input_entity",  # plumbing: no request of the five
+                 "get_me", "get_dialogs", "get_messages", "send_message",  # who am I, dialogs, history and by id, send
+                 "send_code_request", "sign_in"}  # login's sign-in
+
+
+def load_tool():
+    """The tool as a module, for its pure helpers: nothing of the user road's library is imported by it."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("telegram_rig_under_test", str(TOOL))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def fake_doc(**over):
+    now = time.time()
+
+    def msg(i, ago, text, mine=False, sender="Mate", media=None):
+        return {"id": i, "at": now - ago, "mine": mine, "from": "me" if mine else sender, "text": text, "media": media}
+    doc = {"me": {"name": "Owner One"}, "signed_in": True, "login": {"code": CODE, "twostep": TWO_STEP},
+           "dialogs": [
+               {"key": 1001, "name": "Owner One", "kind": "self", "unread": 0,
+                "messages": [msg(1, 7200, "note to self", mine=True)]},
+               {"key": -3003, "name": "Crew chat", "kind": "group", "unread": 4,
+                "messages": [msg(10, 3600, "first"), msg(11, 1800, "second"), msg(12, 60, "", media="photo")]},
+               {"key": 4004, "name": "+0 12 34", "kind": "person", "unread": 1, "messages": [msg(5, 900, "hi")]},
+               {"key": 5005, "name": "Same Name", "kind": "person", "unread": 0, "messages": [msg(2, 9000, "a")]},
+               {"key": 5006, "name": "Same Name", "kind": "person", "unread": 0, "messages": [msg(3, 9100, "b")]},
+           ]}
+    doc.update(over)
+    return doc
+
+
+def user_cases(T: Path, run, typed):
+    cfg = T / "config" / "telegram-rig"
+    st = T / "state" / "telegram-rig"
+    st.mkdir(parents=True, exist_ok=True)
+    api_p, sess = cfg / "api.json", st / "user.session"
+    fake = T / "fake.json"
+
+    def put_fake(**over):
+        fake.write_text(json.dumps(fake_doc(**over)), encoding="utf-8")
+
+    def calls():
+        return json.loads(fake.read_text(encoding="utf-8")).get("calls", [])
+
+    def fdoc():
+        return json.loads(fake.read_text(encoding="utf-8"))
+
+    def write_api(mode=0o600):
+        if api_p.exists() or api_p.is_symlink():
+            api_p.unlink()
+        api_p.write_text(json.dumps({"api_id": API_ID, "api_hash": API_HASH}))
+        os.chmod(api_p, mode)
+
+    def write_session(mode=0o600):
+        if sess.exists() or sess.is_symlink():
+            sess.unlink()
+        sess.write_text("a fake session\n")
+        os.chmod(sess, mode)
+
+    F = {"TELEGRAM_RIG_USER_FAKE": str(fake)}
+
+    # U1 — check names the user road owed, never failed, on a host that has none of it
+    rc, out, _ = run("check")
+    contains("U1 the app owed", out, "owed  the user road's app: no api_id here")
+    contains("U1 the venv owed", out, "owed  the user road's venv: not set up")
+    contains("U1 the session owed", out, "owed  the user session: none on this host")
+    contains("U1 nothing of the user road fails", out, "FAIL  the user", present=False)
+
+    # U2 — api set: typed on a terminal, never echoed; refused off a terminal, unattended, or of the wrong shape
+    rc, out, shown_ = typed(["api", "set"], [str(API_ID), API_HASH])
+    check("U2 api set saves", (rc, "saved: the app's api_id" in out), (0, True))
+    check("U2 neither value echoed", (str(API_ID) in shown_, API_HASH in shown_), (False, False))
+    check("U2 api.json is 0600", stat.S_IMODE(os.stat(api_p).st_mode), 0o600)
+    check("U2 api.json holds both", json.loads(api_p.read_text()), {"api_id": API_ID, "api_hash": API_HASH})
+    api_p.unlink()
+    rc, _, shown_ = typed(["api", "set"], ["12ab", API_HASH])
+    check("U2 an api_id of letters refused, nothing saved", (rc, "not an api_id" in shown_, api_p.exists()), (2, True, False))
+    rc, _, shown_ = typed(["api", "set"], [str(API_ID), "xyz"])
+    check("U2 a short api_hash refused, nothing saved", (rc, "not an api_hash" in shown_, api_p.exists()), (2, True, False))
+    rc, _, err = run("api", "set")
+    check("U2 api set off a terminal refused", (rc, "terminal only" in err), (2, True))
+    rc, _, shown_ = typed(["api", "set"], [str(API_ID), API_HASH], CLAUDE_UNATTENDED="1")
+    check("U2 api set unattended refused, nothing asked", (rc, "refused under CLAUDE_UNATTENDED" in shown_,
+                                                          "not shown" in shown_, api_p.exists()), (2, True, False, False))
+
+    # U3 — the user verbs refuse an unattended caller before any call, under each marker (R16)
+    write_api()
+    write_session()
+    put_fake()
+    for marker in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        for args in (["chats"], ["read", "--chat", "self"], ["send", "--to", "self", "hi"]):
+            rc, _, err = run(*args, **dict(F, **{marker: "1"}))
+            check("U3 %s refused under %s" % (args[0] if args[0] != "send" else "send --to", marker),
+                  (rc, "refused under %s" % marker in err), (2, True))
+    check("U3 no call reached the fake", calls(), [])
+    rc, _, shown_ = typed(["login"], [PHONE], **dict(F, REGATTA_UNATTENDED="1"))
+    check("U3 login unattended refused, nothing asked", (rc, "refused under REGATTA_UNATTENDED" in shown_,
+                                                        "not shown" in shown_), (2, True, False))
+
+    # U4 — custody: a missing app, a loose mode, a link, no session, a session a sync service would carry (R10, R15)
+    api_p.unlink()
+    rc, _, err = run("chats", **F)
+    check("U4 no api_id refused", (rc, "no api_id on this host" in err), (2, True))
+    write_api(0o644)
+    rc, _, err = run("chats", **F)
+    check("U4 api.json of mode 644 refused", (rc, "looser than 600" in err), (2, True))
+    rc, out, _ = run("check")
+    contains("U4 check fails a loose api.json", out, "FAIL  the user road's app")
+    write_api()
+    sess.unlink()
+    rc, _, err = run("chats", **F)
+    check("U4 no session refused", (rc, "no session on this host" in err, calls()), (2, True, []))
+    other = T / "elsewhere.session"
+    other.write_text("x")
+    os.chmod(other, 0o600)
+    os.symlink(other, sess)
+    rc, _, err = run("chats", **F)
+    check("U4 a session that is a link refused", (rc, "a link" in err, calls()), (2, True, []))
+    rc, out, _ = run("check")
+    contains("U4 check fails a linked session", out, "FAIL  the user session: a link")
+    sess.unlink()
+    write_session(0o644)
+    rc, _, err = run("chats", **F)
+    check("U4 a session of mode 644 refused", (rc, "looser than 600" in err), (2, True))
+    write_session()
+    for where, label in ((T / "Dropbox" / "st", "Dropbox"), (T / "Library" / "CloudStorage" / "GoogleDrive-x" / "st",
+                                                            "Library/CloudStorage"), (T / "carried" / "st", ".stfolder")):
+        (where / "telegram-rig").mkdir(parents=True, exist_ok=True)
+        if label == ".stfolder":
+            (T / "carried" / ".stfolder").mkdir()
+        shutil.copy(sess, where / "telegram-rig" / "user.session")
+        os.chmod(where / "telegram-rig" / "user.session", 0o600)
+        rc, _, err = run("chats", REGATTA_STATE=str(where), **F)
+        check("U4 a session under %s refused" % label, (rc, "a sync service carries" in err, label in err), (2, True, True))
+        rc, out, _ = run("check", REGATTA_STATE=str(where))
+        contains("U4 check fails the session under %s" % label, out, "FAIL  the user session: under a folder")
+    check("U4 no call reached the fake", calls(), [])
+
+    # U5 — the venv: absent refuses; present, the user verbs re-exec under it with -I; the bot road never does (R9)
+    rc, _, err = run("chats")
+    check("U5 no venv refused", (rc, "venv is not set up" in err), (2, True))
+    venv = st / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /nowhere\n")
+    mark = T / "reexec.txt"
+    stand_in = venv / "bin" / "python"
+    stand_in.write_text("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\nexit 7\n" % mark)
+    os.chmod(stand_in, 0o755)
+    rc, _, _ = run("chats", "--limit", "3")
+    got = mark.read_text().split("\n") if mark.exists() else []
+    check("U5 chats became the venv's python", (rc, got[:1], got[2:5]), (7, ["-I"], ["chats", "--limit", "3"]))
+    check("U5 the venv's python runs this tool", Path(got[1]).resolve() if len(got) > 1 else None, TOOL.resolve())
+    mark.unlink()
+    rc, _, err = run("chats", TELEGRAM_RIG_REEXEC="1")
+    check("U5 a re-exec that did not take is refused, never looped", (rc, "did not take over" in err, mark.exists()),
+          (2, True, False))
+    run("check")
+    run("send", "--self", "hi", "--dry-run")
+    run("ideas", "--dry-run")
+    run("setup", "--check", TELEGRAM_RIG_PYPI="http://127.0.0.1:9")
+    check("U5 the bot road and setup --check never re-exec under the venv", mark.exists(), False)
+    shutil.rmtree(venv)
+
+    # U6 — the bot road and the fake never import Telethon: a stand-in package on PYTHONPATH would say so (R9)
+    poison = T / "poison" / "telethon"
+    poison.mkdir(parents=True)
+    imported = T / "imported.txt"
+    (poison / "__init__.py").write_text("open(%r, 'w').write('imported')\n" % str(imported))
+    put_fake()
+    for args in (["check"], ["send", "--self", "hi", "--dry-run"], ["ideas", "--dry-run"], ["chats"], ["setup", "--check"]):
+        run(*args, PYTHONPATH=str(T / "poison"), TELEGRAM_RIG_PYPI="http://127.0.0.1:9", **F)
+    check("U6 telethon imported by no bot verb and no fake run", imported.exists(), False)
+
+    # U7 — chats: newest first, a local #N that stays the chat's, a phone-shaped name hidden, no key printed (R2)
+    put_fake()
+    numbers = st / "chats.json"
+    if numbers.exists():
+        numbers.unlink()
+    rc, out, _ = run("chats", **F)
+    lines = out.splitlines()
+    check("U7 chats exits 0", rc, 0)
+    check("U7 newest first", [ln.split()[0] for ln in lines], ["#1", "#2", "#3", "#4", "#5"])
+    contains("U7 the phone-shaped name hidden", out, "(number hidden)")
+    contains("U7 its number nowhere", out, "12 34", present=False)
+    contains("U7 the self chat shows as Saved Messages", out, "Saved Messages")
+    for key in ("1001", "3003", "4004", "5005"):
+        contains("U7 key %s printed nowhere" % key, out, key, present=False)
+    check("U7 one dialog call", calls(), ["connect", "get_dialogs", "disconnect"])
+    rc, out, _ = run("chats", "--json", **F)
+    rows = json.loads(out)
+    check("U7 json rows carry no key", sorted(rows[0]), ["kind", "last", "n", "name", "unread"])
+    first = {r["name"]: r["n"] for r in rows}
+    doc = fake_doc()
+    doc["dialogs"].append({"key": 6006, "name": "Newcomer", "kind": "person", "unread": 0,
+                           "messages": [{"id": 1, "at": time.time(), "mine": False, "from": "N", "text": "x", "media": None}]})
+    fake.write_text(json.dumps(doc))
+    rc, out, _ = run("chats", "--json", **F)
+    again = {r["name"]: r["n"] for r in json.loads(out)}
+    check("U7 a new chat takes the next number", again.get("Newcomer"), "#6")
+    check("U7 every other chat keeps its number", {k: v for k, v in again.items() if k != "Newcomer"}, first)
+    rc, out, _ = run("chats", "--match", "crew", **F)
+    check("U7 --match, case aside", [ln.split(None, 1)[0] for ln in out.splitlines()], [first["Crew chat"]])
+    rc, out, _ = run("chats", "--limit", "2", **F)
+    check("U7 --limit", len(out.splitlines()), 2)
+    rc, _, err = run("chats", "--limit", "0", **F)
+    check("U7 --limit 0 refused", rc, 2)
+
+    # U8 — read: by #N, name and self; no read receipt, no call but history's (R11, R13)
+    put_fake()
+    crew = first["Crew chat"]
+    rc, out, _ = run("read", "--chat", crew, **F)
+    check("U8 read by #N exits 0", rc, 0)
+    contains("U8 the chat's head", out, "== %s" % crew)
+    contains("U8 a message", out, "Mate: first")
+    contains("U8 a photo", out, "Mate: [photo]")
+    check("U8 #N reads with history alone, no receipt", calls(), ["connect", "get_messages", "disconnect"])
+    rc, out, _ = run("read", "--chat", "crew chat", "--last", "1", **F)
+    check("U8 by name, case aside, the newest one", (rc, out.count("Mate:"), "[photo]" in out), (0, 1, True))
+    rc, out, _ = run("read", "--chat", "self", "--json", **F)
+    got = json.loads(out)
+    check("U8 self is Saved Messages", (got["chat"], got["messages"][0]["text"], got["messages"][0]["from"]),
+          ("Saved Messages", "note to self", "me"))
+    rc, out, _ = run("read", "--chat", crew, "--since", "45m", **F)
+    check("U8 --since an age", (rc, "first" in out, "second" in out, "[photo]" in out), (0, False, True, True))
+    rc, _, err = run("read", "--chat", crew, "--since", "yesterday", **F)
+    check("U8 --since of no shape refused", (rc, "--since takes" in err), (2, True))
+    rc, _, err = run("read", "--chat", "#99", **F)
+    check("U8 an unknown #N refused", (rc, "no chat #99" in err), (2, True))
+    rc, _, err = run("read", "--chat", "Same Name", **F)
+    check("U8 two chats of one name refused, by #N", (rc, "2 chats are named" in err), (2, True))
+    rc, _, err = run("read", "--chat", "(number hidden)", **F)
+    check("U8 a hidden name is named by its #N", (rc, "by its #N" in err), (2, True))
+    rc, _, err = run("read", "--chat", "+0 12 34", **F)
+    check("U8 a number never finds the chat", (rc, "no chat named" in err), (2, True))
+    doc = fake_doc()
+    doc["dialogs"] = [d for d in doc["dialogs"] if d["name"] != "Crew chat"]
+    fake.write_text(json.dumps(doc))
+    rc, _, err = run("read", "--chat", crew, **F)
+    check("U8 a #N the session no longer knows refused", (rc, "`telegram-rig chats` lists it again" in err), (2, True))
+    put_fake(signed_in=False)
+    rc, _, err = run("read", "--chat", "self", **F)
+    check("U8 a session not signed in refused", (rc, "not signed in" in err), (2, True))
+
+    # U9 — a FLOOD_WAIT is reported with its seconds and never retried
+    put_fake(fail={"get_dialogs": "flood"}, flood=42)
+    rc, _, err = run("chats", **F)
+    check("U9 chats under FLOOD_WAIT refused", (rc, "wait 42s" in err, calls().count("get_dialogs")), (2, True, 1))
+    put_fake(fail={"get_dialogs": "unreached"})
+    rc, _, err = run("chats", **F)
+    check("U9 no answer refused", (rc, "could not be reached" in err), (2, True))
+
+    # U10 — send --to: proved by reading it back (R3), as typed (no Markdown read), or exit 3
+    put_fake()
+    text = "a *star* and _under_ `tick`"
+    rc, out, _ = run("send", "--to", crew, text, **F)
+    sent = [m for d in fdoc()["dialogs"] if d["key"] == -3003 for m in d["messages"] if m.get("mine")]
+    check("U10 send --to proved", (rc, "proved by reading it back" in out), (0, True))
+    check("U10 the text sent as typed", [m["text"] for m in sent], [text])
+    check("U10 one send, one read-back", calls(), ["connect", "send_message", "get_messages", "disconnect"])
+    put_fake()
+    rc, out, _ = run("send", "--to", "self", "x", "--dry-run", **F)
+    check("U10 a dry run sends nothing", (rc, "would send to Saved Messages" in out, "send_message" in calls()),
+          (0, True, False))
+    for mode, want in (("lost", 3), ("other-text", 3), ("unreached", 3), ("readback-fails", 3)):
+        put_fake(send=mode)
+        rc, out, _ = run("send", "--to", "self", "x", **F)
+        check("U10 %s is not proved" % mode, (rc, out.startswith("not proved")), (want, True))
+    put_fake(fail={"send_message": "flood"}, flood=17)
+    rc, _, err = run("send", "--to", "self", "x", **F)
+    check("U10 a FLOOD_WAIT on send refused, once", (rc, "wait 17s" in err, calls().count("send_message")), (2, True, 1))
+    put_fake(fail={"send_message": "said"})
+    rc, _, err = run("send", "--to", "self", "x", **F)
+    check("U10 a refusal is not sent", (rc, "not sent" in err), (2, True))
+    put_fake(fail={"send_message": "server"})
+    rc, out, _ = run("send", "--to", "self", "x", **F)
+    check("U10 a server error is not proved", (rc, "may have gone" in out), (3, True))
+    put_fake()
+    rc, _, err = run("send", "--to", "self", "x" * 4097, **F)
+    check("U10 over the cap refused before any call", (rc, "over Telegram's 4096" in err, calls()), (2, True, []))
+    rc, _, err = run("send", "--to", "", "x", **F)
+    check("U10 an empty chat name refused", (rc, "name a chat" in err), (2, True))
+
+    # U11 — login: a terminal only; number, code and two-step without echo; the session 0600; never twice (R14)
+    sess.unlink()
+    put_fake(signed_in=False)
+    rc, out, shown_ = typed(["login"], [PHONE, CODE, TWO_STEP], **F)
+    check("U11 login signs in", (rc, "signed in as Owner One" in out), (0, True))
+    check("U11 nothing typed shows", (PHONE in shown_, CODE in shown_, TWO_STEP in shown_), (False, False, False))
+    check("U11 the session is 0600", stat.S_IMODE(os.stat(sess).st_mode), 0o600)
+    check("U11 the sign-in calls", calls(), ["connect", "send_code_request", "sign_in", "sign_in", "get_me", "disconnect"])
+    check("U11 the number kept nowhere the fake sees", PHONE in fake.read_text(), False)
+    rc, _, shown_ = typed(["login"], [PHONE], **F)
+    check("U11 a second login refused, nothing asked", (rc, "holds a session already" in shown_, "not shown" in shown_),
+          (2, True, False))
+    sess.unlink()
+    put_fake(signed_in=False)
+    rc, _, shown_ = typed(["login"], [PHONE, "11111"], **F)
+    check("U11 a wrong code: nothing signed in, no session left", (rc, "PHONE_CODE_INVALID" in shown_, sess.exists()),
+          (2, True, False))
+    rc, _, shown_ = typed(["login"], ["call me"], **F)
+    check("U11 a number of no shape refused", (rc, "not a phone number" in shown_, sess.exists()), (2, True, False))
+    rc, _, err = run("login", **F)
+    check("U11 login off a terminal refused", (rc, "terminal only" in err), (2, True))
+
+    # U12 — the real adapter's calls, read from its source: five things and sign-in, no raw request (R13)
+    import ast
+    tree = ast.parse(TOOL.read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "TelethonAdapter")
+    made, raw = set(), 0
+    for node in ast.walk(cls):
+        if isinstance(node, ast.Call):
+            f, chain = node.func, []
+            while isinstance(f, ast.Attribute):
+                chain.insert(0, f.attr)
+                f = f.value
+            if isinstance(f, ast.Name) and f.id == "self" and chain[:1] == ["client"]:
+                if len(chain) == 1:
+                    raw += 1  # self.client(SomeRequest()): a call outside the five
+                else:
+                    made.add(".".join(chain[1:]))
+    check("U12 the adapter calls only the allowed", sorted(made - ALLOWED_CALLS), [])
+    check("U12 and each of the five things", sorted({"get_me", "get_dialogs", "get_messages", "send_message"} - made), [])
+    check("U12 no raw request", raw, 0)
+    src = TOOL.read_text(encoding="utf-8")
+    check("U12 no TL function imported", ("tl.functions" in src, "telethon.sync" in src), (False, False))
+    contains("U12 a FLOOD_WAIT never slept through", src, "flood_sleep_threshold=0")
+    contains("U12 the text sent as typed", src, "parse_mode=None")
+    def imports_telethon(node):
+        return any(isinstance(n, (ast.Import, ast.ImportFrom)) and any(
+            x.split(".")[0] == "telethon" for x in ([a.name for a in n.names] if isinstance(n, ast.Import)
+                                                    else [n.module or ""])) for n in ast.walk(node))
+    homes = sorted(fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) and imports_telethon(fn))
+    top = [n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef)) and imports_telethon(n)]
+    check("U12 telethon imported in two functions only, never at the top", (homes, top),
+          (["__init__", "telethon_module"], []))
+
+    # U13 — setup: its pins, pyaes from its hashed sdist, --check's PyPI age, a dry run that writes nothing (R9)
+    mod = load_tool()
+    pins = mod.pins()
+    check("U13 the three wheels pinned", sorted(pins), ["pyasn1", "rsa", "telethon"])
+    reqs = (TOOL.parent.parent / "requirements.txt").read_text()
+    contains("U13 the requirements name pyaes' sdist hash the tool pins", reqs, mod.PYAES[3])
+    good = io.BytesIO()
+    with tarfile.open(fileobj=good, mode="w:gz") as tf:
+        for f in mod.PYAES_FILES:
+            body = ("# %s\n" % f).encode()
+            info = tarfile.TarInfo("pyaes-1.6.1/pyaes/%s" % f)
+            info.size = len(body)
+            tf.addfile(info, io.BytesIO(body))
+    data = good.getvalue()
+    site = T / "site"
+    site.mkdir()
+    try:
+        mod.unpack_pyaes(data, site)
+        hashed = "unpacked"
+    except mod.Refused as e:
+        hashed = str(e)
+    check("U13 an sdist not the pinned one refused, nothing written", ("not the pinned one" in hashed, list(site.iterdir())),
+          (True, []))
+    mod.PYAES = mod.PYAES[:3] + (hashlib.sha256(data).hexdigest(),)
+    mod.unpack_pyaes(data, site)
+    check("U13 its four modules unpacked", sorted(p.name for p in (site / "pyaes").iterdir()), sorted(mod.PYAES_FILES))
+    contains("U13 a RECORD with each file's hash", (site / "pyaes-1.6.1.dist-info" / "RECORD").read_text(),
+             "pyaes/aes.py,sha256=")
+    rc, out, _ = run("setup", "--dry-run")
+    check("U13 setup --dry-run writes nothing", (rc, "would build" in out, (st / "venv").exists()), (0, True, False))
+    (st / "venv").mkdir()
+    rc, _, err = run("setup")
+    check("U13 a venv folder not the rig's refused", (rc, "not a venv this rig made" in err), (2, True))
+    (st / "venv").rmdir()
+    day = 86400
+    for age, word in ((8, "ok    "), (120, "note  ")):
+        STUB.pypi = {"info": {"version": "1.46.0"}, "releases": {"1.46.0": [
+            {"upload_time_iso_8601": time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime(time.time() - age * day))}]}}
+        rc, out, _ = run("setup", "--check")
+        check("U13 --check, the newest %d days old" % age, (rc, word + "PyPI's newest Telethon: 1.46.0, %d days old" % age in out,
+                                                          "past 90 days" in out), (1, True, age > 90))
+        contains("U13 --check owes the venv", out, "owed  the venv: not set up")
+    STUB.pypi = None
+    rc, out, _ = run("setup", "--check")
+    contains("U13 PyPI unanswered: the age unknown", out, "note  PyPI's newest Telethon: unknown")
+    rc, _, err = run("setup", "--check", TELEGRAM_RIG_PYPI="https://example.invalid")
+    check("U13 a PyPI that is not PyPI refused", (rc, "must be https://pypi.org" in err), (2, True))
+
+    # U15 — one user run at a time, the login's edges, waits, the caps, history's newest, a venv that cannot run
+    sess.write_text("a fake session\n", encoding="utf-8")
+    os.chmod(sess, 0o600)
+    put_fake()
+    import fcntl
+    held = os.open(str(st / "user.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    rc, _, err = run("chats", **F)
+    check("U15 a second user run refused while one holds the session", (rc, "another telegram-rig run" in err, calls()),
+          (2, True, []))
+    sess.unlink()  # as a login under way that holds the lock: its session made after another's presence check
+    rc, _, shown_ = typed(["login"], [PHONE], **F)
+    sess.write_text("the other login's session\n", encoding="utf-8")
+    os.chmod(sess, 0o600)
+    rc2, _, shown2 = typed(["login"], [PHONE], **F)
+    check("U15 a login refused by another's lock asks nothing and removes nothing",
+          (rc, "another telegram-rig run" in shown_, "not shown" in shown_, rc2, sess.exists()), (2, True, False, 2, True))
+    os.close(held)
+    rc, _, _ = run("chats", **F)
+    check("U15 and it runs once that one ends", rc, 0)
+    put_fake()
+    other = T / "another-name"
+    os.link(str(sess), str(other))
+    rc, _, err = run("chats", **F)
+    check("U15 a session with a second name refused", (rc, "a second name" in err, calls()), (2, True, []))
+    other.unlink()
+    put_fake(fail={"get_dialogs": "flood"}, flood=None)
+    rc, _, err = run("chats", **F)
+    check("U15 a wait with no seconds named reads without a number", (rc, "asks to wait before" in err, "None" in err),
+          (2, True, False))
+    now = time.time()
+    doc = fake_doc()
+    doc["dialogs"][1]["messages"] = [{"id": i, "at": now - 3000 + i, "mine": False, "from": "Mate", "text": "m%d" % i,
+                                      "media": None} for i in range(1, 251)]
+    fake.write_text(json.dumps(doc), encoding="utf-8")
+    rc, out, err = run("read", "--chat", crew, "--since", "2h", **F)
+    check("U15 --since past the cap: the newest 200, and a note", (rc, out.count("Mate:"), "Mate: m250\n" in out,
+          "Mate: m51\n" in out, "Mate: m50\n" in out, "note: the newest 200" in err), (0, 200, True, True, False, True))
+    rc, out, _ = run("read", "--chat", crew, "--since", "2h", "--last", "3", **F)
+    check("U15 --since with --last: the newest three", (rc, out.count("Mate:"), "Mate: m250\n" in out, "m247" in out),
+          (0, 3, True, False))
+    rc, _, err = run("read", "--chat", crew, "--last", "1001", **F)
+    check("U15 --last over its cap refused", (rc, "--last takes 1 to 1000" in err), (2, True))
+    rc, _, err = run("chats", "--limit", "1001", **F)
+    check("U15 --limit over its cap refused", (rc, "--limit takes 1 to 1000" in err), (2, True))
+    sess.unlink()
+    put_fake(signed_in=False)
+    rc, _, shown_ = typed(["login"], [PHONE, ""], **F)
+    check("U15 an empty code refused before sign-in, no session left",
+          (rc, "no code typed" in shown_, calls().count("sign_in"), sess.exists()), (2, True, 0, False))
+    put_fake(signed_in=False, login={"code": CODE, "twostep": " pw x "})
+    rc, out, _ = typed(["login"], [PHONE, CODE, " pw x "], **F)
+    check("U15 a two-step password keeps its spaces", (rc, "signed in as" in out), (0, True))
+    sess.unlink()
+    put_fake(signed_in=False, fail={"get_me": "unreached"})
+    rc, _, shown_ = typed(["login"], [PHONE, CODE, TWO_STEP], **F)
+    check("U15 signed in, the first read failed: the session kept", (rc, "is kept" in shown_, sess.exists()),
+          (2, True, True))
+    sess.unlink()
+    put_fake(signed_in=False, fail_after_auth=True)
+    rc, _, shown_ = typed(["login"], [PHONE, CODE, TWO_STEP], **F)
+    check("U15 lost after Telegram's sign-in, inside the login: the session kept", (rc, "is kept" in shown_, sess.exists()),
+          (2, True, True))
+    sess.unlink()
+    rc, _, err = run("setup", REGATTA_UNATTENDED="1")
+    check("U15 setup's build refused unattended", (rc, "refused under REGATTA_UNATTENDED" in err, (st / "venv").exists()),
+          (2, True, False))
+    for bad in ("0001-01-01", "9999-12-31", "99999999999d", "999999999d"):
+        rc, _, err = run("read", "--chat", "self", "--since", bad, **F)
+        check("U15 --since %s refused, no traceback" % bad, (rc, "Traceback" in err), (2, False))
+    venv = st / "venv"
+    site = venv / "lib" / "python3.99" / "site-packages"
+    site.mkdir(parents=True)
+    (venv / "bin").mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /nowhere\n")
+    for name, (version, _sha) in mod.pins().items():
+        (site / ("%s-%s.dist-info" % (name, version))).mkdir()
+    (site / ("%s-%s.dist-info" % (mod.PYAES[0], mod.PYAES[1]))).mkdir()
+    os.symlink(str(T / "a-python-gone"), str(venv / "bin" / "python"))
+    rc, out, _ = run("setup", "--check")
+    check("U15 a venv whose python is gone fails --check", (rc, "FAIL  the venv" in out, "does not run" in out),
+          (1, True, True))
+    rc, out, _ = run("check")
+    contains("U15 and fails check", out, "FAIL  the user road's venv")
+    (site / "rsa-4.9.1.dist-info").rename(site / "rsa-4.9.dist-info")
+    rc, out, _ = run("setup", "--check")
+    contains("U15 a pin other than requirements' fails --check, named", out, "rsa 4.9, not 4.9.1")
+    shutil.rmtree(venv)
+    import asyncio
+    import sqlite3
+    from types import SimpleNamespace
+    ad = object.__new__(mod.TelethonAdapter)
+    ad.loop = asyncio.new_event_loop()
+    ad.client = SimpleNamespace(disconnect=lambda: None)  # Telethon's, with no loop running: it ran the loop itself
+    try:
+        ad.close()
+        closed = "quiet"
+    except Exception as e:  # noqa: BLE001 — what the case reports
+        closed = repr(e)
+    check("U15 close takes a disconnect that returned None", (closed, ad.loop.is_closed()), ("quiet", True))
+
+    def boom():
+        raise RuntimeError("gone")
+    ad.loop, ad.client = asyncio.new_event_loop(), SimpleNamespace(disconnect=boom)
+    try:
+        ad.close()
+        closed = "quiet"
+    except Exception as e:  # noqa: BLE001
+        closed = repr(e)
+    check("U15 close never raises", (closed, ad.loop.is_closed()), ("quiet", True))
+    ad.sqlite3, ad.session = sqlite3, T / "s"
+    check("U15 a locked session is busy, not broken",
+          ("another process" in ad.unreadable(sqlite3.OperationalError("database is locked")),
+           "Devices" in ad.unreadable(sqlite3.DatabaseError("file is not a database"))), (True, True))
+    contains("U15 a server error Telethon retried reaches the rig as itself", src, "raise_last_call_error=True")
+
+    # U14 — nothing of the account reached any output: the api_hash, the number, the code
+    check("U14 the api_hash printed nowhere", any(API_HASH in t for t in seen_text), False)
+    check("U14 the number printed nowhere", any(PHONE in t for t in seen_text), False)
+    check("U14 the code printed nowhere", any(CODE in t for t in seen_text), False)
 
 
 if __name__ == "__main__":

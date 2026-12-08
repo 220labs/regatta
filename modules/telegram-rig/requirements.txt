@@ -1,0 +1,24 @@
+# telegram-rig's user road, pinned by version and sha256: `telegram-rig setup` installs these with
+# `pip install --require-hashes --no-deps --only-binary :all:` into a venv of the rig's own.
+#
+# Each hash is PyPI's, confirmed on 2026-12-07 by `pip download --no-deps <name>==<version>` and
+# `pip hash <file>` (the design's draft of 2026-11-25 gave the same four). A pin moves by a change
+# to this file, each new hash confirmed the same way; `telegram-rig setup --check` says how old
+# PyPI's newest Telethon is (the design's D2: past 90 days, TDLib behind the same adapter).
+#
+# pyaes 1.6.1, which Telethon needs, ships an sdist only: building it would pull an unpinned
+# setuptools into pip's build environment, which `--require-hashes` does not cover. So it is not
+# here: `setup` fetches that sdist itself, checks its sha256
+# (02c1b1405c38d3c370b085fb952dd8bea3fadcee6411ad99f312cc129c536d8f, pinned in bin/telegram-rig)
+# and copies its four pure-Python modules into the venv. Nothing unhashed runs.
+#
+# pyasn1 0.6.5 needs Python 3.8 or later: `setup` refuses an older interpreter by name. rsa says of
+# itself "Python-RSA has been archived"; Telethon uses it for the handshake's public-key step only,
+# and it is pinned, not trusted to move.
+
+Telethon==1.46.0 \
+    --hash=sha256:c56e55e4a1f95fde556fe13459a542fc758e8ba501c0bf76f2fc5d8409fa81cb
+rsa==4.9.1 \
+    --hash=sha256:68635866661c6836b8d39430f97a996acbd61bfa49406748ea243539fe239762
+pyasn1==0.6.5 \
+    --hash=sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587

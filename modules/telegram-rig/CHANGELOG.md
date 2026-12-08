@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The user road (S5 of the telegram-rig design, 2026-12-07): `setup [--check|--dry-run]`, `api set`, `login`, `chats`,
+  `read` and `send --to` over Telegram's user API through Telethon 1.46.0, in a venv of the rig's own that `setup` builds
+  from `requirements.txt` by sha256 (pyaes from its hashed sdist, unpacked, so nothing unhashed runs); the user verbs
+  re-exec under it and the bot road never imports it. One adapter class makes the rig's five calls and no others (who
+  am I, the dialog list, a history, a send, one message by id; Telethon's connect adds its handshake and update state),
+  with no Markdown and no read receipt, one user verb at a time on a host; a FLOOD_WAIT is reported
+  with its seconds and never retried. `send --to` exits 0 only when the message reads back with the same text. Chats
+  are named by title or a local `#N`, and a phone-shaped name shows as `(number hidden)`. `api set` and `login` read on
+  a terminal without echo; the user verbs and `login` refuse an unattended caller; the session is a 0600 file of this
+  host's own, refused as a link or under a synced folder, and never overwritten. `check` reports both roads. The suite
+  runs on a fake adapter and reads the real adapter's call list from its source; `tests/live.sh` is the opt-in proof.
 - First release, the bot road (S1 of the telegram-rig design, 2026-11-26): `telegram-rig check|bot set|bot pair|send
   --self|ideas` over the Bot API, on the standard library alone. A bot the owner makes takes ideas typed to it into
   a Sparks inbox, one note per message with the message's time, a reaction as the receipt; only the paired owner's

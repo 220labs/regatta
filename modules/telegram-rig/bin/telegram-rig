@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
-"""telegram-rig — the owner's Telegram from a session: the bot road.
+"""telegram-rig — the owner's Telegram from a session: the bot road and the user road.
 
-  telegram-rig check                        the token, Telegram's answer, the pairing, the ideas intake; exit 0 ready
+  telegram-rig check                        both roads' credentials, the bot's answer, the pairing, the ideas intake; exit 0 ready
   telegram-rig bot set                      the bot's token, typed on a terminal without echo, into bot.json (0600)
   telegram-rig bot pair [--wait S] [--replace] [--skip-backlog]   a t.me link: whoever starts the bot with it owns it
   telegram-rig send --self TEXT [--dry-run] a message from the bot to the paired owner, proved by Telegram's copy
   telegram-rig ideas [--dry-run]            the owner's messages to the bot → the Sparks inbox, one note each
+  telegram-rig setup [--check|--dry-run]    the user road's venv: Telethon and its three dependencies, pinned by hash
+  telegram-rig api set                      the app's api_id and api_hash, typed without echo, into api.json (0600)
+  telegram-rig login                        this host's own session of the owner's account, on a terminal
+  telegram-rig chats [--limit N] [--match T] [--json]   the owner's chats in Telegram's order, pinned first, each with a #N
+  telegram-rig read --chat NAME|#N|self [--last N] [--since T] [--json]   one chat's messages; no read receipt
+  telegram-rig send --to NAME|#N|self TEXT [--dry-run]  a message as the owner, proved by reading it back
 
 Exit codes, the family's (whatsapp-rig's): 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
 
 The bot road is a bot the owner makes at BotFather, reached over the Bot API with the standard library alone:
 no `api_id`, no account session, no venv. Its token opens the bot's own chats and nothing else. The user road
-(`chats`, `read`, `send --to`, as the owner) is a later piece of this rig and is not here yet.
+(`chats`, `read`, `send --to`, as the owner) is Telegram's user API through Telethon, in a venv of the rig's own
+that `setup` builds; those verbs re-exec under it, and the bot road never imports it.
+
+The user road is a key to the whole account, so it is the owner's and this host's alone. `api set` and `login`
+run on a terminal only, and they and the user verbs refuse under an unattended marker. The session is this host's
+own file: a link, or a folder a sync service carries, is refused (one key used from two places is invalidated),
+and `login` never overwrites one; one user verb runs at a time on a host. The rig makes five calls and no others:
+who am I, the dialog list, a chat's history, send a text, one message by id (Telethon's own connect adds its
+handshake and, on a signed-in session, a who-am-I and the update state, updates.getState and getDifference);
+`read` sends no read receipt. A chat is named by its title or a local
+`#N`, never by an id or a number, and a name shaped like a phone number shows as `(number hidden)`. A wait
+Telegram asks for (FLOOD_WAIT) is reported with its seconds and never slept through or retried.
 
 Anyone can find a bot and message it, so `bot pair` fixes the one account whose messages count: it prints a
 `t.me/<bot>?start=<nonce>` link, and the private chat that starts the bot with that nonce becomes the owner.
@@ -27,25 +44,33 @@ cannot write refuses before any note. Telegram keeps an unfetched update 24 hour
 intake's host when its last run is over 12 hours old. Only one host may poll a bot (two would split the ideas
 between them), so `ideas.host` names it and `ideas` refuses anywhere else; on that host one run at a time.
 
-Credentials: the token lives in `$REGATTA_CONFIG/telegram-rig/bot.json` (by default `.config/regatta` in the
-home folder), a file of mode 0600 that no verb prints; a looser mode, or a link, is refused. `bot set` and
-`bot pair` are the owner's: both refuse under an unattended marker, and `bot set` reads the token on a
-terminal only, without echo, so it reaches no argv, log or output. Telegram's own words are scrubbed of the token
-before any refusal quotes them.
+Credentials, each a file of mode 0600 that no verb prints (a looser mode, or a link, is refused): the bot's token
+in `$REGATTA_CONFIG/telegram-rig/bot.json` and the app's `api_id` and `api_hash` in `api.json` beside it (by
+default `.config/regatta` in the home folder); the user session in `$REGATTA_STATE/telegram-rig/user.session`.
+`bot set`, `bot pair`, `api set` and `login` are the owner's: each refuses under an unattended marker, and the
+three that read a credential read it on a terminal only, without echo, so it reaches no argv, log or output.
+Telegram's own words are scrubbed of the token before any refusal quotes them.
 
 Config: `$REGATTA_CONFIG/telegram-rig/config.json`:
   {"ideas": {"inbox": "<a Sparks inbox>", "host": "<the one host that polls>"}}
-State (the messages filed lately and the last run): `$REGATTA_STATE/telegram-rig/` (by default `.local/state/regatta` in the
-home folder).
+State (the messages filed lately and the last run, the chats' local numbers, the user road's venv):
+`$REGATTA_STATE/telegram-rig/` (by default `.local/state/regatta` in the home folder).
 
 Test seams: TELEGRAM_RIG_BOT_API (the Bot API's base URL: Telegram's own host or a loopback address),
 TELEGRAM_RIG_HOST (this host's name), TELEGRAM_RIG_POLL (seconds between `bot pair`'s polls),
-TELEGRAM_RIG_TIMEOUT (seconds for one call).
+TELEGRAM_RIG_TIMEOUT (seconds for one call; on the user road for its connection, and six times it for
+any one request), TELEGRAM_RIG_PYPI (PyPI's base URL for `setup --check`: PyPI's
+own or a loopback address), TELEGRAM_RIG_USER_FAKE (a JSON file the suite's fake adapter plays the user API
+from, in place of Telethon; read only where no unattended marker is set).
 """
 import argparse
+import base64
 import datetime as dt
 import fcntl
+import getpass
+import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -53,8 +78,10 @@ import re
 import secrets
 import socket
 import stat
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -74,6 +101,29 @@ PAIRING = 600  # seconds a `/start <nonce>` stays unconfirmed by `ideas`, so a `
 NONCE_RE = re.compile(r"/start [0-9a-f]{16}")
 COMMAND_RE = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]+)?(?:\s|$)")  # Telegram's command shape
 SKIPS = ("not the owner", "not private", "forward", "via a bot", "not text", "blank", "command", "edit", "other")
+
+# The user road. requirements.txt pins Telethon and the two wheels under it by sha256; pyaes ships an sdist only,
+# whose build would pull an unpinned setuptools into pip's build environment, so `setup` fetches that sdist itself,
+# checks its sha256 and unpacks its four pure-Python files: nothing unhashed runs.
+MODULE = Path(__file__).resolve().parent.parent
+REQUIREMENTS = MODULE / "requirements.txt"
+PYAES = ("pyaes", "1.6.1", "https://files.pythonhosted.org/packages/44/66/2c17bae31c906613795711fc78045c285048168919ace2220daa372c7d72/pyaes-1.6.1.tar.gz",
+         "02c1b1405c38d3c370b085fb952dd8bea3fadcee6411ad99f312cc129c536d8f")
+PYAES_FILES = ("__init__.py", "aes.py", "blockfeeder.py", "util.py")
+PYPI = "https://pypi.org"
+FRESH_DAYS = 90  # the design's D2: Telethon while its newest release is under 90 days old, else TDLib behind the adapter
+PY_FLOOR = (3, 8)  # pyasn1 0.6.5's
+HISTORY_CAP = 200  # messages one `read --since` takes at most: two history pages
+SLACK = 50  # history's room for service messages (joins, pins), dropped from what `read` prints
+MAX_ASK = 1000  # the most `read --last` and `chats --limit` take: ten pages, never a walk of the whole history
+RESOLVE = 200  # dialogs a chat's name is looked for among
+# A folder a sync service carries: the session there would be used from two machines at once, which Telegram
+# answers by invalidating it. Path parts, compared case aside, of the session's folder as resolved.
+SYNCED_PARTS = ("dropbox", "google drive", "googledrive", "my drive", "shared drives", "icloud drive", "onedrive",
+                "box sync", "pcloud drive", "nextcloud", "owncloud", "syncthing", "resilio sync")
+SYNCED_RUNS = (("library", "cloudstorage"), ("library", "mobile documents"))
+# a sync tool's own entry at the root of a folder it carries (never `.dropbox`, which is also the home's config folder)
+SYNCED_MARKS = (".stfolder", ".dropbox.cache")
 
 
 class Refused(Exception):
@@ -346,6 +396,13 @@ def bot_name(me: object) -> str:
 
 
 def cmd_check(a: argparse.Namespace) -> int:
+    bot = check_bot()
+    print()
+    user = check_user()
+    return 0 if bot == 0 and user else 1
+
+
+def check_bot() -> int:
     ok = True
     p = bot_file()
     why = cred_problem(p)
@@ -548,9 +605,6 @@ def utf16_len(text: str) -> int:
 
 
 def cmd_send(a: argparse.Namespace) -> int:
-    if a.to:
-        raise Refused("send --to is the user road (as you, to a chat of yours), which this rig does not have yet: "
-                      "the bot can message only you, with --self")
     text = telegram_text(a.text)  # cleaned and trimmed as Telegram keeps it, so the copy it returns compares
     if not text:
         raise Refused("nothing to send")
@@ -560,6 +614,8 @@ def cmd_send(a: argparse.Namespace) -> int:
     if n > MAX_TEXT:
         raise Refused("the text is %d characters, over Telegram's %d for one message: shorten it (the rig never "
                       "splits a message)" % (n, MAX_TEXT))
+    if a.to is not None:
+        return send_to(a, text, n)  # the user road: as you, to a chat of yours
     bot = load_bot()
     owner = bot.get("owner")
     if not owner:
@@ -855,6 +911,1006 @@ def receipt(api: "Api", owner: int, message_id: int) -> None:
               file=sys.stderr)
 
 
+# ---------------------------------------------------------------- the user road: custody
+
+
+API_HASH_RE = re.compile(r"[0-9a-f]{32}")
+API_ID_RE = re.compile(r"[0-9]{1,10}")
+PHONE_RE = re.compile(r"\+?[0-9][0-9 ()-]{4,24}")
+# A chat or a sender Telegram knows by number alone (a contact saved as its number, an unnamed one) would print
+# that number: a name of this shape shows as a placeholder, and the chat is named by its #N (whatsapp-rig's rule).
+PHONE_SHAPED = re.compile("[\\s\\d+().\\-\u00a0\u2010\u2011\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+HIDDEN = "(number hidden)"
+
+
+class Flood(Exception):
+    """Telegram's FLOOD_WAIT (or another wait it names): reported with its seconds, never slept through."""
+
+    def __init__(self, secs: object) -> None:
+        Exception.__init__(self, "a wait of %s seconds" % secs)
+        self.seconds = secs
+
+    @property
+    def wait(self) -> str:
+        """"wait 17s" or, where Telegram named no seconds, "wait"."""
+        return "wait %ss" % self.seconds if self.seconds is not None else "wait"
+
+
+class NotSignedIn(Exception):
+    """The session here holds no signed-in account (never signed in, or ended from a phone)."""
+
+
+class UnknownChat(Exception):
+    """A chat this host's session has no key for: the chat list has not shown it here lately."""
+
+
+def hide_number(name: object) -> str:
+    name = str(name or "")
+    if name and PHONE_SHAPED.fullmatch(name) and sum(ch.isdigit() for ch in name) >= 5:
+        return HIDDEN
+    return name
+
+
+def api_file() -> Path:
+    return rig_dir() / "api.json"
+
+
+def session_file() -> Path:
+    return state_dir() / "user.session"
+
+
+def venv_dir() -> Path:
+    return state_dir() / "venv"
+
+
+def numbers_file() -> Path:
+    return state_dir() / "chats.json"
+
+
+def load_api() -> dict:
+    p = api_file()
+    why = cred_problem(p)
+    if why == "absent":
+        raise Refused("no api_id on this host (%s): the owner registers an app at my.telegram.org and runs "
+                      "`telegram-rig api set` in a terminal" % p)
+    if why:
+        raise Refused("the app's file %s is %s" % (p, why))
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refused("the app's file %s does not read as JSON" % p)  # never its text
+    if (not isinstance(doc, dict) or not is_int(doc.get("api_id")) or not 0 < doc["api_id"] < 2 ** 31
+            or not isinstance(doc.get("api_hash"), str) or not API_HASH_RE.fullmatch(doc["api_hash"])):
+        raise Refused("the app's file %s holds no api_id and api_hash of their shape: `telegram-rig api set` again" % p)
+    return doc
+
+
+def synced(folder: Path) -> str:
+    """The mark of a sync service on the folder as resolved (a part of its path, or a sync tool's file at the root
+    of a folder holding it), or ""."""
+    real = Path(os.path.realpath(folder))
+    parts = [x.casefold() for x in real.parts]
+    for run in SYNCED_RUNS:
+        for i in range(len(parts) - len(run) + 1):
+            if tuple(parts[i:i + len(run)]) == run:
+                return "/".join(real.parts[i:i + len(run)])
+    for raw, x in zip(real.parts, parts):
+        if x in SYNCED_PARTS or x.startswith(("onedrive", "googledrive-", "dropbox (")):
+            return raw
+    for d in [real] + list(real.parents):
+        for mark in SYNCED_MARKS:
+            if os.path.lexists(str(d / mark)):
+                return "%s (it holds %s)" % (d, mark)
+    return ""
+
+
+def session_state() -> tuple:
+    """(present, problem): problem is "" when the session may be used where it is."""
+    p = session_file()
+    mark = synced(p.parent)
+    why = cred_problem(p)
+    present = why != "absent"
+    if mark:
+        return present, ("under a folder a sync service carries (%s): the session would be used from two machines, and "
+                         "Telegram invalidates a key used so — point REGATTA_STATE at a folder of this host's own" % mark)
+    if not why:
+        try:
+            if os.lstat(str(p)).st_nlink > 1:
+                return present, ("a file with a second name (a hard link): another name could carry the key elsewhere — "
+                                 "keep one name and remove the other")
+        except OSError as e:
+            return present, "unreadable (%s)" % (e.strerror or e)
+    return present, "" if why == "absent" else why
+
+
+def user_road(verb: str) -> object:
+    """The checks every user verb meets before Telegram, then the adapter: the owner's account, on this host."""
+    marker = unattended()
+    if marker:
+        raise Refused("%s reads or speaks as the owner's own account: refused under %s (only the bot road runs "
+                      "unattended)" % (verb, marker))
+    api = load_api()
+    if not os.environ.get("TELEGRAM_RIG_USER_FAKE"):
+        reexec()
+    session_lock()  # before the session is judged: what is judged stays so for the run
+    present, why = session_state()
+    if why:
+        raise Refused("the session %s is %s" % (session_file(), why))
+    if not present:
+        raise Refused("no session on this host: the owner runs `telegram-rig login` in a terminal here (a session is "
+                      "never copied between hosts)")
+    return adapter(api)
+
+
+def adapter(api: dict) -> object:
+    fake = os.environ.get("TELEGRAM_RIG_USER_FAKE")
+    if not fake:
+        reexec()
+    session_lock()
+    if fake:
+        return FakeAdapter(Path(fake), session_file())
+    return TelethonAdapter(session_file(), api)
+
+
+LOCK = []  # the open lock file's descriptor: the lock is the file's, gone with the process
+
+
+def session_lock() -> None:
+    """One user verb at a time on this host: Telethon holds its session's database open for writing from its
+    connect to its disconnect, and a second run would meet it locked."""
+    if LOCK:
+        return
+    d = session_file().parent
+    try:
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(str(d / "user.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise Refused("the session's folder %s does not write (%s)" % (d, e.strerror or e))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise Refused("another telegram-rig run is using this host's session (chats, read, send --to or login): try "
+                      "again when it ends")
+    LOCK.append(fd)
+
+
+ARGV = []  # this run's arguments, for the re-exec under the venv
+
+
+def in_venv() -> bool:
+    try:
+        return os.path.samefile(sys.prefix, str(venv_dir()))
+    except OSError:
+        return False
+
+
+def reexec() -> None:
+    """The user road runs under the rig's own venv: this process becomes the venv's python, `-I` so no
+    PYTHONPATH or user site puts another Telethon first. The bot road never comes here."""
+    if in_venv():
+        return
+    v = venv_dir()
+    py = v / "bin" / "python"
+    if not (v / "pyvenv.cfg").is_file() or not os.access(str(py), os.X_OK):
+        raise Refused("the user road's venv is not set up on this host (%s): `telegram-rig setup` builds it" % v)
+    if os.environ.get("TELEGRAM_RIG_REEXEC"):
+        raise Refused("the venv's python %s did not take over (this one's prefix is %s): `telegram-rig setup` again"
+                      % (py, sys.prefix))
+    os.environ["TELEGRAM_RIG_REEXEC"] = "1"
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(str(py), [str(py), "-I", str(Path(__file__).resolve())] + ARGV)
+
+
+def pins() -> dict:
+    """{name: (version, sha256)} from requirements.txt, names lower case."""
+    try:
+        text = REQUIREMENTS.read_text(encoding="utf-8")
+    except OSError as e:
+        raise Refused("the pins %s do not read (%s)" % (REQUIREMENTS, e.strerror or e))
+    out = {}
+    for line in text.replace("\\\n", " ").splitlines():
+        m = re.fullmatch(r"([A-Za-z0-9_.-]+)==([0-9][0-9A-Za-z.]*)\s+--hash=sha256:([0-9a-f]{64})", line.strip())
+        if m:
+            out[m.group(1).lower()] = (m.group(2), m.group(3))
+    if "telethon" not in out:
+        raise Refused("the pins %s name no Telethon by version and hash" % REQUIREMENTS)
+    return out
+
+
+def site_packages(v: Path) -> list:
+    return sorted(v.glob("lib/python*/site-packages"))
+
+
+def installed(name: str) -> "str | None":
+    """The version of `name` in the venv, read from its dist-info folder (nothing imported), or None."""
+    v = venv_dir()
+    if not (v / "pyvenv.cfg").is_file():
+        return None
+    pat = re.compile(r"%s-([^-]+)\.dist-info" % re.escape(name), re.I)
+    for site in site_packages(v):
+        for entry in sorted(os.listdir(str(site))):
+            m = pat.fullmatch(entry)
+            if m:
+                return m.group(1)
+    return None
+
+
+def venv_problem(p: dict) -> str:
+    """"" for a venv that holds every pin and whose python imports Telethon at its pin; else what is off, or
+    "absent" where there is no venv at all."""
+    v = venv_dir()
+    if not (v / "pyvenv.cfg").is_file():
+        return "absent"
+    want = dict((n, x[0]) for n, x in p.items())
+    want[PYAES[0]] = PYAES[1]
+    off = ["%s %s, not %s" % (n, installed(n) or "missing", x) for n, x in sorted(want.items()) if installed(n) != x]
+    if off:
+        return "; ".join(off)
+    py = v / "bin" / "python"
+    try:
+        r = subprocess.run([str(py), "-I", "-c", "import pyaes, telethon; print(telethon.__version__)"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "its python %s does not run (%s)" % (py, getattr(e, "strerror", None) or e)
+    if r.returncode != 0 or r.stdout.strip() != p["telethon"][0]:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-1:]
+        return "its python %s does not import the pins (%s)" % (py, tail[0] if tail else "exit %d" % r.returncode)
+    return ""
+
+
+def telethon_module() -> object:
+    """Telethon, as the venv holds it, at the pinned version: imported here and in TelethonAdapter only."""
+    try:
+        import telethon
+    except ImportError as e:
+        raise Refused("Telethon does not import in the venv (%s): `telegram-rig setup` again" % e)
+    pin = pins()["telethon"][0]
+    if getattr(telethon, "__version__", None) != pin:
+        raise Refused("the venv holds Telethon %s, not the pinned %s: `telegram-rig setup` again"
+                      % (getattr(telethon, "__version__", "?"), pin))
+    return telethon
+
+
+# ---------------------------------------------------------------- the user road: the adapters
+
+
+class TelethonAdapter:
+    """Every call the rig makes to Telegram's user API, and no other (R13): who am I, the dialog list, a chat's
+    history, send a text, one message by id; and `login`'s sign-in. The suite reads this class's calls."""
+
+    def __init__(self, session: Path, api: dict) -> None:
+        import asyncio
+        import logging
+        telethon = telethon_module()
+        from telethon import TelegramClient, errors, types, utils
+        logging.getLogger("telethon").setLevel(logging.CRITICAL)  # its log lines are no output of the rig's
+        self.asyncio, self.errors, self.types, self.utils = asyncio, errors, types, utils
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        import sqlite3
+        self.sqlite3, self.session = sqlite3, session
+        wait = int(max(1, seconds("TELEGRAM_RIG_TIMEOUT", "20", positive=True)))
+        try:
+            # flood_sleep_threshold 0: a FLOOD_WAIT is raised, never slept through and retried; no update loop
+            # raise_last_call_error: a server error Telethon retried reaches the rig as itself, not as a ValueError
+            self.client = TelegramClient(str(session), api["api_id"], api["api_hash"], timeout=wait, request_retries=3,
+                                         connection_retries=2, flood_sleep_threshold=0, receive_updates=False,
+                                         catch_up=False, raise_last_call_error=True, device_model="telegram-rig",
+                                         app_version=telethon.__version__)
+        except sqlite3.Error as x:
+            raise Refused(self.unreadable(x))
+        self.client.parse_mode = None  # the text sent is the text compared: no Markdown read into it
+        self.peers = {}
+        self.budget = wait * 6  # Telethon's own timeout bounds its connection only, never an answer
+        try:
+            self.run(self.client.connect())
+        except (Unreached, Said, Flood, NotSignedIn, Refused):
+            self.close()
+            raise
+
+    def run(self, coro: object, keep: tuple = ()) -> object:
+        e = self.errors
+        try:
+            return self.loop.run_until_complete(self.asyncio.wait_for(coro, getattr(self, "budget", 120)))
+        except keep:
+            raise
+        except e.FloodError as x:
+            raise Flood(getattr(x, "seconds", None))
+        except e.UnauthorizedError as x:
+            raise NotSignedIn("%s: %s" % (type(x).__name__, x))
+        except e.RPCError as x:  # a known error's .message is its class's (BAD_REQUEST): its own words are str()
+            raise Said(x.code, "%s: %s" % (type(x).__name__, x))
+        except (OSError, EOFError, self.asyncio.TimeoutError, e.InvalidBufferError, e.SecurityError,
+                e.TypeNotFoundError, e.AuthKeyNotFound, e.BadMessageError) as x:
+            raise Unreached("%s: %s" % (type(x).__name__, x) if str(x) else type(x).__name__)
+        except self.sqlite3.Error as x:  # Telethon writes its session as it goes
+            raise Refused(self.unreadable(x))
+        except ValueError as x:  # Telethon's own refusal of a call before any request (an entity it cannot use)
+            raise Said(None, "%s: %s" % (type(x).__name__, x))
+
+    def unreadable(self, x: Exception) -> str:
+        if isinstance(x, self.sqlite3.OperationalError) and re.search(r"locked|busy", str(x), re.I):
+            return ("the session %s is held by another process (%s): try again when it ends; the session is fine"
+                    % (self.session, x))
+        return ("the session %s does not read as Telethon's (%s): end it in Telegram's Settings, Devices, remove the "
+                "file, then `telegram-rig login`" % (self.session, x))
+
+    @property
+    def authorized(self) -> bool:
+        """Whether Telegram signed this session in during this run (Telethon marks it before its first reads)."""
+        return bool(getattr(self.client, "_authorized", False))
+
+    def close(self) -> None:
+        """Never raises: it runs in a finally, before a failed login removes what it left. With no loop running,
+        Telethon's disconnect runs the loop itself and returns None."""
+        import sqlite3  # the session's own save on disconnect
+        try:
+            r = self.client.disconnect()
+            if r is not None:
+                self.run(r)
+        except (Unreached, Said, Flood, NotSignedIn, Refused, RuntimeError, OSError, ValueError, TypeError,
+                sqlite3.Error):  # cq: silent-handler a disconnect's failure changes no verdict of the verb's
+            pass
+        finally:
+            self.loop.close()
+
+    def peer(self, key: object) -> object:
+        if key == "self":
+            return "me"  # Telethon's InputPeerSelf, no call
+        if key in self.peers:
+            return self.peers[key]
+        try:  # the session's own cache on disk, no call; by the marked id's own kind, never another kind's same number
+            real, kind = self.utils.resolve_id(key)
+            return self.client.session.get_input_entity(kind(real))
+        except (ValueError, TypeError, KeyError):
+            raise UnknownChat(key)
+
+    def kind(self, ent: object) -> str:
+        t = self.types
+        if isinstance(ent, t.User):
+            return "self" if ent.is_self else "bot" if ent.bot else "person"
+        if isinstance(ent, t.Channel):
+            return "group" if ent.megagroup else "channel"
+        return "group"
+
+    def row(self, m: object) -> dict:
+        media = None
+        if m.media is not None and not isinstance(m.media, (self.types.MessageMediaEmpty, self.types.MessageMediaWebPage)):
+            media = next((k for k in ("photo", "voice", "video_note", "video", "sticker", "gif", "audio", "document",
+                                      "geo", "contact", "poll") if getattr(m, k, None)), "other").replace("_", " ")
+        who = "me" if m.out else (self.utils.get_display_name(m.sender) if m.sender is not None else "") or "them"
+        return {"id": m.id, "at": m.date.timestamp() if m.date else None, "mine": bool(m.out), "from": hide_number(who),
+                "text": m.message or "", "media": media}
+
+    def me(self) -> dict:
+        u = self.run(self.client.get_me())
+        if u is None:
+            raise NotSignedIn("not signed in")
+        return {"name": self.utils.get_display_name(u) or "(unnamed)"}
+
+    def dialogs(self, limit: int) -> list:
+        rows = []
+        for d in self.run(self.client.get_dialogs(limit=limit, ignore_migrated=True)):  # an upgraded group once
+            self.peers[d.id] = d.input_entity
+            rows.append({"key": d.id, "name": d.name or "", "kind": self.kind(d.entity),
+                         "last": d.date.timestamp() if d.date else None, "unread": d.unread_count or 0})
+        return rows
+
+    def history(self, key: object, last: "int | None", since: "float | None") -> dict:
+        """{"rows": the newest `last` (or HISTORY_CAP) messages, oldest first, those after `since` where it is given;
+        "more": whether older ones after `since` may be left out}. Service messages are fetched and dropped."""
+        want = last or HISTORY_CAP
+        raw = [m for m in self.run(self.client.get_messages(self.peer(key), limit=want + SLACK)) if m is not None]
+        rows = [self.row(m) for m in reversed(raw) if not isinstance(m, self.types.MessageService)]
+        if since is not None:
+            rows = [r for r in rows if r["at"] is not None and r["at"] > since]
+        oldest = raw[-1].date.timestamp() if raw and raw[-1].date else None
+        more = len(rows) > want or (since is not None and len(raw) == want + SLACK and oldest is not None
+                                     and oldest > since)
+        return {"rows": rows[-want:], "more": more}
+
+    def message(self, key: object, mid: int) -> "dict | None":
+        try:  # after a send: a session that does not save is no refusal of what Telegram took
+            m = self.run(self.client.get_messages(self.peer(key), ids=mid), keep=(self.sqlite3.Error,))
+        except self.sqlite3.Error as x:
+            raise Unreached("the session did not save the read-back (%s)" % x)
+        return self.row(m) if m is not None and not isinstance(m, self.types.MessageService) else None
+
+    def send(self, key: object, text: str) -> int:
+        try:  # Telethon saves the answer's entities after Telegram took the message: a failed save is no refusal
+            m = self.run(self.client.send_message(self.peer(key), text, parse_mode=None, link_preview=False),
+                         keep=(self.sqlite3.Error,))
+        except self.sqlite3.Error as x:
+            raise Unreached("the session did not save Telegram's answer (%s)" % x)
+        if m is None or getattr(m, "id", None) is None:
+            raise Unreached("Telegram's answer named no message")
+        return m.id
+
+    def login(self, phone: str, code: "callable", two_step: "callable") -> None:
+        sent = self.run(self.client.send_code_request(phone))
+        try:
+            self.run(self.client.sign_in(phone=phone, code=code(), phone_code_hash=sent.phone_code_hash),
+                     keep=(self.errors.SessionPasswordNeededError,))
+        except self.errors.SessionPasswordNeededError:
+            self.run(self.client.sign_in(password=two_step()))
+
+
+class FakeAdapter:
+    """The suite's stand-in for TelethonAdapter: the same methods over a JSON file, each call recorded under the
+    Telethon method the real class would make. Nothing leaves the machine."""
+
+    def __init__(self, path: Path, session: Path) -> None:
+        self.path, self.session = path, session
+        try:
+            self.doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise Refused("TELEGRAM_RIG_USER_FAKE %s does not read (%s)" % (path, e))
+        if not os.path.lexists(str(session)):
+            session.touch()  # Telethon's SQLite session is made with the client, before any sign-in
+        self.call("connect")
+
+    def call(self, name: str) -> None:
+        self.doc.setdefault("calls", []).append(name)
+        self.path.write_text(json.dumps(self.doc), encoding="utf-8")
+        mode = (self.doc.get("fail") or {}).get(name)
+        if mode == "flood":
+            raise Flood(self.doc.get("flood", 30))
+        if mode == "unreached":
+            raise Unreached("fake: no answer")
+        if mode == "said":
+            raise Said(400, "FAKE_REFUSED")
+        if mode == "server":
+            raise Said(500, "FAKE_INTERNAL")
+        if name not in ("connect", "disconnect", "send_code_request", "sign_in") and not self.doc.get("signed_in"):
+            raise NotSignedIn("AUTH_KEY_UNREGISTERED")
+
+    @property
+    def authorized(self) -> bool:
+        return bool(self.doc.get("signed_in"))
+
+    def close(self) -> None:
+        self.call("disconnect")
+
+    def dialog(self, key: object) -> dict:
+        for d in self.doc.get("dialogs", []):
+            if d["key"] == key or (key == "self" and d.get("kind") == "self"):
+                return d
+        raise UnknownChat(key)
+
+    def me(self) -> dict:
+        self.call("get_me")
+        return {"name": self.doc["me"]["name"]}
+
+    def dialogs(self, limit: int) -> list:
+        self.call("get_dialogs")
+        rows = [{"key": d["key"], "name": d["name"], "kind": d["kind"], "unread": d.get("unread", 0),
+                 "last": max((m["at"] for m in d.get("messages", [])), default=None)} for d in self.doc.get("dialogs", [])]
+        rows.sort(key=lambda r: -(r["last"] or 0))
+        return rows[:limit]
+
+    def history(self, key: object, last: "int | None", since: "float | None") -> list:
+        d = self.dialog(key)
+        self.call("get_messages")
+        want = last or HISTORY_CAP
+        msgs = sorted(d.get("messages", []), key=lambda m: m["id"])
+        if since is not None:
+            msgs = [m for m in msgs if m["at"] > since]
+        return {"rows": msgs[-want:], "more": len(msgs) > want}
+
+    def message(self, key: object, mid: int) -> "dict | None":
+        d = self.dialog(key)
+        if self.doc.get("send") == "readback-fails":
+            self.doc["fail"] = {"get_messages": "unreached"}
+        self.call("get_messages")
+        return next((m for m in d.get("messages", []) if m["id"] == mid), None)
+
+    def send(self, key: object, text: str) -> int:
+        d = self.dialog(key)
+        self.call("send_message")
+        mode = self.doc.get("send", "ok")
+        mid = max((m["id"] for m in d.get("messages", [])), default=0) + 1
+        if mode != "lost":
+            d.setdefault("messages", []).append({"id": mid, "at": time.time(), "mine": True, "from": "me", "media": None,
+                                                  "text": text + (" (edited)" if mode == "other-text" else "")})
+            self.path.write_text(json.dumps(self.doc), encoding="utf-8")
+        if mode == "unreached":
+            raise Unreached("fake: the answer was lost")
+        return mid
+
+    def login(self, phone: str, code: "callable", two_step: "callable") -> None:
+        self.call("send_code_request")
+        given = code()
+        self.call("sign_in")
+        if given != self.doc["login"]["code"]:
+            raise Said(400, "PHONE_CODE_INVALID")
+        if self.doc["login"].get("twostep"):
+            given = two_step()
+            self.call("sign_in")
+            if given != self.doc["login"]["twostep"]:
+                raise Said(400, "PASSWORD_HASH_INVALID")
+        self.doc["signed_in"] = True
+        self.path.write_text(json.dumps(self.doc), encoding="utf-8")
+        self.session.write_text("a fake session\n", encoding="utf-8")
+        if self.doc.get("fail_after_auth"):  # as Telethon's own reads after it marks the sign-in can fail
+            raise Unreached("fake: lost after the sign-in")
+
+
+def talk(what: str, fn: "callable", *args: object) -> object:
+    """A user-API call whose failure is a refusal, a wait never retried."""
+    try:
+        return fn(*args)
+    except Flood as e:
+        raise Refused("Telegram asks to %s before %s (FLOOD_WAIT): not retried" % (e.wait, what))
+    except NotSignedIn:
+        raise Refused("the session on this host is not signed in (never, or ended from a phone): `telegram-rig login` "
+                      "in a terminal")
+    except UnknownChat:
+        raise Refused("that chat is not in this host's session lately: `telegram-rig chats` lists it again")
+    except Unreached as e:
+        raise Refused("Telegram could not be reached for %s (%s)" % (what, e))
+    except Said as e:
+        raise Refused("Telegram refused %s (%s)" % (what, e))
+
+
+# ---------------------------------------------------------------- the user road: the chats' local numbers
+
+
+def read_numbers() -> dict:
+    """{"next": n, "keys": {peer key: n}}: each chat's #N on this host, never printed by its key."""
+    p = numbers_file()
+    if not p.exists():
+        return {"next": 1, "keys": {}}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if (not isinstance(doc, dict) or not is_int(doc.get("next")) or not isinstance(doc.get("keys"), dict)
+                or not all(is_int(v) and 0 < v < doc["next"] for v in doc["keys"].values())
+                or len(set(doc["keys"].values())) != len(doc["keys"])):
+            raise ValueError("not the chats' numbers")
+    except (OSError, ValueError) as e:
+        raise Refused("the chats' numbers %s do not read (%s): fix it, or remove it and every chat is numbered again"
+                      % (p, e))
+    return doc
+
+
+def number_of(doc: dict, key: object) -> int:
+    k = str(key)
+    if k not in doc["keys"]:
+        doc["keys"][k] = doc["next"]
+        doc["next"] += 1
+    return doc["keys"][k]
+
+
+def write_numbers(doc: dict) -> None:
+    write_atomic(numbers_file(), json.dumps(doc) + "\n")
+
+
+def shown(row: dict) -> str:
+    return "Saved Messages" if row["kind"] == "self" else hide_number(row["name"]) or "(unnamed)"
+
+
+def resolve(ad: object, ref: str) -> dict:
+    """{"key", "label"} for a chat named `self`, `#N` or by its shown name (exactly, then case aside)."""
+    ref = ref.strip()
+    if not ref:
+        raise Refused("name a chat: its name, its #N from `telegram-rig chats`, or self")
+    if ref == "self":
+        return {"key": "self", "label": "Saved Messages"}
+    nums = read_numbers()
+    m = re.fullmatch(r"#([0-9]+)", ref)
+    if m:
+        n = int(m.group(1))
+        key = next((k for k, v in nums["keys"].items() if v == n), None)
+        if key is None:
+            raise Refused("no chat #%d on this host: `telegram-rig chats` numbers them" % n)
+        try:
+            return {"key": int(key), "label": "#%d" % n}
+        except ValueError:
+            raise Refused("chat #%d's key in %s is not a whole number: remove the file and list the chats again"
+                          % (n, numbers_file()))
+    if ref in (HIDDEN, "(unnamed)"):
+        raise Refused("a chat without a name to show is named by its #N: `telegram-rig chats` lists them")
+    rows = talk("the chat list", ad.dialogs, RESOLVE)
+    for r in rows:
+        number_of(nums, r["key"])
+    write_numbers(nums)
+    hit = [r for r in rows if shown(r) == ref] or [r for r in rows if shown(r).casefold() == ref.casefold()]
+    if not hit:
+        raise Refused("no chat named %r among your %d newest: `telegram-rig chats --match` finds it, and its #N names it"
+                      % (hide_number(ref), RESOLVE))  # a typed number is never printed back
+    if len(hit) > 1:
+        raise Refused("%d chats are named %r: name one by its #N (%s)"
+                      % (len(hit), hide_number(ref), ", ".join("#%d" % number_of(nums, r["key"]) for r in hit)))
+    return {"key": hit[0]["key"], "label": "%s (#%d)" % (shown(hit[0]), number_of(nums, hit[0]["key"]))}
+
+
+def parse_since(text: str) -> float:
+    shape = "--since takes an age (45m, 6h, 2d) or an ISO date or time, as 2026-12-01 or 2026-12-01T09:00"
+    m = re.fullmatch(r"([0-9]{1,9})([mhd])", text.strip())
+    try:
+        if m:
+            back = int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
+            if back > 100 * 366 * 86400:
+                raise Refused("--since reaches back at most a hundred years")
+            t = time.time() - back
+        else:
+            d = dt.datetime.fromisoformat(text.strip())
+            t = (d.astimezone() if d.tzinfo is None else d).timestamp()
+        stamp(t)  # a time this host's clock can print
+    except (ValueError, OverflowError, OSError):
+        raise Refused(shape)
+    return t
+
+
+# ---------------------------------------------------------------- the user road: verbs
+
+
+def ask(prompt: str, strip: bool = True, what: str = "") -> str:
+    """A line typed on the terminal with its echo off; a terminal whose echo cannot be turned off is refused.
+    A password keeps its spaces (strip False); with `what`, an empty line is refused naming it."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            got = getpass.getpass(prompt, stream=sys.stderr)
+        except getpass.GetPassWarning:
+            raise Refused("the terminal's echo could not be turned off: nothing read")
+        except (EOFError, KeyboardInterrupt):
+            raise Refused("nothing typed")
+    got = got.strip() if strip else got.rstrip("\r\n")
+    if what and not got:
+        raise Refused("no %s typed: nothing signed in" % what)
+    return got
+
+
+def cmd_api_set(a: argparse.Namespace) -> int:
+    owners_only("api set")
+    if not sys.stdin.isatty():
+        raise Refused("api set reads the api_id and api_hash from a terminal only: run it in your own terminal")
+    api_id = ask("The api_id from my.telegram.org, API development tools (not shown as you type): ")
+    if not API_ID_RE.fullmatch(api_id) or not 0 < int(api_id) < 2 ** 31:
+        raise Refused("that is not an api_id's shape (digits only): nothing saved")
+    api_hash = ask("The api_hash beside it (not shown as you type): ").lower()
+    if not API_HASH_RE.fullmatch(api_hash):
+        raise Refused("that is not an api_hash's shape (32 hexadecimal digits): nothing saved")
+    write_secret(api_file(), {"api_id": int(api_id), "api_hash": api_hash})
+    print("saved: the app's api_id and api_hash in %s (mode 600); next `telegram-rig setup`, then `telegram-rig login`"
+          % api_file())
+    return 0
+
+
+def cmd_login(a: argparse.Namespace) -> int:
+    owners_only("login")
+    if not sys.stdin.isatty():
+        raise Refused("login reads the number, the code and the password from a terminal only: run it in your own "
+                      "terminal")
+    api = load_api()
+    p = session_file()
+    if not os.environ.get("TELEGRAM_RIG_USER_FAKE"):
+        reexec()  # before anything is typed: the venv's python asks
+    session_lock()  # before the presence check: a file this run finds absent is one only this run can make
+    present, why = session_state()
+    if why:
+        raise Refused("the session %s is %s" % (p, why))
+    if present:
+        raise Refused("this host holds a session already (%s): to sign in again, end it in Telegram's Settings, Devices "
+                      "(it shows as telegram-rig), then remove the file" % p)
+    phone = ask("Your phone number, with its country code (not shown as you type): ")
+    if not PHONE_RE.fullmatch(phone) or sum(ch.isdigit() for ch in phone) < 5:
+        raise Refused("that is not a phone number's shape: nothing signed in")
+    os.umask(0o077)  # the session and its journal are the owner's alone from their first byte
+    state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    ad, done = None, False
+    try:
+        ad = adapter(api)
+        ad.login(phone, lambda: ask("The code Telegram sent to your Telegram app (not shown; type it here only, never "
+                                    "in a chat): ", what="code"),
+                 lambda: ask("Your two-step verification password (not shown as you type): ", strip=False,
+                             what="password"))
+        done = ad.authorized  # from here the session holds a key Telegram signed in: it is never removed
+        me = ad.me()
+        done = True
+    except (Unreached, Said, NotSignedIn, Flood) as e:
+        if done or (ad is not None and ad.authorized):  # Telethon marks the sign-in before its own first reads
+            raise Refused("signed in, and the first read after it failed (%s): the session %s is kept; `telegram-rig "
+                          "chats` tries again" % (e, p))
+        if isinstance(e, Flood):
+            raise Refused("Telegram asks to %s before a login (FLOOD_WAIT): nothing signed in, not retried" % e.wait)
+        if isinstance(e, Unreached):
+            raise Refused("the login did not complete (%s): its session is removed; should Telegram's Settings, Devices "
+                          "list telegram-rig, end it there" % e)
+        raise Refused("the login did not complete (%s): nothing signed in" % e)
+    finally:
+        signed = done or (ad is not None and ad.authorized)
+        try:
+            if ad is not None:
+                ad.close()
+        finally:
+            if not signed:
+                for leftover in (p, p.parent / (p.name + "-journal")):
+                    if os.path.lexists(str(leftover)):
+                        leftover.unlink()
+    os.chmod(str(p), 0o600)
+    print("signed in as %s: the session is %s (mode 600), this host's own; Telegram's Settings, Devices ends it"
+          % (hide_number(me["name"]), p))
+    return 0
+
+
+def cmd_chats(a: argparse.Namespace) -> int:
+    if not 1 <= a.limit <= MAX_ASK:
+        raise Refused("--limit takes 1 to %d" % MAX_ASK)
+    ad = user_road("chats")
+    try:
+        rows = talk("the chat list", ad.dialogs, RESOLVE if a.match else a.limit)
+    finally:
+        ad.close()
+    nums = read_numbers()
+    out = [{"n": number_of(nums, r["key"]), "name": shown(r), "kind": r["kind"], "last": r["last"],
+            "unread": r["unread"]} for r in rows]
+    write_numbers(nums)
+    if a.match:
+        out = [o for o in out if a.match.casefold() in o["name"].casefold()][:a.limit]
+    if a.json:
+        print(json.dumps([dict(o, n="#%d" % o["n"], last=stamp(o["last"])) for o in out], indent=1, ensure_ascii=False))
+        return 0
+    for o in out:
+        print("#%-5d %-16s %5d  %-8s %s" % (o["n"], stamp(o["last"]), o["unread"], o["kind"], o["name"]))
+    return 0
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    if a.last is not None and not 1 <= a.last <= MAX_ASK:
+        raise Refused("--last takes 1 to %d" % MAX_ASK)
+    since = parse_since(a.since) if a.since else None
+    last = a.last if a.last is not None else (None if since is not None else 20)
+    ad = user_road("read")
+    try:
+        chat = resolve(ad, a.chat)
+        got = talk("the chat's history", ad.history, chat["key"], last, since)  # no read receipt: none is sent
+    finally:
+        ad.close()
+    msgs = got["rows"]
+    if since is not None and last is None and got["more"]:
+        print("note: the newest %d shown; older ones since %s may be left out (a nearer --since, or --last)"
+              % (len(msgs), stamp(since)), file=sys.stderr)
+    if a.json:
+        print(json.dumps({"chat": chat["label"], "messages": [dict(m, at=stamp(m["at"])) for m in msgs]}, indent=1,
+                         ensure_ascii=False))
+        return 0
+    print("== %s" % chat["label"])
+    for m in msgs:
+        body = ("[%s] " % m["media"] if m["media"] else "") + m["text"]
+        print("%s  %s: %s" % (stamp(m["at"]), m["from"], body.strip() or "[empty]"))
+    return 0
+
+
+def send_to(a: argparse.Namespace, text: str, n: int) -> int:
+    ad = user_road("send --to")
+    try:
+        chat = resolve(ad, a.to)
+        if a.dry_run:
+            print("would send to %s, %d characters, as you" % (chat["label"], n))
+            return 0
+        try:
+            mid = ad.send(chat["key"], text)
+        except Unreached as e:
+            print("not proved: Telegram's answer did not arrive (%s) — the message may have gone" % e)
+            return 3
+        except Said as e:
+            if isinstance(e.code, int) and abs(e.code) >= 500:
+                print("not proved: Telegram answered %s — the message may have gone" % e)
+                return 3
+            raise Refused("Telegram refused the message (%s): not sent" % e)
+        except Flood as e:
+            raise Refused("Telegram asks to %s (FLOOD_WAIT): not sent, not retried" % e.wait)
+        except NotSignedIn:
+            raise Refused("the session on this host is not signed in (never, or ended from a phone): not sent")
+        except UnknownChat:
+            raise Refused("that chat is not in this host's session lately: `telegram-rig chats` lists it again; not sent")
+        try:
+            back = ad.message(chat["key"], mid)
+        except (Unreached, Said, Flood, NotSignedIn, UnknownChat) as e:
+            print("not proved: Telegram took message %d, and reading it back failed (%s)" % (mid, e))
+            return 3
+    finally:
+        ad.close()
+    if isinstance(back, dict) and back.get("mine") and back.get("text") == text:
+        print("sent to %s: proved by reading it back (message %d)" % (chat["label"], mid))
+        return 0
+    print("not proved: message %d read back is not this text from you" % mid if back else
+          "not proved: message %d did not read back" % mid)
+    return 3
+
+
+# ---------------------------------------------------------------- the user road: setup
+
+
+def pypi_base() -> str:
+    base = os.environ.get("TELEGRAM_RIG_PYPI") or PYPI
+    u = urllib.parse.urlsplit(base)
+    if (u.scheme == "https" and u.hostname == "pypi.org") or (u.scheme in ("http", "https") and
+                                                             u.hostname in ("127.0.0.1", "localhost", "::1")):
+        return base.rstrip("/")
+    raise Refused("TELEGRAM_RIG_PYPI must be https://pypi.org or a loopback address")
+
+
+def pypi_newest() -> tuple:
+    """(version, days since its first upload, "") or (None, None, why)."""
+    base = pypi_base()
+    local = urllib.parse.urlsplit(base).hostname in ("127.0.0.1", "localhost", "::1")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if local else urllib.request.build_opener()
+    try:
+        with opener.open(base + "/pypi/Telethon/json", timeout=seconds("TELEGRAM_RIG_TIMEOUT", "20", positive=True)) as r:
+            doc = json.loads(r.read())
+        version = doc["info"]["version"]
+        stamps = [f["upload_time_iso_8601"] for f in doc["releases"][version]]
+        first = min(dt.datetime.fromisoformat(s.replace("Z", "+00:00")) for s in stamps)
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
+        return None, None, str(getattr(e, "reason", None) or e)
+    return version, (dt.datetime.now(dt.timezone.utc) - first).days, ""
+
+
+def setup_check() -> int:
+    p = pins()
+    pin = p["telethon"][0]
+    print("ok    the pins: %s, each by sha256 (%s); %s %s by its sdist's sha256, unpacked by setup"
+          % (", ".join("%s %s" % (n, v[0]) for n, v in sorted(p.items())), REQUIREMENTS.name, PYAES[0], PYAES[1]))
+    why = venv_problem(p)
+    ready = not why
+    if why == "absent":
+        print("owed  the venv: not set up (%s) — `telegram-rig setup`" % venv_dir())
+    elif why:
+        print("FAIL  the venv %s: %s — remove it and `telegram-rig setup` again" % (venv_dir(), why))
+    else:
+        print("ok    the venv: Telethon %s and pyaes %s in %s" % (pin, PYAES[1], venv_dir()))
+    newest, days, why = pypi_newest()
+    if newest is None:
+        print("note  PyPI's newest Telethon: unknown (%s)" % why)
+    else:
+        fresh = days < FRESH_DAYS
+        print(("ok    " if fresh else "note  ") + "PyPI's newest Telethon: %s, %d day%s old%s"
+              % (newest, days, "" if days == 1 else "s", "" if fresh else " — past %d days: the design's D2 turns to "
+                 "TDLib behind the same adapter" % FRESH_DAYS))
+        if newest != pin:
+            print("note  the pin is %s: it moves by a change to requirements.txt, each hash confirmed with `pip hash`" % pin)
+    return 0 if ready else 1
+
+
+def unpack_pyaes(data: bytes, site: Path) -> None:
+    """pyaes from its sdist, checked against the pin: its four modules and a dist-info, nothing run."""
+    name, version, _url, sha = PYAES
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha:
+        raise Refused("%s %s's sdist is not the pinned one (sha256 %s, pinned %s): nothing installed"
+                      % (name, version, got, sha))
+    files = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+            for f in PYAES_FILES:
+                m = tf.getmember("%s-%s/%s/%s" % (name, version, name, f))
+                if not m.isfile():
+                    raise KeyError(f)
+                files[f] = tf.extractfile(m).read()
+    except (tarfile.TarError, KeyError, OSError) as e:
+        raise Refused("%s %s's sdist does not hold its modules (%s): nothing installed" % (name, version, e))
+    pkg, info = site / name, site / ("%s-%s.dist-info" % (name, version))
+    pkg.mkdir(exist_ok=True)
+    info.mkdir(exist_ok=True)
+    record = []
+    for f, body in sorted(files.items()):
+        (pkg / f).write_bytes(body)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).decode().rstrip("=")
+        record.append("%s/%s,sha256=%s,%d" % (name, f, digest, len(body)))
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: %s\nVersion: %s\n" % (name, version), encoding="utf-8")
+    (info / "INSTALLER").write_text("telegram-rig\n", encoding="utf-8")
+    record += ["%s/%s,," % (info.name, n) for n in ("METADATA", "INSTALLER", "RECORD")]
+    (info / "RECORD").write_text("\n".join(record) + "\n", encoding="utf-8")
+
+
+def fetch_pyaes() -> bytes:
+    url = PYAES[2]
+    try:
+        with urllib.request.urlopen(url, timeout=seconds("TELEGRAM_RIG_TIMEOUT", "20", positive=True) * 3) as r:
+            return r.read()
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+        raise Refused("pyaes's sdist could not be fetched (%s): nothing more installed" % (getattr(e, "reason", None) or e))
+
+
+def step(args: list, what: str) -> str:
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise Refused("%s ran past 15 minutes: stopped" % what)
+    except OSError as e:
+        raise Refused("%s did not start (%s)" % (what, e.strerror or e))
+    if r.returncode != 0:
+        tail = "; ".join(ln.strip() for ln in (r.stderr or r.stdout).strip().splitlines()[-3:])
+        raise Refused("%s failed (exit %d: %s)" % (what, r.returncode, tail or "no words"))
+    return r.stdout
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    if a.check:
+        return setup_check()
+    if not a.dry_run:
+        owners_only("setup")  # it removes and builds the venv from PyPI: not for a run no one watches (R16)
+    if sys.version_info < PY_FLOOR:
+        raise Refused("Python %d.%d is older than the user road's floor, %d.%d (pyasn1's): run setup with a newer python3"
+                      % (sys.version_info[:2] + PY_FLOOR))
+    p = pins()
+    v = venv_dir()
+    if a.dry_run:
+        print("would build %s with %s (Python %d.%d), pip-install %s by their hashes from %s, wheels only, and unpack "
+              "%s %s from its sdist after checking its sha256" % (v, sys.executable, sys.version_info[0],
+              sys.version_info[1], ", ".join("%s %s" % (n, x[0]) for n, x in sorted(p.items())), REQUIREMENTS,
+              PYAES[0], PYAES[1]))
+        return 0
+    if not venv_problem(p):
+        print("set up already: Telethon %s in %s (`telegram-rig setup --check` asks PyPI how old it is)"
+              % (p["telethon"][0], v))
+        return 0
+    if v.is_symlink() or (v.exists() and not (v / "pyvenv.cfg").is_file()):
+        raise Refused("%s is not a venv this rig made (a link, or no pyvenv.cfg): move it away first" % v)
+    if v.exists():
+        shutil.rmtree(str(v))
+    v.parent.mkdir(parents=True, exist_ok=True)
+    step([sys.executable, "-m", "venv", str(v)], "the venv (on Debian or Ubuntu, python3-venv holds what it needs)")
+    py = str(v / "bin" / "python")
+    step([py, "-I", "-m", "pip", "install", "--require-hashes", "--no-deps", "--only-binary", ":all:", "--no-input",
+          "--disable-pip-version-check", "-r", str(REQUIREMENTS)], "pip's install of the pins")
+    site = Path(step([py, "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                     "the venv's site-packages").strip())
+    unpack_pyaes(fetch_pyaes(), site)
+    got = step([py, "-I", "-c", "import pyaes, telethon; print(telethon.__version__)"], "the venv's import").strip()
+    if got != p["telethon"][0]:
+        raise Refused("the venv imports Telethon %s, not the pinned %s" % (got, p["telethon"][0]))
+    print("set up: Telethon %s and its dependencies, each by its pinned sha256, in %s; next `telegram-rig login` in "
+          "a terminal" % (got, v))
+    return 0
+
+
+def check_user() -> bool:
+    """The user road's lines in `check`: what is absent is owed, never a failure; what is wrong fails."""
+    ok = True
+    why = cred_problem(api_file())
+    if why == "absent":
+        print("owed  the user road's app: no api_id here — `telegram-rig api set` (chats, read and send --to wait for it)")
+    else:
+        try:
+            load_api()
+            print("ok    the user road's app: present (mode %03o)" % stat.S_IMODE(os.stat(str(api_file())).st_mode))
+        except Refused as e:
+            print("FAIL  the user road's app: %s" % e)
+            ok = False
+    try:
+        p = pins()
+    except Refused as e:
+        print("FAIL  the user road's pins: %s" % e)
+        return False
+    why = venv_problem(p)
+    if why == "absent":
+        print("owed  the user road's venv: not set up — `telegram-rig setup`")
+    elif why:
+        print("FAIL  the user road's venv %s: %s — remove it and `telegram-rig setup` again" % (venv_dir(), why))
+        ok = False
+    else:
+        print("ok    the user road's venv: Telethon %s" % p["telethon"][0])
+    present, why = session_state()
+    if present and why:
+        print("FAIL  the user session: %s" % why)
+        ok = False
+    elif present:
+        print("ok    the user session: present (mode %03o), this host's own — a machine that holds the account's key"
+              % stat.S_IMODE(os.stat(str(session_file())).st_mode))
+    elif why:
+        print("note  the user session: none, and `login` would refuse here: %s" % why)
+    else:
+        print("owed  the user session: none on this host — `telegram-rig login` in a terminal, only where the account's "
+              "key may live")
+    return ok
+
+
 def stamp(epoch: "float | None") -> str:
     if epoch is None:
         return "-"
@@ -889,18 +1945,43 @@ def main(argv: "list | None" = None) -> int:
     s = vs.add_parser("send")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--self", action="store_true", help="the paired owner, from the bot")
-    g.add_argument("--to", help="a chat of yours, as you: the user road, not built yet")
+    g.add_argument("--to", help="a chat of yours by its name, its #N or self, as you: the user road")
     s.add_argument("text")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_send)
     i = vs.add_parser("ideas")
     i.add_argument("--dry-run", action="store_true")
     i.set_defaults(fn=cmd_ideas)
-    a = p.parse_args(argv)
+    su = vs.add_parser("setup")
+    sg = su.add_mutually_exclusive_group()
+    sg.add_argument("--check", action="store_true", help="the pins, the venv, and how old PyPI's newest Telethon is")
+    sg.add_argument("--dry-run", action="store_true")
+    su.set_defaults(fn=cmd_setup)
+    ap = vs.add_parser("api")
+    aps = ap.add_subparsers(dest="api_verb", required=True)
+    aps.add_parser("set").set_defaults(fn=cmd_api_set)
+    vs.add_parser("login").set_defaults(fn=cmd_login)
+    c = vs.add_parser("chats")
+    c.add_argument("--limit", type=int, default=30)
+    c.add_argument("--match", help="chats whose shown name holds this, case aside")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_chats)
+    r = vs.add_parser("read")
+    r.add_argument("--chat", required=True, help="a chat's name, its #N, or self (Saved Messages)")
+    r.add_argument("--last", type=int, default=None, help="the newest N (default 20)")
+    r.add_argument("--since", help="an age (45m, 6h, 2d) or an ISO date or time")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(fn=cmd_read)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    ARGV[:] = raw
+    a = p.parse_args(raw)
     try:
         return a.fn(a)
     except Refused as e:
         print("telegram-rig: %s" % e, file=sys.stderr)
+        return 2
+    except (Unreached, Said, Flood, NotSignedIn, UnknownChat) as e:  # a user-API answer no verb read: the connect's
+        print("telegram-rig: Telegram's user API: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         return 2
     except OSError as e:  # a file that would not read or write: a refusal, never a traceback read as "not ready"
         print("telegram-rig: %s%s" % (e.strerror or e, " (%s)" % e.filename if getattr(e, "filename", None) else ""),

@@ -170,10 +170,10 @@ the send is unproved. The separate `sent.json` record still lets the intake skip
 
 ## The next rigs
 
-- **Telegram** offers both roads officially. Its user API (MTProto, through Telethon or TDLib, with
-  your own `api_id`) reads your own chats. The Bot API serves a bot, and lighthouse's beacon already
-  runs a Telegram bot. Telegram Desktop's local store is encrypted, so there is no store-reading
-  road like WhatsApp's.
+- **Telegram** is `telegram-rig`, on both of Telegram's official roads, with these verbs and exit codes:
+  a bot of its own for `ideas` and `send --self` (the Bot API, no dependency), and the user API through
+  Telethon, pinned by hash, for `chats`, `read` and `send --to` on a session of your own account. Telegram
+  Desktop's local store is encrypted, so there is no store-reading road like WhatsApp's.
 - **iMessage** is read from Messages' own `chat.db` and sent through Messages.
 
 Install as a plugin: `claude plugin install whatsapp-rig@regatta` (it needs the core, `regatta`).

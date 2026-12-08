@@ -1,20 +1,30 @@
 # telegram-rig — your Telegram, from a session
 
 telegram-rig turns the ideas you type to a bot of your own into Sparks notes (sextant's ideas intake),
-and lets a session message you back on Telegram. It is the second messenger rig, after whatsapp-rig, with
-the same verbs, flags and exit codes. Today it has one road, the bot. Reading your own chats and sending as
-you (`chats`, `read`, `send --to`) come later, through Telegram's user API.
+and lets a session message you back on Telegram. On a Mac you sit at it also reads your own chats and
+sends as you, through Telegram's user API. It is the second messenger rig, after whatsapp-rig, with the
+same verbs, flags and exit codes. Two roads: the bot (`check`, `send --self`, `ideas`), with no dependency
+and nothing of your account; and the user road (`chats`, `read`, `send --to`), through Telethon, on a
+session of your account that one host holds.
 
 | Piece | What it does |
 | --- | --- |
-| `bin/telegram-rig check` | the token's file and its mode, the bot's answer, no webhook, the pairing, and the ideas intake on its host; exits 0 when ready |
+| `bin/telegram-rig check` | both roads: the credentials' files and modes, the bot's answer, no webhook, the pairing, the ideas intake on its host, the venv and this host's session; exits 0 when ready (what the user road lacks is owed, never a failure) |
 | `bin/telegram-rig bot set` | reads the bot's token on a terminal without echo, has Telegram vouch for it, and keeps it in a 0600 file |
 | `bin/telegram-rig bot pair` | prints a `t.me` link; the account that taps Start with it becomes the bot's owner; `--wait S`, `--replace`, `--skip-backlog` |
 | `bin/telegram-rig send --self TEXT` | a message from the bot to you; exits 0 only on Telegram's own copy of it, 3 if that never comes; `--dry-run` |
 | `bin/telegram-rig ideas` | files your messages to the bot into a Sparks inbox, one note each, with a reaction as your receipt; `--dry-run` |
-| `tests/check.sh` | the suite: a stub Bot API on the loopback address; macOS and Linux |
+| `bin/telegram-rig setup` | the user road's venv: Telethon and its dependencies, each by its pinned sha256; `--check` (the pins, the venv, how old PyPI's newest Telethon is), `--dry-run` |
+| `bin/telegram-rig api set` | reads your app's `api_id` and `api_hash` on a terminal without echo into a 0600 file |
+| `bin/telegram-rig login` | signs this host in to your account: the number, the code and the two-step password typed without echo; the session a 0600 file of this host's own |
+| `bin/telegram-rig chats` | your chats in Telegram's order, pinned first, each with a local `#N`: unread count, kind, name; `--limit N`, `--match TEXT`, `--json` |
+| `bin/telegram-rig read --chat NAME\|#N\|self` | one chat's messages, oldest first; no read receipt; `--last N` (default 20), `--since 6h\|2026-12-01`, `--json` |
+| `bin/telegram-rig send --to NAME\|#N\|self TEXT` | a message as you; exits 0 only when it reads back from Telegram with the same text, 3 otherwise; `--dry-run` |
+| `requirements.txt` | the user road's pins: Telethon, rsa and pyasn1 by version and sha256 |
+| `tests/check.sh` | the suite: a stub Bot API on the loopback address, and a fake of the user API in place of Telethon; macOS and Linux |
+| `tests/live.sh` | opt-in, attended, never in the check: the real adapter on your account (five chats, Saved Messages read, one send there proved) |
 
-## How Telegram is reached, and its limits
+## The bot road: how Telegram is reached, and its limits
 
 - **A bot of the rig's own.** You make it at BotFather. Its token opens that bot's chats and nothing else:
   not your account, not your chats. A bot cannot list chats or read history, so the bot road has no `chats`
@@ -30,7 +40,7 @@ you (`chats`, `read`, `send --to`) come later, through Telegram's user API.
   host, spelt as its short name (case aside); `ideas` refuses anywhere else, and runs once at a time there.
 - **Proved** means Telegram returned the sent Message, with the same text, in your chat. A message is
   never split: text over Telegram's 4,096 characters (counted as Telegram counts them) is refused.
-- **Never printed:** the token, a message's text (by `ideas`; `send` prints only a count) and anyone's name.
+- **Never printed by the bot road:** the token, a message's text (by `ideas`; `send` prints only a count) and anyone's name.
   Telegram's own error words are quoted with the token cut out.
 - **Not end-to-end encrypted.** A chat with a bot is a cloud chat: Telegram's servers hold its text.
 - **The owner's hands.** `bot set` and `bot pair` are yours. Both refuse under an unattended marker
@@ -38,7 +48,7 @@ you (`chats`, `read`, `send --to`) come later, through Telegram's user API.
   token or who the owner is, and `bot set` reads the token only on a terminal. `check`, `send --self` and
   `ideas` run anywhere.
 
-## Setting it up
+## Setting up the bot road
 
 1. In Telegram, open BotFather, send `/newbot` and follow it. It gives you a token.
 2. In your own terminal: `telegram-rig bot set`, and paste the token at the prompt. It does not show as you
@@ -85,6 +95,67 @@ holds a name (a new bot numbers its messages from 1 again), the new note takes `
 of that name holding exactly the message's text is taken as its own (a run cut between the note and its
 record) and never written twice. A fresh `/start` with a pairing's code, and every update after it, stays
 unconfirmed for ten minutes, so a `bot pair` polling meanwhile, on this host or another, still sees it.
+
+## The user road: your own chats, and sending as you
+
+### Its limits
+
+- **A key to the whole account.** A session of the user API is your account: every chat, every contact,
+  sending as you. Telegram puts accounts that log in from unofficial clients "under observation", and
+  answers a flood of requests with a ban. So the rig makes few calls and no loops, obeys every wait, and
+  sends only on your word. Your phone ends the session: Settings, Devices, the one named telegram-rig.
+- **Five calls of the rig's own, no others.** Who am I, the dialog list, a chat's history, send a text, one
+  message by id (and, for `login`, the sign-in). All of them live in one class, `TelethonAdapter`; the suite
+  reads its source and fails on any other call. Telethon's own connect adds its handshake (help.getConfig) and,
+  on a signed-in session, a who-am-I and the update state (updates.getState, updates.getDifference); the rig
+  listens for no updates. No deletes, no edits, no contacts, no media downloads, no secret chats.
+- **One run at a time.** Telethon holds its session's database open from connect to disconnect, so a second
+  user verb on the same host is refused until the first ends.
+- **No read receipts.** `read` takes the history and marks nothing read.
+  Their messages stay unread on their side. There is no flag to mark a chat read: that would be a sixth call.
+- **Your own terminal, never a run.** `api set` and `login` read on a terminal only, without echo, and
+  `chats`, `read`, `send --to` and `login` refuse under an unattended marker (`REGATTA_UNATTENDED`,
+  `CLAUDE_UNATTENDED`, `AUTOFINISH_CALLER_UNATTENDED`): a scheduled job or a dispatched run can never read
+  or speak as you. `setup` builds the venv only under your eye too (its `--check` and `--dry-run` run
+  anywhere). The bot road still runs there.
+- **One host, one session.** The session lives in `$REGATTA_STATE/telegram-rig/user.session` (by default
+  under `.local/state/regatta` in the home folder), mode 0600. Telegram invalidates a key used from two
+  places at once, so a session is never copied: each host signs in for itself. A session file that is a
+  link, or one in a folder a sync service carries (Dropbox, iCloud Drive, Google Drive, OneDrive and the
+  like, or any folder under the home folder's Library/CloudStorage), is refused. `login` never overwrites
+  a session: end it from the phone and remove the file first.
+- **No numbers printed.** A chat is named by its title or by a local `#N`, which `chats` gives it and keeps
+  in `$REGATTA_STATE/telegram-rig/chats.json` (a chat keeps its number on this host). No Telegram id is
+  printed. A name shaped like a phone number (a contact saved by its number) shows as `(number hidden)`;
+  name that chat by its `#N`. The number you type at `login` goes to Telegram and into the session file
+  only.
+- **Proved** means the message reads back from Telegram by its id, from you, with the same text. The text
+  is sent as typed: no Markdown is read into it. The same 4,096-character cap as the bot road applies.
+- **A wait is reported, never slept through.** When Telegram asks for a wait (FLOOD_WAIT), the verb stops
+  with the seconds it asked for and does not try again.
+- **Pinned, by hash.** `setup` builds a venv of the rig's own in `$REGATTA_STATE/telegram-rig/venv` and
+  installs Telethon, rsa and pyasn1 from `requirements.txt` with `pip install --require-hashes --no-deps
+  --only-binary :all:`. pyaes, which Telethon also needs, ships only a source archive; building it would
+  run an unpinned setuptools, so `setup` downloads that archive itself, checks its sha256 and copies its
+  four Python files in. The user verbs restart themselves under the venv's python (`-I`, so no PYTHONPATH
+  puts another Telethon first); the bot road never touches it. `setup --check` says how old PyPI's newest
+  Telethon release is: past 90 days, the design's plan is TDLib behind the same adapter.
+
+### Setting it up
+
+On the Mac you sit at, in your own terminal:
+
+1. At my.telegram.org, sign in, open "API development tools" and fill in the form. It gives an `api_id`
+   and an `api_hash`.
+2. `telegram-rig api set`, and type both at the prompts. They do not show as you type, and go to
+   `$REGATTA_CONFIG/telegram-rig/api.json`, mode 0600.
+3. `telegram-rig setup`. It needs Python 3.8 or later with its `venv` module (on Debian or Ubuntu, the
+   `python3-venv` package), and the network to PyPI once.
+4. `telegram-rig login`. Type your number with its country code, then the code Telegram sends to your
+   Telegram app. Type that code here only: a code typed into any Telegram chat stops working. With two-step
+   verification on, it asks for that password too.
+5. `telegram-rig chats`, then `telegram-rig read --chat self`. `bash tests/live.sh` proves the whole road,
+   ending with one message to your Saved Messages.
 
 ## The roads not taken, for the record
 
