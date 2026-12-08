@@ -15,6 +15,9 @@ each with its reason, cost (list and effective), outcome and pull request, from 
 records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read
 says unread, a confidential scope is counted and never named. usage-report's daily render runs it and deploys the page
 (`lib/day-report.html`) to one stable space; its header says the rest.
+The vendor builders' spend (S21) joins it beside the Claude spend: each Codex or agy run priced on the day it ended by its
+vendor's own ratio, labelled by vendor; a run that settles after its day's report was written is counted on the day it
+settles, named so, and the earlier day is never rewritten.
 Tidy's count-only daily census joins the JSON, Markdown and page, read on the host its open pass runs on (here, or
 over ssh where the fenced peer list holds that host); a missing or torn census says unread, and a scoped or
 repository-limited tidy pass never replaces the open snapshot.

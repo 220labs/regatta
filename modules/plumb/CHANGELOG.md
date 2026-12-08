@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `day-report` prices each vendor builder's run (Codex, agy) on the day it ended, by its vendor's own ratio, in a `vendor`
+  block beside the Claude spend and never in it, labelled by vendor, on the page, in the Markdown and in the JSON (issue
+  loop S21; the shape D4-A's split named). A run that ended on an earlier day whose report is written and did not count it
+  (its host's records were not read then) is counted on the day it settles, named `settled today, ran <date>`; an earlier
+  day's report is never rewritten, and each report keeps digests of the runs it counted (`vendor_keys`, off the page) so a
+  run is counted once. A run with no usage recorded reads unmeasured and one with no price reads so, never `$0.00`; a run
+  with no end is counted, not priced; a fenced run on a host that reads is counted and never named, a host the fence holds is unnamed, and a confidential
+  scope's own node is never asked, so its vendor runs make the figure "at least".
+  A run whose last turn did not complete, that was held after a merge turn, or whose continuation failed, is priced from its completed turns and says "at least"; a report is written through a temp
+  file and renamed, as another day's build reads it unlocked.
+  The probe reads `mode`, `agent`, `review_model` and a vendor run's token usage, and vendor runs of the last two weeks.
+  A builder login the fleet lists that no ssh alias reaches reads as an unread source, so the vendor figure says "at least" rather than looking exact; a run that ended at the review cap on a failed narrow round says its usage may not have been recorded.
+  A run that ended before any vendor turn (its claim moved, its start refused before a turn) is counted and spent nothing, never
+  unmeasured; runs that ran and none priced give no list figure; a report that did not read holds back only the runs it
+  could have counted (those that ended on or before its day).
 - Trim's cases cover the Neon xhigh builder arm as `neon:xhigh`, with coin attribution and the existing Neon price.
 
 - `trim judge` (overhead-roi S10, `lib/judge.py`): evaluates every grouped overhead dial change in `limits.jsonl` /
