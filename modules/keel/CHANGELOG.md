@@ -10,6 +10,7 @@
 - `lint --strict` reads a council Receipt's `<arm>, before redo #N` and `<arm>, examine before re-run #N` rows as
   earlier tries, as it reads `, examine #N`: council's completion skips them, so a complete council after a redo or an
   `examine --arms` no longer fails the lint (council-hardstop).
+- `keel` drops `DISPATCH_SCOPE` (ships-default S3) with the rest of a run's routing variables from a session it starts.
 - The lookout no longer hands a doc's event to a host whose lookout does not act (lookout-dead-host, logbook
   issue [lookout-dead-host]): the build hosts ran none, so every answer on a step's branch was deferred to a host that
   never read it (nine cards on one Mac, 2026-12-04). `keel lookout armed` prints `{armed, live}`; lighthouse's

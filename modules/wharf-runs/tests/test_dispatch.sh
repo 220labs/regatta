@@ -728,7 +728,7 @@ grep -q "^CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1$" "$T/env.calls"; check "$?" "0
 echo "session-asks R1: the skipper travels from the scheduling session to the run"
 fi
 # a typed session's road to being the run's skipper is --skipper since typed-send (the send road, or the fallback's
-# stderr line and DISPATCH_SKIPPER_TYPED, otherwise: test_typed_send.sh); these cases are that road's
+# stderr line otherwise, and since ships-default S3 no skipper but the scope's: test_typed_send.sh); these cases are that road's
 mkdir -p "$HOME/.claude" "$HOME/.acct-c"; RH=$(cd "$HOME" && pwd -P)
 if part_on 1; then
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" STUB_WHICH=acct-a DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null
@@ -740,11 +740,11 @@ has "$(pl)" "<key>DISPATCH_MANAGER_HOST</key><string>laptop</string>" "  and the
 check "$(grep -oE '<key>DISPATCH_(MANAGER|SKIPPER|PLAN|SHIP)[A-Z_]*</key>' "$(pl)" | grep -v PLAN_SPACE | LC_ALL=C sort | tr '\n' ' ')" \
   "<key>DISPATCH_MANAGER</key> <key>DISPATCH_MANAGER_ACCOUNT</key> <key>DISPATCH_MANAGER_HOST</key> <key>DISPATCH_PLAN</key> <key>DISPATCH_SHIP</key> <key>DISPATCH_SKIPPER</key> <key>DISPATCH_SKIPPER_ACCOUNT</key> <key>DISPATCH_SKIPPER_HOST</key> " \
   "  the plist exports both names: SKIPPER*, SHIP beside MANAGER*, PLAN"
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x CLAUDE_CONFIG_DIR="$HOME/.acct-c" DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x CLAUDE_CONFIG_DIR="$HOME/.acct-c" DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null
 has "$(pl)" "<key>DISPATCH_MANAGER_ACCOUNT</key><string>$RH/.acct-c</string>" "  a skipper on ~/.acct-c: that dir"
 has "$(pl)" "<key>DISPATCH_PLAN</key><string>mgr-x</string>" "  and its plan, one per skipper"
 mkdir -p "$HOME/Library/Logs/claude-weekly/plans/mgr-x"; echo '{"space": "sp-1"}' > "$HOME/Library/Logs/claude-weekly/plans/mgr-x/plan.json"
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null
 has "$(pl)" "<key>DISPATCH_PLAN_SPACE</key><string>sp-1</string>" "  and the plan's page, the Talk address"
 
 echo "peer-manager-relay S1: a typed skipper with no page gets one at its first dispatch (helm page)"
@@ -772,7 +772,7 @@ check "$(python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); print(d.g
   "sk-new sk-new sp-new" "  fired: the run's record carries plan_space, so the relay's Talk road and keel's listen reminder have it"
 grep -q "^DISPATCH_PLAN_SPACE=sp-new$" "$T/env.calls"; check "$?" "0" "  and the run's session has it"
 : > "$T/helm.calls"
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=mgr-x DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --skipper >/dev/null 2>&1
 has "$(pl)" "<key>DISPATCH_PLAN_SPACE</key><string>sp-1</string>" "a skipper that has a page (mgr-x's plan.json, above) keeps it"
 check "$(wc -l < "$T/helm.calls" | tr -d ' ')" "0" "  and helm is not asked: no second publish"
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=run-y CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=sk-far DISPATCH_SHIP=sk-far "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
@@ -789,7 +789,7 @@ grep -q DISPATCH_PLAN_SPACE "$(pl)"; check "$?" "1" "  with no space"
 check "$(cat "$T/page.err")" "dispatch: no plan page for the skipper, so the run has no Talk road to it — helm page: redeploys paused: 150 of this Mac's 150 publishes in 24 h" \
   "  and says so in one line"
 : > "$T/helm.calls"; rm -f "$T/helm.refuse"
-env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-on DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" >/dev/null 2>&1
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sk-on DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" --skipper >/dev/null 2>&1
 has "$T/ssh.calls" "DISPATCH_PLAN_SPACE=sp-new" "--on a peer: the page published here crosses with the run, so the peer's run has the address"
 rm -f "$T/peer/bin/helm" "$T/helm.calls"
 env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=run-y CLAUDE_UNATTENDED=dispatch "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null
@@ -1178,7 +1178,7 @@ s6clear
 check "$?" "0" "  a skipper inherited from inside the node: the spawn still scheduled…"
 hasnt "$(plr)" "<key>DISPATCH_SKIPPER</key>" "  a skipper inherited from inside the node: dropped too"
 s6clear
-(cd "$T/repo" && env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=s6-open-typed DISPATCH_ACCOUNT="$T/acct" CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2>&1)
+(cd "$T/repo" && env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=s6-open-typed DISPATCH_ACCOUNT="$T/acct" CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --skipper > /dev/null 2>&1)
 has "$(plr)" "<key>DISPATCH_SKIPPER</key><string>s6-open-typed</string>" "  the same spawn from an open typed session: that session is its skipper, as before"
 s6clear
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" > /dev/null; P=$(plr); PL=$(basename "$P" .plist)
@@ -3901,6 +3901,16 @@ python3 -c 'import json, sys; json.dump({"id": "mship", "mode": "ask", "tasks": 
 DISPATCH_SHIP=mship DISPATCH_MODE=yolo DISPATCH_LOG="$HOME/mode-ship.log" "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 has "$HOME/mode-ship.log" "== mode ask" "no task mode: the ship's mode beats the hint"
 grep -q "== yolo" "$HOME/mode-ship.log"; check "$?" "1" "  …a yolo hint overruled by the ship is no yolo run: no launch"
+# ships-default S3's fix round: an adopted ship's mode is a ceiling at the fire, never written back as the run's own
+# word, so a ship the owner raises again later reaches the run
+mkdir -p "$PLANS_DIR/aship"
+python3 -c 'import json, sys; json.dump({"id": "aship", "adopted": {"at": 1}, "mode": "ask", "tasks": {}}, open(sys.argv[1], "w"))' "$PLANS_DIR/aship/plan.json"
+: > "$T/env.calls"
+DISPATCH_SHIP=aship DISPATCH_MODE=dnd DISPATCH_LOG="$T/mode-adopted.log" "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/mode-adopted.log" "== mode ask" "an adopted ship in ask lowers the run's dnd at the fire (ships-default S3)"
+has "$T/env.calls" "DISPATCH_MODE=dnd" "  …while the run keeps its own dnd as DISPATCH_MODE"
+check "$(newest_rec task_mode)" "dnd" "  …and as its record's task_mode"
+rm -rf "$PLANS_DIR/aship"
 # follow-ups item 5: a `helm mode --branch` lowering is read at fire time and at launch, before plan.json;
 # every entry names its repo (the follow-ups' landing review, item 7), keyed as helmlib keys it
 BK=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; print(helmlib.branch_key(sys.argv[2], sys.argv[3]))' "$B/../../helm/bin" "$BR" "$T/repo")
@@ -3950,7 +3960,7 @@ mkdir -p "$T/oldhelm"
 printf 'import os\nfrom pathlib import Path\ndef tool(name):\n    return Path(os.environ["OLDHELM"]) / name\n' > "$T/oldhelm/common.py"
 printf 'def branch_override(b, r):\n    return None\ndef task_mode(pid, task, repo, hint):\n    return ("ask", "ship %%s" %% pid)\n' > "$T/oldhelm/helmlib.py"
 awk '/^read_mode\(\) \{/ {a=1} a && !on && /<<.PY./ {on=1; next} on && /^PY$/ {exit} on' "$B/dispatch" > "$T/read_mode.py"
-check "$(OLDHELM="$T/oldhelm" python3 "$T/read_mode.py" "$T/oldhelm" s1 t /r dnd b 2>&1)" "0 ask" \
+check "$(OLDHELM="$T/oldhelm" python3 "$T/read_mode.py" "$T/oldhelm" s1 t /r dnd b 2>&1)" "0 ask ask" \
   "  read_mode over a helmlib without fire_mode or torn_read: the ship's ask, not the plist's dnd"
 unset PLANS_DIR
 : > "$T/claude.calls"
@@ -4913,7 +4923,7 @@ qreset
 # peer-manager-relay S1 on the queue road: a typed skipper's queued run carries the page in its entry
 if part_on 1; then
 printf '#!/bin/sh\necho sp-q\n' > "$T/qhelm"; chmod +x "$T/qhelm"
-env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_HELM="$T/qhelm" CLAUDE_CODE_SESSION_ID=sk-q "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_HELM="$T/qhelm" CLAUDE_CODE_SESSION_ID=sk-q "$B/dispatch" $BR --repo "$T/repo" --on here --headless --skipper > "$T/out" 2>&1
 check "$? $("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/null | grep -c 'DISPATCH_PLAN_SPACE.*sp-q')" "0 1" \
   "a typed skipper's run through the queue: its entry carries the page dispatch published (the S1 landing)"
 qreset

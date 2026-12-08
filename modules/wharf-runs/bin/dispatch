@@ -245,9 +245,13 @@
 #               there, and this session only listens (typed_road). Where that road is not taken — a later --at,
 #               a typed --on or --pin, a flag no sent block carries, no scope or no yard, a run of the topic live or
 #               pending here or in the queue, this host the yard, a branch that is no seed, a yard that does not
-#               answer — one stderr line says why (--skipper says none: it asked), and the run's skipper (this session) is marked
-#               DISPATCH_SKIPPER_TYPED: helm's tick moves an ask it leaves unanswered 15 min while idle to the scope's
-#               skipper (stalls.typed_deaf). A typed dispatch also hands this session's checkpoint lock on the branch's
+#               answer — one stderr line says why (--skipper says none: it asked), and the run goes on dispatch's own
+#               road with no skipper (ships-default S3, the owner's D2 A, 2026-12-06): every run with no skipper names its
+#               ship (DISPATCH_SHIP, wharf-runs' shipid.py rule, the id helm's net adopts it under) and its scope
+#               (DISPATCH_SCOPE), whose skipper on the yard hears its asks — helm's tick takes each there at once and
+#               raises one no skipper took in 30 min to the owner (stalls.typed_deaf's scoped road; ship_name). A repo in
+#               no scope, in two, or a scope with no yard: its asks are the owner's. A typed session's run marked
+#               DISPATCH_SKIPPER_TYPED (a chain from before S3) keeps the 15-minute deaf rule. A typed dispatch also hands this session's checkpoint lock on the branch's
 #               worktree to the run (hand_lock), so the run is not write-locked out by its sender (for OWNER_TTL, 2 h).
 #   --harness agy|codex  a vendor build through run-vendor: the launcher fetches,
 #               merges main, pushes the branch, checks and runs fresh vendor reviews,
@@ -2363,7 +2367,10 @@ maxdepth=${DISPATCH_MAX_DEPTH:-5}
 # (helmlib.torn_read): that `ask` is this run's alone, so no DISPATCH_MODE goes on, and the record says
 # `mode_unread` (a sent task, no mode), and the mode heals with the registry (item 6). A torn read
 # happens only with no hint: task_mode reads a hint before the scope (the second landing review).
-read_mode() {   # HINT — "<torn 0|1> <mode>" (torn first: an empty mode must not shift the fields)
+# ships-default S3: in a ship the yard adopted, the fire's mode is lowered by the ship's (a ceiling); the run keeps its
+# own word without it (helmlib.own_mode) as DISPATCH_MODE and its record's task_mode, so a ship the owner raises again
+# later reaches the run, every reader applying the ceiling anew. Elsewhere the two are one.
+read_mode() {   # HINT — "<torn 0|1> <mode> <own mode>" (torn first: an empty mode must not shift the fields)
   python3 - "$core" "${DISPATCH_SHIP:-${DISPATCH_PLAN:-}}" "$topic" "$repo" "$1" "$branch" <<'PY' 2>/dev/null || echo "0 $1"
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -2381,20 +2388,24 @@ if hasattr(helmlib, "fire_mode"):
 else:
     over = getattr(helmlib, "branch_override", lambda b, r: None)(sys.argv[6], sys.argv[4])
     m = over or helmlib.task_mode(sys.argv[2] or None, sys.argv[3], sys.argv[4], sys.argv[5] or None)
-print(int(getattr(helmlib, "torn_read", lambda pair: False)(m)), m[0])
+own = helmlib.own_mode(sys.argv[2] or None, sys.argv[3], sys.argv[4], sys.argv[5] or None, sys.argv[6]) \
+    if hasattr(helmlib, "own_mode") else m
+print(int(getattr(helmlib, "torn_read", lambda pair: False)(m)), m[0], own[0] or m[0])
 PY
 }
 mode_torn=0
+mode_own=""
 resolve_mode() {
-  local out
-  read -r mode_torn out < <(read_mode "$mode")
+  local out own
+  read -r mode_torn out own < <(read_mode "$mode")
   mode="${out:-${mode:-default}}"
+  mode_own="${own:-$mode}"
   # plan.json wins both ways: a yolo hint changed to dnd is no yolo run, a mode changed to yolo is one
   if [ "$mode" = yolo ]; then yolo=1; else yolo=0; fi
   if [ "$mode_torn" = 1 ]; then
     echo "== mode $mode (repos.json is unreadable: ask for this run only, kept nowhere)"
   else
-    chain+=(DISPATCH_MODE="$mode")
+    chain+=(DISPATCH_MODE="$mode_own")
     echo "== mode $mode"
   fi
 }
@@ -2631,10 +2642,14 @@ acct_dir() {
 # SKIPPER_ENV pairs each value with its names, new first.
 # DISPATCH_SKIPPER_SCOPE (typed-send review round 2): the skipper is a scope's, named from a ship's lease (skipper_env), so
 # bin/ask skips the file road for it as it does for a scope skipper it stands in itself — that skipper never reads the queue.
-# DISPATCH_SKIPPER_TYPED (typed-send, Do 3): the skipper is a typed session that kept today's road (no yard, a run the
-# send road cannot carry; never --skipper, which asked), which helm's tick holds to the deaf rule; a chain passes it down with the skipper
-SKIPPER_ENV="skipper:DISPATCH_SKIPPER skipper:DISPATCH_MANAGER skacct:DISPATCH_SKIPPER_ACCOUNT skacct:DISPATCH_MANAGER_ACCOUNT skplan:DISPATCH_SHIP skplan:DISPATCH_PLAN skspace:DISPATCH_PLAN_SPACE skhost:DISPATCH_SKIPPER_HOST skhost:DISPATCH_MANAGER_HOST sktyp:DISPATCH_SKIPPER_TYPED skscope:DISPATCH_SKIPPER_SCOPE"
-SKIPPER_UNSET=(-u DISPATCH_SKIPPER -u DISPATCH_MANAGER -u DISPATCH_SKIPPER_ACCOUNT -u DISPATCH_MANAGER_ACCOUNT -u DISPATCH_SHIP -u DISPATCH_PLAN -u DISPATCH_PLAN_SPACE -u DISPATCH_SKIPPER_HOST -u DISPATCH_MANAGER_HOST -u DISPATCH_SKIPPER_TYPED -u DISPATCH_SKIPPER_SCOPE)
+# DISPATCH_SKIPPER_TYPED (typed-send, Do 3): the skipper is a typed session that kept today's road, which helm's tick
+# holds to the deaf rule. Since ships-default S3 no dispatch writes it (a typed caller is the skipper only with --skipper,
+# which asked); a chain from before S3 still passes it down with the skipper
+# DISPATCH_SCOPE (ships-default S3, R12): a run with no skipper names its ship (DISPATCH_SHIP, shipid.py's rule, the id
+# the yard's net adopts it under) and its scope, whose skipper on the yard hears its asks (helm's tick moves each at once:
+# stalls.typed_deaf's scoped road); never the session that typed the dispatch, unless --skipper asked
+SKIPPER_ENV="skipper:DISPATCH_SKIPPER skipper:DISPATCH_MANAGER skacct:DISPATCH_SKIPPER_ACCOUNT skacct:DISPATCH_MANAGER_ACCOUNT skplan:DISPATCH_SHIP skplan:DISPATCH_PLAN skspace:DISPATCH_PLAN_SPACE skhost:DISPATCH_SKIPPER_HOST skhost:DISPATCH_MANAGER_HOST sktyp:DISPATCH_SKIPPER_TYPED skscope:DISPATCH_SKIPPER_SCOPE rscope:DISPATCH_SCOPE"
+SKIPPER_UNSET=(-u DISPATCH_SKIPPER -u DISPATCH_MANAGER -u DISPATCH_SKIPPER_ACCOUNT -u DISPATCH_MANAGER_ACCOUNT -u DISPATCH_SHIP -u DISPATCH_PLAN -u DISPATCH_PLAN_SPACE -u DISPATCH_SKIPPER_HOST -u DISPATCH_MANAGER_HOST -u DISPATCH_SKIPPER_TYPED -u DISPATCH_SKIPPER_SCOPE -u DISPATCH_SCOPE)
 skipper_env() {
   if [ "${spawn_inside:-0}" = 1 ]; then
     # a reviewed spawn asked from inside a confidential scope: whoever answers its asks, typed or inherited from the
@@ -2642,7 +2657,7 @@ skipper_env() {
     # review: rows 45). The run gets no skipper; its asks end on the WAITING line, for the owner
     [ -n "${spawn_noted:-}" ] || echo "== a spawn asked from inside a confidential scope: no session is made its skipper, so no answer leaves the scope unreviewed (confidential-reach S6)" >&2
     spawn_noted=1
-    skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyp=""; skscope=""
+    skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyp=""; skscope=""; rscope=""
     return 0
   fi
   skipper="${DISPATCH_SKIPPER:-${DISPATCH_MANAGER:-}}"; skacct="${DISPATCH_SKIPPER_ACCOUNT:-${DISPATCH_MANAGER_ACCOUNT:-}}"
@@ -2650,6 +2665,9 @@ skipper_env() {
   skhost="${DISPATCH_SKIPPER_HOST:-${DISPATCH_MANAGER_HOST:-}}"
   sktyp=""; [ -n "$skipper" ] && [ "${DISPATCH_SKIPPER_TYPED:-}" = 1 ] && sktyp=1
   skscope=""; [ -n "$skipper" ] && skscope="${DISPATCH_SKIPPER_SCOPE:-}"
+  # ships-default S3: a net id this run's session carries is its own branch's ship (skipper_chain), never this
+  # branch's: ship_name names this one's below; Do 1's lease read would put this branch into the caller's ship
+  [ -z "$skipper" ] && [[ "$skplan" =~ ^(doc|job)-[0-9a-f]{16}$ ]] && skplan=""
   if [ -z "$skipper" ] && [ "$be_skipper" = 0 ] && [ -n "$skplan" ] && [ -n "$p_ask" ]; then
     # typed-send Do 1: a ship's block started here (wharf's start_sent on the yard, under its tick or its skipper)
     # names the live skipper of the scope its lease names (the lease's scope is read, not its holder) the run's —
@@ -2673,27 +2691,95 @@ PY
       IFS=$'\x1f' read -r skipper skhost skacct skspace skscope <<<"$sk"   # a unit separator: an empty login keeps its place
     fi
   fi
-  if [ -z "$skipper" ] && [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-    # the typed caller answers the run's asks, which reach the run: a node session as an open run's skipper is
-    # a channel out of the node (the border inventory's row), allowed only for a run the spawn gate passed
-    # (the fourth landing review). Every start path judges it first; a path that did not is refused here
+  if [ -z "$skipper" ] && [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \
+      && [ "$be_skipper" = 1 ]; then
+    # --skipper (typed-send Do 2's opt-in, the one road left by ships-default S3): the typed caller answers the run's
+    # asks, which reach the run: a node session as an open run's skipper is a channel out of the node (the border
+    # inventory's row), allowed only for a run the spawn gate passed (the fourth landing review). Every start path
+    # judges it first; a path that did not is refused here
     if [ "$cancel" = 0 ] && [ "${spawn_gated:-0}" != 1 ]; then
       echo "dispatch: $branch — this session would become the run's skipper, and the spawn gate has not passed for the run, so whether its answers leave a confidential scope cannot be told: refused for good (confidential-reach S6)" >&2
       exit 2
     fi
-    # the deaf rule's mark for a typed skipper on today's road, never for one that asked (--skipper: Do 2's opt-in)
-    skipper="$CLAUDE_CODE_SESSION_ID"; skacct=$(acct_dir); sktyped=1; sktyp=""; [ "$be_skipper" = 1 ] || sktyp=1
-    # a ship's own block start, which typed_road leaves silently, is marked too: said here once, where the mark is
-    # made, since only here is it known that no live skipper on the ship's lease took the run (review round 1)
-    [ "$sktyp" = 1 ] && [ "${typed_said:-0}" != 1 ] && [ -n "$skplan" ] && typed_kept "a ship's own block start (it is that ship's block already)" ship
+    # asked for, so never marked typed: the deaf rule never moves an ask from a session that asked to answer it
+    skipper="$CLAUDE_CODE_SESSION_ID"; skacct=$(acct_dir); sktyped=1; sktyp=""
     # where the skipper runs: bin/ask reads "no record here" as an ended skipper only on its own Mac
     skhost="${DISPATCH_HOST:-$(local_host)}"
   fi
+  # ships-default S3 (R12, the owner's D2 A): a run with no skipper names its ship and its scope, never the session
+  # that typed it — the scope's skipper on the yard hears its asks
+  [ -n "$skipper" ] || ship_name
   [ -n "$skipper" ] || return 0
   [ -n "$skplan" ] || skplan="$skipper"   # one ship per skipper by default (bin/helm ship)
   # the plan's page, when the skipper published one: the Talk address (R4)
   [ -n "$skspace" ] || skspace=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("space") or "")' \
     "${PLANS_DIR:-$HOME/Library/Logs/claude-weekly/plans}/$skplan/plan.json" 2>/dev/null) || skspace=""
+  return 0
+}
+# ships-default S3 (R12, R13; docs/ships-default-2026-12-05.md "The run's ship and skipper"): the ship and scope of a
+# run with no skipper, named at the put. The ship is wharf-runs' shipid.py rule (one per repo and Course doc, else per
+# repo and branch), the id helm's net adopts the job under; the scope is the one scope the registry lists the repo in,
+# read once (AGENTS.md: a fence reads the registry once; a repo two scopes list, or a torn registry, names none). Its
+# skipper on the yard hears the run's asks: helm's tick takes each to it at once (stalls.typed_deaf's scoped road) and
+# raises one no skipper took in 30 minutes to the owner (R16). Kept: a ship the caller already names that is no net id
+# (a wharf ship's step started with no skipper), which keeps its own ship and gains the scope. Never for a probe or a
+# cancel, nor a confidential spawn (skipper_env's spawn_inside: no road out of the scope). A typed caller is told once.
+ship_name() {
+  rscope=""
+  [ "$probe$cancel" = 00 ] || return 0
+  local got sh sc yd why
+  # one line, unit-separated (an empty field keeps its place, as skipper_env reads one): the ship, the scope, its yard, why none hears it (empty: the scope's skipper does)
+  got=$(python3 - "$core" "$here/bin" "$repo" "$branch" "$skplan" "$dry" <<'PY' 2>/dev/null
+import subprocess, sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])  # cq: path-load the core hooks and this module bin
+import common, shipid
+repo, branch, given, dry = sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6] == "1"
+# a ship the caller names that is no net id (a step of a wharf ship) is kept; a net id names the ship of another branch
+kept = given if given and not shipid.is_net(given) else ""
+reg, torn = common.read_registry()
+scopes = ((reg or {}).get("scopes") or {}) if isinstance(reg, dict) else {}
+scopes = scopes if isinstance(scopes, dict) else {}
+key = common.repo_key(repo)
+# the core rule, one scope at a time; a scope it cannot judge raises: no line, read as a registry that does not read
+hits = [n for n, s in scopes.items() if key and common.scope_of_repo(key, reg={"scopes": {n: s}})[0]]
+if torn or len(hits) != 1:
+    why = ("the registry does not read" if torn else
+           "scopes %s all list %s" % (", ".join(sorted(hits)), key) if hits else "%s is in no scope" % (key or repo))
+    print("\x1f".join((kept, "", "", why))); sys.exit()
+yard = (scopes.get(hits[0]) or {}).get("yard") if isinstance(scopes.get(hits[0]), dict) else None
+yard = yard if isinstance(yard, str) and yard else ""
+got = None if kept else shipid.for_branch(key, repo, branch)   # None: its steps cannot be told here; the net names it
+if not kept and got is None and not dry and branch:
+    # a host that holds no ref of the branch yet (an --on peer the put reached before any fetch): the ref of origin, once,
+    # into its own tracking ref alone (--refmap=, the fetch trap of AGENTS.md), then the rule again
+    try:
+        subprocess.run(["git", "-C", repo, "fetch", "-q", "--refmap=", "origin",
+                        "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch)],
+                       capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        got = shipid.for_branch(key, repo, branch)
+    except (OSError, subprocess.TimeoutExpired):
+        got = None
+# a scope with no yard names none: no skipper there hears anything, and its asks go to the owner (the poll card)
+print("\x1f".join((kept or (got[0] if got else ""), hits[0] if yard else "", yard, "" if yard else "scope %s has no yard" % hits[0])))
+PY
+) || got=""
+  if [ -z "$got" ]; then
+    # a ship the caller named that is no net id (a wharf ship's step) is kept, as on the road that read
+    [[ "$skplan" =~ ^(doc|job)-[0-9a-f]{16}$ ]] && skplan=""
+    why="the registry's scope of the repo could not be read"
+  else
+    IFS=$'\x1f' read -r sh sc yd why <<<"$got"
+    skplan="$sh"; rscope="$sc"
+  fi
+  # said once, to a typed caller only: an unattended one (a run's --next, the lander) never had a skipper to lose
+  if [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "${ship_said:-0}" != 1 ]; then
+    ship_said=1
+    if [ -n "$rscope" ] && [ -z "$why" ]; then
+      echo "dispatch: the run's asks go to skipper · $rscope on its yard $yd, never this session — ship ${skplan:-unnamed}; one no skipper takes in 30 min is raised to the owner (ships-default S3; dispatch --skipper keeps this session the run's skipper)" >&2
+    else
+      echo "dispatch: the run's asks go to the owner — $why (ships-default S3; dispatch --skipper keeps this session the run's skipper)" >&2
+    fi
+  fi
   return 0
 }
 # peer-manager-relay S1 (D1-A): a typed skipper with no page gets one at its first dispatch, so a run on a
@@ -2715,21 +2801,21 @@ skipper_page() {
   fi
   return 0
 }
-skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyped=0; sktyp=""; skscope=""; typed_said=0
+skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyped=0; sktyp=""; skscope=""; rscope=""; typed_said=0; ship_said=0
 # typed-send (docs/typed-send-brief-2026-10-31.md; the owner, 2026-10-31: "Send, never skipper"): a typed session's
 # dispatch hands its ship to the scope's skipper by helm send's road — `helm send <branch> --handoff --detach`
 # lays the branch on the scope's yard, whose skipper holds the lease, and the yard's own dispatch of the block
 # (wharf's start_sent, run by that skipper or the tick) names the scope's skipper the run's — while this session
 # only listens (send's listener, offered). Before it, skipper_env made any typed caller the run's skipper, and a
 # typed session left idle held its run's asks for ever (the evolve chain, 2026-10-31; helm's lapse and deaf rule
-# see leased ships only). Kept on today's road, this session the run's skipper: --skipper (the opt-in, silent), and
-# with one stderr line a run the send road cannot carry (a later --at, a typed --on or --pin, a flag no sent block
+# see leased ships only). Kept on today's road: --skipper (the opt-in, silent, this session the run's skipper), and
+# with one stderr line (typed_kept; since ships-default S3 the run has no skipper and ship_name names its ship and its
+# scope, whose skipper on the yard hears it) a run the send road cannot carry (a later --at, a typed --on or --pin, a flag no sent block
 # carries), no helm here, a repo in no scope, in two (read once: the fence trap) or with no yard, a run of the topic
 # unfinished or pending here or one the queue may hold (today's road judges a second run), this host the yard, and whatever `helm send --handoff` refuses
 # before it lays anything (exit 2: a branch that is no seed, which the yard would never start; a yard with no
 # alias here; this host the yard) or cannot lay (exit 5: the yard does not answer). Its exit 6
-# (stopped once its commit may be on origin, or the branch sent already) stops this dispatch. That skipper is marked
-# typed (DISPATCH_SKIPPER_TYPED, skipper_env), and helm's tick holds it to the deaf rule (stalls.py). Called
+# (stopped once its commit may be on origin, or the branch sent already) stops this dispatch. Called
 # where skipper_env would first make the caller the skipper, after the early refusals; a send's exit 0 is this
 # dispatch's success (mark_dispatched, the lock), 4 (laid, its mark refused) too, any other exit a stop:
 # whether the ship was laid cannot be told, so nothing is scheduled beside it.
@@ -2858,11 +2944,9 @@ PY
       exit 1;;
   esac
 }
-typed_kept() {   # WHY [scope]: today's road, said once; with no scope that has a yard, the deaf ask goes to the owner
+typed_kept() {   # WHY: the send road not taken, said once; who hears the run is ship_name's line (ships-default S3)
   typed_said=1
-  local goes="moves to the scope's skipper where this host reaches its yard, else is raised to the owner"
-  [ -n "${2:-}" ] || goes="is raised to the owner (no scope's yard to move it to)"
-  echo "dispatch: this session stays the run's skipper — $1 (typed-send: the send road was not taken; an ask it leaves unanswered 15 min while idle $goes)" >&2
+  echo "dispatch: the send road was not taken — $1 (typed-send: the run goes on dispatch's own road)" >&2
 }
 # typed-send Do 4: a typed dispatch from inside the branch's worktree left the run write-locked out — checkpoint's lock
 # (.git/claude/owner.json) names this session for 2 h after its last write, and the run's first write there was denied
@@ -3098,7 +3182,7 @@ ship_mode() {
   [ "$mode_given" = 1 ] && [ -n "$skplan" ] && [ "$dry" = 0 ] || return 0
   # an unattended raise of the ship's own task is refused here too (exit 3, the reason on stdout): the
   # early check read the branch, and the ship's task may name another (landing review 5)
-  python3 - "$core" "$skplan" "$topic" "$mode" <<'PY' 2>/dev/null
+  python3 - "$core" "$skplan" "$topic" "$mode" "$branch" <<'PY' 2>/dev/null
 import sys
 sys.path.insert(0, sys.argv[1])
 import common
@@ -3106,10 +3190,17 @@ p = common.tool("helmlib.py")
 if p:
     sys.path.insert(0, str(p.parent))
     import helmlib
-    pid, task, mode = sys.argv[2:5]
+    pid, task, mode, branch = sys.argv[2:6]
     with helmlib.locked(pid):
         plan = helmlib.load_plan(pid)
         if plan is not None:
+            # ships-default S3: in a ship the yard adopted, the task holding this branch (its step id), never a new one
+            # and no new task where no step holds it yet: DISPATCH_MODE carries the hint, and a branchless task
+            # would keep the ship from ending
+            if hasattr(helmlib, "adopted_known"):
+                task = helmlib.adopted_known(plan, task, branch)
+                if not task:
+                    sys.exit(0)
             t = (plan.get("tasks") or {}).get(task) or {}
             old = t.get("mode") if t.get("mode") in helmlib.MODES else helmlib.task_mode(pid, task)[0]
             why = helmlib.raise_refusal(old, mode)
@@ -5177,6 +5268,8 @@ skipper_chain() {
   skipper="${DISPATCH_SKIPPER:-${DISPATCH_MANAGER:-}}"; skplan="${DISPATCH_SHIP:-${DISPATCH_PLAN:-}}"
   if [ -z "$skipper" ]; then
     [ -n "$skplan" ] && chain+=(DISPATCH_SHIP="$skplan" DISPATCH_PLAN="$skplan" DISPATCH_TASK="$topic")
+    # ships-default S3: the scope whose skipper on the yard hears the run (bin/ask's resolve, helm's scoped road)
+    [ -n "${DISPATCH_SCOPE:-}" ] && chain+=(DISPATCH_SCOPE="$DISPATCH_SCOPE")
     return 0
   fi
   skacct="${DISPATCH_SKIPPER_ACCOUNT:-${DISPATCH_MANAGER_ACCOUNT:-}}"; skspace="${DISPATCH_PLAN_SPACE:-}"
@@ -5319,7 +5412,7 @@ chain_record() {
   if [ "$mode_torn" = 1 ]; then   # resolve_mode: a torn read marks a sent task with no mode
     [ "$start" = 0 ] && crec+=(mode_unread=1)
   else
-    [ -n "$mode" ] && [ "$start" = 0 ] && crec+=(task_mode="$mode")
+    [ -n "$mode" ] && [ "$start" = 0 ] && crec+=(task_mode="${mode_own:-$mode}")
   fi
   [ -n "${brief:-}" ] && crec+=(brief="${brief#"$wt"/}")
   [ -n "${note:-}" ] && crec+=(note="$note")
@@ -5349,6 +5442,7 @@ chain_record() {
       DISPATCH_SKIPPER_ACCOUNT=*) crec+=(manager_account="${a#*=}");; DISPATCH_BRIEF=*) crec+=(brief_blob="${a#*=}");;
       DISPATCH_PIN=*) crec+=(pin="${a#*=}");; DISPATCH_SKIPPER_TYPED=*) crec+=(manager_typed="${a#*=}");;
       DISPATCH_SKIPPER_SCOPE=*) crec+=(manager_scope="${a#*=}");;
+      DISPATCH_SCOPE=*) crec+=(ship_scope="${a#*=}");;   # ships-default S3: helm's scoped road reads it
       DISPATCH_NEEDS=*) crec+=(needs="${a#*=}");;   # typed-send: the moved relay's reply resumes with them
     esac
   done
@@ -5567,7 +5661,7 @@ run_vendor() {
   python3 "$here/bin/dispatch-rc" publish 2>/dev/null || true   # the shared run cap: no watcher publishes a vendor run
   command -v caffeinate >/dev/null && { caffeinate -i -w "$$" & }   # awake while it builds, as the other roads (none off macOS)
   # the chain, as the agy road hands it, for a --next inside it to inherit; a torn read passes no mode
-  [ "$mode_torn" = 1 ] || menv=(DISPATCH_MODE="$mode")
+  [ "$mode_torn" = 1 ] || menv=(DISPATCH_MODE="${mode_own:-$mode}")
   env -u DISPATCH_MODE -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN "${chain[@]}" ${menv[@]+"${menv[@]}"} \
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" \
     --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "$brief" --timeout "$max_s"; vrc=$?
@@ -5640,7 +5734,7 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   echo '#!/bin/bash'
   printf 'echo $$ $PPID > %q\n' "$4"   # claude (exec'd below) and its SCREEN master
   echo 'for v in $(env | sed -n "s/^\(CLAUDE[A-Z_]*\)=.*/\1/p"); do case $v in CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v";; esac; done'
-  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
+  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
   # a vendor build's merge run (run-vendor's merge_run): its checkpoint pushes nothing, whatever the run does, so only
   # the launcher, once it proved the merge, decides what reaches origin (merge-hold-heal round 3)
   [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && echo 'export CLAUDE_HOOK_NO_PUSH=1'
@@ -6115,7 +6209,7 @@ yolo_judge() {   # RC [SPEC_OUT] — 0 approved (spec written if SPEC_OUT set), 
   lv=$(AUTOFINISH_MEMO="${p_keel:-${AUTOFINISH_MEMO:-}}" AUTOFINISH_KEEL="${p_keel:-${AUTOFINISH_KEEL:-}}" \
     DISPATCH_QUEUE_BIN="$Q" DISPATCH_HOST="$self_host" \
     python3 "$AF" landing "$wt" --json --fetch --session "${sid:-}" --state "$state" \
-      --exclude-label "${DISPATCH_LABEL:-}" --mode-hint "$([ "$mode_torn" = 1 ] || echo "$mode")" 2>"$state.lverr") \
+      --exclude-label "${DISPATCH_LABEL:-}" --mode-hint "$([ "$mode_torn" = 1 ] || echo "${mode_own:-$mode}")" 2>"$state.lverr") \
     || { lverr=$?; declined "its launch gate failed (autofinish landing exit $lverr${state:+: $(tail -1 "$state.lverr" 2>/dev/null)})"; ho_judged=1; return 1; }
   {
     IFS= read -r lv_mode

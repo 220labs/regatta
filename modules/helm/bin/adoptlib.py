@@ -10,9 +10,10 @@ put's `steps` (`dispatch-queue moves --json`); a job its log does not cover read
 branch here, as the put reads it (its brief_step_names). Then:
 
   * Adopt (R1-R3). A build job of a scope whose yard is this host, in a state that may still run, on a branch no plan
-    here names and whose entry names no ship (DISPATCH_SHIP or DISPATCH_PLAN: a typing Mac's plan), becomes a task: a
-    job whose put names a Course doc's steps joins that doc's one ship, any other job is a one-step ship of its own.
-    Ship ids are ship_id()'s rule, which S3 moves to wharf-runs for the queue's put. A new ship is held by the yard
+    here names and whose entry names no other ship (DISPATCH_SHIP or DISPATCH_PLAN: a typing Mac's plan), becomes a
+    task: a job whose put names a Course doc's steps joins that doc's one ship, any other job is a one-step ship of its
+    own. Ship ids are wharf-runs' shipid.py rule, which the queue's put names its ship by (S3, R12): an entry whose
+    DISPATCH_SHIP is such an id is adopted under that id, the ship its run reports and asks into. A new ship is held by the yard
     under a lease of kind `adopted` (leaselib.KINDS), which skipperlib.needs() counts only while a run's ask is open:
     adoption alone keeps no scope's skipper resident. Steps it cannot tell yet wait for the next pass, never a guess.
   * Status (R4). Every task here with a branch, a sent ship's included: the queue's word as its ledger reads it
@@ -34,10 +35,8 @@ and its ship carries a fixed topic and the `confidential` mark that keeps it off
 --dry-run writes no plan; landed.py's cached GitHub road may still stamp its own read cache. The queue
 never waits for this pass: a run starts, runs and lands with the yard down (R15). Stdlib only, Python 3.9.
 """
-import hashlib
 import json
 import os
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -51,14 +50,10 @@ DEFAULT = "off"                # armed by the owner after the landing (the brief
 KIND = "adopted"
 MARGIN = 30                    # seconds kept before the tick's kill time
 FENCED_TOPIC = "a confidential scope's build"
-# dispatch-queue's STEPS_LINE (its put_steps), the rule a put's `steps` were read by
-STEPS_LINE = re.compile(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)[`>]?", re.M)
-BRANCH_RE = re.compile(r"claude/[^/]+/(\d{4}-\d{2}-\d{2})-(.+)")
 OPEN_STATES = ("queued", "transferring", "claimed", "waiting", "running", "relayed", "parked", "landing")
 LIVE_RUN = ("claimed", "waiting", "running")
 HELD_WORDS = ("running", "relayed", "parked", "waiting", "blocked")
 GUARDED_TOPIC = helmlib.ADOPTED_GUARDED_TOPIC   # a guarded repo's (helmlib.guarded, K6) adopted ship, in an open scope too
-NET_ID = re.compile(r"(?:doc|job)-[0-9a-f]{16}")   # ship_id's (fullmatch): a fenced job's row names its ship only by one
 JUDGED = ".adopt-judged.json"   # in the plan store: landed.py's word on each jobless branch, and where a cut pass stopped
 JUDGED_TTL = 3600               # such a branch is judged again at most this often (round 2's item 6)
 
@@ -80,7 +75,7 @@ def public(row, scope_names, conf, guarded=False):
     if not conf_hit and not guarded:
         return row
     out = {"state": row.get("state"), "confidential" if conf_hit else "guarded": True}
-    if row.get("ship") and NET_ID.fullmatch(str(row["ship"])):
+    if row.get("ship") and net_id(row["ship"]):
         out["ship"] = row["ship"]
     if row.get("why_public"):
         out["why"] = row["why_public"]
@@ -110,79 +105,54 @@ def switch():
     return (v, None) if v in WORDS else ("off", "%s is %r, none of %s" % (KEY, v[:40], ", ".join(WORDS)))
 
 
+def _shipid():
+    """wharf-runs' shipid.py, the ship id rule the queue's put names a ship by (S3): one rule, loaded where both are.
+    ImportError when wharf-runs is not here, which run() says in its one line (R5: what does not read adopts nothing)."""
+    global _SHIPID
+    if _SHIPID is None:
+        lib = helmlib.peer("shipid.py")
+        if not lib:
+            raise ImportError("wharf-runs' shipid.py is not installed here")
+        _SHIPID = helmlib._common().load_source("shipid", str(lib))
+    return _SHIPID
+
+
+_SHIPID = None
+
+
 def ship_id(repo_key, branch=None, doc=None):
-    """The ship id rule (S3 shares it with the queue's put): one ship per (repo, Course doc) for a doc's steps, one
-    per (repo, branch) for any other job. A digest, so the id names neither repo nor topic on a page that leaves."""
-    if doc:
-        return "doc-" + hashlib.sha256(("%s\0%s" % (repo_key, doc)).encode()).hexdigest()[:16]
-    return "job-" + hashlib.sha256(("%s\0%s" % (repo_key, branch)).encode()).hexdigest()[:16]
+    """The ship id rule, shipid.ship_id: one ship per (repo, Course doc) for a doc's steps, one per (repo, branch) for
+    any other job. A digest, so the id names neither repo nor topic on a page that leaves."""
+    return _shipid().ship_id(repo_key, branch, doc)
+
+
+def net_id(pid):
+    """True when PID is an id the rule makes (shipid.NET_ID): a fenced job's row names its ship only by one."""
+    try:
+        return _shipid().is_net(pid)
+    except ImportError:
+        return False
 
 
 def topic_of(branch):
-    m = BRANCH_RE.fullmatch(branch or "")
+    m = _shipid().BRANCH_RE.fullmatch(branch or "")
     return m.group(2) if m else (branch or "?").rsplit("/", 1)[-1]
 
 
 def parse_steps(names):
-    """(doc, [step ids]) of a put's `steps` (["docs/x.md S1", …]): the first doc and its steps; (None, [])."""
-    doc, ids = None, []
-    for s in names or []:
-        d, _, sid = str(s).rpartition(" ")
-        if d and re.fullmatch(r"S\d+", sid) and (doc is None or d == doc):
-            doc = d
-            if sid not in ids:
-                ids.append(sid)
-    return doc, ids
+    """shipid.parse_steps: (doc, [step ids]) of a put's `steps`, the first doc and its steps; (None, [])."""
+    return _shipid().parse_steps(names)
 
 
 def step_names(text):
-    """dispatch-queue's brief_step_names: "<doc> S<n>" for each step a brief's `Steps:` lines name, a doc given as an
-    absolute path cut to its repo's docs/, a `~`, `..` or other absolute doc skipped (it names no doc of this repo)."""
-    out = []
-    for mm in STEPS_LINE.finditer(text or ""):
-        doc = mm.group("doc")
-        if doc.startswith("/") and "/docs/" in doc:
-            doc = doc[doc.index("/docs/") + 1:]
-        if doc.startswith(("/", "~")) or doc.startswith("../") or "/../" in doc or doc == "..":
-            continue
-        for x in mm.group("ids").split(","):
-            n = "%s %s" % (doc, x.strip())
-            if n not in out:
-                out.append(n)
-    return out
+    """shipid.step_names: dispatch-queue's brief_step_names, "<doc> S<n>" for each step a brief's `Steps:` lines name."""
+    return _shipid().step_names(text)
 
 
 def brief_steps(repo, branch, deadline=None):
-    """The `Steps:` of BRANCH's newest brief in the clone REPO, as the put reads them (dispatch-queue's _put_steps): its
-    local head, and origin's where the local head holds no brief; the text decoded with "replace", as the put's (a
-    brief's stray byte once made it exit 5). [] for a brief with no Steps line, or none on any ref; None when no ref
-    of the branch is here, git did not answer or the tick's kill time is near (the steps are not told yet)."""
-    m = BRANCH_RE.fullmatch(branch or "")
-    if not m or not (Path(repo) / ".git").exists():
-        return None
-    seen = False
-    for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
-        if deadline and deadline - time.time() < MARGIN + 20:
-            return None
-        try:
-            r = subprocess.run(["git", "-C", str(repo), "ls-tree", "--name-only", ref, "--", "docs/handoff/"],
-                               capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
-            if r.returncode != 0:
-                continue
-            seen = True
-            names = r.stdout.decode("utf-8", "replace").splitlines()
-            briefs = sorted(x for x in names
-                            if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(m.group(2)), x))
-            if not briefs:
-                continue   # a local branch without its brief: origin's tip may hold it (the put's rule)
-            r = subprocess.run(["git", "-C", str(repo), "show", "%s:%s" % (ref, briefs[-1])],
-                               capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if r.returncode != 0:
-            return None
-        return step_names(r.stdout.decode("utf-8", "replace"))
-    return [] if seen else None
+    """shipid.brief_steps: the `Steps:` of BRANCH's newest brief in REPO as the put reads them; None when they cannot
+    be told yet (no ref here, git silent, or the tick's kill time near)."""
+    return _shipid().brief_steps(repo, branch, deadline, MARGIN)
 
 
 def _queue(argv, deadline, cap):
@@ -369,6 +339,12 @@ def run(act=False, deadline=None, by="helm adopt"):
     got = _inputs(res, deadline)
     if got is None:
         return res
+    try:
+        _shipid()
+    except (ImportError, OSError, SyntaxError) as x:
+        res["unread"] = str(x)
+        say("adopt: nothing adopted, no status set — %s" % x)
+        return res
     common, reg, entries = got
     me = helmlib.host().lower()
     jobs = {}
@@ -399,6 +375,11 @@ def run(act=False, deadline=None, by="helm adopt"):
         env = e.get("env") if isinstance(e.get("env"), dict) else {}
         ship = env.get("DISPATCH_SHIP") or env.get("DISPATCH_PLAN")
         mine = [p for p, r in named.get(br) or [] if same_repo(r, e["_path"])]
+        # S3: a ship the put named by this rule is the net's own to make, under that id (its run reports and asks
+        # into it); any other id is a plan a skipper or another Mac holds (R3)
+        put_named = ship if net_id(ship) else None
+        if put_named:
+            ship = None
         if ship or mine:
             res["named"].append(pub(dict(row, ship=ship or mine[0], why_public="named already",
                                          why="its entry names ship %s" % ship if ship else "a plan here names it")))
@@ -424,7 +405,7 @@ def run(act=False, deadline=None, by="helm adopt"):
                                          why_public="its steps cannot be told here yet")))
             continue
         doc, ids = parse_steps(steps)
-        pid = ship_id(key, br, doc)
+        pid = put_named or ship_id(key, br, doc)
         row.update(ship=pid, scope=scope, doc=doc, step=", ".join(ids) or None, confidential=scope in conf, guarded=bool(g))
         if act:
             try:

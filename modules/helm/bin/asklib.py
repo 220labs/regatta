@@ -585,6 +585,11 @@ def resolve(ctx):
         return ctx, ("gone", "a skipper's own ask goes to the owner (skipper · %s relays to no skipper)" % os.environ["SKIPPER_SCOPE"])
     # each live by its own test: its pid and its session's registry pid
     sk = scope_skipper(ctx.get("plan"))
+    if not sk and ctx.get("ship_scope"):
+        # ships-default S3: the scope the run's put named (DISPATCH_SCOPE), its ship's lease not here (another host's
+        # run, or the net has not adopted it yet): that scope's skipper live on this host hears it. Off the yard there
+        # is none, and the ask waits for helm's tick, which takes it to the yard at once (stalls' scoped road)
+        sk = standing_skipper(scope=ctx["ship_scope"])
     if sk and sk.get("manager") == ctx.get("session"):
         sk = None
     sm = sk or standing_skipper()

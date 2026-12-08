@@ -24,6 +24,29 @@
   an `S3` that ended on a closing line or with open asks is still raised past the cap, and live unlanded
   `max lifetime` records still retry.
 
+- A run with no skipper that named its scope at the put (ships-default S3: the record's `ship_scope`, dispatch's
+  `DISPATCH_SCOPE`) is heard by that scope's skipper on the yard: `bin/ask relay` resolves to the scope's skipper live
+  here when the ship's lease is not read yet, and helm's stalls (`scoped_asks`) take an open ask its relay found no
+  skipper for on typed-send's road at once, while the run still builds as well as at its end, with no 15-minute deaf
+  wait (a landed branch's open row moves nothing): relayed to the scope's skipper live here, or
+  noted in the yard's moved store, which starts the skipper there. One no skipper takes within 30 minutes of its first
+  note is raised to the owner (R16: the yard road's `wait`); a mode-ask question stays the owner's card. `adoptlib.py`
+  loads the ship id rule from wharf-runs' `shipid.py`, and adopts a job whose put named a net id under that id;
+  a run's task written into an adopted ship goes to the step of the run's own branch (`helmlib.adopted_task`: `helm
+  report`, `bin/ask relay`, the tick's report and dispatch's `--mode`), and a report, a relay's event, a digest, an
+  answer or a mode that no
+  step holds writes nothing there (`helmlib.adopted_known`): a branchless task would keep the ship from ending; a
+  relay's reply names such a ship (`--plan`) only once a step holds the branch and a skipper took its lease from the
+  yard (`ask`'s `reply_plan`), so the ship's lease never fences the skipper's answer; that answer still closes the
+  ask in the ship, found by the run's asks row, whoever holds the lease by then. An ask the scope's live skipper holds
+  waits R16's 30 minutes before it is raised, and one whose holder rotated goes to the scope's current skipper under a
+  stall key of its own. An adopted ship's mode is a ceiling over a run's own (`helmlib.run_task_mode`: its fire, its
+  environment, its record) and over a `helm mode --branch` entry (`fire_mode`), never a word that raises it, and never
+  written back as the run's own word (`helmlib.own_mode`); the skipper's side and `ask answer`'s ask-mode refusal
+  read it the same way, so an ask-mode run's question in a yolo ship stays the owner's. The
+  tick reports no scope-marked run whose ship is not on its host, and the Stop hook and the ask guard read the put's
+  scope as `bin/ask relay` does. The deaf rule's readers moved
+  from `stalls.py` (at 3000 lines) to `bin/typedask.py`; `stalls` names each as before.
 - Stuck ships, the landing review's fixes: a drop's ended runs speak on stderr, never in the tick's JSON, and wait
   for a pass with time; a stuck key whose repo no longer resolves waits alone, named in the tick, while the others go
   on; an architect action whose caps were reset survives a fresh PR row until it is done; the revision's hold reads

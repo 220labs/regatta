@@ -740,111 +740,10 @@ def _stall(cls, host, st, name, rule, evidence, now, since=None, **kw):
     return rec
 
 
-# typed-send's deaf rule (Do 3): a run whose skipper is a typed session kept on dispatch's own road (the record's
-# manager_typed: no yard, a run the send road cannot carry) is held to the scope skipper's deaf rule
-# (skipperlib.DEAF): its RELAYED ask unanswered DEAF while that session sits still (the registry's idle or waiting,
-# skipperlib.STILL) moves to the scope's live skipper — the tick re-relays it there (action relay: bin/ask relay with
-# that skipper's road), once. Before it an idle typed session matched neither the lease's lapse nor the stray-ask
-# seam, and its run's asks waited for ever (the evolve chain, 2026-10-31). Judged where both can be read: the run on
-# this host (its worktree's ask.json), the typed session in this host's registry. The ask moves to the scope's
-# skipper live here (asklib.standing_skipper); with none, to the scope's yard (D1-B, the owner's pick in
-# docs/typed-send-2026-11-02.md): the tick notes the ask there (`helm skipper --moved`, over the yard's ssh alias, or
-# at home when this host is the yard), the yard's tick starts the skipper for it (skipperlib: an open moved ask is a
-# need), and a later pass relays to that skipper once it is live. No scope, no yard, or a yard this host has no
-# alias for: raised to the owner, the card saying why. A typed session that cannot be read here is never called deaf.
-try:   # the scope skipper's own numbers, never a copy that drifts (review round 2)
-    from skipperlib import DEAF as TYPED_DEAF, STILL as TYPED_STILL
-except Exception:   # noqa: BLE001  # cq: broad-except a skipperlib that will not load: its values as of typed-send
-    TYPED_DEAF, TYPED_STILL = 15 * 60, ("idle", "waiting")
-
-
-def typed_yard(scope, yard, host, key):
-    """(yard, alias, why none) of SCOPE, whose yard typed_scope read: the ssh alias this host reaches it by (None when
-    this host is the yard: its own helm is called). By helm send's own rule (sendlib.yard_alias): a confidential
-    scope's yard, or a node's, only by its node folder's ssh, never a shared alias (round 1's review); any refusal
-    of it is the why, and the ask is raised."""
-    if not yard:
-        return None, None, "scope %s has no yard, so no skipper of it can be started for this run" % scope
-    if yard.lower() == str(host).lower():
-        return yard, None, None
-    try:
-        import sendlib
-        alias = sendlib.yard_alias(scope, yard, key)
-    except Exception as e:   # noqa: BLE001  # cq: broad-except sendlib.Refused, or a sendlib that will not load: no road
-        return yard, None, str(e)[:200] or "scope %s's yard %s cannot be reached from here (%s)" % (scope, yard, e.__class__.__name__)
-    if not alias:
-        return yard, None, "scope %s's yard %s has no ssh alias here (wharf-runs/ssh), so its skipper cannot be reached" % (scope, yard)
-    return yard, alias, None
-
-
-def typed_moved_gone(row, live_sk, scope, host):
-    """True when the skipper a moved ask went to is gone. One on another host (the yard's, D1-B) is read there, over
-    the peer road (asklib.skipper_state): gone only when that host says so, never for a registry it cannot read."""
-    mh = row.get("manager_host")
-    if mh and str(mh).lower() != str(host).lower():
-        try:
-            import asklib
-            return asklib.skipper_state({"manager": row.get("manager"), "manager_host": mh})[0] == "gone"
-        except Exception:   # noqa: BLE001  # cq: broad-except unreadable is no proof of an end
-            return False
-    return row.get("manager") != live_sk and scope is not None
-
-
-def typed_open_asks(wt, skipper, session=None):
-    """The rows of the run's ask.json (bin/ask relay's record, in the worktree's git dir) still open: every one
-    relayed to SKIPPER and delivered, and every one whose `manager` is another (the tick moved it: a relay rewrites
-    the row, its verdict none or unreachable when the move found no road — still open, never dropped)."""
-    if not wt:
-        return []
-    try:
-        r = subprocess.run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, timeout=10)
-        rows = (json.loads((Path(r.stdout.strip()) / "claude" / "ask.json").read_text()).get("asks") or []) if r.returncode == 0 else []
-    except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
-        return []
-    # this run's rows only (bin/ask relay records the asking session): a worktree's ask.json outlives its runs
-    rows = [x for x in rows if isinstance(x, dict) and not x.get("answered") and x.get("manager") and x.get("doc") and x.get("item")
-            and (not session or not x.get("session") or x.get("session") == session)
-            and (x.get("manager") != skipper or x.get("verdict") not in ("none", "unreachable"))]
-    # an answer bin/ask answer sent by the resume road (the run had ended) writes no `answered` here until the fresh
-    # run applies it: an answer logged at or after the relay is that ask's answer (round 3's review: never deaf twice).
-    # Main's ask-resume-road S3 removed the cache's resumed.jsonl this once read; every answer road still logs its
-    # Relay row (bin/ask's log_answer), naming rel#item and the asking run's session (--to), on this host
-    done = typed_answered()
-    return [x for x in rows if not any(r["ref"] == "%s#%s" % (x.get("rel") or "", x.get("item") or "")
-                                       and r["t"] >= float(x.get("t") or 0)
-                                       and (not x.get("session") or r["session"] == str(x.get("session"))[:8])
-                                       for r in done)]
-
-
-def typed_answered():
-    """The answers this host's bin/ask logged in the last three days, as {ref, t, session}: the interruption log's
-    Relay rows of type answered or escalated (asklib.log_relay, plumb's attention.py: `<log dir>/attention/<yyyy-mm>.jsonl`,
-    detail `<rel>#<item> — <body>`, session the first 8 of the run the answer is for); [] when none or unreadable."""
-    import datetime as _dt
-    try:
-        d = Path(os.environ["ATTENTION_LOG_DIR"]) if os.environ.get("ATTENTION_LOG_DIR") else helmlib._common().LOG_DIR / "attention"
-    except (AttributeError, ImportError, OSError, TypeError):   # no core, no log: no answer read, the ask stays judged
-        return []
-    now = time.time()
-    months = {_dt.datetime.fromtimestamp(now - k * 86400).strftime("%Y-%m") for k in (0, 3)}
-    out = []
-    for m in sorted(months):
-        try:
-            lines = (d / ("%s.jsonl" % m)).read_text(encoding="utf-8").splitlines()
-        except (OSError, ValueError):
-            continue
-        for line in lines:
-            try:
-                r = json.loads(line)
-                if not (isinstance(r, dict) and r.get("event") == "Relay" and r.get("type") in ("answered", "escalated")):
-                    continue
-                t = _dt.datetime.fromisoformat(str(r.get("ts"))).timestamp()
-            except (ValueError, TypeError):
-                continue
-            ref = str(r.get("detail") or "").split(" — ", 1)[0]
-            if now - t < 3 * 86400 and "#" in ref:
-                out.append({"ref": ref, "t": t, "session": str(r.get("session") or "")})
-    return out
+# typed-send's deaf rule and ships-default S3's scoped road: the readers live in typedask.py (stalls.py at 3000 lines),
+# named here as before (stalls.typed_open_asks, stalls.typed_yard, … are what stalls_tick and the suites call)
+from typedask import (SCOPED_RAISE, TYPED_DEAF, TYPED_STILL, scoped_run, typed_all_moved,  # noqa: E402,F401
+                      typed_answered, typed_moved_gone, typed_open_asks, typed_yard, yard_wait)
 
 
 def typed_scope(st):
@@ -874,30 +773,64 @@ def typed_scope(st):
     return hits[0], None, yard or None, key
 
 
-def typed_all_moved(st, host):
-    """True when the run is a typed skipper's (manager_typed), judged here, and each of its open asks has moved away
-    from that skipper (the tick's relay rewrote the row): its questions are the scope skipper's now."""
-    if str(st.get("manager_typed") or "") not in ("1", "True", "true") or host != helmlib.host():
-        return False
-    rows = typed_open_asks(st.get("wt"), st.get("manager"), st.get("session"))
-    return bool(rows) and all(r.get("manager") != st.get("manager") for r in rows)
+def scoped_asks(host, st, name, s, ev, now, since, kind=WAITING_ON_OWNER, live=False):
+    """ships-default S3: the stalls of a scope-marked run's open asks (scoped_run), judged on its own host; None when it
+    is no such run or none of its asks is open here (the closing line's own rules judge it then). KIND, its closing
+    line's, words the card's lead; LIVE, a run still at work (R13: its ask reaches the yard at once, not at its end)."""
+    if not scoped_run(st) or host != helmlib.host():
+        return None
+    rows = typed_open_asks(st.get("wt"), None, st.get("session"), scoped=True)
+    # a mode-ask question is the owner's (the poll's ask card, the closing line's own rules), never moved to a skipper
+    rows = [x for x in rows if (x.get("mode") or st.get("task_mode")) != "ask"]
+    lead = ("%s: WAITING, an ask for its scope's skipper" if kind not in ("waiting on skipper", "waiting on manager")
+            else "%s: RELAYED, an ask its scope's skipper holds") % ("live" if live else "closing line")
+    return typed_deaf(host, st, name, s, ev, now, since, rows=rows, lead=lead) if rows else None
 
 
-def typed_deaf(host, st, name, s, ev, now, since):
-    """The stalls of a RELAYED run whose typed skipper is deaf (TYPED_DEAF above), one per open ask, or []."""
-    if str(st.get("manager_typed") or "") not in ("1", "True", "true") or host != helmlib.host():
+def _yard_stall(host, st, name, row, rev, now, since, key, lead, where, skipper, scoped):
+    """typed_deaf's D1-B road when no scope skipper is live here: the yard's tick starts one for the ask (the tick's act
+    notes it there and relays once that skipper is live; skipperlib's moved store). The road is filled in by the act.
+    WHERE is (scope, yard host, its ssh alias)."""
+    scope, yard, alias = where
+    rec = _stall("S6", host, st, name, lead + " — moved to skipper · %s on %s"
+                 % (scope, yard), rev, now, since, action="relay", key=key, key_kind="question", raise_to="owner",
+                 relay={"doc": row.get("doc"), "item": row.get("item"), "task": row.get("task") or st.get("topic"),
+                        "as_run": True, "needs": st.get("needs") or None, "yard": {"scope": scope, "host": yard, "alias": alias,
+                                 "ref": "%s#%s" % (row.get("rel") or row.get("doc"), row.get("item")),
+                                 # what the tick reads again to drop the yard's row once the ask is no longer
+                                 # open here (stalls_tick.yard_drops: answered in the typed session, or the run gone)
+                                 "open": {"wt": st.get("wt"), "skipper": skipper, "session": st.get("session")}}})
+    if scoped:
+        # R16: raised once no skipper came up there this long after the first note; its drop reads every open row
+        rec["relay"]["yard"]["wait"] = SCOPED_RAISE
+        rec["relay"]["yard"]["open"]["scoped"] = True
+    for k in ("manager", "manager_host", "manager_account", "plan_space", "manager_typed", "manager_scope", "ship_scope"):
+        rec["dispatch"].pop(k, None)
+    if st.get("task_mode"):
+        rec["task_mode"] = st.get("task_mode")
+    return rec
+
+
+def typed_deaf(host, st, name, s, ev, now, since, rows=None, lead=None):
+    """The stalls of a RELAYED run whose typed skipper is deaf (TYPED_DEAF above), one per open ask, or []. With ROWS
+    (scoped_asks: a run with no skipper that named its scope), those asks take the same road with no deaf wait."""
+    scoped = rows is not None
+    if not scoped and (str(st.get("manager_typed") or "") not in ("1", "True", "true") or host != helmlib.host()):
         return []
     skipper = st.get("manager")
-    rows = typed_open_asks(st.get("wt"), skipper, st.get("session"))   # the cheap read first: most runs have none
+    if not scoped:
+        rows = typed_open_asks(st.get("wt"), skipper, st.get("session"))   # the cheap read first: most runs have none
     if not rows:
         return []
     try:
         import asklib
     except ImportError:
-        return []
-    # every login's registry, Orca profiles included (AGENTS.md: a session registry is not one folder)
-    reg = (asklib._newest_record if hasattr(asklib, "_newest_record") else asklib.registry)(skipper)
+        return None if scoped else []   # scoped: the closing line's own rules card it (scoped_asks' None)
+    # every login's registry, Orca profiles included (AGENTS.md: a session registry is not one folder); a scoped run
+    # has no skipper of its own to read
+    reg = None if scoped else (asklib._newest_record if hasattr(asklib, "_newest_record") else asklib.registry)(skipper)
     still = bool(reg) and reg.get("status") in TYPED_STILL
+    lead = lead or ("closing line: WAITING, an ask for its scope's skipper" if scoped else "closing line: RELAYED, its typed skipper deaf")
     scope, why_none, scope_yard, key = typed_scope(st)
     # read by this host's own name, the one skipperlib writes the record under
     sk = asklib.standing_skipper(host=helmlib.host(), scope=scope) if scope else None
@@ -912,53 +845,53 @@ def typed_deaf(host, st, name, s, ev, now, since):
         ref = "%s#%s" % (row.get("rel") or row.get("doc"), row.get("item"))
         # the run is in the key: a later run's ask of the same item is its own, never the earlier relay's memory
         key = [host, repo_name(st.get("repo")), st.get("topic"), "deaf " + ref, name]
+        gone_from = None
         if row.get("manager") != skipper:
             # moved to the scope's skipper (the tick's relay rewrote the row), whatever the typed session does now:
             # raised once that skipper is gone, its move found no road, or TYPED_DEAF passed unanswered there too —
             # never left to a skipper whose own deaf rule counts leased ships only. A pass that cannot read the scope
             # (a torn registry) waits the same TYPED_DEAF, never calls a live skipper gone at once
             gone = typed_moved_gone(row, live_sk, scope, host)
-            if not gone and row.get("verdict") not in ("none", "unreachable") and quiet <= TYPED_DEAF:
+            # ships-default S3 (R16): a scoped ask its scope's skipper holds waits 30 minutes, never typed-send's 15
+            held_for = SCOPED_RAISE if scoped else TYPED_DEAF
+            if not gone and row.get("verdict") not in ("none", "unreachable") and quiet <= held_for:
                 continue
+            if scoped and gone and row.get("verdict") not in ("none", "unreachable"):
+                gone_from = row.get("manager")   # rotated or gone: the scope's skipper now takes it, below
+                # a key of its own: decide() relays once a key, and the relay to the gone skipper took the plain one
+                key = key + ["from", str(gone_from)]
+        if row.get("manager") != skipper and gone_from is None:
             why = ("its move found no road (%s)" % row.get("verdict") if row.get("verdict") in ("none", "unreachable") else
-                   "moved to a skipper since gone" if gone else "moved to skipper · %s, unanswered there too" % scope)
-            out.append(_stall("S6", host, st, name, "closing line: RELAYED, its typed skipper deaf — %s" % why,
+                   "moved to a skipper since gone" if gone else
+                   # a scoped run's ask reached its scope's skipper (its own relay, or the tick's): no typed skipper it left
+                   "relayed to skipper · %s, unanswered there" % scope if scoped else "moved to skipper · %s, unanswered there too" % scope)
+            out.append(_stall("S6", host, st, name, lead + " — %s" % why,
                               ev + ["asked %s, moved to %s, %dm since" % (ref, str(row.get("manager"))[:8], quiet // 60)],
                               now, since, key=key + ["moved"], key_kind="question"))
             continue
-        if not still or quiet <= TYPED_DEAF:
+        if not scoped and (not still or quiet <= TYPED_DEAF):
             continue   # working a turn, not readable here, or not yet: never deaf
-        rev = ev + ["asked %s, unanswered %dm; its typed skipper %s is %s" % (ref, quiet // 60, str(skipper)[:8], reg.get("status"))]
+        rev = ev + (["asked %s, %s, %dm since" % (ref, "its skipper %s gone" % str(gone_from)[:8] if gone_from else
+                                               "no skipper live here", quiet // 60)] if scoped else
+                    ["asked %s, unanswered %dm; its typed skipper %s is %s" % (ref, quiet // 60, str(skipper)[:8], reg.get("status"))])
         mode = row.get("mode") or st.get("task_mode")
+        if mode == "ask" and scoped:
+            continue   # the owner's question already (the poll's ask card): never moved to a skipper
         if mode == "ask":
             # nothing answers an ask-mode question but the owner (skipper-modes S1): raised, never moved to a skipper
             out.append(_stall("S6", host, st, name, "closing line: RELAYED, its typed skipper deaf — mode ask, the owner's",
                               rev, now, since, key=key, key_kind="question"))
             continue
         if not live_sk and (not scope or yard_why):
-            out.append(_stall("S6", host, st, name, "closing line: RELAYED, its typed skipper deaf — %s" % (yard_why or why_none),
+            out.append(_stall("S6", host, st, name, lead + " — %s" % (yard_why or why_none),
                               rev, now, since, key=key, key_kind="question"))
             continue
         if not live_sk:
-            # D1-B: no scope skipper here — the yard's tick starts one for the ask (the tick's act notes it there and
-            # relays once that skipper is live; skipperlib's moved store). The road is filled in by the act
-            rec = _stall("S6", host, st, name, "closing line: RELAYED, its typed skipper deaf — moved to skipper · %s on %s"
-                         % (scope, yard), rev, now, since, action="relay", key=key, key_kind="question", raise_to="owner",
-                         relay={"doc": row.get("doc"), "item": row.get("item"), "task": row.get("task") or st.get("topic"),
-                                "as_run": True, "needs": st.get("needs") or None, "yard": {"scope": scope, "host": yard, "alias": alias,
-                                         "ref": "%s#%s" % (row.get("rel") or row.get("doc"), row.get("item")),
-                                         # what the tick reads again to drop the yard's row once the ask is no longer
-                                         # open here (stalls_tick.yard_drops: answered in the typed session, or the run gone)
-                                         "open": {"wt": st.get("wt"), "skipper": skipper, "session": st.get("session")}}})
-            for k in ("manager", "manager_host", "manager_account", "plan_space", "manager_typed", "manager_scope"):
-                rec["dispatch"].pop(k, None)
-            if st.get("task_mode"):
-                rec["task_mode"] = st.get("task_mode")
-            out.append(rec)
+            out.append(_yard_stall(host, st, name, row, rev, now, since, key, lead, (scope, yard, alias), skipper, scoped))
             continue
         # raise_to owner: a move the tick cannot make (no road, bin/ask refusing) is raised to the owner, never to the
         # deaf session (review round 2)
-        rec = _stall("S6", host, st, name, "closing line: RELAYED, its typed skipper deaf — moved to skipper · %s" % scope,
+        rec = _stall("S6", host, st, name, lead + " — moved to skipper · %s" % scope,
                      rev, now, since, action="relay", key=key, key_kind="question", raise_to="owner",
                      relay={"doc": row.get("doc"), "item": row.get("item"), "task": row.get("task") or st.get("topic"),
                             "as_run": True, "needs": st.get("needs") or None,
@@ -968,7 +901,7 @@ def typed_deaf(host, st, name, s, ev, now, since):
         # the relay's road is the scope skipper's, every field of it (an empty login dropped, never the typed one's kept);
         # the run's plan stays its own (its events), and its mode rides along (DISPATCH_MODE, bin/ask's hint)
         d = rec["dispatch"]
-        for k in ("manager", "manager_host", "manager_account", "plan_space", "manager_typed", "manager_scope"):
+        for k in ("manager", "manager_host", "manager_account", "plan_space", "manager_typed", "manager_scope", "ship_scope"):
             d.pop(k, None)
         d.update({k: v for k, v in (("manager", sk.get("manager")), ("manager_host", sk.get("manager_host")),
                                     ("manager_account", sk.get("manager_account")), ("plan_space", sk.get("space")),
@@ -1193,6 +1126,10 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 # before A4 lets it go (review round 3)
                 stalls.extend(typed_deaf(host, st, name, s, ev, now, since))
             if state != "idle" or idle_for < IDLE_DECIDES:
+                if scoped_run(st):
+                    # ships-default S3 (R13): a scope-marked run's open ask reaches its scope's yard at once, while the
+                    # run builds the rest, never only at its end or past the warm hour (R16's clock starts here)
+                    stalls.extend(scoped_asks(host, st, name, s, ev, now, since, kind, live=True) or [])
                 continue   # A4: working, or idle inside the warm hour
         if not ended and not alive and f.get("watcher"):
             continue   # its watcher is ending it now: not gone until `ended` is written
@@ -1266,6 +1203,16 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 queued_out.append({"host": host, "repo": repo, "branch": pend, "topic": st.get("topic"),
                                    "run": name, "why": "unreadable queue" if queued.last_bad else "in dispatch's queue"})
             continue
+        if kind in (WAITING_ON_OWNER, "waiting on skipper", "waiting on manager") and not (
+                kind == WAITING_ON_OWNER and (CAP_RE.search(last) or DEEP_RE.search(last))):
+            # ships-default S3: a run with no skipper that named its scope — its open asks go to that scope's skipper on
+            # the yard at once (scoped_asks), never "its skipper gone" nor left on the poll's card alone. A run that
+            # ended on the cap's words or deep()'s keeps their cards (the S2 start of its next step, the round-2 review)
+            sc = scoped_asks(host, st, name, s, ev, now, since, kind)
+            if sc is not None:
+                for item in sc:
+                    emit(stalls, item)   # a landed branch's open row moves nothing (every other card's check)
+                continue
         if kind == WAITING_ON_OWNER:
             if CAP_RE.search(last):
                 busy = (["runs busy now: %s" % live_count(st)]
@@ -1287,6 +1234,11 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                 # (typed_deaf's rule); never carded from here by a worktree this disk does not hold (round 3's review).
                 # On the typed skipper's own host its end is read here, so the gone card goes through below: the run's
                 # host may have no road back to this one (the landing review's pick A, Taken unattended)
+                continue
+            if scoped_run(st):
+                # ships-default S3: a run with no skipper that named its scope — it never had a skipper to lose. Its
+                # open asks are judged on its own host (scoped_asks, above); with none open there (answered, or a
+                # mode-ask question the poll cards), and from a peer's view, nothing is carded "its skipper gone"
                 continue
             if typed_all_moved(st, host):
                 # typed-send: every open ask of the run moved to the scope's skipper before its typed session ended —

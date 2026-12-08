@@ -232,10 +232,17 @@ def wire(end, d):
 def write_ship(end, d):
     """'ship' when the digest went into the ship on this host, else None (no ship here)."""
     pid = end.get("plan")
-    if not pid or helmlib.load_plan(pid) is None:
+    plan = helmlib.load_plan(pid) if pid else None
+    if plan is None:
         return None
     ev = wire(end, d)
     ev.pop("plan", None)
+    # ships-default S3: a ship the yard adopted takes the digest on the step holding the run's branch, never on a
+    # new task named after its topic; a run no step holds writes nothing there (the log keeps the digest)
+    task = helmlib.adopted_known(plan, end.get("topic"), end.get("branch") or "")
+    if not task:
+        return None
+    ev["task"] = task
     helmlib.append_event(pid, ev)
     return "ship"
 

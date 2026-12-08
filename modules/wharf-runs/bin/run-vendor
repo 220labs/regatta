@@ -1172,6 +1172,7 @@ def run(a):
                    # typed-send's marks: a typed fallback chain's next step keeps the deaf rule, a sent
                    # ship's block keeps its scope skipper (ask's stand_in closes the file road)
                    "DISPATCH_SKIPPER_TYPED", "DISPATCH_SKIPPER_SCOPE",
+                   "DISPATCH_SCOPE",   # ships-default S3: the scope whose yard skipper hears a run with none
                    "DISPATCH_SHIP_DOC"}   # a ship step's marker, for its own --next (ship-queue)
         env = {k: val for k, val in os.environ.items() if not k.startswith("DISPATCH_") or k in routing}
         env.update(REGATTA_UNATTENDED="vendor-build", CLAUDE_UNATTENDED="vendor-build",

@@ -1937,6 +1937,167 @@ PY
   check "$(dj "print(s[0]['key'][4] if s else None)")" "15-deaf.json" "  keyed by its run too: a later run's ask of the item is its own"
   printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step", "session": "sid-older-run"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
   check "$(dj "print(s)")" "[]" "  a row an earlier run of the worktree left: not this run's"
+  # ships-default S3 (R12, R13, R16): a run with no skipper names its scope at the put (ship_scope); its ask the run's
+  # own relay found no skipper for (manager none, verdict none) goes to that scope's skipper at once, no deaf wait
+  rm -f "$T/sess/deafrun.json"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" ship_scope=dock \
+    plan=job-0123456789abcdef "wt=$DW" "repo=$DR" needs=mac
+  say sid-deaf-step "$WAIT — D1, the wire format"
+  scopedask() {   # AGO [MODE]: the run's own relay found no skipper (bin/ask relay's row: manager none, verdict none)
+    printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "title": "the wire format", "manager": null, "verdict": "none", "t": %s, "task": "deaf-step", "session": "sid-deaf-step", "answered": null, "mode": %s}]}' \
+      "$DW" "$((now-$1))" "${2:-null}" > "$DG/ask.json"
+  }
+  scopedask 60
+  check "$(dj "print([(x['class'], x['action'], x['raise_to'], x['rule']) for x in s])")" \
+    "[('S6', 'relay', 'owner', \"closing line: WAITING, an ask for its scope's skipper — moved to skipper · dock\")]" \
+    "ships-default S3: a run with no skipper, its scope's skipper live here: its WAITING ask moved to it at once (no 15 min)"
+  check "$(dj "x=s[0]; d=x['dispatch']; print(d['manager'], d['manager_scope'], d['plan'], 'ship_scope' in d, sorted(x['relay']['note'].items()))")" \
+    "sk-dock dock job-0123456789abcdef False [('ref', 'docs/x.md#D1'), ('scope', 'dock')]" \
+    "  that skipper's road, the run's ship its own plan, the put's scope mark not carried to the relay"
+  check "$(dj "import re; print([re.sub(r'\\d+m since', 'Nm since', e) for x in s for e in x['evidence'] if e.startswith('asked ')])")" \
+    "['asked docs/x.md#D1, no skipper live here, Nm since']" "  its card says no skipper took it"
+  rm -f "$T/sess/skdock.json"
+  check "$(dj "x=s[0]; y=x['relay']['yard']; print(x['action'], x['rule'].split(' — ', 1)[1], y['host'], y['wait'], sorted(y['open'].items()))")" \
+    "relay moved to skipper · dock on testhost testhost 1800 [('scoped', True), ('session', 'sid-deaf-step'), ('skipper', None), ('wt', '$DW')]" \
+    "  none live here: the yard road (the moved store starts it), raised after R16's 30 min, its drop read scoped"
+  echo '{"row": {"ref": "docs/x.md#D1"}, "skipper": null, "host": "testhost"}' > "$T/moved.out"; : > "$T/moved.calls"; : > "$T/ask.calls"
+  check "$(da | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["action"], d["yard_wait"])')/$(cat "$T/moved.calls")" \
+    "refused True/skipper --moved dock --ref docs/x.md#D1 --from testhost --run 15-deaf.json --json --session sid-deaf-step" \
+    "  the tick notes it in the yard's moved store, which starts the skipper there (a yard wait)"
+  echo '{"row": {"dropped": 1}, "skipper": null, "host": "testhost"}' > "$T/moved.out"; : > "$T/moved.calls"
+  check "$(yd open)/$(wc -c < "$T/moved.calls" | tr -d ' ')" '[["scoped", "session", "skipper", "wt"], [], []]/0' \
+    "  its yard row stays while the ask is open here, though no skipper ever held it (scoped)"
+  check "$(yd answered)" '[["scoped", "session", "skipper", "wt"], ["yard drops: dropped docs/x.md#D1 on dock'"'"'s yard"], []]' \
+    "  answered: the yard's row dropped, once"
+  check "$(dj "print([(x['action'], x['rule']) for x in s])")" "[('raise', 'closing line: WAITING')]" \
+    "  answered: nothing moved, the closing line's own card (its answer resumes the run)"
+  scopedask 60 '"ask"'
+  check "$(dj "print([x['action'] for x in s], [x['rule'] for x in s])")" "['raise'] ['closing line: WAITING']" \
+    "  a mode-ask question: never moved to a skipper (the owner's, the closing line's own card)"
+  scopedask 60
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" plan=job-0123456789abcdef "wt=$DW" "repo=$DR"
+  check "$(dj "print([x['action'] for x in s])")" "['raise']" "  a run that named no scope (no yard, no scope): today's WAITING card, nothing moved"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" ship_scope=dock manager=sk-own \
+    plan=job-0123456789abcdef "wt=$DW" "repo=$DR"
+  check "$(dj "print([x['action'] for x in s])")" "['raise']" "  nor one with a skipper of its own (--skipper): its own rules"
+  # the round-2 review: the cap's words keep their S2 card; a RELAYED end words its lead so; nothing open, no "gone"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" ship_scope=dock \
+    plan=job-0123456789abcdef "wt=$DW" "repo=$DR"
+  say sid-deaf-step "$WAIT — the next step waits for a run to end (dispatch --next once one has)"
+  check "$(dj "print([(x['class'], x['rule']) for x in s])")" "[('S2', 'closing line: the run cap')]" \
+    "  a scoped run that ended on the cap's words, an ask still open: the cap's S2 card (its next step's start)"
+  say sid-deaf-step "RELAYED TO sk-dock — D1, the wire format"
+  check "$(dj "print([x['rule'].split(' — ')[0] for x in s])")" "[\"closing line: RELAYED, an ask its scope's skipper holds\"]" \
+    "  one that ended RELAYED: its card says so, not WAITING"
+  scopedask 60 '"ask"'
+  check "$(dj "print(s)")" "[]" "  RELAYED with only a mode-ask question open (the poll cards it): never 'its skipper gone', it had none"
+  # the fix round's review: a live run's open ask reaches its scope's yard at once, while it builds the rest (R13),
+  # never only at its end or past the warm hour
+  scopedask 60
+  say sid-deaf-step "$WAIT — D1, the wire format"
+  rec 15-deaf.json deaf-step mode=headless pid=$$ started=$((now-1800)) ship_scope=dock \
+    plan=job-0123456789abcdef "wt=$DW" "repo=$DR"
+  printf '{"pid": %s, "sessionId": "sid-deaf-step", "status": "busy", "statusUpdatedAt": %s000}' "$$" "$((now-60))" > "$T/sess/deafrun.json"
+  check "$(dj "print([(x['action'], x['rule'].split(' — ')[0]) for x in s])")" "[('relay', \"live: WAITING, an ask for its scope's skipper\")]" \
+    "  a live run still at work, its ask open with no skipper: moved to the yard at once, not at its end"
+  rm -f "$T/sess/deafrun.json"
+  # the cap round: an ask its own relay delivered to the scope's live skipper waits R16's 30 minutes (never 15); one
+  # whose holder rotated goes to the scope's current skipper, never raised as gone; an asklib that will not load
+  # leaves the scoped road (None), so the closing line's own card stands
+  check "$(python3 - "$B" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls, asklib
+host = helmlib.host()
+stalls.typed_scope = lambda st: ("dock", None, "yardbox", "org/shop")
+live = ["sk-dock"]
+asklib.standing_skipper = lambda host=None, scope=None: {"manager": live[0], "manager_host": host, "scope": "dock"} if scope == "dock" else None
+now = time.time()
+st = {"repo": "/x/shop", "topic": "t", "branch": "claude/h/2026-12-07-t", "session": "run-1", "wt": "/nonexistent", "ship_scope": "dock"}
+def judge(mins, manager="sk-dock"):
+    rows = [{"doc": "/x/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": manager, "manager_host": host,
+             "verdict": "sent", "t": now - mins * 60, "session": "run-1", "answered": None}]
+    out = stalls.typed_deaf(host, st, "r.json", {}, [], now, now - 3600, rows=rows, lead="live")
+    return [(x["action"], x["rule"].split(" — ", 1)[1], (x.get("dispatch") or {}).get("manager")) for x in out]
+out = [judge(16), judge(31)]
+live[0] = "sk-dock-2"
+out.append(judge(2, "sk-dock-1"))
+import stalls_tick
+rows = [{"doc": "/x/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sk-dock-1", "manager_host": host,
+         "verdict": "sent", "t": now - 120, "session": "run-1", "answered": None}]
+rot = stalls.typed_deaf(host, st, "r.json", {}, [], now, now - 3600, rows=rows, lead="live")[0]
+plain = rot["key"][:-2]
+mem = stalls_tick.Memory([{"action": "retry", "key": plain, "t": now - 600}])
+out.append((rot["key"][-2:], stalls_tick.decide(rot, mem, now, None)["action"] != "wait"))
+sys.modules["asklib"] = None
+out.append(stalls.typed_deaf(host, st, "r.json", {}, [], now, now - 3600, rows=[{"doc": "d", "item": "D1"}], lead="live"))
+print(out)
+PY
+)" "[[], [('raise', 'relayed to skipper · dock, unanswered there', None)], [('relay', 'moved to skipper · dock', 'sk-dock-2')], (['from', 'sk-dock-1'], True), None]" \
+    "  delivered to the scope's live skipper: held at 16 min, raised at 31; its holder rotated: moved to the new one under a key of its own, never held on the relay to the gone one; no asklib: no scoped verdict"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" ship_scope=dock \
+    plan=job-0123456789abcdef "wt=$DW" "repo=$DR"
+  scopedask 60
+  say sid-deaf-step "$WAIT — D1, the wire format"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls_tick
+helmlib.brake_windows = lambda b=None: []
+w = [{"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 100, "t": 100}]
+s = {"action": "relay", "key": ["h"], "relay": {"yard": {"scope": "dock", "host": "yardbox", "wait": 1800}}}
+m = stalls_tick.Memory(w)
+print(stalls_tick.decide(s, m, 100 + 1000, "armed")["action"], stalls_tick.decide(s, m, 100 + 1800, "armed")["why"][:58])
+PY
+)" "go skipper · dock did not come up on yardbox within 30 min of" \
+    "  R16: a scoped ask's yard wait is 30 min, not 15: still tried at 16 min, raised to the owner at 30"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls_tick
+seen = []
+stalls_tick.run_tool = lambda argv, env: (seen.append(argv), (0, "", ""))[1]
+stalls_tick.helmlib.load_plan = lambda pid: {"id": pid}
+stalls_tick.report({"plan": "doc-0123456789abcdef"}, "deaf-step", "blocked", "stalled", "claude/x/2026-12-01-two")
+print(seen[0][seen[0].index("--branch") + 1])
+PY
+)" "claude/x/2026-12-01-two" "  the tick's report names the run's branch, so an adopted ship's step takes it (helmlib.adopted_task)"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import asklib
+asklib.scope_skipper = lambda plan: None
+asklib.skipper_state = lambda ctx: ("gone", "x")
+seen = []
+def standing(host=None, scope=None):
+    seen.append(scope)
+    return {"manager": "sk-dock", "manager_host": "yard", "scope": "dock"} if scope == "dock" else None
+asklib.standing_skipper = standing
+ctx, st = asklib.resolve({"manager": None, "plan": "job-0123456789abcdef", "ship_scope": "dock", "session": "run-1"})
+ctx2, st2 = asklib.resolve({"manager": None, "plan": "job-0123456789abcdef", "session": "run-1"})
+print(ctx.get("manager"), ctx.get("scope"), st[0], ctx2.get("manager"), st2[0], seen)
+PY
+)" "sk-dock dock live None gone ['dock', None]" \
+    "  bin/ask relay: the put's scope (DISPATCH_SCOPE) names its skipper on the yard, where the ship's lease is not read yet"
+  cat > "$T/peer-scoped.py" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import stalls
+now = time.time()
+out = []
+for scoped in (True, False):
+    st = {"mode": "rc", "repo": "/x/shop", "topic": "peer-scoped", "branch": "claude/peerbox/2026-12-07-peer-scoped",
+          "session": "sid-peer-scoped", "started": now - 7200, "ended": now - 3600, "end_reason": "idle 60 min"}
+    if scoped:
+        st["ship_scope"] = "dock"
+    status = {"last_message": "RELAYED TO sk-dock — D1, the wire format", "api_error": False}
+    view = {"raw": {"p.json": st}, "records": {"p.json": {"branch": True, "alive": False, "status": status}}}
+    found, unsure = stalls.judge_runs("peerbox", view, [("peerbox", "p.json", st)], set(), set(), now)
+    out.append([x["rule"] for x in found])
+print(out)
+PY
+  check "$(python3 "$T/peer-scoped.py" "$B")" "[[], ['closing line: RELAYED, its skipper gone']]" \
+    "  a peer's scoped RELAYED run: judged on its own host, never carded gone from here (an unscoped one as before)"
   rm -f "$R/15-deaf.json" "$DH/.claude/projects/-t/sid-deaf-step.jsonl" "$T/sess/typed.json" "$T/sess/skdock.json" "$T/sess/deafrun.json" "$DR" "$DG/ask.json" \
         "$T/helm-moved" "$T/ask-relay" "$T/moved.calls" "$T/ask.calls" "$T/moved.out" "$T/deaf-act.py"
   # stuck-ships S7: the landing record owns a lander stop. Never retry it as a pending build,
@@ -8471,8 +8632,12 @@ now=$(date +%s)
 q() { local env="${5:-}"; [ -n "$env" ] || env='{}'   # never "${5:-{\}}": bash 3.2 keeps its backslash (AGENTS.md's Traps)
   printf '{"qid": "fleet:%s", "key": "%s", "repo": "%s", "branch": "claude/testhost/%s", "state": "%s", "kind": "build", "env": %s, "put_at": %s}' \
         "$1" "$1" "$2" "$3" "$4" "$env" "$now"; }
+# S3: k1's put named its ship by the shared rule (dispatch's DISPATCH_SHIP, a net id) and its scope: the net adopts it
+# under that id, never "named" as another Mac's plan
+k1env=$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import adoptlib
+print(json.dumps({"DISPATCH_SHIP": adoptlib.ship_id("open-r", "claude/testhost/2026-12-01-alpha"), "DISPATCH_SCOPE": "qz-open"}))' "$B")
 cat > "$AD/queue.json" <<JSON
-{"entries": [$(q k1 open-r 2026-12-01-alpha queued), $(q k2 open-r 2026-12-01-step-one running), $(q k3 open-r 2026-12-01-step-two queued),
+{"entries": [$(q k1 open-r 2026-12-01-alpha queued "$k1env"), $(q k2 open-r 2026-12-01-step-one running), $(q k3 open-r 2026-12-01-step-two queued),
  $(q k4 open-r 2026-12-01-sent running), $(q k5 open-r 2026-12-01-typed queued '{"DISPATCH_SHIP": "elsewhere-1"}'),
  $(q k6 both 2026-12-01-twice queued), $(q k7 far 2026-12-01-far queued), $(q k8 sec-r 2026-12-01-delta-secret queued),
  $(q k9 open-r 2026-12-02-eps queued), $(q k10 open-r 2026-12-01-nobrief queued)],
@@ -8494,6 +8659,8 @@ alpha=$(sid open-r claude/testhost/2026-12-01-alpha ""); docship=$(sid open-r ""
 check "$(ja '[(r["entry"], r["ship"], r["step"]) for r in d["adopted"] if r.get("entry") in ("fleet:k1", "fleet:k2", "fleet:k3", "fleet:k9")]')" \
   "[('fleet:k1', '$alpha', None), ('fleet:k2', '$docship', 'S1'), ('fleet:k3', '$docship', 'S2'), ('fleet:k9', '$docship', 'S3')]" \
   "  the dry run lists entry, ship and step: a one-step job, a doc's steps into its one ship, a brief's steps where no put line is"
+check "$(ja '[r["entry"] for r in d["named"] if r.get("entry") == "fleet:k1"]')" "[]" \
+  "  S3: a put that named its ship by the shared rule (k1, a net id): adopted under that id, never named"
 check "$(ja 'sorted((r["entry"], r["why"]) for r in d["named"])')" \
   "[('fleet:k4', 'a plan here names it'), ('fleet:k5', 'its entry names ship elsewhere-1')]" \
   "  a branch a sent ship holds, and a put naming another Mac's plan: named, never adopted"
@@ -8549,6 +8716,141 @@ has "$(CLAUDE_CODE_SESSION_ID=sk-ad HELM_HOLD_PARENT=$PARENT "$LX/helm" skipper 
   "  and the sidecar takes it then, the lease's kind kept"
 check "$(lk "$alpha" kind)" "adopted" "  …through the take"
 kill $PARENT 2>/dev/null
+check "$(python3 - "$B" <<'PY'
+import sys
+import importlib.util
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("helm_rep", sys.argv[1] + "/../libexec/helm")
+h = importlib.util.module_from_spec(importlib.util.spec_from_loader("helm_rep", ld))
+ld.exec_module(h)
+p = {"adopted": {"at": 1}, "tasks": {"S1": {"branch": "claude/x/2026-12-01-one"}, "S2": {"branch": "claude/x/2026-12-01-two"}}}
+sys.path.insert(0, sys.argv[1])
+import helmlib
+assert h.adopted_task is helmlib.adopted_task   # one rule: bin/ask relay, the tick's report and dispatch's ship_mode load it
+print(h.adopted_task(p, "two", "claude/x/2026-12-01-two"), h.adopted_task(p, "S1", "claude/x/2026-12-01-two"),
+      h.adopted_task(p, "three", "claude/x/2026-12-01-three"), h.adopted_task(dict(p, adopted=None), "two", "claude/x/2026-12-01-two"))
+PY
+)" "S2 S1 three two" \
+  "helm report into an adopted ship (S3): a run's topic goes to the step of its own branch; a step id, an unknown branch, a plan not adopted kept"
+cat > "$T/adopted-writers.py" <<'PY'
+import json, os, sys, tempfile, types
+from importlib.machinery import SourceFileLoader
+import importlib.util
+B = sys.argv[1]
+os.environ["PLANS_DIR"] = tempfile.mkdtemp(dir=sys.argv[2])
+os.environ["PLAN_NO_RENDER"] = "1"
+sys.path.insert(0, B)
+import helmlib, digestlib, stalls_tick
+def load(name, path):
+    ld = SourceFileLoader(name, path)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(m)
+    return m
+pid = "doc-0123456789abcdef"
+d = helmlib.plan_dir(pid)
+d.mkdir(parents=True)
+(d / "plan.json").write_text(json.dumps({"id": pid, "adopted": {"at": 1}, "tasks": {"S3": {"branch": "claude/x/2026-12-01-s3"}}}))
+def tasks():
+    return sorted(t["id"] for t in helmlib.state(pid)["tasks"])
+p = helmlib.load_plan(pid)
+out = [helmlib.adopted_known(p, "s3", "claude/x/2026-12-01-s3"), helmlib.adopted_known(p, "s4", "claude/x/2026-12-01-s4"),
+       helmlib.adopted_known({"tasks": {}}, "s4", "b")]
+dg = {"ended": "done", "line": "done"}
+out.append(digestlib.write_ship({"plan": pid, "topic": "s3", "branch": "claude/x/2026-12-01-s3"}, dg))
+out.append(digestlib.write_ship({"plan": pid, "topic": "s4", "branch": "claude/x/2026-12-01-s4"}, dg))
+out.append(tasks())
+ask = load("ask_s3", B + "/ask")
+ask.plan_of = lambda a: pid
+ask.relayed_event = lambda plan, doc, item: {"task": "S3", "ask": "docs/x.md#D1", "branch": "claude/x/2026-12-01-s3"}
+a = types.SimpleNamespace(plan=pid, task="s3", item="D1", frm="owner", doc="docs/x.md", send_only=False)
+out.append(ask.answered_event(a, "docs/x.md")[1]["task"])
+ask.relayed_event = lambda plan, doc, item: None
+a.task = "s4"
+out.append(ask.answered_event(a, "docs/x.md"))
+ask.leased = lambda plan: True
+out.append([ask.reply_plan(pid, "s3", "claude/x/2026-12-01-s3"), ask.reply_plan(pid, "s4", "claude/x/2026-12-01-s4"),
+            ask.reply_plan("job-00000000000000bb", "s4", "b")])
+ask.leased = lambda plan: False
+out.append(ask.reply_plan(pid, "s3", "claude/x/2026-12-01-s3"))
+seen = []
+stalls_tick.run_tool = lambda argv, env: (seen.append(argv), (0, "", ""))[1]
+out.append(stalls_tick.report({"plan": "job-00000000000000aa"}, "s4", "blocked", "stalled"))
+pp = load("paste_s3", B + "/../../keel/bin/paste-paths")
+got = []
+pp._asklib = lambda: types.SimpleNamespace(resolve=lambda ctx: (got.append(ctx.get("ship_scope")), ({}, ("gone", "x")))[1])
+pp.standing({"DISPATCH_SCOPE": "dock"})
+out.append(got)
+import subprocess
+wt = os.path.join(sys.argv[2], "aw-repo")
+subprocess.run(["git", "init", "-q", "-b", "claude/x/2026-12-01-s4", wt], check=True)
+env = dict(os.environ, DISPATCH_SHIP=pid)
+for k in ("DISPATCH_SKIPPER", "DISPATCH_MANAGER", "DISPATCH_PLAN"):
+    env.pop(k, None)
+r = subprocess.run([sys.executable, B + "/../libexec/helm", "report", "--task", "s4", "--status", "running"], cwd=wt, env=env,
+                   capture_output=True, text=True, timeout=60)
+out.append((r.returncode, "no step for this branch yet" in r.stdout, tasks()))
+import leaselib
+leaselib.write_yard(pid, "dock", "yardbox", "adopted by the net", kind="adopted")
+ask.leased = lambda plan: True
+out.append(ask.reply_plan(pid, "s3", "claude/x/2026-12-01-s3"))
+# the cap round: that reply named no ship, so the skipper's answer finds the ship by the run's asks row and closes the
+# ask the relay opened there
+for k in ("DISPATCH_SHIP", "DISPATCH_PLAN"):
+    os.environ.pop(k, None)
+helmlib.append_event(pid, {"task": "S3", "ask": "docs/x.md#D1", "branch": "claude/x/2026-12-01-s3", "status": "relayed"})
+ask2 = load("ask_s3b", B + "/ask")
+ask2.relayed_row = lambda doc, item: {"record_plan": pid}
+a2 = types.SimpleNamespace(plan=None, task="s3", item="D1", frm="owner", doc="docs/x.md", send_only=False)
+got2 = ask2.answered_event(a2, "docs/x.md")
+out.append((got2[0] == pid, got2[1]["task"], got2[1]["answered"]))
+# an adopted ship's mode is a ceiling over the run's hint, never a raise; its step's own mode read by the branch
+p2 = "doc-00000000000000cc"
+helmlib.plan_dir(p2).mkdir(parents=True)
+(helmlib.plan_dir(p2) / "plan.json").write_text(json.dumps({"id": p2, "adopted": {"at": 1}, "mode": "yolo",
+                                                             "tasks": {"S3": {"branch": "claude/x/2026-12-01-s3", "mode": "ask"}}}))
+out.append([helmlib.fire_mode(p2, "s3-topic", None, "default", "claude/x/2026-12-01-s3")[0],
+            helmlib.fire_mode(p2, "other", None, "default", "claude/x/2026-12-01-other")[0],
+            helmlib.fire_mode(p2, "other", None, "yolo", "claude/x/2026-12-01-other")[0]])
+# the fix round (2026-12-08): the scope skipper's sidecar took the lease after the relay: the answer on the reply line
+# (no --plan) still closes the ship's ask
+leaselib.take(pid, "dock", "sk-session", 4242)
+got3 = ask2.answered_event(a2, "docs/x.md")
+out.append(bool(got3) and (got3[0] == pid, got3[1]["task"]))
+# a keyed `helm mode --branch` entry above an adopted ship's mode: the ship's is the ceiling at the fire too
+p3 = "doc-00000000000000dd"
+helmlib.plan_dir(p3).mkdir(parents=True)
+(helmlib.plan_dir(p3) / "plan.json").write_text(json.dumps({"id": p3, "adopted": {"at": 1}, "mode": "dnd",
+                                                             "tasks": {"S3": {"branch": "claude/x/2026-12-01-s3"}}}))
+real_over = helmlib.branch_override
+helmlib.branch_override = lambda b, r=None: ("yolo", "helm mode --branch %s" % b)
+out.append([helmlib.fire_mode(p3, "s3", None, "default", "claude/x/2026-12-01-s3"),
+            helmlib.own_mode(p3, "s3", None, "default", "claude/x/2026-12-01-s3")[0]])
+helmlib.branch_override = real_over
+# the run keeps its own word, never the ship's ceiling: a ship raised again later reaches it
+own = helmlib.own_mode(p2, "s3-topic", None, "default", "claude/x/2026-12-01-s3")[0]
+pl = helmlib.load_plan(p2)
+pl["tasks"]["S3"].pop("mode")
+pl["mode"] = "default"
+(helmlib.plan_dir(p2) / "plan.json").write_text(json.dumps(pl))
+out.append([own, helmlib.fire_mode(p2, "s3-topic", None, own, "claude/x/2026-12-01-s3")[0]])
+# an ask-mode run in an adopted yolo ship: still the owner's question on the skipper's side and at its answer
+p4 = "doc-00000000000000ee"
+helmlib.plan_dir(p4).mkdir(parents=True)
+(helmlib.plan_dir(p4) / "plan.json").write_text(json.dumps({"id": p4, "adopted": {"at": 1}, "mode": "yolo",
+                                                             "tasks": {"S3": {"branch": "claude/x/2026-12-01-s3"}}}))
+helmlib.append_event(p4, {"task": "S3", "ask": "docs/x.md#D1", "branch": "claude/x/2026-12-01-s3", "status": "relayed",
+                          "mode": "ask"})
+import skipperlib
+out.append(skipperlib.ask_mode(p4, {"id": "S3"}, {"mode": "ask", "branch": "claude/x/2026-12-01-s3"}))
+ask3 = load("ask_s3c", B + "/ask")
+ask3.relayed_row = lambda doc, item: {"record_plan": p4, "mode": "ask"}
+a3 = types.SimpleNamespace(plan=None, task=None, item="D1", frm="skipper", doc="docs/x.md", source="skipper · dock")
+out.append(str(ask3.ask_mode_refusal(a3, "docs/x.md")).split(" (")[0])
+print(out)
+PY
+check "$(python3 "$T/adopted-writers.py" "$B" "$T" 2>&1 | tail -1)" \
+  "['S3', None, 's4', 'ship', None, ['S3'], 'S3', None, [' --plan doc-0123456789abcdef', '', ' --plan job-00000000000000bb'], '', None, ['dock'], (0, True, ['S3']), '', (True, 'S3', 'docs/x.md#D1'), ['ask', 'default', 'yolo'], (True, 'S3'), [('dnd', 'ship doc-00000000000000dd'), 'yolo'], ['default', 'default'], 'ask', 'ask: D1 is in mode ask']" \
+  "the build review (S3): a digest, an answer, a report and a run's own helm report before adoption write no branchless task into an adopted ship; a relay's reply names an adopted ship only for its own step, and never while the yard still holds its lease, whose answer still closes the ask, the skipper's sidecar holding it or not; an adopted ship's mode is a ceiling over a run's hint and a keyed branch entry, never written back as the run's own; an ask-mode run's question stays the owner's in a yolo ship; the Stop hook reads the put's scope"
 "$HM" report "$docship" --task S1 --status done > /dev/null; "$HM" adopt > /dev/null
 check "$("$HM" state "$docship" | python3 -c 'import json, sys; print([t["status"] for t in json.load(sys.stdin)["tasks"]][0])')" "done" \
   "a step its run reported built stays built while its job still reads running (the run's hand-over)"

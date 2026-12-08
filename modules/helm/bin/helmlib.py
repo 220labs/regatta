@@ -550,6 +550,35 @@ def _step_names(plan, aliases=False, baseline=None):
     return plan
 
 
+def adopted_task(plan, task, branch=None):
+    """ships-default S3: the task a run's report goes to in a ship the yard's net adopted (plan.json's `adopted`). A
+    run names its ship at the put and reports under its topic, while the net keyed its step by the step id: the task
+    whose branch is the run's own takes the report, never a second, branchless task that keeps the ship from ending.
+    TASK itself where the plan has it, is no adopted ship's, or no task holds the branch. Every writer of a run's
+    task into a ship asks it: helm report, bin/ask relay, the tick's report and dispatch's ship_mode."""
+    tasks = plan.get("tasks") if isinstance(plan.get("tasks"), dict) else {}
+    if not isinstance(plan.get("adopted"), dict) or task in tasks:
+        return task
+    if branch is None:
+        try:
+            r = subprocess.run(["git", "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True, timeout=5,
+                               stdin=subprocess.DEVNULL)
+            branch = r.stdout.strip() if r.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            branch = ""
+    hit = [k for k, t in tasks.items() if branch and isinstance(t, dict) and t.get("branch") == branch]
+    return hit[0] if len(hit) == 1 else task
+
+
+def adopted_known(plan, task, branch=None):
+    """adopted_task's task, or None where PLAN is a ship the yard adopted and no task of it takes the run: a writer
+    that would make one (a digest, an answer, a mode) writes nothing there, since a branchless task the net never
+    adopted keeps the ship from ending (adoptlib._settle waits on it). Any other plan keeps TASK's own word."""
+    got = adopted_task(plan, task, branch)
+    tasks = plan.get("tasks") if isinstance(plan.get("tasks"), dict) else {}
+    return None if isinstance(plan.get("adopted"), dict) and got not in tasks else got
+
+
 def load_plan(pid):
     try:
         plan = _step_names(json.loads((plan_dir(pid) / "plan.json").read_text()), aliases=True)
@@ -826,13 +855,35 @@ def task_mode(pid=None, task=None, repo=None, hint=None):
     return "default", "the default"
 
 
+def run_task_mode(pid, task, repo, hint, branch=None):
+    """task_mode for a run's own mode (its fire, its environment, its record). In a ship the yard's net adopted (every
+    run with no skipper names its net id since ships-default S3), the step's or the ship's mode is a ceiling over the
+    rest of the ladder (the hint, the scope), never a word that raises it: branch_mode's adopted rule (S1). The step is
+    the one holding BRANCH (adopted_task; None reads the cwd's branch)."""
+    plan = load_plan(pid) if pid else None
+    if not (plan and isinstance(plan.get("adopted"), dict)):
+        return task_mode(pid, task, repo, hint)
+    return _lower(task_mode(None, None, repo or plan.get("repo"), hint), adopted_ceiling(plan, pid, task, branch))
+
+
+def adopted_ceiling(plan, pid, task, branch=None):
+    """(mode, where) of an adopted ship's step holding the run, else of the ship, or None: the ceiling run_task_mode,
+    fire_mode and branch_mode lower the rest of the ladder under. None for a plan the yard's net did not adopt."""
+    if not (plan and isinstance(plan.get("adopted"), dict)):
+        return None
+    tid = adopted_task(plan, task, branch) if task else None
+    t = (plan.get("tasks") or {}).get(tid) if tid else None
+    return ((t["mode"], "ship %s, task %s" % (pid, tid)) if isinstance(t, dict) and t.get("mode") in MODES
+            else (plan["mode"], "ship %s" % pid) if plan.get("mode") in MODES else None)
+
+
 def run_mode(environ=None):
     """(mode, where) for the session reading it from its own environment; (None, why) for a session
     the owner types in — no CLAUDE_UNATTENDED, no ship, no DISPATCH_MODE."""
     e = os.environ if environ is None else environ
     if not e.get("CLAUDE_UNATTENDED") and not env("ship", e) and not e.get("DISPATCH_MODE"):
         return None, "a session the owner types in has no mode"
-    return task_mode(env("ship", e), e.get("DISPATCH_TASK"), e.get("DISPATCH_REPO"), e.get("DISPATCH_MODE"))
+    return run_task_mode(env("ship", e), e.get("DISPATCH_TASK"), e.get("DISPATCH_REPO"), e.get("DISPATCH_MODE"))
 
 
 # skipper-modes S3b: the ladder's order, and who may climb it. Landing follows the mode (`ask` never
@@ -894,8 +945,21 @@ def under_ship(over, tm):
 
 def fire_mode(pid, task, repo, hint, branch):
     """(mode, where) dispatch's fire-time and launch reads use: the branch entry under the ship's
-    mode (under_ship), one reader for both call sites."""
-    return under_ship(branch_override(branch, repo), task_mode(pid, task, repo, hint))
+    mode (under_ship), one reader for both call sites. An adopted ship's mode is a ceiling over the entry too
+    (branch_mode's outer _lower): run_task_mode's pair may be the hint's, which a keyed entry outranks."""
+    plan = load_plan(pid) if pid else None
+    ceiling = adopted_ceiling(plan, pid, task, branch or "")
+    return _lower(under_ship(branch_override(branch, repo), run_task_mode(pid, task, repo, hint, branch or "")), ceiling)
+
+
+def own_mode(pid, task, repo, hint, branch):
+    """(mode, where) the run keeps as its own word (dispatch's DISPATCH_MODE, its record's `task_mode`): fire_mode's
+    pair without an adopted ship's ceiling, so a ship the owner raises again later reaches the run (each reader
+    applies the ceiling anew). Any other plan: fire_mode's pair, as before ships-default S3."""
+    plan = load_plan(pid) if pid else None
+    if not (plan and isinstance(plan.get("adopted"), dict)):
+        return fire_mode(pid, task, repo, hint, branch)
+    return under_ship(branch_override(branch, repo), task_mode(None, None, repo or plan.get("repo"), hint))
 
 
 def branch_key(branch, repo):
@@ -1040,8 +1104,8 @@ def branch_mode(branch, repo=None):
             return ceiling or (None, "no sent task on %s (a key-less helm mode --branch entry lowers only)" % branch)
         return _lower(over, ceiling) if over else (ceiling or (None, "no sent task on %s" % branch))
     # the ladder's one combiner (item 8): the entry beside the record's mode, as at fire time
-    return _lower(under_ship(over, task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"), best.get("task_mode"))),
-                  ceiling)
+    return _lower(under_ship(over, run_task_mode(best.get("plan"), best.get("topic"), repo or best.get("repo"),
+                                                 best.get("task_mode"), branch)), ceiling)
 
 
 def _lower(tm, ceiling):

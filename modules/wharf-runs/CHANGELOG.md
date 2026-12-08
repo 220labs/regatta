@@ -66,6 +66,16 @@
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`
   attribute, a NUL byte or a colour setting cannot hide it; `autofinish landing` reads it too, so the board says
   held where the sweep skips.
+- A dispatched run's skipper is no longer the session that typed the dispatch (ships-default S3, R12, the owner's D2 A):
+  where the send road is not taken, the run has no skipper and its environment names its ship and its scope
+  (`DISPATCH_SHIP`/`DISPATCH_PLAN`, `DISPATCH_SCOPE`, on both roads and in the queue's entry, its record's `ship_scope`),
+  so its asks go to that scope's skipper on the yard; a scope with no yard names none (its asks the owner's). The ship id
+  is `bin/shipid.py`'s rule, one per (repo, Course doc) or per (repo, branch), which helm's net loads; a ship a caller
+  names that is no such id (a wharf ship's step) is kept. A typed caller is told in one line who hears the run.
+  `--skipper` still makes this session the run's skipper; the fallback line now says only that the send road was not
+  taken. `DISPATCH_SKIPPER_TYPED` is no longer written by a typed dispatch without `--skipper`. In a ship the yard
+  adopted, the fire's mode is lowered by the ship's, while the run's `DISPATCH_MODE` and its record's `task_mode`
+  keep its own word (`helmlib.own_mode`), so a ship the owner raises again later reaches the run.
 - `dispatch-queue`: a sweep's `inelig_<host>` stamp carries its reason beside it (`inelig_why_<host>`, one line of at
   most 160 characters, rewritten only when its words change, filled in where an older host wrote the stamp alone,
   cleared with it), and the unclaimed card quotes it; `dispatch --queue` names, for a queued entry this host may not

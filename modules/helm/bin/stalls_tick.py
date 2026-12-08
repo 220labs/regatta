@@ -24,7 +24,7 @@ What it may do (A1/A2), everything else raised (A3, a card and a line, nothing c
          stalls.typed_deaf): `bin/ask relay <doc> <Dn>` once, with the road of the scope's skipper live here;
          with none here, `helm skipper --moved` on the scope's yard first (D1-B: the yard's tick starts the
          skipper for the ask), each pass until that skipper is live, then the relay with its road — raised
-         when none is live YARD_START_WAIT after the first note
+         when none is live YARD_START_WAIT after the first note (a scoped run's, ships-default S3: SCOPED_RAISE, R16)
     ?    a run the rules cannot tell (stalls.py's `unsure`, action `classify`): `bin/gate classify`
          at site plan.stall answers yes (retry it as S1) or no (raise it). S3, S5, S6 and S7 are
          never classified: their class already says what happens (S3 its retry, a gate, a WAITING
@@ -166,7 +166,7 @@ DISPATCH_KEYS = {"manager": helmlib.ENV_NAMES["skipper"], "manager_host": helmli
 STRIP_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE") + tuple(
     "DISPATCH_" + v for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF", "MANAGER", "MANAGER_ACCOUNT",
                               "MANAGER_HOST", "PLAN", "SKIPPER", "SKIPPER_ACCOUNT", "SKIPPER_HOST", "SHIP",
-                              "PLAN_SPACE", "TASK", "REPO", "PIN", "ARM", "ARM_STEP", "COIN", "COIN_ROADS", "SKIPPER_TYPED", "SKIPPER_SCOPE")) + tuple(
+                              "PLAN_SPACE", "TASK", "REPO", "PIN", "ARM", "ARM_STEP", "COIN", "COIN_ROADS", "SKIPPER_TYPED", "SKIPPER_SCOPE", "SCOPE")) + tuple(
     "RUN_SEED_" + v for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF"))
 LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofinish-run picks its own, as start_runner lets it
 CLASSIFY_ASK = "Should this stalled run be started again, fresh from its brief, by an unattended agent?"
@@ -521,10 +521,11 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
         y = (s.get("relay") or {}).get("yard") or {}
         # only while this stall still goes the yard road: one that turned to a direct relay (a skipper came up here)
         # shares the key, and its old wait lines must not raise it before that relay is tried
-        if y and waits and t - float(waits[0].get("t") or t) - braked_s >= YARD_START_WAIT:
+        wait = stalls.yard_wait(y, YARD_START_WAIT)   # the road's own wait: a scoped run's R16 30 min (ships-default S3)
+        if y and waits and t - float(waits[0].get("t") or t) - braked_s >= wait:
             # a fixed text: the log writes a line per changed verdict (R6), never one per pass
             return {"action": "raise", "why": "skipper · %s did not come up on %s within %d min of %s — raised" % (
-                y.get("scope") or "?", y.get("host") or "its yard", YARD_START_WAIT // 60, hm(waits[0]["t"]))}
+                y.get("scope") or "?", y.get("host") or "its yard", int(wait) // 60, hm(waits[0]["t"]))}
         refused = mem.refusals(s["key"])
         if len(refused) >= REFUSALS:
             # the yard road's note logs its own tool (helm skipper --moved), never bin/ask (the landing's review)
@@ -858,7 +859,7 @@ def yard_drops(mem, t, write, mode_now):
             continue   # a note made before this field: left to MOVED_FOR, as before
         wt = o.get("wt")
         if wt and Path(wt).exists():
-            rows = stalls.typed_open_asks(wt, o.get("skipper"), o.get("session"))
+            rows = stalls.typed_open_asks(wt, o.get("skipper"), o.get("session"), scoped=bool(o.get("scoped")))
             if any("%s#%s" % (r.get("rel") or r.get("doc"), r.get("item")) == ref for r in rows):
                 continue   # still open here: the yard's row is the need that keeps its skipper
         if not write or mode_now != "armed":
@@ -1018,10 +1019,11 @@ def act(s, dec, t):
     return line
 
 
-def report(road, topic, status, progress):
-    """`helm report` for a skippered run, as any child reports (chain-manager section 4); its exit."""
-    if not road or not road.get("plan") or not topic:
-        return None
+def report(road, topic, status, progress, branch=None):
+    """`helm report` for a skippered run, as any child reports (chain-manager section 4); its exit. BRANCH, the run's
+    own, picks the task of a ship the yard adopted (helmlib.adopted_task), never the tick's own checkout's."""
+    if not road or not road.get("plan") or not topic or not road.get("manager") and helmlib.load_plan(road["plan"]) is None:
+        return None   # (S3: a scope-marked run's ship not on this host has no skipper to hear it; helm report would exit 1)
     env = tool_env()
     for k, names in DISPATCH_KEYS.items():
         if road.get(k):
@@ -1030,6 +1032,8 @@ def report(road, topic, status, progress):
             "--progress", progress]
     if road.get("session"):
         argv += ["--session", road["session"]]
+    if branch:
+        argv += ["--branch", branch]
     rc, _, _ = run_tool(argv, env)
     return rc
 
@@ -1107,7 +1111,7 @@ def follow_up(mem, res, t, write, mode_now):
                         t=t, action="started", retry_t=r["t"], new_run=new["run"], why="its retry's run %s started" % new["run"])
             if write and mode_now == "armed":
                 line["report"] = report(r.get("manager_road"), r.get("topic"), "running",
-                                        "retry %s of %d running (%s)" % (r.get("attempt"), RETRIES, new["run"]))
+                                        "retry %s of %d running (%s)" % (r.get("attempt"), RETRIES, new["run"]), r.get("branch"))
         elif r.get("log"):
             try:
                 with open(r["log"], "rb") as fh:
@@ -1333,10 +1337,10 @@ def tick(dry_run=False, peer=True, asks_only=False):
             road = dict(skipper_road(s), session=s.get("session"))
             if line["action"] == "retry":
                 line["report"] = report(road, s.get("topic"), "blocked", "stalled %s — retry %d of %d at %s" % (
-                    s.get("class") or "?", line["attempt"], RETRIES, hm(t)))
+                    s.get("class") or "?", line["attempt"], RETRIES, hm(t)), s.get("branch"))
             elif line["action"] == "raise":
                 line["report"] = report(road, s.get("topic"), "blocked", "stalled %s — raised: %s" % (
-                    s.get("class") or "?", line["why"][:160]))
+                    s.get("class") or "?", line["why"][:160]), s.get("branch"))
         if write and new:
             append(line)
             mem = Memory(mem.lines + [line])

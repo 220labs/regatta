@@ -20931,6 +20931,7 @@ def lookout_spawn(req):
 START_ENV_DROP = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "CLAUDE_CODE_SESSION_ID",
                   "DISPATCH_SKIPPER", "DISPATCH_MANAGER", "DISPATCH_SKIPPER_ACCOUNT", "DISPATCH_MANAGER_ACCOUNT",
                   "DISPATCH_SHIP", "DISPATCH_PLAN", "DISPATCH_PLAN_SPACE", "DISPATCH_SKIPPER_HOST", "DISPATCH_MANAGER_HOST",
+                  "DISPATCH_SCOPE",   # ships-default S3: a run's scope, which names whose skipper hears it
                   # a run's chain and task, as dispatch's runner unsets them: the lookout's run starts a chain of its own
                   "DISPATCH_DEPTH", "DISPATCH_PIN", "DISPATCH_BRIEF", "DISPATCH_TASK", "DISPATCH_REPO", "ASK_ACCOUNT")
 def start_err(e):

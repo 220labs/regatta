@@ -1318,7 +1318,8 @@ def ask_mode(pid, t, a=None):
     scope's anchor key). Any fault is the default's, as ask_guard reads it."""
     hint = (a or {}).get("mode")
     try:
-        return helmlib.task_mode(pid, t["id"], anchor_of(pid), hint)[0]
+        # an adopted ship's mode is a ceiling over the hint (ships-default S3: run_task_mode), as at the run's fire
+        return helmlib.run_task_mode(pid, t["id"], anchor_of(pid), hint, (a or {}).get("branch") or "")[0]
     except Exception:   # noqa: BLE001
         return hint or "default"
 

@@ -97,6 +97,12 @@ archives and locally proved landings also count, with the question's content and
 local edits and a live writer keep their own doc authoritative. Leased ships retain their lease's road,
 including questions re-hailed to a replacement skipper.
 
+A dispatched run has no skipper unless its dispatch asked for one (`dispatch --skipper`): its put names its ship and
+its scope (`DISPATCH_SCOPE`), and that scope's skipper on the yard hears it. An ask its own relay found no skipper for
+is taken by the tick at once: relayed to the scope's skipper live on the run's host, or noted in the yard's moved store,
+which starts the skipper there and relays once it is live. One no skipper took within 30 minutes of that note is
+raised to the owner; an ask in mode `ask` stays the owner's card.
+
 Which channel pings when is the owner's, in `surfaces.json`'s `notify` seam: a ladder per kind of message
 (`update`, `question`, `stall`), each rung a channel with `after` (from the message's first moment) and an
 optional `when: present`, plus quiet hours (in `quiet.tz`, an IANA zone, else the yard's own local time) and an hourly cap on

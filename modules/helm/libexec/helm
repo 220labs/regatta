@@ -483,13 +483,23 @@ def report_event(a):
     return ev
 
 
+adopted_task = helmlib.adopted_task   # ships-default S3: one rule for every writer into an adopted ship
+
+
 def cmd_report(a):
     pid = default_id(a.id)
     ev = report_event(a)
-    if helmlib.load_plan(pid) is not None:
+    plan = helmlib.load_plan(pid)
+    if plan is not None:
+        ev["task"] = helmlib.adopted_known(plan, a.task, getattr(a, "branch", None) or None)
+        if not ev["task"]:
+            # a ship the yard adopted, its step for this branch not adopted yet: a task named after the topic would
+            # keep the ship from ending, so nothing is written; the net adopts the branch at its next pass
+            print("helm report: ship %s has no step for this branch yet — the net adopts it at its next pass" % pid)
+            return
         helmlib.append_event(pid, dict(ev, plan=pid))
         rerender(pid)
-        print("reported %s %s to %s" % (a.task, ev.get("status") or "", pid))
+        print("reported %s %s to %s" % (ev["task"], ev.get("status") or "", pid))
         return
     # off the skipper's Mac: the same line as a Talk message (section 3, "Source of truth")
     import asklib

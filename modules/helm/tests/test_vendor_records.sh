@@ -241,7 +241,7 @@ with patch.object(stalls_tick.helmlib,"host",return_value="buildbox"), \
             patch.object(stalls_tick,"mode",return_value=("armed","armed for test")), \
             patch.object(stalls_tick.stalls,"judge",return_value=dict(res_yard,stalls=[s_agy,s_far])), \
             patch.object(stalls_tick,"skipper_road",return_value={"plan":"ship-1"}), \
-            patch.object(stalls_tick,"report",side_effect=lambda road,topic,status,prog:(reported.append((topic,status,prog)) or 0)), \
+            patch.object(stalls_tick,"report",side_effect=lambda road,topic,status,prog,branch=None:(reported.append((topic,status,prog)) or 0)), \
             patch.object(stalls_tick,"escalate",side_effect=lambda r,d,m,t,**kw:[x[0]["host"] for x in d]):
         out=stalls_tick.tick(dry_run=False,peer=True)
     assert [x[0]["host"] for x in out["decisions"]]==["buildbox-antigravity"],out["decisions"]

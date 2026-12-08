@@ -71,6 +71,8 @@ def standing_name():
     try:
         lib = _load_source("asklib", str(C / "bin" / "asklib.py"))
         sk = lib.scope_skipper()
+        if not sk and os.environ.get("DISPATCH_SCOPE"):
+            sk = lib.standing_skipper(scope=os.environ["DISPATCH_SCOPE"])   # the put's scope (ships-default S3)
         if sk:
             return sk.get("manager_name"), True
         sm = lib.standing_skipper()

@@ -445,7 +445,9 @@ def context():
             # a scope's skipper dispatch named from the ship's lease (typed-send): relay() skips the file road for it,
             # as for one resolve() stands in itself — that skipper never reads the queue
             "scope": os.environ.get("DISPATCH_SKIPPER_SCOPE") or None,
-            "stand_in": bool(os.environ.get("DISPATCH_SKIPPER_SCOPE"))}
+            "stand_in": bool(os.environ.get("DISPATCH_SKIPPER_SCOPE")),
+            # ships-default S3: the scope a run with no skipper named at its put, whose skipper hears it (asklib.resolve)
+            "ship_scope": os.environ.get("DISPATCH_SCOPE") or None}
 
 
 def lease_refusal(plan, verb, gen=None, dry=False):
@@ -472,6 +474,37 @@ def leased(plan):
         return leaselib.read(plan) is not None
     except leaselib.Unreadable:
         return True
+
+
+def yard_adopted(plan):
+    """True when PLAN's lease is the yard's own on a ship its net adopted (leaselib's `adopted` kind, no skipper took
+    it yet): an answer naming it would be refused, so the reply leaves it off and the answer finds it by the asks row."""
+    try:
+        import leaselib
+        held = leaselib.read(plan) if plan else None
+    except ImportError:
+        return False
+    except leaselib.Unreadable:   # a lease that will not read keeps the flag (leased())
+        return False
+    return bool(held) and held.get("holder") == leaselib.YARD and held.get("kind") == "adopted"
+
+
+def reply_plan(plan, task, branch):
+    """The reply's ` --plan PLAN`, or "". A leased ship's answer names it, so the skipper's `answer` is fenced by
+    that ship's lease (S4); a ship with no lease keeps the reply it always had. A ship the yard adopted with no step
+    holding BRANCH yet gets no event from the relay, so its lease would fence the answer (exit 4): that answer goes
+    as an unleased ship's does (ships-default S3), as does one the yard still holds (an adopted lease no skipper took)."""
+    if not leased(plan):
+        return ""
+    if yard_adopted(plan):
+        # the yard still holds the ship its net adopted: the scope skipper takes that lease only on a hold pass once
+        # the ask is open there, so an answer naming it before then would be refused (exit 4); it goes unleased, and
+        # answered_event closes the ship's ask from the run's asks row (yard_adopted there too)
+        return ""
+    lp = helmlib.load_plan(plan)
+    if lp is not None and isinstance(lp.get("adopted"), dict) and not helmlib.adopted_known(lp, task, branch or ""):
+        return ""
+    return " --plan " + plan
 
 
 def skipper_name(ctx):
@@ -552,9 +585,7 @@ def cmd_relay(a):
     # such a run parks for the owner as before (finish review); with a branch its answer resumes it.
     peer_live = mstate[0] == "live" and asklib.elsewhere(ctx) and not asklib.registry(ctx["manager"])
     remote = mstate[0] == "remote" or peer_live
-    # a leased ship's answer names it, so the skipper's `answer` is fenced by that ship's lease (S4);
-    # a ship with no lease keeps the reply it always had
-    plan_flag = (" --plan " + ctx["plan"]) if leased(ctx.get("plan")) else ""
+    plan_flag = reply_plan(ctx.get("plan"), task, branch)
     # the reply's road back, kept in the ship's event too: the scope skipper's re-hail carries it (S5).
     # --branch and --repo (runs-exit-when-done, 2026-10-31; ask-resume-road S4): the queue's relayed entry
     # keeps the run's mode, needs, login and pin, so the reply drops --mode and keeps --needs for one release
@@ -624,7 +655,13 @@ def cmd_relay(a):
     # `--escalate`d already, and an event here would be an open ask the re-hail sends back to the
     # skipper itself (the fifth finish review of S5); it reaches the owner by its WAITING line
     if record_plan:
-        ev = {"task": record_task or task, "status": status, "ask": "%s#%s" % (rel, a.item),
+        # a run's own net ship the yard adopted keys its step by the step id: the task holding this branch takes it
+        # (none where the net has not adopted the branch yet: no event, which would name the branch the topic's and
+        # keep the net from adopting it as its step; the message and the asks row carry the ask meanwhile)
+        rp = helmlib.load_plan(record_plan) or {}
+        ev_task = record_task or helmlib.adopted_known(rp, task, branch or "")
+        unadopted = not record_task and isinstance(rp.get("adopted"), dict) and not ev_task
+        ev = {"task": ev_task, "branch": branch or None, "status": status, "ask": "%s#%s" % (rel, a.item),
               "summary": title, "reversible": rev, "recommended": rec, "backend": name, "mode": kept,
               "session": ctx.get("session"), "host": helmlib.host(), "harness": helmlib.harness(),
               "repo": str(main_checkout(top)),  # K6: state() guards by it
@@ -633,7 +670,9 @@ def cmd_relay(a):
               "doc": str(doc), "to": ctx.get("manager") if verdict not in ("none", "unreachable") else None,
               "to_host": ctx.get("manager_host") or None, "reply_flags": reply_flags,
               "ask_head": git(top, "rev-parse", "HEAD")}
-        if not record_task:
+        if unadopted:
+            pass
+        elif not record_task:
             helmlib.append_event(record_plan, ev)   # a real ship's event: main's road, unguarded
         else:
             try:
@@ -915,12 +954,23 @@ def answered_event(a, ref_doc):
         # explicit ship or the session's matching relay still wins; a foreign send never
         # opens this host's doc path.
         record = relayed_row(a.doc, a.item).get("record_plan")
-        if record and (helmlib.load_plan(record) or {}).get("standing_asks") and not leased(record):
+        rp = (helmlib.load_plan(record) or {}) if record else {}
+        if rp.get("standing_asks") and not leased(record):
+            plan = record
+        elif isinstance(rp.get("adopted"), dict) and relayed_event(record, ref_doc, a.item):
+            # ships-default S3: the run's own adopted ship holding the relay's event, whose reply named no --plan
+            # (reply_plan: the yard held the lease then): its answer closes the ask the relay opened there, whoever
+            # holds the lease now (the scope skipper's sidecar takes it once the ask is open), else the ship keeps it
             plan = record
     if not plan or not helmlib.load_plan(plan):
         return None
     ev = relayed_event(plan, ref_doc, a.item)
-    task = ((ev or {}).get("task") if helmlib.load_plan(plan).get("standing_asks") else a.task) or (ev or {}).get("task")
+    loaded = helmlib.load_plan(plan)
+    task = ((ev or {}).get("task") if loaded.get("standing_asks") else a.task) or (ev or {}).get("task")
+    if task and isinstance(loaded.get("adopted"), dict):
+        # ships-default S3: in a ship the yard adopted, the relayed event's step (or the step holding its branch),
+        # never a new task named after the run's topic, which would keep the ship from ending
+        task = (ev or {}).get("task") or helmlib.adopted_known(loaded, task, (ev or {}).get("branch") or "")
     if not task:
         print("plan %s: no relayed event for %s %s and no --task — the plan keeps the ask open" % (plan, ref_doc, a.item))
         return None
@@ -1307,8 +1357,15 @@ def ask_mode_refusal(a, ref_doc):
     plan = plan_of(a)
     ev = relayed_event(plan, ref_doc, a.item) if plan and helmlib.load_plan(plan) else None
     row = relayed_row(ref_doc, a.item)
-    mode, where = helmlib.task_mode(plan, a.task or (ev or {}).get("task") or row.get("task"),
-                                    (ev or {}).get("repo") or row.get("repo"), (ev or {}).get("mode") or row.get("mode"))
+    if ev is None and row.get("record_plan"):
+        # ships-default S3: the run's own adopted ship, whose reply named no --plan (reply_plan): its mode is the
+        # authority, read through run_task_mode with the relay's recorded mode as the hint
+        rec = row["record_plan"]
+        if isinstance((helmlib.load_plan(rec) or {}).get("adopted"), dict):
+            plan, ev = rec, relayed_event(rec, ref_doc, a.item)
+    mode, where = helmlib.run_task_mode(plan, a.task or (ev or {}).get("task") or row.get("task"),
+                                        (ev or {}).get("repo") or row.get("repo"), (ev or {}).get("mode") or row.get("mode"),
+                                        (ev or {}).get("branch") or row.get("branch") or "")
     if mode != "ask":
         return None
     return ("ask: %s is in mode ask (%s) — nobody answers but the owner: leave it carded on the board "

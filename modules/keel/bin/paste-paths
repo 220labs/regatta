@@ -4085,7 +4085,9 @@ def standing(env=None):
            # the run's ship and session, as bin/ask relay's ctx has them: a leased ship's relay goes to
            # its scope's skipper, never a skipper's own (skipper-resilience S5)
            "plan": env.get("DISPATCH_SHIP") or env.get("DISPATCH_PLAN") or None,
-           "session": env.get("ASK_SESSION") or env.get("CLAUDE_CODE_SESSION_ID") or None}
+           "session": env.get("ASK_SESSION") or env.get("CLAUDE_CODE_SESSION_ID") or None,
+           # the scope the put named (ships-default S3), as bin/ask's context passes it: its skipper hears the run
+           "ship_scope": env.get("DISPATCH_SCOPE") or None}
     try:
         lib = _asklib()
         if lib is None:  # no helm: no standing skipper to relay to (G24)
