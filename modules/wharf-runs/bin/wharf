@@ -179,6 +179,9 @@ HAIL_TAKEN = ("delivered", "queued", "held")   # what hail exits 0 for: a road t
 QUEUED_AS = re.compile(r"queued as (\S+?:\S+?)[ ,(]")
 QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+")
 PROVED = re.compile(r"proved done, nothing runs")   # dispatch's exit 0 for a landed or closed branch (park-prevention S1)
+# the closed road, read from dispatch's proof clause alone: a branch name or a stderr line holding "superseded"
+# must never turn a landed proof into a closed one (S1's landing review)
+PROVED_CLOSED = re.compile(r"proved done, nothing runs — (?:nothing queued, closed unmerged: |its claim read it superseded \(entry )")
 
 
 def brief_needs(text):
@@ -1557,7 +1560,9 @@ class Ship:
             # line with no branch, and started() never repairs a done one (on_main would read branch_of's name)
             self.task(sid)["seeded_branch"] = self.task(sid)["branch"] = br
             self.settle(e, crash, {"id": br})
-            if rc == 0 and PROVED.search(said) and not re.search(r"closed unmerged|superseded", said):
+            if rc == 0 and PROVED.search(said) and not PROVED_CLOSED.search(said):
+                if _cache.get("tick"):
+                    _cache["tick"] -= 1   # nothing started: the tick's start handed back, as on every such road
                 report(self.pid, sid, "done", "dispatched %s: proved done, nothing runs (its branch landed)" % br)
                 return "landed: %s proved done by dispatch, nothing runs" % br   # the tick's `done` kind
             if rc == 0 and PROVED.search(said):

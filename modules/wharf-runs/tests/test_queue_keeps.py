@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 QB, T = sys.argv[1], Path(sys.argv[2])
@@ -949,6 +949,27 @@ got = s1_proof(fin, s1_lm("landed"))
 ok(got is None and not s1_calls, "a finish is never judged here: its fire path reads its tip on main")
 got = s1_proof(dict(unatt, id="s1-noclone", repo=str(T / "s1-nowhere")), s1_lm("landed"))
 ok(got is None and not s1_calls, "no clone of the repo here: not judged, it runs")
+typed = dict(unatt, id="s1-typed", host=q.host_name())
+with patch.object(q, "held_here", return_value="uncommitted work in its worktree here"):
+    got = s1_proof(typed, s1_lm("landed"))
+ok(got is None and not s1_calls, "a typed pin to this host whose worktree holds work is never judged (landing review)")
+with patch.object(q, "held_here", side_effect=RuntimeError("unread")):
+    got = s1_proof(dict(typed, id="s1-typed-unread"), s1_lm("landed"))
+ok(got is None and not s1_calls, "a typed pin whose worktree could not be judged runs")
+with patch.object(q, "held_here", return_value=None):
+    got = s1_proof(dict(typed, id="s1-typed-clear"), s1_lm("landed"))
+ok(got and got[0] == "landed", "a typed pin holding nothing here is proved landed (%s)" % (got,))
+lc = SimpleNamespace(heads=lambda repo, branch: ("a" * 40, "b" * 40))
+with patch.object(q, "landed_mod", return_value=lc):
+    ok(q.landed_commits(unatt) == {"tip": "b" * 40, "sha": "a" * 40},
+       "the claim's landed proof names origin's tip and main, the commits no_eat's N1 asks")
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(heads=Mock(side_effect=RuntimeError("down")))):
+    ok(q.landed_commits(unatt) == {}, "unread commits leave the proof as it was")
+E = {"repo--s1n": ljob("s1n")}
+op = q.spent_op("repo--s1n", E["repo--s1n"], "proved at claim", 900, "queued", road="landed")
+op["proof"].update({"tip": "b" * 40, "sha": "a" * 40})
+ok(run(E, op) == (True, "done") and E["repo--s1n"]["proof"].get("sha") == "a" * 40
+   and E["repo--s1n"]["proof"].get("tip") == "b" * 40, "a landed proof that names its commits is kept whole by the store")
 
 print("  park-prevention S1: the claim pays one cached read per job, never one per pass of a hand-back")
 cj = dict(unatt, id="s1-cache", key="repo--s1-cache")

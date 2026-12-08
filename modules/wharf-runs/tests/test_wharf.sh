@@ -1997,6 +1997,8 @@ case "${STUB_DISPATCH:-}" in
   fail1) echo "dispatch: launchctl bootstrap failed (plist removed)" >&2; exit 1;;
   late1) mark; echo "dispatch: a step after the schedule failed" >&2; exit 1;;
   sig) mark; exit 3;;
+  proved) echo "dispatch: $br proved done, nothing runs — nothing queued, already landed: every file it changed read so on origin/main; superseded words elsewhere (new work pushed past that head runs)"; exit 0;;
+  closed) echo "dispatch: $br proved done, nothing runs — nothing queued, closed unmerged: its PR #9 closed unmerged at ccccccc (a person's dispatch still runs it)"; exit 0;;
 esac
 mark; echo "started from the queue: yardhost:q2 (normal) on this Mac, at once; log /dev/null"
 SH
@@ -2127,6 +2129,10 @@ has "$(sentone sentlate late1)" "sentlate  started claude/testhost/2026-11-01-se
 has "$(sentone sentsig sig)" "sentsig  raised: dispatched claude/testhost/2026-11-01-sentsig, not confirmed started" \
   "any other exit (a signal): a start, raised to the skipper"
 check "$(ledger yp-sentsig sentsig)" "[('done', 'claude/testhost/2026-11-01-sentsig', None)]" "  settled done: never sent twice"
+has "$(sentone sentproved proved)" "landed: claude/testhost/2026-11-01-sentproved proved done by dispatch, nothing runs" \
+  "a landed proof is done, though another line says superseded (park-prevention S1's landing review)"
+has "$(sentone sentclosed closed)" "raised: dispatched claude/testhost/2026-11-01-sentclosed, its pull request closed unmerged" \
+  "a closed unmerged proof is raised, never done"
 sentone sentneed "" '---\nneeds: [GPU, docker]\n---\n' > /dev/null
 has "$(grep '^claude/testhost/2026-11-01-sentneed ' "$YD/dispatch.calls")" "--repo $YR --needs docker,gpu | ship=yp-sentneed" "the brief's needs: line, as pickup reads it: --needs docker,gpu"
 out=$(sentone sentbadneed "" '---\nneeds: gpu!!\n---\n')

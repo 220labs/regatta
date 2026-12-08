@@ -4142,6 +4142,8 @@ def own_proof(qid, e, t=None):
     repo = repo_path(e.get("repo") or "/nonexistent")
     if not (repo / ".git").exists():
         return None
+    if _low(e.get("host")) == _low(host_name()) and pin_holds_here(str(repo), e["branch"]):
+        return None   # a typed pin to this host whose worktree here holds what origin lacks: its run judges it
     try:
         # D2-B: a closed PR ends only what an unattended put queued; a person's put runs (R2)
         proof = landed_or_closed(str(repo), e["branch"], e.get("tip") or "", github="cached",
@@ -4157,6 +4159,28 @@ def own_proof(qid, e, t=None):
             d[qid] = mark + [t]
     _jupdate("landed-said.json", keep)
     return proof
+
+
+def pin_holds_here(repo, branch):
+    """True when a typed pin to this host keeps BRANCH off the landed gate: its worktree here holds what origin lacks
+    (held_here: uncommitted work, answers waiting, commits origin lacks), or could not be judged. A typed pin computes
+    no `pinned_why`, so the gate asks this itself; judge reads only refs, and a landed origin would prove done a step
+    whose held work never ran (S1's landing review, item 11). Erring to a run is the gate's safe side."""
+    try:
+        return bool(held_here(repo, branch, quiet=True))
+    except Exception:   # noqa: BLE001  # cq: broad-except an unread worktree holds, never a proof
+        return True
+
+
+def landed_commits(e):
+    """{tip, sha} for a claim's landed proof of queued build E: origin's branch tip and main as judge's ls-remote read them
+    (landed.heads, cached in this process), the commits no_eat's N1 asks of a landed proof since S8, as landing_sweep_op
+    names them (S1's landing review). {} when they do not read: the proof stands, its line lists it as naming no commit."""
+    try:
+        main, tip = landed_mod().heads(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch"))
+    except Exception:   # noqa: BLE001  # cq: broad-except an unread commit leaves the proof as it was
+        return {}
+    return {k: v for k, v in (("tip", tip), ("sha", main)) if v and SHA_RE.fullmatch(str(v))}
 
 
 def put_proof(repo, branch):
@@ -10815,8 +10839,11 @@ def _claim(ctx, out=None):
         proof = None if is_fin else own_proof(qid, e)
         if proof:
             road, pwhy = proof
+            pop = spent_op(k, e, pwhy, now(), "queued", road=road)
+            if road == "landed" and pop.get("op") == "prove":
+                pop["proof"].update(landed_commits(e))
             try:
-                r = s.do([spent_op(k, e, pwhy, now(), "queued", road=road)],
+                r = s.do([pop],
                          "prove %s %s at claim by %s" % (k, road, h), defer=not isinstance(s, Fleet))[0]
             except (Unreachable, Torn) as x:
                 r = "unreachable: %s" % x
@@ -12107,7 +12134,9 @@ def cmd_enqueue(a, ctx):
         e["put_unattended"] = True
         # live here in any store, not only the fleet's live_here: a scope's run puts its own --next too (round 1)
         running = live_here or branch_live_here(k, records())
-        said = None if running or pinned_why else put_proof(repo, a.branch)
+        # a typed pin to this host computes no pinned_why: its held work is asked here (the landing review's item 11)
+        held = pinned_why or (_low(pin) == _low(h) and pin_holds_here(repo, a.branch))
+        said = None if running or held else put_proof(repo, a.branch)
         if said:
             event("put-proved", key="%s:%s" % (store.name, k), host=h, branch=a.branch, result=said[0], why=said[1])
             print(json.dumps({"key": k, "qid": "", "store": store.name, "result": "%s: %s" % said, "confined": confined,
