@@ -56,7 +56,7 @@ class LinuxRouting(unittest.TestCase):
 
     def test_committed_policy_and_capabilities_vocabulary(self):
         self.assertIn(self.committed_policy.get("labels"), (["ARM64"], ["linux-heavy"]))
-        self.assertEqual(self.committed_policy.get("rest_labels", []), [])
+        self.assertIn(self.committed_policy.get("rest_labels", []), ([], ["X64"]))
         self.assertEqual(self.caps, {"linux-heavy"})
         for shard in ("helm-ask-old", "helm-ask-new", "helm-ships", "helm-rest",
                       "keel-dlist", "keel-side", "keel-rest"):
@@ -141,7 +141,7 @@ class LinuxRouting(unittest.TestCase):
         lane = ["Linux", "linux-share"]
         heavy = self.policy["suites"][0]
         light = next(i for i in self.ids if i not in self.policy["suites"])
-        want = {heavy: lane + self.policy["labels"], light: lane}
+        want = {heavy: lane + self.policy["labels"], light: lane + self.policy.get("rest_labels", [])}
         self.assertEqual({r["id"]: json.loads(r["runs_on"]) for r in self.rows(lane, ids=[heavy, light])}, want)
 
     def test_preserves_lane_capabilities_and_case_insensitive_labels(self):
@@ -181,11 +181,13 @@ class LinuxRouting(unittest.TestCase):
         self.assertEqual(json.loads(res.stdout), [{"id": "wharf"}, {"id": "atlas"}])
         self.assertIn("linux-routing: warning:", res.stderr)
 
-        # Light-only PR exits 0 with bare-lane rows and no warning.
+        # Light-only PR exits 0 with the lane plus the committed rest_labels (bare where empty), no warning.
         res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["atlas"])],
                              env=env_base, capture_output=True, text=True, timeout=10)
         self.assertEqual(res.returncode, 0)
-        self.assertEqual(json.loads(res.stdout), self.bare(["atlas"]))
+        self.assertEqual(json.loads(res.stdout),
+                         self.bare(["atlas"], base=BASE + (self.committed_policy.get("rest_labels", [])
+                                                          if self.committed_policy.get("enabled") else [])))
         self.assertEqual(res.stderr, "")
 
         # Broken policy file, missing policy file, and unknown capability each warn, emit bare-lane rows, exit 0.
@@ -295,7 +297,7 @@ class LinuxRouting(unittest.TestCase):
             # Pre-S3 base (helper lacks --policy-dir, no linux-capabilities, ARM64 policy) uses head's S3 helper
             # with base's extracted policy files, routing heavy to ARM64 and light to bare lane with no warning.
             subprocess.run(git + ["checkout", "-q", "-f", "-b", "pres3-base", base_sha], check=True, timeout=10)
-            (ci / "linux-fast.json").write_text(json.dumps(dict(self.committed_policy, labels=["ARM64"], rest_labels=[])), encoding="utf-8")
+            (ci / "linux-fast.json").write_text(json.dumps(dict(self.committed_policy, enabled=True, labels=["ARM64"], rest_labels=[])), encoding="utf-8")
             (ci / "linux-capabilities").unlink()
             (ci / "linux-routing.py").write_text("import sys; sys.exit('pre-s3')\n", encoding="utf-8")
             subprocess.run(git + ["add", "-A"], check=True, timeout=10)

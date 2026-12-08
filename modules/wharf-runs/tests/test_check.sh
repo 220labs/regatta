@@ -1348,12 +1348,14 @@ for event, cron, whole, elsewhere, target, want_mac, want_linux in (
     if lx != ([("nightly-plan", "nightly-plan", ["quick"])] + [("nightly-linux (%s)" % i, "nightly-linux", night_lane(i))
                                                               for i in night_ids] if want_linux else []):
         print("  FAIL %s: the Linux jobs %s" % (said, lx)); bad += 1
-# S3: every id gets a bare-lane include row when routing is off, disabled or light-only (include is never empty),
+# S3: every id gets an include row when routing is off, disabled or light-only (include is never empty): the bare
+# lane, bar a light-only run, whose rows take the lane plus the committed rest_labels (night_lane),
 # and an empty include fallback still expands every id onto the bare lane (S2's contract).
 pr_wf = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "check-linux.yml")
 pr_jobs = yaml.safe_load(open(pr_wf))["jobs"] if os.path.isfile(pr_wf) else {}
 for bare_case in ("disabled", "light-only", "routing-off", "empty-fallback"):
     bare_ids = [night_ids[1]] if bare_case == "light-only" else night_ids
+    want_lane = night_lane if bare_case == "light-only" else (lambda i: lane)
     bare_env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane),
                     CI_LINUX_ROUTING="off" if bare_case == "routing-off" else "")
     if bare_case == "empty-fallback":
@@ -1373,7 +1375,7 @@ for bare_case in ("disabled", "light-only", "routing-off", "empty-fallback"):
             bare_rows = subprocess.run([sys.executable, os.path.join(tmp_ci, "linux-routing.py"), json.dumps(bare_ids)],
                                        capture_output=True, text=True, check=True, env=bare_env).stdout.strip()
     if bare_case != "empty-fallback":
-        want_rows = [{"id": i, "runs_on": json.dumps(lane)} for i in bare_ids]
+        want_rows = [{"id": i, "runs_on": json.dumps(want_lane(i))} for i in bare_ids]
         if json.loads(bare_rows) != want_rows:
             print("  FAIL bare routing (%s): stdout %r, want %r" % (bare_case, bare_rows, want_rows)); bad += 1
             continue
@@ -1386,7 +1388,7 @@ for bare_case in ("disabled", "light-only", "routing-off", "empty-fallback"):
     bare_ctx["matrix"] = matrix_of(jobs["nightly-linux"], bare_ctx)
     got_bare = [(ev(jobs["nightly-linux"]["name"], dict(bare_ctx, matrix=r)), ev(jobs["nightly-linux"]["runs-on"], dict(bare_ctx, matrix=r)))
                 for r in matrix_rows(jobs["nightly-linux"], bare_ctx)]
-    want_bare = [("nightly-linux (%s)" % i, lane) for i in bare_ids]
+    want_bare = [("nightly-linux (%s)" % i, want_lane(i)) for i in bare_ids]
     if got_bare != want_bare:
         print("  FAIL bare routing nightly (%s): got %s, want %s" % (bare_case, got_bare, want_bare)); bad += 1
     if "suite" in pr_jobs:
@@ -1397,7 +1399,7 @@ for bare_case in ("disabled", "light-only", "routing-off", "empty-fallback"):
         pr_ctx["matrix"] = matrix_of(pr_jobs["suite"], pr_ctx)
         got_pr = [(ev(pr_jobs["suite"]["name"], dict(pr_ctx, matrix=r)), ev(pr_jobs["suite"]["runs-on"], dict(pr_ctx, matrix=r)))
                   for r in matrix_rows(pr_jobs["suite"], pr_ctx)]
-        want_pr = [("suite (%s)" % i, lane) for i in bare_ids]
+        want_pr = [("suite (%s)" % i, want_lane(i)) for i in bare_ids]
         if got_pr != want_pr:
             print("  FAIL bare routing pr (%s): got %s, want %s" % (bare_case, got_pr, want_pr)); bad += 1
 print("bad=%d" % bad)

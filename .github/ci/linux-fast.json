@@ -2,6 +2,6 @@
   "enabled": true,
   "suites": ["wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "wharf"],
   "labels": ["ARM64"],
-  "rest_labels": [],
-  "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. rest_labels is empty so light suites and helm/keel shards run on any share runner (the bare lane); heavy suites ask ARM64. Set enabled to false to undo."
+  "rest_labels": ["X64"],
+  "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. rest_labels is X64 so the ARM64 runners serve only the heavy suites, while the burst VMs carry the light ones beside the standing X64 runners (2026-12-08, the owner's go before a wave of finishes). Empty it again before the burst VMs stop: with only the standing X64 runners the light suites queue on them (why it was emptied on 2026-12-06), and with no X64 share runner online for 20 min the pick turns the Linux share off. Set enabled to false to undo both."
 }

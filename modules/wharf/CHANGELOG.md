@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `.github/ci/linux-fast.json`'s `rest_labels` is `["X64"]` again (2026-12-08): the ARM64 runners serve only the heavy
+  suites while the burst VMs carry the light ones; empty it before they stop (ci-solid S4). test_linux_routing and
+  wharf-runs' check cases read the committed value, so either passes.
+
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.
 
