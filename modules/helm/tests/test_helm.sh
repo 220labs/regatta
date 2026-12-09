@@ -4,6 +4,7 @@
 # copy that may leave the Mac (K6), the digest, the tail and the cost from a fixture transcript, the
 # page, the board and the timeline from a golden state. No network, no model.
 #   bash modules/helm/tests/test_helm.sh
+#   HELM_TEST_SEND_ONLY=1 bash modules/helm/tests/test_helm.sh   # send's scratch origin and yard alone
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/; helm itself is in libexec/, off PATH (C1)
 LX="$(cd "$B/../libexec" && pwd)"
@@ -104,6 +105,14 @@ git config --global user.name t; git config --global user.email t@t; git config 
 cp "$TD/surfaces.json" "$T/surfaces.json"
 echo '{"providers": {"anthropic": {"ratio": 0.02, "week_ending": "2026-01-04"}}}' > "$COST_RATIO"
 
+# Shared by the lease/skipper narrative and send's independent scratch yard.
+lf() { python3 -c 'import json, sys; r = json.load(open(sys.argv[1] + "/" + sys.argv[2] + "/skipper.json")); print(r[sys.argv[3]])' "$LP" "$1" "$2"; }
+lev() { grep -c "\"lease\": \"$2\"" "$LP/$1/events.jsonl" | tr -d ' '; }
+regi() { printf '{"pid": %d, "sessionId": "%s", "name": "skipper-x", "status": "%s", "updatedAt": 2}' "$2" "$1" "${3:-busy}" > "$T/sess/$1.json"; }
+SLEEPS=""
+nap() { sleep 3600 & NAP=$!; disown $NAP; SLEEPS="$SLEEPS $NAP"; }
+
+if [ "${HELM_TEST_SEND_ONLY:-0}" != 1 ]; then
 echo "store"
 check "$("$HM" $SHIP demo --repo /x/tools)" "mgr-1" "the plan id defaults to this session's"
 "$HM" $SHIP demo > /dev/null 2>&1; check "$?" "1" "a second plan under one id is refused"
@@ -2832,8 +2841,6 @@ elif fn == "lapsed":
     print(leaselib.lapsed(args[0], now=float(args[1])))
 PY
 }
-lf() { python3 -c 'import json, sys; r = json.load(open(sys.argv[1] + "/" + sys.argv[2] + "/skipper.json")); print(r[sys.argv[3]])' "$LP" "$1" "$2"; }
-lev() { grep -c "\"lease\": \"$2\"" "$LP/$1/events.jsonl" | tr -d ' '; }
 for p in ls1 ls2 ls3 ls4 ls5; do "$HM" $SHIP lease --id "$p" > /dev/null; done
 check "$(ll fence ls4)" "ok" "a ship with no skipper.json: no lease, nothing fenced (every ship before S4)"
 check "$(env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --renew ls4 2>&1; echo "rc=$?")" \
@@ -3157,15 +3164,10 @@ st5() { grep -c "\"event\": \"$2\"" "$S5/mgr/testhost-$1.starts.jsonl" 2>/dev/nu
 LP="$PLANS_DIR"
 # a ship of a scope the yard holds, with one open block (needs a skipper unless the step is a person's)
 lay() { "$HM" $SHIP "$1" --id "$1" > /dev/null; "$HM" task "$1" "${3:-b1}" ${4:+--kind human $BY sam} > /dev/null; ll yard "$1" "$2" > /dev/null; }
-# a registry record for a session, its pid live (a sleep) unless given
-regi() { printf '{"pid": %d, "sessionId": "%s", "name": "skipper-x", "status": "%s", "updatedAt": 2}' "$2" "$1" "${3:-busy}" > "$T/sess/$1.json"; }
 # a skipper record as the runner writes it, by hand
 mkrec() { printf '{"session": "%s", "name": "skipper · %s", "scope": "%s", "account": "acct-a", "host": "testhost", "started": %s, "pid": %d, "space": null, "gen": null, "start": "%s"}' \
             "$2" "$1" "$1" "$4" "$3" "${5:-20260101-000000-abcd}" > "$S5/mgr/testhost-$1.json"; }
 now() { python3 -c 'import time; print(int(time.time()))'; }
-# a stand-in claude pid (a sleep, disowned: a stop ends some of them, and no job notice follows); all ended at the block's end
-SLEEPS=""
-nap() { sleep 300 & NAP=$!; disown $NAP; SLEEPS="$SLEEPS $NAP"; }
 
 echo "  no lease, no record: the tick is what it was before S5"
 check "$(SK ensure act)" "" "  skipperlib.ensure on an empty store: no line, nothing started"
@@ -3911,6 +3913,7 @@ kill $SLEEPS 2>/dev/null
 unset PLANS_DIR ASK_MANAGER_DIR STALLS_STATE_DIR STALLS_LOG ASK_QUEUE_DIR ASK_NO_KEY_FILES HELM_LAUNCH_DIR HELM_LAUNCHCTL \
       HELM_SCREEN HELM_CLAUDE HELM_ACCOUNT HELM_DISPATCH_RC HELM_TRUST MEMO_SHEEP_BIN CLAUDE_REPOS_JSON HELM_SCREENDIR HELM_RC_HOSTS
 export PLANS_DIR="$T/plans" PLAN_PROJECTS_ROOT="$T/projects-root"
+fi   # the full narrative before send; send has its own origin, store and peers below
 
 echo "helm send (skipper-resilience S7): three ways in, the lay over ssh, the pickup, the listener, --line"
 # A stub ssh (HARNESS_SSH) records its argv and runs the command here as the yard — `yardhost`, none of
@@ -4073,11 +4076,12 @@ has "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1].splitlines()[-
 check "$(sf "$TP" fix-the-widget-s-frobnicator send)/$(sf "$TP" fix-the-widget-s-frobnicator sent_by)" "sent/mgr-1" "  the yard marked the task sent, by this session (helm send --mark over ssh)"
 has "$(calls)" "sh -s -- helm send --mark $TP --by mgr-1 --from testhost" "  the mark ran over the alias"
 has "$("$LX/helm" skipper --ships dock)" "sent, not picked up (fix-the-widget-s-frobnicator)" "  --ships: sent, not picked up"
-check "$(SK needs "$TP")" "(True, [])" "  a ship with a task sent and not picked up needs a skipper"
+check "$(env -u CLAUDE_CODE_SESSION_ID python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import skipperlib; print(skipperlib.needs(sys.argv[2]))' "$B" "$TP")" \
+  "(True, [])" "  a ship with a task sent and not picked up needs a skipper"
 
 echo "  a blueprint file: skipper rewritten, --no-merge through, the pickup"
 : > "$S7/ssh.calls"
-sleep 300 & SKP=$!; disown $SKP
+sleep 3600 & SKP=$!; disown $SKP
 regi sk-s7 $SKP busy
 "$LX/helm" send "$P1" --no-merge --listen > "$S7/send1.out" 2>&1 & SEND=$!
 for _ in $(seq 1 100); do grep -q "skipper --status" "$S7/ssh.calls" 2>/dev/null && break; sleep 0.1; done
@@ -4190,146 +4194,14 @@ print(sorted(k for k in ("sent_by", "sent_from", "picked_up_by") if k in t), t["
 PY
 )" "[] picked up True" "K6: the public copy drops the sender, its host and the lease holder; keeps send and its times"
 
-echo "  --handoff (typed-send): dispatch's typed road, a seed's branch with no blueprint of its own"
-( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-one --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
-TO="claude/testhost/$(date +%Y-%m-%d)-typed-one"; TOP="docs/blueprints/$(date +%Y-%m-%d)-typed-one.md"
-check "$(gt "$S7/origin.git" ls-tree -r --name-only "$TO" -- docs/blueprints | wc -l | tr -d ' ')" "0" "a seed with no blueprint of its own on origin"
+echo "  ships-default S5: --handoff is retired"
+before=$(gt "$SR" rev-parse HEAD)
 : > "$S7/wharf.calls"
-out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach --model opus --effort xhigh 2>&1); check "$?" "0" "helm send --handoff --detach: exit 0"
-has "$out" "LAID on yardhost" "  laid on the scope's yard"
-sent=$(gt "$S7/origin.git" show "$TO:$TOP")
-has "$sent" $'steps:\n  - id: "typed-one"\n' "  a one-step blueprint, its step the branch's topic (what the yard's start_sent finds it by)"
-hasnt "$sent" $'\nblocks:\n' "  written with main's steps key, never the legacy blocks"
-has "$sent" $'\nskipper: scope\n' "  sent: skipper: scope"
-has "$sent" $'    provider: claude-code\n    model: opus\n    effort: xhigh\n' "  the dispatch's --model and --effort on its block"
-has "$sent" "Task: a handoff" "  the brief is its section"
-has "$(gt "$S7/origin.git" log -1 --format=%B "$TO")" "A one-block blueprint made from the branch's brief" "  one Send: commit saying it was made"
-has "$out" "listen: run \`" "  the listener offered to the typed sender"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  one lay"
-check "$(python3 -c 'import json, sys; a = json.loads(open(sys.argv[1]).readline()); print(json.loads(a[a.index("--laid-by") + 1])["mode"])' "$S7/wharf.calls")" \
-  "unattended" "  laid_by unattended: a dispatch is no person's yes to merge (wharf's merge_value)"
-out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach 2>&1); check "$?" "6" "--handoff of a branch sent already: exit 6, never 2 (dispatch would run it beside the yard's)"
-has "$out" "$TO was sent already" "  saying so"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  no second lay"
-SM="$S7/meanwhile"; git init -q --bare "$SM/origin.git" && git clone -q "$SM/origin.git" "$SM/c" 2>/dev/null
-smb="claude/testhost/2026-11-25-mid"; git -C "$SM/c" checkout -q -b "$smb"
-git -C "$SM/c" commit -q --allow-empty -m "Seed: mid"; git -C "$SM/c" push -q origin "$smb"; smbase=$(git -C "$SM/c" rev-parse HEAD)
-git -C "$SM/c" commit -q --allow-empty -m "Checkpoint: a plain push" -m "Sent-By: in a body line is no trailer" -m "Co-Authored-By: a stand-in"
-git -C "$SM/c" push -q origin "$smb"
-meanwhile() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib._sent_meanwhile(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$B" "$SM/c" "$smb" "$1"; }
-check "$(meanwhile "$smbase")" "False" "  a refused push under --handoff: origin moved by a commit that is no send reads as not sent meanwhile"
-mkdir -p "$SM/c/docs/blueprints"; echo "sent_by: x" > "$SM/c/docs/blueprints/2026-11-26-mid.md"; git -C "$SM/c" add -A
-git -C "$SM/c" commit -q -m "Send: mid to skipper" -m $'Sent-By: 0123abcd on otherhost\nCo-Authored-By: a stand-in'
-git -C "$SM/c" push -q origin "$smb"; git -C "$SM/c" reset -q --hard "$smbase"
-check "$(meanwhile "$smbase")" "True" "  a Send commit since the push's base reads as sent (exit 6), its blueprint named by another host's date"
-check "$(meanwhile "")" "True" "  no base: no proof either way, read as sent"
-check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib._sent_meanwhile(sys.argv[2], "claude/testhost/2026-11-25-gone", sys.argv[3]))' "$B" "$SM/c" "$smbase")" "True" \
-  "  a branch origin lacks: the fetch breaks, read as sent"
-# a concurrent send that lands while destination()'s ssh probe runs: with the tracking ref moved here (a fetch), or
-# only on origin (the push is then refused); either way exit 6 and no lay (the fix round's review, 2026-11-25)
-cat > "$S7/race.sh" <<'SH'
-#!/bin/bash
-# a second sender's Send commit on origin's branch $2 (origin $4); $3 = fetch: this Mac's ($5) tracking ref follows
-set -e
-c="$1/race-$3"; rm -rf "$c"; git clone -q "$4" "$c"; git -C "$c" checkout -q "$2"
-git -C "$c" commit -q --allow-empty -m "Send: race to skipper" -m $'Sent-By: 0123abcd on otherhost\nCo-Authored-By: a stand-in'
-git -C "$c" push -q origin "$2"
-[ "$3" != fetch ] || git -C "$5" fetch -q origin "+refs/heads/$2:refs/remotes/origin/$2"
-SH
-cat > "$S7/race.py" <<'PY'
-import runpy, subprocess, sys
-sys.path.insert(0, sys.argv[1])
-import sendlib
-orig, race = sendlib.destination, ["bash"] + sys.argv[3:9]   # race.sh and its five arguments, before argv is helm's
-def racing(*a, **k):
-    out = orig(*a, **k)
-    subprocess.run(race, check=True)
-    return out
-sendlib.destination = racing
-sys.argv = [sys.argv[2], "send", sys.argv[5], "--repo", sys.argv[8], "--handoff", "--detach"]
-runpy.run_path(sys.argv[0], run_name="__main__")
-PY
-for how in fetch push; do
-  ( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed "race-$how" --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
-  RB="claude/testhost/$(date +%Y-%m-%d)-race-$how"; calls=$(wc -l < "$S7/wharf.calls" | tr -d ' ')
-  out=$(python3 "$S7/race.py" "$B" "$LX/helm" "$S7/race.sh" "$S7" "$RB" "$how" "$S7/origin.git" "$SR" 2>&1)
-  check "$?" "6" "--handoff, a concurrent send landing meanwhile ($how): exit 6, never 0 or 2 (dispatch would lay or run a second)"
-  check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "$calls" "  no lay"
-  check "$(gt "$S7/origin.git" log -1 --format=%s "$RB")" "Send: race to skipper" "  origin keeps the other send's commit alone"
-done
-BS="$S7/beside"; mkdir -p "$BS" && git -C "$BS" init -q -b main && echo a > "$BS/a" && git -C "$BS" add -A && git -C "$BS" commit -qm a
-git -C "$BS" update-ref refs/remotes/origin/main HEAD; git -C "$BS" checkout -q -b src; mkdir -p "$BS/src" "$BS/docs/handoff"
-echo x > "$BS/src/x.py"; git -C "$BS" add -A; git -C "$BS" commit -qm src; srcsha=$(git -C "$BS" rev-parse HEAD)
-git -C "$BS" checkout -q -b seedb; echo brief > "$BS/docs/handoff/2026-11-24-seedb.md"; git -C "$BS" add -A
-git -C "$BS" commit -qm "Seed: seedb" -m "Seeded-From: claude/x/2026-11-24-src $srcsha"
-check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib.seed_work(sys.argv[2], "seedb"))' "$B" "$BS")" "None" \
-  "  a seed made beside another branch (Seeded-From:) is still a seed: the source's commits are not its work, as wharf's past_seed reads it"
-# from_handoff on such a seed: the source branch's blueprint is not the seed's own (counted from the source's tip, as
-# seed_work counts), whether the seed has its own or none and the source's was sent (the fix round's review, 2026-11-25)
-bpm() { printf -- '---\nship: "%s"\nrepo: "x"\ncreated: 2026-11-24\n%bsteps:\n  - id: "%s"\n    depends_on: []\n    provider: claude-code\n---\n## %s\nTask: t\n' "$1" "$2" "$1" "$1"; }
-for v in own sent; do
-  BO="$S7/beside-$v"; git init -q -b main "$BO" && echo a > "$BO/a" && git -C "$BO" add -A && git -C "$BO" commit -qm a
-  git -C "$BO" checkout -q -b claude/x/2026-11-24-src; mkdir -p "$BO/src" "$BO/docs/blueprints" "$BO/docs/handoff"; echo x > "$BO/src/x.py"
-  if [ "$v" = sent ]; then bpm src 'sent_by: abcdef12\nskipper: scope\n'; else bpm src ''; fi > "$BO/docs/blueprints/2026-11-24-src.md"
-  git -C "$BO" add -A; git -C "$BO" commit -qm src; bsrc=$(git -C "$BO" rev-parse HEAD); git -C "$BO" checkout -q -b claude/x/2026-11-24-seedb
-  printf 'Task: t\nTier: worker\nWhy: w\nStart here: s\nDone means: d\nNot this: n\n' > "$BO/docs/handoff/2026-11-24-seedb.md"
-  [ "$v" = sent ] || bpm seedb '' > "$BO/docs/blueprints/2026-11-24-seedb.md"
-  git -C "$BO" add -A; git -C "$BO" commit -qm "Seed: seedb" -m "Seeded-From: claude/x/2026-11-24-src $bsrc"; git -C "$BO" checkout -q main
-  git clone -q "$BO" "$BO-c" 2>/dev/null
-  bexp="docs/blueprints/2026-11-24-seedb.md"; [ "$v" = sent ] && bexp="docs/blueprints/$(date +%Y-%m-%d)-seedb.md"   # made from its brief
-  check "$(python3 - "$B" "$B/../../wharf-runs/bin" "$BO-c" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
-import sendlib, blueprintlib
-try:
-    print(sendlib.from_handoff(blueprintlib, sys.argv[3], "claude/x/2026-11-24-seedb")[0])
-except sendlib.Refused as e:
-    print("refused %s: %s" % (e.code, e))
-PY
-)" "$bexp" "  --handoff of a seed beside a branch that adds a blueprint ($v): the seed's own, never the source's"
-done
-gt "$SR" worktree add -q "$S7/to" "$TO" 2>/dev/null; gt "$S7/to" pull -q --ff-only 2>/dev/null; echo built > "$S7/to/built.txt"
-gt "$S7/to" add -A; gt "$S7/to" commit -qm built; gt "$S7/to" push -q origin "$TO" 2>/dev/null
-out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "  …and once it holds work (a later step): exit 2, today's road, never stuck on 6 (review round 3)"
-has "$out" "holds work past its brief (built.txt)" "    saying why"
-( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-two --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
-T2="claude/testhost/$(date +%Y-%m-%d)-typed-two"
-gt "$SR" worktree add -q "$S7/t2" "$T2"; mkdir -p "$S7/t2/docs/blueprints"
-{ printf -- '---\nship: typed-two\nrepo: sendrepo\ncreated: 2026-11-02\nblocks:\n  - id: typed-two\n    depends_on: []\n    provider: claude-code\n  - id: after\n    depends_on: [typed-two]\n    provider: claude-code\n---\n'
-  brief7 typed-two; brief7 after; } > "$S7/t2/docs/blueprints/2026-11-02-typed-two.md"
-gt "$S7/t2" add -A; gt "$S7/t2" commit -qm two; gt "$S7/t2" push -q origin "$T2" 2>/dev/null
-out=$("$LX/helm" send "$T2" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a seed whose blueprint has two blocks: exit 2 (a dispatch starts one step)"
-has "$out" "has 2 blocks: a dispatch sends a one-block ship only" "  saying so"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  nothing laid"
-( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-work --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
-TW="claude/testhost/$(date +%Y-%m-%d)-typed-work"
-gt "$SR" worktree add -q "$S7/tw" "$TW"; echo work > "$S7/tw/built.txt"; gt "$S7/tw" add -A; gt "$S7/tw" commit -qm built; gt "$S7/tw" push -q origin "$TW" 2>/dev/null
-: > "$S7/wharf.calls"
-out=$("$LX/helm" send "$TW" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a branch holding work: refused, exit 2 (dispatch keeps its own road)"
-has "$out" "$TW holds work past its brief (built.txt): the yard starts a seed's branch only" "  naming the work"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" ls-tree -r --name-only "$TW" -- docs/blueprints | wc -l | tr -d ' ')" "0/0" "  nothing laid, nothing committed"
-NB="claude/testhost/$(date +%Y-%m-%d)-no-brief"; gt "$S7/tw" push -q origin "HEAD~1:refs/heads/$NB" 2>/dev/null
-out=$("$LX/helm" send "$NB" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a branch with no brief of its topic: exit 2"
-has "$out" "has no docs/handoff/<date>-no-brief.md" "  saying so"
-# a ship's step seed (wharf's `pickup seed <sid> --no-blueprint`, its brief headed `# <sid> — step of ship <name>`):
-# a typed dispatch of it lays no second ship of that branch (build review round 2, 2026-11-29)
-{ printf '# typed-step — step of ship bigship\n'; cat "$S7/hb.md"; } > "$S7/hstep.md"
-( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-step --file "$S7/hstep.md" --no-start --no-blueprint > /dev/null 2>&1 )
-TS="claude/testhost/$(date +%Y-%m-%d)-typed-step"
-: > "$S7/wharf.calls"
-out=$("$LX/helm" send "$TS" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a ship's step seed: exit 2 (today's road), never a second ship"
-has "$out" "$TS is a step of a ship" "  saying so"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" ls-tree -r --name-only "$TS" -- docs/blueprints | wc -l | tr -d ' ')" "0/0" "  nothing laid, nothing committed"
-# a blueprint of the made name already on main (a ship of that topic landed today): never overwritten (pickup's guard)
-( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-main --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
-TM="claude/testhost/$(date +%Y-%m-%d)-typed-main"; TMP_BP="docs/blueprints/$(date +%Y-%m-%d)-typed-main.md"
-git clone -q -b main "$S7/origin.git" "$S7/mainc" 2>/dev/null; mkdir -p "$S7/mainc/docs/blueprints"; echo "THE EARLIER SHIP" > "$S7/mainc/$TMP_BP"
-gt "$S7/mainc" add -A; gt "$S7/mainc" commit -qm "an earlier ship"; gt "$S7/mainc" push -q origin HEAD:main 2>/dev/null
-: > "$S7/wharf.calls"
-out=$("$LX/helm" send "$TM" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a seed whose made blueprint's name is on main: exit 2"
-has "$out" "$TMP_BP is already on main" "  saying so"
-check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" show "main:$TMP_BP")" "0/THE EARLIER SHIP" "  nothing laid, main's blueprint as it was"
-out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --plan p1 2>&1); check "$?" "2" "--handoff with --plan: refused, exit 2"
+out=$("$LX/helm" send "$P1" --handoff --detach 2>&1)
+check "$?" "2" "helm send --handoff: usage refused"
+has "$out" "unrecognized arguments: --handoff" "  the removed flag is not accepted"
+check "$(gt "$SR" rev-parse HEAD)" "$before" "  no commit"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "0" "  no lay"
 
 echo "  the line (helm skipper --line), the listener, --release"
 L=$("$LX/helm" skipper --line "$P1P" work)
@@ -4534,6 +4406,11 @@ kill $SKP $WK $LPAR $SLEEPS 2>/dev/null
 unset PLANS_DIR ASK_MANAGER_DIR CLAUDE_REPOS_JSON HARNESS_SSH HELM_SEND_DIR HELM_SEND_POLL HELM_SEND_WAIT \
       PICKUP_HOST GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 export PLANS_DIR="$T/plans"
+
+if [ "${HELM_TEST_SEND_ONLY:-0}" = 1 ]; then
+  [ "$fails" = 0 ] && echo "test_helm send ($HELM_NAMES names): all passed" || { printf '  failed: %s\n' "${failed_checks[@]}"; exit 1; }
+  exit 0
+fi
 
 echo "the stall road (skipper-resilience S8): the yard's tick, escalations.jsonl, the github-issue road"
 # A stub GitHub API (ASK_GH_API, called as \`gh api\` is) records each call and numbers the issues from

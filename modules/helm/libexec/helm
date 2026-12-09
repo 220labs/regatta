@@ -1776,8 +1776,7 @@ def charter_one(verb, pid, sid, host, road, why, given_host):
 # ---------------------------------------------------------------------------- helm send (skipper-resilience S7)
 # bin/sendlib.py holds the verb; here only the forms. Exit codes are its own: 0 picked up (or laid,
 # detached), 3 not picked up in the wait (sendlib.NOT_PICKED; --mark: nothing to mark), 2 refused, 4 a
-# lease's refusal, 5 not laid (sendlib.NOT_LAID), 6 --handoff only: stopped once its commit may be on origin, or the
-# branch sent already (sendlib.UNKNOWN); 1 only a crash.
+# lease's refusal, 5 not laid (sendlib.NOT_LAID); 1 only a crash.
 
 def cmd_send(a):
     import sendlib
@@ -1908,8 +1907,6 @@ def main(argv=None):
     g.add_argument("--release", action="store_true"); g.add_argument("--status", action="store_true")
     g.add_argument("--mark", metavar="PLAN", help="the yard's half, over ssh: each open step's task sent")
     s.add_argument("--no-merge", dest="no_merge", action="store_true"); s.add_argument("--every", type=float, default=5.0, help="minutes")
-    s.add_argument("--handoff", action="store_true", help="dispatch's typed road: a seed's claude/* branch, its one-block "
-                   "blueprint made from its brief when it adds none (refused, exit 2, past a seed)")
     s.add_argument("--json", action="store_true"); s.add_argument("--gen", type=int)
     s.add_argument("--lay-timeout", dest="lay_timeout", type=float, help="seconds the lay may take over ssh (HELM_SEND_LAY_TIMEOUT; 1200)")
     s.add_argument("--by"); s.add_argument("--from", dest="from_host")

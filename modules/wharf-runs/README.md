@@ -58,6 +58,11 @@ login flags. Exceptional `--model` or `--effort` pins need `--model-why TEXT`, a
 (a preference) or `--account-pin` (a bind) needs `--account-why TEXT`. Reasons travel with the entry and appear in the queue and board;
 `--why` remains the host pin's reason.
 
+Typed dispatches schedule directly or put their builds on the fleet queue without laying a ship first
+(ships-default S5). The put names the ship and scope the yard's net adopts; the scope's skipper hears
+its asks unless `--skipper` names the typing session. Explicit `helm send` of a blueprint remains available,
+and wharf's `start_sent` still starts the steps of ships already laid.
+
 A caller that needs cancellation completed sets `DISPATCH_CANCEL_CONFIRM=1` on `dispatch BRANCH --cancel`.
 It requires exit zero and the line `dispatch: cancellation confirmed`. The queue and each peer must
 confirm completion; an unread queue, pending outbox, live entry, remaining job or unconfirmed peer returns 4.

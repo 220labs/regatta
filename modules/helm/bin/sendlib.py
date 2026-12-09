@@ -6,11 +6,6 @@ of the charter; --detach: neither, nor the wait).
 
     helm send <blueprint.md> [--scope S] [--plan ID] [--listen | --detach] [--no-merge] [--every MIN] [--json]
     helm send <claude/branch> [--repo R] [--blueprint REL] [...]      a handoff branch: the blueprint it adds
-    helm send <claude/branch> --handoff --detach [--repo R] [--model M] [--effort E]
-                                                                      dispatch's typed road (typed-send): a seed's
-                                                                      branch, a one-block blueprint made from its
-                                                                      brief when it adds none; laid, then the
-                                                                      listener offered (from_handoff)
     helm send --text "<task>" --repo R [--topic T] [--tier T] [--model M] [--effort E] [...]
     helm send --listen PLAN [STEP] [--every MIN] [--scope S]         the listener: one pull, then exit
     helm send --release [PLAN [STEP]]                                this session's listener(s) killed
@@ -86,11 +81,6 @@ EVERY = 5.0          # the listener's minutes between pulls (the owner's five)
 LAY_TIMEOUT = 1200   # wharf's own ceiling for a lay over ssh (WHARF_YARD_TIMEOUT)
 NOT_PICKED = 3       # not picked up in the wait, the task safe on the yard: its own exit, never 1 (any crash or SystemExit)
 NOT_LAID = 5         # a lay that left nothing on the yard: its own exit, never 3 (not picked up) nor 4 (the lease)
-# --handoff only (dispatch's typed road): anything that stops the send once its commit may be on origin — a lay
-# NOT LAID by what the yard said (a refusal there, a timeout whose plan did not read back), a push that read back
-# otherwise, a branch sent already. dispatch reads 2 and 5 as "nothing laid" and runs it itself; this one stops it,
-# so a branch is never started both here and on the yard (typed-send review round 1)
-UNKNOWN = 6
 FORCED = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_UNATTENDED")
 BLUEPRINT_DIR = "docs/blueprints"
 ENDED_RE = re.compile(r"(^|: )ended: ")
@@ -516,34 +506,15 @@ def _toplevel(path):
     return Path(out.strip()) if rc == 0 and out.strip() else None
 
 
-def _sent_meanwhile(root, branch, base):
-    """True when origin's BRANCH, fetched again, gained a commit since BASE (the tip a refused push was built on)
-    carrying a `Sent-By:` trailer, or cannot be read: a refused push under --handoff that may have lost to another
-    send (send()'s caller reads that as UNKNOWN). The Send commit is what every send makes, whatever date its
-    blueprint's file is named by: a sender on another host's date lays another path (the landing's review,
-    2026-11-25, D1-A). No BASE is no proof either way."""
-    if not base:
-        return True
-    try:
-        fetch_branch(root, branch)
-        rc, out, _ = git(root, "log", "--format=%(trailers:key=Sent-By,valueonly)",
-                         "%s..refs/remotes/origin/%s" % (base, branch))
-    except Exception:   # noqa: BLE001  # cq: broad-except a fetch or read that breaks is no proof of nothing laid
-        return True
-    # none since BASE: no send laid it (this session's own checkpoint push may be what moved origin)
-    return rc != 0 or any(ln.strip() for ln in out.splitlines())
-
-
-def commit_on_branch(root, branch, rel, text, msg, mine=(), move_worktree=True, base=None):
+def commit_on_branch(root, branch, rel, text, msg, mine=(), move_worktree=True):
     """TEXT committed as REL on BRANCH by plumbing (pickup brief's way: a blob, a tree, commit-tree),
     on origin's tip, pushed, then this Mac's branch moved to it — its worktree by `merge --ff-only`
     when that worktree is the caller's own or holds the file it named (MINE; its files move with the
     ref), a line naming the pull when another holds it, else the ref. Refused, nothing changed, when this Mac's branch
     has commits origin lacks or has diverged, the worktree has REL uncommitted, or the push is refused.
     With move_worktree=False, leave any checked-out branch for its writer to fast-forward, even in the caller's
-    cwd (ask's owner intake before resume). BASE, the origin tip the caller judged (send()'s --handoff), is built on
-    in place of the tracking ref as it reads now, so a move of origin since refuses the push. The commit's sha."""
-    base = base or g(root, "rev-parse", "refs/remotes/origin/%s" % branch)
+    cwd (ask's owner intake before resume). The commit's sha."""
+    base = g(root, "rev-parse", "refs/remotes/origin/%s" % branch)
     rc, local, _ = git(root, "rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch)
     local = local.strip() if rc == 0 else ""
     if local and local != base:
@@ -574,17 +545,13 @@ def commit_on_branch(root, branch, rel, text, msg, mine=(), move_worktree=True, 
     # line, never a send undone (the commit is on origin already)
     rc, _, err = git(root, "push", "-q", "origin", "%s:refs/heads/%s" % (commit, branch), timeout=120)
     if rc is None:
-        # a push past its timeout may have landed on origin: never "nothing changed" (send()'s --handoff reads
-        # `timed_out` as UNKNOWN; ask's owner intake keeps the plain refusal)
+        # A push past its timeout may have landed on origin: never "nothing changed".
         e = Refused("the push of %s timed out: whether it reached origin cannot be told — read `git ls-remote origin "
                     "%s` before sending it again" % (branch, branch))
-        e.timed_out = True
         raise e
     if rc != 0:
         e = Refused("the push of %s was refused (%s): nothing changed — origin may have moved: send it again"
                       % (branch, (err or "").strip()[-160:] or "failed"))
-        e.push_refused = True
-        e.base = base   # what origin held when this send was made: a send since then is a concurrent one
         raise e
     note = None
     if wt and (not move_worktree or wt.resolve() not in own):
@@ -815,16 +782,12 @@ def default_base(root):
     return out.strip() if rc == 0 and out.strip() else None
 
 
-def from_branch(root, branch, blueprint=None, tip=None):
+def from_branch(root, branch, blueprint=None):
     """(rel) of the one blueprint BRANCH adds or changes under docs/blueprints/ against origin's main
     (a branch holds every blueprint main has: only its own count), or BLUEPRINT; Refused when there
-    is none or more than one. With TIP (from_handoff's), judged at that commit with no second fetch, so one tip
-    decides everything a send reads (a send landing between two fetches read as a 0-block blueprint, exit 2), and
-    counted from a beside seed's source tip as seed_work counts (its source's blueprint is not the seed's own;
-    the fix round's review, 2026-11-25)."""
+    is none or more than one."""
     claude_branch(branch)
-    beside = tip is not None
-    tip = tip or fetch_branch(root, branch)
+    tip = fetch_branch(root, branch)
     if blueprint:
         if show(root, tip, blueprint) is None:
             raise Refused("origin/%s has no %s" % (branch, blueprint))
@@ -834,8 +797,6 @@ def from_branch(root, branch, blueprint=None, tip=None):
     base = default_base(root)
     rc, mb, _ = git(root, "merge-base", base, tip) if base else (1, "", "")
     mb = mb.strip() if rc == 0 else None
-    if mb and beside:
-        mb = seeded_from(root, mb, tip) or mb
     if mb:
         out = g(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", mb, tip, "--", BLUEPRINT_DIR + "/")
     else:
@@ -845,135 +806,6 @@ def from_branch(root, branch, blueprint=None, tip=None):
         raise Refused("%s %s under %s/ — name the blueprint (--blueprint <path>)" % (
             branch, "adds no blueprint" if not found else "adds %d blueprints (%s)" % (len(found), ", ".join(found)), BLUEPRINT_DIR))
     return found[0]
-
-
-HANDOFF_RE = r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md"
-
-
-def topic_of_branch(branch):
-    """The topic a claude/* branch names (claude/<host>/<date>-<topic>): what dispatch reads the brief by."""
-    return re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
-
-
-def seeded_from(root, base, tip):
-    """The source tip a seed on TIP was made beside (`pickup seed`'s seed-plan-base road): the parent of the newest
-    first-parent commit since BASE that is a `Seed:` commit whose `Seeded-From:` trailer names that parent, or None.
-    wharf's Wharf.seeded_from, which past_seed applies on the yard, kept to the same rule: the source branch's own
-    commits are no work of the seed's (the landing's review, 2026-11-25: a beside-seed read as holding work)."""
-    log = g(root, "log", "--first-parent", "--format=%H%x1f%P%x1f%s%x1f%b%x1e", "%s..%s" % (base, tip)) or ""
-    for rec in log.split("\x1e"):
-        parts = rec.strip("\n").split("\x1f", 3)
-        if len(parts) != 4 or not parts[2].startswith("Seed: "):
-            continue
-        m = re.search(r"^Seeded-From: \S+ ([0-9a-f]{40})\s*$", parts[3], re.M)
-        if m and parts[1].split()[:1] == [m.group(1)]:
-            return m.group(1)
-    return None
-
-
-def seed_work(root, tip):
-    """The paths that make TIP more than a seed since its fork from origin's main, a few joined, or None:
-    wharf's past_seed rule, which the yard's start_sent applies to a sent branch (a branch holding work is
-    raised there, never started) — so a send the yard would never start is refused here, before anything is
-    laid. A path outside docs/handoff/ and docs/blueprints/ is work unless wharf's branches.seed_paths_ok
-    passes it (a Routed: line a seed writes into a doc). No main to fork from reads as a seed, as there; a
-    merge-base or a diff that fails is refused: whether it is a seed cannot be told."""
-    base = default_base(root)
-    if not base:
-        return None
-    rc, mb, _ = git(root, "merge-base", base, tip)
-    if rc != 0 or not mb.strip():
-        raise Refused("the fork of %s from %s did not read: whether it is still a seed cannot be told" % (tip[:7], base))
-    mb = seeded_from(root, mb.strip(), tip) or mb.strip()
-    paths = [p for p in g(root, "diff", "--name-only", "--no-renames", mb, tip).splitlines() if p]
-    other = [p for p in paths if not p.startswith(("docs/handoff/", BLUEPRINT_DIR + "/"))]
-    if not other:
-        return None
-    bp = helmlib.peer("branches.py")
-    if bp:
-        try:
-            bm = helmlib._common().load_source("branches_for_send", str(bp))
-            bodies = (g(root, "log", "--format=%B%x00", "%s..%s" % (mb, tip)) or "").split("\x00")
-            if bm.seed_paths_ok(Path(root), mb, tip, paths, bodies):
-                return None
-        except Exception:   # noqa: BLE001  # cq: broad-silent a reader that breaks: the plain rule, as wharf's past_seed
-            pass
-    return ", ".join(other[:3])
-
-
-def handoff_blueprint(bl, root, topic, brief):
-    """(rel, text) of a handoff brief as a one-block ship: pickup's handoff_blueprint shape (its block is the
-    topic, `provider: claude-code`, the brief as its section, a `## ` in it one level down), so the yard's
-    start_sent finds the branch by the block's id and dispatches it. Refused when it does not load."""
-    key = bl.repo_key(str(root)) or str(root)
-    body, fence = [], None
-    for line in brief.rstrip("\n").splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            mark = line.lstrip()[:3]
-            fence = None if fence == mark else (fence or mark)
-        body.append("#" + line if fence is None and line.startswith("## ") else line)
-    today = time.strftime("%Y-%m-%d")
-    text = ("---\nship: %s\nrepo: %s\ncreated: %s\nsteps:\n  - id: %s\n    depends_on: []\n    provider: claude-code\n---\n"
-            "## %s\n" % (json.dumps(topic), json.dumps(key), today, json.dumps(topic), topic)) + "\n".join(body) + "\n"
-    rel = "%s/%s-%s.md" % (BLUEPRINT_DIR, today, topic)
-    load(bl, rel, text)
-    return rel, text
-
-
-def from_handoff(bl, root, branch, blueprint=None):
-    """dispatch's typed road (typed-send; the owner, 2026-10-31: "Send, never skipper"): (rel, made, tip) of a
-    claude/* branch that holds its topic's brief and is still a seed — the blueprint it adds (from_branch),
-    or, when it adds none, a one-block one made from its newest brief (MADE, its text; committed with the
-    send's rewrite). Refused (exit 2, so dispatch keeps its own road and says so) when the branch has no
-    brief, holds work past it (seed_work), or adds more than one blueprint. TIP is the origin commit all this was
-    judged at: send() builds on it, never on the tracking ref as it reads later."""
-    claude_branch(branch)
-    tip = fetch_branch(root, branch)
-    topic = topic_of_branch(branch)
-    names = g(root, "ls-tree", "-r", "--name-only", tip, "--", "docs/handoff").splitlines()
-    briefs = sorted(n for n in names if re.fullmatch(HANDOFF_RE % re.escape(topic), n))
-    if not briefs:
-        raise Refused("origin/%s has no docs/handoff/<date>-%s.md, the brief the yard dispatches it from" % (branch, topic))
-    try:
-        rel, made = from_branch(root, branch, blueprint, tip=tip), None
-    except Refused as e:
-        if blueprint or "adds no blueprint" not in str(e):
-            raise
-        rel, made = None, show(root, tip, briefs[-1])
-    work = seed_work(root, tip)
-    if work:
-        raise Refused("%s holds work past its brief (%s): the yard starts a seed's branch only" % (branch, work))
-    if made is None:
-        text = show(root, tip, rel) or ""
-        try:
-            meta = bl.front_matter(text)[0]
-        except bl.BlueprintError:
-            meta = {}
-        if meta.get("sent_by"):
-            # sent before (its blueprint carries the send's rewrite): a second lay would be a second ship of the
-            # same branch on the yard, and a fallback here a run beside the first
-            # (after seed_work: a sent branch that holds work since is a later step, which today's road runs: 2)
-            raise Refused("%s was sent already (%s says sent_by: %s), and is still a seed: the yard's `helm board` "
-                          "says whether its ship is there; if it is not (a lay that never landed), `dispatch %s "
-                          "--skipper` runs it on today's road" % (branch, rel, str(meta["sent_by"])[:8], branch), UNKNOWN)
-        blocks = [b for b in (meta.get("steps", meta.get("blocks")) or []) if isinstance(b, dict)]
-        if len(blocks) != 1:
-            # a typed dispatch starts its branch's one step; a ship of several blocks is helm send's own, on purpose
-            raise Refused("%s has %d blocks: a dispatch sends a one-block ship only (helm send %s sends the ship)"
-                          % (rel, len(blocks), branch))
-    if made is not None:
-        if re.match(r"# \S+ — step of ship ", made):
-            # wharf's seed of a ship's step (`pickup seed <sid> --no-blueprint`, its brief headed so): the step is that
-            # ship's, so a ship made here would be a second one driving the same branch; today's road runs it (2)
-            raise Refused("%s is a step of a ship (its brief says %r): a dispatch never lays a second ship of it"
-                          % (branch, made.splitlines()[0][:80]))
-        rel, made = handoff_blueprint(bl, root, topic, made)
-        base = default_base(root)
-        if show(root, tip, rel) is not None or (base and show(root, base, rel) is not None):
-            # pickup's own guard (a ship's blueprint of the same name is on the base): never overwrite it
-            raise Refused("%s is already on main or this branch's base: a ship's blueprint of that name, which a "
-                          "made one would overwrite" % rel)
-    return rel, made, tip
 
 
 def from_text(a, root, scope_want=None):
@@ -1049,7 +881,7 @@ def from_text(a, root, scope_want=None):
 def send(a):
     """The verb, on the sender's Mac. Exit: 0 picked up (or laid, detached), 3 not picked up in the
     wait (the task safe on the yard), 2 refused before anything was laid, 4 a lease's refusal, 5 not
-    laid, 6 (--handoff only) stopped once its commit may be on origin or the branch sent already; 1 is only ever a crash (AGENTS.md: a probe's "refuse" exit must not be 1)."""
+    laid; 1 is only ever a crash (AGENTS.md: a probe's "refuse" exit must not be 1)."""
     js = a.json
     forced = forced_detach()
     detach = a.detach
@@ -1067,11 +899,7 @@ def send(a):
     bl = blueprintlib()
     require_step_peer(bl)
     sid = sender()
-    step_keys, seeded, made, seen = None, None, None, None
-    dest = None   # the handoff road's destination, read once; a blueprint file finds its own below
-    handoff = bool(getattr(a, "handoff", False))
-    if handoff and (a.text or a.plan):
-        raise Refused("--handoff sends one claude/* branch as a new ship: no --text or --plan")
+    step_keys, seeded = None, None
     if a.text:
         if a.what:
             raise Refused("--text takes no blueprint or branch")
@@ -1094,28 +922,9 @@ def send(a):
             root = resolve_repo(a.repo) if a.repo else main_checkout(Path.cwd())
             if not root:
                 raise Refused("%s: run it in the branch's repo, or name it with --repo" % name)
-            if handoff:
-                # the branch's own checks first (no ssh), then the scope and its yard, once: a send with nowhere to
-                # go writes nothing
-                branch, (rel, made, seen) = name, from_handoff(bl, root, name, a.blueprint)
-                dest = destination(bl, bl.repo_key(str(root)) or str(root), a.scope)
-                # a block's own model and effort, as --text writes them: the yard's start passes them to dispatch
-                step_keys = {k: getattr(a, k, None) for k in ("model", "effort") if getattr(a, k, None)} or None
-            else:
-                branch, rel = name, from_branch(root, name, a.blueprint)
+            branch, rel = name, from_branch(root, name, a.blueprint)
     tip = "refs/remotes/origin/%s" % branch
-    if seen:
-        # the tracking ref may have moved since from_handoff judged SEEN (destination's ssh probe runs between): a
-        # concurrent send of this seed fetched or pushed here meanwhile would be built on and its push never refused,
-        # two ships of one branch (the fix round's review, 2026-11-25). A send since SEEN is UNKNOWN (exit 6); a move
-        # by no send (a checkpoint push) is built on as it stands, as before
-        rc, now, _ = git(root, "rev-parse", tip)
-        if rc != 0 or now.strip() != seen:
-            if _sent_meanwhile(root, branch, seen):
-                raise Refused("origin/%s moved since its seed was read, by a send or past reading: dispatch must not "
-                              "run it beside the yard's run" % branch, UNKNOWN)
-            seen = None
-    text = made if made is not None else show(root, seen or tip, rel)
+    text = show(root, tip, rel)
     if text is None:
         raise Refused("origin/%s:%s does not read" % (branch, rel))
     try:
@@ -1124,69 +933,35 @@ def send(a):
         raise Refused("%s is not a blueprint: %s" % (rel, "; ".join(e.problems)))
     if not isinstance(meta.get("repo"), str):
         raise Refused("%s names no repo in its front matter" % rel)
-    key, scope, yard, alias = dest if handoff and dest and bl.repo_key(meta["repo"]) == dest[0] else destination(bl, meta["repo"], a.scope)
+    key, scope, yard, alias = destination(bl, meta["repo"], a.scope)
     load(bl, rel, text, key)   # as it stands: a broken blueprint is refused before any rewrite
-    if handoff:
-        # the yard starts a sent branch only as the block its topic names (wharf's sent_candidates): a blueprint
-        # with no such block would be seeded there afresh, which pickup refuses for the open topic
-        topic = topic_of_branch(branch)
-        ids = [b.get("id") for b in (meta.get("steps", meta.get("blocks")) or []) if isinstance(b, dict)]
-        if topic not in ids:
-            raise Refused("%s has no block %s, the branch's topic: the yard would not start it on %s" % (rel, topic, branch))
-        if step_keys and len(ids) != 1:
-            raise Refused("--model and --effort go on a one-step ship: %s has %d steps" % (rel, len(ids)))
     # An already-sent legacy blueprint may be pinned on the yard. A rejoin that needs no
     # metadata change must not migrate its key, push a new digest and then meet the re-pin refusal.
     sent, notes = rewrite(text, sid, meta, step_keys, bl=bl, preserve_legacy=bool(a.plan))
     if a.plan and sent != text:
         sent, notes = rewrite(text, sid, meta, step_keys, bl=bl)
-    committed = False
     for n in notes:
         say("helm send: %s" % n, js)
-    if made is not None or sent != text:
+    if sent != text:
         bp = load(bl, rel, sent, key)
         msg = ("Send: %s to skipper · %s (helm send)\n\nThe blueprint as sent: skipper: scope, so its questions go to the "
-               "scope's lease holder, and sent_by: %s.%s\n\nSent-By: %s on %s\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
-               % (bp["name"], scope, sid, "\n\nA one-block blueprint made from the branch's brief: a typed dispatch "
-                  "goes the send road (helm send --handoff)." if made is not None else "", sid[:8], machine()))
+               "scope's lease holder, and sent_by: %s.\n\nSent-By: %s on %s\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+               % (bp["name"], scope, sid, sid[:8], machine()))
         mine = [_toplevel(Path(a.what[0]).resolve().parent)] if a.what and Path(a.what[0]).is_file() else []
-        try:
-            commit, note = commit_on_branch(root, branch, rel, sent, msg, mine, base=seen)
-        except Refused as e:
-            # a timed-out push may be on origin: under --handoff that is UNKNOWN, never "nothing laid"
-            if handoff and getattr(e, "timed_out", False):
-                raise Refused(str(e), UNKNOWN)
-            # a push refused because origin moved may have lost to a concurrent send of this seed, which laid it on
-            # the yard: dispatch must not run it here beside that (the landing's review, 2026-11-25). A Send commit on
-            # origin since this one's base is that send; a history that will not read is no proof either way, so UNKNOWN too
-            if handoff and getattr(e, "push_refused", False) and _sent_meanwhile(root, branch, getattr(e, "base", None)):
-                raise Refused(str(e) + " — origin's copy reads as sent meanwhile, or could not be read", UNKNOWN)
-            raise Refused(str(e), e.code)
-        committed = True
+        commit, note = commit_on_branch(root, branch, rel, sent, msg, mine)
         say("helm send: %s %s committed as sent (%s) and pushed" % (branch, rel, commit[:7]), js)
         if note:
             say("helm send: warning — %s" % note, js)
-        try:
-            fetch_branch(root, branch)
-            text = show(root, tip, rel)
-            if text != sent:
-                raise Refused("origin/%s:%s reads otherwise than the send pushed: someone pushed meanwhile — send it again" % (branch, rel))
-        except Refused as e:
-            # the send's commit is on origin: under --handoff, never "nothing laid" (dispatch would run it itself)
-            raise Refused(str(e), UNKNOWN if handoff else e.code)
-    try:
-        bp = load(bl, rel, text, key)
-    except Refused as e:
-        raise Refused(str(e), UNKNOWN if handoff and committed else e.code)
+        fetch_branch(root, branch)
+        text = show(root, tip, rel)
+        if text != sent:
+            raise Refused("origin/%s:%s reads otherwise than the send pushed: someone pushed meanwhile — send it again" % (branch, rel))
+    bp = load(bl, rel, text, key)
     steps = [s["id"] for s in bp["steps"] if s.get("kind") != "decision"] or [s["id"] for s in bp["steps"]]
     pin = {"repo": key, "branch": branch, "rel": rel, "digest": bl.digest(bp)}
     pid = a.plan or str(uuid.uuid4())
     helmlib.plan_dir(pid)
     laid = laid_by()
-    if handoff:
-        # a dispatch never carried a person's yes to merge (wharf's merge_value reads `attended` as one): the run
-        # lands by its mode and autofinish's rules, as before the send road (typed-send review round 1)
-        laid["mode"] = "unattended"
     gen = a.gen if a.gen is not None else ((os.environ.get("SKIPPER_GEN") or "").strip() or None)
     flags = (["apply", "--yard", "--pinned", json.dumps(pin, sort_keys=True), "--laid-by", json.dumps(laid, sort_keys=True),
               "--plan", pid] + (["--no-merge"] if a.no_merge else []) + (["--gen", str(gen)] if gen is not None else []))
@@ -1213,7 +988,7 @@ def send(a):
                 yard, "none" if rc is None else rc,
                 "ssh did not reach the yard, or lost it" if rc in (None, 255) else "the lay's own lines above say why",
                 pid), js)
-            return UNKNOWN if handoff else NOT_LAID
+            return NOT_LAID
         lay_note = "its first apply exited %s" % ("none (no answer in time)" if rc is None else rc)
         say("helm send: plan %s is on %s although the lay's %s" % (pid, yard, lay_note), js)
     rec = {"plan": pid, "ship": bp["name"], "steps": steps, "scope": scope, "yard": yard, "alias": alias, "session": sid,
@@ -1235,9 +1010,6 @@ def send(a):
     where = "plan %s, %s" % (pid, "step %s" % steps[0] if len(steps) == 1 else "steps %s" % ", ".join(steps))
     if detach:
         code = close(js, rec, "laid", "LAID on %s, %s — pickup by the tick%s" % (yard, where, " (%s)" % lay_note if lay_note else ""), 0, charter=None)
-        if handoff and not forced:
-            # a typed dispatch's sender listens and answers nothing (typed-send Do 1): send's own listener, offered
-            say(listen_hint(pid, steps, a.every), js)
         return code
     charter = None
     if not a.listen:   # the default since the charterer design's S5: the yard hails the sender; --listen keeps the pull

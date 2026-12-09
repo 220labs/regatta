@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Typed dispatches schedule directly or enqueue without `helm send` or a sender-side lay (ships-default S5).
+  Their puts name their ships and scopes for yard adoption; `--skipper`, worktree lock handover and wharf's
+  `start_sent` for ships already laid remain supported.
+
 - `dispatch-queue redraw QID ARM --why TEXT [--dry-run]`: the owner moves a queued build's drawn builder arm in place
   (rank, --after holds, skipper and history kept), the word marked forced so trim never counts it as a draw. Every
   vendor feature need (agy, codex) is swapped for the new arm's, typed ones included. Refused to an unattended caller,

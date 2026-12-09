@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint
+  files, branches that add blueprints, `--text`, pickup, listeners and existing laid ships keep their roads.
+
 - The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
   queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
   no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.

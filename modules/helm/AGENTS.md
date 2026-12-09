@@ -91,6 +91,9 @@ Read `README.md` first. For an agent:
   through that ssh. A `sent` lives in the task's `send` field, never in `status`, which wharf drives; a
   listener's tests set `HELM_LISTEN_PARENT`, as the sidecar's set `HELM_HOLD_PARENT` and `ask listen`'s
   `ASK_LISTEN_PARENT` (test_ask.sh pins it to the suite's own pid).
+  Since ships-default S5, dispatch never calls send; `--handoff` and its blueprint maker are retired.
+  Pickup's blueprint maker still serves seeds and `--text`. Keep sendlib's `commit_on_branch`:
+  `ask apply --branch` also uses it for the owner's intake. prose: the shared writer has callers outside send.
 - The stall road (`stalls_tick.escalate`, skipper-resilience S8) acts on a yard for its leased ships and
   stalls, and on the laptop or a worker for its unleased standing records (overhead S2: their questions and
   blocks only, after the `RELAY_UNANSWERED` hold), and opens real GitHub issues there: its cases stub the API with `ASK_GH_API` (a program called as `gh api` is) and

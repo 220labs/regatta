@@ -19,7 +19,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/backlog.py`, `backlog_sources.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
-| `bin/sendlib.py` | `regatta helm send`: a blueprint, a handoff branch or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session, `--detach` returns once laid |
+| `bin/sendlib.py` | `regatta helm send`: a blueprint file, a branch that adds a blueprint or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session, `--detach` returns once laid |
 | `bin/dayview.py` | the Reports view's Day report: reads plumb's `day-report` folder on this Mac (usage-report's rendering Mac writes it), shows a day only while day-report's page still lists it and the fence and guarded list read as when it was written, and says why a day is unread |
 | `bin/charterlib.py` | the charter pass and rung: every tick on a yard, one `hail --kind report --when idle` summary per session chartering an open unguarded ship whose report changed since the last one sent (`report_pass`), leaves when a ship ends or hail logs a mailbox charterer ended or lapsed; the charterer's host poll renews non-mailbox charters while its local harness sees the session live, without waking it; expired queued reports retry without lapse evidence; the `charterer` rung of `notify.question` (`ask_hail`, `settled_hail`) |
 | `bin/digestlib.py` | the run-end digest (framework overhead S3): each tick writes one digest per skippered run that ended — outcome, the PR and its state, the check, the review loop's rounds, what is owed and by whom — into its ship (a task event the board's card shows) and `digests.jsonl`, and hails the skipper (`hail --kind report --when idle`) only where a decision is owed that no relay carried |
@@ -111,6 +111,10 @@ its scope (`DISPATCH_SCOPE`), and that scope's skipper on the yard hears it. An 
 is taken by the tick at once: relayed to the scope's skipper live on the run's host, or noted in the yard's moved store,
 which starts the skipper there and relays once it is live. One no skipper took within 30 minutes of that note is
 raised to the owner; an ask in mode `ask` stays the owner's card.
+
+Typed dispatches use the fleet queue, or direct scheduling where no queue home is configured. The yard's
+net adopts their ships after the put. `helm send --handoff` is retired; explicit blueprint sends and
+`--text` still lay ships, and wharf keeps starting the steps of ships already laid.
 
 Which channel pings when is the owner's, in `surfaces.json`'s `notify` seam: a ladder per kind of message
 (`update`, `question`, `stall`), each rung a channel with `after` (from the message's first moment) and an
@@ -384,6 +388,9 @@ trace (`tests/peers.sh` runs helm with none):
 
 `bash modules/helm/tests/check.sh`: `peers.sh` (no peer, the schema, `install.sh` against a stub
 launchctl), `hooks.sh` (both hooks fed their events), then `test_ask.sh` and `test_helm.sh`, each under rename S5's old and new names.
+
+`HELM_TEST_SEND_ONLY=1 bash modules/helm/tests/test_helm.sh` runs send's scratch origin and yard
+under both names, including explicit blueprint and text sends and rejection of the retired `--handoff` flag.
 
 ## Without GitHub
 

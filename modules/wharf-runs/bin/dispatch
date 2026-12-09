@@ -239,14 +239,8 @@
 #               `chrome` also starts the run's claude with --chrome (Claude in Chrome, the extension), allows its
 #               tools and puts the extension's check first in its prompt (needs-chrome); a render that needs only
 #               a Chrome binary names another feature.
-#   --skipper   a typed session keeps today's road and becomes the run's skipper (typed-send; the owner, 2026-10-31:
-#               "Send, never skipper"). Without it, a typed session's run now goes helm send's road: `helm send <branch>
-#               --handoff --detach` lays it on its scope's yard, whose skipper holds the lease and is the run's skipper
-#               there, and this session only listens (typed_road). Where that road is not taken — a later --at,
-#               a typed --on or --pin, a flag no sent block carries, no scope or no yard, a run of the topic live or
-#               pending here or in the queue, this host the yard, a branch that is no seed, a yard that does not
-#               answer — one stderr line says why (--skipper says none: it asked), and the run goes on dispatch's own
-#               road with no skipper (ships-default S3, the owner's D2 A, 2026-12-06): every run with no skipper names its
+#   --skipper   a typed session becomes the run's skipper. Without it, dispatch schedules the build directly or puts
+#               it on the fleet queue, with no sender-side lay (ships-default S5). Every run with no skipper names its
 #               ship (DISPATCH_SHIP, wharf-runs' shipid.py rule, the id helm's net adopts it under) and its scope
 #               (DISPATCH_SCOPE), whose skipper on the yard hears its asks — helm's tick takes each there at once and
 #               raises one no skipper took in 30 min to the owner (stalls.typed_deaf's scoped road; ship_name). A repo in
@@ -939,7 +933,6 @@ start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allo
 whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
 life=""   # --life finish: a landing's lifetime cap (Limits, the header)
 prio=normal; prio_given=0; fromq=""; qdone=0; qsig=""; qkid=""; qnoclaim=""; qback=""; sweep=0; qverb=""; evat=""; waitwhy=""; replace=0; person=0; needs=""; harness=""; harness_seen=0
-on_named=0   # typed-send: a typed --on HOST|here or --pin (never --on auto, which only places it, and the queue block resets on_auto)
 be_skipper=0   # typed-send: --skipper, a typed session that keeps today's road and becomes the run's skipper
 origin_typed=0   # typed-send: an --origin typed (spawn_judge fills $origin from a review marker too, which a send carries)
 kfull=""; kfrom=""; kstream=0; kick=""   # S8: the receiver's payload, the sheep button's, and --kick QID
@@ -1030,7 +1023,7 @@ while [ $# -gt 0 ]; do
     --login-prefer) account_hard=0; shift;;   # queue compatibility: older claim readers reject preferences
     --force) force=1; shift;;
     --dry-run) dry=1; shift;;
-    --on) on="${2:-}"; on_seen=1; [ "$(lc "$on")" = auto ] || on_named=1; [ "$(lc "$on")" = here ] && { on=""; on_here=1; on_typed=1; }; [ "$(lc "$on")" = auto ] && { on=""; on_auto=1; }; shift 2;;
+    --on) on="${2:-}"; on_seen=1; [ "$(lc "$on")" = here ] && { on=""; on_here=1; on_typed=1; }; [ "$(lc "$on")" = auto ] && { on=""; on_auto=1; }; shift 2;;
     # S12: --on names a preference, --pin the one host that may run it (header, --pin)
     --pin) [ "$hardpin" = 0 ] || { echo "dispatch: --pin given twice" >&2; exit 2; }; on="${2:-}"; hardpin=1
            case "$(lc "$on")" in ''|auto) echo "dispatch: --pin takes a host or here" >&2; exit 2;; here) on=""; on_here=1; on_typed=1;; esac; shift 2;;
@@ -2801,153 +2794,7 @@ skipper_page() {
   fi
   return 0
 }
-skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyped=0; sktyp=""; skscope=""; rscope=""; typed_said=0; ship_said=0
-# typed-send (docs/typed-send-brief-2026-10-31.md; the owner, 2026-10-31: "Send, never skipper"): a typed session's
-# dispatch hands its ship to the scope's skipper by helm send's road — `helm send <branch> --handoff --detach`
-# lays the branch on the scope's yard, whose skipper holds the lease, and the yard's own dispatch of the block
-# (wharf's start_sent, run by that skipper or the tick) names the scope's skipper the run's — while this session
-# only listens (send's listener, offered). Before it, skipper_env made any typed caller the run's skipper, and a
-# typed session left idle held its run's asks for ever (the evolve chain, 2026-10-31; helm's lapse and deaf rule
-# see leased ships only). Kept on today's road: --skipper (the opt-in, silent, this session the run's skipper), and
-# with one stderr line (typed_kept; since ships-default S3 the run has no skipper and ship_name names its ship and its
-# scope, whose skipper on the yard hears it) a run the send road cannot carry (a later --at, a typed --on or --pin, a flag no sent block
-# carries), no helm here, a repo in no scope, in two (read once: the fence trap) or with no yard, a run of the topic
-# unfinished or pending here or one the queue may hold (today's road judges a second run), this host the yard, and whatever `helm send --handoff` refuses
-# before it lays anything (exit 2: a branch that is no seed, which the yard would never start; a yard with no
-# alias here; this host the yard) or cannot lay (exit 5: the yard does not answer). Its exit 6
-# (stopped once its commit may be on origin, or the branch sent already) stops this dispatch. Called
-# where skipper_env would first make the caller the skipper, after the early refusals; a send's exit 0 is this
-# dispatch's success (mark_dispatched, the lock), 4 (laid, its mark refused) too, any other exit a stop:
-# whether the ship was laid cannot be told, so nothing is scheduled beside it.
-typed_road() {
-  [ "$probe$cancel$start" = 000 ] && [ -z "$fromq" ] && [ -z "${DISPATCH_LABEL:-}" ] && [ "${spawn_inside:-0}" != 1 ] || return 0
-  [ -z "${DISPATCH_SKIPPER:-${DISPATCH_MANAGER:-}}" ] && [ -z "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] \
-    && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "$be_skipper" = 0 ] || return 0
-  # a ship's own start (wharf's seed or sent road, DISPATCH_SHIP) is that ship's block already: sent again, it
-  # would be a second ship on the yard whose run the local one never hears from (review round 1)
-  [ -z "${DISPATCH_SHIP:-${DISPATCH_PLAN:-}}" ] || return 0
-  local why="" f=() where scope yard out rc b nm ta=0
-  if [ -n "$at" ] && [ "$direct" != 1 ] && [ "$at_default" != 1 ] && [ "$next" != 1 ]; then
-    why="a run --at a later time (the yard starts a sent ship at once)"
-  elif [ "$hardpin" = 1 ] || [ "$on_named" = 1 ]; then
-    why="a typed --on or --pin (the yard's dispatch sends it to the fleet)"
-  else
-    [ -n "$note" ] && f+=(--note); [ "$yolo" = 1 ] && f+=(--yolo); [ "$mode_given" = 1 ] && f+=(--mode)
-    [ "$headless" = 1 ] && f+=(--headless); [ -n "$bg" ] && f+=(--background); [ "$ifroom" = 1 ] && f+=(--if-room)
-    # a brief's own After: names are no typed flag: the yard's dispatch reads them from the same brief
-    # (a read of the list, never a road that carries it: test_after counts those by the `for b in` form)
-    for nm in ${afters[@]+"${afters[@]}"}; do case " ${brief_named[*]-} " in *" $nm "*) ;; *) ta=1;; esac; done
-    [ "$ta" = 1 ] && f+=(--after); [ -n "$waitwhy" ] && f+=(--wait); [ "$replace" = 1 ] && f+=(--replace)
-    [ "$person" = 1 ] && f+=(--person)   # a person's word on a parked job is this session's own: the yard's run is unattended
-    # the harness's own need (codex/agy, added above with a queue home) is no typed --needs: the yard derives it
-    local tneeds="$needs"
-    [ -n "$harness_need" ] && tneeds=$(printf '%s\n' ${needs//,/ } | grep -vxF -e "$harness_need" | paste -sd , -)
-    for nm in ${brief_needs//,/ }; do tneeds=$(printf '%s\n' ${tneeds//,/ } | grep -vxF -e "$nm" | paste -sd , -); done
-    [ "$origin_typed" = 1 ] && f+=(--origin); [ -n "$tneeds" ] && f+=(--needs); { [ "$prio_given" = 0 ] || [ "$prio" = normal ]; } || f+=(--priority)
-    [ "$account_typed" = 1 ] && [ "$account" != auto ] && f+=(--account); [ "$force" = 1 ] && f+=(--force)
-    [ -n "$model_why" ] && f+=(--model-why)   # a typed model's reason: no sent block carries it, today's road does (model-pin-why)
-    [ "$harness_seen" = 1 ] && [ -n "$harness" ] && f+=(--harness)   # typed only, and never claude, the default: a --model gpt-*/gemini-* goes with the send, the yard derives it
-    [ ${#f[@]} = 0 ] || why="${f[*]}: no sent block carries it"
-  fi
-  [ -n "$why" ] || [ -x "$p_helm" ] || why="no helm here"
-  if [ -z "$why" ]; then
-    # the registry's word, read here with no ssh: a repo in no scope, or a scope with no yard, sends nowhere
-    where=$(python3 - "$core" "$here/bin" "$repo" "$self_host" <<'PY' 2>/dev/null
-import sys
-sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])  # cq: path-load the core's hooks and this module's bin
-import common, blueprintlib
-# one read judges the tear, the scopes and the yard (AGENTS.md: a fence reads the registry once)
-reg, torn = common.read_registry()
-# a missing key reads as empty, as the core's read_registry and the deaf rule's typed_scope read it
-repos = ((reg or {}).get("repos") or {}) if isinstance(reg, dict) else None
-scopes = ((reg or {}).get("scopes") or {}) if isinstance(reg, dict) else None
-repos, scopes = (repos, scopes) if isinstance(repos, dict) and isinstance(scopes, dict) else ({}, {})
-key = common.repo_key(sys.argv[3])   # a worktree path reads as its repo, as helm send and the deaf rule read it
-# the core rule, one scope at a time (an absolute entry, a glob over an unlisted key); a scope it cannot
-# judge raises (TypeError), which reads as a registry that does not read: the road of today
-hits = [n for n, s in scopes.items() if key and common.scope_of_repo(key, reg={"scopes": {n: s}})[0]]
-yard = (scopes.get(hits[0]) or {}).get("yard") if len(hits) == 1 and isinstance(scopes.get(hits[0]), dict) else None
-if torn:
-    print("no the registry does not read")
-elif len(hits) > 1:
-    # the first of two answers no fence (AGENTS.md: an umbrella before a confidential scope): the road of today
-    print("no scopes %s all list %s, so whose yard takes it cannot be told" % (", ".join(sorted(hits)), key))
-elif not hits:
-    print("no %s is in no scope" % (key or sys.argv[3]))
-elif not (isinstance(yard, str) and yard):
-    print("no scope %s has no yard" % hits[0])
-else:
-    print("ok %s %s" % (hits[0], yard))
-PY
-) || where=""
-    case "$where" in
-      ok\ *) read -r _ scope yard <<<"$where";;
-      no\ *) why="${where#no }";;
-      *) why="the registry's scope of the repo could not be read";;
-    esac
-  fi
-  # a run of the branch already under way here, pending here, or waiting in the fleet queue: today's road judges a
-  # second one (its live-run wait, a pending one-shot replaced, the queue's "holds it already"), which the send road
-  # never reads — helm send guards only a ship it sent before, exit 6 (round 1's review: two runs of one branch on
-  # two hosts). The topic's own runs are dispatch-rc's `unfinished` (never `live`, the run cap's count, which leaves
-  # the topic out: round 2's review). The queue is read where it has a home, by its shared reader (queue_holds.Holds:
-  # a queue that does not read holds the branch, and a repo is matched by its queue word)
-  if [ -z "$why" ]; then
-    local n qh=""
-    # --no-reap: this read runs before the dry run's exit, and a dry run ends no orphan (round 3's review)
-    n=$(python3 "$here/bin/dispatch-rc" unfinished --no-reap "$repo" "$topic" 2>/dev/null) || n=""
-    if queue_on; then
-      # python3 -c, never a heredoc inside $(…): bash 3.2 misparses one there (AGENTS.md)
-      qh=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import queue_holds; print(queue_holds.Holds(sys.argv[2]).why(sys.argv[3], sys.argv[4], put_holds=True) or "")  # cq: path-load the bin folder of this module, for queue_holds' \
-             "$here/bin" "$Q" "$repo" "$branch" 2>/dev/null) || qh="its reader failed, so a queued step counts as there"
-    fi
-    if ! [[ "$n" =~ ^[0-9]+$ ]]; then
-      why="the runs of $topic here could not be read"   # fail closed, as the queue's read beside it
-    elif [ "$n" != 0 ]; then
-      why="a run of $topic is live here"
-    elif [ -n "$(jobs)" ]; then
-      why="a one-shot of $branch is pending here"
-    elif [ -n "$qh" ]; then
-      why="the queue may hold $branch already ($qh)"
-    elif [ "$(lc "$yard")" = "$(lc "$self_host")" ]; then
-      why="this host is scope $scope's yard (a send goes from another Mac)"   # helm send's own refusal, read here so a dry run says it
-    fi
-  fi
-  if [ -n "$why" ]; then
-    typed_kept "$why" "${yard:+$scope}"; return 0
-  fi
-  if [ "$dry" = 1 ]; then
-    echo "dispatch: dry run — a typed dispatch tries the send road: helm send $branch --handoff would lay it on scope $scope's yard $yard, whose skipper is the run's, not this session; what helm send refuses (a branch that is no seed, a yard that does not answer) takes today's road with one stderr line (typed-send)"
-    exit 0
-  fi
-  physical_ok >&2 || exit 2   # the yard's dispatch would refuse it there, after the lay
-  out=$(mktemp)
-  # --lay-timeout 180: the lay, the longest call, inside a typed caller's own timeout (pickup's 330 s on dispatch --next)
-  # as far as it can be (send's fetches, pushes and ssh reads keep their own). A caller that gives up first leaves a
-  # send that finishes or reads back "cannot be told"; a retry then meets "sent already" (exit 6), never a second ship
-  local mf=()   # only an exempt caller's pair reaches here (a reasoned one took today's road above); the yard gives it a machine reason
-  [ "$model_given" = 1 ] && mf+=(--model "$model"); [ "$effort_given" = 1 ] && mf+=(--effort "$effort")
-  "$p_helm" send "$branch" --repo "$repo" --handoff --detach --lay-timeout 180 ${mf[@]+"${mf[@]}"} > "$out" 2>&1; rc=$?
-  case "$rc" in
-    0|4)
-      cat "$out"; rm -f "$out"
-      mark_dispatched "$yard"
-      echo "sent $branch to skipper · $scope on $yard: its run's skipper is that skipper, not this session — listen if you like (the line above), nothing is yours to answer (typed-send)"
-      exit 0;;
-    2|5)
-      # characters, not bytes (AGENTS.md: cut -c may count bytes on Linux, and send's lines hold dashes)
-      why="helm send: $(grep -v '^[[:space:]]*$' "$out" | tail -n 1 | python3 -c 'import sys; print(sys.stdin.read().strip()[:240])')"; rm -f "$out"
-      typed_kept "$why" "$scope"; return 0;;
-    *)
-      cat "$out" >&2; rm -f "$out"
-      echo "dispatch: helm send exited $rc — whether $branch was laid on $yard cannot be told, so nothing is scheduled here (helm send --status says; dispatch $branch --skipper keeps it here)" >&2
-      exit 1;;
-  esac
-}
-typed_kept() {   # WHY: the send road not taken, said once; who hears the run is ship_name's line (ships-default S3)
-  typed_said=1
-  echo "dispatch: the send road was not taken — $1 (typed-send: the run goes on dispatch's own road)" >&2
-}
+skipper=""; skacct=""; skplan=""; skspace=""; skhost=""; sktyped=0; sktyp=""; skscope=""; rscope=""; ship_said=0
 # typed-send Do 4: a typed dispatch from inside the branch's worktree left the run write-locked out — checkpoint's lock
 # (.git/claude/owner.json) names this session for 2 h after its last write, and the run's first write there was denied
 # (evolve-meta-cadence parked on it, 2026-10-31). The fix picked: the lock is handed over, as pickup next hands a
@@ -4514,9 +4361,6 @@ queue_claim() {   # [exit EPOCH] — exit: cleanup's, once the `failed` word fre
   if [ -n "${1:-}" ]; then python3 "$Q" claim --exit-claim ${2:+--event-at "$2"} "${qctx[@]}"
   else python3 "$Q" claim "${qctx[@]}"; fi
 }
-# typed-send: a typed session's run goes helm send's road here, or says why it does not (typed_road)
-typed_road
-# said after the send road (round 2's review): a typed dispatch that sent its ship schedules nothing here
 [ "$direct" = 1 ] && { [ "$probe" = 0 ] && queue_on || echo "dispatch: through launchd, in about $(( ${DISPATCH_NEXT_DELAY:-90} / 60 + 1 )) min — run here, it would die with this shell" >&2; }
 # The builder rotation (the header; buildercoin.py's): a specced or plain-Opus brief's run with no --model or --effort given
 # draws its builder once, here, where it is enqueued or scheduled, and every road below carries the word —
