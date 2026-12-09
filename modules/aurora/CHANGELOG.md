@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Scope dreams leave every P- and Q-item's `➤ Answer:` empty for the owner, with the pick on a separate
+  `➤ Recommended:` line. Both the reference template and active evolve instructions state the shape,
+  guarded by the evolve-pass suite; the branches pass keeps its deliberate pre-filled verdict.
+
 - `week-digest` reports the transcript mirror on every non-confidential read instead of silently reading this host
   alone: when `wharf/transcript-mirror` names peer hosts (read by `tend`'s rule, including one-word-per-line overlay
   notes), each configured host's session count and pull age are printed alongside any `MIRROR_DIR` host (`mirror` in

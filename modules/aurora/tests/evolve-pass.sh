@@ -111,6 +111,24 @@ lines=$(wc -l < "$D/skills/aurora/sections/evolve-scope.md" | tr -d ' ')
 check "$([ "$lines" -le 180 ] && echo ok || echo "over:$lines")" "ok" "evolve-scope.md is <= 180 lines ($lines)"
 check "$(grep -c 'evolve-scope.md' "$D/skills/aurora/SKILL.md") $(grep -c 'evolve-scope.md' "$D/skills/aurora/sections/dream-scope.md") $(grep -c 'evolve-scope.md' "$D/skills/aurora/sections/dream.md")" \
   "2 3 1" "SKILL.md, dream-scope.md and dream.md alias dream --scope to evolve-scope.md"
+# Scope dream answers belong to the owner; branches.md deliberately pre-fills its verdict instead.
+python3 - "$D/skills/aurora/sections" <<'PY'
+import re, sys
+from pathlib import Path
+
+sections = Path(sys.argv[1])
+for name in ("dream-scope.md", "evolve-scope.md"):
+    text = (sections / name).read_text(encoding="utf-8")
+    assert "`➤ Recommended: <pick>`" in text and "empty `➤ Answer:`" in text, name
+    assert "only the owner fills" in text, name
+    answers = re.findall(r"^[ \t]*➤ Answer:([^\n]*)$", text, re.M)
+    assert all(not answer.strip() for answer in answers), name + ": pre-filled answer"
+dream = (sections / "dream-scope.md").read_text(encoding="utf-8")
+for kind in ("P", "Q"):
+    item = dream.split("\n" + kind + "1.", 1)[1].split("\n## ", 1)[0]
+    assert re.search(r"\n    ➤ Recommended: [^\n]+\n    ➤ Answer:\n", item), kind
+PY
+check "$?" 0 "scope dream P/Q templates separate recommendations from empty owner answers"
 cov=$("$E" coverage --scope regatta --json --no-record)
 check "$(echo "$cov" | j '[c["source"] for c in d["scopes"][0]["cells"] if c["reader"] == "pass" and c["state"] == "unread"]')" "[]" \
   "every reader=pass source in lenses.json is read by the real evolve-scope.md"
