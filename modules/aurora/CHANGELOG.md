@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `week-digest` reports the transcript mirror on every non-confidential read instead of silently reading this host
+  alone: when `wharf/transcript-mirror` names peer hosts (read by `tend`'s rule, including one-word-per-line overlay
+  notes), each configured host's session count and pull age are printed alongside any `MIRROR_DIR` host (`mirror` in
+  `--json`), and when no peer host is configured or read it prints `mirror: not configured` (or the key's read/parse
+  problem) (mirror-on). The `--json` object's `state` names which of those it is (`hosts`, `not-configured`,
+  `unreadable`, `not-opened` on a torn registry, `scoped` under a confidential `--scope`, `unsupported` on an old core), and a
+  torn registry's line says nothing was opened.
+
 - The `/embark` skill routes leftover mechanisms and answered sextant FAILED items through `todo-md route`, filing confirmed
   defects with `todo-md file` (an `issue [<key>]` or outbox receipt counting as recorded) where filing is on and keeping
   `TODO.md` otherwise (the issue loop's S4).

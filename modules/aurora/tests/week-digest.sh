@@ -42,14 +42,18 @@ check "$(echo "$out" | grep -c 'open words')" 2 "  the open scope's prompts, liv
 check "$(echo "$out" | head -1 | grep -o '2 sessions, 2 prompts')" "2 sessions, 2 prompts" "  the heading counts the two it read"
 check "$(echo "$out" | grep -o '^_3 sessions of a confidential scope: counted, never opened')" "_3 sessions of a confidential scope: counted, never opened" \
   "  one line says three were counted by name, not opened (live, a removed worktree's, the archive)"
+check "$(echo "$out" | grep -o '^_mirror: not configured (wharf/transcript-mirror) — this host.s transcripts only\._$')" \
+  "_mirror: not configured (wharf/transcript-mirror) — this host's transcripts only._" \
+  "  no mirror configured: one line says so instead of silently reading this host alone"
 
 echo "--scope"
 out=$("$W" --days 7 --scope node)
-check "$(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c 'open words')" "3 0" "the confidential scope's own pass reads it, and nothing else"
+check "$(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c 'open words') $(echo "$out" | grep -c 'mirror:')" "3 0 0" \
+  "the confidential scope's own pass reads it, and nothing else (tend never mirrors confidential scopes)"
 check "$(echo "$out" | head -1 | grep -o '3 sessions, 3 prompts.*scope node')" "3 sessions, 3 prompts ($(date +%F)) — scope node" "  the heading names the scope"
 out=$("$W" --days 7 --scope pub)
-check "$(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c 'open words') $(echo "$out" | grep -c 'confidential')" "0 2 0" \
-  "an open scope: its own, the confidential one not even counted"
+check "$(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c 'open words') $(echo "$out" | grep -c 'confidential') $(echo "$out" | grep -c '^_mirror: not configured')" "0 2 0 1" \
+  "an open scope: its own, the confidential one not even counted, and the unconfigured mirror named"
 "$W" --scope nope > /dev/null 2> "$T/err"; check "$? $(cat "$T/err")" "2 week-digest: no scope 'nope' in the registry" "an unknown scope: exit 2, one line"
 
 echo "--promote-tags"
@@ -64,6 +68,10 @@ echo "a torn registry: nothing quoted"
 head -c 30 "$T/repos.json" > "$T/torn.json"
 out=$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7)
 check "$(echo "$out" | grep -c 'PLUMWORD\|open words') $(echo "$out" | grep -o '^_5 sessions')" "0 _5 sessions" "every session counted by name, none opened (fails closed)"
+check "$(echo "$out" | grep -c '^_mirror: not configured (wharf/transcript-mirror) — not opened while the registry cannot be read\._$') $(echo "$out" | grep -c 'transcripts only')" "1 0" \
+  "  the mirror line says nothing was opened, never this host's transcripts only"
+check "$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7 --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["configured"])')" \
+  "not-opened False" "  --json: state not-opened"
 CLAUDE_REPOS_JSON="$T/torn.json" "$W" --scope pub > /dev/null 2>&1; check $? 2 "  and a scope asked of it refused"
 check "$(CLAUDE_REPOS_JSON="$T/none.json" "$W" --days 7 | grep -c 'PLUMWORD')" 3 "no registry at all: no scope is confidential, all quoted (as before S4)"
 
@@ -243,7 +251,114 @@ sed -i.bak 's/^def mirror_fence(/def mirror_fence_gone(/' "$T/old2/modules/regat
 out=$("$T/old2/modules/aurora/bin/week-digest" --days 7 2>&1)
 check "$? $(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c '^_the transcript mirror not read: the regatta core predates mirror_fence')" "0 0 1" \
   "a core without the mirror's fence: the mirror not read, said in one line"
+
+echo "transcript-mirror config: wharf/transcript-mirror names the hosts read, or mirror: not configured"
+mkdir -p "$(cfg_own wharf)" "$(cfg_own wharf-runs)"
+MK="$(cfg_own wharf/transcript-mirror)"
+echo here > "$(cfg_own wharf-runs/host)"
+# configured with peer-a (pulled, 2 sessions), user@peer-b (never pulled, 0 sessions), this host (skipped), and a one-word-per-line note
+printf 'peer-a\nuser@peer-b\nhere\nHere.org\n#\nthe\nother\nhost\n' > "$MK"
+out=$("$W" --days 7); rc=$?
+check "$rc $(echo "$out" | grep -c 'mirror: not configured') $(echo "$out" | grep -c 'here.s mirror\|the.s mirror\|other.s mirror\|host.s mirror')" "0 0 0" \
+  "configured mirror: no not-configured line, this host skipped, and a split # note ends the list"
+check "$(echo "$out" | grep -o '^_2 sessions from peer-a.s mirror (pulled 0 min ago), 0 sessions from peer-b.s mirror (no whole pull recorded)\._$')" \
+  "_2 sessions from peer-a's mirror (pulled 0 min ago), 0 sessions from peer-b's mirror (no whole pull recorded)._" \
+  "  names every configured host, including one with 0 sessions and no pull yet"
+check "$("$W" --days 7 --json | python3 -c '
+import json, sys
+m = json.load(sys.stdin)["mirror"]
+print(m["state"], m["configured"], sorted((k, v["sessions"], v["pulled_min_ago"] is not None) for k, v in m["hosts"].items()))')" \
+  "hosts True [('peer-a', 2, True), ('peer-b', 0, False)]" "  --json: state hosts, configured true, both hosts and their pull stamps"
 rm -rf "$MT"
+# configured host pulled cleanly with 0 sessions in the window: still named, never silent and never not-configured
+echo peer-b > "$MK"; mkdir -p "$MT"; date +%s > "$MT/peer-b.at"
+check "$("$W" --days 7 | grep -o '^_0 sessions from peer-b.s mirror (pulled 0 min ago)\._$')" \
+  "_0 sessions from peer-b's mirror (pulled 0 min ago)._" \
+  "  a configured host with 0 sessions in the window still prints its mirror count and pull time"
+# confidential --scope never claims 0 sessions from a peer (tend excludes confidential scopes)
+check "$("$W" --days 7 --scope node | grep -c 'peer-b\|mirror:')" 0 \
+  "  --scope on a confidential scope: no false 0-session peer line"
+check "$("$W" --days 7 --scope node --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["hosts"], "problems" in m)')" \
+  "scoped {} False" "  --json under it: state scoped, no host, no key problem (the text is silent)"
+# torn registry with a configured mirror: says configured and not opened, never 0 sessions from peer-b
+out=$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7)
+check "$(echo "$out" | grep -c 'from peer-b') $(echo "$out" | grep -c '^_mirror: configured (peer-b), not opened while the registry cannot be read\._$')" \
+  "0 1" "  torn registry with a configured mirror: says not opened, never 0 sessions"
+check "$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7 --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["configured"], m["hosts"])')" \
+  "not-opened True {}" "  --json: state not-opened, configured, no host counted"
+# one read_registry() snapshot per run: a concurrent tear or write mid-call cannot split fences and footer
+session "$MT/peer-b/projects/transcripts/open/s1.jsonl" snap-open-1 "SNAPOPEN from peer-b"
+session "$MT/peer-b/projects/transcripts/sec/s2.jsonl" snap-sec-2 "SNAPSEC from peer-b"
+cat > "$T/single_reg.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, json, sys
+from unittest.mock import patch
+
+path, reg_path = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("wd_snap", path)
+spec = importlib.util.spec_from_loader("wd_snap", loader)
+wd = importlib.util.module_from_spec(spec)
+loader.exec_module(wd)
+valid = json.loads(open(reg_path, encoding="utf-8").read())
+
+def run(seq, argv):
+    it = iter(seq)
+    calls = []
+    def fake_read(p=None):
+        calls.append(1)
+        return next(it)
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(wd.common, "read_registry", side_effect=fake_read), \
+         patch.object(sys, "argv", ["week-digest"] + argv), \
+         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = wd.main()
+    return rc, len(calls), out.getvalue(), err.getvalue()
+
+r1, n1, o1, _ = run([(valid, False), (None, True)], ["--days", "7"])
+assert (r1, n1) == (0, 1) and "SNAPOPEN" in o1 and "SNAPSEC" not in o1, (r1, n1, o1)
+assert "_1 sessions from peer-b's mirror (pulled 0 min ago)._" in o1 and "not opened while" not in o1, o1
+
+r2, n2, o2, _ = run([(None, True), (valid, False)], ["--days", "7"])
+assert (r2, n2) == (0, 1) and "SNAPOPEN" not in o2 and "SNAPSEC" not in o2 and "from peer-b" not in o2, (r2, n2, o2)
+assert "_mirror: configured (peer-b), not opened while the registry cannot be read._" in o2, o2
+
+r3, n3, o3, e3 = run([(None, True), (valid, False)], ["--days", "7", "--scope", "node"])
+assert (r3, n3, o3) == (2, 1, "") and "cannot be read, so no scope can be" in e3, (r3, n3, o3, e3)
+print("ok")
+PY
+check "$(python3 "$T/single_reg.py" "$W" "$CLAUDE_REPOS_JSON")" "ok" \
+  "  one read_registry() snapshot judges tear, fences and confidential scope together"
+rm -rf "$MT"
+# only this host listed (or empty): no peer configured -> mirror: not configured
+printf 'here\nHere.org\n' > "$MK"
+check "$("$W" --days 7 | grep -c '^_mirror: not configured (wharf/transcript-mirror)')" 1 \
+  "  a key naming only this host: mirror: not configured"
+check "$("$W" --days 7 --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["configured"], m["hosts"])')" \
+  "False {}" "  --json: configured false, hosts empty"
+# a key opening with a note: tend reads no host, and week-digest says mirror: not configured with why
+printf '#\nhosts\npeer-a\n' > "$MK"
+check "$("$W" --days 7 | grep -c '^_mirror: not configured (.*opens with a note — no host read, nothing pulled)')" 1 \
+  "  a key opening with a note: mirror: not configured, naming the reason"
+# a bad word beside a valid host: the host and the problem both said
+printf 'peer-b\n-oProxyCommand=x\n' > "$MK"
+out=$("$W" --days 7)
+check "$(echo "$out" | grep -c '^_0 sessions from peer-b.s mirror') $(echo "$out" | grep -c 'is no ssh destination — not pulled')" "1 1" \
+  "  a bad destination beside a host: both the host and the problem said"
+# an unreadable key file: reported, never silent and never called unconfigured
+chmod 000 "$MK"
+out=$("$W" --days 7)
+if [ "$(id -u)" -ne 0 ]; then
+  check "$(echo "$out" | grep -c '^_mirror: .*transcript-mirror .* — this host.s transcripts only\._$') $(echo "$out" | grep -c 'mirror: not configured')" "1 0" \
+    "  an unreadable key file: its read error said, not called unconfigured"
+  check "$("$W" --days 7 --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["configured"], len(m["problems"]))')" \
+    "unreadable None 1" "  --json: state unreadable, configured unknown, the read error in problems"
+  check "$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7 --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["configured"])')" \
+    "not-opened None" "  unreadable on a torn registry: state not-opened, as the text says"
+  check "$("$W" --days 7 --scope node --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], "problems" in m)')" \
+    "scoped False" "  unreadable under a confidential --scope: state scoped, nothing of the key"
+else
+  echo "  skip: running as root, chmod 000 does not stop a read (the unreadable-key cases)"
+fi
+chmod 644 "$MK"; rm -f "$MK" "$(cfg_own wharf-runs/host)"
 
 echo "an older core (no transcript.machine_start): the read refuses in one line, --promote-tags still runs"
 mkdir -p "$T/old/modules"; cp -R "$D/../regatta" "$T/old/modules/regatta"; cp -R "$D" "$T/old/modules/aurora"
