@@ -11,6 +11,7 @@ tick and `helm tick --dry-run` print what each road would do and call nothing bu
 
 The roads, by class (the design's stop table; each an `autofinish-run` exit read as below):
     login     a login-failure stop (stalls.py's `login` rule): `autofinish-run W --by lander --road login`
+    done      a completed build whose finish never started: `autofinish-run W --by lander --road done`
     stand     a G4 stop: `autofinish-run lander stand --worktree W` (keel's mark and stand, S6), then on 0
               `autofinish-run W --by lander --road stand`
     round     a review stop whose finish loop ended held or cap (G1r, or a G1 stop naming the check first):
@@ -59,7 +60,7 @@ import helmlib  # noqa: E402
 import stalls  # noqa: E402
 
 KEY_KIND = "lander"
-STALL_ROADS = ("login", "stand", "round")   # what judge_launches tags (`lander_road`); refinish comes from pr stuck
+STALL_ROADS = ("login", "stand", "round", "done")   # the launch/build judges' tags; refinish comes from pr stuck
 WAIT_RCS = (3, 5, 6)                        # a plain wait, dispatch's refusal (REFUSED_RC), the origin gate (ORIGIN_RC)
 DEAD_ROAD_RC, STUCK_RC = 8, 9               # autofinish-run's; test_lander_tick.sh compares them with its constants
 CRASH_RE = re.compile(r"\bcrashed before any put\b")   # autofinish-run's __main__ catch-all, exit REFUSED_RC

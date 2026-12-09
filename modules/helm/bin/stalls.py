@@ -2743,8 +2743,8 @@ def title(s, now):
     elif s["class"] == "S5" and s.get("key_kind") == "step" and s.get("rule") == "login":
         # a build step's sign-out not put back (signout-midrun-edges d): no launch, no gate; the login named unless guarded
         what = "its login %swas signed out; sign it in" % ("%s " % s["login"] if s.get("login") and not s.get("guarded") else "")
-    elif s["class"] == "S5":
-        what += " at %s" % (s.get("gate") or "?")
+    elif s["class"] == "S5":   # a done-road stall ran no launch (lander-done-builds), so it names no gate
+        what = "completed build, its finish never started" if s.get("lander_road") == "done" else what + " at %s" % (s.get("gate") or "?")
     elif s["class"] == "S6" and (s.get("rule") or "").startswith("live: tool_use"):
         # first: this rule carries the hung call's text, which may hold RELAYED or hand-over
         what = "unanswered tool_use: %s" % (
@@ -2860,8 +2860,8 @@ def judge(peer=True, live_call=True, orca_held=None):
               "skippers": False, "canary": False, "queue": False}
     launch_held = []
     s, n = judge_launches(me, live_branches, now, asked, queued=queued, queued_out=queued_runs, held_out=launch_held)
-    stalls += s
-    notes += n
+    stalls += s + (done := __import__("stalls_done").judge(globals(), me, live_branches, now, asked, queued, live_ids))[0]
+    notes += (n := n + done[1])
     # an informational note (a stop another host's tick roads) is no gap: only what did not read keeps issues open
     unread["launches"] = any(not str(x).startswith(INFO_NOTE) for x in n)
     orca_runs, dead = [], None

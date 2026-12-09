@@ -3,7 +3,7 @@
 
     autofinish-run WORKTREE --by board --signed FILE [--dry]   a land the owner signed on the board (A board land, below)
     autofinish-run WORKTREE [--rule A|B|C|D|E|L|M] [--by sweep|override|brief|typed|yolo|dnd|chain|ship|handed|lander|tidy|yard]
-                   [--road refinish|login|limit|stand] [--merge | --hold]
+                   [--road refinish|login|limit|stand|done] [--merge | --hold]
                    [--digest D] [--session ID] [--on here] [--priority high|force] [--dry]
     autofinish-run notify [WORKTREE]      the run's own session: whom to message, and the text (below)
     autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|handover (below)
@@ -181,7 +181,15 @@ exits 0. Neither a chain relaunch nor a sweep retry carries it: force
 buys one run.
 
 The lander (stuck-ships S1, docs/stuck-ships-2026-10-31.md; the skipper's settlement of 2026-11-01): `--by lander
---road R` is the start helm's tick makes for a stopped branch's next move (S3 builds the tick's side), on the Mac that
+--road R` is the start helm's tick makes for a stopped branch's next move, or a completed build's first finish,
+on the Mac that holds its evidence. `done` (lander-done-builds, 2026-11-25) requires a full build loop whose last
+round left nothing, with no unverifiable S1, on this exact tip (an ended loop: only prose past its last recorded
+round); either held for a closed transient reason (main moved, check gave no verdict, host/network loss) or unended
+with no run left. A closed or merged PR with none open, or a branch origin lacks, is work let go: DEAD_ROAD_RC. The queue must answer,
+with no queued, claimed, running or relayed entry of the branch anywhere, and the local dispatch run must be gone.
+Its one start per tip is kept in lander.json's done_tips; a claim skips only its own authorized finish qid/job.
+No prior finish stop is required or retried. It still meets the mode, handed_held, hold and launcher gates below.
+The other roads run on the Mac that
 ran the stop. Today's same-tip refusal stays for every `by`; a lander start lifts it only by its road, which it must
 name (exit 2 without one, and `--road` with any other `by`), judged in refusal() in this order, before the chain's
 (and whole before the origin gate, in tree_refusal(), as a chain relaunch is: its road names the stop's own tip):
@@ -194,7 +202,7 @@ name (exit 2 without one, and `--road` with any other `by`), judged in refusal()
     tick, so the cap must not answer first): a plain wait, exit 3. A lander finish queued in the fleet writes nothing
     here: a second put while it waits is the queue's `queued already` (exit 0), and its road is spent at its claimed
     start, judged again there;
-  - the road's cap in lander.json (re-finishes 2; a `login`, `limit` or `stand` relaunch 1 each), exit STUCK_RC;
+  - the road's cap in lander.json (re-finishes 2; a `login`, `limit` or `stand` relaunch 1 each; `done` 1 per tip), exit STUCK_RC;
   - the road's predicate, judged on the stop: the last run, or, when that run is a start dispatch refused before any
     session (a REFUSED_GATES record, with no base_tip and the new pick's login), the stop the refused lander start
     passed on, kept in the entry's `stop` with `stop_for` its session (as for a lander start that never replied or
@@ -670,8 +678,8 @@ CHAIN_KEEPS = LAND_BY + ("brief", "ship", HANDED, "lander")   # the launches a c
 # The lander (stuck-ships S1, docs/stuck-ships-2026-10-31.md; the header's "The lander"): its roads, their caps, the
 # one store, and the exits a road's refusal takes beside today's 3
 LANDER = "lander.json"   # this Mac's, in autofinish's state dir beside `armed`, keyed <repo key>/<branch>
-ROADS = ("refinish", "login", "limit", "stand")
-ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1}   # starts per road per branch, then stuck
+ROADS = ("refinish", "login", "limit", "stand", "done")
+ROAD_CAPS = {"refinish": 2, "login": 1, "limit": 1, "stand": 1, "done": 1}   # done is per tip; the others per branch
 SPEND_CAPS = {"reruns": 2, "rounds": 1}   # reruns spent through `lander spend` by pr stuck (S4); rounds by `lander round` (S5)
 HOLD_REASONS = ("refinish", "relaunch", "round")
 LANDER_HOLD = "lander-hold"
@@ -1277,6 +1285,10 @@ def entry_problem(e):
     for k in ("spent", "stop", "hold", "refusals", "road_logged", "verdict"):
         if e.get(k) is not None and not isinstance(e.get(k), dict):
             return "has %s %r, no object" % (k, e.get(k))
+    if "done_tips" in e and not (isinstance(e["done_tips"], dict) and all(
+            isinstance(k, str) and len(k) in (40, 64) and re.fullmatch(r"[0-9a-f]+", k) and isinstance(v, int)
+            and not isinstance(v, bool) and v >= 0 for k, v in e["done_tips"].items())):
+        return "has done_tips that are not tip counts"
     v = e.get("verdict")
     if v is not None and (any(not isinstance(v.get(k), str) or not v[k] for k in ("head", "tree", "session", "at"))
                           or not isinstance(v.get("pr"), int) or isinstance(v["pr"], bool) or v["pr"] <= 0):
@@ -1295,7 +1307,7 @@ def lander_entry(t):
     return e
 
 
-def road_add(e, road, delta):
+def road_add(e, road, delta, tip=None):
     """The road's counter moved by DELTA, never below 0: re-finishes, else the relaunch of that class."""
     if road == "refinish":
         e["refinishes"] = max(0, int(e.get("refinishes") or 0) + delta)
@@ -1303,10 +1315,15 @@ def road_add(e, road, delta):
         rel = e.get("relaunches") if isinstance(e.get("relaunches"), dict) else {}
         rel[road] = max(0, int(rel.get(road) or 0) + delta)
         e["relaunches"] = rel
+    if road == "done":
+        tips = e.setdefault("done_tips", {})
+        tips[tip] = max(0, tips.get(tip, 0) + delta)
     e["starts"] = max(0, int(e.get("starts") or 0) + delta)
 
 
-def road_spent(e, road):
+def road_spent(e, road, tip=None):
+    if road == "done":
+        return (e.get("done_tips") or {}).get(tip, 0)
     if road == "refinish":
         return int(e.get("refinishes") or 0)
     return int(((e.get("relaunches") or {}) if isinstance(e.get("relaunches"), dict) else {}).get(road) or 0)
@@ -1861,7 +1878,237 @@ def keel_unread(af, t, doc):
     return "keel status failed for %s (exit %d): the stand road waits" % (doc, r.returncode), 3
 
 
-ROAD_PREDICATES = {"refinish": road_refinish, "login": road_login, "limit": road_limit, "stand": road_stand}
+# Closed spellings: a reason that mentions a transient fault beside a decision is still a hold. One home, queue_holds,
+# whose done_held_park dispatch-queue's parked_put judges a review-held park by
+DONE_TRANSIENT = load_bin("queue_holds.py").DONE_TRANSIENT
+
+
+def done_build_record(t):
+    """The completed build loop on this exact tip, or None. This grants a start, never review credit:
+    /finish still judges covers and runs every gate. Unknown holds, cap/asked/diverging ends, incomplete
+    rounds and work added since the loop's last tip are left to their existing roads."""
+    try:
+        with open(os.path.join(t.state_dir, "build-review.json")) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("branch") != t.branch or d.get("phase", "build") != "build" \
+            or d.get("loop_full") is not True or not isinstance(d.get("session"), str) or not d["session"]:
+        return None
+    if not round_at_reads(d.get("started")) or d.get("ended") is not None and not round_at_reads(d["ended"]):
+        return None
+    rounds = d.get("rounds")
+    if not isinstance(rounds, list) or not rounds or any(not isinstance(r, dict) for r in rounds):
+        return None
+    last = rounds[-1]
+    # Fixes may still owe review: this road starts /finish and grants no coverage. Unverifiable
+    # S1s remain open across rounds, as covers reads them; older records have no open_s2 count.
+    counts = [last.get("left")] + [r.get(k, 0) for r in rounds for k in ("open_s1", "open_s2")]
+    if any(type(v) is not int or v != 0 for v in counts):
+        return None
+    tip = d.get("tip") if d.get("ended") else last.get("tip")
+    if tip != t.tip:
+        return None
+    if d.get("ended"):
+        if d.get("outcome") != "held" or not DONE_TRANSIENT.fullmatch(str(d.get("why") or "").strip()):
+            return None
+        # An end stamps HEAD, and "main moved twice" ends a loop at its check, before that round is recorded: code past
+        # the last recorded round is a round's fixes no record judged. Only prose may follow it (a restored brief).
+        if last.get("tip") != tip and not prose_since(t, last.get("tip")):
+            return None
+    elif d.get("outcome") is not None or last.get("check") != "green":
+        # an unended loop whose last round's check was red (or never ran) would have run another round: its run died
+        # before the fix, which a /finish would only stop at (the build review's round 1)
+        return None
+    return d
+
+
+def prose_since(t, head):
+    """True when the worktree's HEAD carries the code HEAD had at `head` (build-review's branch_moved is False: only
+    prose moved, or a clean merge of main); False when code moved or git cannot tell."""
+    try:
+        br = load_bin("build-review")
+        return br.branch_moved(t.path, head, br.base_ref(t.path, t.primary)) is False
+    except Exception:   # cq: broad-except a peer that will not load or read proves no code stood still
+        return False
+
+
+class DoneUnread(str):
+    """A done-road wait that says what did not read, never what was read: helm's tick keeps its gap open on it."""
+    unread = True
+
+
+def done_build_consent(t, d):
+    """Refusal when this build's first landing was never handed to dispatch, else None. The done road starts a
+    landing no finish asked for yet, so it needs the consent the build's own hand-over needs: a `default` build
+    (a yolo or dnd branch lands by its mode's launch, judged by held_slice; an ask branch is the owner's) whose run
+    record says dispatch promised it a hand-over (`handed`, the switch on at its start), on a Mac whose landing switch is
+    still on, or a fix round (dispatch's `fix_round`, which hands over whatever the switch says)."""
+    af = _lander()
+    if af is None:
+        return Refusal("the lander's judge did not load (bin/autofinish): the done road waits")
+    mode, why_mode = af.landing_mode(t.branch, t.primary or None)
+    if af.mode_unreadable(why_mode):
+        return Refusal("the mode is unreadable now (%s): the done road waits" % why_mode)
+    if mode in ("yolo", "dnd"):
+        return Refusal("a %s branch lands by its mode's launch, never the done road: the owner's" % mode, DEAD_ROAD_RC)
+    if mode == "ask":
+        # dispatch never hands an ask build over and the sweep starts nothing for it: a held /finish would still curate,
+        # rebase, push and ready the PR, which nothing else does to an ask branch (the build review's round 1)
+        return Refusal("mode ask: the owner lands it, never the done road", DEAD_ROAD_RC)
+    if mode != "default":
+        return Refusal("no sent task gives %s a mode: the done road takes a dispatched build only" % t.branch,
+                       DEAD_ROAD_RC)
+    try:
+        _path, st = run_record(d["session"], strict=True)
+    except (OSError, ValueError, TypeError, AttributeError) as ex:
+        return Refusal("the build's run record did not read (%s): the done road waits" % type(ex).__name__)
+    # dispatch reads the switch once, at the build's start, and records `handed` (a fix round's too): a build started
+    # with it off was told its landing is the owner's /finish, whatever the switch says by now (the build review's round 2)
+    if not isinstance(st, dict) or st.get("handed") != 1:
+        return Refusal("the build started with no hand-over (the landing switch off at its start, or no dispatch record): "
+                       "its landing is the owner's /finish", DEAD_ROAD_RC)
+    if st.get("fix_round") == 1 or common.autofinish_landings():
+        return None
+    return Refusal("the landing switch is off on this Mac (bin/autofinish arm --landings): the build's landing is the "
+                   "owner's /finish", DEAD_ROAD_RC)
+
+
+def done_build_wait(t, d, queued=None):
+    """Why the queue, a local dispatch run or a live session cannot vouch for absence. A dead host's claim must
+    have been reaped first; a missing/unread queue is never proof. A claimed finish skips only its
+    own qid/job, already authorized by mine, and still checks every other entry of the branch. A wait that says
+    what did not read is a DoneUnread."""
+    try:
+        # a run cut mid-turn (the lifetime cap, a reboot) leaves that turn's edits or a merge of main uncommitted: /finish
+        # would commit them as wrap-up; the hand-over and the sweep refuse such a tree, and so does this road
+        lines, bad_status = porcelain_dirty(t.path)
+        if bad_status:
+            return DoneUnread("the worktree's git status did not read (%s)" % bad_status)
+        if lines:
+            return "the worktree holds uncommitted work"
+        busy = next((m for m in GIT_BUSY if os.path.exists(os.path.join(t.gitdir, m))), None)
+        if busy:
+            return "a git operation is mid-way in the worktree (%s)" % busy
+        qh = load_bin("queue_holds.py")
+        q = queued if queued is not None else qh.Holds(QUEUE)
+        if q is None or not os.path.isfile(q.q):
+            return DoneUnread("dispatch's queue reader is absent")
+        entries, bad, why = q.read()
+        if entries is None or (bad and q._store_holds(t.primary, t.branch, bad)):
+            return DoneUnread(why or "dispatch's queue does not read")
+        claim = getattr(t, "done_claim", None)
+        no_step = getattr(qh, "holds_no_step", None)
+        for e in q._of(t.primary, t.branch):
+            if claim and (e.get("qid"), e.get("job")) == claim and e.get("kind") == "finish" \
+                    and e.get("state") == "claimed" and str(e.get("running_on") or "").lower() == self_host():
+                continue
+            st = e.get("state")
+            if e.get("kind") == "finish" and (st != "ended" and st != "done" or e.get("tip") == t.tip):
+                return "dispatch's queue still holds this branch (%s)" % (st or "unknown")
+            # Under the queue ledger (queue-no-eat S3) the held-loop shape itself is a build parked `review-held` for a
+            # DONE_TRANSIENT reason ("main moved twice": dispatch's review_failure), carded at once; parked_put takes
+            # this road's finish over it at its tip (queue_holds' done_held_park; the build review's round 1). A build
+            # whose host died is requeued by the queue, which holds the branch here. A job `done`, or parked built for a
+            # landing's put (`land`: a run ended without its hand-over or by a person's `dispatch --end`; `no-handover`)
+            # is what holds_finish reads as landable too: no step this road competes with. `launch-declined` is the
+            # hand-over's own refusal (a ⚠, an open item, a dirty tree): a repair, never this road's. Relayed (an
+            # answer starts it) and every other park or live state still hold the branch.
+            park = e.get("park") if isinstance(e.get("park"), dict) else {}
+            if st == "ended" or st != "relayed" and e.get("job_id") and park.get("code") != "launch-declined" \
+                    and no_step is not None and no_step(e):
+                continue
+            if getattr(qh, "done_held_park", None) is not None and qh.done_held_park(e, t.tip):
+                continue
+            return "dispatch's queue still holds this branch (%s)" % (st or "unknown")
+        if run_live(d["session"], strict=True):
+            return "the build's local dispatch run still lives"
+        # a session no dispatch record names (an owner's resumed or attended one, idle mid-loop) is still at work:
+        # the build's own session, or the worktree lock's holder, live in this Mac's session registry
+        af = _lander()
+        if af is None:
+            return DoneUnread("the session registry's reader did not load (bin/autofinish)")
+        live = {e.get("sessionId") for e in af.live_sessions()}
+        owner = common.read_owner(t.state_dir) or {}
+        for sid in (d["session"], owner.get("session")):
+            if sid and sid in live:
+                return "a live session (%s) still holds this build" % str(sid)[:8]
+    except (OSError, ValueError, TypeError, AttributeError) as ex:
+        return DoneUnread("the build's activity did not read (%s)" % type(ex).__name__)
+    return None
+
+
+def closed_pr_holds_tip(t, p):
+    """True unless the closed PR's head is provably older work than this tip (its head a proper ancestor of it): only
+    then is the tip new work the closed PR never held, which the done road may land."""
+    head = (p.get("head") or {}).get("sha") if isinstance(p.get("head"), dict) else None
+    if not isinstance(head, str) or not head or head == t.tip:
+        return True
+    try:
+        r = subprocess.run(["git", "-C", t.path, "merge-base", "--is-ancestor", head, t.tip], capture_output=True,
+                           timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return True   # git could not say: the closed PR holds the tip, as an unknown head does
+    return r.returncode != 0
+
+
+def road_done(t, prev):
+    """A done build whose own /finish never started: one recovery per tip, under the normal
+    lander gates and hold. No existing finish stop is reclassified as a completed build."""
+    if state_unreadable(t, prev):
+        return Refusal("autofinish.json does not read: the done road waits")
+    if prev and prev.get("gate") not in REFUSED_GATES:
+        return Refusal("a finish already ran on this worktree: the done road takes a build, never a finish stop",
+                       DEAD_ROAD_RC)
+    d = done_build_record(t)
+    if d is None:
+        return Refusal("no completed build loop on this tip with a transient hold or no end: no done road")
+    no = done_build_consent(t, d)
+    if no:
+        return no
+    why = done_build_wait(t, d)
+    if why:
+        return Refusal("%s: the done road waits" % why)
+    return done_let_go(t)
+
+
+def done_let_go(t):
+    """Refusal when the build's PR or branch says the work landed, was let go or is the owner's hold, else None:
+    road_done's last checks, which helm's stalls_done also asks before it raises a done stall, so a hand-merged or
+    dropped build never reads as a dead card (the build review's round 1)."""
+    slug_, pr = open_pr_row(t)
+    if isinstance(slug_, Refusal):
+        return slug_
+    if pr:
+        labels = pr_labels(pr)
+        if labels is None:
+            return Refusal("the PR's labels did not read: the done road waits")
+        # a `hold` with build CI's or open_pr's note in the body is the build's own, which /finish's `pr ready` takes
+        # off (ready_pr's rule); an unmarked one is the owner's
+        if "hold" in labels and not any(n in str(pr.get("body") or "") for n in common.HOLD_NOTES):
+            return Refusal("the PR is labelled `hold`: the done road leaves the owner's hold", DEAD_ROAD_RC)
+        return None
+    # No open PR: a closed one (merged by hand, or the owner's drop) or a branch origin no longer has is work that
+    # landed or was let go, which the sweep skips as launched; the done road never revives it nor pushes it back
+    if slug_:
+        st, prs = common.api("GET", "/repos/%s/pulls?state=closed&per_page=5&head=%s:%s" % (
+            slug_, slug_.split("/")[0], urllib.parse.quote(t.branch, safe="")))
+        if st != 200 or not isinstance(prs, list):
+            return Refusal("the closed PRs of %s did not read (HTTP %s): the done road waits" % (t.branch, st or "none"))
+        gone = next((p for p in prs if isinstance(p, dict) and closed_pr_holds_tip(t, p)), None)
+        if gone:
+            return Refusal("PR #%s of %s was %s and none is open: the done road never revives it" % (
+                gone.get("number"), t.branch, "merged" if gone.get("merged_at") else "closed"), DEAD_ROAD_RC)
+    origin = read_origin(t)
+    if origin is None:
+        return Refusal("origin's %s did not read: the done road waits" % t.branch)
+    if origin == "":
+        return Refusal("origin has no %s: the done road never pushes a deleted branch back" % t.branch, DEAD_ROAD_RC)
+    return None
+
+
+ROAD_PREDICATES = {"refinish": road_refinish, "login": road_login, "limit": road_limit, "stand": road_stand,
+                   "done": road_done}
 STOP_KEYS = ("session", "started", "tip", "by", "rule", "host", "land_by", "eff_mode", "hold", "account", "ended", "outcome", "pr", "gate",
              "base", "base_tip", "pushed", "end_tip", "keel_hold", "hold_from", "handover", "owed", "priority")   # pushed: the refinish road's HEAD test on a kept stop (moved_since_stop)
 
@@ -1879,7 +2126,9 @@ def road_stop(prev, e):
     # (CHAIN_KEEPS) under its own session, never `stop_for`, and passed on no stop of its own — judged as the stop,
     # its never-started record wedged every road (the landing review). Any other refused record needs `stop_for`.
     ours = prev and prev.get("session") and (prev.get("session") == e.get("stop_for") or prev.get("by") == "lander")
-    if nothing_ran and isinstance(e.get("stop"), dict) and ours:
+    # a done start passed on no stop (lander_spend keeps an older one beside it): its refused record is its own, never
+    # that older stop, which would read as "a finish already ran" (the build review, round 2)
+    if nothing_ran and isinstance(e.get("stop"), dict) and ours and prev.get("road") != "done":
         return e["stop"]
     if prev and prev.get("gate") in REFUSED_GATES and isinstance(prev.get("prev_stop"), dict):
         return prev["prev_stop"]
@@ -1902,7 +2151,7 @@ def refund_spent(e, restore=False):
     sp = e.pop("spent", None)
     if not isinstance(sp, dict) or sp.get("road") not in ROADS:
         return
-    road_add(e, sp["road"], -1)
+    road_add(e, sp["road"], -1, tip=sp.get("tip"))
     if restore and "stop_for_before" in sp:
         if sp["stop_for_before"]:
             e["stop_for"] = sp["stop_for_before"]
@@ -1952,7 +2201,7 @@ def lander_refusal(t, prev, road, e, dry=False):
         # one host roads a stop, the one that ran it: its login's window, its worktree's HEAD (review 5). A finish this
         # host put and another host claimed ends here as that host's (tomb_state's `host`), never this host's road
         return Refusal("its stop ran on %s: that host's tick roads it, never this one" % prev["host"])
-    if prev and prev.get("gate") in REFUSED_GATES:
+    if road != "done" and prev and prev.get("gate") in REFUSED_GATES:
         return Refusal("its last run was a start dispatch refused, and the stop before it is not kept here: the %s "
                        "road waits for a run that ends" % road)
     # S5: every road may push onto a ready PR, held by `lander-hold`; a repo whose automerge.yml does not read the
@@ -1960,10 +2209,12 @@ def lander_refusal(t, prev, road, e, dry=False):
     why = automerge_refusal(t)
     if why:
         return why
-    spent = road_spent(e, road)
+    spent = road_spent(e, road, tip=t.tip)
     if spent >= ROAD_CAPS[road]:
         return Refusal("the %s road is spent on %s (%d of %d): stuck, the owner's" % (road, t.branch, spent, ROAD_CAPS[road]),
                        STUCK_RC)
+    if road == "done":
+        return road_done(t, prev)
     if not prev:
         return Refusal("no run on this worktree to road: the %s road takes a stop" % road)
     t.dry_pred = bool(dry)
@@ -7508,16 +7759,17 @@ def lander_spend(t, args, n, sid=None, restore=False):
             # the key's state again, under the store's lock: a `lander stuck` written between the judgement and this
             # spend refuses the start as the judgement would have (S1's (7), the start-spend half; S3)
             raise RoadSpent(-1)
-        if road_spent(e, road) >= ROAD_CAPS[road]:
+        if road_spent(e, road, tip=t.tip) >= ROAD_CAPS[road]:
             # the cap again, under the store's lock: lander_refusal read it without one, and a start lock gone stale
             # past a slow predicate lets a second lander start reach here (the /finish review, 2026-11-03)
-            raise RoadSpent(road_spent(e, road))
-        road_add(e, road, 1)
-        e["spent"] = {"session": sid, "road": road, "stop_for_before": e.get("stop_for")}
+            raise RoadSpent(road_spent(e, road, tip=t.tip))
+        road_add(e, road, 1, tip=t.tip)
+        e["spent"] = {"session": sid, "road": road, "tip": t.tip, "stop_for_before": e.get("stop_for")}
         e["first_stop"] = e.get("first_stop") or stop.get("ended")
         if stop and stop.get("gate") not in REFUSED_GATES:
             e["stop"] = {k: stop.get(k) for k in STOP_KEYS}
-        if e.get("stop"):
+        if e.get("stop") and (stop or road != "done"):
+            # the done road passes on no stop: an older kept one must not read as this start's (the build review)
             e["stop_for"] = sid
     try:
         lander_update(lander_key(t.primary, t.branch), spend)
@@ -8275,6 +8527,7 @@ def start(t, args):
     # job makes it one (queued_main, past `mine`)
     sent = bool(args.queue and args.sent)
     t.own_claim = bool(args.queue and not args.sent)
+    t.done_claim = (args.queue, args.job) if t.own_claim and args.by == "lander" and args.road == "done" else None
     # The origin gate between what no tree moves under and the refusals that read the tip: they judge the tip that
     # lands (a stop on the old tip is no refusal of the one origin moved on to; AGENTS.md's launched-tip trap). A
     # lander start is judged whole before it (tree_refusal), as a chain relaunch is: its road names the stop's tip

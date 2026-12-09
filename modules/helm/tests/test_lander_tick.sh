@@ -56,7 +56,7 @@ else:
     worktree(a[0])
     rest = a[1:]
     if rest[:2] == ["--by", "lander"]:
-        if len(rest) < 4 or rest[2] != "--road" or rest[3] not in ("refinish", "login", "limit", "stand"):
+        if len(rest) < 4 or rest[2] != "--road" or rest[3] not in ("refinish", "login", "limit", "stand", "done"):
             bad("a lander start names its road")
         tail = rest[4:]
         key = "road:" + rest[3]

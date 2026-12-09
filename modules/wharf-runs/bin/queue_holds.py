@@ -44,6 +44,31 @@ _COMMON = []
 # wharf-runs' bin on its path (test_queue_keeps holds the two equal)
 SWEEP_WAKES = ("ci",)
 
+# The lander's done road (lander-done-builds): a build-review loop held for one of these closed reasons is a transient
+# fault no person decides; a reason that names one beside a decision is still a hold (fullmatch). autofinish-run reads
+# its DONE_TRANSIENT from here, and dispatch-queue's parked_put judges a `review-held` park by done_held_park.
+DONE_TRANSIENT = re.compile(r"(?:main moved(?: twice)?|(?:the )?check gave no verdict(?: \(exit \d+\))?"
+                            r"|(?:host|network) (?:loss|lost|unreachable)|connection (?:lost|reset|timed out))", re.I)
+# build-review's gate line, which dispatch carries as the park's reason (dispatch's review_failure)
+REVIEW_HELD = re.compile(r"its review loop ended held: (.+)")
+
+
+def done_held_park(e, tip=None):
+    """True when ledger job E is a build parked `review-held` because its loop ended held for a DONE_TRANSIENT reason,
+    at TIP where both name one: the park the lander's `--road done` finish takes (dispatch-queue's parked_put), since
+    under the ledger a loop held "main moved twice" parks there and is carded, never handed over (the build review).
+    Today a build's park carries no tip (dispatch's review_failure sets none), so the tip test holds only where one is
+    written; the lander's put stays pinned to its own host and meets the origin gate's moved-tip refusal."""
+    if not isinstance(e, dict) or not e.get("job_id") or e.get("kind") == "finish" or e.get("state") != "parked":
+        return False
+    park = e.get("park") if isinstance(e.get("park"), dict) else {}
+    if park.get("code") != "review-held":
+        return False
+    if tip and e.get("tip") and e.get("tip") != tip:
+        return False
+    m = REVIEW_HELD.fullmatch(" ".join(str(park.get("reason") or "").split()))
+    return bool(m) and bool(DONE_TRANSIENT.fullmatch(m.group(1).strip()))
+
 
 def _common():
     """The regatta core, loaded once (None without one): its PROJECTS names a repo relative to it."""

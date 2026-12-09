@@ -989,6 +989,119 @@ reset_calls()
 check(lander_tick.upkeep([R], "dry", True), [], "a dry tick: no upkeep")
 check(calls(), [], "  nothing called")
 
+print("completed builds with no autofinished line reach the tick")
+done_branch = "claude/testhost/2026-11-25-done-build"
+done_wt = str(R / ".claude" / "worktrees" / "done-build")
+git("worktree", "add", "-q", "-b", done_branch, done_wt, "main", cwd=R)
+done_dir = Path(git("rev-parse", "--absolute-git-dir", cwd=done_wt)) / "claude"
+done_dir.mkdir(parents=True, exist_ok=True)
+done_tip = git("rev-parse", "HEAD", cwd=done_wt)
+build = {"branch": done_branch, "repo": str(R), "session": "build-complete", "loop_full": True,
+         "started": NOW - 600, "ended": NOW - 300, "outcome": "held", "why": "main moved twice", "tip": done_tip,
+         "rounds": [{"tip": done_tip, "found": 0, "left": 0, "open_s1": 0, "check": "green"}]}
+done_record = done_dir / "build-review.json"
+done_record.write_text(json.dumps(build))
+qh = afr.load_bin("queue_holds.py").Holds()
+qh._got = ([], [], None)
+qr = stalls.QueueRead()
+qr.reader, qr.made = qh, True
+
+
+class DoneAf:
+    """bin/autofinish's mode and session readers, stood in for the done road's consent and live-session waits."""
+    mode, live = "default", []
+
+    def landing_mode(self, branch, primary=None):
+        return self.mode, None
+
+    def mode_unreadable(self, why):
+        return False
+
+    def live_sessions(self):
+        return [{"sessionId": x} for x in self.live]
+
+
+done_af = DoneAf()
+real_lander, real_stalls_load, real_let_go = afr._lander, stalls._load_bin, afr.done_let_go
+afr._lander = lambda: done_af
+afr.done_let_go = lambda t: None   # road_done's PR and origin reads (GitHub), stood in below
+real_run_record = afr.run_record
+# the build's dispatch record: started with the landing switch on (handed), which the done road's consent needs
+afr.run_record = lambda sid, strict=False: ("p", {"handed": 1}) if sid == "build-complete" else real_run_record(sid, strict)
+import stalls_done  # noqa: E402
+
+
+def judge_done_builds(*a):
+    """stalls' judge calls stalls_done.judge(globals(), …): the same, with this suite's patches of stalls in place."""
+    return stalls_done.judge(vars(stalls), *a)
+
+
+stalls.judge_done_builds = judge_done_builds
+stalls._load_bin = lambda n: afr if n == "autofinish-run" else real_stalls_load(n)
+gate(True, "armed")
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0], [],
+      "the sweep's switch alone (no landing switch): a first landing stays the owner's /finish")
+gate(True, "landings")
+done_af.mode = "yolo"
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0], [], "a yolo branch: its mode's launch, never the done road")
+done_af.mode = "default"
+done_rows, _ = stalls.judge_done_builds("testhost", set(), NOW, set(), qr)
+check([(r["branch"], r["lander_road"]) for r in done_rows], [(done_branch, "done")],
+      "main moved twice with a complete loop and no finish record: discovered")
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr, {"build-complete"})[0], [],
+      "its build session live on either host: stays out")
+# the road's let-go checks (the build review's round 1): a PR merged by hand is no dead card; a read that failed waits
+afr.done_let_go = lambda t: afr.Refusal("PR #9 of %s was merged and none is open" % t.branch, afr.DEAD_ROAD_RC)
+rows, notes = stalls.judge_done_builds("testhost", set(), NOW, set(), qr)
+check((rows, [n.startswith(stalls.INFO_NOTE) and "no done road" in n for n in notes]), ([], [True]),
+      "a PR merged by hand: no stall, an informational note (never a dead card for landed work)")
+afr.done_let_go = lambda t: afr.Refusal("the PR's labels did not read: the done road waits")
+rows, notes = stalls.judge_done_builds("testhost", set(), NOW, set(), qr)
+check((rows, [n.startswith(stalls.INFO_NOTE) for n in notes]), ([], [False]),
+      "  the PR does not read: no stall, and its note keeps the launches gap open")
+afr.done_let_go = lambda t: None
+# under the queue ledger the held loop parks `review-held` (dispatch's review_failure): the done road's own shape
+qh._got = ([{"branch": done_branch, "repo": str(R), "kind": "build", "state": "parked", "job_id": "j1", "tip": done_tip,
+             "park": {"code": "review-held", "reason": "its review loop ended held: main moved twice"}}], [], None)
+check(len(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0]), 1,
+      "a ledger build parked review-held for main moved twice: discovered")
+qh._got[0][0]["park"]["reason"] = "its review loop ended held: D1 open"
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0], [], "  parked review-held for an open item: stays out")
+qh._got = ([], [], None)
+done_af.live = ["build-complete"]
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0], [], "its build session live in this Mac's registry: stays out")
+done_af.live = []
+tick_armed()
+fresh_log()
+reset_calls()
+rcs()
+run_tick(done_rows)
+check([c["argv"] for c in calls("autofinish-run") if c["key"] == "road:done"],
+      [[done_wt, "--by", "lander", "--road", "done"]], "the armed tick starts the done road, never typed")
+reset_calls()
+run_tick(done_rows, dry=True)
+check(calls("autofinish-run"), [], "a dry tick starts no completed-build landing")
+gate(False)
+reset_calls()
+run_tick(done_rows)
+check(calls(), [], "the landing switches off: no done road")
+gate(True, "landings")
+build.update(ended=None, outcome=None, tip=None)
+done_record.write_text(json.dumps(build))
+check(len(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0]), 1,
+      "host loss: an unended complete loop with its queue claim reaped is discovered")
+qh._got = ([{"branch": done_branch, "repo": str(R), "kind": "build", "state": "running", "running_on": "yardhost"}], [], None)
+check(stalls.judge_done_builds("testhost", set(), NOW, set(), qr)[0], [], "a build still running elsewhere stays out")
+qh._got = (None, [], "queue offline")
+rows, notes = stalls.judge_done_builds("testhost", set(), NOW, set(), qr)
+check(rows, [], "unknown fleet activity stays out")
+check([n.startswith(stalls.INFO_NOTE) for n in notes], [False], "  and its note keeps the launches gap open (what did not read)")
+qh._got = ([], [], None)
+check(stalls.judge_done_builds("testhost", set(), NOW, {("proj", done_branch)}, qr)[0], [], "an open ask stays out")
+check(stalls.judge_done_builds("testhost", {("proj", done_branch)}, NOW, set(), qr)[0], [], "a known live landing stays out")
+afr._lander, stalls._load_bin, afr.done_let_go, afr.run_record = real_lander, real_stalls_load, real_let_go, real_run_record
+gate(False)
+
 print("stand-ins: they refuse what the real tools refuse")
 p = subprocess.run([os.environ["STALLS_AUTOFINISH_RUN"], WT["g11"], "--by", "lander"], capture_output=True, text=True)
 check(p.returncode, 2, "a lander start with no road: the stand-in exits 2, as autofinish-run does")

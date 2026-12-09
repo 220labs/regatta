@@ -5,6 +5,13 @@
 - The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
   queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
   no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.
+- The tick discovers completed build loops with no finish record and starts the lander's capped `done` road,
+  including a transient held end and an unended loop whose run is gone; active or unread fleet activity, a live
+  session of the build and a first landing the Mac never handed over (the landing switch off, a yolo or dnd branch)
+  hold it, and a wait on what did not read keeps the launches gap open. The judge lives in `stalls_done.py` (stalls.py
+  stays under wharf's 3000-line gate), and a build whose PR was merged or closed by hand, whose branch origin lacks or
+  whose PR carries the owner's `hold` raises no stall (the road's `done_let_go`), never a dead card for landed work.
+
 - `stalls.py`: a vendor run record that ends `pending` (`vendor-pending-retry`: CI gave no verdict within `--ci-wait` or
   a `gh` read was refused) reads as queued (`pending: queued again`), as a retry or `limit` stop does, and `run_ends`
   emits no digest row for requeued vendor attempts in `queued_runs` while the queue holds the branch; once its CI waits

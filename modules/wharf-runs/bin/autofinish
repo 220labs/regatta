@@ -94,7 +94,7 @@ The run record — the contract E1's runner writes and the hooks read (hooks/com
     "<host>"` on the peer for one that host sent (autofinish-run's header, Where: its end comes from
     there, through the waiter or dead()/bury()), `"land_by": "yolo|dnd"` for a lander start or a chain
     relaunch of a mode or lander launch that carries the flag (a plain `--by yolo|dnd` start's flag is its `by`), `"road":
-    "refinish|login|limit|stand"` for a lander start, `"hold_from": <session>` for a run whose hold it carried rather
+    "refinish|login|limit|stand|done"` for a lander start, `"hold_from": <session>` for a run whose hold it carried rather
     than judged (a chain or lander relaunch, a retry of a died or refused run), and `"automerge": {...}` for a run whose PR had an auto-merge request at its end
     (stuck-ships S1; the lander's caps live in autofinish-run's lander.json, never here); each absent otherwise
     (`launched` was `landed` before the rename's S4, 2026-10-19; every reader takes both)

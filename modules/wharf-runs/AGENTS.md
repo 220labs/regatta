@@ -144,3 +144,10 @@ Read `README.md` first: it is the chart. For an agent:
 - A vendor retry's built marker stays sticky within its step: a later failed check or review may commit nothing
   while the earlier build remains. A fresh build put must not inherit it.
   prose: repeated retries can add no commits, which only the runtime records and branch reveal.
+- A completed build may have no `autofinished` line at all: its own finish never started. The tick's
+  completed-build scan is separate from its finish-stop scan. `--road done` judges the build loop's
+  exact tip and a current queue absence, never treats a free-text hold mentioning a transient fault
+  as permission, and grants no review coverage (lander-done-builds, 2026-11-25). It starts a first landing,
+  so it needs the consent the build's own hand-over needs (`done_build_consent`: a `default` branch whose run
+  record says `handed`, the landing switch still on or a fix round), never `armed` alone; and a PR's `hold` is the owner's only without a `HOLD_NOTES`
+  note in its body, since build CI labels every PR it checks `hold` itself (the build review, 2026-11-28).

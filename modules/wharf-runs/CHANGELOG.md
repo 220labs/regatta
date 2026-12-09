@@ -14,6 +14,20 @@
   followed by a read of the PR's `mergeable_state`, held and handed on to /finish while it reads `unknown` (up to four
   reads) or `dirty`, never recorded `launched`; a PR automerge merged meanwhile reads as launched, never as a
   hold that finds no PR.
+- The lander's `done` road starts a completed build's first finish after a transient review-loop hold or host loss,
+  once per tip, with current queue and local run absence required. The existing landing gates and holds still apply;
+  a closed or merged PR of this tip with none open, or a branch origin lacks, is never revived, and an ended loop needs
+  nothing but prose past its last recorded round. It takes only a first landing the build's hand-over would have
+  handed to dispatch (a `default` branch whose run record says `handed`, the landing switch still on or a fix round), waits on a live session of the build
+  or the worktree lock's live holder, on uncommitted work or a git operation mid-way (a run cut mid-turn), and on an
+  autofinish.json that does not read, and reads build CI's marked `hold` as the build's own.
+  Under the queue ledger (queue-no-eat S3) a loop held "main moved twice" parks its build job `review-held` and cards
+  it: dispatch-queue's `parked_put` now takes a `--by lander --road done` finish over that park at its tip when its
+  reason is one of the road's transient words (queue_holds' `done_held_park`, the one home of `DONE_TRANSIENT`), and the
+  road reads that park, a job `done` and a `land` or `no-handover` park as no competing step; `launch-declined`, relayed
+  and every other park still hold. A build whose host died is requeued by the queue itself. Mode `ask` and an unended
+  loop whose last check was red take no done road.
+
 - A Claude build whose review loop ends at its cap now starts the fix round `build-review park` dispatched with
   `--next`: dispatch hands park's receipt (`build-review show`'s `parked`) to `dispatch-queue ended --cap-park`, and
   the settle ends the step `ended` (`cap fix-round`: no failure counted, nothing built) and frees the recorded next,

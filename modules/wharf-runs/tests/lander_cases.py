@@ -257,6 +257,7 @@ def judge(by, road=None):
 
 # GitHub: one open PR, #7, whose fields a case sets
 PR = {}
+CLOSED = []   # the head's closed PRs (the done road reads them when none is open)
 
 
 API_CALLS = []
@@ -269,6 +270,8 @@ def api(method, path, body=None, tok=None, timeout=15):
     API_CALLS.append((method, path))
     if method == "GET" and "/pulls?state=open" in path:
         return (200, [dict(PR, number=7)] if PR else []) if LIST_OK[0] else (502, None)
+    if method == "GET" and "/pulls?state=closed" in path:   # the done road's let-go test: CLOSED as GitHub lists it
+        return (200, [dict(c) for c in CLOSED]) if LIST_OK[0] else (502, None)
     if not PR:
         return 404, None
     if method == "POST" and path == "/graphql":
@@ -309,9 +312,12 @@ def pr(state="dirty", sha=None, draft=False, auto_merge=None, labels=()):
 class FakeAf:
     """bin/autofinish's ladder, stood in: a mode, and a held slice that holds whatever it is asked."""
 
-    def __init__(self, mode=None, unread=False, handed=None):
-        self.mode, self.unread, self.handed = mode, unread, handed
+    def __init__(self, mode=None, unread=False, handed=None, live=()):
+        self.mode, self.unread, self.handed, self.live = mode, unread, handed, list(live)
         self.asked = []
+
+    def live_sessions(self):
+        return [{"sessionId": s} for s in self.live]
 
     def landing_mode(self, branch, primary=None):
         return self.mode, ("helm did not load" if self.unread else None)
@@ -3151,6 +3157,281 @@ finally:
         if os.path.exists(p):
             os.remove(p)
     clear_store()
+
+print("done builds whose own finish never started")
+
+
+def done_build_cases():
+    from pathlib import Path
+    t = tree()
+    bp = Path(t.state_dir, "build-review.json")
+    sp = Path(t.state_dir, m.STATE)
+    before = sp.read_bytes() if sp.exists() else None
+    br_before = bp.read_bytes() if bp.exists() else None
+    QH = m.load_bin("queue_holds.py")
+    q = QH.Holds()
+    q._got = ([], [], None)
+    real_load = m.load_bin
+
+    holds_args = []
+
+    def load(name):
+        return argparse.Namespace(Holds=lambda *a: holds_args.append(a) or q, holds_no_step=QH.holds_no_step,
+                                  done_held_park=QH.done_held_park) \
+            if name == "queue_holds.py" else real_load(name)
+
+    def record(**kw):
+        d = {"branch": t.branch, "repo": t.primary, "session": "build-done", "loop_full": True,
+             "started": int(time.time()) - 100, "ended": int(time.time()), "tip": head(),
+             "outcome": "held", "why": "main moved twice",
+             "rounds": [{"tip": head(), "reviewed": head(), "found": 0, "left": 0, "open_s1": 0, "check": "green"}]}
+        d.update(kw)
+        bp.write_text(json.dumps(d))
+        return d
+
+    try:
+        sp.unlink(missing_ok=True)
+        clear_store()
+        pr("clean")
+        real_record = m.run_record
+        built = {"handed": 1}   # the build's dispatch record: started with the landing switch on (handed)
+
+        def build_record(sid, strict=False):
+            return ("p", dict(built)) if sid == "build-done" else real_record(sid, strict=strict)
+
+        with patch.object(m, "load_bin", load), patch.object(m, "run_live", return_value=False), \
+                patch.object(m, "_lander", return_value=FakeAf("default")), patch.object(m, "run_record", build_record), \
+                patch.object(m.common, "autofinish_landings", return_value={"by": "t"}):
+            record()
+            check(judge("lander", "done"), (0, ""), "held for main moved twice: the done road starts without a finish stop")
+            # dispatch read the switch at the build's start: one started with it off was told its landing is the
+            # owner's /finish, whatever the switch says now (the build review, round 2)
+            for rec, what in (({"handed": 0}, "started with the switch off"), ({}, "a record with no handed"),
+                              (None, "no dispatch record")):
+                with patch.object(m, "run_record", return_value=("p", rec) if rec is not None else (None, None)):
+                    check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "%s, the switch on now: the owner's /finish" % what)
+            check(holds_args[-1:], [(m.QUEUE,)], "the absence check reads the queue the put goes to (QUEUE)")
+            # consent (the build review, round 1): a first landing needs the landing switch or a fix round, in a
+            # default branch; a yolo or dnd branch lands by its mode's launch (held_slice), never this road
+            with patch.object(m.common, "autofinish_landings", return_value=None):
+                check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "the landing switch off: the owner's /finish, not the done road")
+                with patch.object(m, "run_record", return_value=("p", {"handed": 1, "fix_round": 1})):
+                    check(judge("lander", "done")[0], 0, "  a fix round hands over whatever the switch says: starts")
+                with patch.object(m, "run_record", side_effect=PermissionError("unread")):
+                    check(judge("lander", "done")[0], 3, "  its run record does not read: waits")
+            for af, rc, what in ((FakeAf("yolo"), m.DEAD_ROAD_RC, "a yolo branch"), (FakeAf("dnd"), m.DEAD_ROAD_RC, "a dnd branch"),
+                                 (FakeAf("ask"), m.DEAD_ROAD_RC, "an ask branch (the build review, round 1)"),
+                                 (FakeAf(None), m.DEAD_ROAD_RC, "no sent task's mode"), (FakeAf(unread=True), 3, "an unread mode")):
+                with patch.object(m, "_lander", return_value=af):
+                    check(judge("lander", "done")[0], rc, "%s: no done start" % what)
+            with patch.object(m, "_lander", return_value=None):
+                check(judge("lander", "done")[0], 3, "bin/autofinish will not load: waits")
+            # a live session no dispatch record names (an owner's resumed one, idle mid-loop): the build's or the lock's
+            with patch.object(m, "_lander", return_value=FakeAf("default", live=["build-done"])):
+                check(judge("lander", "done")[0], 3, "the build's own session is live: waits")
+            with patch.object(m, "_lander", return_value=FakeAf("default", live=["lock-holder"])), \
+                    patch.object(m.common, "read_owner", return_value={"session": "lock-holder"}):
+                check(judge("lander", "done")[0], 3, "the worktree lock's holder is live: waits")
+            with patch.object(m.common, "read_owner", return_value={"session": "gone-holder"}):
+                check(judge("lander", "done")[0], 0, "a lock whose holder is gone holds nothing")
+            # a tree a cut run left mid-turn: uncommitted edits, a merge of main mid-way (the build review, round 2)
+            Path(W, "half-made.py").write_text("x = 2\n")
+            check(judge("lander", "done")[0], 3, "uncommitted work in the worktree: waits")
+            os.remove(os.path.join(W, "half-made.py"))
+            Path(t.gitdir, "MERGE_HEAD").write_text(head() + "\n")
+            check(judge("lander", "done")[0], 3, "a merge mid-way (MERGE_HEAD): waits")
+            os.remove(os.path.join(t.gitdir, "MERGE_HEAD"))
+            with patch.object(m, "porcelain_dirty", return_value=([], "exit 128")):
+                check(judge("lander", "done")[0], 3, "git status does not read: waits")
+            with patch.object(m.subprocess, "run", side_effect=m.subprocess.TimeoutExpired("git", 60)):
+                check(m.closed_pr_holds_tip(t, {"head": {"sha": "d" * 40}}), True,
+                      "a merge-base that times out: the closed PR holds the tip (no crash)")
+            # an autofinish.json that does not read is no "no finish ever ran"
+            sp.write_text("{")
+            check(judge("lander", "done")[0], 3, "autofinish.json does not read: waits")
+            sp.unlink()
+            # the build's own CI hold (its note in the body) is /finish's to take off; an unmarked one is the owner's
+            pr("clean", labels=["hold"])
+            PR["body"] = "the build\n\n" + m.common.CI_HOLD_NOTE
+            check(judge("lander", "done")[0], 0, "build CI's marked `hold`: the done road starts")
+            PR["body"] = "the build"
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "an unmarked `hold`: the owner's")
+            pr("clean")
+            record(ended=None, outcome=None, tip=None)
+            check(judge("lander", "done"), (0, ""), "host died after the last round, no end and no queue claim: starts")
+            d = record(ended=None, outcome=None, tip=None)
+            d["rounds"][-1]["check"] = "red"
+            bp.write_text(json.dumps(d))
+            check(judge("lander", "done")[0], 3, "  its last round's check red: the loop owed another round, no done road")
+            for changes in ({"loop_full": False}, {"rounds": []}, {"tip": "a" * 40},
+                            {"started": "unread"}, {"ended": "unread"},
+                            {"outcome": "cap"}, {"outcome": "asked"}, {"outcome": "diverging"},
+                            {"why": "review cap"}, {"why": "D1 open"}, {"why": "main moved twice; D1 open"}):
+                record(**changes)
+                check(judge("lander", "done")[0], 3, "no done road for %r" % changes)
+            for field in ("left", "open_s1", "open_s2"):
+                d = record()
+                d["rounds"][-1][field] = 1
+                bp.write_text(json.dumps(d))
+                check(judge("lander", "done")[0], 3, "an unresolved %s: held" % field)
+            d = record()
+            d["rounds"][-1].update(found=2, fixed=2)
+            bp.write_text(json.dumps(d))
+            check(judge("lander", "done")[0], 0, "fixed findings leave no open items: /finish reviews the fixes")
+            for why in ("check gave no verdict", "network loss", "host lost"):
+                record(why=why)
+                check(judge("lander", "done")[0], 0, "%s with a complete loop: starts" % why)
+            record()
+            # the queue names a repo resolved (dispatch-queue's job), as t.primary is: R's /var spelling of a Mac's
+            # temp folder is /private/var there, and Holds._of resolves only the asking side
+            for state_ in ("queued", "claimed", "running", "relayed"):
+                q._got = ([{"repo": t.primary, "branch": t.branch, "kind": "build", "state": state_,
+                            "running_on": "buildbox"}], [], None)
+                check(judge("lander", "done")[0], 3, "%s on another host: no competing landing" % state_)
+            # main's queue ledger (queue-no-eat S3): a build job done, or parked built for its landing's put, is the
+            # shape this road exists for; relayed, any other park and a finish not ended still hold the branch
+            job = {"repo": t.primary, "branch": t.branch, "kind": "build", "job_id": "j1"}
+            for e, rc, what in (
+                    (dict(job, state="done"), 0, "a ledger build job done"),
+                    (dict(job, state="parked", park={"code": "land", "wake": "landed"}), 0, "a ledger build parked `land`"),
+                    (dict(job, state="parked", park={"code": "no-handover"}), 0, "a ledger build parked `no-handover`"),
+                    (dict(job, state="parked", park={"code": "launch-declined"}), 3, "a ledger build its hand-over declined"),
+                    (dict(job, state="parked", park={"code": "cap-review"}), 3, "a ledger build parked for a person"),
+                    (dict(job, state="relayed"), 3, "a ledger build relayed for its answer"),
+                    (dict(job, state="parked", park={"code": "land"}, kind="finish", tip="b" * 40), 3,
+                     "a finish parked at another tip"),
+                    (dict(job, state="done", kind="finish", tip="b" * 40), 0, "a finish done at an older tip"),
+                    (dict(job, state="done", kind="finish", tip=head()), 3, "a finish done at this very tip"),
+                    ({"repo": t.primary, "branch": t.branch, "kind": "build", "state": "done"}, 3,
+                     "`done` with no ledger job: not the ledger's word"),
+                    # the held loop's own park under the ledger (dispatch's review_failure; the build review, round 1)
+                    (dict(job, state="parked", tip=head(), park={"code": "review-held",
+                                                                "reason": "its review loop ended held: main moved twice"}),
+                     0, "a ledger build parked review-held for main moved twice"),
+                    (dict(job, state="parked", tip=head(), park={"code": "review-held",
+                                                                "reason": "its review loop ended held: D1 open"}),
+                     3, "a ledger build parked review-held for an open item"),
+                    (dict(job, state="parked", tip="b" * 40, park={"code": "review-held",
+                                                                  "reason": "its review loop ended held: main moved twice"}),
+                     3, "a ledger build parked review-held at another tip")):
+                q._got = ([e], [], None)
+                check(judge("lander", "done")[0], rc, "%s: %s" % (what, "starts" if rc == 0 else "held"))
+            q._got = (None, [], "queue offline")
+            check(judge("lander", "done")[0], 3, "queue cannot answer: absence is not proved")
+            q._got = ([], [{"store": "fleet"}], "queue torn")
+            check(judge("lander", "done")[0], 3, "unread fleet store: held")
+            q._got = ([], [], None)
+            # work let go: a closed or merged PR with none open, or a branch origin lacks (the build review, round 1)
+            PR.clear()
+            CLOSED[:] = [{"number": 9, "merged_at": "2026-11-25T10:00:00Z"}]
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "no open PR, a merged one: the done road never revives it")
+            CLOSED[:] = [{"number": 9, "merged_at": None}]
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "no open PR, one the owner closed: never revived")
+            # a closed PR whose head is older work than this tip never let this tip go (the build review, round 1)
+            older = git(W, "rev-parse", "HEAD~1")
+            PR.clear()
+            CLOSED[:] = [{"number": 9, "merged_at": None, "head": {"sha": older}}]
+            check(judge("lander", "done")[0], 0, "a closed PR of older work, none open: the newer tip starts")
+            CLOSED[:] = [{"number": 9, "merged_at": None, "head": {"sha": head()}}]
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "a closed PR of this very tip: never revived")
+            CLOSED[:] = [{"number": 9, "merged_at": None, "head": {"sha": "c" * 40}}]
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "a closed PR whose head is unknown here: never revived")
+            CLOSED[:] = []
+            LIST_OK[0] = False
+            check(judge("lander", "done")[0], 3, "the closed PRs do not read: the done road waits")
+            LIST_OK[0] = True
+            with patch.object(m, "read_origin", return_value=""):
+                check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "origin has no such branch: never pushed back")
+            with patch.object(m, "read_origin", return_value=None):
+                check(judge("lander", "done")[0], 3, "origin does not read: the done road waits")
+            check(judge("lander", "done")[0], 0, "no PR at all, origin holds the branch: starts")
+            # an ended loop whose end tip carries code past its last recorded round (a round's fixes before its check
+            # met main moving twice) is no done build; a restored brief (prose) past it still is
+            round_tip = head()
+            Path(W, "done-fix.py").write_text("x = 1\n")
+            git(W, "add", "done-fix.py")
+            git(W, "commit", "-q", "-m", "a round's unrecorded fix")
+            d = record(tip=head())
+            d["rounds"][-1]["tip"] = round_tip
+            bp.write_text(json.dumps(d))
+            check(judge("lander", "done")[0], 3, "held end with code past the last recorded round: no done road")
+            git(W, "reset", "-q", "--hard", round_tip)
+            Path(W, "docs", "handoff").mkdir(parents=True, exist_ok=True)
+            Path(W, "docs", "handoff", "done-brief.md").write_text("restored\n")
+            git(W, "add", "docs/handoff/done-brief.md")
+            git(W, "commit", "-q", "-m", "Docs: restore the dispatch brief for a stopped build")
+            d = record(tip=head())
+            d["rounds"][-1]["tip"] = round_tip
+            bp.write_text(json.dumps(d))
+            check(judge("lander", "done")[0], 0, "held end with only prose past the last recorded round: starts")
+            git(W, "reset", "-q", "--hard", round_tip)
+            record()
+            pr("clean", labels=["hold"])
+            check(judge("lander", "done")[0], m.DEAD_ROAD_RC, "the owner's hold label: no done start")
+            pr("clean", labels=None)
+            check(judge("lander", "done")[0], 3, "unread PR labels: no done start")
+            pr("clean")
+            for af in (FakeAf("ask"), FakeAf(unread=True), FakeAf(handed="a binary"),
+                       FakeAf(handed=".gitattributes"), FakeAf(handed="the launcher's own gate")):
+                with patch.object(m, "_lander", return_value=af):
+                    check(bool(m.landing(tree(), "lander", "C")[0]), True, "the done road retains mode and handed gates")
+            with patch.object(m, "run_live", return_value=True):
+                check(judge("lander", "done")[0], 3, "the build's local dispatch still lives: held")
+            with patch.object(m, "run_live", side_effect=PermissionError("unread")):
+                check(judge("lander", "done")[0], 3, "unread local dispatch activity: held")
+            claim = {"repo": t.primary, "branch": t.branch, "kind": "finish", "state": "claimed", "qid": "fleet:k",
+                     "job": "finish-job", "running_on": m.self_host()}
+            q._got = ([claim], [], None)
+            t.done_claim = (claim["qid"], claim["job"])
+            check(m.done_build_wait(t, record(), queued=q), None, "a claimed finish may skip its own authorized qid/job")
+            q._got = ([dict(claim, job="other-job")], [], None)
+            check(bool(m.done_build_wait(t, record(), queued=q)), True, "a different claim job is never skipped")
+            q._got = ([], [], None)
+            check(start("lander", "done")[0], 0, "the completed build starts a fresh lander finish")
+            check((state().get("by"), state().get("road")), ("lander", "done"), "recorded as lander, never typed")
+            check(entry().get("done_tips", {}).get(head()), 1, "one start spent on this exact tip")
+            end_run(gate="no-landing")
+            check(judge("lander", "done")[0], m.STUCK_RC, "the second start on the same tip is capped")
+            sp.unlink()
+            check(judge("lander", "done")[0], m.STUCK_RC, "losing the finish record does not lose the tip's cap")
+            clear_store()
+            check(start("lander", "done", verdict="refused")[0], m.REFUSED_RC, "dispatch refused: nothing started")
+            check(entry().get("done_tips", {}).get(head()), 0, "the refused start refunds that tip alone")
+            sp.unlink(missing_ok=True)
+            check(judge("lander", "done")[0], 0, "the refused start may be retried")
+            other = argparse.Namespace(**vars(tree()))
+            other.tip = "b" * 40
+            args = argparse.Namespace(road="done")
+            check(m.lander_spend(t, args, 1, "done-first"), True, "the done tip is spent under the store lock")
+            check(getattr(m.lander_spend(t, args, 1, "done-again"), "rc", None), m.STUCK_RC,
+                  "the locked spend also refuses a duplicate on the same tip")
+            check(m.lander_spend(other, args, 1, "done-other"), True, "another tip has its own allowance")
+            m.lander_spend(other, args, -1, "done-other")
+            check((entry()["done_tips"][head()], entry()["done_tips"][other.tip]), (1, 0),
+                  "a refused new tip refunds only its own count")
+            # an older kept stop never reads as a done start's own (stop_for), so a refused done start is no stop
+            clear_store()
+            m.lander_update(m.lander_key(t.primary, t.branch), lambda e: e.update(stop={"gate": "G1", "session": "old"}))
+            t.stop = {}
+            check(m.lander_spend(t, args, 1, "done-kept"), True, "a done start beside an older kept stop spends")
+            check(entry().get("stop_for"), None, "  and leaves stop_for unset: the kept stop is not this start's")
+            refused = {"session": "done-kept", "by": "lander", "road": "done", "gate": sorted(m.REFUSED_GATES)[0]}
+            check(m.road_stop(refused, entry()), refused,
+                  "  a refused done start's record is its own, never the older kept stop (retried, not dead)")
+            clear_store()
+            m.lander_update(m.lander_key(t.primary, t.branch), lambda e: e.update(done_tips={"bad": "1"}))
+            check(judge("lander", "done")[0], 3, "malformed tip counts fail closed")
+    finally:
+        clear_store()
+        for path, data in ((sp, before), (bp, br_before)):
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+
+
+done_build_cases()
+
 
 def handover_cases():
     """Real git, check/review evidence and store; only GitHub, the tick and pr ready are stood in for."""

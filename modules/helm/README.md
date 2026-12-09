@@ -54,6 +54,15 @@ new writes use the step names.
 Edits through legacy aliases are reconciled on save. `helm send` asks the yard's helm whether it
 reads `steps:` (`send --status --step`) and, when it is older, asks for a regatta pull there before seeding.
 
+The lander pass reads completed build loops even when no finish ever wrote an `autofinished` line. With the
+relaunch gate and tick armed, it starts `autofinish-run --by lander --road done` for a full loop on the current
+tip, with no open findings and either a transient held end or no end after its run died. Queue claims must be
+gone everywhere before it starts, and the build's session must not be live on either host. It takes only what the
+build's own hand-over would have handed to dispatch: a `default` branch on a Mac whose landing switch is on, or a
+fix round; a yolo or dnd branch lands by its mode's launch. The road rechecks those facts and spends at most one
+start per tip; mode `ask`, owner holds and the existing landing gates still hold it. Dry and disarmed ticks start
+nothing.
+
 ## spacesheep plans
 
 Helm works with no spacesheep at all and uses what a paid plan adds (facts from spacesheep.dev/plans

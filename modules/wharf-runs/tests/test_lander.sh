@@ -52,7 +52,7 @@ has "$T/out" "--by lander names its road" "  saying so"
 "$AFR" "$W" --by sweep --road login --dry > "$T/out" 2>&1; check "$?" "2" "--road without --by lander: exit 2"
 "$AFR" "$W" --by lander --road login --merge --dry > "$T/out" 2>&1; check "$?" "2" "--merge on a lander start: exit 2 (no person's yes)"
 has "$T/out" "--merge needs a person's yes" "  saying why"
-"$AFR" "$W" --by lander --road bogus --dry > "$T/out" 2>&1; check "$?" "2" "a road outside the four: exit 2"
+"$AFR" "$W" --by lander --road bogus --dry > "$T/out" 2>&1; check "$?" "2" "a road outside the declared set: exit 2"
 
 echo "== the lander verbs"
 # the PR verbs read the branch's open PRs: GitHub stood in for (autofinish-run's AUTOFINISH_API_STUB), none open

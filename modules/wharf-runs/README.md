@@ -63,6 +63,17 @@ It requires exit zero and the line `dispatch: cancellation confirmed`. The queue
 confirm completion; an unread queue, pending outbox, live entry, remaining job or unconfirmed peer returns 4.
 Peers running an older dispatcher cannot supply a receipt. Ordinary cancellation retains its best-effort exit.
 
+The armed helm tick also finds completed builds whose own finish never started. Its `--by lander --road done`
+requires a full review loop on the exact tip with no open findings, held only for a recognized transient reason
+or left without an end after its run died (its last check green). A current queue read must show no active entry
+anywhere; a dead host's claim must be reaped first, and no live session may hold the build. Under the queue ledger
+the held loop's job parks `review-held`; `parked_put` takes this road's finish over it at its tip only when its reason
+is one of the transient words (queue_holds' `done_held_park`). It needs the consent the build's own hand-over
+needs: a `default` branch dispatch started with a hand-over (`handed`: the switch on at its start), on a Mac whose
+landing switch is still on, or a fix round. The road spends one start per tip in
+`lander.json`, and keeps mode `ask`, owner holds (an unmarked `hold`; build CI's own is `/finish`'s to take off),
+binary and launcher gates. `/finish` runs all its gates and judges review coverage afresh.
+
 Before the last whole build review, complete the wrap-up and run `build-review prepare WORKTREE
 --message-file FILE --brief FILE --base origin/main` (use the configured main ref). The message file
 holds the final subject, why and co-author trailer. Preparation keeps checkpoints on `<branch>-raw`,

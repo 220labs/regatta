@@ -507,7 +507,7 @@ RELAYED_TTL = 7 * 24 * 3600
 OLD_LAND = "_land"       # the Mac-local landing store this replaced: drained at every sweep (drain_land)
 # a finish entry's rights (`finish`): the words autofinish-run's own flags take, nothing else
 FINISH_BY = ("sweep", "override", "brief", "typed", "yolo", "dnd", "chain", "ship", "handed", "lander", "tidy")   # autofinish-run's BY_WORDS (a case compares)
-FINISH_ROADS = ("refinish", "login", "limit", "stand")   # autofinish-run's ROADS: a --by lander finish names one (stuck-ships S1)
+FINISH_ROADS = ("refinish", "login", "limit", "stand", "done")   # autofinish-run's ROADS: a --by lander finish names one (stuck-ships S1)
 FINISH_PERSON = ("override", "typed")   # autofinish-run's PERSON_BY: a person's launch may follow a cancel
 HOST_WORD = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # common.host_name()'s shape (autofinish-run's HOST_RE)
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -4912,6 +4912,17 @@ def done_hold(new, cur):
             new["prefer"] = _low(cur["running_on"])
 
 
+def _done_held_park(cur, tip):
+    """queue_holds' done_held_park, one home for the done road's transient words; an unloadable reader takes nothing."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))   # cq: path-load the sibling reader, as the scope check's queue_holds import does
+    try:
+        from queue_holds import done_held_park
+    except (ImportError, SyntaxError, OSError):   # no reader: the park stays a person's, as before the road
+        return False
+    return done_held_park(cur, tip)
+
+
 UNPARKED = ("unparked",)   # ledger_put's word to apply_op: the park is cleared, the put goes on as over a queued entry
 
 
@@ -4928,9 +4939,15 @@ def parked_put(entries, k, cur, new, op):
         # S3: a built park is taken by its landing's put, at the tip it built where one was read (S2's build review):
         # the park's own wake, `landed`, which autofinish-run's put does not name; S4 adds origin's proof to the park
         wake = park.get("wake")
+    # the lander's done road (lander-done-builds): a build whose loop ended held for a transient reason ("main moved
+    # twice") parks `review-held` and is carded; its `--by lander --road done` finish at the park's tip, which judged the
+    # loop done on that tip, takes it as a built park's landing takes its own (queue_holds' done_held_park)
+    fin = _as_dict(new.get("finish"))
+    done_take = fin.get("by") == "lander" and fin.get("road") == "done" and new.get("kind") == FINISH \
+        and cur.get("kind") != FINISH and bool(new.get("tip")) and _done_held_park(cur, new.get("tip"))
     # ANSWER: a resume's copy put through the local fallback (cmd_resume), the skipper's relayed answer, which wakes any
     # park as ledger_resume does on the shared road (S3's landing review); only cmd_resume's local road sets it
-    if not person and not op.get("answer") and not (wake and wake == park.get("wake")):
+    if not person and not op.get("answer") and not done_take and not (wake and wake == park.get("wake")):
         # a re-put is no answer (R6): "busy" so the caller reads it as refused, never as queued
         return False, "busy parked: %s" % park.get("reason")
     if person and park.get("code") == "finish-pending" and new.get("kind") == FINISH and cur.get("kind") == FINISH \
@@ -4944,7 +4961,8 @@ def parked_put(entries, k, cur, new, op):
         # S3 (S2's build review): a person's or a wake's put replayed from the outbox is the word as it stood when
         # written; a park set after it is newer, and that put never clears it
         return False, "busy parked: %s (parked after this put was written)" % park.get("reason")
-    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS and not person:
+    if new.get("kind") == FINISH and cur.get("kind") != FINISH and park.get("code") not in LAND_PARKS and not person \
+            and not done_take:
         # S3 (S2's build review): a non-person landing takes a parked build only at its built park; a person's typed
         # /finish (op["person"], refused to unattended callers) takes any parked non-finish job of the branch — the
         # finish runs every gate anyway

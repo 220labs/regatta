@@ -1684,5 +1684,29 @@ ok(k not in sc.entries(), "only a proved done private job expires after seven da
 r = subprocess.run(QGIT + ["rev-parse", "--verify", q.REF], capture_output=True)
 ok(r.returncode != 0, "private puts and completion wrote no fleet ref")
 
+print("  lander-done-builds: the done road's finish takes a build parked review-held for a transient reason")
+# under the ledger a loop held "main moved twice" parks `review-held` (dispatch's review_failure); the lander's
+# `--road done` finish at the park's tip takes it, and nothing else does: another reason, road, tip or caller stays busy
+for n, (reason, fin_spec, tip, want) in enumerate((
+        ("its review loop ended held: main moved twice", {"by": "lander", "road": "done"}, SHA, True),
+        ("its review loop ended held: the check gave no verdict (exit 4)", {"by": "lander", "road": "done"}, SHA, True),
+        ("its review loop ended held: D1 open", {"by": "lander", "road": "done"}, SHA, False),
+        ("its review loop ended held: main moved twice; D1 open", {"by": "lander", "road": "done"}, SHA, False),
+        ("its review loop ended cap", {"by": "lander", "road": "done"}, SHA, False),
+        ("its review loop ended held: main moved twice", {"by": "lander", "road": "refinish"}, SHA, False),
+        ("its review loop ended held: main moved twice", {"by": "lander", "road": "done"}, "d" * 40, False),
+        ("its review loop ended held: main moved twice", {"by": "sweep"}, SHA, False))):
+    E, k = claimed("ldb-%d" % n, tip=SHA)
+    E[k]["park"] = {"reason": reason, "cls": "unfinished", "code": "review-held", "at": 500, "by": "laptop", "wake": None}
+    E[k]["state"] = q.PARKED
+    E[k].pop("claimed_by", None)
+    E[k].pop("running_on", None)
+    fin = job("ldb-%d" % n, id="ldb-fin-%d" % n, kind=q.FINISH, tip=tip, finish=fin_spec, needs=["finish-queue", "keep"])
+    r = apply(E, {"op": "put", "key": k, "entry": dict(fin)})
+    took = r == (True, "replaced") and E[k]["kind"] == q.FINISH and "park" not in E[k]
+    busy = r[0] is False and str(r[1]).startswith("busy parked:") and E[k]["state"] == q.PARKED
+    ok(took if want else busy, "%s over `%s`, tip %s: %s (%s)" % (
+        fin_spec, reason, tip[:4], "taken" if want else "busy parked", r))
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
