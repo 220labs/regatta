@@ -99,6 +99,8 @@ Spawn the head with the brief, in the foreground: the next step reads its doc.
 
 ## 6. The three paths
 
+Where keel would mirror the doc, the parent deploys any `<stem>/prototype/` folder to spacesheep (`spacesheep deploy <dir> --no-manifest`, `--space <id>` on a redeploy, `--team <the scope's team>` in a confidential scope; or the spacesheep plugin's `sheep` skill) and hands over its link, never a claude.ai Artifact; a vault or guarded repo's prototype stays local, its path named in the doc.
+
 - **full** (the default): `keel line <doc>` and relay the line it prints; the owner answers on
   the doc's page or on GitHub, and `keel pull` takes the answers back as commits.
 - **`--light`**, attended only: `keel light <doc> --check`. Nothing open (it says so): the full

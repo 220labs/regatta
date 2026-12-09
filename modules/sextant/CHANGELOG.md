@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `sounder` and `/sounding` name the parent's prototype handover: deploy the folder to spacesheep where
+  keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and share its link,
+  never a claude.ai Artifact. The sounder still publishes nothing itself.
+
 - `principal`'s whole-verb bound follows council's longest arm, now the Claude arm's 7,200 s.
 
 - The portfolio predicts `lands: auto` for a build touching `autofinish_exclude` (it lands with the top-tier review

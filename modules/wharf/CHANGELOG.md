@@ -10,6 +10,10 @@
   finish merge and `skipped` lines stamp `wharf-runs/landing-audit` and `wharf-runs/landing-road` in `dials` when
   `wharf-runs` is installed.
 
+- The architect family leaves prototype publication to the parent: deploy the folder to spacesheep where
+  keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and hand over its link,
+  never a claude.ai Artifact. The agents' own no-publish limit stays in force.
+
 - `.github/ci/linux-fast.json`'s `rest_labels` is `["X64"]` again (2026-12-08): the ARM64 runners serve only the heavy
   suites while the burst VMs carry the light ones; empty it before they stop (ci-solid S4). test_linux_routing and
   wharf-runs' check cases read the committed value, so either passes.

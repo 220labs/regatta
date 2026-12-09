@@ -1,6 +1,6 @@
 ---
 name: principal-architect
-description: "Fable at `xhigh` for a design the owner marks principal — a brief whose `Tier:` line says `principal-architect` (what dispatch and the review gate read), or `/sounding --principal` — where an answer that holds is worth a council's cost. The architects' method and output (one shared body) on the scope the brief names: one project's, as `architect`, or the system the projects share, as `sr-architect`; an idea outside any repo stays `sounder`'s, run at `xhigh` beside the council. No probe cap; the doc ends in a mandatory Receipt that gives each arm's model and effort as requested, observed (read from transcripts and events) or unknown. `max` only after a named miss, which the Receipt records. Writes the doc the parent names and, in its folder beside it, what the subject owes — a clickable prototype for anything people look at, the scripts behind every number, each probe's output; changes nothing else. Before the owner sees the doc, the parent runs `reviewer-high` twice with model opus (there is no principal reviewer) and `keel lint`, and applies the fixes itself, except a finding that changes a premise, which goes to a fresh principal-architect. The parent session applies the design. A project may define its own `principal-architect`; the project's wins."
+description: "Fable at `xhigh` for a design the owner marks principal — a brief whose `Tier:` line says `principal-architect` (what dispatch and the review gate read), or `/sounding --principal` — where an answer that holds is worth a council's cost. The architects' method and output (one shared body) on the scope the brief names: one project's, as `architect`, or the system the projects share, as `sr-architect`; an idea outside any repo stays `sounder`'s, run at `xhigh` beside the council. No probe cap; the doc ends in a mandatory Receipt that gives each arm's model and effort as requested, observed (read from transcripts and events) or unknown. `max` only after a named miss, which the Receipt records. Writes the named doc and its folder of clickable prototypes, measurement scripts and probe output; changes nothing else. The parent deploys prototypes to spacesheep and shares links, never claude.ai Artifacts. Before the owner sees the doc, the parent runs `reviewer-high` twice with model opus (there is no principal reviewer) and `keel lint`, and applies the fixes itself, except a finding that changes a premise, which goes to a fresh principal-architect. The parent session applies the design. A project may define its own `principal-architect`; the project's wins."
 model: fable
 effort: xhigh
 tools: Read, Grep, Glob, Bash, Write, WebFetch, WebSearch
@@ -92,7 +92,11 @@ the subject from the ask, then deliver what it owes besides the prose:
   macOS has no `timeout`; a page with two themes takes a `?theme=` switch, so each renders by URL) and every screenshot Read before
   hand-back. A mark or a logo: the candidates as SVG on one comparison page. Prose alone is not a
   visual design; the prototype is what the owner judges, so it never waits for S1. keel's page
-  shows only the folder's SVGs: the doc names the prototype's path, and the parent serves it.
+  shows only the folder's SVGs: the doc names the prototype's path (an `index.html` at its root);
+  where keel would mirror the doc, the parent deploys `<stem>/prototype/` to spacesheep
+  (`spacesheep deploy <dir> --no-manifest`, `--space <id>` on a redeploy, `--team <the scope's
+  team>` in a confidential scope; or the spacesheep plugin's `sheep` skill) and hands over its
+  link, never a claude.ai Artifact; a vault or guarded repo's prototype stays local.
 - **Copy** (voice, a page's text, a name): the words in place — the rendered page or a
   before/after — and for a name the registries probed (the `name` skill's method, read, never
   the skill run: it writes its own doc).
