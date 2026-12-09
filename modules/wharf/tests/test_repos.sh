@@ -1399,7 +1399,7 @@ echo "repos --branches: the fence (knowledge-layers S4)"
 # A made-up confidential scope `node` (repo sec) and an open `pub` (repo open), each with one idle
 # claude/* branch, under a scratch HOME; no origin, so no PR lookup.
 (
-  export HOME="$T/fh" PJ="$T/fh/projects" CLAUDE_HOOK_NO_GITHUB=1 CLAUDE_REPOS_JSON="$T/fence.json"
+  export HOME="$T/fh" REGATTA_CONFIG="$T/fh-cfg" PJ="$T/fh/projects" CLAUDE_HOOK_NO_GITHUB=1 CLAUDE_REPOS_JSON="$T/fence.json"
   printf '{"repos": {"sec": {}, "open": {}},\n "scopes": {"node": {"file": "n", "repos": ["sec"], "confidential": true},\n  "pub": {"file": "p", "repos": ["open"]}}}\n' > "$CLAUDE_REPOS_JSON"
   for r in sec open; do
     g() { GIT_COMMITTER_DATE="2026-01-01T00:00:00" GIT_AUTHOR_DATE="2026-01-01T00:00:00" git -C "$PJ/$r" -c user.name=t -c user.email=t@t "$@"; }
@@ -1730,6 +1730,499 @@ echo "repos --branches --classify: noop, a probably-launched branch whose merge 
   out=$(printf "refs/heads/claude/x $a refs/heads/claude/x $z\n" | env -u GIT_PUSH_OK -u VSCODE_GIT_COMMAND sh -c 'echo() { :; }; . "$0"' "$H" 2>&1); rc=$?
   ck "$rc" "1" "a loop that does not finish refuses the push (fails closed)"
   ck "$(printf '%s\n' "$out" | grep -c '^  (the refs to push could not be read: refused)$')" "1" "  saying the refs could not be read"
+  exit $f
+) || fails=$((fails+1))
+
+echo "repos --branches: launched-but-not-finished counts only the branch's own open items (branches-straight)"
+(
+  export HOME="$T/oi" REGATTA_CONFIG="$T/oi-cfg" CLAUDE_HOOK_NO_GITHUB=1 CLAUDE_REPOS_JSON="$T/oi.json"
+  R="$T/oi/projects/demo"
+  mkdir -p "$R/docs"
+  printf '{"repos": {"demo": {}}, "scopes": {"pub": {"file": "p", "repos": ["demo"]}}}\n' > "$CLAUDE_REPOS_JSON"
+  git -C "$R" init -q -b main
+  g() { GIT_COMMITTER_DATE="2026-01-01T00:00:00" GIT_AUTHOR_DATE="2026-01-01T00:00:00" git -C "$R" -c user.name=t -c user.email=t@t "$@"; }
+  cat > "$R/TODO.md" <<'EOF'
+# TODO — what a fresh session must pick up
+
+- [old-one] **Existing item one** — pre-existing on main
+- [old-two] **Existing item two** — pre-existing on main
+  - old sub-bullet
+- [old-three] **Existing item three** — pre-existing on main, mentions existing
+EOF
+  cat > "$R/docs/existing.md" <<'EOF'
+# Existing doc
+
+## Open items
+- pre-existing doc item
+
+## Decisions
+- **D1 — Pre-existing question**
+  - A — yes
+  - B — no
+  ➤ Answer:
+EOF
+  printf 'print("base")\n' > "$R/src.py"
+  g add -A && g commit -q -m base
+
+  # A: never touches TODO.md or docs/existing.md, topic matches pre-existing TODO item
+  g checkout -q -b claude/h/2026-01-01-existing main
+  printf 'print("a")\n' > "$R/src.py"
+  g commit -qa -m "branch A code only"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-existing -m "main: launch A" >/dev/null
+
+  # B: touches TODO.md (deletes old-one, updates old-two sub-bullet) and adds a non-open section to docs/existing.md
+  g checkout -q -b claude/h/2026-01-01-closed-existing main
+  python3 - "$R/TODO.md" "$R/docs/existing.md" <<'PY'
+import sys
+p_todo, p_doc = sys.argv[1:3]
+t = open(p_todo).read()
+t = t.replace("- [old-one] **Existing item one** — pre-existing on main\n", "")
+t = t.replace("  - old sub-bullet\n", "  - updated sub-bullet\n")
+open(p_todo, "w").write(t)
+d = open(p_doc).read() + "\n## Notes\n- settled note\n"
+open(p_doc, "w").write(d)
+PY
+  g commit -qa -m "branch B closes old-one, updates note"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-closed-existing -m "main: launch B" >/dev/null
+
+  # C: adds its own open item (with a sub-bullet) to TODO.md, left open on main
+  g checkout -q -b claude/h/2026-01-01-added-todo main
+  printf -- '- [branch-todo] **Branch C follow-up** — added by C\n  - detail bullet\n' >> "$R/TODO.md"
+  g commit -qa -m "branch C adds branch-todo"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-added-todo -m "main: launch C" >/dev/null
+
+  # D: adds an item to TODO.md, launched on main, then resolved on main afterward
+  g checkout -q -b claude/h/2026-01-01-added-then-done main
+  printf -- '- [done-later] **Branch D follow-up** — resolved later\n' >> "$R/TODO.md"
+  g commit -qa -m "branch D adds done-later"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-added-then-done -m "main: launch D" >/dev/null
+  python3 -c "import sys; p=sys.argv[1]; t=open(p).read(); open(p,'w').write(t.replace('- [done-later] **Branch D follow-up** — resolved later\n',''))" "$R/TODO.md"
+  g commit -qa -m "main: resolve done-later"
+
+  # E: creates docs/prop.md with two open D-items, squash-launched onto main; main answers D1, leaves D2 open
+  g checkout -q -b claude/h/2026-01-01-added-doc main
+  cat > "$R/docs/prop.md" <<'EOF'
+# Prop
+
+- **D1 — First**
+  - A — yes
+  ➤ Answer:
+
+- **D2 — Second**
+  - A — yes
+  ➤ Answer:
+EOF
+  g add docs/prop.md && g commit -qa -m "branch E adds prop"
+  g checkout -q main
+  g merge -q --squash claude/h/2026-01-01-added-doc >/dev/null
+  g commit -q -m "main: launch E"
+  python3 - "$R/docs/prop.md" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read().replace("- **D1 — First**\n  - A — yes\n  ➤ Answer:\n",
+                           "- **D1 — First**\n  - A — yes\n  ➤ Answer:\n  A\n\n  > **Done.** Applied.\n")
+open(p, "w").write(t)
+PY
+  g commit -qa -m "main: answer D1 in prop"
+
+  # F: adds an open item to docs/existing.md; main rewords it after the launch, still open
+  g checkout -q -b claude/h/2026-01-01-reworded main
+  python3 -c "import sys; p=sys.argv[1]; t=open(p).read(); open(p,'w').write(t.replace('- pre-existing doc item\n','- pre-existing doc item\n- build the importer\n'))" "$R/docs/existing.md"
+  g commit -qa -m "branch F adds an item"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-reworded -m "main: launch F" >/dev/null
+  python3 -c "import sys; p=sys.argv[1]; t=open(p).read(); open(p,'w').write(t.replace('- build the importer\n','- build the importer (owner: x)\n'))" "$R/docs/existing.md"
+  g commit -qa -m "main: reword F's item"
+
+  # G: settles an old ask under ## Asks and adds a new one under the same heading
+  cat > "$R/docs/asks.md" <<'EOF'
+# Asks
+
+## Asks
+- Use X?
+  ➤ Answer:
+EOF
+  g add docs/asks.md && g commit -q -m "main: an old ask"
+  g checkout -q -b claude/h/2026-01-01-new-ask main
+  printf '  > **Done.** applied\n- Use Y?\n  ➤ Answer:\n' >> "$R/docs/asks.md"
+  g commit -qa -m "branch G settles X, asks Y"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-new-ask -m "main: launch G" >/dev/null
+
+  # H: edits 12 docs that sort before TODO.md and adds its own TODO item
+  g checkout -q -b claude/h/2026-01-01-many-docs main
+  mkdir -p "$R/.claude/agents"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12; do printf '# agent %s\n' "$i" > "$R/.claude/agents/a$i.md"; done
+  printf -- '- [many-docs] **Branch H follow-up** — added by H\n' >> "$R/TODO.md"
+  g add -A && g commit -qm "branch H"
+  g checkout -q main
+  g merge -q --no-ff claude/h/2026-01-01-many-docs -m "main: launch H" >/dev/null
+
+  f=0
+  ck() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; f=1; fi; }
+  out=$("$B/repos" --branches "$R")
+  line_of() { printf '%s\n' "$out" | grep -F "    $1 "; }
+  ck "$(line_of claude/h/2026-01-01-existing | grep -c 'open items:')" "0" \
+    "branch A (untouched TODO.md matching topic): not flagged"
+  ck "$(line_of claude/h/2026-01-01-closed-existing | grep -c 'open items:')" "0" \
+    "branch B (closed TODO item & edited doc with pre-existing open items): not flagged"
+  ck "$(line_of claude/h/2026-01-01-closed-existing | grep -c 'no open-item markers in 2 changed docs')" "1" \
+    "  reads no open-item markers in 2 changed docs"
+  ck "$(line_of claude/h/2026-01-01-added-todo | grep -c 'open items: TODO.md (1)$')" "1" \
+    "branch C (added TODO item with sub-bullet still open): flagged TODO.md (1)"
+  ck "$(line_of claude/h/2026-01-01-added-then-done | grep -c 'open items:')" "0" \
+    "branch D (added TODO item later resolved on main): not flagged"
+  ck "$(line_of claude/h/2026-01-01-added-doc | grep -c 'open items: docs/prop.md (1)$')" "1" \
+    "branch E (added 2 D-items, 1 answered on main): flagged docs/prop.md (1)"
+  ck "$(line_of claude/h/2026-01-01-reworded | grep -c 'open items: docs/existing.md (1)$')" "1" \
+    "branch F (added an item main reworded, still open): flagged docs/existing.md (1)"
+  ck "$(line_of claude/h/2026-01-01-new-ask | grep -c 'open items: docs/asks.md (1)$')" "1" \
+    "branch G (settled an old ask, added a new one under the same heading): flagged docs/asks.md (1)"
+  ck "$(line_of claude/h/2026-01-01-many-docs | grep -c 'open items: TODO.md (1) · 12 of 13 changed docs read\|open items: TODO.md (1)')" "1" \
+    "branch H (12 docs before TODO.md, its own TODO item): TODO.md read first, flagged"
+  note=$(python3 - "$B/../hooks" "$R" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import branches
+done, maybe, pending = branches.survey(sys.argv[2], prs={})
+user, model = branches.session_note(sys.argv[2], done, maybe, pending)
+print(model)
+PY
+)
+  ck "$(printf '%s\n' "$note" | grep -o 'launched but open items [0-9]*: [^;]*' | tr ',' '\n' | sed 's/.*claude/claude/' | sort | tr '\n' ' ')" \
+    "claude/h/2026-01-01-added-todo claude/h/2026-01-01-many-docs claude/h/2026-01-01-new-ask claude/h/2026-01-01-reworded " \
+    "session_note flags only the launched branches with their own open items (C, F, G, H)"
+  cls=$("$B/repos" --branches --classify "$R")
+  ck "$(printf '%s\n' "$cls" | grep -c '^  launched (7)')" "1" \
+    "--branches --classify still prints launched group and classified section for branches.md"
+  ck "$(printf '%s\n' "$cls" | grep -c '^  probably launched (1)')" "1" \
+    "  probably launched group intact (E)"
+  ck "$(printf '%s\n' "$cls" | grep -c '^  classified (1 idle, not launched):')" "1" \
+    "  with classified section intact"
+  exit $f
+) || fails=$((fails+1))
+
+echo "repos --fetch: fetches repos concurrently with a bound (branches-straight)"
+(
+  export HOME="$T/ff" REGATTA_CONFIG="$T/ff-cfg" CLAUDE_HOOK_NO_GITHUB=1 CLAUDE_REPOS_JSON="$T/ff.json"
+  mkdir -p "$T/ff/projects" "$T/ff-bin" "$T/ff-state"
+  REAL_GIT=$(command -v git)
+  cat > "$T/ff-bin/git" <<SH
+#!/bin/sh
+case " \$* " in
+  *" fetch "*) exec python3 "$T/ff-bin/fetch_stub.py" "\$@" ;;
+  *) exec "$REAL_GIT" "\$@" ;;
+esac
+SH
+  cat > "$T/ff-bin/fetch_stub.py" <<PY
+import fcntl, json, os, sys, time
+STATE = "$T/ff-state/stats.json"
+repo = ""
+if "-C" in sys.argv:
+    i = sys.argv.index("-C")
+    if i + 1 < len(sys.argv):
+        repo = os.path.basename(sys.argv[i + 1])
+with open(STATE, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    raw = f.read().strip()
+    d = json.loads(raw) if raw else {"cur": 0, "max": 0, "repos": []}
+    d["cur"] += 1
+    d["max"] = max(d["max"], d["cur"])
+    d["repos"].append(repo)
+    f.seek(0); f.truncate(); f.write(json.dumps(d))
+time.sleep(1.0)
+with open(STATE, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    d = json.loads(f.read())
+    d["cur"] -= 1
+    f.seek(0); f.truncate(); f.write(json.dumps(d))
+sys.exit(1 if repo == "sec" else 0)  # the confidential repo's fetch fails: its failure line must name no repo
+PY
+  chmod +x "$T/ff-bin/git"
+  python3 - "$T/ff/projects" "$CLAUDE_REPOS_JSON" <<'PY'
+import json, pathlib, subprocess, sys
+pj, reg = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+repos = {}
+for i in range(1, 13):
+    name = f"r{i:02d}"
+    r = pj / name
+    r.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(r), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(r), "remote", "add", "origin", f"https://github.com/o/{name}.git"], check=True)
+    repos[name] = {}
+repos["sec"] = {}
+sec = pj / "sec"
+sec.mkdir(parents=True)
+subprocess.run(["git", "-C", str(sec), "init", "-q", "-b", "main"], check=True)
+subprocess.run(["git", "-C", str(sec), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+subprocess.run(["git", "-C", str(sec), "remote", "add", "origin", "https://github.com/o/sec.git"], check=True)
+reg.write_text(json.dumps({
+    "repos": repos,
+    "scopes": {"pub": {"file": "p", "repos": list(k for k in repos if k != "sec")},
+               "priv": {"file": "s", "repos": ["sec"], "confidential": True}},
+}))
+PY
+  res=$(PATH="$T/ff-bin:$PATH" python3 - "$B/repos" "$T/ff-state/stats.json" <<'PY'
+import json, os, pathlib, subprocess, sys, time
+repos_bin, stats_path = sys.argv[1], pathlib.Path(sys.argv[2])
+fails = 0
+def ck(ok, msg):
+    global fails
+    print(("  ok   " if ok else "  FAIL ") + msg)
+    fails += not ok
+
+import re
+def took(line):  # the fetch's own time, as repos prints it: no second run to subtract, so load cannot skew it
+    m = re.search(r" in ([0-9.]+) s", line)
+    return float(m.group(1)) if m else 99.0
+
+# Twelve 1-second fetches: one at a time takes 12 s; 8 at a time, two waves.
+stats_path.unlink(missing_ok=True)
+r = subprocess.run([repos_bin, "--branches", "--fetch", "--scope", "pub"], capture_output=True, text=True, check=True)
+st1 = json.loads(stats_path.read_text())
+head = r.stdout.splitlines()[0]
+ck(sorted(st1["repos"]) == [f"r{i:02d}" for i in range(1, 13)] and "sec" not in st1["repos"],
+   f"--branches --fetch --scope pub fetches the 12 scoped repos and skips confidential outside scope ({len(st1['repos'])})")
+ck(head.startswith("fetched 12 of 12 clone(s) in ") and head.endswith("up to 8 at a time"),
+   f"--branches --fetch prints its time first ({head})")
+ck(2 <= st1["max"] <= 8 and took(head) < 10,
+   f"--branches --fetch runs concurrently with bound <= 8 (max {st1['max']}, {took(head):.1f} s vs 12 s one at a time)")
+
+stats_path.unlink(missing_ok=True)
+r = subprocess.run([repos_bin, "--branches", "--fetch"], capture_output=True, text=True, check=True)
+st1 = json.loads(stats_path.read_text())
+both = r.stdout + r.stderr
+ck("sec" in st1["repos"] and r.stdout.startswith("fetched 12 of 13 clone(s) in ") and ", 1 failed," in r.stdout.splitlines()[0],
+   f"unscoped, the confidential repo is fetched too and its failure counted ({r.stdout.splitlines()[0]})")
+ck("repos: a confidential scope's repo: fetch failed" in r.stderr and not re.search(r"\bsec\b", both),
+   "  its failure line names no repo, and nothing printed does")
+
+stats_path.unlink(missing_ok=True)
+r2 = subprocess.run([repos_bin, "--fetch"], capture_output=True, text=True, check=True)
+st2 = json.loads(stats_path.read_text())
+head2 = r2.stdout.splitlines()[0]
+ck(len(st2["repos"]) == 13 and 2 <= st2["max"] <= 8 and took(head2) < 10 and "(fetched 12 of 13 clone(s) in " in head2,
+   f"--fetch fetches all 13 repos concurrently with bound <= 8 (max {st2['max']}, {head2})")
+sys.exit(1 if fails else 0)
+PY
+)
+  rc=$?
+  printf '%s\n' "$res"
+  exit $rc
+) || fails=$((fails+1))
+
+echo "repos --branches: a branch's own asks and items, keyed so another's never hides or stands for them (branches-straight review)"
+python3 - "$B/../hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import branches as b
+D1o = "## Decisions\n- **D1 — x**\n  - A — yes\n  ➤ Answer:\n"
+D1a = "## Decisions\n- **D1 — x**\n  - A — yes\n  ➤ Answer: A\n  > **Done.** A\n"
+cases = [
+ ("D1 answered, plain ask added after", D1o, D1a + "- Should we also z?\n  ➤ Answer:\n", D1a + "- Should we also z?\n  ➤ Answer:\n", 1),
+ ("P1 answered, P3 added", "## P — proposed\n\n**P1** — one\n➤ Answer:\n\n**P2** — two\n➤ Answer:\n",
+  "## P — proposed\n\n**P1** — one\n➤ Answer:\n> **Done.** x\n\n**P2** — two\n➤ Answer:\n\n**P3** — three\n➤ Answer:\n",
+  "## P — proposed\n\n**P1** — one\n➤ Answer:\n> **Done.** x\n\n**P2** — two\n➤ Answer:\n\n**P3** — three\n➤ Answer:\n", 1),
+ ("Round1 D1 answered, Round2 D1 added", "## Round 1\n- **D1 — a**\n  ➤ Answer:\n",
+  "## Round 1\n- **D1 — a**\n  ➤ Answer: A\n  > **Done.** a\n## Round 2\n- **D1 — b**\n  ➤ Answer:\n",
+  "## Round 1\n- **D1 — a**\n  ➤ Answer: A\n  > **Done.** a\n## Round 2\n- **D1 — b**\n  ➤ Answer:\n", 1),
+ ("Round2 D1 answered on main, Round1 D1 still open", "## Round 1\n- **D1 — a**\n  ➤ Answer:\n",
+  "## Round 1\n- **D1 — a**\n  ➤ Answer:\n## Round 2\n- **D1 — b**\n  ➤ Answer:\n",
+  "## Round 1\n- **D1 — a**\n  ➤ Answer:\n## Round 2\n- **D1 — b**\n  ➤ Answer: A\n  > **Done.** b\n", 0),
+ ("plain ask reworded on main", "## Questions\n", "## Questions\n- Use Y?\n  ➤ Answer:\n", "## Questions\n- Use Y (or Z)?\n  ➤ Answer:\n", 1),
+ ("plain ask answered on main", "## Questions\n", "## Questions\n- Use Y?\n  ➤ Answer:\n", "## Questions\n- Use Y?\n  ➤ Answer: yes\n  > **Done.** y\n", 0),
+ ("short checkbox closed, unrelated added", "", "- [ ] S1\n", "- [ ] S12 another branch's step\n", 0),
+ ("item reworded on main", "## Open items\n", "## Open items\n- build the importer\n", "## Open items\n- build the importer (owner: x)\n", 1),
+]
+bad = 0
+for name, base, tip, tgt, want in cases:
+    got = b.own_open(base, tip, tgt)
+    print(("  ok   " if got == want else "  FAIL ") + f"own_open: {name}: {got} (want {want})")
+    bad += got != want
+sys.exit(bad)
+PY
+[ $? -eq 0 ] || fails=$((fails+1))
+
+echo "repos --branches: an ask's key is its own lead — past its options, Recommended and replies, wrapped lines joined (branches-straight review)"
+python3 - "$B/../hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import branches as b
+
+def d29(n, answered=False):
+    return (f"- **D{n} Title {n}**\n  Reversible: yes\n  ➤ Recommended: A\n  ➤ Answer:\n"
+            + ("  > **Done.** A\n" if answered else "") + "\n")
+H13 = "## 13. Decisions\n\n"
+def p(n, answered=False):
+    return (f"**P{n}** — item {n}\n\n- A — yes\n- B — no\n\n➤ Recommended: A\n\n➤ Answer:\n"
+            + ("> **Done.** A\n" if answered else "") + "\n")
+HP = "## P — proposed\n\n"
+def bold_d(n, answered=False):
+    return (f"- **D{n} — thing {n}**\n  **As written:**\n  - A — yes\n  ➤ Recommended: A\n  ➤ Answer:\n"
+            + ("  > **Done.** A\n" if answered else "") + "\n")
+cases = [
+ ("house-shape D29 answered, D33 added (D_ITEM_RE misses it)", H13 + d29(29), H13 + d29(29, True) + d29(33), H13 + d29(29, True) + d29(33), 1),
+ ("house-shape: both branch asks answered on main, a later one open", H13, H13 + d29(29) + d29(32), H13 + d29(29, True) + d29(32, True) + d29(34), 0),
+ ("P-asks with options and Recommended: P1 answered, P3 added", HP + p(1) + p(2), HP + p(1, True) + p(2) + p(3), HP + p(1, True) + p(2) + p(3), 1),
+ ("list-marker answer `- ➤ Answer:`: X answered, Z added", "## Questions\n\nUse X?\n- ➤ Answer:\n",
+  "## Questions\n\nUse X?\n- ➤ Answer:\n> **Done.** x\n\nUse Z?\n- ➤ Answer:\n", "## Questions\n\nUse X?\n- ➤ Answer:\n> **Done.** x\n\nUse Z?\n- ➤ Answer:\n", 1),
+ ("quote answer `> ➤ Answer:`: X answered, Z added", "## Questions\n\nUse X?\n> ➤ Answer:\n",
+  "## Questions\n\nUse X?\n> ➤ Answer:\n> **Done.** x\n\nUse Z?\n> ➤ Answer:\n", "## Questions\n\nUse X?\n> ➤ Answer:\n> **Done.** x\n\nUse Z?\n> ➤ Answer:\n", 1),
+ ("main renames the heading over the branch's open D1", "## Decisions\n", "## Decisions\n- **D1 — x**\n  ➤ Answer:\n", "## Decisions (round 1)\n- **D1 — x**\n  ➤ Answer:\n", 1),
+ ("wrapped ask rewrapped on main", "## Q\n", "## Q\n- Should the cache move to the node, or stay on the\n  laptop?\n  ➤ Answer:\n",
+  "## Q\n- Should the cache move to the node, or stay on\n  the laptop for now?\n  ➤ Answer:\n", 1),
+ ("indented bold line inside D-items: D1 answered, D2 added", "## Decisions\n\n" + bold_d(1),
+  "## Decisions\n\n" + bold_d(1, True) + bold_d(2), "## Decisions\n\n" + bold_d(1, True) + bold_d(2), 1),
+ ("D1 settled inline, a plain ask added after it", "## Decisions\n- **D1 — x**\n  ➤ Answer:\n",
+  "## Decisions\n- **D1 — x** settled: A\n- Should we also z?\n  ➤ Answer:\n", "## Decisions\n- **D1 — x** settled: A\n- Should we also z?\n  ➤ Answer:\n", 1),
+ ("an arrow in a code span: first answered, second added", "## Q\nUse `➤` here? ➤ Answer:\n",
+  "## Q\nUse `➤` here? ➤ Answer:\n> **Done.** y\nUse `➤` there? ➤ Answer:\n", "## Q\nUse `➤` here? ➤ Answer:\n> **Done.** y\nUse `➤` there? ➤ Answer:\n", 1),
+ ("one-word checkbox annotated on main", "", "- [ ] S3\n", "- [ ] S3 (blocked on S2)\n", 1),
+ ("the branch's ask answered on main, a sibling's similar one open", "## Q\n", "## Q\n- Should the cache move to the node?\n  ➤ Answer:\n",
+  "## Q\n- Should the cache move to the node?\n  ➤ Answer: yes\n  > **Done.** moved\n- Should the cache move to the yard?\n  ➤ Answer:\n", 0),
+]
+bad = 0
+for name, base, tip, tgt, want in cases:
+    got = b.own_open(base, tip, tgt)
+    print(("  ok   " if got == want else "  FAIL ") + f"own_open: {name}: {got} (want {want})")
+    bad += got != want
+sys.exit(bad)
+PY
+[ $? -eq 0 ] || fails=$((fails+1))
+
+echo "repos --branches: a D-item's ask keyed by its number past tables and labels, quoted asks, two-way pairing, a deadline (branches-straight review)"
+python3 - "$B/../hooks" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import branches as b
+
+def arch(n, title, answered=False):
+    return (f"- **D{n} — {title}** (one line of context).\n  - A — first\n  - B — second\n\n"
+            "  | | Gets | Costs or risks | Outcome when |\n  | --- | --- | --- | --- |\n"
+            "  | A | the gate | nothing shows | after S1 |\n  | B | sessions | a key | at the landing |\n\n"
+            "  Reversible: yes\n\n  ➤ Recommended: B\n\n  ➤ Answer:\n"
+            + ("  B\n\n  > **Applied.** done\n" if answered else "") + "\n")
+def emb(n, answered=False):
+    return (f"- **D{n} — memory clean-up**\n\n  **From the dream's section \"Memory clean-up\", as written:**\n\n"
+            "  > Per project, one line each.\n  >\n  > - regatta · **merge** a + b\n\n"
+            "  - A — apply as written\n  - B — not now\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+            + ("  A\n\n  > **Applied.** done\n" if answered else "") + "\n")
+D = "## Decisions\n\n"
+def fenced(word, answered=False):
+    return (f"Run {word}?\n\n```bash\n# the probe\nrun {word}\n```\n\n➤ Answer:\n" + ("> **Done.** ran\n" if answered else "") + "\n")
+Q = "## Q\n\n"
+cases = [
+ ("architect.md shape, main renames the section over the branch's open D3", D, D + arch(3, "use x"), "## Decisions (round 1)\n\n" + arch(3, "use x"), 1),
+ ("architect.md shape, identical tables: D1 answered, D2 added", D + arch(1, "one"), D + arch(1, "one", True) + arch(2, "two"), D + arch(1, "one", True) + arch(2, "two"), 1),
+ ("embark label shape: D1 answered, D2 added", D + emb(1), D + emb(1, True) + emb(2), D + emb(1, True) + emb(2), 1),
+ ("a fenced `# comment` inside each ask: old answered, new added", Q + fenced("x"), Q + fenced("x", True) + fenced("y"), Q + fenced("x", True) + fenced("y"), 1),
+ ("main drops the branch's checkbox annotation", "", "- [ ] S3 (blocked on S2)\n", "- [ ] S3\n", 1),
+ ("main drops the branch's ask annotation", Q, Q + "- Use Y (or Z)?\n  ➤ Answer:\n", Q + "- Use Y?\n  ➤ Answer:\n", 1),
+ ("S1 never pairs S12 either way", "", "- [ ] S1\n", "- [ ] S12 another branch's step\n", 0),
+ ("an ask in a blockquote: old answered, new added", Q + "> Use X?\n> ➤ Answer:\n",
+  Q + "> Use X?\n> ➤ Answer:\n> > **Done.** x\n\n> Use Z?\n> ➤ Answer:\n", Q + "> Use X?\n> ➤ Answer:\n> > **Done.** x\n\n> Use Z?\n> ➤ Answer:\n", 1),
+ ("main renumbers the section over the branch's open plain ask", "## 3. Q\n", "## 3. Q\n- Use Y?\n  ➤ Answer:\n", "## 4. Q\n- Use Y?\n  ➤ Answer:\n", 1),
+ ("main renames the section over the branch's open ask, wording kept", "## Q\n", "## Q\n- Should the cache move to the node?\n  ➤ Answer:\n",
+  "## Questions (round 1)\n- Should the cache move to the node?\n  ➤ Answer:\n", 1),
+ ("a plain ask after an answered D-item keeps its own key", D + "- **D1 — x**\n  ➤ Answer:\n\n- Should we also z?\n  ➤ Answer:\n",
+  D + "- **D1 — x**\n  ➤ Answer:\n  > **Done.** A\n\n- Should we also z?\n  ➤ Answer:\n\n- Should we also w?\n  ➤ Answer:\n",
+  D + "- **D1 — x**\n  ➤ Answer:\n  > **Done.** A\n\n- Should we also z?\n  ➤ Answer:\n\n- Should we also w?\n  ➤ Answer:\n", 1),
+]
+bad = 0
+for name, base, tip, tgt, want in cases:
+    got = b.own_open(base, tip, tgt)
+    print(("  ok   " if got == want else "  FAIL ") + f"own_open: {name}: {got} (want {want})")
+    bad += got != want
+# the pairing stops at the caller's deadline: 300 lost against 300 unrelated new items
+lost = "## Open items\n" + "".join(f"- item number {i} about the {i * 7919 % 1000} widget\n" for i in range(300))
+fresh = "## Open items\n" + "".join(f"- quite different thing {i} for {i * 104729 % 997} gadgets\n" for i in range(300))
+calls = []
+def late():
+    calls.append(1)
+    return len(calls) > 2  # the caller's time runs out during the pairing
+t0 = time.time()
+got = b.own_open("## Open items\n", lost, fresh, late=late)
+took = time.time() - t0
+ok = got is None and len(calls) == 3 and took < 10
+print(("  ok   " if ok else "  FAIL ") + f"own_open: 300 against 300 unrelated stops at its deadline: {got} after {len(calls)} asks")
+bad += not ok
+sys.exit(bad)
+PY
+[ $? -eq 0 ] || fails=$((fails+1))
+
+echo "repos --branches: an ask takes a D-number only from the D-item that holds it; a heading over an ask is its wording (branches-straight review)"
+python3 - "$B/../hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import branches as b
+
+H = "## Decisions\n\n"
+d1 = "- **D1 — Use X?** Context.\n  - A — yes\n  - B — no\n  ➤ Recommended: A\n  ➤ Answer:\n"
+d2 = "\n- **D2 — Move Y too?** This follows from\n  D1-A of docs/x.md, which moved X.\n  - A — yes\n  - B — no\n  ➤ Recommended: A\n  ➤ Answer:\n"
+w_tip = H + d1 + "  > **Done.** A\n" + d2
+W = "## Where things stand\n\n- D1 — A, as recommended\n"
+w_ask = W + "\nThe cache is stale on the node. Fix it now?\n\n➤ Answer:\n"
+w_rec = W + "\nThe cache is stale on the node. Fix it now?\n\n➤ Recommended: yes\n\n➤ Answer:\n"
+w_rev = W + "\nThe cache is stale on the node. Fix it now?\n\nReversible: yes\n➤ Recommended: yes\n\n➤ Answer:\n"
+inl = "## Q\n\n**D1 — Use X?** ➤ Answer:\n"
+w_opt = W + "\nThe cache is stale on the node. Fix it now?\n\n- A — yes\n- B — no\n\n➤ Recommended: A\n\n➤ Answer:\n"
+w_tab = W + "\nThe cache is stale on the node. Fix it now?\n\n| | A | B |\n|---|---|---|\n| cost | low | high |\n\n➤ Answer:\n"
+house = "## Q\n\n**D1 — Use X?**\n\nThe cache is stale on the node, so X would help.\n\nReversible: yes\n➤ Recommended: A\n\n➤ Answer:\n"
+lazy = "## Q\n\n- **D1 — Use X for the\ncache on the node?**\n\nThe cache is stale on the node, so X would help.\n\n➤ Recommended: A\n\n➤ Answer:\n"
+hd = "## Q\n\n### D1 — use x\n\n- A — yes\n- B — no\n\n➤ Recommended: A\n\n➤ Answer:\n"
+of = "## Q\n\n### Open feedback\n\n➤ Answer:\n"
+cases = [
+ ("a wrapped `D1-A of …` line keys no ask as D1", H + d1, w_tip, w_tip, 1),
+ ("main rewraps a D-item's context over a `D1-A` reference", H + d1, w_tip, w_tip.replace("This follows from\n  D1-A", "This follows\n  from D1-A"), 1),
+ ("a plain ask under a decisions-taken list, main adds D2", W, w_ask, w_ask.replace("- D1 — A, as recommended\n", "- D1 — A, as recommended\n- D2 — B\n"), 1),
+ ("a plain ask under a decisions-taken list, main strikes D1", W, w_ask, w_ask.replace("- D1 — A, as recommended", "- ~~D1 — A, as recommended~~"), 1),
+ ("a plain ask with its own Recommended under a decisions-taken list, main adds D2", W, w_rec, w_rec.replace("- D1 — A, as recommended\n", "- D1 — A, as recommended\n- D2 — B\n"), 1),
+ ("a plain ask with its own Recommended under a decisions-taken list, main strikes D1", W, w_rec, w_rec.replace("- D1 — A, as recommended", "- ~~D1 — A, as recommended~~"), 1),
+ ("a plain ask with Reversible and Recommended under a decisions-taken list, main adds D2", W, w_rev, w_rev.replace("- D1 — A, as recommended\n", "- D1 — A, as recommended\n- D2 — B\n"), 1),
+ ("a plain ask with its own options under a decisions-taken list, main adds D2", W, w_opt, w_opt.replace("- D1 — A, as recommended\n", "- D1 — A, as recommended\n- D2 — B\n"), 1),
+ ("a plain ask with its own options under a decisions-taken list, main strikes D1", W, w_opt, w_opt.replace("- D1 — A, as recommended", "- ~~D1 — A, as recommended~~"), 1),
+ ("a plain ask with its own table under a decisions-taken list, main adds D2", W, w_tab, w_tab.replace("- D1 — A, as recommended\n", "- D1 — A, as recommended\n- D2 — B\n"), 1),
+ ("a bold D-item over a context paragraph and its Recommended, main edits the context", "## Q\n", house, house.replace("so X would help", "so X would help a lot"), 1),
+ ("a D-item whose title wraps at column 0, main edits the context", "## Q\n", lazy, lazy.replace("so X would help", "so X would help a lot"), 1),
+ ("a D-item with its own answer on its line hands no number down", inl,
+  "## Q\n\n**D1 — Use X?** ➤ Answer: yes\n> **Done.** yes\n\nShould Y move too?\n\n➤ Answer:\n",
+  "## Q\n\n**D1 — Use X?** ➤ Answer: yes\n> **Done.** yes\n\nShould Y move too?\n\n➤ Answer:\n", 1),
+ ("a `### D1` heading over its ask, retitled on main", "## Q\n", hd, hd.replace("use x", "use x for the cache"), 1),
+ ("a heading with no words below it, retitled on main", "## Q\n", of, of.replace("Open feedback", "Open feedback (round 2)"), 1),
+]
+bad = 0
+for name, base, tip, tgt, want in cases:
+    got = b.own_open(base, tip, tgt)
+    print(("  ok   " if got == want else "  FAIL ") + f"own_open: {name}: {got} (want {want})")
+    bad += got != want
+sys.exit(bad)
+PY
+[ $? -eq 0 ] || fails=$((fails+1))
+
+echo "repos --fetch: a clone with no origin is skipped, a broken one counted as failed (branches-straight review)"
+(
+  export HOME="$T/fb" REGATTA_CONFIG="$T/fb-cfg"
+  mkdir -p "$T/fb/none" "$T/fb/broken"
+  printf 'gitdir: %s\n' "$T/fb/gone" > "$T/fb/broken/.git"  # a worktree link to a missing git dir: never an empty .git, which git walks past
+  git -C "$T/fb/none" init -q -b main
+  res=$(python3 - "$B/repos" "$T/fb/none" "$T/fb/broken" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_loader("repos", importlib.machinery.SourceFileLoader("repos", sys.argv[1]))
+repos = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(repos)
+print(repos.fetch_all([sys.argv[2], sys.argv[3]]))
+PY
+)
+  f=0
+  printf '%s\n' "$res" | grep -q "^fetched 1 of 2 clone(s) in .*, 1 failed, up to 8 at a time$" && echo "  ok   no origin counts as fetched, a broken checkout as failed" || { echo "  FAIL counts: $res"; f=1; }
+  printf '%s\n' "$res" | grep -q "^repos: broken: not a readable checkout$" && echo "  ok     the broken one named, by its own words" || { echo "  FAIL named: $res"; f=1; }
   exit $f
 ) || fails=$((fails+1))
 

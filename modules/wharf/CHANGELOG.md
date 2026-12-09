@@ -403,6 +403,18 @@
   its own share; a head that does not wait stops this PR's older runs in the new `supersede` job (`actions: write`, no
   checkout, never in a cancelled run), as cancel-in-progress did. A rebase onto a
   moved main, a dropped brief or a step stamp no longer starts the Linux share from zero. docs/landing-churn-2026-12-02.md.
+- `hooks/branches.py`'s `evidence()` (for `repos --branches`, `session_note` and `pickup review`) counts only
+  the open-item markers a branch itself added (between its fork point and tip) that remain open on
+  `origin/main`, instead of counting every open item in `TODO.md` or pre-existing docs it touched
+  (TODO.md items by id and read first, past the docs cap; an ask by its own lead, its D-number (past its options, a
+  trade-offs table or a quoted label) or else its wording; an item or ask main reworded or trimmed after
+  the launch, or whose section main renamed or renumbered, still counts, and an ask main answered never
+  does; the pairing stops at the caller's deadline and reads the branch as not checked);
+  `bin/repos --fetch` and `--branches --fetch` fetch clones concurrently in a bounded pool (`FETCH_WORKERS = 8`)
+  and print how long the fetch took (`fetched N of M clone(s) in X s, K failed, up to 8 at a time`; one at a time it
+  took 21 minutes), a failed fetch named by repo after the pool, a confidential scope's repo by no name,
+  and `test_repos.sh`'s fence block isolates `REGATTA_CONFIG` from the host's `regatta/projects` key
+  (branches-straight).
 - The issue loop's S15: `todo-md manifest` sorts `TODO.md`'s items dry (two item sorts and one class a finding through the
   gate's new `todo.kind` and `todo.class`, named paths read against main, a report of ids and verdicts alone), and
   `todo-md move` files the manifest's defect items as `bug` + `imported` logbook issues, cited ids first, then takes

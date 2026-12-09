@@ -23,7 +23,7 @@
                         the missing Remote Control hosts (bin/rc-hosts, which never restarts a
                         running one). The owner, 2026-10-07: "make all these settings part of
                         starting/adopting a project" — /new-project runs it on both Macs.
-  repos --fetch         status after a fetch of every clone (slower, but the numbers are current)
+  repos --fetch         status after a concurrent, bounded fetch of every clone (numbers are current)
   repos --hooks         put the current pre-push template into every clone whose copy differs
                         (a symlinked hook is the repo's own scripts/git-hooks/ file and is left
                         for its branch to launch). The status line's "hook DIFFERS" is the cue:
@@ -81,6 +81,7 @@ Reads the registry, repos.json (common.repos_json(): $CLAUDE_REPOS_JSON, else th
 dir's wharf/repos.json, which an overlay links to its own); a repo lives at ~/projects/<name>. One command answers
 "is everything pushed?" before a lid closes (docs/record/repo-sync-2026-09-22.md). Stdlib only.
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -99,10 +100,48 @@ import common  # noqa: E402
 
 PROJECTS = common.PROJECTS  # the core's `projects` key; not the checkout's parent: from a worktree that is .claude/worktrees
 TEMPLATES = MOD / "templates" / "code" / "git-hooks"
+FETCH_WORKERS = 8  # concurrent `git fetch` jobs for `--fetch`: bounded so GitHub/SSH does not saturate
 
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+
+
+def _fetch_one(repo: Path) -> str:
+    """"" once `origin` is fetched (or the clone has none), else why not, in a few words: never the
+    exception's text, which carries the path (a fenced repo's report holds no name; review, 2026-12-08)."""
+    try:
+        url = git(repo, "remote", "get-url", "origin").returncode
+        if url == 2:
+            return ""  # no origin: nothing to fetch
+        if url:
+            return "not a readable checkout"
+        return "" if git(repo, "fetch", "-q", "--prune", "origin").returncode == 0 else "fetch failed"
+    except subprocess.TimeoutExpired:
+        return "timed out after 60 s"
+    except OSError as exc:
+        return type(exc).__name__
+
+
+def fetch_all(repos, workers: int = FETCH_WORKERS) -> str:
+    """Fetch `origin` for each unique checkout concurrently, bounded by `workers`, and say how long it
+    took: one at a time, 21 minutes over the fleet's clones (branches-straight, 2026-11-30). `repos`
+    holds paths, or (path, label) pairs where a fenced repo's label names no repo; failures print
+    by label from this thread, after the pool, so no two lines interleave."""
+    labels = {}
+    for r in repos:
+        path, label = (Path(r[0]), r[1]) if isinstance(r, tuple) else (Path(r), Path(r).name)
+        labels.setdefault(path, label)
+    t0 = time.monotonic()
+    failed = []
+    if labels:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(labels))) as pool:
+            failed = [(labels[p], why) for p, why in zip(labels, pool.map(_fetch_one, labels)) if why]
+    for label, why in failed:
+        print(f"repos: {label}: {why}", file=sys.stderr)
+    took = time.monotonic() - t0
+    gone = f", {len(failed)} failed" if failed else ""
+    return f"fetched {len(labels) - len(failed)} of {len(labels)} clone(s) in {took:.1f} s{gone}, up to {workers} at a time"
 
 
 def registry():
@@ -147,13 +186,11 @@ def clones_here(name, spec, host=None):
     return common.repo_clones_on(name, reg, host or common.host_name())
 
 
-def status(name, spec, fetch):
+def status(name, spec):
     repo = PROJECTS / name
     if not (repo / ".git").is_dir():
         wanted = clones_here(name, spec)
         return f"{name:<11} {'MISSING here (repos --clone)' if wanted else 'not cloned here, by choice'}"
-    if fetch:
-        git(repo, "fetch", "-q", "--prune", "origin")
     head = git(repo, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() or "detached"
     counts = git(repo, "rev-list", "--left-right", "--count", "main...origin/main")
     if counts.returncode == 0:
@@ -357,16 +394,20 @@ def branch_report(checkouts, fetch, classify=False, reap=False, fence=None, scop
     """The groups for each checkout, in full. Read-only — archiving is sync.py's, at session
     start — except `--reap`, below. `fence` (the core's gather_fence): a fenced checkout is
     counted on one line and nothing else, one outside `scope` left out."""
-    for repo in checkouts:
-        verdict = fence(Path(repo).expanduser()) if fence else "quote"
+    selected = []
+    for raw in checkouts:
+        verdict = fence(Path(raw).expanduser()) if fence else "quote"
         if verdict == "outside" or verdict == "fenced" and scope:
             continue
-        repo = Path(repo).expanduser().resolve()
-        if not (repo / ".git").exists():
+        repo = Path(raw).expanduser().resolve()
+        selected.append((repo, verdict, (repo / ".git").exists()))
+    if fetch:
+        print(fetch_all([(repo, repo.name if verdict == "quote" else "a confidential scope's repo")
+                         for repo, verdict, exists in selected if exists]))
+    for repo, verdict, exists in selected:
+        if not exists:
             print(f"{repo}: not a git checkout" if verdict == "quote" else "a confidential scope's repo: not a git checkout")
             continue
-        if fetch and git(repo, "remote", "get-url", "origin").returncode == 0:
-            git(repo, "fetch", "-q", "--prune", "origin")
         if verdict == "fenced":
             # The weekly reap runs unscoped, so a fenced repo is still fetched, classified and
             # reaped here; only what is printed is held back (S4 review, 2026-10-22).
@@ -722,9 +763,10 @@ def main():
                 print("  " + note)
         trust_and_host()
     fetch = "--fetch" in args or "--clone" in args
-    print(f"repos on {common.host_name()}" + (" (fetched)" if fetch else " (as last fetched; --fetch for current)"))
+    took = fetch_all([PROJECTS / name for name in repos if (PROJECTS / name / ".git").is_dir()]) if fetch else ""
+    print(f"repos on {common.host_name()}" + (f" ({took})" if fetch else " (as last fetched; --fetch for current)"))
     for name, spec in repos.items():
-        print("  " + status(name, spec, fetch))
+        print("  " + status(name, spec))  # fetched above, all at once
 
 
 if __name__ == "__main__":
