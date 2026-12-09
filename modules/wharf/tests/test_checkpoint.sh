@@ -1682,8 +1682,14 @@ echo "in_place: a repo's records are written on its main (the vault, docs/record
 # A scratch vault the config dir names as atlas's `atlas/vault` (the deny recipe for a knowledge
 # repo names knowledge-commit; lib/knowledge.py), opted in with records, and auto-memory reaching
 # it through a link the way ~/.claude/projects/<p>/memory does. The key goes into a copy of the
-# suite's config dir, never the caller's, and the copy is used until the section ends.
-CFG_BEFORE_VAULT=$REGATTA_CONFIG; KV="$T/vault-config"; cp -R "$REGATTA_CONFIG" "$KV" 2>/dev/null || mkdir -p "$KV"
+# suite's config dir, never the caller's, and the copy is used until the section ends. The copy follows a linked
+# root (a real dir, so a key written into it never lands in the caller's), keeps every link inside it as a link,
+# and leaves out wharf/transcripts/, the transcript mirror's pull on the dream host
+# (TODO.md [transcript-mirror-live] item 0).
+CFG_BEFORE_VAULT=$REGATTA_CONFIG; KV="$T/vault-config"; python3 -c 'import os, shutil, sys
+s, d = sys.argv[1:3]
+w = os.path.join(os.path.realpath(s), "wharf")
+shutil.copytree(s, d, symlinks=True, dirs_exist_ok=True, ignore=lambda p, n: ["transcripts"] if os.path.realpath(p) == w and "transcripts" in n else [])' "$REGATTA_CONFIG" "$KV" 2>/dev/null || mkdir -p "$KV"
 mkdir -p "$KV/atlas"; export REGATTA_CONFIG="$KV"
 O="$T/other"; mkdir -p "$O" && git -C "$O" init -q -b main
 V="$T/notes"; mkdir -p "$V/.claude" "$V/memory/p" "$V/me" "$V/dreams"

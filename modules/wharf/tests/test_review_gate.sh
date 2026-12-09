@@ -24,9 +24,14 @@ GUARD=$(core 'print((common.guarded_repos() + ("",))[0])')
 # a caller's config that names no guarded repo (a CI job's empty one, REGATTA_CONFIG=$(mktemp -d)):
 # a copy of it naming one of its own, as without a config — else the guarded cases ran on "" and
 # failed on a CI runner (suites-host, 2026-10-20). An overlay's always names one (OVERLAY_KEYS).
-# cp -R keeps links: drop the copy's `guarded` first, so the write never lands in a link's target.
+# The copy follows a linked root and keeps the links inside it: drop the copy's `guarded` first, so the write never lands in a link's
+# target. It leaves out wharf/transcripts/, the transcript mirror's pull of the other Macs on the dream host
+# (TODO.md [transcript-mirror-live] item 0).
 if [ -z "$GUARD" ]; then
-  mkdir -p "$T/regatta-config"; cp -R "$REGATTA_CONFIG/." "$T/regatta-config/" 2>/dev/null
+  mkdir -p "$T/regatta-config"; python3 -c 'import os, shutil, sys
+s, d = sys.argv[1:3]
+w = os.path.join(os.path.realpath(s), "wharf")
+shutil.copytree(s, d, symlinks=True, dirs_exist_ok=True, ignore=lambda p, n: ["transcripts"] if os.path.realpath(p) == w and "transcripts" in n else [])' "$REGATTA_CONFIG" "$T/regatta-config" 2>/dev/null
   mkdir -p "$T/regatta-config/regatta"; rm -f "$T/regatta-config/regatta/guarded"
   echo notes-vault > "$T/regatta-config/regatta/guarded"
   export REGATTA_CONFIG="$T/regatta-config"; GUARD=notes-vault

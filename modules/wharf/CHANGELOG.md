@@ -9,6 +9,8 @@
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.
 
+- `test_review_gate.sh` and `test_checkpoint.sh` copy the caller's config dir without `wharf/transcripts/`, the
+  transcript mirror's pull on the dream host, links kept as links (mirror-on; TODO.md [transcript-mirror-live] item 0).
 - ci-solid S3: `.github/ci/linux-routing.py` now checks non-architecture routing labels against `.github/ci/linux-capabilities`
   (`linux-heavy`, added to `.helloworld/allowlist.txt`), emits a matrix `include` row for every requested id (bare share lane
   included, so `include` is never empty), honours `CI_LINUX_ROUTING=off` with no policy commit, and warns while falling back to
