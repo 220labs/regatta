@@ -114,11 +114,13 @@ Since 2026-10-05 the line also carries the passive quality metrics of the model-
             agents of the review itself (REVIEW_SKILLS: /finish's reviewers, the forked /code-review)
             are left out: they reviewed the branch, they did not build it.
 Since overhead-roi S1 (2026-11-17) a merge's line also carries trim's stamps (`dials()`, `stamp()`):
-  dials     the overhead dials this gate read, by live key (`wharf/review-tiers`);
+  dials     the overhead dials this gate read, by live key (`wharf/review-tiers`, plus on a finish or skipped
+            line `wharf-runs/landing-audit` and `wharf-runs/landing-road` when wharf-runs is installed);
   band      docs, lt100, lt300, lt1000 or ge1000, by every inserted line (None where the size does not read);
   judge_path, judge  whether the diff is on a judge's path, and which, read at every size (None unread);
   audit     whether the review is an audit: on a finish's line (since overhead-roi S8) True where build-review covers
-            says the loop is in the audit share (`wharf-runs/landing-audit`), None where it cannot tell; a build
+            says the loop is in the audit share (`wharf-runs/landing-audit`), None where it cannot tell (the first
+            non-None verdict is kept for this finish session so a fix commit does not flip round 2 to False); a build
             round's line, False.
 """
 import argparse
@@ -190,6 +192,8 @@ CONFIDENT = (0.1, 0.9)     # Jev decides a pair below the first or above the sec
 TAKES = ("jev-1.13.0",)    # the Jev versions D4's shadow measured: only these decide a pair
 SHADOW_DEADLINE = 90       # s for the whole Jev shadow
 OPUS_TIMEOUT = 420         # s for the merge call; /finish gives the command 600
+AUDIT_COVERS_TIMEOUT = 60  # s for build-review covers in _log / skipped (never holds merge output for 5 min)
+FINISH_AUDIT_FILE = "finish-audit.json"
 DOC_RE = re.compile(r"(\.(md|markdown|txt|rst)$|(^|/)docs/)")
 TRANSCRIPTS = ("USAGE_CC", "~/.claude/projects"), ("USAGE_ARCHIVE", "~/projects/transcripts")  # usage-report's
 
@@ -322,13 +326,21 @@ def gated_entries(cfg, keys=GATED_KEYS):
     return tuple(out)
 
 
+# What gated_path answers when the change will not list: truthy, so every gate reading it fails closed.
+UNLISTED = "(the change did not list)"
+
+
 def gated_path(repo, base):
     """The first path `base...HEAD` changes under the base's `autofinish_exclude`, `review_xhigh` or
     `in_place`, or, in the launcher's own repo, under bin/autofinish's LAUNCHER_GATES; else None. Since the
     owner's word of 2026-12-05 no landing road holds these paths for a typed /finish, so this top-tier
     review is what guards them (no-typed-finish's landing review). A repo with no workflow.json of its own reads
-    its registry entry, as bin/autofinish's repo_config does (round 1). A list that will not read is no path:
-    the size rule still holds; this only prices the review."""
+    its registry entry, as bin/autofinish's repo_config does (round 1). A workflow.json that is not JSON reads
+    as no list; one that is not UTF-8 raises, which `plan` does not catch, so build-review's covers and
+    `oversight_refusal` read it as not read and refuse. A change that will not list (its diff timed out or
+    failed) answers UNLISTED, a truthy marker, never None: the yard (`plan["gated"]`), the vendor floor
+    (`if gated:`) and the top tier all fail closed on it (the S8-left landing review: a None there passed both).
+    Callers using this as a gate must also check `lane()["warning"]`."""
     show = subprocess.run(["git", "-C", repo, "show", "%s:.claude/workflow.json" % base],
                           capture_output=True, text=True)
     try:
@@ -352,10 +364,16 @@ def gated_path(repo, base):
         prefixes += tuple(LAUNCHER_GATES)
     if not prefixes:
         return None
-    d = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
-                        "%s...HEAD" % base], capture_output=True, text=True)
+    try:
+        d = subprocess.run(["git", "-C", repo, "diff", "-z", "--name-only", "--no-renames",
+                            "%s...HEAD" % base], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return UNLISTED
+    if d.returncode != 0:
+        return UNLISTED
     folded = tuple(p.lower() for p in prefixes)   # APFS folds case, as bin/autofinish does (S6's landing review, closed by overhead-roi S5)
-    return next((f for f in sorted(d.stdout.splitlines()) if f.lower().startswith(folded)), None) if d.returncode == 0 else None
+    names = [f for f in d.stdout.decode("utf-8", "surrogateescape").split("\0") if f]
+    return next((f for f in sorted(names) if f.lower().startswith(folded)), None)
 
 
 def walked_code(path):
@@ -1403,6 +1421,8 @@ def took(jev):
 def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), base="main", taken=None, phase=None):
     taken = taken or {}
     try:
+        if repo:
+            base = resolve_base(repo, base)
         branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() if repo else None
         git_common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip() if repo else ""
         try:
@@ -1433,6 +1453,7 @@ def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), ba
         rec["dials"] = dials(repo)
         rec.update(stamp(repo, base) if repo else {"band": None, "judge_path": None, "judge": None, "audit": False})
         if phase == "finish" and repo:
+            rec["dials"].update(finish_dials(repo))
             rec["audit"] = finish_audit(repo, base)   # a build round's review is never the audit share's (S8)
         log = log_path()
         os.makedirs(os.path.dirname(log), exist_ok=True)
@@ -1442,14 +1463,149 @@ def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), ba
         print("review-gate: log not written (%s)" % e, file=sys.stderr)
 
 
+def unattended_caller():
+    """`NAME=value` when the caller is an unattended run (the core's common.unattended_caller), or None."""
+    rule = getattr(common, "unattended_caller", None)
+    if rule is not None:
+        return rule()
+    for name in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        if os.environ.get(name):
+            return "%s=%s" % (name, os.environ[name])
+    return None
+
+
+def resolve_base(repo, base):
+    """A bare branch name (e.g. `main`) reads as `origin/<base>` where `refs/remotes/origin/<base>` exists
+    (never a lagging local `main`, and never a revspec such as `HEAD`, `HEAD~3`, `origin/main` or a SHA)."""
+    if not repo or not base or base == "HEAD" or "/" in base or any(c in base for c in "~^:@") or ".." in base:
+        return base
+    try:
+        r = subprocess.run(["git", "-C", repo, "show-ref", "--verify", "-q", "refs/remotes/origin/%s" % base],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        return "origin/" + base if r.returncode == 0 else base
+    except (OSError, subprocess.TimeoutExpired):
+        return base
+
+
+def finish_dials(repo):
+    """Landing-road and audit-share dials read for a finish or skipped line (overhead-roi S8, R3):
+    `wharf-runs/landing-audit` (for this repo's project) and `wharf-runs/landing-road` (for this host),
+    read through wharf-runs' own readers. Omitted where wharf-runs is absent (G7); never raises."""
+    out = {}
+    proj = project_of(repo) or "*"
+    try:
+        br = peer("build-review", "review_gate_build_review")
+    except (OSError, ImportError, AttributeError, ValueError, TypeError, SystemExit):
+        br = None
+    if br is not None and hasattr(br, "audit_share"):
+        pushed = False
+        try:
+            if hasattr(br, "_PROJECT") and isinstance(br._PROJECT, list):
+                br._PROJECT.append(proj)
+                pushed = True
+            out["wharf-runs/landing-audit"] = str(br.audit_share())
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print("review-gate: landing-audit dial not read (%s)" % e, file=sys.stderr)
+        finally:
+            if pushed:
+                br._PROJECT.pop()
+    try:
+        afr = peer("autofinish-run", "review_gate_autofinish_run")
+    except (OSError, ImportError, AttributeError, ValueError, TypeError, SystemExit):
+        afr = None
+    if afr is not None and hasattr(afr, "landing_road_stamp"):
+        try:
+            out["wharf-runs/landing-road"] = str(afr.landing_road_stamp())
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print("review-gate: landing-road dial not read (%s)" % e, file=sys.stderr)
+    return out
+
+
+def _audit_context(repo, base):
+    """(cache_path, branch, head, session, base, build_key) for the finish-audit sticky verdict, or None."""
+    gd = git(repo, "rev-parse", "--path-format=absolute", "--git-dir").strip()
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    head = git(repo, "rev-parse", "HEAD").strip()
+    if not (gd and branch and branch != "HEAD" and head):
+        return None
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    # The build part is the record covers itself judges (covering_record: this worktree's, or the log's newest
+    # vendor line from another host), so a new build loop anywhere clears a kept verdict (S8-left landing review).
+    build = None
+    try:
+        br = peer("build-review", "review_gate_build_review")
+        rec = br.covering_record(repo)[0] if hasattr(br, "covering_record") else None
+        if isinstance(rec, dict):
+            build = [rec.get("agent"), rec.get("session"), rec.get("started"), rec.get("ended")]
+    except Exception:  # noqa: BLE001  # cq: broad-except a peer that will not load reads as the local record
+        br = None
+        try:
+            with open(os.path.join(gd, "claude", "build-review.json")) as fh:
+                d = json.load(fh)
+            if isinstance(d, dict) and d.get("branch") == branch:
+                build = [d.get("agent"), d.get("session"), d.get("started"), d.get("ended")]
+        except (OSError, ValueError):
+            build = None
+    return os.path.join(gd, "claude", FINISH_AUDIT_FILE), branch, head, session, base, build
+
+
+def _cached_audit(repo, ctx):
+    """Return the kept bool verdict for this finish context, or None to ask covers."""
+    if not ctx:
+        return None
+    path, branch, head, session, base, build = ctx
+    try:
+        with open(path) as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(saved, dict) and isinstance(saved.get("audit"), bool)):
+        return None
+    if saved.get("branch") != branch or saved.get("base") != base or saved.get("build") != build:
+        return None
+    if session:
+        return saved["audit"] if saved.get("session") == session else None
+    prev = str(saved.get("head") or "")
+    if saved.get("session") == "" and saved["audit"] is True and re.fullmatch(r"[0-9a-f]{40}", prev) and prev != head:
+        try:
+            r = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", prev, head],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return None
+
+
+def _save_audit(ctx, verdict):
+    """Persist the first non-None bool audit verdict for this finish (never None)."""
+    if not ctx or not isinstance(verdict, bool):
+        return
+    path, branch, head, session, base, build = ctx
+    payload = {"branch": branch, "base": base, "build": build, "session": session, "head": head, "audit": verdict}
+    tmp = "%s.%d" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("review-gate: finish audit marker not saved (%s)" % e, file=sys.stderr)
+
+
 def covers_tool():
     """wharf-runs' build-review, which `skipped` and the finish's audit stamp ask: REVIEW_GATE_COVERS (the tests'
-    stand-in), else the core's tool(), else beside this module in the repo."""
+    stand-in, refused for an unattended caller), else the core's tool(), else beside this module in the repo."""
     br = os.environ.get("REVIEW_GATE_COVERS")
+    if br:
+        who = unattended_caller()
+        if who:
+            print("review-gate: REVIEW_GATE_COVERS refused for unattended caller (%s)" % who, file=sys.stderr)
+            br = None
     if not br:
         try:
             br = common.tool("build-review")
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, AttributeError):
             br = None
     if not br:
         here = os.path.dirname(os.path.realpath(__file__))
@@ -1461,33 +1617,42 @@ def finish_audit(repo, base):
     """The finish line's `audit` stamp (overhead-roi S1 and S8): True where `build-review covers` says this loop is in
     the audit share (`not covered: the audit share: …`), so this review ran to keep the skipped pass measured; False
     where it says covered or refuses for another reason; None where it cannot tell (an uncommitted change, a covers that
-    did not answer). Never raises: a stamp never costs the line it rides on.
-    A bare `main` reads as `origin/main` where that ref exists, as build-review's `base_ref` does: /finish merges with
-    no --base after rebasing onto origin/main, and a primary's local main lags origin until sync.py moves it, so covers
-    against it read "the code changed" and stamped an audited landing False (S8's landing review, 2026-12-01)."""
-    if base and not base.startswith("origin/") and git(repo, "rev-parse", "--verify", "-q", "origin/%s^{commit}" % base):
-        base = "origin/" + base
+    did not answer). Keeps the first non-None verdict in `<git-dir>/claude/finish-audit.json` so a fix commit does not
+    flip round 2's stamp from True to False. Never raises: a stamp never costs the line it rides on."""
+    base = resolve_base(repo, base)
+    ctx = _audit_context(repo, base)
+    kept = _cached_audit(repo, ctx)
+    if kept is not None:
+        return kept
     try:
-        r = subprocess.run([covers_tool(), "covers", repo, "--base", base], capture_output=True, text=True, timeout=300)
+        r = subprocess.run([covers_tool(), "covers", repo, "--base", base],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=AUDIT_COVERS_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode == 0:
-        return False
-    if r.returncode != 1 or not r.stdout.startswith("not covered: "):
-        return None
-    if r.stdout.startswith("not covered: the audit share"):
-        return True
-    return None if "uncommitted" in r.stdout else False
+        verdict = False
+    elif r.returncode != 1 or not r.stdout.startswith("not covered: "):
+        verdict = None
+    elif r.stdout.startswith("not covered: the audit share"):
+        verdict = True
+    elif r.stdout.startswith("not covered: the worktree has uncommitted changes"):
+        verdict = None
+    else:
+        verdict = False
+    _save_audit(ctx, verdict)
+    return verdict
 
 
 def skipped(repo, why, base="origin/main"):
     """One log line for a landing whose review was skipped (the header); 0 written, 1 not. It asks wharf-runs'
     `build-review covers` itself and refuses (1, nothing logged) unless that says covered, so no line claims a
     skip covers never granted (the landing review, 2026-11-02)."""
+    base = resolve_base(repo, base)
     br = covers_tool()
     try:
-        r = subprocess.run([br, "covers", repo, "--base", base], capture_output=True, text=True)
-    except OSError as e:
+        r = subprocess.run([br, "covers", repo, "--base", base],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=AUDIT_COVERS_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
         print("review-gate: skipped refused — build-review covers did not run (%s)" % e, file=sys.stderr)
         return 1
     if r.returncode != 0:
@@ -1500,6 +1665,9 @@ def skipped(repo, why, base="origin/main"):
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": repo, "branch": branch,
                "project": os.path.basename(git_common.rstrip("/").rsplit("/.git", 1)[0]) if git_common else None,
                "phase": "finish", "skipped": why, "reviewer": 0, "code_review": 0}
+        fd = finish_dials(repo)
+        if fd:
+            rec["dials"] = fd
         log = log_path()
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a") as fh:

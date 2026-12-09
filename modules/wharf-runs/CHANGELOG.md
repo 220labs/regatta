@@ -36,6 +36,18 @@
   and every other park still hold. A build whose host died is requeued by the queue itself. Mode `ask` and an unended
   loop whose last check was red take no done road.
 
+- `bin/build-review` and `bin/autofinish-run` (logbook #1019): `covers --road yard` lists changed paths with `-z` and
+  case-folded matching, reads `autofinish_exclude`, `autofinish_leaks`, `review_xhigh`, and `in_place` from both base
+  and primary `.claude/workflow.json` (normalizing mixed leading `/` and `./` prefixes and failing closed on non-UTF-8
+  bytes in both `in_place()` and `gated_paths()`), always treats
+  `.claude/workflow.json`, `.github/workflows/`, and `.github/ci/` as gated, refuses every builder on any
+  `plan["lane"]["warning"]` (or missing lane), and binds `wharf-runs/builder-oversight`'s `claude` word on the yard
+  road (vendors on yard keep D3-C); `coverage()` draws the audit share once and reuses `covers`'s plan lane band;
+  `audit_share()` fails closed to 100 on stderr when the core does not load; audit docstrings and headers clarify that
+  the draw is host-independent while the share is the covering host's and that `audit` records the draw itself;
+  `autofinish-run` imports `ROAD_BANDS` from `limit_values.BANDS`, ignores `docs=yard` on `landing-road --band any`,
+  keeps `dials` in `OPTIONAL_KEYS` so `autofinish.json` persists yard dials, and stamps `wharf-runs/landing-audit` in
+  `landing_dials`.
 - A Claude build whose review loop ends at its cap now starts the fix round `build-review park` dispatched with
   `--next`: dispatch hands park's receipt (`build-review show`'s `parked`) to `dispatch-queue ended --cap-park`, and
   the settle ends the step `ended` (`cap fix-round`: no failure counted, nothing built) and frees the recorded next,

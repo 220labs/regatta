@@ -381,6 +381,7 @@ print(value)
         for failure in ("missing", "refused", "guarded"):
             with self.subTest(failure=failure):
                 key = "wharf/review-tiers"  # last recipe entry: earlier values have already passed their trials
+                self.assertEqual(list(limit.PRESETS["overhead"]["lean"])[-1], key)
                 if failure == "missing":
                     self.tab.pop(key)
                 elif failure == "refused":
@@ -395,6 +396,12 @@ print(value)
                 self.assertFalse((self.cfg / "live" / self.rounds).exists())
                 if failure == "missing":
                     self.tab[key] = dict(self.tab["wharf-runs/build-review-bar"], bounds="")
+
+    def test_preset_overhead_writes_audit_before_landing_road(self):
+        for name, recipe in limit.PRESETS["overhead"].items():
+            keys = list(recipe)
+            self.assertLess(keys.index("wharf-runs/landing-audit"), keys.index("wharf-runs/landing-road"), name)
+            self.assertEqual(keys[-1], "wharf/review-tiers", name)
 
     def test_unattended_preset_is_refused(self):
         with patch.dict(os.environ, REGATTA_UNATTENDED="1"):

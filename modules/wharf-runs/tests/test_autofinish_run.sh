@@ -3055,6 +3055,9 @@ check "$(AUTOFINISH_HOST=bandhost "$B/autofinish-run" landing-road --band lt100 
   "  --band B: that band's road"
 check "$(AUTOFINISH_HOST=badhost "$B/autofinish-run" landing-road --band any 2>/dev/null)" "finish" "  a band whose word is neither road: every band finish"
 check "$(AUTOFINISH_HOST=yardhost "$B/autofinish-run" landing-road --band ge1000 2>/dev/null)" "yard" "  one word serves every band"
+printf 'docsyard:docs=yard,ge1000=finish\n' >> "$(cfg_own wharf-runs/landing-road)"
+check "$(AUTOFINISH_HOST=docsyard "$B/autofinish-run" landing-road --band any 2>/dev/null) $(AUTOFINISH_HOST=docsyard "$B/autofinish-run" landing-road --band docs 2>/dev/null)" "finish yard" \
+  "  finding 14: docs=yard alone leaves --band any at finish (docs never land on the yard), while --band docs reads yard"
 printf 'yardhost:yard\nfinishhost:finish\n' > "$(cfg_own wharf-runs/landing-road)"
 "$B/autofinish-run" "$W" --by yard --merge > "$T/out" 2>&1; check "$?" "2" "--by yard --merge: refused, the yard is no person's yes"
 has "$T/out" "--merge needs a person's yes" "  in --merge's words"
@@ -3062,10 +3065,10 @@ cat > "$T/yard-words.py" <<'PYYW'
 import sys
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("afr_yw", sys.argv[1]).load_module()
-print(m.YARD in m.BY_WORDS, m.YARD in m.PERSON_BY, m.YARD in m.MERGE_BY)
+print(m.YARD in m.BY_WORDS, m.YARD in m.PERSON_BY, m.YARD in m.MERGE_BY, m.ROAD_BANDS is m.limit_values.BANDS)
 PYYW
-check "$(python3 "$T/yard-words.py" "$B/autofinish-run")" "False False False" \
-  "  never in BY_WORDS (the queue never sees it), PERSON_BY or MERGE_BY"
+check "$(python3 "$T/yard-words.py" "$B/autofinish-run")" "False False False True" \
+  "  never in BY_WORDS (the queue never sees it), PERSON_BY or MERGE_BY; ROAD_BANDS is imported from limit_values.BANDS (finding 17)"
 cat > "$T/yard-br" <<'PYBR'
 #!/usr/bin/env python3
 """build-review's stand-in for the yard: covers --road yard from YARD_COV, code_patch from code.py's text (YARD_PROSE:
@@ -3095,7 +3098,8 @@ if __name__ == "__main__":
     tip = subprocess.run(["git", "-C", a[1], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     cov = os.environ.get("YARD_COV", "covered")
     d = {"version": 1, "covered": cov == "covered", "why": "the stand-in says %s" % cov, "tip": tip,
-         "code_hash": code_patch(a[1], "x", tip), "band": os.environ.get("YARD_BAND", "lt100") or None}
+         "code_hash": code_patch(a[1], "x", tip), "band": os.environ.get("YARD_BAND", "lt100") or None,
+         "audit": {"share": 20, "draw": 50, "audited": False}}
     print(json.dumps(d))
     sys.exit(0 if d["covered"] else 1)
 PYBR
@@ -3342,6 +3346,7 @@ rc, calls, after, before, t = run()
 rec = open(os.path.join(R, ".git", "claude", "autofinished")).read().splitlines()[-1]
 say("lands", (rc, calls, after["by"], after["outcome"], after["pr"], after["tip"] == t.tip, bool(after["ended"]),
               rec.split()[1:4]))
+say("lands-dials", sorted((after.get("dials") or {}).items()))
 tip()
 rc, calls, after, before, t = run(YARD_RESTACK="list", left_s=1)
 head = g(R, "ls-remote", O, "refs/heads/" + BR).split()[0]
@@ -3497,6 +3502,8 @@ has "$T/yard.out" "ready-refused: (None, ['covers --base origin/main --json --ro
   "  pr ready refused: /finish, the record and the stay's reserve put back (no same-tip refusal meets the start)"
 has "$T/yard.out" "lands: (0, ['covers --base origin/main --json --road yard', 'pr ready by=yard own=True', 'pr restack 7 by=yard own=True'], 'yard', 'launched', 7, True, True, ['launched', 'claude/yardhost/2026-11-21-yard', '#7'])" \
   "a covered tip lands with no session: pr ready under a record by yard (pr's re-judge reads it), restack, launched #7 in autofinished"
+has "$T/yard.out" "lands-dials: [('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'yard')]" \
+  "  finding 18: the yard's autofinish.json keeps dials (wharf-runs/landing-road and wharf-runs/landing-audit)"
 has "$T/yard.out" "restacked: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched', True)" \
   "  a restack on the list files keeps the code hash: launched, the new head its end_tip (with a second of the start's budget left)"
 has "$T/yard.out" "moved: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, True, True, True)" \

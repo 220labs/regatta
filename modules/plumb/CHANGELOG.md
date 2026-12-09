@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `lib/judge.py`: `_needs_enrich()` now excludes `wharf-runs/landing-audit` alongside `wharf-runs/landing-road` when
+  checking whether a landing already carries build-loop dials, so finish, skipped, and yard rows stamped with the audit
+  share before `build-review.jsonl` arrives are still enriched (logbook #1019).
+
 - `day-report` prices each vendor builder's run (Codex, agy) on the day it ended, by its vendor's own ratio, in a `vendor`
   block beside the Claude spend and never in it, labelled by vendor, on the page, in the Markdown and in the JSON (issue
   loop S21; the shape D4-A's split named). A run that ended on an earlier day whose report is written and did not count it

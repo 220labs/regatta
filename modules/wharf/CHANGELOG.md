@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `bin/review-gate` (logbook #1019): `gated_path` lists changed files with `-z` and clarifies its pricing-fallback
+  contract; `_log` resolves a bare branch `--base` once to `origin/<base>` (never prefixing `HEAD` or revspecs) for
+  `diff`, `band`, and `finish_audit`; `finish_audit` and `skipped` bound `build-review covers` at 60 s and refuse
+  `REVIEW_GATE_COVERS` for unattended callers; `finish_audit` matches the exact uncommitted-changes prefix and keeps the
+  first non-`None` verdict in `<git-dir>/claude/finish-audit.json` so fix commits do not flip round 2's audit stamp;
+  finish merge and `skipped` lines stamp `wharf-runs/landing-audit` and `wharf-runs/landing-road` in `dials` when
+  `wharf-runs` is installed.
+
 - `.github/ci/linux-fast.json`'s `rest_labels` is `["X64"]` again (2026-12-08): the ARM64 runners serve only the heavy
   suites while the burst VMs carry the light ones; empty it before they stop (ci-solid S4). test_linux_routing and
   wharf-runs' check cases read the committed value, so either passes.

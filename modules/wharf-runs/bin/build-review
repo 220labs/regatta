@@ -196,21 +196,26 @@ loops write no build coverage. Older records without the field remain readable.
 
 `covers --road yard` is the yard's read (framework-overhead S8, D3-C: autofinish-run's `--by yard`, which lands a covered
 tip with no session). The same judge, narrowed: the code hash must be the very one the loop's last review read (no
-tests-only move since), that review a whole one (a loop that ended on a narrow round leaves the landing to /finish), and
+tests-only move since), that review a whole one (a loop that ended on a narrow round leaves the landing to /finish),
+`wharf-runs/builder-oversight`'s `claude` word still binds Claude loops here, while
 a vendor build (Codex, Antigravity: the record's agent or a round's reviewers) counts only while its change is small,
 whatever `wharf-runs/trust-vendor-review` says (that key is /finish's credit, never the yard's): review-gate's `small` lane (under 100 inserted lines,
 off classes 1 and 2, `autofinish_exclude` and `review_xhigh`), no gated path, and under YARD_VENDOR_LINES changed lines,
-inserted and deleted together; and, for every builder since overhead-roi S8, no path the base's `autofinish_exclude`
-(read failing closed) or review-gate's gated reading (`review_xhigh` too) names: a gated path is /finish's on every road.
+inserted and deleted together; and, for every builder since overhead-roi S8, a readable lane (no `plan["lane"]["warning"]`)
+and no path under the base's or primary's `autofinish_exclude`, `autofinish_leaks`, `review_xhigh` or `in_place` (read failing closed, listed with `-z`,
+case-folded), `.claude/workflow.json`, `.github/workflows/`, `.github/ci/`, or review-gate's gated reading: a gated path
+is /finish's on every road.
 Anything else is not covered, and the yard leaves it to /finish. Without `--road`, today's judge.
 
 The audit share (overhead-roi S8, `wharf-runs/landing-audit`, 0 by default): on either road, a loop that would be covered
 is not when its draw, a hash of the record's own session id and start read 0 to 99, is under the share ("the audit
 share: …"), so its finish runs the whole review and what a skipped review would find stays measured (trim judge's
-audit sample). The draw takes nothing the branch writes (its name, files or messages), and the same record reads the same
-on every host. The coverage object carries `band` (the landing's size band, review-gate's, which the yard's
-`wharf-runs/landing-road` is read for) and `audit` ({share, draw, audited}, or None without a record); review-gate's finish line
-stamps `audit` from covers' words.
+audit sample). The draw hashes only the record's session id and start (not the branch's name, files or commit messages —
+a guard against selection bias, not local record edits or start timing); the same record yields the same draw on every
+host, while the share is the covering host's. The coverage object carries `band` (the landing's size band,
+review-gate's, which the yard's `wharf-runs/landing-road` is read for) and `audit` ({share, draw, audited}, or None
+without a record), which records the draw (`draw < share`) independent of whether `covered` is True (defined for S10);
+review-gate's finish line stamps `audit` from covers' words.
 
 `ended` is keel's read for `keel landing --mark` (stuck-ships S6): the newest line of the durable log (never the
 per-worktree record, which a later round replaces) that ended a build loop (`phase` build; a finish loop's line is no
@@ -2548,25 +2553,31 @@ def trip_road(wt, branch, ts, hits, rnd, d, clean):
         ": land what passes and split the rest (D11-B)"
 
 
-def gated_paths(wt, base, repo=None):
-    """The `.claude/workflow.json` `autofinish_exclude` entries (a file, or a folder ending /) at base and in the main
+def gated_paths(wt, base, repo=None, keys=("autofinish_exclude",)):
+    """The `.claude/workflow.json` `keys` entries (a file, or a folder ending /) at base and in the main
     checkout (sync.py writes it there untracked for some repos), as in_place reads both; () when neither has the file.
-    None when it does not read — a base git cannot resolve, a file that is there and does not parse, a list that is
-    no list — so a caller vouches past nothing (a narrowing setting fails closed: AGENTS.md Traps; the landing review)."""
+    None when it does not read — a base git cannot resolve, a dangling link, a file that is there and does not parse,
+    a non-object JSON or a list that is no list of non-empty strings — so a caller vouches past nothing (a narrowing
+    setting fails closed: AGENTS.md Traps; the landing review)."""
     if git(wt, "rev-parse", "--verify", "-q", "%s^{commit}" % base) is None:
         return None
     texts = []
     if git(wt, "cat-file", "-e", "%s:.claude/workflow.json" % base) is not None:
-        t = git(wt, "show", "%s:.claude/workflow.json" % base)
+        try:
+            t = git(wt, "show", "%s:.claude/workflow.json" % base)
+        except UnicodeDecodeError:
+            return None
         if t is None:
             return None
         texts.append(t)
     if repo:
+        lp = Path(repo) / ".claude" / "workflow.json"
         try:
-            texts.append((Path(repo) / ".claude" / "workflow.json").read_text())
+            texts.append(lp.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            pass
-        except OSError:
+            if os.path.lexists(lp) or (os.path.islink(lp.parent) and not os.path.exists(lp.parent)):
+                return None
+        except (OSError, ValueError):
             return None
     out = []
     for t in texts:
@@ -2574,12 +2585,20 @@ def gated_paths(wt, base, repo=None):
             wf = json.loads(t)
         except ValueError:
             return None
-        ex = wf.get("autofinish_exclude") if isinstance(wf, dict) else None
-        if ex is None:
-            continue
-        if not isinstance(ex, list):
+        if not isinstance(wf, dict):
             return None
-        out += [e for e in ex if isinstance(e, str) and e]
+        for key in keys:
+            ex = wf.get(key)
+            if ex is None:
+                continue
+            if not isinstance(ex, list) or any(not isinstance(e, str) or not e for e in ex):
+                return None
+            for e in ex:
+                while e.startswith(("./", "/")):
+                    e = e[2:] if e.startswith("./") else e[1:]
+                if not e:
+                    return None
+                out.append(e)
     return tuple(out)
 
 
@@ -2684,7 +2703,12 @@ def declared_stems(wt, folder, tip):
 
 
 def is_gated(name, gated):
-    return any(name == e or (e.endswith("/") and name.startswith(e)) for e in gated)
+    low = name.lower()
+    for e in gated:
+        el = e.lower().rstrip("/")
+        if el and (low == el or low.startswith(el + "/")):
+            return True
+    return False
 
 
 def code_patch(wt, base, tip, tests=True, gated=()):
@@ -2917,11 +2941,17 @@ def in_place(wt, repo, base):
     there that the base's .gitignore does not ignore (review-gate's vault_route). A scope's knowledge home keeps its
     in_place git-ignored and is a plain PR repo, reviewed as one (evolve-in-place-followups, 2026-11-29). A file that
     is there and does not read counts as in_place, and so does a judge that is absent or fails."""
-    texts = [git(wt, "show", "%s:.claude/workflow.json" % base)]
+    texts = []
     try:
-        texts.append((Path(repo) / ".claude" / "workflow.json").read_text())
-    except OSError:
+        texts.append(git(wt, "show", "%s:.claude/workflow.json" % base))
+    except UnicodeDecodeError:
+        return True
+    try:
+        texts.append((Path(repo) / ".claude" / "workflow.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
         texts.append(None)
+    except (OSError, ValueError):
+        return True
     entries = []
     for t in texts:
         if t is None:
@@ -3140,6 +3170,34 @@ def prepared_carried(wt):
 
 YARD = "yard"   # covers' road for autofinish-run --by yard (the header's `covers --road yard`; framework-overhead S8)
 YARD_VENDOR_LINES = 100   # D3-C: a vendor's clean loop counts on the yard under 100 changed lines, off the judges' paths
+# Always gated on the yard road even where a repo's workflow.json omits them (as brief_held held them):
+# workflow.json reshapes the lists, and .github/workflows/ and .github/ci/ run from the PR's own copy
+YARD_GATED = (".claude/workflow.json", ".github/workflows/", ".github/ci/")
+
+
+def yard_gated_refusal(wt, base, repo, plan):
+    """Why a branch's lane or paths keep it off the yard road for every builder (overhead-roi S8, F3/F6), or None:
+    any plan lane warning (or missing lane), unreadable base/primary autofinish_exclude, autofinish_leaks, review_xhigh
+    or in_place, any path matching those lists (case-folded, listed with -z), YARD_GATED, or review-gate's own gated reading."""
+    road = plan.get("lane") if isinstance(plan.get("lane"), dict) else None
+    if not road or road.get("warning") or plan.get("warning"):
+        return "review-gate's lane did not read (%s): the yard lands nothing it cannot judge, /finish does" % (
+            (road.get("warning") if road else None) or plan.get("warning") or "no lane in review-gate plan")
+    gated = gated_paths(wt, base, repo, keys=("autofinish_exclude", "autofinish_leaks", "review_xhigh", "in_place"))
+    if gated is None:
+        return "the base's autofinish_exclude, autofinish_leaks, review_xhigh or in_place does not read: the yard lands nothing it cannot judge, /finish does"
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "diff", "-z", "--name-only", "--no-renames", "%s...HEAD" % base],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return "git could not list the change against %s: /finish judges it" % base
+    if r.returncode:
+        return "git could not list the change against %s: /finish judges it" % base
+    changed = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
+    hit = next((n for n in changed if is_gated(n, gated + YARD_GATED)), None) or plan.get("gated") or road.get("gated")
+    if hit:
+        return "a change on a gated path (%s, autofinish_exclude or review_xhigh): /finish lands it" % hit
+    return None
 
 
 def changed_lines(wt, base, tip="HEAD"):
@@ -3176,7 +3234,8 @@ def yard_vendor_refusal(wt, base, plan):
 
 
 def oversight_refusal(wt, d, vendor):
-    """Why builder-oversight gives a clean loop no credit for /finish (covers without a road), or None. The family is the
+    """Why builder-oversight gives a clean loop no credit (/finish, and Claude loops on `--road yard`; vendor loops
+    on the yard use D3-C), or None. The family is the
     record's agent (codex, antigravity), a vendor reviewer's rounds counting as that vendor's, else claude. `all` credits
     any size; N credits a diff under N inserted lines (review-gate's count); 0 credits none. A vendor's loop is never
     credited on a judge's path (review-gate's `judge`: its classes and lists) whatever its word (the floor F6); a lane
@@ -3219,7 +3278,9 @@ def audit_share():
     read) is 100, said on stderr: the share narrows what lands unreviewed, so a narrowing that does not read narrows."""
     common = core()
     if common is None:
-        return DEFAULT_AUDIT   # no core, no live layer to read: the file's default, as every dial reads it
+        print("build-review: %s core did not load — read as 100, every covered loop audited" % AUDIT_KEY,
+              file=sys.stderr)
+        return 100
     try:
         rows, why = dial_read(common, AUDIT_KEY)
     except Exception as e:  # noqa: BLE001  # cq: broad-except an unread share audits every loop
@@ -3236,10 +3297,12 @@ def audit_share():
 
 def audit_draw(d, share=None):
     """(audited, draw, share) for loop record D: its draw is a hash of the loop's own session id and start, as
-    build-review wrote them (fresh_record), read 0 to 99, and the loop is audited when the draw is under the share.
-    Neither the branch's name nor its files or messages enter it, so a branch cannot steer its own sample, and the same
-    record (this worktree's, or the log's line on another host) draws the same everywhere. A record with no session or
-    start is audited (draw None) wherever the share is above 0: nothing then shows it was not chosen."""
+    build-review wrote them (fresh_record), read 0 to 99, and `audited` is whether the draw is under `share`.
+    Neither the branch's name nor its files or commit messages enter the hash (guarding against selection bias on
+    branch content, not local record edits or start timing); the same record (this worktree's, or the log's line on
+    another host) yields the same draw everywhere, while `share` is the covering host's `wharf-runs/landing-audit`.
+    A record with no session or start is audited (draw None) wherever the share is above 0: nothing then shows it was
+    not chosen."""
     share = audit_share() if share is None else share
     session, started = (d or {}).get("session"), (d or {}).get("started")
     if not session or not isinstance(started, (int, float)):
@@ -3248,9 +3311,11 @@ def audit_draw(d, share=None):
     return draw < share, draw, share
 
 
-def covers(wt, base, *, record=None, road=None, audit=True, sync=True):
+def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None):
     """(True, why) when the finish may skip its review (the header's `covers`), else (False, why). road=YARD is the yard's
-    stricter read (the header's `covers --road yard`). sync=False inspects round refs without repairing or publishing."""
+    stricter read (the header's `covers --road yard`). sync=False inspects round refs without repairing or publishing.
+    The audit draw is taken from the record this call judges and handed back in _out["audit"], never passed in: a
+    record read earlier (coverage's) may not be the one judged here (the S8-left landing review's race)."""
     yard = road == YARD
     path, branch, repo = where(wt)
     project = os.path.basename(repo)
@@ -3272,7 +3337,7 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True):
         return False, "no build-review record for %s" % branch
     vendor = d.get("agent") in VENDORS or any(
         set(r.get("reviewers") or []) & set(VENDORS) for r in d.get("rounds") or [])
-    if not yard:   # the yard judges a vendor build by D3-C below, once review-gate's plan is read (S8 binds this key there)
+    if not (yard and vendor):   # builder-oversight binds Claude on both roads, and vendors on /finish; on the yard a vendor build is judged by D3-C below
         why = oversight_refusal(wt, d, vendor)
         if why:
             return False, why
@@ -3321,26 +3386,22 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True):
                                          cwd=str(wt), capture_output=True, text=True).stdout)
     except (OSError, ValueError, TypeError):
         return False, "review-gate plan did not read, so whether the build is principal is unknown"
+    if _out is not None and isinstance(plan, dict):
+        _out["plan"] = plan
     if not isinstance(plan, dict) or plan.get("principal"):
         return False, "a principal build: its top-tier review runs at any size"
     if yard:
-        # every gated path stays /finish's on the yard road, whoever built it (overhead-roi S8, the floors' F3 and F6):
-        # the base's autofinish_exclude, read failing closed here, and review-gate's own reading of it and review_xhigh
-        gated = gated_paths(wt, base, repo)
-        if gated is None:
-            return False, "the base's autofinish_exclude does not read: the yard lands nothing it cannot judge, /finish does"
-        changed = git(wt, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "%s...HEAD" % base)
-        if changed is None:
-            return False, "git could not list the change against %s: /finish judges it" % base
-        hit = next((n for n in changed.splitlines() if is_gated(n, gated)), None) or plan.get("gated")
-        if hit:
-            return False, "a change on a gated path (%s, autofinish_exclude or review_xhigh): /finish lands it" % hit
+        why = yard_gated_refusal(wt, base, repo, plan)
+        if why:
+            return False, why
     if yard and vendor:
         why = yard_vendor_refusal(wt, base, plan)
         if why:
             return False, why
     if audit:
         audited, draw, share = audit_draw(d)
+        if _out is not None:
+            _out["audit"] = (audited, draw, share)
         if audited:
             return False, "%s: this loop is among the %d%% of covered clean loops whose finish still runs its whole review " \
                 "(%s; draw %s), so what a skipped review would find stays measured" % (
@@ -3355,6 +3416,9 @@ def coverage(wt, base, record=None, road=None):
 
     Never consume a previous coverage field: code, policy and the round ref may
     have changed since it was written. The hashes pin what this read compared.
+    The `audit` field ({share, draw, audited}, or None without a record) records
+    the draw (`draw < share`) against the covering host's share, independent of
+    whether `covered` is True (defined for S10).
     """
     path, branch, repo = where(wt)
     d = record if record is not None else covering_record(wt)[0]
@@ -3363,12 +3427,18 @@ def coverage(wt, base, record=None, road=None):
         os.path.basename(repo), branch, (d.get("ended") or 0) + 60)) if rounds else None
     tip = git(wt, "rev-parse", "HEAD")
     base_tip = git(wt, "rev-parse", base + "^{commit}")
-    ok, why = covers(wt, base, record=record, road=road)
-    audited, draw, share = audit_draw(d)
-    try:
-        band = size_band(review_lane(wt))   # the landing-road's band (overhead-roi S8): review-gate's, as a round reads it
-    except Exception:  # noqa: BLE001  # cq: broad-except an unread band reads as none
-        band = None
+    info = {}
+    ok, why = covers(wt, base, record=record, road=road, _out=info)
+    # covers' own draw, from the record it judged; drawn here only when covers returned before its draw
+    audit_res = info.get("audit") or (audit_draw(d) if d else None)
+    plan_lane = (info.get("plan") or {}).get("lane")
+    if isinstance(plan_lane, dict) and "band" in plan_lane:
+        band = size_band(plan_lane)
+    else:
+        try:
+            band = size_band(review_lane(wt))   # fallback when covers returned before plan, or a stub plan omitted band
+        except Exception:  # noqa: BLE001  # cq: broad-except an unread band reads as none
+            band = None
     # A concurrent writer invalidates this sample, even if the judge said yes.
     if (git(wt, "rev-parse", "HEAD") != tip
             or git(wt, "rev-parse", base + "^{commit}") != base_tip):
@@ -3377,7 +3447,7 @@ def coverage(wt, base, record=None, road=None):
                 base=base, base_tip=base_tip, reviewed=reviewed,
                 code_hash=code_patch(wt, base_tip, tip) if base_tip and tip else None,
                 band=band if band in BANDS else None,
-                audit={"share": share, "draw": draw, "audited": audited} if d else None)
+                audit={"share": audit_res[2], "draw": audit_res[1], "audited": audit_res[0]} if audit_res is not None else None)
 
 
 

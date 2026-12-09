@@ -134,7 +134,7 @@ by typing it: both gates refuse an unattended caller, whose REGATTA_CONFIG could
 The yard (framework-overhead S8, docs/framework-overhead-2026-11-12.md D3-C; the owner: "the same path for vendor builds
 … under 100 lines is a good first step"): `--by yard` is dispatch's hand-over of a done build where this host's
 `wharf-runs/landing-road` (limits: a line per host, `finish|yard` by size band since overhead-roi S8, default `finish`;
-`landing-road` prints it, `--band any` dispatch's read) says `yard` for any band, and the yard lands only a change whose
+`landing-road` prints it, `--band any` dispatch's read) says `yard` for any code band, and the yard lands only a change whose
 own band (review-gate's, from covers) reads `yard`. It lands a covered tip with no session and no model call, judged here in this process after every refusal a
 handed start meets: the road reads `yard` here and the landing switch is on; landing() judges it as `handed` and holds
 nothing (mode ask, a mode that will not read, handed_held's binary, `.gitattributes`, unreadable config and launcher's
@@ -634,6 +634,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import core_path  # noqa: E402 — the regatta core (C2); none: one line, exit 2
 core_path.require()
 import common  # noqa: E402
+try:
+    import limit_values  # noqa: E402 — the core's band and project helpers, beside common
+except ImportError:   # an older core without limit_values
+    limit_values = None
 from finish_capability import has_finish  # noqa: E402 — the queue's claim rule: a login dir with /finish
 
 HOME = os.path.expanduser("~")
@@ -648,7 +652,7 @@ WAITER = "autofinish-waiter.json"   # {"pid", "start"}: the detached waiter, for
 NOTIFY = "autofinish-notify.json"   # {"session", "targets", "ts"}: who `notify` tells (the header)
 KEYS = ("started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate")
 OPTIONAL_KEYS = ("merge", "hold", "keel_hold", "host", "from", "eff_mode", "land_mode", "arm",
-                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n")   # written only when set: a launch without --merge or a hold keeps the file it always had
+                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n", "dials")   # written only when set: a launch without --merge or a hold keeps the file it always had
 # hold_from: the session whose hold this run carries rather than judged (a chain or lander relaunch, a retry of a died
 # or refused run), so a later retry carries only a hold no rule of its own would recompute (the S1 landing's review:
 # a sweep's own mode-ask hold, refused by dispatch, outlived the owner's raise of the mode)
@@ -7895,7 +7899,7 @@ def stale_move(t, tip, branch):
     return None
 
 
-ROAD_BANDS = ("docs", "lt100", "lt300", "lt1000", "ge1000")   # trim's size bands (the core's limit_values.BANDS)
+ROAD_BANDS = limit_values.BANDS if limit_values is not None else ("docs", "lt100", "lt300", "lt1000", "ge1000")
 
 
 def landing_road_words(h=None):
@@ -7908,8 +7912,9 @@ def landing_road_words(h=None):
     fails to read reaches it."""
     finish = dict.fromkeys(ROAD_BANDS, "finish")
     h = (h or self_host()).lower()
+    if limit_values is None:
+        return finish, "%s does not read (limit_values absent)" % LANDING_ROAD_KEY
     try:
-        import limit_values  # noqa: PLC0415 — the core's, beside common
         lines, bad = common.config_read(LANDING_ROAD_KEY)
     except Exception as e:  # noqa: BLE001 — a reader that raised is no yes
         return finish, "%s does not read (%s)" % (LANDING_ROAD_KEY, type(e).__name__)
@@ -7934,12 +7939,12 @@ def landing_road_words(h=None):
 
 
 def landing_road(h=None, band=None):
-    """(road, why) of this host's landing-road for BAND (landing_road_words), or, with no band, yard where any band reads
-    yard (the hand-over's first read: dispatch's `--band any`, yard_refusal before any other read); a band that is none
-    of trim's five reads finish, with why."""
+    """(road, why) of this host's landing-road for BAND (landing_road_words), or, with no band, yard where any code
+    band reads yard (docs never land on the yard; dispatch's `--band any`, yard_refusal before any other read); a
+    band that is none of trim's five reads finish, with why."""
     words, why = landing_road_words(h)
     if band is None:
-        return (YARD if YARD in words.values() else "finish"), why
+        return (YARD if any(words[b] == YARD for b in ROAD_BANDS if b != "docs") else "finish"), why
     if band not in words:
         return "finish", "the change's size band %s is none of %s" % (band or "did not read", ", ".join(ROAD_BANDS))
     return words[band], why
@@ -7952,19 +7957,31 @@ def landing_road_stamp(h=None):
 
 
 def landing_dials(primary):
-    """Overhead dials read on a finish or yard landing (`wharf-runs/landing-road`, plus `build-review-rounds` for 0-round docs)."""
+    """Overhead dials read on a finish or yard landing (`wharf-runs/landing-road`, `landing-audit`, and `build-review-rounds`)."""
     dials = {LANDING_ROAD_KEY: landing_road_stamp()}
     try:
-        # build-review's own default and grammar: a value its loop refuses is stamped as the default it runs instead
         br = yard_br()
-        default_rds = br.DEFAULT_ROUND_WORDS
-    except Exception:  # cq: broad-except no build-review reads: no rounds stamp, never a guessed one
+    except Exception:  # cq: broad-except no build-review reads: no rounds or audit stamp, never a guessed one
+        return dials
+    proj = os.path.basename(str(primary or "").rstrip("/")).lower() or "*"
+    if hasattr(br, "audit_share"):
+        pushed = False
+        try:
+            if hasattr(br, "_PROJECT") and isinstance(br._PROJECT, list):
+                br._PROJECT.append(proj)
+                pushed = True
+            dials["wharf-runs/landing-audit"] = str(br.audit_share())
+        except (OSError, ValueError, TypeError, AttributeError):
+            dials["wharf-runs/landing-audit"] = "100"
+        finally:
+            if pushed:
+                br._PROJECT.pop()
+    default_rds = getattr(br, "DEFAULT_ROUND_WORDS", None)
+    if default_rds is None:
         return dials
     try:
-        import limit_values  # noqa: PLC0415
-        proj = os.path.basename(str(primary or "").rstrip("/")).lower() or "*"
         entries, why = common.config_read_project("wharf-runs/build-review-rounds")
-        raw = None if why else limit_values.project_value(entries, proj, default_rds)
+        raw = None if (why or limit_values is None) else limit_values.project_value(entries, proj, default_rds)
         try:
             words = br.round_band_words(raw or default_rds)
         except ValueError:
@@ -7972,7 +7989,7 @@ def landing_dials(primary):
         vals = set(words.values())
         dials["wharf-runs/build-review-rounds"] = (
             str(next(iter(vals))) if len(vals) == 1 else ",".join("%s=%s" % (b, words[b]) for b in ROAD_BANDS))
-    except (OSError, ValueError, TypeError, AttributeError, ImportError):
+    except (OSError, ValueError, TypeError, AttributeError):
         dials["wharf-runs/build-review-rounds"] = default_rds
     return dials
 
@@ -7980,7 +7997,7 @@ def landing_dials(primary):
 def landing_road_cmd(argv):
     """`landing-road [--host H] [--band B|any]`: the road this host (or H) reads, its why on stderr. With no band, the value
     as read (one word where every band reads it, else each band's: the limits trial read); --band any prints yard where
-    any band reads yard (dispatch's read), --band B that band's road."""
+    any code band reads yard (dispatch's read; docs never land on the yard), --band B that band's road."""
     ap = argparse.ArgumentParser(prog="autofinish-run landing-road")
     ap.add_argument("--host")
     ap.add_argument("--band", choices=ROAD_BANDS + ("any",))

@@ -271,7 +271,7 @@ printf '5\n' > "$K"
 
 echo "== covers: may /finish skip its review? (TODO.md [second-review]'s D1-B, and its landing review)"
 export REVIEW_GATE_LOG="$T/log/review-gate.jsonl"
-GS="$T/gate-stub"; printf '#!/bin/sh\necho "{\\"principal\\": null}"\n' > "$GS"; chmod +x "$GS"; export BUILD_REVIEW_GATE="$GS"
+GS="$T/gate-stub"; printf '#!/bin/sh\necho '\''{"principal": null, "lane": {"name": "small", "band": "lt100", "warning": null, "inserted": 2}}'\''\n' > "$GS"; chmod +x "$GS"; export BUILD_REVIEW_GATE="$GS"
 git init -q -b main "$T/cv"; printf 'a = 1\n' > "$T/cv/a.py"; mkdir -p "$T/cv/tests"
 printf 'for f in "$(dirname "$0")"/*.sh; do bash "$f"; done\n' > "$T/cv/tests/check.sh"   # a runner: its suites are vouchable
 git -C "$T/cv" add a.py tests; git -C "$T/cv" commit -q -m init
@@ -375,10 +375,185 @@ mkdir -p "$T/cv/.claude"; printf '{"autofinish_exclude": ["b.py"]}\n' > "$T/cv/.
 out=$(yd); check "$?" "1" "a Claude loop that changes an autofinish_exclude path: not covered on the yard"
 has "$out" "a change on a gated path (b.py" "  naming the path"
 out=$(fin); check "$?" "0" "  /finish's read is unchanged: covered, and its own gates judge the path"
-printf '{"autofinish_exclude": \n' > "$T/cv/.claude/workflow.json"
-out=$(yd); check "$?" "1" "  a workflow.json that does not parse: the yard lands nothing it cannot judge (in_place's read refuses first)"
+printf '{"autofinish_exclude": "b.py"}\n' > "$T/cv/.claude/workflow.json"
+out=$(yd); check "$?" "1" "  a non-list autofinish_exclude: the yard lands nothing it cannot judge"
+has "$out" "does not read: the yard lands nothing it cannot judge" "    saying why (reaches gated_paths past in_place)"
 rm -rf "$T/cv/.claude"
 out=$(yd); check "$?" "0" "  no list: the yard's again"
+echo "== covers --road yard: quoted names, case folding, primary review_xhigh, workflow/ci paths, lane warnings, builder-oversight (overhead-roi-s8-left 1-4)"
+git init -q -b main "$T/yg"; printf 'a = 1\n' > "$T/yg/a.py"
+git -C "$T/yg" add a.py; git -C "$T/yg" commit -q -m init
+YG="$T/wt-yg"; YGB=claude/laptop/2026-12-07-yg; git -C "$T/yg" worktree add -q -b "$YGB" "$YG" main
+yg_n=0
+yg_clean() {
+  yg_n=$((yg_n+1))
+  python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "yg", "branch": sys.argv[1], "phase": "build", "head": sys.argv[2]}))' \
+    "$YGB" "$(git -C "$YG" rev-parse HEAD)" >> "$REVIEW_GATE_LOG"
+  CLAUDE_CODE_SESSION_ID="yg$yg_n" "$B/build-review" round "$YG" --found 0 --fixed 0 --check green >/dev/null
+  CLAUDE_CODE_SESSION_ID="yg$yg_n" "$B/build-review" end "$YG" --outcome clean >/dev/null; }
+yg_yd() { (unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$YG" --base main --road yard "$@" 2>&1); }
+mkdir -p "$YG/gate"; printf 'q = 1\n' > "$YG/gate/a\"b.py"
+git -C "$YG" add gate; git -C "$YG" commit -q -m "quoted path"
+yg_clean
+mkdir -p "$T/yg/.claude"; printf '{"autofinish_exclude": ["gate/"]}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  a C-quoted path under autofinish_exclude: not covered on the yard (listed with -z)"
+has "$out" 'a"b.py' "    naming the quoted path"
+git -C "$YG" reset -q --hard main
+mkdir -p "$YG/Gate"; printf 'c = 1\n' > "$YG/Gate/x.py"
+git -C "$YG" add Gate; git -C "$YG" commit -q -m "case path"
+yg_clean
+out=$(yg_yd); check "$?" "1" "  a mixed-case path under primary autofinish_exclude: not covered on the yard (case folded)"
+has "$out" "Gate/x.py" "    naming the mixed-case path"
+git -C "$YG" reset -q --hard main
+printf 'b = 1\nb = 2\n' > "$YG/b.py"; git -C "$YG" add b.py; git -C "$YG" commit -q -m "plain code"
+yg_clean
+printf '{"review_xhigh": ["b.py"]}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  review_xhigh in the primary checkout's workflow.json: not covered on the yard"
+has "$out" "a change on a gated path (b.py" "    naming the path"
+rm -rf "$T/yg/.claude"
+for gp in .claude/workflow.json .github/workflows/ci.yml .github/ci/share.sh; do
+  git -C "$YG" reset -q --hard main
+  mkdir -p "$YG/$(dirname "$gp")"; printf 'x\n' > "$YG/$gp"
+  git -C "$YG" add "$gp"; git -C "$YG" commit -q -m "touch $gp"
+  yg_clean
+  out=$(yg_yd); check "$?" "1" "  $gp with no repo autofinish_exclude: not covered on the yard (brief_held paths)"
+  has "$out" "a change on a gated path ($gp" "    naming $gp"
+done
+git -C "$YG" reset -q --hard main
+mkdir -p "$YG/.github"; ln -s target "$YG/.github/workflows"
+git -C "$YG" add .github/workflows; git -C "$YG" commit -q -m "symlink workflows"
+yg_clean
+out=$(yg_yd); check "$?" "1" "  a symlink replacing .github/workflows (no trailing slash): not covered on the yard"
+has "$out" "a change on a gated path (.github/workflows" "    naming .github/workflows"
+git -C "$YG" reset -q --hard main
+seq 1 110 | sed 's/^/x = /' > "$YG/big.py"; git -C "$YG" add big.py; git -C "$YG" commit -q -m "over 100 lines"
+yg_clean
+mkdir -p "$T/yg/.claude"; printf '{"review_xhigh": ["big.py"]}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  primary review_xhigh on a >100-line diff (lane returns early): still not covered on the yard"
+has "$out" "a change on a gated path (big.py" "    naming big.py"
+printf '{"autofinish_leaks": ["big.py"]}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  primary autofinish_leaks on a >100-line diff: not covered on the yard"
+has "$out" "a change on a gated path (big.py" "    naming big.py"
+printf '{"autofinish_leaks": "bad"}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  malformed primary autofinish_leaks on a >100-line diff: not covered on the yard"
+has "$out" "not covered:" "    clean refusal"
+rm -rf "$T/yg/.claude"
+git -C "$YG" reset -q --hard main
+mkdir -p "$YG/priv"; seq 1 110 | sed 's/^/x = /' > "$YG/priv/x.py"
+git -C "$YG" add priv/x.py; git -C "$YG" commit -q -m "primary in_place over 100 lines"
+yg_clean
+mkdir -p "$T/yg/.claude"; printf '{"in_place": ["priv/"]}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  primary git-ignored in_place on a >100-line diff: not covered on the yard"
+has "$out" "a change on a gated path (priv/x.py" "    naming priv/x.py"
+rm -rf "$T/yg/.claude"
+git init -q -b main "$T/ygi"; printf '/dreams/\n' > "$T/ygi/.gitignore"; mkdir -p "$T/ygi/.claude"
+printf '{"in_place": ["dreams/"]}\n' > "$T/ygi/.claude/workflow.json"; printf 'a = 1\n' > "$T/ygi/a.py"
+git -C "$T/ygi" add .gitignore .claude/workflow.json a.py; git -C "$T/ygi" commit -q -m "git-ignored in_place base"
+YGI="$T/wt-ygi"; YGIB=claude/laptop/2026-12-07-ygi; git -C "$T/ygi" worktree add -q -b "$YGIB" "$YGI" main
+ln -s target "$YGI/dreams"; git -C "$YGI" add -f dreams; git -C "$YGI" commit -q -m "symlink dreams"
+python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "ygi", "branch": sys.argv[1], "phase": "build", "head": sys.argv[2]}))' \
+  "$YGIB" "$(git -C "$YGI" rev-parse HEAD)" >> "$REVIEW_GATE_LOG"
+CLAUDE_CODE_SESSION_ID=ygi1 "$B/build-review" round "$YGI" --found 0 --fixed 0 --check green >/dev/null
+CLAUDE_CODE_SESSION_ID=ygi1 "$B/build-review" end "$YGI" --outcome clean >/dev/null
+out=$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$YGI" --base main --road yard 2>&1)
+check "$?" "1" "  symlink replacing git-ignored base in_place directory: not covered on the yard"
+has "$out" "a change on a gated path (dreams" "    naming dreams"
+git -C "$T/ygi" checkout -q main; printf '\xff\xfe' > "$T/ygi/.claude/workflow.json"
+git -C "$T/ygi" add .claude/workflow.json; git -C "$T/ygi" commit -q -m "non-utf8 base workflow"
+out=$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$YGI" --base main --road yard 2>&1)
+check "$?" "1" "  non-UTF-8 base workflow.json: clean refusal, no traceback"
+has "$out" "not covered:" "    printing not covered:"
+jout=$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$YGI" --base main --road yard --json 2>/dev/null)
+check "$(printf '%s' "$jout" | python3 -c 'import json, sys; print(json.load(sys.stdin)["covered"])')" "False" "    and valid JSON under --json"
+git -C "$YG" reset -q --hard main
+printf 'b = 1\nb = 2\n' > "$YG/b.py"; git -C "$YG" add b.py; git -C "$YG" commit -q -m "plain code again"
+yg_clean
+mkdir -p "$T/yg/.claude"; printf '{"review_xhigh": "b.py"}\n' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  a non-list review_xhigh on a Claude loop: not covered on the yard"
+has "$out" "not covered:" "    clean refusal"
+printf '\xff\xfe' > "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  non-UTF-8 primary workflow.json on a Claude loop: fails closed on the yard"
+has "$out" "not covered:" "    clean refusal (no traceback in in_place)"
+jout=$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$YG" --base main --road yard --json 2>/dev/null)
+check "$(printf '%s' "$jout" | python3 -c 'import json, sys; print(json.load(sys.stdin)["covered"])')" "False" "    valid JSON under --json"
+ln -sf "$T/no-such-workflow.json" "$T/yg/.claude/workflow.json"
+out=$(yg_yd); check "$?" "1" "  a dangling primary workflow link on a Claude loop: not covered on the yard"
+has "$out" "not covered:" "    clean refusal"
+rm -rf "$T/yg/.claude"; ln -s "$T/no-such-claude-dir" "$T/yg/.claude"
+out=$(yg_yd); check "$?" "1" "  a dangling primary .claude dir link on a Claude loop: not covered on the yard"
+has "$out" "not covered:" "    clean refusal"
+rm -rf "$T/yg/.claude"
+cat > "$T/f_gp.py" <<'PYGP'
+import importlib.machinery, importlib.util, json, pathlib, sys
+l = importlib.machinery.SourceFileLoader("br_gp", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("br_gp", l)); l.exec_module(m)
+wt, repo = sys.argv[2], sys.argv[3]
+wf = pathlib.Path(repo) / ".claude" / "workflow.json"
+wf.parent.mkdir(parents=True, exist_ok=True)
+wf.write_bytes(b"\xff\xfe")
+non_utf8 = m.gated_paths(wt, "main", repo)
+wf.write_text(json.dumps({"autofinish_exclude": ["/./hooks/"]}))
+gp_norm = m.gated_paths(wt, "main", repo)
+hit_norm = m.is_gated("hooks/x.py", gp_norm or ())
+wf.write_text(json.dumps({"autofinish_exclude": ["/./"]}))
+gp_root = m.gated_paths(wt, "main", repo)
+wf.unlink(); wf.parent.rmdir()
+print(non_utf8 is None, gp_norm, hit_norm, gp_root is None)
+PYGP
+check "$(python3 "$T/f_gp.py" "$B/build-review" "$YG" "$T/yg")" "True ('hooks/',) True True" \
+  "  gated_paths(): non-UTF-8 fails closed; /./hooks/ normalizes to hooks/ and matches; /./ returns None"
+GSW="$T/gate-warn"; printf '#!/bin/sh\necho '\''{"principal": null, "gated": null, "lane": {"name": "full", "warning": "lane not read (judge missing: x): full review"}}'\''\n' > "$GSW"; chmod +x "$GSW"
+out=$(CLAUDE_CODE_SESSION_ID=fin BUILD_REVIEW_GATE="$GSW" "$B/build-review" covers "$YG" --base main --road yard 2>&1)
+check "$?" "1" "  any plan lane warning on a Claude loop: not covered on the yard"
+has "$out" "lane did not read" "    saying why"
+OV="$(cfg_own wharf-runs/builder-oversight)"
+printf '*:claude=0\n' > "$OV"
+out=$(yg_yd); check "$?" "1" "  builder-oversight claude=0 binds the yard too: not covered"
+has "$out" "claude word is 0" "    saying why"
+printf '*:claude=1\n' > "$OV"
+out=$(yg_yd); check "$?" "1" "  builder-oversight claude=1 on a 2-line change: not covered on the yard"
+has "$out" "not under wharf-runs/builder-oversight's 1" "    saying why"
+printf '*:claude=wat\n' > "$OV"
+out=$(yg_yd); check "$?" "1" "  unreadable builder-oversight: not covered on the yard"
+rm -f "$OV"
+out=$(yg_yd); check "$?" "0" "  plain code, clean lane, default builder-oversight: covered on the yard"
+cat > "$T/f10.py" <<'PY10'
+import importlib.machinery, importlib.util, io, contextlib, sys
+l = importlib.machinery.SourceFileLoader("br_f10", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("br_f10", l)); l.exec_module(m)
+as_n, rl_n = [0], [0]
+orig_as, orig_rl = m.audit_share, m.review_lane
+m.audit_share = lambda: (as_n.__setitem__(0, as_n[0] + 1) or 0)
+m.review_lane = lambda *a, **k: (rl_n.__setitem__(0, rl_n[0] + 1) or orig_rl(*a, **k))
+cov = m.coverage(sys.argv[2], "main", road="yard")
+m.audit_share, m.review_lane = orig_as, orig_rl
+orig_core = m.core
+m.core = lambda: None
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    fail_share = m.audit_share()
+m.core = orig_core
+print(cov["covered"], cov["band"], as_n[0], rl_n[0], fail_share, "core did not load" in buf.getvalue())
+PY10
+check "$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin python3 "$T/f10.py" "$B/build-review" "$YG")" "True lt100 1 0 100 True" \
+  "  findings 10 & 17: coverage() draws audit_share once and reads band from covers' plan (0 review_lane calls); audit_share() returns 100 on stderr when core fails to load"
+cat > "$T/f10r.py" <<'PY10R'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("br_f10r", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("br_f10r", l)); l.exec_module(m)
+orig = m.covering_record
+reads = [0]
+def later(wt):
+    reads[0] += 1
+    d, src = orig(wt)
+    return (dict(d, session="newer") if reads[0] > 1 and d else d), src
+m.covering_record = later
+m.audit_draw = lambda d: (d.get("session") == "newer", 1, 50)
+cov = m.coverage(sys.argv[2], "main", road="yard")
+print(cov["covered"], cov["audit"]["audited"], reads[0] > 1)
+PY10R
+check "$(unset BUILD_REVIEW_GATE; CLAUDE_CODE_SESSION_ID=fin python3 "$T/f10r.py" "$B/build-review" "$YG")" "False True True" \
+  "  S8-left review: covers draws from the record it judges, so a record changed after coverage's read is audited by its own draw"
 mkdir -p "$T/cv/.claude"; printf '{"autofinish_exclude": ["tests/gate.sh"]}\n' > "$T/cv/.claude/workflow.json"
 git -C "$T/cv" add .claude/workflow.json; git -C "$T/cv" commit -q -m "the gated list"; git -C "$V" rebase -q main
 mkdir -p "$V/tests"; printf 'exit 0\n' > "$V/tests/gate.sh"; git -C "$V" add tests; git -C "$V" commit -q -m "a gate script"
@@ -402,7 +577,7 @@ printf '#!/bin/sh\necho "{\\"principal\\": \\"brief\\"}"\n' > "$GS"
 out=$(fin); check "$?" "1" "a principal build: not covered, its top-tier review runs"
 printf '#!/bin/sh\nexit 2\n' > "$GS"
 out=$(fin); check "$?" "1" "  a plan that does not read: not covered"
-printf '#!/bin/sh\necho "{\\"principal\\": null}"\n' > "$GS"
+printf '#!/bin/sh\necho '\''{"principal": null, "lane": {"name": "small", "band": "lt100", "warning": null, "inserted": 2}}'\''\n' > "$GS"
 for oc in cap held died diverging; do
   python3 - "$RV" "$oc" <<'PY2'
 import json, sys

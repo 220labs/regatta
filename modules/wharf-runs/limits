@@ -104,7 +104,8 @@ wharf-runs/build-review-cap-action  project  fix-and-land  bin/build-review limi
 # which a clean loop counts, 0 none. A vendor family (codex, antigravity) never counts on a judge's or a gated path, at
 # any word (F6). The default is the owner's live reading: every Claude loop counts, as before; no vendor loop, as with
 # trust-vendor-review off. Read at each `covers` for the loop's project; a value that does not read credits no one,
-# said on stderr. The yard's own vendor rule (covers --road yard, D3-C) is S8's to bind here.
+# said on stderr. On the yard road (`covers --road yard`), `claude` binds Claude loops too; a vendor build is judged by
+# the yard's own D3-C rule (small lane, under 100 changed lines, off judges' and gated paths).
 # group: overhead
 # bounds: per builder family claude|codex|antigravity, all or 0-100000 inserted lines
 wharf-runs/builder-oversight  project  claude=all,codex=0,antigravity=0  bin/build-review limit wharf-runs/builder-oversight --project {project}
@@ -136,8 +137,8 @@ wharf-runs/landing-road  host*  finish  AUTOFINISH_HOST={host} bin/autofinish-ru
 # landing-audit: the audit share (overhead-roi S8), the percent of covered clean build loops that still take the
 # finish's whole review, so what a skipped review would have found stays measured (trim judge's audit sample, R16).
 # Applied in `build-review covers`, so on either landing road: an audited loop goes to /finish, which reviews it. Which
-# loops: a hash of the loop's own session id and start (the record build-review writes, never the branch's name, files or
-# messages), under the share; the same record reads the same on every host. 0, the default, audits none (today's
+# loops: a hash of the loop's own session id and start (the record build-review writes, not the branch's name, files or
+# commit messages), under the share; the same record yields the same draw on every host, while the share is the covering host's. 0, the default, audits none (today's
 # reading); the lean and standard presets set 20, thorough 100. Read at each `covers` for the loop's project; a value
 # that does not read audits every loop, said on stderr.
 # group: overhead

@@ -10,6 +10,7 @@ GATE="$M/../regatta/bin/gate"            # the core's
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(GATE_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # the caller's overrides
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID   # attended cases by default; unattended cases set them explicitly
 # The config dir: the caller's when it names one (an overlay's private values and its legacy
 # checkout, where usage-report and tier_check are found until plumb moves), else a scratch one
 # naming a guarded repo of its own. The core is the one beside this module.
@@ -152,6 +153,12 @@ git -C "$T/g5" add -A && git -C "$T/g5" -c user.email=t@t -c user.name=t commit 
 git -C "$T/g5" checkout -q -b claude/x; echo 'b = 2' >> "$T/g5/hooks/h.py"
 git -C "$T/g5" -c user.email=t@t -c user.name=t commit -qam add
 check "$(plan "$T/g5")" "small normal reviewer xhigh main...HEAD"           "  a ./ entry names the same path"
+git init -q -b main "$T/g6"; mkdir -p "$T/g6/.claude" "$T/g6/hooks"
+printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/g6/.claude/workflow.json"; echo 'a = 1' > "$T/g6/hooks/h.py"
+git -C "$T/g6" add -A && git -C "$T/g6" -c user.email=t@t -c user.name=t commit -q -m init
+git -C "$T/g6" checkout -q -b claude/x; echo 'b = 2' > "$T/g6/hooks/a\"b.py"
+git -C "$T/g6" add -A && git -C "$T/g6" -c user.email=t@t -c user.name=t commit -q -m quoted
+check "$(plan "$T/g6")" "small normal reviewer xhigh main...HEAD"           "  a C-quoted path under a listed folder: still the top tier (-z)"
 gated "$T/glaunch" nothing_listed   # the launcher's own repo: bin/autofinish's gates, which its list does not repeat
 check "$(AUTOFINISH_LAUNCHER=glaunch plan "$T/glaunch")" "small normal reviewer xhigh main...HEAD" "  the launcher's own gates (hooks/) are the top tier in the launcher's repo"
 check "$(AUTOFINISH_LAUNCHER=elsewhere plan "$T/glaunch")" "small normal reviewer-high high main...HEAD" "  and only there"
@@ -537,8 +544,8 @@ check "$(last 'print(r.get("phase"))')" "finish" "--phase finish: the landing's 
 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase land >/dev/null 2>&1
 check "$?" "2" "a phase it does not know: a usage error"
 check "$(last "print(r.get('head') == '$(git -C "$T/rse" rev-parse HEAD)')")" "True" "a merge's line names the commit it reviewed (build-review covers compares with it)"
-check "$(last 'print(r.get("dials"), r.get("audit"), r.get("band") in (None, "docs", "lt100", "lt300", "lt1000", "ge1000"), r.get("judge_path") in (None, True, False), "judge" in r)')" \
-  "{'wharf/review-tiers': 'one=100,xhigh=1000'} False True True True" \
+check "$(last 'print(r.get("dials", {}).get("wharf/review-tiers"), r.get("audit"), r.get("band") in (None, "docs", "lt100", "lt300", "lt1000", "ge1000"), r.get("judge_path") in (None, True, False), "judge" in r)')" \
+  "one=100,xhigh=1000 False True True True" \
   "  and its stamps (overhead-roi S1): the dials it read, the band, a judge's path or not, audit or not"
 printf '#!/bin/sh\nprintf "%%s\\n" "$4" > "%s"\necho "not covered: the audit share: stub"\nexit 1\n' "$T/covers-base" > "$T/covers-audit"; chmod +x "$T/covers-audit"
 git -C "$T/rse" update-ref refs/remotes/origin/main HEAD
@@ -560,6 +567,144 @@ check "$(last 'print(r["phase"], r["skipped"], r["reviewer"], r["code_review"], 
 check "$(last 'print("diff" in r, "models" in r)')" "False False" "skipped: no diff or models, so usage-report numbers leaves it out"
 python3 "$B/review-gate" skipped --repo "$T/rse" >/dev/null 2>&1
 check "$?" "2" "skipped without --why: a usage error"
+echo "overhead-roi-s8-left 5-9, 13, 18: finish_audit stickiness, uncommitted match, base resolution, timeout, unattended override, finish dials"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; m = common.load_source("rg_to", sys.argv[2]); print(m.AUDIT_COVERS_TIMEOUT)' "$M/../regatta/hooks" "$B/review-gate")" \
+  "60" "finding 9: covers call in _log/skipped is bounded at 60 s (AUDIT_COVERS_TIMEOUT)"
+git init -q -b main "$T/rf8"; printf 'a = 1\n' > "$T/rf8/a.py"
+git -C "$T/rf8" add a.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm init
+git -C "$T/rf8" checkout -q -b claude/x/2026-12-07-rf8
+seq 1 120 | sed 's/^/u = /' > "$T/rf8/up.py"
+git -C "$T/rf8" add up.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm upstream
+git -C "$T/rf8" update-ref refs/remotes/origin/main HEAD
+git -C "$T/rf8" update-ref refs/remotes/origin/HEAD HEAD
+seq 1 5 | sed 's/^/b = /' > "$T/rf8/br.py"
+git -C "$T/rf8" add br.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm branch
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: no build-review record for claude/x/2026-12-07-uncommitted-fix"\nexit 1\n' "$T/rf8-base" > "$T/covers-branch-unc"; chmod +x "$T/covers-branch-unc"
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: the worktree has uncommitted changes: commit them, then ask again"\nexit 1\n' "$T/rf8-base" > "$T/covers-real-unc"; chmod +x "$T/covers-real-unc"
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: the code changed since the last review"\nexit 1\n' "$T/rf8-base" > "$T/covers-changed"; chmod +x "$T/covers-changed"
+# Finding 6 + 7 + 8:
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f6a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"], r["diff"], r["band"])') $(cat "$T/rf8-base")" \
+  "False {'added': 5, 'removed': 0, 'base': 'origin/main'} lt100 origin/main" \
+  "findings 6 & 8: uncommitted in branch name is False (not None); _log resolves bare main to origin/main once for diff, band and covers"
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f7a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --base HEAD~1 --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(cat "$T/rf8-base")" "HEAD~1" "finding 7: --base HEAD~1 is not prefixed with origin/ even when origin/HEAD exists"
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f7b python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --base HEAD --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(cat "$T/rf8-base")" "HEAD" "finding 7: --base HEAD is not prefixed with origin/"
+# Finding 5: None (uncommitted) is not cached; True stays True across fix commits; new session re-asks fresh; sessionless True carries across ancestor fix commit
+REVIEW_GATE_COVERS="$T/covers-real-unc" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "None" "findings 5 & 6: real uncommitted-changes message stamps None"
+REVIEW_GATE_COVERS="$T/covers-audit" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: None was not locked in, so committed round 1 stamps True"
+printf 'b = 99\n' >> "$T/rf8/br.py" && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qam "fix commit"
+REVIEW_GATE_COVERS="$T/covers-changed" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: round 2 after a fix commit in the same finish session keeps True"
+REVIEW_GATE_COVERS="$T/covers-changed" CLAUDE_CODE_SESSION_ID=f5b python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "False" "finding 5: a new finish session re-asks covers fresh"
+REVIEW_GATE_COVERS="$T/covers-audit" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: sessionless round 1 stamps True"
+printf 'b = 100\n' >> "$T/rf8/br.py" && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qam "fix commit 2"
+REVIEW_GATE_COVERS="$T/covers-changed" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: sessionless round 2 on descendant fix commit keeps True"
+# Finding 13: REVIEW_GATE_COVERS refused for unattended callers (both skipped and finish_audit)
+n0=$(wc -l < "$T/gate.jsonl")
+out=$(REGATTA_UNATTENDED=1 REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "spoof" --repo "$T/rse" 2>&1)
+check "$?" "1" "finding 13: unattended skipped refuses REVIEW_GATE_COVERS"
+check "$(printf '%s' "$out" | grep -c 'REVIEW_GATE_COVERS refused for unattended caller')" "1" "  saying why"
+check "$(wc -l < "$T/gate.jsonl")" "$n0" "  and nothing logged"
+out=$(CLAUDE_UNATTENDED=dispatch REVIEW_GATE_COVERS="$T/covers-audit" CLAUDE_CODE_SESSION_ID=f13 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish 2>&1)
+check "$(printf '%s' "$out" | grep -c 'REVIEW_GATE_COVERS refused for unattended caller')" "1" "finding 13: unattended finish_audit refuses REVIEW_GATE_COVERS"
+check "$(last 'print(r["audit"])')" "False" "  and gets the real verdict (no forged True)"
+cat > "$T/f9_to.py" <<'PY9'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_f9", sys.argv[2])
+repo = sys.argv[3]
+marker = os.path.join(repo, ".git", "claude", m.FINISH_AUDIT_FILE)
+if os.path.exists(marker):
+    os.unlink(marker)
+orig = m.subprocess.run
+def fake_run(cmd, *a, **kw):
+    if "covers" in cmd:
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+    return orig(cmd, *a, **kw)
+m.subprocess.run = fake_run
+os.environ["CLAUDE_CODE_SESSION_ID"] = "f9to"
+v = m.finish_audit(repo, "origin/main")
+m.subprocess.run = orig
+print(v, os.path.exists(marker))
+PY9
+check "$(python3 "$T/f9_to.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rf8")" "None False" \
+  "finding 9: covers timeout returns None and caches no marker"
+# S8-left landing review: a change that will not list is UNLISTED (truthy), never None, so every gate fails closed
+git init -q -b main "$T/rgl"; mkdir -p "$T/rgl/.claude" "$T/rgl/hooks"
+printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/rgl/.claude/workflow.json"; printf 'a = 1\n' > "$T/rgl/a.py"
+git -C "$T/rgl" add -A && git -C "$T/rgl" -c user.email=t@t -c user.name=t commit -qm init
+git -C "$T/rgl" checkout -q -b claude/x/2026-12-08-rgl; printf 'h = 1\n' > "$T/rgl/hooks/h.py"
+git -C "$T/rgl" add -A && git -C "$T/rgl" -c user.email=t@t -c user.name=t commit -qm hook
+cat > "$T/rgl.py" <<'PYL'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_rgl", sys.argv[2])
+repo = sys.argv[3]
+seen = [m.gated_path(repo, "main")]
+orig = m.subprocess.run
+def stall(cmd, *a, **kw):
+    if "diff" in cmd:
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+    return orig(cmd, *a, **kw)
+def fail(cmd, *a, **kw):
+    if "diff" in cmd:
+        return subprocess.CompletedProcess(cmd, 128, b"", b"fatal")
+    return orig(cmd, *a, **kw)
+for fake in (stall, fail):
+    m.subprocess.run = fake
+    seen.append(m.gated_path(repo, "main") == m.UNLISTED)
+m.subprocess.run = orig
+print(*seen)
+PYL
+check "$(python3 "$T/rgl.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rgl")" "hooks/h.py True True" \
+  "S8-left review: gated_path answers the path, and UNLISTED (not None) on a diff that times out or fails"
+# S8-left landing review: the sessionless audit cache keys on the record covers judges, so a new build loop clears it
+cat > "$T/rga.py" <<'PYA'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_rga", sys.argv[2])
+repo = sys.argv[3]
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+class Br:
+    def __init__(self, rec): self.rec = rec
+    def covering_record(self, wt): return self.rec, "the log's newest line"
+a = {"agent": "codex", "session": "s1", "started": 1, "ended": 2}
+b = {"agent": "codex", "session": "s2", "started": 3, "ended": 4}
+m.peer = lambda name, alias: Br(a)
+m._save_audit(m._audit_context(repo, "origin/main"), True)
+g = lambda *c: subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"] + list(c), check=True, capture_output=True)
+with open(os.path.join(repo, "br.py"), "a") as fh: fh.write("b = 101\n")
+g("commit", "-qam", "fix 3")
+same = m._cached_audit(repo, m._audit_context(repo, "origin/main"))
+m.peer = lambda name, alias: Br(b)
+print(same, m._cached_audit(repo, m._audit_context(repo, "origin/main")))
+PYA
+check "$(python3 "$T/rga.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rf8")" "True None" \
+  "S8-left review: a sessionless kept True carries for the same loop and is re-asked once covers judges a new one"
+# Finding 18: finish merge and skipped stamp wharf-runs/landing-audit and wharf-runs/landing-road in dials (build keeps only review-tiers)
+if [ -f "$M/../wharf-runs/bin/build-review" ] && [ -f "$M/../wharf-runs/bin/autofinish-run" ]; then
+  mkdir -p "$T/f18-cfg/wharf-runs"
+  printf '*:20\n' > "$T/f18-cfg/wharf-runs/landing-audit"
+  printf 'f18host:lt100=yard,ge1000=finish\n' > "$T/f18-cfg/wharf-runs/landing-road"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase build >/dev/null 2>&1
+  check "$(last 'print(sorted(r["dials"].items()))')" "[('wharf/review-tiers', 'one=100,xhigh=1000')]" \
+    "finding 18: --phase build keeps only wharf/review-tiers in dials"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host CLAUDE_CODE_SESSION_ID=f18m python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1
+  check "$(last 'print(sorted(r["dials"].items()))')" \
+    "[('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'docs=yard,lt100=yard,lt300=finish,lt1000=finish,ge1000=finish'), ('wharf/review-tiers', 'one=100,xhigh=1000')]" \
+    "finding 18: --phase finish stamps landing-audit and landing-road in dials"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "covered" --repo "$T/rse" >/dev/null 2>&1
+  check "$(last 'print(sorted((r.get("dials") or {}).items()))')" \
+    "[('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'docs=yard,lt100=yard,lt300=finish,lt1000=finish,ge1000=finish')]" \
+    "finding 18: skipped stamps landing-audit and landing-road in dials"
+fi
 rm -rf "$T/ud"
 if [ -n "$UR" ]; then
 (unset REVIEW_GATE_LOG; USAGE_DATA="$T/ud" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow >/dev/null 2>&1)
@@ -672,6 +817,9 @@ rm -rf "$T/g7-logs"
 (unset REVIEW_GATE_LOG; g7 merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow > "$T/g7-merge.txt" 2>&1)
 check "$(wc -l < "$T/g7-logs/review-gate.jsonl" 2>/dev/null | tr -d ' ')" "1" "merge with no usage-report: the log line in the core's log dir"
 has "$T/g7-merge.txt" "usage data folder not read (usage-report not installed)" "  said once"
+(unset REVIEW_GATE_LOG; g7 merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1)
+check "$(python3 -c "import json; r=[json.loads(l) for l in open('$T/g7-logs/review-gate.jsonl')][-1]; print(r['phase'], sorted(r['dials'].items()))")" \
+  "finish [('wharf/review-tiers', 'one=100,xhigh=1000')]" "  --phase finish with no wharf-runs: omits landing dials cleanly (G7)"
 
 echo "the finish skill's unattended loop: what it tells a landing to run, its allow rules let it run (landing-fixes-in-run)"
 SK="$M/skills/finish/SKILL.md"; AFR="$M/../wharf-runs/bin/autofinish-run"

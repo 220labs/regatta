@@ -13,12 +13,12 @@ def overhead(rounds: tuple, road: str, bar: str = "code", action: str = "fix-and
         "wharf-runs/build-review-narrow": "on",
         "wharf-runs/build-review-bar": bar,
         "wharf-runs/build-review-cap-action": action,
+        # the audit share (overhead-roi S8) before landing-road, so an interrupted run never sets the yard ahead of its
+        # sample; a host unread or unreached for one key is named (exit 3) and may still take later keys; a fifth of covered clean loops keep the finish's whole review, thorough reviews every landing
+        "wharf-runs/landing-audit": str(audit),
         "wharf-runs/landing-road": ",".join(
             "%s=%s" % (band, road) for band in ("docs", "lt100", "lt300", "lt1000", "ge1000")),
         "wharf/review-tiers": "one=%s,xhigh=1000" % one,
-        # the audit share (overhead-roi S8): a fifth of covered clean loops keep the finish's whole review, so the pass
-        # the yard drops stays measured; thorough reviews every landing
-        "wharf-runs/landing-audit": str(audit),
     }
 
 

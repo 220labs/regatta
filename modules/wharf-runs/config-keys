@@ -29,4 +29,5 @@ wharf-runs/load-margin
 # wharf-runs/builder-source is make's optional receipt: a builder needs it, other users do not (README).
 # Nor wharf-runs/builder-oversight: optional, a limit (every Claude loop credited, no vendor's; overhead-roi S5), nor
 # wharf-runs/trust-vendor-review, its old key, read only while builder-oversight has no value.
-# Nor wharf-runs/landing-road: optional, a limit (`finish` unless the host's line says `yard`; autofinish-run's "The yard").
+# Nor wharf-runs/landing-road: optional, a host limit by trim size band (`finish` or `yard`, one word or per band;
+# autofinish-run's "The yard", overhead-roi S8), nor wharf-runs/landing-audit: optional, a project limit (0-100, default 0).

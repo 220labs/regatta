@@ -6387,7 +6387,7 @@ PY
   # framework-overhead S8 (D3-C): where this host's wharf-runs/landing-road says yard, a hand-over goes `--by yard`,
   # which lands a covered tip with no session and goes on as `handed` where it may not (autofinish-run's "The yard").
   # Read through the module's own autofinish-run, never the tests' stand-in: unset, unreadable or `finish` is handed.
-  # Banded since overhead-roi S8: `--band any` reads yard where any band does; the yard judges the change's own band.
+  # Banded since overhead-roi S8: `--band any` reads yard where any code band does (docs never land on the yard); the yard judges the change's own band.
   if [ "$by" = handed ] && [ "$(python3 "$here/bin/autofinish-run" landing-road --band any 2>/dev/null)" = yard ]; then
     by=yard
   fi

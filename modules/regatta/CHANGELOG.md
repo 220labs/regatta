@@ -7,6 +7,10 @@
   `review_override_keys` names every owner's override a review rests on, a restamp's too, at the gate and in the
   daily read. The sha256 refusal names the restamp road.
 
+- `hooks/limit_presets.py`: `overhead()` now places `wharf-runs/landing-audit` before `wharf-runs/landing-road` so a
+  partial preset write never turns the yard road on ahead of its audit share, keeping `wharf/review-tiers` as the last
+  recipe entry (logbook #1019).
+
 - `hooks/fence.py`: an agy subagent step whose last update is ERROR naming no subagent ran nothing and passes F5; one
   that ran, was cut ACTIVE, or whose info does not read still fails the arm.
 
