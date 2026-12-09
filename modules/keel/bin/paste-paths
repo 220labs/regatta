@@ -32,7 +32,9 @@
                                       runs in no shell), a choice asked in chat (A/B option
                                       bullets, or "A or B" in a WAITING FOR YOU line) with no D-item,
                                       a paste pointed at ("the same paste", "the paste above") by a
-                                      reply that asks, with no fenced block in it
+                                      reply that asks, with no fenced block in it, or a 🛑 closing line
+                                      pointing elsewhere ("the line above", "the command above", "in Do
+                                      this now", "from my last message") instead of naming its step
                                       — blocks once with the reason
 
 The rule (the overlay's rules, "How to talk"): a relative path in a paste block resolves
@@ -2365,6 +2367,129 @@ def choice_cases():
     return cases
 
 
+def closing_pointer_cases() -> list:
+    """(last message, finding?) — built here: closing lines come from the core."""
+    common = _common()
+    wait = common.marked("waiting", common.WAITING_PREFIX)
+    pending = common.marked("pending", common.PENDING_PREFIX)
+    idle = common.marked("idle", common.IDLE_PREFIX)
+    done = common.marked("done", common.FINISH_LINES[0])
+    relayed = common.marked("relayed", "RELAYED TO skipper-1 — ")
+    moved_step = common.marked("waiting", f"{common.ADDRESS}THIS SESSION MOVED TO buildbox — CLOSE THIS TAB. "
+                               "THE WORK CONTINUES THERE ONCE YOU START IT: ")
+    moved_plain = common.marked("done", f"{common.ADDRESS}THIS SESSION MOVED TO buildbox — CLOSE THIS TAB. "
+                                "THE WORK CONTINUES THERE.")
+    block = "**Do this now**\n\n```sh\ngit status\n```\n\n"
+    cases = [(f"{prefix}{wait}{ask}", True) for prefix in ("", block) for ask in (
+        "the line above", "the command above", "the block above", "the link above", "the line in Do this now",
+        "run the line above", "the command above starts it", "the command above failed",
+    )]
+    nouns = ("line", "command", "block", "paste", "link", "step")
+    places = ("above", "below", "in Do this now", "in my last message", "from my last message")
+    cases += [(f"{block}{wait}use the {n} {p}", True) for n in nouns for p in places]
+    cases += [(f"{wait}use the {n}s {p}", True) for n in nouns for p in ("above", "below", "in Do this now")]
+    cases += [(f"{block}{wait}{v} {p}", True) for v in ("run", "paste", "copy") for p in places]
+    cases += [(f"{wait}{ask}", True) for ask in (
+        "re-run above", "run it above", "paste it below", "copy it from my last message",
+        "run the line in **Do this now**", "run the line in the Do this now block",
+        "run the command from Do this now", "run the paste under Do this now",
+        "run the command from my earlier reply", "run the link in my previous message",
+        "run the step in the last message", "the command from above", "copy from below",
+        "copy and paste from my last message", "copy paste above",
+    )]
+    cases += [
+        (f"`{wait}run the line above`", True),
+        (f"**{wait}run the line above**", True),
+        (f"{common.WAITING_PREFIX}run the line above", True),
+        (f"⏳ {common.WAITING_PREFIX}run the line above", True),
+        (f"{wait}run the line above\n\nMore text after.", True),
+        (f"{wait}run the line above\n[doc.md](/x/doc.md#L1)", True),
+        (f"{moved_step}run the command above", True),
+        ("Built it.\n\n🛑 Waiting on you: run the line above", True),
+        ("Built it.\n\n🛑 Waiting on you: run the line above\n- [doc](/x/doc.md)", True),
+        (f"{block}Run the line above.\n\n{wait}run `git status`", False),
+        (f"The command above failed; run `gh auth login`.\n\n{wait}log in to gh on the laptop", False),
+        (f"Your step: the line in Do this now.\n\n{wait}log in to gh on the laptop", False),
+        (f"{block}Run the line above.", False),
+        ("I checked:\n✅ tests\n🛑 the command above failed", False),
+        (f"```text\n{wait}run the line above\n```\n\n{idle}example shown", False),
+        (f'{wait}approve the PR: it blocks "the line above" pointers', False),
+        (f'{wait}approve the PR: it blocks \u201cthe command above\u201d', False),
+        (f"{wait}review the hook that refuses `the line in Do this now`", False),
+        (f"{wait}review `the command above`", False),
+        (f"{wait}run `/finish` above", False),
+        (f"{wait}run `git push` — see notes above", False),
+        (f"{idle}the command above passed", False),
+        (f"{idle}the answer is in the line above", False),
+        (f"{pending}waiting for the command above to finish", False),
+        (f"{pending}the link below updates once CI finishes", False),
+        (done, False),
+        (f"{relayed}see the line above", False),
+        (f"🛑 {common.IDLE_PREFIX}the line above answers it", False),
+        (moved_plain, False),
+        ("⏳ Waiting on the command above to finish", False),
+        ("✅ Done — the line above passed", False),
+        (f"{wait}answer D1 in the doc\n[the link above](/x/doc.md#L1)", False),
+        (f"{wait}say whether to deploy the plan above.", False),
+        (f"{wait}nothing to do but approve the deploy above.", False),
+        (f"{wait}approve the dry-run above", False),
+        (f"{wait}don't paste above 100 lines into the chat", False),
+        (f"{wait}don't paste below 10 lines into the chat", False),
+        (f"{wait}re-run the same paste so the 40 runs start", False),
+        (f"{wait}merge [regatta#99 (refuse the line above)](https://github.com/o/r/pull/99)", False),
+        (f"{wait}log in on the NAS (your step 2 above), then say go", False),
+        (f"{wait}run the line in `Do this now`", True),
+        (f'{wait}run the command in "Do this now"', True),
+        (f'{wait}run the line in \u201cDo this now\u201d', True),
+        (f"{wait}run the line in `**Do this now**`", True),
+        (f"__{wait}run the line above__", True),
+        ("_🛑 Waiting on you: copy from my last message_", True),
+        (f"`__{wait}run the line above__`", True),
+        (f"__{wait}review `the command above`__", False),
+        (f"{wait}run `git status` in `Do this now`", False),
+        (f'{wait}run `git status` in "Do this now"', False),
+        (f"{wait}review `Do this now`", False),
+        (f"{wait}paste the new API token into this chat, then say go", False),
+    ]
+    return cases
+
+
+def closing_pointer_runs() -> tuple[int, int]:
+    """(failures, count): the closing-pointer cases, closing_findings integration, and old PASTE_ASK shapes."""
+    common = _common()
+    wait = common.marked("waiting", common.WAITING_PREFIX)
+    idle = common.marked("idle", common.IDLE_PREFIX)
+    bad, total = 0, 0
+    for reply, want in closing_pointer_cases():
+        got = closing_pointer_findings(reply)
+        ok = (len(got) == 1 and "carries its own lines or a link, never 'the line above'" in got[0]) if want else not got
+        bad += not ok
+        total += 1
+        print(f"{'ok  ' if ok else 'FAIL'}  closing pointer: {'hit' if want else 'clean'}: {reply.splitlines()[-1][:50]!r}")
+    for label, got, want in (
+        ("closing_findings catches run the line above once", closing_findings(f"{wait}run the line above"), True),
+        ("closing_findings catches the command above failed with block",
+         closing_findings(f"**Do this now**\n```\ngit status\n```\n\n{wait}the command above failed"), True),
+        ("closing_findings passes named step", closing_findings(f"{wait}log in to gh on the laptop"), False),
+        ("closing_findings passes under WAITING FOR NOTHING", closing_findings(f"{idle}the command above passed"), False),
+        ("PASTE_ASK keeps hitting the same paste without block",
+         [f for f in paste_ask_findings(f"{wait}re-run the same paste") if PASTE_ASK_HEAD in f], True),
+        ("PASTE_ASK stays silent with fenced block",
+         paste_ask_findings(f"**Do this now**\n```\nls\n```\n\n{wait}re-run the same paste"), False),
+        ("PASTE_ASK stays silent on the command above failed",
+         paste_ask_findings(f"{wait}the command above failed"), False),
+        ("PASTE_ASK stays silent on the copy-paste above",
+         paste_ask_findings(f"{wait}the copy-paste above had a typo; approve the fix"), False),
+        ("PASTE_ASK keeps hitting the paste above without block",
+         [f for f in paste_ask_findings(f"{wait}run the paste above") if PASTE_ASK_HEAD in f], True),
+    ):
+        ok = bool(got) == want and (not want or len(got) == 1)
+        bad += not ok
+        total += 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {label}")
+    return bad, total
+
+
 def home_spelt_cases(root, aliases):
     """(failures, count): a tool spelt from the home, judged as its absolute path here and as the remote's over ssh."""
     (root / "bin").mkdir()
@@ -2485,7 +2610,9 @@ def self_test() -> int:
         mark = "ok  " if got == want else "FAIL"
         bad += got != want
         print(f"{mark}  choice: {'hit' if want else 'clean'}: {reply.splitlines()[0][:50]!r}")
-    total += len(CASES) + 1 + len(OWED_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
+    ptr_bad, ptr_total = closing_pointer_runs()
+    bad += ptr_bad
+    total += len(CASES) + 1 + len(OWED_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen) + ptr_total
     print(f"{total - bad} of {total} pass")
     return 1 if bad else 0
 
@@ -3439,9 +3566,11 @@ def mark_findings(text: str) -> list[str]:
 
 def closing_findings(reply: str, command=None, bash=(), last=None, background=False) -> list[str]:
     """`reply`: the turn's text; `last`: its final message, the one that must end right."""
+    tail = reply if last is None else last
     return (_closing_findings(reply, command, bash, last, background)
-            + mark_findings(reply if last is None else last)
-            + choice_findings(reply if last is None else last))
+            + mark_findings(tail)
+            + choice_findings(tail)
+            + closing_pointer_findings(tail))
 
 
 def _closing_findings(reply: str, command=None, bash=(), last=None, background=False) -> list[str]:
@@ -3742,6 +3871,8 @@ INLINE_HEAD = "a command given inline only"
 # ("from my last message", never the verb's "I paste in my earlier notes") (the second to fourth landing reviews). A pointer missed ("run the line above",
 # "re-run the same command", "the command above", "this paste") costs less than a reply blocked; under a ✅ or ⏳ closing line nothing
 # is judged, unlike the inline check: "the same paste started 40 runs" there is a report (q20, q24).
+# That trade stands for `PASTE_ASK` (no fenced block); on the 🛑 closing line itself, the 12-07 owner rule
+# now outranks it via `CLOSING_POINTER` below, fenced block or not.
 PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pastes?\b(?![-\u2010\u2011])"
                        r"|(?<![-\u2010-\u2015\u2212/+\w])pastes?\s+(?:above(?!\s+\d)|(?:from|in)\s+my\s+(?:last|earlier|previous)"
                        r"\s+(?:message|reply|answer|turn)s?)\b",
@@ -3753,8 +3884,25 @@ PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pa
 COPY_BEFORE = re.compile(r"\b(?:the|a|that|this|your|my)\s+(?:copy|cut)\s*(?:(?:and|n|&|\+|[-\u2010-\u2015\u2212/])\s*)?$", re.I)
 PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
 
+# On the 🛑 closing line alone, fenced block or not (12-07 sitting D2-A / embark 2026-12-07; me/core.md:
+# every reply that asks "carries its own lines or a link, never 'the line above'"). Refuses a step noun
+# (line, command, block, paste, link, step) or a step verb (run, paste, copy) followed by a place (above,
+# below, in Do this now, in/from my last message). The mechanical cost is accepted: a 🛑 line saying
+# "the command above failed" is refused too, and is rewritten to name the step; the same words in the body,
+# in quotes or backticks, or under a ✅ or ⏳ closing line pass.
+CLOSING_POINTER = re.compile(
+    r"(?<![-\u2010-\u2015\u2212/+\w])"
+    r"(?:(?:line|command|block|paste|link|step)s?|(?:(?:re-?)?run|paste|copy)(?:\s+(?:it|this|that))?)\s+"
+    r"(?:(?:from\s+)?(?:above|below)(?!\s+\d)"
+    r"|(?:in|from|under)\s+(?:the\s+)?(?:\*\*|__)?do[- ]this[- ]now(?:\*\*|__)?(?:\s+(?:block|section))?"
+    r"|(?:from|in)\s+(?:my|the|an?)\s+(?:last|earlier|previous)\s+(?:messages?|repl(?:y|ies)|answers?|turns?))\b",
+    re.I,
+)
+CLOSING_POINTER_HEAD = "a closing line that points elsewhere"
+
 
 QUOTED = re.compile(r'`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d')
+_QUOTED_DO_THIS_NOW = re.compile(r"(?i)[*_]*do[- ]this[- ]now[*_]*")
 
 
 def _paste_pointer(line: str) -> bool:
@@ -3764,10 +3912,25 @@ def _paste_pointer(line: str) -> bool:
                for m in PASTE_ASK.finditer(line))
 
 
-def paste_ask_findings(text: str) -> list[str]:
-    if fenced_blocks(text):
-        return []
-    outside = [raw for raw, keep in _outside_fences(text) if keep]
+def _unwrapped_closing(line: str) -> str:
+    """Strip outer emphasis/backticks without clipping an inner trailing quote or code span."""
+    s = line.strip().strip("*_")
+    if len(s) >= 2 and s.startswith("`") and s.endswith("`") and s.count("`") == 2:
+        return s[1:-1].strip().strip("*_")
+    return s
+
+
+def _closing_pointer(line: str) -> bool:
+    def keep_do_this_now(m: re.Match) -> str:
+        inner = m.group(0)[1:-1].strip()
+        return inner.strip("*_") if _QUOTED_DO_THIS_NOW.fullmatch(inner) else " ; "
+    plain = _PR_LINK.sub(" ; ", QUOTED.sub(keep_do_this_now, _unwrapped_closing(line)))
+    return bool(CLOSING_POINTER.search(plain))
+
+
+def _closing_line(outside: list[str]) -> tuple[int | None, bool]:
+    """(index in `outside` of the closing line or None, whether it is a 🛑 asking line)."""
+    common = _common()
     # the closing line is a fixed one wherever the reply has one, so a body checklist's "✅ tests" or "⏳ CI", or a
     # note after it, is no report (the fifth landing review and its narrow round); with none, the reply's last line
     # (links after it aside) closes by its typed mark when it is 🛑 or ⏳: "🛑 Waiting on you: …" is judged, a
@@ -3776,20 +3939,38 @@ def paste_ask_findings(text: str) -> list[str]:
         return l.strip().lstrip("*_")
     # a fixed line is found by its kind alone, as the core's ending() finds it: one typed with no mark still asks
     # (the landing review's verifier: its pointer went unjudged, and the mark's correction is never re-checked)
-    closing = next((i for i in reversed(range(len(outside))) if _common().closing_kind(outside[i])), None)
+    closing = next((i for i in reversed(range(len(outside))) if common.closing_kind(outside[i])), None)
     if closing is None:
         # a link line is the core's (_LINK_RE, linear: the links-only pattern before it backtracked exponentially on
         # comma-joined URLs, 15 of them 4 s, and missed a bulleted link or a path with a space), never a marked line
         def link_line(l: str) -> bool:
-            return bool(_common()._LINK_RE.search(l)) and not typed(l).startswith(CLOSING_MARKS)
+            return bool(common._LINK_RE.search(l)) and not typed(l).startswith(CLOSING_MARKS)
         last = next((i for i in reversed(range(len(outside)))
                      if outside[i].strip() and not link_line(outside[i])), None)
         run = last is not None and last > 0 and typed(outside[last - 1]).startswith(CLOSING_MARKS)  # a checklist
         if last is not None and not run and typed(outside[last]).startswith(("🛑", "⏳")):
             closing = last
-    def asks(l: str) -> bool:  # 🛑 by its kind where the line names one, else by its typed mark
-        return (_common().mark_for(l) or l.strip().lstrip("*_")[:1]) == "🛑"
-    if closing is not None and not asks(outside[closing]):
+    asks = closing is not None and (common.mark_for(outside[closing]) or typed(outside[closing])[:1]) == "🛑"
+    return closing, asks
+
+
+def closing_pointer_findings(text: str) -> list[str]:
+    outside = [raw for raw, keep in _outside_fences(text) if keep]
+    closing, asks = _closing_line(outside)
+    if closing is None or not asks or not _closing_pointer(outside[closing]):
+        return []
+    return [f"{CLOSING_POINTER_HEAD}: the owner reads the closing line alone, so carry the step itself "
+            f"in words or a link on the line — never point elsewhere (even a report such as \"the command "
+            f"above failed\" is rewritten to name the step; me/core.md: every reply that asks \"carries its "
+            f"own lines or a link, never 'the line above'\")"]
+
+
+def paste_ask_findings(text: str) -> list[str]:
+    if fenced_blocks(text):
+        return []
+    outside = [raw for raw, keep in _outside_fences(text) if keep]
+    closing, asks = _closing_line(outside)
+    if closing is not None and not asks:
         return []  # a ✅ or ⏳ reply reports; it asks the owner for nothing to paste
     judged = [l for i, l in enumerate(outside) if i == closing or PASTE_LINE.search(l)]
     hits = [l for l in judged if _paste_pointer(l)]
@@ -4385,7 +4566,7 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
         if asks:  # the relay names the ending: a choice relayed is on the skipper's card, not a doc's line
             # …and a line the relay reads as an ask ("the landing (D2); nothing for you to do") is not also told
             # it asks nothing: one finding, never two that contradict (the finish review, 2026-12-03)
-            found = [f for f in found if not f.startswith(("a choice asked in chat", NOTHING_ASKED_FINDING))]
+            found = [f for f in found if not f.startswith(("a choice asked in chat", NOTHING_ASKED_FINDING, CLOSING_POINTER_HEAD))]
         found = asks + found
     except Exception as err:  # git or memo trouble: say nothing rather than block wrongly
         print(f"paste-paths: hand-over line: {err}", file=sys.stderr)

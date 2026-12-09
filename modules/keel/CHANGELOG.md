@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `bin/paste-paths`'s Stop hook now refuses a `🛑` closing line that points elsewhere for the owner's step
+  (`CLOSING_POINTER` / `closing_pointer_findings`: a step noun `line`/`command`/`block`/`paste`/`link`/`step` or a
+  step verb `run`/`paste`/`copy` followed by `above`, `below`, `in Do this now`, or `in`/`from my last message`),
+  fenced block or not (including quoted or backticked `Do this now` headings and underscore/emphasis-wrapped
+  closing lines), quoting `me/core.md`'s rule ("carries its own lines or a link, never 'the line above'")
+  and refusing once (`stop-lint-above`). Phrases in the body, in quotes or backticks, or under `✅` or `⏳` lines
+  pass, and `PASTE_ASK` is kept for replies with no fenced block; a `🛑` line reporting `"the command above failed"`
+  is refused too, as the accepted mechanical cost, and rewritten to name the step.
 - A Save's one-doc pass (`keel lookout --only`, which the watch runs on every Save) reads only its own docs' routed
   history (lookout-only-routed): `routed_docs` takes the pass's keys and scans just the repos they name, each with the
   docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's

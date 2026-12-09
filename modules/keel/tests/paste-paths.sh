@@ -464,6 +464,51 @@ tr_ "$T/q65.jsonl" $'**Do this now:** re-run the same paste.\n\n⏳ CI is still 
 check "$(sh_ "$T/q65.jsonl" | grep -cF "$ASK")" 1 "  …nor one with prose after it"
 tr_ "$T/q66.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ Waiting on the 40 runs, about 3 h.\n\n[regatta#1 (x)](https://github.com/o/r/pull/1)'
 check "$(sh_ "$T/q66.jsonl" | grep -cF "$ASK")" 0 "paste ask: a free-form ⏳ last line still reports with a link after it"
+
+# closing pointer (12-07 sitting D2-A / embark 2026-12-07; me/core.md: "carries its own lines or a link, never 'the line above'")
+CP='a closing line that points elsewhere'
+tr_ "$T/cp1.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above'
+check "$(sh_ "$T/cp1.jsonl" | grep -cF "$CP")" 1 "closing pointer: a 🛑 line pointing to the line above refuses even with a fenced block"
+check "$(sh_ "$T/cp1.jsonl" | grep -c "carries its own lines or a link, never 'the line above'")" 1 "  quotes core.md's words"
+check "$(sh_ "$T/cp1.jsonl" | grep -c 'do not resend it')" 1 "  asks for the changed lines only (not a resend)"
+check "$(sh_ "$T/cp1.jsonl" true | wc -c | tr -d ' ')" 0 "  refuses once (stop_hook_active)"
+for line in 'the line above' 'the command above' 'the block above' 'the link above' 'the line in Do this now' \
+            'the command above starts it' 'the command above failed' 'paste below' 'copy from my last message'; do
+  tr_ "$T/cp2.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — '"$line"
+  check "$(sh_ "$T/cp2.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses '$line' with block"
+  check "$(sh_ "$T/cp2.jsonl" | grep -c 'do not resend it')" 1 "  and '$line' asks for lines only"
+done
+tr_ "$T/cp3.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the command above starts it'
+check "$(sh_ "$T/cp3.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses without a fenced block too"
+tr_ "$T/cp4.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the paste above'
+check "$(o=$(sh_ "$T/cp4.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -cF "$ASK")" "$(printf '1\n1')" \
+  "closing pointer: 'the paste above' without a block fires both findings in one stop"
+tr_ "$T/cp5.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\nThe line above runs `git status`.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `git status`'
+check "$(sh_ "$T/cp5.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: body words pass"
+tr_ "$T/cp6.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the PR: it refuses "the line above" and `the line in Do this now`'
+check "$(sh_ "$T/cp6.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: quoted and backticked phrases pass"
+tr_ "$T/cp7.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — the command above passed'
+check "$(sh_ "$T/cp7.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: ✅ line passes"
+tr_ "$T/cp8.jsonl" $'Started.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — waiting on the command above'
+check "$(sh_ "$T/cp8.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: ⏳ line passes"
+tr_ "$T/cp9.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — run the line above'
+check "$(o=$(sh_ "$T/cp9.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'the closing line opens with')" "$(printf '1\n1')" \
+  "closing pointer: WAITING FOR YOU typed with ⏳ still gets judged by its kind's 🛑 mark"
+tr_ "$T/cp10.jsonl" $'Settled.\n\n🛑 SAM, THIS SESSION IS WAITING FOR NOTHING — the line above answers it'
+check "$(o=$(sh_ "$T/cp10.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'the closing line opens with')" "$(printf '0\n1')" \
+  "closing pointer: WAITING FOR NOTHING typed with 🛑 stays a ✅ kind (mark finding only)"
+tr_ "$T/cp11.jsonl" $'Moved.\n\n🛑 SAM, THIS SESSION MOVED TO box — CLOSE THIS TAB. THE WORK CONTINUES THERE ONCE YOU START IT: run the command above'
+check "$(sh_ "$T/cp11.jsonl" | grep -cF "$CP")" 1 "closing pointer: a moved line with an owner step is 🛑 and refused"
+tr_ "$T/cp12.jsonl" $'Built it.\n\n🛑 Waiting on you: run the line above'
+check "$(sh_ "$T/cp12.jsonl" | grep -cF "$CP")" 1 "closing pointer: a free-form 🛑 closing line is refused"
+tr_ "$T/cp13.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line in `Do this now`'
+check "$(sh_ "$T/cp13.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses 'in \`Do this now\`' backticked heading"
+tr_ "$T/cp14.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the command in "Do this now"'
+check "$(sh_ "$T/cp14.jsonl" | grep -cF "$CP")" 1 "closing pointer: refuses 'in \"Do this now\"' quoted heading"
+tr_ "$T/cp15.jsonl" $'**Do this now**\n\n```sh\ngit status\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `git status` in `Do this now`'
+check "$(sh_ "$T/cp15.jsonl" | wc -c | tr -d ' ')" 0 "closing pointer: inline command before \`Do this now\` passes pointer check when fenced"
+tr_ "$T/cp16.jsonl" $'Built it.\n\n__🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above__'
+check "$(sh_ "$T/cp16.jsonl" | grep -cF "$CP")" 1 "closing pointer: underscore-wrapped 🛑 closing line still refuses"
 tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
   python3 - "$@" <<'PY2'
 import json, sys
@@ -862,8 +907,11 @@ tr_ "$T/k6g.jsonl" $'```\nReview the diff:\nfocus on the parser and report each 
 check "$(blocks "$T/k6g.jsonl" 'starts with `Review`')" 1 "stop: a prose finding names the first skipped header"
 tf_ "$T/k6h.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop (optional: restart VS Code after).'
 check "$(quiet "$T/k6h.jsonl")" 0 "closing: optional is no choice asked in chat"
-tf_ "$T/k6i.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above, which checks the login.'
+tf_ "$T/k6i.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `gh auth status`, which checks the login.'
 check "$(quiet "$T/k6i.jsonl")" 0 "closing: a relative which in an instruction is no choice request"
+tf_ "$T/k6ip.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above, which checks the login.'
+check "$(o=$(sh_ "$T/k6ip.jsonl"); printf %s "$o" | grep -cF "$CP"; printf %s "$o" | grep -c 'a choice asked in chat')" "$(printf '1\n0')" \
+  "  while pointing to 'the line above' draws the pointer finding alone, not choice"
 tf_ "$T/k6j.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the merge, then I can call the deployment hook.'
 check "$(quiet "$T/k6j.jsonl")" 0 "closing: a deployment hook call after approval is no choice request"
 WD="🛑 SAM, THIS SESSION IS WAITING FOR YOU — answer D1–D4."
@@ -1282,6 +1330,9 @@ check "$(sk_ "$T/kh1.jsonl" | grep -c 'goes to the skipper instead')" 1 "  the h
 check "$(sk_ "$T/q1.jsonl" | grep -cF 'a paste asked for with no block in the reply')" 0 "  and a skippered run is never told to repeat a paste block: its ask leaves as a relay"
 tr_ "$T/kh1c.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo tailscale up` on the NAS.'
 check "$(o=$(sk_ "$T/kh1c.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -c "$INL")" "$(printf '1\n0')" "  and an inline command in its WAITING line is not also sent to a Do this now block: the relay carries it"
+tr_ "$T/kh1p.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the six commands above, then /finish'
+check "$(o=$(sk_ "$T/kh1p.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -cF "$CP")" "$(printf '1\n0')" \
+  "  and a pointer on a skippered run's WAITING line relays instead of drawing the pointer finding"
 tr_ "$T/kh1d.jsonl" $'Your step: `ssh nas sudo tailscale up` on the NAS.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
 check "$(sk_ "$T/kh1d.jsonl" | grep -c "$INL")" 0 "  nor one in a \"your step\" line that draws no ask finding: a skipper's run is never told to hand Sam a Do this now block"
 check "$(sh_ "$T/kh1d.jsonl" | grep -c "$INL")" 1 "  while an attended session is"
