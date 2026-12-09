@@ -22,6 +22,19 @@
   lookout hails no session), `line` says so at once and names the background `keel serve` or `keel sheep wait` the
   session starts itself.
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py` and migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`.
+- `keel line` on a detached copy at a GitHub branch's tip (a skipper's read of a run's doc) hands over that branch's
+  GitHub link and this Mac's page of it when the page shows the copy's commit or a newer one; it never deploys, so with
+  no such page it owes none and says why. Every other road (a take-in, `sheep wait`, a stand, a void, a pull) still
+  refuses a detached copy. A detached copy of a branch GitHub no longer has (it landed) owes no link: the line's fetch
+  deletes the stale tracking ref, as `git fetch --prune` would, and says the branch is gone; one rewritten past a clean
+  copy (a curation) or past a renamed doc moves that ref to GitHub's tip, as any fetch would; so the Stop hooks never
+  block a reply over a link that cannot be made. Where git cannot move or drop that ref (a lock), the line says so and
+  the link stays owed, though no page of the gone branch is handed over; a ref another process already dropped or moved
+  is no failure. A page this Mac moved (renamed or landed) is named, never handed over. The line's own fetch ref
+  is per process and deleted once read, a dead line's leftover is swept, and a pull head's tracking ref names no branch.
+  `line` no longer starts memo serve's local form on any detached HEAD, a doc's own checkout naming no branch included:
+  its Save would land in a file no branch takes in (`keel serve` started by hand there still hails). Off claude/*, an
+  uncommitted change in a doc's figure folder now owes no page, as `sheep` already refused one.
 - A Save's one-doc pass (`keel lookout --only`, which the watch runs on every Save) reads only its own docs' routed
   history (lookout-only-routed): `routed_docs` takes the pass's keys and scans just the repos they name, each with the
   docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's

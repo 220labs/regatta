@@ -11026,6 +11026,177 @@ def git(top, *args, check=True):
     return r
 
 
+def head_branch(top, detached_ok=False):
+    """The branch a checkout stands for: HEAD's own; with `detached_ok`, on a detached HEAD the one GitHub
+    branch whose tip HEAD is (a claude/* one where several share it). None when it names none. Why: a skipper
+    reads a run's doc from a detached copy at the branch's tip (the branch is checked out on the run's Mac), and
+    keel line there dropped the page and the GitHub link as 'detached HEAD', which the Stop hook took as
+    excused, so a D-item went to the owner with no spacesheep link (the owner, 2026-12-07: "why is there no
+    spacesheep link again? ... fix the root cause"). Only the line's own read and deploy roads pass
+    `detached_ok`: a take-in, a stand, a void or a pull on a detached copy reaches no branch, as no checkpoint
+    commits a detached HEAD, so those roads keep main's refusal (the landing review, 2026-12-07). The tip is
+    read from the remote refs as last fetched; a copy behind its branch names none, and the line says so."""
+    b = git(top, "symbolic-ref", "-q", "--short", "HEAD", check=False)
+    if b.returncode == 0:
+        return b.stdout.strip()
+    return detached_tip(top)[0] if detached_ok else None
+
+
+def head_attached(top):
+    """True when HEAD is on a branch (a checkpoint can commit and push there), False on a detached HEAD."""
+    return git(top, "symbolic-ref", "-q", "HEAD", check=False).returncode == 0
+
+
+def detached_tip(top, gone=None):
+    """(branch, why) for a detached HEAD: the one origin branch whose tip HEAD is, else None and the reason. A tie
+    with the repo's main names none — neither main nor the branch beside it: a copy there may be main's or a fresh
+    claude/* branch's, and naming either could hand over the wrong run's links — and neither does a rebase in
+    progress. Main alone at the tip is named. `gone` (line_one, once
+    `detached_gone` dropped the branch's stale ref) is the reason given where no branch is left at the tip."""
+    for d in ("rebase-merge", "rebase-apply"):
+        g = git(top, "rev-parse", "--git-path", d, check=False).stdout.strip()
+        if g and (Path(top) / g).exists():
+            return None, "detached HEAD in a rebase — no branch to link until it ends"
+    r = git(top, "for-each-ref", "--points-at", "HEAD", "--format=%(refname:strip=3)", "refs/remotes/origin/", check=False)
+    if r.returncode:
+        return None, "detached HEAD, and git could not list the branches at its tip"
+    names = [n for n in r.stdout.split() if n and n != "HEAD" and origin_branch_ref(top, n)]
+    if len(names) > 1:
+        try:   # workflow.json's main, else origin's HEAD (a `master` repo), as checkpoint and sync.py read it
+            main = _common().primary_branch(top)
+        except (ImportError, OSError, AttributeError):   # primary_branch never raises; the core's import may
+            main = "main"
+        if main in names:
+            return None, "detached HEAD at the tip of %s and %s — check out the branch itself" % (
+                main, ", ".join(n for n in names if n != main))
+        claude = [n for n in names if n.startswith("claude/")]
+        if len(claude) != 1:   # two claude/* branches, or several and none a claude/* one
+            return None, "detached HEAD at the tip of several branches (%s) — check out the branch itself" % (
+                ", ".join(claude or names))
+        names = claude
+    if len(names) == 1:
+        return names[0], None
+    return None, gone or ("detached HEAD at no GitHub branch's tip — fetch the branch and check out its tip "
+                          "(`git checkout --detach origin/<branch>`)")
+
+
+_FETCH_SPECS = {}   # origin's fetch refspecs per checkout, read once a process (origin_branch_ref)
+
+
+def origin_branch_ref(top, name):
+    """Is refs/remotes/origin/<name> the tracking ref of GitHub's branch <name>, by origin's fetch refspecs? A pull-head
+    refspec (`+refs/pull/*/head:refs/remotes/origin/pr/*`) puts names there that are no branch: fetching `pr/42` as a
+    branch finds none, and detached_gone would delete a valid ref (the build review). No refspec read: git's default."""
+    key, _specs = str(top), _FETCH_SPECS
+    if key not in _specs:
+        r = git(top, "config", "--get-all", "remote.origin.fetch", check=False)
+        _specs[key] = [ln.strip().lstrip("+") for ln in r.stdout.splitlines() if ln.strip()] or [
+            "refs/heads/*:refs/remotes/origin/*"]
+    dst_ref, srcs = "refs/remotes/origin/" + name, set()
+    for spec in _specs[key]:
+        if spec.startswith("^") or spec.count(":") != 1:
+            continue
+        src, dst = spec.split(":")
+        if "*" not in dst:
+            if dst == dst_ref:
+                srcs.add(src if src.startswith("refs/") else "refs/heads/" + src)
+            continue
+        if dst.count("*") != 1 or src.count("*") != 1:
+            continue
+        pre, post = dst.split("*")
+        if dst_ref.startswith(pre) and dst_ref.endswith(post) and len(dst_ref) > len(pre) + len(post):
+            srcs.add(src.replace("*", dst_ref[len(pre):len(dst_ref) - len(post)]))
+    # the default refspec maps every name there from refs/heads/, a pull head's included: one another refspec also
+    # claims (refs/pull/42/head) is no branch, or not surely one
+    return srcs == {"refs/heads/" + name}
+
+
+class Gone(str):
+    """on_github's why when a detached copy's tracking ref was dropped or moved past it (its branch gone from GitHub,
+    detached_gone, or rewritten past the copy, detached_moved): line_one plans the line again, as the hooks will."""
+
+
+class Kept(str):
+    """stale_ref_kept's why when the stale tracking ref is still at HEAD and git could not move or drop it (a lock):
+    the branch is gone or moved on all the same, so line_one hands over no page under it (the fix round's review)."""
+
+
+def stale_ref_kept(top, branch, *new):
+    """Drop (no `new`) or move the stale refs/remotes/origin/<branch>, only while it still sits at HEAD; the why when
+    git could not (a ref lock a concurrent fetch holds), so line_one keeps that read, never fetching again. A ref that
+    another process already dropped or moved off HEAD (a second line, sync.py's `fetch --prune`) is no failure: nothing
+    is stale any more, so None, as if this line had done it."""
+    head = git(top, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
+    ref = "refs/remotes/origin/" + branch
+    r = git(top, "update-ref", *(("-d", ref, head) if not new else (ref, new[0], head)), check=False) if head else None
+    if r is not None and r.returncode:
+        if git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip() != head:
+            return None   # gone, or moved by someone else: the work this call meant to do is done
+        return Kept("git could not %s the stale origin/%s (%s) — run the line again" % (
+            "move" if new else "drop", branch, (r.stderr.strip().splitlines() or ["a ref lock?"])[-1]))
+    return None
+
+
+def detached_moved(top, branch, tip, rel=None):
+    """The why for a clean detached copy whose branch GitHub moved on from it: rewritten past it (a curation, a
+    restack), or, with `rel`, a tip that no longer holds the doc (renamed or removed there). The stale tracking ref,
+    which still names the copy, moves to GitHub's tip as any fetch would, and only while it still sits at HEAD (the
+    build review: the line refused a link the hooks still owed, as a gone branch did before D1-A)."""
+    kept = stale_ref_kept(top, branch, tip)
+    if kept:
+        return kept
+    t = shlex.quote(str(top))
+    what = ("%s is no longer on GitHub's %s (renamed or removed there)" % (rel, branch) if rel else
+            "GitHub's %s was rewritten past this detached copy (curated or restacked)" % branch)
+    return Gone("%s — refresh it: `git -C %s checkout --detach origin/%s`" % (what, t, branch))
+
+
+def detached_gone(top, branch):
+    """The why for a detached copy whose branch GitHub no longer has (it landed, or was deleted) while this checkout's
+    tracking ref still names it: that stale ref is deleted, as `git fetch --prune` would, and only while it still
+    sits at HEAD, so line_plan and the Stop hooks name no branch and owe no link that cannot be made (the skipper's
+    A, 2026-12-08). Before it `keel line` exited 1 and the hooks blocked the reply over the GitHub link."""
+    kept = stale_ref_kept(top, branch)
+    if kept:
+        return kept
+    return Gone("branch %s is gone from GitHub (landed or deleted) — a detached copy of it has no branch to link"
+                % branch)
+
+
+DETACHED_STRICT = ("detached HEAD — a detached copy only hands over its line; take Saves, stands and pulls "
+                   "in the branch's own checkout")
+WAKE_DETACHED = ("a detached copy: %s's run takes this page's Saves and comments in, and nothing here waits for them "
+                 "(no `sheep wait` on a detached copy)")
+# off claude/* no run takes Saves in: the branch's own checkout does (`keel pull` there)
+WAKE_DETACHED_OFF = ("a detached copy: %s's own checkout takes this page's Saves and comments in (`keel pull` there), "
+                     "and nothing here waits for them (no `sheep wait` on a detached copy)")
+
+
+def detached_edit_why(top, branch):
+    """What a detached copy that differs from GitHub's copy of `branch` owes: an edit here reaches no branch (no
+    checkpoint commits a detached HEAD, and `push origin <branch>` would send this Mac's local branch, not this
+    commit), so the hint names the branch's checkout and the refresh, never a commit and push from here."""
+    t = shlex.quote(str(top))
+    return ("this detached copy differs from GitHub's %s, and an edit here reaches no branch — edit in the branch's "
+            "checkout or on GitHub; refresh this copy, once any edit here is set aside (a checkout that changes the file "
+            "refuses it, and one that leaves the file alone carries it over), with `git -C %s fetch origin %s && git -C %s checkout --detach origin/%s`" % (branch, t, branch, t, branch))
+
+
+def doc_detached(doc):
+    """(True, branch) when `doc` (a path or line_plan's plan) sits in a detached copy, else (False, None)."""
+    if isinstance(doc, dict):
+        return (doc.get("attached") is False), doc.get("branch")
+    try:
+        p = Path(doc).expanduser().resolve()
+        r = git(p.parent, "rev-parse", "--show-toplevel", check=False)
+        if r.returncode:
+            return False, None
+        top = Path(r.stdout.strip())
+        return (False, None) if head_attached(top) else (True, head_branch(top, detached_ok=True))
+    except (OSError, Stop):
+        return False, None
+
+
 def locate(memo, github=True):
     """(file, repo top, branch, path in repo, owner/repo), read from git.
     `github=False` allows a local scaffold's blank status before it has an origin."""
@@ -11033,19 +11204,21 @@ def locate(memo, github=True):
     if not p.is_file():
         raise Stop("%s: no such file" % memo)
     top = Path(git(p.parent, "rev-parse", "--show-toplevel").stdout.strip())
-    b = git(top, "symbolic-ref", "-q", "--short", "HEAD", check=False)
-    if b.returncode:
-        raise Stop("%s: detached HEAD — no branch to link" % top)
+    branch = head_branch(top)
+    if not branch:
+        raise Stop("%s: %s" % (top, DETACHED_STRICT))
     url = git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip()
     m = GITHUB_RE.match(url)
     if not m and github:
         raise Stop("%s: origin is not on GitHub (%s)" % (top, url or "no origin"))
-    return p, top, b.stdout.strip(), p.relative_to(top).as_posix(), m.group(1) if m else None
+    return p, top, branch, p.relative_to(top).as_posix(), m.group(1) if m else None
 
 
-def fetch(top, branch):
-    """Update origin/<branch>. Returns None, or why the branch is not on GitHub."""
-    r = git(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (branch, branch), check=False)
+def fetch(top, branch, into=None):
+    """Update origin/<branch> (or only the ref `into`: a fetch naming a branch also moves the remote-tracking ref unless
+    `--refmap=` is empty). Returns None, or why the branch is not on GitHub."""
+    r = (git(top, "fetch", "-q", "--refmap=", "origin", "+%s:%s" % (branch, into), check=False) if into else
+         git(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (branch, branch), check=False))
     if r.returncode == 0:
         return None
     if "couldn't find remote ref" in r.stderr:
@@ -11103,25 +11276,80 @@ def urls(slug, branch, rel):
             "https://github.com/%s/edit/%s/%s" % (slug, ref, path))
 
 
-def on_github(p, top, branch, rel, pending=False):
+def sweep_detached_refs(top):
+    """Delete refs/keel/detached/<pid>/… whose pid is dead: a line killed between its fetch and on_github's `finally`
+    (a SIGKILL, a Stop hook's timeout) leaves its ref behind, which keeps dropped commits in `git log --all` readers.
+    A live pid's ref, or one this user cannot signal, is left alone (the fix round's review, 2026-12-11)."""
+    r = git(top, "for-each-ref", "--format=%(refname)", "refs/keel/detached/", check=False)
+    for ref in r.stdout.split():
+        try:
+            pid = int(ref.split("/")[3])
+        except (IndexError, ValueError):
+            continue
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+            continue
+        except ProcessLookupError:
+            git(top, "update-ref", "-d", ref, check=False)
+        except (PermissionError, OverflowError, OSError):
+            continue
+
+
+def on_github(p, top, branch, rel, pending=False, detached=False):
+    """on_github_read, and on a detached copy keel's own fetch ref goes once it is read: left behind it would keep a
+    branch's dropped commits in every `git log --all` reader (routed_docs read a removed routing; the build review)."""
+    # per process: two lines at once (two sessions' copies of one branch) must not drop each other's ref mid-read
+    into = "refs/keel/detached/%d/%s" % (os.getpid(), branch) if detached else None
+    if detached:
+        sweep_detached_refs(top)
+    try:
+        return on_github_read(p, top, branch, rel, pending, into)
+    finally:
+        if into:
+            git(top, "update-ref", "-d", into, check=False)
+
+
+def on_github_read(p, top, branch, rel, pending=False, into=None):
     """(why not, note): why is None when GitHub holds this copy of the memo (or a newer one:
     answers typed there), else why not, with the fix. Fetches. `pending` (url on a claude/*
     branch): a copy that is only ahead of GitHub's — uncommitted or unpushed, nothing split, the
     branch already on GitHub — passes with a note, because the checkpoint hook commits and
     pushes it at this turn's Stop and its stale-link check blocks the reply if that push fails.
     Without it, a turn that writes a D-list could never end with its link (review 2026-10-04)."""
-    missing = fetch(top, branch)
-    remote = None if missing else blob(top, "refs/remotes/origin/" + branch, rel)
+    # a detached copy names its branch by origin/<branch>'s tip: moving that ref past HEAD would cost every later line,
+    # the Stop hooks' included, its branch, so its fetch lands in a ref of keel's own (`into`; the second landing review)
+    detached = into is not None
+    origin = into or "refs/remotes/origin/" + branch
+    missing = fetch(top, branch, into=into)
+    if missing and detached:
+        return detached_gone(top, branch), None
+    remote = None if missing else blob(top, origin, rel)
     here = git(top, "hash-object", str(p)).stdout.strip()
     committed = here == blob(top, "HEAD", rel)
+    if detached and committed:   # a clean copy the branch moved on from: nothing here was edited
+        if git(top, "merge-base", "--is-ancestor", "HEAD", origin, check=False).returncode == 1:
+            return detached_moved(top, branch, git(top, "rev-parse", origin).stdout.strip()), None
+        if remote is None:
+            return detached_moved(top, branch, git(top, "rev-parse", origin).stdout.strip(), rel), None
     push = "git -C %s push -u origin %s" % (shlex.quote(str(top)), branch)
+    if remote is None and detached:
+        return "%s is not on GitHub's %s (not on origin/%s) — %s" % (rel, branch, branch,
+                                                                    detached_edit_why(top, branch)), None
     if remote is None:
         return "%s is not on GitHub yet (%s). Push it: %s" % (
             rel, missing or "not on origin/" + branch, push if committed else push_hint(top, branch, rel)), None
     if here == remote:
         return None, None
-    origin = "refs/remotes/origin/" + branch
     base = git(top, "merge-base", "HEAD", origin, check=False).stdout.strip()
+    if detached:
+        # a detached copy (line's road): no pull or push from here reaches a branch (detached_edit_why)
+        if remote is not None and base and here == blob(top, base, rel):
+            t = shlex.quote(str(top))
+            return None, ("GitHub's %s is newer than this detached copy (answers?) — refresh it: `git -C %s fetch origin "
+                          "%s && git -C %s checkout --detach origin/%s`" % (branch, t, branch, t, branch))
+        return detached_edit_why(top, branch), None
     if base and here == blob(top, base, rel):
         # this side never touched the memo since the two parted: GitHub's copy is the newer one
         return None, "GitHub has commits this checkout lacks (answers?) — %s pull %s" % (keel_cmd(), shlex.quote(str(p)))
@@ -11350,16 +11578,45 @@ def no_github_why(top):
     return "origin is not on GitHub"
 
 
-def line_plan(path):
+
+def line_space_why(plan, top, why, block, claude_pending):
+    """Why line_plan's doc is owed no page (`owed["space"]`), else None: sheep's own refusals, judged without deploying
+    (split out of line_plan, the second landing review, 2026-12-07)."""
+    if why:
+        return why
+    if not plan["branch"]:
+        # off GitHub there is no branch to fetch: the refresh hint would name a fix that cannot work (the fix round)
+        return detached_tip(top, plan.get("gone"))[1] if plan["slug"] else "detached HEAD — no branch to link"
+    if os.environ.get("CLAUDE_HOOK_NO_SHEEP"):
+        return "CLAUDE_HOOK_NO_SHEEP is set — no mirror"
+    if not sheep_bin():
+        return "no spacesheep CLI on this Mac"
+    if not claude_pending and git(top, "status", "--porcelain", "--", plan["rel"],
+                                  posixpath.splitext(plan["rel"])[0], check=False).stdout.strip():
+        # `sheep` refuses a doc with uncommitted changes, its figure folder's included, and off claude/* no
+        # checkpoint commits it at Stop: owing the page would block the very line `keel line` printed (review
+        # 2026-10-09). A detached copy's edit reaches no branch at all
+        return (detached_edit_why(top, plan["branch"]) if not plan["attached"]
+                else "uncommitted changes and no checkpoint to commit them — commit first")
+    if not plan["attached"]:
+        # never a deploy from a detached copy: this Mac's page of the branch, or none (detached_page, as sheep asks)
+        return detached_page(top, "%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"]), plan["rel"],
+                             plan["branch"], block)[2]
+    if not sheep_key():
+        return "no SPACESHEEP_KEY — nothing can deploy the page"
+    return None
+
+
+def line_plan(path, gone=None):
     """What the hand-over line of `path` owes, read from git without a fetch (the Stop hooks call
     it): {path, name, text, items, top, branch, rel, slug, repo, owed: {part: None or why not}}.
     A part maps to None when owed, else to the reason it is left out. Reasons that are the rule
     (no D-items, no GitHub origin, never mirrored) and reasons that are trouble read alike here;
-    `line` says which on stderr."""
+    `line` says which on stderr. `gone`: detached_tip's."""
     p = Path(path).expanduser().resolve()
     text = p.read_text()
     plan = {"path": p, "name": p.name, "text": text, "items": item_count(text), "top": None,
-            "branch": None, "rel": None, "slug": None, "repo": None}
+            "branch": None, "rel": None, "slug": None, "repo": None, "gone": gone}
     # light L5: a doc answered in chat (its Gate line says light, no item open) owes no form. Only that
     # doc: an old-shape doc's `➤ Answer:` is pre-filled with the pick, so "every item answered" alone
     # took the form off docs still handed to the owner (test_paste_paths, test_checkpoint; B1 run 2026-10-19)
@@ -11377,8 +11634,11 @@ def line_plan(path):
         return plan
     top = Path(r.stdout.strip())
     plan["top"], plan["rel"] = top, p.relative_to(top.resolve()).as_posix()
-    b = git(top, "symbolic-ref", "-q", "--short", "HEAD", check=False)
-    plan["branch"] = b.stdout.strip() if b.returncode == 0 else None
+    plan["branch"] = head_branch(top, detached_ok=True)
+    # a checkpoint commits and pushes at Stop only on a branch HEAD is on: a detached copy at a branch's tip gets its
+    # links only for what git already holds (the landing review, 2026-12-07)
+    plan["attached"] = head_attached(top)
+    claude_pending = plan["attached"] and (plan["branch"] or "").startswith("claude/")
     m = GITHUB_RE.match(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
     plan["slug"] = m.group(1) if m else None
     try:
@@ -11388,9 +11648,11 @@ def line_plan(path):
     if not plan["slug"]:
         owed["github"] = no_github_why(top)
     elif not plan["branch"]:
-        owed["github"] = "detached HEAD — no branch to link"
-    elif plan["branch"].startswith("claude/") or origin_holds(top, plan["branch"], plan["rel"], p):
+        owed["github"] = detached_tip(top, gone)[1]
+    elif claude_pending or origin_holds(top, plan["branch"], plan["rel"], p):
         owed["github"] = None  # a claude/* branch: the checkpoint pushes at Stop (on_github's pending)
+    elif not plan["attached"]:
+        owed["github"] = detached_edit_why(top, plan["branch"])
     else:
         owed["github"] = "GitHub's %s lacks this copy — %s" % (plan["branch"], push_hint(top, plan["branch"], plan["rel"]))
     why = never_mirrored(plan["repo"], plan["rel"])
@@ -11398,22 +11660,7 @@ def line_plan(path):
     plan["team_block"] = block
     if block:
         why = team_page_refused(plan, top, text, block)
-    if why:
-        owed["space"] = why
-    elif not plan["branch"]:
-        owed["space"] = "detached HEAD — no branch to name the version by"
-    elif os.environ.get("CLAUDE_HOOK_NO_SHEEP"):
-        owed["space"] = "CLAUDE_HOOK_NO_SHEEP is set — no mirror"
-    elif not sheep_bin():
-        owed["space"] = "no spacesheep CLI on this Mac"
-    elif not plan["branch"].startswith("claude/") and git(top, "status", "--porcelain", "--", plan["rel"], check=False).stdout.strip():
-        # `sheep` refuses a doc with uncommitted changes, and off claude/* no checkpoint commits it
-        # at Stop: owing the page would block the very line `keel line` printed (review 2026-10-09)
-        owed["space"] = "uncommitted changes and no checkpoint to commit them — commit first"
-    elif not sheep_key():
-        owed["space"] = "no SPACESHEEP_KEY — nothing can deploy the page"
-    else:
-        owed["space"] = None
+    owed["space"] = line_space_why(plan, top, why, block, claude_pending)
     # One page, two links (2026-10-14; both since 2026-10-26, the owner: "make every first link always be
     # to spacesheep local, and the last one to website (space means the internet)"). First the page at the
     # local mirror: `course` with D-items, where the page is the form — answered there, in a VS Code tab or
@@ -11437,6 +11684,12 @@ def line_plan(path):
         page_why = owed["space"]
         if page_why is None:
             owed["course"], plan["form_via"] = None, "page"
+        elif not plan["attached"]:
+            # a detached copy's serve form would write a Save into a file no branch takes in (serve_commit_road refuses
+            # the commit), so `line` starts none there, a doc's own checkout naming no branch included; serve started by
+            # hand still takes the Save and hails with "a detached HEAD" (serve_hail; the fix round's review, 2026-12-11)
+            owed["course"] = page_why if "detached" in page_why else (
+                "%s, and a detached HEAD opens no local form (its Save would reach no branch)" % page_why)
         elif os.environ.get(UNATTENDED_ENV):
             owed["course"] = "%s, and an unattended run opens no local form" % page_why
         elif os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli":
@@ -11530,8 +11783,33 @@ def line_one(memo):
     if why:
         raise Stop(why)
     plan = line_plan(p)
+
+    def github_read():
+        try:
+            return on_github(p, plan["top"], plan["branch"], plan["rel"],
+                             pending=bool(plan.get("attached")) and plan["branch"].startswith("claude/"),
+                             detached=plan.get("attached") is False)
+        except Exception as e:  # a failed fetch is a Stop; anything else must not cost the line either
+            return str(e) if isinstance(e, Stop) else "%s: %s" % (type(e).__name__, e), None
+
+    # a detached copy's GitHub read goes first: a branch gone from GitHub loses its stale ref there (detached_gone), and
+    # the line is planned again as the Stop hooks will read it, so it hands over no page under a branch no run holds
+    gh, tried = None, set()
+    while plan.get("attached") is False and plan["slug"] and plan["branch"] and plan["branch"] not in tried:
+        tried.add(plan["branch"])
+        gh = github_read()
+        if not isinstance(gh[0], Gone):
+            break
+        plan, gh = line_plan(p, gone=gh[0]), None
+    if gh and isinstance(gh[0], Kept):
+        # the branch is gone or moved on, and only a lock keeps its stale ref: no page under it, as after a re-plan
+        for part in ("space", "course"):
+            if plan["owed"][part] is None:
+                plan["owed"][part] = str(gh[0])
+        plan["form_via"] = None
     owed, parts, gaps = plan["owed"], [], []
-    if plan.get("repo") and plan.get("branch") and plan.get("rel"):
+    if plan.get("repo") and plan.get("branch") and plan.get("rel") and plan.get("attached"):
+        # a detached copy subscribes nothing: the run on the branch is the doc's (the landing review, 2026-12-07)
         # lookout-realtime S4 (R6): this session is the doc's — the judge reads the row before any trailer guess,
         # and the watch holds the page. None in a terminal (no session id) or off a claude/* branch: said nothing
         sub = subscribe("%s@%s:%s" % (plan["repo"], plan["branch"], plan["rel"]))
@@ -11571,11 +11849,11 @@ def line_one(memo):
         pass  # no page: the form is memo serve's (below), and a page without D-items is not owed
     elif owed[page] is None:  # the page deploys first: it is the line's first link
         try:
-            u, _, _ = sheep(p, plain=True)
+            u, _, _ = sheep(p, plain=True, detached_ok=True)
             page_link = page_links(u)
         except Exception as e:  # Stop, or a bug in the mirror: the rest of the line still prints
             why = str(e) if isinstance(e, Stop) else "%s: %s" % (type(e).__name__, e)
-            if isinstance(e, Uncommitted) and (plan["branch"] or "").startswith("claude/"):
+            if isinstance(e, Uncommitted) and plan.get("attached") and (plan["branch"] or "").startswith("claude/"):
                 # Pending, not failed: the checkpoint commits the doc at Stop and deploys the page
                 # right after. A detached memo-serve form here was accepted by the Stop hook and
                 # became the form the owner got (review 2026-10-16). The pin's page, if any, shows the
@@ -11593,7 +11871,8 @@ def line_one(memo):
                           "and redeploys it at Stop" % why, file=sys.stderr)
                 else:
                     miss(page, "%s; the checkpoint commits the doc and deploys the page at Stop" % why)
-            elif page == "course" and not os.environ.get(UNATTENDED_ENV) and os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "sdk-cli":
+            elif (page == "course" and plan.get("attached") is not False and not os.environ.get(UNATTENDED_ENV)
+                  and os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "sdk-cli"):
                 print("keel line: no page — %s; the form is memo serve's instead" % why, file=sys.stderr)
                 plan["form_via"] = "serve"
             else:
@@ -11625,10 +11904,7 @@ def line_one(memo):
     if page_link:
         parts.append(page_link)
     if plan["slug"] and plan["branch"]:
-        try:
-            why, note = on_github(p, plan["top"], plan["branch"], plan["rel"], pending=plan["branch"].startswith("claude/"))
-        except Exception as e:  # a failed fetch is a Stop; anything else must not cost the line either
-            why, note = str(e) if isinstance(e, Stop) else "%s: %s" % (type(e).__name__, e), None
+        why, note = gh or github_read()
         if why:
             miss("github", why)
         else:
@@ -12262,6 +12538,38 @@ def page_current(pin, sha):
                 and not (pin.get("mmd_missed") and mermaid_may_draw()))
 
 
+def detached_page(top, key, rel, branch, block=None):
+    """(url, sha, None) for the page a detached copy hands over, else (None, None, why). `sheep` and `line_plan` both ask
+    it, so the line never owes a page sheep refuses (the second landing review, 2026-12-07). A detached copy never deploys:
+    it hands over this Mac's page of the branch when that page shows the copy's commit or a newer one. With no page here
+    (the branch runs on another host) a deploy would mint a second page no run drains, or roll a Routed: page back to an
+    older commit; at an older pinned commit, a redeploy could put an older page over the branch checkout's unpushed one."""
+    pin = pins().get(key) or {}
+    if pin.get("moved_to"):
+        return None, None, ("this Mac's page of %s moved to %s (renamed or landed), and a detached copy hands over no "
+                            "moved page — hand over that doc's line" % (branch, pin["moved_to"]))
+    if not (pin.get("url") and pin.get("sha")):
+        return None, None, ("this Mac holds no page of %s for it — the host that runs the branch makes and updates its "
+                            "page, and a detached copy makes none; hand over the line the branch's run printed" % branch)
+    if team_pin_foreign(pin, top, pin.get("space")):
+        return None, None, ("this Mac's page for it is a Team page of another checkout of the same folder name — "
+                            "nothing read or written from here")
+    if block and (pin.get("team") != block["team"] or pin.get("team_space") != pin.get("space")):
+        return None, None, ("this Mac's page for it was not made in team %s, and a detached copy never moves it there — "
+                            "the branch's run does at its next checkpoint" % block["team"])
+    sha = git(top, "log", "-1", "--format=%H", "--", rel, posixpath.splitext(rel)[0], check=False).stdout.strip() \
+        or git(top, "rev-parse", "HEAD", check=False).stdout.strip()
+    if page_current(pin, sha):
+        return pin["url"], sha, None
+    if sha and git(top, "merge-base", "--is-ancestor", sha, pin["sha"], check=False).returncode == 0 and any(
+            git(top, "merge-base", "--is-ancestor", pin["sha"], ref, check=False).returncode == 0
+            for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch)):
+        # the branch's checkout here pinned a newer commit the branch still holds (never one a reset dropped): its page
+        return pin["url"], pin["sha"], None
+    return None, None, ("this Mac's page of %s shows another commit, and a detached copy never redeploys it — the "
+                        "branch's run redeploys it at its next checkpoint; hand over the line after that" % branch)
+
+
 def page_team(path, repo, rel):
     """The confidential scope's {publish, team} when the doc at PATH may still go to spacesheep, into that
     scope's Team, though never_mirrored fences it; else None (docs/sheep-teams-2026-11-03.md S4,
@@ -12325,7 +12633,7 @@ def page_dir(key):
     return SHEEP_STATE / "pages" / ("%s-%s" % (slugify(key)[:50], hashlib.sha1(key.encode()).hexdigest()[:8]))
 
 
-def sheep_where(memo):
+def sheep_where(memo, detached_ok=False):
     """(file, repo top, branch, rel, slug or None, pin key, repo name). The key carries the branch:
     two branches editing one doc get a page each, never one page flipping between them. Unlike
     `locate`, a repo whose origin is not GitHub still mirrors (the footer has no edit link)."""
@@ -12333,13 +12641,12 @@ def sheep_where(memo):
     if not p.is_file():
         raise Stop("%s: no such file" % memo)
     top = Path(git(p.parent, "rev-parse", "--show-toplevel").stdout.strip())
-    b = git(top, "symbolic-ref", "-q", "--short", "HEAD", check=False)
-    if b.returncode:
-        raise Stop("%s: detached HEAD — no branch to name the version by" % top)
+    branch = head_branch(top, detached_ok)
+    if not branch:
+        raise Stop("%s: %s" % (top, detached_tip(top)[1] if detached_ok and not head_attached(top) else DETACHED_STRICT))
     m = GITHUB_RE.match(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
     rel = p.relative_to(top).as_posix()
     repo = repo_name(top)
-    branch = b.stdout.strip()
     return p, top, branch, rel, (m.group(1) if m else None), "%s@%s:%s" % (repo, branch, rel), repo
 
 
@@ -13150,7 +13457,7 @@ def team_twin(team, space, here, ps=None):
                  and q.get("team_space") == space and q.get("checkout") == here), None)
 
 
-def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, notes=None):
+def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, notes=None, detached_ok=False):
     """Deploy the memo's page; returns (url, sha, deployed?). The page is the committed memo: a
     keel with uncommitted changes is refused, so a version name always names what git holds; a
     keel whose commit the page already shows is not redeployed. `plain` (from `line`): a doc
@@ -13164,7 +13471,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     if src:
         p, top, branch, rel, slug, key, repo = None, src["top"], src["branch"], src["rel"], src["slug"], src["key"], src["repo"]
     else:
-        p, top, branch, rel, slug, key, repo = sheep_where(memo)
+        p, top, branch, rel, slug, key, repo = sheep_where(memo, detached_ok)
     why = never_mirrored(repo, rel)
     # a confidential scope with a Team set by hand: the page goes into that Team, checked on the server's answer
     # (S4); `src` (the lookout's redeploy of a branch's blob) is judged on its checkout, the file not being out
@@ -13196,6 +13503,13 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             raise Stop("no spacesheep CLI on this Mac (orchestration build step 8 installs it)")
         team_cli_check(cli, timeout=10 if deadline is None else max(2, min(10, int(deadline - time.time()))))
     pin = pins().get(key) or {}
+    if not src and not head_attached(top):
+        # a detached copy (line's road only) hands over a page, never deploys one (detached_page; the landing reviews,
+        # 2026-12-07)
+        u, s, dwhy = detached_page(top, key, rel, branch, block)
+        if dwhy:
+            raise Stop("%s: %s" % (rel, dwhy))
+        return u, s, False
     r = routed_line(text)
     # another checkout's Team pin under a shared key, or its page named by the Routed: line, before any road rewrites
     # this pin (line_first, adopt_page, a twin): round 3 found line_first moving it first
@@ -23416,7 +23730,10 @@ WAKE_PASS = ("the lookout's pass (every 15 min from helm's ask poll) hails this 
 def line_wake_text(doc):
     """What wakes the session after `keel line` hands `doc` over: WAKE_WATCH where the watch reads its page,
     WAKE_PASS where only the pass does, None where `sheep wait` must (checkpoint's line reads it, so the hook and
-    `keel line` say one thing)."""
+    `keel line` say one thing). A detached copy subscribes nothing and refuses `sheep wait`: WAKE_DETACHED."""
+    detached, branch = doc_detached(doc)
+    if detached:
+        return (WAKE_DETACHED if (branch or "claude/").startswith("claude/") else WAKE_DETACHED_OFF) % (branch or "the branch")
     hb = watch_reads(doc)
     if hb:
         try:   # a heartbeat field that does not read (a hand edit, a torn write) reads as not held

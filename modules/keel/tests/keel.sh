@@ -502,11 +502,19 @@ check "$(grep -c '^sess-vault' "$T/hail.log")" "1" "  …once, by the form that 
 gitc "$G/vm" checkout -q -- records/d.md
 gitc "$G/vm" checkout -q --detach
 : > "$T/hail.log"
+# a detached HEAD naming no branch: `line` starts no form, whose Save would land in a file no branch takes in (the fix
+# round's review, 2026-12-11); a form started by hand there still takes the Save and hails without an --about
 CLAUDE_CODE_SESSION_ID=sess-vault-0002 LOOKOUT_HAIL="$T/hail-stub" run line "$VM" > "$T/vm4.out" 2>/dev/null
-VFORM4=$(sed -E 's#^\[course\]\(([^)]*)\).*#\1#' "$T/vm4.out")
+lacks "$T/vm4.out" "127.0.0.1" "line on a detached HEAD naming no branch starts no local form"
+(export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$G/gh.git.insteadOf" GIT_CONFIG_VALUE_0="$URL" LOOKOUT_HAIL="$T/hail-stub"
+ exec "$B/keel" serve "$VM" --hail sess-vault-0002 --idle 20) > "$T/vm4s.out" 2>&1 &
+vspid=$!   # the serve itself (exec), so the kill below reaches it
+for _ in $(seq 150); do grep -q '^http://127' "$T/vm4s.out" && break; sleep 0.1; done
+VFORM4=$(head -1 "$T/vm4s.out")
 curl -s -o /dev/null -H 'Content-Type: application/json' -d '{"items":{"D1":"no."}}' "${VFORM4}answers"
 for _ in $(seq 100); do grep -q '^from ' "$T/hail.log" 2>/dev/null && break; sleep 0.1; done
-has "$T/hail.log" "sess-vault-0002 --kind event --text " "  …on a detached HEAD the hail goes without an --about hail would refuse"
+kill "$vspid" 2>/dev/null; wait "$vspid" 2>/dev/null
+has "$T/hail.log" "sess-vault-0002 --kind event --text " "  …a form started there by hand: on a detached HEAD the hail goes without an --about hail would refuse"
 gitc "$G/vm" checkout -q -- records/d.md; gitc "$G/vm" checkout -q main
 for f in "$T"/state/serve/*.json; do   # this case's forms alone: the form u1 started is reused below
   vpid=$(python3 -c 'import json, os, sys; e = json.load(open(sys.argv[1])); print(e["pid"] if os.path.realpath(e["path"]) == os.path.realpath(sys.argv[2]) else "")' "$f" "$VM" 2>/dev/null)
@@ -1760,6 +1768,153 @@ wcmd=$(sed -n 's/.*while `\([^ `]*\) sheep wait .*/\1/p' "$T/s2.err" | head -1)
 check "$(python3 -c 'import os, pwd, sys; c = sys.argv[1]; print(bool(c) and any(os.access(c.replace("~", h, 1) if c.startswith("~") else c, os.X_OK) for h in (os.environ["HOME"], pwd.getpwuid(os.getuid()).pw_dir)))' "$wcmd")" \
   "True" "  …by a path that runs ($wcmd), never memo"
 check "$(grep -c '^deploy' "$S/cli.log")" "2" "…the pinned page already shows this commit: no deploy"
+# A skipper reads a run's doc from a detached copy at its branch's tip (the branch is checked out on the run's Mac):
+# the line names that branch, page and GitHub included; before 2026-12-07 it dropped both as "detached HEAD",
+# which the Stop hook took as excused, and a D-item reached the owner with no spacesheep link
+gitc "$G/sh" worktree add -q --detach "$T/shdet" HEAD
+srun line "$T/shdet/docs/s.md" > "$T/s2x.out" 2> "$T/s2x.err"; rc=$?
+check "$rc:$(cat "$T/s2x.out")" "0:[course](https://spacesheep.dev/@sam/memo) | [github](https://github.com/owner/repo/blob/claude/sh/docs/s.md) — [s.md]($(cd "$T/shdet/docs" && pwd -P)/s.md#L1)" "line on a detached copy at claude/sh's tip: that branch's page and GitHub link"
+lacks "$T/s2x.err" "detached HEAD" "  …and no part is dropped as detached"
+# …but only the line's own read and deploy roads take a detached copy: a take-in, a stand or a void there reaches no
+# branch, as no checkpoint commits a detached HEAD, so they keep main's refusal (the landing review, 2026-12-07)
+srun sheep pull --write "$T/shdet/docs/s.md" > "$T/s2xp.out" 2>&1; rc=$?
+check "$rc" "1" "sheep pull --write on a detached copy: refused"
+has "$T/s2xp.out" "a detached copy only hands over its line" "  …before any Save is drained, naming why"
+srun stand --void "$T/shdet/docs/s.md" > "$T/s2xv.out" 2>&1
+has "$T/s2xv.out" "a detached copy only hands over its line" "stand --void on a detached copy: refused, never a touch no branch reads"
+lacks "$T/s2xv.out" "touched" "  …and it says no touch"
+echo "an edit no checkpoint commits" >> "$T/shdet/docs/s.md"
+srun line "$T/shdet/docs/s.md" > "$T/s2xd.out" 2> "$T/s2xd.err"
+check "$(grep -c 'blob/claude/sh' "$T/s2xd.out")" "0" "line on a dirty detached copy: no GitHub link promised for a push no checkpoint makes"
+check "$(grep -c 'spacesheep.dev' "$T/s2xd.out")" "0" "  …and no page: an uncommitted edit no checkpoint commits is never deployed, as off a claude/* branch"
+lacks "$T/s2xd.err" "at Stop" "  …and nothing says a checkpoint will push or deploy at Stop"
+gitc "$T/shdet" checkout -q -- docs/s.md
+TB="$T/tiemain"; git init -q "$TB" && git -C "$TB" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one \
+  && git -C "$TB" update-ref refs/remotes/origin/main HEAD && git -C "$TB" update-ref refs/remotes/origin/claude/x HEAD \
+  && git -C "$TB" update-ref refs/remotes/origin/claude/y HEAD && git -C "$TB" checkout -q --detach
+tie() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); b, w = m.detached_tip(sys.argv[2]); print(b, w.split(" —")[0] if w else "")' "$B/keel" "$TB"; }
+check "$(tie)" "None detached HEAD at the tip of main and claude/x, claude/y" "a detached copy at main's tip with claude/* branches beside it is main's: no branch named"
+git -C "$TB" -c user.name=t -c user.email=t@t commit -q --allow-empty -m two \
+  && git -C "$TB" update-ref refs/remotes/origin/main HEAD && git -C "$TB" checkout -q --detach HEAD~1
+check "$(tie)" "None detached HEAD at the tip of several branches (claude/x, claude/y)" "two claude/* branches at the tip: none named, and the reason says several, not none"
+git -C "$TB" checkout -q --detach origin/main && git -C "$TB" -c user.name=t -c user.email=t@t commit -q --allow-empty -m three \
+  && git -C "$TB" update-ref refs/remotes/origin/feature HEAD && git -C "$TB" update-ref refs/remotes/origin/dev HEAD
+check "$(tie)" "None detached HEAD at the tip of several branches (dev, feature)" "two branches at the tip, neither main nor claude/*: several, never 'no branch's tip' (the second landing review)"
+git -C "$TB" update-ref -d refs/remotes/origin/dev && git -C "$TB" update-ref refs/remotes/origin/claude/w HEAD
+check "$(tie)" "claude/w " "a claude/* branch and another at one tip: the claude/* one is named (the fix round's review)"
+mkdir -p "$(git -C "$TB" rev-parse --absolute-git-dir)/rebase-merge"
+check "$(tie)" "None detached HEAD in a rebase" "  …but never inside a stopped rebase: no branch to link until it ends"
+rmdir "$(git -C "$TB" rev-parse --absolute-git-dir)/rebase-merge"; git -C "$TB" update-ref -d refs/remotes/origin/claude/w
+# a pull-head refspec puts names under refs/remotes/origin/ that are no branch: a copy at one names none, so no fetch of
+# `pr/42` as a branch finds it missing and deletes a valid ref as gone (the build review)
+git -C "$TB" config --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' \
+  && git -C "$TB" config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*' \
+  && git -C "$TB" -c user.name=t -c user.email=t@t commit -q --allow-empty -m four && git -C "$TB" update-ref refs/remotes/origin/pr/42 HEAD
+check "$(tie)" "None detached HEAD at no GitHub branch's tip" "a detached copy at a pull head's tracking ref: no branch named"
+git -C "$TB" update-ref refs/remotes/origin/claude/z HEAD
+check "$(tie)" "claude/z " "  …while a branch at the same tip is named, the pull head never counted beside it"
+# A detached copy never deploys (the second landing review, 2026-12-07): with no page of the branch on this Mac a deploy
+# would mint a page no run drains, or roll a Routed: page back; at an older pinned commit it could put an older page
+# over the branch checkout's. It hands over this Mac's page when it shows the copy's commit or a newer one
+has "$T/s2x.err" "a detached copy: claude/sh's run takes this page's Saves" "line on a detached copy: the branch's run takes Saves in"
+lacks "$T/s2x.err" "runs as its background shell" "  …never a sheep wait, which refuses a detached copy"
+PINS="$S/state/sheep.json"; cp "$PINS" "$T/pins.bak"; SHB=$(git -C "$G/sh" rev-parse HEAD)
+pinset() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); k="sh@claude/sh:docs/s.md"
+if sys.argv[2] == "-": d.pop(k)
+else: d[k]["sha"] = sys.argv[2]
+json.dump(d, open(p, "w"))' "$PINS" "$1"; }
+lfind() { (export MEMO_SHEEP_BIN="$S/bin/spacesheep" MEMO_SHEEP_STATE="$S/state" SPACESHEEP_KEY=ss_test; python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.line_findings(open(sys.argv[2]).read(), sys.argv[3]))' "$B/keel" "$1" "$T/shdet/docs/s.md"); }
+gitc "$T/shdet" checkout -q --detach origin/claude/sh
+n0=$(grep -c '^deploy' "$S/cli.log")
+pinset -
+srun line "$T/shdet/docs/s.md" > "$T/s2n.out" 2> "$T/s2n.err"
+check "$(grep -c '^deploy' "$S/cli.log")" "$n0" "line on a detached copy with no page here: no deploy"
+has "$T/s2n.err" "a detached copy makes none" "  …and it says why"
+check "$(grep -c 'spacesheep.dev' "$T/s2n.out")" "0" "  …and links no page"
+check "$(lfind "$T/s2n.out")" "[]" "  …and the Stop hooks owe no page the line cannot print"
+cp "$T/pins.bak" "$PINS"; pinset 0000000000000000000000000000000000000001
+srun line "$T/shdet/docs/s.md" > "$T/s2o.out" 2> "$T/s2o.err"
+check "$(grep -c '^deploy' "$S/cli.log")" "$n0" "line on a detached copy whose page here shows another commit: no redeploy"
+has "$T/s2o.err" "never redeploys it" "  …and it says why"
+check "$(lfind "$T/s2o.out")" "[]" "  …and the Stop hooks owe no page the line cannot print"
+cp "$T/pins.bak" "$PINS"; python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["sh@claude/sh:docs/s.md"]["moved_to"] = "sh@main:docs/s.md"; json.dump(d, open(p, "w"))' "$PINS"
+srun line "$T/shdet/docs/s.md" > "$T/s2v.out" 2> "$T/s2v.err"
+has "$T/s2v.err" "this Mac's page of claude/sh moved to sh@main:docs/s.md (renamed or landed)" "line on a detached copy whose page here moved: names the move, never 'no page here'"
+check "$(grep -c 'spacesheep.dev' "$T/s2v.out"):$(lfind "$T/s2v.out")" "0:[]" "  …and hands over no page, none owed"
+gitc "$G/sh" commit -q --allow-empty -m "a newer commit, not pushed"
+cp "$T/pins.bak" "$PINS"; pinset "$(git -C "$G/sh" rev-parse HEAD)"
+srun line "$T/shdet/docs/s.md" > "$T/s2w.out" 2> "$T/s2w.err"
+check "$(grep -c '^deploy' "$S/cli.log"):$(grep -c 'spacesheep.dev/@sam/memo' "$T/s2w.out")" "$n0:1" "the branch's checkout here pinned a newer commit: its page handed over as it is, no deploy"
+# the run pushes after the copy was made: line's own fetch must not move origin/claude/sh past the copy, or every later
+# line and the Stop hooks name no branch and drop both links (the second landing review, 2026-12-07)
+gitc "$G/sh" push -q origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
+cp "$T/pins.bak" "$PINS"
+srun line "$T/shdet/docs/s.md" > "$T/s2r1.out" 2> "$T/s2r1.err"
+DEAD=$(cat /proc/sys/kernel/pid_max 2>/dev/null || echo 99999)   # no live pid: Linux pids stay below pid_max, macOS's top at 99998
+git -C "$G/sh" update-ref "refs/keel/detached/$DEAD/claude/old" "$SHB"   # a killed line's leftover
+srun line "$T/shdet/docs/s.md" > "$T/s2r2.out" 2> "$T/s2r2.err"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$SHB" "line's fetch on a detached copy leaves origin/<branch> where it was"
+check "$(grep -c 'blob/claude/sh' "$T/s2r1.out"):$(grep -c 'blob/claude/sh' "$T/s2r2.out")" "1:1" "  …so a second line still names the branch and links it"
+check "$(git -C "$G/sh" for-each-ref refs/keel/)" "" "  …and keel's own fetch ref is gone once read, a dead line's leftover swept too: no git log --all reader keeps a dropped commit by it"
+gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" push -q -f origin "$SHB:claude/sh"; cp "$T/pins.bak" "$PINS"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.line_wake_text({"attached": False, "branch": "main"}).split(" (")[0])' "$B/keel")" \
+  "a detached copy: main's own checkout takes this page's Saves and comments in" "a detached copy of main: its own checkout takes Saves in, never 'main's run'"
+gitc "$T/shdet" commit -q --allow-empty -m "a commit no branch holds"
+srun line "$T/shdet/docs/s.md" > "$T/s2y.out" 2> "$T/s2y.err"; rc=$?
+has "$T/s2y.err" "detached HEAD at no GitHub branch's tip" "line on a detached copy at no branch's tip: says how to get one"
+check "$(grep -c '\[space\]\|\[github\]' "$T/s2y.out")" "0" "  …and links neither"
+# A detached copy of a branch GitHub deleted (it landed) while the tracking ref is not pruned yet: the line owed a GitHub
+# link that cannot be made, exited 1, and the Stop hooks blocked the reply over it. The line's fetch finds the branch
+# gone and deletes the stale ref, as `git fetch --prune` would, so it and the hooks name no branch (the skipper's A,
+# 2026-12-08). This Mac's page under that branch's key is not handed over either: no run holds the branch
+GONE=$(git -C "$T/shdet" rev-parse HEAD); git -C "$G/sh" update-ref refs/remotes/origin/claude/gone "$GONE"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["sh@claude/gone:docs/s.md"] = dict(d["sh@claude/sh:docs/s.md"], sha=sys.argv[2]); json.dump(d, open(p, "w"))' "$PINS" "$GONE"
+# a ref lock a concurrent fetch holds: the stale ref stays, and the line says so once, never as the branch gone
+LOCK="$(git -C "$G/sh" rev-parse --path-format=absolute --git-common-dir)/refs/remotes/origin/claude/gone.lock"; : > "$LOCK"
+srun line "$T/shdet/docs/s.md" > "$T/s2l.out" 2> "$T/s2l.err"; rc=$?
+rm -f "$LOCK"
+check "$rc" "1" "line on a detached copy of a gone branch whose stale ref git cannot drop: the link still owed, exit 1"
+has "$T/s2l.err" "git could not drop the stale origin/claude/gone" "  …and it says why, to run the line again"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/gone)" "$GONE" "  …and the ref is where it was"
+check "$(grep -c spacesheep.dev "$T/s2l.out")" "0" "  …and hands over no page under the gone branch, lock or not"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.stale_ref_kept(sys.argv[2], "claude/never-there"))' "$B/keel" "$T/shdet")" \
+  "None" "stale_ref_kept: a ref another process already dropped (sync.py's fetch --prune) is no failure"
+srun line "$T/shdet/docs/s.md" > "$T/s2g.out" 2> "$T/s2g.err"; rc=$?
+check "$rc:$(cat "$T/s2g.out")" "0:[s.md]($(cd "$T/shdet/docs" && pwd -P)/s.md#L1)" "line on a detached copy of a branch gone from GitHub: exit 0 and the file link alone"
+has "$T/s2g.err" "branch claude/gone is gone from GitHub (landed or deleted)" "  …and it says so"
+lacks "$T/s2g.err" "checkout --detach" "  …with no refresh command, which could not work"
+check "$(git -C "$G/sh" rev-parse -q --verify refs/remotes/origin/claude/gone)" "" "  …and the stale tracking ref is deleted"
+check "$(lfind "$T/s2g.out")" "[]" "  …so the Stop hooks owe no GitHub link that cannot be made"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$SHB" "  …and a branch GitHub still has keeps its ref"
+srun line "$T/shdet/docs/s.md" > "$T/s2g2.out" 2> "$T/s2g2.err"; rc=$?
+check "$rc:$(grep -c '\[course\]\|\[github\]' "$T/s2g2.out")" "0:0" "  …and a second line reads the same: no branch, no link owed"
+git -C "$G/sh" update-ref refs/remotes/origin/claude/moved "$SHB"
+python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.detached_gone(sys.argv[2], "claude/moved"))' "$B/keel" "$T/shdet" > /dev/null
+check "$(git -C "$G/sh" rev-parse -q --verify refs/remotes/origin/claude/moved)" "$SHB" "a tracking ref that no longer sits at the copy's commit is left alone"
+git -C "$G/sh" update-ref -d refs/remotes/origin/claude/moved; cp "$T/pins.bak" "$PINS"
+# A clean detached copy whose branch GitHub rewrote past it (a curation, a restack) while the tracking ref still names
+# the copy: the line refused a link the Stop hooks still owed, as "an edit here", though nothing was edited. The line's
+# fetch moves the stale ref to GitHub's tip, as any fetch would, so it and the hooks name no branch (the build review)
+gitc "$T/shdet" checkout -q --detach "$SHB"
+gitc "$G/sh" commit -q --amend --allow-empty -m "the branch curated"; CUR=$(git -C "$G/sh" rev-parse HEAD)
+gitc "$G/sh" push -q -f origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
+srun line "$T/shdet/docs/s.md" > "$T/s2c.out" 2> "$T/s2c.err"; rc=$?
+check "$rc" "0" "line on a clean detached copy its branch was rewritten past: exit 0"
+has "$T/s2c.err" "GitHub's claude/sh was rewritten past this detached copy" "  …and it says so"
+lacks "$T/s2c.err" "an edit here" "  …never as an edit no branch reaches"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$CUR" "  …and the stale tracking ref moves to GitHub's tip"
+check "$(lfind "$T/s2c.out")" "[]" "  …so the Stop hooks owe no GitHub link that cannot be made"
+# the branch moves on by a commit that renames the doc: GitHub's tip lacks it, and a clean copy is told so, its stale
+# ref moved to that tip, never "an edit here" and a link owed that would 404 (the build review)
+gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" mv docs/s.md docs/s-renamed.md; gitc "$G/sh" commit -q -m "the doc renamed"
+REN=$(git -C "$G/sh" rev-parse HEAD); gitc "$G/sh" push -q -f origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
+srun line "$T/shdet/docs/s.md" > "$T/s2m.out" 2> "$T/s2m.err"; rc=$?
+check "$rc" "0" "line on a clean detached copy whose branch then renamed the doc: exit 0"
+has "$T/s2m.err" "docs/s.md is no longer on GitHub's claude/sh (renamed or removed there)" "  …and it says so"
+lacks "$T/s2m.err" "an edit here" "  …never as an edit no branch reaches"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$REN" "  …and the stale tracking ref moves to GitHub's tip"
+check "$(lfind "$T/s2m.out")" "[]" "  …so the Stop hooks owe no GitHub link"
+gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" push -q -f origin "$SHB:claude/sh"; cp "$T/pins.bak" "$PINS"
 # line-lookout (2026-11-14): when the lookout is armed on this host and already reads the doc's page (its state
 # holds a comment baseline under the doc's key), stderr says its pass hails the session, so no sheep wait is
 # needed; disarmed, unreadable, or a page the lookout has not read yet keeps sheep wait (the landing review: the
