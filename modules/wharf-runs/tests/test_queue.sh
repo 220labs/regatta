@@ -3054,6 +3054,80 @@ s4put r4r "refused_by={\"laptop\": $(date +%s), \"buildbox\": $(date +%s)}"
 RP fleet:repo--r4r laptop > /dev/null 2>&1; check "$?:$(qget repo--r4r host refused_by)" "0:laptop buildbox" "pinned to a host that refused it within the hour: its skip goes, another host's stays"
 DISPATCH_HOST=laptop python3 "$QB" list --all "${QC[@]}" 2>&1 | grep '^r4r ' > "$T/out"
 check "$(grep -c 'refused here' "$T/out"):$(grep -c 'rank' "$T/out")" "0:1" "  so the one host it may run on may claim it now (no hour's skip in its listing)"
+echo "  redraw (queue-redraw, the owner 2026-12-08): a queued build's drawn arm moved in place to the arm named"
+RD() { python3 "$QB" redraw "$@" "${QC[@]}"; }
+printf 'laptop:feat-a\nbuildbox:feat-b,codex\n' > "$(cfg_own wharf-runs/features)"
+qarm() { "${QGIT[@]}" show "refs/regatta/queue:queue/$1.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["env"].get("DISPATCH_ARM"))'; }
+s4put r5a priority=high 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0", "DISPATCH_SKIPPER": "s-1"}' 'needs=["agy", "keep"]' \
+  'args=["--needs", "agy", "--priority", "high"]' arm_need=agy inelig_laptop=1000 job_id=j-r5a
+RD fleet:repo--r5a gpt-big --why "owner's pick" --dry-run > "$T/out" 2>&1; check "$?:$(qarm repo--r5a)" "0:neon-high:6:2026-12-31:0" "redraw --dry-run: nothing written"
+has "$T/out" "would re-draw fleet:repo--r5a: neon-high → gpt-big (needs keep,codex)" "  says what it would write"
+RD fleet:repo--r5a gpt-big --why "owner's pick" > "$T/out" 2>&1; check "$?:$(qarm repo--r5a)" "0:gpt-big:3:2026-12-31:1" "redraw: the arm named, under the old window's end, marked forced (never counted as a draw)"
+check "$(qget repo--r5a needs args arm_need redrawn_from redraw_why inelig_laptop priority state)" \
+  "['keep', 'codex'] ['--needs', 'codex', '--priority', 'high'] codex neon-high:6:2026-12-31:0 owner's pick None high queued" \
+  "  the old vendor need out (typed or the arm's), the new arm's in (the queue's own keep in no flag), the sweep's stamps gone, rank and state kept"
+check "$(qget repo--r5a env)" "DISPATCH_ARM,DISPATCH_SKIPPER" "  the rest of its env kept"
+RD fleet:repo--r5a gpt-big --why "again" > "$T/out" 2>&1; check "$?" "0" "redraw to the arm it is on: exit 0"
+has "$T/out" "is on gpt-big already" "  nothing written, said"
+RD fleet:repo--r5a opus-high --why "back" > /dev/null 2>&1; check "$?:$(qarm repo--r5a):$(qget repo--r5a needs arm_need)" "0:opus-high:0:2026-12-31:1:['keep'] None" "redraw to a Claude arm: every vendor need dropped, no arm need"
+RD fleet:repo--r5a argon-high --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5a)" "2:opus-high:0:2026-12-31:1" "an arm the live odds weigh 0: refused (its fire would drop it)"
+RD fleet:repo--r5a gpt-huge --why "x" > /dev/null 2>&1; check "$?" "2" "an arm the coin lacks: refused"
+RD fleet:repo--r5a gpt-big > "$T/out" 2>&1; check "$?" "2" "no --why: refused (the owner's reason rides on the entry)"
+s4put r5b 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0", "DISPATCH_ARM_STEP": "kept:abc"}'
+RD fleet:repo--r5b gpt-big --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5b)" "2:neon-high:6:2026-12-31:0" "a kept step: refused, one arm per step"
+s4put r5c 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0"}' requeued_from=laptop
+RD fleet:repo--r5c gpt-big --why "x" > /dev/null 2>&1; check "$?" "2" "  a requeued run's step too"
+s4put r5d 'args=["--model", "claude-opus-5-5"]' "model_why=the owner's pin"
+RD fleet:repo--r5d gpt-big --why "x" > "$T/out" 2>&1; check "$?" "2" "an entry not on the coin (a typed --model): refused"
+has "$T/out" "not on the builder coin" "  saying why"
+s4put r5e 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0"}' confined=true
+RD fleet:repo--r5e gpt-big --why "x" > /dev/null 2>&1; check "$?" "2" "a confidential scope's entry: refused (its vendor arms weigh 0)"
+s4put r5f 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0"}' host=laptop pin_kind=typed
+RD fleet:repo--r5f gpt-big --why "x" > "$T/out" 2>&1; check "$?" "2" "a pinned entry: refused"
+has "$T/out" "repin fleet:repo--r5f any" "  naming the unpin first"
+RD fleet:repo--none gpt-big --why "x" > /dev/null 2>&1; check "$?" "3" "an id with no entry: exit 3"
+for v in CLAUDE_UNATTENDED REGATTA_UNATTENDED; do
+  env "$v=1" python3 "$QB" redraw fleet:repo--r5f gpt-big --why x "${QC[@]}" > "$T/out" 2>&1
+  check "$?" "2" "redraw refuses an unattended caller ($v): a draw moved is the owner's word"
+done
+has "$T/out" "the next step waits for a run to end" "  in the cap's waiting words"
+echo "  redraw to a vendor arm as dispatch's put makes one (the landing review, 2026-12-08)"
+s4put r5g 'env={"DISPATCH_ARM": "opus-high:0:2026-12-31:0", "DISPATCH_MODE": "dnd"}' mode=dnd \
+  'args=["--login-prefer", "--account", "acct-x", "--account-why", "the chain"]' account=acct-x
+RD fleet:repo--r5g gpt-big --why "x" > "$T/out" 2>&1
+check "$?:$(qarm repo--r5g):$(qget repo--r5g mode account args)" "0:gpt-big:3:2026-12-31:1:default  ['--needs', 'codex']" \
+  "an inherited dnd mode lowered and the login preference dropped (a disarmed builder with no Claude login claims it)"
+has "$T/out" "; mode dnd → default" "  said, as the dropped login is"
+s4put r5l 'env={"DISPATCH_ARM": "opus-high:0:2026-12-31:0", "DISPATCH_MODE": "dnd"}' mode=dnd 'args=["--mode", "dnd"]'
+RD fleet:repo--r5l gpt-big --why "x" > /dev/null 2>&1; check "$?:$(qget repo--r5l mode args)" "0:dnd ['--needs', 'codex', '--mode', 'dnd']" "a typed --mode stays, as dispatch's put keeps it"
+s4put r5n 'env={"DISPATCH_ARM": "neon-high:6:2026-12-31:0"}' 'needs=["agy", "landings"]' 'args=["--needs", "agy,landings", "--priority", "high"]' arm_need=agy
+RD fleet:repo--r5n gpt-mid --why "x" > /dev/null 2>&1
+check "$?:$(qget repo--r5n needs args)" "0:['landings', 'codex'] ['--needs', 'landings,codex', '--priority', 'high']" "a landings need rides on in the flag (bad_args compares the two), so a host still claims it"
+s4put r5h 'env={"DISPATCH_ARM": "opus-high:0:2026-12-31:0"}' 'args=["--if-room"]'
+RD fleet:repo--r5h gpt-big --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5h)" "2:opus-high:0:2026-12-31:0" "an --if-room run to a vendor arm: refused (its fire would refuse it for good)"
+s4put r5i 'env={"DISPATCH_ARM": "opus-high:0:2026-12-31:0"}' 'args=["--login-pin", "--account", "acct-x"]' account=acct-x
+RD fleet:repo--r5i gpt-big --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5i)" "2:opus-high:0:2026-12-31:0" "a bound Claude login to a vendor arm: refused"
+has "$T/out" "cannot carry a Claude --account constraint" "  saying why"
+s4put r5j 'env={"DISPATCH_ARM": "gpt-big:3:2026-12-31:0"}' 'history=[{"i": 0, "arm": "gpt-big:3:2026-12-31:0", "cls": "unfinished", "code": "failed"}]'
+RD fleet:repo--r5j gpt-mid --why "x" > /dev/null 2>&1; check "$?:$(qarm repo--r5j)" "2:gpt-big:3:2026-12-31:0" "a ledger step settled back to queued after its arm ran: refused, one arm per step"
+s4put r5o 'env={"DISPATCH_ARM": "gpt-big:3:2026-12-31:0"}' continue=true
+RD fleet:repo--r5o gpt-mid --why "x" > /dev/null 2>&1; check "$?" "2" "  a cut run to continue too"
+s4put r5m 'env={"DISPATCH_ARM": "gpt-big:3:2026-12-31:0"}' 'history=[{"i": 0, "arm": "gpt-big:3:2026-12-31:0", "cls": "wait", "code": "vendor-preflight"}]'
+RD fleet:repo--r5m gpt-mid --why "x" > /dev/null 2>&1; check "$?:$(qarm repo--r5m)" "0:gpt-mid:4:2026-12-31:1" "  a vendor pre-flight's hand-back is no arm that ran: re-drawn"
+s4put r5k 'env={"DISPATCH_ARM": "gpt-big:3:2026-12-31:0"}' 'needs=["chrome"]' 'args=["--needs", "chrome"]'
+RD fleet:repo--r5k gpt-mid --why "x" > "$T/out" 2>&1; check "$?:$(qarm repo--r5k)" "2:gpt-big:3:2026-12-31:0" "no host meets the new needs (chrome and codex): refused, never stranded"
+has "$T/out" "no host meets it on gpt-mid" "  said"
+cat > "$T/redrawn.py" <<'PY'
+import importlib.machinery, sys
+q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
+c = q.coin_mod()
+c.claude_override = lambda: True
+e = {"id": "x", "state": "queued", "repo": "repo", "branch": "b", "needs": ["codex"], "args": ["--needs", "codex"],
+     "env": {"DISPATCH_ARM": "gpt-big:3:2026-12-31:1"}, "arm_need": "codex", "put_at": 1000, "redrawn_at": 1000 + 10 * q.REDRAW_AGE}
+print(q.redraw_op("q:k", "k", e, 1000 + 10 * q.REDRAW_AGE + 60), bool(q.redraw_op("q:k", "k", e, 1000 + 11 * q.REDRAW_AGE)))
+PY
+check "$(python3 "$T/redrawn.py" "$QB" 2>&1)" "None True" "the draw-override's sweep counts a redrawn entry's age from the owner's redraw, never undoing it at once"
+printf 'laptop:feat-a\nbuildbox:feat-b\n' > "$(cfg_own wharf-runs/features)"
 echo "  repin a finish (finish-as-task): every pin of a finish is held; an unpinned one moves as a build"
 s4put r4k kind=finish host=laptop pin_kind=typed
 RP fleet:repo--r4k buildbox > "$T/out" 2>&1; check "$?:$(qget repo--r4k host pin_kind)" "2:laptop typed" "a finish pinned by its put (--on here, the landing ladder: a typed pin_kind): refused, the pin kept"

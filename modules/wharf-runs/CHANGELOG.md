@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `dispatch-queue redraw QID ARM --why TEXT [--dry-run]`: the owner moves a queued build's drawn builder arm in place
+  (rank, --after holds, skipper and history kept), the word marked forced so trim never counts it as a draw. Every
+  vendor feature need (agy, codex) is swapped for the new arm's, typed ones included. Refused to an unattended caller,
+  and for an arm the live odds weigh 0, a started or kept step, an entry off the coin (a typed --model), a confidential
+  scope's entry and a pinned one (the owner, 2026-12-08: "redraw queued builds in place"). To a vendor arm it lowers an inherited yolo or
+  dnd mode and drops a login preference, and refuses --if-room, a bound Claude login, a step whose arm already ran (a
+  ledger attempt, a continue, a vendor retry) and needs no host meets; the draw-override's sweep counts a redrawn
+  entry's age from the redraw.
 - `build-review prepare`'s PR-hold read says what it got (logbook #1765): the HTTP status with GitHub's message and a
   spent rate limit's reset, a refused or timed-out network, or no token, and where the token came from, where it
   said only "the PR hold does not read". It keeps the host's proxies but a loopback one (a vendor box's door is the

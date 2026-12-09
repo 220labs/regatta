@@ -74,6 +74,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            to an unattended caller, for a held pin (a finish's pin is one), or a host
                                            that may not take it. Exit 0, 2 refused, 3 gone or moved, 4 unreadable or in the
                                            outbox
+    dispatch-queue redraw QID ARM --why TEXT [--dry-run]
+                                           a queued build's drawn builder arm moved to ARM in place, the word forced
+                                           (cmd_redraw); refused to an unattended caller, for an arm the odds weigh 0,
+                                           a step whose arm started, an entry off the coin, a confidential or pinned
+                                           one, and where no host meets its new needs. Exit as repin's
     dispatch-queue features [--host H]     this host's (or H's) feature names, JSON: what `hosts sample` puts in its row
     dispatch-queue retire HOST --why TEXT [--dry-run]
                                            the owner's declaration that HOST is gone for good, after six hours
@@ -15821,7 +15826,9 @@ def redraw_op(qid, k, e, t):
             return None
         if not _num(e.get("after_clear_at")):
             return {"op": "set", "key": k, "fields": {"after_clear_at": t}, "cond": {"id": e.get("id"), "state": "queued"}}
-    since = max(_num(e.get("put_at")) or _num(e.get("queued_at")) or t, _num(e.get("freed_at")), _num(e.get("after_clear_at")))
+    # the owner's own redraw (`redrawn_at`, cmd_redraw) starts its arm's wait anew: the override never undoes it at once
+    since = max(_num(e.get("put_at")) or _num(e.get("queued_at")) or t, _num(e.get("freed_at")), _num(e.get("after_clear_at")),
+                _num(e.get("redrawn_at")))
     if t - since < REDRAW_AGE:
         return None
     drop = e.get("arm_need") if e.get("arm_need") == need else None
@@ -15848,6 +15855,161 @@ def redraw_op(qid, k, e, t):
                      "requeued_from": None, "requeued_at": None, "running_on": None, "pinned_why": None,
                      "started": e.get("started"), "session": e.get("session"), "vendor_started": e.get("vendor_started")},
             "redraw": w, "age": t - since}
+
+
+# a ledger attempt whose arm never ran (a vendor pre-flight's hand-back, a replaced or cancelled reservation): no step's arm
+ARM_NOT_RUN = ("vendor-preflight", "replaced", "cancelled")
+
+
+def redraw_shape(qid, e, env0, new, name, agent, needs, need, out):
+    """(args, env, moved) for cmd_redraw's entry on ARM NEW, OUT its args without --needs: the needs flag the queue's own
+    `keep` aside (`landings` rides in it as dispatch put it: bad_args compares the two), and to a vendor arm as dispatch's
+    put makes one (the landing review, 2026-12-08): no run that waits for room, no Claude login bound, an inherited login
+    preference and an inherited yolo/dnd mode dropped (a typed --mode or --yolo stays, as dispatch keeps it), since a
+    disarmed builder host never claims a yolo or dnd entry and a builder has no Claude login. Refused (Refused) where a
+    vendor arm cannot take it, where no host meets the new needs (enqueue's and repin's verdicts), and where the result
+    is no shape a claim takes (bad_args), so a redraw never strands an entry."""
+    typed = [n for n in needs if n != KEEP_NEED]
+    if typed:
+        out = ["--needs", ",".join(typed)] + out
+    env1, moved = dict(env0, DISPATCH_ARM=new), {}
+    if agent != "claude":
+        items = arg_items(out)
+        if any(f == "--if-room" for f, _ in items):
+            raise Refused("dispatch-queue redraw %s: it runs only with room (--if-room), which a vendor arm refuses at "
+                          "fire — cancel it and dispatch again" % qid)
+        if login_preferred({"args": out}):
+            out, moved["account"], moved["account_why"] = unprefer_login(out), "", ""
+        lw = vendor_login_refusal(out, env1, need or "")
+        if lw:
+            raise Refused("dispatch-queue redraw %s: %s — cancel it and dispatch again without the login" % (qid, lw))
+        low = dict(e, args=out, env=env1)
+        if not any(f in ("--mode", "--yolo") for f, _ in items) and lower_mode(low, "default"):
+            out, env1, moved["mode"] = low["args"], low["env"], low["mode"]
+    probe = dict(e, needs=[n for n in needs if n != LANDINGS_NEED], arm_need=need, host="", args=out, env=env1, **moved)
+    feats = features()
+    verdicts = {x: eligibility(probe, x, feats) for x in fleet_hosts(probe)}
+    if not verdicts or all(verdicts.values()):
+        raise Refused("dispatch-queue redraw %s: no host meets it on %s — %s" % (
+            qid, name, "; ".join("%s: %s" % kv for kv in sorted(verdicts.items())) or "no host the config names for it"))
+    bad = bad_args(dict(probe, needs=needs))
+    if bad:
+        raise Refused("dispatch-queue redraw %s: the entry on %s would be no shape a claim takes — %s" % (qid, name, bad))
+    return out, env1, moved
+
+
+def redraw_guard(qid, e, env0, old):
+    """cmd_redraw's refusals of the entry itself (Refused): a queued build only, none held for a live run, only a word
+    on the coin, never a step whose arm started, a confidential scope's or a pinned entry."""
+    if e.get("state") != "queued" or e.get("kind") == FINISH:
+        raise Refused("dispatch-queue redraw %s: it is %s %s — a queued build only" % (qid, e.get("state"), e.get("kind") or "build"))
+    if e.get("running_on"):
+        raise Refused("dispatch-queue redraw %s: a run of its branch is live on %s" % (qid, e["running_on"]))
+    if not ARM_WORD.fullmatch(old):
+        raise Refused("dispatch-queue redraw %s: not on the builder coin (no drawn arm%s) — its builder is the word of "
+                      "whoever dispatched it" % (qid, "; model why: %s" % str(e.get("model_why"))[:80] if e.get("model_why") else ""))
+    if (e.get("started") or e.get("session") or e.get("vendor_started") or e.get("requeued_from") or e.get("requeued_at")
+            or str(env0.get("DISPATCH_ARM_STEP") or "").startswith("kept:")
+            # a ledger step settled back to queued after its run (cut, lost, unknown: ledger_settle pops `started` and
+            # blanks `session`, its attempt kept with the arm it ran) and a vendor retry (`vendor_started` is false under
+            # the draw-override) are the same step's arm already run (the landing review, 2026-12-08)
+            or any(x.get("arm") and x.get("code") not in ARM_NOT_RUN for x in step_attempts(e))
+            or e.get("continue") or e.get("vendor_retries")
+            or e.get("vendor_retry_why") or e.get("vendor_end_session")):
+        raise Refused("dispatch-queue redraw %s: its step's arm (%s) already started — one arm per step" % (qid, old.split(":")[0]))
+    if e.get("confined"):
+        raise Refused("dispatch-queue redraw %s: a confidential scope's entry, whose vendor arms weigh 0" % qid)
+    if e.get("host"):
+        raise Refused("dispatch-queue redraw %s: pinned to %s — `dispatch-queue repin %s any` first" % (qid, e["host"], qid))
+
+
+def cmd_redraw(a, ctx):
+    """`redraw QID ARM --why TEXT [--dry-run]` (queue-redraw; the owner, 2026-12-08: "can we redraw queued builds in
+    place? I want to switch most high-priority runs to codex"): a queued fleet entry's builder arm, drawn when it was
+    put, re-drawn by the owner to ARM (a coin arm by name, `gpt-big`), in place: its rank, --after holds, skipper and
+    history stay. The word keeps its window's end and is marked forced (`arm_source: pinned` in the run's record and
+    row), so trim never counts the owner's pick as a draw. Every vendor feature need (agy, codex) leaves its needs and
+    --needs, typed ones included (a skipper types `--needs agy` to reach an arm's builder: the owner's newer word wins),
+    and ARM's own need goes in as the arm's (`arm_need`); the sweep's stamps of hosts that lacked the old need go too.
+    Refused: an unattended caller (a draw stands unless the owner moves it: buildercoin's OVERRIDE_KEY note), an ARM
+    the coin lacks, has no road for, or the live odds weigh 0 (`arm --repo` would drop it at fire), an entry not queued,
+    a finish, one held for a live run, an entry not on the coin (a typed --model: its builder is whoever typed it), a
+    step whose arm already started (`started`, a requeue, a `kept:` step: one arm per step), a confidential scope's
+    (its vendor arms weigh 0) and a pinned entry (repin it `any` first). One conditional set op, every guard repeated in
+    its cond as redraw_op's, so a claim meanwhile is no write. To a vendor arm it is made as dispatch's put makes one
+    (the landing review, 2026-12-08): an inherited yolo or dnd mode lowered and a login preference dropped, and refused
+    for --if-room, a bound Claude login, and needs no host meets (redraw_shape). A step whose arm ran (a ledger attempt
+    whose arm ran, `continue`, a vendor retry) is refused as started. Exit 0 set or already so, 2 refused, 3 gone or moved,
+    4 unreadable."""
+    qid, name = a.qid, (a.arm or "").strip().lower()
+    if caller_unattended():
+        raise Refused(owners_word("re-drawing a builder arm (%s)" % qid, "redraw it"))
+    c = coin_mod()
+    names = [x[0] for x in c.ARMS]
+    if name not in names:
+        raise Refused("dispatch-queue redraw %s: ARM is one of the coin's arms (%s), not %r" % (qid, ", ".join(names), a.arm))
+    coin, arm = names.index(name), c.ARMS[names.index(name)]
+    if not c.has_road(arm[3]):
+        raise Refused("dispatch-queue redraw %s: no road runs %s's agent (%s) yet" % (qid, name, arm[3]))
+    odds, owhy = c.read_odds()
+    if odds is None or not odds[coin]:
+        raise Refused("dispatch-queue redraw %s: the live odds weigh %s 0 (%s), so its fire would drop it — set "
+                      "wharf-runs/builder-odds first" % (qid, name, owhy or "builder-odds"))
+    why = " ".join(str(a.why or "").split())[:200]
+    if not why:
+        raise Refused("dispatch-queue redraw %s: --why TEXT, the owner's reason, rides on the entry" % qid)
+    cs, cwhy = caller_scopes()
+    if cwhy or cs:
+        raise Refused("dispatch-queue redraw --why: %s — the reason is pushed to the fleet queue, and no review reads it"
+                      % (cwhy or "this session is inside a confidential scope"))
+    s, k, e = entry_by_qid(qid, "redraw")
+    if e is None:
+        print("no queue entry %s (dispatch --queue)" % qid)
+        return 3
+    env0 = e.get("env") if isinstance(e.get("env"), dict) else {}
+    old = str(env0.get("DISPATCH_ARM") or "")
+    redraw_guard(qid, e, env0, old)
+    until = old.split(":")[2]
+    new = "%s:%d:%s:1" % (name, coin, until)
+    if old.split(":")[0] == name:
+        print("the queue entry %s is on %s already (%s)" % (qid, name, old))
+        return 0
+    vendor = set(c.AGENT_NEED.values())
+    need = c.AGENT_NEED.get(arm[3])
+    needs = [n for n in (e.get("needs") or []) if n not in vendor] + ([need] if need else [])
+    args, i, out = list(e.get("args") or []), 0, []
+    while i < len(args):
+        if args[i] == "--needs" and i + 1 < len(args):
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    out, env1, moved = redraw_shape(qid, e, env0, new, name, arm[3], needs, need, out)
+    t = int(time.time())
+    fields = {f: None for f in e if f.startswith("inelig_")}
+    fields.update(env=env1, needs=needs, args=out, arm_need=need, redrawn_at=t, redrawn_from=old, redraw_why=why, **moved)
+    said = "%s: %s → %s (needs %s%s)" % (qid, old.split(":")[0], name, ",".join(needs) or "none", "".join(
+        "; %s %s → %s" % (f.replace("_", " "), e.get(f) or "none", v or "none") for f, v in sorted(moved.items()) if f != "account_why"))
+    if a.dry_run:
+        print("would re-draw " + said + " (--dry-run: nothing written)")
+        return 0
+    said = "re-drew " + said
+    cond = {"id": e.get("id"), "state": "queued", "env": e.get("env"), "args": e.get("args"), "host": None,
+            "requeued_from": None, "requeued_at": None, "running_on": None, "pinned_why": e.get("pinned_why"),
+            "started": e.get("started"), "session": e.get("session"), "vendor_started": e.get("vendor_started"),
+            "continue": None, "vendor_retries": None, "vendor_retry_why": None, "vendor_end_session": None,
+            "history": e.get("history"), "mode": e.get("mode"), "account": e.get("account")}
+    r = s.do([{"op": "set", "key": k, "fields": fields, "cond": cond}], "redraw %s to %s by %s" % (k, name, host_name()))[0]
+    if r != "set":
+        print("the queue entry %s moved meanwhile (%s); look again: dispatch --queue" % (qid, r))
+        return 3
+    if s.offline:
+        print(said + " (in the outbox: the home is unreachable)")
+        return 4
+    event("owner-redraw", key=qid, host=host_name(), word=old, to=new)
+    print(said)
+    kick_soon(qid, None, ctx)
+    return 0
 
 
 def arm_word(st):
@@ -19247,6 +19409,12 @@ def main(argv=None):
     rp.add_argument("target", metavar="HOST|any")
     rp.add_argument("--why", default="")
     rp.add_argument("--dry-run", action="store_true")
+    rd = sub.add_parser("redraw")
+    ctxargs(rd)
+    rd.add_argument("qid")
+    rd.add_argument("arm", metavar="ARM")
+    rd.add_argument("--why", default="")
+    rd.add_argument("--dry-run", action="store_true")
     ctxargs(sub.add_parser("features"))
     for v in ("has", "ended"):
         sp = sub.add_parser(v)
@@ -19445,6 +19613,8 @@ def main(argv=None):
             return cmd_cancel(a, a)
         if a.verb == "repin":
             return cmd_repin(a, a)
+        if a.verb == "redraw":
+            return cmd_redraw(a, a)
         if a.verb == "caller-session":
             # the session of the caller's own run record ("-" none): dispatch's unattended --cancel carries it to its
             # peer leg as DISPATCH_CANCEL_BY, which no other marker crosses ssh to say (cmd_cancel's --for-session)
