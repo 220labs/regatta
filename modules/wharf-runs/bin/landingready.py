@@ -681,7 +681,7 @@ def seed_commit(wt, raw, fork, topic, cfg=()):
     return git(wt, *cfg, "commit-tree", tree, "-p", fork, data=SEED_MESSAGE)
 
 
-def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, keep_brief=False, vault=None):
+def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, ask=None, keep_brief=False, vault=None):
     """Curate one change, prove the tree, rebase, publish with an exact lease.
 
     Any stop before the push (a conflict, a lost lease, a scan or its timeout) returns
@@ -915,6 +915,8 @@ def prepare(wt, base, message, brief=None, identity=(), scan=None, hold=None, ke
                     ": " + conflicts.replace("\n", ", ") if conflicts else "", backup))
             if scan:
                 scan(wt, base)
+            if ask:
+                ask(wt, branch)
             try:
                 git(wt, "push", "--force-with-lease=refs/heads/%s:%s" % (branch, expected),
                     "origin", "HEAD:refs/heads/" + branch)

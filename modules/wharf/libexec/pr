@@ -26,6 +26,9 @@
                                   marker and ownership note), so `pr ready` releases it; an
                                   owner's unmarked hold is kept and nothing claimed. /finish
                                   step 11.2, before it pushes onto a PR already ready.
+  pr ask-ci                       label this branch's PR `ci-asked` without touching `hold` or
+                                  the body (ci-linux-scope S5 / ci-solid S13), so a held PR's
+                                  push runs check-linux; quiet no-op when no open PR exists yet.
   pr strays [--local]             the same check alone, offline — /finish step 9, before the push:
                                   exit 1 with the list, else `strays: none`
   pr strays --accept-prepared TIP  before any fetch/rebase, save this checkout's accepted local
@@ -1780,9 +1783,17 @@ def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
     return 0, f"#{n} {ref}: rerun — the failed jobs of run {', '.join(done)} ({names}): {since}"
 
 
+def held_label(p):
+    """`hold` or `lander-hold` if the PR carries either (`hold` wins when both are set), else None."""
+    names = {l.get("name") for l in (p.get("labels") or []) if isinstance(l, dict)}
+    if common.HOLD["name"] in names:
+        return common.HOLD["name"]
+    return "lander-hold" if "lander-hold" in names else None
+
+
 def held(p):
-    """The PR carries the `hold` label: it lands by the owner's tap, so its head is theirs to review, never rewritten."""
-    return any(isinstance(l, dict) and l.get("name") == common.HOLD["name"] for l in p.get("labels") or [])
+    """The PR carries `hold` or `lander-hold`: it waits on the owner's tap or a lander road, never rewritten."""
+    return held_label(p) is not None
 
 
 def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
@@ -1802,8 +1813,10 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
         return 1, f"#{n}: it is not into {base}: left alone"
     if p.get("draft"):
         return 1, f"#{n}: a draft: `/finish` curates and readies it"
-    if held(p):
-        return 1, f"#{n} {ref}: labelled `{common.HOLD['name']}`, it waits for the owner's tap: left alone"
+    lbl = held_label(p)
+    if lbl:
+        why = "the owner's tap" if lbl == common.HOLD["name"] else "a lander road"
+        return 1, f"#{n} {ref}: labelled `{lbl}`, it waits for {why}: left alone"
     state = p.get("mergeable_state")
     # dirty: a conflict; blocked: a required check red (or running, or a review owed); behind: a strict base. Any
     # other state is mergeable with its required checks green, or not judged yet: nothing to do
@@ -2160,7 +2173,10 @@ def stuck_checks(required, rows, now=None):
         r = latest.get(ctx)
         source, reason = "missing", "required context absent"
         if r is None and ctx == LINUX_CONTEXT:
-            r = latest.get("trigger")
+            # a skipped trigger is a label event the job's `if` passed over (check-linux.yml takes labeled and
+            # unlabeled since ci-linux-scope S5): no judgement of the head, so the newest run that was one counts
+            r = stuck_latest([x for x in rows if (x.get("name") or x.get("context")) == "trigger"
+                              and str(x.get("conclusion")).lower() != "skipped"]).get("trigger")
             source = "actions:check-linux.yml/trigger"
             if r:
                 state = str(r.get("status") or r.get("state") or "").lower()
@@ -2513,10 +2529,12 @@ def board_merge(args, slug, tok, pr, branch, base):
     refuse_strays(f"origin/{base}" if before else base, branch, "merged", [a for a in args if a != "--drops-ok"])
     contexts = common.required_contexts(slug, base, tok)
     if contexts:
-        state, why = common.check_state(slug, head, contexts, tok)
-        if state == "pending":
-            sys.exit(f"pr: NOT merged — {why}: press land again once it passes")
-        if state != "success":
+        # Judge each required context so a failure on a later context (e.g. check-linux) takes precedence over an
+        # earlier pending one, and ci-asked is posted only when check-linux itself is required, pending, and unposted.
+        states = [(c, *common.check_state(slug, head, [c], tok)) for c in contexts]
+        failed = next(((c, w) for c, s, w in states if s not in ("success", "pending")), None)
+        if failed:
+            why = failed[1]
             try:   # a job GitHub never started passes no rerun's wait here: the local-pass road is the typed merge's
                 dead = never_started(slug, head, contexts, tok)
             except Exception:   # cq: broad-except an unread verdict keeps the plain refusal
@@ -2525,6 +2543,20 @@ def board_merge(args, slug, tok, pr, branch, base):
                 sys.exit(f"pr: NOT merged — hosted CI never started on {head[:8]}: a board land needs a hosted green; "
                          "land it by /finish, whose merge takes the local pass")
             sys.exit(f"pr: NOT merged — {why}: a rerun of that check or a new head is needed before a land")
+        pend = next(((c, w) for c, s, w in states if s == "pending"), None)
+        if pend:
+            linux_pend = next((w for c, s, w in states if c == LINUX_CONTEXT and s == "pending"), None)
+            # a held head no check asked for never gets check-linux (the trigger skips it, ci-linux-scope S5), so a
+            # pending read there would refuse every press: ask only when check-linux is required, pending, and unposted
+            if (linux_pend is not None and held_label(pr)
+                    and not any(isinstance(l, dict) and l.get("name") == ci_asked_label()["name"]
+                                for l in pr.get("labels") or [])
+                    and common.commit_status(slug, head, LINUX_CONTEXT, tok) is None):
+                lbl, st = add_ci_asked(slug, pr, tok)
+                if st == 200:
+                    sys.exit(f"pr: NOT merged — {linux_pend}: CI on a held head runs only when asked, so `{lbl['name']}` "
+                             "asks it now: press land again once it passes")
+            sys.exit(f"pr: NOT merged — {pend[1]}: press land again once it passes")
     ok, msg = common.merge_pr_waiting(slug, pr["number"], tok, automerge=False, wait=0, head=head, contexts=contexts)
     if not ok and msg == "HTTP 0":
         # the merge request got no answer in time: GitHub may still be merging it, so this is no refusal
@@ -2998,7 +3030,7 @@ def record_local_pass(slug, pr, head, unstarted, verdict, tok):
 def without_github(cmd, args, branch, base, fg):
     """`pr` on a forge that is not GitHub (`none`: no remote; `git`: a plain git remote): no pull
     request, and `merge` lands the branch on main here (the module docstring; the owner's A2, A3)."""
-    if cmd in ("hold", "restack", "stuck"):
+    if cmd in ("hold", "ask-ci", "restack", "stuck"):
         # "origin is not on GitHub" is the words helm's lander tick reads as a quiet skip (lander_tick.pr_rows)
         sys.exit(f"pr {cmd}: origin is not on GitHub (forge {fg}) — nothing done")
     if not branch.startswith("claude/"):
@@ -3211,6 +3243,44 @@ def rollback_line(primary, base, before, after, head=None):
            f"window: {skip}")
     return f"rollback: none — origin/{base} gained {len(merges)} merge commit(s) from {before[:8]} to {after[:8]}; {how}"
 
+def ci_asked_label():
+    """The `ci-asked` label dict; fallback keeps an older core working."""
+    return getattr(common, "CI_ASKED", {"name": "ci-asked", "color": "0E8A16",
+                                        "description": "check asked for CI on a held PR"})
+
+
+def cmd_ask_ci(args, slug, pr, branch, tok):
+    """Add `ci-asked` to this branch's open PR without touching `hold` or the body (ci-linux-scope S5)."""
+    if len(args) != 1:
+        sys.exit("pr ask-ci: no options")
+    if not pr:
+        print(f"pr ask-ci: no open pull request for {branch} — nothing to ask")
+        return
+    lbl, st = add_ci_asked(slug, pr, tok)
+    if st != 200:
+        sys.exit(f"pr ask-ci: {pr['html_url']} could not be labelled `{lbl['name']}` (HTTP {st})")
+    print(f"pr ask-ci: #{pr['number']} labelled `{lbl['name']}` — CI runs on the next push")
+
+
+def add_ci_asked(slug, pr, tok):
+    """Label the PR `ci-asked` through the token; (the label, the HTTP status of the add)."""
+    lbl = ci_asked_label()
+    common.api("POST", f"/repos/{slug}/labels", lbl, tok=tok)   # 201 made, 422 already there
+    st, _ = common.api("POST", f"/repos/{slug}/issues/{pr['number']}/labels", {"labels": [lbl["name"]]}, tok=tok)
+    return lbl, st
+
+
+def clear_ci_asked(slug, pr, tok, had=False):
+    """Take `ci-asked` off before `pr ready` lifts `hold`/`lander-hold` (automerge.yml's order, ci-linux-scope S5)."""
+    name = ci_asked_label()["name"]
+    if not had and not any(isinstance(l, dict) and l.get("name") == name for l in pr.get("labels") or []):
+        return
+    st, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/{name}", tok=tok)
+    if st not in (200, 404):
+        print(f"pr: `{name}` could not be taken off #{pr['number']} (HTTP {st}) — left on (fails open)",
+              file=sys.stderr)
+
+
 def main():
     args = sys.argv[1:]
     cmd = args[0] if args else "status"
@@ -3317,6 +3387,9 @@ def main():
             sys.exit(f"pr hold: {pr['html_url']} could not be labelled `hold` (HTTP {st}) — not held")
         print(f"pr hold: #{pr['number']} held for build CI — `pr ready` releases it")
         return
+    if cmd == "ask-ci":
+        cmd_ask_ci(args, slug, pr, branch, tok)
+        return
     if cmd == "ready":
         title = body = None
         hold = False
@@ -3363,6 +3436,8 @@ def main():
         # the keel's no stays on the PR once written: a later `pr ready` (a re-landing) carries it, never strips it
         if keel_no and (keel_said_no() or (pr and keel_no in (pr.get("body") or ""))):
             body += "\n\n" + keel_no
+        had_asked = bool(pr and any(isinstance(l, dict) and l.get("name") == ci_asked_label()["name"]
+                                    for l in pr.get("labels") or []))
         if pr:
             # Curation replaces the body: carry ownership of open_pr's or build CI's hold
             # to ready_pr, which releases it even if the PR was already ready for CI.
@@ -3392,6 +3467,7 @@ def main():
                 pr = edited
             pr["_held"] = False
         record_finish_ready(pr, branch)
+        clear_ci_asked(slug, pr, tok, had=had_asked)
         if not common.ready_pr(pr, tok):
             sys.exit(f"pr: {pr['html_url']} is still a draft — GitHub would not mark it ready")
         if not lift_lander_hold(slug, tok, pr, branch):

@@ -40,6 +40,9 @@
 - `hooks/fence.py`: an agy subagent step whose last update is ERROR naming no subagent ran nothing and passes F5; one
   that ran, was cut ACTIVE, or whose info does not read still fails the arm.
 
+- `hooks/common.py` (`ci-solid` S13 / `ci-linux-scope` S5): added `CI_ASKED` (`ci-asked`) label definition beside `HOLD`
+  for the asked CI road on held pull requests.
+
 - `login_road.write` sets the sign-in to 0600 and each home folder it makes to 0700 whatever the umask.
 
 - one-sandbox S9: `tests/vendorbox_lint.py`, wired into `tests/check.sh` and allowlisted, fails any Seatbelt profile,

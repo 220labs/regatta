@@ -61,6 +61,7 @@ import core_path
 import planmerge
 
 MARK = "<!-- wharf-runs check --ci -->"
+CI_ASKED = "ci-asked"
 PR_FIELDS = "number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels"
 CURATED = "curated by `/finish`"
 # check owns this explicit list: CI has no private word list and no overlay marker. Match contract commands
@@ -256,6 +257,9 @@ class CI:
         self.pushed_head = ""
         self.pending = None   # --ci-pending's window end, on the monotonic clock; None: the flag is off
         self.dirty_read = False   # a DIRTY read on the PR since complete() last entered: no verdict owed, no PENDING
+        self.asked_ci = False   # this run added ci-asked and clears it once wait() returns a verdict
+        self.ask_label_ensured = False
+        self.head_moved = False   # set when wait() exits on same_head() False: never strip a newer push's ci-asked
         if os.environ.get("CHECK_CI_PENDING"):
             try:
                 secs, t0 = float(os.environ["CHECK_CI_PENDING"]), float(os.environ.get("CHECK_CI_T0") or 0)
@@ -903,6 +907,15 @@ class CI:
                 except Dirty:
                     dirty = True
                     raise
+                if rc and not self.head_moved:
+                    # Failure-log retrieval may outlive this head. Keep a newer push's ask, and keep the red
+                    # verdict if the cleanup's head read cannot answer.
+                    try:
+                        unchanged = self.same_head(number, head)
+                    except Unavailable:
+                        unchanged = False
+                    if unchanged:
+                        self.unask_ci(number)
         finally:
             # Even an unavailable CI verdict must leave no private gate running in the background.
             local_passed = 0
@@ -958,6 +971,9 @@ class CI:
             return self.failed(self.failure or "CI checks failed")
         if not self.patient(self.same_head, number, head) or self.git("status", "--porcelain"):
             return self.failed("CI head moved or worktree changed; rerun check")
+        # after the green's last head read: the removal runs past the deadline (cleanup), so before that read it could
+        # spend --ci-pending's window and turn an exact-tree green into PENDING (ci-solid S13's build review)
+        self.unask_ci(number)
         passed, total = self.ci_passed + local_passed, len(names) + len(commands)
         if passed != total:
             return self.failed("%d/%d checks passed (local inputs included)" % (passed, total))
@@ -1099,6 +1115,32 @@ class CI:
         self.gh(*args)
         pr.update(body=body, labels=[{"name": "hold"}])
 
+    def ensure_ask_label(self):
+        if not self.ask_label_ensured:
+            self.gh("label", "create", CI_ASKED, "--color", "0E8A16",
+                    "--description", "check asked for CI on a held PR", ok=(0, 1))
+            self.ask_label_ensured = True
+
+    def ask_ci(self, pr):
+        """Label the PR `ci-asked` before a push so check-linux runs on a held PR (ci-linux-scope S5 / ci-solid S13)."""
+        self.ensure_ask_label()
+        self.gh("pr", "edit", str(pr["number"]), "--add-label", CI_ASKED)
+        self.asked_ci = True
+        labels = [l for l in (pr.get("labels") or []) if isinstance(l, dict)]
+        if not any(l.get("name") == CI_ASKED for l in labels):
+            labels.append({"name": CI_ASKED})
+        pr["labels"] = labels
+
+    def unask_ci(self, number):
+        """Remove `ci-asked` once wait() returned a verdict (red or green); a failed cleanup fails open."""
+        if not self.asked_ci:
+            return
+        self.asked_ci = False
+        try:
+            self.gh("pr", "edit", str(number), "--remove-label", CI_ASKED, ok=(0, 1), cleanup=True)
+        except Unavailable:
+            pass   # stale ci-asked fails open; never turns a CI verdict into a failure or fallback
+
     def merge_state(self, number: object) -> str:
         """GitHub's mergeStateStatus for the PR, a read of its own, so main's head read (same_head) stays as it was:
         "" when it does not answer or read (a refusal is no DIRTY, and the road goes on as before), the --ci-wait
@@ -1137,6 +1179,7 @@ class CI:
         return " | ".join(lines or log.splitlines()[-5:]) or "failed log empty"
 
     def wait(self, number, head, names, finish=True):
+        self.head_moved = False
         deadline = time.monotonic() + self.minutes * 60
         if self.pending is not None:
             deadline = min(deadline, self.pending)   # --ci-pending: the window from check's start
@@ -1146,6 +1189,7 @@ class CI:
             # every call here is a read, tried again after a timeout (patient); run() keeps each
             # call inside the deadline, and a red read is returned at once, never waited past
             if not self.patient(self.same_head, number, head):
+                self.head_moved = True
                 return self.failed("CI head moved or PR closed; rerun check for the current head")
             # gh returns 8 for pending checks and 1 for failures or no checks yet. Missing
             # required contexts wait; malformed output and command errors are unavailable.
@@ -1184,6 +1228,7 @@ class CI:
                 # it, and only a read verdict (a rerun read green) clears an earlier red, never pending
                 self.existing_red = failed
                 if not failed and not self.patient(self.same_head, number, head):
+                    self.head_moved = True
                     return self.failed("CI head moved or PR closed; rerun check for the current head")
                 passed = sum(bool(g) and all(r["bucket"] == "pass" for r in g) for g in groups)
                 self.ci_passed = passed
@@ -1356,6 +1401,7 @@ class CI:
             try:
                 commands = self.refresh_inputs()
                 head = self.git("rev-parse", "HEAD")
+                self.ask_ci(pr)   # right before push: avoids spurious labeled run on old tip or leak on rebase conflict
                 self.push_lease(branch, remote, head)
             except PushUncertain:
                 print("check: the lease push timed out and origin could not be read; keeping the rebase", flush=True)
@@ -1381,6 +1427,7 @@ class CI:
             commands = self.refresh_inputs()
             head = self.local_head = self.git("rev-parse", "HEAD")
             self.rehead()
+            self.ask_ci(pr)   # right before push: avoids spurious labeled run on old tip or leak on merge conflict
             self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)
             self.mark_entered(head)
         return self.waited(pr, head, names, commands)   # a second DIRTY read: retaken, said, the fallback
@@ -1434,11 +1481,17 @@ class CI:
         commands = self.refresh_inputs()
         self.local_head = self.git("rev-parse", "HEAD")
         pr = self.find_pr(branch)
+        has_asked = bool(pr and any(isinstance(l, dict) and l.get("name") == CI_ASKED
+                                    for l in pr.get("labels") or []))
         if self.green(pr, names):
+            if not self.reuse_only and has_asked:
+                self.asked_ci = True
             return self.complete(pr["number"], pr["headRefOid"], names, commands, reused=True)
         if self.reuse_only:
             raise Unavailable("no matching CI green")
         if self.existing_red:
+            if has_asked:
+                self.asked_ci = True
             return self.waited(pr, pr["headRefOid"], names, commands)
         if not pr and self.patient(self.data, "pr", "list", "--head", branch, "--state", "merged", "--base", "main",
                                    "--json", "number"):
@@ -1469,6 +1522,11 @@ class CI:
             # off, so holding it again turns automerge off for good. Its own head is only waited on;
             # a newer local tip is held first by `pr hold` (/finish 11.2), or checked here.
             if pr.get("headRefOid") == self.local_head:
+                # A lander road's `lander-hold` (no `hold`, so launched() still reads it so) makes check-linux skip a
+                # push nobody asked for: ask on this head, or the wait is for a status that never comes (ci-solid
+                # S13's build review). The label event runs the trigger on the current tip; unask_ci clears it.
+                if any(isinstance(l, dict) and l.get("name") == "lander-hold" for l in pr.get("labels") or []):
+                    self.ask_ci(pr)
                 return self.waited(pr, pr["headRefOid"], names, commands)
             raise Unavailable("PR launched by /finish is unheld; `pr hold` first")
         # Ensure the label exists; an already-existing label returns nonzero. hold()/create
@@ -1484,6 +1542,8 @@ class CI:
         head = self.local_head = self.git("rev-parse", "HEAD")
         if needs_merge:
             self.rehead()
+        if pr:
+            self.ask_ci(pr)  # right before push: held PR's synchronize (or no-op push's labeled) needs ci-asked on
         self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)   # the head judged, never a later commit
         if pr:
             return self.published(pr, head, names, commands, common)
@@ -1492,8 +1552,10 @@ class CI:
             body_file.write_text("Build check through PR CI. `/finish` still curates and lands this branch.\n\n"
                                  + MARK + "\n\n" + common.CI_HOLD_NOTE + "\n")
             # gh labels in a second call; a failed label call must leave a draft, never arm automerge.
-            self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label", "hold",
+            self.ensure_ask_label()
+            self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label", "hold," + CI_ASKED,
                     "--title", wip_title(branch), "--body-file", str(body_file))
+            self.asked_ci = True
             pr = self.find_pr(branch)
         if not pr:
             raise Unavailable("no open PR")

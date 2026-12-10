@@ -2101,6 +2101,47 @@ class LandingReadyTests(unittest.TestCase):
             answer[0] = (200, [{"draft": False, "labels": [{"name": "hold"}]}], "HTTP 200")
             br.preparation_hold(self.wt, self.branch)
 
+    def test_preparation_ask_labels_open_non_draft_pr_right_before_push(self):
+        from types import SimpleNamespace
+        pr_stub = self.t / "pr-stub"
+        pr_stub.write_text("#!/bin/sh\necho \"$*\" >> \"%s\"\n" % (self.t / "pr.calls"))
+        pr_stub.chmod(0o755)
+        common = SimpleNamespace(repo_slug=lambda remote: "o/r", token=lambda: "x",
+                                 tool=lambda name: pr_stub if name == "pr" else None,
+                                 api=lambda *a, **k: (200, [{"draft": True, "labels": []}]))
+        with patch.object(br, "core", return_value=common):
+            br.preparation_ask(self.wt, self.branch)
+            self.assertFalse((self.t / "pr.calls").exists(), "draft PR needs no pr ask-ci")
+            common.api = lambda *a, **k: (200, [{"draft": False, "labels": [{"name": "hold"}, {"name": "ci-asked"}]}])
+            br.preparation_ask(self.wt, self.branch)
+            self.assertFalse((self.t / "pr.calls").exists(), "already ci-asked PR needs no second call")
+            common.api = lambda *a, **k: (200, [{"draft": False, "labels": [{"name": "hold"}]}])
+            br.preparation_ask(self.wt, self.branch)
+        self.assertEqual((self.t / "pr.calls").read_text().strip(), "ask-ci")
+        # a tool that cannot run (or a timeout) is a note, never an exception that rolls preparation back
+        pr_stub.chmod(0o644)
+        with patch.object(br, "core", return_value=common):
+            br.preparation_ask(self.wt, self.branch)
+        pr_stub.chmod(0o755)
+        real_run = br.subprocess.run
+        def slow(cmd, *a, **k):   # only the pr tool times out; git reads still run
+            if cmd and cmd[0] == str(pr_stub):
+                raise br.subprocess.TimeoutExpired(cmd, 120)
+            return real_run(cmd, *a, **k)
+        with patch.object(br, "core", return_value=common), patch.object(br.subprocess, "run", side_effect=slow):
+            br.preparation_ask(self.wt, self.branch)
+        self.assertEqual((self.t / "pr.calls").read_text().strip(), "ask-ci", "neither failed call reached the tool")
+        # prepare() calls ask() after scan() and before git push
+        order = []
+        real_git = ready.git
+        def spy_git(wt, *args, **kw):
+            if args and args[0] == "push":
+                order.append("push")
+            return real_git(wt, *args, **kw)
+        with patch.object(ready, "git", side_effect=spy_git):
+            self.prepare(scan=lambda *a: order.append("scan"), ask=lambda *a: order.append("ask"))
+        self.assertEqual(order, ["scan", "ask", "push"])
+
     def github(self, *answers):
         """A stand-in for GitHub's API on a local port, answering each GET with the next of ANSWERS (status, body,
         headers, delay; the last repeats); returns (its base URL, the requests it took)."""

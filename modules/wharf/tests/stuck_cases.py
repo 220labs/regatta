@@ -499,6 +499,29 @@ class Checks(unittest.TestCase):
         self.assertEqual(pr.stuck_checks([pr.LINUX_CONTEXT], [queued], NOW), ([], [pr.LINUX_CONTEXT]))
         self.assertTrue(pr.stuck_checks(["absent"], [queued], NOW)[0])
 
+    def test_skipped_label_trigger_is_no_judgement(self):
+        # ci-solid S13's build review: a label event the trigger's `if` passed over is a newer skipped `trigger` run
+        ok = check("trigger", t=NOW - 601, completed_at=iso(NOW - 600), id=1)
+        skipped = check("trigger", result="skipped", t=NOW - 61, completed_at=iso(NOW - 60), id=2)
+        for rows in ([check(), ok, skipped], [skipped, ok, check()]):
+            self.assertEqual(pr.stuck_checks(["check", pr.LINUX_CONTEXT], rows, NOW), ([], [pr.LINUX_CONTEXT]))
+        self.assertTrue(pr.stuck_checks([pr.LINUX_CONTEXT], [skipped], NOW)[0], "only skipped: no trigger ran")
+
+    def test_skipped_label_trigger_keeps_real_verdict(self):
+        skipped = check("trigger", result="skipped", t=NOW - 61, id=3)
+        green = check("trigger", t=NOW - 1201, id=1)
+        for real, is_red in [
+                (check("trigger", result="failure", t=NOW - 601, id=2), True),
+                (check("trigger", t=NOW - pr.TRIGGER_WAIT_S - 2), True),
+                (check("trigger", status="queued", conclusion=None, started_at=None, id=2), False)]:
+            # A real failure supersedes an older green; an expired green stays red; a queued run stays pending.
+            history = [green, real] if real.get("conclusion") != "success" else [real]
+            for rows in (history + [skipped], [skipped] + list(reversed(history))):
+                with self.subTest(real=real, rows=rows):
+                    red, pending = pr.stuck_checks([pr.LINUX_CONTEXT], rows, NOW)
+                    self.assertEqual([r["context"] for r in red], [pr.LINUX_CONTEXT] if is_red else [])
+                    self.assertEqual(pending, [] if is_red else [pr.LINUX_CONTEXT])
+
     def test_red_sources(self):
         rows = [check(result="failure"), {"context": pr.LINUX_CONTEXT, "state": "error",
                                           "created_at": iso(NOW), "target_url": "https://circleci.com/gh/o/r/1"}]

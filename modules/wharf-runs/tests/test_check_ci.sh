@@ -125,18 +125,29 @@ elif a == ['pr', 'list', '--head', branch, '--state', 'merged', '--base', 'main'
     emit([dict(number=5)] if d.get('landed') else [])
 elif a == ['label', 'create', 'hold', '--color', 'B60205', '--description', 'automerge stays off while set']:
     sys.exit(1)  # an existing label, as the real gh returns
+elif a == ['label', 'create', 'ci-asked', '--color', '0E8A16', '--description', 'check asked for CI on a held PR']:
+    sys.exit(1)  # an existing label, as the real gh returns
 elif a[:5] == ['pr', 'edit', '17', '--add-label', 'hold']:
     if len(a) != 5:
         if len(a) != 7 or a[5] != '--body-file' or not Path(a[6]).is_file(): invalid()
         if d.get('body_refused'): sys.exit(1)
     if d.get('label_refused') or (d.get('hold_refused_after_push') and d.get('pushed')): sys.exit(1)
     if len(a) == 7: d['body'] = Path(a[6]).read_text().strip()
-    d.update(held=True, labels=[dict(name='hold')]); save()
+    labels = [l for l in d.get('labels', []) if l.get('name') != 'hold'] + [dict(name='hold')]
+    d.update(held=True, labels=labels); save()
+elif a == ['pr', 'edit', '17', '--add-label', 'ci-asked']:
+    if d.get('ask_refused'): sys.exit(1)
+    labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked'] + [dict(name='ci-asked')]
+    d.update(asked=True, labels=labels); save()
+elif a == ['pr', 'edit', '17', '--remove-label', 'ci-asked']:
+    if d.get('unask_refused'): sys.exit(1)
+    labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked']
+    d.update(asked=False, labels=labels); save()
 elif a == ['pr', 'ready', '17']:
     if not d.get('held') or '<!-- wharf-runs check --ci -->' not in d.get('body', ''): invalid()
     d['draft'] = False; save()
 elif a[:2] == ['pr', 'create']:
-    expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main', '--label', 'hold',
+    expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main', '--label', 'hold,ci-asked',
                 '--title', 'WIP: check ci', '--body-file']
     if a[:-1] != expected or not Path(a[-1]).is_file(): invalid()
     body = Path(a[-1]).read_text()
@@ -145,7 +156,7 @@ elif a[:2] == ['pr', 'create']:
     if not d.get('pushed'): invalid()
     if d.get('create_label_refused'):
         d.update(pr=True, draft=True, held=False, body=body, labels=[]); save(); sys.exit(1)
-    d.update(pr=True, draft=True, held=True, body=body, labels=[dict(name='hold')]); save()
+    d.update(pr=True, draft=True, held=True, asked=True, body=body, labels=[dict(name='hold'), dict(name='ci-asked')]); save()
 elif a == ['pr', 'view', '17', '--json', 'mergeStateStatus']:
     # a read of its own (dirty-pr-ci-wait): main's head read keeps its fields, and a refusal here is no DIRTY
     d['merge_views'] = d.get('merge_views', 0) + 1; save()
@@ -155,6 +166,7 @@ elif a == ['pr', 'view', '17', '--json', 'mergeStateStatus']:
         emit(dict(mergeStateStatus=d['merge_states'].pop(0))); save(); sys.exit(0)
     emit(dict(mergeStateStatus='DIRTY' if dirty() else 'CLEAN'))
 elif a == ['pr', 'view', '17', '--json', 'headRefOid,state']:
+    if d.get('head_view_refused'): sys.exit(1)
     d['views'] = d.get('views', 0) + 1
     if d.get('main_moves_to') and not d.get('main_moved'):
         subprocess.check_call([os.environ['CI_REAL_GIT'], 'update-ref', 'refs/remotes/origin/main', d['main_moves_to']])
@@ -207,6 +219,10 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
     if any(r['bucket'] == 'fail' for r in rows): sys.exit(1)
 elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] and (
         len(a) == 4 or (len(a) == 6 and a[4] == '--job' and a[5].isdigit())):
+    if d.get('head_after_log') == 'moved':
+        d['pr_head'] = 'other-head'; save()
+    elif d.get('head_after_log') == 'unreadable':
+        d['head_view_refused'] = True; save()
     print('job\tstep\tFAIL expected [yes] got [no] ' + os.environ.get('GH_TOKEN', ''))
 else: invalid()
 '''
@@ -542,11 +558,11 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                             for e in ev), ev)
         # held before it is readied, and nothing arms a merge: a build's CI run can never land the PR
         create = next(i for i, e in enumerate(ev) if e[:3] == ['gh', 'pr', 'create'])
-        self.assertIn('--draft', ev[create]); self.assertIn('hold', ev[create])
+        self.assertIn('--draft', ev[create]); self.assertIn('hold,ci-asked', ev[create])
         hold = max(i for i, e in enumerate(ev) if e[:5] == ['gh', 'pr', 'edit', '17', '--add-label'])
         ready = next(i for i, e in enumerate(ev) if e[:3] == ['gh', 'pr', 'ready'])
         self.assertLess(create, hold); self.assertLess(hold, ready)
-        self.assertFalse(any(e[0] == 'gh' and ('merge' in e or '--auto' in e or '--remove-label' in e) for e in ev), ev)
+        self.assertFalse(any(e[0] == 'gh' and ('merge' in e or '--auto' in e or ('--remove-label' in e and 'hold' in e)) for e in ev), ev)
         self.assertEqual(json.loads(self.state.read_text())['labels'], [{'name': 'hold'}])
 
     def test_builder_skips_private_word_scan(self):
@@ -1618,7 +1634,9 @@ First step description.
         self.assertFalse((self.root / 'local').exists())
         # a local input red with CI still pending: FAILED at the window, never PENDING
         self.publish_gate()
-        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='3')
+        # 10 s, not 3: every stub call before the push (the hold, the ci-asked ask, the push) is a process start the
+        # window must outlast on a loaded host before the local line begins (ci-solid S13: 3 s failed 1 in 3 on main)
+        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='10')
         self.pending_rows()
         p = self.run_check('--ci-pending', '30')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
@@ -1820,7 +1838,7 @@ First step description.
         # finish runs it by hand either way (R14)
         (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && bash gate.sh --ref HEAD`\n')
         self.g('add', '.'); self.g('commit', '-qm', 'gate')
-        self.env['CHECK_PENDING_SECONDS'] = '5'
+        self.env['CHECK_PENDING_SECONDS'] = '10'   # the stubs before the push must fit (the linger case above says why)
         self.pending_rows()
         p = self.run_check('--ci-pending', '30')
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
@@ -2934,7 +2952,7 @@ First step description.
 
             with patch.object(ci, 'git', side_effect=expire_after_conflict), \
                  patch.object(ci, '_core', return_value=None), patch.object(ci, 'owns', return_value=''), \
-                 patch.object(ci, 'hold'), patch.object(m.planmerge, 'settle', return_value=False):
+                 patch.object(ci, 'hold'), patch.object(ci, 'ask_ci'), patch.object(m.planmerge, 'settle', return_value=False):
                 if conflict:
                     rc = (ci.retake(dict(number=17, body=m.CURATED), before, [], 'DIRTY') if curated else
                           ci.merge_origin_main(None))
@@ -3359,6 +3377,198 @@ First step description.
         summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
         self.assertNotEqual(rc, 76, summary)
         self.assertNotIn('PENDING CI', summary)
+
+    def test_ci_asked_added_before_push_and_removed_after_green(self):
+        # ci-linux-scope S5 / ci-solid S13: ci-asked is added after hold and before git push, and removed after wait()
+        self.set_state(pr=True, labels=[dict(name='hold')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        hold_i = next(i for i, e in enumerate(ev) if e[:5] == ['gh', 'pr', 'edit', '17', '--add-label'] and e[5] == 'hold')
+        ask_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        unask_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'])
+        self.assertLess(hold_i, ask_i)
+        self.assertLess(ask_i, push_i)
+        self.assertLess(push_i, unask_i)
+        state = json.loads(self.state.read_text())
+        self.assertNotIn('ci-asked', [l['name'] for l in state.get('labels', [])])
+
+    def test_lander_hold_launched_head_is_asked(self):
+        # ci-solid S13's build review: a launched PR whose only hold is the lander's reads as launched, and its
+        # hook-pushed head was skipped by check-linux; the wait on that head asks, or no check-linux ever comes
+        self.set_state(pr=True, ready=True, pre_green=True, pending_once=True, labels=[dict(name='lander-hold')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev), ev)
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] or e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'hold']
+                             for e in ev), 'launched: never pushed or held here')
+        labels = [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])]
+        self.assertEqual(labels, ['lander-hold'])
+        # a launched PR with no hold at all: its pushes run as before, so nothing is asked
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, ready=True, pre_green=True, pending_once=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(any(e[:3] == ['gh', 'pr', 'edit'] for e in self.events()))
+
+    def test_ci_asked_removed_after_red_and_failed_cleanup_keeps_verdict(self):
+        self.set_state(pr=True, labels=[dict(name='hold')], red=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+        self.assertNotIn('ci-asked', [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])])
+        # a failed remove-label never turns a green verdict into a failure or fallback (stale label fails open)
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, labels=[dict(name='hold')], unask_refused=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('DONE 2/2', p.stdout)
+
+    def test_ci_asked_red_cleanup_rechecks_head_after_logs(self):
+        for i, after_log in enumerate(('same', 'moved', 'unreadable')):
+            if i:
+                self.tearDown(); self.doCleanups(); self.setUp()
+            with self.subTest(head_after_log=after_log):
+                self.set_state(pr=True, labels=[dict(name='hold')], red=True, head_after_log=after_log)
+                p = self.run_check()
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('FAIL expected [yes] got [no]', p.stdout)
+                self.assertIn('1/2 CI checks passed', p.stdout)
+                ev = self.events()
+                self.assertTrue(any(e[:4] == ['gh', 'run', 'view', '10'] for e in ev), ev)
+                removed = any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev)
+                self.assertEqual(removed, after_log == 'same', ev)
+                labels = [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])]
+                self.assertCountEqual(labels, ['hold'] if after_log == 'same' else ['hold', 'ci-asked'])
+
+    def test_ci_asked_on_created_draft_and_unattended_and_noop_push(self):
+        # created-draft road passes hold,ci-asked and removes ci-asked after green
+        self.set_state(pr=False)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:3] == ['gh', 'pr', 'create'] and 'hold,ci-asked' in e for e in ev))
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        # head already on origin (no-op push) + unattended: still adds ci-asked (wakes trigger via labeled) and waits
+        self.tearDown(); self.doCleanups(); self.setUp()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, labels=[dict(name='hold')], pr_head=head)
+        env = self.env
+        self.env = dict(env, CLAUDE_UNATTENDED='dispatch')
+        p = self.run_check()
+        self.env = env
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+
+    def test_ci_asked_stays_on_wait_timeout_and_retake_asks_before_lease_push(self):
+        # wait() raising on timeout leaves ci-asked on (pr ready cleans it later)
+        self.set_state(pr=True, labels=[dict(name='hold')], no_checks=True)
+        p = self.local('--ci-wait', '0')
+        self.assertIn('no CI verdict within --ci-wait', p.stdout)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        # DIRTY curated PR retake adds ci-asked before the lease push and removes it after green
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        ask_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        lease_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'] and any(a.startswith('--force-with-lease=') for a in e))
+        unask_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'])
+        self.assertLess(ask_i, lease_i)
+        self.assertLess(lease_i, unask_i)
+
+    def test_ci_asked_kept_when_head_moves_and_added_only_after_merge_or_rebase(self):
+        # head moved during wait(): never strip a newer push's ci-asked label
+        self.set_state(pr=True, labels=[dict(name='hold')], moved=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('CI head moved', p.stdout)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in ev))
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev))
+        # merge conflict in check(): ci-asked is never added before merge succeeds
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main(conflict=True)
+        self.set_state(pr=True, labels=[dict(name='hold')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('conflicted', p.stdout)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in self.events()))
+        # clean merge in check(): merge runs BEFORE ci-asked is added, which runs BEFORE git push
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main()
+        self.set_state(pr=True, labels=[dict(name='hold')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        merge_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'merge'])
+        ask_i = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'])
+        push_i = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertLess(merge_i, ask_i)
+        self.assertLess(ask_i, push_i)
+        # rebase conflict in retake(): ci-asked is never added before rebase succeeds
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.advance_main(conflict=True)
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('conflicted', p.stdout)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-asked'] for e in self.events()))
+
+    def test_ci_asked_removed_on_reuse_and_existing_red_but_kept_on_reuse_only(self):
+        # ci-solid S13's build review: pr ask-ci (preparation_ask, /finish 11.2) or a timed-out check may leave
+        # ci-asked on before a subsequent check hits green reuse or existing_red; clear it once the verdict stands
+        self.set_state(pr=True, pre_green=True, ready=True, labels=[dict(name='hold'), dict(name='ci-asked')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r'PASSED .* CI\n')
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] or '--add-label' in e for e in ev), ev)
+        self.assertEqual([l['name'] for l in json.loads(self.state.read_text()).get('labels', [])], ['hold'])
+        # green reuse when head moved before the final same_head check: never strip the newer head's ci-asked
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, pre_green=True, ready=True, moved_after=True,
+                       labels=[dict(name='hold'), dict(name='ci-asked')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('CI head moved', p.stdout)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
+        # --local (--reuse-only): stays read-only and never removes ci-asked
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, pre_green=True, ready=True, labels=[dict(name='hold'), dict(name='ci-asked')])
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, r'PASSED .* CI\n')
+        self.assertFalse(any(e[:3] == ['gh', 'pr', 'edit'] for e in self.events()))
+        self.assertIn('ci-asked', [l['name'] for l in json.loads(self.state.read_text()).get('labels', [])])
+        # existing_red with ci-asked already set: clears ci-asked after wait() returns the red
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, pre_green=True, red=True, push_refused=True,
+                       labels=[dict(name='hold'), dict(name='ci-asked')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        ev = self.events()
+        self.assertTrue(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in ev), ev)
+        self.assertFalse(any(e[:2] == ['git', 'push'] or '--add-label' in e for e in ev), ev)
+        self.assertEqual([l['name'] for l in json.loads(self.state.read_text()).get('labels', [])], ['hold'])
+        # existing_red when head moved before wait() reads it: head_moved keeps ci-asked intact
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, pre_green=True, red=True, moved_after=True, push_refused=True,
+                       labels=[dict(name='hold'), dict(name='ci-asked')])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('CI head moved', p.stdout)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-asked'] for e in self.events()))
 
 suite = (unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:], module=sys.modules[__name__])
          if len(sys.argv) > 1 else unittest.defaultTestLoader.loadTestsFromTestCase(CheckCI))

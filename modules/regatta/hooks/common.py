@@ -4296,6 +4296,7 @@ CIRCLECI_PREFIX = "ci/circleci: "
 REPO_SETTINGS = ".github/repo-settings.json"
 MAIN_PROTECTION = ".github/main-protection.json"
 HOLD = {"name": "hold", "color": "B60205", "description": "automerge stays off while set"}
+CI_ASKED = {"name": "ci-asked", "color": "0E8A16", "description": "check asked for CI on a held PR"}
 
 
 def contents_reader(slug, ref, tok=None):

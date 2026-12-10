@@ -28,7 +28,8 @@ permissions:
   actions: read
 concurrency:
   # Keyed on draft as check.yml's is: a skipped draft run must not cancel the ready_for_review run (2026-10-25).
-  group: automerge-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}
+  # `ci-asked` label events get their own group (ci-linux-scope S5 / ci-solid S13) so a skipped run never cancels an arming run.
+  group: automerge-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name == 'ci-asked' && '-asked' || '' }}
   cancel-in-progress: true
 jobs:
   automerge:
@@ -36,7 +37,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'claude/') &&
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
-      !github.event.pull_request.draft
+      !github.event.pull_request.draft &&
+      ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name != 'ci-asked')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

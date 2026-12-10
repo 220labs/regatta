@@ -490,6 +490,9 @@ session's work sharing the branch — note them; they're reported separately.
        Keep the PR held throughout this push and wait. A draft stays a draft until `check --ci` has labelled it.
        A PR ready before this push (a re-landing), or one carrying a `hold` or `lander-hold` label:
        read `<this skill's base directory>/holds.md` now, in full, and follow it before pushing.
+       Before pushing, on every landing (not only a re-landing), run `pr ask-ci` (through the token):
+       it adds `ci-asked` without touching `hold` or the body so the held PR's push runs `check-linux`
+       (a quiet no-op when no open PR exists yet; `check --ci` and `pr ready` remove `ci-asked` afterward).
 
        After the push, `check <this worktree> --ci --ci-no-merge --out <dir>` on this curated,
        rebased tip, using step 1's background/polling instructions. Then apply step 1's review

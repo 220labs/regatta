@@ -3579,6 +3579,41 @@ def preparation_hold(wt, branch):
         raise landingready.Refused("the ready PR could not be held: " + (r.stdout + r.stderr)[-1000:])
 
 
+def preparation_ask(wt, branch):
+    """Label an open non-draft PR `ci-asked` right before preparation force-pushes, so synchronize carries/runs CI."""
+    from urllib.parse import quote
+    common = core()
+    slug = common.repo_slug(git(wt, "remote", "get-url", "origin") or "")
+    if not slug:   # a local origin, including the offline suites
+        return
+    tok = common.token()
+    if not tok:
+        return
+    st, prs = common.api("GET", "/repos/%s/pulls?state=open&head=%s:%s" % (
+        slug, slug.split("/")[0], quote(branch, safe="")), tok=tok)
+    if st != 200 or not isinstance(prs, list) or not prs:
+        return
+    pr = prs[0]
+    if not isinstance(pr, dict) or pr.get("draft"):
+        return
+    if any(isinstance(l, dict) and l.get("name") == "ci-asked" for l in pr.get("labels") or []):
+        return
+    tool = common.tool("pr")
+    if not tool:
+        return
+    try:
+        r = subprocess.run([str(tool), "ask-ci"], cwd=str(wt), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as err:
+        # prepare() rolls the branch back on any exception: a label is never worth a preparation
+        print("build-review: pr ask-ci before preparation push did not run (%s)" % type(err).__name__, file=sys.stderr)
+        return
+    if r.returncode:
+        # best effort: check --ci right after still asks via labeled; never block preparation on a transient label error
+        print("build-review: pr ask-ci before preparation push failed (exit %d): %s" % (
+            r.returncode, (r.stdout + r.stderr).strip()[-300:]), file=sys.stderr)
+
+
 def last_ended(wt):
     """The durable log's newest ended build-loop line for the worktree's project and branch, or None (the header's
     `ended`). The newest by `ended`, the log's order breaking a tie: a held loop's second end is a second line."""
@@ -7464,8 +7499,8 @@ def main(argv):
                 old = None
             try:
                 result = landingready.prepare(a.worktree, a.base, Path(a.message_file).read_text(), a.brief,
-                                              scan=scan, hold=preparation_hold, keep_brief=a.keep_brief,
-                                              vault=vault_judge)
+                                              scan=scan, hold=preparation_hold, ask=preparation_ask,
+                                              keep_brief=a.keep_brief, vault=vault_judge)
             finally:
                 if old is not None:
                     signal.signal(signal.SIGTERM, old)

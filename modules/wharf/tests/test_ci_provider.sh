@@ -2,6 +2,7 @@
 # Tests for wharf's bin/ci-provider — scratch git repos and a fake `gh` on PATH; no network, no GitHub.
 #   bash modules/wharf/tests/test_ci_provider.sh
 #   bash modules/wharf/tests/test_ci_provider.sh --limits   numeric repository limits alone
+#   bash modules/wharf/tests/test_ci_provider.sh --check-linux   trigger, gather and supersede fixtures alone
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
@@ -1062,6 +1063,7 @@ check "$(test -d "$REGATTA_CONFIG/live" && echo layer || echo none)" none "repos
 
 if [ "${1:-}" = --limits ]; then numeric_limit_cases; exit $?; fi
 
+if [ "${1:-}" != --check-linux ]; then
 echo "switching"
 R="$T/a"; newrepo "$R"
 git -C "$R" checkout -q main
@@ -3015,6 +3017,8 @@ else
   echo "  skip no .github/ci/share.sh in this copy"
 fi
 
+fi
+
 echo "check-linux.yml's trigger: the project variable, else the file, each org's road (ci-two-orgs)"
 # The workflow's own step run under a stand-in curl, against a scratch checkout. .github/workflows/check-linux.yml
 # is private (off the allowlist): the twin has none, and says skip.
@@ -3202,21 +3206,22 @@ PY
   WCL=check-linux.yml
   ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending
   check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the wait: the previous head pending on a run still going, the patch carried"
-  check "$(states)" "pending:waitsonrun41(:41 " "…posts pending on the head, the run waited on its target, and nothing else"
+  check "$(states)" "pending:run1waitsonru:41 " "…posts pending on the head, the run waited on its target, and nothing else"
+  grep -q '"description":"run1waitsonrun41(aaaaaaaa):' "$W/calls"; check "$?" "0" "…records this exact waiting trigger before the carry text (S13)"
   check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…its output says it waits: no road, no suites, supersede leaves that run going"
   grep -q 'waits on run 41 on aaaaaaaa, still going' "$W/out"; check "$?" "0" "…saying the run's gather forwards the verdict"
   ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending,success
   check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the run ended as the head began to wait (its gather saw no waiter)"
-  check "$(states)" "pending:waitsonrun41(:41 success:carriedfromaa:41 " "…its verdict is read from its own head and posted here"
+  check "$(states)" "pending:run1waitsonru:41 success:carriedfromaa:41 " "…its verdict is read from its own head and posted here"
   check "$(step2 BEFORE="$BEFORE_SHA" POST_CODES=201,500,201)" "1" "…and when that green is refused"
-  check "$(states)" "pending:waitsonrun41(:41 success:carriedfromaa:41 error:thetriggersto:1 " \
+  check "$(states)" "pending:run1waitsonru:41 success:carriedfromaa:41 error:thetriggersto:1 " \
     "…an error naming this run replaces the wait, never a pending for an ended run (round 3 of the build review)"
   ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending,failure
   step2 BEFORE="$BEFORE_SHA" > /dev/null
-  check "$(states)" "pending:waitsonrun41(:41 pending:theLinuxsuite:1 " "…a red is no verdict here (that run saw an older main): this head runs its own share"
+  check "$(states)" "pending:run1waitsonru:41 pending:theLinuxsuite:1 " "…a red is no verdict here (that run saw an older main): this head runs its own share"
   check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…its outputs say so, no waits"
   check "$(step2 BEFORE="$BEFORE_SHA" POST_CODES=201,500,201)" "1" "…and when the share's pending is then refused"
-  check "$(states)" "pending:waitsonrun41(:41 pending:theLinuxsuite:1 error:therunitwaite:1 " \
+  check "$(states)" "pending:run1waitsonru:41 pending:theLinuxsuite:1 error:therunitwaite:1 " \
     "…the wait's pending is replaced by an error naming this run, never a pending for an ended run (round 2 of the build review)"
   ghmap pending "$R41" in_progress ".github/workflows/$WCL" success
   check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the run's gather posted green on its own head while GitHub still reads it going"
@@ -3265,6 +3270,121 @@ PY
   ghmap "" "" in_progress ".github/workflows/$WCL" failure pending https://github.com/acme/demo/actions/runs/1
   check "$(step2 POST_CODES=500,201)" "1" "a head's own pending refused where it held no wait"
   check "$(states)" "pending:theLinuxsuite:1 " "…no error posted: nothing stale to replace"
+  # ci-linux-scope S5 / ci-solid S13: held PR's push skips unless ci-asked is on; labeled/unlabeled roads; automerge skips ci-asked
+  cat > "$W/s5_shape.py" <<'PY'
+import sys, yaml
+cl = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+am = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
+am_tpl = yaml.safe_load(open(sys.argv[3], encoding="utf-8"))
+types = cl[True]["pull_request"]["types"] if True in cl else cl["on"]["pull_request"]["types"]
+print("types", "labeled" in types, "unlabeled" in types)
+clg = cl["concurrency"]["group"]
+print("cl-group", "-label" in clg, "label.name != 'ci-asked'" in clg, "label.name != 'hold'" in clg and "label.name != 'lander-hold'" in clg)
+tif = " ".join(cl["jobs"]["trigger"]["if"].split())
+print("cl-if", "ci-asked" in tif, "hold" in tif, "lander-hold" in tif)
+for name, doc in (("am", am), ("am-tpl", am_tpl)):
+    g = doc["concurrency"]["group"]
+    aif = " ".join(doc["jobs"]["automerge"]["if"].split())
+    print(name, "-asked" in g and "ci-asked" in g, "label.name != 'ci-asked'" in aif)
+PY
+  python3 "$W/s5_shape.py" "$WF" "$M/../../.github/workflows/automerge.yml" "$M/templates/code/.github/workflows/automerge.yml" > "$W/s5.shape" 2>&1
+  check "$(sed -n 1p "$W/s5.shape")" "types True True" "check-linux.yml triggers on labeled and unlabeled (ci-linux-scope S5)"
+  check "$(sed -n 2p "$W/s5.shape")" "cl-group True True True" "…only skipped label events get -label (active ci-asked and hold/lander-hold lifts serialize on the head's group)"
+  check "$(sed -n 3p "$W/s5.shape")" "cl-if True True True" "…trigger if admits only ci-asked on labeled and hold/lander-hold on unlabeled"
+  check "$(sed -n 4p "$W/s5.shape")" "am True True" "automerge.yml skips ci-asked events in its if and isolates them in -asked group"
+  check "$(sed -n 5p "$W/s5.shape")" "am-tpl True True" "…and the automerge.yml template carries the same skip and group"
+  mkdir -p "$W/bin3"
+  cat > "$W/bin3/curl" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+url = next(x for x in a if x.startswith("https://"))
+post = "-X" in a and a[a.index("-X") + 1] == "POST"
+if post:
+    body = "".join(sys.stdin.read().split())
+    open(os.environ["CURL_LOG"], "a").write("%s %s\n" % (url, body))
+    ans, code = "{}", "201"
+elif "/labels" in url:
+    ans, code = os.environ.get("LABELS_JSON", "[]"), os.environ.get("LABELS_CODE", "200")
+elif "/actions/runs/" in url:
+    ans, code = os.environ.get("RUN_JSON", '{"status":"completed","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}'), "200"
+else:
+    ans, code = os.environ.get("STATUS_JSON", '{"statuses":[]}'), "200"
+if "-o" in a:
+    open(a[a.index("-o") + 1], "w").write(ans)
+else:
+    sys.stdout.write(ans)
+if "-w" in a:
+    sys.stdout.write(code)
+PY
+  chmod +x "$W/bin3/curl"
+  # the skip waits for the askers on the base (ci-solid S13's build review): the cases' origin/main carries check_ci.py's
+  # marker, made by plumbing so branch b and the remote stay as they are
+  NOASK_MAIN="$(git -C "$W/co" rev-parse refs/remotes/origin/main)"
+  GIT_INDEX_FILE="$W/askidx" git -C "$W/co" read-tree "$NOASK_MAIN"
+  askblob="$(printf 'CI_ASKED = "ci-asked"\n' | git -C "$W/co" hash-object -w --stdin)"
+  GIT_INDEX_FILE="$W/askidx" git -C "$W/co" update-index --add --cacheinfo "100644,$askblob,modules/wharf-runs/bin/check_ci.py"
+  ASK_MAIN="$(GIT_COMMITTER_DATE="@$(( $(date +%s) - 20000 )) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$W/askidx" git -C "$W/co" write-tree)" \
+    -p "$NOASK_MAIN" -m asker)"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$ASK_MAIN"
+  step3() { # step3 <ACTION> [env…]: S5 trigger cases on HEAD_SHA; prints exit code
+    local act="$1"; shift
+    : > "$W/calls"; : > "$W/ghout"
+    (cd "$W/co" && env PATH="$W/bin3:$PATH" CURL_LOG="$W/calls" RUNNER_TEMP="$W/tmp" GH_TOKEN=x CIRCLECI_TOKEN=tok \
+      ELSEWHERE=true PROJECT=actions REPO=acme/demo SHA="$HEAD_SHA" BRANCH=b BASE=main PR=7 ACTION="$act" \
+      GITHUB_OUTPUT="$W/ghout" RUN_URL=https://github.com/acme/demo/actions/runs/1 \
+      ACTIONS_RUNS=https://github.com/acme/demo/actions/runs/ "$@" bash -e "$W/step.sh" > "$W/out" 2>&1); echo "$?"; }
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"}]')" "0" "S5 synchronize: held without ci-asked exits 0"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true (no suites, no supersede)"
+  grep -q 'check-linux: skipped — held, no check asked' "$W/out"; check "$?" "0" "…logs skipped — held, no check asked"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$NOASK_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"}]')" "0" "S5 synchronize: held and unasked, but the base has no asker yet"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before (a host's askers come from its main checkout)"
+  grep -q 'has not carried an asker for 3 h yet: runs as before' "$W/out"; check "$?" "0" "…saying why"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$ASK_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"}]' ASKER_GRACE_S=99999999)" "0" "S5 synchronize: an asker newer than the grace on the base"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before (a check started before the landing never asks)"
+  # revert + recent re-land: git log -1 reads the re-landing commit's timestamp, never the pre-revert one
+  REVERT_MAIN="$(GIT_COMMITTER_DATE="@$(( $(date +%s) - 10000 )) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(git -C "$W/co" rev-parse "$NOASK_MAIN^{tree}")" -p "$ASK_MAIN" -m revert-asker)"
+  RELAND_MAIN="$(GIT_COMMITTER_DATE="@$(date +%s) +0000" git -C "$W/co" -c user.name=t -c user.email=t@t commit-tree "$(git -C "$W/co" rev-parse "$ASK_MAIN^{tree}")" -p "$REVERT_MAIN" -m reland-asker)"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$RELAND_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"}]')" "0" "S5 synchronize: reverted and recently re-landed asker restarts the 3 h grace"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…runs as before instead of taking the pre-revert timestamp"
+  git -C "$W/co" update-ref refs/remotes/origin/main "$ASK_MAIN"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"lander-hold"}]')" "0" "S5 synchronize: lander-hold without ci-asked skips too"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]')" "0" "S5 synchronize: held with ci-asked runs"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts the Actions matrix"
+  check "$(step3 synchronize LABELS_JSON='[]')" "0" "S5 synchronize: unheld PR runs"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts the Actions matrix"
+  check "$(step3 synchronize LABELS_JSON='<html>502</html>' LABELS_CODE=502)" "0" "S5 synchronize: failed label read fails open"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…and runs the head"
+  check "$(step3 labeled SHA="$BEFORE_SHA")" "0" "S5 labeled: moved tip steps aside"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true"
+  grep -q 'its own run judges it' "$W/out"; check "$?" "0" "…saying its own run judges it"
+  check "$(step3 labeled)" "0" "S5 labeled: current tip runs"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts the Actions matrix"
+  check "$(step3 labeled LABELS_JSON='[{"name":"hold"}]')" "0" "S5 labeled: queued run after ci-asked was already removed skips"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…outputs waits=true"
+  check "$(step3 labeled LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' STATUS_JSON='{"statuses":[{"context":"ci/circleci: check-linux","state":"failure","target_url":"https://github.com/acme/demo/actions/runs/10"}]}')" \
+    "0" "S5 labeled: head already judged failure spends nothing (never overwrites failure with pending)"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…and starts no suites"
+  check "$(step3 unlabeled LABELS_JSON='[]')" "0" "S5 unlabeled (hold lifted): unposted head runs"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…starts the Actions matrix"
+  check "$(step3 unlabeled LABELS_JSON='[]' STATUS_JSON='{"statuses":[{"context":"ci/circleci: check-linux","state":"success","target_url":"https://github.com/acme/demo/actions/runs/9"}]}')" \
+    "0" "S5 unlabeled: head already judged green spends nothing"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…and starts no suites"
+  check "$(step3 unlabeled LABELS_JSON='[{"name":"hold"}]')" "0" "S5 unlabeled (lander-hold lifted while owner hold stays): still held, skips"
+  check "$(cat "$W/calls")" "" "…posts no status"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"}]' STATUS_JSON='{"statuses":[{"context":"ci/circleci: check-linux","state":"pending","description":"waits on run 41 (aaaaaaaa): same patch","target_url":"https://github.com/acme/demo/actions/runs/41"}]}')" \
+    "0" "S5 synchronize: gather rerun of a waiting head on a held PR after ci-asked left bypasses skip"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…and runs its own share rather than leaving waits-on-run pending forever"
+  grep -q '"state":"pending"' "$W/calls"; check "$?" "0" "…replacing the orphaned wait with its own pending"
 else
   echo "  skip the twin has no check-linux.yml"
 fi
@@ -3295,7 +3415,7 @@ PY
   bash -n "$G/step.sh"; check "$?" "0" "gather's step parses as bash"
   cat > "$G/bin/curl" <<'PY'
 #!/usr/bin/env python3
-import os, sys
+import json, os, sys
 a = sys.argv[1:]
 url = next(x for x in a if x.startswith("https://"))
 post = "-X" in a and a[a.index("-X") + 1] == "POST"
@@ -3306,13 +3426,27 @@ elif post:
     body = "".join(sys.stdin.read().split())
     open(os.environ["CURL_LOG"], "a").write("%s %s\n" % (url, body))
     ans, code = "{}", os.environ.get("POST_CODE", "201")
-elif "/actions/workflows/" in url:
-    open(os.environ["CURL_LOG"], "a").write("RUNS %s\n" % " ".join(x for x in a if x.startswith("head_sha=")))
+elif "/actions/workflows/" in url or "/actions/runs/" in url:
+    listing = "/actions/workflows/" in url
+    run_id = url.rsplit("/", 1)[-1]
+    open(os.environ["CURL_LOG"], "a").write(("RUNS %s\n" % " ".join(x for x in a if x.startswith("head_sha=")))
+                                         if listing else "RUN %s\n" % run_id)
     seq = (os.environ.get("HEAD_RUNS") or '{"workflow_runs":[{"id":76,"run_number":3,"status":"completed"},{"id":77,"run_number":4,"status":"completed"}]}').split("|")
     k = os.environ["CURL_LOG"] + ".runs"
     n = int(open(k).read()) if os.path.exists(k) else 0
     open(k, "w").write(str(n + 1))
     ans, code = seq[min(n, len(seq) - 1)], "200"
+    if not listing:
+        try:
+            runs = json.loads(ans)["workflow_runs"]
+        except (ValueError, KeyError):
+            pass   # return the refused or non-JSON response to the workflow unchanged
+        else:
+            row = next((r for r in runs if str(r["id"]) == run_id), None)
+            detail = dict(head_sha="bbb2", event="pull_request", path=".github/workflows/check-linux.yml",
+                          pull_requests=[dict(number=7)])
+            detail.update(row or {})
+            ans = json.dumps(detail) if row else '{}'
 elif "/pulls/" in url:
     open(os.environ["CURL_LOG"], "a").write("GET %s\n" % url)
     pull = os.environ.get("PULL", "")
@@ -3336,7 +3470,9 @@ elif "/status" in url:
     if n < int(os.environ.get("STATUS_BAD") or 0):   # the first reads answer a 502 page
         ans, code = "<html>502 Bad Gateway</html>", "502"
     elif target:
-        ans, code = '{"statuses":[{"context":"ci/circleci: check-linux","state":"%s","target_url":"%s"}]}' % (os.environ.get("HEAD_STATE", "pending"), target), "200"
+        description = os.environ.get("HEAD_DESCRIPTION", "run %s waits on run 9 (aaa1): same patch" % os.environ.get("HEAD_RUN_ID", "77"))
+        ans, code = json.dumps(dict(statuses=[dict(context="ci/circleci: check-linux",
+            state=os.environ.get("HEAD_STATE", "pending"), target_url=target, description=description)])), "200"
     else:
         ans, code = '{"statuses":[]}', "200"
 else:
@@ -3383,8 +3519,8 @@ PY
   check "$?" "0" "…saying carried, this run its target (a later push carries from it, a rerun forwards again)"
   check "$(gather failure bbb2)" "0" "a suite failed, the head waits on this run"
   check "$(on)" "aaa1:failure " "…the red on this run's head only: it tested an older main, no verdict on the head that waits"
-  check "$(grep '^RUNS\|^RERUN' "$G/calls" | tr '\n' ' ')" "RUNS head_sha=bbb2 RERUN https://api.github.com/repos/acme/demo/actions/runs/77/rerun " \
-    "…that head's own newest ended run is rerun, so its trigger runs its own share"
+  check "$(grep '^RUN\|^RERUN' "$G/calls" | tr '\n' ' ')" "RUN 77 RERUN https://api.github.com/repos/acme/demo/actions/runs/77/rerun " \
+    "…the exact trigger recorded in that head's pending status reruns its own share"
   check "$(gather cancelled bbb2)" "0" "cancelled (by hand, a timeout) while the head waits on this run"
   check "$(on)" "aaa1:failure " "…failure on this run's head, where a head that begins to wait reads it"
   grep -q 'RERUN .*runs/77/rerun' "$G/calls"; check "$?" "0" "…and the waiting head's own run reruns, never a pending left for good"
@@ -3394,13 +3530,35 @@ PY
   check "$(on)" "aaa1:failure bbb2:failure " "…the failure goes there too"
   check "$(POST_CODE=500 gather success bbb2)" "1" "a status GitHub refuses: the job fails"
   grep -q 'statuses/bbb2 ' "$G/calls"; check "$?" "0" "…after trying the forward all the same (the waiting head is the live one)"
-  ending='{"workflow_runs":[{"id":77,"run_number":4,"status":"completed"},{"id":78,"run_number":5,"status":"in_progress"}]}'
+  ending='{"workflow_runs":[{"id":77,"run_number":4,"status":"in_progress"},{"id":78,"run_number":5,"status":"completed"}]}'
   ended='{"workflow_runs":[{"id":77,"run_number":4,"status":"completed"},{"id":78,"run_number":5,"status":"completed"}]}'
   check "$(HEAD_RUNS="$ending|$ended" gather failure bbb2)" "0" "a red, the waiting head's own run still ending (its trigger posted the wait seconds ago)"
-  check "$(grep '^RERUN' "$G/calls")" "RERUN https://api.github.com/repos/acme/demo/actions/runs/78/rerun" "…waited for, then that newest run reruns (round 2 of the build review)"
+  check "$(grep '^RERUN' "$G/calls")" "RERUN https://api.github.com/repos/acme/demo/actions/runs/77/rerun" "…waited for, then the recorded run reruns, ignoring newer completed run 78"
   check "$(on)" "aaa1:failure " "…and no red goes to the waiting head"
   check "$(HEAD_RUNS="$ending" gather failure bbb2)" "0" "a red, the waiting head's own run never ends within the tries"
-  check "$(grep -c '^RUNS' "$G/calls") $(on)" "6 aaa1:failure bbb2:failure " "…six listings, then the failure goes there"
+  check "$(grep -c '^RUN ' "$G/calls") $(on)" "6 aaa1:failure bbb2:failure " "…six reads of the recorded run, then the failure goes there"
+  with_skip='{"workflow_runs":[{"id":50,"run_number":4,"status":"completed","conclusion":"success"},{"id":51,"run_number":5,"status":"completed","conclusion":"skipped"}]}'
+  check "$(HEAD_RUN_ID=50 HEAD_RUNS="$with_skip" gather failure bbb2)" "0" "a red, a skipped label-event run newer than the waiting head's own run (S13)"
+  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/50/rerun aaa1:failure " \
+    "…the recorded run 50 reruns instead of skipped run 51"
+  with_cancel='{"workflow_runs":[{"id":50,"run_number":4,"status":"completed","conclusion":"success"},{"id":51,"run_number":5,"status":"completed","conclusion":"cancelled"}]}'
+  check "$(HEAD_RUN_ID=50 HEAD_RUNS="$with_cancel" gather failure bbb2)" "0" "a red, a cancelled label-only run newer than the waiting trigger (S13 review)"
+  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/50/rerun aaa1:failure " \
+    "…recovers exact run 50, never cancelled label-only run 51, without posting an unearned red"
+  check "$(grep -c '^RUNS' "$G/calls")" "0" "…no listing from which a newer event could be selected"
+  cancelled_own='{"workflow_runs":[{"id":50,"run_number":4,"status":"completed","conclusion":"cancelled"},{"id":51,"run_number":5,"status":"completed","conclusion":"cancelled"}]}'
+  check "$(HEAD_RUN_ID=50 HEAD_RUNS="$cancelled_own" gather cancelled bbb2)" "0" "a genuinely cancelled waiting trigger remains recoverable"
+  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/50/rerun aaa1:failure " \
+    "…cancelled is accepted for recorded run 50, while unrelated cancelled run 51 stays untouched"
+  check "$(HEAD_DESCRIPTION='waits on run 9 (aaa1): same patch' gather failure bbb2)" "0" "a legacy wait without its own trigger id takes the failure fallback"
+  check "$(grep -c '^RUN\|^RERUN' "$G/calls") $(on)" "0 aaa1:failure bbb2:failure " "…no guessed run, and the waiting head is never left pending indefinitely"
+  for bad_run in \
+    '{"workflow_runs":[{"id":77,"status":"completed","head_sha":"ccc3"}]}' \
+    '{"workflow_runs":[{"id":77,"status":"completed","path":".github/workflows/other.yml"}]}' \
+    '{"workflow_runs":[{"id":77,"status":"completed","pull_requests":[{"number":99}]}]}'; do
+    check "$(HEAD_RUNS="$bad_run" gather failure bbb2)" "0" "a recorded id whose head, workflow or PR does not match takes the failure fallback"
+    check "$(grep -c '^RERUN' "$G/calls") $(on)" "0 aaa1:failure bbb2:failure " "…no unrelated run is rerun, and no pending is left behind"
+  done
   check "$(STATUS_BAD=1 gather success bbb2)" "0" "a green, the waiting head's status read failing once (round 3 of the build review)"
   check "$(on)" "aaa1:success bbb2:success " "…read again, and the green forwarded"
   check "$(STATUS_BAD=9 gather success bbb2)" "1" "a green, the waiting head's status never reading"
@@ -3410,9 +3568,9 @@ PY
   check "$(STATUS_BAD=9 gather cancelled bbb2)" "1" "cancelled, the PR's head status never reading"
   check "$(on)" "aaa1:failure " "…judged as a head that may wait: the failure on this run's head, never the moved-on exit"
   grep -q 'its own run judges it' "$G/out"; check "$?" "1" "…which would have posted nothing"
-  check "$(HEAD_RUNS="<html>502</html>|$ended" gather failure bbb2)" "0" "a red, the waiting head's runs listing failing once"
-  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/78/rerun aaa1:failure " \
-    "…listed again and rerun, never an unearned red (round 3 of the build review)"
+  check "$(HEAD_RUNS="<html>502</html>|$ended" gather failure bbb2)" "0" "a red, the recorded waiting run's read failing once"
+  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/77/rerun aaa1:failure " \
+    "…read again and rerun, never an unearned red (round 3 of the build review)"
   check "$(HEAD_TARGETS="https://github.com/acme/demo/actions/runs/9|https://github.com/acme/demo/actions/runs/12" HEAD_RUNS="$ending" gather failure bbb2)" "0" \
     "a red, the waiting head's own share started meanwhile (its run still going)"
   check "$(on)" "aaa1:failure " "…no red over that share's pending (round 3 of the build review)"
@@ -3420,11 +3578,11 @@ PY
   check "$(gather failure bbb2,ccc3)" "0" "a red, the PR moving on while the waiting head's run is listed"
   check "$(grep -c '^RERUN' "$G/calls") $(on)" "0 aaa1:failure " "…nothing rerun on the head pushed over, nothing posted there (round 3 of the build review)"
   check "$(PR_STATE=closed gather failure bbb2)" "0" "a red, the PR closed while its head waited"
-  check "$(on)$(grep -c '^RUNS\|^RERUN' "$G/calls")" "aaa1:failure 0" "…nothing rerun on a closed PR, nothing posted there (round 2 of the build review)"
+  check "$(on)$(grep -c '^RUN\|^RERUN' "$G/calls")" "aaa1:failure 0" "…nothing rerun on a closed PR, nothing posted there (round 2 of the build review)"
   check "$(PR_STATE=closed gather success bbb2)" "0" "a green, the PR closed"
   check "$(on)" "aaa1:success " "…posted on this run's head alone"
   check "$(HEAD_STATE=success gather failure bbb2)" "0" "a red on a rerun of a run whose green the head already took"
-  check "$(on)$(grep -c '^RUNS\|^RERUN' "$G/calls")" "aaa1:failure 0" "…the head's green stands: no rerun, no failure there (round 2 of the build review)"
+  check "$(on)$(grep -c '^RUN\|^RERUN' "$G/calls")" "aaa1:failure 0" "…the head's green stands: no rerun, no failure there (round 2 of the build review)"
   check "$(gather cancelled aaa1,bbb2)" "0" "cancelled, the PR moving to a waiting head between gather's reads"
   check "$(on)" "aaa1:failure " "…the failure on this run's head first"
   grep -q 'RERUN .*runs/77/rerun' "$G/calls"; check "$?" "0" "…then the head read again: the one that began to wait has its own run rerun"
@@ -3509,6 +3667,11 @@ PY
   grep -q 'the in_progress runs of claude/t/b did not read: left going' "$P/out"; check "$?" "0" "…saying so"
 else
   echo "  skip the twin has no check-linux.yml"
+fi
+
+if [ "${1:-}" = --check-linux ]; then
+  if [ "$fails" = 0 ]; then echo "check-linux: all ok"; exit 0; fi
+  echo "check-linux: $fails FAILED"; exit 1
 fi
 
 echo "the pick's trust refusals: every flip to a self-hosted lane"

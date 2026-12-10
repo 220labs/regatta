@@ -385,6 +385,14 @@ check "$(tip claude/t/i)" "$OLD" "  its head untouched"
 prrun "$T/i1ha.out" restack --all
 lacks "$T/i1ha.out" "#18" "  --all passes it by unsaid"
 check "$(tip claude/t/i)" "$OLD" "  still untouched"
+pull 18 claude/t/i "$OLD" false dirty me lander-hold
+prrun "$T/i1lh.out" restack 18
+has "$T/i1lh.out" "labelled \`lander-hold\`, it waits for a lander road: left alone" "a DIRTY PR labelled lander-hold: spared (ci-linux-scope S5)"
+lacks "$T/i1lh.out" "COMMENT" "  nothing said on it"
+check "$(tip claude/t/i)" "$OLD" "  its head untouched"
+prrun "$T/i1lha.out" restack --all
+lacks "$T/i1lha.out" "#18" "  --all passes lander-hold by unsaid"
+check "$(tip claude/t/i)" "$OLD" "  still untouched"
 pull 18 claude/t/i "$OLD"
 printf '{"%s": "failure"}' "$OLD" > "$T/checks.json"
 prrun "$T/i1b.out" restack 18

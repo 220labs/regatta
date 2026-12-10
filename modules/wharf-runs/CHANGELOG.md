@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- ci-solid S13: a failed CI check rechecks the PR head after downloading failure logs and immediately before
+  clearing `ci-asked`. A moved or unreadable head keeps the label and the original red verdict, so an older
+  check cannot make a newer held head's Linux share skip. Regression covers an unchanged head and both races.
+
 - `yard-node up` without `--node` makes a render-less shared guest's builders over agent-ssh (node-up's
   `shared-up`: steps 8 and 9 over its checkouts), cloning nothing into the node user's projects: a repo the node
   lacks is the rendering Mac's tenancy verdict, which the node cannot read. A guest with a clone plan or scope (one
@@ -273,6 +277,22 @@
   asked (its fix rounds spent), or whose next park did not write, still parks for a person. Once the queue took the
   round, the run's launch note says "a next step is queued", which helm's stalls read as the queue's, not the
   cap refusal's S6 (logbook #1277).
+- `ci-solid` S13 (`ci-linux-scope` S5 and shard-grain test scoping): `check_ci.py` ensures and adds `ci-asked` right
+  before pushing (after merge/rebase and refresh, including DIRTY retake lease pushes and `--label hold,ci-asked` on
+  created drafts) and removes it best-effort once `wait()` returns a verdict on the same head (kept on timeout or
+  moved head); `build-review prepare` passes a `preparation_ask` callback to `landingready.prepare()` that runs
+  `pr ask-ci` on open non-draft PRs right before force-pushing so `synchronize` keeps `pr carry`; `check_scope.py` maps
+  test-file edits in sharded modules (via `--list-shards` and thin `exec` wrappers, keeping `CHANGELOG.md` shard-neutral
+  beside test edits) to the exact shard(s) naming them while failing safe to all shards for helpers, runners, or
+  code/peer changes, and `.github/ci/share.sh whole --scoped` runs only narrowed shards via `--shard` (covered in
+  `test_check_ci.sh`, `test_landing_ready.py` and `test_check.sh`).
+  The build review's fixes: a launched PR whose only hold is the lander's is asked on its own head (its hook push
+  was skipped, so the wait had no `check-linux` coming), and `preparation_ask` reads a tool that cannot run or a
+  timeout as a note, never a rolled-back preparation. A green's `ci-asked` comes off after the head's last read, so
+  a slow removal never spends `--ci-pending`'s window; green reuse and `existing_red` also clear an already-set
+  `ci-asked` (from `pr ask-ci` or an earlier timed-out check) once the verdict stands on the same head, keeping
+  `--reuse-only` read-only.
+
 - `clock` reads discord-rig's 15-minute ideas job, `dev.regatta.discord-rig.ideas`, as a script job by default, not as
   an agent-run one that fails `clock check`.
 - `dispatch --ship` finds a hand-started step's branch from its `claude/*` commit messages past `origin/<main>`

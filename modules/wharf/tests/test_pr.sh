@@ -61,10 +61,14 @@ if os.environ.get("PR_LABELED"):
     pull["labels"] = [{"name": "hold"}]
 if os.environ.get("PR_LANDER"):   # stuck-ships S5: the lander's own hold on a ready PR a road pushes onto
     pull.update(labels=pull.get("labels", []) + [{"name": "lander-hold"}], draft=False)
+if os.environ.get("PR_ASKED"):   # ci-linux-scope S5: ci-asked label already on the PR
+    pull.update(labels=pull.get("labels", []) + [{"name": "ci-asked"}])
+if os.environ.get("PR_NONE"):
+    pull = None
 # autofinish-run (pr ready's `lander readied`): a stand-in that records its argv, or none at all
 _tool = pr.common.tool
 pr.common.tool = lambda name, *a, **k: (os.environ.get("PR_AFR") or None) if name == "autofinish-run" else _tool(name, *a, **k)
-pr.common.find_pr = lambda slug, name, tok=None: dict(pull)
+pr.common.find_pr = lambda slug, name, tok=None: (dict(pull) if pull else None)
 pr.common.edit_pr = lambda slug, n, tok=None, **f: (print("EDITED") or ("body" in f and print("BODY", f["body"].replace("\n", "|"))) or dict(pull, **f))
 if not (os.environ.get("PR_CI_HOLD") or os.environ.get("PR_OWNER_HOLD")):
     pr.common.ready_pr = lambda p, tok=None: print("READIED") or True
@@ -83,6 +87,26 @@ CARRY = sys.argv[2] == "carried"  # `pr carried`: say which PR number the flag g
 pr.carried = lambda *a, **k: ["CARRIED %s" % k.get("launched_via")] if CARRY else []
 pr.common.api = lambda m, path, *a, **k: (print("API", m, path) or (
     (502, None) if os.environ.get("PR_LANDER_STUCK") and m == "DELETE" and path.endswith("/lander-hold") else (200, {})))
+if os.environ.get("PR_BOARD_CHECKS"):   # per-context check-runs/status answers for real common.check_state + commit_status
+    import json as _json, urllib.parse as _up
+    _mc = _json.loads(os.environ["PR_BOARD_CHECKS"])
+    pr.common.required_contexts = lambda slug, base, tok=None: list(_mc.keys())
+    pr.never_started = lambda slug, sha, ctx, tok: None
+    _bapi = pr.common.api
+    def _board_api(m, path, *a, **k):
+        if m == "GET" and "/check-runs?check_name=" in path:
+            name = _up.unquote(path.split("check_name=", 1)[1].split("&", 1)[0])
+            st = _mc.get(name, "absent")
+            if name == pr.LINUX_CONTEXT or st == "absent":
+                return 200, {"check_runs": []}
+            if st == "pending":
+                return 200, {"check_runs": [{"status": "in_progress"}]}
+            return 200, {"check_runs": [{"status": "completed", "conclusion": st}]}
+        if m == "GET" and "/status?per_page=" in path:
+            return 200, {"statuses": [{"context": c, "state": s} for c, s in _mc.items()
+                                      if c == pr.LINUX_CONTEXT and s != "absent"]}
+        return _bapi(m, path, *a, **k)
+    pr.common.api = _board_api
 if os.environ.get("PR_MOVED"):
     # the real merge wait against GitHub's answer to a merge PUT once the PR's head moved past the one named:
     # 409 and nothing merged with `sha`, the new head merged without it (queue-no-eat R11, S9)
@@ -237,6 +261,25 @@ lacks "$T/hold-again.out" "EDITED" "pr hold on its own hold writes no second not
 has "$T/hold-again.out" "held for build CI" "  and says it is held"
 run "$T/hold-opt.out" hold --x
 has "$T/hold-opt.out" "pr hold: no options" "pr hold takes no options"
+# pr ask-ci and pr ready's ci-asked removal order (ci-linux-scope S5 / ci-solid S13)
+PR_OWNER_HOLD=1 PR_LABELED=1 run "$T/ask-ci.out" ask-ci
+has "$T/ask-ci.out" "API POST /repos/o/r/labels" "pr ask-ci ensures the ci-asked label exists"
+has "$T/ask-ci.out" "API POST /repos/o/r/issues/7/labels" "  and labels the PR ci-asked through the token"
+has "$T/ask-ci.out" "labelled \`ci-asked\`" "  reporting it"
+lacks "$T/ask-ci.out" "EDITED" "  leaving an owner's unmarked hold and body untouched"
+PR_NONE=1 run "$T/ask-none.out" ask-ci
+has "$T/ask-none.out" "no open pull request for claude/t/topic — nothing to ask" "pr ask-ci with no open PR is a quiet no-op"
+lacks "$T/ask-none.out" "EXIT" "  exiting 0"
+run "$T/ask-opt.out" ask-ci --x
+has "$T/ask-opt.out" "pr ask-ci: no options" "pr ask-ci refuses unknown options"
+PR_CI_HOLD=1 PR_LABELED=1 PR_ASKED=1 run "$T/ready-ask.out" ready --title t --body-file /dev/null
+has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "pr ready removes ci-asked"
+has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/hold" "  and releases build CI's hold"
+check "$(python3 -c 'import sys; t=open(sys.argv[1]).read(); print(t.index("labels/ci-asked") < t.index("labels/hold"))' "$T/ready-ask.out")" \
+  "True" "  removing ci-asked BEFORE hold (automerge.yml concurrency safety)"
+PR_LANDER=1 PR_ASKED=1 run "$T/ready-ask-lander.out" ready --title t --body-file /dev/null
+check "$(python3 -c 'import sys; t=open(sys.argv[1]).read(); print(t.index("labels/ci-asked") < t.index("labels/lander-hold"))' "$T/ready-ask-lander.out")" \
+  "True" "  and removing ci-asked BEFORE lander-hold"
 CR="$(cd "$(dirname "$0")/../.." && pwd)/wharf-runs/bin/check_ci.py"
 if [ -f "$CR" ]; then
   check "$(python3 - "$B/pr" "$CR" <<'PY2'
@@ -676,6 +719,31 @@ PY
     has "$T/b-ci-$st.out" "$want" "$label: refused at the re-judge, in its own words"
     lacks "$T/b-ci-$st.out" "MERGE CALLED" "  and never merged"
   done
+  # ci-solid S13's build review: a held head asks ci-asked only when check-linux is required, pending, and unposted,
+  # and a later failure takes precedence over an earlier pending context
+  PR_LABELED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"absent"}' brun "$T/b-ci-held.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  has "$T/b-ci-held.out" "API POST /repos/o/r/issues/7/labels" "held unasked head with check pending and check-linux absent: ci-asked through the token"
+  has "$T/b-ci-held.out" "ci/circleci: check-linux" "  naming check-linux in the refusal"
+  has "$T/b-ci-held.out" "asks it now: press land again once it passes" "  said so"
+  lacks "$T/b-ci-held.out" "MERGE CALLED" "  and never merged"
+  PR_LABELED=1 PR_ASKED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"absent"}' brun "$T/b-ci-asked.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  lacks "$T/b-ci-asked.out" "API POST /repos/o/r/issues/7/labels" "  already asked: not asked again"
+  has "$T/b-ci-asked.out" "press land again once it passes" "  the plain refusal"
+  PR_LABELED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"failure"}' brun "$T/b-ci-fail.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  lacks "$T/b-ci-fail.out" "API POST /repos/o/r/issues/7/labels" "  check pending beside check-linux failure: never asks ci-asked"
+  has "$T/b-ci-fail.out" "a rerun of that check or a new head" "  entering the failure refusal branch"
+  has "$T/b-ci-fail.out" "ci/circleci: check-linux" "  naming the failed context"
+  lacks "$T/b-ci-fail.out" "MERGE CALLED" "  and never merged"
+  PR_LABELED=1 PR_BOARD_CHECKS='{"check":"pending","ci/circleci: check-linux":"success"}' brun "$T/b-ci-lgreen.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  lacks "$T/b-ci-lgreen.out" "API POST /repos/o/r/issues/7/labels" "  check pending beside check-linux green: never asks ci-asked"
+  has "$T/b-ci-lgreen.out" "press land again once it passes" "  the plain pending refusal"
+  lacks "$T/b-ci-lgreen.out" "asks it now" "  not claiming it asked"
+  PR_LABELED=1 PR_BOARD_CHECKS='{"check":"pending"}' brun "$T/b-ci-only.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  lacks "$T/b-ci-only.out" "API POST /repos/o/r/issues/7/labels" "  check-only repo (no check-linux required): never asks ci-asked"
+  has "$T/b-ci-only.out" "press land again once it passes" "  the plain pending refusal"
+  PR_LABELED=1 PR_BOARD_CHECKS='{"check":"success","ci/circleci: check-linux":"pending"}' brun "$T/b-ci-lpending.out" "$BCFG" "$BHEAD" "$T/board/ci-pending.json"
+  lacks "$T/b-ci-lpending.out" "API POST /repos/o/r/issues/7/labels" "  check-linux already pending (status posted): never asks ci-asked"
+  has "$T/b-ci-lpending.out" "press land again once it passes" "  the plain pending refusal"
   PR_FORGE=git brun "$T/b-forge.out" "$BCFG" "$BHEAD" "$T/board/old.json"
   has "$T/b-forge.out" "a board land needs GitHub" "--board off GitHub: refused, never a plain local merge"
   R=$R0

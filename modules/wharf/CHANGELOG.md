@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- ci-solid S13: a waiting Linux status records the creating trigger's run ID before the carry text. Gather
+  reads and reruns that exact run, validating its head, workflow and PR, instead of selecting a newer label event.
+  Cancelled CI triggers remain recoverable; a legacy wait without an ID uses the existing failure fallback.
+  `tests/test_ci_provider.sh --check-linux` runs the trigger, gather and supersede fixtures independently.
+
 - `pr carry` (CI's carry of an old head's green) runs the check when main changed, since the old head's fork, a
   module the patch's suites reach: the same module, one that declares it or one it declares (plugin.json, followed
   through), or, beside any module, `.github/`, `.claude-plugin/` or a file outside modules/ a module names (a script
@@ -104,6 +109,9 @@
   `read-only` type, rather than their name. The GARM API suite covers replacements that fail or wait for room,
   pending drain edits, symlinks and missing default-named custom labels.
 
+- ci-solid S13's fix-round regression uses distinct trigger times and both API row orders: skipped label events
+  preserve a fresh trigger's pending wait, a real failure, the expired-success cutoff and a queued rerun.
+
 - quality's trap-bullet rule reads the Traps where they now live (traps-scoped, 2026-12-08): a bullet added to a
   `.claude/rules/traps-*.md` file is held to `rule:` or `prose:` as one under AGENTS.md's Traps was, a bullet moved
   between AGENTS.md and those files is no new trap, and once AGENTS.md's Traps is their index a bullet added there
@@ -182,6 +190,20 @@
 
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.
+
+- `ci-solid` S13 (`ci-linux-scope` S5): added `pr ask-ci` to label an open PR `ci-asked` without touching `hold` or
+  the body (quiet no-op when no PR exists yet), updated `/finish` step 11.2 to call it before pushing, updated
+  `pr ready` to remove `ci-asked` before lifting `hold` or `lander-hold`, updated `pr restack` to spare `lander-hold`
+  PRs beside `hold`, and updated `automerge.yml` (repo and template) to skip `ci-asked` label events and isolate them
+  in their own `-asked` concurrency group (covered in `test_pr.sh`, `test_restack.sh` and `test_ci_provider.sh`).
+  `pr merge --board` judges each required check individually (so a failure takes precedence over an earlier pending
+  check) and adds `ci-asked` on a held PR only when `ci/circleci: check-linux` itself is required, pending, and
+  unposted (a label event runs the skipped head), instead of refusing every press or re-triggering on a failed or
+  already-posted head (the build review's fix).
+  check-linux.yml skips a held push only once the base's check_ci.py has carried the asker for 3 h (`origin/$BASE`,
+  a failed read runs): a host's askers run from its main checkout, and a process started before the landing keeps
+  the code it loaded, so before that every held push runs as it did. `pr stuck` passes over a skipped `trigger` run
+  (a label event the job's `if` passed over) when check-linux is absent, rather than reading it as a red.
 
 - `test_review_gate.sh` and `test_checkpoint.sh` copy the caller's config dir without `wharf/transcripts/`, the
   transcript mirror's pull on the dream host, links kept as links (mirror-on; TODO.md [transcript-mirror-live] item 0).
