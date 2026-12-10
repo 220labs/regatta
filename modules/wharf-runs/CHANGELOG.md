@@ -281,11 +281,10 @@
   before pushing (after merge/rebase and refresh, including DIRTY retake lease pushes and `--label hold,ci-asked` on
   created drafts) and removes it best-effort once `wait()` returns a verdict on the same head (kept on timeout or
   moved head); `build-review prepare` passes a `preparation_ask` callback to `landingready.prepare()` that runs
-  `pr ask-ci` on open non-draft PRs right before force-pushing so `synchronize` keeps `pr carry`; `check_scope.py` maps
-  test-file edits in sharded modules (via `--list-shards` and thin `exec` wrappers, keeping `CHANGELOG.md` shard-neutral
-  beside test edits) to the exact shard(s) naming them while failing safe to all shards for helpers, runners, or
-  code/peer changes, and `.github/ci/share.sh whole --scoped` runs only narrowed shards via `--shard` (covered in
-  `test_check_ci.sh`, `test_landing_ready.py` and `test_check.sh`).
+  `pr ask-ci` on open non-draft PRs right before force-pushing so `synchronize` keeps `pr carry`. Per-shard scope
+  landed first with ci-linux-scope S3; S13 adds only that `check_scope.py` keeps a module's `CHANGELOG.md`
+  shard-neutral beside a test edit (alone it still runs every shard) (covered in `test_check_ci.sh`,
+  `test_landing_ready.py` and `test_check.sh`).
   The build review's fixes: a launched PR whose only hold is the lander's is asked on its own head (its hook push
   was skipped, so the wait had no `check-linux` coming), and `preparation_ask` reads a tool that cannot run or a
   timeout as a note, never a rolled-back preparation. A green's `ci-asked` comes off after the head's last read, so
