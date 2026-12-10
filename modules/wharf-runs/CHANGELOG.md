@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- gh-quota-5: a sweep reads every landing entry's PR of a repo in one GraphQL query (`prefetch_prs`, 50 a query, one
+  point each), shaped as the REST answer `landing_sweep_op` reads, which then makes no REST call. Every sweeper (about
+  nine, every 10 minutes) had read each of about 74 PRs by REST, and a PR's body changes whenever main moves, so the
+  core's ETag cache could not save it: the sweeps were half of the machine login's REST hour. The REST read stays for a
+  PR the query did not answer, an open PR GitHub has not judged, a merge with no merge commit and an answer older than
+  15 minutes; a query answering short writes a `pr-prefetch` event. An "unknown" merge state no longer clears a
+  landing's `dirty_since`.
+
 - The claim's `--after` test asks GitHub of a predecessor through the sweep's stamp, about hourly per branch and clone,
   not on every claim: `after_holds` called `judge()` with GitHub always on, 56 predecessors a claim on every clone, and
   that was most of the machine account's 5,000 an hour once the sweep and helm were held (gh-quota-3, 2026-12-09,

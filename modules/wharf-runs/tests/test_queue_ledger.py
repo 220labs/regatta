@@ -1427,6 +1427,79 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
     apply(C, moved)
     r = apply(C, {"op": "put", "key": k, "person": True, "entry": dict(new, id="same-tip-person", tip=SHA)})
     ok(r == (True, "replaced"), "a person's same-tip put clears a person-class park too (round 2) (%s)" % (r,))
+    # gh-quota-5: a sweep reads every landing PR of a repo in one GraphQL query; landing_sweep_op then makes no REST read
+    calls = []
+
+    def gql(method, path, body=None, **kw):
+        calls.append((method, path))
+        if method == "POST" and path == "/graphql":
+            q_text = body["query"]
+            ok(body["variables"] == {"o": "test", "n": "repo"} and "p7: pullRequest(number: 7)" in q_text
+               and "mergeStateStatus" in q_text, "the prefetch asks the repo's PRs by number in one query")
+            return 200, {"data": {"repository": {"p7": {
+                "number": 7, "state": "MERGED", "mergedAt": "2026-12-10T00:00:00Z", "mergeCommit": {"oid": "c" * 40},
+                "headRefName": E[k]["branch"], "headRefOid": SHA, "mergeStateStatus": "UNKNOWN"}}}}
+        return 503, {}
+    P = dict(E)
+    P[k] = dict(E[k], pr="7", head=SHA)
+    with patch.object(q.common, "api", side_effect=gql):
+        q.prefetch_prs(P)
+        op = q.landing_sweep_op(k, P[k], 500, "buildbox")
+    ok([c for c in calls if c[0] == "GET"] == [] and len([c for c in calls if c[0] == "POST"]) == 1,
+       "a prefetched PR costs one GraphQL query and no REST read (%s)" % (calls,))
+    ok((op or {}).get("op") == "prove" and op["proof"] == {"pr": "7", "head": SHA, "merge": "c" * 40},
+       "the prefetched merge proves the landing as the REST read did (%s)" % (op,))
+    shaped = q._pr_shape({"number": 8, "state": "OPEN", "mergedAt": None, "mergeCommit": None, "headRefName": "b",
+                          "headRefOid": SHA, "mergeStateStatus": "DIRTY"})
+    ok(shaped == {"number": 8, "state": "open", "merged_at": None, "merge_commit_sha": None,
+                  "head": {"ref": "b", "sha": SHA}, "mergeable_state": "dirty"},
+       "an open conflicted PR reads as REST's open and dirty (%s)" % (shaped,))
+    ok(q._pr_shape({"number": 9, "state": "CLOSED", "mergedAt": "x", "headRefName": "b"})["merged_at"] is None
+       and q._pr_shape(None) is None and q._pr_shape({"number": 9, "state": "?"}) is None,
+       "a closed PR has no merge; a node that does not read is no answer")
+    ok(q._pr_shape({"number": 9, "state": "MERGED", "mergedAt": "x", "mergeCommit": None, "headRefName": "b"}) is None
+       and q._pr_shape({"number": 9, "state": "OPEN", "mergeStateStatus": "UNKNOWN", "headRefName": "b"}) is None,
+       "a merge with no merge commit, or an open PR GitHub has not judged, is left to the REST read")
+    q._PR_PREFETCH[("test/repo", "7")] = (0, {"state": "open"})
+    with patch.object(q.common, "api", return_value=(200, {"from": "rest"})):
+        ok(q.landing_pr("test/repo", "7") == (200, {"from": "rest"}), "an answer older than its sweep's pass is never served")
+    q._PR_PREFETCH[("test/repo", "7")] = (q.time.time(), {"state": "open"})
+    with patch.object(q.common, "api", side_effect=AssertionError("no REST read")):
+        ok(q.landing_pr("Test/Repo", "07") == (200, {"state": "open"}), "the number is read as a number, the slug in any case")
+    ok(q._PR_NUM.fullmatch("²") is None, "a digit that is no ASCII digit is no PR number")
+    # the live shapes: a 200 with a null alias and an `errors` entry; more than PR_BATCH; an entry the loop never judges
+    many = {}
+    for n in range(1, q.PR_BATCH + 2):
+        many["m%d" % n] = dict(E[k], pr=str(n), head=SHA)
+    many["done"] = dict(E[k], pr="999", head=SHA, state="done")
+    posts, gets = [], []
+
+    def partial(method, path, body=None, **kw):
+        if method == "POST":
+            asked = [int(w[1:-1]) for w in body["query"].split() if w.startswith("p") and w[1:-1].isdigit() and w.endswith(":")]
+            posts.append(asked)
+            nodes = {"p%d" % x: {"number": x, "state": "CLOSED", "mergedAt": None, "mergeCommit": None,
+                                 "headRefName": E[k]["branch"], "headRefOid": SHA, "mergeStateStatus": "UNKNOWN"}
+                     for x in asked if x != 2}
+            nodes["p2"] = None
+            return 200, {"data": {"repository": nodes}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "p2"]}]}
+        gets.append(path)
+        return 503, {}
+    with patch.object(q.common, "api", side_effect=partial):
+        q.prefetch_prs(many)
+        q.landing_pr("test/repo", "2")
+        q.landing_pr("test/repo", "1")
+    ok(len(posts) == 2 and sorted(x for p_ in posts for x in p_) == list(range(1, q.PR_BATCH + 2)),
+       "more than PR_BATCH PRs take two queries, and an entry the loop never judges (done) is left out (%s)" % (posts,))
+    ok(gets == ["/repos/test/repo/pulls/2"], "a null alias beside the others goes by REST, the others are served (%s)" % (gets,))
+    q._PR_PREFETCH.clear()
+    calls.clear()
+    with patch.object(q.common, "api", side_effect=lambda m, p, b=None, **kw: (calls.append((m, p)) or (502, {}))):
+        q.prefetch_prs(P)
+        q.landing_sweep_op(k, P[k], 500, "buildbox")
+    ok([c[0] for c in calls] == ["POST", "GET"],
+       "a failed query leaves the PR to its own REST read, and clears the last sweep's answers (%s)" % (calls,))
+    q._PR_PREFETCH.clear()
     with patch.object(q.common, "api", return_value=(503, {})):
         ok(q.landing_sweep_op(k, E[k], 500, "buildbox") is None, "an unread PR leaves the landing waiting")
         op = q.landing_sweep_op(k, E[k], 400 + q.LANDING_MAX, "buildbox")

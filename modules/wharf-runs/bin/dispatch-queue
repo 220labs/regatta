@@ -14073,6 +14073,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             event("sweep-unreachable", store=s.name, why=str(x))
             continue
         reconcile_reservations(ctx, s, entries)
+        prefetch_prs(entries)   # gh-quota-5: one GraphQL query per repo for the landing reads below
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
         t = now()
         owed = s.ob_ops() if isinstance(s, Fleet) else []
@@ -18830,6 +18831,92 @@ def restack_receipts(slug, n):
     return None   # every page full: the newest comments, where a receipt would be, are unread (pr's said_on alike)
 
 
+# gh-quota-5 (2026-12-10): every sweeper (each host and builder user, about nine, every 10 minutes) read each landing
+# entry's PR with its own REST call, about 74 of them, and a PR's body changes whenever main moves (GitHub recomputes its
+# mergeable state), so the core's ETag cache saved little: the sweeps were half of the machine login's REST hour. A
+# sweep now reads every such PR of a repo in one GraphQL query (its own budget; a query of 50 costs one point), shaped
+# as the REST answer landing_sweep_op reads. The REST read stays for a PR the query did not answer, an open PR GitHub
+# has not judged, a merge with no merge commit, and an answer older than PR_PREFETCH_KEEP (a slow pass).
+PR_BATCH = 50
+PR_PREFETCH_KEEP = 900   # seconds a prefetched answer serves: its own sweep's pass (one sweep is 600 s apart)
+_PR_NUM = re.compile(r"[0-9]+")   # ASCII digits only: str.isdigit() takes "²", which int() refuses
+_PR_PREFETCH = {}   # (slug lower-cased, PR number as text) -> (when, the REST-shaped fields landing_sweep_op reads)
+_PR_QUERY = ("p%s: pullRequest(number: %s) { number state mergedAt mergeCommit { oid } headRefName headRefOid "
+             "mergeStateStatus }")
+
+
+def _pr_shape(n):
+    """A GraphQL pullRequest node as the REST fields landing_sweep_op reads, or None when it does not read, or when
+    the REST read may know more: a merge with no merge commit (the proof needs its sha), an open PR whose merge state
+    GitHub has not judged yet (a read starts that judgement, and the REST read is the road this replaced)."""
+    if not isinstance(n, dict) or not isinstance(n.get("number"), int):
+        return None
+    state = str(n.get("state") or "").upper()
+    if state not in ("OPEN", "CLOSED", "MERGED"):
+        return None
+    if state == "MERGED" and not SHA_RE.fullmatch(str(_as_dict(n.get("mergeCommit")).get("oid") or "")):
+        return None
+    if state == "OPEN" and str(n.get("mergeStateStatus") or "UNKNOWN").upper() == "UNKNOWN":
+        return None
+    return {"number": n["number"], "state": "open" if state == "OPEN" else "closed",
+            "merged_at": n.get("mergedAt") if state == "MERGED" else None,
+            "merge_commit_sha": _as_dict(n.get("mergeCommit")).get("oid"),
+            "head": {"ref": n.get("headRefName"), "sha": n.get("headRefOid")},
+            "mergeable_state": str(n.get("mergeStateStatus") or "unknown").lower()}
+
+
+def prefetch_prs(entries):
+    """Fill _PR_PREFETCH for every entry carrying a PR and a head, one GraphQL query per repo and PR_BATCH: the sweep's
+    landing reads then cost no REST call. Cleared first, so an answer never outlives its sweep; a query that fails
+    leaves its PRs to landing_sweep_op's own REST read. Never raises."""
+    _PR_PREFETCH.clear()
+    want = {}
+    slugs = {}
+    try:
+        for e in entries.values():
+            if not (isinstance(e, dict) and e.get("pr") and e.get("head") and _PR_NUM.fullmatch(str(e["pr"]))):
+                continue
+            if not (ledger(e) and e.get("state") in (LANDING, PARKED, RELAYED, "ended", "queued")):
+                continue   # only what the sweep loop hands landing_sweep_op
+            repo = str(repo_path(e.get("repo") or "/nonexistent"))
+            if repo not in slugs:
+                rc, remote = git_in(repo, "config", "--get", "remote.origin.url")
+                slugs[repo] = common.repo_slug(remote.strip()) if rc == 0 else None
+            if slugs[repo]:
+                want.setdefault(slugs[repo], set()).add(int(e["pr"]))
+        for slug, nums in want.items():
+            owner, name = slug.split("/", 1)
+            nums = sorted(nums)
+            for i in range(0, len(nums), PR_BATCH):
+                part = nums[i:i + PR_BATCH]
+                q = "query($o: String!, $n: String!) { repository(owner: $o, name: $n) { %s } }" % " ".join(
+                    _PR_QUERY % (x, x) for x in part)
+                st, res = common.api("POST", "/graphql", {"query": q, "variables": {"o": owner, "n": name}})
+                repo_d = _as_dict(_as_dict(_as_dict(res).get("data")).get("repository")) if st == 200 else {}
+                at, n = time.time(), 0
+                for x in part:
+                    got = _pr_shape(repo_d.get("p%d" % x))
+                    if got:
+                        _PR_PREFETCH[(slug.lower(), str(x))] = (at, got)
+                        n += 1
+                if n < len(part):   # the rest go by REST: said, so a prefetch that stopped working shows
+                    errs = _as_dict(res).get("errors") if isinstance(_as_dict(res).get("errors"), list) else []
+                    event("pr-prefetch", status=st, asked=len(part), answered=n,
+                          errors=[str(_as_dict(x).get("type") or _as_dict(x).get("message") or "")[:60]
+                                  for x in errs][:3])
+    except Exception as x:  # noqa: BLE001  # cq: broad-except a failed prefetch only leaves the REST reads in place
+        event("pr-prefetch", why="%s: %s" % (type(x).__name__, x))
+
+
+def landing_pr(slug, number):
+    """(status, PR) as the REST read answers it: this sweep's prefetched answer, else one REST read."""
+    key = (slug.lower(), str(int(number)) if _PR_NUM.fullmatch(str(number)) else str(number))
+    at, got = _PR_PREFETCH.get(key) or (0, None)
+    if got is not None and time.time() - at < PR_PREFETCH_KEEP:
+        return 200, got
+    return common.api("GET", "/repos/%s/pulls/%s" % (slug, number))
+
+
 def landing_sweep_op(k, e, t, h, fresh=False):
     """Read completion in the job's own repo/store. An API failure never proves a departure.
 
@@ -18846,7 +18933,7 @@ def landing_sweep_op(k, e, t, h, fresh=False):
         rc, remote = git_in(repo, "config", "--get", "remote.origin.url")
         slug = common.repo_slug(remote.strip()) if rc == 0 else None
         if slug:
-            status, pr = common.api("GET", "/repos/%s/pulls/%s" % (slug, e["pr"]))
+            status, pr = landing_pr(slug, e["pr"])
             if status == 200 and isinstance(pr, dict) and _as_dict(pr.get("head")).get("ref") == e.get("branch"):
                 if pr.get("merged_at") and SHA_RE.fullmatch(str(pr.get("merge_commit_sha") or "")):
                     proof = {"pr": e["pr"], "head": _as_dict(pr.get("head")).get("sha"), "merge": pr["merge_commit_sha"]}
@@ -18877,7 +18964,8 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                     # lander's wake, so its refinish road and a new tip's put take it, never a 48-hour busy (S8's
                     # landing review, rounds 1 and 2)
                     return dict(op, op="unland", code="pr-dirty", why="its pull request conflicts with main")
-                if not dirty and st == LANDING and e.get("dirty_since"):
+                judged = pr.get("mergeable_state") not in (None, "unknown")   # "unknown" right after main moved is no verdict
+                if not dirty and st == LANDING and e.get("dirty_since") and judged:
                     return {"op": "set", "key": k, "fields": {"dirty_since": None},
                             "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n")}}
         if st == LANDING and t - _num(e.get("launched_at") or e.get("ended_at")) >= LANDING_MAX:
