@@ -1633,7 +1633,8 @@ assert af.readied_head(t, "another-session", 7) is None
 assert af.readied_head(t, sid, 8) is None
 with patch.object(af, "RECORD", "reput-record.tmp"), \
         patch.object(af, "read_outcome", return_value=("launched", 7, None, ["Shipped: #7"])), \
-        patch.object(af, "landing_fields", return_value={"pushed": "c" * 40}), \
+        patch.object(af, "landing_fields", return_value={"pushed": "b" * 40}) as lf, \
+        patch.object(af, "push_sent", return_value="b" * 7) as ps, \
         patch.object(af, "automerge_at_end", return_value=None), \
         patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
         patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))), \
@@ -1647,6 +1648,51 @@ with patch.object(af, "RECORD", "reput-record.tmp"), \
     assert args[args.index("--head") + 1] == "a" * 40, args
     assert args[args.index("--pr") + 1] == "7", args
     assert args[args.index("--job-id") + 1] == "job-demo" and args[args.index("--lease-n") + 1] == "3", args
+    assert args[args.index("--heads") + 1] == "b" * 40, args   # the head its session ended on (head-moved-own-push)
+    assert saved["ready_heads"] == ["b" * 40], saved
+    # head-moved-own-push: every head this session readied rides beside the last, and the head it ended on
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ready_heads=["d" * 40, "x", "a" * 40]), f)
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, ready_heads=["e" * 40]),
+              0, 0, None, [], end_tip="b" * 40)
+    args = word.call_args.args
+    assert args[args.index("--head") + 1] == "a" * 40, args
+    assert args[args.index("--heads") + 1] == "d" * 40 + "," + "b" * 40, args
+    assert rec_written[0]["ready_heads"] == ["d" * 40, "b" * 40], rec_written[0]
+    # no receipt of this session: no heads, an earlier record's list included
+    with open(ready_path, "w") as f:
+        json.dump(dict(session="another-session", ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ready_heads=["d" * 40]), f)
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, ready_heads=["e" * 40]),
+              0, 0, None, [], end_tip="b" * 40)
+    args = word.call_args.args
+    assert "--heads" not in args and args[args.index("--head") + 1] == "", args
+    assert "ready_heads" not in rec_written[0], rec_written[0]
+    # the head it ended on, but not one its own push sent (the checkpoint hook's push, a stranger's): never owned
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
+    lf.return_value = {"pushed": "c" * 40}
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    args = word.call_args.args
+    assert "--heads" not in args and args[args.index("--head") + 1] == "a" * 40, args
+    assert "ready_heads" not in rec_written[0], rec_written[0]
+    lf.return_value = {"pushed": None}
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    assert "--heads" not in word.call_args.args, word.call_args.args
+    # an up-to-date last push sent nothing: origin's head equals the end, but the hook may have pushed it
+    lf.return_value = {"pushed": "b" * 40}
+    ps.return_value = af.UP_TO_DATE
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    assert "--heads" not in word.call_args.args, word.call_args.args
 os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
 if ready_before is None:
     os.remove(ready_path)

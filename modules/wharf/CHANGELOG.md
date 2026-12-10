@@ -40,6 +40,10 @@
   finish merge and `skipped` lines stamp `wharf-runs/landing-audit` and `wharf-runs/landing-road` in `dials` when
   `wharf-runs` is installed.
 
+- `pr ready` keeps every head a finish readied for its PR in the run's state (`ready_heads`, beside `ready_head`), and
+  `pr restack`'s dirty-road comment names the head it rebased from (`<!-- pr-restack from=… -->`, as the red road's
+  `red-from` does): the receipts the queue's landed road reads, so a landing that fixes itself or is restacked ends
+  landed, not parked "head moved" (logbook #1746).
 - The architect family leaves prototype publication to the parent: deploy the folder to spacesheep where
   keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and hand over its link,
   never a claude.ai Artifact. The agents' own no-publish limit stays in force.

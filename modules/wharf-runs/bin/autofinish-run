@@ -652,7 +652,7 @@ WAITER = "autofinish-waiter.json"   # {"pid", "start"}: the detached waiter, for
 NOTIFY = "autofinish-notify.json"   # {"session", "targets", "ts"}: who `notify` tells (the header)
 KEYS = ("started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate")
 OPTIONAL_KEYS = ("merge", "hold", "keel_hold", "host", "from", "eff_mode", "land_mode", "arm",
-                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n", "dials")   # written only when set: a launch without --merge or a hold keeps the file it always had
+                 "pushed", "end_tip", "base", "base_tip", "queue", "land_by", "automerge", "road", "priority", "hold_from", "handover", "owed", "prev_stop", "attended", "ready_head", "ready_heads", "ready_pr", "ready_branch", "queue_job_id", "queue_lease_n", "dials")   # written only when set: a launch without --merge or a hold keeps the file it always had
 # hold_from: the session whose hold this run carries rather than judged (a chain or lander relaunch, a retry of a died
 # or refused run), so a later retry carries only a hold no rule of its own would recompute (the S1 landing's review:
 # a sweep's own mode-ask hold, refused by dispatch, outlived the owner's raise of the mode)
@@ -3790,16 +3790,41 @@ def landing_fields(t, sid, *, end_tip=None):
     return {"pushed": pushed, "base": base, "base_tip": heads.get(base)}
 
 
-def readied_head(t, sid, pr):
-    """pr ready's receipt, bound to this session, branch and PR; never a later HEAD."""
+def ready_receipt(t, sid, pr):
+    """pr ready's receipt row, bound to this session, branch and PR, or None."""
     try:
         row = json.loads((pathlib.Path(t.state_dir) / STATE).read_text())
     except (OSError, ValueError):
         return None
     if (isinstance(row, dict) and row.get("session") == sid and row.get("ready_branch") == t.branch
             and str(row.get("ready_pr")) == str(pr) and re.fullmatch(r"[0-9a-f]{40}", str(row.get("ready_head") or ""))):
-        return row["ready_head"]
+        return row
     return None
+
+
+def readied_head(t, sid, pr):
+    """pr ready's receipt, bound to this session, branch and PR; never a later HEAD."""
+    row = ready_receipt(t, sid, pr)
+    return row["ready_head"] if row else None
+
+
+def owned_heads(t, sid, pr, end_tip=None):
+    """The landing's other own heads beside its last ready (head-moved-own-push): every head its `pr ready` readied
+    for this PR, and the head its own session ended on (END_TIP, captured before ownership was released; record()
+    passes it only where it is the sha the session's own push sent), which a landing that pushed after its ready
+    lands at; [] with no ready receipt (no head of any kind is vouched for)."""
+    row = ready_receipt(t, sid, pr)
+    if not row:
+        return []
+    heads = [h for h in (row.get("ready_heads") if isinstance(row.get("ready_heads"), list) else [])
+             if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{40}", h)]
+    if isinstance(end_tip, str) and re.fullmatch(r"[0-9a-f]{40}", end_tip):
+        heads.append(end_tip)
+    out = []
+    for h in heads:
+        if h != row["ready_head"] and h not in out:
+            out.append(h)
+    return out[-19:]   # dispatch-queue's OWNED_HEADS_MAX, the last ready beside them
 
 
 def tail_lines(path, offset=0, n=8):
@@ -4349,10 +4374,21 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
     elif isinstance(st.get("_prev_stop"), dict):
         st["prev_stop"] = st["_prev_stop"]
     if outcome in common.LAUNCHED_OUTCOMES:
-        # The ready action froze this head; even this session can commit again afterwards.
+        # The ready action froze this head; even this session can commit again afterwards. Its other own heads (an
+        # earlier ready, the head it ended on and pushed itself) ride beside it as ready_heads, for the queue's R5 (head-moved-own-push).
         st["ready_head"] = readied_head(t, sid, pr)
+        st.pop("ready_heads", None)   # only this run's receipt names them, never a list an earlier record left
         if st["ready_head"]:
             st.update(ready_pr=pr, ready_branch=t.branch)
+            # the head it ended on counts only as the sha its own last push sent, still on origin (`pushed`), and
+            # never by an up-to-date push, which sent nothing: a head the checkpoint hook or anyone else pushed after
+            # the ready was never checked, and still parks (R5)
+            sent = push_sent(sid, t.branch)
+            own = (end_tip if end_tip and end_tip == st.get("pushed") and sent and sent != UP_TO_DATE
+                   and end_tip.startswith(sent) else None)
+            heads = owned_heads(t, sid, pr, end_tip=own)
+            if heads:
+                st["ready_heads"] = heads
     st.update(outcome=outcome, pr=pr, gate=gate)
     write_state(t, st)
     if gate in REFUSED_GATES and st.get("by") == "lander":
@@ -4590,6 +4626,7 @@ def finished_word(st, outcome, gate, pr, line=None):
     rc, out, err = queue_word("finished", st["queue"], "--session", st["session"], "--outcome", str(outcome),
                               "--gate", str(gate or ""), "--pr", str(pr or ""),
                               "--head", str(st.get("ready_head") or ""),
+                              *(["--heads", ",".join(st["ready_heads"])] if st.get("ready_heads") else []),
                               *(["--job-id", st["queue_job_id"], "--lease-n", str(st["queue_lease_n"])]
                                 if st.get("queue_job_id") else []), *(["--line", line[:500]] if line else []))
     if rc:

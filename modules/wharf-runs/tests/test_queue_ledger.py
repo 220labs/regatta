@@ -1385,7 +1385,8 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
     for head, merged, state, expected in ((SHA, None, "open", None), (SHA, "today", "closed", "prove"),
                                           ("b" * 40, "today", "closed", "prove"), (SHA, None, "closed", "unland")):
         pr = {"head": {"ref": E[k]["branch"], "sha": head}, "merged_at": merged, "merge_commit_sha": "c" * 40, "state": state}
-        with patch.object(q.common, "api", return_value=(200, pr)):
+        # a head the landing did not record asks the PR's comments for restack receipts too: none here
+        with patch.object(q.common, "api", side_effect=lambda m, path, *a, **kw: (200, [] if "/comments" in path else pr)):
             op = q.landing_sweep_op(k, E[k], 500, "buildbox")
         ok((op or {}).get("op") == expected, "the sweep reads merge/close proof (%s, %s)" % (merged, state))
         if merged and head == SHA:
@@ -1430,6 +1431,137 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
         ok(q.landing_sweep_op(k, E[k], 500, "buildbox") is None, "an unread PR leaves the landing waiting")
         op = q.landing_sweep_op(k, E[k], 400 + q.LANDING_MAX, "buildbox")
         ok(apply(E, op) == (True, "parked") and E[k]["park"]["code"] == "landing-timeout", "48 hours without proof parks")
+print("  head-moved-own-push: a merge at the landing's own later head ends done; a head no landing made still parks (R5)")
+HA, HB, HC, HD, HX = SHA, "b" * 40, "c" * 40, "d" * 40, "e" * 40
+
+
+def proved(E, k, head, **kw):
+    return apply(E, dict(op="prove", key=k, job_id=E[k]["job_id"], at=500, proof=dict({"head": head, "pr": 7}, **kw)))
+
+
+# readies A, pushes its own fix B, readies again: the run's receipt is B, with A beside it
+E, k = claimed("own-reready", kind="finish", tip=SHA)
+r = finished(E, k, head=HB, heads=[HA, HB, "not-a-sha", HA])
+ok(r == (True, "landing") and E[k]["head"] == HB and E[k]["heads"] == [HA],
+   "a re-readied landing records its last head and its earlier one, nothing else (%s %s)" % (r, E[k].get("heads")))
+C1 = copy.deepcopy(E)
+ok(proved(C1, k, HB) == (True, "done") and C1[k]["proof"]["road"] == "landed" and C1[k]["proof"]["head"] == HB,
+   "  B merges: done, landed")
+C1 = copy.deepcopy(E)
+ok(proved(C1, k, HA) == (True, "done"), "  a merge at its first ready head A is its own too")
+C1 = copy.deepcopy(E)
+ok(proved(C1, k, HX)[1] == "parked" and C1[k]["park"]["code"] == "head moved",
+   "  a head no landing readied still parks head moved (R5 kept)")
+# readies A, pushes its own fix B and lets automerge take it: the session ended on B
+E, k = claimed("own-push", kind="finish", tip=SHA)
+finished(E, k, head=HA, heads=HB)
+ok(E[k]["head"] == HA and E[k]["heads"] == [HB], "the head its session ended on rides beside the ready head")
+ok(proved(copy.deepcopy(E), k, HB) == (True, "done"), "  a merge at the landing's own pushed head B: done, landed")
+# the old receipt shape (no heads) keeps today's check
+E, k = claimed("own-none", kind="finish", tip=SHA)
+finished(E, k)
+ok("heads" not in E[k] and proved(copy.deepcopy(E), k, HB)[1] == "parked", "no other heads: only the readied one proves")
+# pr restack's receipts: a rebase of an owned head is owned, link by link; one from a stranger's head is not
+E, k = claimed("own-restack", kind="finish", tip=SHA)
+finished(E, k)
+C1 = copy.deepcopy(E)
+ok(proved(C1, k, HC, restacks=[[HA, HC]]) == (True, "done") and C1[k]["proof"]["restacks"] == [[HA, HC]],
+   "a restack of the readied head merges: done, its receipt kept on the proof")
+ok(proved(copy.deepcopy(E), k, HC, restacks=[[HA, HD], [HD, HC]]) == (True, "done"), "  two restacks in a row too")
+for bad, why in (([[HX, HC]], "from a head the landing never had"), ([[HC, HA]], "the wrong way round"),
+                 ([[HA, "c" * 39]], "a short sha"), ("HA>HC", "not a list")):
+    C1 = copy.deepcopy(E)
+    ok(proved(C1, k, HC, restacks=bad)[1] == "parked" and C1[k]["park"]["code"] == "head moved",
+       "  a restack receipt %s proves nothing: parked" % why)
+# a later landing's receipt replaces the earlier one's heads; a cleared step drops them
+E, k = claimed("own-later", kind="finish", tip=SHA)
+finished(E, k, head=HB, heads=[HA])
+q.ledger_restart(E[k], False)
+ok("heads" not in E[k] and "head" not in E[k], "a restarted step keeps no earlier landing's heads")
+MANY = ["%040x" % i for i in range(40)]
+ok(q.sha_list("%s, %s,%s,x" % (HA, HB, HA)) == [HA, HB] and q.sha_list([HA] * 3 + MANY) == MANY[-20:],
+   "sha_list reads a comma list or a list, full shas once each, the newest 20")
+ok(q.owned_heads({"head": HA, "heads": MANY}) == {HA, *MANY[-19:]},
+   "owned_heads keeps the recorded head and the newest 19 others beside it")
+
+# the sweep reads the receipts from the PR's comments only for a head the landing did not record
+E, k = claimed("own-sweep", kind="finish", tip=SHA)
+finished(E, k, head=HA, heads=[HB])
+merged = {"head": {"ref": E[k]["branch"], "sha": HC}, "merged_at": "today", "merge_commit_sha": HD, "state": "closed"}
+
+
+def gh(comments, status=200, calls=None):
+    def api(method, path, *a, **kw):
+        if calls is not None:
+            calls.append(path)
+        if "/comments" in path:
+            return status, comments
+        if path == "/user":
+            return 200, {"login": "fleet-bot"}
+        return 200, dict(merged)
+    return api
+
+
+red = {"user": {"login": "fleet-bot"}, "author_association": "OWNER", "body": "<!-- pr-restack pushed=%s --> <!-- pr-restack red=%s --> "
+       "<!-- pr-restack red-from=%s -->\n**pr restack:** …" % (HC, HC, HB)}
+dirty = {"user": {"login": "fleet-machine"}, "author_association": "COLLABORATOR", "body": "<!-- pr-restack pushed=%s --> <!-- pr-restack from=%s -->\n…" % (HC, HA)}
+noise = [{"user": {"login": "fleet-bot"}, "author_association": "OWNER", "body": "<!-- pr-restack tip=%s -->\nnot restacked" % HA},
+         {"user": {"login": "fleet-bot"}, "author_association": "OWNER",
+          "body": "<!-- pr-restack pushed=%s --> <!-- pr-restack from=%s -->" % (HD, HX)}]
+REG = T / "restack-repos.json"   # the registry's machine account: the other Mac's agents
+REG.write_text(json.dumps({"machine_account": "fleet-machine"}))
+with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.git")), \
+        patch.object(q.common, "repos_json", return_value=REG):
+    for comments, label in (([red], "the red road's marks (S2's #1290)"), ([dirty], "the dirty road's from mark")):
+        with patch.object(q.common, "api", side_effect=gh(noise + comments)):
+            op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+        C1 = copy.deepcopy(E)
+        ok(op["op"] == "prove" and apply(C1, op) == (True, "done"),
+           "a merge at a restack of the landing's head is proved by %s (%s)" % (label, op.get("proof")))
+    # every host reads a receipt alike: the owner's (the laptop's restack) by OWNER on a machine-account host, the
+    # machine account's by name on the owner's laptop, either where /user does not answer
+    owners = dict(dirty, user={"login": "the-owner"}, author_association="OWNER")
+    for me, comments, label in (("fleet-machine", [owners], "the owner's receipt, swept as the machine account"),
+                                ("the-owner", [dirty], "the machine account's receipt, swept as the owner"),
+                                (None, [dirty], "the machine account's receipt where /user is unread")):
+        def api(method, path, *a, _me=me, _c=comments, **kw):
+            if path == "/user":
+                return (200, {"login": _me}) if _me else (401, {})
+            return gh(noise + _c)(method, path, *a, **kw)
+        with patch.object(q.common, "api", side_effect=api):
+            op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+        ok(op["op"] == "prove" and apply(copy.deepcopy(E), op) == (True, "done"), "  %s proves done" % label)
+    # an entry already parked "head moved" (S2's live park) is proved done once its receipt is read
+    P1 = copy.deepcopy(E)
+    with patch.object(q.common, "api", side_effect=gh(noise)):
+        apply(P1, q.landing_sweep_op(k, P1[k], 500, "buildbox"))
+    with patch.object(q.common, "api", side_effect=gh(noise + [red])):
+        op = q.landing_sweep_op(k, P1[k], 600, "buildbox")
+    ok(P1[k]["park"]["code"] == "head moved" and apply(P1, op) == (True, "done"),
+       "  a parked 'head moved' entry is proved done by a receipt read later")
+    for who, assoc in (("stranger", "NONE"), ("read-only-friend", "COLLABORATOR"), ("org-peer", "MEMBER")):
+        outsider = dict(dirty, user={"login": who}, author_association=assoc)
+        with patch.object(q.common, "api", side_effect=gh(noise + [outsider])):
+            op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+        C1 = copy.deepcopy(E)
+        ok("restacks" not in op["proof"] and apply(C1, op)[1] == "parked" and C1[k]["park"]["code"] == "head moved",
+           "  a receipt from %s (%s), not a login pr restack runs as, proves nothing: parked (R5)" % (who, assoc))
+    with patch.object(q.common, "api", side_effect=gh(None, status=503)):
+        ok(q.landing_sweep_op(k, E[k], 500, "buildbox") is None, "  unread comments: no proof and no park this sweep")
+        op = q.landing_sweep_op(k, E[k], 400 + q.LANDING_MAX, "buildbox")
+        ok((op or {}).get("op") == "unland" and op.get("code") == "landing-timeout",
+           "  comments unread for 48 hours: the landing bound still parks it (%s)" % (op,))
+    full = [{"user": {"login": "fleet-bot"}, "author_association": "OWNER", "body": "a note"}] * 100   # every page full: the newest are unread
+    with patch.object(q.common, "api", side_effect=gh(full)):
+        ok(q.restack_receipts("test/repo", 7) is None and q.landing_sweep_op(k, E[k], 500, "buildbox") is None,
+           "  a read that ends on a full last page is unread: no proof, no park")
+    calls = []
+    merged["head"]["sha"] = HB
+    with patch.object(q.common, "api", side_effect=gh([], calls=calls)):
+        op = q.landing_sweep_op(k, E[k], 500, "buildbox")
+    ok(apply(copy.deepcopy(E), op) == (True, "done") and not [c for c in calls if "/comments" in c],
+       "  a merge at a head the landing recorded reads no comments (%s)" % (calls,))
+
 E, k = claimed("s8-hand", tip=SHA)
 settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
 with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "hand proof", {}))):

@@ -147,8 +147,10 @@ legacy `blocks:` too, refuse a blueprint containing both keys, and keep existing
 digests valid. New plan records use `steps` and task fields use `step`.
 
 A ledger finish's `finished` word carries its PR, readied head, job ID and lease number. `pr ready` freezes
-that head in the owning finish's protected state; a later commit in the same session cannot replace it. `launched` becomes
-`landing`, kept until that PR merges at the recorded head. A different merged head parks; a closed unmerged PR
+that head in the owning finish's protected state; a later commit in the same session cannot replace it, though the
+word also carries the finish's other own heads (each earlier ready of that PR, and the head its session ended on where its own push sent it).
+`launched` becomes `landing`, kept until that PR merges at one of those heads, or at a head `pr restack` made from one,
+which its comment on the PR records (posted by the repo's OWNER, the registry's `machine_account` or the sweeping token's own login). A different merged head parks; a closed unmerged PR
 or 48 hours without merge proof parks with the lander's wake. A stopped finish keeps its gate, and the lander's
 existing road predicates and caps still judge a wake. A run that never started queues again under its host budget.
 The supervisor's end and waiter's result fold into one attempt in either order. A hand landing needs

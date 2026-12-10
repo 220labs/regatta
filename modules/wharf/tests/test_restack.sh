@@ -162,6 +162,8 @@ git -C "$O" merge-base --is-ancestor main "$NEW"; check "$?" 0 "  onto main's ti
 check "$(git -C "$O" show "$NEW:TODO.md" | grep -c '^- \[')" 3 "  TODO.md holds alpha, beta and delta"
 check "$(git -C "$O" show "$NEW:code.py")" "x = 2" "  the branch's code kept"
 has "$T/a.out" "COMMENT 7 **pr restack:** rebased" "a comment says so on the PR"
+has "$T/comments.json" "<!-- pr-restack pushed=$NEW --> <!-- pr-restack from=$OLD -->" \
+  "  with its receipt, new head from old, which the queue's landed road reads (head-moved-own-push)"
 check "$(git -C "$R" rev-parse refs/heads/claude/t/a)" "$NEW" "the local branch (no worktree on it) follows"
 check "$(git -C "$R" worktree list | wc -l | tr -d ' ')" 1 "the scratch worktree is gone"
 prrun "$T/carry.out" carry "$OLD" "$NEW"

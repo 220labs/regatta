@@ -70,6 +70,13 @@
   Their puts name their ships and scopes for yard adoption; `--skipper`, worktree lock handover and wharf's
   `start_sent` for ships already laid remain supported.
 
+- A landing whose PR merges at a head it made itself ends `done: landed`, no longer parked person-class "head moved"
+  (logbook #1746: park-prevention S1 and S2 on 2026-12-08). The queue entry keeps every head its landing owns: each
+  head its `pr ready` readied (`ready_heads`) and the head its session ended on where its own push sent it, which `autofinish-run` sends as
+  `dispatch-queue finished --heads`. The landed road also follows `pr restack`'s receipts on the PR (a comment naming
+  the pushed head and the head it was rebased from, posted by a login `pr restack` runs as: the repo's OWNER, the registry's
+  `machine_account` or the sweeping token's own; any host reads it alike), as on S2's red-road restack. A head
+  none of these name still parks (R5); a comments page GitHub does not answer proves and parks nothing that sweep.
 - `dispatch-queue redraw QID ARM --why TEXT [--dry-run]`: the owner moves a queued build's drawn builder arm in place
   (rank, --after holds, skipper and history kept), the word marked forced so trim never counts it as a draw. Every
   vendor feature need (agy, codex) is swapped for the new arm's, typed ones included. Refused to an unattended caller,

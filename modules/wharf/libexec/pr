@@ -164,6 +164,9 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30).stdout.strip()
 
 
+READY_HEADS_MAX = 20   # dispatch-queue's OWNED_HEADS_MAX
+
+
 def record_finish_ready(pr, branch):
     """Freeze the ready head in the owning finish's protected state before releasing draft."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
@@ -182,7 +185,14 @@ def record_finish_ready(pr, branch):
     head = (pr.get("head") or {}).get("sha") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
         sys.exit("pr: NOT readied — the PR head is not this finish's checked HEAD; push first")
-    state.update(ready_head=head, ready_pr=pr["number"], ready_branch=branch)
+    # every head this finish readied for this PR (head-moved-own-push): a landing that fixes itself readies again, and
+    # the queue's landed road takes a merge at any of them as its own
+    same = state.get("ready_pr") == pr["number"] and state.get("ready_branch") == branch
+    heads = [h for h in (state.get("ready_heads") or []) if isinstance(h, str)] if same else []
+    if same and isinstance(state.get("ready_head"), str) and state["ready_head"] not in heads:
+        heads.append(state["ready_head"])
+    heads = [h for h in heads if h != head][-(READY_HEADS_MAX - 1):] + [head]
+    state.update(ready_head=head, ready_pr=pr["number"], ready_branch=branch, ready_heads=heads)
     tmp = path.with_name(".%s.%d" % (path.name, os.getpid()))
     try:
         tmp.write_text(json.dumps(state) + "\n")
@@ -785,6 +795,9 @@ RESTACK_MARK = "<!-- pr-restack tip=%s -->"        # a finding on that tip: once
 RESTACK_DONE = "<!-- pr-restack pushed=%s -->"     # a push that made that tip: never read as a finding on it
 RESTACK_RED = "<!-- pr-restack red=%s -->"         # a push the red road made: that tip is never red-restacked again
 RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"   # a red restack tried from that tip: never tried again
+# the head a dirty restack's push replaced, beside its RESTACK_DONE: with the red road's two marks, the receipt the
+# queue's landed road reads to take the new head as the landing's own (dispatch-queue's restack_receipts)
+RESTACK_FROM = "<!-- pr-restack from=%s -->"
 RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"     # a run whose failed jobs were rerun: once a run
 MARKER_RE = r"^(<<<<<<< |=======$|>>>>>>> )"
 RESTACK_WAIT = float(os.environ.get("PR_RESTACK_WAIT", "3"))   # GitHub computes mergeable_state lazily
@@ -1737,7 +1750,7 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
         tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
                 if "pr carry" in wf else " This repo's check runs again on the new head.")
         common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{RESTACK_DONE % new}\n**pr restack:** rebased onto `{base}` and pushed, {text}.{tail}")},
+            f"{RESTACK_DONE % new} {RESTACK_FROM % sha}\n**pr restack:** rebased onto `{base}` and pushed, {text}.{tail}")},
             tok=tok)
     return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
 

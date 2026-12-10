@@ -4801,7 +4801,7 @@ DIRTY_WAIT = 2 * SWEEP   # two sweeps: a conflicted landing gives `pr restack` i
 LAND_PARK_BOUND = 3600    # R18: how long a `land` park waits without its landing's put before _sweep files a card
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
-                 "not_before", "continue", "head", "pr", "launched_at", "done_at")
+                 "not_before", "continue", "head", "heads", "pr", "launched_at", "done_at")
 CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
 
 
@@ -4824,6 +4824,48 @@ def ledger_state(e):
     if st == "waiting":
         return "running"
     return st
+
+
+OWNED_HEADS_MAX = 20   # the heads one landing may own: its readies and its own last push (head-moved-own-push)
+
+
+def sha_list(v):
+    """The full shas of V, a list or a comma-separated string, in order, each once and at most OWNED_HEADS_MAX, the
+    newest (last) kept as every writer keeps them (pr's ready_heads, autofinish-run's owned_heads); any other item is
+    dropped, never read as a head."""
+    items = v.split(",") if isinstance(v, str) else v if isinstance(v, list) else []
+    out = []
+    for x in items:
+        x = str(x).strip()
+        if SHA_RE.fullmatch(x) and x not in out:
+            out.append(x)
+    return out[-OWNED_HEADS_MAX:]
+
+
+def owned_heads(e):
+    """The heads E's landing owns: the one it last readied (`head`) and the rest its run recorded (`heads`: every head
+    its `pr ready` readied, and the head its own session ended on); R5's proof must name one of them, or one
+    `pr restack` made from one of them (restacked_to)."""
+    head = sha_list([e.get("head")])
+    others = [h for h in sha_list(e.get("heads") if isinstance(e.get("heads"), list) else []) if h not in head]
+    return set(head + others[-(OWNED_HEADS_MAX - len(head)):])   # `head` always, the newest others beside it
+
+
+def restacked_to(owned, pairs):
+    """OWNED widened by `pr restack`'s receipts PAIRS ([from, to] shas): a rebase of the approved patch onto main
+    (restack_tree's carry_verdict) whose old head is owned owns its new head, link by link, never a head no receipt
+    names (R5 stands for a stranger's push)."""
+    owned = set(owned)
+    pairs = [(a, b) for a, b in (p for p in pairs if isinstance(p, (list, tuple)) and len(p) == 2)
+             if SHA_RE.fullmatch(str(a)) and SHA_RE.fullmatch(str(b))] if isinstance(pairs, list) else []
+    grew = True
+    while grew:
+        grew = False
+        for a, b in pairs:
+            if a in owned and b not in owned:
+                owned.add(b)
+                grew = True
+    return owned
 
 
 def park_of(e):
@@ -4898,7 +4940,7 @@ def ledger_restart(cur, person):
     """A park cleared or a step begun: its waits go, and a person's word (or a new step) starts the budget again."""
     for f in ("park", "not_before", "continue", "refused_by", "refused_until", "failed_on", "host_fails",
               "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
-              "head", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
+              "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
               *VENDOR_WAIT_FIELDS):   # the next run owns its end
         cur.pop(f, None)
     if person:
@@ -5548,6 +5590,11 @@ def ledger_settle(entries, k, cur, op):
         return settle_built(cur, op, out, a["host"], proof, t)
     if out == "launched":
         cur.update(state=LANDING, launched_at=t, head=str(proof["head"]), pr=proof["pr"])
+        heads = [h for h in sha_list(proof.get("heads")) if h != cur["head"]][-(OWNED_HEADS_MAX - 1):]
+        if heads:
+            cur["heads"] = heads   # the landing's other own heads (head-moved-own-push): R5 reads them beside `head`
+        else:
+            cur.pop("heads", None)
         return True, LANDING
     if out == "asked":
         if op.get("relayed"):
@@ -5679,8 +5726,10 @@ def ledger_op(entries, k, cur, op):
         # waiting --next (that put leaves with the job's proof) and checks no head
         road = "superseded" if op.get("road") == "superseded" else "landed"
         proof = dict(op.get("proof") or {}, road=road)
-        if road == "landed" and cur.get("head") and proof.get("head") != cur.get("head"):
-            # merged at a head this landing did not ready: said, never taken as its proof (R5)
+        if road == "landed" and cur.get("head") and proof.get("head") not in restacked_to(owned_heads(cur),
+                                                                                  proof.get("restacks")):
+            # merged at a head this landing did not ready: said, never taken as its proof (R5). Its own heads are the
+            # ones it readied and the one its session ended on, and a `pr restack` of one of them (head-moved-own-push)
             if park_of(cur).get("code") == "head moved":
                 return False, "head moved"
             ledger_park(cur, t, "landed at a head its landing did not ready", "person", "head moved", op.get("by"))
@@ -18633,6 +18682,9 @@ def finish_result(entries, k, cur, op):
                         park={"reason": "its launched finish recorded no PR and owned head", "wake": "lander"})
         else:
             word["proof"] = {"head": op["head"], "pr": int(op["pr"])}
+            heads = [h for h in sha_list(op.get("heads")) if h != op["head"]][-(OWNED_HEADS_MAX - 1):]
+            if heads:
+                word["proof"]["heads"] = heads
     elif out == "never-started":
         word.update(outcome="failed", cls="host", code="never-started")
         # A missing first reply is no launch, whatever gate the waiter printed.
@@ -18728,10 +18780,61 @@ def queued_branch_deletable(e, repo, h):
         return False
 
 
+RESTACK_PUSHED_RE = re.compile(r"<!-- pr-restack pushed=([0-9a-f]{40}) -->")   # wharf's pr: RESTACK_DONE
+# its old head: RESTACK_FROM beside the dirty road's push, RESTACK_RED_FROM in the red road's mark
+RESTACK_FROM_RE = re.compile(r"<!-- pr-restack (?:red-)?from=([0-9a-f]{40}) -->")
+RESTACK_PAGES = 20   # pr's said_on reads as many
+
+
+def restack_logins():
+    """The logins `pr restack` posts its receipts as, by name: the registry's `machine_account` (every host but the
+    laptop pushes as it) and this token's own (pr's own_logins). The owner's receipts, from the laptop, pass by their
+    OWNER association on a personal repo, which any host reads alike (restack_receipts); on an org's repo the owner
+    reads MEMBER, so there only the owner's own sweep reads them, and another host's parks until it does. An unread /user or registry leaves that name
+    out, never the read: another name still proves."""
+    out = set()
+    st, me = common.api("GET", "/user")
+    if st == 200 and isinstance(me, dict) and isinstance(me.get("login"), str) and me["login"]:
+        out.add(me["login"])
+    reg = common.repos_json()
+    try:
+        machine = json.loads(reg.read_text()).get("machine_account") if reg else None
+    except (OSError, ValueError, AttributeError):
+        machine = None
+    if isinstance(machine, str) and machine:
+        out.add(machine)
+    return out
+
+
+def restack_receipts(slug, n):
+    """[[old, new], …]: each `pr restack` push PR N's comments record (one comment naming one pushed head and the one
+    old head it was rebased from), posted by a login `pr restack` runs as: OWNER (a personal repo's owner, who may
+    push; an org owner reads MEMBER) or a name restack_logins gives. MEMBER and COLLABORATOR are no proof: a read-only collaborator
+    or an org member has one too. None when GitHub could not be read (no proof, and no park on an unread page)."""
+    logins = restack_logins()
+    pairs = []
+    for page in range(1, RESTACK_PAGES + 1):
+        status, got = common.api("GET", "/repos/%s/issues/%s/comments?per_page=100&page=%d" % (slug, n, page))
+        if status != 200 or not isinstance(got, list):
+            return None
+        for c in got:
+            if not isinstance(c, dict) or (c.get("author_association") != "OWNER"
+                                           and (c.get("user") or {}).get("login") not in logins):
+                continue
+            body = str(c.get("body") or "")
+            new, old = RESTACK_PUSHED_RE.findall(body), RESTACK_FROM_RE.findall(body)
+            if len(set(new)) == 1 and len(set(old)) == 1 and new[0] != old[0]:
+                pairs.append([old[0], new[0]])
+        if len(got) < 100:
+            return pairs
+    return None   # every page full: the newest comments, where a receipt would be, are unread (pr's said_on alike)
+
+
 def landing_sweep_op(k, e, t, h, fresh=False):
     """Read completion in the job's own repo/store. An API failure never proves a departure.
 
-    A recorded PR must merge at its recorded head. Only jobs without that receipt use
+    A recorded PR must merge at a head its landing owns (R5: `head`, `heads`, or a `pr restack` of one, which the
+    PR's comments record). Only jobs without that receipt use
     landed.judge's hand-landing proof. A missing branch alone parks, never proves completion.
     """
     repo = str(repo_path(e.get("repo") or "/nonexistent"))
@@ -18746,9 +18849,22 @@ def landing_sweep_op(k, e, t, h, fresh=False):
             status, pr = common.api("GET", "/repos/%s/pulls/%s" % (slug, e["pr"]))
             if status == 200 and isinstance(pr, dict) and _as_dict(pr.get("head")).get("ref") == e.get("branch"):
                 if pr.get("merged_at") and SHA_RE.fullmatch(str(pr.get("merge_commit_sha") or "")):
-                    return dict(op, op="prove", proof={"pr": e["pr"], "head": _as_dict(pr.get("head")).get("sha"),
-                                                       "merge": pr["merge_commit_sha"]},
-                                why="its pull request %s merged" % e["pr"])
+                    proof = {"pr": e["pr"], "head": _as_dict(pr.get("head")).get("sha"), "merge": pr["merge_commit_sha"]}
+                    if proof["head"] not in owned_heads(e):
+                        # merged at a head the landing did not record: `pr restack` may have rebased an owned one
+                        # (its red road after a stale-base red, its dirty road after a list conflict), which its
+                        # comments record; an unread page proves nothing and parks nothing (head-moved-own-push)
+                        pairs = restack_receipts(slug, e["pr"])
+                        if pairs is None:
+                            proof = None   # no proof this sweep; a landing unread for 48 hours meets the bound below
+                        else:
+                            owned = owned_heads(e)
+                            reach = restacked_to(owned, pairs)
+                            chain = [p for p in pairs if p[0] in reach and p[1] not in owned]
+                            if chain:
+                                proof["restacks"] = chain
+                    if proof:
+                        return dict(op, op="prove", proof=proof, why="its pull request %s merged" % e["pr"])
                 if st == LANDING and pr.get("state") == "closed" and not pr.get("merged_at"):
                     return dict(op, op="unland", code="pr-closed", why="its pull request closed unmerged")
                 dirty = st == LANDING and pr.get("state") == "open" and pr.get("mergeable_state") == "dirty"
@@ -18821,7 +18937,8 @@ def cmd_finished(a, ctx):
         op = {"op": "finish-result", "key": k, "job_id": getattr(a, "job_id", None) or e.get("job_id"),
               "n": getattr(a, "lease_n", None) if getattr(a, "lease_n", None) is not None else e.get("lease_n"),
               "session": a.session, "outcome": a.outcome, "gate": a.gate, "pr": a.pr,
-              "head": getattr(a, "head", ""), "line": a.line, "at": now(), "cond": {"id": e.get("id")}}
+              "head": getattr(a, "head", ""), "heads": sha_list(getattr(a, "heads", "") or ""),
+              "line": a.line, "at": now(), "cond": {"id": e.get("id")}}
         if a.outcome in common.LAUNCHED_OUTCOMES and not a.pr:
             op["main_proof"] = finish_main_proof(e, h)
     elif a.outcome in NOTHING_RAN and a.gate in ("refused", "not-launched"):
@@ -19491,6 +19608,7 @@ def main(argv=None):
     fd.add_argument("--gate", default="")
     fd.add_argument("--pr", default="")
     fd.add_argument("--head", default="")
+    fd.add_argument("--heads", default="", help="the landing's other own heads, comma-separated (head-moved-own-push)")
     fd.add_argument("--job-id")
     fd.add_argument("--lease-n", type=int)
     fd.add_argument("--line", default="")

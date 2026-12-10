@@ -175,6 +175,15 @@ CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-head.out" ready --title t --b
 has "$T/ready-head.out" "READIED" "a finish with an owned state is readied"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["ready_head"],d["ready_pr"],d["ready_branch"])' "$GD/claude/autofinish.json")" \
   "$(g rev-parse HEAD) 7 claude/t/topic" "ready records the PR and exact head in the owning session's state"
+# head-moved-own-push: a landing that fixes itself and readies again keeps both heads, the last as ready_head
+FIRST=$(g rev-parse HEAD); g commit -q --allow-empty -m "Docs: mine, a fix"
+CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-again.out" ready --title t --body-file /dev/null
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["ready_head"]," ".join(d["ready_heads"]))' "$GD/claude/autofinish.json")" \
+  "$(g rev-parse HEAD) $FIRST $(g rev-parse HEAD)" "  a second ready keeps the first head beside the new one"
+CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-same.out" ready --title t --body-file /dev/null
+check "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["ready_heads"]))' "$GD/claude/autofinish.json")" \
+  "2" "  readying the same head again adds nothing"
+g reset -q --hard "$FIRST"
 PR_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-moved.out" ready --title t --body-file /dev/null
 has "$T/ready-moved.out" "PR head is not this finish's checked HEAD" "a moved PR head refuses before readiness"
 lacks "$T/ready-moved.out" "READIED" "  the mismatched PR is never readied"
