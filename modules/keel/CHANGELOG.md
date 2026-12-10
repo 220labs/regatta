@@ -10,6 +10,15 @@
   and refusing once (`stop-lint-above`). Phrases in the body, in quotes or backticks, or under `✅` or `⏳` lines
   pass, and `PASTE_ASK` is kept for replies with no fenced block; a `🛑` line reporting `"the command above failed"`
   is refused too, as the accepted mechanical cost, and rewritten to name the step.
+- A Save on a doc off a claude/* branch, handed by `keel line`, no longer waits unseen (lookout-main-doc, logbook
+  issue [lookout-main-doc]): the 2026-12-07 sitting's vault record on `main` had no page (a guarded repo is never
+  mirrored), so its form was the `keel serve` that `line` detaches, whose exit woke no one, and no lookout reads such a
+  doc. In a session, `line` now starts that form with `serve --hail <session>`: a Save that changes the doc tells the
+  session through wharf-runs' hail (a pointer naming the doc, its branch and the D-ids, never the answer's words; the
+  form drops the session id it inherited, which hail would refuse as a self-hail), and only a form that tells this
+  session is reused. Where nothing can tell it (no session id, no hail on the host, or a page on `main`, for which the
+  lookout hails no session), `line` says so at once and names the background `keel serve` or `keel sheep wait` the
+  session starts itself.
 - A Save's one-doc pass (`keel lookout --only`, which the watch runs on every Save) reads only its own docs' routed
   history (lookout-only-routed): `routed_docs` takes the pass's keys and scans just the repos they name, each with the
   docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's

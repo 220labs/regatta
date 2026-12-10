@@ -12,6 +12,7 @@
                                                   #   docs/<stem>/<name>.excalidraw → its .svg beside it, which the page inlines
     keel merge <memo.md> <answers.json> [--write] # --form: answers from the page's store → the memo
     keel serve <memo.md> [--keep] [--idle S]      # the form on 127.0.0.1 where the doc has no page — a VS Code tab
+                                                  #   (--hail SESSION: `line`'s detached form tells that session on a Save)
     keel parse <memo.md>                          # the decisions, steps (each with its meets:), goals, requirements
                                                   #   and derived status, as JSON
     keel lint [--strict] <memo.md>                # a pick resting on an unverified claim, a pre-filled answer;
@@ -10379,7 +10380,7 @@ def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, wha
     return sha, "pushed" if p.returncode == 0 else "not pushed: " + git_reason(p)
 
 
-def serve(memo, port=0, once=True, idle=110 * 60):
+def serve(memo, port=0, once=True, idle=110 * 60, hail=None, by_line=False):
     """The form in a VS Code tab: a server on 127.0.0.1 whose Save writes into the memo.
 
     VS Code's built-in Simple Browser claims http links to localhost / 127.0.0.1 (its
@@ -10399,6 +10400,11 @@ def serve(memo, port=0, once=True, idle=110 * 60):
     committed by serve, the file alone, as `Taken-By: keel serve` with no agent's trailer, and pushed when it is the one
     commit past origin's branch: the owner's answer, with no session in the loop, which build-review's `parked` and keel's own readers
     take as the owner's (serve_commit_road says when it is only written, as before).
+
+    `hail` (lookout-main-doc): the session `keel line` started this form for, detached. Its exit wakes no one, and the
+    lookout reads no page here (the doc has none), so a Save that changed the doc is told to that session through
+    wharf-runs' hail, a pointer after the page has its answer (serve_hail); a session's own background serve passes
+    none, its exit being its wake.
     """
     import http.server
     import secrets
@@ -10517,6 +10523,8 @@ def serve(memo, port=0, once=True, idle=110 * 60):
             if once:
                 msg += " The session has them; this page is done."
                 state["done"] = True
+            if hail and new_text != text:   # sent by the loop once this request ends, a page gone before its answer too
+                state["hail"] = rep
             self.send(200, json.dumps(dict(rep, message=msg, closed=once)), "application/json")
 
     if not path.is_file():
@@ -10531,12 +10539,25 @@ def serve(memo, port=0, once=True, idle=110 * 60):
     srv.handle_timeout = lambda: None
     url = "http://127.0.0.1:%d%s" % (srv.server_address[1], base)
     print(url, flush=True)  # the first line: the hook and skill read it
-    reg = register_serve(path, url, idle)  # `keel line` reuses it; the Stop hook checks a form link against it
+    reg = register_serve(path, url, idle, hail=hail, by="line" if by_line else None, once=once)  # `keel line` reuses it; the Stop hook checks a form link against it
     handover_lint(path.read_text(), path)
     try:
         while not state["done"] and time.monotonic() < deadline:
             srv.timeout = max(0.1, deadline - time.monotonic())
             srv.handle_request()
+            if state.get("hail"):   # after the request, whatever its answer did (a client that left raises in send)
+                done, state["hail"] = state["hail"], None
+                if state["done"]:
+                    # a once form is finished: unregistered and closed before the hail (up to 120 s), or a
+                    # `line` meanwhile reuses a form about to exit (lookout-main-doc's landing review)
+                    srv.server_close()
+                    if reg:
+                        try:
+                            reg.unlink()
+                        except OSError:
+                            pass
+                        reg = None
+                print(serve_hail(path, hail, done), flush=True)
     finally:
         srv.server_close()
         if reg:
@@ -10548,6 +10569,42 @@ def serve(memo, port=0, once=True, idle=110 * 60):
         print("stopped: %ds since start; nothing more was saved" % idle, flush=True)
     return 0
 
+
+
+SERVE_HAIL = ("a Save from the doc's local form (keel serve) changed %s on %s (%s): read the doc and act on the "
+              "answers there")
+
+
+def serve_hail(path, session, rep):
+    """Tell SESSION that a Save on the detached form changed PATH (lookout-main-doc): wharf-runs' hail with a pointer,
+    never an answer's words (the D-ids alone), `--about` the doc where git names it. The line serve prints: what hail
+    did, or why nothing could. Never raises: the Save is written already."""
+    what = ", ".join(rep.get("changed") or []) or ("feedback" if rep.get("feedback") else "notes")
+    try:
+        top = Path(git(path.parent, "rev-parse", "--show-toplevel").stdout.strip())
+        rel = path.resolve().relative_to(top.resolve()).as_posix()
+        branch = git(top, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip() or "a detached HEAD"
+        try:
+            name = repo_name(top)
+        except Stop:
+            name = top.name
+        about = "%s:%s:%s" % (name, branch, rel)
+        if len(about) > 300 or not re.match(r"^[^:\s]+:[^:\s]+:[^#\s]+$", about):
+            about = None   # hail's parse_about refuses it, and the whole hail with it: the text names the doc
+    except Exception:  # cq: broad-except no repo, an unreadable checkout: the hail goes without --about
+        rel, branch, about = path.name, "no branch", None
+    h = lookout_tool("hail")
+    if not h:
+        return "hail %s: not sent — no hail on this host (wharf-runs); the Save waits in %s" % (session[:8], path)
+    cmd = [h, session, "--kind", "event"] + (["--about", about] if about else []) + [
+        "--text", (SERVE_HAIL % (rel, branch, what))[:400], "--json"]
+    # the form inherited the id of the session that ran `line`, which is the target: hail refuses a session hailing
+    # itself, so the id goes; HAIL_FROM names the sender
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    env["HAIL_FROM"] = "keel serve on %s" % lookout_host()[0]
+    res = hail_run(cmd, env=env)
+    return "hail %s: %s via %s%s" % (session[:8], res.get("verdict"), res.get("road") or "-",
+                                     " (%s)" % str(res.get("why"))[:160] if res.get("why") else "")
 
 
 def title_of(text, fallback):
@@ -11177,16 +11234,27 @@ def pid_alive(pid):
     return True
 
 
-def register_serve(path, url, idle):
+def register_serve(path, url, idle, hail=None, by=None, once=True):
     """One file per running `serve`, `serve/<pid>.json`: what `line` reuses and the hooks check a
-    form link against. Never raises — a form that could not register still serves."""
+    form link against; `by` "line" for the form `line` detached, and `hail`, the session it hails
+    on a Save (lookout-main-doc), when one was named; any other once serve started in a session records
+    that `session`, which its exit wakes when it runs as the session's background shell (a `--keep` one
+    never exits on a Save, so it records none: the landing review). Never raises — a form that could not register
+    still serves."""
     import time
     try:
         d = serve_dir()
         d.mkdir(parents=True, exist_ok=True)
         f = d / ("%d.json" % os.getpid())
-        f.write_text(json.dumps({"path": str(Path(path).resolve()), "url": url, "pid": os.getpid(),
-                                 "started": time.time(), "deadline": time.time() + idle}))
+        e = {"path": str(Path(path).resolve()), "url": url, "pid": os.getpid(),
+             "started": time.time(), "deadline": time.time() + idle}
+        if by:
+            e["by"] = by
+        if hail:
+            e["hail"] = str(hail)
+        if once and by != "line" and os.environ.get("CLAUDE_CODE_SESSION_ID"):
+            e["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]   # a session's own background serve: its exit wakes it
+        f.write_text(json.dumps(e))
         return f
     except OSError:
         return None
@@ -11222,13 +11290,18 @@ def live_serves(path):
     return sorted(out, key=lambda e: -float(e.get("started") or 0))
 
 
-def form_url(p, timeout=8.0):
+def form_url(p, timeout=8.0, hail=None):
     """(url, why not): a running form for this doc with FORM_FRESH left, else a fresh `serve`,
     started detached (its own session, so the Bash call that ran `line` can end; output to a log
-    beside the registry). A detached form wakes no session on Save — the skill starts `serve` in
-    the background first when the session should go on after the Save, and `line` reuses it."""
+    beside the registry). A detached form's exit wakes no session on Save, so with `hail` (the
+    session that ran `line`, lookout-main-doc) it is started `--hail <session>` and tells that
+    session through wharf-runs' hail; with `hail`, only a form that tells this session is reused
+    (line's for it, or the session's own background serve). The skill may still start `serve` in the background first, and `line` reuses it:
+    its exit wakes the session at once."""
     import time
     for e in live_serves(p):
+        if hail and e.get("hail" if e.get("by") == "line" else "session") != hail:
+            continue   # a form that tells another session or none (an older keel's detached one): nobody here hears its Save
         if float(e.get("deadline") or 0) - time.time() >= FORM_FRESH and FORM_URL_RE.match(str(e.get("url", ""))):
             return e["url"], None
     d = serve_dir()
@@ -11241,7 +11314,8 @@ def form_url(p, timeout=8.0):
     except OSError as e:
         return None, "cannot write the form's log (%s)" % e
     with log:
-        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(p)],
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(p), "--by-line"]
+                                + (["--hail", str(hail)] if hail else []),
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True, close_fds=True)
     reg = d / ("%d.json" % proc.pid)
@@ -11524,9 +11598,18 @@ def line_one(memo):
                 plan["form_via"] = "serve"
             else:
                 miss(page, why)
+    # lookout-main-doc: the form `line` detaches wakes no session on its Save, and no lookout reads a doc with no page;
+    # in a session with a hail here, the form is started to hail it (serve --hail), and stderr says which road wakes it
+    # a claude/* doc the armed lookout reads may get a second, later pointer from the lookout: kept, since the lookout
+    # reads no guarded doc and only what origin holds, and a second pointer costs less than none (the landing review)
+    form_sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+    form_hail = form_sid
+    form_hail_why = None if form_hail else "no session id here (a terminal)"
+    if form_hail and plan.get("form_via") == "serve" and not lookout_tool("hail"):
+        form_hail, form_hail_why = None, "no hail on this host (wharf-runs)"
     if page == "course" and plan.get("form_via") == "serve":
         try:
-            u, why = form_url(p)
+            u, why = form_url(p, hail=form_hail)
         except Exception as e:
             u, why = None, "%s: %s" % (type(e).__name__, e)
         if u:
@@ -11562,18 +11645,43 @@ def line_one(memo):
         miss("space", "the page did not deploy (above)")
     print((" | ".join(parts) + " — " if parts else "") + file_link(plan))
     if served:
-        print("keel line: the form is memo serve's (no page); its Save wakes this session only when the "
-              "session started `%s serve %s` in the background first — line reuses it" % (keel_cmd(), p), file=sys.stderr)
+        print(line_form_text(p, page_link, form_hail, form_hail_why, session=form_sid), file=sys.stderr)
     elif page_link or web:  # the page takes notes and feedback even without D-items: someone must collect them
         wake = line_wake_text(plan)
         if wake:
             print("keel line: " + wake, file=sys.stderr)
+        elif plan.get("branch") and not plan["branch"].startswith("claude/"):
+            # lookout-main-doc: off a claude/* branch (a vault record on main) no session is subscribed, and the
+            # lookout reads no Save there: said as nothing, at once, with the one road that wakes this session
+            print("keel line: nothing hails this session on the page's Save or comments — %s is on %s, and the "
+                  "lookout hails no session for a doc off claude/*; run `%s sheep wait %s` as this session's background "
+                  "shell now, or %s answer waits on the page unseen" % (plan["rel"], plan["branch"], keel_cmd(), p, WHOSE),
+                  file=sys.stderr)
         else:
             # keel_cmd(): `memo sheep wait`, the bare name this printed, exited 127 (peer-manager-relay, 2026-10-26)
             print("keel line: %s Save or comments wake this session only while `%s sheep wait %s` runs "
                   "as its background shell" % (WHOSE, keel_cmd(), p), file=sys.stderr)
     handover_lint(plan["text"], p, out=sys.stderr)
     return 1 if gaps else 0
+
+
+def line_form_text(p, page_link, hail, why, session=None):
+    """`line`'s stderr line for memo serve's form (lookout-main-doc): what its Save wakes. The form the link names hails
+    HAIL when its registry says so; a session's own background serve (SESSION's, judged with or without a hail here)
+    exits on the Save, which wakes it while it runs as the session's background shell; else nothing does, said at once with the road that would (WHY: why no hail was asked)."""
+    m = re.search(r"\((http://127\.0\.0\.1[^)]*)\)", page_link or "")
+    e = next((e for e in live_serves(p) if m and e.get("url") == m.group(1)), {})
+    own = "start `%s serve %s` as this session's background shell first (line reuses it)" % (keel_cmd(), p)
+    if hail and e.get("hail") == hail:
+        return ("keel line: the form is memo serve's (no page); its Save hails session %s through wharf-runs' hail, a "
+                "pointer at its next idle moment — for a wake within this turn, %s" % (hail[:8], own))
+    session = session or hail
+    if session and e and e.get("by") != "line" and e.get("session") == session:
+        return ("keel line: the form is memo serve's (no page), this session's own serve: its exit on the Save wakes "
+                "this session while it runs as the session's background shell (a serve detached with `&` or nohup "
+                "wakes no one)")
+    return ("keel line: the form is memo serve's (no page), and nothing wakes this session on its Save — %s; %s, or %s "
+            "answer sits in the file unseen" % (why or "the form running here hails no session", own, WHOSE))
 
 
 def line_findings(reply, path, plan=None):
@@ -24187,6 +24295,9 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=0, help="default: any free port")
     s.add_argument("--keep", action="store_true", help="keep serving after a Save (default: exit after the first)")
     s.add_argument("--idle", type=int, default=110 * 60, help="seconds from start before it stops (default 110 min: under the 2 h a background task may run)")
+    s.add_argument("--hail", metavar="SESSION", help="tell this session through wharf-runs' hail when a Save changes the doc "
+                                                     "(`line`'s detached form, whose exit wakes no one)")
+    s.add_argument("--by-line", action="store_true", help=argparse.SUPPRESS)
     sh = sub.add_parser("sheep", help="the doc's spacesheep page: <doc> | pull <doc> [--write] | wait <doc> | check <doc> | drain | prune",
                         description="Deploy a memo's page to spacesheep (the form, answered there with a Save or comments) and "
                                     "bring the answers back. pull previews, pull --write applies; wait is the session's "
@@ -24393,7 +24504,7 @@ def main(argv=None):
         if a.cmd == "sheep":
             return sheep_main(a.args)
         if a.cmd == "serve":
-            return serve(a.memo, port=a.port, once=not a.keep, idle=a.idle)
+            return serve(a.memo, port=a.port, once=not a.keep, idle=a.idle, hail=a.hail, by_line=a.by_line)
         if a.cmd == "merge-driver":
             args = ["--resolve", a.worktree] if a.worktree else ["--recount", *a.recount] if a.recount else a.args
             return merge_driver(args)

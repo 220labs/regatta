@@ -440,6 +440,80 @@ lsv() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader
 check "$(lsv | grep -c 'dead\|old')" 0 "live_serves: neither a dead pid's entry nor one past its deadline"
 check "$([ -f "$T/state/serve/99999999.json" ] && echo kept || echo gone)" "gone" "…and the dead pid's file is removed"
 rm -f "$T/state/serve/1.json"
+# lookout-main-doc (issue [lookout-main-doc]): a vault record on main has no page (a guarded repo is never mirrored), so its form
+# is the serve `line` detaches, whose exit wakes no one, and no lookout reads it. In a session, line starts that form
+# with `--hail <session>`: a Save that changes the doc tells the session through wharf-runs' hail (a stub here)
+mkclone "$G/vm"; gitc "$G/vm" checkout -q -B main; mkdir -p "$G/vm/records"; cp "$T/memo.md" "$G/vm/records/d.md"
+gitc "$G/vm" add records/d.md; gitc "$G/vm" commit -qm "a record on main"
+VM="$G/vm/records/d.md"
+# the stub refuses as wharf-runs' hail does: a session hailing itself (exit 2), an --about off its REPO:BRANCH:DOC shape
+cat > "$T/hail-stub" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/hail.log"
+printf 'from %s\n' "\$HAIL_FROM" >> "$T/hail.log"
+[ "\$1" = "\${CLAUDE_CODE_SESSION_ID:-}" ] && { printf '{"verdict": "refused", "why": "a session does not hail itself"}\n'; exit 2; }
+while [ \$# -gt 0 ]; do
+  [ "\$1" = --about ] && { printf '%s\n' "\$2" | grep -Eq '^[^:[:space:]]+:[^:[:space:]]+:[^#[:space:]]+\$' || { echo "hail: --about is REPO:BRANCH:DOC[#Dn]" >&2; exit 1; }; }
+  shift
+done
+printf '{"verdict": "delivered", "road": "socket"}\n'
+EOF
+chmod +x "$T/hail-stub"
+LOOKOUT_HAIL="$T/hail-stub" run line "$VM" > "$T/vm0.out" 2> "$T/vm0.err"
+has "$T/vm0.err" "keel line: the form is memo serve's (no page), and nothing wakes this session on its Save — no session id here (a terminal);" \
+  "line, a doc on main with no page, no session id: stderr says at once that nothing wakes the session (lookout-main-doc)"
+has "$T/vm0.err" "serve $(cd "$G/vm/records" && pwd -P)/d.md\` as this session's background shell first" "  …naming the serve the session starts itself"
+lacks "$T/vm0.err" "hails session" "  …and promises no hail"
+VFORM0=$(sed -E 's#^\[course\]\(([^)]*)\).*#\1#' "$T/vm0.out")
+CLAUDE_CODE_SESSION_ID=sess-vault-0001 LOOKOUT_HAIL="" run line "$VM" > /dev/null 2> "$T/vm1.err"
+has "$T/vm1.err" "nothing wakes this session on its Save — no hail on this host (wharf-runs);" \
+  "  …a session on a host with no hail: nothing wakes it, said with why"
+# a --keep serve never exits on a Save, so it records no session and line takes it for no session's own (the review)
+check "$(CLAUDE_CODE_SESSION_ID=sess-keep-0001 MEMO_STATE_DIR="$T/state-keep" python3 -c 'import json, sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); k = json.loads(m.register_serve(sys.argv[2], "http://127.0.0.1:9/k/", 60, once=False).read_text()); g = m.register_serve(sys.argv[2], "http://127.0.0.1:9/o/", 60); print(k.get("session"), json.loads(g.read_text()).get("session")); g.unlink()' "$B/keel" "$VM")" \
+  "None sess-keep-0001" "  …register_serve: a --keep serve records no session, a once serve the session's"
+# the session's own background serve (registered with its session, no `by`; alive: the suite's own pid stands in) is
+# reused on a host with no hail too, and its exit on the Save wakes the session (the landing review)
+python3 -c 'import json, os, sys, time; json.dump({"path": sys.argv[2], "url": "http://127.0.0.1:9/ownserve/", "pid": os.getppid(), "session": "sess-own-0001", "started": time.time() + 9, "deadline": time.time() + 9999}, open(sys.argv[1], "w"))' "$T/state/serve/2.json" "$VM"
+CLAUDE_CODE_SESSION_ID=sess-own-0001 LOOKOUT_HAIL="" run line "$VM" > "$T/vmo.out" 2> "$T/vmo.err"
+rm -f "$T/state/serve/2.json"
+has "$T/vmo.out" "ownserve" "  …a session's own background serve is reused on a host with no hail"
+has "$T/vmo.err" "this session's own serve: its exit on the Save wakes this session while it runs as the session's background shell" "  …and line says its exit wakes the session"
+# an older keel's detached form, registered with no `by` (alive: the suite's own pid stands in), is no form for a session
+python3 -c 'import json, os, sys, time; json.dump({"path": sys.argv[2], "url": "http://127.0.0.1:9/oldform/", "pid": os.getppid(), "started": time.time() + 9, "deadline": time.time() + 9999}, open(sys.argv[1], "w"))' "$T/state/serve/2.json" "$VM"
+CLAUDE_CODE_SESSION_ID=sess-vault-0001 LOOKOUT_HAIL="$T/hail-stub" run line "$VM" > "$T/vm2.out" 2> "$T/vm2.err"
+rm -f "$T/state/serve/2.json"
+lacks "$T/vm2.out" "oldform" "  …an older keel's detached form (no \`by\`) is not reused in a session: nobody would hear its Save"
+has "$T/vm2.err" "keel line: the form is memo serve's (no page); its Save hails session sess-vau through wharf-runs' hail" \
+  "line in a session: the form it detaches hails that session on a Save, and stderr says so"
+VFORM=$(sed -E 's#^\[course\]\(([^)]*)\).*#\1#' "$T/vm2.out")
+check "$([ "$VFORM" != "$VFORM0" ] && echo new || echo reused)" "new" "  …a form detached for no session is not reused: its Save would tell nobody"
+CLAUDE_CODE_SESSION_ID=sess-vault-0001 LOOKOUT_HAIL="$T/hail-stub" run line "$VM" > "$T/vm3.out" 2>/dev/null
+check "$(sed -E 's#^\[course\]\(([^)]*)\).*#\1#' "$T/vm3.out")" "$VFORM" "  …the session's own hailing form is reused by its next line"
+check "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"items":{"D1":"no, keep it."}}' "${VFORM}answers")" "200" \
+  "  …the owner's Save on that form is written"
+has "$VM" "➤ Answer: no, keep it." "  …into the doc on main"
+# wait for the form's own verdict line, written after the stub exits, not the stub's first line (landing review)
+for _ in $(seq 100); do cat "$T"/state/serve/*.log 2>/dev/null | grep -q '^hail sess-vau:' && break; sleep 0.1; done
+has "$T/hail.log" "sess-vault-0001 --kind event --about vm:main:records/d.md --text a Save from the doc's local form (keel serve) changed records/d.md on main (D1)" \
+  "  …and hails the session that ran line: a pointer naming the doc, its branch and the D-ids, never the answer's words"
+lacks "$T/hail.log" "keep it" "  …the answer's words stay in the doc"
+has "$T/hail.log" "from keel serve on " "  …sent as keel serve's"
+check "$(cat "$T"/state/serve/*.log 2>/dev/null | grep -c '^hail sess-vau: delivered via socket')" "1" \
+  "  …and delivered: the form drops the inherited id of the session it hails, which hail would refuse as a self-hail"
+check "$(grep -c '^sess-vault' "$T/hail.log")" "1" "  …once, by the form that session's line started"
+gitc "$G/vm" checkout -q -- records/d.md
+gitc "$G/vm" checkout -q --detach
+: > "$T/hail.log"
+CLAUDE_CODE_SESSION_ID=sess-vault-0002 LOOKOUT_HAIL="$T/hail-stub" run line "$VM" > "$T/vm4.out" 2>/dev/null
+VFORM4=$(sed -E 's#^\[course\]\(([^)]*)\).*#\1#' "$T/vm4.out")
+curl -s -o /dev/null -H 'Content-Type: application/json' -d '{"items":{"D1":"no."}}' "${VFORM4}answers"
+for _ in $(seq 100); do grep -q '^from ' "$T/hail.log" 2>/dev/null && break; sleep 0.1; done
+has "$T/hail.log" "sess-vault-0002 --kind event --text " "  …on a detached HEAD the hail goes without an --about hail would refuse"
+gitc "$G/vm" checkout -q -- records/d.md; gitc "$G/vm" checkout -q main
+for f in "$T"/state/serve/*.json; do   # this case's forms alone: the form u1 started is reused below
+  vpid=$(python3 -c 'import json, os, sys; e = json.load(open(sys.argv[1])); print(e["pid"] if os.path.realpath(e["path"]) == os.path.realpath(sys.argv[2]) else "")' "$f" "$VM" 2>/dev/null)
+  [ -z "$vpid" ] || kill "$vpid" 2>/dev/null
+done
 holds() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.origin_holds(sys.argv[2], "claude/x", "docs/m.md", sys.argv[3]))' "$B/keel" "$G/here" "$M"; }
 check "$(holds)" "False" "origin_holds (paste-paths): False while GitHub lacks the branch"
 
@@ -1721,6 +1795,18 @@ check "$(cat "$T/s2a.out")" "$(cat "$T/s2.out")" "line (lookout armed): stdout i
 has "$T/s2a.err" "keel line: the lookout's pass (every 15 min from helm's ask poll) hails this session on a Save, a GitHub answer or new comments, so no wait is needed" \
   "  …and stderr says the lookout's pass hails this session, so no wait is needed"
 lacks "$T/s2a.err" "sheep wait" "  …with no sheep wait line"
+# lookout-main-doc: a doc with a page on a repo's main (no claude/* branch) subscribes no session, and the lookout
+# reads Saves on claude/* branches only: line says at once that nothing hails the session, and names the wait
+mkclone "$G/shm"; gitc "$G/shm" checkout -q -B main; mkdir -p "$G/shm/docs"; cp "$SM" "$G/shm/docs/m.md"
+gitc "$G/shm" add docs/m.md; gitc "$G/shm" commit -qm "a doc on main"
+mkdir -p "$T/shm-sheep/state"; cp -R "$S/bin" "$S/port" "$T/shm-sheep/"   # a stub state of its own: its page shares the stub's one space
+(S="$T/shm-sheep"; CLAUDE_CODE_SESSION_ID=sess-main-0001 srun line "$G/shm/docs/m.md") > "$T/s2m.out" 2> "$T/s2m.err"
+has "$T/s2m.out" "[course](https://spacesheep.dev/" "line on a main doc with a page: the page is the form"
+has "$T/s2m.err" "keel line: nothing hails this session on the page's Save or comments — docs/m.md is on main, and the lookout hails no session for a doc off claude/*" \
+  "  …and stderr says at once that nothing hails the session there (lookout-main-doc)"
+has "$T/s2m.err" "sheep wait $(cd "$G/shm/docs" && pwd -P)/m.md\` as this session's background shell now" "  …naming the wait the session starts itself"
+lacks "$T/s2m.err" "subscribed session" "  …and subscribes no session"
+lacks "$T/s2m.err" "the lookout's pass" "  …never promising the lookout's pass"
 # lookout-realtime S4: `keel line` in a session writes its subscription row (R6: the judge names that session
 # before any trailer guess, the watch holds its page) and says so; where the watch's heartbeat is fresh and it reads
 # Spacesheep, stderr says the watch hails the session, and `sheep wait` stops at once, before any read (G4).
