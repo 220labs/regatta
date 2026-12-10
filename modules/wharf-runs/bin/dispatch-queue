@@ -17679,7 +17679,7 @@ def cmd_requeue(a, ctx):
     def end_one(o):
         if limit:
             # Queue reads and outbox writes may have taken seconds. End only the same session,
-            # still idle on the exact stop selected before those reads, immediately before signalling.
+            # still idle or waiting on the exact stop selected before those reads, immediately before signalling.
             try:
                 cur = rc.load(o[2])
                 if (cur.get("ended") or any(cur.get(k) != o[3].get(k) for k in ("session", "pid", "proc_start"))

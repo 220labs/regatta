@@ -647,11 +647,16 @@ def orphan(st):
 def idle_limit(path, st):
     """Seconds a run's session may sit idle before it is ended — its watcher's rule, and the orphan
     reaper's (review of 2026-10-08: orphans were ended after 1 min, against D1's warm hour)."""
+    rec = session_record(st)
+    return _idle_limit(path, st, rec, limit_turn(st, rec) or login_turn(st, rec))
+
+
+def _idle_limit(path, st, rec, stopped):
+    """Idle grace from this registry record and its captured stop, without another status/stop read."""
     # a run whose caller waits for its watcher names its own, shorter idle (dispatch's --start):
     # the warm hour is for a run a person may come back to
     base = float(st.get("idle") or IDLE)
-    rec = session_record(st)
-    if limit_stop(st, rec) or login_stop(st, rec):
+    if stopped:
         return 0.0
     # the next run of this branch waits for this one (after()): its turn is over, so sooner; and a
     # probe has said its "ok" once it is idle: no reason to keep it at all
@@ -828,7 +833,7 @@ def _last_limit_text(path):
 
 def _stop_turn(st, rec, cache, stop_re):
     rec = session_record(st) if rec is None else rec
-    if not rec or rec.get("status") != "idle" or not st.get("session"):
+    if not rec or rec.get("status") not in ("idle", "waiting") or not st.get("session"):
         return None
     path = transcript(st["session"], st)
     try:
@@ -845,14 +850,14 @@ def _stop_turn(st, rec, cache, stop_re):
 
 def limit_turn(st, rec=None):
     """The usage-limit turn ({text, at, uuid}) the run ended on while its session is
-    idle, else None. Unlike a done reply (NEXT_IDLE, 60 s) or an ordinary idle turn (IDLE, 60 min), a
+    idle or waiting, else None. Unlike a done reply (NEXT_IDLE, 60 s) or an ordinary idle turn (IDLE, 60 min), a
     session stopped by a usage limit cannot do another turn on this login: the watcher ends and re-queues
     it at once (0 s), and warm() never counts it as a warm cache."""
     return _stop_turn(st, rec, _LIMITS, LIMIT_RE)
 
 
 def login_turn(st, rec=None):
-    """The sign-out turn ({text, at, uuid}) the run ended on while its session is idle, else None: a login
+    """The sign-out turn ({text, at, uuid}) the run ended on while its session is idle or waiting, else None: a login
     that is out or past its end date cannot do another turn either, so it is read as a usage limit is."""
     return _stop_turn(st, rec, _LOGINS, LOGIN_STOP_RE)
 
@@ -868,7 +873,7 @@ def login_stop(st, rec=None):
 
 
 def limit_fallback_state(path, st, stopped, turn_of=None):
-    """Fresh (run, registry record) only while the same session is still idle on STOPPED. A refused
+    """Fresh (run, registry record) only while the same session is still idle or waiting on STOPPED. A refused
     or timed-out requeue grants no permission to end a resumed, replaced or unreadable run."""
     try:
         cur = load(path)
@@ -1336,7 +1341,9 @@ def parked(st):
     meanwhile (the owner, 2026-10-08: "don't clog the pipeline"). Except while subagents still write:
     2.1.296 says "waiting" when one subagent waits on a permission prompt and others keep working
     (review of 2026-10-10) — that run still spends, so it counts. Only the count: a waiting run is
-    mid-turn, so end_warm still treats it as busy and does not launch under it. A fourth status,
+    mid-turn, so end_warm still treats it as busy and does not launch under it. A proven terminal
+    limit or sign-out stop still counts parked here; the watcher skips its claim and takes the idle end
+    road, without depending on waitingFor. A fourth status,
     "shell" (idle with a background shell running), counts as busy, the safe side — unless its only
     open tasks are listeners, which session_record reads as idle (S13)."""
     rec = session_record(st)
@@ -4134,10 +4141,12 @@ def watch_loop(path, st, start, busy, started):
             except OSError:
                 pass
         idle_s = RC.idle_hours(rec) * 3600 if rec else 0
+        waiting_stop = status == "waiting" and (limit_stop(st, rec) or login_stop(st, rec))
         # The watcher's claim (S2): the run's slot is free once it turns parked — warm, or waiting on a
         # prompt — and no longer counted (parked(), the cap's own rule), not at its end up to an hour on.
-        # Once a stretch: busy again re-arms it. Never for a probe, or a run whose end hands its slot on
-        if busy and not st.get("probe") and not lands_after(st, rec):
+        # Once a stretch: busy again re-arms it. Never for a probe, a terminal stop about to requeue,
+        # or a run whose end hands its slot on.
+        if busy and not waiting_stop and not st.get("probe") and not lands_after(st, rec):
             if status == "busy":
                 claimed = False
             elif not claimed and parked(st):
@@ -4156,10 +4165,20 @@ def watch_loop(path, st, start, busy, started):
         if busy and status == "idle" and idle_s >= NEXT_IDLE and not limit_stop(st, rec) and nudge_api_error(path, st, rec):
             time.sleep(POLL)
             continue
-        if busy and status == "idle" and idle_s >= limit:
+        # A terminal stop may leave Claude Code waiting on a dialog. Only that proven stop takes
+        # the idle end road; an ordinary waiting session stays parked, whatever its age or idle limit.
+        if busy and (waiting_stop or (status == "idle" and idle_s >= limit)):
             rec = session_record(st)   # re-read: a session that woke since is left alone
-            if rec and rec.get("status") == "idle" and RC.idle_hours(rec) * 3600 >= limit:
+            if rec and rec.get("status") in ("idle", "waiting"):
+                # The final record and one captured turn authorize recovery together. A cleared stop
+                # cannot authorize a waiting end or lend an ordinary idle turn zero grace.
                 stopped = limit_turn(st, rec)
+                out = None if stopped else login_turn(st, rec)
+                idle_s = RC.idle_hours(rec) * 3600
+                limit = _idle_limit(path, st, rec, stopped or out)
+            else:
+                stopped, out = None, None
+            if rec and (stopped or out or (rec.get("status") == "idle" and idle_s >= limit)):
                 lim = stopped["text"] if stopped else None
                 if lim:
                     record_limit_exhaustion(st, lim)
@@ -4175,7 +4194,6 @@ def watch_loop(path, st, start, busy, started):
                         continue
                     st, rec = fallback
                     idle_s = RC.idle_hours(rec) * 3600
-                out = None if lim else login_turn(st, rec)
                 if out:
                     requeued = login_stop_end(path, st, out)
                     if requeued is None:

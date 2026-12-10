@@ -220,6 +220,15 @@
   the pushed head and the head it was rebased from, posted by a login `pr restack` runs as: the repo's OWNER, the registry's
   `machine_account` or the sweeping token's own; any host reads it alike), as on S2's red-road restack. A head
   none of these name still parks (R5); a comments page GitHub does not answer proves and parks nothing that sweep.
+- `dispatch-rc` ends and requeues a main-chain usage-limit or sign-out stop when Claude Code reports the session
+  as `waiting`, on its first watcher pass as for `idle` (logbook #1803). Exhaustion and sign-out marks, priority,
+  requeue contention and fresh-stop checks use the existing recovery roads. Ordinary waiting sessions, model
+  quotations and sidechain stops stay parked; recovery does not depend on the dialog's `waitingFor` shape.
+  The final registry record and its captured stop determine both grace and recovery, so a cleared stop cannot
+  end a waiting session without requeueing or give a resumed ordinary idle turn zero grace.
+  Recovery tests isolate HOME, config, queue and watcher clock for each status, reap bounded fixture
+  processes concurrently and clean them up at helper exit. Readiness and completion waits allow
+  dispatch preflight on a loaded runner; an unexpected extra terminal-stop poll fails at once.
 - `dispatch-queue redraw QID ARM --why TEXT [--dry-run]`: the owner moves a queued build's drawn builder arm in place
   (rank, --after holds, skipper and history kept), the word marked forced so trim never counts it as a draw. Every
   vendor feature need (agy, codex) is swapped for the new arm's, typed ones included. Refused to an unattended caller,

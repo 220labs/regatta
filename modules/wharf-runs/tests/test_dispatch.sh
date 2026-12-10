@@ -1828,8 +1828,9 @@ field() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(s
 # readiness itself — this run's stub alive with its session record written — on a clock deadline,
 # and on a miss reap the run so no `wait` can block. A fixed sleep stays only where it is the test's
 # own subject (the watcher's start window), never as a readiness guess.
-await_stub() {  # await_stub <status>: prints the latest run's claude pid once alive with its record; 1 after 30 s
-  local p sid end=$((SECONDS + 30))
+# Fixture startup and cleanup include dispatch preflight on a loaded runner.
+await_stub() {  # await_stub <status>: prints the latest run's claude pid once alive with its record; 1 after 120 s
+  local p sid end=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$end" ]; do
     p=$(field pid 2>/dev/null); sid=$(field session 2>/dev/null)
     # the record names this run's session: a reused pid from an older record never matches
@@ -1855,9 +1856,9 @@ reap_run() {    # reap_run <dispatch pid> [claude pid]: end a background run, it
 # second, and on a loaded Mac 0.5 s was a guess either way. The check after it still decides.
 dead_() { local i; for i in $(seq 1 25); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
 wait_run() {    # wait_run <dispatch pid> [claude pid] [secs]: wait for the run to end, else reap it (and FAIL)
-  local rs=$1 end=$((SECONDS + ${3:-30}))
+  local rs=$1 end=$((SECONDS + ${3:-120}))
   while [ "$SECONDS" -lt "$end" ]; do kill -0 "$rs" 2>/dev/null || { wait "$rs"; return 0; }; sleep 0.2; done
-  reap_run "$rs" "${2:-}"; wait "$rs" 2>/dev/null; check "hung" "ended" "  the run ended within ${3:-30} s"
+  reap_run "$rs" "${2:-}"; wait "$rs" 2>/dev/null; check "hung" "ended" "  the run ended within ${3:-120} s"
 }
 if part_on 2; then
 : > "$T/claude.calls"; : > "$T/env.calls"
@@ -7795,21 +7796,25 @@ class NextPass(BaseException):
     pass
 def stop_on_poll(seconds):
     raise NextPass
+# A copy of the time module: patching d.time.sleep in place would patch the shared
+# time.sleep, which subprocess's timed waits call too (the module's own learning).
+d.time = __import__("types").SimpleNamespace(**vars(time))
 d.time.sleep = stop_on_poll
 d.same = lambda st: True
 d.watcher_gone = lambda st: True
 d.queue_home_set = lambda: True
 d.parked = lambda st: False
+d.hold_awake = lambda want: None
 d.lands_after = lambda *args: False
 d.record_limit_exhaustion = lambda *args: False
 d.last_kind = lambda *args: None
 d.api_error_turn = lambda *args: None
 read_record = d.session_record
 total = 0
-for caller in ("watch", "orphan"):
+for caller, status in (("watch", "idle"), ("watch", "waiting"), ("orphan", "idle")):
     for trigger in ("refused", "timeout"):
         for change in ("busy", "new-stop", "session", "pid", "start", "ending", "missing", "unreadable", "unchanged"):
-            name = "%s-%s-%s" % (caller, trigger, change)
+            name = "%s-%s-%s-%s" % (caller, status, trigger, change)
             cfg = os.path.join(root, name)
             os.makedirs(os.path.join(cfg, "sessions")); os.makedirs(os.path.join(cfg, "projects", "x"))
             path = os.path.join(cfg, "run.json")
@@ -7818,7 +7823,7 @@ for caller in ("watch", "orphan"):
             st = {"pid": 999991, "proc_start": "original", "session": name, "config_dir": cfg,
                   "mode": "rc", "repo": root, "topic": name, "brief": "brief.md", "started": int(time.time()) - 60}
             json.dump(st, open(path, "w"))
-            rec = {"pid": st["pid"], "sessionId": name, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}
+            rec = {"pid": st["pid"], "sessionId": name, "status": status, "statusUpdatedAt": int((time.time() - 2) * 1000)}
             json.dump(rec, open(registry, "w"))
             entry = {"type": "assistant", "uuid": "original-stop", "timestamp": "2026-11-16T01:00:00Z",
                      "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}
@@ -7865,19 +7870,166 @@ for caller in ("watch", "orphan"):
             if change in ("busy", "new-stop", "unchanged"):
                 assert rereads, name
             total += 1
+# A waiting stop may clear between the watcher's first read and its end reread. Even an idle
+# replacement turn must not inherit the stop's zero-second idle limit.
+for text in ("You've hit your weekly limit", "Not logged in · Please run /login"):
+    for status_after in ("busy", "idle", "waiting"):
+        rec["status"] = "waiting"
+        json.dump(st, open(path, "w"))
+        entry["message"]["content"][0]["text"] = text
+        open(transcript, "w").write(json.dumps(entry) + "\n")
+        events, reads = [], []
+        def wake_on_reread(s):
+            reads.append(s)
+            if len(reads) >= 3:
+                open(transcript, "w").write(json.dumps({"type": "user", "message": {"content": "Continue"}}) + "\n")
+                return dict(rec, status=status_after)
+            return rec
+        d.session_record = wake_on_reread
+        d.requeue_limit = lambda *args, **kwargs: events.append("requeue")
+        d.login_stop_end = lambda *args: events.append("login")
+        try:
+            d.watch_loop(path, dict(st), time.time(), True, time.time() - 60)
+        except NextPass:
+            pass
+        assert len(reads) >= 3 and not events, (text, status_after, events)
+        total += 1
 print("FALLBACK cases=%d" % total)
 PYFALL
-check "$(python3 "$T/limit_fallback.py" "$B/dispatch-rc" "$T" | tail -1)" "FALLBACK cases=36" \
-  "watcher and orphan fallbacks revalidate identity, idle status and the exact stop after refusal or timeout; unchanged stops still end"
+check "$(python3 "$T/limit_fallback.py" "$B/dispatch-rc" "$T" | tail -1)" "FALLBACK cases=60" \
+  "idle and waiting watcher fallbacks, and orphan fallbacks, revalidate identity, status and the exact stop after refusal or timeout"
+
+cat > "$T/limit_snapshot.py" <<'PYSNAPSHOT'
+import importlib.machinery as m, importlib.util as u, json, os, sys, time
+loader = m.SourceFileLoader("snapshot_rc", sys.argv[1])
+d = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(d)
+root = os.path.join(sys.argv[2], "snapshot-cases"); os.makedirs(root)
+class NextPass(BaseException):
+    pass
+def stop_on_poll(seconds):
+    raise NextPass
+# A copy of the time module: patching d.time.sleep in place would patch the shared
+# time.sleep, which subprocess's timed waits call too (the module's own learning).
+d.time = __import__("types").SimpleNamespace(**vars(time))
+d.time.sleep = stop_on_poll
+d.same = lambda st: True
+d.parked = lambda st: False
+d.hold_awake = lambda want: None
+d.lands_after = lambda *args: False
+d.left_behind = lambda rec: None
+d.said_its_end = lambda *args: False
+d.handed_said = lambda *args: False
+d.last_kind = lambda *args: None
+d.api_error_turn = lambda *args: None
+real_limit, real_login = d.limit_turn, d.login_turn
+total, failures = 0, []
+for kind, text in (("limit", "You've hit your weekly limit"), ("login", "Not logged in · Please run /login")):
+    for timing in ("earlier-clear", "recovery-clear", "intermediate-wait", "unchanged-wait", "ordinary-idle"):
+        name = "%s-%s" % (kind, timing)
+        cfg = os.path.join(root, name); os.makedirs(cfg)
+        path, transcript = os.path.join(cfg, "run.json"), os.path.join(cfg, "turn.jsonl")
+        st = {"pid": 999991, "proc_start": "fixture", "session": name, "config_dir": cfg,
+              "repo": root, "topic": name, "brief": "brief.md", "started": time.time() - 60}
+        json.dump(st, open(path, "w"))
+        stop = {"type": "assistant", "uuid": name, "timestamp": "2026-12-08T18:32:25Z",
+                "isApiErrorMessage": True,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
+        prompt = {"type": "user", "message": {"content": "Continue"}}
+        def write_turn(entry):
+            open(transcript, "w").write(json.dumps(entry) + "\n")
+        write_turn(prompt if timing in ("intermediate-wait", "ordinary-idle") else stop)
+        rec = {"sessionId": name, "status": "waiting", "statusUpdatedAt": int((time.time() - 10) * 1000)}
+        events, reads, lookups = [], [], []
+        def registry(s):
+            reads.append(s)
+            if timing == "intermediate-wait":
+                waiting = len(reads) == 2   # the idle_limit read alone sees a stop
+                write_turn(stop if waiting else prompt)
+                return dict(rec, status="waiting" if waiting else "idle")
+            return dict(rec, status="idle") if timing == "ordinary-idle" else rec
+        d.session_record = registry
+        d.transcript = lambda *args: transcript
+        real_turn = real_limit if kind == "limit" else real_login
+        def read_turn(s, record=None):
+            lookups.append(s)
+            # Lookup 3 is the final guard; lookup 4 was the redundant recovery read. The
+            # requeue stand-in also checks the live stop before allowing the run to end.
+            if len(lookups) == {"earlier-clear": 3, "recovery-clear": 4}.get(timing):
+                write_turn(prompt)
+            return real_turn(s, record)
+        d.limit_turn, d.login_turn = (read_turn, real_login) if kind == "limit" else (real_limit, read_turn)
+        d.record_limit_exhaustion = lambda *args: events.append("exhaustion")
+        d.mark_signed_out = lambda *args: events.append("mark") or True
+        def requeue(p, s, said, why="limit"):
+            events.append("requeue")
+            assert why == kind and said == text, (name, why, said)
+            current = (d.limit_turn if kind == "limit" else d.login_turn)(s, rec)
+            if not current:
+                return None
+            json.dump(dict(s, ended=time.time()), open(p, "w"))
+            return True
+        d.requeue_limit = requeue
+        d.close_window = lambda s: events.append("close")
+        d.end_session = lambda s: events.append("signal") or True
+        d.finish = lambda *args, **kwargs: events.append("finish")
+        try:
+            result = d.watch_loop(path, dict(st), time.time(), True, time.time() - 60)
+        except NextPass:
+            result = "poll"
+        if timing == "unchanged-wait":
+            okay = result == 0 and bool(d.load(path).get("ended")) and events.count("requeue") == 1
+        else:
+            okay = result == "poll" and not d.load(path).get("ended")
+            if timing != "recovery-clear":
+                okay = okay and "requeue" not in events
+        clear_at = {"earlier-clear": 3, "recovery-clear": 4}.get(timing)
+        if clear_at:
+            okay = okay and len(lookups) >= clear_at and real_turn(st, rec) is None
+        if timing == "intermediate-wait":
+            okay = okay and len(reads) >= 3
+        okay = okay and not set(events).intersection(("close", "signal", "finish"))
+        if not okay:
+            failures.append((name, result, events))
+        total += 1
+assert not failures, failures
+print("SNAPSHOT cases=%d" % total)
+PYSNAPSHOT
+check "$(python3 "$T/limit_snapshot.py" "$B/dispatch-rc" "$T" | tail -1)" "SNAPSHOT cases=10" \
+  "both stop types keep polling when the recovery lookup clears or an intermediate waiting stop lends idle a zero grace"
 
 fi
 # ---- part 1: limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first w
 if part_on 1; then
 echo "limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first watcher pass, writes the login's exhaustion, re-queues at the entry's priority, and account pick skips the exhausted login"
 cat > "$T/limstop.py" <<'PYLIM'
+import atexit
+import threading
+from types import SimpleNamespace
 import importlib.machinery as m, importlib.util as u, json, os, signal, subprocess, sys, time
 rc_path, dq_path, disp_path, acct_path, q_url, root = sys.argv[1:7]
+stop_status = sys.argv[7]
+_fixture_children = []
+
+
+def fixture_sleep():
+    child = subprocess.Popen(["sleep", "600"])
+    _fixture_children.append(child)
+    threading.Thread(target=child.wait, daemon=True).start()
+    return child
+
+
+def cleanup_fixture_children():
+    for child in _fixture_children:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+
+
+atexit.register(cleanup_fixture_children)
+
+
 l = m.SourceFileLoader("rc", rc_path); d = u.module_from_spec(u.spec_from_loader("rc", l)); l.exec_module(d)
+d.time = SimpleNamespace(**vars(time))
 d.POLL = 5.0; d.IDLE = 3600.0
 ql = m.SourceFileLoader("dq", dq_path); q = u.module_from_spec(u.spec_from_loader("dq", ql)); ql.exec_module(q)
 os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
@@ -7939,7 +8091,7 @@ e = {"id": "e-lim-high", "key": key, "repo": q.repo_word(wt), "branch": br, "top
               "--account-why", "a stand-in reason", "--after", "claude/laptop/2026-11-14-pred"], "env": {}}
 f.do([{"op": "put", "key": key, "entry": e}], "seed")
 
-proc = subprocess.Popen(["sleep", "60"])
+proc = fixture_sleep()
 pstart = d.proc_start(proc.pid)
 tp = os.path.join(ha, "projects", "x", sid + ".jsonl")
 rp = os.path.join(ha, "sessions", "%d.json" % proc.pid)
@@ -7948,7 +8100,8 @@ with open(tp, "w") as tf:
     tf.write(json.dumps({"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0 - 2)),
                          "message": {"model": "<synthetic>", "role": "assistant",
                                      "content": [{"type": "text", "text": "You've hit your 5-hour limit \u00b7 resets 11pm (America/Los_Angeles)"}]}}) + "\n")
-json.dump({"pid": proc.pid, "sessionId": sid, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}, open(rp, "w"))
+json.dump({"pid": proc.pid, "sessionId": sid, "status": stop_status, "waitingFor": "an unspecified dialog",
+           "statusUpdatedAt": int(time.time() * 1000)}, open(rp, "w"))
 
 runs_dir = str(q.logdir() / "run-seed-runs")
 os.makedirs(runs_dir, exist_ok=True)
@@ -7972,6 +8125,7 @@ def poll_sleep(log, p):
         p.poll()
         if s >= d.POLL:
             log.append(s)
+            raise AssertionError("terminal stop reached another watcher poll")
         else:
             orig_sleep(0.01)
     return _s
@@ -8072,7 +8226,7 @@ pick_acct = pick_json.get("account") or "-"
 pick_why = dict(pick_json.get("skipped") or []).get("acct-a") or "-"
 
 # Ordinary idle run: keeps the 60-minute (3600 s) reap and stays watched on pass 1 (idle 120 s < 3600 s)
-proc2 = subprocess.Popen(["sleep", "60"])
+proc2 = fixture_sleep()
 sid2 = "22222222-0000-4000-8000-000000000002"
 tp2 = os.path.join(hb, "projects", "x", sid2 + ".jsonl")
 rp2 = os.path.join(hb, "sessions", "%d.json" % proc2.pid)
@@ -8099,10 +8253,44 @@ try:
 except StopPass:
     ord_kept = not bool(d.load(st2_path).get("ended"))
 d.time.sleep = orig_sleep
+waiting_cases = [
+    ["Still working on step 2."],
+    ["You've hit your weekly limit"],
+    ["Not logged in · Please run /login"],
+    [{"type": "assistant", "isSidechain": True, "isApiErrorMessage": True,
+      "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your weekly limit"}]}}],
+    [{"type": "assistant", "isApiErrorMessage": True,
+      "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your weekly limit"}]}},
+     {"type": "user", "message": {"content": "Continue"}}],
+]
+claims = []
+old_claim = d.queue_claim
+d.queue_claim = lambda *args: claims.append(args)
+try:
+    for entries in waiting_cases:
+        with open(tp2, "w") as tf:
+            for entry in entries:
+                if isinstance(entry, str):
+                    entry = {"type": "assistant", "message": {"model": "claude", "content": [{"type": "text", "text": entry}]}}
+                tf.write(json.dumps(entry) + "\n")
+        json.dump({"pid": proc2.pid, "sessionId": sid2, "status": "waiting", "waitingFor": {"kind": "permission"},
+                   "statusUpdatedAt": int((time.time() - 7200) * 1000)}, open(rp2, "w"))
+        assert d.parked(st2) and not d.limit_stop(st2) and not d.login_stop(st2)
+        before_claims = len(claims)
+        d.time.sleep = stop_on_sleep
+        try:
+            d.watch_loop(st2_path, d.load(st2_path), time.time(), True, time.time() - 200)
+        except StopPass:
+            pass
+        assert len(claims) == before_claims + 1 and not d.load(st2_path).get("ended"), entries
+finally:
+    d.time.sleep = orig_sleep
+    d.queue_claim = old_claim
+print("WAITING kept=%d claimed=%d" % (len(waiting_cases), len(claims)))
 proc2.kill(); proc2.wait()
 
 # Landing (finish-…) run ending on weekly limit: ended at once on pass 1, not re-queued as a build
-proc3 = subprocess.Popen(["sleep", "60"])
+proc3 = fixture_sleep()
 sid3 = "33333333-0000-4000-8000-000000000003"
 tp3 = os.path.join(hb, "projects", "x", sid3 + ".jsonl")
 rp3 = os.path.join(hb, "sessions", "%d.json" % proc3.pid)
@@ -8279,8 +8467,18 @@ print("DELAY cases=%d" % len(delayed_cases))
 print("EDGE mon=%d fri=%d opus=%s def=%s org1=%s org2=%s brk=%s"
       % (mon_dt, fri_dt, opus_match, def_wrote, w_org1, w_org2, w_brk))
 PYLIM
-mkdir -p "$T/limstop"
-lim_out=$(python3 "$T/limstop.py" "$B/dispatch-rc" "$QB" "$B/dispatch" "$B/../../lighthouse/bin/account" "$T/queue.git" "$T/limstop" 2>&1)
+# Both cases use the same repository/branch key: each needs its own queue and login state.
+for stop_status in idle waiting; do
+echo "  limit-stop registry: $stop_status"
+mkdir -p "$T/limstop-$stop_status/caller" || exit 2
+git init -q --bare "$T/limstop-$stop_status/queue.git" || exit 2
+lim_out=$(
+  export HOME="$T/limstop-$stop_status/caller"
+  fixture_config "$T/limstop-$stop_status/config" || exit 2
+  unset CLAUDE_REPOS_JSON
+  printf '%s\n' "$T/limstop-$stop_status/queue.git" > "$(cfg_own wharf-runs/queue-repo)" || exit 2
+  python3 "$T/limstop.py" "$B/dispatch-rc" "$QB" "$B/dispatch" "$B/../../lighthouse/bin/account" "$T/limstop-$stop_status/queue.git" "$T/limstop-$stop_status" "$stop_status" 2>&1
+)
 check "$(printf '%s\n' "$lim_out" | grep '^CLEARED ')" "CLEARED cases=2" \
   "a session resuming or reaching a new stop during queue lookup stays alive and its watcher continues"
 check "$(printf '%s\n' "$lim_out" | grep '^LOCK ')" \
@@ -8297,6 +8495,8 @@ check "$r" ok "  …account pick's reason names acct-a's locked window cooldown"
 check "$(printf '%s\n' "$lim_out" | grep '^ORD ')" \
   "ORD idle=3600 warm=True kept=True" \
   "  an ordinary idle run keeps today's 60-minute (3600 s) reap and stays warm on pass 1"
+check "$(printf '%s\n' "$lim_out" | grep '^WAITING ')" "WAITING kept=5 claimed=5" \
+  "  ordinary waiting, quoted stops, a sidechain stop and a stop cleared by a new prompt stay parked and claim the freed slot"
 check "$(printf '%s\n' "$lim_out" | grep '^FIN ')" \
   "FIN idle=0 passes=1 ended=True reason=idle 0 min, its last turn hit a usage limit ex_win=seven_day" \
   "  a landing (finish-…) run ending on the weekly limit line is ended on pass 1 with the usage-limit reason, not re-queued as a build"
@@ -8309,6 +8509,7 @@ check "$(printf '%s\n' "$lim_out" | grep '^DELAY ')" "DELAY cases=4" \
 check "$(printf '%s\n' "$lim_out" | grep '^EDGE ')" \
   "EDGE mon=169200 fri=482400 opus=False def=True org1=True org2=True brk=False" \
   "  weekday resets parse to next weekday, model-specific limits are ignored, default home ignores CLAUDE_CONFIG_DIR, orgs deduplicate separately, and broken .claude.json skips"
+done
 sed -n '/^requeued_end() {/,/^}/p;/^requeued_hold_claim() {/,/^}/p' "$B/dispatch" > "$T/rqhold.sh"
 check "$(bash -c '. "$1"; state="$2"
   printf "{\"end_reason\": \"requeued from laptop (limit)\"}" > "$state"
@@ -8336,6 +8537,8 @@ check "$r" ok "  …account pick's reason names the login as logged out"
 check "$(printf '%s\n' "$so_out" | grep '^TIME ')" \
   "TIME rc=0 ended=True reason=requeued from laptop (login) calls=login state=queued marked=True pick=acct-b" \
   "a run ending on 'Login reached its time limit' takes the same road"
+check "$(printf '%s\n' "$so_out" | grep '^WAITING ')" "WAITING signouts=2 requeued=True marked=True pick=acct-b" \
+  "  waiting on either sign-out line marks the login, ends and requeues on pass 1, and draws another login"
 check "$(printf '%s\n' "$so_out" | grep '^BYDIR ')" \
   "BYDIR ended=True reason=requeued from laptop (login) state=queued marked=True" \
   "  a record with no login label marks the login by its config dir"

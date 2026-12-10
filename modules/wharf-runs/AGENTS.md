@@ -28,6 +28,16 @@ Read `README.md` first: it is the chart. For an agent:
   a change to them runs `tests/test_dispatch.sh` and `tests/test_autofinish_run.sh` before it is
   saved in the main checkout. Their launchd jobs name the overlay's shim path where an overlay is
   installed, else this module in the main checkout — never a worktree's copy.
+- A main-chain terminal stop can leave Claude Code `waiting`, so a usage-limit or sign-out judge reads both
+  `idle` and `waiting`, with the synthetic/API-error provenance rule intact. Bind grace and recovery to the final
+  registry record and one captured stop; an intermediate stop cannot lend a resumed idle turn zero grace. Do not key recovery
+  on the dialog's `waitingFor` shape. prose: registry status and transcript provenance are independent runtime facts.
+- Give each recovery status case its own HOME, config and queue. The fixtures share a
+  repository/branch key, so a different temp path can still reuse the prior entry or cached exhaustion.
+  prose: retained queue and login state depend on which cases ran first.
+- Mock watcher sleep through a separate clock object. Shared `time.sleep` also drives subprocess
+  waiting; fixture children need concurrent reaping and exit cleanup.
+  prose: pipe closure, child exit and reaping depend on scheduling.
 - An embedded Python heredoc inside `"$(…)"` in a bash file holds no apostrophe, not even in a
   comment: bash 3.2 parses quotes there and the whole substitution goes wrong.
 - A missing index stage with a glob in its path can make `git show :2:<path>` exit 0 with empty

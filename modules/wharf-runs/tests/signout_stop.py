@@ -7,18 +7,41 @@ The watcher marks the run's login signed out, ends the run and puts it back in t
 then draws another login. Prints one `NAME key=value …` line per case group; test_dispatch.sh compares them.
 Run through the suite: own_config refuses a HOME or REGATTA_CONFIG outside the suite's temp root (the root's parent).
 """
+import atexit
 import importlib.machinery as m
 import importlib.util as u
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from types import SimpleNamespace
 
 rc_path, dq_path, disp_path, acct_path, q_url, root = [os.path.abspath(a) for a in sys.argv[1:7]]
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "regatta", "tests"))
 import own_config   # the core's suite guard: HOME and REGATTA_CONFIG must lie under the suite's temp root
 own_config.own(os.path.dirname(os.path.realpath(root)), "test_dispatch.sh")
+
+
+_fixture_children = []
+
+
+def fixture_sleep():
+    child = subprocess.Popen(["sleep", "600"])
+    _fixture_children.append(child)
+    threading.Thread(target=child.wait, daemon=True).start()
+    return child
+
+
+def cleanup_fixture_children():
+    for child in _fixture_children:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+
+
+atexit.register(cleanup_fixture_children)
 
 
 def load(name, path):
@@ -29,6 +52,7 @@ def load(name, path):
 
 
 d = load("rc", rc_path)
+d.time = SimpleNamespace(**vars(time))
 d.POLL = 5.0
 d.IDLE = 3600.0
 q = load("dq", dq_path)
@@ -99,7 +123,7 @@ def clear_login(label):
 
 
 def run_case(name, text, home, *, login="acct-a", flagged=True, record_login=True, config=True, quoted=False, pin=None,
-             requeues=None, no_entry=False):
+             requeues=None, no_entry=False, status="idle"):
     """One run on HOME whose last assistant turn says TEXT: the watcher's pass over it.
     Returns what a caller needs to judge it."""
     topic = "so-" + name
@@ -124,7 +148,7 @@ def run_case(name, text, home, *, login="acct-a", flagged=True, record_login=Tru
         entry["login_requeues"] = requeues
     if not no_entry:   # no_entry: the store holds none, as a torn or lagging read leaves it (a synthetic entry)
         fleet.do([{"op": "put", "key": key, "entry": entry}], "seed " + name)
-    proc = subprocess.Popen(["sleep", "60"])
+    proc = fixture_sleep()
     tp = os.path.join(home, "projects", "x", sid + ".jsonl")
     rp = os.path.join(home, "sessions", "%d.json" % proc.pid)
     with open(tp, "w") as tf:
@@ -135,7 +159,7 @@ def run_case(name, text, home, *, login="acct-a", flagged=True, record_login=Tru
         if flagged and not quoted:
             row["isApiErrorMessage"] = True
         tf.write(json.dumps(row) + "\n")
-    json.dump({"pid": proc.pid, "sessionId": sid, "status": "idle", "statusUpdatedAt": int((time.time() - 2) * 1000)}, open(rp, "w"))
+    json.dump({"pid": proc.pid, "sessionId": sid, "status": status, "statusUpdatedAt": int((time.time() - 2) * 1000)}, open(rp, "w"))
     path = os.path.join(runs_dir, topic + ".json")
     st = {"session": sid, "branch": br, "repo": wt, "topic": topic, "wt": wt, "brief": brief, "started": t0 - 300,
           "model": "opus", "effort": "high", "prio": "high", "depth": 1, "pid": proc.pid, "proc_start": d.proc_start(proc.pid),
@@ -206,6 +230,16 @@ r2 = run_case("limit", "Login reached its time limit · run claude auth login", 
 who, _ = pick()
 print("TIME rc=%s ended=%s reason=%s calls=%s state=%s marked=%s pick=%s"
       % (r2["rc"], r2["ended"], r2["reason"], ",".join(r2["calls"]), r2["state"], r2["marked"], who))
+
+for name, text in (("waiting-out", "Not logged in · Please run /login"),
+                   ("waiting-time", "Login reached its time limit · run claude auth login")):
+    clear_login("acct-a")
+    waiting = run_case(name, text, ha, status="waiting")
+    assert waiting["rc"] == 0 and waiting["ended"] and waiting["reason"] == "requeued from laptop (login)", waiting
+    assert waiting["calls"] == ["login"] and waiting["again"] == 0 and waiting["count"] == 1, waiting
+    assert waiting["state"] == "queued" and waiting["prio"] == "high" and waiting["marked"], waiting
+    assert pick()[0] == "acct-b", waiting
+print("WAITING signouts=2 requeued=True marked=True pick=acct-b")
 
 # 3. a record with no login label marks the login by its config dir; one with neither marks nothing, and then
 #    nothing is put back (the pick would draw the same login again): the run ends as an idle one, the sign-out said
