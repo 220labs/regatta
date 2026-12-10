@@ -176,6 +176,41 @@ R="$T/verbs"; stuck "$R"; echo "exec true" >> "$(git -C "$R" rev-parse --absolut
 out=$("$B/finish-stuck-rebase" "$R" 2>&1); check "$?" 1 "exits 1"
 check "$(state "$R")" "left" "  the rebase state left"
 
+echo "an autostash inside the rebase (vault_commit's rebase --autostash): stored, never dropped"
+R="$T/autostash"; stuck "$R"; a=$(git -C "$R" stash create)
+echo "$a" > "$(git -C "$R" rev-parse --absolute-git-dir)/rebase-merge/autostash"
+out=$("$B/finish-stuck-rebase" "$R" 2>&1); check "$?" 0 "exits 0"
+check "$(state "$R")" "gone" "  the rebase state is gone"
+check "$(git -C "$R" stash list --format=%H | head -1)" "$a" "  the autostash is the stash's top entry"
+check "$(echo "$out" | grep -c "autostash is kept in the stash as $(git -C "$R" rev-parse --short "$a")")" "1" "  and the tool names it"
+
+echo "a rebase that died after making its autostash (the folder holds it alone): stored, the state removed"
+R="$T/half"; git init -q -b main "$R"; echo a > "$R/a.md"; git -C "$R" add a.md; git -C "$R" commit -qm base
+echo dirty > "$R/a.md"; a=$(git -C "$R" stash create); HG=$(git -C "$R" rev-parse --absolute-git-dir)
+mkdir -p "$HG/rebase-merge"; echo "$a" > "$HG/rebase-merge/autostash"
+out=$("$B/finish-stuck-rebase" "$R" 2>&1); check "$?" 0 "exits 0"
+check "$(state "$R")" "gone" "  the rebase state is gone"
+check "$(git -C "$R" stash list --format=%H | head -1)" "$a" "  the autostash is the stash's top entry"
+check "$(echo "$out" | grep -c 'never started')" "1" "  says the rebase never started"
+check "$(cat "$R/a.md")" "dirty" "  the tree untouched"
+check "$(echo "$out" | grep -c 'the tree still holds those changes')" "1" "  and that the tree still holds the change, so the entry is a copy to drop"
+
+echo "the same, on a path whose name starts ':' and a tree reset since: read literally, the entry is the only copy"
+R="$T/half-colon"; git init -q -b main "$R"; echo a > "$R/:a.md"; git -C "$R" --literal-pathspecs add -- :a.md; git -C "$R" commit -qm base
+echo dirty > "$R/:a.md"; a=$(git -C "$R" stash create); git -C "$R" reset -q --hard; HG=$(git -C "$R" rev-parse --absolute-git-dir)
+mkdir -p "$HG/rebase-merge"; echo "$a" > "$HG/rebase-merge/autostash"
+out=$("$B/finish-stuck-rebase" "$R" 2>&1); check "$?" 0 "exits 0"
+check "$(echo "$out" | grep -c 'the tree still holds those changes')|$(echo "$out" | grep -c "git stash show -p $a, apply it")" "0|1" \
+  "  never says the tree holds the change: it says to apply the entry"
+
+echo "the autostash cannot be stored after main moved: said so, never an abort"
+R="$T/nostore"; stuck "$R"; a=$(git -C "$R" stash create); NG=$(git -C "$R" rev-parse --absolute-git-dir)
+echo "$a" > "$NG/rebase-merge/autostash"; mkdir -p "$NG/refs"; : > "$NG/refs/stash.lock"
+out=$("$B/finish-stuck-rebase" "$R" 2>&1); check "$?" 1 "exits 1"
+check "$(echo "$out" | grep -c 'main moved to .* never git rebase --abort')" "1" "  names main's move and the steps left"
+check "$(test -f "$NG/rebase-merge/autostash" && echo kept)" "kept" "  the autostash stays in the state"
+rm -f "$NG/refs/stash.lock"
+
 echo "no rebase in progress: nothing to do"
 R="$T/none"; git init -q -b main "$R"; git -C "$R" commit -q --allow-empty -m one
 check "$("$B/finish-stuck-rebase" "$R" | grep -c 'nothing to do')" "1" "says so, exits 0"

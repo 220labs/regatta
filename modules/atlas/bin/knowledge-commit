@@ -138,9 +138,13 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 # the reflog, the index untouched, three of onto's files written in that same second; the likeliest
 # killer is Claude Code's SessionEnd bound on vault_commit (inferred, not observed). Every later call
 # refused, so 101 idea notes Sparks filed, two dreams and two weeks of the vault's records stayed on
-# that Mac's disk. Dead means all of: a rebase-merge folder (never rebase-apply) with no `done` and no
-# `autostash`, HEAD attached to its head-name and equal to its orig-head, no index.lock, and nothing
-# in the folder newer than DEAD_REBASE_AGE (2 h, the 11-22 dream's D2). A `rebase -i` whose todo
+# that Mac's disk. Dead means all of: a rebase-merge folder (never rebase-apply) with no `done`, HEAD
+# attached to its head-name and equal to its orig-head, no index.lock, and nothing in the folder newer
+# than DEAD_REBASE_AGE (2 h, the 11-22 dream's D2). An `autostash` in it (vault_commit rebases with
+# --autostash) is no reason to refuse: git reset the files it set aside to HEAD before the checkout,
+# so they read as HEAD's below, and `rebase --quit` stores the entry, which the line names, on stdout and
+# on the bulletin; one git could not store is named by its commit, and a folder holding the autostash
+# alone (a kill before head-name) is quit too (quit_autostash_only; the vault-push build review, 2026-12-09). A `rebase -i` whose todo
 # editor has sat open that long reads the same; quitting it loses only the todo's edits.
 # git's checkout first removes what onto lacks, then writes onto's files, so the tree may hold any mix
 # of HEAD's and onto's copies. Every path `diff HEAD onto` names is judged before anything moves:
@@ -222,11 +226,12 @@ still_dead() {
   git -C "$1" diff --cached --quiet HEAD -- 2>/dev/null
 }
 quit_dead_rebase() {
-  local d=$1 g onto born newest f t p hb ob tb hm tm flag paths orig head n=0 i
+  local d=$1 g onto born newest f t p hb ob tb hm tm flag paths orig head n=0 i auto="" kept=""
   local -a back=() odd=() failed=()
   g=$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-merge)
   [ -d "$g" ] && [ ! -e "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-apply)" ] || return 1
-  [ ! -e "$g/done" ] && [ ! -e "$g/autostash" ] && [ -f "$g/head-name" ] && [ -f "$g/orig-head" ] && [ -f "$g/onto" ] || return 1
+  [ -e "$g/head-name" ] || { quit_autostash_only "$d" "$g"; return; }
+  [ ! -e "$g/done" ] && [ -f "$g/head-name" ] && [ -f "$g/orig-head" ] && [ -f "$g/onto" ] || return 1
   head=$(cat "$g/head-name"); orig=$(cat "$g/orig-head"); onto=$(cat "$g/onto")
   git -C "$d" cat-file -e "$onto^{commit}" 2>/dev/null || return 1
   born=$(mtime "$g/head-name") && [ -n "$born" ] || return 1
@@ -280,20 +285,84 @@ quit_dead_rebase() {
     return 1
   fi
   still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1
+  [ ! -f "$g/autostash" ] || auto=$(cat "$g/autostash" 2>/dev/null || true)
   git -C "$d" rebase --quit || return 1
+  [ -z "$auto" ] || kept=$(autostash_said "$d" "$auto")
   # On stdout, ahead of the commit's own lines: a caller that reports the last line (sparks) keeps the push verdict.
-  echo "$(basename "$repo"): quit a rebase in $d that died before its first pick ($(( ($(date +%s) - born) / 3600 )) h old, HEAD its orig-head, nothing done); put back $n file(s) its checkout of onto had written or removed"
+  echo "$(basename "$repo"): quit a rebase in $d that died before its first pick ($(( ($(date +%s) - born) / 3600 )) h old, HEAD its orig-head, nothing done); put back $n file(s) its checkout of onto had written or removed${kept:+; $kept}"
+  [ -z "$kept" ] || autostash_post "$d" "$kept"
+  return 0
+}
+# autostash_said <dir> <sha>: where a quit rebase's autostash went, once `rebase --quit` ran. It stores the
+# entry, or says "cannot store" and exits 0 (a parallel store's refs/stash.lock). A kill before git's reset
+# leaves the tree holding the entry's own paths as set aside: a copy then, and nothing is lost.
+autostash_said() {
+  local d=$1 a=$2
+  if [ "$(git -C "$d" rev-parse -q --verify refs/stash 2>/dev/null || true)" != "$a" ]; then
+    if autostash_in_tree "$d" "$a"; then return 0; fi   # the tree holds it: the next commit takes it
+    echo "its autostash could not be stored: the change is commit ${a:0:12} (git stash store -m autostash ${a:0:12}, then apply it)"
+  elif autostash_in_tree "$d" "$a"; then
+    echo "a copy of its autostash is in the stash as ${a:0:12}, and the tree still holds those changes — drop that entry once they are committed"
+  else
+    echo "its autostash is in the stash as ${a:0:12} (git stash show -p ${a:0:12}, apply it, then drop that entry)"
+  fi
+}
+# autostash_in_tree <dir> <sha>: 0 when the tree holds every path the entry changed as the entry has it.
+# Read literally, as finish-stuck-rebase does: a name starting `:` is pathspec magic otherwise.
+autostash_in_tree() {
+  [ -n "$(git -C "$1" diff --name-only "$2^1" "$2" 2>/dev/null)" ] \
+    && git -C "$1" diff --name-only -z "$2^1" "$2" | xargs -0 git -C "$1" --literal-pathspecs diff --quiet "$2" -- 2>/dev/null
+}
+# autostash_post <dir> <words>: the same words on the bulletin, under vault_commit's whys: the line on stdout
+# sits ahead of the commit's own, and an unattended caller (sparks) keeps only the last line (the vault-push
+# build review, 2026-12-09). A failed post changes nothing here.
+autostash_post() {
+  local why="a vault record is parked in its stash"
+  case "$2" in *"could not be stored"*) why="a vault record is in no stash entry" ;; esac
+  python3 "$here/hooks/bulletin.py" --post "$why" "$(basename "$1"): a rebase that died was quit; $2" >/dev/null 2>&1 || true
+}
+# quit_autostash_only <dir> <rebase folder>: a `rebase --autostash` killed between making its autostash and
+# writing head-name leaves the folder holding `autostash` alone, which neither `rebase --abort` nor the heal
+# below can read, and vault_commit then skips the repo for good. Quit when the entry was made from HEAD, HEAD is
+# attached, nothing else is open and the folder is untouched for DEAD_REBASE_AGE (a live rebase writes head-name
+# within moments); `rebase --quit` stores it, as finish-stuck-rebase's early branch does by hand.
+quit_autostash_only() {
+  local d=$1 g=$2 a t kept m
+  [ "$(ls -A "$g" 2>/dev/null)" = autostash ] || return 1
+  a=$(cat "$g/autostash" 2>/dev/null || true); [ -n "$a" ] || return 1
+  [ "$(git -C "$d" rev-parse -q --verify "$a^1" 2>/dev/null || true)" = "$(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null || true)" ] || return 1
+  git -C "$d" symbolic-ref -q HEAD >/dev/null || return 1
+  for m in rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock; do
+    [ ! -e "$(git -C "$d" rev-parse --path-format=absolute --git-path "$m")" ] || return 1
+  done
+  for m in "$g" "$g/autostash"; do
+    t=$(mtime "$m") && [ -n "$t" ] && [ $(( $(date +%s) - t )) -ge "$DEAD_REBASE_AGE" ] || return 1
+  done
+  git -C "$d" rebase --quit || return 1
+  [ ! -d "$g" ] || return 1
+  kept=$(autostash_said "$d" "$a")
+  echo "$(basename "$repo"): quit a rebase in $d that died making its autostash, before anything else was written${kept:+; $kept}"
+  [ -z "$kept" ] || autostash_post "$d" "$kept"
   return 0
 }
 # refuse_busy <dir> <what was not done>: exit 1 while an operation is open in <dir>. Before any
 # commit: a `git commit` during someone's merge or cherry-pick would conclude it with our message.
 # A rebase that died before its first pick is quit first where its checkout can be undone (quit_dead_rebase).
 refuse_busy() {
-  local op; op=$(busy "$1")
-  [ -n "$op" ] || return 0
-  if [ "$op" = rebase ] && quit_dead_rebase "$1"; then op=$(busy "$1"); [ -n "$op" ] || return 0; fi
-  echo "$(basename "$repo"): $2 — a $op is in progress in $1, not started here; left as git has it." >&2
-  echo "  Settle it first: git -C $1 status (a leftover rebase, HEAD on its branch: git -C $1 rebase --quit keeps HEAD; never --abort, which resets to its orig-head)" >&2
+  local op u; op=$(busy "$1")
+  if [ "$op" = rebase ] && quit_dead_rebase "$1"; then op=$(busy "$1"); fi
+  if [ -n "$op" ]; then
+    echo "$(basename "$repo"): $2 — a $op is in progress in $1, not started here; left as git has it." >&2
+    echo "  Settle it first: git -C $1 status (a leftover rebase, HEAD on its branch: git -C $1 rebase --quit keeps HEAD; never --abort, which resets to its orig-head)" >&2
+    exit 1
+  fi
+  # Unmerged paths with no operation open: vault_commit leaves a conflict of its autostash so when git
+  # could not store the entry, or a path's reset kept failing (the vault-push build review, 2026-12-09).
+  # An `add` here would mark the markers resolved, and the push would carry them to the other Mac.
+  u=$(git -C "$1" -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
+  [ -n "${u// /}" ] || return 0
+  echo "$(basename "$repo"): $2 — unmerged paths in $1, conflict markers in the tree: ${u% }; left as they are." >&2
+  echo "  Resolve each by hand (the bulletin names the autostash that holds this Mac's side), then git -C $1 add them." >&2
   exit 1
 }
 # rebase_own <dir> <onto>: rebase <dir>'s branch. On a failure it ends only a rebase it can prove its

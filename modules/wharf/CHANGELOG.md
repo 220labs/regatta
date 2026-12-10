@@ -189,6 +189,15 @@
   keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and hand over its link,
   never a claude.ai Artifact. The agents' own no-publish limit stays in force.
 
+- `finish-stuck-rebase` stores a rebase's autostash (`rebase-merge/autostash`, which atlas's `vault_commit` now
+  leaves inside an interrupted `rebase --autostash`) in the stash before it removes the rebase state, and names
+  the entry; its two hand-over messages say the same. Removing the state alone dropped the set-aside records to an
+  unreachable commit, where `rebase --quit` would have stored it.
+  A rebase folder holding the autostash alone (a rebase that never started) is cleared the same way, where it
+  refused "the rebase is not of main".
+  There it says the tree still holds the change (the entry is a copy to drop, not one to apply), judged with the
+  entry's paths read literally (a name starting `:` is no pathspec magic), and a store that fails after main moved
+  says so and names the two steps left, never an abort.
 - `.github/ci/linux-fast.json`'s `rest_labels` was `["X64"]` from 2026-12-08, so the ARM64 runners served only the
   heavy suites while the burst VMs carried the light ones, and is `[]` again since 2026-12-09, when they stopped: the
   light suites run on any share runner. Set it to `["X64"]` only while they are up (ci-solid S4). test_linux_routing

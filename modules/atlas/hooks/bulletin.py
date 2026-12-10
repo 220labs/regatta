@@ -16,8 +16,11 @@ Modes:
   (hook, stdin JSON)   UserPromptSubmit / SessionStart: print unseen, unexpired entries as
                        context — nothing at all when there is nothing new, so it costs no tokens
                        and, arriving at the user-message position, breaks no prompt-cache prefix.
-  --post WHY TEXT [--days N]   append one entry (default 7 days). One line, one write, O_APPEND:
-                       two sessions posting at once cannot corrupt the file.
+  --post WHY TEXT [--days N] [--once PREFIX]   append one entry (default 7 days). One line, one
+                       write, O_APPEND: two sessions posting at once cannot corrupt the file. With
+                       --once, nothing is added when an entry posted today has the same why and a
+                       text starting PREFIX (vault_commit's one push note per repo per day); the
+                       check runs under the append's lock, so two sessions ending at once add one.
   --list               print live entries;  --prune  drop expired ones (rewrites the file — only
                        from a skill or Aurora, never from the hook, so readers never race a writer).
 
@@ -103,7 +106,8 @@ def origin(cwd: str, session_id: str) -> str:
     return f"{name}/{session_id[:8]}"
 
 
-def post(why: str, text: str, days: int) -> str:
+def post(why: str, text: str, days: int, once: str = "") -> str:
+    """Append one entry and return it; "" when `once` is given and today already has its line."""
     why = " ".join(why.split())
     text = " ".join(text.split())
     if SEP.strip() in why or SEP.strip() in text:
@@ -117,8 +121,20 @@ def post(why: str, text: str, days: int) -> str:
     BULLETIN.parent.mkdir(parents=True, exist_ok=True)
     with open(BULLETIN, "a", encoding="utf-8") as f:  # one write, appended atomically
         fcntl.flock(f, fcntl.LOCK_EX)  # waits out a prune's read-then-rewrite, which would drop it
+        if once and posted_today(why, " ".join(once.split())):
+            return ""
         f.write(line)
     return line.rstrip("\n")
+
+
+def posted_today(why: str, prefix: str) -> bool:
+    """An entry dated today with this why and a text starting `prefix` (read under post's lock)."""
+    try:
+        lines = BULLETIN.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    day = today().isoformat()
+    return any((p := parse(l)) and p[0] == day and p[3] == why and p[4].startswith(prefix) for l in lines)
 
 
 def prune() -> int:
@@ -325,19 +341,26 @@ def main() -> int:
         return 0
     if args[0] == "--post":
         days = DEFAULT_DAYS
+        once = ""
         if "--days" in args:
             i = args.index("--days")
             days = int(args[i + 1])
             args = args[:i] + args[i + 2:]
+        if "--once" in args:
+            i = args.index("--once")
+            once = args[i + 1] if i + 1 < len(args) else ""
+            args = args[:i] + args[i + 2:]
+            if not once.strip():
+                raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N] [--once PREFIX]: PREFIX is empty")
         if len(args) < 3:
-            raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N]")
-        print(post(args[1], " ".join(args[2:]), days))
+            raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N] [--once PREFIX]")
+        print(post(args[1], " ".join(args[2:]), days, once) or "(posted today already)")
     elif args[0] == "--list":
         print("\n".join(live_lines()) or "(bulletin empty)")
     elif args[0] == "--prune":
         print(f"pruned {prune()} expired")
     else:
-        raise SystemExit("usage: bulletin.py [--post WHY TEXT [--days N] | --list | --prune]")
+        raise SystemExit("usage: bulletin.py [--post WHY TEXT [--days N] [--once PREFIX] | --list | --prune]")
     return 0
 
 

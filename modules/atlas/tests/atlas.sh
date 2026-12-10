@@ -250,6 +250,19 @@ rmdir "$pg"; touch "$(git -C "$wt3" rev-parse --path-format=absolute --git-path 
 check "$rc" 1 "--in, a merge open in the worktree: refused"
 grep -q "a merge is in progress in $wt3" "$T/f6m.err"; check $? 0 "  and says merge"
 rm -f "$(git -C "$wt3" rev-parse --path-format=absolute --git-path MERGE_HEAD)"
+# Unmerged paths with no operation open (vault_commit leaves an autostash's conflict so when git could
+# not store the entry): refused, never added as resolved, committed and pushed with their markers.
+KU="$T/ku"; git init -q -b main "$KU"; echo 1 > "$KU/bulletin.md"; git -C "$KU" add -A; git -C "$KU" commit -qm base
+git clone -q --bare "$KU" "$T/ku-origin.git"; git -C "$KU" remote add origin "$T/ku-origin.git"; git -C "$KU" fetch -q origin
+git -C "$KU" branch -q -u origin/main main; git -C "$KU" checkout -q -b side; echo s >> "$KU/bulletin.md"; git -C "$KU" commit -qam side
+git -C "$KU" checkout -q main; echo m >> "$KU/bulletin.md"; git -C "$KU" commit -qam m; git -C "$KU" push -q origin main
+git -C "$KU" merge -q side >/dev/null 2>&1; rm -f "$KU/.git/MERGE_HEAD" "$KU/.git/MERGE_MSG" "$KU/.git/MERGE_MODE"
+before=$(git -C "$KU" rev-parse HEAD); echo r > "$KU/record.md"
+ATLAS_VAULT="$KU" "$KC" myvault -m "dream" >/dev/null 2>"$T/ku.err"; rc=$?
+check "$rc|$(git -C "$KU" rev-parse HEAD)|$(git -C "$T/ku-origin.git" rev-parse main)" "1|$before|$before" \
+  "unmerged paths and no operation open: refused, nothing committed or pushed"
+grep -q "unmerged paths in $KU, conflict markers in the tree: bulletin.md; left as they are" "$T/ku.err"; check $? 0 "  naming each path"
+check "$(git -C "$KU" diff --name-only --diff-filter=U)" "bulletin.md" "  the path still unmerged, as it was"
 
 echo "a rebase that died before its first pick: refused while fresh, quit once 2 h old, its checkout's files put back (one Mac's vault, 2026-11-14 → 11-28)"
 # The state that vault was in: main one commit ahead of origin, a rebase-merge folder naming
@@ -328,6 +341,29 @@ ATLAS_VAULT="$KE" "$KC" myvault -m "record" >"$T/de3.out" 2>"$T/de3.err"; rc=$?
 check "$rc|$(test -d "$eg" && echo open)" "0|" "onto's copy and a cut-short write of onto's: quit"
 grep -q "put back 2 file(s)" "$T/de3.out"; check $? 0 "  both put back"
 check "$(git -C "$KE-origin.git" show main:a.md)|$(git -C "$KE-origin.git" show main:b.md)|$(git -C "$KE-origin.git" log -1 --format=%s main)" "A|B|record" "  origin's copies kept, the record pushed"
+# A dead rebase whose folder holds an autostash (vault_commit rebases with --autostash): git reset the
+# entry's file before the kill, so it reads as HEAD's; the heal quits it, and `rebase --quit` stores the
+# entry, which the line names as the only copy.
+KA="$T/ka"; ag=$(dead_rebase "$KA" 'echo A > a.md')
+echo l2 > "$KA/l.md"; au=$(git -C "$KA" stash create); git -C "$KA" checkout -q HEAD -- l.md; echo "$au" > "$ag/autostash"
+git -C "$KA" show origin/main:a.md > "$KA/a.md"; touch -t 202601010000 "$ag" "$ag"/* "$KA/a.md"; echo r > "$KA/r.md"
+CLAUDE_BULLETIN="$T/da-bulletin.md" ATLAS_VAULT="$KA" "$KC" myvault -m "record" >"$T/da.out" 2>"$T/da.err"; rc=$?
+check "$rc|$(test -d "$ag" && echo open)|$(git -C "$KA" stash list | grep -c autostash)|$(git -C "$KA" stash show -p | grep -c '^+l2$')" "0||1|1" \
+  "a dead rebase holding an autostash: quit, the entry in the stash"
+grep -q "its autostash is in the stash as ${au:0:12} (git stash show -p" "$T/da.out"; check $? 0 "  and the line names it as the only copy"
+check "$(grep -c "why: a vault record is parked in its stash · ka: a rebase that died was quit; its autostash is in the stash as ${au:0:12}" "$T/da-bulletin.md")" 1 \
+  "  on the bulletin too, as the last line an unattended caller keeps is the commit's"
+# A folder holding the autostash alone (a kill before git wrote head-name): quit as well, the entry stored.
+KO="$T/ko"; og=$(dead_rebase "$KO" 'echo A > a.md'); rm -f "$og"/*
+echo l3 > "$KO/l.md"; ao=$(git -C "$KO" stash create); git -C "$KO" checkout -q HEAD -- l.md; echo "$ao" > "$og/autostash"
+touch -t 202601010000 "$og" "$og/autostash"; echo r > "$KO/r.md"
+CLAUDE_BULLETIN="$T/do-bulletin.md" ATLAS_VAULT="$KO" "$KC" myvault -m "record" >"$T/do.out" 2>"$T/do.err"; rc=$?
+check "$rc|$(test -d "$og" && echo open)|$(git -C "$KO" stash show -p | grep -c '^+l3$')" "0||1" "a rebase folder holding its autostash alone: quit, the entry in the stash"
+grep -q "died making its autostash.*its autostash is in the stash as ${ao:0:12}" "$T/do.out"; check $? 0 "  and the line says so, naming the entry"
+KN="$T/kn"; ng=$(dead_rebase "$KN" 'echo A > a.md'); rm -f "$ng"/*
+echo l4 > "$KN/l.md"; an=$(git -C "$KN" stash create); git -C "$KN" checkout -q HEAD -- l.md; echo "$an" > "$ng/autostash"
+ATLAS_VAULT="$KN" "$KC" myvault -m "record" >/dev/null 2>&1; rc=$?
+check "$rc|$(test -d "$ng" && echo open)" "1|open" "  one touched within DEAD_REBASE_AGE: refused, a live rebase may be writing it"
 KM="$T/km"; mg=$(dead_rebase "$KM" 'chmod +x x.sh')
 chmod +x "$KM/x.sh"; touch -t 202601010000 "$mg" "$mg"/* "$KM/x.sh"
 ATLAS_VAULT="$KM" "$KC" myvault -m "record" >"$T/dm.out" 2>"$T/dm.err"; rc=$?
@@ -374,17 +410,21 @@ mv "$T/vault-key" "$(cfg_own atlas/vault)"
 echo "the vault's push when another Mac lands first (push_main)"
 # X is this Mac's vault, Y the other Mac's. X's pre-push lands Y's commit on origin and refuses, as
 # the vault's guard refuses a push that is no longer a fast-forward; the retry must rebase and land.
+# PUSH_RACES=n: the other Mac lands before each of the first n pushes (default 1);
+# PUSH_ALWAYS_REFUSE: refuse with origin unmoved; PUSH_DIRTY: a parallel session writes p<n>.md
+# into X during the push, the dirt that left records local before (embark 2026-11-02 D5).
 PO="$T/push-origin.git"; git init -q --bare -b main "$PO"
 X="$T/push-x"; Y="$T/push-y"; git clone -q "$PO" "$X" 2>/dev/null
 echo a > "$X/a.md"; git -C "$X" add a.md; git -C "$X" commit -q -m a; git -C "$X" push -q origin main
 git clone -q "$PO" "$Y"; echo x > "$X/x.md"; git -C "$X" add x.md; git -C "$X" commit -q -m x
 cat > "$X/.git/hooks/pre-push" <<SH
 #!/bin/sh
-echo x >> "$T/push-tries"
-[ -n "\$PUSH_ALWAYS_REFUSE" ] && exit 1
-[ -e "$T/push-raced" ] && exit 0
-: > "$T/push-raced"
-cd "$Y" && unset GIT_DIR GIT_WORK_TREE && echo y > y.md && git add y.md && git commit -q -m y && git push -q origin main
+echo x >> "$T/push-tries"; n=\$(wc -l < "$T/push-tries" | tr -d ' ')
+[ -n "\$PUSH_DIRTY" ] && echo p > "$X/p\$n.md"
+[ -n "\$PUSH_ALWAYS_REFUSE" ] && { echo "guard: main only as a fast-forward" >&2; exit 1; }
+[ "\$n" -gt "\${PUSH_RACES:-1}" ] && exit 0
+echo x >> "$T/y-lands"; m=\$(wc -l < "$T/y-lands" | tr -d ' ')   # never reset: each landing a new file
+( cd "$Y" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE && git pull -q --rebase origin main && echo "y\$m" > "y\$m.md" && git add "y\$m.md" && git commit -q -m "y\$m" && git push -q origin main ) >/dev/null 2>&1
 exit 1
 SH
 chmod +x "$X/.git/hooks/pre-push"
@@ -394,14 +434,470 @@ sys.path.insert(0, sys.argv[1]); import vault_commit
 print(vault_commit.push_main(pathlib.Path(sys.argv[2])))
 PY
 }
+tries() { wc -l < "$T/push-tries" | tr -d ' '; }
+level() { git -C "$X" status -sb | head -1; }
 check "$(pm)" "None" "refused once while the other Mac landed: retried, no note"
-check "$(wc -l < "$T/push-tries" | tr -d ' ')" 2 "  two pushes tried"
-check "$(git -C "$PO" log --format=%s main | tr '\n' ' ')" "x y a " "  origin holds both Macs' commits, this one rebased on top"
-check "$(git -C "$X" status -sb | head -1)" "## main...origin/main" "  and this main is level with origin"
-echo z > "$X/z.md"; git -C "$X" add z.md; git -C "$X" commit -q -m z
+check "$(tries)" 2 "  two pushes tried"
+check "$(git -C "$PO" log --format=%s main | tr '\n' ' ')" "x y1 a " "  origin holds both Macs' commits, this one rebased on top"
+check "$(level)" "## main...origin/main" "  and this main is level with origin"
+
+echo z > "$X/z.md"; git -C "$X" add z.md; git -C "$X" commit -q -m z; rm -f "$T/push-tries"
+check "$(PUSH_ALWAYS_REFUSE=1 pm)" "push-x: push of main refused — its pre-push guard refused (guard: main only as a fast-forward) — see the repo's pre-push; origin unmoved, so not retried" \
+  "refused with origin unmoved: one push, a note naming the guard and its words, no retry"
+check "$(tries)" 1 "  one push tried"
+
 rm -f "$T/push-tries"
-check "$(PUSH_ALWAYS_REFUSE=1 pm)" "push-x: push of main refused — see the repo's pre-push" "refused with origin unmoved: one push, one note, no retry"
-check "$(wc -l < "$T/push-tries" | tr -d ' ')" 1 "  one push tried"
+check "$(PUSH_RACES=9 pm)" "push-x: push of main refused 3 times, origin moving under each — last: its pre-push guard refused — see the repo's pre-push" \
+  "origin moving under every push: stops at the bound, naming the last cause"
+check "$(tries)" 3 "  three pushes tried, never a fourth"
+check "$(git -C "$X" log -1 --format=%s)|$(git -C "$X" status --porcelain | wc -l | tr -d ' ')" "z|0" "  this main still holds its commit, rebased, the tree clean"
+
+rm -f "$T/push-tries"
+check "$(PUSH_DIRTY=1 PUSH_RACES=1 pm)" "None" "a parallel session writes the vault during the refused push: committed and pushed on the retry"
+check "$(git -C "$PO" log -1 --format=%s main)|$(git -C "$PO" show --name-only --format= main | sort | tr '\n' ' ')" "Vault: p1.md (1 file)|p1.md " \
+  "  its file reached origin in the hook's own commit"
+check "$(git -C "$X" status --porcelain | tr '\n' ' ')" "?? p2.md " "  only what the last push itself let in is left, for the next session"
+check "$(level)" "## main...origin/main" "  and this main is level with origin"
+rm -f "$X/p2.md"
+
+rb() { python3 - "$A/hooks" "$X" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+st = []
+n = vault_commit.rebase(pathlib.Path(sys.argv[2]), "push-x", st)
+es = [e for e in st if not isinstance(e, str)]   # a str is a whole note naming where a change went
+print("OTHERS" if n is vault_commit.OTHERS else n, "|", " ".join(p for e in es for p in e[0]), "|", all(e[1] for e in es))
+PY
+}
+yland() { ( cd "$Y" && git pull -q --rebase origin main && printf '%s\n' "$2" > "$1" && git add "$1" && git commit -q -m "$1" && git push -q origin main ) >/dev/null 2>&1; }
+marks() { git -C "$X" grep -c -E '^(<<<<<<< |>>>>>>> )' HEAD -- . 2>/dev/null | wc -l | tr -d ' '; }
+yland q.md y; git -C "$X" fetch -q origin; echo late > "$X/late.md"
+check "$(rb)" "None |  | True" "the rebase autostashes dirt that came after the commit"
+check "$(git -C "$X" status --porcelain | tr '\n' ' ')|$(git -C "$X" log -1 --format=%s)|$(git -C "$X" stash list | wc -l | tr -d ' ')" "?? late.md |q.md|0" \
+  "  rebased onto origin, the dirt back in the tree, no stash left"
+rm -f "$X/late.md"; git -C "$X" pull -q --rebase origin main
+yland a.md ya; git -C "$X" fetch -q origin; echo xa > "$X/a.md"
+check "$(rb)" "None | a.md | True" "an autostash that will not re-apply: its paths and the stash entry are kept"
+check "$(git -C "$X" status --porcelain | wc -l | tr -d ' ')|$(cat "$X/a.md")|$(git -C "$X" stash list | grep -c autostash)" "0|ya|1" \
+  "  no unmerged path left for the next commit to sweep up: the tree is origin's, the change in the stash"
+git -C "$X" stash drop -q
+# A parallel write lands between git's failed apply and the reset of that path: the tree's copy is
+# written as a blob first and named, so the write is in the repo, not lost.
+yland a.md yb7; git -C "$X" fetch -q origin; echo xb7 > "$X/a.md"
+check "$(python3 - "$A/hooks" "$X" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git
+def git(r, *args, **kw):
+    if args[:1] == ("hash-object",):
+        with open(repo / "a.md", "a") as f:
+            f.write("parallel append\n")
+    return real(r, *args, **kw)
+vault_commit.git = git
+st = []
+vault_commit.rebase(repo, "push-x", st)
+saved = [s for e in st for s in e[3]]
+blob = saved[0].split("=")[1] if saved else ""
+print(len(saved), "|", "parallel append" in real(repo, "cat-file", "-p", blob).stdout if blob else False,
+      "|", "copies at the reset are blobs a.md=" in vault_commit.parked_text(st))
+PY
+)" "1 | True | True" "  a write between the failed apply and the reset: kept as a blob and named"
+git -C "$X" stash drop -q
+# git could not store its autostash (a parallel store holds refs/stash.lock) and still exits 0: the
+# path is left unmerged and named, never reset, as the reset would leave the change in no entry.
+yland a.md yc; git -C "$X" fetch -q origin; echo xc > "$X/a.md"; : > "$X/.git/refs/stash.lock"
+check "$(rb | sed -E 's/commit [0-9a-f]{12}/commit <sha>/')" "push-x: a.md left unmerged after the autostash, which git could not store (its change is commit <sha>) — resolve by hand, nothing pushed |  | True" \
+  "an autostash git could not store: the path left unmerged and named, with the change's commit"
+check "$(git -C "$X" diff --name-only --diff-filter=U)|$(git -C "$X" stash list | wc -l | tr -d ' ')" "a.md|0" "  the change still in the tree, nothing in the stash"
+rm -f "$X/.git/refs/stash.lock"; git -C "$X" checkout -q HEAD -- a.md
+# A path whose name git would C-quote (a double quote): read with -z, so its reset finds it.
+yland 'n"q.md' y1; git -C "$X" pull -q --rebase origin main; yland 'n"q.md' y2; git -C "$X" fetch -q origin; echo x > "$X/n\"q.md"
+check "$(rb)" 'None | n"q.md | True' "a conflicted path with a double quote in its name: reset and named"
+check "$(git -C "$X" diff --name-only --diff-filter=U | wc -l | tr -d ' ')|$(cat "$X/n\"q.md")" "0|y2" "  nothing left unmerged, the tree is origin's"
+git -C "$X" stash drop -q
+# The reset of a conflicted path meets a held index lock once: retried, never left unmerged.
+cat > "$T/retry.py" <<'EOF'
+import sys, pathlib, subprocess
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git; failed = []
+def git(r, *args, **kw):
+    if "checkout" in args[:2] and not failed:   # after --literal-pathspecs, git's own option
+        failed.append(1)
+        return subprocess.CompletedProcess(args, 128, "", "fatal: Unable to create index.lock: File exists")
+    return real(r, *args, **kw)
+vault_commit.git = git
+st = []
+print(vault_commit.rebase(repo, "push-x", st), "|", len(failed), "|", vault_commit.unmerged(repo))
+EOF
+yland a.md yd; git -C "$X" fetch -q origin; echo xd > "$X/a.md"
+check "$(python3 "$T/retry.py" "$A/hooks" "$X")" "None | 1 | []" "a reset refused once by the index lock: retried, the path no longer unmerged"
+git -C "$X" stash drop -q
+# One SessionEnd at a time on a Mac: a second hook waits for the first's flock, then gives up quietly.
+cat > "$T/lock.py" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2])
+first = vault_commit.hold(repo)
+second = vault_commit.hold(repo, wait=0.3)
+first.close()
+third = vault_commit.hold(repo, wait=0.3)
+print(hasattr(first, "close"), second is None, hasattr(third, "close"))
+EOF
+check "$(python3 "$T/lock.py" "$A/hooks" "$X")" "True True True" "the hook's flock: a second holder waits, then gives up; free again once the first ends"
+check "$(python3 - "$A/hooks" "$X" <<'PY'
+import errno, sys, time, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+def nolock(f, how):
+    raise OSError(errno.ENOLCK, "No locks available")
+vault_commit.fcntl.flock = nolock
+t = time.monotonic(); h = vault_commit.hold(pathlib.Path(sys.argv[2]), wait=5)
+print(h is not None, time.monotonic() - t < 1)
+PY
+)" "True True" "  a filesystem with no locks (ENOLCK): no wait, the sweep and push go on"
+# Origin changes a.md and deletes f.md; the late dirt touches a.md, f.md and c.md: one path HEAD
+# lacks must not leave the others unmerged (a checkout of all of them fails as a whole).
+yland c.md c; yland f.md f; git -C "$X" pull -q --rebase origin main
+( cd "$Y" && git pull -q --rebase origin main && echo ya2 > a.md && git rm -q f.md && git commit -qam "ya2, rm f" && git push -q origin main ) >/dev/null 2>&1
+git -C "$X" fetch -q origin; echo xa > "$X/a.md"; echo xf > "$X/f.md"; echo xc > "$X/c.md"
+check "$(rb)" "None | a.md f.md | True" "an autostash that conflicts beside a path origin deleted: every path settled"
+check "$(git -C "$X" ls-files -u | wc -l | tr -d ' ')|$(cat "$X/a.md")|$([ -e "$X/f.md" ] && echo f)|$(git -C "$X" status --porcelain | tr '\n' ' ')" "0|ya2||M  c.md " \
+  "  a.md back to origin's, f.md gone as origin has it, the clean path re-applied"
+python3 -c "import sys, pathlib; sys.path.insert(0, '$A/hooks'); import vault_commit; vault_commit.commit_vault(pathlib.Path('$X'))"
+check "$(git -C "$X" log -1 --format=%s)|$(marks)" "Vault: c.md (1 file)|0" "  the next sweep commits no conflict marker"
+git -C "$X" stash drop -q; git -C "$X" push -q origin main
+yland a.md ya3; echo k > "$X/k.md"; git -C "$X" add k.md; git -C "$X" commit -q -m k; rm -f "$T/push-tries"
+# The dirt lands after the attempt's commit (the rebase is wrapped to write it): the autostash will
+# not re-apply, then the guard refuses with origin unmoved; the note says both.
+check "$(PUSH_ALWAYS_REFUSE=1 python3 - "$A/hooks" "$X" <<'PY' | sed -e 's/as [0-9a-f]\{12\} /as <sha> /' -e 's/a\.md=[0-9a-f]\{12\}/a.md=<blob>/'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+real = vault_commit.rebase
+def late(repo, name, st):
+    (repo / "a.md").write_text("xa3\n")
+    return real(repo, name, st)
+vault_commit.rebase = late
+print(vault_commit.push_main(pathlib.Path(sys.argv[2])))
+PY
+)" "push-x: push of main refused — its pre-push guard refused (guard: main only as a fast-forward) — see the repo's pre-push; origin unmoved, so not retried; also uncommitted changes to a.md would not re-apply over origin's and are in its stash as <sha> — git stash show -p <sha>, apply it, then drop that entry; the tree's copies at the reset are blobs a.md=<blob> (git cat-file -p <blob>)" \
+  "a record parked in the stash is named on a refusal too, with its entry's sha"
+git -C "$X" stash drop -q; git -C "$X" reset -q --hard origin/main
+# The same parked record with main()'s `parked` list: the push note stays the day's one line, and
+# the stash gets a line of its own, which the day's once never holds.
+yland a.md ya4; echo k2 > "$X/k2.md"; git -C "$X" add k2.md; git -C "$X" commit -q -m k2; rm -f "$T/push-tries"
+check "$(PUSH_ALWAYS_REFUSE=1 python3 - "$A/hooks" "$X" <<'PY' | sed -e 's/as [0-9a-f]\{12\} /as <sha> /' -e 's/a\.md=[0-9a-f]\{12\}/a.md=<blob>/'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+real = vault_commit.rebase
+def late(repo, name, st):
+    (repo / "a.md").write_text("xa4\n")
+    return real(repo, name, st)
+vault_commit.rebase = late
+parked = []
+print(vault_commit.push_main(pathlib.Path(sys.argv[2]), parked).endswith("so not retried"), "|",
+      " / ".join(l for w, l in parked if w == vault_commit.PARKED_WHY))
+PY
+)" "True | push-x: uncommitted changes to a.md would not re-apply over origin's and are in its stash as <sha> — git stash show -p <sha>, apply it, then drop that entry; the tree's copies at the reset are blobs a.md=<blob> (git cat-file -p <blob>)" \
+  "  given main()'s parked list: the stash in a line of its own, the push note without it"
+git -C "$X" stash drop -q; git -C "$X" reset -q --hard origin/main
+# git stores the autostash with no unmerged path when the tree changed under the rebase (a parallel
+# session's write; a post-rewrite hook stands in for it): still named.
+yland a.md ya5; git -C "$X" fetch -q origin; echo late > "$X/a.md"
+printf '#!/bin/sh\necho parallel >> a.md\n' > "$X/.git/hooks/post-rewrite"; chmod +x "$X/.git/hooks/post-rewrite"
+check "$(rb)" "None | a.md | True" "an autostash git would not apply over a tree changed under the rebase: its paths and entry kept"
+rm -f "$X/.git/hooks/post-rewrite"; git -C "$X" stash drop -q; git -C "$X" reset -q --hard origin/main
+# Another session's rebase is open: the rebase step is not ours to start or abort, and push_main
+# leaves it, unmerged paths and all, without a note.
+yland a.md ya6; echo xa6 > "$X/a.md"; git -C "$X" commit -qam xa6; git -C "$X" fetch -q origin
+git -C "$X" rebase -q origin/main >/dev/null 2>&1
+check "$(ls "$X/.git" | grep -c '^rebase-merge$')|$(git -C "$X" ls-files -u | wc -l | tr -d ' ')" "1|3" "  (a parallel session's rebase stopped on a conflict)"
+check "$(pm)|$(rb | cut -d' ' -f1)" "None|OTHERS" "another session's rebase open: no note, its rebase left alone"
+check "$(ls "$X/.git" | grep -c '^rebase-merge$')" 1 "  still open for its session"
+git -C "$X" rebase --abort; git -C "$X" reset -q --hard origin/main
+
+# A rebase that dies between making its autostash and the rest of its state (an index lock at its
+# reset; a stand-in git call does it) leaves rebase-merge/ holding autostash alone: --quit, named.
+cat > "$T/half.py" <<'PY'
+import os, subprocess, sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+real = vault_commit.git
+def half(repo, *args, **kw):
+    if args[:3] == ("rebase", "-q", "--autostash"):
+        made = real(repo, "stash", "create").stdout.strip()
+        (repo / ".git" / "rebase-merge").mkdir()
+        (repo / ".git" / "rebase-merge" / "autostash").write_text(made + "\n")
+        if os.environ.get("HALF_RESET"):   # git reset the tree before it died: the entry is the only copy
+            real(repo, "reset", "-q", "--hard")
+        return subprocess.CompletedProcess(args, 128, "", "fatal: could not reset --hard\n")
+    return real(repo, *args, **kw)
+vault_commit.git = half
+st = []
+n = vault_commit.rebase(pathlib.Path(sys.argv[2]), "push-x", st)
+print(n, "|", len(st), "|", vault_commit.usable(pathlib.Path(sys.argv[2])))
+print(vault_commit.parked_text(st).split(" in its stash")[0], "|", "the tree still holds them" in vault_commit.parked_text(st))
+PY
+yland h.md h; git -C "$X" fetch -q origin; echo xh > "$X/a.md"
+check "$(python3 "$T/half.py" "$A/hooks" "$X" | tr '\n' '#')" "push-x: the rebase onto origin could not start — fatal: could not reset --hard | 1 | True#a copy of uncommitted changes to a.md is | True#" \
+  "a rebase that died after its autostash: quit, the entry named, the repo usable again"
+check "$(ls "$X/.git" | grep -c '^rebase-merge$')|$(cat "$X/a.md")" "0|xh" "  no state left, the dirt still in the tree"
+git -C "$X" stash drop -q; git -C "$X" reset -q --hard; git -C "$X" pull -q --rebase origin main
+# The same death after git reset the tree, on a path whose name starts `:` (pathspec magic, unless read
+# literally): the entry is the only copy, and its words say so, never "would not re-apply".
+echo g > "$X/:g.md"; git -C "$X" --literal-pathspecs add -- :g.md; git -C "$X" commit -qm g
+yland h2.md h2; git -C "$X" fetch -q origin; echo xg > "$X/:g.md"
+check "$(HALF_RESET=1 python3 "$T/half.py" "$A/hooks" "$X" | tr '\n' '#')" "push-x: the rebase onto origin could not start — fatal: could not reset --hard | 1 | True#uncommitted changes to :g.md were set aside before the rebase onto origin died, the tree no longer holds them, and they are | False#" \
+  "  one that reset the tree first, on a ':' name: set aside and no longer in the tree, never called a copy"
+check "$(cat "$X/:g.md")|$(git -C "$X" stash show -p | grep -c '^+xg$')" "g|1" "  the tree reset, the change in the named entry"
+git -C "$X" stash drop -q; git -C "$X" reset -q --hard origin/main
+# The same death where `rebase --quit` cannot store the entry (a parallel store holds refs/stash.lock):
+# git says "cannot store" and exits 0, so the note names the change's commit, the only copy.
+cat > "$T/half-lock.py" <<'PY'
+import os, subprocess, sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+exec(open(sys.argv[3]).read().split("vault_commit.git = half", 1)[0].split("\n", 2)[2])
+vault_commit.git = half
+st = []
+n = vault_commit.rebase(pathlib.Path(sys.argv[2]), "push-x", st)
+whole = [e for e in st if isinstance(e, str)]
+print(len(st), "|", len(whole), "|", whole[0].split(" — ")[0] if whole else "")
+made = whole[0].split("commit ", 1)[1][:12] if whole else ""
+print(vault_commit.git(pathlib.Path(sys.argv[2]), "cat-file", "-t", made).stdout.strip() if made else "")
+PY
+yland h3.md h3; git -C "$X" fetch -q origin; echo xl > "$X/a.md"; : > "$X/.git/refs/stash.lock"
+check "$(HALF_RESET=1 python3 "$T/half-lock.py" "$A/hooks" "$X" "$T/half.py" | tr '\n' '#')" "1 | 1 | push-x: uncommitted changes git's autostash set aside could not be stored in the stash#commit#" \
+  "  one whose quit cannot store the entry: the change's commit named, never an empty note"
+check "$(ls "$X/.git" | grep -c '^rebase-merge$')|$(git -C "$X" stash list | wc -l | tr -d ' ')" "0|0" "  no state left, and nothing in the stash"
+git -C "$X" reset -q --hard origin/main; yland h4.md h4; git -C "$X" fetch -q origin; echo xk > "$X/a.md"
+check "$(python3 "$T/half-lock.py" "$A/hooks" "$X" "$T/half.py" | tr '\n' '#')|$(cat "$X/a.md")" "0 | 0 | ##|xk" \
+  "  one that died before git's reset, the store failing too: the tree holds the change, so no line calls it lost"
+rm -f "$X/.git/refs/stash.lock"; git -C "$X" reset -q --hard origin/main
+# Without main()'s `parked`, a note naming a commit git could not store rides in the text returned.
+check "$(python3 - "$A/hooks" "$X" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+def stand_in(repo, st):
+    vault_commit.unstored("push-x", "error: cannot store 0123456789abcdef0123", st, len(st))
+    return None
+vault_commit._push_main = stand_in
+print(vault_commit.push_main(pathlib.Path(sys.argv[2])))
+PY
+)" "push-x: uncommitted changes git's autostash set aside could not be stored in the stash — its change is commit 0123456789ab (git stash store -m autostash 0123456789ab, then apply it)" \
+  "push_main without parked: an unstored note is returned, never dropped"
+# A rebase git's own pre-rebase hook refuses. git 2.43 runs the hook after its autostash reset the tree
+# (the entry is then the only copy, and the note never says the tree still holds it); a newer git runs
+# it first and sets nothing aside. Either way the change is in the tree or in a named entry.
+cat > "$T/refused.py" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); st = []
+n = vault_commit.rebase(repo, "push-x", st)
+text, held = vault_commit.parked_text(st), (repo / "a.md").read_text() == "xr\n"
+print(n is not None, "|", held or len(st) == 1, "|", held or "the tree still holds them" not in text)
+EOF
+yland r.md r; git -C "$X" fetch -q origin; echo xr > "$X/a.md"
+printf '#!/bin/sh\nexit 1\n' > "$X/.git/hooks/pre-rebase"; chmod +x "$X/.git/hooks/pre-rebase"
+check "$(python3 "$T/refused.py" "$A/hooks" "$X")" "True | True | True" \
+  "a pre-rebase refusal: the change in the tree or in a named entry, never called a spare when it is the only copy"
+rm -f "$X/.git/hooks/pre-rebase"; rm -rf "$X/.git/rebase-merge"
+git -C "$X" stash drop -q 2>/dev/null; git -C "$X" reset -q --hard; git -C "$X" pull -q --rebase origin main
+# The note for an autostash git could not store names the change's commit: it goes to the parked lines,
+# never held back by the day's one push line.
+cat > "$T/unstored.py" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); parked = []; real = vault_commit.rebase
+def late(r, name, st):   # the write lands after the last sweep: it reaches the autostash
+    (r / "a.md").write_text("xe\n")
+    return real(r, name, st)
+vault_commit.rebase = late
+note = vault_commit.push_main(repo, parked)
+print(note is None, "|", len(parked), "|", "could not store" in (parked[0][1] if parked else ""),
+      "|", parked[0][0] == vault_commit.UNSTORED_WHY if parked else False)
+EOF
+echo k > "$X/k.md"; git -C "$X" add k.md; git -C "$X" commit -qm k
+yland a.md ye; git -C "$X" fetch -q origin; : > "$X/.git/refs/stash.lock"
+check "$(PUSH_RACES=0 python3 "$T/unstored.py" "$A/hooks" "$X")" "True | 1 | True | True" \
+  "  and that note rides as a line of its own, never the push line too, under a why saying no stash entry holds it"
+rm -f "$X/.git/refs/stash.lock"; git -C "$X" checkout -q HEAD -- a.md; git -C "$X" reset -q --hard origin/main
+# A tree that stays dirty after the sweep right before the rebase: re-swept in place a bounded number
+# of times, then left for the next SessionEnd, never rebased over (git's autostash reset would lose a
+# write landing in a file it set aside). A dirty tree with origin unmoved still pushes.
+cat > "$T/skip.py" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.rebase; calls = []; sweeps = []
+vault_commit.sweep = lambda r=None: sweeps.append(1)   # nothing commits: the tree stays dirty
+def rebase(*a, **kw):
+    calls.append(1)
+    return real(*a, **kw)
+vault_commit.rebase = rebase
+note = vault_commit._push_main(repo, [])
+print(len(calls), "|", note, "|", len(sweeps))
+EOF
+echo k2 > "$X/k2.md"; git -C "$X" add k2.md; git -C "$X" commit -qm k2; yland s.md s; echo xs > "$X/late.md"
+rm -f "$T/push-tries"; : > "$T/push-tries"
+check "$(PUSH_RACES=0 python3 "$T/skip.py" "$A/hooks" "$X")|$(tries)|$(git -C "$X" rev-list --count origin/main..main)|$(cat "$X/late.md")" "0 | None | 4|0|1|xs" \
+  "a tree still dirty before the rebase: re-swept in place (1 + 3), never rebased over, its commit and its dirt kept for the next SessionEnd"
+git -C "$X" pull -q --rebase --autostash origin main; rm -f "$T/push-tries"
+check "$(PUSH_RACES=0 python3 "$T/skip.py" "$A/hooks" "$X")|$(tries)|$(level)" "0 | None | 1|1|## main...origin/main" \
+  "  with origin unmoved: no rebase is needed, so the dirty tree's main is pushed"
+echo k4 > "$X/k4.md"; git -C "$X" add k4.md; git -C "$X" commit -qm k4; rm -f "$T/push-tries"
+check "$(PUSH_ALWAYS_REFUSE=1 python3 "$T/skip.py" "$A/hooks" "$X")|$(tries)" "0 | push-x: push of main refused — its pre-push guard refused (guard: main only as a fast-forward) — see the repo's pre-push; origin unmoved, so not retried | 2|1" \
+  "  and a lasting refusal there: one push made, and the note names that push"
+rm -f "$X/late.md"; git -C "$X" stash list | grep -q autostash && git -C "$X" stash drop -q; git -C "$X" fetch -q origin; git -C "$X" reset -q --hard origin/main
+# A record written while the fetch runs, with main level and origin moved (ahead 0, behind 1): the sweep
+# right before the rebase commits it, and that commit is pushed now, never left for the next SessionEnd.
+cat > "$T/fetchwrite.py" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git; wrote = []
+def git(r, *args, **kw):
+    out = real(r, *args, **kw)
+    if args[:1] == ("fetch",) and not wrote:
+        wrote.append(1)
+        (repo / "fw.md").write_text("fw\n")
+    return out
+vault_commit.git = git
+print(vault_commit.push_main(repo))
+EOF
+yland fy.md fy; rm -f "$T/push-tries"
+check "$(git -C "$X" rev-list --count origin/main..main)|$(PUSH_RACES=0 python3 "$T/fetchwrite.py" "$A/hooks" "$X")|$(git -C "$PO" show --name-only --format= main | tr '\n' ' ')|$(level)" \
+  "0|None|fw.md |## main...origin/main" "a record committed by the sweep before the rebase, main level before it: pushed in the same run"
+# A rebase that fails with no state left, its autostash stored rather than re-applied (a write in
+# the moment between git's reset and its re-apply; a stand-in git call does it): the entry is named.
+cat > "$T/nostart.py" <<'PY'
+import subprocess, sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+real = vault_commit.git
+def nostart(repo, *args, **kw):
+    if args[:3] == ("rebase", "-q", "--autostash"):
+        made = real(repo, "stash", "create").stdout.strip()
+        real(repo, "stash", "store", "-m", "autostash", made)
+        real(repo, "reset", "-q", "--hard")
+        return subprocess.CompletedProcess(args, 1, "", "error: could not detach HEAD\n")
+    return real(repo, *args, **kw)
+vault_commit.git = nostart
+st = []
+n = vault_commit.rebase(pathlib.Path(sys.argv[2]), "push-x", st)
+print(n, "|", " ".join(p for e in st for p in e[0]), "|", all(e[1] for e in st))
+PY
+yland n.md n; git -C "$X" fetch -q origin; echo xn > "$X/a.md"
+check "$(python3 "$T/nostart.py" "$A/hooks" "$X")" "push-x: the rebase onto origin could not start — error: could not detach HEAD | a.md | True" \
+  "a rebase that could not start and stored its autostash: the entry named"
+git -C "$X" stash drop -q; git -C "$X" reset -q --hard; git -C "$X" pull -q --rebase origin main
+
+echo "the gated line: once per run, and never for a commit that cannot happen"
+GV="$T/gated"; git init -q -b main "$GV"; mkdir -p "$GV/.claude" "$GV/memory"
+echo '{"in_place": ["memory"]}' > "$GV/.claude/workflow.json"; echo r > "$GV/rules.md"; echo m > "$GV/memory/m.md"
+git -C "$GV" add -A; git -C "$GV" commit -q -m base
+gs() { CLAUDE_BULLETIN="$T/gated.md" python3 - "$A/hooks" "$GV" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+for _ in range(3):
+    vault_commit.sweep(pathlib.Path(sys.argv[2]))
+PY
+}
+echo r2 > "$GV/rules.md"; : > "$GV/.git/index.lock"; gs
+check "$(grep -c 'rules.md committed on main without review' "$T/gated.md")|$(git -C "$GV" log --format=%s | wc -l | tr -d ' ')" "1|1" \
+  "three sweeps in one run, each commit lost to the index lock: one gated line"
+rm -f "$GV/.git/index.lock" "$T/gated.md"; git -C "$GV" checkout -q -b side; echo s > "$GV/rules.md"; git -C "$GV" commit -qam side
+git -C "$GV" checkout -q main; echo m2 > "$GV/rules.md"; git -C "$GV" commit -qam m2
+git -C "$GV" merge -q side >/dev/null 2>&1; rm -f "$GV/.git/MERGE_HEAD" "$GV/.git/MERGE_MSG" "$GV/.git/MERGE_MODE"
+gs
+check "$(cat "$T/gated.md" 2>/dev/null | wc -l | tr -d ' ')|$(git -C "$GV" log -1 --format=%s)" "0|m2" "a gated path left unmerged: no commit, so no line claiming one"
+yland b.md yb; echo xb > "$X/b.md"; git -C "$X" add b.md; git -C "$X" commit -q -m xb; rm -f "$T/push-tries"
+check "$(PUSH_RACES=0 pm)" "push-x: main diverged from origin and the rebase conflicts — resolve by hand" "a rebase that conflicts: aborted and named"
+check "$(git -C "$X" log -1 --format=%s)|$(ls "$X/.git" | grep -c '^rebase-')|$(git -C "$X" symbolic-ref --short HEAD)" "xb|0|main" "  main as it was, no rebase left open"
+git -C "$X" reset -q --hard origin/main
+
+# The abort of a conflicting rebase can store the autostash itself: a staged new path in it, and a
+# writer re-creating that path during the stop (a parallel session). Named as the success road names it.
+ZO="$T/abort-origin.git"; git init -q --bare -b main "$ZO"; Z="$T/abort-z"; ZW="$T/abort-w"
+git clone -q "$ZO" "$Z" 2>/dev/null; echo a > "$Z/a.md"; echo r0 > "$Z/rec.md"; git -C "$Z" add -A; git -C "$Z" commit -q -m base; git -C "$Z" push -q origin main
+git clone -q "$ZO" "$ZW"; echo wa > "$ZW/a.md"; git -C "$ZW" commit -qam wa; git -C "$ZW" push -q origin main
+echo za > "$Z/a.md"; git -C "$Z" commit -qam za; git -C "$Z" fetch -q origin
+echo r1 >> "$Z/rec.md"; echo n > "$Z/new.md"; git -C "$Z" add new.md
+check "$(python3 - "$A/hooks" "$Z" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git
+def git(r, *args, **kw):
+    if args[:2] == ("rebase", "--abort"):
+        (repo / "new.md").write_text("parallel\n")
+    return real(r, *args, **kw)
+vault_commit.git = git
+st = []
+print(vault_commit.rebase(repo, "abort-z", st), "|", " ".join(p for e in st for p in e[0]), "|", all(e[1] for e in st),
+      "|", "main where it was" in vault_commit.parked_text(st), "over origin's" in vault_commit.parked_text(st))
+PY
+)" "abort-z: main diverged from origin and the rebase conflicts — resolve by hand | new.md rec.md | True | True False" \
+  "an abort that stores the autostash itself: its paths and entry named, main where it was, never 'over origin's'"
+check "$(git -C "$Z" stash list | grep -c autostash)|$(ls "$Z/.git" | grep -c '^rebase-')" "1|0" "  the entry in the stash, no rebase left open"
+
+pc() { python3 - "$A/hooks" "$X" "$1" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+print(vault_commit.push_cause(pathlib.Path(sys.argv[2]), sys.argv[3]))
+PY
+}
+check "$(pc "fatal: Authentication failed for 'https://github.com/o/v.git/'")" "a credential: fatal: Authentication failed for 'https://github.com/o/v.git/'" "push_cause: a credential"
+check "$(pc "fatal: unable to access 'https://github.com/o/v.git/': Could not resolve host: github.com")" "origin unreachable: fatal: unable to access 'https://github.com/o/v.git/': Could not resolve host: github.com" "  the network"
+check "$(pc "$(printf 'Permission denied (publickey).\nfatal: Could not read from remote repository.')")" "a credential: Permission denied (publickey)." "  an ssh key refused: a credential, not the network"
+check "$(pc "$(printf 'ERROR: Permission to o/v.git denied to someone.\nfatal: Could not read from remote repository.')")" "a credential: ERROR: Permission to o/v.git denied to someone." "  an ssh login without write access"
+check "$(pc "$(printf 'ERROR: The key you are authenticating with has been marked as read only.\nfatal: Could not read from remote repository.')")" "a credential: ERROR: The key you are authenticating with has been marked as read only." "  a read-only deploy key"
+check "$(pc "$(printf 'fatal: Could not read from remote repository.')")" "origin unreachable: fatal: Could not read from remote repository." "  that line alone: still the network"
+check "$(pc "$(printf ' ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to x')")" "origin moved under it (not a fast-forward)" "  a non-fast-forward"
+check "$(pc "$(printf ' ! [remote rejected] main -> main (protected branch hook declined)\nerror: failed to push some refs to x')")" "origin's rules: ! [remote rejected] main -> main (protected branch hook declined)" "  origin's own refusal"
+G="$(printf 'refusing this push (knowledge repo): main moves forward only.\n\nNot allowed here:\n  refs/heads/main (not a fast-forward: pull --rebase first)\nThe owner pushes anything with:  GIT_PUSH_OK=1 git push\nerror: failed to push some refs to x')"
+check "$(pc "$G")" "origin moved under it (not a fast-forward)" "  the vault's guard refusing a non-fast-forward in its own words: origin moved, retried"
+G="$(printf 'refusing this push (knowledge repo): access denied for this ref.\nNot allowed here:\n  refs/heads/other\nThe owner pushes anything with:  GIT_PUSH_OK=1 git push\nerror: failed to push some refs to x')"
+check "$(pc "$G")" "its pre-push guard refused (refs/heads/other) — see the repo's pre-push" \
+  "  a guard's other refusal: its ref line quoted, never the bypass line, and its 'access denied' is no credential"
+check "$(pc "$(printf 'error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nfatal: the remote end hung up unexpectedly\nerror: failed to push some refs to x')")" \
+  "error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500" "  a server's error beside a pre-push hook: git's own line quoted, never the guard blamed"
+check "$(pc "$(printf 'fatal: the remote end hung up unexpectedly\nerror: failed to push some refs to x')")" \
+  "fatal: the remote end hung up unexpectedly" "  a remote that hung up: quoted, not the guard"
+
+echo "a push note: one bulletin line per repo per day (embark 2026-11-02 D5)"
+BQ="$T/once.md"
+po() { CLAUDE_BULLETIN="$BQ" CLAUDE_CODE_SESSION_ID="$1" python3 - "$A/hooks" "$2" "$3" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1]); import vault_commit
+vault_commit.post(sys.argv[2], once=sys.argv[3])
+PY
+}
+po aaaaaaaa-1 "push-x: push of main refused — a credential" "push-x: "
+po bbbbbbbb-2 "push-x: main diverged from origin and the rebase conflicts — resolve by hand" "push-x: "
+check "$(grep -c '· why: a knowledge repo needs a hand · push-x: ' "$BQ")" 1 "a second session's note the same day, another cause: no second line"
+po cccccccc-3 "push-y: push of main refused — a credential" "push-y: "
+check "$(grep -c '· why: a knowledge repo needs a hand · push-' "$BQ")" 2 "  another repo's note gets its own line"
+sed -i.bak "s/^- $(date +%F) /- 2000-01-01 /" "$BQ" && rm -f "$BQ.bak"
+po dddddddd-4 "push-x: push of main refused — a credential" "push-x: "
+check "$(grep -c "^- $(date +%F) .* push-x: " "$BQ")" 1 "  a line from an earlier day does not hold today's"
+: > "$BQ"
+for i in 1 2 3 4 5 6; do po "eeeeeee$i-0" "push-x: push of main refused — a credential" "push-x: " & done; wait
+check "$(grep -c 'push-x: ' "$BQ")" 1 "  six sessions ending at once: one line"
+: > "$BQ"
+CLAUDE_BULLETIN="$BQ" python3 - "$A/hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1]); import vault_commit
+vault_commit.post("push-x: uncommitted changes to a.md would not re-apply", why=vault_commit.PARKED_WHY)
+vault_commit.post("push-x: push of main refused — a credential", once="push-x: ")
+PY
+check "$(grep -c '· push-x: ' "$BQ")|$(grep -c 'why: a vault record is parked in its stash' "$BQ")" "2|1" "  a parked-stash line earlier the same day never holds the push note: two lines, two whys"
+: > "$BQ"; po ffffffff-1 "push-x: push of main refused — a credential" "push-x: "
+check "$(CLAUDE_BULLETIN="$BQ" python3 "$A/hooks/bulletin.py" --post "a knowledge repo needs a hand" "push-x: again" --once "push-x: ")|$(grep -c 'push-x: ' "$BQ")" "(posted today already)|1" \
+  "  bulletin.py --post --once says so and adds nothing"
+CLAUDE_BULLETIN="$BQ" python3 "$A/hooks/bulletin.py" --post "why" "t" --once " " >/dev/null 2>&1; check $? 1 "  an empty --once prefix is refused"
+check "$(CLAUDE_BULLETIN="$BQ" python3 "$A/hooks/bulletin.py" --post "other why" "push-x: x" --once "push-x: " | grep -c 'other why')" 1 "  the same prefix under another why is its own line"
+: > "$BQ"; po 99999999-1 "push-x: notes·draft.md unmerged on main — resolve by hand" "push-x: "
+check "$(grep -c 'push-x: notes-draft.md unmerged on main' "$BQ")" 1 "  a path holding the field separator: the line still posted, the separator replaced"
+VO="$T/vault-origin.git"; git init -q --bare -b main "$VO"; git -C "$V" remote add origin "$VO"
+printf '#!/bin/sh\necho "guard: credential gone" >&2\nexit 1\n' > "$V/.git/hooks/pre-push"; chmod +x "$V/.git/hooks/pre-push"
+for sid in 11111111-a 22222222-b; do echo "$sid" > "$V/$sid.md"; echo '{}' | CLAUDE_CODE_SESSION_ID="$sid" python3 "$A/hooks/vault_commit.py"; done
+check "$(grep -c '· why: a knowledge repo needs a hand · vault: push of main refused — its pre-push guard refused (guard: credential gone)' "$V/bulletin.md")" 1 \
+  "the hook, two SessionEnds refused the same day: one bulletin line, naming the guard's words"
+check "$(git -C "$V" log -1 --format=%s)" "Vault: 22222222-b.md, bulletin.md (2 files)" "  the second session committed its record and the first one's line, locally"
+git -C "$V" remote remove origin; rm -f "$V/.git/hooks/pre-push"
 
 echo "the transcript archive drops the per-request records (embark 2026-10-24 D12)"
 AR="$T/archive"; mkdir -p "$T/tp/abcdef12-0000/subagents" "$T/trepo" && git -C "$T/trepo" init -q -b main

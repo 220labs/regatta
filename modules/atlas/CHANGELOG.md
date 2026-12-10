@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- `vault_commit`'s push of the vault's main survives the SessionEnd race (embark 2026-11-02 D5): each of up to
+  three attempts commits what is in the tree first, then fetches and rebases with `--autostash` (`pull --rebase
+  --autostash`, split so offline stays quiet), then pushes; a parallel session's dirt now rides in the commit
+  instead of leaving the records local. The note names the cause (the pre-push guard and its last words, a
+  credential, the network, origin's rules, a conflict, or origin moving under all three pushes, which the vault's
+  guard reports in its own words, read as such; its bypass line is never quoted); a refusal with origin unmoved is
+  still reported at once. Another session's open rebase or merge is left alone, with no note (the hook judges a
+  rebase its own only when no state dir existed before it). An autostash git keeps in the stash, on a conflict, over
+  a tree that changed under the rebase, or in the abort of a conflicting one, is named, paths and the entry's sha, in
+  a bulletin line of its own under its own why, so it and the day's push line never hold each other back; an ssh
+  key refused reads as a credential, not the network; a conflicted path goes back to HEAD, or out of the tree where origin deleted
+  it. No commit, and no gated-file line, is made while a path is unmerged, so no conflict marker is swept up, and a
+  gated path is posted once per run. A push
+  note goes to the bulletin **once per repo per day**: `bulletin.py --post … --once PREFIX`, checked under the
+  append's lock (eight sessions posted the same refusal on 10-26/27).
+  A rebase that dies between making its autostash and writing the rest of its state (an index lock at its reset)
+  is quit, not aborted, when the autostash was made from this run's HEAD: the entry is stored and named, and the
+  vault is no longer left with a state `rebase --abort` cannot read.
+  Its note says the changes are in the tree as well as in the stash there. A push refused with git's own
+  `error:`/`fatal:` line (a server's 500, a remote that hung up) quotes that line rather than blaming the pre-push
+  guard; a rebase that could not start names an autostash git stored on the way out; before a conflicted path goes
+  back to HEAD, the tree's copy is written as a blob and named, so a write that landed after git's apply is kept;
+  and a `·` in a path no longer voids the bulletin line.
+  SessionEnds on one Mac now take turns: an exclusive `flock` on the vault's git dir, waited for up to 10 s (a
+  filesystem with no locks at all, ENOLCK, waits for nothing and goes on), so
+  two hooks' rebases no longer read each other's state as their own and quit or abort it (which left HEAD
+  detached); git runs under `LC_ALL=C`, so the refusals it reads are in English. A conflicted path is reset only
+  once git really stored the autostash (a failed `stash store` exits 0 too): otherwise it is left unmerged and
+  named with the change's commit. Paths are read with `-z`, so a name git would quote resets, and each reset is
+  retried on a held index lock rather than left unmerged.
+  Right before the rebase it sweeps again, in place, up to three times while the tree is still dirty; a tree still
+  dirty after that is never rebased over, as git's autostash reset would lose a write landing in a file it set
+  aside, and waits for the next SessionEnd, as before (a dirty tree with origin unmoved still pushes). A record
+  those sweeps commit when main was level with origin is pushed in the same run. A rebase that died after its
+  reset says the changes were set aside and the tree no longer holds them, never that they would not re-apply; an
+  abort or a rebase that never started says they would not re-apply with main where it was, never "over origin's";
+  an autostash git could not store (a held `refs/stash.lock`, where `rebase --quit` and `--abort` exit 0) is named
+  by its commit on every road, in a line of its own under its own why, "a vault record is in no stash entry"; and
+  the paths an autostash names are read literally, so a name starting `:` is not pathspec magic.
 - finish-spine-5k: `/promote`'s reviewer writes its report to the scratch-folder path its brief names and hands back
   one line; the path is removed before each spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 
@@ -15,7 +54,15 @@
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py` and migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`.
 - `knowledge-home init` puts `evolve/` in in_place and the ignore lines beside memory/ and dreams/, and an existing home missing it is named, as dreams/ is (evolve-in-place-followups): aurora's `evolve where` reads an anchor without evolve/ as not ready, so every home init built read `ready no`.
 - `docs-index` never rewrites `bin/claude-host.c`, `bin/sextant-host.c` or a file under a dated evidence folder (`docs/<topic>-<date>/`, at any depth under docs/): `relink` and `move` leave them as written in this repo (`move --also` still rewrites them in the other repo, as before), and `check` no longer calls their old paths an ERROR. A comment rewrite changes a host's whole-file stamp and puts every Mac's privacy grants due again, and the unattended charts run relinks until check is ok (#691's review, 2026-12-02).
-- `knowledge-commit` quits a rebase that provably died before its first pick — no `done`, no `autostash`, HEAD attached to its head-name and equal to its orig-head, no index lock, the folder untouched for 2 h — and puts back the files its killed checkout of onto wrote (each onto's blob or a cut-short prefix of it, with its mode) or removed, refusing and naming any file it cannot tell from an edit (neither blob, unreadable, a case-folded twin in either tree), and refusing beside another open operation or a staged change, instead of refusing every call: one Mac's vault held one from 2026-11-14 to 11-28 (the 11-22 dream's D2).
+- `knowledge-commit`'s heal of a dead rebase no longer refuses a folder holding an `autostash` (vault_commit rebases
+  with `--autostash`, so a killed one now holds it): `rebase --quit` stores the entry, and the line names it, as a
+  copy where the tree still holds those changes, or by its commit where git could not store it, on stdout and on
+  the bulletin (an unattended caller keeps only the commit's last line). A folder holding the autostash alone (a
+  kill before git wrote head-name), untouched for 2 h, made from HEAD, is quit the same way.
+- `knowledge-commit` refuses, naming them, while the tree holds unmerged paths with no operation open, the
+  conflict of an autostash vault_commit leaves when git could not store the entry: its `add` would have marked
+  the markers resolved, and the push carried them to the other Mac.
+- `knowledge-commit` quits a rebase that provably died before its first pick — no `done`, HEAD attached to its head-name and equal to its orig-head, no index lock, the folder untouched for 2 h — and puts back the files its killed checkout of onto wrote (each onto's blob or a cut-short prefix of it, with its mode) or removed, refusing and naming any file it cannot tell from an edit (neither blob, unreadable, a case-folded twin in either tree), and refusing beside another open operation or a staged change, instead of refusing every call: one Mac's vault held one from 2026-11-14 to 11-28 (the 11-22 dream's D2).
 - `docs-index` loads keel through the core's `common.load_source` (atlaslib's core), not load_module, which Python 3.15 removed (code-quality S4).
 - The hooks' four broad-and-silent handlers name their types (a git or bulletin call's OSError, ValueError or
   SubprocessError; a resolve loop's RuntimeError; stdin's AttributeError, OSError, TypeError or ValueError): code-quality S11.
