@@ -7,7 +7,10 @@
                 [--until EPOCH|ISO]
     bench ledger FILE [--self T]                   list cost so far: rows, live runs, the caller
     bench rescan FILE --tasks DIR                  judge every row's isolation again, today's rule
-    bench table FILE [--ratio R]                   the results as a Markdown table
+    bench table FILE [--ratio R]                   the results as a Markdown table, once the void gate passes
+    bench void-check RUN_DIR [--json] [--results FILE] [--no-report]
+                                                   did the run measure what it set out to? (../voidgate.py)
+    bench score-doc RUN_DIR --doc PATH             the owner's scoring items for its blinded pairs, gate first
 
 `run` is the one verb a run is: a task and an arm in, one JSON line appended to FILE out. `drive`
 calls it for each [task, arm, rep] of a plan, in the plan's order, at most --parallel at once, and
@@ -923,7 +926,42 @@ def cmd_drive(a):
     return 0
 
 
+def voidgate():
+    """../voidgate.py: the gate every owner-facing reading of a run passes first (bench/README.md)."""
+    bench = os.path.dirname(HERE)
+    if bench not in sys.path:
+        sys.path.insert(0, bench)
+    import voidgate as v
+    return v
+
+
+def run_dir_arg(s):
+    if not os.path.isdir(s):
+        raise argparse.ArgumentTypeError("no folder %s (a run's folder, not its results file)" % s)
+    return s
+
+
+def cmd_void_check(a):
+    rows = a.results or os.path.join(a.run, "results.jsonl")
+    if not os.path.isfile(rows):   # a usage error (exit 2), never a void report for a typo or a folder of no run
+        die("no results file %s" % rows)
+    return voidgate().gate(a.run, a.results, not a.no_report, a.json)
+
+
+def cmd_score_doc(a):
+    rows = a.results or os.path.join(a.run, "results.jsonl")
+    if not os.path.isfile(rows):   # a usage error (exit 2), never a void report for a typo or a folder of no run
+        die("no results file %s" % rows)
+    return voidgate().scoring_doc(a.run, a.doc, a.title, results=a.results)
+
+
 def cmd_table(a):
+    # the table is what a results doc shows the owner: a run the gate voids gets its VOID.md beside the rows instead
+    if not os.path.isfile(a.file):
+        die("no results file %s" % a.file)   # a usage error (exit 2), never a void report written beside a typo
+    rc = voidgate().gate(os.path.dirname(os.path.abspath(a.file)), a.file, stream=sys.stderr)
+    if rc:
+        return rc
     rows = rows_of(a.file)
     print("| task | arm | rep | hidden | suite | list | effective | wall | diff | ended |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -978,12 +1016,23 @@ def main(argv=None):
     p = sub.add_parser("table")
     p.add_argument("file")
     p.add_argument("--ratio", type=float, default=1.0, help="effective ÷ list")
+    p = sub.add_parser("void-check", help="the void gate: exit 0 pass, 3 void (RUN_DIR/VOID.md written)")
+    p.add_argument("run", type=run_dir_arg)
+    p.add_argument("--results", help="the rows file, if not RUN/results.jsonl")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-report", action="store_true", help="judge only: write or remove no VOID.md")
+    p = sub.add_parser("score-doc", help="the owner's scoring doc for the blinded pairs, only once the gate passes")
+    p.add_argument("run", type=run_dir_arg)
+    p.add_argument("--results", help="the rows file, if not RUN/results.jsonl")
+    p.add_argument("--doc", required=True, help="where the doc goes; never written over")
+    p.add_argument("--title", help="the doc's title (default: the run folder's name)")
     a = ap.parse_args(argv)
     if not a.verb:
         ap.print_help()
         return 2
     return {"prepare": cmd_prepare, "run": cmd_run, "drive": cmd_drive, "ledger": cmd_ledger,
-            "rescan": cmd_rescan, "table": cmd_table}[a.verb](a)
+            "rescan": cmd_rescan, "table": cmd_table, "void-check": cmd_void_check,
+            "score-doc": cmd_score_doc}[a.verb](a)
 
 
 if __name__ == "__main__":

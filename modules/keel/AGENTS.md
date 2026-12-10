@@ -44,8 +44,34 @@ Read `README.md` first: it is the chart. For an agent:
   Excalidraw half also needs the library in keel's cache folder (the first render fetches it) and says
   so when it skips. Chrome is started without `--user-data-dir`: with a fresh one it did not exit
   on one of the Macs (2026-10-23).
-- A fenced block before a D-item's `Recommended` line ends the parser's item: it becomes the
-  older, non-selectable shape. A contrast fixture must assert `data-shape="new"` before testing
-  a picked option. For a component-only fenced-source case, use `render_md` inside the rendered
-  question; keep a document's source excerpt before its D-item (keel-ui-round, 2026-11-05).
+- A contrast fixture must assert `data-shape="new"` before testing a picked option. A fence
+  indented to the item's content column, or followed by the item's Recommended or Answer line,
+  stays in the item and is skipped when reading choices; any other fence still ends the item.
+  Keep real source in the fixture so parse and the Course renderer are both exercised
+  (option-buttons, 2026-11-14; before it a fence silently made the item older and non-selectable).
 - check: `bash modules/keel/tests/check.sh` (on a Mac: some cases read the overlay's peers).
+- A short first line in a paste block can start a command, its output or a multiline argument. Skipping it as a
+  header makes the Stop lint block the body instead. Probe an empty PATH for short commands with output as well as
+  quoted arguments, then a controlled command PATH; assert a finding's named start as well as its presence. Choice-word
+  probes pair asks with reports of completed picks: open regex endings also match `pickup`, `optional` and `decided`.
+- Choice words need request syntax too: a relative `which` and a command's `call` can occur in ordinary instructions
+  after a completed pick. Pair those with direct requests (`pick one`, `your call`) in the self-test and Stop-hook suite.
+- An unfilled scaffold's item id is not a D-item: no parsed items alone would read `answered`. Check `blanks()`
+  before granting a status or hand-over, and before relay; render no decision card until the doc is filled.
+  The stand sweep's records come from autofinish's base/overlay reader, never a worktree's workflow file or a
+  suffix-only fallback: no records list makes even a Markdown doc beside code. prose: these are cross-reader contracts.
+  The derived summary and stamped header use `keel_derive`, so a blank verdict alone cannot keep them proposed.
+  Code spans share soft-line continuations, never a heading or another option's list item.
+- A pick-any card uses `item_pick_of` for saved answers: a second set parser would lose S2's closed tails and
+  labelled relays. Only the first option run is interactive; later runs are context, or their duplicate letters
+  could produce a set S2 refuses. A title's note goes after `.dq-h`, never inside its grid. The decision suite
+  covers the reader seam, later runs and the note's real merge; browser cases cover both widths and all themes.
+  prose: the reader's classification and a header grid's layout depend on the supplied item and DOM.
+- Reel extraction preserves explicit Markdown targets exactly. Only bare URLs lose prose punctuation:
+  a period, comma or semicolon can be part of a signed query. Exercise both page rendering roads.
+- A stood item's build record is its last unfenced reply: `> **Applied.** Built on B.` (a marked set uses
+  `A + C` or `none`). Put the story above it; later prose makes the recorded pick unknown. Intake's
+  Reopened, Picked and Design pass lines are bookkeeping, skipped by this judge.
+  Every quote counts, including an undated bare owner name. Origin's answer uses origin's recommendation,
+  options and pick metadata; only the build records come from the local item.
+  prose: which reply is last depends on the edited doc, not the writer's intent.

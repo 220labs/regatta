@@ -4,6 +4,7 @@
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
@@ -12,8 +13,8 @@ lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((
 ASK=2026-10-02T10:00:00Z
 export OWED_PROJECTS="$T/projects"
 # The suite's own config dir: its vaults are vault-a and vault-b on every machine, never the Mac's.
-export REGATTA_CONFIG="$T/cfg"; mkdir -p "$REGATTA_CONFIG/lighthouse"
-printf 'vault-a\nvault-b\n' > "$REGATTA_CONFIG/lighthouse/vaults"
+export REGATTA_CONFIG="$T/cfg"; mkdir -p "$(cfg_own lighthouse)"
+printf 'vault-a\nvault-b\n' > "$(cfg_own lighthouse/vaults)"
 mkdir -p "$T/projects/-me" "$T/projects/-other" "$T/projects/-x-scratchpad-bench"
 python3 - "$T/projects" <<'PY'
 import json, sys

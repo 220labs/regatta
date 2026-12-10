@@ -13,6 +13,7 @@
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" REGATTA_CONFIG="$T/config" TZ=UTC ACCOUNTS_FILE="$T/accounts.json"
 unset CLAUDE_CONFIG_DIR CREW_REPORT_CONFIG REGATTA_LEGACY REGATTA_HOME
@@ -21,7 +22,7 @@ unset CLAUDE_CONFIG_DIR CREW_REPORT_CONFIG REGATTA_LEGACY REGATTA_HOME
 # otherwise swap a stub for the real tool.
 export CREW_REPORT_NO_DRAIN=1 CREW_REPORT_KEEL=none CREW_REPORT_PUBLISH=none CREW_REPORT_USAGE_REPORT=none
 mkdir -p "$HOME/.claude/projects/-alpha" "$HOME/.claude-b/projects/-alpha" "$HOME/projects/alpha/.git" \
-         "$HOME/projects/alpha/docs" "$HOME/projects/beta/.git" "$HOME/projects/transcripts/alpha" "$REGATTA_CONFIG"
+         "$HOME/projects/alpha/docs" "$HOME/projects/beta/.git" "$HOME/projects/transcripts/alpha" "$(cfg_own)"
 printf '{"accounts": [{"label": "one", "provider": "claude", "home": "~/.claude", "primary": true},
  {"label": "two", "provider": "claude", "home": "~/.claude-b"}]}\n' > "$ACCOUNTS_FILE"
 
@@ -100,8 +101,8 @@ has "6: Monday's side, in the next week" "$out" "| beta | 1 · 10 min |"
 out=$(run --week 2026-W10 --until 2026-03-02T10:06:00)
 has "--until cuts the replay: a prompt after it never existed" "$out" "| alpha | 2 · 5 min |"
 
-mkdir -p "$REGATTA_CONFIG/plumb"
-printf '{"machine_prompts": ["^hello there$"], "reports": "%s/reports"}\n' "$T" > "$REGATTA_CONFIG/plumb/crew-report.json"
+mkdir -p "$(cfg_own plumb)"
+printf '{"machine_prompts": ["^hello there$"], "reports": "%s/reports"}\n' "$T" > "$(cfg_own plumb/crew-report.json)"
 out=$(run --week 2026-W10 --write)
 has "config: a deployment's own launcher pattern drops its prompt" "$(cat "$T/reports/2026-W10.md")" "| alpha | 3 · 3 min |"
 [ ! -e "$T/reports/latest.md" ] && ok "--write: a backfill of an old week leaves latest.md alone" || bad "--write: a backfill wrote latest.md" "$out"
@@ -331,6 +332,75 @@ out=$(inst --remove)
 has "schedule: --remove says so" "$out" "removed $LABEL"
 [ ! -e "$T/la/$LABEL.plist" ] && ok "schedule: --remove deletes the plist" || bad "schedule: --remove deletes the plist" "$(ls "$T/la")"
 has "schedule: and unloads it" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootout gui/$(id -u)/$LABEL"
+
+# ---- the usage job off a Mac (a yard node; trim-node-usage): usage-report's tick and its export, every 15 min ----
+mkdir -p "$T/ucfg/wharf-runs" && printf 'org.example.claude\n' > "$T/ucfg/wharf-runs/label-prefix"
+uinst() { REGATTA_CONFIG="$T/ucfg" PLUMB_OS="${UOS:-Linux}" PLUMB_LOG_DIR="$T/ulogs" PLUMB_LAUNCH_DIR="$T/la" PLUMB_LAUNCHCTL="$T/launchctl" sh "$D/install.sh" "$@" 2>&1; }
+: > "$STUB_LAUNCHCTL_LOG"
+out=$(UOS=Darwin uinst --schedule-usage --export); urc=$?
+[ "$urc" = 1 ] && [ ! -e "$T/la/org.example.claude.usage.plist" ] && ok "usage job: on a Mac it refuses (the overlay writes it) and writes nothing" || bad "usage job: Darwin refuses" "$urc $out"
+out=$(uinst --schedule-usage --export)
+has "usage job: says what it scheduled, under the label prefix" "$out" "scheduled org.example.claude.usage (usage-report tick --export every 15 min)"
+python3 - "$T/la/org.example.claude.usage.plist" "$JOB" <<'PY' && ok "usage job: label, tick --export from the main checkout, every 15 min and at load, its log" || bad "usage job: plist content" "see the python error above"
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+assert p["Label"] == "org.example.claude.usage", p["Label"]
+assert p["ProgramArguments"][1:] == [sys.argv[2] + "/bin/usage-report", "tick", "--export"], p["ProgramArguments"]
+assert p["StartInterval"] == 900 and p["RunAtLoad"] is True, p
+assert p["StandardOutPath"].endswith("/ulogs/usage.log"), p["StandardOutPath"]
+PY
+has "usage job: bootstrapped through the given launchctl" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootstrap gui/$(id -u) $T/la/org.example.claude.usage.plist"
+# a moved prefix (label-prefix-previous) and the default's label: each booted out and its plist removed beside the new load
+printf 'org.old.claude\n' > "$T/ucfg/wharf-runs/label-prefix-previous"; : > "$T/la/org.old.claude.usage.plist"; : > "$T/la/dev.regatta.usage.plist"
+: > "$STUB_LAUNCHCTL_LOG"; out=$(uinst --schedule-usage --export)
+has "usage job: a moved prefix's job booted out" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootout gui/$(id -u)/org.old.claude.usage"
+has "usage job: the default label's booted out too" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootout gui/$(id -u)/dev.regatta.usage"
+[ ! -e "$T/la/org.old.claude.usage.plist" ] && [ ! -e "$T/la/dev.regatta.usage.plist" ] && [ -e "$T/la/org.example.claude.usage.plist" ] \
+  && ok "usage job: the old plists removed, the new one kept" || bad "usage job: old plists" "$(ls "$T/la")"
+rm -f "$T/ucfg/wharf-runs/label-prefix-previous"
+# a label file that is there but does not read (a folder; mode 000 where this user cannot read it): the usage verbs
+# refuse, never falling back to the default label beside the prefix's job (D4-A); crew-report's own verbs carry on
+mv "$T/ucfg/wharf-runs/label-prefix" "$T/label-prefix.keep"; mkdir "$T/ucfg/wharf-runs/label-prefix"
+for v in --schedule-usage --remove-usage; do
+  : > "$STUB_LAUNCHCTL_LOG"; out=$(uinst "$v"); urc=$?
+  [ "$urc" = 1 ] && [ ! -s "$STUB_LAUNCHCTL_LOG" ] && [ ! -e "$T/la/dev.regatta.usage.plist" ] && [ -e "$T/la/org.example.claude.usage.plist" ] \
+    && ok "usage job: an unreadable label-prefix: $v refuses and touches no job" || bad "usage job: unreadable label-prefix, $v" "$urc $out"
+done
+has "usage job: …and says which file" "$out" "label-prefix does not read"
+out=$(uinst --check); [ $? = 0 ] && ok "usage job: …while --check carries on" || bad "usage job: --check with an unreadable label-prefix" "$out"
+rmdir "$T/ucfg/wharf-runs/label-prefix"; ln -s "$T/no-such-prefix" "$T/ucfg/wharf-runs/label-prefix"
+: > "$STUB_LAUNCHCTL_LOG"; out=$(uinst --schedule-usage); urc=$?
+[ "$urc" = 1 ] && [ ! -s "$STUB_LAUNCHCTL_LOG" ] && ok "usage job: a label-prefix link to nothing refuses too" || bad "usage job: dangling label-prefix" "$urc $out"
+rm -f "$T/ucfg/wharf-runs/label-prefix"; printf 'org.example.claude\n' > "$T/ucfg/wharf-runs/label-prefix-previous"
+chmod 000 "$T/ucfg/wharf-runs/label-prefix-previous"
+if [ -r "$T/ucfg/wharf-runs/label-prefix-previous" ]; then echo "  skip an unreadable label-prefix-previous (this user reads every file)"
+else
+  : > "$STUB_LAUNCHCTL_LOG"; out=$(uinst --schedule-usage); urc=$?
+  [ "$urc" = 1 ] && [ ! -s "$STUB_LAUNCHCTL_LOG" ] && ok "usage job: an unreadable label-prefix-previous refuses too" || bad "usage job: unreadable previous" "$urc $out"
+fi
+chmod 644 "$T/ucfg/wharf-runs/label-prefix-previous"; rm -f "$T/ucfg/wharf-runs/label-prefix-previous"
+mv "$T/label-prefix.keep" "$T/ucfg/wharf-runs/label-prefix"
+out=$(uinst --schedule-usage --bogus); [ $? = 2 ] && ok "usage job: an unknown flag is a usage error" || bad "usage job: --bogus" "$out"
+out=$(UOS=Darwin uinst --remove-usage); urc=$?
+[ "$urc" = 1 ] && [ -e "$T/la/org.example.claude.usage.plist" ] && ok "usage job: on a Mac --remove-usage refuses too (the overlay's job has the label)" || bad "usage job: Darwin --remove-usage" "$urc $out"
+: > "$STUB_LAUNCHCTL_LOG"
+out=$(uinst --remove-usage)
+[ ! -e "$T/la/org.example.claude.usage.plist" ] && has "usage job: --remove-usage unloads and deletes it" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootout gui/$(id -u)/org.example.claude.usage" \
+  || bad "usage job: --remove-usage deletes the plist" "$(ls "$T/la")"
+# a moved prefix's job still loaded (--schedule-usage never re-run since the move): --remove-usage boots it out too
+printf 'org.old.claude\n' > "$T/ucfg/wharf-runs/label-prefix-previous"; : > "$T/la/org.old.claude.usage.plist"
+: > "$STUB_LAUNCHCTL_LOG"; out=$(uinst --remove-usage)
+[ ! -e "$T/la/org.old.claude.usage.plist" ] && has "usage job: --remove-usage boots out a moved prefix's job too" "$(cat "$STUB_LAUNCHCTL_LOG")" "bootout gui/$(id -u)/org.old.claude.usage" \
+  || bad "usage job: --remove-usage leaves the old prefix's job" "$(ls "$T/la") $(cat "$STUB_LAUNCHCTL_LOG")"
+rm -f "$T/ucfg/wharf-runs/label-prefix-previous"
+
+# no systemd-launchctl to unload with (wharf-runs absent beside the module): --remove-usage refuses, the plist stays
+: > "$T/la/org.example.claude.usage.plist"
+# a copy of install.sh with no wharf-runs beside it (as a lone module would sit)
+mkdir -p "$T/lone/plumb"; cp "$D/install.sh" "$T/lone/plumb/"
+out=$(REGATTA_CONFIG="$T/ucfg" PLUMB_OS=Linux PLUMB_LOG_DIR="$T/ulogs" PLUMB_LAUNCH_DIR="$T/la" PLUMB_LAUNCHCTL= sh "$T/lone/plumb/install.sh" --remove-usage 2>&1); urc=$?
+[ "$urc" = 1 ] && [ -e "$T/la/org.example.claude.usage.plist" ] && ok "usage job: --remove-usage with nothing to unload with refuses, says removed nothing" || bad "usage job: --remove-usage, no launchctl" "$urc $out"
+rm -f "$T/la/org.example.claude.usage.plist"
 
 # ---- measured reading: keel's heartbeat rows (reads.jsonl), joined at 5 min, one union ----
 # W12 is 2026-03-16 to 03-22. Times in the rows end in Z (UTC), as the room's events do; the zone

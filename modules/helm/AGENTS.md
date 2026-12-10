@@ -23,7 +23,11 @@ Read `README.md` first. For an agent:
 - `ask poll` runs from launchd every 5 minutes (`install.sh --schedule`, or the overlay's): any
   change to `bin/ask` or what it loads is proven under `env -i HOME=$HOME PATH=/usr/bin:/bin`.
 - `ask poll`'s peer jobs are one list and one loop (`poll_jobs`, `run_jobs`): `hail subs --fulfil` first,
-  then the scan, then the tick (`poll_tick`) on the laptop and on a host some scope's `yard` names
+  then, where the tick has wharf's pass, wharf's step (`poll_wharf`: `helm tick --wharf-only`, up to 600 s,
+  keeping `TICK_FLOOR` of the budget for the scan, the tick and the rest; an ended step, unless braked, hands the tick `PLAN_NO_WHARF`), then the scan (after a step, under `scan_deadline`'s earlier deadline), then the
+  tick (after a step, `REST_RESERVE` short of the poll's deadline) (`poll_tick`) on the laptop and on a host some scope's `yard` names
+  (a worker with local unleased ask records runs `--asks-only`, with no run judge, follow-up, wharf,
+  skipper or dead-man pass, under the same local arming and notification guards)
   (skipper-resilience S8), the stand sweep and the drain on the laptop only, and last
   `keel lookout --if-due`; the fulfil and the lookout run on every host (the build Mac too). Each ticking
   host judges its own store: the laptop still reads a yard over ssh for the shared facts and judges none
@@ -85,9 +89,14 @@ Read `README.md` first. For an agent:
   and reaches the yard over ssh: its cases run on a scratch origin and a stub `HARNESS_SSH` that plays the
   yard (its own config dir, a stand-in wharf), never a real alias. The caller reads the yard's store only
   through that ssh. A `sent` lives in the task's `send` field, never in `status`, which wharf drives; a
-  listener's tests set `HELM_LISTEN_PARENT`, as the sidecar's set `HELM_HOLD_PARENT`.
-- The stall road (`stalls_tick.escalate`, skipper-resilience S8) acts only on a yard and opens real
-  GitHub issues there: its cases stub the API with `ASK_GH_API` (a program called as `gh api` is) and
+  listener's tests set `HELM_LISTEN_PARENT`, as the sidecar's set `HELM_HOLD_PARENT` and `ask listen`'s
+  `ASK_LISTEN_PARENT` (test_ask.sh pins it to the suite's own pid).
+  Since ships-default S5, dispatch never calls send; `--handoff` and its blueprint maker are retired.
+  Pickup's blueprint maker still serves seeds and `--text`. Keep sendlib's `commit_on_branch`:
+  `ask apply --branch` also uses it for the owner's intake. prose: the shared writer has callers outside send.
+- The stall road (`stalls_tick.escalate`, skipper-resilience S8) acts on a yard for its leased ships and
+  stalls, and on the laptop or a worker for its unleased standing records (overhead S2: their questions and
+  blocks only, after the `RELAY_UNANSWERED` hold), and opens real GitHub issues there: its cases stub the API with `ASK_GH_API` (a program called as `gh api` is) and
   write synthetic `helm/logbook-repo` and `helm/mention` values into the suite's own config dir. The
   repo and the mention are config values only: no module file names either. An issue leaves the
   machine, so a guarded repo's escalation carries its class and host alone — no ship, task, key,
@@ -97,7 +106,8 @@ Read `README.md` first. For an agent:
   `CLAUDE_UNATTENDED`), under a lock beside the log: a case that wants calls arms the suite's tick
   and runs it with `env -u CLAUDE_CODE_SESSION_ID`. What it could not deliver is a `road` card.
 - The yard's ping and the studio brake (`stalls_tick.deadman_ping`, `helmlib.brake_refusal`,
-  skipper-resilience S11): `helm tick` pings last, after the Orca read and every pass, so a tick killed
+  skipper-resilience S11): `helm tick` pings last, after the Orca read and every pass (wharf's pass only where
+  ask poll's wharf step did not end: an ended step ran it before the scan, outside the ping's cover), so a tick killed
   at its deadline (every Orca read is time-limited and returns a note, so a dead Orca is not that: the
   ping still goes, with the Orca source unread — health's Orca line watches it) goes silent; that
   silence is the signal, so nothing may ping earlier in the tick. Every pass before it runs under a
@@ -131,6 +141,19 @@ Read `README.md` first. For an agent:
 - check: `bash modules/helm/tests/check.sh`. No overlay needed: each suite runs on its own config
   dir and finds its peers in `modules/*/`; it passes with `REGATTA_CONFIG=$(mktemp -d)` on a
   Mac (2026-10-22; `REGATTA_LEGACY` is read by nothing since B14b, 2026-10-23). A Linux runner is untried.
+- Board feedback actions use a document key without `#Dn` and keel's `merge` feedback field. Held feedback goes
+  into `ask apply`'s intake with its branch and event id; keel's landing gate holds until intake is consumed.
+  The browser keeps submitted prefixes and individual outbox ids: delayed receipts must not resend earlier text
+  or clear newer words. Feedback fields never charge the last ringed decision's metrics. Transport failures keep
+  feedback's event id: a lost reply may follow a committed append. prose: these guarantees span writers and readers.
+- Pending feedback commits start from a clean document and use `git commit --only` without an add/reset of the
+  caller's index: a staged file or an agent's edited Answer must never ride as the owner's feedback. `apply.lock`
+  protects the whole consumer; `intake.lock` protects append/rotation. Retry reads abandoned batches even without
+  the canonical file, requeues retained rows before removing batches, and deduplicates committed events locally
+  and on origin; the landing hold uses the same event reader. Before a write, the feedback journal records its
+  branch, HEAD and exact original/proposed blobs. Retry accepts only that transaction's exact write and unchanged
+  document index; later edits stay pending. Feedback replay reads the complete branch event history, across document
+  renames; an unread history keeps the event for retry. prose: index state and process death span commands.
 - **`vscode/`, the VS Code extension `220labs.regatta`** (moved from Sheepfold 0.8.0, 2026-11-02). TypeScript,
   no runtime dependencies: it shells out to the `regatta` CLI and uses only the VS Code API and Node's standard
   library. Two cost rules: never `regatta helm board` on a timer (it reads every repo's pull requests: the view

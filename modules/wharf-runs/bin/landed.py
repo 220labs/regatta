@@ -26,8 +26,9 @@ which never fetches — reads it. Three roads beside it, each one already the re
   3. GitHub's word — a PR from the branch into <main>, merged, none open, its head holding every known tip (the
      branch did nothing after it; the trap of a PR matched by branch name alone), or a known tip that is no
      descendant of the head and was committed before the merge (a copy from before /finish rewrote it). Asked
-     when fetching, and by helm at most once per GH_RECHECK per branch, a failed ask included; a GitHub that does
-     not answer is `unknown`, never `gone`.
+     when fetching, by helm at most once per GH_RECHECK per branch, and by the queue's sweep at most once per its
+     SWEEP_GH_RECHECK per branch and clone (its own stamp, `gh_sweep_checked`), a failed ask included; a GitHub
+     that does not answer, or that a cached reader did not ask this time, is `unknown`, never `gone`.
 A road-1 proof from one candidate is refused while the live or local tip descends from it with work beyond it
 (the branch pushed again after landing: the successor would start without that work; the third review).
 Every refusal of AGENTS.md's trap on vacuous landing proofs is kept: no road takes "no net change" (a branch with
@@ -50,6 +51,7 @@ file's own git, road 3 not asked. Python 3.9, stdlib.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -74,7 +76,10 @@ def _git(repo, *args, timeout=GIT_TIMEOUT):
     if not env.get("GIT_SSH_COMMAND"):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
     try:
-        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, timeout=timeout, env=env)
+        # errors="replace": a file or message holding a byte that is not UTF-8 reads with U+FFFD, never a
+        # UnicodeDecodeError out of every reader (ship-queue's landing review: next-guard refused a plain chain's --next)
+        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, errors="replace",
+                              timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "timeout")
     except OSError as x:
@@ -209,13 +214,43 @@ def sighting(repo, branch, fetch=True):
 
 
 DROPPED = ("docs/handoff/",)   # /finish removes the brief (step 5): a path no landing ever brings to main
-GH_RECHECK = 600               # a reader that asks GitHub through the proof file (helm) asks a branch once per this
+_ASKED = {}       # (repo, branch, known tips, fetch) -> (when, raw answer, gh_unknown): GitHub's, reused in this process
+SAID_KEEP = 4     # the proof file's `<stamp>_said`: GitHub's last answers per known-tips set, the newest this many
+ASKED_KEEP = 300  # how long: one sweep judges a branch twice (its landing read, then park_spent), never twice asked
+GH_DEFERRED = "GitHub not asked again yet"   # the why of a cached skip: never `gone`, never a terminal step
+GH_RECHECK = 3000              # a reader that asks GitHub through the proof file (helm) asks a branch once per this:
+                               # 600 spent the machine account's 5,000 an hour once the sweep was held (gh-quota-2,
+                               # 2026-12-09: helm's board, stalls and ask poll on every host, 84 asks in 12 minutes
+                               # on one host); a merge seen late only holds a stall or a card longer
 
 
 def changed(repo, fork, tip):
     """The paths TIP changed since FORK (renames as delete + add), bar the ones /finish drops (DROPPED), or Unknown."""
-    return [p for p in _must(repo, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", fork, tip).split("\0")
-            if p and not p.startswith(DROPPED)]
+    # read as bytes and decode each name strictly: _git reads leniently, and a name that is not UTF-8 would come back
+    # with U+FFFD, a pathspec that matches nothing on either side, so a branch whose such file never reached main
+    # would read landed (the landing review, round 3); a valid name that holds U+FFFD itself still reads (round 6)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_CONFIG_GLOBAL",
+                                                                       "GIT_CONFIG_SYSTEM")]:
+        env.pop(k, None)   # as _git: a hook's GIT_DIR would aim the diff at the caller's repo
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", fork, tip],
+                           capture_output=True, timeout=GIT_TIMEOUT, env=env)
+    except (OSError, subprocess.TimeoutExpired) as x:
+        raise Unknown("git diff %s..%s: %s" % (fork[:10], tip[:10], x))
+    if r.returncode:
+        raise Unknown("git diff %s..%s failed" % (fork[:10], tip[:10]))
+    paths = []
+    for raw in r.stdout.split(b"\0"):
+        if not raw:
+            continue
+        try:
+            p = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Unknown("a path changed since the fork is not UTF-8")
+        if not p.startswith(DROPPED):
+            paths.append(p)
+    return paths
 
 
 def entries(repo, treeish, paths):
@@ -345,6 +380,50 @@ def merged_upstream(repo, branch, tips, main, fetch=True):
     return None
 
 
+def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
+    """A closed, unmerged PR superseded this branch's known work, or None. An open PR, missing object,
+    unanswered origin/API or a tip past the closed head keeps the job. SEEN includes a newer origin probe even
+    when heads() cached an earlier read in this process. A name alone proves nothing. RECHECK (seconds): GitHub is
+    asked at most once per it per branch on this host, through the proof file's `gh_closed_checked`, a failed ask
+    included; None asks every time (gh-quota, 2026-12-09)."""
+    import time  # noqa: PLC0415
+    try:
+        _, live = heads(repo, branch)
+        if recheck is not None:
+            age = stamp_age(proofs(repo).get(branch), "gh_closed_checked")
+            if age is not None and age < recheck:
+                return None
+            keep_proof(repo, branch, gh_closed_checked=int(time.time()))
+        prs = _prs(repo, branch)
+        if not prs or any(p.get("state") == "open" for p in prs):
+            return None
+        tips = list(dict.fromkeys(t for t in [live, required_tip, seen] + [
+            _out(repo, "rev-parse", "--verify", "-q", "%s^{commit}" % ref) for ref in (
+                "refs/heads/%s" % branch, "refs/archive/%s" % branch, "refs/archive/origin/%s" % branch)] if t))
+        if not tips or any(not _exists(repo, t) for t in tips):
+            return None
+        for pr in prs:   # a merged PR holding this work is judge's to prove landed, never superseded; an older
+            head = (pr.get("head") or {}).get("sha") or ""   # merge of the name, before the work, decides nothing
+            if not pr.get("merged_at") or (pr.get("base") or {}).get("ref") != main_name(repo) or not head:
+                continue
+            if not _exists(repo, head):
+                _git(repo, "fetch", "-q", "origin", "refs/pull/%s/head" % pr.get("number"))
+            if not _exists(repo, head) or all(held_by(repo, t, head, pr.get("merged_at")) for t in tips):
+                return None   # its head not here: it may hold the work, so no superseded on it
+        for pr in prs:
+            head = (pr.get("head") or {}).get("sha") or ""
+            if pr.get("state") != "closed" or pr.get("merged_at") or not pr.get("closed_at") \
+                    or (pr.get("base") or {}).get("ref") != main_name(repo) or not head:
+                continue
+            if not _exists(repo, head):
+                _git(repo, "fetch", "-q", "origin", "refs/pull/%s/head" % pr.get("number"))
+            if _exists(repo, head) and all(_anc(repo, t, head) for t in tips):
+                return "its PR #%s closed unmerged at %s" % (pr.get("number"), head[:7])
+    except Unknown:
+        pass
+    return None
+
+
 def proofs_file(repo):
     top = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(top or (Path(repo) / ".git")) / "claude" / "after-landed.json"
@@ -358,6 +437,18 @@ def proofs(repo):
         return {}
 
 
+def stamp_age(pf, key):
+    """Seconds since PF's stamp KEY, or None when there is none, it does not read, or it lies in the future (a clock
+    stepped back): None asks GitHub, so a bad stamp never holds a read off."""
+    import time  # noqa: PLC0415
+    try:
+        at = int(float((pf if isinstance(pf, dict) else {}).get(key) or 0))
+    except (TypeError, ValueError, OverflowError):   # OverflowError: a hand-damaged `Infinity`
+        return None
+    age = time.time() - at
+    return age if at and age >= 0 else None
+
+
 def keep_proof(repo, branch, **fields):
     """BRANCH's line in the repo's proof file (its common git dir: every reader on this Mac, every worktree),
     merged with FIELDS, under a lock, through a temp name of this process's."""
@@ -369,7 +460,8 @@ def keep_proof(repo, branch, **fields):
         with open(p.with_name(".after-landed.lock"), "w") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             d = proofs(repo)
-            d[branch] = dict(d.get(branch) or {}, at=int(time.time()), **fields)
+            row = d.get(branch)
+            d[branch] = dict(row if isinstance(row, dict) else {}, at=int(time.time()), **fields)
             tmp = p.with_name(".after-landed.%d.tmp" % os.getpid())
             tmp.write_text(json.dumps(d, sort_keys=True, indent=1))
             os.replace(tmp, p)
@@ -393,16 +485,127 @@ def reflog_fork(repo, branch, tip, main):
     return fork
 
 
+# An `--after` word: BRANCH, of the run's own repo, or REPO:BRANCH, a predecessor in another repo (chrome-run-gaps,
+# 2026-11-19: a scope repo's step waited on a regatta branch, judged in its own clone, which never held it, and read
+# "waiting not on origin yet" after the regatta PR merged). REPO is the queue's repo word (dispatch-queue's
+# repo_word): relative to the projects folder, which differs per host, or absolute. A branch holds no `:`, so the
+# last one splits them; no `..` part, so the word names a checkout under its own spelling only.
+AFTER_RE = re.compile(r"(?:(/?[A-Za-z0-9._-][A-Za-z0-9._/-]{0,199}):)?(claude/[A-Za-z0-9._/-]{1,200})")
+
+
+def after_word(word):
+    """(repo word or "", branch) of an `--after` word, or None when it is neither form."""
+    m = AFTER_RE.fullmatch(str(word or ""))
+    if not m or (m.group(1) and ".." in m.group(1).split("/")):
+        return None
+    return (m.group(1) or "").rstrip("/"), m.group(2)
+
+
+def after_repo(word, repo):
+    """The checkout an `--after` word's predecessor is judged in: REPO (the run's own) for a bare branch, else the
+    word's repo, relative to the core's projects folder (the home folder's projects without a core)."""
+    w = after_word(word)
+    if not w or not w[0]:
+        return str(repo)
+    if w[0].startswith("/"):
+        return str(after_here(w[0]))
+    return str(_projects() / w[0])
+
+
+def _projects():
+    c = core()
+    return Path(getattr(c, "PROJECTS", None) or Path.home() / "projects")
+
+
+def after_here(path):
+    """PATH, an absolute repo spelling, as this host spells it: one that exists here is itself; one under another
+    host's projects folder (a brief written on another Mac, `/Users/<them>/projects/regatta`) is the same part under
+    this host's projects folder, which a brief's other host never shares (the landing review). Else PATH unchanged."""
+    p = Path(path)
+    if p.exists():
+        return p
+    base = _projects()
+    parts = p.parts
+    for i in range(1, len(parts) - 1):   # left to right, the first that exists: a repo may hold a folder of that name
+        if parts[i] == base.name:
+            cand = base.joinpath(*parts[i + 1:])
+            if cand.exists():
+                return cand
+    return p
+
+
+def after_canon(word, repo):
+    """WORD as the queue spells it for a run of REPO: the bare branch when it names REPO itself, else REPO:BRANCH with
+    the repo relative to the core's projects folder (absolute outside it), as dispatch-queue's repo_word writes it — so
+    a brief's absolute spelling and the entry's word compare equal on any host (the build review). A word that does
+    not parse comes back as it is."""
+    w = after_word(word)
+    if not w or not w[0]:
+        return word
+    try:
+        p = Path(after_repo(word, repo)).resolve()
+        if p == Path(repo).resolve():
+            return w[1]
+        base = _projects().resolve()
+    except (OSError, RuntimeError):   # a link loop: the word as typed, which enqueue judges
+        return word
+    try:
+        rel = str(p.relative_to(base))
+    except ValueError:
+        rel = str(p)
+    return "%s:%s" % (rel, w[1])
+
+
+BRANCH_IN = re.compile(r"claude/[A-Za-z0-9._/-]{1,200}")
+
+
+def brief_afters(text, repo):
+    """The predecessors a brief's `After:` line text names, in order, each as the queue spells it (after_canon). A whole
+    REPO:BRANCH token is a predecessor in another repo; any other token gives each claude/* name in it, bare, as before
+    chrome-run-gaps (`#822:claude/x`, `~/…:claude/x`, a bare URL). Tokens split at spaces and at `,` `;` `+` `|`, so
+    `claude/a,claude/b` is two names (the landing review: the grep kept only the last); a markdown link's URL counts only where its text names no claude/* branch, so a URL never adds a bare name beside its text's REPO:BRANCH, and quotes,
+    backticks, stars, brackets and parens around a token are no part of it."""
+    out = []
+    for line in str(text or "").splitlines():
+        # a link's text names the predecessor where it names any claude/* branch; else its URL does (the second review:
+        # `[the needs-chrome branch](…/tree/claude/x)` named one, and dropping every URL dropped it)
+        line = re.sub(r"\[([^\]]*)\]\(([^)]*)\)",
+                      lambda m: m.group(1) if BRANCH_IN.search(m.group(1)) else "%s %s" % (m.group(1), m.group(2)), line)
+        for tok in re.split(r"[\s,;+|]+", line):
+            while True:   # until stable: "`R:claude/x`." keeps its backtick past one pass (the finish review)
+                t = tok.strip("`*()[]\"'<>").rstrip(".:!?")
+                if t == tok:
+                    break
+                tok = t
+            if not tok:
+                continue
+            if after_word(tok) and ":" in tok:
+                names = [after_canon(tok, repo)]
+            else:
+                names = [m.rstrip(".") for m in BRANCH_IN.findall(tok)]
+            for n in names:
+                if n and n not in out:
+                    out.append(n)
+    return out
+
+
 def _sha_of(s):
     return (s.get("sha") if isinstance(s, dict) else s) or ""
 
 
-def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
+def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required_tip="", recheck=None,
+          stamp="gh_checked"):
     """(verdict, why, new_sighting) for BRANCH of REPO against origin/<main> (the module's header). SIGHTINGS:
     {"sha", "fork"} (or a bare sha) seen on the branch while main lacked it; SEEN: the tip recorded at enqueue
     whatever it was (it tells a branch deleted from origin from one never pushed). GITHUB: ask road 3 — always
     when FETCH (the default); "cached" asks it at most once per GH_RECHECK per branch, through the proof file
-    (helm's state(), which never fetches)."""
+    (helm's state(), which never fetches). REQUIRED_TIP: a finish's queued tip, included among the candidates
+    and known tips; a content proof must hold that tip, never just an older local copy. RECHECK: "cached"'s spacing,
+    GH_RECHECK when None; the queue's sweep passes SWEEP_GH_RECHECK (gh-quota, 2026-12-09: every host's sweep asked
+    GitHub of every queued branch each 10 minutes, about 116 calls a sweep, and spent the machine account's 5,000).
+    STAMP: the proof file's key "cached" reads and writes; the sweep keeps its own, so helm's fetch-less asks never
+    hold off its fetching one. A cached skip with the branch off origin answers `unknown` (GH_DEFERRED), never
+    `gone`: a gone branch is exactly where GitHub's merged PR decides (the landing review)."""
     if not (Path(repo) / ".git").exists() and not _out(repo, "rev-parse", "--git-dir"):
         return "unknown", "no clone of the repo here", None
     import time  # noqa: PLC0415
@@ -419,11 +622,12 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
         # every tip known to this reader, for roads 0, 2 and 3: a sighting or SEEN recorded but not here leaves
         # them unable to say the branch did nothing since (the third review: with every ref gone, a PR matched
         # by name alone proved work it never held)
-        recorded = [x for x in [_sha_of(s) for s in sightings] + [seen] if x]
+        recorded = [x for x in [_sha_of(s) for s in sightings] + [seen, required_tip] if x]
         missing = [x for x in recorded if not _exists(repo, x)]
         known = list(dict.fromkeys(tips + archived + [x for x in recorded if x not in missing]))
         # road 0: a landing this Mac proved before (the proof file), while the branch has done nothing since
         pf = proofs(repo).get(branch) or {}
+        pf = pf if isinstance(pf, dict) else {}
         head = pf.get("head") or ""
         if pf.get("landed") and head and _exists(repo, head) and not missing \
                 and all(held_by(repo, t, head, pf.get("merged_at")) for t in known):
@@ -432,6 +636,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
         if local:
             cands.append((local, reflog_fork(repo, branch, local, m)))
         cands += [(_sha_of(s), (s.get("fork") if isinstance(s, dict) else None) or None) for s in sightings if _sha_of(s)]
+        if required_tip:
+            cands.append((required_tip, None))
         new = None
         if live and not _anc(repo, live, m):
             new = {"sha": live, "fork": _must(repo, "merge-base", live, m).strip()}
@@ -457,6 +663,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
                 # that landed, and a successor started now would lack it (the third review)
                 if at and any(t != sha and _anc(repo, sha, t) and changed(repo, sha, t) for t in tips):
                     at = None
+                if at and required_tip and (required_tip in missing or not held_by(repo, required_tip, sha)):
+                    at = None
             except Unknown as x:
                 cand_unknown = cand_unknown or str(x)
                 continue
@@ -474,20 +682,47 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
                 rec, cand_unknown = None, cand_unknown or unseen("bin/pr merge's record")
             if rec:
                 proof = ("bin/pr merge recorded it: %s" % rec, tips[0] if tips else (archived[0] if archived else ""), None)
+        gh_deferred = False
         if not proof and github:
-            if github is True or time.time() - int(pf.get("gh_checked") or 0) >= GH_RECHECK:
+            tkey = ",".join(sorted(known))
+            akey = (str(repo), branch, tkey, bool(fetch))
+            kept = _ASKED.get(akey)
+            kept = kept if kept and 0 <= time.time() - kept[0] < ASKED_KEEP else None
+            said = pf.get(stamp + "_said")
+            said = said if isinstance(said, dict) else {}
+            mine = said.get(tkey) if isinstance(said.get(tkey), dict) else {}
+            # A skip while the branch is on origin holds only `waiting`, which no answer changes but a merge. Off
+            # origin it would decide `gone`, so it stands only on what GitHub said with the branch already off origin,
+            # for these same tips; else the branch's leaving origin is asked about once (round 3 of the review: a
+            # skip read as `unknown` for good starved a reader whose times fell inside another's window).
+            age = None if github is True or kept or not (live or mine.get("off")) else stamp_age(pf, stamp)
+            gh_deferred = not kept and age is not None and age < (GH_RECHECK if recheck is None else recheck)
+            raw = None
+            if kept:
+                raw, gh_unknown = kept[1], kept[2]   # asked already in this process: its answer, never a deferral
+            elif gh_deferred and mine.get("none"):
+                gh_deferred = False   # GitHub said no merged PR for these tips, off origin: its verdicts stand
+            elif not gh_deferred:
                 try:
-                    proof = merged_upstream(repo, branch, known, main, fetch)
-                    if proof and missing:
-                        proof, gh_unknown = None, unseen("its merged PR")
+                    raw = merged_upstream(repo, branch, known, main, fetch)
                 except Unknown as x:
                     gh_unknown = str(x)
                 finally:
+                    _ASKED[akey] = (time.time(), raw, gh_unknown)
                     if github == "cached":   # a failed ask too: a GitHub that is down is not asked on every render
-                        keep_proof(repo, branch, gh_checked=int(time.time()))
+                        now = int(time.time())
+                        said[tkey] = {"at": now, "off": not live, "none": raw is None and not gh_unknown}
+                        said = dict(sorted(said.items(), key=lambda kv: -int((kv[1] or {}).get("at") or 0)
+                                           if isinstance(kv[1], dict) else 0)[:SAID_KEEP])
+                        keep_proof(repo, branch, **{stamp: now, stamp + "_said": said})
+            proof = raw
+            if proof and missing:   # after the cache too: a tip seen but not here refuses a reused answer alike
+                proof, gh_unknown = None, unseen("its merged PR")
         if proof:
             keep_proof(repo, branch, landed=proof[0], head=proof[1] or (tips[0] if tips else ""), merged_at=proof[2])
             return "landed", proof[0], None
+        if gh_deferred and not live:   # ahead of a candidate's failed git step, which would read as gone's unknown
+            return "unknown", "%s: its ref is off origin, and GitHub's word is still owed" % GH_DEFERRED, None
         if cand_unknown:
             return "unknown", cand_unknown, None
         if live and _anc(repo, live, m):
@@ -508,33 +743,62 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
         return "unknown", str(x), None
 
 
+def saw_live(repo, branch):
+    """Whether this process's fetched read of BRANCH (heads(), cached) found it on origin."""
+    got = _HEADS.get((str(repo), branch, True))
+    return isinstance(got, tuple) and bool(got[1])
+
+
+def forget_heads(repo, branch):
+    """Drop this process's reads of BRANCH's heads: a newer probe found origin changed under them."""
+    for fetch in (True, False):
+        _HEADS.pop((str(repo), branch, fetch), None)
+
+
 def reset():
     """The per-process caches, cleared (a long-lived reader re-judging later; the tests)."""
     _HEADS.clear()
+    _ASKED.clear()
 
 
 if __name__ == "__main__":
-    # landed.py judge REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]: one line, `<verdict> <why>`;
+    # landed.py judge REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--required-tip SHA] [--no-fetch]:
+    # one line, `<verdict> <why>`;
+    # BRANCH may be an --after word, OTHER:BRANCH, judged in OTHER's clone (after_repo);
     # landed.py sighting REPO BRANCH: the JSON enqueue records; landed.py main REPO: the main's name;
     # exit 0 landed, 3 waiting or gone, 4 unknown (never 1: a crash exits 1, AGENTS.md's probe trap)
     a = sys.argv[1:]
+    if len(a) >= 3 and a[0] == "canon":   # landed.py canon REPO WORD...: each --after word as the queue spells it
+        for w in a[2:]:
+            print(after_canon(w, a[1]))
+        sys.exit(0)
+    if len(a) == 2 and a[0] == "brief-afters":   # landed.py brief-afters REPO < the After: lines' text: one name a line
+        # bytes, never the locale's decoding: a non-UTF-8 byte in a brief crashed a UTF-8 shell's read (the finish review)
+        for n in brief_afters(sys.stdin.buffer.read().decode("utf-8", "surrogateescape"), a[1]):
+            print(n)
+        sys.exit(0)
     if len(a) == 2 and a[0] == "main":
         print(main_name(a[1]))
         sys.exit(0)
     if len(a) < 3 or a[0] not in ("judge", "sighting"):
-        print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]", file=sys.stderr)
+        print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--required-tip SHA] [--no-fetch]", file=sys.stderr)
         sys.exit(2)
     verb, repo, br, rest = a[0], a[1], a[2], a[3:]
-    fetch, seen, sights = "--no-fetch" not in rest, "", []
+    if verb == "judge" and after_word(br):
+        # an --after word as dispatch carries it: REPO:BRANCH is judged in that repo's clone here (after_repo)
+        repo, br = after_repo(br, repo), after_word(br)[1]
+    fetch, seen, sights, required_tip = "--no-fetch" not in rest, "", [], ""
     for i, x in enumerate(rest):
         if x == "--seen" and i + 1 < len(rest):
             seen = rest[i + 1]
+        if x == "--required-tip" and i + 1 < len(rest):
+            required_tip = rest[i + 1]
         if x == "--sighting" and i + 1 < len(rest):
             sha, _, fork = rest[i + 1].partition(":")
             sights.append({"sha": sha, "fork": fork})
     if verb == "sighting":
         print(json.dumps(sighting(repo, br, fetch)))
         sys.exit(0)
-    v, why, _ = judge(repo, br, sights, seen, fetch)
+    v, why, _ = judge(repo, br, sights, seen, fetch, required_tip=required_tip)
     print("%s %s" % (v, why))
     sys.exit({"landed": 0, "waiting": 3, "gone": 3}.get(v, 4))

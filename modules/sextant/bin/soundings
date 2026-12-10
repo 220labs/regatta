@@ -2,6 +2,7 @@
 """Sextant's sounding queue: the proposals the owner chose to have sounded, and when each starts.
 
     soundings add <proposal> [--now [--branch B --repo R]]   the owner's pick, never an unattended run's
+    soundings admit <proposal> --action-id ID --cycle W      portfolio's locked admission (D1's two/7d, 3/wk, 5 open)
     soundings list [--json]                                  every entry, its state, and the two counts
     soundings next [--json]                                  what Sextant may dispatch now, with the commands
     soundings brief <proposal> [--out FILE]                  the seeded run's brief, for `pickup seed --file`
@@ -34,10 +35,10 @@ an ancestor of main, or `git cherry` finds every commit's patch there, or every 
 has the same blob on main. A proposal whose sounding came back `disproved` is parked by the
 sounding's own run; `refresh` reads a proposal's `status: parked` and parks its entry too.
 
-Three gates hold a queued entry back, each named in `next`: the proposal is `status: ready` with a
-`## Launch test` section; that section's `repo:` line names a repo (a path, or a folder under the
-projects dir); the repo's contract says `physical: none` (dispatch's own test, read the same way).
-The third gate of the design — the owner put it there — is `add` itself.
+The gates holding a queued entry back are named in `next`: the proposal is `status: ready` with a
+`## Launch test` section; that section's `repo:` line names a local git checkout (a path, or a folder
+under the projects dir).
+The design's last gate — the owner put it there — is `add` itself.
 
 Where things are: the queue is `soundings.json` in the ideas pool's folder (Sparks' pool_dirs(): the
 first topic-split notes folder its configs name), SOUNDINGS_QUEUE over it; the proposals are that
@@ -46,29 +47,61 @@ it as the pool's other records (in the overlay, `knowledge-commit <vault> -m …
 SOUNDINGS_TODAY stands in for today's date (the tests). Stdlib only.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 WEEK_MAX = 3   # dispatched by Sextant in any seven days (D2's answer: "up to 3 per week")
 OPEN_MAX = 5   # still with the owner, earlier weeks' counted ("cap to 5 including the ones I'm still working on")
+ADMIT_MAX = 2  # Evolve D1: at most two unattended soundings admitted per rolling seven days
+WAIT_WORDS = "the next step waits for a run to end"
+HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
+CYCLE_RE = re.compile(r"^\d{4}-W\d{2}$")
 SLOTS = ("reset", "reset+30", "reset+60")  # the stagger: one --at per dispatch of a week
 OPEN = ("scheduled", "launched")
 STATES = ("queued",) + OPEN + ("done", "parked", "dropped")
 HERE = Path(__file__).resolve().parent
 
 
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
+
+
 def sparks():
     """Sparks as a module: its pool_dirs() and front() are the pool's one reader (no copy here)."""
     argv, sys.argv = sys.argv, ["sparks"]
     try:
-        return SourceFileLoader("sparks", str(HERE / "sparks")).load_module()
+        return _load_source("sparks", str(HERE / "sparks"))
     finally:
         sys.argv = argv
 
@@ -82,6 +115,12 @@ class Stop(Exception):
     pass
 
 
+class Refused(Exception):
+    def __init__(self, msg, code=3):
+        super().__init__(msg)
+        self.code = code
+
+
 def pool():
     dirs = sparks().pool_dirs()
     if not dirs:
@@ -93,6 +132,104 @@ def pool():
 def queue_path():
     q = os.environ.get("SOUNDINGS_QUEUE")
     return Path(q).expanduser() if q else pool() / "soundings.json"
+
+
+def starts_path():
+    s = os.environ.get("SOUNDINGS_STARTS")
+    return Path(s).expanduser() if s else queue_path().parent / "soundings-starts.jsonl"
+
+
+def lock_path():
+    """The queue's lock, in this host's state and never beside the queue: the pool is a vault folder whose
+    session-end commit would push a lock file into its history (S6's third landing, round 3). Keyed on the
+    queue's resolved path, so every spelling of one queue takes one lock."""
+    base = os.environ.get("SOUNDINGS_LOCK_DIR")
+    d = Path(base).expanduser() if base else Path.home() / ".local" / "state" / "regatta" / "sextant"
+    key = hashlib.sha256(str(queue_path().resolve()).encode("utf-8")).hexdigest()[:16]
+    return d / ("soundings-%s.lock" % key)
+
+
+@contextlib.contextmanager
+def locked():
+    """Exclusive file lock on the queue so concurrent writers never lose an addition or clobber a start."""
+    queue_path().parent.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_path()
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_file, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+
+def now_iso():
+    if os.environ.get("SOUNDINGS_TODAY"):
+        return f"{today().isoformat()}T00:00:00Z"
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_starts():
+    p = starts_path()
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Stop(f"{p} is unreadable ({e}): fix it by hand; nothing written")
+    rows = []
+    for idx, line in enumerate(raw.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError as e:
+            raise Stop(f"{p}:{idx} is unreadable ({e}): fix it by hand; nothing written")
+        if not isinstance(r, dict) or not HEX16_RE.match(str(r.get("action_id") or "")) \
+                or not isinstance(r.get("at"), str) or not CYCLE_RE.match(str(r.get("cycle") or "")):
+            raise Stop(f"{p}:{idx} has a malformed start row: fix it by hand; nothing written")
+        rows.append(r)
+    return rows
+
+
+def append_start(row):
+    p = starts_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def admit_cap():
+    override = os.environ.get("SOUNDINGS_ADMIT_MAX")
+    if override is not None:
+        try:
+            v = int(override)
+        except ValueError:
+            raise Stop(f"SOUNDINGS_ADMIT_MAX={override!r} is not an integer")
+        if v < 0:
+            raise Stop(f"SOUNDINGS_ADMIT_MAX={override!r} must be >= 0")
+        return v
+    argv, sys.argv = sys.argv, ["sextant"]
+    try:
+        ns_mod = _load_source("sextant_ns", str(HERE / "sextant"))
+    finally:
+        sys.argv = argv
+    try:
+        ns = ns_mod.load()
+    except ns_mod.Unreadable as e:
+        raise Stop(f"cannot read North Star caps ({e}): fix it first; nothing written")
+    if ns is None:
+        return ADMIT_MAX
+    err, _ = ns_mod.problems(ns)
+    probs = [p for p in err if "soundings_per_week" in p or p.startswith("caps")]
+    if probs:
+        raise Stop(f"North Star caps invalid ({'; '.join(probs)}); nothing written")
+    return int(ns["caps"]["soundings_per_week"])
 
 
 def proposals_dir():
@@ -165,18 +302,6 @@ def repo_of(launch):
     return r if r.is_absolute() else projects() / r
 
 
-def physical_none(repo):
-    """dispatch's physical_ok(), read the same way: the first `- physical:` line of AGENTS.md, then CLAUDE.md."""
-    for name in ("AGENTS.md", "CLAUDE.md"):
-        try:
-            for line in (repo / name).read_text().splitlines():
-                if line.startswith("- physical:"):
-                    return line.startswith("- physical: none"), line.strip()
-        except OSError:
-            continue
-    return False, "nothing"
-
-
 def gates(slug):
     """(repo, None) when every gate holds, else (repo or None, why)."""
     got = proposal(slug)
@@ -192,9 +317,6 @@ def gates(slug):
         return None, "its Launch test names no `repo:`"
     if not (repo / ".git").exists():
         return repo, f"its repo {repo} is not a git checkout here"
-    ok, said = physical_none(repo)
-    if not ok:
-        return repo, f"{repo}'s contract must say `physical: none` (it says: {said})"
     return repo, None
 
 
@@ -305,6 +427,46 @@ def counts(d):
     return week, sum(1 for e in d["entries"] if e.get("state") in OPEN)
 
 
+def admit_counts(d, starts):
+    """(week_active, opened, admitted_7d) over the rolling seven days [today - 6d, today].
+    Counts both scheduled and launched entries (plus newly admitted queued entries) against WEEK_MAX (3),
+    open + admitted-queued entries against OPEN_MAX (5), and append-only start rows against D1's cap (2)
+    so a dropped start refunds no quota."""
+    since = today() - datetime.timedelta(days=6)
+    week_active = 0
+    opened = 0
+    for e in d["entries"]:
+        st = e.get("state")
+        if st in OPEN or (st == "queued" and e.get("admitted")):
+            opened += 1
+        if st == "dropped":
+            continue
+        sched = e.get("scheduled")
+        launched_day = e.get("added") if st == "launched" else None
+        admitted_day = e.get("admitted") if st == "queued" else None
+        in_week = False
+        for ds in (sched, launched_day, admitted_day):
+            if ds:
+                try:
+                    if datetime.date.fromisoformat(ds[:10]) >= since:
+                        in_week = True
+                        break
+                except ValueError:
+                    pass
+        if in_week:
+            week_active += 1
+    admitted_7d = 0
+    for r in starts:
+        if r.get("kind") != "sounding":
+            continue
+        try:
+            if datetime.date.fromisoformat(str(r.get("at") or "")[:10]) >= since:
+                admitted_7d += 1
+        except ValueError:
+            pass
+    return week_active, opened, admitted_7d
+
+
 def unattended():
     """Who is unattended, or None: a dispatched run (CLAUDE_UNATTENDED) or the weekly job (WEEKLY_RUN,
     which aurora's weekly-run exports instead of CLAUDE_UNATTENDED: its other readers would change
@@ -322,27 +484,119 @@ def cmd_add(a):
     if unattended():
         raise Stop(f"`soundings add` is the owner's pick, and this is an unattended run ({unattended()}): "
                    "nothing is queued unasked — name the candidate for the owner instead")
-    d = load()
-    if proposal(a.proposal) is None:
-        raise Stop(f"no proposal {a.proposal}.md in {proposals_dir()}")
-    e = entry(d, a.proposal)
-    if e and e.get("state") in ("queued",) + OPEN:
-        raise Stop(f"{a.proposal} is already {e['state']}: `soundings mark` changes it")
-    if e is None:
-        e = {"slug": a.proposal}
-        d["entries"].append(e)
-    e.update({"added": today().isoformat(), "scheduled": None, "at": None, "branch": a.branch,
-              "repo": str(Path(a.repo).expanduser().resolve()) if a.repo else None})
-    if a.now:
-        note(e, "launched", "launch now: /sounding at once")
-    else:
-        note(e, "queued")
-    save(d)
+    with locked():
+        d = load()
+        if proposal(a.proposal) is None:
+            raise Stop(f"no proposal {a.proposal}.md in {proposals_dir()}")
+        e = entry(d, a.proposal)
+        if e and e.get("state") in ("queued",) + OPEN:
+            raise Stop(f"{a.proposal} is already {e['state']}: `soundings mark` changes it")
+        if e is None:
+            e = {"slug": a.proposal}
+            d["entries"].append(e)
+        e.update({"added": today().isoformat(), "scheduled": None, "at": None, "branch": a.branch,
+                  "repo": str(Path(a.repo).expanduser().resolve()) if a.repo else None})
+        if a.now:
+            note(e, "launched", "launch now: /sounding at once")
+        else:
+            note(e, "queued")
+        save(d)
     print(f"{a.proposal}: {e['state']} — {queue_path()}; commit it with the pool's records")
     if not a.now:
         _, why = gates(a.proposal)
         if why:
             print(f"  held until it clears: {why}")
+
+
+def cmd_admit(a):
+    if not HEX16_RE.match(a.action_id or ""):
+        raise Stop(f"--action-id {a.action_id!r} must be 16 lowercase hex characters")
+    if not CYCLE_RE.match(a.cycle or ""):
+        raise Stop(f"--cycle {a.cycle!r} must match YYYY-Www")
+    with locked():
+        d = load()
+        starts = load_starts()
+        amax = admit_cap()
+        # A start row whose queue entry never got written (the save after it failed) is repaired:
+        # the entry is written now, with no second start row, so the D1 slot it holds is not lost
+        # and no retry is refused for good (the landing review's pick A).
+        # Only the proposal the start row names is repaired; any other is a duplicate.
+        repair = False
+        prior = [r for r in starts if r.get("action_id") == a.action_id]
+        if prior:
+            if any(x.get("action_id") == a.action_id for x in d["entries"]) or prior[-1].get("ref") != a.proposal:
+                raise Refused(f"cannot admit {a.proposal}: action_id {a.action_id} was already admitted "
+                              "(refused for good: no duplicate retry)", code=4)
+            repair = True
+        e = entry(d, a.proposal)
+        if e and e.get("state") in ("queued",) + OPEN:
+            raise Refused(f"cannot admit {a.proposal}: already {e['state']} (refused for good)", code=4)
+        repo, why = gates(a.proposal)
+        if why:
+            # a draft, a missing Launch test, a repo not checked out here: holds a later run clears, so the
+            # waiting words, never "for good" (helm's FOR_GOOD_RE would read a spent retry; S6's landing review)
+            raise Refused(f"cannot admit {a.proposal}: {why} — refused for now — {WAIT_WORDS}", code=3)
+        week_active, opened, admitted_7d = admit_counts(d, starts)
+        # A repair's start row already counts against D1's rolling cap, so only that one is not asked
+        # again; the week and open caps count queue entries, which an orphan row has none of.
+        if not repair and admitted_7d >= amax:
+            raise Refused(f"cannot admit {a.proposal}: {admitted_7d} of {amax} admitted in seven days — {WAIT_WORDS}",
+                          code=3)
+        if week_active >= WEEK_MAX:
+            raise Refused(f"cannot admit {a.proposal}: {week_active} of {WEEK_MAX} scheduled or launched in seven days "
+                          f"— {WAIT_WORDS}", code=3)
+        if opened >= OPEN_MAX:
+            raise Refused(f"cannot admit {a.proposal}: {opened} of {OPEN_MAX} open — {WAIT_WORDS}", code=3)
+        start_row = {
+            "action_id": a.action_id,
+            "kind": "sounding",
+            "at": now_iso(),
+            "cycle": a.cycle,
+            "ref": a.proposal,
+        }
+        if repair:
+            start_row = next(r for r in reversed(starts) if r.get("action_id") == a.action_id)
+        else:
+            append_start(start_row)
+        if e is None:
+            e = {"slug": a.proposal}
+            d["entries"].append(e)
+        resolved_repo = str(Path(a.repo).expanduser().resolve()) if a.repo else (str(repo) if repo else None)
+        t_iso = today().isoformat()
+        e.update({
+            "added": t_iso,
+            "admitted": t_iso,
+            "action_id": a.action_id,
+            "cycle": a.cycle,
+            "scheduled": t_iso if (a.branch and a.at) else None,
+            "at": a.at if (a.branch and a.at) else None,
+            "branch": a.branch,
+            "repo": resolved_repo,
+        })
+        if a.branch and a.at:
+            note(e, "scheduled", f"admitted by portfolio ({a.cycle}, {a.action_id})")
+        else:
+            note(e, "queued", f"admitted by portfolio ({a.cycle}, {a.action_id})")
+        save(d)
+        week_after, open_after, adm_after = admit_counts(d, starts if repair else starts + [start_row])
+    if a.json:
+        print(json.dumps({
+            "ok": True,
+            "slug": a.proposal,
+            "state": e["state"],
+            "action_id": a.action_id,
+            "cycle": a.cycle,
+            "repo": e["repo"],
+            "queue": str(queue_path()),
+            "starts": str(starts_path()),
+            "week": week_after,
+            "open": open_after,
+            "admitted_7d": adm_after,
+            "admit_max": amax,
+        }, indent=2))
+        return
+    print(f"{a.proposal}: {e['state']} ({adm_after} of {amax} admitted in seven days, "
+          f"{week_after} of {WEEK_MAX} this week, {open_after} of {OPEN_MAX} open) — {queue_path()}")
 
 
 def cmd_list(a):
@@ -486,66 +740,68 @@ def requeue(e, why):
 def cmd_mark(a):
     if a.state not in STATES:
         raise Stop(f"mark takes {', '.join(STATES)}")
-    d = load()
-    e = entry(d, a.proposal)
-    if e is None:
-        raise Stop(f"{a.proposal} is not in the queue: `soundings add` puts it there (the owner's pick)")
-    if a.state == "queued":
-        if e.get("state") != "scheduled":
-            raise Stop(f"{a.proposal} is {e.get('state')}: only a scheduled entry goes back to queued")
-        requeue(e, "its run never started")
+    with locked():
+        d = load()
+        e = entry(d, a.proposal)
+        if e is None:
+            raise Stop(f"{a.proposal} is not in the queue: `soundings add` puts it there (the owner's pick)")
+        if a.state == "queued":
+            if e.get("state") != "scheduled":
+                raise Stop(f"{a.proposal} is {e.get('state')}: only a scheduled entry goes back to queued")
+            requeue(e, "its run never started")
+            save(d)
+            week, opened = counts(d)
+            print(f"{a.proposal}: queued, {e.get('branch')} kept — {cap_words(week, opened)}; commit {queue_path()}")
+            return
+        if a.state == "scheduled":
+            if not (a.branch and a.at):
+                raise Stop("mark … scheduled needs --branch and --at, as dispatch was given them")
+            if e.get("state") != "queued":
+                raise Stop(f"{a.proposal} is {e.get('state')}, not queued: only a queued entry is scheduled")
+            e["scheduled"] = today().isoformat()
+        if a.state == "launched" and unattended():
+            raise Stop("`mark … launched` records the owner's launch now; an unattended run schedules instead")
+        for k in ("branch", "at"):
+            if getattr(a, k):
+                e[k] = getattr(a, k)
+        if a.repo:
+            e["repo"] = str(Path(a.repo).expanduser().resolve())
+        note(e, a.state)
         save(d)
         week, opened = counts(d)
-        print(f"{a.proposal}: queued, {e.get('branch')} kept — {cap_words(week, opened)}; commit {queue_path()}")
-        return
-    if a.state == "scheduled":
-        if not (a.branch and a.at):
-            raise Stop("mark … scheduled needs --branch and --at, as dispatch was given them")
-        if e.get("state") != "queued":
-            raise Stop(f"{a.proposal} is {e.get('state')}, not queued: only a queued entry is scheduled")
-        e["scheduled"] = today().isoformat()
-    if a.state == "launched" and unattended():
-        raise Stop("`mark … launched` records the owner's launch now; an unattended run schedules instead")
-    for k in ("branch", "at"):
-        if getattr(a, k):
-            e[k] = getattr(a, k)
-    if a.repo:
-        e["repo"] = str(Path(a.repo).expanduser().resolve())
-    note(e, a.state)
-    save(d)
-    week, opened = counts(d)
     print(f"{a.proposal}: {a.state} — {cap_words(week, opened)}; commit {queue_path()}")
 
 
 def cmd_refresh(a):
-    d = load()
-    changed = []
-    for e in d["entries"]:
-        if e.get("state") not in ("queued",) + OPEN:
-            continue
-        got = proposal(e["slug"])
-        if got and got[0].get("status") == "parked":
-            note(e, "parked", "the proposal is parked")
-            changed.append((e["slug"], "parked"))
-            continue
-        if e.get("state") in OPEN and e.get("branch") and e.get("repo"):
-            m = merged(e["repo"], e["branch"])
-            if m:
-                note(e, "done", "its branch reached main or left origin")
-                changed.append((e["slug"], "done"))
+    with locked():
+        d = load()
+        changed = []
+        for e in d["entries"]:
+            if e.get("state") not in ("queued",) + OPEN:
                 continue
-        # scheduled more than a week ago (`--at reset` is at most seven days out, the slots an hour more)
-        # and still a seed: the run was refused at fire time (--if-room) or never fired — unless dispatch's
-        # queue holds it, queued at fire time and waiting for room (dispatch-queue S3): sent again, the
-        # step would sit in line twice
-        if e.get("state") == "scheduled" and e.get("scheduled") and e.get("branch") and e.get("repo") \
-                and datetime.date.fromisoformat(e["scheduled"]) <= today() - datetime.timedelta(days=8) \
-                and never_started(e["repo"], e["branch"]) and not in_dispatch_queue(e["repo"], e["branch"]):
-            requeue(e, "its run never started (refused at fire time with --if-room, or never fired)")
-            changed.append((e["slug"], "queued"))
-    if changed:
-        save(d)
-    week, opened = counts(d)
+            got = proposal(e["slug"])
+            if got and got[0].get("status") == "parked":
+                note(e, "parked", "the proposal is parked")
+                changed.append((e["slug"], "parked"))
+                continue
+            if e.get("state") in OPEN and e.get("branch") and e.get("repo"):
+                m = merged(e["repo"], e["branch"])
+                if m:
+                    note(e, "done", "its branch reached main or left origin")
+                    changed.append((e["slug"], "done"))
+                    continue
+            # scheduled more than a week ago (`--at reset` is at most seven days out, the slots an hour more)
+            # and still a seed: the run was refused at fire time (--if-room) or never fired — unless dispatch's
+            # queue holds it, queued at fire time and waiting for room (dispatch-queue S3): sent again, the
+            # step would sit in line twice
+            if e.get("state") == "scheduled" and e.get("scheduled") and e.get("branch") and e.get("repo") \
+                    and datetime.date.fromisoformat(e["scheduled"]) <= today() - datetime.timedelta(days=8) \
+                    and never_started(e["repo"], e["branch"]) and not in_dispatch_queue(e["repo"], e["branch"]):
+                requeue(e, "its run never started (refused at fire time with --if-room, or never fired)")
+                changed.append((e["slug"], "queued"))
+        if changed:
+            save(d)
+        week, opened = counts(d)
     if a.json:
         print(json.dumps({"changed": changed, "week": week, "open": opened}))
         return
@@ -563,6 +819,14 @@ def main(argv):
     p.add_argument("--now", action="store_true")
     p.add_argument("--branch")
     p.add_argument("--repo")
+    p = sub.add_parser("admit")
+    p.add_argument("proposal")
+    p.add_argument("--action-id", required=True)
+    p.add_argument("--cycle", required=True)
+    p.add_argument("--branch")
+    p.add_argument("--at")
+    p.add_argument("--repo")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("list")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("next")
@@ -581,10 +845,19 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.verb == "add" and (a.branch or a.repo) and not a.now:
         ap.error("--branch and --repo go with --now (a queued entry gets its branch from pickup seed)")
+    if a.verb == "admit" and bool(a.branch) != bool(a.at):
+        ap.error("--branch and --at go together on admit")
     try:
-        {"add": cmd_add, "list": cmd_list, "next": cmd_next, "brief": cmd_brief,
+        {"add": cmd_add, "admit": cmd_admit, "list": cmd_list, "next": cmd_next, "brief": cmd_brief,
          "mark": cmd_mark, "refresh": cmd_refresh}[a.verb](a)
+    except Refused as e:
+        if getattr(a, "json", False):
+            print(json.dumps({"ok": False, "reason": str(e), "code": e.code}))
+        print(f"soundings: {e}", file=sys.stderr)
+        return e.code
     except Stop as e:
+        if getattr(a, "json", False) and a.verb == "admit":
+            print(json.dumps({"ok": False, "reason": str(e), "code": 1}))
         print(f"soundings: {e}", file=sys.stderr)
         return 1
     return 0

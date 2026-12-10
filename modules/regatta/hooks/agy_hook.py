@@ -14,9 +14,13 @@ import json
 import sys
 
 # read, search, shell, writes in the copy, the web (the Gemini column of "Equal terms"); the shell's
-# own companions (a running command's status and input, as Codex's write_stdin) and the waits
+# own companions (a running command's status and input, as Codex's write_stdin) and the waits. The writes are by name
+# only, as write_to_file always was: the seatbelt is the wall that decides where (the box's copy and its scratch, nothing
+# else; fence.sh's profile cases), so a write to any other path is refused by the OS, never by this list. agy 1.5.9 sends
+# its native writes as `write_file` and `edit_file` (council-arms-whole: the first real sounding's agy arm was denied
+# `write_file` and ended with no paper)
 ALLOW = ("run_command", "command_status", "send_command_input", "view_file", "read_file", "grep_search",
-         "find_by_name", "list_dir", "write_to_file", "replace_file_content", "multi_replace_file_content",
+         "find_by_name", "list_dir", "write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content",
          "sed_file", "search_web", "read_url_content", "wait", "wait_5_seconds")
 REASON = "not in the council arm's tool set"
 # the web tools run on Google's side, past the proxy: allowed only when the brief asked for the web (`--research`, which

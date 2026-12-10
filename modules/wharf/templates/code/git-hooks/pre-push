@@ -26,6 +26,15 @@
 # Everything else is an agent. An agent may push ONLY:
 #   * to refs/heads/claude/**  — the namespace the worktree workflow already mints, so the
 #     permission follows the convention rather than adding a second thing to remember;
+#   * to refs/build-review/claude/**  — a claude/* branch's review-round count, which wharf-runs'
+#     build-review keeps on a ref of its own beside the branch so any host reads it back
+#     (rabbit-holes S1's fix round, 2026-11-05): no branch, no PR, nothing that lands;
+#   * to refs/build-intent/claude/**  — a prepared build's saved intent (its brief, carried off the
+#     branch by wharf-runs' landing preparation), so another host's dispatch restores it (overhead-s7
+#     D2-C, 2026-11-15): one commit beside the branch, replaced by the loop's end, never a branch;
+#   * to refs/lookout/claude/**  — creation only: keel lookout's take of an event, one ref per event and attempt, made
+#     before a host acts on it so that one host acts (lookout-realtime S7): an existing one is never moved, and a
+#     host whose hook lacks this row fails closed, a card naming `repos --hooks`;
 #   * to refs/wip/claude/**    — the side refs checkpoint.py's mid-turn push writes (a long turn's
 #     commits reach origin before it ends, without moving the branch, so no PR, automerge or CI
 #     sees a half-done head and a later amend leaves nothing non-fast-forward; not a branch, so no
@@ -48,8 +57,18 @@
 # off). A claude/* branch landing on any other ref is that accident, never a decision: main
 # moves through a pull request, and a deliberate push of that shape is GIT_PUSH_OK=1.
 #
+# One more door, per repo (github-optional A2, the owner, 2026-10-24): a repo without GitHub opts in
+# with `"forge": "git"` in main's committed .claude/workflow.json, and then an agent may push main
+# itself to that plain git remote — only local main, only a fast-forward, only to a URL that is not
+# GitHub, and only once wharf-runs' check remembers the whole line passed for that tree. The
+# judgement is wharf's lib/main_push.py (its header lists each condition), found through the regatta
+# checkout ($REGATTA_HOME, else the config dir's `home` file); not found, or any doubt, is refused as
+# before. It is asked only when every refused line is main and git named the remote's URL ($2); where
+# the door does not apply (forge not `git` on main, a GitHub URL) the judge exits 4 and says nothing, so
+# on a GitHub repo, and in every case without a URL, this hook decides and prints as it did.
+#
 # Empty stdin means nothing is being pushed, which is allowed — there is nothing to refuse.
-# Test with: sh scripts/test_git_hooks.sh
+# Test with: bash modules/wharf/tests/test_forge.sh and test_repos.sh (in the regatta checkout)
 [ "${GIT_PUSH_OK:-}" = "1" ] && exit 0
 
 refs=$(cat) || { printf 'refusing this push: the refs to push could not be read\n' >&2; exit 1; }
@@ -95,10 +114,37 @@ agent_refused() {  # stdin: the refs; stdout: each ref an agent may not push, th
 			*[!0]*)
 				case "$remote_ref" in
 					refs/heads/claude/*|refs/wip/claude/*) ;;
+					refs/build-review/claude/*) ;;
+					refs/build-intent/claude/*) ;;
+					refs/lookout/claude/*)
+						case "$remote_sha" in
+							*[!0]*) printf '  %s (a take is never moved)\n' "$remote_ref" ;;
+						esac
+						;;
 					*) printf '  %s\n' "$remote_ref" ;;
 				esac
 				;;
 			*) printf '  %s (deletion)\n' "$remote_ref" ;;
+		esac
+	done
+	echo '#end'
+}
+
+not_main() {  # stdin: the refused lines; stdout: each that is not main itself, then #end (no grep: a
+	# grep missing or failing printed nothing, which read as "only main" and asked the door)
+	while IFS= read -r line; do
+		case "$line" in
+			''|'  refs/heads/main') ;;
+			*) printf '%s\n' "$line" ;;
+		esac
+	done
+	echo '#end'
+}
+
+main_lines() {  # stdin: the refs; stdout: each push onto refs/heads/main as git gave it, then #end
+	while read -r local_ref local_sha remote_ref remote_sha; do
+		case "$remote_ref" in
+			refs/heads/main) printf '%s %s %s %s\n' "$local_ref" "$local_sha" "$remote_ref" "$remote_sha" ;;
 		esac
 	done
 	echo '#end'
@@ -118,10 +164,46 @@ refused=$(verdict "$(printf '%s\n' "$refs" | agent_refused)") || refused='  (the
 
 [ -z "$refused" ] && exit 0
 
+# A2's door: asked only when every refused line is main itself (no deletion, no other ref, no
+# unread refs) and git named the remote's URL. door starts empty: an inherited one is not the judge's.
+door=
+others=$(verdict "$(printf '%s\n' "$refused" | not_main)") || others='  (the refused refs could not be read)'
+if [ -z "$others" ] && [ -n "${2:-}" ]; then
+	mains=$(printf '%s\n' "$refs" | main_lines)
+	case "$mains" in
+		*'#end') mains=${mains%'#end'} ;;
+		*) mains='' ;;
+	esac
+	home="${REGATTA_HOME:-}"
+	# The file's line is trimmed as main_push.py's door_ready trims it (.splitlines()[0].strip(): cut at a
+	# CR, then the blanks either side), or a CRLF home reads ready there and missing here after `pr merge`
+	# moved main; $REGATTA_HOME is read as it stands, as door_ready reads it.
+	if [ -z "$home" ]; then
+		home=$(head -n 1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)
+		home=${home%%"$(printf '\r')"*}
+		home=${home%"${home##*[![:space:]]}"}
+		home=${home#"${home%%[![:space:]]*}"}
+	fi
+	judge="$home/modules/wharf/lib/main_push.py"
+	if [ -n "$mains" ] && [ -n "$home" ] && [ -f "$judge" ]; then
+		printf '%s' "$mains" | python3 "$judge" "$2"
+		case $? in
+			0) exit 0 ;;
+			3) door=1 ;;   # the door's repo, its judge refused (its one line said why)
+			*) ;;   # 4, not this door's repo; any other (5, a judge that crashed before it read the forge, or no python): refused below as before
+		esac
+	fi
+fi
+
 printf 'refusing this push: an agent may push only its own branches.\n\n' >&2
 printf 'Not allowed here:\n%s\n\n' "$refused" >&2
-printf 'Allowed: refs/heads/claude/** and refs/wip/claude/** , never a deletion.\n\n' >&2
-printf 'To change main, push the claude/* branch and open a pull request — the owner merges it\n' >&2
-printf 'on github.com. Do not retry, and do not look for another way to move main.\n' >&2
+printf 'Allowed: refs/heads/claude/**, refs/wip/claude/**, refs/build-review/claude/**, refs/build-intent/claude/** and a new refs/lookout/claude/**, never a deletion.\n\n' >&2
+if [ -n "${door:-}" ]; then
+	printf 'This repo has no GitHub: main moves through `pr merge` once `check --full` passed on the tip.\n' >&2
+	printf 'Do not retry, and do not look for another way to move main.\n' >&2
+else
+	printf 'To change main, push the claude/* branch and open a pull request — the owner merges it\n' >&2
+	printf 'on github.com. Do not retry, and do not look for another way to move main.\n' >&2
+fi
 printf 'The owner pushes anything with:  GIT_PUSH_OK=1 git push  — or VS Code'"'"'s Push button.\n' >&2
 exit 1

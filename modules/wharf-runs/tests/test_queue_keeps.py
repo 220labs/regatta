@@ -1,0 +1,3043 @@
+#!/usr/bin/env python3
+"""S14 of docs/framework-overhead-2026-11-12.md, the queue keeps what it is given: a put the home refuses is tried
+again and then said not queued (exit 6, a card, nothing in the outbox); a build's claim with no run one sweep on goes
+back to the queue after the owner acknowledges cancellation under its start lock; a foreign sweep requests that
+judgement by full claim identity, never by live-only display rows. Every departure is in the queue ref's own log.
+queue-no-eat S3 (docs/queue-no-eat-2026-11-16.md), every caller settles: after each road that ended a lease or took an
+entry off the queue, a ledger entry is still there, or has left only from done with its proof; an old-style removal is
+refused; the outbox keeps what it cannot send, read or replay.
+
+Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-in launchctl:
+    python3 test_queue_keeps.py DISPATCH_QUEUE T
+Every name is synthetic. Deletes stay under T."""
+import contextlib
+import copy
+import importlib.machinery
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from pathlib import Path
+
+QB, T = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))   # the core's suite guard
+import own_config
+own_config.own(T, "test_queue.sh")   # it rewrites wharf-runs/queue-repo in the config dir test_queue.sh makes
+B = Path(QB).parent
+q = importlib.machinery.SourceFileLoader("dq_keeps", QB).load_module()
+QGIT = ["git", "--git-dir=%s" % (T / "queue.git")]
+URL = str(T / "queue.git")
+CTX = ["--cap", "3", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(B / "dispatch")]
+REPO = str(T / "repo")
+HOOK = T / "queue.git" / "hooks" / "pre-receive"
+QL = q.logdir() / "queue.jsonl"
+fails = []
+
+
+def ok(truth, why):
+    print(("  ok   " if truth else "  FAIL ") + why)
+    if not truth:
+        fails.append(why)
+
+
+def own(p):
+    """P, only when it lies under this suite's T: no delete here reaches past it."""
+    p = Path(p)
+    assert str(p.resolve()).startswith(str(T.resolve()) + os.sep), "outside T: %s" % p
+    return p
+
+
+def reset():
+    subprocess.run(QGIT + ["update-ref", "-d", q.REF], capture_output=True)
+    subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
+    for p in (q.qdir(), QL, q.logdir() / "run-seed-runs"):
+        p = own(p)
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.exists():
+            p.unlink()
+    for d in (q.agents(), q.run_jobs()):
+        for p in (d.glob("*.plist") if d.is_dir() else []):
+            own(p).unlink()
+    for p in T.glob("running.*"):
+        own(p).unlink()
+    own(T / "calls").unlink(missing_ok=True)
+    own(HOOK).unlink(missing_ok=True)
+    q._FRESH.clear(); q._DOWN.clear()
+
+
+def cli(*args, host="laptop", at=None, **env):
+    e = dict(os.environ, DISPATCH_HOST=host, DISPATCH_QUEUE_PUT_PAUSE="0", **env)
+    if at is not None:
+        e["DISPATCH_QUEUE_NOW"] = str(at)
+    r = subprocess.run([sys.executable, QB] + list(args), capture_output=True, text=True, env=e)
+    return r.returncode, r.stdout, r.stderr
+
+
+def enqueue(topic, *more, **kw):
+    return cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-" + topic, *more, *CTX, **kw)
+
+
+def entry(topic):
+    r = subprocess.run(QGIT + ["show", "%s:queue/repo--%s.json" % (q.REF, topic)], capture_output=True, text=True)
+    return json.loads(r.stdout) if r.returncode == 0 else None
+
+
+def events(kind):
+    return [json.loads(x) for x in open(QL)] if QL.exists() and kind is None else \
+        [json.loads(x) for x in open(QL) if '"event": "%s"' % kind in x] if QL.exists() else []
+
+
+def hook(script):
+    HOOK.write_text("#!/bin/sh\n" + script)
+    HOOK.chmod(0o755)
+
+
+def fleet():
+    q._FRESH.clear(); q._DOWN.clear()
+    return q.Fleet(URL)
+
+
+def removals(host="buildbox", *more):
+    rc, out, err = cli("removals", "--json", *more, *CTX, host=host)
+    return rc, [json.loads(x) for x in out.splitlines() if x.strip()]
+
+
+now = q.now()
+
+print("  a put the home refuses is tried again")
+reset()
+hook('n=$(cat "%s" 2>/dev/null || echo 0); echo $((n + 1)) > "%s"; [ "$n" -ge 1 ]\n' % (T / "pushes", T / "pushes"))
+own(T / "pushes").unlink(missing_ok=True)
+rc, out, err = enqueue("k1")
+ok(rc == 0 and (entry("k1") or {}).get("state") == "queued", "refused once, then taken: exit 0 and queued (%d %s)" % (rc, err.strip()[-120:]))
+ok([e.get("attempt") for e in events("write-refused")] == [1] and not events("not-queued"),
+   "  one write-refused line, its attempt counted, and no not-queued")
+ok(not list((q.qdir() / "outbox").glob("*.json")) if (q.qdir() / "outbox").is_dir() else True, "  nothing left in the outbox")
+
+print("  a put the home refuses every time is said not queued, never left to a one-shot")
+reset()
+hook("exit 1\n")
+rc, out, err = enqueue("k2")
+ok(rc == q.NOT_QUEUED == 6, "exit 6, not queued (got %d)" % rc)
+ok("not queued" in err and "3 times" in err and "nothing scheduled in its place" in err, "  said on stderr: %s" % err.strip()[-160:])
+ok(entry("k2") is None and not out.strip(), "  nothing in the queue, nothing on stdout a reader would take for an entry")
+ok(not list((q.qdir() / "outbox").glob("*.json")) if (q.qdir() / "outbox").is_dir() else True, "  and nothing in the outbox")
+ok([e.get("attempt") for e in events("write-refused")] == [1, 2, 3], "  tried PUT_TRIES times, each said")
+wr = events("write-refused")
+ok(all("pre-receive hook declined" in e.get("why", "") and "pre-receive hook declined" in e.get("push", "")
+       and "failed to push some refs" in e.get("push", "") for e in wr),
+   "  each names the refusing line, and keeps push's whole text, not its last line (%s)" % (wr[-1] if wr else None))
+cards = [e for e in events("card") if e.get("card") == "queue-not-queued"]
+ok(len(cards) == 1 and cards[0]["key"] == "fleet:repo--k2" and "queue-not-queued" in q.LOGBOOK_CARDS,
+   "  one queue-not-queued card, a logbook card")
+row_f = own(T / "host-row.json")
+row_f.write_text(json.dumps({"host": "laptop", "at": now, "load": {}, "mem": {}, "limits": {}, "headroom": {}, "slots": {}, "runs": []}))
+hrc, _, _ = cli("hosts", "put", "--file", str(row_f), "--refresh")
+hf = events("hosts-put-failed")
+ok(hrc == 6 and hf and "pre-receive hook declined" in hf[-1].get("why", "") and "failed to push some refs" in hf[-1].get("push", ""),
+   "  hosts put keeps push's whole text on a failed push too (%s)" % (hf[-1] if hf else None))
+row_f.unlink()
+own(HOOK).unlink()
+
+print("  a push that lost a race is lost, never the home's refusal (queue-refused-race-fix)")
+SHA_ = "d" * 40
+GH_URL = "https://github.com/example/queue-home.git"
+lost_texts = {
+    # GitHub's answer to a lease another write won, as this host's queue.jsonl read it (2026-11-16)
+    "GitHub's lock line": "To %s\n!\t%s:refs/regatta/queue\t[remote rejected] (cannot lock ref 'refs/regatta/queue': is at "
+                          "%s but expected %s)\nDone\nerror: failed to push some refs to '%s'" % (GH_URL, SHA_, "e" * 40, "b" * 40, GH_URL),
+    "the client's lease check": "!\t%s:refs/regatta/queue\t[rejected] (stale info)\nDone\nerror: failed to push some refs" % SHA_,
+    "git's receive-pack": "!\t%s:refs/regatta/queue\t[remote rejected] (failed to update ref)\nDone\nremote: error: cannot lock ref "
+                          "'refs/regatta/queue': is at %s but expected %s\nerror: failed to push some refs" % (SHA_, "e" * 40, "b" * 40),
+    "an atomic pair": "!\t%s:refs/regatta/hosts\t[remote rejected] (atomic transaction failed)\n!\t%s:refs/regatta/queue\t"
+                      "[remote rejected] (atomic transaction failed)\nDone\nerror: failed to push some refs" % (SHA_, SHA_),
+    "a rejected ref naming no refusal": "remote: fatal error in commit_refs\n!\t%s:refs/regatta/queue\t[remote rejected] (failure)\n"
+                                        "Done\nerror: failed to push some refs" % SHA_,
+    "incorrect old value": "!\t%s:refs/regatta/queue\t[remote rejected] (incorrect old value provided)\nDone" % SHA_,
+}
+refused_texts = {
+    "a pre-receive hook's decline": "!\t%s:refs/regatta/queue\t[remote rejected] (pre-receive hook declined)\nDone\n"
+                                    "remote: no writes from you\nerror: failed to push some refs" % SHA_,
+    "a home whose filesystem refuses the lock": "!\t%s:refs/regatta/queue\t[remote rejected] (failed to update ref)\nDone\nremote: error: "
+                                                "cannot lock ref 'refs/regatta/queue': Unable to create 'q.lock': Permission denied" % SHA_,
+    "no write access": "remote: Permission to example/queue-home.git denied to acct-a.\nfatal: unable to access '%s/': The requested "
+                       "URL returned error: 403" % GH_URL,
+    "a hook's decline whose message holds a lease word": "remote: error: non-fast-forward updates are not allowed here\n!\t%s:"
+        "refs/regatta/queue\t[remote rejected] (pre-receive hook declined)\nDone\nerror: failed to push some refs" % SHA_,
+    "a hook's decline that says a file exists": "!\t%s:refs/regatta/queue\t[remote rejected] (pre-receive hook declined)\nDone\n"
+        "remote: a freeze file exists: no writes\nerror: failed to push some refs" % SHA_,
+    "a rule's decline": "!\t%s:refs/regatta/queue\t[remote rejected] (push declined due to repository rule violations)\nDone" % SHA_,
+}
+for k, t in lost_texts.items():
+    ok(q.push_verdict(1, t) == "lost", "lost: %s (%s)" % (k, q.push_verdict(1, t)))
+for k, t in refused_texts.items():
+    ok(q.push_verdict(1, t) == "refused", "refused: %s (%s)" % (k, q.push_verdict(1, t)))
+ok(q.push_verdict(128, "fatal: unable to access '%s/': Could not resolve host: github.com" % GH_URL) == "down"
+   and q.push_verdict(124, lost_texts["the client's lease check"]) == "down", "no answer, or a timeout, is down")
+cut = q.push_text("To x\n" + "remote: y\n" * 600 + "error: failed to push some refs")
+ok(len(cut) <= q.PUSH_TEXT_MAX and cut.startswith("To x") and cut.endswith("failed to push some refs"),
+   "push's text is cut to %d with its head and tail kept" % q.PUSH_TEXT_MAX)
+
+reset()
+real_git = q.Fleet.git
+answered = []
+def home_answers(text, rc=1):
+    def git(self, *args, **kw):
+        if args and args[0] == "push" and not answered:
+            answered.append(args)
+            return subprocess.CompletedProcess(args, rc, text.split("\nDone\n")[0] + "\nDone\n" if "\nDone\n" in text else "",
+                                               text.split("\nDone\n")[1] if "\nDone\n" in text else text)
+        return real_git(self, *args, **kw)
+    return git
+def enqueue_here(topic):
+    with patch.dict(os.environ, DISPATCH_HOST="laptop", DISPATCH_QUEUE_PUT_PAUSE="0"), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            return q.main(["enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-" + topic, *CTX]) or 0
+        except SystemExit as x:
+            return x.code
+        except q.Refused as x:
+            return "refused: %s" % x
+with patch.object(q.Fleet, "git", home_answers(lost_texts["a rejected ref naming no refusal"])):
+    rc = enqueue_here("rr1")
+ok(answered and rc == 0 and (entry("rr1") or {}).get("state") == "queued",
+   "a rejected ref naming no refusal, then taken: the round tries again and the put is queued (%s)" % (rc,))
+ok(not events("write-refused") and not events("not-queued") and not events("outbox"), "  no write-refused, no outbox")
+
+reset()
+answered.clear()
+down = "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nsend-pack: unexpected disconnect\n" \
+       "error: failed to push some refs to '%s'" % GH_URL
+with patch.object(q.Fleet, "git", home_answers(down, rc=128)):
+    rc = enqueue_here("rr2")
+ob = events("outbox")
+ok(answered and ob and ob[-1].get("error", "").startswith("error: failed to push") and "HTTP 502" in ob[-1].get("push", ""),
+   "a push the home did not answer goes to the outbox, its event keeping push's whole text (%s)" % (ob[-1] if ob else None))
+
+reset()
+print("  two puts from one host at once both end queued")
+gate = own(T / "barrier")
+gate.mkdir()
+# both pushes wait in the home's pre-receive until the other is there too, so both carry one base and one loses the
+# lease at the home; any later push (the loser's retry) passes at once. A guard, not the reproduction: a local home's
+# lost race prints `cannot lock ref … but expected`, which main read as lost too; the rr1 case above is the one main fails
+hook('touch "%s/$$"; i=0\nwhile [ "$(ls "%s" | wc -l)" -lt 2 ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done\nexit 0\n'
+     % (gate, gate))
+env = dict(os.environ, DISPATCH_HOST="laptop", DISPATCH_QUEUE_PUT_PAUSE="0")
+ps = [subprocess.Popen([sys.executable, QB, "enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-" + t, *CTX],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) for t in ("both1", "both2")]
+outs = [p.communicate(timeout=180) for p in ps]
+ok([p.returncode for p in ps] == [0, 0] and all((entry(t) or {}).get("state") == "queued" for t in ("both1", "both2")),
+   "both queued (%s)" % [(p.returncode, o[1].strip()[-120:]) for p, o in zip(ps, outs)])
+ok(len(list(gate.iterdir())) >= 3, "  the home saw the race: two pushes at once, then the loser's retry (%d)" % len(list(gate.iterdir())))
+ok(not events("write-refused") and not events("not-queued"), "  no write-refused, no not-queued")
+ok(not list((q.qdir() / "outbox").glob("*.json")) if (q.qdir() / "outbox").is_dir() else True, "  nothing in the outbox")
+own(HOOK).unlink()
+shutil.rmtree(gate)
+
+print("  every departure is in the queue ref's own log, which any host reads")
+reset()
+enqueue("r1")
+rc, out, err = cli("cancel", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-r1", *CTX)
+rc, rows = removals("buildbox")
+ok(rc == 0 and len(rows) == 1 and rows[0]["key"] == "fleet:repo--r1" and rows[0]["host"] == "laptop"
+   and rows[0]["action"] == "removed" and rows[0]["state"] == "queued" and rows[0].get("why"),
+   "a cancel on one host, read on another: when, the key, the host, the prior state and why (%s)" % rows)
+ok(rows and rows[0].get("branch") == "claude/laptop/2026-11-14-r1", "  with its branch")
+rc, text, _ = cli("removals", "--key", "repo--r1", *CTX, host="buildbox")
+ok(rc == 0 and "fleet:repo--r1 removed by laptop (queued)" in text, "  the plain listing says the same: %s" % text.strip())
+enqueue("r2")
+enqueue("r2", "--priority", "high", host="buildbox")
+rc, rows = removals("laptop", "--key", "fleet:repo--r2")
+ok(len(rows) == 1 and rows[0]["action"] == "replaced" and rows[0]["host"] == "buildbox" and rows[0].get("next_id"),
+   "a replacement too, naming the entry that replaced it")
+rc, rows = removals("laptop")
+ok([r["key"] for r in rows] == ["fleet:repo--r1", "fleet:repo--r2"], "  the log keeps both, oldest first")
+row = {"host": "laptop", "at": now, "load": {}, "mem": {}, "limits": {}, "headroom": {}, "slots": {}, "runs": []}
+ok(q.Hosts(URL).put("laptop", row, refresh=True)[0] == "pushed" and len(removals("buildbox")[1]) == 2,
+   "a hosts sample's queue commit keeps the log (it copies the queue's tree)")
+s = fleet()
+base = s.fetch()
+ents = s.read(base)
+s.removals = []   # an older writer: it rebuilds the root from queue/ and retired.json alone
+ok(s.push(s.write(ents, "older writer"), base)[0] == "ok" and removals("buildbox")[1] == [], "an older writer's commit drops the log…")
+enqueue("r3")
+cli("cancel", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-r3", *CTX)
+ok([r["key"] for r in removals("buildbox")[1]] == ["fleet:repo--r3"], "  …and the next departure starts it again")
+s = fleet()
+base = s.fetch()
+ents = s.read(base)
+good = s.removals[0]
+blob = subprocess.run(QGIT + ["hash-object", "-w", "--stdin"], input="{torn\n[1]\n%s\n" % json.dumps(good), capture_output=True, text=True).stdout.strip()
+tree = subprocess.run(QGIT + ["ls-tree", base], capture_output=True, text=True).stdout
+tree = "".join(x + "\n" for x in tree.splitlines() if not x.endswith("\t" + q.REMOVALS_FILE)) + "100644 blob %s\t%s\n" % (blob, q.REMOVALS_FILE)
+root = subprocess.run(QGIT + ["mktree"], input=tree, capture_output=True, text=True).stdout.strip()
+c = subprocess.run(QGIT + ["commit-tree", root, "-m", "a torn log line"], capture_output=True, text=True).stdout.strip()
+subprocess.run(QGIT + ["update-ref", q.REF, c])
+s = fleet()
+ok(s.read(s.fetch()) == ents and s.removals == [good], "a log line that does not parse is skipped, never a torn queue")
+one = fleet()
+one.read(one.fetch())
+blob1 = subprocess.run(QGIT + ["hash-object", "-w", "--stdin"], input=json.dumps(good) + "\n", capture_output=True, text=True).stdout.strip()
+tree1 = tree.replace(blob, blob1)
+root1 = subprocess.run(QGIT + ["mktree"], input=tree1, capture_output=True, text=True).stdout.strip()
+subprocess.run(QGIT + ["update-ref", q.REF, subprocess.run(QGIT + ["commit-tree", root1, "-m", "one line"], capture_output=True, text=True).stdout.strip()])
+s = fleet()
+ok(s.read(s.fetch()) == ents and s.removals == [good], "  a log of one line (one JSON object) reads as a log, not an entry")
+old = [{"at": now - q.REMOVALS_TTL - 1, "key": "fleet:gone"}] + [{"at": now - i, "key": "fleet:k%d" % i} for i in range(q.REMOVALS_KEEP + 20)]
+kept = q.removal_log(old, [{"key": "new", "id": "e9", "state": "queued", "action": "removed", "why": "w"}], "x")
+ok(len(kept) == q.REMOVALS_KEEP and kept[-1]["key"] == "fleet:new" and all(r["key"] != "fleet:gone" for r in kept)
+   and len(old) == q.REMOVALS_KEEP + 21, "the log keeps REMOVALS_KEEP lines no older than REMOVALS_TTL, the caller's rows unchanged")
+
+print("  a build's claim with no run one sweep on goes back to the queue")
+reset()
+rc, out, err = enqueue("c1", "--claim")
+e = entry("c1") or {}
+label = e.get("job") or ""
+ok(e.get("state") == "claimed" and label, "claimed here, its job loaded (%s)" % e.get("state"))
+(T / ("running." + label)).write_text("")
+t0 = int(e.get("claimed_at") or now)
+cli("sweep", *CTX, at=t0 + q.SWEEP - 60)
+ok((entry("c1") or {}).get("state") == "claimed", "its job running, inside one sweep: kept")
+rc, out, err = cli("sweep", *CTX, at=t0 + q.SWEEP + 5)
+e = entry("c1") or {}
+calls = (T / "calls").read_text() if (T / "calls").exists() else ""
+ok(e.get("state") == "queued" and "laptop" in (e.get("refused_by") or {}), "one sweep on, its job still running with no run: back to queued, skipped here the hour (%s)" % e.get("state"))
+ok("bootout" in calls and label in calls and not any(x.exists() for x in q.run_plists(label)), "  its stalled job booted out")
+ok("did not start its run within one sweep" in (e.get("last_refusal") or ""), "  the reason on the entry: %s" % e.get("last_refusal"))
+ok(any(x.get("key") == "fleet:repo--c1" for x in events("claim-stalled")), "  a claim-stalled line")
+reset()
+enqueue("c2", "--claim")
+t0 = int((entry("c2") or {}).get("claimed_at") or now)
+cli("sweep", *CTX, at=t0 + q.SWEEP + 5)
+ok((entry("c2") or {}).get("state") == "queued", "no job and no run, one sweep on: back to queued, not at the 15-minute lease")
+reset()
+enqueue("c3", "--claim")
+e = entry("c3") or {}
+t0 = int(e.get("claimed_at") or now)
+fleet().do([{"op": "set", "key": "repo--c3", "fields": {"state": "waiting"}}], "fixture", defer=False)
+cli("sweep", *CTX, at=t0 + q.SWEEP + 5)
+ok((entry("c3") or {}).get("state") == "waiting", "a waiting step (after() holds it for its branch's earlier run) keeps the lease")
+ok(not q.stalled_claim({"state": "claimed", "kind": q.FINISH, "claimed_at": 0}, q.SWEEP * 9)
+   and q.stalled_claim({"state": "claimed", "claimed_at": 0}, q.SWEEP)
+   and not q.stalled_claim({"state": "claimed", "claimed_at": 0}, q.SWEEP, foreign=True),
+   "a finish keeps the lease; another host judges after two sweeps, the claimer after one")
+
+print("  the hand-back is written before the bootout: the booted job's own `failed` then moves nothing")
+reset()
+trap = T / "launchctl-trap"
+trap.write_text("#!/bin/sh\n"
+                'echo "$*" >> "%s"\n' % (T / "calls") +
+                'case "$1" in\n'
+                '  print) [ -f "%s/running.${2##*/}" ] && printf \'\\tstate = running\\n\';;\n' % T +
+                '  bootout) [ -n "${STUB_QID:-}" ] && "%s" "%s" failed "$STUB_QID" --label "${2##*/}" --why "booted" %s; '
+                % (sys.executable, QB, " ".join(CTX)) +
+                'rm -f "%s/running.${2##*/}";;\n' % T +
+                "esac\nexit 0\n")
+trap.chmod(0o755)
+TCTX = [x if x != str(T / "launchctl") else str(trap) for x in CTX]
+enqueue("c4", "--claim")
+e = entry("c4") or {}
+label = e.get("job") or ""
+(T / ("running." + label)).write_text("")
+cli("sweep", *TCTX, at=int(e.get("claimed_at") or now) + q.SWEEP + 5, STUB_QID="fleet:repo--c4")
+e = entry("c4") or {}
+calls = (T / "calls").read_text() if (T / "calls").exists() else ""
+ok(e.get("state") == "queued" and "bootout" in calls, "a bootout whose job says `failed` as its trap would: still queued (%s)" % e.get("state"))
+ok(not [x for x in events("card") if x.get("card") == "queue-failed"], "  no queue-failed card: its word read moved")
+reset()
+enqueue("c5", "--claim")
+e = entry("c5") or {}
+label = e.get("job") or ""
+(T / ("running." + label)).write_text("")
+lock = q.cache() / "start.lock"
+lock.mkdir(parents=True, exist_ok=True)
+(lock / "pid").write_text("%d\n" % os.getpid())
+cli("sweep", *CTX, at=int(e.get("claimed_at") or now) + q.SWEEP + 5)
+ok((entry("c5") or {}).get("state") == "claimed", "a start holding dispatch's start lock (its claude may be seconds from its record): kept this sweep")
+own(lock / "pid").unlink(); lock.rmdir()
+cli("sweep", *CTX, at=int(e.get("claimed_at") or now) + q.SWEEP + 5)
+ok((entry("c5") or {}).get("state") == "queued", "  the lock gone, the next sweep hands it back")
+reset()
+enqueue("c6", "--claim")
+e = entry("c6") or {}
+cond = {"id": e.get("id"), "state": "claimed", "running_on": "laptop", "claimed_at": e.get("claimed_at"), "job": e.get("job")}
+cli("started", "fleet:repo--c6", "--label", e.get("job") or "", "--session", "s6", *CTX)
+import argparse
+ctx = argparse.Namespace(launchctl=str(T / "launchctl"))
+own(T / "calls").unlink(missing_ok=True)
+r = q.stall(ctx, fleet(), "repo--c6", "fleet:repo--c6", e, "laptop", now, cond, "test", boot=True)
+ok(r == "moved" and (entry("c6") or {}).get("state") == "running" and not (T / "calls").exists(),
+   "a `started` that won the race: the hand-back reads moved, nothing booted, the run's entry kept (%s)" % r)
+reset()
+cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "queue-repo"
+was = cfg.read_text()
+cfg.write_text(str(T / "no-such-queue.git") + "\n")
+rc, out, err = cli("removals", *CTX)
+ok(rc == 4 and "never fetched" in err and "no removals" not in out, "removals with the home down and no fetch here: exit 4, never 'no removals' (%d)" % rc)
+cfg.write_text(was)
+
+print("  a foreign sweep requests the owner's judgement, never authorizes recovery from a live-only sample")
+
+
+def foreign(topic, row_at, runs, claimed_at, judge=None):
+    reset()
+    enqueue(topic)
+    fleet().do([{"op": "set", "key": "repo--" + topic, "fields": {
+        "state": "claimed", "running_on": "buildbox", "claimed_by": "buildbox", "claimed_at": claimed_at,
+        "seen_at": claimed_at, "job": "org.example.claude.dispatch.repo.%s.q1" % topic}}], "fixture", defer=False)
+    if row_at is not None:
+        r = {"host": "buildbox", "at": row_at, "load": {}, "mem": {}, "limits": {}, "headroom": {}, "slots": {}, "runs": runs}
+        q.Hosts(URL).put("buildbox", r, refresh=True)
+    return cli("sweep", *CTX, at=judge or claimed_at + 2 * q.SWEEP + 60)
+
+
+c0 = now - 3 * q.SWEEP
+rc, out, err = foreign("f1", c0 + q.SWEEP + 60, [], c0)
+e = entry("f1") or {}
+request = e.get("recovery_request") or {}
+ok(e.get("state") == "claimed" and e.get("claimed_by") == "buildbox" and request.get("claim") == q.claim_identity("fleet:repo--f1", e),
+   "a minute-11 empty sample cannot requeue the claim at minute 20; its request names the full claim")
+ok("recovery requested fleet:repo--f1" in out, "the request is said, without claiming a cancellation acknowledgement")
+rc, out, err = foreign("f2", c0 + q.SWEEP + 60, [{"topic": "f2", "repo": "repo", "state": "busy"}], c0)
+ok((entry("f2") or {}).get("recovery_request"), "a live-only sample also waits for the owner's claim-specific judgement")
+rc, out, err = foreign("f3", c0 + 60, [], c0)
+ok((entry("f3") or {}).get("state") == "claimed", "an old sample grants no recovery permission")
+rc, out, err = foreign("f4", None, None, c0)
+ok((entry("f4") or {}).get("state") == "claimed", "no row: the owner must still acknowledge cancellation")
+rc, out, err = foreign("f5", c0 + q.SWEEP + 60, None, c0)
+ok((entry("f5") or {}).get("state") == "claimed", "unreadable runs are never evidence of no run")
+c0 = now - 12 * q.SWEEP
+rc, out, err = foreign("f6", c0 + q.SWEEP + 60, [], c0, judge=c0 + 10 * q.SWEEP)
+ok((entry("f6") or {}).get("state") == "claimed", "a stale sample cannot authorize recovery either")
+rc, out, err = foreign("same-topic", now - q.SWEEP, [{"topic": "same-topic", "repo": "another-repo"}], now - 3 * q.SWEEP)
+e = entry("same-topic") or {}
+ok((e.get("recovery_request") or {}).get("claim", {}).get("qid") == "fleet:repo--same-topic",
+   "another repository's same-topic run cannot suppress a request for this full queue identity")
+
+def record_of(e, **fields):
+    d = q.logdir() / "run-seed-runs"
+    d.mkdir(parents=True, exist_ok=True)
+    st = dict(queue="fleet:" + e["key"], queue_job=e["job"], repo=REPO, branch=e["branch"],
+              started=e["claimed_at"] + 12 * 60, session="started-run", **fields)
+    (d / "run.json").write_text(json.dumps(st))
+    return d / "run.json"
+
+rc, out, err = foreign("late-start", now - q.SWEEP, [], now - 3 * q.SWEEP)
+e = entry("late-start")
+record_of(e)
+previous_host = q._HOST
+try:
+    with patch.object(q, "rec_alive", return_value=True):
+        q.main(["sweep", *CTX, "--host", "buildbox"])
+finally:
+    q._HOST = previous_host
+ok(entry("late-start")["state"] == "running" and entry("late-start")["session"] == "started-run",
+   "a minute-12 start after a minute-11 empty sample is reconciled as running, never handed back at minute 20")
+
+rc, out, err = foreign("completed", now - q.SWEEP, [], now - 3 * q.SWEEP)
+e = entry("completed")
+record_of(e, ended=now - 60)
+rc, out, err = cli("sweep", *CTX, host="buildbox")
+ok(rc == 0 and entry("completed") is None and "claimed fleet:repo--completed" not in out,
+   "an unsent completed run is reconciled by its owner, never requeued from an empty live list")
+
+rc, out, err = foreign("unread", now - q.SWEEP, [], now - 3 * q.SWEEP)
+e = entry("unread")
+bad = record_of(e)
+bad.write_text("{torn")
+rc, out, err = cli("sweep", *CTX, host="buildbox")
+ok((entry("unread") or {}).get("state") == "claimed", "an unreadable run record is unknown: no cancellation or requeue")
+with patch.object(Path, "iterdir", side_effect=PermissionError("records denied")):
+    try:
+        q.records(strict=True)
+        ok(False, "an unreadable record directory is unknown")
+    except q.Torn:
+        ok(True, "an unreadable record directory is unknown, never an empty reading")
+# one torn record of an older run holds no later claim's hand-back: strict reads only what may be the claim's own
+claimed = int(e["claimed_at"])
+os.utime(bad, (claimed - 3600, claimed - 3600))
+ok(isinstance(q.records(strict=True, since=claimed), list),
+   "a torn record written an hour before the claim is skipped by the claim's strict read (the S14 landing review)")
+try:
+    q.records(strict=True, since=claimed - 3600)
+    ok(False, "a torn record from the claim's own time is still unknown")
+except q.Torn:
+    ok(True, "a torn record from the claim's own time is still unknown")
+
+print("  a running entry whose run lost its claim before its first turn goes back to the queue (the landing review)")
+
+
+def lost_run(topic, lost_qid, ended=True, session="lost-s"):
+    reset()
+    enqueue(topic)
+    at = now - 600
+    fleet().do([{"op": "set", "key": "repo--" + topic, "fields": {
+        "state": "running", "running_on": "buildbox", "claimed_by": "buildbox", "claimed_at": at, "seen_at": at,
+        "job": "org.example.claude.dispatch.repo.%s.q1" % topic, "session": "lost-s", "started": at + 10}}],
+        "fixture", defer=False)
+    d = q.logdir() / "run-seed-runs"
+    d.mkdir(parents=True, exist_ok=True)
+    st = dict(lost_queue=lost_qid, session=session, repo=REPO, branch="claude/laptop/2026-11-14-" + topic,
+              started=at + 10, end_reason="never started: its claim moved (S14)")
+    if ended:
+        st["ended"] = at + 20
+    (d / "lost.json").write_text(json.dumps(st))
+    return cli("sweep", *CTX, host="buildbox")
+
+
+rc, out, err = lost_run("lostrun", "fleet:repo--lostrun")
+ok((entry("lostrun") or {}).get("state") == "queued" and not (entry("lostrun") or {}).get("session"),
+   "a `started` that landed but read as down, its run ended: queued again, never running under a dead session")
+ok(any(x.get("key") == "fleet:repo--lostrun" for x in events("lost-claim-requeued")), "  …said in the queue's log")
+rc, out, err = lost_run("lostother", "fleet:repo--lostother", session="other-s")
+ok((entry("lostother") or {}).get("state") == "running", "a lost record of another session hands nothing back")
+
+print("  a concurrent start wins over no-job recovery, including the reservation")
+reset()
+rc, out, err = enqueue("race", "--claim")
+assert rc == 0, (rc, out, err)
+e = entry("race")
+label = e["job"]
+resfiles = list(q.claims_dir().glob("*.json"))
+own(T / "calls").unlink(missing_ok=True)   # ignore the initial job load's own bootout
+real_do = q.Fleet.do
+won = []
+def start_wins(self, ops, why, defer=True):
+    if why.startswith("cancel stalled claim") and not won:
+        won.append(True)
+        real_do(self, [{"op": "set", "key": "repo--race", "fields": {"state": "running", "session": "winner", "started": now}}],
+                "concurrent started", defer=False)
+    return real_do(self, ops, why, defer=defer)
+with patch.object(q.Fleet, "do", start_wins), patch.dict(os.environ, DISPATCH_QUEUE_NOW=str(e["claimed_at"] + q.SWEEP + 5)):
+    q.main(["sweep", *CTX])
+ok(won and (entry("race") or {}).get("state") == "running" and (entry("race") or {}).get("session") == "winner",
+   "a start at claim age 605 seconds cannot be overwritten by the no-job branch")
+calls = (T / "calls").read_text() if (T / "calls").exists() else ""
+ok(all(p.exists() for p in resfiles) and not any("bootout" in line and line.endswith("/" + label) for line in calls.splitlines()),
+   "a lost hand-back CAS neither stops that job nor releases its reservation")
+
+print("  cancellation is claim-specific and acknowledged before the entry becomes claimable")
+reset()
+enqueue("ack", "--claim")
+e = entry("ack")
+ctx = argparse.Namespace(launchctl=str(T / "launchctl"))
+with patch.object(q, "stop_claim_job", return_value=False):
+    r = q.stall(ctx, fleet(), "repo--ack", "fleet:repo--ack", e, "laptop", now, q.claim_condition(e), "test")
+ok(r == "unacknowledged" and entry("ack")["state"] == "claimed", "a refused cancellation keeps the claim unclaimable elsewhere")
+rc, out, err = cli("mine", "fleet:repo--ack", "--label", e["job"], *CTX)
+ok(rc == 3, "a cancelled claim cannot obtain start permission")
+rc, out, err = cli("started", "fleet:repo--ack", "--label", e["job"], "--session", "late", *CTX)
+ok("moved" in out and entry("ack")["state"] == "claimed", "a delayed started word cannot cross the cancellation fence")
+e = entry("ack")
+r = q.stall(ctx, fleet(), "repo--ack", "fleet:repo--ack", e, "laptop", now, q.claim_condition(e), "test")
+ok(r == "queued" and entry("ack")["recovery_ack"]["job"] == e["job"], "the owner's successful cancellation publishes the exact claim acknowledgement")
+with patch.object(q.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 1, b"", b"denied"),
+                                                    subprocess.CompletedProcess([], 1, "", "permission denied")]):
+    ok(not q.stop_claim_job(ctx, e["job"]), "a refused bootout and unreadable job status cannot acknowledge cancellation")
+with patch.object(q.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, b"", b""),
+                                                    subprocess.CompletedProcess([], 1, "", "permission denied")]):
+    ok(not q.stop_claim_job(ctx, e["job"]), "a successful bootout with an unreadable status is still no cancellation acknowledgement")
+with patch.object(q.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 1, b"", b"gone"),
+                                                    subprocess.CompletedProcess([], 113, "", 'Could not find service "another-job"')]):
+    ok(not q.stop_claim_job(ctx, e["job"]), "an absent different job cannot acknowledge this claim's cancellation")
+with patch.object(q.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 1, b"", b"gone"),
+                                                    subprocess.CompletedProcess([], 113, "", 'Could not find service "%s"' % e["job"])]):
+    ok(q.stop_claim_job(ctx, e["job"]), "a job explicitly absent from the manager acknowledges cancellation")
+
+print("  an offline start cannot become a deferred permission grant")
+reset()
+enqueue("offline", "--claim")
+e = entry("offline")
+hook("exit 1\n")
+rc, out, err = cli("started", "fleet:repo--offline", "--label", e["job"], "--session", "late", *CTX)
+ok(rc == 4 and "unconfirmed" in out and not q.outbox_files(), "a refused start publication returns unconfirmed and leaves no started op to replay")
+ok(entry("offline")["state"] == "claimed" and list(q.claims_dir().glob("*.json")), "unconfirmed start permission releases no reservation")
+
+print("  an owning host retires obsolete reservations without touching a newer claim")
+reset()
+enqueue("obsolete", "--claim")
+e = entry("obsolete")
+new = e["job"]
+old = new + "-old"
+q._reswrite("fleet:repo--obsolete", "old", dict(qid="fleet:repo--obsolete", label=old, at=now - 9000, pid=os.getpid(), entry_id="old-entry"))
+(T / ("running." + old)).write_text("")
+(T / ("running." + new)).write_text("")
+(q.agents() / (old + ".plist")).write_text("old job")
+q.reconcile_reservations(ctx, fleet(), {})   # the new claim landed after the sweep's initial empty snapshot
+ok(not (T / ("running." + old)).exists() and not q._resfile("fleet:repo--obsolete", "old").exists(),
+   "the original hung job is stopped and its ten-lease-old reservation released")
+ok((T / ("running." + new)).exists() and any(json.loads(p.read_text()).get("label") == new for p in q.claims_dir().glob("*.json")),
+   "the newer claim's running job and reservation stay intact")
+
+
+# ---- queue-no-eat S3: every caller settles -------------------------------------------------------------------------
+# Each road that ended a lease or took an entry off the queue, asked of a ledger entry: its op is a ledger word, and
+# after it the entry is still there (or has left only from done, with its proof); an old-style removal is refused.
+SHA3 = "c" * 40
+
+
+def ljob(topic, **kw):
+    """A ledger entry of TOPIC (S3's puts write these once the switch is on)."""
+    e = {"id": topic + "-put1", "key": "repo--" + topic, "repo": REPO, "branch": "claude/laptop/2026-11-25-" + topic,
+         "topic": topic, "state": "queued", "priority": "normal", "queued_at": 100, "put_at": 100, "by": "sess-put",
+         "from": "laptop", "attempts": 0, "session": "", "args": [], "env": {}, "needs": ["keep"],
+         "job_id": "job-" + topic, "step": 1, "step_since": 0, "history": [], "lease_n": 0}
+    e.update(kw)
+    return e
+
+
+def lrun(topic, host="laptop", state="running", **kw):
+    """{key: entry}, TOPIC's ledger job claimed by HOST (lease 1) and, by default, running under sess-run."""
+    k = "repo--" + topic
+    E = {k: ljob(topic, **kw)}
+    assert q.apply_op(E, {"op": "claim", "key": k, "host": host, "at": 200, "job": "lab." + topic}) == (True, "claimed")
+    if state != "claimed":
+        q.apply_op(E, {"op": "set", "key": k, "fields": {"state": state, "session": "sess-run", "started": 210}})
+    return E, k
+
+
+def run(E, op):
+    return q.apply_op(E, op)
+
+
+print("  queue-no-eat S3: the protocol is the ledger's, and the gate refuses an old removal")
+ok(q.QUEUE_PROTOCOL == q.LEDGER_PROTOCOL == 3 and q.builtin_met("keep", "laptop"),
+   "this code speaks protocol 3, LEDGER_PROTOCOL, and meets the ledger's need `keep`")
+for st in ("queued", "claimed", "running"):
+    E, k = lrun("g0", state=st) if st != "queued" else ({"repo--g0": ljob("g0")}, "repo--g0")
+    r = run(E, {"op": "remove", "key": k, "why": "an old caller's end"})
+    ok(r[0] is False and r[1].startswith("refused: an entry leaves only from done") and k in E,
+       "  an old-style removal of a %s ledger job is refused, the entry kept (%s)" % (st, r[1]))
+
+_p = q.QUEUE_PROTOCOL
+q.QUEUE_PROTOCOL = 2
+ok("keep" in q.eligibility(ljob("g9"), "laptop", {"laptop": {"keep"}}),
+   "  a features line naming `keep` grants nothing: code below LEDGER_PROTOCOL still lacks it (R20)")
+q.QUEUE_PROTOCOL = _p
+
+print("  the run's end word (end_op, no outcome): settled, parked built for its landing's put, or its --next taken")
+E, k = lrun("e1")
+op = q.end_op(k, E[k], {"session": "sess-run"})
+ok(op["op"] == "settle" and op["outcome"] == "ended" and op["n"] == 1 and op["job_id"] == "job-e1" and op["host"] == "laptop",
+   "a plain end is a settle naming the job, its lease and its holder (%s)" % {f: op.get(f) for f in ("op", "outcome", "n", "host")})
+r = run(E, op)
+e = E.get(k) or {}
+ok(r == (True, "parked") and e.get("park", {}).get("code") == "land" and e["park"].get("wake") == "landed"
+   and e["job_id"] == "job-e1" and e["history"][-1]["outcome"] == "ended" and not e.get("running_on"),
+   "  after it the job is still there, parked built (land, its wake landed), the attempt recorded (%s)" % (r,))
+ok(run(E, dict(op)) == (False, "moved"), "  a replay of the end moves nothing (its cond names the run's session)")
+r = run(E, {"op": "put", "key": k, "entry": ljob("e1", id="e1-put2", by="sess-other", job_id="job-new")})
+ok(r[0] is False and r[1].startswith("busy parked") and E[k]["id"] == "e1-put1", "  another session's build put over it is busy parked (%s)" % r[1])
+fin = ljob("e1", id="e1-fin", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"], job_id="job-fin", args=[],
+           finish={"by": "handed", "rule": "A"})
+r = run(E, {"op": "put", "key": k, "entry": fin})
+e = E[k]
+ok(r == (True, "replaced") and e.get("kind") == q.FINISH and e["state"] == "queued" and e["job_id"] == "job-e1"
+   and e.get("step_since") == q.next_i(e) and "park" not in e,
+   "  its landing's put takes the built park: the same job, a step of its own, queued (%s)" % (r,))
+E, k = lrun("e2")
+nxt = ljob("e2", id="e2-next", by="sess-run", **{"from": "laptop"})
+nxt["args"] = ["--note", "step two"]
+ok(run(E, {"op": "put", "key": k, "entry": nxt}) == (True, "next recorded"), "  the holder's own --next is recorded on the live job")
+op = q.end_op(k, E[k], {"session": "sess-run"})
+op["free"] = {"host": "laptop", "prefer": "", "pinned_why": "its worktree holds what origin lacks"}
+r = run(E, op)
+e = E[k]
+ok(r == (True, "queued") and e["step"] == 2 and e["args"] == ["--note", "step two"] and e["job_id"] == "job-e2"
+   and e.get("host") == "laptop" and e.get("pinned_why"),
+   "  with a --next recorded, the end takes it as step 2 of the same job, held here where its worktree holds the work (%s)" % (r,))
+
+print("  a RELAYED end: an asked settle kept relayed, and the answer (the resume op) is its wake")
+E, k = lrun("r1")
+op = q.end_op(k, E[k], {"session": "sess-run"}, closing=q.RELAYED, at=400)
+ok(op["op"] == "settle" and op["outcome"] == "asked" and op.get("relayed"), "a relayed end is an asked settle")
+r = run(E, op)
+e = E[k]
+ok(r == (True, "relayed") and e["state"] == q.RELAYED and e.get("ran_on") == "laptop" and e["job_id"] == "job-r1"
+   and q.ledger_state(e) == "parked", "  kept relayed, its job and the host it ran on with it (%s)" % (r,))
+res = {"op": "resume", "key": k, "repo": REPO, "branch": e["branch"], "copy_id": "r1-copy", "from": "laptop", "at": 500}
+r = run(E, dict(res))
+e = E[k]
+ok(r == (True, "queued") and e["id"] == "r1-copy" and e["job_id"] == "job-r1" and e["lease_n"] == 1 and e["state"] == "queued"
+   and "--resumed" in e["args"] and e.get("prefer") == "laptop",
+   "  the answer wakes it: the same job queued again, its lease number kept, --resumed (%s)" % (r,))
+ok(run(E, dict(res)) == (False, "queued"), "  a replay of that resume moves nothing")
+E, k = lrun("r2")
+r = run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "r2-copy", "from": "laptop", "at": 500})
+ok(r == (True, "queued") and E[k]["state"] == "running" and E[k]["replace"]["id"] == "r2-copy",
+   "  over a live job the answer is recorded as its waiting replacement, exit 0's word (%s)" % (r,))
+ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "r2-copy", "from": "laptop"}) == (False, "queued"),
+   "  a replay of it moves nothing")
+r = run(E, q.end_op(k, E[k], {"session": "sess-run"}))
+ok(r == (True, "replaced") and E[k]["id"] == "r2-copy" and E[k]["state"] == "queued" and E[k]["job_id"] == "job-r2",
+   "  the run's settle hands the key to it, the same job (%s)" % (r,))
+E = {"repo--r3": dict(ljob("r3"), state="parked", park={"reason": "its budget is spent", "cls": "budget", "code": "x", "at": 300,
+                                                         "by": "laptop", "wake": None})}
+r = run(E, {"op": "resume", "key": "repo--r3", "repo": REPO, "branch": E["repo--r3"]["branch"], "copy_id": "r3-copy", "from": "laptop"})
+ok(r == (True, "queued") and E["repo--r3"]["job_id"] == "job-r3" and "park" not in E["repo--r3"],
+   "  the owner's answer to any parked job wakes it, its budget's history kept (%s)" % (r,))
+
+print("  a dead run, a failed start and the host-failure cap: host and unknown ends, queued again")
+E, k = lrun("d1")
+r = run(E, q.end_op(k, E[k], q.claim_condition(E[k]), outcome="died", why="its claude is gone with no end recorded"))
+e = E[k]
+ok(r == (True, "queued") and "laptop" in e.get("refused_by", {}) and e["history"][-1]["cls"] == "host",
+   "the sweep's dead run: a host end, queued, its host skipping it (%s)" % (r,))
+E, k = lrun("f1", state="claimed")
+r = run(E, q.end_op(k, E[k], {"running_on": "laptop", "claimed_by": "laptop"}, outcome="failed", why="FAILED: no worktree"))
+e = E[k]
+ok(r == (True, "queued") and e["history"][-1]["cls"] == "unknown" and e.get("not_before", 0) > 300,
+   "a failed start: an unknown end, queued again, backed off (%s)" % (r,))
+E, k = lrun("f2", state="claimed")
+op = q.settle_op(k, E[k], {}, "cancelled", None, "if-room", "FAILED: --if-room: no week room")
+r = run(E, op)
+ok(r == (True, "done") and E[k]["proof"]["road"] == "cancelled", "--if-room's skip: done, cancelled by its own word (%s)" % (r,))
+E, k = lrun("f3", state="claimed")
+op = q.end_op(k, E[k], {}, outcome="failed", why="failed on its host 3 times")
+op.update(cls="host", code="host-failure cap")
+ok(run(E, op) == (True, "queued") and "laptop" in E[k].get("refused_by", {}), "the host-failure cap: a host end, queued, skipped here")
+
+print("  a retirement, the spawn gate's final refusal and a cancel")
+E, k = lrun("t1", host="gone")
+E["repo--t2"] = ljob("t2", state="claimed", running_on="gone", claimed_by="gone", claimed_at=200, lease_n=1,
+                     replace=ljob("t2", id="t2-rep", job_id="job-t2b"))
+E["repo--t3"] = ljob("t3", state=q.TRANSFERRING, local_owner="gone")
+ops, _ = q.retirement_ops(E, "gone", {"why": "unseen", "at": 900})
+for o in ops:
+    run(E, o)
+ok(E[k]["state"] == "queued" and E[k]["history"][-1]["cls"] == "host" and "gone" in E[k].get("refused_by", {}),
+   "a retired host's running job: settled as a host end and queued, never removed")
+ok(E["repo--t2"]["id"] == "t2-rep" and E["repo--t2"]["state"] == "queued",
+   "  its reserved job handed back hands the key to a person's waiting --replace")
+ok(E["repo--t3"]["state"] == "parked" and "local_owner" not in E["repo--t3"],
+   "  a scope store's reservation for its local fallback parks for a person, never removed")
+E, k = lrun("s1", state="claimed")
+op = q.settle_op(k, E[k], {"state": "claimed", "claimed_by": "laptop"}, "failed", "job", "refused for good", "confidential-reach S6: x", 300)
+ok(run(E, op) == (True, "parked") and E[k]["park"]["cls"] == "job", "the spawn gate's final refusal: a job end, parked")
+E = {"repo--c1": ljob("c1")}
+r = run(E, {"op": "cancel", "key": "repo--c1", "cond": {"id": "c1-put1"}, "job_id": "job-c1", "person": True, "by": "laptop"})
+ok(r == (True, "done") and E["repo--c1"]["proof"]["road"] == "cancelled", "a person's cancel: done, its proof cancelled")
+ok(run(E, {"op": "remove", "key": "repo--c1", "cond": {"state": "done"}}) == (True, "removed"),
+   "  and from done (only) it may leave")
+
+print("  a finish's end keeps its tombstone; a put over it is judged by today's rules, the job carried")
+E, k = lrun("n1", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
+op = q.end_op(k, E[k], {"session": "sess-run"}, outcome="died", why="its claude is gone")
+r = run(E, op)
+e = E[k]
+ok(op["op"] == "settle" and r == (True, "set") and e["state"] == "ended" and e["outcome"] == "died" and e["history"][-1]["cls"] == "host",
+   "a finish's dead run: its tombstone written by a settle, the attempt recorded (%s)" % (r,))
+retry = ljob("n1", id="n1-retry", kind=q.FINISH, tip=SHA3, finish={"by": "sweep"}, job_id="job-other")
+r = run(E, {"op": "put", "key": k, "entry": retry})
+ok(r == (True, "queued") and E[k]["id"] == "n1-retry" and E[k]["job_id"] == "job-n1" and E[k]["lease_n"] >= 1,
+   "  the died tip's retry is never refused busy parked: queued, the same job (%s)" % (r,))
+E, k = lrun("n2", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
+run(E, q.end_op(k, E[k], {"session": "sess-run"}, outcome="stopped"))
+r = run(E, {"op": "put", "key": k, "entry": ljob("n2", id="n2-b", kind=q.FINISH, tip=SHA3, finish={"by": "sweep"})})
+ok(r[0] is False and r[1].startswith("ran "), "  a same-tip put after a stop is held by tomb_holds, today's word (%s)" % r[1])
+r = run(E, {"op": "put", "key": k, "entry": ljob("n2", id="n2-c", kind=q.FINISH, tip="d" * 40, finish={"by": "typed"})})
+ok(r == (True, "queued") and E[k]["tip"] == "d" * 40 and E[k]["job_id"] == "job-n2", "  a new tip's landing takes its place, the same job")
+E, k = lrun("n3", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
+r = run(E, q.settle_op(k, E[k], {"session": "sess-run"}, "failed", "host", "never-started", "finish never started (refused)"))
+ok(r == (True, "queued") and E[k]["state"] == "queued", "a finish that never started: queued again, a host end (%s)" % (r,))
+E, k = lrun("n4", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"], state="claimed")
+op = q.end_op(k, E[k], {"running_on": "laptop"}, outcome="launched")
+op = q.settle_op(k, E[k], op["cond"], "landed", None, "landed", "its tip is on main")
+op["proof"] = {"tip": SHA3}
+ok(run(E, op) == (True, "done") and E[k]["proof"]["road"] == "landed", "a queued finish whose tip the fire path read on main: done, landed")
+
+E, k = lrun("n5", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
+run(E, q.end_op(k, E[k], {"session": "sess-run"}, outcome="stopped"))
+ok(E[k]["history"][-1].get("cls") is None and not q.step_counted(E[k]),
+   "a finish's ordinary end (stopped) spends nothing of its budget (round 1's review)")
+r = run(E, {"op": "put", "key": k, "entry": ljob("n5", id="n5-other", branch="claude/laptop/2026-12-01-n5", job_id="job-x")})
+ok(r == (True, "queued") and E[k]["branch"].endswith("12-01-n5") and E[k]["lease_n"] >= 1,
+   "  another branch's put over a ledger finish's tombstone takes the key, as today's, its lease number carried (%s)" % (r,))
+
+
+class ViewStore:
+    """A store for a road's own verb: view() and do() over ENTRIES through apply_op, as the home's round answers."""
+    offline = None
+    name = "fleet"
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def view(self):
+        return self.entries, None
+
+    def do(self, ops, msg=""):
+        return [q.apply_op(self.entries, o)[1] for o in ops]
+
+
+print("  queue-land-reclass: lifetime cuts, landing refusals and stale words")
+for reason, expected in (("max lifetime 8.0 h", "unfinished"), ("exit 4", "unfinished"), ("exit 40", "unknown")):
+    reset()
+    enqueue("sweep-cut", "--claim")
+    e = entry("sweep-cut")
+    # Put this fixture's claimed build on the ledger, independently of the fleet rollout switch.
+    s = fleet()
+    s.do([{"op": "set", "key": "repo--sweep-cut", "cond": {"id": e["id"]},
+           "fields": {"job_id": "sweep-cut-job", "lease_n": 1, "step": 1, "step_since": 0, "history": []}}], "prepare cut fixture")
+    cli("started", "fleet:repo--sweep-cut", "--label", e["job"], "--session", "sweep-cut-session", *CTX)
+    at = q.now()
+    folder = own(q.logdir() / "run-seed-runs")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sweep-cut.json").write_text(json.dumps({"mode": "rc", "session": "sweep-cut-session", "repo": REPO,
+        "branch": e["branch"], "topic": "sweep-cut", "queue": "fleet:repo--sweep-cut", "started": at,
+        "ended": at + 1, "end_reason": reason}))
+    rc, _, err = cli("sweep", *CTX, "--cap", "0", at=at + q.SWEEP + 2)
+    after = entry("sweep-cut") or {}
+    ok(rc == 0 and (after.get("history") or [{}])[-1].get("cls") == expected
+       and bool(after.get("continue")) == (expected == "unfinished"),
+       "the sweep that wins the end race reads %s as %s (%s)" % (reason, expected, err[-80:]))
+reset()
+E, k = lrun("cut")
+args = SimpleNamespace(repo=REPO, branch=E[k]["branch"], session="sess-run", verb="ended",
+                       outcome="failed", cls="unfinished", code="cut", park=True)
+with patch.object(q, "stores", return_value=[]), patch.object(q, "find", side_effect=lambda *a, **kw: [(ViewStore(E), k, E[k], False)]), \
+        patch.object(q, "free_fields", return_value={"host": "laptop", "pinned_why": "work origin lacks"}), patch.object(q, "event"):
+    q.cmd_branch_word(args, {})
+ok(E[k]["state"] == "queued" and E[k].get("continue") and E[k].get("host") == "laptop"
+   and E[k]["history"][-1]["cls"] == "unfinished", "an older supervisor's cut still retries unfinished with its held work kept")
+for cut in range(2, 4):
+    run(E, {"op": "claim", "key": k, "host": "laptop", "at": 300 + cut, "job": "cut-%d" % cut})
+    E[k].update(state="running", session="cut-%d" % cut)
+    run(E, q.build_ended_op(k, E[k], {"session": E[k]["session"]}, args, REPO, "laptop", "fleet:" + k, 400 + cut))
+    ok(E[k]["state"] == ("queued" if cut == 2 else "parked"), "unfinished cut %d respects its budget" % cut)
+ok(E[k]["park"]["cls"] == "budget" and len(q.step_counted(E[k])) == 3, "the third cut parks with three counted attempts")
+
+for code in ("ask", "launch-declined", "no-handover"):
+    E, k = lrun("decline")
+    run(E, q.end_op(k, E[k], {"session": "sess-run"}, at=250))
+    before = copy.deepcopy(E[k])
+    op = q.launch_declined_op(k, E[k], "sess-run", "D1 needs an answer" if code == "ask" else "landing switch is off", code)
+    ok(op is not None and run(E, op) == (True, "set") and E[k]["park"]["code"] == code
+       and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"), "a %s refusal records its reason and wake" % code)
+    ok(len(E[k]["history"]) == 1 and E[k]["history"][0]["end"] == 250 and not q.step_counted(E[k]),
+       "reclassification adds no attempt or budget spend")
+    nxt = ljob("decline", id="decline-finish", kind=q.FINISH, tip=SHA3, finish={"by": "handed"})
+    result = run(E, {"op": "put", "key": k, "entry": nxt})
+    ok(result[0] == (code != "ask"), "a landing put wakes %s only when landing is its wake" % code)
+    if code == "ask":
+        ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "answer-copy", "from": "laptop"})[0],
+           "an owner answer wakes the ask park")
+    E[k] = copy.deepcopy(before)
+    ok(q.launch_declined_op(k, E[k], "older-session", "old refusal", code) is None, "another session cannot reclass this park")
+    E[k]["lease_n"] += 1
+    ok(q.launch_declined_op(k, E[k], "sess-run", "late refusal", code) is None, "a later lease refuses the old session")
+    E[k] = before
+    stale = q.launch_declined_op(k, E[k], "sess-run", "late refusal", code)
+    E[k]["park"] = dict(E[k]["park"], code="budget")
+    ok(run(E, stale)[0] is False, "a CAS retry cannot replace a newer park")
+
+    E, k = lrun("built-decline")
+    args = SimpleNamespace(outcome="built", tip=SHA3, tip_on_origin=True, code=code,
+                           why="D1 needs an answer" if code == "ask" else "landing switch is off")
+    with patch.object(q, "free_fields", return_value={}):
+        op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+    ok(run(E, op) == (True, "parked") and E[k]["park"]["code"] == code
+       and E[k]["park"]["reason"] == args.why and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"),
+       "a built settle carries the judge's %s refusal atomically" % code)
+
+E, k = lrun("ask-held")
+args = SimpleNamespace(outcome="asked", code="ask", why="WAITING FOR docs/plan.md D1")
+with patch.object(q, "free_fields", return_value={"host": "laptop", "pinned_why": "work origin lacks"}):
+    op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+ok(run(E, op) == (True, "parked") and E[k]["park"]["wake"] == "answer"
+   and E[k]["park"]["reason"] == args.why and E[k].get("host") == "laptop"
+   and E[k].get("pinned_why") == "work origin lacks" and not q.step_counted(E[k]),
+   "an owner ask keeps its reason and local work without spending the retry budget")
+
+E, k = lrun("landed-build", state="claimed")
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "content proof", None))), \
+        patch.object(q, "event"):
+    q.end_claim(SimpleNamespace(verb="landed", tip=SHA3, why="content proof", qid="fleet:" + k), ViewStore(E), k,
+                q.claim_condition(E[k]), "laptop")
+ok(E[k]["state"] == "done" and E[k]["proof"]["road"] == "landed" and E[k]["proof"]["tip"] == SHA3,
+   "a missing-brief build with its tip proved landed settles done")
+E, k = lrun("no-brief", state="claimed")
+with patch.object(q, "park_card"), patch.object(q, "event"):
+    q.end_claim(SimpleNamespace(verb="failed", why="FAILED: refused for good, no docs/handoff/brief.md", qid="fleet:" + k),
+                ViewStore(E), k, q.claim_condition(E[k]), "laptop")
+ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "job", "a permanent missing brief parks as a job fault, without host retries")
+
+E, k = lrun("offline-decline")
+end = q.end_op(k, E[k], {"session": "sess-run"})
+later = q.launch_declined_op(k, E[k], "sess-run", "D1 needs an answer", "ask")
+run(E, end)
+ok(later is not None and run(E, later) == (True, "set") and E[k]["park"]["wake"] == "answer",
+   "an offline end and refusal replay in order into the ask park")
+ok(run(E, later)[0] is False, "a replayed refusal never rewrites the park twice")
+
+pk = dict(ljob("spent"), state=q.PARKED, park={"by": "laptop", "code": "budget"}, tip=SHA3)
+for verdict, closed, road in (("landed", None, "landed"), ("waiting", "PR #7 closed unmerged", "superseded"),
+                               ("unknown", None, None), ("waiting", None, None)):
+    lm = SimpleNamespace(judge=lambda *a, **kw: (verdict, "content proof", None), closed_unmerged=lambda *a, **kw: closed)
+    with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "no_origin", return_value=False), \
+            patch.object(q, "origin_tip", return_value=SHA3):
+        proof = q.park_spent(pk, "laptop")
+    ok((proof[0] if proof else None) == road, "a %s park with closed=%s gives %s" % (verdict, bool(closed), road))
+    if proof:
+        E = {pk["key"]: copy.deepcopy(pk)}
+        ok(run(E, q.spent_op(pk["key"], pk, proof[1], 900, q.PARKED, road=proof[0])) == (True, "done")
+           and E[pk["key"]]["proof"]["road"] == road, "the sweep preserves the proof road")
+
+print("  park-prevention S1: the landed gate asked at the claim and at an unattended put")
+S1R = own(T / "s1-repo")
+(S1R / ".git").mkdir(parents=True, exist_ok=True)
+s1_calls = []
+
+
+def s1_lm(verdict, closed=None, boom=False):
+    def judge(*a, **kw):
+        s1_calls.append(("judge", kw.get("github")))
+        s1_calls.append(("required_tip", kw.get("required_tip")))
+        if boom:
+            raise RuntimeError("a reader that crashed")
+        return verdict, "content proof", None
+
+    def closed_unmerged(*a, **kw):
+        s1_calls.append(("closed",))
+        return closed
+    return SimpleNamespace(judge=judge, closed_unmerged=closed_unmerged)
+
+
+def s1_proof(e, lm, up=SHA3, t=1000, brief=False):
+    del s1_calls[:]
+    with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "origin_tip", return_value=up), \
+            patch.object(q, "brief_past", return_value=brief), patch.object(q, "event"):
+        return q.own_proof("fleet:" + e["key"], e, t)
+
+
+unatt = ljob("s1-u", repo=str(S1R), put_unattended=True)
+person = ljob("s1-p", repo=str(S1R))
+got = s1_proof(unatt, s1_lm("landed"))
+ok(got and got[0] == "landed" and ("judge", "cached") in s1_calls and ("required_tip", SHA3) in s1_calls,
+   "a queued build whose branch landed is proved landed at its claim, judged with the cached GitHub road and origin's "
+   "tip as the tip the proof must hold (%s)" % (got,))
+got = s1_proof(dict(unatt, id="s1-brief"), s1_lm("landed"), brief=True)
+ok(got is None, "a brief committed past the landed head is new work: it runs (round 1)")
+for held in ({"pinned_why": "uncommitted work in its worktree here", "host": "laptop"},
+             {"next": {"id": "n1", "by": "sess-run", "args": []}}):
+    got = s1_proof(dict(unatt, id="s1-held-%d" % len(held), **held), s1_lm("landed"))
+    ok(got is None and not s1_calls, "an entry %s is never judged at the claim" % ("held here for what origin lacks"
+                                                                                  if "pinned_why" in held else "holding a recorded --next"))
+got = s1_proof(person, s1_lm("landed"))
+ok(got and got[0] == "landed", "a person's put on a landed branch is proved landed too: R1 has no carve-out (%s)" % (got,))
+got = s1_proof(unatt, s1_lm("waiting", "its PR #7 closed unmerged at ccccccc"))
+ok(got == ("superseded", "its PR #7 closed unmerged at ccccccc"),
+   "an unattended put whose closed unmerged PR covers its work is proved superseded (D2-B; %s)" % (got,))
+got = s1_proof(person, s1_lm("waiting", "its PR #7 closed unmerged at ccccccc"))
+ok(got is None and ("closed",) not in s1_calls, "a person's put on a closed one runs, its closed read never asked (R2)")
+got = s1_proof(dict(unatt, id="s1-u-put2"), s1_lm("waiting", "its PR #7 closed unmerged"), up="")
+ok(got is None and ("closed",) not in s1_calls, "a branch not on origin runs: the gone leg is the sweep's alone")
+got = s1_proof(dict(unatt, id="s1-u-put3"), s1_lm("waiting", None))
+ok(got is None, "a branch pushed past its closed head, or a reopened PR (closed_unmerged None), runs")
+for verdict in ("unknown", "gone", "waiting"):
+    got = s1_proof(dict(unatt, id="s1-v-" + verdict), s1_lm(verdict, None))
+    ok(got is None, "a %s verdict runs as today" % verdict)
+got = s1_proof(dict(unatt, id="s1-boom"), s1_lm("landed", boom=True))
+ok(got is None, "a reader that crashes is could-not-tell, never a proof")
+fin = dict(unatt, id="s1-fin", kind=q.FINISH, tip=SHA3)
+got = s1_proof(fin, s1_lm("landed"))
+ok(got is None and not s1_calls, "a finish is never judged here: its fire path reads its tip on main")
+got = s1_proof(dict(unatt, id="s1-noclone", repo=str(T / "s1-nowhere")), s1_lm("landed"))
+ok(got is None and not s1_calls, "no clone of the repo here: not judged, it runs")
+typed = dict(unatt, id="s1-typed", host=q.host_name())
+with patch.object(q, "held_here", return_value="uncommitted work in its worktree here"):
+    got = s1_proof(typed, s1_lm("landed"))
+ok(got is None and not s1_calls, "a typed pin to this host whose worktree holds work is never judged (landing review)")
+with patch.object(q, "held_here", side_effect=RuntimeError("unread")):
+    got = s1_proof(dict(typed, id="s1-typed-unread"), s1_lm("landed"))
+ok(got is None and not s1_calls, "a typed pin whose worktree could not be judged runs")
+with patch.object(q, "held_here", return_value=None):
+    got = s1_proof(dict(typed, id="s1-typed-clear"), s1_lm("landed"))
+ok(got and got[0] == "landed", "a typed pin holding nothing here is proved landed (%s)" % (got,))
+lc = SimpleNamespace(heads=lambda repo, branch: ("a" * 40, "b" * 40))
+with patch.object(q, "landed_mod", return_value=lc):
+    ok(q.landed_commits(unatt) == {"tip": "b" * 40, "sha": "a" * 40},
+       "the claim's landed proof names origin's tip and main, the commits no_eat's N1 asks")
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(heads=Mock(side_effect=RuntimeError("down")))):
+    ok(q.landed_commits(unatt) == {}, "unread commits leave the proof as it was")
+E = {"repo--s1n": ljob("s1n")}
+op = q.spent_op("repo--s1n", E["repo--s1n"], "proved at claim", 900, "queued", road="landed")
+op["proof"].update({"tip": "b" * 40, "sha": "a" * 40})
+ok(run(E, op) == (True, "done") and E["repo--s1n"]["proof"].get("sha") == "a" * 40
+   and E["repo--s1n"]["proof"].get("tip") == "b" * 40, "a landed proof that names its commits is kept whole by the store")
+
+print("  park-prevention S1: the claim pays one cached read per job, never one per pass of a hand-back")
+cj = dict(unatt, id="s1-cache", key="repo--s1-cache")
+s1_proof(cj, s1_lm("waiting", None), t=5000)
+s1_proof(cj, s1_lm("landed"), t=5000 + q.LANDED_RECHECK - 1)
+ok(not s1_calls, "a job read as neither within LANDED_RECHECK is not read again")
+got = s1_proof(dict(cj, job_id="job-s1-cache-2"), s1_lm("landed"), t=5000 + 10)
+ok(got and got[0] == "landed", "a new job of the key is read afresh")
+got = s1_proof(cj, s1_lm("landed"), t=5000 + q.LANDED_RECHECK)
+ok(got and got[0] == "landed", "and the job itself once LANDED_RECHECK has passed")
+
+print("  park-prevention S1: the proof is written while the entry is queued, never over a live claim")
+for road in ("landed", "superseded"):
+    E = {"repo--s1w": ljob("s1w")}
+    ok(run(E, q.spent_op("repo--s1w", E["repo--s1w"], "proved at claim", 900, "queued", road=road)) == (True, "done")
+       and E["repo--s1w"]["proof"]["road"] == road, "a queued ledger job proved %s at its claim is done, its road kept" % road)
+E, k = lrun("s1c", state="claimed")
+ok(run(E, q.spent_op(k, ljob("s1c"), "proved", 900, "queued", road="landed"))[0] is False and E[k]["state"] == "claimed",
+   "a proof whose entry was claimed meanwhile moves nothing")
+old_shape = {k_: v_ for k_, v_ in ljob("s1o").items() if k_ not in q.LEDGER_FIELDS}
+ok(q.spent_op("repo--s1o", old_shape, "proved", 900, "queued", road="landed")["op"] == "remove",
+   "an entry of the old shape leaves by today's removal")
+
+print("  park-prevention S1: an unattended put's answer")
+with patch.object(q, "landed_or_closed", return_value=("landed", "every file it changed read so on origin/main")), \
+        patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") == ("already landed", "every file it changed read so on origin/main"),
+       "a landed branch: `already landed`")
+with patch.object(q, "landed_or_closed", return_value=("superseded", "its PR #9 closed unmerged at ccccccc")), \
+        patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") == ("closed unmerged", "its PR #9 closed unmerged at ccccccc"),
+       "a closed one: `closed unmerged`")
+with patch.object(q, "landed_or_closed", side_effect=RuntimeError("down")), patch.object(q, "event"):
+    ok(q.put_proof(str(S1R), "claude/laptop/2026-11-25-s1put") is None, "a read that fails queues it, as today")
+ok(q.put_proof(str(S1R), "main") is None, "no claude/* branch: never judged")
+
+print("  park-prevention S1: brief_past reads a brief origin's main lacks, on origin's tip or the local branch")
+BP = own(T / "s1-bp")
+subprocess.run(["git", "init", "-q", "-b", "main", str(BP)], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+bmain = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+(BP / "f").write_text("work\n")
+subprocess.run(["git", "-C", str(BP), "add", "f"], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "-m", "work"], check=True)
+bwork = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+(BP / "docs" / "handoff").mkdir(parents=True)
+(BP / "docs" / "handoff" / "2026-12-08-next.md").write_text("# the next round\n")
+subprocess.run(["git", "-C", str(BP), "add", "docs"], check=True)
+subprocess.run(["git", "-C", str(BP), "commit", "-q", "-m", "brief"], check=True)
+bbrief = subprocess.run(["git", "-C", str(BP), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+blm = SimpleNamespace(heads=lambda *a, **k: (bmain, None), Unknown=RuntimeError)
+with patch.object(q, "landed_mod", return_value=blm):
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", bwork) is False, "a tip with no brief past main: no new round")
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", bbrief) is True, "a tip holding a brief main lacks: a new round")
+    ok(q.brief_past(str(BP), "claude/laptop/2026-11-25-nolocal", "0" * 40) is True, "a tip that does not read: says new (it runs)")
+
+
+def bp_git(*a):
+    return subprocess.run(["git", "-C", str(BP)] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+
+
+def bp_commit(parent, files, msg):
+    """A commit on PARENT whose tree is PARENT's with FILES ({path: text, or None to drop}) applied: plumbing, no checkout."""
+    idx = str(T / "bp.idx")
+    env = dict(os.environ, GIT_INDEX_FILE=idx)
+    subprocess.run(["git", "-C", str(BP), "read-tree", parent], env=env, check=True)
+    for path, text in files.items():
+        if text is None:
+            subprocess.run(["git", "-C", str(BP), "update-index", "--force-remove", path], env=env, check=True)
+        else:
+            blob = subprocess.run(["git", "-C", str(BP), "hash-object", "-w", "--stdin"], input=text, capture_output=True,
+                                  text=True, check=True).stdout.strip()
+            subprocess.run(["git", "-C", str(BP), "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path)],
+                           env=env, check=True)
+    tree = subprocess.run(["git", "-C", str(BP), "write-tree"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    os.unlink(idx)
+    return bp_git("commit-tree", tree, "-p", parent, "-m", msg)
+
+
+BRIEF = "# park-prevention S9 — a step of a queued ship\nTask: build S9 of the doc.\nTier: sr-worker\n" * 4
+LB = "claude/laptop/2026-11-25-bplocal"
+seed = bp_commit(bmain, {"docs/handoff/2026-11-25-seed.md": BRIEF}, "Seed")
+raw = bp_commit(seed, {"f2": "work\n"}, "work after its seed brief")
+curated = bp_commit(bmain, {"f2": "work\n"}, "curated")
+landed_main = bp_commit(bmain, {"f2": "work\n"}, "landed")
+held = bp_commit(bmain, {"docs/handoff/2026-11-01-stray.md": "a stray brief main held\n"}, "main holds a stray brief")
+inh = bp_commit(held, {"f3": "work\n"}, "work over an inherited brief")
+held_main = bp_commit(bp_commit(held, {"f3": "work\n"}, "landed"), {"docs/handoff/2026-11-01-stray.md": None}, "main drops it")
+other_main = bp_commit(landed_main, {"docs/handoff/2026-12-06-other.md": BRIEF.replace("S9", "S8")}, "main gains a like brief")
+renamed = bp_commit(curated, {"docs/handoff/2026-12-08-round.md": BRIEF.replace("S9", "S7")}, "a fix round's brief")
+unpushed = bp_commit(curated, {"docs/handoff/2026-12-08-local.md": "# next\n"}, "an unpushed round")
+
+
+def bp(tip, main, local=None):
+    if local:
+        bp_git("update-ref", "refs/heads/" + LB, local)
+    else:
+        subprocess.run(["git", "-C", str(BP), "update-ref", "-d", "refs/heads/" + LB], capture_output=True)
+    with patch.object(q, "landed_mod", return_value=SimpleNamespace(heads=lambda *a, **k: (main, None), Unknown=RuntimeError)):
+        return q.brief_past(str(BP), LB, tip)
+
+
+ok(bp(raw, landed_main) is False, "a tip never curated, its seed brief before its work: its own brief, no new round (round 2)")
+ok(bp(inh, held_main) is False, "a brief inherited from main, which main dropped since: no new round")
+ok(bp(curated, landed_main, local=raw) is False, "an older raw copy here holding its seed brief, not past origin's tip: never read")
+ok(bp(renamed, other_main) is True, "a fix round's brief named like one main gained: never paired as a rename, a new round")
+ok(bp(curated, landed_main, local=unpushed) is True, "a brief committed here past origin's tip, unpushed: a new round")
+bp(curated, landed_main)
+
+
+E, k = lrun("n8", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
+run(E, q.end_op(k, E[k], {"session": "sess-run"}))
+before = E[k]["history"][-1].get("cls")
+with patch.object(q, "split_qid", return_value=(ViewStore(E), k)), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "event"), contextlib.redirect_stdout(io.StringIO()):
+    q.cmd_finished(SimpleNamespace(qid="fleet:" + k, session="sess-run", outcome="died", gate=None, pr=None, line=None), {})
+ok(before is None and E[k]["state"] == "parked" and E[k]["outcome"] == "died" and E[k]["history"][-1].get("cls") == "host"
+   and len(q.step_counted(E[k])) == 1 and len(E[k]["history"]) == 1,
+   "a finish's death said after its end word (cmd_finished) is counted as the sweep's would be, its row reclassed (%s)"
+   % E[k]["history"][-1].get("cls"))
+e = ljob("n6", kind=q.FINISH, state="ended", tip=SHA3, ran_on="laptop", session="s6", host="laptop", pin_kind="typed")
+for i in range(q.STEP_ATTEMPTS):
+    op = q.never_started_set("repo--n6", e, {"id": e["id"], "session": "s6"}, "laptop", "finish never started (refused)", 1000 + i)
+    e.update({f: v for f, v in op["fields"].items() if v is not None})
+    if e["state"] == "queued":
+        ok("laptop" not in e.get("refused_by", {}) and e.get("not_before", 0) > 1000, "  a pinned finish that never started waits, never skips its only host") if i == 0 else None
+        e.update(state="ended")
+ok(e["state"] == "parked" and e["park"]["cls"] == "budget",
+   "a finish that keeps never starting, read from its tombstone, parks at its budget (%s)" % e.get("state"))
+E = {"repo--n7": dict(ljob("n7", kind=q.FINISH, tip=SHA3), state="parked", park={"reason": "r", "cls": "budget", "code": "x",
+                                                                                  "at": 1, "by": "laptop", "wake": None})}
+r = run(E, {"op": "resume", "key": "repo--n7", "repo": REPO, "branch": E["repo--n7"]["branch"], "copy_id": "n7-c", "from": "laptop"})
+ok(r == (False, "busy parked (a finish)") and E["repo--n7"]["kind"] == q.FINISH, "a parked finish is no resume's to wake (%s)" % (r,))
+E, k = lrun("r4")
+run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "r4-copy", "from": "laptop", "at": 500})
+run(E, {"op": "put", "key": k, "entry": ljob("r4", id="r4-next", by="sess-run")})
+r = run(E, q.end_op(k, E[k], q.claim_condition(E[k]), outcome="died"))
+ok(r == (True, "replaced") and E[k]["history"][-1].get("outcome") == "died" and E[k].get("next", {}).get("id") == "r4-next",
+   "an answer held behind its run carries the settled attempt and the holder's --next (%s)" % (r,))
+
+E, k = lrun("bp")
+E[k]["host"] = ""
+for i in range(q.STEP_ATTEMPTS - 1):
+    E[k].setdefault("history", []).append({"i": 100 + i, "n": 1, "outcome": "failed", "cls": "unknown", "host": "studio", "at": 150, "end": 160 + i, "code": "x", "step": 1})
+r = run(E, q.end_op(k, E[k], q.claim_condition(E[k]), outcome="died",
+                    fields={"host": "laptop", "pinned_why": "commits origin lacks"}))
+ok(E[k]["state"] == "parked" and E[k].get("host") == "laptop" and E[k].get("pinned_why") == "commits origin lacks",
+   "round 2's review: a dead run that spends the budget parks with the road's held pin (%s, %s, %s)"
+   % (r, E[k].get("host"), E[k].get("pinned_why")))
+
+print("  round 2's review: the readers, the answer's --next, a vendor retry's words, the peer's cancel")
+qh = importlib.machinery.SourceFileLoader("qh_keeps", str(B / "queue_holds.py")).load_module()
+for code in ("launch-declined", "no-handover", "ask"):
+    e = dict(ljob("read-decline"), state="parked", park={"code": code})
+    ok(qh.holds_no_step(e) == (code != "ask") and qh.holds_finish(e) == (code == "ask"),
+       "the shared queue reader keeps the %s wake consistent with finish puts" % code)
+ok(qh.holds_no_step({"state": "parked", "park": {"code": "land"}}) and qh.holds_no_step({"state": "done"})
+   and not qh.holds_no_step({"state": "parked", "park": {"code": "budget"}}) and not qh.holds_no_step({"state": "queued"}),
+   "autofinish's readers hold no branch for a done job or a built park (its landing's put is the wake), only another park")
+E = {"repo--h1": ljob("h1", kind=q.FINISH, tip=SHA3)}
+run(E, {"op": "cancel", "key": "repo--h1", "cond": {"id": "h1-put1"}, "job_id": "job-h1", "person": True, "by": "laptop"})
+h = qh.Holds()
+h._got = (list(E.values()), [], None)
+t = h.ended(REPO, E["repo--h1"]["branch"]) or {}
+r = run(E, {"op": "put", "key": "repo--h1", "entry": ljob("h1", id="h1-put2", kind=q.FINISH, tip=SHA3, by="sess-sweep",
+                                                         finish={"by": "sweep"})})
+ok(E["repo--h1"]["state"] == "done" and t.get("tip") == SHA3 and t.get("outcome") == "cancelled" and r[0] is False,
+   "  a cancelled ledger finish (done) reads as its tombstone, so autofinish waits for a new commit (%s, %s)" % (t.get("outcome"), r))
+E, k = lrun("r5")
+run(E, {"op": "put", "key": k, "entry": ljob("r5", id="r5-next", by="sess-run")})
+run(E, q.end_op(k, E[k], {"session": "sess-run"}, closing=q.RELAYED, at=400))
+run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "r5-copy", "from": "laptop", "at": 500})
+ok(E[k]["id"] == "r5-copy" and E[k].get("next", {}).get("id") == "r5-next", "  the answer that wakes a relayed job carries the holder's --next")
+ok(E[k]["state"] == "queued" and E[k].get("started") is None, "  the woken copy is a queued job with no started of its own")
+E, k = lrun("r7")
+r = run(E, q.end_op(k, E[k], {"session": "sess-run"}, closing=q.RELAYED, at=400))
+ok(r == (True, q.RELAYED) and E[k].get("started") == 210 and E[k].get("ran_on") == "laptop",
+   "  a ledger job's RELAYED end keeps started, as today's relayed shape does (the closer's proof reads it) (%s)" % (r,))
+E, k = lrun("r6")
+run(E, q.end_op(k, E[k], {"session": "sess-run"}, closing=q.RELAYED, at=400))
+r = run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "r6-copy", "from": "laptop", "queued_op_at": 300})
+ok(r[0] is False and "parked after this answer was written" in r[1], "  an answer replayed from before the park clears nothing (%s)" % r[1])
+E, k = lrun("v1", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+rec = {"mode": "vendor", "outcome": "failed", "turns": 3, "session": "sess-run", "end_reason": "boom", "tip": "a" * 40,
+       "model": "m", "effort": "high"}
+with patch.object(q, "free_fields", return_value={"running_on": None}), patch.object(q, "coin_mod", side_effect=RuntimeError):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "queued") and "tip" not in E[k] and E[k].get("vendor_retries") == 1,
+   "  a vendor retry settles queued with its own words, never the failed attempt's tip (%s)" % (r,))
+ok(q.vendor_said(dict(op, outcome="ended", fields={"vendor_next": "build clean"}), "parked") == "build clean",
+   "  a clean vendor end's built park says the clean move, never --person")
+ok(q.settled_class({"outcome": "held", "fields": {"state": "ended"}, "park": {}}) is None,
+   "  a vendor held park spends nothing, in the moves log and the history alike")
+
+print("  the sweep's spent tombstone and relayed roads prove the job superseded; done leaves only after its time")
+E = {"repo--x1": ljob("x1", kind=q.FINISH, state="ended", outcome="stopped", tip=SHA3, ended_at=100)}
+op = q.spent_op("repo--x1", E["repo--x1"], "finish tombstone expired and origin left its tip", 900)
+ok(op["op"] == "prove" and run(E, op) == (True, "done") and E["repo--x1"]["proof"]["road"] == "superseded",
+   "an expired ledger tombstone is proved superseded, never removed by its expiry")
+E = {"repo--x2": ljob("x2", state=q.RELAYED, relayed_at=100, ran_on="laptop", next=ljob("x2", id="x2-next"))}
+op = q.spent_op("repo--x2", E["repo--x2"], "origin's branch is gone", 900, q.RELAYED)
+ok(run(E, op) == (True, "done") and E["repo--x2"]["state"] == "done" and "next" not in E["repo--x2"],
+   "  a relayed job whose branch is gone: superseded, its waiting --next leaving with it")
+E = {"repo--x3": ljob("x3", kind=q.FINISH, state="ended", outcome="stopped", tip=SHA3, ended_at=100)}
+ok(q.spent_op("repo--x3", dict(E["repo--x3"], job_id=""), "x", 900)["op"] == "remove",
+   "  an entry off the ledger keeps today's removal")
+
+print("  a replayed person's put never clears a park set after it was written")
+E = {"repo--p1": dict(ljob("p1"), state="parked", park={"reason": "r", "cls": "person", "code": "x", "at": 500, "by": "laptop",
+                                                         "wake": None})}
+r = run(E, {"op": "put", "key": "repo--p1", "entry": ljob("p1", id="p1-b"), "person": True, "queued_op_at": 400})
+ok(r[0] is False and "parked after this put was written" in r[1], "a person's put written before the park: refused (%s)" % r[1])
+r = run(E, {"op": "put", "key": "repo--p1", "entry": ljob("p1", id="p1-c"), "person": True, "queued_op_at": 600})
+ok(r[0] is True and E["repo--p1"]["id"] == "p1-c", "  one written after it clears it (%s)" % (r,))
+
+print("  the outbox keeps what it cannot send, read or replay, with a card (R15)")
+reset()
+ob = q.outbox_dir()
+ob.mkdir(parents=True, exist_ok=True)
+(ob / "0000000000000000001-1.json").write_text("{not json")
+old_put = {"op": "put", "key": "repo--o1", "entry": ljob("o1"), "queued_op_at": now - q.OUTBOX_TTL - 60}
+(ob / "0000000000000000002-1.json").write_text(json.dumps(old_put))
+q.flush(fleet())
+kept = sorted(p.name for p in (ob / "kept").glob("*.json")) if (ob / "kept").is_dir() else []
+ok(kept == ["0000000000000000001-1.json", "0000000000000000002-1.json"] and not list(ob.glob("*.json")),
+   "an unreadable file and a day-old put are kept aside, not deleted, and leave the outbox's replay (%s)" % kept)
+kc = [x for x in events("card") if x.get("card") == "queue-kept"]
+ok(len(kc) == 2 and "queue-kept" in q.LOGBOOK_CARDS and all("kept on" in x.get("why", "") for x in kc),
+   "  each with one queue-kept card, a logbook card naming where it waits")
+q.flush(fleet())
+ok(len([x for x in events("card") if x.get("card") == "queue-kept"]) == 2, "  a later flush says nothing again")
+
+print("  S3's build review, round 2: the fixes it confirmed")
+E, k = lrun("d2")
+held = {"host": "laptop", "prefer": "", "pinned_why": "its worktree holds what origin lacks"}
+r = run(E, q.end_op(k, E[k], q.claim_condition(E[k]), outcome="died", why="its claude is gone with no end recorded", fields=held))
+e = E[k]
+ok(r == (True, "queued") and e.get("host") == "laptop" and e.get("pinned_why") and "laptop" not in e.get("refused_by", {})
+   and e.get("not_before", 0) > 0,
+   "the sweep's dead run whose work this host holds: pinned here and waiting for it, never skipped here (%s)" % (r,))
+E, k = lrun("a1")
+r = run(E, q.end_op(k, E[k], {"session": "sess-run"}, at=250))
+ok(r == (True, "parked") and E[k]["park"]["at"] == 250 and E[k]["history"][-1]["end"] == 250,
+   "  an end carries its own time (the run record's), never the writing time, to the park and the attempt")
+r = run(E, {"op": "put", "key": k, "entry": ljob("a1", id="a1-p"), "person": True, "queued_op_at": 1000})
+ok(r[0] is True, "  so a person's put written after the end and before the settle takes the park (%s)" % (r,))
+ok(q.replay_noop("queued already (by sweep)") and q.replay_noop("queued") and not q.replay_noop("ran 2 min ago"),
+   "a finish put's replay answered `queued already (by …)` is in hand, no refusal")
+reset()
+ob = q.outbox_dir()
+ob.mkdir(parents=True, exist_ok=True)
+(ob / "0000000000000000003-1.json").write_text(json.dumps({"op": "put", "key": "repo--o2", "entry": ljob("o2"),
+                                                           "queued_op_at": now}))
+f = fleet()
+with patch.object(f, "do", return_value=["queued already (by sweep)"]):
+    q.flush(f)
+ok(not list(ob.glob("*.json")) and not ((ob / "kept").is_dir() and list((ob / "kept").glob("*.json")))
+   and not [x for x in events("card") if x.get("card") == "queue-kept"],
+   "  flush deletes it as sent: nothing kept, no queue-kept card")
+for t_ in ("Queue: fleet:repo--x parked (queue-parked)", "Queue: fleet:repo--x kept in an outbox (queue-kept)"):
+    ok(bool(q.CARD_TITLE.match(t_)), "the closer reads a %s card's title (%s)" % (t_.split("(")[-1].rstrip(")"), t_))
+# every logbook kind files its card: a fleet parked card lost its note in model-pin-why's rebase, and the broad except
+# turned the UnboundLocalError into a `logbook` event, no issue (its finish review)
+class _Ask:
+    helmlib = SimpleNamespace(guard_unread=lambda: False, guarded=lambda r: False)
+    def __init__(self): self.notes = []
+    def issue_note(self, title, body, note, *a, **k): self.notes.append((title, note)); return (5, True, None)
+    def issue_open(self, *a, **k): return (5, None)
+for kind_ in q.LOGBOOK_CARDS:
+    ask_, evs_ = _Ask(), []
+    with patch.object(q.common, "config_lines", return_value=["o/logbook"]), \
+            patch.object(q, "helm_ask", return_value=(ask_, None)), patch.object(q, "host_name", return_value="hostA"), \
+            patch.object(q, "card_issue", return_value=(None, None, False)), \
+            patch.object(q, "event", side_effect=lambda *a, **k: evs_.append(k)):
+        q.logbook_card(kind_, "fleet:repo--x", {"branch": "b", "repo": "r"}, "why")
+    ok(not [x for x in evs_ if "Error" in str(x.get("why") or "")] and ask_.notes,
+       "  a fleet %s card reaches the logbook (%s)" % (kind_, evs_ or ask_.notes))
+pj = dict(ljob("pc"), state=q.DONE, proof={"road": "cancelled", "by": "laptop"}, done_at=900)
+it = {"title": "Queue: fleet:repo--pc parked (queue-parked)", "created_at": "2026-11-28T00:00:00Z", "number": 7,
+      "body": "The queue's job fleet:repo--pc (%s) ended on laptop, parked: x" % pj["branch"]}
+proof, why, _ = q.card_proof(it, {"repo--pc": pj}, [])
+ok(bool(proof) and "done" in proof, "  a parked card whose job is done is proved (%s)" % (proof or why))
+hist = [{"i": 0, "n": 1, "host": "laptop", "at": 0, "end": 1, "outcome": "ended", "cls": None, "code": "ended", "step": 1}]
+tomb = ljob("rt", kind=q.FINISH, state="ended", tip=SHA3, ended_at=300, ran_on="laptop", outcome="stopped", history=hist,
+            step=2, lease_n=3, finish={"by": "lander"}, needs=["finish-queue", "keep"])
+E = {"repo--rt": tomb}
+r = run(E, {"op": "resume", "key": "repo--rt", "repo": REPO, "branch": tomb["branch"], "copy_id": "rt-copy", "from": "laptop",
+            "at": 500, "fallback": ljob("rt", id="rt-fb", job_id="job-fresh", step=1, history=[], lease_n=0)})
+e = E["repo--rt"]
+ok(r == (True, "queued") and e["job_id"] == "job-rt" and e["step"] == 2 and len(e["history"]) == 1 and e["lease_n"] == 3,
+   "an answer over a ledger finish's tombstone carries the job, as a put does: its id, step and history (%s)" % (r,))
+E, k = lrun("ns", kind=q.FINISH, tip=SHA3, finish={"by": "lander"}, needs=["finish-queue", "keep"])
+run(E, q.end_op(k, E[k], {"id": E[k]["id"], "session": "sess-run"}))
+r = run(E, q.never_started_set(k, E[k], {"id": E[k]["id"], "session": "sess-run"}, "laptop", "finish never started (refused)", 400))
+h_ = E[k]["history"]
+ok(r == (True, "set") and len(h_) == 1 and h_[0]["cls"] == "host" and h_[0]["code"] == "never-started" and h_[0]["at"] == 200,
+   "a finish that never started, its end word first: the tombstone's attempt reclassed, never a second row (%s)" % (h_,))
+
+print("  S3's build review, its last round: the fixes it confirmed")
+E, k = lrun("vc", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"], vendor_retries=1)
+rec = {"mode": "vendor", "outcome": "clean", "turns": 3, "session": "sess-run", "end_reason": "done", "tip": "a" * 40,
+       "model": "m", "effort": "high", "ended": 250}
+op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "parked") and E[k]["park"]["code"] == "land" and not E[k].get("tip") and E[k]["park"]["at"] == 250,
+   "a retried vendor build's clean end parks built with no tip, at the record's end time (%s)" % (r,))
+fin = ljob("vc", id="vc-fin", kind=q.FINISH, tip="b" * 40, needs=["finish-queue", "keep"], finish={"by": "lander"}, job_id="job-f")
+r = run(E, {"op": "put", "key": k, "entry": fin})
+ok(r == (True, "replaced") and E[k].get("kind") == q.FINISH, "  so its landing's put at a later tip takes the park (%s)" % (r,))
+E, k = lrun("v7", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": "held: x", "tip": "a" * 40,
+       "ended": 260}
+op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+ok(op["at"] == 260 and run(E, op) == (True, "parked") and E[k]["park"]["at"] == 260,
+   "a vendor end's park carries the record's end time, never the settling sweep's")
+done_tomb = ljob("cx", kind=q.FINISH, state="ended", outcome="cancelled", tip=SHA3, finish={"by": "typed"},
+                 needs=["finish-queue", "keep"], ended_at=100)
+op = q.spent_op("repo--cx", done_tomb, "finish tombstone expired and origin left its tip", 900)
+E = {"repo--cx": done_tomb}
+ok(q.ledger_state(done_tomb) == q.DONE and op["op"] == "remove" and run(E, op) == (True, "removed") and "repo--cx" not in E,
+   "an older host's cancelled finish tombstone (done to the ledger) leaves by its removal, never a prove refused each pass")
+pk = dict(ljob("pr"), state=q.PARKED, park={"reason": "r", "cls": "person", "code": "retired", "at": 1, "by": "gonehost", "wake": None})
+q._RETIRED["v"] = set()
+ok(q.park_spent(pk, "laptop") is None, "a park another live host names is that host's to judge")
+q._RETIRED["v"] = {"gonehost"}
+with patch.object(q, "origin_tip", return_value=""), patch.object(q, "no_origin", return_value=False):
+    got = q.park_spent(pk, "laptop")
+q._RETIRED.pop("v", None)
+ok(got == ("superseded", "origin's branch is gone"), "  one a retired host names is any host's: proved once origin's branch is gone (%s)" % (got,))
+
+print("  S3's landing review: the fixes it confirmed")
+E, k = lrun("vn", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"], vendor_retries=1,
+            next={"branch": "claude/laptop/2026-11-25-vn2", "repo": REPO, "args": []})
+rec = {"mode": "vendor", "outcome": "clean", "turns": 3, "session": "sess-run", "end_reason": "done", "tip": "a" * 40,
+       "model": "m", "effort": "high", "ended": 250}
+seen = []
+with patch.object(q, "free_fields", side_effect=lambda *x: seen.append(x) or {"prefer": "laptop", "freed_at": 250}):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+ok(op.get("free") == {"prefer": "laptop", "freed_at": 250} and seen and seen[0][0].get("branch") == "claude/laptop/2026-11-25-vn2",
+   "a retried vendor build's clean end with a recorded --next carries free_fields over that next, as relayed_end does")
+print("  a vendor cap follows its build-review park, never an un-wakeable person park")
+E, k = lrun("vcp", args=["--harness", "codex"])
+nxt = ljob("vcp", id="vcp-next", by="sess-run", args=[])
+run(E, {"op": "put", "key": k, "entry": nxt})
+rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "ended": 260,
+       "end_reason": "build-review round cap", "tip": SHA3,
+       "cap_park": {"road": "fix-round", "line": "the next step waits for a run to end", "at": 250}}
+with patch.object(q, "free_fields", return_value={"prefer": "buildbox", "freed_at": 260}):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(op["outcome"] == "ended" and r == (True, "queued") and E[k]["id"] == "vcp-next" and E[k]["step"] == 2,
+   "a cap's dispatched fix round settles ended and takes its recorded next (%s)" % (r,))
+ok(E[k]["history"][-1]["outcome"] == "ended" and E[k]["history"][-1]["cls"] is None
+   and E[k]["prefer"] == "buildbox" and not E[k].get("park"),
+   "  no failure spent or person park, and the next takes free_fields")
+E, k = lrun("vca", args=["--harness", "agy"])
+rec = dict(rec, cap_park={"road": "ask", "line": "RELAYED TO the skipper — D1", "at": 250})
+op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "parked") and E[k]["park"]["wake"] == "answer" and E[k]["park"]["at"] == 260
+   and E[k]["outcome"] == "cap" and E[k]["history"][-1]["cls"] is None,
+   "a relayed cap question parks for its answer, preserving the vendor cap and end time (%s)" % (r,))
+ok(q.vendor_said(op, r[1]) == rec["cap_park"]["line"], "  the next move says the relay, never dispatch --person")
+ok("--harness" not in (E[k].get("args") or []) and not q.vendor_road(E[k]),
+   "  the parked question is on the Claude road: only a Claude run acts on a Cap park answer")
+ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "vca-answer",
+           "from": "buildbox", "at": 500}) == (True, "queued"), "  the answer really wakes the cap's parked job")
+for st in ("claimed", "waiting"):
+    # the claim's started word lost: the cap's question still parks for its answer (the landing review: an
+    # `asked` settle is refused "no run" off a running entry, and the sweep re-issued it every pass)
+    E, k = lrun("vcs", state=st, args=["--harness", "codex"])
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "parked") and E[k]["park"]["wake"] == "answer" and E[k]["outcome"] == "cap",
+       "  a %s entry's cap question parks for its answer (%s)" % (st, r))
+for outcome in ("cap", "held"):
+    E, k = lrun("vcu", args=["--harness", "codex"])
+    old = dict(rec, outcome=outcome)
+    if outcome == "cap":
+        old.pop("cap_park")
+    op = q.vendor_end_op(k, E[k], old, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "parked") and not E[k]["park"].get("wake"),
+       "  %s without its own cap park keeps the existing person hold" % outcome)
+for code, wake in (("never-started", None), ("ask", "answer")):
+    E = {"repo--pa": dict(ljob("pa"), state=q.PARKED, park={"reason": "r", "cls": "budget", "code": code, "at": 1, "by": "laptop", "wake": wake})}
+    put = {"op": "put", "key": "repo--pa", "entry": ljob("pa", id="pa-copy", by="skipper")}
+    r1 = run(copy.deepcopy(E), dict(put))
+    r2 = run(E, dict(put, answer=True))
+    ok(r1[0] is False and r1[1].startswith("busy parked") and r2[0] is True,
+       "  a %s park: a plain put is busy parked, the local resume road's answer put wakes it (%s, %s)" % (code, r1, r2))
+fin_done = dict(ljob("rd", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"]), state=q.DONE, proof={"road": "cancelled"})
+fin_park = dict(ljob("rp", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"]), state=q.PARKED,
+                park={"reason": "r", "cls": "budget", "code": "never-started", "at": 1, "by": "laptop", "wake": None})
+for fe in (fin_done, fin_park):
+    with patch.object(q, "stores", return_value=[]), patch.object(q, "find", return_value=[(fleet(), fe["key"], fe, False)]):
+        with contextlib.redirect_stdout(io.StringIO()) as o:
+            rc = q.cmd_raise(SimpleNamespace(repo=REPO, branch=fe["branch"], priority="high"), None)
+    ok(rc == 3, "  raise over a ledger finish %s exits 3, so dispatch's build put goes on (%s)" % (fe["state"], o.getvalue().strip()))
+dj = dict(ljob("cd"), state=q.DONE, proof={"road": "cancelled"}, running_on="laptop", by="sess-other")
+cancelled = []
+a = SimpleNamespace(qid=None, repo=REPO, branch=dj["branch"], no_fleet=False, fleet_only=False, for_session=None, repo_default=False)
+with patch.object(q, "stores", return_value=[]), patch.object(q, "find", return_value=[(fleet(), dj["key"], dj, False)]), \
+        patch.object(q, "caller_unattended", return_value=True), patch.object(q, "callers_record", return_value={"session": "sess-me"}), \
+        patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "cancel_entry", side_effect=lambda *x, **kw: cancelled.append(x[2]) or False):
+    with contextlib.redirect_stdout(io.StringIO()) as o:
+        rc = q.cmd_cancel(a, None)
+ok(rc != 2 and cancelled == [dj["key"]] and "another session" not in o.getvalue(),
+   "  an unattended cancel over a done ledger job held by another session's run is not refused (rc %s)" % rc)
+sys.path.insert(0, str(B))
+import queue_holds
+hq = queue_holds.Holds("/nonexistent")
+br = "claude/laptop/2026-11-25-ph"
+hq._got = ([dict(ljob("ph"), state="relayed", branch=br)], [], None)
+ok(hq.why(REPO, br) is None and "relayed" in (hq.why(REPO, br, put_holds=True) or ""),
+   "  a relayed ledger job holds no step for autofinish, but holds the branch for a plain put (typed-send)")
+hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "land", "reason": "built", "wake": "landed"})], [], None)
+ok(hq.why(REPO, br) is None and "parked" in (hq.why(REPO, br, put_holds=True) or ""),
+   "  a land-parked ledger job: no hold for autofinish, a hold for a plain put")
+hq._got = ([dict(ljob("ph"), state="relayed", branch=br)], [], None)
+ok("relayed" in (hq.why(REPO, br, finish_holds=True) or ""),
+   "  round 2's review: a relayed ledger job holds the branch for autofinish's landing (its finish put is refused busy parked)")
+hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "budget", "reason": "spent"})], [], None)
+ok("spent" in (hq.why(REPO, br, finish_holds=True) or ""), "  a budget-parked one holds it too, its reason named")
+hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "land", "reason": "built", "wake": "landed"})], [], None)
+ok(hq.why(REPO, br, finish_holds=True) is None and not queue_holds.holds_finish(dict(state="relayed")),
+   "  a land park stays the landing's own wake; an old-style relayed entry (no job) holds nothing")
+hq._got = ([dict(ljob("ph"), state="parked", branch=br, park={"code": "ci", "reason": "pending", "wake": "ci"})], [], None)
+ok((hq.why(REPO, br) or "").startswith("its job waits on its wake `ci`")
+   and (hq.why(REPO, br, put_holds=True) or "").startswith("its job is parked"),
+   "  park-prevention S2: a `ci` park reads as waiting on its sweep's wake (helm queues it, no S1); a plain put is still held")
+
+print("  S3's landing review, round 3: the fixes it confirmed")
+reset()
+ob = q.outbox_dir()
+ob.mkdir(parents=True, exist_ok=True)
+(ob / "0000000000000000004-1.json").write_text(json.dumps({"op": "put", "key": "repo--o3", "queued_op_at": now,
+                                                           "entry": ljob("o3", kind=q.FINISH, tip=SHA3)}))
+f = fleet()
+with patch.object(f, "do", return_value=["busy running on studio (a finish)"]):
+    q.flush(f)
+ok(not list(ob.glob("*.json")) and not ((ob / "kept").is_dir() and list((ob / "kept").glob("*.json")))
+   and not [x for x in events("card") if x.get("card") in ("queue-kept", "queue-dropped")],
+   "a finish put replayed `busy … (a finish)` is in hand, as autofinish-run reads it: deleted as sent, no card")
+ok(not q.finish_in_hand({"op": "put", "entry": ljob("o4")}, "busy running on studio (a finish)")
+   and q.finish_in_hand({"op": "put", "entry": ljob("o4", kind=q.FINISH)}, "busy queued by session abcd1234 (a finish)"),
+   "  a build's put answered so is no finish in hand; a finish's queued-by answer is")
+k = "repo--pb"
+E = {k: dict(ljob("pb"), state="parked", attempts=5, last_refusal="host: died", queued_at=100,
+             park={"reason": "its budget is spent", "cls": "budget", "code": "budget", "at": 300, "by": "laptop", "wake": None})}
+r = run(E, {"op": "put", "key": k, "entry": ljob("pb", id="pb-p", queued_at=900, put_at=900), "person": True})
+e = E[k]
+ok(r[0] is True and e["state"] == "queued" and e.get("attempts") == 0 and not e.get("last_refusal") and e["queued_at"] == 900,
+   "a person's put over a budget park starts its claim counters afresh: no queue-stuck card at once (%s)"
+   % ({f_: e.get(f_) for f_ in ("attempts", "last_refusal", "queued_at")},))
+E, k = lrun("mv", kind=q.FINISH, tip=SHA3, finish={"by": "lander"}, needs=["finish-queue", "keep"])
+mv = []
+q.apply_changes(E, [q.end_op(k, E[k], {"id": E[k]["id"], "session": "sess-run"})], moves=mv)
+ok([m.get("move") for m in mv] == ["depart", "word"] and mv[0].get("action") == "tombstoned"
+   and mv[1].get("word") == "settle" and mv[1].get("lease") == 1,
+   "a ledger finish's end logs its departure and its settle's word line, with its lease (%s)" % mv)
+e = ljob("n8", kind=q.FINISH, state="ended", tip=SHA3, ran_on="laptop", session="s8")
+for i, t_ in enumerate((1000, 5000)):
+    op = q.never_started_set("repo--n8", e, {"id": e["id"], "session": "s8"}, "laptop", "finish never started (refused)", t_)
+    e.update({f_: v for f_, v in op["fields"].items() if v is not None})
+    want = t_ + min(q.SKIP * 2 ** i, q.STEP_SKIP_MAX)
+    ok(e["state"] == "queued" and e["refused_until"]["laptop"] == want,
+       "  a never-started finish skips its host as a settle would, doubled per such end there (try %d)" % (i + 1))
+    e.update(state="ended")
+br_ = "claude/laptop/2026-11-25-rc"
+run_e = dict(ljob("rc"), state="running")
+w = q.retire_card_why("laptop", run_e, dict(run_e, state="queued", host="laptop"), True)
+ok("pinned to laptop" in w and "--person" in w and "another host may start" not in w,
+   "a retirement's card over a step requeued pinned to the gone host says so, and names --person")
+w = q.retire_card_why("laptop", run_e, dict(run_e, state="parked", park={"reason": "its budget is spent"}), True)
+ok("parked (its budget is spent)" in w and "--person" in w and "Before dispatching" not in w,
+   "  over a job the retirement parked: the park and --person, never a plain dispatch")
+w = q.retire_card_why("laptop", run_e, {}, False)
+ok("did not read back" in w, "  over a job whose state did not read back: says so")
+ok("another host may start" in q.retire_card_why("laptop", run_e, dict(run_e, state="queued", host=""), True),
+   "  an unpinned requeue keeps its words")
+w = q.retire_card_why("laptop", run_e, dict(run_e, state="queued", host="laptop", pinned_why="commits origin lacks"), True)
+ok("held one" in w and "--cancel" in w and "--person" not in w,
+   "  a held pin, which a person's put keeps: the card says cancel, then dispatch again, never --person")
+w = q.retire_card_why("laptop", run_e, dict(run_e, state="queued", id="rc-rep", job_id="job-rc-rep"), True)
+ok("--replace took the key" in w and "(a host end)" not in w,
+   "  a person's waiting --replace that took the key at the retirement's settle: the card says so")
+w = q.retire_card_why("laptop", run_e, dict(run_e, state="queued", id="rc-ans", resumed_from="rc"), True)
+ok("skipper's answer" in w and "resumed the same job" in w and "--replace" not in w,
+   "  round 2's review: a skipper's answer held behind the run (the same job) is named as a resume, not a --replace")
+
+print("  S3's landing review, round 4: a watch ends on a ledger job done, parked or landing")
+for st in ("done", "parked", "landing", "relayed", "claimed"):
+    Ew = {"repo--w": {"id": "w1", "key": "repo--w", "state": st, "queued_at": 100, "job_id": "j"}}
+    with patch.object(q, "split_qid", return_value=("fleet", "repo--w")), \
+            patch.object(q, "watch_read", return_value=(Ew, False)), patch.object(q, "reservations", return_value={}), \
+            contextlib.redirect_stdout(io.StringIO()):
+        rc = q.cmd_watch(SimpleNamespace(qid="fleet:repo--w", until="waiting", for_min=0), SimpleNamespace(launchctl=None))
+    ok(rc == (1 if st == "claimed" else 3), "  a watch over a %s entry exits %s (%s)" % (st, 1 if st == "claimed" else 3, rc))
+
+print("queue-no-eat S4 and S3 leftovers (docs/queue-no-eat-2026-11-16.md)")
+
+
+def s4_ledger_hosts(t=10000):
+    for h in ("laptop", "buildbox"):
+        rf = T / ("s4-host-%s.json" % h)
+        rf.write_text(json.dumps({"host": h, "protocol": q.LEDGER_PROTOCOL, "at": t,
+                                  "load": {}, "mem": {}, "limits": {},
+                                  "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": []}))
+        rc, _, err = cli("hosts", "put", "--file", str(rf), "--refresh", host=h, at=t)
+        assert rc == 0, err
+
+
+def s4_claim(topic, *extra, host="laptop", at=10000, **env):
+    rc, out, err = enqueue(topic, *extra, "--claim", host=host, at=at, **env)
+    assert rc == 0, (rc, out, err)
+    e = entry(topic)
+    assert e and e.get("state") == "claimed", e
+    return e
+
+
+def s4_start(topic, *extra, host="laptop", at=10000, sid="s-s4"):
+    e = s4_claim(topic, *extra, host=host, at=at)
+    rc, out, err = cli("started", "fleet:repo--" + topic, "--label", e["job"], "--session", sid,
+                     *CTX, host=host, at=at + 10)
+    assert rc == 0, (rc, out, err)
+    return entry(topic), e["job"]
+
+
+# 1. end_claim & CLI failed/ended across all 6 classes, implicit phrases, pre-start FINISH
+reset()
+s4_ledger_hosts(10000)
+
+e = s4_claim("s4wait", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4wait", "--label", e["job"], "--cls", "wait", "--code", "after-unlanded",
+                 "--wait-s", "600", "--why", "waiting for predecessor", *CTX, host="laptop", at=10050)
+w = entry("s4wait")
+ok(rc == 0 and w["state"] == "queued" and w.get("not_before") == 10650 and not q.step_counted(w),
+   "S4 end_claim wait: queued until backoff without spending budget (%s)" % (w,))
+
+e = s4_claim("s4host", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4host", "--label", e["job"], "--cls", "host", "--code", "worktree",
+                 "--why", "invalid worktree", *CTX, host="laptop", at=10050)
+h = entry("s4host")
+ok(rc == 0 and h["state"] == "queued" and (h.get("refused_until") or {}).get("laptop") == 10050 + q.SKIP
+   and h["history"][-1]["cls"] == "host",
+   "S4 end_claim host: skips host for SKIP and records host class (%s)" % (h,))
+
+e = s4_claim("s4hostcode", "--pin", "laptop", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4hostcode", "--label", e["job"], "--host-failure",
+                 "--cls", "host", "--code", "worktree", "--why", "invalid worktree", *CTX, host="laptop", at=10050)
+hc = entry("s4hostcode")
+ok(rc == 0 and hc["state"] == "queued" and hc["history"][-1]["cls"] == "host"
+   and hc["history"][-1]["code"] == "worktree" and len(q.step_counted(hc)) == 1,
+   "S4 refused at the old host cap: preserves the explicit failure code and counts one end (%s)" % (hc,))
+
+e = s4_claim("s4arm", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4arm", "--label", e["job"], "--cls", "arm", "--code", "no-login",
+                 "--why", "no account", *CTX, host="laptop", at=10050)
+a = entry("s4arm")
+ok(rc == 0 and a["history"][-1]["cls"] == "arm" and a["history"][-1].get("code") == "no-login",
+   "S4 end_claim arm: records arm class and code (%s)" % (a,))
+
+e = s4_claim("s4job", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4job", "--label", e["job"], "--cls", "job", "--code", "no-brief",
+                 "--why", "missing brief", *CTX, host="laptop", at=10050)
+jb = entry("s4job")
+ok(rc == 0 and jb["state"] == "parked" and (jb.get("park") or {}).get("cls") == "job"
+   and (jb.get("park") or {}).get("code") == "no-brief",
+   "S4 end_claim job: parked immediately (%s)" % (jb,))
+
+for code in ("waiting", "cut", "cap-review"):
+    tp = "s4u-" + code
+    e, _ = s4_start(tp, host="laptop", at=10000, sid="s-" + tp)
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + tp,
+                     "--outcome", "failed", "--cls", "unfinished", "--code", code, "--why", code + " stop",
+                     "--park", *CTX, host="laptop", at=10050)
+    u = entry(tp)
+    if code == "cut":
+        ok(rc == 0 and u["state"] == "queued" and u.get("continue") and u["history"][-1]["cls"] == "unfinished",
+           "S4 older cut with --park: retries within its unfinished budget (%s)" % (u,))
+    elif code == "waiting":
+        ok(rc == 0 and u["state"] == "parked" and u["park"]["code"] == "ask" and u["park"]["wake"] == "answer"
+           and not q.step_counted(u), "S4 older waiting with --park: an answer wakes it, no retry budget spent (%s)" % (u,))
+    else:
+        ok(rc == 0 and u["state"] == "parked" and u["park"]["cls"] == "unfinished" and u["park"]["code"] == code,
+           "S4 unfinished %s: parked with unfinished class (%s)" % (code, u))
+ok(sum(1 for ev in events("card") if ev.get("card") == "queue-parked" and str(ev.get("branch") or "").startswith("claude/laptop/2026-11-14-s4u-")) == 2,
+   "  filing R18 queue-parked cards for the answer and review stops")
+
+print("  issue 1277: a Claude build's cap takes the fix round build-review park recorded as its next")
+
+
+def cap_end(tp, receipt, put_at=10020, next_put=True):
+    """TP's Claude build ends at its review cap, as dispatch's supervisor says it, after its run put a --next at PUT_AT
+    (park's fix round) and build-review's park left RECEIPT (a dict, raw text, or None for no --cap-park)."""
+    sid = "s-" + tp
+    e, _ = s4_start(tp, host="laptop", at=10000, sid=sid)
+    if next_put:
+        rc_n, out_n, _ = enqueue(tp, "--by", sid, "--arg=--note", "--arg=fix round 1", host="laptop", at=put_at)
+        assert rc_n == 0 and "next recorded" in out_n, (rc_n, out_n)
+    extra = [] if receipt is None else ["--cap-park", receipt if isinstance(receipt, str) else json.dumps(receipt)]
+    rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", sid,
+                       "--outcome", "failed", "--cls", "unfinished", "--code", "cap-review",
+                       "--why", "its review loop ended cap", "--park", *extra, *CTX, host="laptop", at=10050)
+    return rc, out, err, entry(tp)
+
+
+def fix_receipt(tp, **kw):
+    return dict({"road": "fix-round", "at": 10025, "ended": 10015, "session": "s-" + tp}, **kw)
+
+
+rc, out, err, cp = cap_end("s4cp-take", fix_receipt("s4cp-take"))
+last = (cp.get("history") or [{}])[-1]
+ok(rc == 0 and "settled: next-taken" in out and cp["state"] == "queued" and cp.get("step") == 2
+   and "--note" in (cp.get("args") or []) and not cp.get("park") and not cp.get("next"),
+   "a Claude cap whose park put fix round 1 as next: the settle frees it, queued as step 2, never parked (%s %s)" % (out, cp))
+ok(last.get("outcome") == "ended" and last.get("cls") is None and last.get("code") == "cap fix-round"
+   and cp.get("kind") != q.FINISH and not cp.get("tip") and not cp.get("proof"),
+   "  the end is no failure spent and no build: no tip, no proof, no landing (%s)" % (last,))
+ok(not any(ev.get("card") == "queue-parked" and str(ev.get("branch") or "").endswith("s4cp-take")
+           for ev in events("card")), "  no queue-parked card: nothing waits on a person (no S6 stall)")
+
+for tp, receipt, kw, why in (
+        ("s4cp-none", None, {}, "no --cap-park (an older supervisor)"),
+        ("s4cp-ask", fix_receipt("s4cp-ask", road="ask"), {}, "park asked (its fix rounds spent)"),
+        ("s4cp-early", fix_receipt("s4cp-early", ended=10030, at=10040), {}, "a --next put before the loop's cap end"),
+        ("s4cp-late", fix_receipt("s4cp-late", at=10018), {}, "a --next put after park's record"),
+        ("s4cp-sess", fix_receipt("s4cp-sess", session="s-other"), {}, "another session's receipt"),
+        ("s4cp-bad", "{not json", {}, "a receipt that does not read"),
+        ("s4cp-noend", fix_receipt("s4cp-noend", ended=None), {}, "a receipt with no cap end"),
+        ("s4cp-nonext", fix_receipt("s4cp-nonext"), {"next_put": False}, "no recorded next")):
+    rc, out, err, cp = cap_end(tp, receipt, **kw)
+    ok(rc == 0 and cp["state"] == "parked" and cp["park"]["cls"] == "unfinished" and cp["park"]["code"] == "cap-review"
+       and cp.get("step", 1) == 1 and "settled: next-taken" not in out,
+       "  %s: the cap still parks for a person (%s)" % (why, cp.get("park")))
+    if tp == "s4cp-nonext":
+        ok("not recorded as this entry's next" in cp["park"]["reason"],
+           "  a fix round park counted with no recorded next says so on the park (%s)" % (cp["park"]["reason"],))
+    elif tp in ("s4cp-early", "s4cp-late", "s4cp-sess"):
+        ok("its recorded next is not park's fix round" in cp["park"]["reason"],
+           "  a recorded next park did not write is named so on the park (%s)" % (cp["park"]["reason"],))
+
+e = s4_claim("s4unk", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4unk", "--label", e["job"], "--cls", "unknown", "--code", "crash",
+                 "--why", "unexpected failure", *CTX, host="laptop", at=10050)
+uk = entry("s4unk")
+ok(rc == 0 and uk["history"][-1]["cls"] == "unknown", "S4 end_claim unknown: records unknown class (%s)" % (uk,))
+
+e = s4_claim("s4rfg", at=10000)
+cli("failed", "fleet:repo--s4rfg", "--label", e["job"], "--why", "refused for good, cannot build",
+    *CTX, host="laptop", at=10050)
+rfg = entry("s4rfg")
+ok(rfg["state"] == "parked" and (rfg.get("park") or {}).get("cls") == "job",
+   "S3 leftover: refused for good implicit phrase settles as job (%s)" % (rfg,))
+
+e = s4_claim("s4going", at=10000)
+cli("failed", "fleet:repo--s4going", "--label", e["job"], "--why", "other run is still going after 120 min",
+    *CTX, host="laptop", at=10050)
+going = entry("s4going")
+ok(going["state"] == "queued" and going["history"][-1]["cls"] == "wait",
+   "S4 implicit phrase 'is still going after ': settles as wait (%s)" % (going,))
+
+s4_fr = T / "s4-finish-ready"
+s4_fr.mkdir(exist_ok=True)
+s4_lctl = s4_fr / "launchctl"
+s4_lctl.write_text('#!/bin/sh\n[ "$1" = print ] || exit 64\nexit 0\n')
+s4_lctl.chmod(0o755)
+s4_wl = s4_fr / "wordlist.txt"
+s4_wl.write_text("zz-fixture-word\n")
+(T / "home" / ".claude" / "skills" / "finish").mkdir(parents=True, exist_ok=True)
+(T / "home" / ".claude" / "skills" / "finish" / "SKILL.md").write_text("")
+s4_af = T / "s4-afstate"
+s4_af.mkdir(exist_ok=True)
+(s4_af / "armed").write_text('{"by": "t", "ts": 1}\n')
+s4_fenv = {"WHARF_RUNS_LAUNCHCTL": str(s4_lctl), "HELLOWORLD_WORDLIST": str(s4_wl), "AUTOFINISH_STATE_DIR": str(s4_af)}
+
+fin_json = json.dumps({"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True, "hold": False, "merge": False})
+e = s4_claim("s4fpre", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4fpre", "--label", e["job"], "--cls", "wait", "--code", "headroom",
+                 "--why", "full", *CTX, host="laptop", at=10050, **s4_fenv)
+fp = entry("s4fpre")
+ok(rc == 0 and fp["state"] == "queued" and fp.get("kind") == q.FINISH and fp["state"] != "ended",
+   "S4 pre-start FINISH fail settles cleanly without ended tombstone (%s)" % (fp,))
+
+for replacing in (False, True):
+    reset()
+    s4_ledger_hosts(10000)
+    topic = "s4livewait" + ("rep" if replacing else "")
+    e = s4_claim(topic, host="laptop", at=10000)
+    previous = record_of(e, pid=os.getpid())
+    prior = json.loads(previous.read_text())
+    prior.update(started=9000, session="previous-run")
+    prior.pop("queue"); prior.pop("queue_job")
+    previous.write_text(json.dumps(prior))
+    rc, _, err = cli("waiting", "fleet:" + e["key"], "--label", e["job"], *CTX, at=10010)
+    assert rc == 0, err
+    if replacing:
+        rc, _, err = enqueue(topic, "--replace", "--by", "replacement", at=10020,
+                             REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+        assert rc == 0, err
+    rc, _, err = cli("failed", "fleet:" + e["key"], "--label", e["job"], "--cls", "wait",
+                     "--code", "prev-running", "--wait-s", "600", *CTX, at=10050)
+    held = entry(topic)
+    ok(rc == 0 and held["state"] == "queued" and held.get("running_on") == "laptop"
+       and not q.step_counted(held) and (not replacing or held.get("by") == "replacement"),
+       "S4 previous run still live: wait preserves its branch hold, replacement=%s" % replacing)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10651)
+    ok(rc == 0 and entry(topic)["state"] == "queued",
+       "  a peer cannot claim beside the earlier run after the wait, replacement=%s" % replacing)
+    own(previous).unlink()
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "previous-run",
+                     *CTX, host="laptop", at=10652)
+    ok(rc == 0 and not entry(topic).get("running_on"),
+       "  the earlier run's own end releases its branch hold, replacement=%s" % replacing)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10653)
+    ok(rc == 0 and entry(topic)["state"] == "claimed" and entry(topic).get("claimed_by") == "buildbox",
+       "  a peer can claim once the earlier run ended, replacement=%s" % replacing)
+
+# 2. cmd_ended: built without proof refused; built + finish-spec atomic FINISH; pinned vs unpinned; next beats FINISH
+reset()
+s4_ledger_hosts(10000)
+
+e, _ = s4_start("s4np", host="laptop", at=10000, sid="s-np")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-np",
+                   "--outcome", "built", *CTX, host="laptop", at=10050)
+ok(rc == 0 and (entry("s4np") or {}).get("state") == "running"
+   and (events("ended") or [{}])[-1].get("result") == "no proof",
+   "S4 ended built without proof: refused cleanly (%s)" % ((events("ended") or [{}])[-1],))
+
+spec_f = T / "s4-spec.json"
+spec_f.write_text(json.dumps({
+    "tip": SHA3, "origin_has_tip": True,
+    "finish": {"by": "yolo", "rule": "M", "from": "buildbox", "origin_has_tip": True, "hold": False, "merge": False},
+    "meta": {"test": 1},
+}))
+# The autofinish spec omits priority unless its caller explicitly authorizes an override.
+for priority in (None, "high", "force"):
+    E, k = lrun("force-af-" + str(priority), priority="force", rank=q.RANKS["force"])
+    spec = json.loads(spec_f.read_text())
+    meta = {"prefer": "laptop", "unattended": True, "waiter": ""}
+    if priority:
+        meta["priority"] = priority
+    op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                     finish=spec["finish"], finish_meta=meta, proof={"tip": SHA3, "tip_on_origin": True})
+    result = run(E, op)
+    f = E[k]
+    # priority-carry: with no override the force build's landing carries its rank as high (force
+    # buys one run), never force, so it still uses only its own cap.
+    expected = priority or "high"
+    with patch.object(q, "rc_mod", return_value=SimpleNamespace(shared_cap=lambda n: n, builder_refusal=lambda: None)):
+        cap = q.cap_for(3, f["priority"], kind=f.get("kind"))
+    ok(result == (True, "queued") and f.get("kind") == q.FINISH and f.get("priority") == expected
+       and f.get("rank") == q.RANKS[expected] and cap == (4 if priority == "force" else 3)
+       and (f.get(q.CARRIED) == "build") == (priority is None),
+       "S4 autofinish force build: finish priority %s uses only its own cap (%s, %s)" % (expected, result, f))
+e, _ = s4_start("s4unpin", host="buildbox", at=10000, sid="s-unpin")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-unpin",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fu = entry("s4unpin")
+ok(rc == 0 and "settled: finish-queued" in out and fu["state"] == "queued" and fu.get("kind") == q.FINISH
+   and fu.get("prefer") == "buildbox" and not fu.get("host") and isinstance(fu.get("freed_at"), int),
+   "S3/S4 built + finish-spec (unpinned): atomic FINISH prefers ran_on and stamps freed_at (%s)" % (fu,))
+
+e, _ = s4_start("s4pin", "--pin", "buildbox", "--why", "local device", host="buildbox", at=10000, sid="s-pin")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-pin",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fpi = entry("s4pin")
+ok(rc == 0 and fpi.get("host") == "buildbox" and fpi.get("pin_kind") == "typed",
+   "S4 built + finish-spec (pinned): preserves typed host pin (%s)" % (fpi,))
+
+e, _ = s4_start("s4nxt", host="buildbox", at=10000, sid="s-nxt")
+rc_n, out_n, err_n = enqueue("s4nxt", "--by", "s-nxt", "--arg=--note", "--arg=step 2", host="buildbox", at=10020)
+ok(rc_n == 0 and "next recorded" in out_n, "S4 holder --next recorded on running entry (%s)" % (out_n,))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-nxt",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fn = entry("s4nxt")
+ok(rc == 0 and "settled: next-taken" in out and fn["state"] == "queued" and fn.get("step") == 2
+   and fn.get("kind") != q.FINISH and "--note" in (fn.get("args") or []),
+   "S4 built with both holder --next and finish-spec: --next wins cleanly (%s)" % (fn,))
+
+# 3. S3 leftovers: mine replaces, LAND_PARK_BOUND, ended record in sweep, park_spent, outbox non-dict, stale, branch_elsewhere
+reset()
+s4_ledger_hosts(10000)
+
+e = s4_claim("s4rep", "--by", "s-old", host="laptop", at=10000)
+# attach replace (both person --replace and answer replace copy paths) via put
+rc_r, _, err_r = enqueue("s4rep", "--by", "s-new", "--replace", "--arg=--note", "--arg=replaced step", host="laptop", at=10020,
+                        REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+ok(rc_r == 0 and bool((entry("s4rep") or {}).get("replace")), "S3 leftover: --replace on claimed entry stores replace dict")
+rc_m, out_m, err_m = cli("mine", "fleet:repo--s4rep", "--label", e["job"], "--job-id", e["job_id"], *CTX, host="laptop", at=10030)
+rep_e = entry("s4rep")
+ok(rc_m == 3 and rep_e["state"] == "queued" and rep_e.get("by") == "s-new" and "replace" not in rep_e,
+   "S3 leftover cmd_mine: refuses replaced claim (exit 3), settles wait/replaced and promotes replacement (%s)" % (rep_e,))
+ok(not list(q.claims_dir().glob("*.json")) if q.claims_dir().is_dir() else True,
+   "  unreserving its claim slot")
+
+for waiting in (False, True):
+    reset()
+    s4_ledger_hosts(10000)
+    topic = "s4ownlive" + ("wait" if waiting else "claim")
+    e = s4_claim(topic, host="laptop", at=10000)
+    previous = record_of(e, pid=os.getpid())
+    prior = json.loads(previous.read_text())
+    prior.update(started=9000, session="previous-run")
+    prior.pop("queue"); prior.pop("queue_job")
+    previous.write_text(json.dumps(prior))
+    if waiting:
+        rc, _, err = cli("waiting", "fleet:" + e["key"], "--label", e["job"], *CTX, at=10010)
+        assert rc == 0, err
+    rc, _, err = enqueue(topic, "--replace", "--by", "replacement", at=10020,
+                         REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+    assert rc == 0, err
+    rc, _, err = cli("mine", "fleet:" + e["key"], "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+    held = entry(topic)
+    ok(rc == 3 and held["state"] == "queued" and held.get("running_on") == "laptop"
+       and held.get("by") == "replacement" and not q.step_counted(held),
+       "S4 mine replacement preserves earlier live run's host, waiting=%s" % waiting)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10651)
+    ok(rc == 0 and entry(topic)["state"] == "queued",
+       "  mine's replacement cannot start on a peer beside the earlier run, waiting=%s" % waiting)
+    own(previous).unlink()
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "previous-run",
+                     *CTX, host="laptop", at=10652)
+    ok(rc == 0 and not entry(topic).get("running_on"),
+       "  earlier run releases mine's replacement branch hold on its own end, waiting=%s" % waiting)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10653)
+    ok(rc == 0 and entry(topic)["state"] == "claimed" and entry(topic).get("claimed_by") == "buildbox",
+       "  mine's replacement becomes claimable by a peer after the earlier run ends, waiting=%s" % waiting)
+
+subprocess.run(["git", "-C", REPO, "branch", "-f", "claude/laptop/2026-11-14-s4lp", "main"], check=True)
+e, _ = s4_start("s4lp", host="laptop", at=10000, sid="s-lp")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lp",
+    "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=10050)
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND - 10)
+ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]],
+   "S3 leftover LAND_PARK_BOUND: no queue-parked card before LAND_PARK_BOUND")
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND + 10)
+lp_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(lp_cards) == 1, "S3 leftover LAND_PARK_BOUND: files R18 queue-parked card past LAND_PARK_BOUND (%s)" % (lp_cards,))
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND + 100)
+ok(len([ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]) == 1,
+   "  and files at most once")
+subprocess.run(["git", "-C", REPO, "branch", "-D", "claude/laptop/2026-11-14-s4lp"], capture_output=True)
+
+# queue-land-reclass's landing review: a built park the judge refused is carded past the same bound as `land`,
+# and one parked as an owner's question at once
+for code, at_once in (("launch-declined", False), ("ask", True)):
+    br = "claude/laptop/2026-11-14-s4lr" + code[:3]
+    subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+    e, _ = s4_start("s4lr" + code[:3], host="laptop", at=20000, sid="s-lr" + code)
+    cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lr" + code,
+        "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--code", code, "--why", "refused: " + code,
+        *CTX, host="laptop", at=20050)
+    cards = lambda: [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+    ok(entry("s4lr" + code[:3]).get("park", {}).get("code") == code and len(cards()) == (1 if at_once else 0),
+       "a built %s park is carded %s (%s)" % (code, "at once" if at_once else "not before the bound", cards()))
+    cli("sweep", *CTX, host="laptop", at=20050 + q.LAND_PARK_BOUND + 10)
+    ok(len(cards()) == 1, "  and files one queue-parked card past LAND_PARK_BOUND, %s (%s)" % (code, cards()))
+    subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
+# round 2: a later refusal that reclasses this session's `land` park to an owner's question is carded at once
+br = "claude/laptop/2026-11-14-s4lrre"
+subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+e, _ = s4_start("s4lrre", host="laptop", at=30000, sid="s-lrre")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrre",
+    "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=30050)
+rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrre",
+                 "--launch-reason", "open for the owner: D1", "--launch-code", "ask", *CTX, host="laptop", at=30060)
+re_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(rc == 0 and entry("s4lrre").get("park", {}).get("code") == "ask" and len(re_cards) == 1,
+   "a reclass to an owner's question files one queue-parked card at once (%s %s)" % (err, re_cards))
+subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
+# dead claimed entry whose run record read ended -> host or unknown in _sweep, never ended->built (land)
+e = s4_claim("s4deadrec", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="screen vanished")
+cli("sweep", *CTX, host="laptop", at=10050)
+dr = entry("s4deadrec")
+ok(dr["state"] == "queued" and dr["history"][-1]["cls"] == "host" and dr.get("park") is None,
+   "S3 leftover _sweep ended record on claimed entry (host reason): settles host, never built/land (%s)" % (dr,))
+
+e = s4_claim("s4deadunk", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="exit 1")
+cli("sweep", *CTX, host="laptop", at=10050)
+du = entry("s4deadunk")
+ok(du["history"][-1]["cls"] == "unknown" and du.get("park") is None,
+   "S3 leftover _sweep ended record on claimed entry (plain exit): settles unknown, never built/land (%s)" % (du,))
+
+# round 2: dispatch-rc writes "never started" as the end reason, never an outcome: still a host end
+e = s4_claim("s4deadns", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="never started")
+cli("sweep", *CTX, host="laptop", at=10050)
+dn = entry("s4deadns")
+ok(dn["history"][-1]["cls"] == "host" and dn["history"][-1]["code"] == "never-started",
+   "the sweep reads dispatch-rc's never-started end reason as a host end (%s)" % (dn,))
+
+# round 2: a queued entry a direct run marked live here is freed at that run's proved end, as by main's bare ended
+rc_d, out_d, err_d = enqueue("s4dfree", at=10000)
+rc_d, out_d, err_d = cli("started", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-s4dfree", "--session", "s-direct",
+                         *CTX, host="laptop", at=10010)
+live_d = (entry("s4dfree") or {}).get("running_on")
+rc_d, out_d, err_d = cli("ended", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-s4dfree", "--session", "s-direct",
+                         "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=10050)
+fd = entry("s4dfree") or {}
+ok(live_d == "laptop" and rc_d == 0 and fd.get("state") == "queued" and not fd.get("running_on") and "settled: stale" not in out_d,
+   "a direct run's proved end frees the queued entry it marked live here (%s %s %s)" % (live_d, fd, out_d))
+
+ok(q.park_spent({"repo": REPO, "branch": "claude/laptop/2026-11-14-missing", "park": {"by": "laptop"}}, "laptop") is not None
+   and q.park_spent({"repo": REPO, "branch": "claude/laptop/2026-11-14-missing", "park": {"by": "retired-host"}}, "laptop") is None,
+   "S3 leftover park_spent no_origin: None when by not in ('', host.lower())")
+
+# outbox_ops and flush on valid non-dict JSON
+ob = q.qdir() / "outbox"
+ob.mkdir(parents=True, exist_ok=True)
+bad_ob = ob / "99999-non-dict.json"
+bad_ob.write_text("[1, 2, 3]\n")
+ok(isinstance(q.outbox_ops(), list), "S3 leftover outbox_ops skips valid non-dict JSON safely")
+cli("sweep", *CTX, host="laptop", at=10060)
+ok(not bad_ob.exists() and (ob / "kept" / "99999-non-dict.json").is_file(),
+   "S3 leftover flush quarantines non-dict JSON into outbox/kept/")
+
+ok(all(q.stale(w) for w in ("stale", "no run", "no proof", "another job", "not a ledger entry",
+                            "done already", "not parked", "refused: something")),
+   "S3 leftover stale(): matches every ledger refusal message")
+
+# branch_elsewhere & cmd_branch_word ignore DONE ledger jobs
+e, _ = s4_start("s4done", host="buildbox", at=10000, sid="s-done")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-done",
+    "--outcome", "cancelled", "--why", "done test", *CTX, host="buildbox", at=10050)
+ok(entry("s4done").get("state") == q.DONE and q.ledger_state(entry("s4done")) == q.DONE,
+   "cancelled ledger job reads DONE")
+ok(q.branch_elsewhere(e["branch"]) == [],
+   "S3 leftover branch_elsewhere: ignores DONE ledger job")
+rc_bw, out_bw, _ = cli("started", "--repo", REPO, "--branch", e["branch"], "--session", "s-other", *CTX, host="laptop", at=10060)
+ok(rc_bw == 0 and entry("s4done").get("state") == q.DONE,
+   "S3 leftover cmd_branch_word: ignores DONE ledger job (rc=%s, out=%s)" % (rc_bw, out_bw))
+before_done = copy.deepcopy(entry("s4done"))
+rc_bw, out_bw, _ = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-done",
+                       "--outcome", "built", "--finish-spec", str(spec_f), *CTX, host="buildbox", at=10070)
+ok(rc_bw == 0 and "settled: stale" in out_bw and entry("s4done") == before_done,
+   "a delayed finish spec reports its stale settle, so its supervisor never launches another landing")
+
+print("S4: a deferred landing waits for its build settle to confirm")
+# Exercise the supervisor's fallback with the real queue handler. The landing judge defers
+# the yard road's spec, and the launcher only records calls in this fixture.
+dispatch_source = (B / "dispatch").read_text()
+end_function = dispatch_source[dispatch_source.index("queue_ended() {"):dispatch_source.index("\n# ask-resume-road S7", dispatch_source.index("queue_ended() {"))]
+launch_function = dispatch_source[dispatch_source.index("yolo_launch() {"):dispatch_source.index("\n# The fire path's quiet refusals:")]
+deferred_launcher = T / "s4-deferred-launcher"
+deferred_launcher.write_text('#!/bin/sh\nprintf "launch\\n" >> "$S4_FALLBACK_CALLS"\n')
+deferred_launcher.chmod(0o755)
+deferred_script = r'''
+start=0; probe=0; sid=$1; repo=$2; branch=$3; state=$4; Q=$5; here=$6
+fromq=$7; AFRUN=$8; proof_tip=$9; wt=$repo
+qctx=(--cap 3 --launchctl "$here/../tests/nonexistent-launcher" --prefix org.example.claude --jobbin "$here/bin/dispatch")
+mode=yolo; yolo=1; handed=0; rc=0; ho_judged=0; ho_spec_defer=0
+ho_m=; ho_rule=; ho_by=; launched=0; fix_round=0
+requeued_end() { return 1; }
+queue_on() { return 0; }
+_classify_build_end() { printf 'clean\037\037\0370\037\n'; }
+_head_origin_tip() { printf '%s 1\n' "$proof_tip"; }
+yolo_judge() { ho_m=yolo; ho_rule=M; ho_by=yard; ho_spec_defer=1; return 2; }
+declined() { printf 'declined: %s\n' "$1"; }
+note_launch() { :; }
+'''
+deferred_script += end_function + "\n" + launch_function + "\nqueue_ended; yolo_launch 0\n"
+
+
+def deferred_end(e, queue_bin=QB):
+    calls = T / "s4-deferred-calls"
+    own(calls).unlink(missing_ok=True)
+    state = T / "s4-deferred-state.json"
+    session = e.get("session") or "s-done"
+    state.write_text(json.dumps({"session": session}))
+    env = dict(os.environ, DISPATCH_HOST="laptop", S4_FALLBACK_CALLS=str(calls),
+               DISPATCH_QUEUE_NOW="10080", DISPATCH_QUEUE_JOB="fleet:%s %s" % (e["key"], e["job_id"]))
+    p = subprocess.run(["bash", "-u", "-c", deferred_script, "deferred-end", session, REPO,
+                        e["branch"], str(state), queue_bin, str(B.parent), "fleet:" + e["key"],
+                        str(deferred_launcher), SHA3], capture_output=True, text=True, env=env)
+    return p, calls.exists()
+
+
+late, launched = deferred_end(before_done)
+ok(late.returncode == 0 and "settled: stale" in late.stdout and not launched and entry("s4done") == before_done,
+   "a deferred landing never launches after a stale build settle (%s %s)" % (late.stdout, late.stderr))
+e, _ = s4_start("s4deferred", host="laptop", at=10000, sid="s-deferred")
+unread, launched = deferred_end(e, str(T / "missing-queue-handler"))
+ok(unread.returncode == 0 and not launched and entry("s4deferred")["state"] == "running",
+   "a deferred landing never launches after an unreadable build settle (%s %s)" % (unread.stdout, unread.stderr))
+partial_queue = T / "s4-partial-queue.py"
+partial_queue.write_text('print("settled: parked")\nraise SystemExit(4)\n')
+partial, launched = deferred_end(e, str(partial_queue))
+ok(partial.returncode == 0 and not launched and entry("s4deferred")["state"] == "running",
+   "a deferred landing requires a successful settle exit as well as its parked word")
+accepted, launched = deferred_end(e)
+ok(accepted.returncode == 0 and "settled: parked" in accepted.stdout and launched
+   and entry("s4deferred")["park"]["code"] == "land",
+   "a deferred landing still launches after its own built park is confirmed (%s %s)" % (accepted.stdout, accepted.stderr))
+
+print("S4: the cancel, spawn, dead-run and retirement handlers keep the ledger job")
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4cancel")
+rc, out, err = cli("cancel", "fleet:repo--s4cancel", *CTX, at=10050)
+cancelled = entry("s4cancel")
+ok(rc == 0 and cancelled["state"] == q.DONE and cancelled["proof"]["road"] == "cancelled",
+   "cancel_entry through cancel: done with cancellation proof, never removed (%s %s)" % (out, err))
+
+reset()
+s4_ledger_hosts()
+enqueue("s4spawn", at=10000)
+with patch.object(q, "now", return_value=10010), \
+        patch.object(q, "claim_refusal", return_value=("fixture brief has no review", True)), \
+        patch.object(q, "start_job") as spawn, contextlib.redirect_stdout(io.StringIO()):
+    q.main(["claim", *CTX, "--host", "laptop"])
+spawned = entry("s4spawn")
+ok(spawned["state"] == q.PARKED and spawned["park"]["cls"] == "job" and not spawn.called,
+   "_claim spawn gate: final refusal parks its job before any launcher starts")
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4died", sid="s-dead")
+record_of(e, pid=99999999)
+rc, _, err = cli("sweep", *CTX, at=11000)
+dead = entry("s4died")
+ok(rc == 0 and dead["state"] == "queued" and dead["history"][-1]["cls"] == "host",
+   "_sweep died road: a dead run settles host and keeps its job (%s)" % err)
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4unproved", sid="s-unproved")
+record_of(e, ended=10730, end_reason="idle after its last turn")
+cli("sweep", *CTX, at=11000)
+ok(entry("s4unproved")["state"] == "running", "_sweep lets the supervisor publish its build proof first")
+cli("sweep", *CTX, at=12000)
+unproved = entry("s4unproved")
+ok(unproved["state"] == "queued" and unproved["history"][-1]["code"] == "end-unproved",
+   "_sweep without completion proof: unknown end, never a built park")
+
+for outcome, cls in (("failed", "unknown"), ("died", "host")):
+    reset()
+    s4_ledger_hosts()
+    e, _ = s4_start("s4-record-" + outcome)
+    record_of(e, ended=10730, outcome=outcome)
+    cli("sweep", *CTX, at=12000)
+    settled_record = entry("s4-record-" + outcome)
+    ok(settled_record["state"] == "queued" and settled_record["history"][-1]["cls"] == cls,
+       "_sweep with explicit %s record: settles %s, never a built park" % (outcome, cls))
+
+# the landing review (2026-12-05, the rebase onto account-drain S5): a claimed vendor entry whose started word never
+# landed and whose record ended on a usage limit settles S5's wait, its host skipped, no budget counted, never the
+# ended-unstarted unknown the sweep's gate gave once its outcome tuple lacked `limit`
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4vlimit")
+record_of(e, mode="vendor", outcome="limit", turns=2, ended=10730, limit="the week's usage limit",
+          end_reason="its login met a usage limit")
+cli("sweep", *CTX, at=12000)
+vl = entry("s4vlimit")
+ok(vl["state"] == "queued" and vl["history"][-1]["cls"] == "wait" and (vl.get("refused_until") or {}).get("laptop")
+   and not [x for x in q.step_counted(vl)],
+   "_sweep: a claimed vendor entry ended on a usage limit settles wait, this host skipped, no budget (%s)"
+   % {f: vl.get(f) for f in ("state", "history", "refused_until")})
+
+# round 2's review (2026-12-05): a clean retry run (vendor_retries) whose started word was lost settles vendor_end_op's
+# keep_clean end, the sweep calling it in every live state as main did, never the counted ended-unstarted unknown
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4vclean")
+fleet().do([{"op": "set", "key": "repo--s4vclean", "fields": {"vendor_retries": 1}}], "fixture", defer=False)
+record_of(e, mode="vendor", outcome="clean", turns=3, ended=10730, end_reason="its vendor build ended clean")
+cli("sweep", *CTX, at=12000)
+vc = entry("s4vclean")
+ok(vc["state"] != "queued" and not [x for x in q.step_counted(vc)]
+   and not [x for x in (vc.get("history") or []) if x.get("code") == "ended-unstarted"],
+   "_sweep: a claimed clean vendor retry settles its keep_clean end, no budget counted (%s)"
+   % {f: vc.get(f) for f in ("state", "history", "park")})
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4retired", host="buildbox", sid="s-retired")
+with patch.object(q, "now", return_value=10000 + q.RETIRE_FLOOR + 1000), \
+        patch.object(q, "tailnet_step", return_value=0), \
+        contextlib.redirect_stdout(io.StringIO()):
+    rc = q.main(["retire", "buildbox", "--why", "fixture host lost"])
+retired = entry("s4retired")
+ok(rc == 0 and retired["state"] == "queued" and retired["history"][-1]["cls"] == "host"
+   and retired["job_id"] == e["job_id"],
+   "cmd_retire with a local bare home: running job settles host and keeps its identity")
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4answer")
+enqueue("s4answer", "--resume", "--by", "s-answer", at=10020, host="buildbox")
+rc, out, err = cli("mine", "fleet:repo--s4answer", "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+answer = entry("s4answer")
+ok(rc == 3 and answer["state"] == "queued" and answer["id"] != e["id"]
+   and answer["history"][-1]["cls"] == "wait",
+   "mine over an answer held as replace: the old claim never starts, its answer takes the key (%s %s)" % (out, err))
+
+# S4's landing review: a wait refusal with no --wait-s is this host's own, so it skips this host and leaves the
+# entry free for every other host at once, as the old refuse op did; a login's cooldown keeps its own end
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwait")
+rc, out, err = cli("refused", "fleet:repo--s4rwait", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                   "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rw = entry("s4rwait")
+ok(rc == 0 and rw["state"] == "queued" and not rw.get("not_before") and (rw.get("refused_by") or {}).get("laptop") == 10050
+   and not q.step_counted(rw),
+   "a host-local wait refusal skips only the refusing host, no fleet backoff, no budget (%s %s)" % (rw, err))
+rc, _, err = cli("claim", *CTX, host="buildbox", at=10060)
+ok(rc == 0 and entry("s4rwait")["state"] == "claimed" and entry("s4rwait").get("claimed_by") == "buildbox",
+   "  a peer with room claims it at once (%s)" % (entry("s4rwait"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwaits")
+rc, _, err = cli("refused", "fleet:repo--s4rwaits", "--label", e["job"], "--cls", "wait", "--code", "after-unlanded",
+                 "--wait-s", "300", "--why", "an earlier step has not landed", *CTX, host="laptop", at=10050)
+rws = entry("s4rwaits")
+ok(rc == 0 and rws["state"] == "queued" and rws.get("not_before") == 10350 and not (rws.get("refused_by") or {}),
+   "an explicit --wait-s keeps its fleet-wide backoff (%s)" % (rws,))
+
+# a bare `ended` (a person's `dispatch --end`, dispatch's own fallback, a supervisor started before S4) keeps S3's
+# ended settle: parked for a person, never a counted failure another host reruns
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4bare", host="laptop", sid="s-bare")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-bare", *CTX, host="laptop", at=10050)
+bare = entry("s4bare")
+ok(rc == 0 and bare["state"] == "parked" and (bare.get("park") or {}).get("cls") == "person"
+   and not q.step_counted(bare) and not (bare.get("refused_by") or {}),
+   "a bare ended word parks for a person, uncounted, with no host skip (%s %s)" % (bare, err))
+
+# a claimed finish's refusal from this host's own state carries a class that spends no budget
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4fsw", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(6):
+    hst = ("laptop", "buildbox")[i % 2]
+    cur = entry("s4fsw")
+    if cur["state"] != "claimed":
+        rc, _, err = cli("claim", *CTX, host=hst, at=10000 + 4000 * i, **s4_fenv)
+        cur = entry("s4fsw")
+    if cur["state"] != "claimed":
+        break
+    cli("refused", "fleet:repo--s4fsw", "--label", cur["job"], "--skip-hour", "--cls", "arm", "--code", "landings-off",
+        "--why", "the landing switch is off on this Mac", *CTX, host=cur.get("claimed_by") or hst,
+        at=10000 + 4000 * i + 10, **s4_fenv)
+fsw = entry("s4fsw")
+ok(fsw["state"] != "parked" and not q.step_counted(fsw),
+   "a finish refused for its host's switch (arm) never spends its budget (%s)" % (fsw,))
+
+# the second landing review: a wait refusal on the entry's only host (pinned there) writes no skip there, and one on
+# a host it only prefers releases the preference without a skip; a host's login refusal (arm with its skip) holds no
+# other host; a new refusal replaces an old deadline; a claimed finish's own-state refusal spends no budget
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpin", "--pin", "laptop", "--why", "local device", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpin", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                 "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rp = entry("s4rwpin")
+ok(rc == 0 and rp["state"] == "queued" and not (rp.get("refused_by") or {}).get("laptop") and not rp.get("not_before"),
+   "a wait refusal on a pinned entry's only host writes no skip there (%s %s)" % (rp, err))
+rc, _, err = cli("claim", *CTX, host="laptop", at=10060)
+ok(rc == 0 and entry("s4rwpin")["state"] == "claimed", "  its host claims it again once room frees (%s)" % (entry("s4rwpin"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpsk", "--pin", "laptop", "--why", "local device", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpsk", "--label", e["job"], "--skip-hour", "--cls", "wait", "--code", "account-limits",
+                 "--why", "no account may run this now", *CTX, host="laptop", at=10050)
+rk = entry("s4rwpsk")
+ok(rc == 0 and (rk.get("refused_by") or {}).get("laptop") == 10050 and not rk.get("not_before"),
+   "a login's skip-hour refusal still skips a pinned entry's only host (%s %s)" % (rk, err))
+
+# the fix round's review: claim_back's hand-back (an unanswered start word) is a wait under --start-held; five on
+# one host spend no budget and park nothing, where `host` counted each and parked at the fifth
+reset()
+s4_ledger_hosts()
+cb_ok = True
+for i in range(5):
+    e = s4_claim("s4cb", at=10000 + 100 * i) if i == 0 else None
+    if i:
+        rc, _, err = cli("claim", *CTX, host="laptop", at=10000 + 100 * i)
+        e = entry("s4cb")
+        cb_ok = cb_ok and rc == 0 and e.get("state") == "claimed"
+    rc, _, err = cli("refused", "fleet:repo--s4cb", "--label", e["job"], "--start-held", "--cls", "wait", "--code", "queue-unread",
+                     "--why", "the queue did not confirm the start of fleet:repo--s4cb", *CTX, host="laptop", at=10050 + 100 * i)
+    cb_ok = cb_ok and rc == 0
+cb = entry("s4cb")
+ok(cb_ok and cb["state"] == "queued" and len(q.step_counted(cb)) == 0 and not (cb.get("refused_by") or {}).get("laptop"),
+   "five claim_back hand-backs (wait, start-held) leave the job queued, nothing counted, no host skipped (%s)"
+   % ((cb.get("state"), len(q.step_counted(cb)), cb.get("refused_by")),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpref", "--prefer", "laptop", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpref", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                 "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rf = entry("s4rwpref")
+ok(rc == 0 and rf.get("prefer_off") and not (rf.get("refused_by") or {}).get("laptop"),
+   "a wait refusal on a preferred host releases the preference, no skip (%s %s)" % (rf, err))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rarm", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rarm", "--label", e["job"], "--skip-hour", "--cls", "arm", "--code", "no-login",
+                 "--why", "no login with room on laptop", *CTX, host="laptop", at=10050)
+ra = entry("s4rarm")
+ok(rc == 0 and ra["state"] == "queued" and not ra.get("not_before") and (ra.get("refused_by") or {}).get("laptop") == 10050,
+   "a host's login refusal skips that host and sets no fleet backoff (%s %s)" % (ra, err))
+rc, _, err = cli("claim", *CTX, host="buildbox", at=10060)
+ok(rc == 0 and entry("s4rarm").get("claimed_by") == "buildbox", "  a host with the login claims it at once (%s)" % (entry("s4rarm"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rstale", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rstale", "--label", e["job"], "--host-failure", "--cls", "host", "--code", "dirty",
+                 "--why", "its worktree is dirty here", *CTX, host="laptop", at=10050)
+cur = entry("s4rstale")
+old_until = (cur.get("refused_until") or {}).get("laptop")
+rc, _, err = cli("claim", *CTX, host="laptop", at=(old_until or 10050) + 10)
+cur = entry("s4rstale")
+if cur["state"] == "claimed" and cur.get("claimed_by") == "laptop":
+    rc, _, err = cli("refused", "fleet:repo--s4rstale", "--label", cur["job"], "--cls", "wait", "--code", "headroom",
+                     "--why", "memory headroom", *CTX, host="laptop", at=(old_until or 10050) + 20)
+    rs = entry("s4rstale")
+    ok("laptop" not in (rs.get("refused_until") or {}) and (rs.get("refused_by") or {}).get("laptop") == (old_until or 10050) + 20,
+       "a new wait refusal replaces the host's expired deadline (%s %s)" % (rs, err))
+else:
+    ok(False, "the stale-deadline case could not reclaim on laptop (%s %s)" % (cur, err))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4fsr", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(6):
+    cur = entry("s4fsr")
+    if cur["state"] != "claimed":
+        rc, _, err = cli("claim", *CTX, host="laptop", at=10000 + 4000 * i, **s4_fenv)
+        cur = entry("s4fsr")
+    if cur["state"] != "claimed":
+        break
+    cli("refused", "fleet:repo--s4fsr", "--label", cur["job"], "--cls", "wait", "--code", "start-refused",
+        "--why", "another start on this worktree is under way", *CTX, host="laptop", at=10000 + 4000 * i + 10, **s4_fenv)
+fsr = entry("s4fsr")
+ok(fsr["state"] != "parked" and not q.step_counted(fsr) and not fsr.get("not_before"),
+   "a finish refused for its host's own state (wait) never spends its budget nor backs off (%s)" % (fsr,))
+
+# fix round, item 3: a claimed finish's final refusal (a classless `failed`, autofinish-run's claim_final) keeps its
+# tombstone, as main did; requeued, every host would claim the stopped tip again
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4ffinal", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffinal", "--label", e["job"],
+                 "--why", "FAILED: its run on this tip ended launched — no retry on the same tip", *CTX,
+                 host="laptop", at=10050, **s4_fenv)
+ff = entry("s4ffinal")
+ok(rc == 0 and ff["state"] == "ended" and not ff.get("not_before") and not (ff.get("refused_by") or {}),
+   "a claimed finish's classless final refusal keeps its tombstone, never requeued (%s %s)" % (ff, err))
+e = s4_claim("s4ffwait", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffwait", "--label", e["job"], "--why", "its earlier run is still going after 5m",
+                 *CTX, host="laptop", at=10050, **s4_fenv)
+ok(rc == 0 and entry("s4ffwait")["state"] == "queued",
+   "  a classless prev-running word still waits, no tombstone (%s %s)" % (entry("s4ffwait"), err))
+# round 2's review: a claimed finish's start ended by a signal (dispatch's cleanup, its trap now on the landq road too)
+# says `host signal` and is handed back, never tombstoned as a final refusal is
+e = s4_claim("s4ffsig", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffsig", "--label", e["job"], "--cls", "host", "--code", "signal",
+                 "--why", "FAILED: its start was stopped by a signal", *CTX, host="laptop", at=10050, **s4_fenv)
+fs = entry("s4ffsig")
+ok(rc == 0 and fs["state"] == "queued" and fs.get("kind") == "finish",
+   "  a claimed finish's start stopped by a signal (host signal) is handed back, no tombstone (%s %s)" % (fs, err))
+
+# fix round, item 10: a built settle whose finish finish_bad refuses parks built in the same write, never left running
+bad_fin = {"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True, "hold": False, "merge": False,
+           "owed": ["docs/x.md S1"]}
+E, k = lrun("s4badfin")
+op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                 finish=bad_fin, finish_meta={"prefer": "laptop"}, proof={"tip": SHA3, "tip_on_origin": True})
+result = run(E, op)
+bf = E[k]
+ok(result == (True, q.PARKED) and bf.get("kind") != q.FINISH and bf.get("tip") == SHA3
+   and "landing was refused" in json.dumps(bf.get("park")),
+   "a built settle with a refused finish parks built, saying why (%s, %s)" % (result, bf))
+
+# fix round, item 9: the built park keeps a vendor end's words, as the ended road does
+E, k = lrun("s4vfields")
+op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                 fields={"vendor_end_session": "v-1", "vendor_next": "parked built"},
+                 proof={"tip": SHA3, "tip_on_origin": True})
+result = run(E, op)
+vf = E[k]
+ok(result == (True, q.PARKED) and vf.get("vendor_end_session") == "v-1" and vf.get("vendor_next") == "parked built",
+   "a vendor built end's words ride on its built park (%s, %s)" % (result, vf))
+
+# build review round 1 (the fix round): a vendor build's cap end, dispatch's word carrying no why, parks with the
+# vendor op's words, so its card names the round record, never a bare "cap" or "its run ended"
+class CapStore(ViewStore):
+    name = "fleet"
+
+
+E, k = lrun("s4vcap", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "ended": 300,
+       "end_reason": "its review loop ended cap: 3 rounds, 2 real left", "tip": "a" * 40}
+cards = []
+word = SimpleNamespace(outcome="failed", cls="unfinished", code="cap", park=True, why=None, finish_spec=None, wait_s=0,
+                       session="sess-run", tip=None, tip_on_origin=False)
+with patch.object(q, "park_card", lambda st, key, ent, host, why, at, **kw: cards.append(why)), \
+        patch.object(q, "records", lambda *x, **kw: []), contextlib.redirect_stdout(io.StringIO()):
+    q._branch_word_ended(CapStore(E), k, E[k], None, rec, word, REPO, "laptop", None)
+vc = E[k]
+ok(vc["state"] == "parked" and "3 rounds, 2 real left" in json.dumps(vc.get("park"))
+   and cards and "3 rounds, 2 real left" in cards[0],
+   "a vendor cap end's park and card name its round record (%s, %s)" % (vc.get("park"), cards))
+
+# vendor-pending-retry (2026-12-05): CheckPending requeues twice as a ~30 min timed wait (work, pin and sticky built
+# flag kept, 0 budget spent, DISPATCH_VENDOR_PENDING_BUILT exported), parks on the third pending end, resets on a
+# person's unpark, and strips vendor_pending_* when transitioning to a finish step.
+E, k = lrun("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+pwhy = "PENDING CI — no CI verdict within --ci-wait"
+for step_i, (end_t, built) in enumerate(((400, True), (2300, False)), 1):
+    E[k].update(state="running", running_on="laptop", session="sess-%d" % step_i, lease_n=step_i)
+    rec = {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "sess-%d" % step_i, "ended": end_t,
+           "end_reason": pwhy, "tip": SHA3, "built": built}
+    with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": end_t, "prefer": "laptop"}):
+        op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "queued") and E[k]["not_before"] == end_t + 1800 and E[k]["vendor_pending_retries"] == step_i
+       and E[k]["vendor_pending_built"] is True and not q.step_counted(E[k]),
+       "pending CI wait %d requeues 30 min out with sticky built and 0 budget (%s, %s)" % (step_i, r, E[k]))
+    if step_i == 1:
+        reput = dict(ljob("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                          args=["--harness", "codex", "--priority", "high"]),
+                     id="s4vpend-prio", priority="high")
+        nl_E = {k: {f: v for f, v in E[k].items() if f not in q.LEDGER_FIELDS}}
+        nl_E[k]["not_before"] = end_t + 1800
+        nl_new = {f: v for f, v in reput.items() if f not in q.LEDGER_FIELDS}
+        r_nl = run(nl_E, {"op": "put", "key": k, "entry": nl_new})
+        ok(r_nl == (True, "replaced") and not q.ledger(nl_E[k]) and nl_E[k].get("vendor_pending_retries") == 1
+           and nl_E[k].get("vendor_pending_built") is True and nl_E[k].get("not_before") == end_t + 1800
+           and isinstance(nl_E[k].get("vendor_pending_at"), int),
+           "non-ledger put over a queued pending wait keeps vendor_pending_* and not_before (%s, %s)" % (r_nl, nl_E[k]))
+        r_put = run(E, {"op": "put", "key": k, "entry": reput})
+        ok(r_put == (True, "replaced") and E[k].get("vendor_pending_retries") == 1
+           and E[k].get("vendor_pending_built") is True and E[k].get("not_before") == end_t + 1800
+           and isinstance(E[k].get("vendor_pending_at"), int),
+           "a non-person put over a queued pending wait keeps vendor_pending_* and not_before (%s, %s)" % (r_put, E[k]))
+import plistlib
+sctx = SimpleNamespace(rch="", launchctl=str(T / "launchctl"), prefix="org.example.claude", jobbin=str(B / "dispatch"))
+lbl, _ = q.start_job(sctx, fleet(), k, E[k], "org.example.claude.pend")
+pfile = next(x for x in q.run_plists(lbl) if x.exists())
+penv = plistlib.loads(pfile.read_bytes())["EnvironmentVariables"]
+ok(penv.get("DISPATCH_VENDOR_PENDING_BUILT") == "1",
+   "start_job forwards DISPATCH_VENDOR_PENDING_BUILT=1 to dispatch (%s)" % (penv,))
+E[k].update(state="running", running_on="laptop", session="sess-3", lease_n=3)
+rec = {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "sess-3", "ended": 4200,
+       "end_reason": pwhy, "tip": SHA3, "built": False}
+with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": 4200,
+                                                  "host": "buildbox", "pinned_why": "held here: worktree ahead"}):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "buildbox", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "parked") and E[k]["park"]["code"] == "ci" and E[k]["park"]["cls"] == "unfinished"
+   and E[k]["park"].get("wake") == "ci" and E[k].get("tip") == SHA3
+   and E[k].get("host") == "buildbox" and E[k].get("pinned_why") == "held here: worktree ahead",
+   "third pending CI end parks with park-prevention S2's code and wake `ci` and keeps free_fields' held pin (%s, %s)" % (r, E[k]))
+# Cross-wait sticky built: a run stopped on limit (built=True), resumed into pending (built=False), then failed
+# (built=False) preserves built across all three transitions within the step.
+E_cw, k_cw = lrun("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": 100}):
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "sess-run",
+                               "ended": 100, "end_reason": "usage limit", "built": True},
+                              REPO, "laptop", "fleet:" + k_cw))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-2", lease_n=2)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "cw-2",
+                               "ended": 200, "end_reason": pwhy, "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    ok(E_cw[k_cw].get("vendor_pending_built") is True and "vendor_limit_built" not in E_cw[k_cw],
+       "pending wait after a limit-resumed run inherits sticky built and replaces vendor_limit_built (%s)" % (E_cw[k_cw],))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-3", lease_n=3)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "failed", "turns": 1, "session": "cw-3",
+                               "ended": 2100, "end_reason": "agy turn timed out", "built": False,
+                               "model": "gpt-big", "effort": "high"},
+                              REPO, "laptop", "fleet:" + k_cw))
+    ok(E_cw[k_cw].get("vendor_retry_built") is True,
+       "failure retry after a pending-resumed run inherits sticky built (%s)" % (E_cw[k_cw],))
+    # Subsequent pending or limit wait after that earlier failed retry clears vendor_retry_why and vendor_retry_built
+    # so start_job and run-vendor take the wait-resume prompt instead of the stale failure-retry prompt.
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-4", lease_n=4)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "cw-4",
+                               "ended": 2800, "end_reason": pwhy, "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    lbl_cw1, _ = q.start_job(sctx, fleet(), k_cw, E_cw[k_cw], "org.example.claude.cwpend")
+    env_cw1 = plistlib.loads(next(x for x in q.run_plists(lbl_cw1) if x.exists()).read_bytes())["EnvironmentVariables"]
+    ok(E_cw[k_cw].get("vendor_pending_built") is True
+       and "vendor_retry_why" not in E_cw[k_cw] and "vendor_retry_built" not in E_cw[k_cw]
+       and env_cw1.get("DISPATCH_VENDOR_PENDING_BUILT") == "1"
+       and "DISPATCH_VENDOR_RETRY_WHY" not in env_cw1 and "DISPATCH_VENDOR_RETRY_BUILT" not in env_cw1,
+       "pending wait after failed retry clears stale vendor_retry_why/vendor_retry_built (%s, %s)" % (E_cw[k_cw], env_cw1))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-5", lease_n=5,
+                      vendor_retry_why="stale failure", vendor_retry_built=True)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "cw-5",
+                               "ended": 4700, "end_reason": "usage limit", "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    lbl_cw2, _ = q.start_job(sctx, fleet(), k_cw, E_cw[k_cw], "org.example.claude.cwlim")
+    env_cw2 = plistlib.loads(next(x for x in q.run_plists(lbl_cw2) if x.exists()).read_bytes())["EnvironmentVariables"]
+    ok(E_cw[k_cw].get("vendor_limit_built") is True and "vendor_pending_built" not in E_cw[k_cw]
+       and "vendor_retry_why" not in E_cw[k_cw] and "vendor_retry_built" not in E_cw[k_cw]
+       and env_cw2.get("DISPATCH_VENDOR_LIMIT_BUILT") == "1"
+       and "DISPATCH_VENDOR_RETRY_WHY" not in env_cw2 and "DISPATCH_VENDOR_RETRY_BUILT" not in env_cw2,
+       "limit wait after failed retry clears stale vendor_retry_why/vendor_retry_built (%s, %s)" % (E_cw[k_cw], env_cw2))
+    # Non-person queued put after pending -> limit preserves sticky vendor_limit_built alongside vendor_pending_retries.
+    reput_cw = dict(ljob("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                         args=["--harness", "codex", "--priority", "high"]),
+                    id="s4vpendcw-prio", priority="high")
+    r_cwput = run(E_cw, {"op": "put", "key": k_cw, "entry": reput_cw})
+    ok(r_cwput == (True, "replaced") and E_cw[k_cw].get("vendor_limit_built") is True
+       and E_cw[k_cw].get("vendor_pending_retries") == 2,
+       "non-person put after pending-to-limit transition keeps vendor_limit_built (%s, %s)" % (r_cwput, E_cw[k_cw]))
+    # Non-ledger 3rd pending end (state=ended, outcome=pending, vendor_pending_built=True) preserves vendor_pending_built on re-dispatch put.
+    nl3 = {k_cw: {"id": "nl3-1", "key": k_cw, "repo": str(REPO), "branch": "claude/laptop/2026-11-25-s4vpendcw",
+                  "topic": "s4vpendcw", "state": "running", "running_on": "laptop", "session": "nl3-s",
+                  "args": ["--harness", "codex"], "env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                  "needs": [], "queued_at": 100, "put_at": 100,
+                  "vendor_pending_retries": 2, "vendor_pending_built": True}}
+    r_nl3_end = run(nl3, q.vendor_end_op(k_cw, nl3[k_cw],
+                                         {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "nl3-s",
+                                          "ended": 5000, "end_reason": pwhy, "built": False},
+                                         REPO, "laptop", "fleet:" + k_cw))
+    r_nl3_put = run(nl3, {"op": "put", "key": k_cw,
+                          "entry": {"id": "nl3-2", "key": k_cw, "repo": str(REPO),
+                                    "branch": "claude/laptop/2026-11-25-s4vpendcw", "topic": "s4vpendcw",
+                                    "state": "queued", "args": ["--harness", "codex"],
+                                    "env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                                    "needs": [], "queued_at": 5100, "put_at": 5100}})
+    ok(r_nl3_end == (True, "set") and r_nl3_put == (True, "queued")
+       and nl3[k_cw].get("state") == "queued" and nl3[k_cw].get("vendor_pending_built") is True
+       and "vendor_pending_retries" not in nl3[k_cw],
+       "re-dispatch put after 3rd non-ledger pending end keeps vendor_pending_built (%s, %s, %s)"
+       % (r_nl3_end, r_nl3_put, nl3[k_cw]))
+E_put = copy.deepcopy(E)
+person_entry = dict(ljob("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"]),
+                    id="s4vpend-person", put_at=4300, queued_at=4300)
+r_pput = run(E_put, {"op": "put", "key": k, "person": True, "entry": person_entry})
+ok(r_pput == (True, "replaced") and E_put[k]["state"] == "queued"
+   and "vendor_pending_retries" not in E_put[k] and "vendor_pending_at" not in E_put[k]
+   and "not_before" not in E_put[k] and E_put[k].get("vendor_pending_built") is True,
+   "a person's put over a vendor-ci-pending park resets retries/not_before and keeps vendor_pending_built (%s, %s)"
+   % (r_pput, E_put[k]))
+lbl2, _ = q.start_job(sctx, fleet(), k, E_put[k], "org.example.claude.pend2")
+pfile2 = next(x for x in q.run_plists(lbl2) if x.exists())
+ok(plistlib.loads(pfile2.read_bytes())["EnvironmentVariables"].get("DISPATCH_VENDOR_PENDING_BUILT") == "1",
+   "start_job after dispatch --person still forwards DISPATCH_VENDOR_PENDING_BUILT=1")
+r = run(E, {"op": "unpark", "key": k, "person": True, "cond": {"id": E[k]["id"], "job_id": E[k]["job_id"]}})
+ok(r == (True, "queued") and "vendor_pending_retries" not in E[k] and "not_before" not in E[k],
+   "a person's unpark resets vendor_pending_retries and not_before (%s, %s)" % (r, E[k]))
+E[k].update(state="running", running_on="laptop", session="sess-land", lease_n=4,
+            vendor_pending_retries=1, vendor_pending_built=True, vendor_pending_at=5000)
+r = run(E, q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "built",
+                       proof={"tip": SHA3, "tip_on_origin": True}))
+ok(r == (True, "parked") and E[k]["park"]["code"] == "land"
+   and not any(f in E[k] for f in ("vendor_pending_retries", "vendor_pending_built", "vendor_pending_at")),
+   "settle_built without finish strips vendor_pending_* on land park (%s, %s)" % (r, E[k]))
+r = run(E, {"op": "unpark", "key": k, "person": True, "cond": {"id": E[k]["id"], "job_id": E[k]["job_id"]}})
+ok(r == (True, "queued") and "vendor_pending_built" not in E[k],
+   "unparking a land park does not resurrect vendor_pending_built (%s, %s)" % (r, E[k]))
+E[k].update(state="running", running_on="laptop", session="sess-5", lease_n=5,
+            vendor_pending_retries=1, vendor_pending_built=True, vendor_pending_at=5500)
+r = run(E, q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "built",
+                       finish={"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True,
+                               "hold": False, "merge": False},
+                       proof={"tip": SHA3, "tip_on_origin": True}))
+ok(r == (True, "queued") and E[k]["kind"] == q.FINISH
+   and not any(f in E[k] for f in ("vendor_pending_retries", "vendor_pending_built", "vendor_pending_at")),
+   "ledger_to_finish strips vendor_pending_* fields (%s, %s)" % (r, E[k]))
+# park-prevention S2 (docs/park-prevention-2026-12-06.md): a vendor hold's code, its sentence and its wake
+print("  park-prevention S2: a hold's code of the closed table, the sentence a park keeps, a `ci` wake a sweep proves")
+VARM = {"env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, "args": ["--harness", "codex"]}
+HOLDS = (("merge", "held", "held: origin/main does not merge cleanly; its merge run m1 did not settle it", None),
+         ("sandbox", "held", "builder held: the sandbox refused the commit", None),
+         ("scope-word", "held", "vendor verdict holds a confidential scope name", None),
+         ("ci", "held", "PENDING CI — no CI verdict within --ci-wait: no CI verdict on this tree", None),
+         ("cap", "cap", "its review loop ended cap: 3 rounds, 2 real left", None),
+         ("ask", "held", "builder held: THIS SESSION IS WAITING FOR YOU — D2 open", None),
+         ("ask", "held", "builder held: Built most of it. WAITING FOR docs/x-2026-12-06.md D2", None),
+         ("ask", "held", "builder held: the suite showed PENDING CI earlier. WAITING FOR docs/x-2026-12-06.md D2", None),
+         ("other", "held", "agy turn timed out", None),
+         ("merge", "held", "the launcher's own words", "merge"))
+for want, outcome, words, said in HOLDS:
+    E, k = lrun("h2" + want.replace("-", "") + str(len(words)), **VARM)
+    rec = {"mode": "vendor", "outcome": outcome, "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 270}
+    if said:
+        rec["hold_code"] = said
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    pk = E[k].get("park") or {}
+    ok(r == (True, "parked") and pk.get("code") == want and pk.get("why") == words
+       and pk.get("wake") == ("ci" if want == "ci" else None) and E[k].get("tip") == "a" * 40,
+       "  a vendor %s end%s parks with the code %s, its sentence and %s (%s)" % (
+           outcome, " its launcher named" if said else "", want, "the wake ci" if want == "ci" else "no wake", pk))
+# a wake spent WAKE_MAX times: its next ci hold parks with no wake, a person's
+E, k = lrun("h2wmax", **VARM)
+E[k]["woke_n"] = q.hold_mod().WAKE_MAX
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "tip": "a" * 40,
+                               "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci", "ended": 270},
+                     REPO, "laptop", "fleet:" + k)
+ok(op["code"] == "ci" and op["park"]["wake"] is None and not q.sweep_waked(op)
+   and "parked for a person" in q.vendor_said(op, "parked"),
+   "  a step its wake queued WAKE_MAX times parks its next ci hold with no wake, for a person (%s)" % op["park"])
+E, k = lrun("h2wsaid", **VARM)
+op = q.vendor_end_op(k, E[k], {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "tip": "a" * 40,
+                               "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci", "ended": 270},
+                     REPO, "laptop", "fleet:" + k)
+ok(q.sweep_waked(op) and "the sweep queues it again" in q.vendor_said(op, "parked")
+   and "--person" not in q.vendor_said(op, "parked"),
+   "  a ci park's comment says its sweep queues it again, never a person's re-dispatch (%s)" % q.vendor_said(op, "parked"))
+ok(q.hold_mod().code_of("held", "x holds a confidential scope name", "merge") == "scope-word"
+   and q.hold_mod().code_of("held", "x", "not-a-code") == "other",
+   "  a scope word outranks the launcher's class, and a code off the table reads `other`")
+ok(q.hold_mod().code_of("held", "held: origin/main does not merge cleanly into claude/x/2026-12-06-redesign-y") == "merge"
+   and q.hold_mod().code_of("held", "the check could not run: keel-redesign") == "sandbox"
+   and q.hold_mod().code_of("held", "D3 redesign in docs/x.md: RELAYED TO s") == "ask",
+   "  a branch's topic holding `redesign` reads its own cause; the launcher's `D<n> redesign` reads `ask`")
+
+SEALED = ({"repos": {}, "scopes": {"qz-sealed": {"confidential": True, "repos": []}}}, False)
+for words, why in (("held: a verdict quoting qz-sealed's notes", "a fixture scope's name"),
+                   ("held: it printed sk-ant-" + "q" * 24, "a credential shape")):
+    E, k = lrun("h2leak", **VARM)
+    rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 270}
+    with patch.object(q.common, "read_registry", return_value=SEALED):
+        op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    run(E, op)
+    seen = json.dumps(E[k]) + json.dumps(op)
+    ok(E[k]["park"]["why"] == "other" and "qz-sealed" not in seen and "sk-ant" not in seen,
+       "  a hold's sentence holding %s is its code alone, on the park, the entry and the settle (%s)" % (why, E[k]["park"]))
+with patch.object(q.common, "read_registry", return_value=(None, True)):
+    ok(q.hold_mod().park_why("plain words", "merge") == "merge",
+       "  a registry that does not read keeps no sentence: the code alone")
+
+E, k = lrun("h2job")
+sent = "refused for good: keel could not judge the step's no-pick hold (docs/x.md has no S9)"
+r = run(E, q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "job", "refused-for-good", sent, 280))
+ok(r == (True, "parked") and E[k]["park"]["reason"] == sent and E[k]["park"]["why"] == sent
+   and E[k]["park"]["code"] == "refused-for-good",
+   "  a job park keeps the refusal's sentence, where it kept only `the job cannot run as put: <code>` (%s)" % E[k]["park"])
+# a landing judge's declined words are scanned as a park's sentence (R6, R16)
+dl = dict(ljob("h2decl"), state=q.PARKED, lease_n=1, land_end_session="s-decl",
+          history=[{"i": 0, "n": 1, "host": "laptop", "at": 10, "end": 11, "outcome": "ended", "cls": None, "code": "ended", "step": 1}],
+          park={"reason": "built", "cls": "person", "code": "land", "at": 500, "by": "laptop", "wake": "landed"})
+with patch.object(q.common, "read_registry", return_value=SEALED):
+    op = q.launch_declined_op("repo--h2decl", dl, "s-decl", "/work/qz-sealed-sync has uncommitted changes", "declined")
+seen = json.dumps(op)
+ok(op and "qz-sealed" not in seen and op["fields"]["park"].get("why") == "declined",
+   "  a declined landing's words naming a fixture scope park as its code alone, the moves log's word too (%s)" % op)
+E, k = lrun("h2jobleak")
+with patch.object(q.common, "read_registry", return_value=SEALED):
+    op = q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "job", "refused-for-good",
+                     "refused for good: docs/qz-sealed/plan.md has no S9", 280)
+r = run(E, op)
+mv = q.op_moves(op, ljob("h2jobleak"), E[k], None)
+seen = json.dumps(E[k]) + json.dumps(op) + json.dumps(mv)
+ok(r == (True, "parked") and "qz-sealed" not in seen and op["why"] == "refused-for-good",
+   "  a job refusal naming a fixture scope rides as its code alone: the settle's words, the park and the moves log (%s)"
+   % op.get("why"))
+HB = [{"i": i, "n": i + 1, "host": "laptop", "at": 10 + i, "end": 11 + i, "outcome": "failed", "cls": "unknown",
+       "code": "end-unproved", "step": 1} for i in range(q.STEP_ATTEMPTS - 1)]
+E, k = lrun("h2bud", history=HB, lease_n=q.STEP_ATTEMPTS - 1)
+run(E, q.settle_op(k, E[k], {"id": E[k]["id"]}, "failed", "unknown", "end-unproved", "the run left no word", 300))
+pk = E[k].get("park") or {}
+ok(E[k]["state"] == "parked" and pk.get("cls") == "budget" and str(pk.get("why", "")).startswith("the run "),
+   "  a spent budget's park keeps its last attempt's sentence beside the count (%s)" % pk)
+
+before = dict(ljob("h2mv"), state="running")
+after = dict(ljob("h2mv"), state=q.PARKED, park={"reason": "r", "why": "the whole sentence", "code": "ci", "wake": "ci"})
+mv = q.op_moves({"op": "settle", "key": "repo--h2mv", "outcome": "held", "code": "ci"}, before, after, None)
+ok(any(m.get("park_why") == "the whole sentence" for m in mv), "  the moves log's word line names the park's sentence (%s)" % mv)
+
+# the card: a `ci` park files none at its park; a merge park's card names its code and its scanned sentence
+class CardStore(ViewStore):
+    name = "fleet"
+
+
+for want, words in (("ci", "PENDING CI — no CI verdict within --ci-wait"),
+                    ("merge", "held: origin/main does not merge cleanly")):
+    E, k = lrun("h2card" + want, **VARM)
+    rec = {"mode": "vendor", "outcome": "held", "turns": 3, "session": "sess-run", "end_reason": words, "tip": "a" * 40,
+           "ended": 300}
+    got = []
+    word = SimpleNamespace(outcome=None, cls=None, code=None, park=False, why=None, finish_spec=None, wait_s=0,
+                           session="sess-run", tip=None, tip_on_origin=False)
+    with patch.object(q, "card", lambda kind, qid, e, why, **kw: got.append(why)), \
+            patch.object(q, "records", lambda *x, **kw: []), contextlib.redirect_stdout(io.StringIO()):
+        q._branch_word_ended(CardStore(E), k, E[k], None, rec, word, REPO, "laptop", None)
+    ok(E[k]["state"] == "parked" and (got == [] if want == "ci" else
+                                      len(got) == 1 and "(merge)" in got[0] and "does not merge cleanly" in got[0]),
+       "  a %s hold's park %s (%s)" % (want, "files no card: its wake is a sweep's" if want == "ci"
+                                       else "files one card naming its code and sentence", got))
+got = []
+with patch.object(q, "card", lambda kind, qid, e, why, **kw: got.append(why)), \
+        patch.object(q.common, "read_registry", return_value=SEALED):
+    q.park_card(CardStore({}), "repo--h2c", ljob("h2c"), "laptop", "x says qz-sealed", 5, code="other")
+ok(got and "qz-sealed" not in got[0] and got[0].endswith(": other"),
+   "  a card whose text holds a fixture scope's name says the code alone (%s)" % got)
+
+# the wake: ci_wake reads the tip's required checks; green or red queues the same step again, pending waits
+pe = dict(ljob("h2wake", **VARM), state=q.PARKED, tip="b" * 40, vendor_end_session="v-1", vendor_next="resolve the hold",
+          park={"reason": "its vendor build ended held: PENDING CI", "why": "PENDING CI", "cls": None, "code": "ci",
+                "at": 500, "by": "laptop", "wake": "ci"})
+def git_noprot(repo, *argv):   # a main with no committed protection file: the API answers
+    return (128, "") if argv[0] == "show" else (0, "https://github.com/example/shop.git\n")
+gh = []
+def fake_state(state, words=""):
+    return lambda slug, sha, ctx, tok=None: gh.append((slug, sha, tuple(ctx))) or (state, words)
+for state, want in (("success", "green"), ("failure", "red"), ("pending", None)):
+    with patch.object(q, "no_origin", return_value=False), \
+            patch.object(q, "git_in", git_noprot), \
+            patch.object(q.common, "required_contexts", return_value=["check"]), \
+            patch.object(q.common, "check_state", fake_state(state, "the required check `check` ended failure")), \
+            patch.object(q.common, "api", lambda *a, **k: (404, None)):   # no job reads: a red stays red
+        got = q.ci_wake(pe)
+    ok((got or (None,))[0] == want and gh[-1] == ("example/shop", "b" * 40, ("check",)),
+       "  ci_wake on %s required checks: %s (%s)" % (state, want or "no wake yet", got))
+with patch.object(q, "no_origin", return_value=False), \
+        patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=[]):
+    ok(q.ci_wake(pe) is None, "  a main with no required checks proves no wake")
+ok(q.ci_wake(dict(pe, tip="")) is None, "  a park with no tip proves no wake")
+# a red no test made: GitHub never started the job (a billing stop), which check_ci holds PENDING on
+def gh_api(method, path, **kw):
+    if "/check-runs?" in path:
+        return 200, {"check_runs": [{"id": 77, "conclusion": "failure", "status": "completed"}]}
+    if path.endswith("/actions/jobs/77"):
+        return 200, {"id": 77, "status": "completed", "conclusion": "failure", "steps": [], "runner_name": None}
+    return 200, []
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check"]), \
+        patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended failure on bbbbbbbb")), \
+        patch.object(q.common, "api", gh_api):
+    ok(q.ci_wake(pe) is None, "  a required job GitHub never started is no verdict: no red wake")
+with patch.object(q, "no_origin", return_value=False), \
+        patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check"]), \
+        patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended stale on bbbbbbbb")):
+    ok(q.ci_wake(pe) is None, "  a CI run gone stale is no verdict, as check_ci reads it: no wake")
+# a cancel is judged as check_ci's void_cancel: no step ended, or no failed step and no timeout, is no verdict;
+# a job GitHub cancelled past its timeout-minutes, or one that does not read, is a red (the landing review)
+def cancel_api(steps, notes, job_reads=True):
+    def api(method, path, **kw):
+        if "/check-runs?" in path:
+            return 200, {"check_runs": [{"id": 78, "conclusion": "cancelled", "status": "completed"}]}
+        if path.endswith("/actions/jobs/78"):
+            return (200, {"id": 78, "status": "completed", "conclusion": "cancelled", "steps": steps}) if job_reads \
+                else (502, None)
+        if path.endswith("/check-runs/78/annotations"):
+            return 200, notes
+        return 404, None
+    return api
+RAN = [{"name": "suite", "conclusion": "success"}, {"name": "tail", "conclusion": "cancelled"}]
+for steps, notes, reads, want, what in (
+        ([], [], True, None, "cancelled before any step ended"),
+        (RAN, [{"message": "The run was canceled by @someone."}], True, None, "cancelled by a person after steps ran"),
+        (RAN, [{"message": "The job running on runner x has exceeded the maximum execution time of 40 minutes."}], True,
+         "red", "cancelled past its timeout-minutes"),
+        (RAN + [{"name": "lint", "conclusion": "failure"}], [], True, "red", "cancelled after a failed step"),
+        (RAN, [], False, "red", "cancelled, its job unread")):
+    with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
+            patch.object(q.common, "required_contexts", return_value=["check"]), \
+            patch.object(q.common, "check_state", fake_state("failure", "the required check `check` ended cancelled on bbbbbbbb")), \
+            patch.object(q.common, "api", cancel_api(steps, notes, reads)):
+        got = q.ci_wake(pe)
+    ok((got or (None,))[0] == want, "  a required job %s: %s (%s)" % (what, want or "no verdict, no wake", got))
+# every required context is read: a void cancel first never hides a real red behind it
+def per_ctx(slug, sha, ctx, tok=None):
+    return ("failure", "the required check `%s` ended %s on bbbbbbbb" % (ctx[0], "cancelled" if ctx[0] == "check" else "failure"))
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", git_noprot), \
+        patch.object(q.common, "required_contexts", return_value=["check", "check-linux"]), \
+        patch.object(q.common, "check_state", per_ctx), \
+        patch.object(q.common, "api", lambda m, path, **kw: (200, {"check_runs": []}) if "check_name=check-linux" in path
+                     else cancel_api([], [])(m, path)):
+    got = q.ci_wake(pe)
+ok(got and got[0] == "red" and "check-linux" in got[1],
+   "  a void cancel in the first required check does not hide a red in the next (%s)" % (got,))
+# main's committed rule is read first, as check_ci's is: a token the protection API hides from still reads it
+PROT = json.dumps({"required_status_checks": {"contexts": ["ci/circleci: check-linux"], "checks": [{"context": "check"}]}})
+def fake_git(repo, *argv):
+    return (0, PROT) if argv[0] == "show" else (0, "https://github.com/example/shop.git\n")
+with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", fake_git), \
+        patch.object(q.common, "required_contexts", side_effect=AssertionError("the API, before the file")), \
+        patch.object(q.common, "check_state", fake_state("success")):
+    got = q.ci_wake(pe)
+ok(got and got[0] == "green" and [tuple(x[2]) for x in gh[-2:]] == [("check",), ("ci/circleci: check-linux",)],
+   "  ci_wake reads main's committed protection before the API, each context in turn (%s, %s)" % (got, gh[-2:]))
+E = {"repo--h2wake": copy.deepcopy(pe)}
+r = run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+w = E["repo--h2wake"]
+ok(r == (True, "queued") and "park" not in w and "tip" not in w and "vendor_end_session" not in w
+   and w.get("woke", {}).get("wake") == "ci" and w.get("step_since") == 0,
+   "  a proved ci wake queues the same step again: no park, no held tip, its budget kept, the wake recorded (%s)" % (r,))
+ok(w.get("woke_n") == 1 and w.get("vendor_wake") == "CI green on bbbbbbbb: its review goes on",
+   "  the woken job counts its wake and keeps the resume word its fire hands the run (%s)" % {f: w.get(f) for f in ("woke_n", "vendor_wake")})
+E = {"repo--h2wake": dict(copy.deepcopy(pe), vendor_retry_why="old failure", vendor_retry_built=True)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI red on bbbbbbbb (x): queued for its fix round", 900))
+ok("vendor_retry_why" not in E["repo--h2wake"] and "vendor_retry_built" not in E["repo--h2wake"],
+   "  a wake drops a spent retry's words, which would tell the run to fix an older failure")
+# the fire hands the woken run its resume word (start_job's plist), as the retry's and the limit's are handed
+seen = []
+real_refusal, real_program = q.launch_refusal, q.program
+q.launch_refusal = lambda lc, p, plist: seen.append(plist["EnvironmentVariables"]) or "a stand-in: no launchd"
+q.program = lambda ctx, args: ["dispatch"] + list(args)
+try:
+    try:
+        q.start_job(type("C", (), {"launchctl": "launchctl"})(), type("S", (), {"name": "fleet"})(), "repo--h2wake", w, "lab.h2w")
+    except q.Refused:
+        pass
+finally:
+    q.launch_refusal, q.program = real_refusal, real_program
+ok(seen and seen[0].get("DISPATCH_VENDOR_WAKE") == "CI green on bbbbbbbb: its review goes on",
+   "  the woken job's fire hands its run DISPATCH_VENDOR_WAKE (%s)" % [x.get("DISPATCH_VENDOR_WAKE") for x in seen])
+# only a sweep's wake is a CI resume: an answer's wake of an ask park keeps today's road
+E = {"repo--h2ans": dict(ljob("h2ans"), state=q.PARKED, tip="b" * 40, vendor_wake="CI green on aaaaaaaa", woke_n=1,
+                         park={"reason": "waits for an answer", "cls": "person", "code": "ask", "at": 500, "wake": "answer"})}
+r = run(E, {"op": "unpark", "key": "repo--h2ans", "wake": "answer", "at": 900, "cond": {"id": E["repo--h2ans"]["id"]}})
+ok(r == (True, "queued") and not {"vendor_wake", "woke"} & set(E["repo--h2ans"]) and E["repo--h2ans"].get("woke_n") == 1,
+   "  an answer's wake is no CI resume: an earlier CI wake's resume word goes, its count stays, no wake record (%s)" % (r,))
+E = {"repo--h2wake": dict(copy.deepcopy(pe), vendor_wake="CI green on bbbbbbbb", woke_n=2, wake_carded=500)}
+r = run(E, {"op": "unpark", "key": "repo--h2wake", "person": True, "at": 950, "cond": {"id": pe["id"]}})
+ok(r == (True, "queued") and not {"vendor_wake", "woke_n", "wake_carded"} & set(E["repo--h2wake"]),
+   "  a person's unpark starts the step afresh: no earlier wake's resume word, count or card mark (%s)" % (r,))
+# the landing review: a plain re-put over the woken, queued job keeps its wake count and its resume word
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+again = dict(ljob("h2wake"), id="h2wake-put2", queued_at=1000, put_at=1000, by="sess-other")
+for f in ("job_id", "step", "step_since", "history", "lease_n"):
+    again.pop(f, None)
+r = run(E, {"op": "put", "key": "repo--h2wake", "entry": again, "at": 1000})
+w = E["repo--h2wake"]
+ok(r[0] is True and w.get("woke_n") == 1 and w.get("vendor_wake") == "CI green on bbbbbbbb: its review goes on"
+   and (w.get("woke") or {}).get("wake") == "ci",
+   "  a re-put over a woken job keeps its wake count, its resume word and its wake (%s, %s)"
+   % (r, {f: w.get(f) for f in ("woke_n", "vendor_wake")}))
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+r = run(E, {"op": "put", "key": "repo--h2wake", "entry": dict(again, by="sess-person"), "person": True, "at": 1000})
+ok(r[0] is True and not {"woke_n", "vendor_wake", "woke"} & set(E["repo--h2wake"]),
+   "  a person's put starts afresh: no wake count or resume word rides on (%s)" % (r,))
+# round 2's landing review: a woken step that built spent its wake, and a finish is another step
+E = {"repo--h2wake": copy.deepcopy(pe)}
+run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
+w = copy.deepcopy(E["repo--h2wake"])
+w["wake_carded"] = 500
+q.settle_built(w, {"outcome": "ended", "fields": {}}, "ended", "laptop", {}, 1200)
+ok(w.get("state") == q.PARKED and not {"vendor_wake", "woke", "woke_n", "wake_carded"} & set(w),
+   "  a woken step's clean end drops its resume word, wake, count and card mark (%s)" % sorted(w))
+cur = dict(copy.deepcopy(E["repo--h2wake"]), kind=None)
+fin = dict(ljob("h2wake", kind=q.FINISH, tip=SHA3), id="h2wake-fin")
+q.ledger_carry(fin, cur, {"op": "put"})
+ok(not {"vendor_wake", "woke", "woke_n"} & set(fin), "  a finish put over a woken build carries none of its wake (%s)" % sorted(fin))
+same = dict(ljob("h2wake"), id="h2wake-same")
+same.pop("kind", None)
+q.ledger_carry(same, dict(cur, kind="build"), {"op": "put"})
+ok(same.get("woke_n") == 1 and same.get("vendor_wake"), "  a build put over a build (one unnamed) keeps the wake count (%s)" % sorted(same))
+# a required status context (check-linux's gather) whose Actions run's failed jobs never started is no verdict
+NEVER = {"id": 77, "status": "completed", "conclusion": "failure", "steps": [], "runner_name": None}
+def status_api(jobs, run_status="completed"):
+    def api(method, path, *a, **kw):
+        if "/check-runs?" in path or path.endswith("/check-runs"):
+            return 200, {"check_runs": []}
+        if "/status" in path:
+            return 200, {"statuses": [{"context": "ci/circleci: check-linux", "state": "failure",
+                                       "target_url": "https://github.com/example/shop/actions/runs/55"}]}
+        if path.endswith("/actions/runs/55"):
+            return 200, {"status": run_status}
+        if "/actions/runs/55/jobs" in path:
+            return 200, {"jobs": jobs}
+        if "/annotations" in path:
+            return 200, []
+        return 404, None
+    return api
+words = "the required check `ci/circleci: check-linux` ended failure on " + "b" * 40
+with patch.object(q.common, "api", side_effect=status_api([NEVER])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner" if not job.get("steps") else ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "no runner",
+       "  a status context whose run's failed jobs never started reads as never ran")
+RAN = dict(NEVER, id=78, steps=[{"name": "t", "conclusion": "failure"}])
+with patch.object(q.common, "api", side_effect=status_api([NEVER, RAN])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner" if not job.get("steps") else ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "",
+       "  one failed job that ran keeps the status context's red")
+with patch.object(q.common, "api", side_effect=status_api([NEVER], run_status="in_progress")), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: "no runner"):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "its run goes on",
+       "  the narrow round: a status context's run still going (a rerun) is no verdict, as check_ci's pend_going reads it")
+CANC = dict(NEVER, id=79, conclusion="cancelled", steps=[{"name": "t", "conclusion": "success"}])
+with patch.object(q.common, "api", side_effect=status_api([CANC, dict(CANC, id=80)])), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "cancelled whole",
+       "  the narrow round: a status context's run cancelled whole, no test failed, is no verdict (cancelled_whole)")
+TIMED = {"message": "The job running on runner x has exceeded the maximum execution time of 40 minutes."}
+def timed_api(m, path, *a, **kw):
+    return (200, [TIMED]) if "/annotations" in path else status_api([CANC])(m, path)
+with patch.object(q.common, "api", side_effect=timed_api), \
+        patch.object(q.common, "job_not_started", side_effect=lambda job, notes=(), **kw: ""):
+    ok(q.red_never_ran("example/shop", "b" * 40, words) == "", "  a status context's run cut at its timeout keeps its red")
+ok(tuple(qh.SWEEP_WAKES) == tuple(q.hold_mod().SWEEP_WAKES), "  queue_holds' copy of SWEEP_WAKES is holdcode's")
+BAD = json.dumps({"required_status_checks": {"checks": [{"context": "check"}, {"context": ""}]}})
+with patch.object(q, "git_in", lambda repo, *argv: (0, BAD)), \
+        patch.object(q.common, "required_contexts", side_effect=AssertionError("a file that answered")):
+    ok(q.required_of("/nonexistent", "example/shop") == [],
+       "  a committed rule with a malformed name reads as no rule, as check_ci refuses it: never a narrower green")
+E = {"repo--h2wake": dict(copy.deepcopy(pe), park=dict(pe["park"], at=600))}
+ok(run(E, q.wake_op("repo--h2wake", pe, "ci", "late", 900)) == (False, "moved"),
+   "  a wake judged on an older park never clears a newer one")
+E = {"repo--h2wake": dict(copy.deepcopy(pe), park=dict(pe["park"], wake=None, code="merge"))}
+w2 = dict(pe, park=E["repo--h2wake"]["park"])
+ok(run(E, q.wake_op("repo--h2wake", w2, "ci", "x", 900))[0] is False,
+   "  a wake the park does not name is refused")
+
+# the sweep: a ci park waits silent, cards once past WAKE_BOUND, and a proved wake queues it again
+reset()
+s4_ledger_hosts(20000)
+subprocess.run(["git", "-C", REPO, "branch", "-f", "claude/laptop/2026-11-14-h2sw", "main"], check=True)
+e, _ = s4_start("h2sw", host="laptop", at=20000, sid="s-h2")
+vrec = T / "h2sw-vendor.json"
+vrec.write_text(json.dumps({"mode": "vendor", "outcome": "held", "turns": 2, "session": "s-h2", "ended": 20050,
+                            "repo": REPO, "branch": e["branch"],
+                            "end_reason": "PENDING CI — no CI verdict within --ci-wait", "hold_code": "ci",
+                            "tip": SHA3}))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-h2", "--vendor-record", str(vrec),
+                   *CTX, host="laptop", at=20060)
+pk = (entry("h2sw") or {}).get("park") or {}
+ok(rc == 0 and pk.get("code") == "ci" and pk.get("wake") == "ci"
+   and not [ev for ev in events("card") if ev.get("branch") == e["branch"]],
+   "  through `ended --vendor-record`: a ci hold parks with its wake and files no card (%s, %s)" % (pk, err[-200:]))
+
+
+def sweep_at(t, woke=None, host="laptop"):
+    with patch.object(q, "ci_wake", lambda ent: woke), \
+            patch.dict(os.environ, DISPATCH_HOST=host, DISPATCH_QUEUE_NOW=str(t)), \
+            contextlib.redirect_stdout(io.StringIO()):
+        q._FRESH.clear(); q._DOWN.clear()
+        q.main(["sweep", *CTX])
+
+
+rc, out, err = cli("list", *CTX, host="laptop", at=20070)
+ok("why (ci): PENDING CI — no CI verdict within --ci-wait" in out,
+   "  `dispatch --queue` prints the park's code and its whole sentence (%s)" % out[-300:])
+pat = int(pk.get("at") or 20060)
+sweep_at(pat + 3600)
+ok((entry("h2sw") or {}).get("state") == "parked" and not [ev for ev in events("card") if ev.get("branch") == e["branch"]],
+   "  an unproved ci wake inside its bound: still parked, no card")
+# the landing review: the mark is written apart and never outboxed; a home that does not take it files no card and
+# leaves no mark, so the next sweep cards the park
+real_do = q.Fleet.do
+def mark_down(self, ops, why, defer=True):
+    if "an unproved wake's card" in why:
+        raise q.Unreachable("the home did not answer")
+    return real_do(self, ops, why, defer)
+with patch.object(q.Fleet, "do", mark_down):
+    sweep_at(pat + q.hold_mod().WAKE_BOUND + 10)
+ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+   and "wake_carded" not in (entry("h2sw") or {}),
+   "  a mark the home did not take files no card and leaves no mark behind")
+sweep_at(pat + q.hold_mod().WAKE_BOUND + 700)
+wc = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(wc) == 1 and "unproved after 48 hours" in wc[0].get("why", ""),
+   "  unproved past its bound: one card, filed once (%s)" % (wc,))
+ok((entry("h2sw") or {}).get("wake_carded") == pat, "  the park records that it was carded (wake_carded)")
+sweep_at(pat + 2 * q.hold_mod().WAKE_BOUND + 10, host="buildbox")
+wc = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(wc) == 1 and (entry("h2sw") or {}).get("state") == "parked",
+   "  past twice the bound another host never cards a park its own host carded, nor wakes it (%s)" % (wc,))
+sweep_at(pat + q.hold_mod().WAKE_BOUND + 1400, woke=("red", "CI red on cccccccc (x): queued for its fix round"))
+w = entry("h2sw") or {}
+ok(w.get("state") in ("queued", "claimed") and "tip" not in w and (w.get("woke") or {}).get("wake") == "ci"
+   and [ev for ev in events("parked-woke") if ev.get("verdict") == "red"],
+   "  a red verdict proved by the sweep queues the step for its fix round, which a claim may take at once (%s)" % ({f: w.get(f) for f in ("state", "woke")},))
+
+# a ci park whose own host stopped sweeping (not retired): no other host cards it inside twice the bound, one
+# does past it, once, and none wakes it
+eo, _ = s4_start("h2off", host="buildbox", at=20000, sid="s-h2o")
+subprocess.run(["git", "-C", REPO, "branch", "-f", eo["branch"], "main"], check=True)
+vrec2 = T / "h2off-vendor.json"
+vrec2.write_text(json.dumps({"mode": "vendor", "outcome": "held", "turns": 2, "session": "s-h2o", "ended": 20050,
+                             "repo": REPO, "branch": eo["branch"], "hold_code": "ci",
+                             "end_reason": "PENDING CI — no CI verdict within --ci-wait", "tip": SHA3}))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", eo["branch"], "--session", "s-h2o", "--vendor-record", str(vrec2),
+                   *CTX, host="buildbox", at=20060)
+po = int(((entry("h2off") or {}).get("park") or {}).get("at") or 20060)
+def off_cards():
+    return [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == eo["branch"]]
+sweep_at(po + q.hold_mod().WAKE_BOUND + 10, woke=("green", "CI green on cccccccc: its review goes on"))
+ok(rc == 0 and not off_cards() and (entry("h2off") or {}).get("state") == "parked",
+   "  another host neither cards nor wakes a ci park inside twice the bound (%s)" % err[-200:])
+sweep_at(po + 2 * q.hold_mod().WAKE_BOUND + 10, woke=("green", "CI green on cccccccc: its review goes on"))
+sweep_at(po + 2 * q.hold_mod().WAKE_BOUND + 700, woke=("green", "CI green on cccccccc: its review goes on"))
+wo = entry("h2off") or {}
+ok(len(off_cards()) == 1 and wo.get("wake_carded") == po and wo.get("state") == "parked"
+   and not [ev for ev in events("parked-woke") if ev.get("key", "").endswith("h2off")],
+   "  past twice the bound another host cards it once, marks it, and never wakes it (%s)" % (off_cards(),))
+
+# gh-quota (2026-12-09): the sweep asks GitHub of a branch at most once per SWEEP_GH_RECHECK on a host. It asked every
+# queued, parked and launched-ended branch on every host's sweep (judge's github=True), about 116 calls a sweep, and the
+# fleet spent the machine account's 5,000 an hour.
+print("gh-quota: the sweep's GitHub reads are cached")
+ok(q.SWEEP_GH_RECHECK >= 45 * 60 and q.SWEEP_GH_STAMP != "gh_checked",
+   "  the sweep's recheck is about an hour, on a stamp of its own (%s, %s)" % (q.SWEEP_GH_RECHECK, q.SWEEP_GH_STAMP))
+lm_gq = importlib.machinery.SourceFileLoader("landed_gq0", str(B / "landed.py")).load_module()
+ok(lm_gq.GH_RECHECK >= 45 * 60,
+   "  a cached reader's own recheck (helm, the claim) is about an hour too (%s): 600 s spent the quota" % lm_gq.GH_RECHECK)
+seen_kw = []
+glm = SimpleNamespace(judge=lambda *a, **kw: seen_kw.append(kw) or ("waiting", "not on origin/main yet", None),
+                      closed_unmerged=lambda *a, **kw: seen_kw.append(dict(kw, road="closed")) or None)
+gq_repo = own(T / "gq-repo")
+subprocess.run(["git", "init", "-q", str(gq_repo)], check=True)
+ge = {"state": "queued", "branch": "claude/h/2026-12-09-gq", "tip": "a" * 40, "repo": str(gq_repo)}
+with patch.object(q, "landed_mod", return_value=glm), patch.object(q, "queued_branch_deletable", return_value=False):
+    q.landing_sweep_op("gq", ge, q.now(), "h2")
+ok(seen_kw and all(kw.get("github") == "cached" and kw.get("recheck") == q.SWEEP_GH_RECHECK
+                   and kw.get("stamp") == q.SWEEP_GH_STAMP for kw in seen_kw if kw.get("road") != "closed"),
+   "  the landing sweep judges a queued branch cached, hourly, on its own stamp (%s)" % seen_kw)
+seen_kw.clear()
+with patch.object(q, "landed_mod", return_value=glm), patch.object(q, "queued_branch_deletable", return_value=False):
+    q.landing_sweep_op("gq", ge, q.now(), "h2", fresh=True)
+ok(seen_kw and seen_kw[0].get("github") is True, "  a launched finish's one judgement asks GitHub fresh (%s)" % seen_kw)
+seen_kw.clear()
+dlm = SimpleNamespace(GH_DEFERRED="GitHub not asked again yet",
+                      judge=lambda *a, **kw: ("unknown", "GitHub not asked again yet: its ref is off origin", None),
+                      closed_unmerged=lambda *a, **kw: seen_kw.append("closed") or "its PR #9 closed unmerged")
+with patch.object(q, "landed_mod", return_value=dlm), patch.object(q, "origin_tip", return_value=""):
+    got = q.landed_or_closed(str(gq_repo), ge["branch"], ge["tip"], gone=True, github="cached", recheck=3000)
+ok(got is None and not seen_kw, "  a deferred GitHub ask with origin's branch gone proves nothing, no branch-gone (%s)" % (got,))
+seen_kw.clear()
+with patch.object(q, "landed_mod", return_value=glm), patch.object(q, "no_origin", return_value=False), \
+        patch.object(q, "origin_tip", return_value="b" * 40):
+    q.park_spent(dict(ge, state="parked"), "h2")
+ok(seen_kw and all(kw.get("recheck") == q.SWEEP_GH_RECHECK for kw in seen_kw)
+   and [kw for kw in seen_kw if kw.get("road") != "closed" and kw.get("github") == "cached"]
+   and [kw for kw in seen_kw if kw.get("road") == "closed"],
+   "  a park's landed and closed reads are both spaced hourly (%s)" % seen_kw)
+lmod = importlib.machinery.SourceFileLoader("landed_gq", str(B / "landed.py")).load_module()
+asked = []
+gq_pf = own(T / "gq-proofs.json")
+with patch.object(lmod, "heads", return_value=("c" * 40, "d" * 40)), \
+        patch.object(lmod, "_prs", side_effect=lambda r, b: asked.append(b) or []), \
+        patch.object(lmod, "proofs_file", return_value=gq_pf):
+    lmod.closed_unmerged(str(gq_repo), ge["branch"], recheck=3600)
+    lmod.closed_unmerged(str(gq_repo), ge["branch"], recheck=3600)
+    once = len(asked)
+    lmod.closed_unmerged(str(gq_repo), ge["branch"])
+ok(once == 1 and len(asked) == 2, "  the closed read asks GitHub once an hour with a recheck, every time without (%s)" % asked)
+now_s = int(q.now())
+ok(lmod.stamp_age({"k": now_s - 100}, "k") is not None and 99 <= lmod.stamp_age({"k": now_s - 100}, "k") < 200
+   and lmod.stamp_age({"k": now_s + 3600}, "k") is None and lmod.stamp_age({"k": "x"}, "k") is None
+   and lmod.stamp_age("not a dict", "k") is None and lmod.stamp_age({}, "k") is None,
+   "  a stamp in the future, unreadable or absent never holds a GitHub read off")
+asked.clear()
+with patch.object(lmod, "heads", return_value=("c" * 40, None)), \
+        patch.object(lmod, "_prs", side_effect=lambda r, b: asked.append(b) or []), \
+        patch.object(lmod, "proofs_file", return_value=own(T / "gq-proofs2.json")):
+    gkw = dict(seen="e" * 40, fetch=False, github="cached", recheck=3000, stamp="gh_sweep_checked")
+    lmod.keep_proof(str(gq_repo), "claude/h/2026-12-09-gone", gh_sweep_checked=now_s,
+                    gh_sweep_checked_said={"": {"at": now_s, "off": True, "none": False}})
+    v1 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-gone", **gkw)
+    v1asked = list(asked)
+    lmod.keep_proof(str(gq_repo), "claude/h/2026-12-09-left", gh_sweep_checked=now_s,
+                    gh_sweep_checked_said={"": {"at": now_s, "off": False, "none": True}})
+    v4 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-left", **gkw)
+    v4asked = list(asked)
+    lmod.reset()
+    v5 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-left", **gkw)
+ok(v1[0] == "unknown" and v1[1].startswith(lmod.GH_DEFERRED) and not v1asked,
+   "  a fresh sweep stamp off origin, GitHub's last word no answer, reads unknown, never gone, asking nothing (%s)" % (v1,))
+ok(v4asked == ["claude/h/2026-12-09-left"] and v4[0] == "gone",
+   "  a branch that left origin since GitHub's last word is asked about once, then may read gone (%s, %s)" % (v4asked, v4))
+ok(len(asked) == 1 and v5[0] == "gone",
+   "  GitHub's no merged PR, said off origin for these tips, stands in the next process: gone, asking nothing (%s, %s)"
+   % (asked, v5))
+lmod.reset()
+asked.clear()
+with patch.object(lmod, "heads", return_value=("c" * 40, None)), \
+        patch.object(lmod, "_prs", side_effect=lambda r, b: asked.append(b) or []), \
+        patch.object(lmod, "proofs_file", return_value=own(T / "gq-proofs3.json")):
+    kw = dict(seen="e" * 40, fetch=False, github="cached", recheck=3000, stamp="gh_sweep_checked")
+    v2 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-twice", **kw)
+    v3 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-twice", **kw)
+ok(len(asked) == 1 and not v3[1].startswith(lmod.GH_DEFERRED) and v2[0] == v3[0],
+   "  one process judging a branch twice (the sweep's landing read, then park_spent) asks GitHub once and "
+   "reuses its answer, never a deferral (%s, %s, %s)" % (asked, v2, v3))
+lmod.reset()
+gq_main = lmod.main_name(str(gq_repo))
+merged = [{"number": 5, "state": "closed", "merged_at": "2026-12-09T00:00:00Z", "closed_at": "2026-12-09T00:00:00Z",
+           "base": {"ref": gq_main}, "head": {"sha": "f" * 40}}]
+with patch.object(lmod, "heads", return_value=("c" * 40, None)), patch.object(lmod, "_prs", return_value=merged), \
+        patch.object(lmod, "proofs_file", return_value=own(T / "gq-proofs4.json")):
+    v6 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-reuse", fetch=False, github=True)
+    v7 = lmod.judge(str(gq_repo), "claude/h/2026-12-09-reuse", seen="e" * 40, fetch=False, github=True)
+ok(v6[0] == "landed" and v7[0] == "unknown" and "is not here" in v7[1],
+   "  a reused GitHub answer still meets a tip seen but not here: unknown, never landed (%s, %s)" % (v6, v7))
+lmod.reset()
+
+calls = []
+
+
+def twice(*a, **kw):
+    calls.append(kw)
+    return ("waiting", "not on origin/main yet", None) if len(calls) == 1 else ("landed", "its PR #5 merged", None)
+
+
+llm = SimpleNamespace(GH_DEFERRED="GitHub not asked again yet", judge=twice, saw_live=lambda r, b: True,
+                      forget_heads=lambda r, b: calls.append("forgot"), closed_unmerged=lambda *a, **kw: None)
+with patch.object(q, "landed_mod", return_value=llm), patch.object(q, "origin_tip", return_value=""):
+    got = q.landed_or_closed(str(gq_repo), ge["branch"], ge["tip"], gone=True, github="cached", recheck=3000)
+ok(got == ("landed", "its PR #5 merged") and "forgot" in calls,
+   "  a branch judge read live that origin no longer has is judged again before reading it gone (%s, %s)" % (got, calls))
+calls.clear()
+llm.saw_live = lambda r, b: False
+with patch.object(q, "landed_mod", return_value=llm), patch.object(q, "origin_tip", return_value=""):
+    got = q.landed_or_closed(str(gq_repo), ge["branch"], ge["tip"], gone=True, github="cached", recheck=3000)
+ok(got == ("superseded", "origin's branch is gone") and len(calls) == 1,
+   "  one judge read off origin already reads gone at once (%s)" % (got,))
+
+cg = own(T / "gq-closed")
+subprocess.run(["git", "init", "-q", str(cg)], check=True)
+
+
+def gitc(*a):
+    return subprocess.run(["git", "-C", str(cg)] + list(a), check=True, capture_output=True, text=True).stdout.strip()
+
+
+gitc("commit", "-q", "--allow-empty", "-m", "old work, merged")
+old = gitc("rev-parse", "HEAD")
+gitc("commit", "-q", "--allow-empty", "-m", "new work, closed")
+new = gitc("rev-parse", "HEAD")
+cmain = lmod.main_name(str(cg))
+pr_old = {"number": 1, "state": "closed", "merged_at": "2026-12-08T00:00:00Z", "closed_at": "2026-12-08T00:00:00Z",
+          "base": {"ref": cmain}, "head": {"sha": old}}
+pr_new = {"number": 2, "state": "closed", "merged_at": None, "closed_at": "2026-12-09T00:00:00Z",
+          "base": {"ref": cmain}, "head": {"sha": new}}
+with patch.object(lmod, "heads", return_value=(old, new)), patch.object(lmod, "_prs", return_value=[pr_old, pr_new]):
+    c1 = lmod.closed_unmerged(str(cg), "claude/h/2026-12-09-reused")
+with patch.object(lmod, "heads", return_value=(old, new)), \
+        patch.object(lmod, "_prs", return_value=[dict(pr_old, head={"sha": new}), pr_new]):
+    c2 = lmod.closed_unmerged(str(cg), "claude/h/2026-12-09-reused")
+ok(c1 and "#2" in c1 and c2 is None,
+   "  an older merge of the name never stops a closed PR's superseded; a merged PR holding the work does (%s, %s)"
+   % (c1, c2))
+ok(lmod.stamp_age({"k": float("inf")}, "k") is None, "  an Infinity stamp reads as none, never a crash")
+bad = own(T / "gq-proofs5.json")
+bad.write_text('{"claude/h/x": "not a row"}')
+with patch.object(lmod, "proofs_file", return_value=bad):
+    lmod.keep_proof(str(gq_repo), "claude/h/x", gh_sweep_checked=now_s)
+ok(json.loads(bad.read_text())["claude/h/x"].get("gh_sweep_checked") == now_s,
+   "  a proof file's non-dict row is replaced, never a crash")
+
+reset()
+print("%d failed" % len(fails) if fails else "  all S14, queue-no-eat S3 and S4 cases ok")
+sys.exit(1 if fails else 0)

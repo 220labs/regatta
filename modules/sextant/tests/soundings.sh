@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # soundings: Sextant's sounding queue (the Sounding design's S7). Scratch dirs only: a pool of
-# proposals, two repos (one `physical: none`, one not), a fake origin; no network, no model.
+# proposals, a repo without a contract file, a fake origin; no network, no model.
 #   bash modules/sextant/tests/soundings.sh
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
 export SOUNDINGS_QUEUE="$T/pool/soundings.json" SOUNDINGS_PROPOSALS="$T/pool/proposals" SOUNDINGS_TODAY=2026-10-25
+export SOUNDINGS_LOCK_DIR="$T/locks"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED
 S() { python3 "$D/bin/soundings" "$@"; }
 mkdir -p "$T/pool/proposals"
@@ -17,14 +19,14 @@ prop() {  # prop <slug> <status> <repo or -> [no-launch]
     [ "${4:-}" = no-launch ] || { printf '## Launch test\n- gain: one page a week saved\n'; [ "$3" = - ] || printf -- '- repo: %s\n' "$3"; printf -- '- first step: a worker writes the page\n\n'; }
     printf '## Log\n- 2026-10-20 created\n'; } > "$T/pool/proposals/$1.md"
 }
-mkrepo() {  # mkrepo <dir> <physical>
-  git init -q -b main "$1"; printf -- '- physical: %s\n' "$2" > "$1/AGENTS.md"
+mkrepo() {  # mkrepo <dir>
+  git init -q -b main "$1"; echo base > "$1/base.txt"
   git -C "$1" add . && git -C "$1" -c user.name=t -c user.email=t@t commit -qm init
   git init -q --bare "$1.git"; git -C "$1" remote add origin "$1.git"; git -C "$1" push -q origin main
 }
-mkrepo "$T/calm" none; mkrepo "$T/live" desk
+mkrepo "$T/calm"
 for s in a b c d e f; do prop "$s" ready "$T/calm"; done
-prop nolaunch ready "$T/calm" no-launch; prop norepo ready -; prop seed seed "$T/calm"; prop phys ready "$T/live"
+prop nolaunch ready "$T/calm" no-launch; prop norepo ready -; prop seed seed "$T/calm"; prop missing ready "$T/missing"
 
 echo "add — the owner's pick"
 out=$(CLAUDE_UNATTENDED=dispatch S add a 2>&1); check $? 1 "an unattended caller cannot queue (nothing queued unasked)"
@@ -36,14 +38,14 @@ S add a >/dev/null 2>&1; check $? 1 "a second add of a queued entry is refused"
 S add nosuch >/dev/null 2>&1; check $? 1 "a proposal that does not exist is refused"
 S add ../x >/dev/null 2>&1; check $? 1 "a slug that is not one is refused (no path out of proposals/)"
 out=$(S add seed); has "$out" "held until it clears: the proposal is \`status: seed\`, not ready" "a seed can be queued, held, and says why"
-for s in nolaunch norepo phys b c d e f; do S add "$s" >/dev/null; done
+for s in nolaunch norepo missing b c d e f; do S add "$s" >/dev/null; done
 S add --branch x a >/dev/null 2>&1; check $? 2 "--branch without --now is a usage error"
 
 echo "next — the gates, the caps, the stagger"
 j=$(S next --json)
 py() { printf '%s' "$j" | python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 check "$(py "d['room']")" 3 "nothing dispatched or open: room for three this week"
-check "$(py "' '.join(o['slug'] for o in d['dispatch'])")" "a b c" "the three oldest that clear the gates, in the order queued"
+check "$(py "' '.join(o['slug'] for o in d['dispatch'])")" "a b c" "the three oldest that clear the gates, with no contract file, in the order queued"
 check "$(py "' '.join(o['at'] for o in d['dispatch'])")" "reset reset+30 reset+60" "staggered at the reset, never further ahead"
 check "$(py "d['dispatch'][0]['topic']")" "sounding-a" "the topic is sounding-<slug>"
 has "$(py "d['dispatch'][0]['commands'][2]")" "--at reset --if-room" "dispatch carries --if-room: the week is read at fire time"
@@ -51,7 +53,7 @@ held=$(py "'|'.join(h['slug'] + ': ' + h['why'] for h in d['held'])")
 has "$held" "nolaunch: the proposal has no \`## Launch test\` section" "held: no Launch test"
 has "$held" "norepo: its Launch test names no \`repo:\`" "held: no repo"
 has "$held" "seed: the proposal is \`status: seed\`, not ready" "held: not ready"
-has "$held" "phys: $T/live's contract must say \`physical: none\` (it says: - physical: desk)" "held: a repo that is not physical: none"
+has "$held" "missing: its repo $T/missing is not a git checkout here" "held: a repo missing from this host"
 has "$held" "d: the caps: 3 of 3 dispatched" "held: past the week's three"
 
 echo "brief — the seeded run's brief"
@@ -200,6 +202,113 @@ if python3 "$D/../regatta/bin/regatta" which pickup >/dev/null 2>&1 && python3 "
   out=$(env -u SOUNDINGS_BY_HAND python3 "$D/bin/soundings" next)
   has "$out" "pickup seed sounding-g --file" "the peers present (this checkout): the commands, as before"
 else echo "  skip  the peers are not in this checkout (an install of sextant without keel and wharf-runs)"; fi
+
+echo "admit — portfolio's locked admission, start ledger, caps (Evolve S6)"
+export SOUNDINGS_QUEUE="$T/admit/soundings.json" SOUNDINGS_STARTS="$T/admit/soundings-starts.jsonl" SOUNDINGS_TODAY=2026-10-25
+mkdir -p "$T/admit" "$T/ns-cfg/regatta"
+export REGATTA_CONFIG="$T/ns-cfg"
+for s in s1 s2 s3 s4 s5 s6; do prop "$s" ready "$T/calm"; done
+
+S admit s1 --action-id nothex --cycle 2026-W43 >/dev/null 2>&1; check $? 1 "admit rejects a non-hex16 action_id"
+S admit s1 --action-id 0000000000000001 --cycle bad >/dev/null 2>&1; check $? 1 "admit rejects a malformed cycle"
+S admit s1 --action-id 0000000000000001 --cycle 2026-W43 --branch claude/x/s1 >/dev/null 2>&1; check $? 2 "admit requires --branch and --at together"
+
+out=$(S admit seed --action-id 0000000000000009 --cycle 2026-W43 2>&1); check $? 3 "admit holds a non-ready proposal for now (exit 3)"
+check "$(printf '%s' "$out" | grep -c 'refused for now — the next step waits for a run to end')" 1 "  with the waiting words, never for good"
+out=$(S admit missing --action-id 000000000000000a --cycle 2026-W43 2>&1); check $? 3 "admit holds a proposal whose repo is not a git checkout here, for now (exit 3)"
+[ ! -f "$SOUNDINGS_STARTS" ]; check $? 0 "  refused gates write no start row"
+
+CLAUDE_UNATTENDED=dispatch S admit s1 --action-id 0000000000000001 --cycle 2026-W43 >/dev/null; check $? 0 "an unattended dispatch caller may admit"
+WEEKLY_RUN=sextant S admit s2 --action-id 0000000000000002 --cycle 2026-W43 --branch claude/x/s2 --at reset >/dev/null; check $? 0 "weekly-run sextant may admit, scheduled at reset"
+
+if [ -f "$D/../aurora/lib/evolve_schema.py" ]; then
+  python3 - "$D/../aurora/lib" "$SOUNDINGS_STARTS" <<'PY'
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import evolve_schema
+for ln in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    if ln.strip():
+        probs = evolve_schema.validate("start", json.loads(ln))
+        assert not probs, probs
+PY
+  check $? 0 "every row in soundings-starts.jsonl matches evolve's START schema"
+fi
+
+S admit s3 --action-id 0000000000000001 --cycle 2026-W43 >/dev/null 2>&1; check $? 4 "duplicate action_id is refused for good (exit 4)"
+out=$(S admit s3 --action-id 0000000000000003 --cycle 2026-W43 2>&1); check $? 3 "third admit in 7 days hits D1's cap of 2 (exit 3)"
+has "$out" "the next step waits for a run to end" "  cap refusal keeps the waiting words"
+
+S mark s2 dropped >/dev/null; check $? 0 "owner drops s2"
+out=$(S admit s3 --action-id 0000000000000003 --cycle 2026-W43 2>&1); check $? 3 "a dropped entry refunds no 7-day admission quota"
+has "$out" "the next step waits for a run to end" "  dropped-quota refusal keeps the waiting words"
+
+SOUNDINGS_TODAY=2026-11-02 S admit s3 --action-id 0000000000000003 --cycle 2026-W45 >/dev/null; check $? 0 "eight days later the rolling 7-day window frees a slot"
+
+# WEEK_MAX (3) and OPEN_MAX (5) count scheduled + hand-launched together
+export SOUNDINGS_QUEUE="$T/admit-caps/soundings.json" SOUNDINGS_STARTS="$T/admit-caps/starts.jsonl" SOUNDINGS_TODAY=2026-10-25
+mkdir -p "$T/admit-caps"
+S add s1 --now >/dev/null
+S add s2 --now >/dev/null
+S add s3 >/dev/null && S mark s3 scheduled --branch claude/x/s3 --at reset --repo "$T/calm" >/dev/null
+out=$(SOUNDINGS_ADMIT_MAX=3 S admit s4 --action-id 0000000000000004 --cycle 2026-W43 2>&1); check $? 3 "two hand-launched + one scheduled fill WEEK_MAX=3 against admit"
+has "$out" "3 of 3 scheduled or launched in seven days — the next step waits for a run to end" "  WEEK_MAX refusal names scheduled or launched and keeps waiting words"
+
+# Advance 10 days so week_active resets to 0 while those 3 stay open; add 2 more launched earlier -> 5 open
+S add s4 --now >/dev/null
+S add s5 --now >/dev/null
+out=$(SOUNDINGS_TODAY=2026-11-05 SOUNDINGS_ADMIT_MAX=3 S admit s6 --action-id 0000000000000006 --cycle 2026-W45 2>&1); check $? 3 "five open soundings block admit even in a fresh week"
+has "$out" "5 of 5 open — the next step waits for a run to end" "  OPEN_MAX refusal keeps the waiting words"
+
+# North Star caps.soundings_per_week read via sextant's North Star loader
+export SOUNDINGS_QUEUE="$T/admit-ns/soundings.json" SOUNDINGS_STARTS="$T/admit-ns/starts.jsonl" SOUNDINGS_TODAY=2026-10-25
+mkdir -p "$T/admit-ns"
+python3 "$D/bin/sextant" north-star init >/dev/null
+python3 - "$(cfg_own sextant/north-star.json)" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["caps"]["soundings_per_week"] = 1
+p.write_text(json.dumps(d, indent=2) + "\n")
+PY
+S admit s1 --action-id 0000000000000011 --cycle 2026-W43 >/dev/null; check $? 0 "North Star cap=1 admits the first sounding"
+out=$(S admit s2 --action-id 0000000000000012 --cycle 2026-W43 2>&1); check $? 3 "North Star cap=1 refuses the second sounding (exit 3)"
+has "$out" "1 of 1 admitted in seven days — the next step waits for a run to end" "  honors caps.soundings_per_week"
+printf '{broken\n' > "$(cfg_own sextant/north-star.json)"
+S admit s3 --action-id 0000000000000013 --cycle 2026-W43 >/dev/null 2>&1; check $? 1 "corrupt North Star fails closed on admit"
+rm -f "$(cfg_own sextant/north-star.json)"
+
+# Concurrent admit calls under fcntl.flock: 4 parallel admits against cap 2 admit exactly 2 and lose nothing
+export SOUNDINGS_QUEUE="$T/admit-flock/soundings.json" SOUNDINGS_STARTS="$T/admit-flock/starts.jsonl" SOUNDINGS_TODAY=2026-10-25
+mkdir -p "$T/admit-flock"
+for idx in 1 2 3 4; do
+  ( S admit "s$idx" --action-id "000000000000002$idx" --cycle 2026-W43 >/dev/null 2>&1; echo $? > "$T/admit-flock/rc.$idx" ) &
+done
+wait
+ok_n=$(grep -l '^0$' "$T/admit-flock"/rc.* 2>/dev/null | wc -l | tr -d ' ')
+cap_n=$(grep -l '^3$' "$T/admit-flock"/rc.* 2>/dev/null | wc -l | tr -d ' ')
+q_n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["entries"]))' "$SOUNDINGS_QUEUE")
+st_n=$(wc -l < "$SOUNDINGS_STARTS" | tr -d ' ')
+check "$ok_n:$cap_n:$q_n:$st_n" "2:2:2:2" "four concurrent admits under flock admit 2, cap-refuse 2, and preserve both ledgers"
+check "$(ls "$T/admit-flock" | grep -c '\.lock$')" 0 "  no lock file beside the queue (the pool is a vault folder its session end commits)"
+lk=$(python3 -c 'import hashlib, os, sys; print("soundings-%s.lock" % hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()[:16])' "$SOUNDINGS_QUEUE")
+[ -f "$T/locks/$lk" ]; check $? 0 "  the queue's lock is in the state dir, keyed on its resolved path"
+
+# A start row whose queue entry was never saved (the save failed after the append) is repaired on the
+# next admit: the entry written, no second start row, no refusal for good (the landing review).
+export SOUNDINGS_QUEUE="$T/admit-repair/soundings.json" SOUNDINGS_STARTS="$T/admit-repair/starts.jsonl" SOUNDINGS_TODAY=2026-10-25
+mkdir -p "$T/admit-repair"
+printf '{"action_id": "00000000000000aa", "kind": "sounding", "at": "2026-10-25T01:00:00Z", "cycle": "2026-W43", "ref": "s1"}\n' > "$SOUNDINGS_STARTS"
+S admit s1 --action-id 00000000000000aa --cycle 2026-W43 >/dev/null 2>&1; check $? 0 "a start row with no queue entry is repaired, not refused for good"
+check "$(wc -l < "$SOUNDINGS_STARTS" | tr -d ' ')" 1 "  with no second start row"
+check "$(python3 -c 'import json,sys; print([e.get("action_id") for e in json.load(open(sys.argv[1]))["entries"]])' "$SOUNDINGS_QUEUE")" "['00000000000000aa']" "  and the queue entry written"
+S admit s1 --action-id 00000000000000aa --cycle 2026-W43 >/dev/null 2>&1; check $? 4 "  once its entry exists, a duplicate is refused for good"
+printf '{"action_id": "00000000000000bb", "kind": "sounding", "at": "2026-10-25T01:00:00Z", "cycle": "2026-W43", "ref": "s2"}\n' >> "$SOUNDINGS_STARTS"
+S admit s3 --action-id 00000000000000bb --cycle 2026-W43 >/dev/null 2>&1; check $? 4 "  an orphan row repairs only the proposal it names: another is refused for good"
+printf '{"action_id": "00000000000000cc", "kind": "sounding", "at": "2026-11-05T01:00:00Z", "cycle": "2026-W45", "ref": "s6"}\n' > "$T/admit-repair/caps-starts.jsonl"
+out=$(SOUNDINGS_QUEUE="$T/admit-caps/soundings.json" SOUNDINGS_STARTS="$T/admit-repair/caps-starts.jsonl" SOUNDINGS_TODAY=2026-11-05 \
+  S admit s6 --action-id 00000000000000cc --cycle 2026-W45 2>&1); check $? 3 "  a repair still meets the open cap (five open)"
+
 export SOUNDINGS_QUEUE="$T/pool/soundings.json"
+unset SOUNDINGS_STARTS REGATTA_CONFIG
 
 echo; [ "$fails" = 0 ] && echo "soundings: all passed" || { echo "soundings: $fails FAILED"; exit 1; }

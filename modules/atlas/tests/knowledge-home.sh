@@ -8,9 +8,10 @@ set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT   # physical: the tool reports resolved paths
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset XDG_DATA_HOME ACCOUNTS_FILE
-H="$T/u"; export HOME="$H" REGATTA_CONFIG="$T/cfg"; mkdir -p "$H" "$REGATTA_CONFIG"
+H="$T/u"; export HOME="$H" REGATTA_CONFIG="$T/cfg"; mkdir -p "$H" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
 fails=0
@@ -77,15 +78,49 @@ $KH init acme --dry-run >"$T/dry"; check $? 0 "--dry-run: exit 0"
 [ ! -e "$P/acme-knowledge" ]; check $? 0 "  and writes nothing"
 $KH init nope 2>/dev/null; check $? 1 "a scope the registry lacks: refused"
 $KH init acme >"$T/init"; check $? 0 "a new knowledge repo: exit 0"
-for f in memory/README.md docs/README.md .claude/workflow.json .gitignore; do
+for f in docs/README.md .claude/workflow.json .gitignore; do
   [ -f "$P/acme-knowledge/$f" ]; check $? 0 "  $f written"
 done
-check "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['in_place'])" "$P/acme-knowledge/.claude/workflow.json")" "['memory/', 'dreams/']" "  memory/ (and dreams/) in place"
+# the plain PR workflow every scope's knowledge repo but the vault runs (the owner, 2026-10-31): no merge key
+check "$(python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))" "$P/acme-knowledge/.claude/workflow.json")" \
+  '{"checkpoint": true, "main": "main", "autofinish": "all", "records": ["docs/", "TODO.md"], "in_place": ["memory/", "dreams/", "evolve/"], "autofinish_exclude": [".claude/workflow.json"]}' \
+  "  the workflow: autofinish all, docs/ and TODO.md records, memory/, dreams/ and evolve/ in place, its own file excluded, no merge"
 check "$(git -C "$P/acme-knowledge" log --oneline | wc -l | tr -d ' ')|$(git -C "$P/acme-knowledge" status --porcelain | wc -l | tr -d ' ')" "1|0" "  committed on main, one commit, clean"
-git -C "$P/acme-knowledge" check-ignore -q .claude/worktrees/x; check $? 0 "  worktrees ignored"
+for e in .claude/worktrees/ memory/ dreams/ evolve/; do
+  git -C "$P/acme-knowledge" check-ignore -q "${e}x"; check $? 0 "  $e ignored"
+done
+r=0; [ -d "$P/acme-knowledge/memory" ] || r=1; check "$r" 0 "  memory/ made, for adopt"
+check "$(git -C "$P/acme-knowledge" ls-files memory dreams evolve | wc -l | tr -d ' ')" 0 "  nothing in place tracked: /finish takes the PR road"
+# aurora's `evolve where` reads the anchor's in_place for dreams/ and evolve/: a home init builds is ready past it
+# (evolve-in-place-followups, 2026-11-29: every home read `ready no — evolve/ not in the anchor's in_place`)
+if [ -f "$ROOT/modules/aurora/bin/evolve" ]; then
+  cp -R "$ROOT/modules/aurora" "$S/modules/"; git init -q "$T/ev-vault"
+  cat > "$T/ev-ready.py" <<'PY'
+import importlib.machinery, importlib.util, sys, types
+from pathlib import Path
+ld = importlib.machinery.SourceFileLoader("evolve_kh", sys.argv[1])
+ev = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(ev)
+sc = types.SimpleNamespace(profile_error=None, anchor=Path(sys.argv[2]), label="acme", confidential=False, vault_records=False)
+print(ev.scope_readiness(sc, Path(sys.argv[3])))
+PY
+  check "$(python3 "$T/ev-ready.py" "$S/modules/aurora/bin/evolve" "$P/acme-knowledge" "$T/ev-vault" 2>&1)" None \
+    "  evolve's scope_readiness on the home init built: ready (dreams/ and evolve/ in its in_place)"
+  rm -rf "$S/modules/aurora" "$T/ev-vault" "$T/ev-ready.py"
+else
+  echo "  skip evolve's scope_readiness: aurora is not in this tree"
+fi
+echo n > "$P/acme-knowledge/memory/note.md"
+check "$(git -C "$P/acme-knowledge" status --porcelain | wc -l | tr -d ' ')" 0 "  a memory written on main leaves the tree clean"
+rm "$P/acme-knowledge/memory/note.md"
 check "$(python3 "$S/modules/atlas/bin/docs-index" check --repo "$P/acme-knowledge" 2>&1 | grep -c '^ERROR')" 0 "  docs-index maps its docs/: no problem"
 check "$(python3 "$S/modules/atlas/bin/docs-index" mode --repo "$P/acme-knowledge")" dry "  the map starts dry"
 $KH init acme | grep -q "already holds"; check $? 0 "a second run writes nothing"
+mkdir -p "$P/acme-knowledge/dreams"; echo dream > "$P/acme-knowledge/dreams/2026-11-23.md"
+git -C "$P/acme-knowledge" add -f dreams/2026-11-23.md; git -C "$P/acme-knowledge" commit -qm 'a landed dream'
+out=$($KH init acme); rc=$?
+check "$rc|$(echo "$out" | grep -c 'dreams/ is tracked')|$(echo "$out" | grep -c 'already holds')" "0|0|1" \
+  "  a dream the scope's pass landed past the ignore line: still ok, never 'untrack it' (the landing review)"
+git -C "$P/acme-knowledge" rm -q dreams/2026-11-23.md; git -C "$P/acme-knowledge" commit -qm 'dream away'
 repo tools2; mkdir -p "$P/tools2/.claude"; echo '{"checkpoint": true, "in_place": ["notes/"]}' > "$P/tools2/.claude/workflow.json"
 python3 - "$CLAUDE_REPOS_JSON" <<'PY'
 import json, sys
@@ -98,11 +133,47 @@ check "$(cat "$P/tools2/.claude/workflow.json")" '{"checkpoint": true, "in_place
 echo "$out" | grep -q "missing — add it on a claude/\* branch of tools2"; check $? 0 "  an existing checkout: each missing file named for a branch"
 echo "$out" | grep -q 'has no dreams/ in in_place — add "dreams/" to its "in_place" list on a claude/\* branch of tools2'; check $? 0 \
   "  dreams/ missing from in_place: named with the exact edit, so scope-pass's not-ready points somewhere true (S2 review, 15)"
+echo "$out" | grep -q 'has no evolve/ in in_place — add "evolve/" to its "in_place" list on a claude/\* branch of tools2'; check $? 0 \
+  "  evolve/ too: aurora's evolve where asks for it beside dreams/"
 [ ! -e "$P/tools2/memory" ] && [ ! -e "$P/tools2/docs" ] && [ ! -e "$P/tools2/.gitignore" ]; check $? 0 "  and nothing written on its main"
 $KH init t2 --dry-run >/dev/null; check $? 1 "  --dry-run gives the real run's answer"
 echo .claude/ > "$P/tools2/.gitignore"
-check "$($KH init t2 | grep -c '.gitignore is missing')" 0 "  worktrees ignored in another spelling: not missing"
-rm "$P/tools2/.gitignore"
+out=$($KH init t2)
+check "$(echo "$out" | grep -c '.gitignore is missing')" 0 "  worktrees ignored in another spelling: not missing"
+check "$(echo "$out" | grep -c 'gitignore lacks memory/, dreams/, evolve/ — add them on a claude/\* branch of tools2')" 1 "  the ignore lines it lacks: named"
+r=0; [ ! -e "$P/tools2/memory" ] || r=1; check "$r" 0 "  memory/ not ignored: never made on its main"
+gi() { printf '%s' "$2" > "$P/$1/.gitignore" && git -C "$P/$1" add .gitignore && git -C "$P/$1" commit -qm gitignore; }   # init reads HEAD's .gitignore
+gi tools2 '.claude/
+memory/
+dreams/
+'
+$KH init t2 >/dev/null
+r=0; [ -d "$P/tools2/memory" ] || r=1; check "$r" 0 "  memory/ ignored but absent (a fresh clone): made, nothing tracked changes"
+check "$(git -C "$P/tools2" status --porcelain --untracked-files=all | grep -c memory)" 0 "  and it shows in no status"
+rm -rf "$P/tools2/memory"; gi tools2 '.claude/
+memory/
+'
+out=$($KH init t2)
+check "$([ -d "$P/tools2/memory" ] && echo made)|$(echo "$out" | grep -c 'lacks dreams/, evolve/ — add them')" "made|1" "  memory/ ignored, dreams/ not: memory/ made, the dreams/ and evolve/ lines named"
+rm -rf "$P/tools2/memory"; git -C "$P/tools2" rm -q .gitignore; git -C "$P/tools2" commit -qm 'no gitignore'
+echo "init: the old init's shape, half converted (round 2 of the landing review)"
+cp "$P/tools2/.claude/workflow.json" "$T/t2wf"
+echo '{"checkpoint": true, "merge": "auto", "in_place": ["memory/", "dreams/"]}' > "$P/tools2/.claude/workflow.json"
+mkdir -p "$P/tools2/memory"; echo note > "$P/tools2/memory/README.md"
+git -C "$P/tools2" add memory/README.md; git -C "$P/tools2" commit -qm 'old shape: memory tracked'
+gi tools2 '.claude/
+memory/
+dreams/
+'
+out=$($KH init t2); rc=$?
+check "$rc|$(echo "$out" | grep -c 'holds a merge key — drop it')|$(echo "$out" | grep -c 'memory/ is tracked — untrack it with `git rm -r --cached memory`')|$(echo "$out" | grep -c 'already holds')" \
+  "1|1|1|0" "  ignore lines added, memory/ still tracked and merge kept: both named, never ok"
+git -C "$P/tools2" rm -r -q --cached memory; git -C "$P/tools2" commit -qm 'untrack memory'
+echo '{"checkpoint": true, "in_place": ["memory/", "dreams/"]}' > "$P/tools2/.claude/workflow.json"
+out=$($KH init t2)
+check "$(echo "$out" | grep -c 'merge key')|$(echo "$out" | grep -c 'is tracked — untrack')" "0|0" "  converted: neither named"
+cp "$T/t2wf" "$P/tools2/.claude/workflow.json"; rm -rf "$P/tools2/memory"
+git -C "$P/tools2" rm -q .gitignore; git -C "$P/tools2" commit -qm 'no gitignore'
 
 echo "check: G2"
 out=$($KH check --config-dir "$C1"); rc=$?
@@ -237,6 +308,40 @@ mv "$P/acme-knowledge" "$T/away"
 out=$($KH check --config-dir "$C1"); rc=$?
 check "$rc|$(echo "$out" | grep -c 'not on this Mac')" "0|1" "the anchor not here: a note; links into its path are no fault"
 mv "$T/away" "$P/acme-knowledge"
+echo "a fresh clone: memory/ ignored and absent (the landing review, 2026-11-23)"
+mv "$P/acme-knowledge/memory" "$T/mem-away"
+out=$($KH check --config-dir "$C1"); rc=$?
+check "$(echo "$out" | grep -c 'no memory/ yet (git-ignored')|$(echo "$out" | grep -c 'has no memory/ —')" "1|0" "check: a note, never the fault"
+$KH init acme --dry-run | grep -c 'already holds' | grep -qx 0; check $? 0 "  init --dry-run says would make, never ok"
+echo "$out" | grep -q "memory links to .*, which is missing (memory/ is git-ignored"; check $? 0 "  a login's link into the absent memory/: named, with adopt"
+out=$(CLAUDE_REPOS_JSON="$T/twin.json" $KH adopt "$P/acme/old/app" --config-dir "$C1" 2>/dev/null); rc=$?
+made=0; [ -e "$P/acme-knowledge/memory" ] && made=1; check "$rc|$made|$(echo "$out" | grep -c '^made')" "1|0|0" "  adopt refused (twins): memory/ not made"
+cp "$P/acme-knowledge/.gitignore" "$T/gi"; grep -v '^memory/$' "$T/gi" > "$P/acme-knowledge/.gitignore"
+git -C "$P/acme-knowledge" commit -qam 'memory/ not ignored'
+printf 'memory/\n' > "$T/global-excludes"; echo 'memory/' >> "$P/acme-knowledge/.gitignore"
+out=$(GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_2=core.excludesFile GIT_CONFIG_VALUE_2="$T/global-excludes" $KH init acme 2>&1); rc=$?
+check "$rc|$(echo "$out" | grep -c 'lacks memory/')|$(echo "$out" | grep -c '^  made')" "1|1|0" \
+  "  init: neither a global excludes file nor an uncommitted line is the home's committed .gitignore"
+cp "$T/gi" "$P/acme-knowledge/.gitignore"; git -C "$P/acme-knowledge" commit -qam 'memory/ ignored again'
+out=$($KH init acme 2>&1); rc=$?
+check "$rc|$(echo "$out" | grep -c 'made .*memory/')|$(echo "$out" | grep -c 'already holds')" "0|1|0" "  init makes it, and never says it already held it"
+mv "$P/acme-knowledge/memory/app" "$T/app-away" 2>/dev/null || true
+out=$($KH check --config-dir "$C1")
+echo "$out" | grep -q "which is missing (its folder .*/memory/app is missing)"; check $? 0 "  memory/ here, a member's folder gone: named as that, never a fresh clone"
+[ -d "$T/app-away" ] && mv "$T/app-away" "$P/acme-knowledge/memory/app"
+rm -rf "$P/acme-knowledge/memory"
+cp "$P/acme-knowledge/.claude/workflow.json" "$T/wf2"; python3 - "$P/acme-knowledge/.claude/workflow.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["in_place"] = ["dreams/"]; json.dump(d, open(sys.argv[1], "w"))
+PY
+$KH check --config-dir "$C1" >/dev/null; check $? 1 "  the rest is still checked: a workflow.json without memory/ in place fails"
+cp "$T/wf2" "$P/acme-knowledge/.claude/workflow.json"
+$KH adopt "$P/acme/app" --config-dir "$C1" | grep -q '^made .*memory/ (git-ignored)'; check $? 0 "adopt makes it"
+r=0; [ -d "$P/acme-knowledge/memory" ] || r=1; check "$r" 0 "  and it is there"
+rm -rf "$P/acme-knowledge/memory"; echo f > "$P/acme-knowledge/memory"
+out=$($KH init acme 2>&1); rc=$?
+check "$rc|$(echo "$out" | grep -c 'is not a folder')|$(echo "$out" | grep -c Traceback)" "1|1|0" "init: a memory that is a file is a fault, no traceback"
+rm "$P/acme-knowledge/memory"; mv "$T/mem-away" "$P/acme-knowledge/memory"
 python3 - "$CLAUDE_REPOS_JSON" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); d["scopes"]["acme"]["confidential"] = False; json.dump(d, open(sys.argv[1], "w"))

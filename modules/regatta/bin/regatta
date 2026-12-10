@@ -37,6 +37,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
@@ -230,7 +231,8 @@ def yard_rows():
     """One row per scope of the registry: its yard (the registry's `yard`), or none. A yard is a host
     `lighthouse/hosts` lists — the fleet's list of Macs, which may list a node too: a host a node here is
     told as passes only as its own scope's — or a confidential scope's own node
-    (common.scope_yard_hosts' rule: its node folder here, or this host being it), else it is a finding: `wharf
+    (common.scope_yard_hosts' rule: its node folder here, or this host being it), or, for a scope fenced by
+    its logins, a shared node here its berths name (common.berth_shared_nodes), else it is a finding: `wharf
     apply --yard` would send ships to a host nothing else here knows. One exception, a note: a
     confidential scope's yard named as a node's peer (`<name>-agent`) that no node here tells at all (no
     folder gives that peer, nor the shared node's `name`, this host is not it, and nothing failed to read;
@@ -248,16 +250,19 @@ def yard_rows():
     reg = reg or {}
     hosts = common.config_lines("lighthouse/hosts") or []
     conf = common.confidential_scopes(reg=reg)
-    peers, why, held = common.nodes_here(reg)
+    shared = set()
+    peers, why, held = common.nodes_here(reg, shared=shared)
     bad = 0
     for name, sc in (reg.get("scopes") or {}).items():
         yard = sc.get("yard") if isinstance(sc, dict) else None
         yard = yard if isinstance(yard, str) and yard else None
         key = (yard or "").lower()   # a node's peer is matched case-blind, as helm send matches it
         nodes = [x for x, s in peers.items() if s == name]
-        listed = yard in hosts and peers.get(key, name) == name   # a listed node: its own scope's only
-        if not yard or listed or key in nodes:
-            print("  ok  scope %s yard: %s%s" % (name, yard or "none", " (its own node)" if key in nodes else ""))
+        berthed = common.berth_shared_nodes(sc, peers, shared)   # a logins-fenced scope's shared node its berths name
+        listed = yard in hosts and (peers.get(key, name) == name or key in berthed)   # a listed node: its own scope's only
+        if not yard or listed or key in nodes or key in berthed:
+            print("  ok  scope %s yard: %s%s" % (name, yard or "none", " (its own node)" if key in nodes else
+                                                 " (a shared node its berths name, fenced by its logins)" if key in berthed else ""))
             continue
         told = why or (None if nodes else held.get(name))
         if name in conf and not told and key not in peers and key.endswith("-" + common.NODE_ROLE):
@@ -279,14 +284,22 @@ def yard_rows():
 
 def berth_problems():
     """The registry's `scopes.<name>.berths` (skipper-modes S6): a list of host names, each one a host
-    some repo of the registry is cloned on — the names come from the registry itself, never a list
-    here. A typo would place every run of the scope nowhere."""
+    some repo of the registry lists in its `hosts` or this host's config names (the core's configured_hosts:
+    lighthouse/hosts, wharf/hosts, the dispatch host, the wharf-runs/ssh and features lines) or a node folder
+    here tells — never a list here. A typo would place every run of the scope nowhere. Not the core's
+    repo_host_policy: that policy is made of these berths, so it would vouch for its own typo; the config is
+    what still names every host once the registry drops the open repos' `hosts` (scope-hosts-readers). A node
+    only the hosts ref registers is not known here (the core reads no ref): name it in lighthouse/hosts."""
     p = common.repos_json()
     try:
         d = json.loads(p.read_text(encoding="utf-8")) if p else {}
     except (OSError, ValueError):
         return []
-    known = {h for r in (d.get("repos") or {}).values() if isinstance(r, dict) for h in r.get("hosts") or []}
+    known = {h.lower() for r in (d.get("repos") or {}).values() if isinstance(r, dict)
+             for h in (r.get("hosts") if isinstance(r.get("hosts"), list) else []) if isinstance(h, str)}
+    known |= common.configured_hosts()
+    told = common.nodes_here(d)[0] if isinstance(d, dict) else {}   # never raises: a folder that will not tell names none
+    known |= {k.lower() for k in told if isinstance(k, str)}
     out = []
     for name, sc in (d.get("scopes") or {}).items():
         b = sc.get("berths") if isinstance(sc, dict) else None
@@ -294,8 +307,9 @@ def berth_problems():
             continue
         if not isinstance(b, list) or not all(isinstance(h, str) and h for h in b):
             out.append("registry: scope %s's berths is a list of host names" % name)
-        elif set(b) - known:
-            out.append("registry: scope %s's berths name %s, which no repo is cloned on" % (name, ", ".join(sorted(set(b) - known))))
+        elif {h for h in b if h.lower() not in known}:
+            out.append("registry: scope %s's berths name %s, which no repo is cloned on and no host list here names"
+                       % (name, ", ".join(sorted(h for h in set(b) if h.lower() not in known))))
     return out
 
 
@@ -318,8 +332,66 @@ def rotation_problems():
 
 
 def queue_rows():
-    """The queue's rows: the home and its sweep (sweep_rows), and the kick listener (listener_row)."""
-    return sweep_rows() + listener_row()
+    """The queue's rows: the home and its sweep (sweep_rows), the kick listener (listener_row) and the audit
+    (audit_row)."""
+    return sweep_rows() + listener_row() + audit_row()
+
+
+AUDIT_STALE = 3 * 3600   # a verdict older than this is a note: the sweep writes one at most hourly
+
+
+def audit_row():
+    """The queue's audit (S6 of docs/queue-no-eat-2026-11-16.md): wharf-runs' sweep runs `dispatch-queue audit
+    --no-eat` at most hourly and writes its verdict beside the queue's log (queue-audit.json: counts, no key), read
+    here as text (the core loads no module). A finding (a job that left the queue with no proof) is a finding here;
+    legacy ones (an entry from before the ledger: no proof to judge), no verdict yet, an old one, a store that did
+    not read or one read from this host's last fetch are notes, and "no job eaten" is said only of a pass that read a
+    store fresh and missed none. No home, no row.
+    → the number of findings."""
+    v = (common.config_line("wharf-runs/queue-repo") or "").strip()
+    if not v or v.lower() == "off":
+        return 0
+    p = Path.home() / "Library" / "Logs" / "claude-weekly" / "queue-audit.json"
+    try:
+        d = json.loads(p.read_text())
+        assert isinstance(d, dict) and isinstance(d.get("at"), int) and isinstance(d.get("findings"), int)
+    except (OSError, ValueError, AssertionError):
+        print("  ..  queue audit: no verdict yet (a host that claims writes one hourly; `dispatch-queue audit --no-eat` "
+              "runs it now)")
+        return 0
+    age = int(time.time()) - d["at"]
+    when = "%d min ago" % (max(0, age) // 60) if age < 7200 else "%d h ago" % (age // 3600)
+    unread = [str(x) for x in d.get("unread") or []]
+    if unread:
+        print("  ..  queue audit: %s did not read at the last pass (%s)" % (", ".join(unread[:3]), when))
+    if age > AUDIT_STALE:
+        print("  ..  queue audit: no verdict for %d h (the sweep writes one hourly)" % (age // 3600))
+    legacy = d.get("legacy") if isinstance(d.get("legacy"), int) else 0
+    if legacy:
+        print("  ..  queue audit: %d legacy finding(s): entries from before the ledger, with no proof to judge (%s)"
+              % (legacy, when))
+    if age > AUDIT_STALE and not d["findings"]:
+        return 0   # an old clean verdict says nothing of now: no "no job eaten" (the fix round of S6's build review)
+    if d["findings"]:
+        rules = d.get("rules") if isinstance(d.get("rules"), dict) else {}
+        # an old verdict's findings are a note, as its age is: a host whose sweep stopped writing one (queue-mode
+        # `writes`, a retired host) would otherwise fail on findings long gone (S6's build review, round 2)
+        print("  %s  queue audit: %d finding(s)%s, %s — `dispatch-queue audit --no-eat` names each" % (
+            ".." if age > AUDIT_STALE else "--", d["findings"],
+            " (%s)" % ", ".join("%s %s" % (k, rules[k]) for k in sorted(rules)) if rules else "", when))
+        return 0 if age > AUDIT_STALE else 1
+    if unread or not d.get("stores"):
+        print("  ..  queue audit: no finding in what read, and not every store read (%s)" % when)
+        return 0
+    # a store read from this host's last fetch (the home did not answer) may be days old: no "no job eaten" of it
+    # (the fix round of S6's build review)
+    cached = [str(x) for x in d.get("cached") or []] if isinstance(d.get("cached"), list) else []
+    if cached:
+        print("  ..  queue audit: no finding, but %s read this host's last fetch: the home did not answer (%s)"
+              % (", ".join(cached[:3]), when))
+        return 0
+    print("  ok  queue audit: no job eaten (%s)" % when)
+    return 0
 
 
 def listener_row():
@@ -336,7 +408,7 @@ def listener_row():
     # overlay writes a value one word per line), notes after `#` or `(` cut, a host's first line wins
     text, last = {}, None
     for ln in common.config_lines("wharf-runs/kick-roads") or []:
-        ln = re.split(r"[#(]", ln, 1)[0].strip()
+        ln = re.split(r"[#(]", ln, maxsplit=1)[0].strip()
         if not ln:
             continue
         name, sep, rest = ln.partition(":")

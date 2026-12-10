@@ -70,7 +70,6 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -273,7 +272,7 @@ def pick_theme(themes, sig, level):
 # ---- the gate ------------------------------------------------------------------------------------------
 
 def gate_module():
-    return SourceFileLoader("gate", str(Path(find_core.hooks()).parent / "bin" / "gate")).load_module()
+    return common.load_source("gate", str(Path(find_core.hooks()).parent / "bin" / "gate"))
 
 
 class Gate:
@@ -885,7 +884,8 @@ def claude_object(gate, row, prompt, schema, what):
         cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *gate.mod.claude_flags(row), "--output-format", "json",
                "--tools", "", "--setting-sources", "", "--no-session-persistence", "--json-schema", json.dumps(schema)]
         p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=600,
-                           env={k: v for k, v in os.environ.items() if k != "CLAUDECODE"})
+                           env=(gate.mod.claude_env() if hasattr(gate.mod, "claude_env")   # a token login's token too;
+                                else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}))   # an older core: as before
         res = json.loads(p.stdout)
         if not isinstance(res, dict):   # `null` or an error list on stdout: the call failed, never a traceback
             raise ValueError("the reply is not a JSON object")
