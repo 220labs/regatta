@@ -217,6 +217,9 @@ DROPPED = ("docs/handoff/",)   # /finish removes the brief (step 5): a path no l
 _ASKED = {}       # (repo, branch, known tips, fetch) -> (when, raw answer, gh_unknown): GitHub's, reused in this process
 SAID_KEEP = 4     # the proof file's `<stamp>_said`: GitHub's last answers per known-tips set, the newest this many
 ASKED_KEEP = 300  # how long: one sweep judges a branch twice (its landing read, then park_spent), never twice asked
+_RECENT = {}      # origin slug -> (when, recent_merges' answer): GitHub's newest closed PRs, reused in this process
+RECENT_PAGE = 100 # recent_merges' one page: about a day of this fleet's merges; an older merge waits its recheck
+RECENT_SKEW = 120 # a merge this close before the last ask still triggers one: clocks and GitHub's indexing lag
 GH_DEFERRED = "GitHub not asked again yet"   # the why of a cached skip: never `gone`, never a terminal step
 GH_RECHECK = 3000              # a reader that asks GitHub through the proof file (helm) asks a branch once per this:
                                # 600 spent the machine account's 5,000 an hour once the sweep was held (gh-quota-2,
@@ -334,6 +337,43 @@ def _prs(repo, branch):
     if st != 200 or not isinstance(prs, list):
         raise Unknown("GitHub's pulls list gave %s" % (st or "no answer"))
     return [p for p in prs if isinstance(p, dict) and (p.get("head") or {}).get("ref") == branch]
+
+
+def recent_merges(repo):
+    """{head branch: when its newest merged PR merged, epoch seconds} of the RECENT_PAGE pull requests GitHub closed
+    most recently in REPO's origin: one REST call a process per ASKED_KEEP, whatever number of branches it judges. The
+    trigger that lets a cached reader ask a branch at once, merged since it last asked, while it asks every other
+    branch only once per recheck (gh-quota-3, 2026-12-09: every claim asked GitHub of each queued entry's predecessor,
+    56 branches a claim on every clone, and spent the machine account's 5,000 an hour). {} where there is no GitHub,
+    under the LANDED_PRS stand-in, or when GitHub did not answer: the deferral then stands, as before the trigger."""
+    if os.environ.get("LANDED_PRS"):
+        return {}
+    c = core()
+    if not c or os.environ.get("LANDED_NO_GH"):
+        return {}
+    slug = c.repo_slug(_out(repo, "config", "--get", "remote.origin.url") or "")
+    if not slug:
+        return {}
+    import datetime  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    kept = _RECENT.get(slug)
+    if kept and 0 <= time.time() - kept[0] < ASKED_KEEP:
+        return kept[1]
+    got = {}
+    try:
+        st, prs = c.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d" % (slug, RECENT_PAGE))
+    except Exception:   # noqa: BLE001  # cq: broad-except an unread page proves nothing
+        st, prs = 0, None
+    for p in prs if st == 200 and isinstance(prs, list) else []:
+        ref = (p.get("head") or {}).get("ref") if isinstance(p, dict) else None
+        try:
+            at = datetime.datetime.fromisoformat(str(p.get("merged_at") or "").replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if ref and at > got.get(ref, 0):
+            got[ref] = at
+    _RECENT[slug] = (time.time(), got)   # a failed read too: GitHub down is not asked once per branch
+    return got
 
 
 def _before(repo, sha, when):
@@ -599,7 +639,7 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
     {"sha", "fork"} (or a bare sha) seen on the branch while main lacked it; SEEN: the tip recorded at enqueue
     whatever it was (it tells a branch deleted from origin from one never pushed). GITHUB: ask road 3 — always
     when FETCH (the default); "cached" asks it at most once per GH_RECHECK per branch, through the proof file
-    (helm's state(), which never fetches). REQUIRED_TIP: a finish's queued tip, included among the candidates
+    (helm's state(), which never fetches; the claim's after test), and at once for a PR merged since (recent_merges). REQUIRED_TIP: a finish's queued tip, included among the candidates
     and known tips; a content proof must hold that tip, never just an older local copy. RECHECK: "cached"'s spacing,
     GH_RECHECK when None; the queue's sweep passes SWEEP_GH_RECHECK (gh-quota, 2026-12-09: every host's sweep asked
     GitHub of every queued branch each 10 minutes, about 116 calls a sweep, and spent the machine account's 5,000).
@@ -697,6 +737,12 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
             # skip read as `unknown` for good starved a reader whose times fell inside another's window).
             age = None if github is True or kept or not (live or mine.get("off")) else stamp_age(pf, stamp)
             gh_deferred = not kept and age is not None and age < (GH_RECHECK if recheck is None else recheck)
+            if gh_deferred:
+                # a PR from it merged since this clone last asked (one page for every branch, recent_merges): asked
+                # now, so a long recheck never makes a successor or a card wait on a merge (gh-quota-3)
+                merged_at = recent_merges(repo).get(branch)
+                if merged_at and merged_at >= time.time() - age - RECENT_SKEW:
+                    gh_deferred = False
             raw = None
             if kept:
                 raw, gh_unknown = kept[1], kept[2]   # asked already in this process: its answer, never a deferral
@@ -759,6 +805,7 @@ def reset():
     """The per-process caches, cleared (a long-lived reader re-judging later; the tests)."""
     _HEADS.clear()
     _ASKED.clear()
+    _RECENT.clear()
 
 
 if __name__ == "__main__":

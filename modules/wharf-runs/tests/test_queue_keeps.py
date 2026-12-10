@@ -12,6 +12,7 @@ Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-
 Every name is synthetic. Deletes stay under T."""
 import contextlib
 import copy
+import datetime
 import importlib.machinery
 import io
 import json
@@ -3037,6 +3038,69 @@ with patch.object(lmod, "proofs_file", return_value=bad):
     lmod.keep_proof(str(gq_repo), "claude/h/x", gh_sweep_checked=now_s)
 ok(json.loads(bad.read_text())["claude/h/x"].get("gh_sweep_checked") == now_s,
    "  a proof file's non-dict row is replaced, never a crash")
+
+# gh-quota-3 (2026-12-09): the claim's after test asked GitHub of every predecessor on every claim and clone (56
+# branches a claim); it judges through the sweep's stamp now, and a merge since the last ask is asked at once.
+print("gh-quota-3: the claim's predecessor reads are cached, a fresh merge asked at once")
+lmod.reset()
+seen_kw.clear()
+ae = {"state": "queued", "branch": "claude/h/2026-12-09-next", "repo": str(gq_repo), "id": "gq3",
+      "queued_at": int(q.now()), "after": [{"branch": "claude/h/2026-12-09-pre", "seen": "", "work": False}]}
+with patch.object(q, "landed_mod", return_value=glm):
+    q.after_holds("fleet:gq3", ae)
+ok(seen_kw and all(kw.get("github") == "cached" and kw.get("recheck") == q.SWEEP_GH_RECHECK
+                   and kw.get("stamp") == q.SWEEP_GH_STAMP for kw in seen_kw),
+   "  the claim judges a predecessor cached, hourly, on the sweep's stamp (%s)" % seen_kw)
+asked.clear()
+live_kw = dict(fetch=False, github="cached", recheck=3000, stamp="gh_sweep_checked")
+for tag, recent, want in (("none", {}, 0), ("old", {"claude/h/2026-12-09-live": now_s - 7200}, 0),
+                          ("fresh", {"claude/h/2026-12-09-live": now_s}, 1)):
+    lmod.reset()
+    asked.clear()
+    # cg's real commits: a fake tip fails git before GitHub's road is reached
+    with patch.object(lmod, "heads", return_value=(old, new)), \
+            patch.object(lmod, "_prs", side_effect=lambda r, b: asked.append(b) or []), \
+            patch.object(lmod, "recent_merges", return_value=recent), \
+            patch.object(lmod, "proofs_file", return_value=own(T / ("gq3-%s.json" % tag))):
+        lmod.keep_proof(str(cg), "claude/h/2026-12-09-live", gh_sweep_checked=now_s - 600,
+                        gh_sweep_checked_said={"": {"at": now_s - 600, "off": False, "none": True}})
+        lmod.judge(str(cg), "claude/h/2026-12-09-live", **live_kw)
+    ok(len(asked) == want, "  a live branch asked 10 minutes ago, %s merge in GitHub's newest closed: %s ask (%s)"
+       % ({"none": "no", "old": "an older", "fresh": "a newer"}[tag], want, asked))
+lmod.reset()
+api_calls = []
+
+
+def fake_api(method, path, *a, **kw):
+    api_calls.append(path)
+    return 200, [{"head": {"ref": "claude/h/a"}, "merged_at": "2026-12-09T10:00:00Z"},
+                 {"head": {"ref": "claude/h/a"}, "merged_at": "2026-12-08T10:00:00Z"},
+                 {"head": {"ref": "claude/h/b"}, "merged_at": None},
+                 "not a row"]
+
+
+fcore = SimpleNamespace(repo_slug=lambda u: "o/r" if u else None, api=fake_api)
+env_gh = {k: v for k, v in os.environ.items() if k not in ("LANDED_PRS", "LANDED_NO_GH")}
+with patch.object(lmod, "core", return_value=fcore), patch.object(lmod, "_out", return_value="https://github.com/o/r.git"), \
+        patch.dict(os.environ, env_gh, clear=True):
+    r1 = lmod.recent_merges(str(gq_repo))
+    r2 = lmod.recent_merges(str(gq_repo))
+ok(len(api_calls) == 1 and "state=closed" in api_calls[0] and set(r1) == {"claude/h/a"} and r1 == r2
+   and abs(r1["claude/h/a"] - datetime.datetime(2026, 12, 9, 10, tzinfo=datetime.timezone.utc).timestamp()) < 1,
+   "  GitHub's newest closed PRs: one call a process, merged ones only, the newest merge per branch (%s, %s)"
+   % (api_calls, r1))
+lmod.reset()
+api_calls.clear()
+fcore.api = lambda *a, **kw: api_calls.append(1) or (502, None)
+with patch.object(lmod, "core", return_value=fcore), patch.object(lmod, "_out", return_value="https://github.com/o/r.git"), \
+        patch.dict(os.environ, env_gh, clear=True):
+    r3 = lmod.recent_merges(str(gq_repo))
+    r4 = lmod.recent_merges(str(gq_repo))
+with patch.dict(os.environ, {"LANDED_PRS": str(T / "none.json")}):
+    r5 = lmod.recent_merges(str(gq_repo))
+ok(r3 == {} and r4 == {} and len(api_calls) == 1 and r5 == {},
+   "  a GitHub that does not answer gives no trigger, asked once a process; the LANDED_PRS stand-in gives none")
+lmod.reset()
 
 reset()
 print("%d failed" % len(fails) if fails else "  all S14, queue-no-eat S3 and S4 cases ok")

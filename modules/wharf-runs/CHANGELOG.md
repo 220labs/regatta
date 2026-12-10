@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The claim's `--after` test asks GitHub of a predecessor through the sweep's stamp, about hourly per branch and clone,
+  not on every claim: `after_holds` called `judge()` with GitHub always on, 56 predecessors a claim on every clone, and
+  that was most of the machine account's 5,000 an hour once the sweep and helm were held (gh-quota-3, 2026-12-09,
+  measured by api.github.com connections per process on every machine-login host). A cached reader now reads one page
+  of GitHub's newest closed pull requests a process (landed.py's `recent_merges`) and asks at once of a branch whose PR
+  merged since its last ask, so a long recheck never holds a successor or a card on a fresh merge; a branch that left
+  origin is asked at once, as before.
 - landed.py's `GH_RECHECK`, the default for every cached GitHub reader (helm's board, stalls and ask poll; the
   queue's claim and re-put reads), is 3000 s, not 600: once the sweep was held hourly, those readers asked each
   branch every 10 minutes on every host and still spent the machine account's 5,000 an hour (gh-quota-2). A merge

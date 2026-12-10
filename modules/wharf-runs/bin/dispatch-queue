@@ -10127,7 +10127,11 @@ def after_holds(qid, e, t=None, cached=False):
                 # that, never that the predecessor has not landed (the landing review); a host with both clones judges
                 # and claims it. The card stays: an eligible host that lacks the clone may be the only one (the second review)
                 noclone = bool(a.get("repo")) and not (Path(prepo) / ".git").exists()
-                v, why, new = lm.judge(prepo, a["branch"], sights, a.get("seen") or "")
+                # GitHub through the sweep's own stamp, about hourly per branch and clone, and at once for one merged
+                # since (landed.recent_merges): every claim on every clone asked of every predecessor, 56 branches a
+                # claim, and spent the machine account's 5,000 an hour (gh-quota-3, 2026-12-09)
+                v, why, new = lm.judge(prepo, a["branch"], sights, a.get("seen") or "", github="cached",
+                                       recheck=SWEEP_GH_RECHECK, stamp=SWEEP_GH_STAMP)
         except Exception as x:   # any: the reader's crash is could-not-tell, never a pass
             v, why, new = "unknown", "the landed reader failed (%s: %s)" % (type(x).__name__, x), None
         if v == "waiting" and why == "not on origin yet" and not a.get("repo") and not a.get("seen"):
