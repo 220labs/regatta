@@ -152,9 +152,10 @@ EOF
 )" "5 True" "  the judge's own crash before the forge is read exits 5, not the door's 3 (pre-push prints no door words)"
 
 echo "pre-push: the door's edges, with a stub judge (prepush-door-fixes)"
-# stubjudge <rc>: a regatta home whose main_push.py reads the refs and exits <rc>, saying nothing
-stubjudge() { local h="$T/stub$1"; mkdir -p "$h/modules/wharf/lib"; printf 'import sys\nsys.stdin.read()\nraise SystemExit(%s)\n' "$1" > "$h/modules/wharf/lib/main_push.py"; echo "$h"; }
-J0=$(stubjudge 0); J3=$(stubjudge 3); J4=$(stubjudge 4)
+# stubjudge <rc> [stdout]: a regatta home whose main_push.py reads the refs, prints <stdout> (python's repr) and
+# exits <rc>; J0 is the admitting judge, which says `admit` (prepush-judge-token: an exit 0 alone admits nothing)
+stubjudge() { local h="$T/stub$1${3:+-$3}"; mkdir -p "$h/modules/wharf/lib"; printf 'import sys\nsys.stdin.read()\nsys.stdout.write(%s)\nraise SystemExit(%s)\n' "${2:-''}" "$1" > "$h/modules/wharf/lib/main_push.py"; echo "$h"; }
+J0=$(stubjudge 0 "'admit\\n'"); J3=$(stubjudge 3); J4=$(stubjudge 4)
 NG="$T/nogrep"; mkdir -p "$NG"   # a PATH holding what the hook runs, grep left out
 for t in cat head; do printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v "$t")" > "$NG/$t"; chmod +x "$NG/$t"; done
 # the interpreter itself, not a version manager's `#!/usr/bin/env bash` shim, which finds no bash on this PATH
@@ -167,6 +168,20 @@ door "$MN\n$TG\n" REGATTA_HOME="$J0";            check $? 1 "  main beside a tag
 door "$MN\n$TG\n" REGATTA_HOME="$J0" PATH="$NG"; check $? 1 "  …and with no grep on PATH (no outside tool decides what else is refused)"
 door "$MN\n$DL\n" REGATTA_HOME="$J0" PATH="$NG"; check $? 1 "  main beside a deletion, no grep: refused"
 door "$MN\n" REGATTA_HOME="$J0" PATH="$NG";      check $? 0 "  main alone, no grep: the judge still decides"
+# a judge admits only in so many words: an exit 0 that said nothing is no decision (prepush-judge-token)
+JE="$T/stub-empty"; mkdir -p "$JE/modules/wharf/lib"; : > "$JE/modules/wharf/lib/main_push.py"
+door "$MN\n" REGATTA_HOME="$JE";                 check $? 1 "an empty judge file (python3 runs it and exits 0): refused"
+asbefore "  in GitHub's words, never the door's"
+JS=$(stubjudge 0 "''" silent); door "$MN\n" REGATTA_HOME="$JS"; check $? 1 "a judge exiting 0 that prints nothing: refused"
+JN=$(stubjudge 1 "'admit\\n'" crash); door "$MN\n" REGATTA_HOME="$JN"; check $? 1 "a judge printing admit but exiting 1: refused"
+JN3=$(stubjudge 3 "'admit\\n'" three); door "$MN\n" REGATTA_HOME="$JN3"; check $? 1 "  …or exiting 3: refused"
+JX=$(stubjudge 0 "'admit\\nadmit\\n'" twice); door "$MN\n" REGATTA_HOME="$JX"; check $? 1 "a judge exiting 0 with more than the one line: refused"
+JB=$(stubjudge 0 "'admit\\n\\n'" blank); door "$MN\n" REGATTA_HOME="$JB"; check $? 1 "  …including a trailing blank line: refused"
+JT=$(stubjudge 0 "'admit'" truncated); door "$MN\n" REGATTA_HOME="$JT"; check $? 1 "a judge with no line terminator: refused"
+JO=$(stubjudge 0 "'ok\\n'" other); door "$MN\n" REGATTA_HOME="$JO"; check $? 1 "  …or another word: refused"
+check "$(cd "$Q1" && printf 'refs/heads/main %s refs/heads/main %s\n' "$(tip "$Q1")" "$(tip "$T/q1.git")" | python3 "$M/lib/main_push.py" "$T/q1.git" 2>/dev/null; echo "rc=$?")" "admit
+rc=0" "the real judge, on Q1's fast-forward with its pass (a door repo's main): says admit and exits 0"
+check "$(cd "$G" && printf '%s\n' "$MN" | python3 "$M/lib/main_push.py" "$T/g.git" 2>/dev/null; echo "rc=$?")" "rc=3" "  …and refusing, prints nothing on stdout"
 door "$MN\n" REGATTA_HOME="$J3";                 check $? 1 "a judge exiting 3: refused"
 has "$T/gate.err" "main moves through .pr merge." "  in the door's words"
 door "$MN\n" REGATTA_HOME="$J4";                 check $? 1 "a judge exiting 4: refused"

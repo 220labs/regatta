@@ -20,6 +20,16 @@
   between AGENTS.md and those files is no new trap, and once AGENTS.md's Traps is their index a bullet added there
   fails, naming the files. The reviewer agents read every rule file whose `paths:` cover their slice.
 
+- The pre-push template's A2 door admits main only on the judge's word: `main_push.py` prints the one line `admit`
+  on its admitting exit 0, and the hook passes main only on exit 0 with exactly that line. An exit 0 alone, as from
+  an empty, truncated or half-refactored judge file (python3 runs an empty file and exits 0), was read as admit,
+  against the header's "any doubt is refused" (class B, from a project's build review of its copy; reached only from
+  Desktop's local agent mode or a plain terminal, as checkpoint blocks the CLI's push). test_forge's stub-judge cases
+  cover an empty file, a silent exit 0, another word or a second line, and the word with a refusing exit. Installed
+  copies refresh with `repos --hooks` once this is on main.
+  The comparison preserves trailing newlines too: extra blank lines and a missing line terminator refuse,
+  with regression cases for both shapes.
+
 - quality's trap rule closes four edges (traps-followups, 2026-12-09): AGENTS.md's Traps counts as the index when the
   base's or HEAD's names the trap files or the base holds one, so deleting the rows opens no way back to bullets; a new
   `.md` under `.claude/rules/` that is no top-level `traps-*.md` fails where the repo keeps its traps in files (one

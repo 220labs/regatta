@@ -63,7 +63,9 @@
 # GitHub, and only once wharf-runs' check remembers the whole line passed for that tree. The
 # judgement is wharf's lib/main_push.py (its header lists each condition), found through the regatta
 # checkout ($REGATTA_HOME, else the config dir's `home` file); not found, or any doubt, is refused as
-# before. It is asked only when every refused line is main and git named the remote's URL ($2); where
+# before. It admits only by exiting 0 with the one line `admit` on stdout: an exit 0 alone (an empty,
+# truncated or half-refactored judge file, which python3 runs and exits 0) is refused. It is asked
+# only when every refused line is main and git named the remote's URL ($2); where
 # the door does not apply (forge not `git` on main, a GitHub URL) the judge exits 4 and says nothing, so
 # on a GitHub repo, and in every case without a URL, this hook decides and prints as it did.
 #
@@ -186,9 +188,11 @@ if [ -z "$others" ] && [ -n "${2:-}" ]; then
 	fi
 	judge="$home/modules/wharf/lib/main_push.py"
 	if [ -n "$mains" ] && [ -n "$home" ] && [ -f "$judge" ]; then
-		printf '%s' "$mains" | python3 "$judge" "$2"
+		# Keep the judge's line terminator and any blank lines: command substitution strips trailing
+		# newlines. Append the sentinel only on success, so a refusing exit still reaches its case.
+		said=$(printf '%s' "$mains" | python3 "$judge" "$2" && printf '#end')
 		case $? in
-			0) exit 0 ;;
+			0) [ "$said" = "admit$end_line" ] && exit 0 ;;
 			3) door=1 ;;   # the door's repo, its judge refused (its one line said why)
 			*) ;;   # 4, not this door's repo; any other (5, a judge that crashed before it read the forge, or no python): refused below as before
 		esac

@@ -23,7 +23,9 @@ Only `main` is named: a repo whose workflow.json renames its main gets no admiss
 which name is main would itself have to be read from main). Everything that cannot be read refuses.
 
   main_push.py <url>                  pre-push: the ref lines on stdin, cwd the repo pushing; exit 0
-                                      admits; 3 refuses with one line on stderr; 4 refuses silently
+                                      with the one line `admit` on stdout admits (the hook admits on
+                                      nothing less, so a judge that exits 0 without deciding, an empty
+                                      or torn file, refuses); 3 refuses with one line on stderr; 4 refuses silently
                                       where the door does not apply (forge not `git` on main, or a
                                       GitHub URL), so such a repo's hook prints what it printed before;
                                       5 refuses with one line where the judge failed before it read
@@ -43,6 +45,7 @@ import core_path  # noqa: E402
 
 MAIN = "main"
 ZERO_RE = re.compile(r"^0+$")
+ADMIT = "admit"   # the one stdout line pre-push admits main on (prepush-judge-token)
 
 
 def _git(repo, *args):
@@ -206,6 +209,8 @@ def main(argv):
         # 5: refused before the forge was read (a crash in door_applies), so whose repo this is was never known:
         # pre-push prints its GitHub words, never the door's (github-optional S4)
         return 3 if door else 5
+    if len(argv) == 1:
+        print(ADMIT)   # pre-push's positive word: its exit 0 alone admits nothing
     return 0
 
 
