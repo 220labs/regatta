@@ -188,7 +188,7 @@ Below the Course rows come the **Wharf goals**, G1–G5 of the layer's `docs/wha
 (the ids repeat the Course's, so carry the table's name with them), each a number followed by its source:
 
 - G1 ships built end to end by `wharf apply` — `plan.json` blueprints with an `orca_run` that wharf
-  marked `ended` (every block ended), counted since the first ship as the target is, this week's beside it.
+  marked `ended` (every step ended), counted since the first ship as the target is, this week's beside it.
 - G2 ship workers' asks that reached <owner> past a live skipper — the attention log's `Relay` rows
   `escalated`, tied to a ship by a worker's session (the skipper's and a launcher's are left out); the
   log has no liveness field, so "live" is read as the ship being open, from its Run's creation.

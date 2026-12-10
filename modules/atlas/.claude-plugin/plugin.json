@@ -1,7 +1,7 @@
 {
   "name": "atlas",
   "version": "0.1.0",
-  "description": "Knowledge with three lifecycles: the bulletin (/share), promotion (/promote) and the vault commit, the docs map of charts and records (docs-index), and routines kept in git (/routine).",
+  "description": "Knowledge with three lifecycles: the bulletin (/share), promotion (/promote) and the vault commit, the docs map of charts and records (docs-index), routines kept in git (/routine), and a wiki kept true to the code it documents (/survey, a multi-agent workflow).",
   "author": { "name": "220 Labs" },
   "dependencies": ["regatta"]
 }

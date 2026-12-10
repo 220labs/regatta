@@ -17,17 +17,19 @@ Prints, once per session, as context for the model:
   - the week's plan usage against pace, from whichever is fresher: Claude Code's own /usage
     cache (~/.claude.json cachedUsageUtilization) or the Claude app's 15-minute samples for the
     same organisation. The cache went 41 h without a refresh on 2026-09-29 while the app's
-    samples were minutes old — so each figure says how old it is.
+    samples were minutes old — so each figure says how old it is. The figure is a reading only: since
+    2026-11-21 the hook adds no budget warning to it and no project-share line (the owner: "remove the
+    budget warnings altogether, this is not helpful"; a "be conservative … propose deferring" turn past
+    pace, and embark D10's share line, made sessions narrow work the owner had not asked to narrow).
 
 At the first prompt, it also asks the model for a tier hint per the owner's routing rules (`plumb/tier-rules` in
 the config dir names them; the overlay's docs/record/model-routing-2026-09-30.md D1, 2026-10-04): name the tier; spawn `worker`, `sr-worker` or
 `architect` unasked for a slice that fits, and say so; set effort with `/effort` or the skill;
 ask to switch only when the whole conversation needs another model. It no longer says "ask if
 it differs": that prompt is what led to `/model`, and a model switch re-reads the whole
-conversation uncached, where an agent or an effort change costs nothing. When the budget is tight (10 points over pace, or 80%
-of the week gone) it turns conservative: is this task for a current goal now, or can it wait;
-no `xhigh`/`max` beyond the table; short context (a fresh session per task, `/clear` between
-topics, no 8-hour sessions — 63% of the week of 09-20's spend was in sessions longer than 8 h). On the Pro fallback login the table is the same: low
+conversation uncached, where an agent or an effort change costs nothing. The week's budget changes nothing
+in what a session is told (the owner, 2026-11-19: never change approach because of the budget unless asked;
+2026-11-21: no budget warnings at all). On the Pro fallback login the table is the same: low
 limits are no reason for a lower tier. The owner, sextant D23 (2026-09-29): "I absolutely want you
 to give me hints on which model is right for which tasks. I meant that I don't want to degrade
 quality on Pro just because of lower limits. But I still need to find ways to spend tokens
@@ -75,9 +77,10 @@ APP_HISTORY = Path(os.environ.get("CLAUDE_TIER_APP_HISTORY",
                                   HOME / "Library/Application Support/Claude/plan-usage-history.json"))
 SEEN_DIR = Path(os.environ.get("CLAUDE_TIER_SEEN", HOME / ".claude" / "tier-check-seen"))
 WEEK = 7 * 86400
-AHEAD = 10  # percentage points over pace before it turns conservative
-LOW = 80    # ...or this much of the week gone, whatever the pace (the owner, 2026-09-29: "get more
-            # conservative with spending if the budget is low")
+# "Tight" for wharf's review-gate and wharf-runs' autofinish (`tightness()`), which read these two and treat a
+# missing one as "not tight": keep both. This hook printed a warning past either until 2026-11-21 (the header).
+AHEAD = 10  # percentage points over pace
+LOW = 80    # ...or this much of the week gone
 HIGH_EFFORTS = ("xhigh", "max")  # past the table's `high` for a main session
 EFFORTS = ("low", "medium", "high") + HIGH_EFFORTS  # a value outside these is no reading
 PIN_EFFORTS = ("xhigh",)  # past the table and kept in settings (a `max` pin is dropped: the header)
@@ -255,8 +258,8 @@ def week_pace(resets: float) -> float:
     """Percent of the week gone, by whole hours, one decimal (the owner, 2026-10-02): an hour is 0.6
     points, so a whole percent moved only every 1.7 h. Counted in seconds, not via the elapsed
     fraction, whose float error drops an hour at 34 of 169 exact hour boundaries. The anchor is
-    the plan's own resets_at (Sun 04:00 Pacific on the Max login). bin/review-gate calls this
-    too, so the tier line and the review gate agree on "tight"."""
+    the plan's own resets_at (Sun 04:00 Pacific on the Max login). bin/review-gate and
+    wharf-runs' autofinish call this too, so their "tight" uses the pace the week line prints."""
     hours = min(max(int((WEEK - (resets - now())) // 3600), 0), 168)
     return round(100 * hours / 168, 1)
 
@@ -282,19 +285,68 @@ def _common():
     return common
 
 
-def account_lines() -> list:
-    """The other accounts from the registry, from their cached probes only; lighthouse's bin/account
-    through the core's tool() (G13), none without it."""
+_FLEET = {}
+
+
+def fleet_rows(repo=None) -> list:
+    """Every registry login's row from its cached probe (`account limits --all --cached --json`, judged for REPO
+    when given: its tenancy and lend bars decide `eligible`), once per process; lighthouse's bin/account through the
+    core's tool() (G13), [] without it or on any failure. CLAUDE_TIER_ACCOUNTS_JSON names a file of rows instead
+    (the suites: no account run, no real registry; a missing file is no rows)."""
+    key = str(repo or "")
+    if key in _FLEET:
+        return _FLEET[key]
+    rows = []
     try:
-        acct = _common().tool("account")
-        if not acct:
-            return []
-        r = subprocess.run([sys.executable, str(acct), "limits", "--all", "--cached", "--json"],
-                           capture_output=True, text=True, timeout=5)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
+        fixture = os.environ.get("CLAUDE_TIER_ACCOUNTS_JSON")
+        if fixture is not None:
+            rows = json.loads(Path(fixture).read_text()) if Path(fixture).is_file() else []
+        else:
+            acct = _common().tool("account")
+            if acct:
+                cmd = [sys.executable, str(acct), "limits", "--all", "--cached", "--json"]
+                if repo:
+                    cmd += ["--repo", str(repo)]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                rows = json.loads(r.stdout) if r.returncode == 0 else []
+        if not isinstance(rows, list):
+            rows = []
     except Exception:
-        return []
-    here = Path(CONFIG or HOME / ".claude").expanduser().absolute()
+        rows = []
+    _FLEET[key] = rows
+    return rows
+
+
+def here_home() -> Path:
+    return Path(CONFIG or HOME / ".claude").expanduser().absolute()
+
+
+def room_elsewhere(repo=None, rows=None) -> list:
+    """Labels of the other Claude logins on this Mac that `account pick` would take now for REPO — the fleet's room.
+    One login past its pace is no reason to work differently while another has room: the walk moves runs there (the
+    owner, 2026-11-18: "don't worry about the budget on account. we have multiple accounts", and "make sure other
+    agents also stop altering behavior based on individual account budgets"). Read by
+    wharf's review-gate, so it judges "tight" by the fleet, never by the session's own login alone (this hook
+    printed it in its week line until 2026-11-21)."""
+    here = here_home()
+    out = []
+    for a in fleet_rows(repo) if rows is None else rows:
+        try:
+            if (a.get("provider") or "claude") != "claude" or not a.get("here", True) or a.get("same_as"):
+                continue
+            if Path(a["home"]).expanduser().absolute() == here:
+                continue
+            if a.get("eligible"):
+                out.append(a["label"])
+        except (KeyError, TypeError):
+            continue
+    return out
+
+
+def account_lines(repo=None) -> list:
+    """The other accounts from the registry, from their cached probes only (fleet_rows), none without bin/account."""
+    rows = fleet_rows(repo)
+    here = here_home()
     out = []
     try:
         return account_rows(rows, here, out)
@@ -366,7 +418,7 @@ def tier_rules():
         return "your model-routing rules"
 
 
-def report() -> str:
+def report(cwd=None) -> str:
     settings = load(SETTINGS)
     cj = load(CLAUDE_JSON)
     oa = cj.get("oauthAccount") or {}
@@ -380,16 +432,11 @@ def report() -> str:
             elapsed = min(max(1 - (resets - now()) / WEEK, 0), 1)
             pace = week_pace(resets)
             day = min(7, int(elapsed * 7) + 1)
-            s = f"Week: {pct}% used on day {day} of 7 (pace {pace}%; sampled {age(t)})."
-            if pct > pace + AHEAD or pct >= LOW:
-                s += (" Budget tight — be conservative: say whether this task serves a current goal "
-                      "now, and propose deferring it if not; what runs gets the tier it needs, no "
-                      "`xhigh`/`max` beyond the table, and short context — a fresh session per task, "
-                      "`/clear` between topics, no 8-hour sessions.")
-            lines.append(s)
+            # a reading, never advice: no warning past pace (the header, 2026-11-21)
+            lines.append(f"Week: {pct}% used on day {day} of 7 (pace {pace}%; sampled {age(t)}).")
         else:
             lines.append(f"Week: {pct}% used (sampled {age(t)}; reset time unknown).")
-    lines.extend(account_lines())
+    lines.extend(account_lines(cwd))
     try:
         lines.append(cost_line())
     except ImportError as exc:  # no core (regatta-modules C4): the report goes out without it, one line said
@@ -431,7 +478,7 @@ def main() -> int:
         first = False
     if first:
         try:
-            lines.append(report())
+            lines.append(report(data.get("cwd")))
         except Exception as exc:  # the effort lines below still go out
             print(f"tier_check: report: {exc}", file=sys.stderr)
         if not unattended():

@@ -13,13 +13,13 @@ ON_WILL_SLEEP bounds itself below that. Registration was probed from a plain Pyt
 iokit_register.py); a delivered message and its acknowledgement are S10(a)'s lid closes, not yet seen.
 
 DISPATCH_POWER_FAKE=<dir> stands in for the OS (the suites): no IOKit; a file `<dir>/willsleep.<n>` is message n,
-handled once per listener, and the acknowledgement is a line `<n> <epoch>` in `<dir>/ack.<pid>`. Python 3.9,
-stdlib only.
+handled once per listener, and the acknowledgement is a line `<n> <epoch>` in `<dir>/ack.<pid>`.
+DISPATCH_POWER_OS=<name> stands in for sys.platform: off macOS (Linux: a node) there is no IOKit, and listen
+says so in one line and returns None, as it does where registration fails. Python 3.9, stdlib only.
 """
-import ctypes
-import ctypes.util
 import glob
 import os
+import sys
 import threading
 import time
 
@@ -27,19 +27,31 @@ import time
 CAN_SLEEP, WILL_SLEEP, WILL_NOT_SLEEP, POWERED_ON = 0xE0000270, 0xE0000280, 0xE0000290, 0xE0000300
 
 
+def on_macos():
+    """True on a Mac: sys.platform starts with darwin. DISPATCH_POWER_OS stands in for it (the suites); case-blind
+    and by prefix, so a value copied from $OSTYPE ('darwin26') works as dispatch's `-p` road reads it."""
+    return (os.environ.get("DISPATCH_POWER_OS") or sys.platform).lower().startswith("darwin")
+
+
 def listen(on_will_sleep, say=print):
     """Start the listener thread; a callable that stops it, or None where nothing could register."""
     fake = os.environ.get("DISPATCH_POWER_FAKE")
     if fake:
         return _fake(fake, on_will_sleep, say)
+    if not on_macos():
+        # IOKit is macOS's: there is no notice to take off a Mac, and nothing failed
+        say("power: no sleep notice off macOS (a node that never sleeps needs none)")
+        return None
     try:
         return _iokit(on_will_sleep, say)
-    except (OSError, AttributeError, ValueError, TypeError) as x:
+    except (OSError, AttributeError, ValueError, TypeError, ImportError) as x:
         say("power: no sleep notice here (%s: %s); a sleep freezes the run as before" % (type(x).__name__, x))
         return None
 
 
 def _iokit(on_will_sleep, say):
+    import ctypes   # here, not at the top: on_macos() must load where _ctypes is not built
+    import ctypes.util
     iokit = ctypes.cdll.LoadLibrary(ctypes.util.find_library("IOKit"))
     cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
     callback_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)

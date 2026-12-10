@@ -1,7 +1,6 @@
 """A vendor review round: planned prompts, two fresh reviews, a fresh verifier,
 and review-gate's deterministic merge. The caller records fixes and the check.
 """
-import importlib.machinery
 import json
 import re
 import subprocess
@@ -9,6 +8,7 @@ import sys
 from pathlib import Path
 
 import vendorlib as v
+import common  # vendorlib's: already imported there, with the core's hooks on the path
 
 
 REFORMAT = ("You reformat a review; do not review anything and use no tools. If the report below names no defect, "
@@ -20,8 +20,30 @@ def clean(text):
     return text.strip().split("\n")[0].strip() == "NO_FINDINGS"
 
 
+def narrow_note(narrow):
+    """The prompt's words for a narrow round (build-review's header): what to read, and nothing older."""
+    note = ("This is a narrow round past the review cap: review only %s, the last round's fix, and the code it "
+            "touches; judge nothing older (earlier rounds reviewed the rest)."
+            % (narrow.get("slice") or "git diff %s %s" % (narrow["from"], narrow["to"])))
+    if narrow.get("findings"):
+        note += (" The fix was to fix these confirmed findings of the last round; one this diff leaves unfixed is a "
+                 "finding of this round:\n\n%s\n" % narrow["findings"])
+    return note
+
+
+def ran(efforts, role, planned, result):
+    """Keep a turn's effort as planned and as run (agy lowers one above its model name's level: `xhigh planned,
+    high run`), so no report or record claims an effort no turn had."""
+    efforts[role] = {"planned": planned, "run": (result or {}).get("effort") or planned}
+
+
+def effort_lines(efforts):
+    """`reviewer: xhigh planned, high run`, one line per turn, in the order they ran."""
+    return ["%s: %s planned, %s run" % (role, e["planned"], e["run"]) for role, e in efforts.items()]
+
+
 def review(wt, cli, out, base="origin/main", origin="", model=None, effort="high",
-           on_pid=None, on_usage=None, timeout=7200):
+           on_pid=None, on_usage=None, timeout=7200, narrow=None, intent=""):
     wt, out = Path(wt).resolve(), Path(out).resolve()
     model = model or v.model_for(cli)
     v.fence(wt, cli, origin, paths=True)
@@ -30,40 +52,64 @@ def review(wt, cli, out, base="origin/main", origin="", model=None, effort="high
         # a declared reviewer that is not ready holds the loop (README): the build is done, never a vendor failure
         raise v.Held(why if why.startswith("held") else "held: declared %s reviewer not ready: %s" % (cli, why))
     with v.vendor_home(cli, wt) as home:
-        return _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home)
+        return _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow, intent)
 
 
-def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home):
+def turn_topic(wt):
+    """The topic a review turn's name carries: the branch's, else the worktree's folder name. `branch --show-current`
+    prints nothing on a detached HEAD, where `rev-parse --abbrev-ref` would print `HEAD` (the landing's review)."""
+    return v.common.branch_topic(v.common._git_out(wt, "branch", "--show-current") or "") or Path(wt).name
+
+
+def turn_name(topic, role):
+    """A review turn's first line, `see-<role>-<topic>`: agy titles a conversation by its prompt's first line, and the
+    review, code and verify turns sent an agent file whole, front matter first, so each read `---` on sheepfold (the
+    owner, 2026-11-11); the reformat turn is named alike. The build turn leads with `build-<topic>` the same way
+    (run-vendor). `see-<role>` goes in as the verb, so session_name's cap keeps the topic's first word whole."""
+    return v.common.session_name("see-" + role, topic) + "\n\n"
+
+
+def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow=None, intent=""):
     gate = v.common.tool("review-gate")
     if not gate:
         raise v.Refused("review-gate is absent")
     out.mkdir(parents=True, exist_ok=True)
+    topic = turn_topic(wt)
     cmd = [sys.executable, str(gate)]
-    plan = subprocess.run(cmd + ["plan", "--repo", str(wt), "--base", base, "--json"],
+    plan = subprocess.run(cmd + ["plan", "--phase", "build", "--repo", str(wt), "--base", base, "--json"],
                           capture_output=True, text=True)
     if plan.returncode:
         raise v.Refused("review-gate plan failed")
     p = json.loads(plan.stdout)
     # run-vendor refuses a principal tier in the build's own brief; a principal flag here can only be a next step's
     # brief the builder wrote, which is no reason to fail this build (the plan's efforts still apply)
-    mod = importlib.machinery.SourceFileLoader("vendor_review_gate", str(gate)).load_module()
-    cost, reports = {}, []
+    mod = common.load_source("vendor_review_gate", str(gate))
+    cost, reports, efforts = {}, [], {}
     for key, default in (("reviewer", "reviewer-high"), ("code_review", "code-reviewer")):
+        if isinstance(p.get(key), dict) and "agent" in p[key] and p[key]["agent"] is None:
+            path = out / (key + ".md")
+            path.write_text("NO_FINDINGS" if key == "reviewer" else "[]")
+            reports.append(path)
+            continue
         agent = (p.get(key) or {}).get("agent") or default
         if agent not in ("reviewer", "reviewer-high", "code-reviewer"):
             raise v.Refused("unknown planned reviewer")
         source = Path(gate).parent.parent / "agents" / (agent + ".md")
-        prompt = (source.read_text() + "\nReview git diff %s...HEAD in %s. Read AGENTS.md and its Traps. "
+        what = narrow_note(narrow) if narrow else "Review git diff %s...HEAD." % base
+        prompt = (turn_name(topic, "review" if key == "reviewer" else "code") + source.read_text() + "\n%s Work in %s. Read AGENTS.md, and the trap files its Traps index names (`.claude/rules/traps-*.md`) for the paths in the diff. "
                   "Do not edit or run any git write. No network or other agents. "
                   "Keep the agent's output format. %s"
                   "The template's Skill tool describes Claude's interface. Here, perform that review "
                   "directly with your native tools, read-only; use no Skill tool or Claude process.\n"
-                  % (base, wt, "If you find no defects, answer NO_FINDINGS. " if key == "reviewer"
+                  % (what, wt, "If you find no defects, answer NO_FINDINGS. " if key == "reviewer"
                      else "Return your JSON findings list, [] when clean. "))
+        if intent:
+            prompt += "\nBuild intent (the brief saved before curation):\n" + intent
+        planned = ((p.get(key) or {}).get("effort") if (p.get(key) or {}).get("effort") in ("high", "xhigh")
+                   else (p.get(key) or {}).get("level") or effort)
         result = v.turn(cli, wt, prompt, review=True, origin=origin, model=model,
-                        on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home,
-                        effort=((p.get(key) or {}).get("effort") if (p.get(key) or {}).get("effort") in ("high", "xhigh")
-                                else (p.get(key) or {}).get("level") or effort))
+                        on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home, effort=planned)
+        ran(efforts, key, planned, result)
         text = result["last_answer"]
         v.fence(wt, cli, origin, text)
         v.add_cost(cost, result["cost"])
@@ -73,8 +119,9 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
             # missed a word they were told to give exactly): one short turn asks for it again, rather than a phrase
             # matcher deciding a report is clean (the Traps). The template's trailer after the word stays allowed.
             if not seen and not clean(text):
-                again = v.turn(cli, wt, REFORMAT + text, review=True, origin=origin, model=model, effort="high",
+                again = v.turn(cli, wt, turn_name(topic, "reformat") + REFORMAT + text, review=True, origin=origin, model=model, effort="high",
                                on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home)
+                ran(efforts, "reformat", "high", again)
                 text = again["last_answer"]
                 v.fence(wt, cli, origin, text)
                 v.add_cost(cost, again["cost"])
@@ -103,24 +150,49 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
     verdict = out / "verdicts.md"
     found = open_s1 = raised = 0
     if items.strip():
-        prompt = ((Path(gate).parent.parent / "agents" / "reviewer-high.md").read_text() +
+        prompt = (turn_name(topic, "verify") + (Path(gate).parent.parent / "agents" / "reviewer-high.md").read_text() +
                   "\nYou are a fresh verifier; you raised none of these items. Verify only these findings "
-                  "against %s...HEAD and the build brief in docs/handoff. S? means S2. "
+                  "against %s and the build intent below (else the brief in docs/handoff). S? means S2. "
                   "Return one block per item, including refuted items: file:line — [S1|S2|S3] claim, "
-                  "then verdict: WRONG|OK-BUT|UNVERIFIABLE, evidence:, fix:. WRONG requires a concrete "
+                  "then verdict: WRONG|OK-BUT|UNVERIFIABLE, then on the very next line class: A|B|C|D (A a behaviour defect "
+                  "a user, a run or a reader would meet in normal use: a wrong result, a wrong action, a leak, a hang, a "
+                  "red main; B a latent or edge-case defect: a hardening, something that fails closed, an input no caller "
+                  "produces today, a message detail; C a trip of the repo's own publish gate or check line that the check "
+                  "itself would refuse; D text only: a comment, a docstring, a header, a doc's consistency), evidence:, "
+                  "fix:. WRONG requires a concrete "
                   "failure introduced by this diff; intended behavior and defects on the base are OK-BUT. "
-                  "Do not fix or edit.\n\n%s" % (base, items))
+                  "Do not fix or edit.%s\n\n%s" % (
+                      ("the narrow round's slice, %s, and the last round's findings it was to fix (one it leaves unfixed "
+                       "is WRONG)" % (narrow.get("slice") or "git diff %s %s" % (narrow["from"], narrow["to"])))
+                      if narrow else "%s...HEAD" % base,
+                      ("\n\nThe last round's confirmed findings, which the slice was to fix:\n\n%s\n\nAn item showing one of "
+                       "them still present is WRONG even where the slice does not touch its line: for those, \"this diff\" is "
+                       "the branch's, %s...HEAD." % (narrow["findings"], base)) if narrow and narrow.get("findings") else "",
+                      items))
+        if intent:
+            prompt += "\nBuild intent (the brief saved before curation):\n" + intent
         result = v.turn(cli, wt, prompt, review=True, origin=origin, model=model, effort="high",
                         on_pid=on_pid, on_usage=on_usage, timeout=timeout, home=home)
+        ran(efforts, "verifier", "high", result)
         v.add_cost(cost, result["cost"])
         v.fence(wt, cli, origin, result["last_answer"])
         verdict.write_text(result["last_answer"])
-        br = importlib.machinery.SourceFileLoader("vendor_build_review", str(v.HERE / "build-review")).load_module()
+        br = common.load_source("vendor_build_review", str(v.HERE / "build-review"))
         raised, found, open_s1 = br.verdicts(result["last_answer"])
+        # the bar (build-review's BAR_KEY): which confirmed findings grant one more round, as `round` judges them
+        bar = br.bar_judge(result["last_answer"], wt, br.where(str(wt))[2])
         expected = len(re.findall(r"(?m)^\d+\. S[123?] ·", items))
         if raised < expected:
             raise v.Refused("verifier report omits finding blocks")
     else:
         verdict.write_text("")
+        bar = {"at_bar": 0, "wrong": 0}
+    # the round's own receipt of its efforts, beside its reports and under the merged one (the reviewers' reports are
+    # their words, kept as given; nothing parses merged.md, the gate's merge ran on the files above)
+    lines = effort_lines(efforts)
+    (out / "efforts.txt").write_text("".join("%s\n" % l for l in lines))
+    (out / "merged.md").write_text(merged.stdout.rstrip("\n") + "\n\nEfforts (%s, %s):\n%s" % (
+        cli, model, "".join("- %s\n" % l for l in lines)))
     return {"verdicts": str(verdict), "raised": raised, "found": found, "open_s1": open_s1,
-            "cost": cost, "cli": cli}
+            "at_bar": bar["at_bar"], "wrong": bar["wrong"], "cost": cost, "cli": cli, "model": model,
+            "efforts": efforts}

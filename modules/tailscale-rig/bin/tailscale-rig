@@ -1,0 +1,992 @@
+#!/usr/bin/env python3
+"""tailscale-rig — the fleet's tailnet from a session (S1 of docs/tailscale-rig-2026-11-27.md).
+
+    tailscale-rig check [--api] [--json]
+        this host's tailscale CLI, login and Self.ID, plus config keys under tailscale-rig/;
+        plain check opens no secrets file and calls no API; --api reads which jobs' key names
+        exist in the secrets file, exchanges each configured client's token and checks its scope
+    tailscale-rig self [--json]
+        this machine's node id, names, OS, online state, tags and key expiry from `tailscale status --json`
+    tailscale-rig drift --fleet FILE [--status FILE] [--names | --counts] [--now STAMP] [--json]
+        the drift between the fleet's host register (`dispatch-queue hosts get --cached`) and the
+        local tailnet view (`tailscale status --json`, or --status FILE): exit 0 clean, 5 drift
+    tailscale-rig devices [--json]
+        the tailnet's devices from Tailscale's API (`GET /tailnet/-/devices`) using the removals client
+
+Exit codes (R4): 0 done, 2 refused, 3 a write not proved, 4 no API answer, 5 drift found;
+1 is reserved for an uncaught crash ("could not tell").
+
+Config under `$REGATTA_CONFIG/tailscale-rig/` (by default `.config/regatta` in the home folder):
+  secrets     optional absolute path to the `.env` file holding OAuth keys
+              (default: `$REGATTA_CONFIG/regatta/secrets/regatta.env`)
+  tag         optional `tag:<name>` for minted auth keys
+  protected   optional machine names or node ids that `remove` must never delete
+
+Credentials in the secrets file (one OAuth client per job, never printed):
+  removals    TAILSCALE_OAUTH_CLIENT_ID and TAILSCALE_OAUTH_CLIENT_SECRET (scope devices:core)
+  joins       TAILSCALE_JOIN_CLIENT_ID and TAILSCALE_JOIN_CLIENT_SECRET   (scope auth_keys)
+
+Test seams: TAILSCALE_RIG_API (loopback-only override of https://api.tailscale.com/api/v2),
+TAILSCALE_RIG_CLI (override path/name of the tailscale binary), TAILSCALE_RIG_MACOS_CLI
+(override of the macOS app binary fallback), TAILSCALE_RIG_CLI_TIMEOUT (CLI timeout in seconds).
+Python 3.9+, standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import http.client
+import ipaddress
+import json
+import math
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+EXIT_OK = 0
+EXIT_REFUSED = 2
+EXIT_UNPROVED = 3
+EXIT_NO_API = 4
+EXIT_DRIFT = 5
+
+DEFAULT_API = "https://api.tailscale.com/api/v2"
+DEFAULT_MACOS_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+TAILNET_TIMEOUT = 30.0
+DEFAULT_CLI_TIMEOUT = 30.0
+BUILDER_SUFFIXES = ("-codex", "-antigravity")
+SOON_DAYS = 14
+
+JOBS: dict[str, dict[str, object]] = {
+    "removals": {
+        "label": "removals and key expiry",
+        "keys": ("TAILSCALE_OAUTH_CLIENT_ID", "TAILSCALE_OAUTH_CLIENT_SECRET"),
+        "scope": "devices:core",
+    },
+    "joins": {
+        "label": "joins",
+        "keys": ("TAILSCALE_JOIN_CLIENT_ID", "TAILSCALE_JOIN_CLIENT_SECRET"),
+        "scope": "auth_keys",
+    },
+}
+
+CONFIG: Path | None = None
+API_BASE: str = DEFAULT_API
+API_TIMEOUT: float = TAILNET_TIMEOUT
+TSKEY_RE = re.compile(r"\btskey-[A-Za-z0-9_-]+")
+
+
+class TailnetError(Exception):
+    code: int = EXIT_REFUSED
+
+
+class Refused(TailnetError):
+    code: int = EXIT_REFUSED
+
+
+class Unproved(TailnetError):
+    code: int = EXIT_UNPROVED
+
+
+class NoAnswer(TailnetError):
+    code: int = EXIT_NO_API
+
+
+def config_dir() -> Path:
+    if CONFIG is not None:
+        return CONFIG
+    mod = sys.modules.get("common")
+    shared = getattr(mod, "CONFIG", None) if mod is not None else None
+    if isinstance(shared, Path):
+        return shared
+    return Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config" / "regatta").expanduser()
+
+
+def read_config_lines(key: str) -> list[str] | None:
+    """Non-blank, comment-stripped lines of `<config>/tailscale-rig/<key>`, or None only when absent."""
+    p = config_dir() / "tailscale-rig" / key
+    try:
+        os.lstat(p)
+    except FileNotFoundError:
+        # a dangling link on the way (the folder, or the config dir itself) is no absence either:
+        # ENOENT through it would otherwise widen every narrowing key to nothing
+        for up in (p.parent, p.parent.parent):
+            if os.path.islink(up) and not os.path.exists(up):
+                raise Refused("%s does not read (a dangling link at %s)" % (p, up)) from None
+        return None
+    except OSError as e:
+        # an unreadable folder (EACCES) or a file where the folder goes (ENOTDIR) is no absence:
+        # a narrowing key that does not read narrows, never widens (AGENTS.md's trap)
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    try:
+        st = os.stat(p)
+    except OSError as e:
+        # a link into an unreadable folder, or one that dangles, refuses as the key's own read would
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused("%s does not read: not a regular file" % p)
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise Refused("%s is not UTF-8" % p) from None
+    except OSError as e:
+        raise Refused("%s does not read (%s)" % (p, e.strerror or type(e).__name__)) from None
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = re.sub(r"(?:^|\s+)#.*$", "", raw).strip()
+        if line:
+            out.append(line)
+    return out
+
+
+def secrets_path() -> Path:
+    lines = read_config_lines("secrets")
+    if lines is None:
+        return config_dir() / "regatta" / "secrets" / "regatta.env"
+    p = config_dir() / "tailscale-rig" / "secrets"
+    joined = " ".join(lines).strip()
+    if not joined:
+        raise Refused("%s names no path" % p)
+    expanded = os.path.expanduser(joined)
+    if not os.path.isabs(expanded):
+        raise Refused("%s must name an absolute path" % p)
+    return Path(expanded)
+
+
+def configured_tag() -> str | None:
+    lines = read_config_lines("tag")
+    if lines is None:
+        return None
+    p = config_dir() / "tailscale-rig" / "tag"
+    words = [w for ln in lines for w in ln.split()]
+    if len(words) != 1 or not re.fullmatch(r"tag:[A-Za-z0-9][A-Za-z0-9_-]*", words[0]):
+        raise Refused("%s must name one tag shaped tag:<name>" % p)
+    return words[0]
+
+
+def protected_set() -> set[str]:
+    lines = read_config_lines("protected")
+    if lines is None:
+        return set()
+    return {w.lower() for ln in lines for w in ln.split() if w}
+
+
+def validate_api_base(raw: str) -> tuple[str, bool]:
+    """(clean_base, is_loopback), or raise Refused if a non-default base is not a literal loopback IP."""
+    clean = (raw or "").strip().rstrip("/")
+    if clean == DEFAULT_API:
+        return DEFAULT_API, False
+    u = urllib.parse.urlsplit(clean)
+    host = u.hostname or ""
+    shown = "%s://%s" % (u.scheme or "?", host or "?")
+    if u.scheme not in ("http", "https") or u.username is not None or u.password is not None or "@" in u.netloc:
+        raise Refused("API base override %s refused — only a loopback address (127.0.0.0/8 or ::1) may override %s"
+                      % (shown, DEFAULT_API))
+    if u.query or u.fragment or not host or "%" in host:
+        raise Refused("API base override %s refused — only a loopback address (127.0.0.0/8 or ::1) may override %s"
+                      % (shown, DEFAULT_API))
+    try:
+        _ = u.port
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        raise Refused("API base override %s refused — only a loopback address (127.0.0.0/8 or ::1) may override %s"
+                      % (shown, DEFAULT_API)) from None
+    if not addr.is_loopback:
+        raise Refused("API base override %s refused — only a loopback address (127.0.0.0/8 or ::1) may override %s"
+                      % (shown, DEFAULT_API))
+    return clean, True
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """KEY=value lines; double-quoted values support \\n and \\. escapes; never prints values."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refused("no secrets file at %s" % path) from None
+    except UnicodeDecodeError:
+        raise Refused("the secrets file %s is not UTF-8" % path) from None
+    except OSError as e:
+        raise Refused("the secrets file %s does not read (%s)" % (path, e.strerror or type(e).__name__)) from None
+    out: dict[str, str] = {}
+    pat = r'^\s*(?:export\s+)?([A-Za-z_]\w*)=(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\'|([^\n]*))'
+    for m in re.finditer(pat, text, re.M):
+        k, dq, sq, bare = m.groups()
+        if dq is not None:
+            out[k] = re.sub(r"\\(.)", lambda e: "\n" if e.group(1) == "n" else e.group(1), dq, flags=re.S)
+        elif sq is not None:
+            out[k] = sq
+        else:
+            out[k] = re.sub(r"\s+#.*$", "", bare).strip()
+    return out
+
+
+def scope_covers(granted: tuple[str, ...], needed: str) -> bool:
+    if needed in granted:
+        return True
+    if needed.endswith(":read") and needed[:-len(":read")] in granted:
+        return True
+    return False
+
+
+def require_scope(granted: tuple[str, ...], needed: str, what: str) -> None:
+    """Refuse a token whose scopes miss `needed`. The umbrella scopes `all` and `all:read` are refused
+    by name: they cover the policy file too, which R19 keeps out, so each job wants its own narrow client."""
+    if scope_covers(granted, needed):
+        return
+    umbrella = [g for g in granted if g in ("all", "all:read")]
+    hint = ("; it holds the umbrella scope %s, which also reaches the policy file: give it a client scoped to %s"
+            % (umbrella[0], needed)) if umbrella else ""
+    raise Refused("%s has scopes [%s]; needs scope %s%s" % (what, " ".join(granted) or "none", needed, hint))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kw: object) -> None:
+        return None
+
+
+class Client:
+    """Merged Tailscale API v2 OAuth client: one token per run in memory, masked errors, loopback-only override."""
+
+    def __init__(
+        self,
+        job: str = "removals",
+        *,
+        scope: str | None = None,
+        base_url: str | None = None,
+        env_file: Path | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        if job not in JOBS:
+            raise Refused("unknown client job %r" % (job,))
+        info = JOBS[job]
+        keys = info["keys"]
+        assert isinstance(keys, tuple) and len(keys) == 2
+        default_scope = str(info["scope"])
+        chosen_scope = scope or default_scope
+        if "policy" in chosen_scope:
+            raise Refused("policy scope %s is never requested by tailscale-rig" % chosen_scope)
+        raw_base = base_url if base_url is not None else (os.environ.get("TAILSCALE_RIG_API") or API_BASE)
+        self.base_url, self.loopback = validate_api_base(raw_base)
+        self.job = job
+        self.keys: tuple[str, str] = (str(keys[0]), str(keys[1]))
+        self.scope = chosen_scope
+        self.env_file = env_file if env_file is not None else secrets_path()
+        self.timeout = float(API_TIMEOUT if timeout is None else timeout)
+        self._hide: set[str] = set()
+        self._token: str | None = None
+        self._scopes: tuple[str, ...] = ()
+        self._token_until: float = 0.0
+
+    def _job_note(self, scope: str | None = None) -> str:
+        return "job %s (%s and %s in %s; needs scope %s)" % (
+            self.job, self.keys[0], self.keys[1], self.env_file, scope or self.scope)
+
+    def mask(self, text: str) -> str:
+        for v in sorted(self._hide, key=len, reverse=True):
+            if v:
+                text = text.replace(v, "<hidden>")
+        return TSKEY_RE.sub("<hidden>", text)
+
+    def _credentials(self) -> tuple[str, str]:
+        try:
+            vals = read_env_file(self.env_file)
+        except Refused as e:
+            raise Refused("%s — %s" % (e, self._job_note())) from None
+        got = [str(vals.get(k) or "").strip() for k in self.keys]
+        for v in got:
+            if v:
+                self._hide.add(v)
+        lack = [k for k, v in zip(self.keys, got) if not v]
+        if lack:
+            raise Refused("%s lacks %s — %s" % (self.env_file, " and ".join(lack), self._job_note()))
+        return got[0], got[1]
+
+    def token_info(self) -> tuple[str, tuple[str, ...]]:
+        if self._token and time.monotonic() < self._token_until:
+            return self._token, self._scopes
+        cid, sec = self._credentials()
+        got = self.request(
+            "POST",
+            "/oauth/token",
+            form={"client_id": cid, "client_secret": sec, "grant_type": "client_credentials"},
+            auth=False,
+        )
+        tok = got.get("access_token")
+        if not isinstance(tok, str) or not tok:
+            raise NoAnswer("POST /oauth/token: no access token in the answer")
+        self._hide.add(tok)
+        raw_scope = got.get("scope")
+        scopes = tuple(s for s in raw_scope.split() if s) if isinstance(raw_scope, str) else ()
+        ttl = got.get("expires_in")
+        secs = ttl if isinstance(ttl, int) and not isinstance(ttl, bool) and ttl > 0 else 3600
+        self._token = tok
+        self._scopes = scopes
+        self._token_until = time.monotonic() + max(1, min(secs, 3600) - 60)
+        return tok, scopes
+
+    def token(self) -> str:
+        return self.token_info()[0]
+
+    def _opener(self) -> urllib.request.OpenerDirector:
+        if self.loopback:
+            return urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+        return urllib.request.build_opener(_NoRedirect)
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        form: dict[str, str] | None = None,
+        json_body: dict[str, object] | None = None,
+        auth: bool = True,
+        scope: str | None = None,
+    ) -> dict[str, object]:
+        if not path.startswith("/") or path.startswith("//"):
+            raise Refused("invalid API path %r" % (path,))
+        if re.search(r"(?:^|/)acl(?:/|$)", urllib.parse.urlsplit(path).path.lower()):
+            raise Refused("policy endpoint %s is never called by tailscale-rig" % path)
+        headers = {"Accept": "application/json"}
+        data: bytes | None = None
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode("ascii")
+        elif json_body is not None:
+            data = json.dumps(json_body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if auth:
+            headers["Authorization"] = "Bearer " + self.token()
+        req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=headers)
+        try:
+            with self._opener().open(req, timeout=self.timeout) as r:
+                body = r.read()
+        except urllib.error.HTTPError as x:
+            msg = ""
+            try:
+                parsed = json.loads(x.read().decode("utf-8", "replace"))
+                if isinstance(parsed, dict) and parsed.get("message"):
+                    msg = self.mask(str(parsed["message"]))[:200]
+            except (ValueError, OSError, http.client.HTTPException):
+                pass
+            head = self.mask("%s %s: HTTP %d%s" % (method, path, x.code, (" " + msg) if msg else ""))
+            if x.code == 429 or x.code >= 500:
+                raise NoAnswer(head) from None
+            raise Refused("%s — %s" % (head, self._job_note(scope))) from None
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as x:
+            raise NoAnswer(self.mask("%s %s: %s" % (method, path, getattr(x, "reason", None) or x))) from None
+        if not body.strip():
+            return {}
+        try:
+            decoded = json.loads(body.decode("utf-8"))
+        except ValueError:
+            raise NoAnswer("%s %s: the answer does not parse" % (method, path)) from None
+        if not isinstance(decoded, dict):
+            raise NoAnswer("%s %s: the answer is not a JSON object" % (method, path))
+        for secret_field in ("access_token", "key"):
+            val = decoded.get(secret_field)
+            if isinstance(val, str) and val:
+                self._hide.add(val)
+        return decoded
+
+    def list_devices(self) -> list[dict[str, object]]:
+        got = self.request("GET", "/tailnet/-/devices", scope="devices:core:read")
+        devices = got.get("devices")
+        if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+            raise NoAnswer("GET /tailnet/-/devices: no device list in the answer")
+        return devices
+
+    def get_device(self, node_id: str) -> dict[str, object]:
+        nid = (node_id or "").strip()
+        if not nid:
+            raise Refused("device id is empty")
+        return self.request("GET", "/device/" + urllib.parse.quote(nid, safe=""), scope="devices:core:read")
+
+
+def parse_rfc3339(stamp: object) -> dt.datetime | None:
+    m = re.fullmatch(
+        r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)",
+        str(stamp or "").strip(),
+    )
+    if not m:
+        return None
+    try:
+        at = dt.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return None
+    z = m.group(2)
+    if z != "Z":
+        delta = dt.timedelta(hours=int(z[1:3]), minutes=int(z[4:6]))
+        try:
+            at = at - delta if z[0] == "+" else at + delta
+        except OverflowError:
+            # an offset that shifts a stamp past the date range is bad input: refused, never a traceback
+            raise Refused("timestamp %r is out of range" % (str(stamp),)) from None
+    return at if at.year > 1 else None
+
+
+def iso_utc(at: dt.datetime | None) -> str | None:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ") if at is not None else None
+
+
+def device_seen(d: dict[str, object]) -> int | None:
+    at = parse_rfc3339(d.get("lastSeen"))
+    if at is None:
+        return None
+    ts = int(at.timestamp())
+    return ts if ts > 0 else None
+
+
+def device_names(d: dict[str, object]) -> tuple[str, str]:
+    raw_host = d.get("hostname")
+    host = raw_host.strip().lower() if isinstance(raw_host, str) else ""
+    label = str(d.get("name") or "").split(".")[0].strip().lower()
+    return host, label
+
+
+def builder_base(name: str) -> str:
+    for suf in BUILDER_SUFFIXES:
+        if name.endswith(suf) and len(name) > len(suf):
+            return name[:-len(suf)]
+    return name
+
+
+def cli_timeout() -> float:
+    raw = (os.environ.get("TAILSCALE_RIG_CLI_TIMEOUT") or "").strip()
+    if not raw:
+        return DEFAULT_CLI_TIMEOUT
+    try:
+        val = float(raw)
+    except ValueError:
+        raise Refused("TAILSCALE_RIG_CLI_TIMEOUT=%r is not a number" % (raw,)) from None
+    if not math.isfinite(val) or val <= 0:
+        raise Refused("TAILSCALE_RIG_CLI_TIMEOUT must be a positive finite number")
+    return val
+
+
+def find_cli() -> str:
+    override = (os.environ.get("TAILSCALE_RIG_CLI") or "").strip()
+    if override:
+        found = shutil.which(override) if "/" not in override else (
+            override if os.path.isfile(override) and os.access(override, os.X_OK) else None)
+        if not found:
+            raise Refused("tailscale CLI not found at TAILSCALE_RIG_CLI=%s" % override)
+        return found
+    on_path = shutil.which("tailscale")
+    if on_path:
+        return on_path
+    mac_app = os.environ.get("TAILSCALE_RIG_MACOS_CLI", DEFAULT_MACOS_CLI)
+    if mac_app and os.path.isfile(mac_app) and os.access(mac_app, os.X_OK):
+        return mac_app
+    raise Refused("tailscale CLI not found on PATH or at %s" % (mac_app or DEFAULT_MACOS_CLI))
+
+
+def read_cli_status(cli: str | None = None) -> tuple[str, dict[str, object]]:
+    exe = cli or find_cli()
+    limit = cli_timeout()
+    try:
+        r = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise Refused("tailscale status --json did not finish within %gs" % limit) from None
+    except OSError as e:
+        raise Refused("tailscale status --json could not start (%s)" % (e.strerror or type(e).__name__)) from None
+    if r.returncode != 0:
+        detail = (r.stderr or "").strip().splitlines()
+        note = (" (%s)" % detail[0][:160]) if detail else ""
+        raise Refused("tailscale status --json exited %d%s" % (r.returncode, note))
+    return exe, validate_status_json(r.stdout, "tailscale status --json")
+
+
+def validate_status_json(raw: str, source: str) -> dict[str, object]:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        first = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+        note = (" (%s)" % first[:160]) if first.startswith("The Tailscale CLI failed") else ""
+        raise Refused("%s did not parse as JSON%s" % (source, note)) from None
+    if not isinstance(data, dict):
+        raise Refused("%s is not a JSON object" % source)
+    state = data.get("BackendState")
+    if isinstance(state, str) and state and state != "Running":
+        raise Refused("tailscale is not logged in and running (BackendState=%s)" % state)
+    self_node = data.get("Self")
+    if not isinstance(self_node, dict):
+        raise Refused("%s has no Self object" % source)
+    node_id = str(self_node.get("ID") or "").strip()
+    if not node_id:
+        raise Refused("%s has no Self.ID" % source)
+    peers = data.get("Peer")
+    if peers is not None and (not isinstance(peers, dict) or not all(isinstance(v, dict) for v in peers.values())):
+        raise Refused("%s has an invalid Peer map" % source)
+    return data
+
+
+def self_summary(status: dict[str, object]) -> dict[str, object]:
+    s = status["Self"]
+    assert isinstance(s, dict)
+    dns = str(s.get("DNSName") or "").strip().rstrip(".").lower()
+    label = dns.split(".")[0] if dns else ""
+    host = str(s.get("HostName") or "").strip().lower()
+    exp = iso_utc(parse_rfc3339(s.get("KeyExpiry")))
+    tags_raw = s.get("Tags")
+    tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
+    return {
+        "id": str(s.get("ID") or "").strip(),
+        "name": label or host,
+        "hostname": host,
+        "dns_name": dns,
+        "os": str(s.get("OS") or ""),
+        "online": bool(s.get("Online")),
+        "key_expiry": exp,
+        "key_expiry_disabled": exp is None,
+        "expired": bool(s.get("Expired")),
+        "tags": tags,
+        "node_key": str(s.get("PublicKey") or ""),
+    }
+
+
+def cmd_self(args: argparse.Namespace) -> int:
+    _, status = read_cli_status()
+    info = self_summary(status)
+    if args.json:
+        print(json.dumps(info, indent=2, sort_keys=False))
+        return EXIT_OK
+    print("id: %s" % info["id"])
+    print("name: %s" % info["name"])
+    print("hostname: %s" % info["hostname"])
+    print("os: %s" % info["os"])
+    print("online: %s" % ("yes" if info["online"] else "no"))
+    print("key_expiry: %s" % (info["key_expiry"] or "disabled"))
+    tags = info["tags"]
+    assert isinstance(tags, list)
+    print("tags: %s" % (", ".join(tags) if tags else "none"))
+    return EXIT_OK
+
+
+def normalize_device(d: dict[str, object]) -> dict[str, object]:
+    """Extract only the schema fields the rig reads; unknown fields (e.g. a stray `key`) are dropped."""
+    host, label = device_names(d)
+    dns = str(d.get("name") or "").strip().rstrip(".").lower()
+    disabled = bool(d.get("keyExpiryDisabled"))
+    exp = None if disabled else iso_utc(parse_rfc3339(d.get("expires")))
+    online_raw = d.get("connectedToControl")
+    online = online_raw if isinstance(online_raw, bool) else None
+    seen_ts = device_seen(d)
+    last_seen = str(d.get("lastSeen")) if seen_ts is not None and d.get("lastSeen") else None
+    tags_raw = d.get("tags")
+    tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
+    node_id = str(d.get("nodeId") or "").strip()
+    return {
+        "id": node_id,
+        "nodeId": node_id,
+        "name": label or host,
+        "dns_name": dns,
+        "hostname": host,
+        "os": str(d.get("os") or ""),
+        "online": online,
+        "last_seen": last_seen,
+        "key_expiry": exp,
+        "key_expiry_disabled": disabled,
+        "external": bool(d.get("isExternal")),
+        "tags": tags,
+        "node_key": str(d.get("nodeKey") or ""),
+    }
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    client = Client("removals", scope="devices:core:read")
+    items = [normalize_device(d) for d in client.list_devices()]
+    items.sort(key=lambda x: (str(x["name"]), str(x["id"])))
+    if args.json:
+        print(json.dumps(items, indent=2, sort_keys=False))
+        return EXIT_OK
+    if not items:
+        print("(no devices)")
+        return EXIT_OK
+    for item in items:
+        state = "online" if item["online"] is True else ("offline" if item["online"] is False else "unknown")
+        exp = "disabled" if item["key_expiry_disabled"] else (str(item["key_expiry"] or "unknown")[:10])
+        tags = item["tags"]
+        assert isinstance(tags, list)
+        tag_text = ",".join(tags) if tags else "untagged"
+        extra = "  external" if item["external"] else ""
+        host = str(item["hostname"])
+        name = str(item["name"])
+        if host and host != name and not re.fullmatch(re.escape(host) + r"-\d+", name):
+            extra += "  hostname=%s" % host
+        print("%s  %s  %s  %s  expiry=%s  %s%s" % (name, item["id"], state, item["os"] or "?", exp, tag_text, extra))
+    return EXIT_OK
+
+
+def _check_api_jobs(sec_file: Path) -> list[dict[str, object]]:
+    """Inspect key names and exchange configured clients' tokens for scopes (`check --api` only)."""
+    try:
+        vals = read_env_file(sec_file)
+    except Refused as e:
+        req = JOBS["removals"]
+        keys = req["keys"]
+        assert isinstance(keys, tuple)
+        raise Refused("%s — job removals (%s and %s; needs scope %s)" % (e, keys[0], keys[1], req["scope"])) from None
+    rows: list[dict[str, object]] = []
+    for job, info in JOBS.items():
+        keys = info["keys"]
+        assert isinstance(keys, tuple) and len(keys) == 2
+        needed = str(info["scope"])
+        present = [k for k in keys if str(vals.get(k) or "").strip()]
+        missing = [k for k in keys if k not in present]
+        if not present and job == "joins":
+            rows.append({"job": job, "configured": False, "keys_present": [], "keys_missing": list(keys),
+                         "needed_scope": needed, "scopes": []})
+            continue
+        if missing:
+            raise Refused("%s lacks %s — job %s (%s and %s; needs scope %s)"
+                          % (sec_file, " and ".join(missing), job, keys[0], keys[1], needed))
+        client = Client(job, scope=needed, env_file=sec_file)
+        _, scopes = client.token_info()
+        require_scope(scopes, needed, "token for job %s (%s and %s in %s)" % (job, keys[0], keys[1], sec_file))
+        rows.append({"job": job, "configured": True, "keys_present": list(keys), "keys_missing": [],
+                     "needed_scope": needed, "scopes": list(scopes)})
+    return rows
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    sec_file = secrets_path()
+    tag = configured_tag()
+    protected = sorted(protected_set())
+    validate_api_base(os.environ.get("TAILSCALE_RIG_API") or API_BASE)
+    exe, status = read_cli_status()
+    me = self_summary(status)
+    try:
+        sec_mode = os.stat(sec_file).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        sec_mode = None
+    except OSError as e:
+        raise Refused("%s does not read (%s)" % (sec_file, e.strerror or type(e).__name__)) from None
+    if sec_mode is not None and not stat.S_ISREG(sec_mode):
+        # a path that exists but is no file is no absence: it refuses, as a config key's would
+        raise Refused("%s does not read: not a regular file" % sec_file)
+    sec_exists = sec_mode is not None
+    jobs_report = _check_api_jobs(sec_file) if args.api else None
+    report: dict[str, object] = {
+        "ok": True,
+        "cli": exe,
+        "self": {"id": me["id"], "name": me["name"], "online": me["online"]},
+        "config": {"env_file": str(sec_file), "env_file_exists": sec_exists,
+                   "tag": tag, "protected_count": len(protected)},
+    }
+    if jobs_report is not None:
+        report["jobs"] = jobs_report
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=False))
+        return EXIT_OK
+    print("cli: %s" % exe)
+    print("self: %s (%s, online=%s)" % (me["name"], me["id"], "yes" if me["online"] else "no"))
+    print("config: tag=%s, protected=%d" % (tag or "none", len(protected)))
+    if jobs_report is None:
+        print("secrets: %s (%s, not opened; pass --api to check keys and scopes)"
+              % (sec_file, "present" if sec_exists else "absent"))
+    else:
+        for row in jobs_report:
+            if row["configured"]:
+                scopes = row["scopes"]
+                assert isinstance(scopes, list)
+                keys = row["keys_present"]
+                assert isinstance(keys, list)
+                print("job %s: ok (%s; scopes: %s)" % (row["job"], ", ".join(keys), " ".join(scopes)))
+            else:
+                miss = row["keys_missing"]
+                assert isinstance(miss, list)
+                print("job %s: absent (%s)" % (row["job"], ", ".join(miss)))
+    return EXIT_OK
+
+
+def parse_now(raw: str | None) -> dt.datetime:
+    if not raw:
+        return dt.datetime.now(dt.timezone.utc)
+    text = raw.strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        try:
+            return dt.datetime.fromtimestamp(float(text), tz=dt.timezone.utc)
+        except (OverflowError, ValueError, OSError):
+            raise Refused("--now %r is out of range" % (raw,)) from None
+    at = parse_rfc3339(text)
+    if at is None:
+        raise Refused("--now %r must be an RFC 3339 timestamp or epoch seconds" % (raw,))
+    return at
+
+
+def load_fleet_file(path: Path) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+    try:
+        reg = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Refused("no fleet file at %s" % path) from None
+    except (OSError, ValueError) as e:
+        raise Refused("fleet file %s does not read (%s)" % (path, e)) from None
+    if not isinstance(reg, dict):
+        raise Refused("fleet file %s is not a JSON object" % path)
+    for bad_key in ("torn", "unreadable"):
+        bad = reg.get(bad_key)
+        if bad:
+            raise Refused("fleet file %s reports %s host rows: %s" % (path, bad_key, bad))
+    raw_rows = reg.get("rows")
+    if raw_rows is None:
+        rows_map: dict[str, object] = {}
+    elif isinstance(raw_rows, dict):
+        rows_map = raw_rows
+    elif isinstance(raw_rows, list) and all(isinstance(r, dict) and r.get("host") for r in raw_rows):
+        rows_map = {str(r["host"]): r for r in raw_rows}
+    else:
+        raise Refused("fleet file %s has an invalid rows field" % path)
+    raw_ret = reg.get("retired")
+    if raw_ret is None:
+        ret_map: dict[str, dict[str, object]] = {}
+    elif isinstance(raw_ret, dict):
+        ret_map = {str(k).lower(): (v if isinstance(v, dict) else {}) for k, v in raw_ret.items()}
+    else:
+        raise Refused("fleet file %s has an invalid retired field" % path)
+    fleet = {str(k).lower(): (v if isinstance(v, dict) else {}) for k, v in rows_map.items()
+             if str(k).lower() not in ret_map}
+    if not fleet:
+        # a register that never fetched the hosts ref reads `rows: {}`: no fleet is never a clean one
+        raise Refused("fleet file %s holds no unretired host row" % path)
+    return fleet, ret_map
+
+
+def status_machines(status: dict[str, object]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    self_node = status.get("Self")
+    peers = status.get("Peer")
+    nodes = ([self_node] if isinstance(self_node, dict) else []) + (
+        list(peers.values()) if isinstance(peers, dict) else [])
+    for p in nodes:
+        exp = parse_rfc3339(p.get("KeyExpiry"))
+        out.append({
+            "id": str(p.get("ID") or "").strip(),
+            "host": str(p.get("HostName") or "").strip().lower(),
+            "label": str(p.get("DNSName") or "").split(".")[0].strip().lower()
+            or str(p.get("HostName") or "").strip().lower(),
+            "online": bool(p.get("Online")),
+            "os": p.get("OS"),
+            "expiry": exp,
+        })
+    return out
+
+
+def judge_retired(
+    fleet: dict[str, dict[str, object]],
+    retired: dict[str, dict[str, object]],
+    by_id: dict[str, dict[str, object]],
+    by_host: dict[str, list[dict[str, object]]],
+    live_ids: set[str],
+    claimed: set[str],
+    no_machine: list[str],
+) -> dict[str, object]:
+    """The retired rows' machines, each judged once: live, renamed away (kept), aboard, offline (owed)."""
+    live: list[str] = []
+    live_unclaimed = False
+    renamed: list[str] = []
+    offline: list[str] = []
+    retired_labels: set[str] = set()
+    heir_labels: set[str] = set()
+    aboard: list[str] = []
+    judged: set[int] = set()
+    # each machine is judged once: under the retired row its hostname names, else the one whose id reaches it
+    reach: list[tuple[str, dict[str, object]]] = [(h, m) for h in sorted(retired) for m in by_host.get(h, [])]
+    for h in sorted(retired):
+        rinfo = retired[h]
+        rid = str((rinfo.get("tailnet") if isinstance(rinfo.get("tailnet"), dict) else {}).get("id") or "")
+        if rid and rid in by_id:
+            reach.append((h, by_id[rid]))
+    for h, m in reach:
+        if id(m) in judged:
+            continue
+        judged.add(id(m))
+        lbl = str(m["label"])
+        retired_labels.add(lbl)
+        if m["online"]:
+            live.append(lbl)
+        in_live = m["id"] in live_ids
+        heirs = [n for n in no_machine if n.startswith(h + "-")]
+        riders = sorted(n for n in fleet if n != h and builder_base(n) == h)
+        # a builder row still aboard is judged first (tailnet_judge's order): its id in live_ids is the
+        # rider's own report, which must not read as the machine renamed away
+        if riders:
+            # a builder row still aboard holds the machine: dispatch-queue's retire keeps it and owes the step
+            aboard.append("%s (row %s%s)" % (lbl, riders[0], "" if m["online"] else "; offline"))
+        # judged before online: a machine a live row owns is kept, never one whose delete retire owes
+        elif in_live or heirs or lbl in claimed:
+            why = ("an unretired row reports its id" if in_live
+                   else "row %s has no machine of its own" % heirs[0] if heirs
+                   else "an unretired row claims it by name")
+            renamed.append("%s (%s%s)" % (lbl, why, "" if m["online"] else "; offline"))
+            heir_labels.add(lbl)
+        elif not m["online"]:
+            offline.append(lbl)
+        else:
+            live_unclaimed = True
+
+    return {"live": sorted(live), "renamed": sorted(renamed), "offline": sorted(offline), "aboard": sorted(aboard),
+            "live_unclaimed": live_unclaimed, "retired_labels": retired_labels, "heir_labels": heir_labels}
+
+
+def compute_drift(
+    fleet: dict[str, dict[str, object]],
+    retired: dict[str, dict[str, object]],
+    machines: list[dict[str, object]],
+    now: dt.datetime,
+) -> tuple[list[tuple[str, list[str]]], int | None, bool]:
+    by_id = {str(m["id"]): m for m in machines if m["id"]}
+    by_host: dict[str, list[dict[str, object]]] = {}
+    for m in machines:
+        by_host.setdefault(str(m["host"]), []).append(m)
+
+    row_ids = {
+        n: str((r.get("tailnet") if isinstance(r.get("tailnet"), dict) else {}).get("id") or "")
+        for n, r in fleet.items()
+    }
+    live_ids = {i for i in row_ids.values() if i}
+    claimed: set[str] = set()
+    missing: set[str] = set()
+    for n in sorted(fleet):
+        # R6: a builder row with no id of its own takes its base row's, where the base row is in the fleet
+        i = row_ids[n] or (row_ids.get(builder_base(n), "") if builder_base(n) != n else "")
+        if i:
+            if i in by_id:
+                claimed.add(str(by_id[i]["label"]))
+            else:
+                missing.add(builder_base(n))
+        elif builder_base(n) in by_host:
+            claimed.update(str(m["label"]) for m in by_host[builder_base(n)])
+        else:
+            missing.add(builder_base(n))  # machines, not rows: a builder row whose base row is gone counts too
+    no_machine = sorted(missing)
+
+    judged_ret = judge_retired(fleet, retired, by_id, by_host, live_ids, claimed, no_machine)
+    live = judged_ret["live"]
+    renamed = judged_ret["renamed"]
+    offline = judged_ret["offline"]
+    aboard = judged_ret["aboard"]
+    live_unclaimed = bool(judged_ret["live_unclaimed"])
+    retired_labels = judged_ret["retired_labels"]
+    heir_labels = judged_ret["heir_labels"]
+    fleet_labels = claimed | heir_labels
+    known = retired_labels | claimed
+    stray = [m for m in machines if str(m["label"]) not in known]
+    soon_fleet = sorted(
+        str(m["label"]) for m in machines
+        if isinstance(m["expiry"], dt.datetime) and str(m["label"]) in fleet_labels
+        and (m["expiry"] - now).days < SOON_DAYS
+    )
+    rows: list[tuple[str, list[str]]] = [
+        ("fleet rows, unretired", sorted(fleet)),
+        ("fleet machines (rows less builder rows)", sorted({builder_base(n) for n in fleet})),
+        ("fleet rows that carry a node id", sorted(n for n, i in row_ids.items() if i)),
+        ("retired rows", sorted(retired)),
+        ("tailnet machines", sorted(str(m["label"]) for m in machines)),
+        ("retired, machine live", live),
+        ("retired, renamed away", renamed),
+        ("retired, machine offline", offline),
+        ("retired, a fleet row still aboard", aboard),
+        ("fleet, no machine", no_machine),
+        ("machine, no fleet row (linux)", sorted(str(m["label"]) for m in stray if m["os"] == "linux")),
+        ("machine, no fleet row (other OS)", sorted(str(m["label"]) for m in stray if m["os"] != "linux")),
+        ("second registration", sorted(
+            str(m["label"]) for m in machines
+            if m["label"] != m["host"] and re.fullmatch(re.escape(str(m["host"])) + r"-\d+", str(m["label"]))
+        )),
+        ("key expires", sorted(str(m["label"]) for m in machines if m["expiry"] is not None)),
+        ("key expires, fleet machines", sorted(
+            str(m["label"]) for m in machines if m["expiry"] is not None and str(m["label"]) in fleet_labels
+        )),
+        ("key expires within %d days" % SOON_DAYS, soon_fleet),
+    ]
+    soonest = sorted((m["expiry"] - now).days for m in machines if isinstance(m["expiry"], dt.datetime))
+    nearest = soonest[0] if soonest else None
+    has_drift = bool(live_unclaimed or offline or aboard or no_machine or soon_fleet)
+    return rows, nearest, has_drift
+
+
+def load_status_file(path: Path) -> dict[str, object]:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refused("no status file at %s" % path) from None
+    except UnicodeDecodeError:
+        raise Refused("status file %s is not UTF-8" % path) from None
+    except OSError as e:
+        raise Refused("status file %s does not read (%s)" % (path, e.strerror or type(e).__name__)) from None
+    return validate_status_json(raw, str(path))
+
+
+def cmd_drift(args: argparse.Namespace) -> int:
+    fleet, retired = load_fleet_file(Path(args.fleet))
+    status = load_status_file(Path(args.status)) if args.status else read_cli_status()[1]
+    now = parse_now(args.now)
+    rows, nearest, has_drift = compute_drift(fleet, retired, status_machines(status), now)
+    if args.json:
+        payload = {
+            "drift": has_drift,
+            "classes": {k: v for k, v in rows},
+            "nearest_expiry_days": nearest,
+        }
+        print(json.dumps(payload, indent=2, sort_keys=False))
+        return EXIT_DRIFT if has_drift else EXIT_OK
+    show_names = not args.counts
+    soon_key = "key expires within %d days" % SOON_DAYS
+    for k, v in rows:
+        # R14: fleet machines expiring within 14 days are always named, even under --counts.
+        names_here = show_names or k == soon_key
+        print("%-42s %d%s" % (k, len(v), ("  " + ", ".join(v)) if names_here and v else ""))
+    if nearest is not None:
+        print("%-42s %d" % ("days to the nearest key expiry", nearest))
+    print("drift: %s" % ("yes" if has_drift else "no"))
+    return EXIT_DRIFT if has_drift else EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="tailscale-rig", description="The fleet's tailnet: CLI and API reads.")
+    sub = p.add_subparsers(dest="verb", required=True)
+
+    p_check = sub.add_parser("check", help="check local tailscale CLI, config and (--api) OAuth credentials")
+    p_check.add_argument("--api", action="store_true", help="open secrets file and check OAuth client scopes")
+    p_check.add_argument("--json", action="store_true", help="emit JSON")
+    p_check.set_defaults(run=cmd_check)
+
+    p_self = sub.add_parser("self", help="this machine's node id, names and key expiry from tailscale status")
+    p_self.add_argument("--json", action="store_true", help="emit JSON")
+    p_self.set_defaults(run=cmd_self)
+
+    p_drift = sub.add_parser("drift", help="compare fleet host rows against local tailscale status")
+    p_drift.add_argument("--fleet", required=True, help="JSON file from `dispatch-queue hosts get --cached`")
+    p_drift.add_argument("--status", help="optional JSON file from `tailscale status --json`")
+    grp = p_drift.add_mutually_exclusive_group()
+    grp.add_argument("--names", action="store_true", help="include machine and row names (default)")
+    grp.add_argument("--counts", action="store_true", help="counts only (except expiring-soon fleet machines)")
+    p_drift.add_argument("--now", help="reference RFC 3339 timestamp or epoch seconds")
+    p_drift.add_argument("--json", action="store_true", help="emit JSON")
+    p_drift.set_defaults(run=cmd_drift)
+
+    p_devices = sub.add_parser("devices", help="list tailnet devices through Tailscale's API")
+    p_devices.add_argument("--json", action="store_true", help="emit JSON")
+    p_devices.set_defaults(run=cmd_devices)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.run(args))
+    except TailnetError as e:
+        print("tailscale-rig: %s" % e, file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

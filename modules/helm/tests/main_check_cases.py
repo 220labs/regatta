@@ -295,6 +295,7 @@ class Nightly(unittest.TestCase):
             stack.enter_context(patch.object(ask, "poll_repos", return_value=[self.repo]))
             stack.enter_context(patch.object(ask, "scan_repo", return_value=[]))
             stack.enter_context(patch.object(ask, "carry_forward", return_value=[]))
+            stack.enter_context(patch.object(ask, "poll_wharf", return_value=False))
             stack.enter_context(patch.object(ask, "poll_tick"))
             stack.enter_context(patch.object(ask, "poll_board"))
             stack.enter_context(patch.object(helmlib, "prefetch_prs"))
@@ -703,20 +704,175 @@ class Nightly(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_helm_narratives_share_the_quota_in_shard_and_plain_runs(self):
+        # Run the real scheduler with cheap suites. A shared counter detects overlap across all side parts.
+        worker = '''import fcntl, json, os, sys, time
+from pathlib import Path
+state = Path(os.environ["POOL_STATE"])
+def change(delta):
+    with state.open("r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        v = json.load(f)
+        v["active"] += delta
+        v["peak"] = max(v["peak"], v["active"])
+        if delta > 0:
+            v["calls"].append(sys.argv[1:])
+        f.seek(0); json.dump(v, f); f.truncate()
+change(1)
+time.sleep(0.15)
+change(-1)
+sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_helm", "new"]))
+'''
+        for args, fail in ((["--shard", "ships"], False), ([], False), (["--shard", "ships"], True)):
+            with self.subTest(args=args, fail=fail), tempfile.TemporaryDirectory() as temp:
+                tree = Path(temp)
+                tests = tree / "tests"
+                tests.mkdir()
+                source = ROOT / "modules/helm/tests/check.sh"
+                (tests / "check.sh").write_text(source.read_text())
+                lib = tree / "lib"
+                lib.mkdir()
+                (lib / "find_core.py").write_text("def hooks(): return %r\n" % str(ROOT / "modules/regatta/hooks"))
+                (tree / "worker.py").write_text(worker)
+                shell = '#!/bin/sh\nexec python3 "$POOL_WORKER" "$(basename "$0" .sh)" "${HELM_NAMES:-all}"\n'
+                # Serial parts do nothing; side parts really compete for the shared worker budget.
+                serial = re.search(r'^SERIAL="([^"]+)"', source.read_text(), re.M)[1].split()
+                for name in serial:
+                    (tests / name).write_text("pass\n" if name.endswith(".py") else "exit 0\n")
+                for name in ("test_ask", "test_helm", "test_board", "test_engine", "test_charter", "test_digest", "test_scope_doc"):
+                    (tests / (name + ".sh")).write_text(shell)
+                # An unselected test_helm would fork internally. Refuse it so that cannot hide behind one slot.
+                (tests / "test_helm.sh").write_text('test -n "${HELM_NAMES:-}" || exit 64\n' + shell)
+                stub = tree / "stub"
+                stub.mkdir()
+                for name in ("node", "npm", "tar"):
+                    p = stub / name
+                    p.write_text("#!/bin/sh\nexit 0\n")
+                    p.chmod(0o755)
+                (tree / "vscode").mkdir()
+                quota = tree / "quota"
+                quota.mkdir()
+                (quota / "cpu.max").write_text("100000 100000\n")
+                state = tree / "state.json"
+                state.write_text(json.dumps(dict(active=0, peak=0, calls=[])))
+                env = dict(os.environ, REGATTA_CGROUP_DIR=str(quota), POOL_STATE=str(state),
+                           POOL_WORKER=str(tree / "worker.py"), PATH=str(stub) + os.pathsep + os.environ["PATH"],
+                           FAIL_NEW="yes" if fail else "")
+                env.pop("HELM_CHECK_JOBS", None)
+                env.pop("HELM_NAMES", None)
+                r = subprocess.run(["bash", str(tests / "check.sh")] + args, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, int(fail), r.stdout + r.stderr)
+                data = json.loads(state.read_text())
+                self.assertEqual((data["active"], data["peak"]), (0, 1))
+                self.assertEqual([c for c in data["calls"] if c[0] == "test_helm"],
+                                 [["test_helm", "old"], ["test_helm", "new"]])
+
+    def test_nightly_parts_hold_every_suite_once(self):
+        # check.yml splits the scheduled run into parts (nightly-split, 2026-11-08): every `nightly <id>`
+        # step sits in exactly one part, a part never cancels the others, and every other event (and the
+        # twin's night, with no runner variable) is one job whose name the split leaves alone
+        text = (ROOT / ".github/workflows/check.yml").read_text()
+        # mac-light (2026-11-22): a weekday night with the Linux share on is one Mac part, the macOS share; Sunday
+        # (and a repo without the share) is the whole line's parts
+        m = re.search(r"\n      fail-fast: false\n      matrix: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && "
+                      r"github\.event\.schedule != '17 9 \* \* 0' && !inputs\.whole && vars\.CI_LINUX_ELSEWHERE == 'true' && vars\.CI_LINUX_TARGET == 'actions' && "
+                      r"\(vars\.CI_RUNS_ON \|\| vars\.CI_RUNS_ON_FULL\) && '([^']+)' \|\| \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && "
+                      r"\(vars\.CI_RUNS_ON \|\| vars\.CI_RUNS_ON_FULL\) && '([^']+)' \|\| '([^']+)'\) \}\}\n", text)
+        self.assertIsNotNone(m)
+        mac, parts, single = (json.loads(m[i])["include"] for i in (1, 2, 3))
+        self.assertEqual(single, [{"part": "", "suites": ""}])
+        self.assertEqual(mac, [{"part": "the macOS share", "suites": " macos-share "}])
+        self.assertGreater(len(parts), 1)
+        self.assertEqual([p["part"] for p in parts], ["%d/%d" % (i + 1, len(parts)) for i in range(len(parts))])
+        check_job = text[text.index("\n  check:\n"):text.index("\n  carry:\n")]
+        names = re.findall(r"\n      - name: nightly ([^\n]+)\n", check_job)
+        self.assertEqual(len(names), 24)
+        self.assertEqual(names[-1], "macos-share")
+        for name in names[:-1]:
+            self.assertEqual(sum(" %s " % name in p["suites"] for p in parts), 1, name)
+        self.assertEqual(sorted(w for p in parts for w in p["suites"].split()), sorted(names[:-1]))
+        self.assertIn("'check (draft)' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && "
+                      "format('check (nightly {0})', matrix.part) ||", text)
+
+    def test_weekday_night_splits_linux_from_the_mac(self):
+        # mac-light (2026-11-22): the Linux list runs on Linux runners exactly when the Mac's part is the macOS share
+        text = (ROOT / ".github/workflows/check.yml").read_text()
+        self.assertEqual(re.findall(r"\n    - cron: '([^']+)'", text), ["17 9 * * 1-6", "17 9 * * 0"])
+        split = ("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.schedule != '17 9 * * 0' && !inputs.whole && "
+                 "vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)")
+        plan = text[text.index("\n  nightly-plan:\n"):text.index("\n  nightly-linux:\n")]
+        lx = text[text.index("\n  nightly-linux:\n"):]
+        cond = re.search(r"\n    if: >-\n((?:      [^\n]+\n)+)", plan)
+        self.assertEqual(" ".join(cond[1].split()), split)
+        self.assertIn("matrix: ${{ fromJSON(" + split + " && '", text)
+        self.assertIn("\n    needs: nightly-plan\n    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}\n", lx)
+        self.assertIn("\n      fail-fast: false\n      matrix:\n        id: ${{ fromJSON(needs.nightly-plan.outputs.ids) }}\n", lx)
+        self.assertEqual(re.findall(r"\n      - name: (nightly [^\n]+)\n", lx), ["nightly ${{ matrix.id }}"])
+        self.assertIn('bash .github/ci/share.sh linux "$ID"', lx)
+        self.assertIn('ids="$(bash .github/ci/share.sh linux-ids)"', plan)
+        self.assertIn("\n      - name: nightly macos-share\n", text)
+        self.assertIn("contains(matrix.suites, ' macos-share ') }}\n        env:\n          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}\n"
+                      "        run: exec bash .github/ci/share.sh macos\n", text)
+        # one job per Linux id, read as a night's verdicts beside the Mac's share
+        jobs_api = [{"name": "nightly-linux (%s)" % i, "conclusion": c, "steps": [
+                        {"name": "the runner's tools", "conclusion": "success"},
+                        {"name": "nightly %s" % i, "conclusion": c}]}
+                    for i, c in (("keel", "success"), ("wharf-runs-core", "failure"))]
+        jobs_api.append({"name": "check (nightly the macOS share)", "conclusion": "success", "steps": [
+            {"name": "a git identity for the suites' scratch commits", "conclusion": "success"},
+            {"name": "nightly regatta", "conclusion": "skipped"},
+            {"name": "nightly macos-share", "conclusion": "success"}]})
+        self.assertEqual(m.results(jobs_api), (["wharf-runs-core"], []))
+        # the Mac part cut inside its share: the suite steps its `if:` kept off before it are no cuts
+        cut = [dict(j) for j in jobs_api[:1]]
+        cut.append({"name": "check (nightly the macOS share)", "conclusion": "cancelled", "steps": [
+            {"name": "nightly regatta", "conclusion": "skipped"}, {"name": "nightly wharf", "conclusion": "skipped"},
+            {"name": "nightly macos-share", "conclusion": "cancelled"}]})
+        self.assertEqual(m.results(cut), ([], ["macos-share"]))
+        # a red Sunday: the whole-line parts skip `nightly macos-share` by its `if:`, and that is no cut
+        sunday = [{"name": "check (nightly %d/2)" % n, "conclusion": c, "steps": [
+                      {"name": "nightly %s" % s, "conclusion": c}, {"name": "nightly macos-share", "conclusion": "skipped"}]}
+                  for n, s, c in ((1, "keel", "failure"), (2, "wharf", "success"))]
+        self.assertEqual(m.results(sunday), (["keel"], []))
+
+    def test_split_nightly_judges_each_suite_across_parts(self):
+        def part(n, ran):
+            steps = [{"name": "a git identity for the suites' scratch commits", "conclusion": "success"}]
+            steps += [{"name": "nightly %s" % s, "conclusion": ran.get(s, "skipped")} for s in ("regatta", "keel", "wharf")]
+            red = any(c in ("failure", "timed_out", "cancelled") for c in ran.values())
+            return {"name": "check (nightly %d/3)" % n, "conclusion": "failure" if red else "success", "steps": steps}
+        # each suite green in its own part, skipped in the others: nothing red, nothing cut
+        self.assertEqual(m.results([part(1, {"regatta": "success"}), part(2, {"keel": "success"}),
+                                    part(3, {"wharf": "success"})]), ([], []))
+        # a red in one part is red, whatever the others skipped
+        self.assertEqual(m.results([part(1, {"regatta": "success"}), part(2, {"keel": "failure"}),
+                                    part(3, {"wharf": "success"})]), (["keel"], []))
+        # a part cut mid-suite: its suite did not finish, and the parts that skipped it never clear it
+        self.assertEqual(m.results([part(1, {"regatta": "success"}), part(2, {"keel": "cancelled"}),
+                                    part(3, {"wharf": "success"})]), ([], ["keel"]))
+        # a part that never got a runner: its job is unfinished, and so is its suite
+        never = {"name": "check (nightly 3/3)", "conclusion": "cancelled", "steps": []}
+        self.assertEqual(m.results([part(1, {"regatta": "success"}), part(2, {"keel": "success"}), never]),
+                         ([], ["check (nightly 3/3)", "wharf"]))
+
     def test_whole_line_runs_past_failure_and_stays_red(self):
         # Read the real workflow, including the canonical chain's brace/quote cuts.
         text = (ROOT / ".github/workflows/check.yml").read_text()
         canonical = re.search(r"      - name: check\n        if: ([^\n]+)\n        run: \|\n          ([^\n]+)", text)
         self.assertIsNotNone(canonical)
         # the check step's own condition, not a line anywhere in the file: it leaves the night to the steps
-        self.assertTrue(canonical[1].startswith("github.event_name != 'schedule' && "), canonical[1])
+        # a push only (night-dispatch, 2026-11-23): a hand start is a night, its suites the nightly steps
+        self.assertTrue(canonical[1].startswith("github.event_name == 'push' && "), canonical[1])
         chain = canonical[2].split(" && ")
         steps = re.findall(r"      - name: nightly ([^\n]+)\n        if: ([^\n]+)\n        run: \|\n          ([^\n]+)", text)
         self.assertEqual([s[2] for s in steps], chain)
-        self.assertEqual(len(steps), 14)
+        self.assertEqual(len(steps), 23)
         # each step's name is the suite it runs, so a card's "Failed: wharf" means wharf's suite
         named = {"marketplace": "claude plugin validate --strict .", "regatta": "bash modules/regatta/tests/check.sh",
-                 "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint ."}
+                 "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint .",
+                 "quality": "python3 modules/wharf/bin/quality . --base auto",
+                 "bro": "{ [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }"}
         for name, _, command in steps:
             self.assertIn(named.get(name, "bash modules/%s/tests/check.sh" % name), command, name)
         # the setup gate: the last setup step carries the id the nightly conditions read, before any nightly step
@@ -735,8 +891,10 @@ class Workflow(unittest.TestCase):
             for name, condition, command in steps:
                 # never always(): not after a failed setup step, a cancel or the job's cut; and only where
                 # the `check` step would run the whole line (a runner variable), so the twin runs it once
-                self.assertEqual(condition, "${{ !cancelled() && github.event_name == 'schedule' && "
-                                 "steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}")
+                # …and only in its own part of the split nightly (nightly-split, 2026-11-08)
+                self.assertEqual(condition, "${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && "
+                                 "steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && "
+                                 "contains(matrix.suites, ' %s ') }}" % name)
                 self.assertNotIn("continue-on-error", command)
                 script = re.search(r"bash (modules/[^ ;]+)", command)
                 if script:
@@ -752,6 +910,17 @@ class Workflow(unittest.TestCase):
                     p = top / "modules/wharf/bin/todo-md"
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_text("import os, sys\nassert sys.argv[1:] == ['lint', '.']\nopen(os.environ['SUITE_LOG'], 'a').write('todo-md\\n')\n")
+                if name == "quality":
+                    p = top / "modules/wharf/bin/quality"
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("import os, sys\nassert sys.argv[1:] == ['.', '--base', 'auto']\nopen(os.environ['SUITE_LOG'], 'a').write('quality\\n')\n")
+                if name == "bro":
+                    # the sidecar's step runs only where its script is (the builder pilot's CI, 2026-12-07)
+                    (top / "bro").mkdir(exist_ok=True)
+                    (top / "bro/pyproject.toml").touch()
+                    p = top / ".github/ci/bro.sh"
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text('[ "$#" -eq 0 ] || exit 2\n' + "printf 'bro\\n' >> \"$SUITE_LOG\"\n")
             env = dict(os.environ, SUITE_LOG=str(log), PATH=str(binpath) + os.pathsep + os.environ["PATH"])
             # Actions starts each nightly step (`!cancelled()`, so past a red) in its own -e shell, and keeps any failure.
             codes = [subprocess.run(["bash", "-e", "-c", cmd], cwd=top, env=env).returncode for _, _, cmd in steps]

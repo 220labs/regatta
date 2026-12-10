@@ -9,14 +9,16 @@ set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 T="$(mktemp -d)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset CHECK_SLOTS CHECK_HOST HEADROOM_HOST ACCOUNT_HOST CODEX_SESSION_ID AUTOFINISH_CALLER_UNATTENDED
 export HOME="$T/home" REGATTA_CONFIG="$T/config" LIMIT_HOST=host-a
-mkdir -p "$HOME" "$REGATTA_CONFIG/wharf-runs" "$T/peer-b/wharf-runs" "$T/peer-c"
-C="$REGATTA_CONFIG"
+mkdir -p "$HOME" "$(cfg_own wharf-runs)" "$T/peer-b/wharf-runs" "$T/peer-c"
+C="$(cfg_own)"
 L="$M/bin/regatta"
 W="$ROOT/modules/wharf-runs"
+printf '%s\n' "$ROOT" > "$(cfg_own home)"
 
 # the ssh stand-in: alias-b runs the command on peer-b's config dir, any other alias is unreachable
 cat > "$T/ssh" <<'EOF'
@@ -43,6 +45,11 @@ slots() { CHECK_HOST="${1:-host-a}" "$W/bin/check" --slots 2>/dev/null; }
 lines() { python3 -I -c "
 import sys; sys.path.insert(0, '$M/hooks'); import common
 print(' '.join(common.config_lines(sys.argv[1]) or []))" "$1"; }
+
+if [ "${1:-}" = --groups ]; then
+  python3 "$M/tests/limit_groups.py" "$M" "$T"
+  exit "$?"
+fi
 
 echo "limit: the merge"
 mrg() { python3 -I -c "
@@ -78,20 +85,225 @@ check "$(slots other-host)" 2 "  and another host still reads the config's *:2"
 check "$(lines wharf-runs/check-slots)" "host-a:4 *:2" "  the core's config_lines merges the same"
 
 echo "limit: the other readers"
+# finish-linger (finish-two-phase S1): check --linger is its trial reader, plain whole minutes from 0, 240 at most
+"$L" limit set --why t wharf-runs/finish-linger host-a:45 > /dev/null 2>&1
+check "$?:$("$W/bin/check" --linger)" "0:45" "set finish-linger 45, including its trial read: check --linger reads it"
+for v in 045 241 soon -1; do
+  "$L" limit set --why t finish-linger "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "finish-linger refuses $v"
+done
+"$L" limit unset --why t finish-linger host-a > /dev/null 2>&1
+check "$("$W/bin/check" --linger)" 30 "unset finish-linger: check --linger reads the default 30"
+check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" none "own-cap absent: no own ceiling"
+"$L" limit set --why t wharf-runs/own-cap 4 --on host-a > "$T/own-cap.out" 2>&1
+check "$?" 0 "set own-cap 4 --on host-a, including its trial read"
+check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" 4 "the own reader sees the live line"
+check "$("$L" limit get own-cap --on host-a | awk '{print $3, $4}')" "4 live" "get own-cap: 4 live"
+for v in 0 04 1000 many; do
+  "$L" limit set --why t own-cap "$v" --on host-a > /dev/null 2>&1
+  check "$?" 2 "own-cap refuses $v through its trial reader"
+done
+"$L" limit unset --why t own-cap host-a > /dev/null 2>&1
+check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" none "unset own-cap restores the absent default"
+printf 'host-a:abc\n' > "$C/wharf-runs/own-cap"
+"$L" limit get own-cap --on host-a > /dev/null 2>&1
+check "$?" 3 "get own-cap over a malformed config: its reader refuses, never a value"
+rm -f "$C/wharf-runs/own-cap"
 printf 'host-a:avail=10,rate=40\n*:avail=15,rate=30\n' > "$C/wharf-runs/headroom"
 "$L" limit set --why t headroom host-a:avail=20,rate=30 > /dev/null 2>&1
 check "$(HEADROOM_HOST=host-a "$W/bin/headroom" limits 2>/dev/null)" "avail=20,rate=30" "headroom reads the layer's line"
 printf '1.5\nlog\n' > "$C/wharf-runs/load-max"
 "$L" limit set --why t load-max host-a:2 > /dev/null 2>&1
 check "$("$W/bin/berth" --load-key wharf-runs/load-max)" 2 "berth's load key: the plain layer replaces 1.5 log"
-check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1" "the builder coin's odds: no value reads the default, 1:2:2"
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1" "the builder coin's odds: no value reads the default, every arm 1 but Argon, Hydrogen in Argon's place (Neon 1 and Hydrogen xhigh 1, the owner's 2026-11-23 odds; Opus xhigh 1, appended by opus-xhigh)"
 printf 'opus-high=1,\nsonnet-high=2,\nargon-high=2\n' > "$C/wharf-runs/builder-odds"   # the overlay's one word per line
-"$L" limit set --why t builder-odds 'host-a:argon-high=0, opus-high=2,sonnet-high=1' > /dev/null 2>&1
-check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=2,sonnet-high=1,argon-high=0" "  set over the config's lines: the draw reads the layer's alone, in the arms' order"
+"$L" limit set --why t builder-odds 'host-a:argon-high=0, carbon-high=2, opus-high=2,sonnet-high=1' > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=2,sonnet-high=1,argon-high=0,carbon-high=2" "  set over the config's lines: the draw reads the layer's alone, in the arms' order"
+printf 'shadow\n' > "$C/wharf-runs/diverge-mode"
+"$L" limit set --why t diverge-mode host-a:arm > /dev/null 2>&1
+check "$("$W/bin/build-review" limit diverge-mode)" arm "build-review's diverge-mode: armed live over the config's shadow (rabbit-holes S1, D2-B)"
+"$L" limit unset --why t diverge-mode host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit diverge-mode)" shadow "  unset: the config's shadow again"
+# the review keys take the project shape since overhead-roi S5 (D3-B): `<project>:<value>`, `*:` for the rest
+"$L" limit set --why t build-review-narrow '*:off' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-narrow)" off "build-review's narrow round: off live (review-narrow-round)"
+"$L" limit unset --why t build-review-narrow '*' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-narrow)" on "  unset: on, the default"
+"$L" limit set --why t build-review-bar '*:any' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-bar)" any "build-review's round bar: any live (review-economy S1)"
+"$L" limit unset --why t build-review-bar '*' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-bar)" code "  unset: code, the default"
+"$L" limit set --why t build-review-cap-action '*:stop' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-cap-action)" stop "build-review's cap action: stop live (review-economy S2)"
+"$L" limit unset --why t build-review-cap-action '*' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-cap-action)" fix-and-land "  unset: fix-and-land, the default"
+"$L" limit set --why t build-review-rounds '*:4' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-rounds)" 4 "build-review's round cap: 4 live"
+# a project and a wildcard trial read (overhead-roi S5): each value is tried by build-review's reader for its own project
+out=$("$L" limit set --why t build-review-rounds 'shop:docs=0,lt100=1,lt300=1,ge1000=3' --on host-a 2>&1); rc=$?
+check "$rc" 0 "a project's banded round cap passes its trial read for that project: $out"
+check "$("$W/bin/build-review" limit build-review-rounds --project shop)" "docs=0,lt100=1,lt300=1,lt1000=3,ge1000=3" \
+  "  build-review reads the project's own line"
+check "$("$W/bin/build-review" limit build-review-rounds --project other)" 4 "  and another project the wildcard's"
+out=$("$L" limit set --why t build-review-rounds 'shop:docs=0,lt100=0,ge1000=3' --on host-a 2>&1); rc=$?
+check "$rc" 2 "a code band under one round is refused before any write (the floor F8): $out"
+"$L" limit unset --why t build-review-rounds '*' shop --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit build-review-rounds 2>/dev/null)" "docs=0,lt100=1,lt300=2,lt1000=2,ge1000=2" \
+  "  unset: the file default, the owner's cap of 2 with one round under 100 lines spelt out"
+# the upgrade: a live value written while the key was plain (a bare line) still reads, for every project
+printf '2\n' > "$(cfg_own live/wharf-runs/build-review-rounds)"
+check "$("$W/bin/build-review" limit build-review-rounds --project shop)" 2 "a plain past's live cap of 2 still reads, as \`*:\`"
+check "$("$L" limit get build-review-rounds --project shop --on host-a 2>&1 | grep -c 'live')" 1 "  and the core says it is live"
+rm -f "$(cfg_own live/wharf-runs/build-review-rounds)"
+# review-gate's tiers: a trial read per project, the bounds the reader's
+out=$("$L" limit set --why t review-tiers 'shop:one=50,xhigh=1000' --on host-a 2>&1); rc=$?
+check "$rc" 0 "review-gate's tiers pass their trial read: $out"
+check "$("$W/../wharf/bin/review-gate" limit wharf/review-tiers --project shop)" "one=50,xhigh=1000" "  review-gate reads them for the project"
+out=$("$L" limit set --why t review-tiers '*:one=400' --on host-a 2>&1); rc=$?
+check "$rc" 2 "  one=400 is refused, past one's bound of 300: $out"
+out=$("$L" limit set --why t review-tiers 'shop:one=150' --on host-a 2>&1); rc=$?
+check "$rc" 0 "  a value naming one tier reads back as itself (the other keeps its default): $out"
+"$L" limit unset --why t review-tiers shop --on host-a > /dev/null 2>&1
+# todo-md's bug-file-max (issue loop S4): a plain fleet limit, 1 to 999, tried through `todo-md limit`
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max)" 3 "todo-md's bug-file-max: 3 by default"
+out=$("$L" limit set --why t bug-file-max host-a:5 2>&1); rc=$?
+check "$rc" 0 "  bug-file-max passes its trial read: $out"
+check "$("$W/../wharf/bin/todo-md" limit)" 5 "  and todo-md reads the live layer's 5"
+check "$("$L" limit get bug-file-max --on host-a | awk '{print $3, $4}')" "5 live" "  get bug-file-max: 5 live"
+mkdir -p "$(cfg_own wharf)" && printf '\377\376' > "$(cfg_own wharf/bug-file-max)"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>/dev/null)" 5 "  an unreadable base file leaves the live layer's 5 in force"
+printf '# the owner\n4\n' > "$(cfg_own wharf/bug-file-max)"
+"$L" limit unset --why t bug-file-max host-a > /dev/null 2>&1
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max)" 4 "  unset restores the base file's 4 (past a note line)"
+printf '4\n#\nwas\n2\n' > "$(cfg_own wharf/bug-file-max)"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1)" 4 "  one-word-per-line # note after the count keeps 4 with no warning"
+printf '4\n(was\n2)\n' > "$(cfg_own wharf/bug-file-max)"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1)" 4 "  one-word-per-line ( note after the count keeps 4 with no warning"
+printf '(the owner, 2026-12-01)\n4\n' > "$(cfg_own wharf/bug-file-max)"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1)" 4 "  a ( note closed on its own line before the count keeps 4 with no warning"
+for v in '#\nthe\nowner\n4' '(set\nby\nme)\n4'; do
+  printf "$v\n" > "$(cfg_own wharf/bug-file-max)"
+  out=$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1)
+  check "$(printf '%s' "$out" | tail -1)|$(printf '%s' "$out" | grep -c 'holds no count outside its notes.*the default, 3, used')" "3|1" \
+    "  a one-word-per-line note before the count ($v) reads as the default, said, never silently"
+done
+printf 'laptop:5\n' > "$(cfg_own wharf/bug-file-max)"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>/dev/null)" 3 "  a worded base line alone is no plain fleet value: the default, 3"
+check "$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1 | grep -c "is 'laptop:5'.*the default, 3, used")" 1 "  …and warns on stderr"
+out=$("$L" limit set --why t bug-file-max host-a:4 2>&1); rc=$?
+check "$rc|$("$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1)" "0|4" "  regatta limit set succeeds over a worded base file ($out)"
+"$L" limit unset --why t bug-file-max host-a > /dev/null 2>&1
+rm -f "$(cfg_own wharf/bug-file-max)"
+# a core that does not import (a relative log-dir fails config_problems): `todo-md limit` could not tell, exit 4,
+# never the default printed as this host's value
+mkdir -p "$T/broken-cfg/regatta" && printf 'relative/logs\n' > "$T/broken-cfg/regatta/log-dir"
+out=$(REGATTA_CONFIG="$T/broken-cfg" "$W/../wharf/bin/todo-md" limit wharf/bug-file-max 2>&1); rc=$?
+check "$rc|$(printf '%s' "$out" | grep -c 'stopped on ImportError')" "4|1" "  a core that does not import: todo-md limit exits 4, said ($out)"
+# a real preset, against the modules' own table (overhead-roi S8: every recipe reader takes its value, landing-road its
+# bands): lean writes each key on host-a under one why and the preset's name, every reader reads it back, and a second
+# run keeps every key; then each key is unset again for the cases below
+out=$("$L" limit preset overhead lean --on host-a --why "D4-B: the lean preset" 2>&1); rc=$?
+check "$rc" 0 "a real lean preset passes every reader's trial and writes: $out"
+check "$(AUTOFINISH_HOST=host-a "$W/bin/autofinish-run" landing-road --band lt1000 2>/dev/null) $("$W/bin/build-review" limit landing-audit) $("$W/bin/build-review" limit build-review-rounds)" \
+  "yard 20 docs=0,lt100=1,lt300=1,lt1000=1,ge1000=1" "  the yard's road, the audit share and one round a band read back by their own readers"
+check "$(python3 -c 'import json, sys; rows = [json.loads(l) for l in open(sys.argv[1])]
+p = [r for r in rows if r.get("preset") == "overhead/lean"]
+print(len({r["key"] for r in p}), all(r["why"] == "D4-B: the lean preset" for r in p))' "$HOME/.local/state/regatta/limits.jsonl")" \
+  "$(printf '%s\n' "$out" | grep -c '^set ') True" "  a row for each key it set (the rest already read the recipe: kept), each with the preset's name and the one why"
+out=$("$L" limit preset overhead lean --on host-a --why again 2>&1); rc=$?
+check "$rc" 0 "  a second run: done"
+check "$(printf '%s\n' "$out" | grep -c '^keep ')" "7" "  every key kept, nothing written twice"
+"$L" limit unset --why t landing-road host-a > /dev/null 2>&1
+for k in build-review-rounds build-review-narrow build-review-bar build-review-cap-action review-tiers landing-audit; do
+  "$L" limit unset --why t "$k" '*' --on host-a > /dev/null 2>&1
+done
+check "$(AUTOFINISH_HOST=host-a "$W/bin/autofinish-run" landing-road 2>/dev/null) $("$W/bin/build-review" limit landing-audit)" "finish 0" "  unset again: today's road, no audit"
+# builder-oversight and its old key
+out=$("$L" limit set --why t builder-oversight '*:codex=100' --on host-a 2>&1); rc=$?
+check "$rc" 0 "builder-oversight passes its trial read: $out"
+check "$("$W/bin/build-review" limit builder-oversight)" "codex=100" "  and reads back the family it names (the rest keep their defaults)"
+out=$("$L" limit set --why t builder-oversight '*:gpt=all' --on host-a 2>&1); rc=$?
+check "$rc" 2 "  a family it does not know is refused: $out"
+"$L" limit unset --why t builder-oversight '*' --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit trust-vendor-review)" off "trust-vendor-review: off by default, an alias builder-oversight replaces"
+CX="$W/bin/harness_adapters/codex.py"
+# a caller's import: the core on the path first (bin/harness, vendorlib), as the adapter never derives one itself
+CXI='import sys; sys.path.append("../../lib"); import core_path; core_path.add(); import codex'
+cx() { (cd "$W/bin/harness_adapters" && python3 -c "$CXI; $1" 2>/dev/null); }
+check "$(python3 "$CX" effort-max)" xhigh "codex's effort ceiling: xhigh by default (the owner, 2026-11-09)"
+check "$(cx 'print(codex.effort_capped("ultra"), codex.effort_capped("high"), codex.effort_capped("turbo"))')" \
+  "xhigh high xhigh" "  an ask above it runs at it, one below as asked, an unknown level at the ceiling"
+check "$(cx 'print(codex.effort_capped("none"), codex.effort_capped("minimal"))')" "none minimal" \
+  "  codex's own lowest levels pass as asked, never raised to the ceiling"
+"$L" limit set --why t codex-effort-max host-a:max > /dev/null 2>&1
+check "$(python3 "$CX" effort-max)" max "  raised live to max"
+check "$(cx 'print(codex.effort_capped("ultra"))')" max "  then ultra runs at max"
+check "$("$L" limit set --why t codex-effort-max host-a:huge 2>&1 | grep -c 'its reader reads xhigh, not huge')" 1 \
+  "  a value that is no level is refused by its trial read"
+check "$(python3 "$CX" effort-max)" max "  and the refused value leaves max in place"
+"$L" limit set --why t codex-effort-max host-a:high > /dev/null 2>&1
+CXB="$(cfg_own wharf-runs)" && mkdir -p "$CXB" && printf '\377\376' > "$CXB/codex-effort-max"
+check "$(cx 'print(codex.effort_capped("ultra"))')" high "  a base file that does not read leaves the live layer's high in force"
+printf '# the owner, a note line first\nmax\n' > "$CXB/codex-effort-max"
+check "$(cx 'print(codex.effort_capped("ultra"))')" high "  the live layer's line comes first over a base file's"
+"$L" limit unset --why t codex-effort-max host-a > /dev/null 2>&1
+check "$(cx 'print(codex.effort_capped("ultra"))')" max "  a base file whose first line is a note reads its value"
+printf 'laptop:max\n' > "$CXB/codex-effort-max"
+check "$(cx 'print(codex.effort_max())')" xhigh "  a worded line is no fleet value: the default"
+rm -f "$CXB/codex-effort-max"
+"$L" limit set --why t codex-effort-max host-a:high > /dev/null 2>&1
+check "$(cx 'print(codex.argv_effort(["codex", "-c", "model_reasoning_effort=\"high\"", "-"]), codex.argv_effort(["codex", "-"]))')" \
+  "high None" "  a record reads the effort sent back from the argv, never a second read of the ceiling"
+mkdir -p "$T/cxw/a/b" && cat > "$T/cxw/load.py" <<'PY'
+import sys, types
+w = sys.argv[1]
+sys.path.append(w + "/lib"); import core_path; core_path.add()
+sys.path.insert(0, w + "/bin/harness_adapters")
+before = list(sys.path)
+mod = types.ModuleType("codex"); mod.__file__ = "codex.py"   # the load bin/harness does: a bare __file__
+exec(compile(open(w + "/bin/harness_adapters/codex.py").read(), "codex.py", "exec"), mod.__dict__)
+print(mod.effort_capped("ultra"), sys.path == before)
+PY
+check "$(cd "$T/cxw/a/b" && python3 "$T/cxw/load.py" "$W" 2>/dev/null)" "high True" "  loaded as bin/harness loads it, the live value reads and sys.path is left as it was"
+"$L" limit unset --why t codex-effort-max host-a > /dev/null 2>&1
+check "$(python3 "$CX" effort-max)" xhigh "  unset: xhigh again"
 "$L" limit set --why t builder-odds 'host-a:0:0:0:1:1' > /dev/null 2>&1
 check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "0:0:0:1:1" "five positional weights override a named base line"
 "$L" limit set --why t builder-odds '0:0:0:1:1' --on host-a > /dev/null 2>&1
 check "$?" 0 "  the same positional value is a bare value with --on"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2" "  six positional weights (Carbon included) read the same"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1" "  eight positional weights (Neon, Hydrogen) read the same (google-models S3)"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1:1' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1:1" "  nine positional weights (Hydrogen xhigh) read the same (hydrogen-xhigh)"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1:1:1' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1:1:1" "  ten positional weights (Opus xhigh) read the same (opus-xhigh)"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1:1:1:1' --on host-a > /dev/null 2>&1
+check "$?|$("$W/bin/buildercoin.py" odds 2>/dev/null)" "0|1:2:0:1:1:2:0:1:1:1:1" "  eleven positional weights include Neon xhigh"
+"$L" limit set --why t builder-odds-sr-worker 'host-a:neon-xhigh=1,neon-high=2,opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,opus-xhigh=1' > /dev/null 2>&1
+check "$?|$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "0|opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,opus-xhigh=1,neon-xhigh=1" "  named Neon xhigh reads in coin order (2026-12-05)"
+"$L" limit set --why t builder-odds-sr-worker 'host-a:opus-xhigh=1,opus-high=3,gpt-big=1,gpt-mid=1,hydrogen-high=2,hydrogen-xhigh=1,carbon-high=1' > /dev/null 2>&1
+check "$?|$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "0|opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,hydrogen-high=2,hydrogen-xhigh=1,opus-xhigh=1" "  a named value takes opus-xhigh (the owner's 2026-11-24 sr-worker odds, as written), in the arms' order"
+"$L" limit set --why t builder-odds-sr-worker 'host-a:opus-high=4,gpt-big=2,carbon-high=1,hydrogen-high=1,hydrogen-xhigh=1' > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "opus-high=4,gpt-big=2,carbon-high=1,hydrogen-high=1,hydrogen-xhigh=1" "  a named value takes hydrogen-xhigh (the owner's 2026-11-23 sr-worker write)"
+"$L" limit unset --why t builder-odds-sr-worker host-a > /dev/null 2>&1
+"$L" limit set --why t builder-odds 'host-a:opus-high=1,sonnet-high=2,argon-high=0,carbon-high=2,hydrogen-high=1' > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=2,argon-high=0,carbon-high=2,hydrogen-high=1" "  a named value takes the new arms' names (D1-B's write shape)"
+"$L" limit set --why t builder-odds 'host-a:opus-high=1,krypton-high=1' > /dev/null 2>&1
+check "$?" 2 "  an arm the coin lacks is refused"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds --size gpt-mid 2>/dev/null)" "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0" \
+  "a worker brief's weights: no value reads SIZE_ODDS (the owner, 2026-11-16, 2026-11-17 and 2026-11-23)"
+check "$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1" "  and an sr-worker brief's"
+for k in builder-odds-worker:gpt-mid builder-odds-sr-worker:gpt-big; do
+  check "$(awk -v k="wharf-runs/${k%%:*}" '$1==k {print $3}' "$W/limits")" "$("$W/bin/buildercoin.py" odds --size "${k#*:}" 2>/dev/null)" "  the limits file's ${k%%:*} default is SIZE_ODDS"
+done
+"$L" limit set --why t builder-odds-worker 'host-a:sonnet-high=3,gpt-mid=1' > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds --size gpt-mid 2>/dev/null)" "sonnet-high=3,gpt-mid=1" "  set live, no build: the worker weights read the layer"
+"$L" limit set --why t builder-odds-sr-worker '4:0:1:1:0:2' --on host-a > /dev/null 2>&1
+check "$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "4:0:1:1:0:2" "  the sr-worker weights take positional values too"
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2" "  and leave builder-odds as it was"
 check "$("$L" limit set --why t week-max 'acct-x:95' 2>&1 | head -1)" "regatta limit: lighthouse/week-max is a login's: name the hosts it is set on (--on H[,H…] or --all)" \
   "a login's limit names its hosts"
 "$L" limit set --why t week-max 'acct-x:95' '*:88' --on host-a > /dev/null 2>&1
@@ -144,8 +356,19 @@ before=$(cd "$C/live" && find . -type f -exec cat {} + | sort | tr '\n' ' ')
 for bad in "run-cap host-a:0" "run-cap host-a:abc" "run-cap host-a:1000" "check-slots host-a:0" "check-slots host-a:x" \
            "headroom host-a:avail=x" "headroom host-a:free=10" "load-max host-a:fast" "check-slots host-a:00" \
            "builder-odds host-a:2:1" "builder-odds host-a:3/5" "builder-odds host-a:opus-high=x" "builder-odds host-a:haiku=1" \
-           "builder-odds host-a:opus-high=1,opus-high=2"; do
+           "builder-odds host-a:opus-high=1,opus-high=2" \
+           "builder-odds-worker host-a:haiku=1" "builder-odds-sr-worker host-a:2:1" \
+           "diverge-mode host-a:maybe" "diverge-floor host-a:x" "diverge-ratio host-a:-1" \
+           "bug-file-max host-a:0" "bug-file-max host-a:03" "bug-file-max host-a:3.0" \
+           "bug-file-max host-a:1000" "bug-file-max host-a:many"; do
   out=$("$L" limit set --why t $bad 2>&1); rc=$?
+  check "$rc" 2 "refused: $bad"
+  case "$out" in *"refused"*"nothing written"*) ;; *) echo "  FAIL   says so: $out"; fails=$((fails+1));; esac
+done
+for bad in "build-review-narrow *:maybe" "build-review-bar *:strict" "build-review-cap-action *:land" \
+           "build-review-rounds *:0" "build-review-rounds *:21" "build-review-rounds *:docs=2,ge1000=2" \
+           "review-tiers *:one=10,xhigh=5" "builder-oversight *:codex=-1"; do
+  out=$("$L" limit set --why t "${bad%% *}" "${bad#* }" --on host-a 2>&1); rc=$?
   check "$rc" 2 "refused: $bad"
   case "$out" in *"refused"*"nothing written"*) ;; *) echo "  FAIL   says so: $out"; fails=$((fails+1));; esac
 done
@@ -323,6 +546,112 @@ rm -f "$T/peer-b/home"
 check "$("$L" limit get run-cap --on peer-b | grep -c 'not read back (no regatta checkout there)')" 1 "  get says a peer with no checkout was not read back"
 rm -f "$T/peer-b/home"; rm_own "$T/peer-b/live" "$T/old"
 
+echo "limit: this host reads through its home checkout, even from a stale worktree"
+RC="$(REGATTA_CONFIG="$T/read-config" cfg_own)"
+STALE="$T/read-checkouts/stale"
+CURRENT="$T/read-checkouts/current checkout"
+mkdir -p "$RC/live/wharf-runs" "$STALE/.claude-plugin" "$STALE/modules" "$CURRENT/modules/wharf-runs/bin"
+cp -R "$M" "$STALE/modules/regatta"
+printf '{}\n' > "$STALE/.claude-plugin/marketplace.json"
+mkdir -p "$STALE/modules/wharf-runs/bin"
+printf 'wharf-runs/builder-odds plain - bin/odds\n' > "$STALE/modules/wharf-runs/limits"
+cp "$STALE/modules/wharf-runs/limits" "$CURRENT/modules/wharf-runs/limits"
+cat > "$STALE/modules/wharf-runs/bin/odds" <<'EOF'
+#!/bin/sh
+[ "$#" -eq 0 ] || exit 2
+value=$(head -1 "$REGATTA_CONFIG/live/wharf-runs/builder-odds")
+[ "$value" = "$(cat accepted)" ] || exit 2
+printf '%s\n' "$value"
+EOF
+chmod +x "$STALE/modules/wharf-runs/bin/odds"
+cp "$STALE/modules/wharf-runs/bin/odds" "$CURRENT/modules/wharf-runs/bin/odds"
+printf 'old-arm=1\n' > "$STALE/modules/wharf-runs/accepted"
+printf 'new-arm=1\n' > "$CURRENT/modules/wharf-runs/accepted"
+printf 'new-arm=1\n' > "$RC/live/wharf-runs/builder-odds"
+# A second line must not become part of the checkout path; the first path also holds a space.
+printf '%s\nignored second line\n' "$CURRENT" > "$RC/home"
+rl() { REGATTA_CONFIG="$RC" "$STALE/modules/regatta/bin/regatta" limit "$@"; }
+(cd "$STALE/modules/wharf-runs" && REGATTA_CONFIG="$RC" bin/odds) > "$T/stale.out" 2>&1
+check "$?" 2 "the running checkout's reader really refuses the live value"
+for args in 'get builder-odds --on host-a' 'get builder-odds' 'list --on host-a'; do
+  rl $args > "$T/read.out" 2> "$T/read.err"; rc=$?
+  check "$rc:$(awk '{print $3, $4}' "$T/read.out")" "0:new-arm=1 live" "$args: the home checkout accepts the live value"
+  check "$(cat "$T/read.err"):$(grep -c 'refuses' "$T/read.out")" ":0" "  no fallback or false refusal"
+done
+# Declarations accept leading whitespace, both when loading the table and when checking the home reader.
+printf 'new-arm=1\n' > "$STALE/modules/wharf-runs/accepted"
+for indent in space tab; do
+  for checkout in "$STALE" "$CURRENT"; do
+    case "$indent" in
+      space) printf '  wharf-runs/builder-odds plain - bin/odds\n' > "$checkout/modules/wharf-runs/limits" ;;
+      tab) printf '\twharf-runs/builder-odds plain - bin/odds\n' > "$checkout/modules/wharf-runs/limits" ;;
+    esac
+  done
+  for args in 'get builder-odds --on host-a' 'list --on host-a'; do
+    rl $args > "$T/read.out" 2> "$T/read.err"; rc=$?
+    check "$rc:$(awk '{print $3, $4}' "$T/read.out"):$(cat "$T/read.err")" "0:new-arm=1 live:" \
+      "$args: a $indent-indented declaration reads the home value without NOKEY"
+  done
+  printf 'old-arm=1\n' > "$RC/live/wharf-runs/builder-odds"
+  rl set builder-odds new-arm=1 --on host-a --why t > "$T/read.out" 2> "$T/read.err"; rc=$?
+  check "$rc:$(cat "$T/read.err")" "0:" "set: a $indent-indented declaration passes post-write verification"
+  check "$(cat "$RC/live/wharf-runs/builder-odds")" new-arm=1 "  the proposed value was written"
+done
+printf 'wharf-runs/builder-odds plain - bin/odds\n' > "$STALE/modules/wharf-runs/limits"
+cp "$STALE/modules/wharf-runs/limits" "$CURRENT/modules/wharf-runs/limits"
+printf 'old-arm=1\n' > "$STALE/modules/wharf-runs/accepted"
+rl set builder-odds new-arm=1 --on host-a --why t > "$T/read.out" 2>&1; rc=$?
+check "$rc:$(grep -c 'its reader refuses it' "$T/read.out")" "2:1" "set's trial still refuses a value the running checkout cannot read"
+check "$(cat "$RC/live/wharf-runs/builder-odds")" "new-arm=1" "  the refused trial leaves the live file alone"
+
+printf 'old-arm=1\n' > "$RC/live/wharf-runs/builder-odds"
+rl get builder-odds --on host-a > "$T/read.out" 2> "$T/read.err"; rc=$?
+check "$rc:$(grep -c 'refuses the config as merged (exit 2)' "$T/read.out"):$(cat "$T/read.err")" "3:1:" \
+  "an existing home reader's refusal stays a refusal; no fallback to the accepting running reader"
+# That same refusing reader is never called when its checkout predates the layer or this key.
+mkdir -p "$RC/wharf-runs"
+printf 'base-arm=1\n' > "$RC/wharf-runs/builder-odds"
+for compatibility in layer key; do
+  case "$compatibility" in
+    layer) rm -f "$CURRENT/modules/wharf-runs/limits"; note='predates the live layer'; value='base-arm=1 config;' ;;
+    key) printf 'wharf-runs/builder-odds-worker plain - bin/odds\n' > "$CURRENT/modules/wharf-runs/limits"
+         note='predates this key'; value='old-arm=1 live;' ;;
+  esac
+  for args in 'get builder-odds --on host-a' 'list --on host-a'; do
+    rl $args > "$T/read.out" 2> "$T/read.err"; rc=$?
+    check "$rc:$(grep -c "$note" "$T/read.out"):$(grep -c 'refuses' "$T/read.out"):$(cat "$T/read.err")" \
+      "0:1:0:" "$args: a home checkout that $note is said, never a false refusal"
+    check "$(awk '{print $3, $4}' "$T/read.out")" "$value" "  the value and source match a peer's compatibility result"
+  done
+done
+# The home checkout's own declaration names the probe: here home moved the key to bin/odds2, which accepts the
+# live value, while the running checkout still declares bin/odds, which home's copy refuses it with.
+printf '#!/bin/sh\nhead -1 "$REGATTA_CONFIG/live/wharf-runs/builder-odds"\n' > "$CURRENT/modules/wharf-runs/bin/odds2"
+chmod +x "$CURRENT/modules/wharf-runs/bin/odds2"
+printf 'wharf-runs/builder-odds plain - bin/odds2\n' > "$CURRENT/modules/wharf-runs/limits"
+rl get builder-odds --on host-a > "$T/read.out" 2> "$T/read.err"; rc=$?
+check "$rc:$(awk '{print $3, $4}' "$T/read.out"):$(grep -c 'refuses' "$T/read.out")" "0:old-arm=1 live:0" \
+  "read-back probes as the home checkout declares the key, not as the running checkout does"
+cp "$STALE/modules/wharf-runs/limits" "$CURRENT/modules/wharf-runs/limits"
+for missing in absent empty module unreadable; do
+  case "$missing" in
+    absent) rm -f "$RC/home" ;;
+    empty) : > "$RC/home" ;;
+    module) printf '%s\n' "$T/read-checkouts/absent" > "$RC/home" ;;
+    unreadable) printf '\377\376' > "$RC/home" ;;
+  esac
+  rl get builder-odds --on host-a > "$T/read.out" 2> "$T/read.err"; rc=$?
+  check "$rc:$(awk '{print $3, $4}' "$T/read.out"):$(grep -c "using the running checkout's wharf-runs module" "$T/read.err")" \
+    "0:old-arm=1 live:1" "home $missing: the running reader answers, with its fallback said"
+done
+# list resolves each module once, so a missing home produces one note even for several keys.
+printf 'wharf-runs/another-odds plain - bin/odds\n' >> "$STALE/modules/wharf-runs/limits"
+rm -f "$RC/home"
+rl list --on host-a > "$T/read.out" 2> "$T/read.err"; rc=$?
+check "$rc:$(grep -c "using the running checkout's wharf-runs module" "$T/read.err")" "0:1" \
+  "list says the fallback once per module"
+rm_own "$RC" "$T/read-checkouts"
+
 echo "limit: history, --why and the undo guard (limit-history)"
 H="$HOME/.local/state/regatta/limits.jsonl"; HB="$PEER_B_HOME/.local/state/regatta/limits.jsonl"
 rm_own "$H"; rm_own "$C/live/wharf-runs/run-cap"; printf 'host-a:3\n' > "$C/wharf-runs/run-cap"
@@ -477,6 +806,45 @@ rm_own "$C/live/lighthouse" "$H"
 
 echo "limit: regatta check names the live layer"
 check "$("$L" check 2>/dev/null | grep -c 'live/wharf-runs/check-slots: host-a:4 (regatta limit')" 1 "a note per live key"
+
+echo "limit: lighthouse account limit pairs and alias listing"
+lst=$("$L" limit list --on host-a 2>/dev/null)
+for k in week-soft-max week-hard-max week-finish-hard-max window-soft-max window-hard-max; do
+  check "$(printf '%s\n' "$lst" | grep -c "^lighthouse/$k ")" 1 "list includes lighthouse/$k"
+  check "$(printf '%s\n' "$lst" | grep "^lighthouse/$k " | grep -c 'alias of')" 0 "  lighthouse/$k is not an alias"
+done
+check "$(printf '%s\n' "$lst" | grep '^lighthouse/week-max ' | grep -c 'alias of lighthouse/week-soft-max (\*:) and lighthouse/week-hard-max (LOGIN:)')" 1 \
+  "list marks lighthouse/week-max as an alias of week-soft-max and week-hard-max"
+check "$(printf '%s\n' "$lst" | grep '^lighthouse/week-max-finish ' | grep -c 'alias of lighthouse/week-finish-hard-max')" 1 \
+  "list marks lighthouse/week-max-finish as an alias of week-finish-hard-max"
+check "$(printf '%s\n' "$lst" | grep '^lighthouse/overdraw-max ' | grep -c 'alias of lighthouse/week-hard-max')" 1 \
+  "list marks lighthouse/overdraw-max as an alias of week-hard-max"
+for k in week-soft-max week-hard-max window-soft-max window-hard-max; do
+  "$L" limit set --why t "$k" 'acct-x:0' '*:80' --on host-a > /dev/null 2>&1
+  check "$?" 0 "set $k accepts 0 and 80"
+  check "$("$ROOT/modules/lighthouse/bin/account" limit-read "$k" acct-x 2>/dev/null)" "0 (lighthouse/$k acct-x:)" "  limit-read $k own line"
+  check "$("$ROOT/modules/lighthouse/bin/account" limit-read "$k" acct-z 2>/dev/null)" "80 (lighthouse/$k *:)" "  limit-read $k wildcard"
+  "$L" limit set --why t "$k" 'acct-x:101' --on host-a > /dev/null 2>&1; check "$?" 2 "  refused: $k > 100"
+  "$L" limit set --why t "$k" 'acct-x:nan' --on host-a > /dev/null 2>&1; check "$?" 2 "  refused: $k nan"
+  "$L" limit unset --why t "$k" acct-x '*' --on host-a > /dev/null 2>&1
+done
+"$L" limit set --why t week-finish-hard-max 'acct-x:80' '*:75' --on host-a > "$T/wfhm.out" 2>&1
+check "$?" 0 "set week-finish-hard-max"
+check "$("$ROOT/modules/lighthouse/bin/account" limit-read week-finish-hard-max acct-x 2>/dev/null)" "80 (lighthouse/week-finish-hard-max acct-x:)" "  limit-read week-finish-hard-max own line"
+check "$(grep -c 'the finish ceiling raises the week ceiling only for a launcher' "$T/wfhm.out")" 1 "  week-finish-hard-max prints the finish ceiling note"
+"$L" limit set --why t week-finish-hard-max 'acct-x:0' --on host-a > /dev/null 2>&1; check "$?" 2 "  refused: week-finish-hard-max 0"
+"$L" limit set --why t week-finish-hard-max 'acct-x:101' --on host-a > /dev/null 2>&1; check "$?" 2 "  refused: week-finish-hard-max 101"
+"$L" limit unset --why t week-finish-hard-max acct-x '*' --on host-a > /dev/null 2>&1
+# A peer checkout whose limits file exists but predates a newly added key reports NOKEY, not a reader refusal
+mkdir -p "$T/old-pair/modules/wharf-runs/bin"; printf '#!/bin/sh\nexit 2\n' > "$T/old-pair/modules/wharf-runs/bin/dispatch"; chmod +x "$T/old-pair/modules/wharf-runs/bin/dispatch"
+grep -v '^wharf-runs/run-cap' "$W/limits" > "$T/old-pair/modules/wharf-runs/limits"
+printf '%s\n' "$T/old-pair" > "$T/peer-b/home"
+out=$("$L" limit set --why t run-cap peer-b:4 2>&1); rc=$?
+check "$rc:$(printf '%s\n' "$out" | grep -c 'predates this key and reads no value for it')" "3:1" "a peer whose limits file predates a newly added key says it reads no value for it, not refused (nor that it reads the config)"
+rm -f "$T/peer-b/home"; rm_own "$T/peer-b/live" "$T/old-pair" "$C/live/lighthouse" "$H"
+
+python3 "$M/tests/limit_groups.py" "$M" "$T"
+check "$?" 0 "group directives, bands, project values and flat preset writes"
 
 echo
 [ "$fails" = 0 ] && echo "limit: all passed" || echo "limit: $fails failed"

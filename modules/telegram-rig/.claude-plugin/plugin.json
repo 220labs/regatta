@@ -1,0 +1,11 @@
+{
+  "name": "telegram-rig",
+  "version": "0.1.0",
+  "description": "Your Telegram from a session: a bot of your own takes the ideas you type to it into Sparks and messages you back, with no dependency; on a Mac you sit at, your own chats read and a message sent as you, through Telethon pinned by hash.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}

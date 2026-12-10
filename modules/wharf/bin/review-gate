@@ -2,12 +2,14 @@
 """review-gate — the two halves of /finish step 1 that are code, not judgement. Stdlib, Python 3.9.
 
     review-gate plan  [--base main] [--principal] [--json]
-        Which two reviews this branch gets: counts inserted lines in `git diff base...HEAD` and
+        Which reviews this branch gets: counts inserted lines in `git diff base...HEAD` and
         reads the week's plan usage, then names the agents and the `/code-review` level.
     review-gate merge --reviewer FILE --code-review FILE [--repo DIR] [--base main] [--phase build|finish] [--no-model] [--no-shadow]
         One de-duplicated, severity-sorted list from the two reports. Prints Markdown. --phase marks the
         log line as a build round's (dispatch's build prompt) or the landing's (/finish), so a reader of
         review-gate.jsonl tells them apart without guessing from times (docs/finish-second-review-2026-11-02.md, 2026-11-02).
+    review-gate limit wharf/review-tiers [--project P]
+        The key's trial read (`regatta limit`): the two size thresholds as plan and lane read them for P.
     review-gate skipped --why TEXT [--repo DIR] [--base origin/main]
         The landing's line when /finish skipped its review on a tip the build's own loop reviewed
         clean (`build-review covers`; docs/finish-second-review-2026-11-02.md's D1-B, 2026-11-02): `phase` finish, `skipped` the
@@ -20,18 +22,22 @@ Design: docs/record/review-gate-2026-10-02.md (the owner's D1–D7), from the be
 docs/record/review-codereview-bench-2026-09-30.md. The proposal called the merge `bin/review-merge`;
 it lives here beside `plan` so /finish calls one script.
 
-plan — the size rule (D7), counted in INSERTED lines (deletions moved C11 to the wrong tier):
-  under 100        reviewer at high  + /code-review high
-  100 to 1,000     reviewer at high  + /code-review xhigh
-  over 1,000       reviewer at xhigh + /code-review xhigh
+plan — the size rule (D7), counted in INSERTED lines (deletions moved C11 to the wrong tier); `one` and `xhigh` are
+  the live key `wharf/review-tiers` (tiers(); 100 and 1,000 by default, overhead-roi S5):
+  under one        one reviewer at high off classes 1/2 (framework overhead S6); both reviews on their paths
+  one to xhigh     reviewer at high  + /code-review xhigh
+  over xhigh       reviewer at xhigh + /code-review xhigh
   The path rule (docs/autofinish-exclude-2026-10-23.md S5, approved 2026-10-23): a branch that changes
   a path under the base's `autofinish_exclude` or `review_xhigh` (.claude/workflow.json at <base>, never
   the branch's copy; classes 1 to 3, and `review_xhigh` keeps class 3 there once S6 takes it off the
-  list) gets the top tier whatever its size: a one-line hook change is the reading that lets a judge or
-  a hook land without a person's tap. The week lowers it as it lowers the top tier.
-  The week, from hooks/tier_check.py (the same reading and threshold the session's tier line
-  uses): "tight" (10 points over pace, or 80% used) turns the top tier into xhigh + CR high;
+  list) gets the top effort whatever its size, and both reviews on classes 1 and 2; elsewhere on the lists one
+  reviewer and one round only under min(one, 100), so no live `one` widens a gated path's lane: a one-line hook
+  change is the reading that lets a judge or a hook land without a person's tap. The week lowers it as it lowers the top tier.
+  The week, from hooks/tier_check.py (its reading and its AHEAD/LOW; the session's week line prints
+  the reading only since 2026-11-21): "tight" (10 points over pace, or 80% used) turns the top tier into xhigh + CR high;
   "lowest" (LOWEST% used, a threshold set here, not measured) puts every tier on high + CR high.
+  Both only when no other Claude login has room for the repo (tier_check's room_elsewhere, `account
+  limits --all --cached --repo`; the owner, 2026-11-18: no behaviour keyed to one login's budget).
   The reviewer's effort lives in agent frontmatter and the Agent tool cannot
   set it, so each level is its own agent file: reviewer (xhigh) / reviewer-high, bodies kept
   identical by bin/test_review_gate.sh. A project with its own `reviewer` and no `reviewer-high`
@@ -48,7 +54,7 @@ plan — the size rule (D7), counted in INSERTED lines (deletions moved C11 to t
   tests): this session's own login (spawn here), another (run the review there), or none with room
   (the review waits, each login's reason said); no answer (no lighthouse, no registry) keeps the plain
   advice. The room is pick's own (week, 5-hour window, cooldown), never `--room fable`: there is no
-  principal reviewer and /finish spawns both reviews on Opus, so a login whose plan lacks Fable, or whose
+  principal reviewer and /finish spawns the planned reviews on Opus, so a login whose plan lacks Fable, or whose
   Fable week is full, is a route, and an unread primary or tenant login runs as for any pick, said as
   unread (principal-s6-close, 2026-11-02, the skipper's call). A reviewer a project's rules put on Fable
   is outside this route (no project does today; /finish stops on it); dispatch keeps `--room fable` for
@@ -60,6 +66,12 @@ plan — the size rule (D7), counted in INSERTED lines (deletions moved C11 to t
   Each review's provider is a row in settings/models.json (review-gate.reviewer,
   review-gate.code-review), read through bin/gate: plan prints it and refuses a provider it has
   no agent for (claude only, today); a row off with when_off skip prints "off" and names no agent.
+
+The lane (framework overhead S6) leaves docs/, TODO.md and CHANGELOG prose to /finish,
+  with no build loop. The vault keeps its review: an in_place entry `pr route` reads as the vault's (a
+  file git tracks on the base that its .gitignore does not ignore); a scope's knowledge home, its in_place
+  git-ignored, takes the docs lane like any PR repo. Unreadable inputs keep full review.
+  A skipped code reviewer supplies an empty [] report to merge.
 
 merge — G4 of the Jev pipeline doc:
   1. Parse: the reviewer's blocks (`file:line — text` then `verdict:`) and /code-review's JSON
@@ -101,6 +113,15 @@ Since 2026-10-05 the line also carries the passive quality metrics of the model-
             Only records in this repo count (cwd, a worktree mapped to its main checkout), and the
             agents of the review itself (REVIEW_SKILLS: /finish's reviewers, the forked /code-review)
             are left out: they reviewed the branch, they did not build it.
+Since overhead-roi S1 (2026-11-17) a merge's line also carries trim's stamps (`dials()`, `stamp()`):
+  dials     the overhead dials this gate read, by live key (`wharf/review-tiers`, plus on a finish or skipped
+            line `wharf-runs/landing-audit` and `wharf-runs/landing-road` when wharf-runs is installed);
+  band      docs, lt100, lt300, lt1000 or ge1000, by every inserted line (None where the size does not read);
+  judge_path, judge  whether the diff is on a judge's path, and which, read at every size (None unread);
+  audit     whether the review is an audit: on a finish's line (since overhead-roi S8) True where build-review covers
+            says the loop is in the audit share (`wharf-runs/landing-audit`), None where it cannot tell (the first
+            non-None verdict is kept for this finish session so a fix commit does not flip round 2 to False); a build
+            round's line, False.
 """
 import argparse
 import concurrent.futures as cf
@@ -113,7 +134,6 @@ import subprocess
 import sys
 import threading
 import time
-from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 # The core (lib/core_path.py, C2) and its gate: a hard edge, so none found is one line and exit 2.
@@ -122,18 +142,130 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import core_path  # noqa: E402
 CORE_HOOKS = core_path.require()
 import common  # noqa: E402
+try:
+    from path_classes import PathClasses  # noqa: E402
+except ImportError:   # an older core: retain the full review until it is updated
+    PathClasses = None
+try:
+    from path_classes import LAUNCHER_GATES  # noqa: E402
+except ImportError:   # an older core: no launcher list, so lane() keeps the launcher's repo on the full review
+    LAUNCHER_GATES = None
+try:
+    from path_classes import JUDGES  # noqa: E402
+except ImportError:   # an older core: no judge list, so every path the lane protects is a floor path (D2-B, below)
+    JUDGES = None
+try:
+    import limit_values  # noqa: E402
+except ImportError:   # an older core: no project shape, so a review-tiers value that names a project does not read
+    limit_values = None
 # The core's own gate, beside the hooks require() found — not tool("gate"), which searches every
 # module and returns None (the path "None") where the registry's scope hides the core.
-gate = SourceFileLoader("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate")).load_module()
-SMALL, LARGE = 100, 1000   # inserted lines (D7)
+def _core_load(name, path):
+    """The core's load_source, or a first load's own steps on an older core that lacks it (installed plugins,
+    unpinned: code-quality S4's landing review)."""
+    if hasattr(common, "load_source"):
+        return common.load_source(name, path)
+    import importlib.machinery
+    import importlib.util
+    ld = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(mod)  # cq: path-load an older core has no load_source
+    return mod
+
+
+gate = _core_load("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+# The two size thresholds (D7), in inserted lines: under `one` one round on every path and one reviewer off the
+# judges' paths, from `xhigh` the reviewer at xhigh. The live key `wharf/review-tiers` sets them (overhead-roi S5,
+# tiers()); these are its defaults, the constants they were. Bounds are code here, never a live value: one 0-300,
+# xhigh 300-5000, one never above xhigh.
+SMALL, LARGE = 100, 1000
+TIERS_KEY = "wharf/review-tiers"
+TIERS_BOUNDS = {"one": (0, 300), "xhigh": (300, 5000)}
+# trim's size bands under ge1000 (band()): fixed, whatever the tiers say: a band names a size, a tier a review
+BANDS = ((100, "lt100"), (300, "lt300"), (1000, "lt1000"))
+# D2-B's floor (docs/overhead-roi-2026-11-16.md): a diff touching a judge or a leak gate itself keeps the one round
+# under this many lines and no more, whatever `one` says; what a judge loads takes its band's word
+FLOOR_ONE = 100
 LOWEST = 90                # % of the week used: every tier drops to high + CR high
 SAME = 0.5
 CONFIDENT = (0.1, 0.9)     # Jev decides a pair below the first or above the second (D4's band)
 TAKES = ("jev-1.13.0",)    # the Jev versions D4's shadow measured: only these decide a pair
 SHADOW_DEADLINE = 90       # s for the whole Jev shadow
 OPUS_TIMEOUT = 420         # s for the merge call; /finish gives the command 600
+AUDIT_COVERS_TIMEOUT = 60  # s for build-review covers in _log / skipped (never holds merge output for 5 min)
+FINISH_AUDIT_FILE = "finish-audit.json"
 DOC_RE = re.compile(r"(\.(md|markdown|txt|rst)$|(^|/)docs/)")
 TRANSCRIPTS = ("USAGE_CC", "~/.claude/projects"), ("USAGE_ARCHIVE", "~/projects/transcripts")  # usage-report's
+
+
+def project_of(repo):
+    """The project a repo's live values are read for: its primary checkout's folder name, lower-cased (a worktree's
+    own folder never; build-review's `project` and trim's ledger name it so). None where git does not answer."""
+    gd = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip().rstrip("/") if repo else ""
+    if not gd:
+        return None
+    return os.path.basename(os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd).lower() or None
+
+
+def tiers_value(text):
+    """{"one": n, "xhigh": n} from a `wharf/review-tiers` value (`one=100,xhigh=1000`; a field left out keeps its
+    default), or ValueError naming what does not read: an unknown field, a field twice, a number outside its bounds,
+    one above xhigh."""
+    got = {}
+    for part in (text or "").replace(" ", ",").split(","):
+        if not part:
+            continue
+        k, eq, v = part.partition("=")
+        if not eq or k not in TIERS_BOUNDS or k in got or not (v.isascii() and v.isdecimal()):
+            raise ValueError("%r is no one=N or xhigh=N" % part)
+        low, high = TIERS_BOUNDS[k]
+        if not low <= int(v) <= high:
+            raise ValueError("%s=%s outside %d-%d" % (k, v, low, high))
+        got[k] = int(v)
+    if not got:
+        raise ValueError("no value")
+    out = {"one": got.get("one", SMALL), "xhigh": got.get("xhigh", LARGE)}
+    if out["one"] > out["xhigh"]:
+        raise ValueError("one=%d above xhigh=%d" % (out["one"], out["xhigh"]))
+    return out
+
+
+def tiers(repo=None, project=None, quiet=False, said=None):
+    """(one, xhigh): `wharf/review-tiers` as this gate reads it, at each call, for the repo's project (the key's
+    project shape: its own line, then `*:`, then a value no word stands before, as limit_values.project_value reads
+    them). Absent: the defaults. A value that does not read is the defaults too, said on stderr: they are today's
+    review, never a cheaper one than the file's. `said`, a list: the fields the value read names are added to it (the
+    trial read prints those alone, so `one=150` reads back as itself)."""
+    try:
+        rows, why = common.config_read(TIERS_KEY)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a raising read is the defaults, said
+        rows, why = None, "does not read (%s)" % type(e).__name__
+    if not rows and not why:
+        return SMALL, LARGE
+    value = None
+    if not why:
+        entries = common.config_entries(rows)
+        if any(w for w, _ in entries):
+            if limit_values is None or not hasattr(common, "config_read_project"):
+                why = "names a project, which this core does not read"
+            else:
+                entries, why = common.config_read_project(TIERS_KEY)   # each file's bare line is `*:` (S5)
+                value = None if why else limit_values.project_value(entries, project or project_of(repo) or "*", None)
+                if value is None and not why:
+                    return SMALL, LARGE
+        else:
+            value = ",".join(v for _, v in entries)
+    if not why:
+        try:
+            t = tiers_value(value)
+            if said is not None:
+                said.extend(k for k in TIERS_BOUNDS if re.search(r"(^|[\s,])%s=" % k, value))
+            return t["one"], t["xhigh"]
+        except ValueError as e:
+            why = str(e)
+    if not quiet:
+        print("review-gate: %s %s — the default, one=%d,xhigh=%d" % (TIERS_KEY, why, SMALL, LARGE), file=sys.stderr)
+    return SMALL, LARGE
 
 
 def peer(name, as_name):
@@ -142,7 +274,7 @@ def peer(name, as_name):
     p = common.tool(name)
     if not p:
         raise FileNotFoundError("%s not installed" % name)
-    return SourceFileLoader(as_name, str(p)).load_module()
+    return _core_load(as_name, str(p))
 
 
 def log_path():
@@ -163,12 +295,12 @@ def git(repo, *args):
     return p.stdout if p.returncode == 0 else ""
 
 
-def inserted(repo, base):
+def inserted(repo, base, head="HEAD"):
     """-> (inserted lines, warning or None). A failed diff is said, never read as 0 lines."""
-    p = subprocess.run(["git", "-C", repo, "diff", "--numstat", "%s...HEAD" % base],
+    p = subprocess.run(["git", "-C", repo, "diff", "--numstat", "%s...%s" % (base, head)],
                        capture_output=True, text=True)
     if p.returncode != 0:
-        return 0, "git diff %s...HEAD failed (%s): the tier below is a guess" % (base, p.stderr.strip()[:120])
+        return 0, "git diff %s...%s failed (%s): the tier below is a guess" % (base, head, p.stderr.strip()[:120])
     n = 0
     for line in p.stdout.splitlines():
         a = line.split("\t", 1)[0]
@@ -177,24 +309,280 @@ def inserted(repo, base):
     return n, (None if p.stdout.strip() else "no difference from %s: is this the branch's worktree?" % base)
 
 
+GATED_KEYS = ("autofinish_exclude", "review_xhigh", "in_place")
+
+
+def gated_entries(cfg, keys=GATED_KEYS):
+    """The listed prefixes of `keys` in a workflow object, each spelled as bin/autofinish's repo_config spells it (a
+    leading `./` or `/` dropped), so `./scripts/x.sh` names `scripts/x.sh` (the landing review's round 1)."""
+    out = []
+    for key in keys:
+        vals = cfg.get(key) if isinstance(cfg, dict) and isinstance(cfg.get(key), list) else []
+        for p in vals:
+            if isinstance(p, str) and p:
+                p = p[2:] if p.startswith("./") else p.lstrip("/")
+                if p:
+                    out.append(p)
+    return tuple(out)
+
+
+# What gated_path answers when the change will not list: truthy, so every gate reading it fails closed.
+UNLISTED = "(the change did not list)"
+
+
 def gated_path(repo, base):
-    """The first path `base...HEAD` changes under the base's `autofinish_exclude` or `review_xhigh`, or
-    None. A list that will not read is no path: the size rule still holds, and the landing's own gates
-    (bin/autofinish, bin/pr) judge the list; this only prices the review."""
+    """The first path `base...HEAD` changes under the base's `autofinish_exclude`, `review_xhigh` or
+    `in_place`, or, in the launcher's own repo, under bin/autofinish's LAUNCHER_GATES; else None. Since the
+    owner's word of 2026-12-05 no landing road holds these paths for a typed /finish, so this top-tier
+    review is what guards them (no-typed-finish's landing review). A repo with no workflow.json of its own reads
+    its registry entry, as bin/autofinish's repo_config does (round 1). A workflow.json that is not JSON reads
+    as no list; one that is not UTF-8 raises, which `plan` does not catch, so build-review's covers and
+    `oversight_refusal` read it as not read and refuse. A change that will not list (its diff timed out or
+    failed) answers UNLISTED, a truthy marker, never None: the yard (`plan["gated"]`), the vendor floor
+    (`if gated:`) and the top tier all fail closed on it (the S8-left landing review: a None there passed both).
+    Callers using this as a gate must also check `lane()["warning"]`."""
     show = subprocess.run(["git", "-C", repo, "show", "%s:.claude/workflow.json" % base],
                           capture_output=True, text=True)
     try:
-        cfg = json.loads(show.stdout) if show.returncode == 0 else {}
+        cfg = json.loads(show.stdout) if show.returncode == 0 else None
     except ValueError:
         cfg = {}
-    prefixes = tuple(p for key in ("autofinish_exclude", "review_xhigh")
-                     for p in (cfg.get(key) if isinstance(cfg, dict) and isinstance(cfg.get(key), list) else [])
-                     if isinstance(p, str) and p)
+    if cfg is None:
+        try:
+            reg = common.workflow_overlay(repo) if hasattr(common, "workflow_overlay") else None
+        except Exception:  # noqa: BLE001  # cq: broad-except a torn registry is no list
+            reg = None
+        cfg = reg if isinstance(reg, dict) else {}
+    prefixes = gated_entries(cfg)
+    try:
+        gd = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=30,
+                            capture_output=True, text=True).stdout.strip().rstrip("/")
+    except subprocess.TimeoutExpired:
+        gd = ""
+    primary = os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd
+    if gd and LAUNCHER_GATES and os.path.basename(primary) == launcher_repo():
+        prefixes += tuple(LAUNCHER_GATES)
     if not prefixes:
         return None
-    d = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
-                        "%s...HEAD" % base], capture_output=True, text=True)
-    return next((f for f in sorted(d.stdout.splitlines()) if f.startswith(prefixes)), None) if d.returncode == 0 else None
+    try:
+        d = subprocess.run(["git", "-C", repo, "diff", "-z", "--name-only", "--no-renames",
+                            "%s...HEAD" % base], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return UNLISTED
+    if d.returncode != 0:
+        return UNLISTED
+    folded = tuple(p.lower() for p in prefixes)   # APFS folds case, as bin/autofinish does (S6's landing review, closed by overhead-roi S5)
+    names = [f for f in d.stdout.decode("utf-8", "surrogateescape").split("\0") if f]
+    return next((f for f in sorted(names) if f.lower().startswith(folded)), None)
+
+
+def walked_code(path):
+    """A source-folder file the class walk reads as code: Python, shell, or an
+    extensionless script. Anything else there (JSON, JS, CSS, HTML) is data."""
+    name = path.rsplit("/", 1)[-1]
+    return "." not in name or name.endswith((".py", ".sh"))
+
+
+def launcher_repo():
+    """The repo bin/autofinish applies its GATES to, by folder name: its own reading (AUTOFINISH_LAUNCHER, the
+    old AUTOFINISH_LANDER, else the overlay checkout's name), or None where no overlay is installed."""
+    name = os.environ.get("AUTOFINISH_LAUNCHER") or os.environ.get("AUTOFINISH_LANDER")
+    if name:
+        return name
+    root = common.overlay_root()
+    return root.name if root else None
+
+
+def band(n, docs=False):
+    """trim's size band of a diff of n inserted lines (docs/overhead-roi-2026-11-16.md, the dials): docs when every
+    path is prose (the lane's docs rule), else lt100, lt300, lt1000 or ge1000."""
+    if docs:
+        return "docs"
+    return next((name for top, name in BANDS if n < top), "ge1000")
+
+
+_PR = []
+
+
+def vault_route(repo, base, entries):
+    """Whether in_place `entries` (the base's and the primary checkout's, as lane() merges them) make the repo the
+    vault, judged at `base` in `repo` by wharf's `pr` (entries_route, the judge `pr route` prints): an entry with a
+    file git tracks there that the base's .gitignore does not ignore. A scope's knowledge home keeps its in_place
+    git-ignored and is a plain PR repo (the owner, 2026-10-31), so its docs-only landing takes the docs lane
+    (evolve-in-place-followups, 2026-11-29). No entries: False. A judge that does not load or raises: True, the
+    vault's full review."""
+    if not entries:
+        return False
+    if any(not isinstance(e, str) or not e.strip("/") for e in entries):
+        return True   # an entry that is not a path: `pr route` takes the vault's road on it too
+    try:
+        if not _PR:
+            _PR.append(_core_load("review_gate_pr", os.path.join(HERE, "..", "libexec", "pr")))
+        return _PR[0].entries_route(base, list(entries), cwd=str(repo))[0] != "pr"
+    except (Exception, SystemExit):  # noqa: BLE001  # cq: broad-except a judge that fails or exits keeps the full review
+        return True
+
+
+def lane(repo, base, head="HEAD", full=False):
+    """S6: one reviewer off classes 1/2; no build loop for docs; one round under `one` lines (tiers()).
+
+    Read both committed trees using the base's lists and the primary checkout's
+    restrictions (sync.py may write them untracked). A branch cannot erase either.
+    Unreadable paths keep the full lane; an unreadable size keeps the configured cap.
+    `head` judges an earlier commit of the branch (build-review: the head a round's review read).
+    `full` reads the paths at every size, so `judge` names a judge's path on a diff of `one` lines or more too
+    (stamp()'s reading); the lane's name and cap are the same either way. `inserted` and `band` say the size read
+    (band None where the size does not read: a failed diff, a binary file). `floor` names the first path that is a
+    judge or a leak gate itself (D2-B; in a repo without the core's judges, any path the lane protects), read where
+    the paths are: build-review keeps such a diff at the largest band's round word, and its one round under `one`
+    lines holds only under FLOOR_ONE. Paths are matched with case folded, as bin/autofinish matches them.
+    """
+    one, _ = tiers(repo)
+    n, warn = inserted(repo, base, head)
+    # before the paths are read, the one round holds only under FLOOR_ONE too: a lane whose paths do not read cannot
+    # show the diff is off D2-B's floor set, so a wider `one` waits for the read (the S5 build review)
+    result = {"name": "full", "build_loop": True, "round_cap": 1 if n < min(one, FLOOR_ONE) and not warn else None,
+              "judge": None, "floor": None, "warning": warn, "inserted": n, "band": None if warn else band(n),
+              "one": one}
+    if warn:
+        return result
+    if PathClasses is None:
+        result["warning"] = "core path_classes absent: full review"
+        result["band"] = None   # the docs rule is not read here: no band rather than a size band for prose
+        return result
+    try:
+        def run(*args):
+            r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+            if r.returncode:
+                raise ValueError("git %s failed" % args[0])
+            return r.stdout
+
+        stats = run("diff", "--numstat", "-z", "--no-renames", "%s...%s" % (base, head))
+        paths, binary = [], False
+        for row in stats.rstrip("\0").split("\0"):
+            added, removed, path = row.split("\t", 2)
+            binary |= not (added.isdigit() and removed.isdigit())
+            paths.append(path)
+        if binary:
+            result["round_cap"] = None
+            result["band"] = None
+            raise ValueError("binary diff: size unknown")
+        docs = all(re.search(r"(^docs/.*\.(md|markdown|txt|rst)$|^TODO\.md$|(^|/)CHANGELOG\.md$)", p) for p in paths)
+        if docs:
+            result["band"] = band(n, docs=True)
+        if n >= one and not docs and not full:
+            return result
+        trees = {}
+        for rev in (base, head):
+            trees[rev] = {p: meta.split()[0] for row in run("ls-tree", "-r", "-z", rev).rstrip("\0").split("\0") if row
+                          for meta, p in [row.split("\t", 1)]}
+
+        def read(rev, path):
+            return run("show", "%s:%s" % (rev, path))
+
+        cfg = json.loads(read(base, ".claude/workflow.json")) if ".claude/workflow.json" in trees[base] else {}
+        gd = run("rev-parse", "--path-format=absolute", "--git-common-dir").strip().rstrip("/")
+        primary = os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd
+        local_path = os.path.join(primary, ".claude", "workflow.json")
+        try:
+            with open(local_path, encoding="utf-8") as fh:
+                local = json.load(fh)
+        except FileNotFoundError:
+            if os.path.lexists(local_path):
+                raise ValueError("primary workflow is an unreadable link")
+            local = {}
+        keys = ("autofinish_exclude", "autofinish_leaks", "review_xhigh", "in_place")
+        for source, settings in (("base", cfg), ("primary", local)):
+            if not isinstance(settings, dict):
+                raise ValueError("%s workflow is no object" % source)
+            for key in keys:
+                if key in settings and (not isinstance(settings[key], list)
+                                        or any(not isinstance(p, str) or not p for p in settings[key])):
+                    raise ValueError("%s %s does not read" % (source, key))
+        # Extra primary restrictions narrow even class 3 source paths. An unchanged
+        # copy of the base's lists retains the class 1/2 derivation below.
+        extra = tuple(p for key in keys[:-1] for p in local.get(key, ()) if p not in cfg.get(key, ()))
+        cfg = {key: list(dict.fromkeys(cfg.get(key, []) + local.get(key, []))) for key in keys}
+        leaks = tuple(cfg.get("autofinish_leaks") or ())
+        protected = set()
+        # The broad leak list also names data files no import walk can see.
+        prefixes = leaks + extra
+        if any(p.startswith("modules/regatta/") for p in trees[base]):
+            for rev, files in trees.items():
+                classes = PathClasses(files, lambda p: read(rev, p), leaks)
+                if classes.missing:
+                    raise ValueError("judge missing: %s" % classes.missing[0])
+                protected.update(classes.protected())
+                # The lists also protect data a judge opens rather than imports
+                # (tables, agent prompts, UI); the source walk cannot derive it.
+                # Data inside a source folder counts too: helm_render reads its
+                # board's .js/.css/.html beside it, and hooks.json sits in hooks/
+                # (S6's second landing review). Only code there is the walk's.
+                declared = gated_entries(cfg)
+                protected.update(p for p in files if declared and p.startswith(declared)
+                                 and (p not in classes.every or not walked_code(p)))
+        else:
+            prefixes += gated_entries(cfg)
+            # The launcher's own repo (the overlay) lands by bin/autofinish's GATES, which its workflow.json
+            # does not repeat: the same paths stay on the full review (S6's landing review, R1)
+            if os.path.basename(primary) == launcher_repo():
+                if LAUNCHER_GATES is None:
+                    raise ValueError("the launcher's gates are unreadable with this core")
+                prefixes += LAUNCHER_GATES
+        # case folded, as bin/autofinish folds it for APFS: a branch adding `Hooks/x.py` is the hooks folder there
+        folded = {p.lower() for p in protected}
+        fprefixes = tuple(p.lower() for p in prefixes)
+        judge = next((p for p in sorted(paths) if p.lower() in folded or (fprefixes and p.lower().startswith(fprefixes))
+                      or p.lower() == ".claude/workflow.json"), None)
+        # D2-B's floor set: the judges and the leak gates themselves, never what they load (that takes its band's word).
+        # A repo the core's judges are not in, or a core without the list: every path the lane protects.
+        if any(p.startswith("modules/regatta/") for p in trees[base]) and JUDGES is not None:
+            fjudges = {j.lower() for j in JUDGES}
+            fleaks = tuple(p.lower() for p in leaks + extra)
+            floor = next((p for p in sorted(paths) if p.lower() in fjudges or (fleaks and p.lower().startswith(fleaks))
+                          or p.lower() == ".claude/workflow.json"), None)
+        else:
+            floor = judge
+        # A gated path (the lists' own prefixes, case folded) keeps main's reach for the small lane and the one round,
+        # whatever a live `one` says: a wider `one` reaches only paths no list names (the finish review of S5)
+        # in_place too: no road holds it either, so it keeps the full lane (the landing review's round 1)
+        fdeclared = tuple(p.lower() for p in gated_entries(cfg))
+        gated = next((p for p in sorted(paths) if fdeclared and p.lower().startswith(fdeclared)), None)
+        cut = min(one, FLOOR_ONE) if floor or gated else one
+        result.update(judge=judge, floor=floor, gated=gated, round_cap=1 if n < cut else None)
+        regular = all(files.get(p, "100644") in ("100644", "100755") for files in trees.values() for p in paths)
+        if docs and regular and not judge and not vault_route(repo, base, cfg.get("in_place")):
+            result.update(name="docs", build_loop=False)
+        elif n < cut and not judge:
+            result["name"] = "small"
+    except (OSError, ValueError) as e:
+        result["warning"] = "lane not read (%s): full review" % e
+    return result
+
+
+def dials(repo=None):
+    """The overhead dials this gate read, by live key (docs/overhead-roi-2026-11-16.md S5: `wharf/review-tiers`, as
+    tiers() reads it for the repo's project), so a change is judged by the value a line read."""
+    one, xhigh = tiers(repo, quiet=True)
+    return {TIERS_KEY: "one=%d,xhigh=%d" % (one, xhigh)}
+
+
+def stamp(repo, base, head="HEAD"):
+    """The stamps a record carries for trim (docs/overhead-roi-2026-11-16.md S1, R3): the diff's band, whether it
+    is on a judge's path (lane()'s `judge`, read at every size: True, False, or None where the paths do not read),
+    the path itself, and whether the review is an audit (False here: a finish's merge stamps it, finish_audit). Never
+    raises: a stamp that does not read is None, and the record is written without it."""
+    out = {"band": None, "judge_path": None, "judge": None, "audit": False}
+    try:
+        road = lane(repo, base, head, full=True)
+    except Exception as e:  # noqa: BLE001 — a stamp never costs the record it rides on
+        print("review-gate: stamp not read (%s)" % e, file=sys.stderr)
+        return out
+    out["band"] = road.get("band")
+    if not road.get("warning"):   # a lane that did not read its paths leaves the judge stamps None, quietly
+        out["judge"] = road.get("judge")
+        out["judge_path"] = bool(road.get("judge"))
+    return out
 
 
 def week():
@@ -244,20 +632,99 @@ def principal_brief(repo, base="main"):
     rels = sorted(x for x in git(repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "docs/handoff").splitlines() if rx.match(x))
     at = "HEAD"
     if topic and not rels:
+        # a brief whose removal kept its `.review` left with a preparation that kept the spawn's seed commit
+        # (overhead-s7 D7-A): not the branch's removal, whatever /finish step 5 did to the `.review` since; the receipt
+        # below reads its intent. /finish's own removal takes the `.review` with the brief
+        def seed_kept(x):
+            last = git(repo, "rev-list", "-1", "HEAD", "--", x).strip()
+            return bool(last) and bool(git(repo, "ls-tree", "--name-only", last, "--", x[:-len(".md")] + ".review").strip())
         gone = sorted({x for x in git(repo, "log", "--name-only", "--format=", "%s..HEAD" % base, "--", "docs/handoff").splitlines()
-                       if rx.match(x)})
+                       if rx.match(x) and not seed_kept(x)})
         if gone:
             last = git(repo, "rev-list", "-1", "HEAD", "--", gone[-1]).strip()
             rels, at = gone, last + "^"
-    if not topic or not rels:
+    raw = {}   # path -> its newest removing commit on step 8's backup, for the receipt-less local road below
+    if topic and not rels and git(repo, "rev-parse", "-q", "--verify", "refs/heads/%s-raw" % br).strip():
+        # /finish step 8's curation leaves no commit on HEAD that touched a brief step 5 removed; its backup
+        # `<branch>-raw` keeps the removal (as build-review's gone_brief reads it), so a branch that never ran
+        # `build-review prepare` keeps its principal tier on the local road, which reviews after curation. Every
+        # removal is a candidate (step 5 removes the topic's briefs in one commit), the newest by its dated path wins
+        for block in git(repo, "log", "--diff-filter=D", "--format=%x00%H", "--name-only", "refs/heads/%s-raw" % br,
+                         "--not", base, "--", "docs/handoff").split("\0")[1:]:
+            lines = block.split()
+            for x in (lines[1:] if lines else []):
+                if rx.match(x) and x not in raw and not git(
+                        repo, "ls-tree", "--name-only", lines[0], "--", x[:-len(".md")] + ".review").strip():
+                    raw[x] = lines[0]
+    if not topic:
         return None
     try:
         bl = peer("blueprintlib.py", "blueprintlib")
-        t = bl.brief_tier(git(repo, "show", "%s:%s" % (at, rels[-1])))
-        return rels[-1] if t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None) else None
+        if rels:
+            rel, text = rels[-1], git(repo, "show", "%s:%s" % (at, rels[-1]))
+        else:
+            # Curation can remove the brief and every commit that contained it.
+            # The build's source-pinned receipt survives subsequent whole rounds
+            # and is also available in the durable record on a later coverage read.
+            # an older wharf-runs beside this wharf has no prepared_intent: no preparation to read, the size rule as on
+            # main, never "unreadable" (principal at any size; the D5-A round's build review)
+            backup = git(repo, "rev-parse", "-q", "--verify", "refs/heads/%s-raw" % br).strip()
+            try:
+                br = peer("build-review", "principal_build_review")
+                saved = br.prepared_intent(repo) if hasattr(br, "prepared_intent") else None
+                if saved and raw:
+                    # beside -raw's removals the receipt counts while it is this history's preparation: its prepared tip
+                    # on HEAD's history, or, after /finish 11.1's rebase rewrote that tip, its raw still the backup step 8
+                    # kept (as pr pairs them). An earlier loop's, rebuilt since (step 8 moved -raw), must not outrank a
+                    # newer brief the backup holds
+                    ev = br.prepared_evidence(repo) if hasattr(br, "prepared_evidence") else None
+                    tip = str((ev or {}).get("tip") or "")
+                    on_history = bool(re.fullmatch(r"[0-9a-f]{40}", tip)) and subprocess.run(
+                        ["git", "-C", repo, "merge-base", "--is-ancestor", tip, "HEAD"], capture_output=True).returncode == 0
+                    if not (on_history or (backup and str((ev or {}).get("raw") or "") == backup)):
+                        saved = None
+            except Exception as e:   # a damaged receipt, or landingready's Refused (a git call that failed or timed out)
+                print("review-gate: prepared brief not read (%s): principal restriction kept" % e, file=sys.stderr)
+                return "prepared brief (unreadable)"
+            cands = {x: None for x in raw}
+            if saved:
+                cands[saved[0]] = saved[1]
+            if not cands:
+                return None
+            rel = sorted(cands)[-1]
+            text = cands[rel] if cands[rel] is not None else git(repo, "show", "%s^:%s" % (raw[rel], rel))
+        t = bl.brief_tier(text)
+        if t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None):
+            return rel
+        return rel if ship_principal(repo, bl, text) else None
     except Exception as e:  # noqa: BLE001 — no peer, no principal read from the brief: --principal still is
         print("review-gate: the brief's tier not read (%s)" % e, file=sys.stderr)
         return None
+
+
+def ship_principal(repo, bl, text):
+    """True when TEXT is a ship step's brief (a Ship: line, dispatch --ship) whose step's who: in the doc at HEAD names
+    a principal tier, read as brief_tier reads a Tier: line: dispatch runs that tier at fire (shipqueue's fired), which
+    an earlier step may have raised after --ship copied the brief's own, so the review is planned at the tier the run
+    had. The brief's own line stays a floor (principal_brief asks it first); a doc not at HEAD or a step it lacks keeps
+    that line's verdict quietly, and a peer or a doc that fails to read says so on stderr (the fifth landing review's
+    one finding left, B)."""
+    def at_head(doc):
+        # decoded leniently, as fired() reads the worktree's copy: a stray byte must not part the run's tier and its review's
+        r = subprocess.run(["git", "-C", repo, "show", "HEAD:%s" % doc], capture_output=True, timeout=60)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+    try:
+        sq = peer("shipqueue.py", "shipqueue")
+        if not hasattr(sq, "ship_tier"):   # an older wharf-runs beside this wharf: the brief's line alone, as before
+            return False
+        tier = sq.ship_tier(text, at_head)
+    except Exception as e:  # noqa: BLE001 — the brief's own Tier: line stands  # cq: broad-except a peer's failure keeps the floor
+        print("review-gate: the ship step's tier not read (%s): the brief's own Tier: line stands" % e, file=sys.stderr)
+        return False
+    if not tier:
+        return False
+    t = bl.brief_tier("Tier: %s" % tier)
+    return t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None)
 
 
 def principal_route(repo, finish=True):
@@ -335,6 +802,18 @@ def principal_route(repo, finish=True):
             "unread": unread, "skipped": skipped, "waits": False, "reread": False, "closed": False, "torn": False}
 
 
+def fleet_room(repo):
+    """-> the other Claude logins with room for REPO, through tier_check's own reading (room_elsewhere), [] when
+    unread. A tight or lowest week on this session's login lowers no tier while the list is non-empty: the owner,
+    2026-11-18, "make sure other agents also stop altering behavior based on individual account budgets"."""
+    try:
+        tc = peer("tier_check.py", "tier_check")
+        return list(tc.room_elsewhere(repo)) if hasattr(tc, "room_elsewhere") else []
+    except Exception as e:  # noqa: BLE001 — unread room keeps the week's own verdict
+        print("review-gate: fleet room not read (%s)" % e, file=sys.stderr)
+        return []
+
+
 def plan(repo, base, principal=False, phase="finish"):
     rp, cp = review_provider("review-gate.reviewer"), review_provider("review-gate.code-review")
     by = "--principal" if principal else principal_brief(repo, base)
@@ -347,10 +826,15 @@ def plan(repo, base, principal=False, phase="finish"):
             budget = "lowest"
         elif (pace is not None and pct > pace + ahead) or pct >= low:
             budget = "tight"
+    room = fleet_room(repo) if budget != "normal" else []
+    if room:   # this login's week alone lowers nothing while another login has room (fleet_room)
+        budget = "normal"
     gated = gated_path(repo, base)
-    if n < SMALL:
+    road = lane(repo, base)
+    one, xhigh = tiers(repo, quiet=True)   # lane() said a value that does not read once already
+    if n < one:
         tier, r, c = "small", "high", "high"
-    elif n <= LARGE:
+    elif n <= xhigh:
         tier, r, c = "medium", "high", "xhigh"
     else:
         tier, r, c = "large", "xhigh", "xhigh"
@@ -371,26 +855,43 @@ def plan(repo, base, principal=False, phase="finish"):
     for x, on in ((rev, rp), (cr, cp)):
         if not on:
             x["agent"] = None
+    # The small lane's one reviewer never reaches a principal build: the top tier, both reviews.
+    if road["name"] in ("small", "docs") and n < one and rev["agent"] and not by:
+        cr["agent"] = None
+    if road["name"] == "docs" and phase == "build":
+        rev["agent"] = cr["agent"] = None
     held = budget if by and budget != "normal" else None
     return {
         "inserted": n, "tier": tier, "budget": budget, "warning": warn, "gated": gated,
         "principal": {"by": by, "held": held, "route": principal_route(repo, phase == "finish") if held else None} if by else None,
-        "week": {"percent": w[0], "pace": w[1], "age_h": round(w[4], 1)} if w else None,
+        "week": {"percent": w[0], "pace": w[1], "age_h": round(w[4], 1), "room": room} if w else None,
         "reviewer": rev,
         "code_review": cr,
+        "lane": road,
     }
 
 
 def print_plan(p):
     w = p["week"]
-    wk = ("week %.0f%% (pace %s, sampled %.1f h ago), %s" % (
-        w["percent"], "%.1f%%" % w["pace"] if w["pace"] is not None else "unknown", w["age_h"], p["budget"])
+    wk = ("week %.0f%% (pace %s, sampled %.1f h ago), %s%s" % (
+        w["percent"], "%.1f%%" % w["pace"] if w["pace"] is not None else "unknown", w["age_h"], p["budget"],
+        " — this login only; %s %s room" % (", ".join(w["room"]), "has" if len(w["room"]) == 1 else "have")
+        if w.get("room") else "")
         if w else "week unknown, normal")
     if p["warning"]:
         print("⚠ " + p["warning"])
     print("size: %d inserted lines → %s tier · %s" % (p["inserted"], p["tier"], wk))
     if p.get("gated"):
-        print("path: %s is on the base's autofinish_exclude → the top tier at any size" % p["gated"])
+        print("path: %s is on the base's gated lists (autofinish_exclude, review_xhigh, in_place, the launcher's gates) → %s" % (p["gated"], "the top tier at any size"
+              if p["code_review"]["agent"] or p["lane"]["name"] not in ("small", "docs")
+              else "top effort; off classes 1 and 2, so the small lane's one reviewer"))
+    road = p["lane"]
+    print("lane: %s · %s%s" % (road["name"], "build loop" if road["build_loop"] else "no build loop; review at /finish",
+                                " · 1 round per loop under %d inserted lines" % (min(road.get("one") or 100, FLOOR_ONE)
+                                    if road.get("floor") or road.get("gated") else road.get("one") or 100)
+                                if road["round_cap"] == 1 else ""))
+    if road["warning"] and road["warning"] != p["warning"]:
+        print("⚠ " + road["warning"])
     pr = p.get("principal")
     if pr:
         print("principal: %s → the top tier at any size" % ("--principal" if pr["by"] == "--principal" else "the brief %s names a principal tier" % pr["by"]))
@@ -433,9 +934,10 @@ def print_plan(p):
     off = "off in settings/models.json — not spawned"
     r, c = p["reviewer"], p["code_review"]
     print("reviewer:    " + ("subagent_type %s (effort: %s), provider %s, model opus" % (r["agent"], r["effort"], r["provider"])
-                             if r["agent"] else off))
+                             if r["agent"] else off if r["provider"] == "off" else "not spawned in docs lane; no build loop"))
     print("code-review: " + ("subagent_type code-reviewer, provider %s, model opus, prompt: %s" % (c["provider"], c["args"])
-                             if c["agent"] else off))
+                             if c["agent"] else "not spawned in this lane; use an empty [] report for merge"
+                             if c["provider"] != "off" else off))
 
 
 # ---------- merge: parse ----------
@@ -563,7 +1065,8 @@ def ask_merge(findings, pairs, repo, row):
     # never fall through to a real `claude` later on PATH (which answers "Not logged in")
     cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *gate.claude_flags(row), "--output-format", "json",
            "--tools", "", "--setting-sources", "", "--no-session-persistence"]
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+    # without the nesting mark; a token login's token too; an older core without claude_env: as before
+    env = gate.claude_env() if hasattr(gate, "claude_env") else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     p = subprocess.run(cmd, input=PROMPT % (body_f, body_p), cwd=repo or None, env=env,
                        capture_output=True, text=True, timeout=OPUS_TIMEOUT)
     try:
@@ -918,6 +1421,8 @@ def took(jev):
 def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), base="main", taken=None, phase=None):
     taken = taken or {}
     try:
+        if repo:
+            base = resolve_base(repo, base)
         branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() if repo else None
         git_common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip() if repo else ""
         try:
@@ -943,6 +1448,13 @@ def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), ba
         # the commit this review read: build-review covers compares the finish's HEAD with it, never with the
         # tip a loop ended at, which may hold a check fix no review saw (the landing review, 2026-11-02)
         rec["head"] = (git(repo, "rev-parse", "HEAD") or "").strip() or None if repo else None
+        # the dial values this review read and the diff's stamps (docs/overhead-roi-2026-11-16.md S1): additive keys,
+        # a line before them reads as unstamped
+        rec["dials"] = dials(repo)
+        rec.update(stamp(repo, base) if repo else {"band": None, "judge_path": None, "judge": None, "audit": False})
+        if phase == "finish" and repo:
+            rec["dials"].update(finish_dials(repo))
+            rec["audit"] = finish_audit(repo, base)   # a build round's review is never the audit share's (S8)
         log = log_path()
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a") as fh:
@@ -951,22 +1463,196 @@ def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), ba
         print("review-gate: log not written (%s)" % e, file=sys.stderr)
 
 
-def skipped(repo, why, base="origin/main"):
-    """One log line for a landing whose review was skipped (the header); 0 written, 1 not. It asks wharf-runs'
-    `build-review covers` itself and refuses (1, nothing logged) unless that says covered, so no line claims a
-    skip covers never granted (the landing review, 2026-11-02)."""
-    br = os.environ.get("REVIEW_GATE_COVERS")   # the tests' stand-in for wharf-runs' build-review
+def unattended_caller():
+    """`NAME=value` when the caller is an unattended run (the core's common.unattended_caller), or None."""
+    rule = getattr(common, "unattended_caller", None)
+    if rule is not None:
+        return rule()
+    for name in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        if os.environ.get(name):
+            return "%s=%s" % (name, os.environ[name])
+    return None
+
+
+def resolve_base(repo, base):
+    """A bare branch name (e.g. `main`) reads as `origin/<base>` where `refs/remotes/origin/<base>` exists
+    (never a lagging local `main`, and never a revspec such as `HEAD`, `HEAD~3`, `origin/main` or a SHA)."""
+    if not repo or not base or base == "HEAD" or "/" in base or any(c in base for c in "~^:@") or ".." in base:
+        return base
+    try:
+        r = subprocess.run(["git", "-C", repo, "show-ref", "--verify", "-q", "refs/remotes/origin/%s" % base],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        return "origin/" + base if r.returncode == 0 else base
+    except (OSError, subprocess.TimeoutExpired):
+        return base
+
+
+def finish_dials(repo):
+    """Landing-road and audit-share dials read for a finish or skipped line (overhead-roi S8, R3):
+    `wharf-runs/landing-audit` (for this repo's project) and `wharf-runs/landing-road` (for this host),
+    read through wharf-runs' own readers. Omitted where wharf-runs is absent (G7); never raises."""
+    out = {}
+    proj = project_of(repo) or "*"
+    try:
+        br = peer("build-review", "review_gate_build_review")
+    except (OSError, ImportError, AttributeError, ValueError, TypeError, SystemExit):
+        br = None
+    if br is not None and hasattr(br, "audit_share"):
+        pushed = False
+        try:
+            if hasattr(br, "_PROJECT") and isinstance(br._PROJECT, list):
+                br._PROJECT.append(proj)
+                pushed = True
+            out["wharf-runs/landing-audit"] = str(br.audit_share())
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print("review-gate: landing-audit dial not read (%s)" % e, file=sys.stderr)
+        finally:
+            if pushed:
+                br._PROJECT.pop()
+    try:
+        afr = peer("autofinish-run", "review_gate_autofinish_run")
+    except (OSError, ImportError, AttributeError, ValueError, TypeError, SystemExit):
+        afr = None
+    if afr is not None and hasattr(afr, "landing_road_stamp"):
+        try:
+            out["wharf-runs/landing-road"] = str(afr.landing_road_stamp())
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print("review-gate: landing-road dial not read (%s)" % e, file=sys.stderr)
+    return out
+
+
+def _audit_context(repo, base):
+    """(cache_path, branch, head, session, base, build_key) for the finish-audit sticky verdict, or None."""
+    gd = git(repo, "rev-parse", "--path-format=absolute", "--git-dir").strip()
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    head = git(repo, "rev-parse", "HEAD").strip()
+    if not (gd and branch and branch != "HEAD" and head):
+        return None
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    # The build part is the record covers itself judges (covering_record: this worktree's, or the log's newest
+    # vendor line from another host), so a new build loop anywhere clears a kept verdict (S8-left landing review).
+    build = None
+    try:
+        br = peer("build-review", "review_gate_build_review")
+        rec = br.covering_record(repo)[0] if hasattr(br, "covering_record") else None
+        if isinstance(rec, dict):
+            build = [rec.get("agent"), rec.get("session"), rec.get("started"), rec.get("ended")]
+    except Exception:  # noqa: BLE001  # cq: broad-except a peer that will not load reads as the local record
+        br = None
+        try:
+            with open(os.path.join(gd, "claude", "build-review.json")) as fh:
+                d = json.load(fh)
+            if isinstance(d, dict) and d.get("branch") == branch:
+                build = [d.get("agent"), d.get("session"), d.get("started"), d.get("ended")]
+        except (OSError, ValueError):
+            build = None
+    return os.path.join(gd, "claude", FINISH_AUDIT_FILE), branch, head, session, base, build
+
+
+def _cached_audit(repo, ctx):
+    """Return the kept bool verdict for this finish context, or None to ask covers."""
+    if not ctx:
+        return None
+    path, branch, head, session, base, build = ctx
+    try:
+        with open(path) as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(saved, dict) and isinstance(saved.get("audit"), bool)):
+        return None
+    if saved.get("branch") != branch or saved.get("base") != base or saved.get("build") != build:
+        return None
+    if session:
+        return saved["audit"] if saved.get("session") == session else None
+    prev = str(saved.get("head") or "")
+    if saved.get("session") == "" and saved["audit"] is True and re.fullmatch(r"[0-9a-f]{40}", prev) and prev != head:
+        try:
+            r = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", prev, head],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return None
+
+
+def _save_audit(ctx, verdict):
+    """Persist the first non-None bool audit verdict for this finish (never None)."""
+    if not ctx or not isinstance(verdict, bool):
+        return
+    path, branch, head, session, base, build = ctx
+    payload = {"branch": branch, "base": base, "build": build, "session": session, "head": head, "audit": verdict}
+    tmp = "%s.%d" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("review-gate: finish audit marker not saved (%s)" % e, file=sys.stderr)
+
+
+def covers_tool():
+    """wharf-runs' build-review, which `skipped` and the finish's audit stamp ask: REVIEW_GATE_COVERS (the tests'
+    stand-in, refused for an unattended caller), else the core's tool(), else beside this module in the repo."""
+    br = os.environ.get("REVIEW_GATE_COVERS")
+    if br:
+        who = unattended_caller()
+        if who:
+            print("review-gate: REVIEW_GATE_COVERS refused for unattended caller (%s)" % who, file=sys.stderr)
+            br = None
     if not br:
         try:
             br = common.tool("build-review")
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, AttributeError):
             br = None
     if not br:
         here = os.path.dirname(os.path.realpath(__file__))
         br = os.path.join(here, "..", "..", "wharf-runs", "bin", "build-review")
+    return br
+
+
+def finish_audit(repo, base):
+    """The finish line's `audit` stamp (overhead-roi S1 and S8): True where `build-review covers` says this loop is in
+    the audit share (`not covered: the audit share: …`), so this review ran to keep the skipped pass measured; False
+    where it says covered or refuses for another reason; None where it cannot tell (an uncommitted change, a covers that
+    did not answer). Keeps the first non-None verdict in `<git-dir>/claude/finish-audit.json` so a fix commit does not
+    flip round 2's stamp from True to False. Never raises: a stamp never costs the line it rides on."""
+    base = resolve_base(repo, base)
+    ctx = _audit_context(repo, base)
+    kept = _cached_audit(repo, ctx)
+    if kept is not None:
+        return kept
     try:
-        r = subprocess.run([br, "covers", repo, "--base", base], capture_output=True, text=True)
-    except OSError as e:
+        r = subprocess.run([covers_tool(), "covers", repo, "--base", base],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=AUDIT_COVERS_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode == 0:
+        verdict = False
+    elif r.returncode != 1 or not r.stdout.startswith("not covered: "):
+        verdict = None
+    elif r.stdout.startswith("not covered: the audit share"):
+        verdict = True
+    elif r.stdout.startswith("not covered: the worktree has uncommitted changes"):
+        verdict = None
+    else:
+        verdict = False
+    _save_audit(ctx, verdict)
+    return verdict
+
+
+def skipped(repo, why, base="origin/main"):
+    """One log line for a landing whose review was skipped (the header); 0 written, 1 not. It asks wharf-runs'
+    `build-review covers` itself and refuses (1, nothing logged) unless that says covered, so no line claims a
+    skip covers never granted (the landing review, 2026-11-02)."""
+    base = resolve_base(repo, base)
+    br = covers_tool()
+    try:
+        r = subprocess.run([br, "covers", repo, "--base", base],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=AUDIT_COVERS_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
         print("review-gate: skipped refused — build-review covers did not run (%s)" % e, file=sys.stderr)
         return 1
     if r.returncode != 0:
@@ -979,6 +1665,9 @@ def skipped(repo, why, base="origin/main"):
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": repo, "branch": branch,
                "project": os.path.basename(git_common.rstrip("/").rsplit("/.git", 1)[0]) if git_common else None,
                "phase": "finish", "skipped": why, "reviewer": 0, "code_review": 0}
+        fd = finish_dials(repo)
+        if fd:
+            rec["dials"] = fd
         log = log_path()
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "a") as fh:
@@ -1011,7 +1700,19 @@ def main():
     k.add_argument("--why", required=True)
     k.add_argument("--repo", default=os.getcwd())
     k.add_argument("--base", default="origin/main")
+    li = sub.add_parser("limit", help="the trial read `regatta limit` runs: print wharf/review-tiers as this gate reads it")
+    li.add_argument("key")
+    li.add_argument("--project", default="*")
     a = ap.parse_args()
+    if a.cmd == "limit":
+        if a.key not in (TIERS_KEY, TIERS_KEY.split("/", 1)[1]):
+            print("review-gate: limit takes %s" % TIERS_KEY, file=sys.stderr)
+            return 2
+        # a value that does not read prints the defaults with its reason on stderr, so the core's trial refuses it
+        named = []
+        one, xhigh = tiers(project=a.project.lower(), said=named)
+        print(",".join("%s=%d" % (k, v) for k, v in (("one", one), ("xhigh", xhigh)) if k in named or not named))
+        return 0
     repo = git(a.repo, "rev-parse", "--show-toplevel").strip() or a.repo
     if a.cmd == "plan":
         try:
