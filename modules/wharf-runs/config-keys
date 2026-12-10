@@ -26,6 +26,7 @@ wharf-runs/load-margin
 # dispatch's default on every host), both optional (README).
 # Nor wharf-runs/host (absent: machine name), wharf-runs/only (absent: no extra claim filter),
 # wharf-runs/launchd-domain (absent: gui), or wharf-runs/slot-share (absent: no cross-user count).
+# Nor wharf-runs/base-merge: optional, a limit (absent: on, every fired run merges origin/<main> first; README).
 # wharf-runs/builder-source is make's optional receipt: a builder needs it, other users do not (README).
 # Nor wharf-runs/builder-oversight: optional, a limit (every Claude loop credited, no vendor's; overhead-roi S5), nor
 # wharf-runs/trust-vendor-review, its old key, read only while builder-oversight has no value.

@@ -13,6 +13,31 @@
   queue's claim and re-put reads), is 3000 s, not 600: once the sweep was held hourly, those readers asked each
   branch every 10 minutes on every host and still spent the machine account's 5,000 an hour (gh-quota-2). A merge
   a reader sees late holds a stall or a card up to 50 minutes longer; `bin/pr merge`'s record still proves at once.
+- fire-merge-main (2026-12-09): every dispatched run starts on current main. A fired run with no `--after` merges
+  `origin/<main>` into its branch before it starts (`base_merge`, after the landed proof and once the brief is found,
+  restore-brief included, by `after_merge`'s road:
+  landed.py's main, the fetch, the clone's list-merge drivers, `merge --no-ff`), so a branch seeded before a main
+  change no longer runs on its seed's base (#1344 cut AGENTS.md from 173 KB to 60 KB while 98 queued branches with no
+  `--after` carried the old one into every turn). Never a stop: a conflict is aborted and named (`== base merge: …
+  unmerged a b c`), and a failed fetch or a merge git refuses with no conflict is one line too; the run starts on its
+  own base either way. Left as it stands, with a line: a worktree with uncommitted tracked work or an open merge, a
+  topic whose screen is still listed, a worktree a live session's lock holds (checkpoint's owner.json, not handed
+  over, within its TTL: run-vendor's rule; a lock that does not read fails closed), and an ignored or untracked file where main adds a path (from the merge
+  base, so a path the branch deleted is none). The merge sets
+  `user.useConfigOnly`, so a host with no identity says so. A merge no session took is taken back by `reset --keep`
+  (a commit on top keeps it, said): a refusal or hand-back before the launch (the cap, memory, the login, the spawn
+  check, a start lock given up on) before the queue's word, a session ended before any turn (a claim that moved,
+  run-vendor's refusal for now, a screen that never started, twice) too, so the queue's `held_here` never pins a
+  requeued step to a host for it. Kept on purpose where a reset would move a tree under a live run (a second run
+  refused while the topic's screen is listed, a lost claim's session still alive after 10 s): there `held_here` may
+  hold the step to the host until that run ends. The spawn judgement reads the tip before the merge: `--cc` lists a file both sides
+  changed. The switch is read by a fresh `dispatch --base-merge` at each fire, trimmed and lower-cased, so a job
+  already waiting sees an `off`; its stdout alone, so the startup's own warnings (a run-cap line that is no cap)
+  never hide the word. `--after` keeps its strict merge, FAILED on a conflict. The live limit
+  `wharf-runs/base-merge` (`off` skips it; `dispatch --base-merge` is its reader) turns it off. Vendor builds take it
+  as Claude runs do: run-vendor already installs the drivers and merges main before its checks. Cases in
+  `test_after.sh`.
+
 - The queue sweep asks GitHub of a queued or parked branch at most about hourly per clone (`SWEEP_GH_RECHECK`, its own
   `gh_sweep_checked` stamp in landed.py's proof file): its landing pass and a park's landed and closed-PR reads went
   through `judge(github=True)` and an uncached `closed_unmerged`, about 116 calls a sweep on every host each 10

@@ -359,6 +359,250 @@ has "$T/wt/docs/plan-2026-01-01.md" "Routed: 2026-01-01T00:00:00Z Â· page seed Â
 case "$(git -C "$T/repo" config --get merge.keel.driver)" in *"list-merge"*" keel %O %A %B %P"*) r=set;; *) r=unset;; esac
 check "$r" "set" "  in the clone's own config, which its worktrees share"
 
+echo "fire-merge-main: a run with no --after starts on current main, and nothing in that merge stops it"
+eval "$(sed -n '/^base_merge() {/,/^}/p; /^base_unmerge() {/,/^}/p; /^base_took() /p; /^base_back() /p' "$B/dispatch")"
+git -C "$T/repo" fetch -q origin
+git -C "$T/repo" worktree add -q "$T/wtb" -b "$BR-base" origin/main 2>/dev/null
+(cd "$T/wtb" && echo b > f-base-own && git add -A && git commit -qm "Seed: base")
+main_edit f-base-main "main moves past the seed"
+# base_merge in a subshell with the fire path's variables; BM_WORD is wharf-runs/base-merge in the config for this
+# call alone (base_merge reads it from a fresh dispatch), BM_UNDO runs base_unmerge after it, as an exit with no
+# session started does
+bmvars() { here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wtb"; branch="$BR-base"; dforge=github; cache="$T/bmcache"; core="$(cd "$B/../../regatta/hooks" && pwd)"
+  rname=repo; topic=base; p_merge=""; bm_tip=""; bm_pre=""; bm_live=""; }
+bm() { [ -z "${BM_WORD:-}" ] || printf '%s\n' "$BM_WORD" > "$(cfg_own wharf-runs/base-merge)"
+  ( bmvars; base_merge; echo "rc=$? kept=${bm_tip:+yes}"; [ -z "${BM_UNDO:-}" ] || base_unmerge ) > "$T/out" 2>&1
+  [ -z "${BM_WORD:-}" ] || rm -f "$(cfg_own wharf-runs/base-merge)"; }
+mergehead() { [ -e "$(git -C "$T/wtb" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean; }
+seed=$(git -C "$T/wtb" rev-parse HEAD)
+bm
+has "$T/out" "== base merge: merged origin/main into $BR-base (main ahead by 1; a merge, never a rebase)" "a branch behind main: origin/main merged in before its run"
+has "$T/out" "rc=0 kept=yes" "  and the run starts, the merge kept for it"
+check "$(git -C "$T/wtb" rev-list --parents -n1 HEAD | wc -w | tr -d ' '):$(git -C "$T/wtb" rev-parse HEAD^1)" "3:$seed" "  a merge commit, the seed its first parent"
+check "$(git -C "$T/wtb" log -1 --format=%s)" "Merge origin/main: the run starts on current main (dispatch)" "  its message says why"
+check "$(cat "$T/wtb/f-base-main")" "main moves past the seed" "  main's change in the run's tree"
+merged=$(git -C "$T/wtb" rev-parse HEAD)
+bm
+has "$T/out" "== base merge: $BR-base holds origin/main already" "a branch that holds main: no merge"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  no merge commit made"
+has "$T/out" "rc=0 kept=" "  and the run starts"
+main_edit f-base-main "main moves again"
+BM_UNDO=1 bm
+has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "a merge no session took: taken back at exit"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$merged:clean" "  the branch at its own tip again, nothing left open"
+# the mark holds until a session starts: a refusal or hand-back before it takes the merge back before its word
+eval "$(sed -n '/^cleanup() {/,/^}/p; /^queue_claim_lost() {/,/^}/p' "$B/dispatch")"
+main_edit f-base-main "main moves for cleanup"
+( bmvars; drop_lock() { :; }; rm_job() { :; }; fromq=""; landq=""; dry=0; qdone=0; qsig=""; qnoclaim=""; qchain=""
+  unset DISPATCH_LABEL; trap cleanup EXIT; base_merge; echo "merged=$bm_tip" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-base" "cleanup itself, after a merge no session took:"
+has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "  taken back at exit"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$merged:clean" "  the tip went back"
+( bmvars; dry=1; start=0; probe=0; base_merge; queue_refused "the run cap (2 of 2 busy on laptop)"; echo "rc=$? tip=$bm_tip" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: taken back, no run started on it" "a hand-back road (the run cap's queue_refused): taken back before its word"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip went back"
+( bmvars; lose_queue_join() { :; }; state="$T/none.json"; cpid=""; base_merge; base_took
+  echo "taken=${bm_tip:-none} live=${bm_live:+yes}"; queue_claim_lost; echo "after=${bm_tip:-none}" ) > "$T/out" 2>&1
+has "$T/out" "taken=none live=yes" "a session started on it (base_took): the mark moves off bm_tip, no exit takes it back"
+has "$T/out" "== base merge: taken back, no run started on it" "  its claim moved before any turn (queue_claim_lost): given back, taken back"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip went back"
+( bmvars; dry=1; start=0; probe=0; base_merge; base_took; queue_refused "after a turn"; echo "kept=$(git -C "$wt" rev-parse HEAD)" ) > "$T/out" 2>&1
+hasnt "$T/out" "taken back" "a session that took it: a later refusal never takes it back"
+git -C "$T/wtb" reset -q --hard "$merged"
+( bmvars; base_merge; (cd "$wt" && echo own > f-base-turn && git add -A && git commit -qm turn); base_unmerge
+  echo "tip=$(git -C "$wt" log -1 --format=%s)" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: kept, $BR-base moved past it" "a commit after the merge: base_unmerge keeps it, said"
+has "$T/out" "tip=turn" "  the commit stands"
+git -C "$T/wtb" reset -q --hard "$merged"
+# each launch takes it (base_took): run_headless and run-vendor before their session, run_rc once its screen started
+check "$(grep -c '^  base_took' "$B/dispatch")" "3" "each road's launch takes the merge (base_took, three roads)"
+check "$(sed -n '/^queue_started() {/,/^}/p' "$B/dispatch" | grep -c 'bm_tip=')" "0" "  queue_started no longer clears it before any turn"
+main_edit f-clash "main side"
+(cd "$T/wtb" && echo branch-side > f-clash && git add -A && git commit -qm clash)
+own=$(git -C "$T/wtb" rev-parse HEAD)
+bm
+has "$T/out" "== base merge: origin/main conflicts with $BR-base (unmerged f-clash); aborted, the run starts on its own base" \
+  "a conflict: aborted, the unmerged path named in one line"
+has "$T/out" "rc=0 kept=" "  and the run starts all the same"
+hasnt "$T/out" "FAILED" "  no FAILED"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$own:clean" "  the branch as it was, no merge open"
+BM_WORD=off bm
+has "$T/out" "== base merge: off (wharf-runs/base-merge); the run starts on its own base" "wharf-runs/base-merge off: no merge"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$own" "  the branch untouched though main moved"
+echo local > "$T/wtb/f-base-own"
+bm
+has "$T/out" "== base merge: uncommitted work in $T/wtb; the run starts on its own base, that work as it stands" "uncommitted tracked work: left as it stands, unmerged"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(cat "$T/wtb/f-base-own")" "$own:local" "  the tip and the work untouched"
+git -C "$T/wtb" checkout -q -- f-base-own
+git -C "$T/wtb" reset -q --hard "$merged"   # off the clash: main's next merge is clean
+# an origin that does not answer (a url given by GIT_CONFIG_* is a second url, and fetch takes the first: set it)
+git -C "$T/repo" remote set-url origin "$T/no-such-origin.git"
+bm
+git -C "$T/repo" remote set-url origin "$T/origin.git"
+has "$T/out" "== base merge: origin/main did not fetch (" "a fetch that fails: said"
+has "$T/out" "rc=0 kept=" "  and the run starts on its own base"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the branch as it was"
+( export GIT_CONFIG_GLOBAL="$T/noident" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL; bm )
+has "$T/out" "== base merge: git refused to merge origin/main with no conflict (git: fatal: " "no committer identity (a node's or builder's): git's own words"
+has "$T/out" "rc=0 kept=" "  and the run starts on its own base"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$merged:clean" "  the branch as it was, no merge open"
+# the fire path's two lines, as dispatch has them: --after's strict merge where the step waits on a predecessor,
+# else the base merge; an --after conflict is still FAILED and starts nothing
+callsite=$(grep -E '^  \[ \$\{#afters\[@\]\} -(eq|gt) 0 \] \|\| (after_merge|base_merge)' "$B/dispatch")
+check "$(printf '%s\n' "$callsite" | wc -l | tr -d ' ')" "2" "the fire path holds one merge line for each road"
+(cd "$T/wtb" && echo branch-side > f-clash && git add -A && git commit -qm clash)
+own=$(git -C "$T/wtb" rev-parse HEAD)
+( bmvars
+  afters=("$BR-epsilon"); fromq="fleet:x"; brief_afters=()
+  eval "$callsite"; echo "past the merge lines" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: merging origin/main into $BR-base conflicts (--after); not running" "an --after step's conflict: still FAILED"
+hasnt "$T/out" "past the merge lines" "  and no run starts"
+hasnt "$T/out" "== base merge:" "  the base merge never runs beside --after"
+( bmvars
+  afters=(); fromq="fleet:x"; brief_afters=()
+  eval "$callsite"; echo "past the merge lines" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: origin/main conflicts with $BR-base (unmerged f-clash)" "the same conflict with no --after: one line"
+has "$T/out" "past the merge lines" "  and the run goes on"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$own" "  on its own base"
+check "$(awk '/landed.py" judge "\$wt" "\$branch" --required-tip/ && !j {j=NR} /\|\| base_merge/ && !m {m=NR} END {print (j && m && j < m) ? "before" : "after"}' "$B/dispatch")" \
+  "before" "the landed proof reads the tip before the base merge, as before --after's"
+check "$(awk '/restore-brief "\$wt"/ && !r {r=NR} /^  brief="\$wt\/\$rel"/ && !b {b=NR} /\|\| base_merge/ && !m {m=NR} /shipqueue.py" step/ && !s {s=NR} END {print (r && b && m && s && r < m && b < m && m < s) ? "between" : "out of place"}' "$B/dispatch")" \
+  "between" "  once the brief is found (restore-brief judges its receipt on the unmerged tip), before its doc is read"
+# an open merge (an interrupted run's, conflicted): left as it stands, MERGE_HEAD kept for the next turn
+git -C "$T/wtb" reset -q --hard "$merged"
+(cd "$T/wtb" && echo branch-side > f-clash && git add -A && git commit -qm clash)
+own=$(git -C "$T/wtb" rev-parse HEAD)
+git -C "$T/wtb" merge -q origin/main > /dev/null 2>&1
+bm
+has "$T/out" "== base merge: a merge is already open in $T/wtb; the run starts as it stands" "an open conflicted merge: already open, said"
+check "$(mergehead)" "merging" "  MERGE_HEAD still there"
+git -C "$T/wtb" merge --abort
+git -C "$T/wtb" reset -q --hard "$merged"
+# a path main adds standing ignored here: git would stop on it with no conflict
+main_edit f-added "main adds a file"
+printf 'f-added\n' >> "$(git -C "$T/wtb" rev-parse --git-path info/exclude)"
+echo local-ignored > "$T/wtb/f-added"
+bm
+has "$T/out" "== base merge: origin/main adds a path that stands untracked or ignored in $T/wtb (f-added); the run starts on its own base" \
+  "a path main adds standing ignored in the worktree: skipped, the path named"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(cat "$T/wtb/f-added")" "$merged:local-ignored" "  the tip and the file untouched"
+rm -f "$T/wtb/f-added"
+# a screen of this topic still listed: run_rc's refusal, met before the merge
+mkdir -p "$T/bmcache/screen"
+printf '#!/bin/sh\nprintf "There is a screen on:\\n\\t4242.run-repo-base\\t(Detached)\\n"\nexit 1\n' > "$T/bmscreen"; chmod +x "$T/bmscreen"
+DISPATCH_SCREEN="$T/bmscreen" bm
+has "$T/out" "== base merge: a run of base is still going (screen run-repo-base); its tree is left as it stands" "a screen of the topic listed: no merge under a live run"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip untouched"
+rm -rf "$T/bmcache/screen"
+# the switch, trimmed and lower-cased, read by a fresh dispatch at each call; an unknown word said in the run's log
+BM_WORD=" OFF " bm
+has "$T/out" "== base merge: off (wharf-runs/base-merge)" "the switch trimmed and lower-cased: ' OFF ' is off"
+BM_WORD=maybe bm
+has "$T/out" "== base merge: wharf-runs/base-merge reads maybe, which is not off: on, the default here" "  an unknown word: a line in the run's log"
+has "$T/out" "== base merge: merged origin/main into $BR-base" "  and it reads on"
+git -C "$T/wtb" reset -q --hard "$merged"
+# the spawn judgement reads the tip before the merge: unpushed_beyond lists a merge's path both sides changed (--cc),
+# so judged at HEAD an inside-scope run's merge of a CHANGELOG would read as unreviewed work (spawn_back, final)
+git -C "$T/repo" worktree add -q "$T/wtc" -b "$BR-cc" origin/main 2>/dev/null
+main_edit CHANGELOG.md "$(printf 'one\ntwo\nthree\nfour')"
+git -C "$T/wtc" pull -q --ff-only origin main
+(cd "$T/wtc" && printf "branch's own line\n" >> CHANGELOG.md && git add -A && git commit -qm "the branch's CHANGELOG line" && git push -q origin "$BR-cc")
+"${OG[@]}" fetch -q origin; "${OG[@]}" checkout -q -B main origin/main
+{ printf "main's new top line\n"; cat "$T/other/CHANGELOG.md"; } > "$T/cl" && mv "$T/cl" "$T/other/CHANGELOG.md"
+"${OG[@]}" commit -qam "main adds a CHANGELOG line"; "${OG[@]}" push -q origin main; "${OG[@]}" checkout -q --detach
+( bmvars; wt="$T/wtc"; branch="$BR-cc"; base_merge; echo "pre=$bm_pre" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-cc" "a pushed CHANGELOG line, and main adds one to the same file: merged clean"
+pre=$(sed -n 's/^pre=//p' "$T/out")
+ub() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.unpushed_beyond(sys.argv[2], sys.argv[3], "cc"))' "$B/../lib" "$T/wtc" "$1"; }
+check "$(ub HEAD)" "['CHANGELOG.md']" "  judged at HEAD, the merge reads as unpushed work (--cc)"
+check "$(ub "$pre")" "[]" "  judged at the tip before it, nothing: the inside-scope judgement passes"
+check "$(grep -c 'spawn_judge "\$wt" "\${bm_pre:-HEAD}"' "$B/dispatch")" "2" "  both fire-path judgements (dispatch's, run_vendor's) read that tip"
+# fix round 2: the switch's word survives the startup's own warnings, a live lock holds the tree, and the two
+# no-turn roads of the launch take the merge back
+printf 'laptop:x\n' > "$(cfg_own wharf-runs/run-cap)"
+BM_WORD=off bm
+rm -f "$(cfg_own wharf-runs/run-cap)"
+has "$T/out" "== base merge: off (wharf-runs/base-merge)" "a run-cap line that is no cap warns first, and off still reads off"
+hasnt "$T/out" "run-cap" "  the startup's own warning is not relayed"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  no merge"
+HK="$(cd "$B/../../regatta/hooks" && pwd)"
+owner() { python3 -c 'import sys, time; sys.path.insert(0, sys.argv[1]); import common; common.write_owner(sys.argv[2], sys.argv[3], "b", handover=(time.time() if sys.argv[4] == "1" else None))' \
+  "$HK" "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude" "$1" "$2"; }
+mkdir -p "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude"
+owner s-person 0
+( bmvars; base_merge; echo "tip=${bm_tip:-none}" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: session s-person holds $T/wtb (its lock is live); the run starts on its own base" \
+  "a live session's lock on the worktree (a person's tab): no merge under it"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip untouched"
+owner s-person 1
+( bmvars; base_merge; echo "tip=${bm_tip:-none}" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-base" "  a lock handed over (a typed dispatch's): merged"
+rm -f "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/owner.json"
+git -C "$T/wtb" reset -q --hard "$merged"
+# run_vendor's refusal for now (vrc=4, run-vendor's own, before any turn): its stand-in run-vendor passes the pre-flight
+# and refuses the run; the rest of the road stubbed
+mkdir -p "$T/vh/bin"
+printf 'import sys\nsys.exit(0 if "--preflight" in sys.argv else 4)\n' > "$T/vh/bin/run-vendor"
+printf 'print(0)\n' > "$T/vh/bin/dispatch-rc"
+eval "$(sed -n '/^run_vendor() {/,/^}/p' "$B/dispatch")"
+( bmvars; base_merge; echo "merged=$bm_tip"; here="$T/vh"
+  spawn_judge() { return 0; }; record_dispatched() { return 0; }; roomy() { return 0; }; refresh_cap() { :; }; take_lock() { return 0; }
+  own_full() { return 1; }; pcap() { echo 9; }; qreserved() { echo 0; }; start_floor_gate() { :; }; skipper_chain() { :; }
+  resolve_mode() { :; }; queue_start_fence() { :; }; new_state() { state="$T/vstate.json"; echo '{}' > "$state"; }
+  chain_record() { :; }; record() { :; }; drop_lock() { :; }; queue_started() { :; }; owed_claim() { :; }; set_fail_class() { :; }
+  caffeinate() { :; }; pstart() { echo 0; }; log="$T/vlog"; crec=(x=y)
+  vendor_cancelled=0; arm_word=""; harness=""; model_given=0; effort_given=0; vendor_cli=x; vendor_kind=x; model=m; effort=e
+  brief="$T/wtb/f-base-own"; rel=f-base-own; max_s=60; sid=s-vendor; mode_torn=1; chain=(); qcode=""; dry=1; start=0; probe=0; self_host=laptop; fromq=""
+  run_vendor; echo "past run_vendor" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-base" "run_vendor's refusal for now (vrc=4):"
+has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "  the merge taken back before the queue's word"
+has "$T/out" "FAILED: run_vendor refused this worktree for now" "  and the refusal said"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip went back"
+git -C "$T/wtb" reset -q --hard "$merged"
+# run_rc's never-started block, twice (dispatch-rc NEVER_STARTED): each try takes the merge as its screen starts
+rcblock=$(awk '/^  run_rc "\$prompt" "\$wt"/ && !s {s=1} s && /^  echo "== exit \$rc at/ {exit} s {print}' "$B/dispatch")
+( bmvars; base_merge
+  run_rc() { base_took; tries=$((tries + 1)); return 3; }; tries=0
+  queue_unstart() { :; }; set_fail_class() { :; }; take_lock() { return 0; }; own_full() { return 1; }; start_floor_gate() { :; }
+  drop_lock() { :; }; dry=1; start=0; probe=0; prompt=p; self_host=laptop
+  eval "$rcblock"; echo "tries=$tries tip=${bm_tip:-none}" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: never started interactively, twice" "run_rc never started, twice:"
+has "$T/out" "== base merge: taken back, no run started on it ($BR-base at ${merged:0:10} again)" "  the merge taken back before host_fail's word"
+has "$T/out" "tries=2 tip=none" "  after both tries"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  the tip went back"
+# fix round 3: a session a lost claim ended that outlives the wait keeps the merge; a lock that does not read holds
+# the tree; a switch read that fails says why
+git -C "$T/wtb" reset -q --hard "$merged"
+( bmvars; lose_queue_join() { :; }; state="$T/none.json"
+  sh -c 'trap "" TERM; sleep 30' & cpid=$!
+  base_merge; base_took; queue_claim_lost; kill -9 "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+  echo "after=${bm_tip:-none}:${bm_live:-none}" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: kept: the session is still ending" "a lost claim's session that ignores TERM past the 10 s wait: the merge kept"
+has "$T/out" "after=none:none" "  the mark dropped, so no exit takes it back later"
+hasnt "$T/out" "taken back" "  never reset under it"
+check "$(git -C "$T/wtb" rev-parse HEAD^1)" "$merged" "  the merge stands"
+git -C "$T/wtb" reset -q --hard "$merged"
+printf '{"session": "s-x", "branch": "b", "seen": null}\n' > "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/owner.json"
+( bmvars; base_merge ) > "$T/out" 2>&1
+has "$T/out" "== base merge: $T/wtb's lock could not be read: not merged, the run starts on its own base" "a lock that does not read (seen null): fails closed"
+check "$(git -C "$T/wtb" rev-parse HEAD)" "$merged" "  no merge"
+rm -f "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/owner.json"
+mkdir -p "$T/bh/bin"; printf '#!/bin/sh\necho "dispatch: the config would not read" >&2\nexit 2\n' > "$T/bh/bin/dispatch"; chmod +x "$T/bh/bin/dispatch"
+( bmvars; here="$T/bh"; base_merge ) > "$T/out" 2>&1
+has "$T/out" "== base merge: dispatch --base-merge gave no word (exit 2: the config would not read): on, the default" "a switch read that fails: its last word said, on"
+git -C "$T/wtb" reset -q --hard "$merged"
+# its switch is a live limit: dispatch --base-merge, the limits file's trial reader, reads the config and its live layer
+check "$("$B/dispatch" --base-merge 2>/dev/null)" "on" "dispatch --base-merge: on by default"
+printf 'off\n' > "$(cfg_own wharf-runs/base-merge)"
+check "$("$B/dispatch" --base-merge 2>/dev/null)" "off" "  off in the config"
+mkdir -p "$(cfg_own live/wharf-runs)"; printf 'on\n' > "$(cfg_own live/wharf-runs/base-merge)"
+check "$("$B/dispatch" --base-merge 2>/dev/null)" "on" "  the live layer over the config (regatta limit set)"
+rm -f "$(cfg_own live/wharf-runs/base-merge)"; printf 'maybe\n' > "$(cfg_own wharf-runs/base-merge)"
+"$B/dispatch" --base-merge > "$T/out" 2>&1
+has "$T/out" "wharf-runs/base-merge reads maybe, which is not off: on, the default here" "  a word that is not off reads on, said"
+rm -f "$(cfg_own wharf-runs/base-merge)"
+
 echo "dispatch: --after's words, and a brief's After: line"
 "$B/dispatch" "$BR-x" --repo "$T/repo" --after main --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "--after main: refused"
 has "$T/err" "--after takes a claude/* branch" "  said so"

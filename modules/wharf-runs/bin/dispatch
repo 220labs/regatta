@@ -156,6 +156,12 @@
 #               An unattended caller may pass it: it only delays. A predecessor in another repo is REPO:BRANCH2
 #               (REPO relative to the projects folder, or absolute; the brief's line reads it too), judged in that
 #               repo's clone on the host that judges; a bare BRANCH2 is the run's own repo's (chrome-run-gaps).
+#               Every run merges origin/<main> into its branch before it starts (fire-merge-main, 2026-12-09), so a
+#               branch seeded before a main change starts on that change; --after's merge is the strict one. Without
+#               --after a conflict, a fetch that fails or a merge git refuses is one `== base merge:` line in the
+#               log and the run starts on its own base; uncommitted work or an open merge in the worktree skips it,
+#               a merge no session took is taken back at exit (held_here would pin the step for it), and the config
+#               key `wharf-runs/base-merge` set to `off` (a live limit) skips it everywhere.
 #   --ship      DOC, a Course doc (ship-queue, 2026-11-24; the owner: "I want all steps of the ship to be queued when we
 #               start the build"): every step of its Action plan, as origin/<main> holds the doc, that is not done or
 #               superseded and has no branch or queue entry yet, seeded (pickup seed's road, `<slug>-s<n>` its topic) with a
@@ -606,7 +612,7 @@ core=""; overlay=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p
 # themselves, so a missing key is a default and never a broken run. One exception by choice: the spawn
 # gate (confidential-reach S6, spawn_judge) needs the core, and a core that does not load refuses whatever
 # may be a spawn, as a torn registry does (spawn_nocore); a run asked from inside its own repo goes on.
-peers=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""
+peers=""; dhost=""; runcaps=""; lprefix="org.regatta.claude"; lprev=""; ldom="gui"; hostkey=""; laptop="laptop"; owner=""; handover=""; pendpre=""; waitpre=""; projects="$HOME/projects"; qkeys=""; basemerge=""
 eval "$(python3 - "$here" <<'CORE'
 import os, re, shlex, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
@@ -658,6 +664,7 @@ out["lprefix"] = first("wharf-runs/label-prefix", "org.regatta.claude")
 out["lprev"] = first("wharf-runs/label-prefix-previous")
 out["lprev"] = "" if out["lprev"] == out["lprefix"] else out["lprev"]
 out["slotshare"] = first("wharf-runs/slot-share")
+out["basemerge"] = first("wharf-runs/base-merge")   # off: a run starts on its own base, never main merged first (base_merge)
 out["sessionkeys"] = "".join("<key>%s</key><string>%s</string>" % kv for kv in
                             (common.launchd_session_keys() if common and hasattr(common, "launchd_session_keys") else {}).items())
 out["ldom"] = first("wharf-runs/launchd-domain", "gui")   # `user` on a builder host (DOM below)
@@ -1086,6 +1093,14 @@ while [ $# -gt 0 ]; do
     --status) python3 "$here/bin/dispatch-rc" status; rc=$?
               python3 "$Q" list --status --host "$self_host" 2>/dev/null; exit "$rc";;
     --cap) echo "$max_runs"; exit 0;;
+    # base-merge trial reader (the limits file): what base_merge reads, off or on; any other word reads as on, said
+    # trimmed and lower-cased: `Off ` is the owner's off too
+    --base-merge) bmw=$(printf '%s' "$basemerge" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+                  case "$bmw" in
+                    off) echo off;;
+                    ''|on) echo on;;
+                    *) echo on; echo "dispatch: wharf-runs/base-merge reads $basemerge, which is not off: on, the default here" >&2;;
+                  esac; exit 0;;
     # the reservations count beside the records: a claimed run holds its slot before its record exists
     --slots) n=$(python3 "$here/bin/dispatch-rc" live --no-reap "" "" 2>/dev/null) || n="?"
              [ -n "$n" ] && [ "$n" != "?" ] && n=$((n + $(qreserved))); echo "${n:-?} $max_runs"; exit 0;;
@@ -3494,6 +3509,7 @@ put_proved() {
 # entry is pinned here — a login past its limits would meet the same limit at the next claim (a sweep,
 # a run's end). A refusal naming a known cooldown end skips only until that end (2026-11-11).
 queue_refused() {   # WHY [skip|hostfail]
+  [ -z "${bm_tip:-}" ] || base_unmerge   # before the word: a merge no session took is no commit for held_here to pin by
   [ "$dry" = 0 ] && [ "$start$probe" = 00 ] || return 1
   local sk=(); [ "${2:-}" = skip ] && sk=(--skip-hour)
   [ -z "${acct_sampled:-}" ] || [ "$1" != "$acct_short" ] || sk+=(--refused-at "$acct_sampled")
@@ -3769,6 +3785,18 @@ queue_claim_lost() {
   # on the same host, even when its claimed_at and this record's started share a second. Keep it for diagnosis.
   lose_queue_join "$state" "never started: its claim moved (S14)"   # its end says so on every road: helm cards no S1
   [ -n "${cpid:-}" ] && kill -TERM "$cpid" 2>/dev/null
+  # the session ended before its claim's word, maybe mid-turn: given back (base_back) and taken back before claim_back's
+  # word, once it is gone (up to 10 s), so the reset never moves a tree under a live turn; a commit it made is `kept`.
+  # One still alive after the wait keeps the merge: a reset under a turn is worse than a pin (held_here may hold the step)
+  if [ -n "${bm_live:-}" ]; then
+    local bw=0
+    while [ -n "${cpid:-}" ] && kill -0 "$cpid" 2>/dev/null && [ "$bw" -lt 20 ]; do sleep 0.5; bw=$((bw + 1)); done
+    if [ -n "${cpid:-}" ] && kill -0 "$cpid" 2>/dev/null; then
+      bm_tip=""; bm_live=""; echo "== base merge: kept: the session is still ending"
+    else
+      base_back; [ -z "${bm_tip:-}" ] || base_unmerge
+    fi
+  fi
   return 0
 }
 # lose_queue_join FILE [ENDING]: FILE's `queue` moves to `lost_queue`, and ENDING (if given) becomes the reason its end will say (dispatch-rc's
@@ -4789,6 +4817,9 @@ cleanup() {
   local qfreed=0 qfreed_at="" cq="${fromq:-$landq}" clab="${DISPATCH_LABEL:-}" fargs=()
   [ -n "$landq" ] && [ -z "$fromq" ] && clab="$qlabel"
   drop_lock 2>/dev/null
+  # before the queue's word below: a merge no run took is no commit for held_here to pin the requeued step by.
+  # base_unmerge is defined further down, where only a merge base_merge made sets bm_tip
+  [ -z "${bm_tip:-}" ] || base_unmerge
   # the plist before the queue's network call below: a shutdown's timeout cut short here would leave a
   # RunAtLoad job that fires again at the next login (the review's item 3)
   [ -n "${DISPATCH_LABEL:-}" ] && rm_job "$DISPATCH_LABEL"
@@ -5173,6 +5204,7 @@ take_lock() {   # [back] — back: a start of the queue's that gives up goes bac
 # queue goes in as its cap refusal does (queue_refused's enqueue: this Mac skips it the hour), never lost.
 lock_back() {
   local w="$lock_why; the next step waits for a run to end" r
+  [ -z "${bm_tip:-}" ] || base_unmerge   # as queue_refused's: before the word, a merge no session took
   if [ -n "$landq" ]; then
     qfc_build
     r=$(python3 "$Q" refused "$landq" --label "$qlabel" --why "$w" --start-held ${qfc_args[@]+"${qfc_args[@]}"} "${qctx[@]}" 2>/dev/null) || return 1
@@ -5334,6 +5366,7 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   # the plist's variables must not reach the session: its own dispatch calls would delete this job.
   # CLAUDE_UNATTENDED reaches its hooks: checkpoint.py keeps the run read-only on live systems.
   local hpf="$state.claude-pid" hw; rm -f "$hpf" "$state.cut"; hw=($(hpf_env "$hpf"))
+  base_took   # a session starts on the base merge: from here only a road that ends it before a turn takes it back
   (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) &
   kpid=$!; cpid=$(pid_of_claude "$kpid" "$hpf"); chain_record
   record mode=headless background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" started="$(date +%s)" log="$log" wt="$wt" \
@@ -5394,7 +5427,7 @@ record_dispatched() {
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
   local vrc why vflags=() menv=()
-  if ! spawn_judge "$wt" HEAD; then spawn_back; fi
+  if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
   if [ "${vendor_cancelled:-0}" = 1 ]; then
     vrc=3; why="${vendor_cancel_why:-the vendor arm was disabled before fire}"
   else
@@ -5434,6 +5467,7 @@ run_vendor() {
     # running Claude here would use the vendor user's absent Claude login.
     if [ -n "$fromq" ]; then
       # a fallback the queue did not take waits as queue_unsure's does, never a removed entry with no reason
+      [ -z "${bm_tip:-}" ] || base_unmerge   # the entry goes back to the fleet: no run here took the merge
       python3 "$Q" vendor-fallback "$fromq" --label "${DISPATCH_LABEL:-}" --why "$why" "${qctx[@]}" || {
         set_fail_class arm vendor-fallback
         queue_refused "vendor build waits: the queue did not take its fallback on $self_host" \
@@ -5510,12 +5544,14 @@ run_vendor() {
   command -v caffeinate >/dev/null && { caffeinate -i -w "$$" & }   # awake while it builds, as the other roads (none off macOS)
   # the chain, as the agy road hands it, for a --next inside it to inherit; a torn read passes no mode
   [ "$mode_torn" = 1 ] || menv=(DISPATCH_MODE="${mode_own:-$mode}")
+  base_took
   env -u DISPATCH_MODE -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN "${chain[@]}" ${menv[@]+"${menv[@]}"} \
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" \
     --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "$brief" --timeout "$max_s"; vrc=$?
   # run-vendor's own refusal before any turn, a race its pre-flight's probe missed (a launcher or owner that came
   # since, a registry torn since): the cap's waiting words, and the entry stays for its lease or a requeue
   if [ "$vrc" = 4 ]; then
+    base_back   # no turn ran: queue_refused below takes the base merge back before its word
     # ended first, so the hand-back reads no live run of the branch here; the refuse op still matches a started
     # entry (running_on, claimed_by, job) and queues it again, where the sweep's end would have removed it
     python3 -c 'import json, os, sys, time; p = sys.argv[1]; s = json.load(open(p)); s.get("ended") or s.update(ended=int(time.time()), end_reason="refused for now"); t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.replace(t, p)' "$state" 2>/dev/null || true
@@ -5611,6 +5647,8 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   "$S" -wipe >/dev/null 2>&1
   # screen -ls exits non-zero even when it lists sessions (4.00.03), which pipefail would pass on
   if { "$S" -ls 2>/dev/null || :; } | grep -v 'Dead' | grep -qE "^[[:space:]]*[0-9]+\.$scr[[:space:]]"; then
+    # a live run works on that tree: the merge stays, never reset under it (only the mark goes)
+    [ -z "${bm_tip:-}" ] || { bm_tip=""; echo "== base merge: kept: a run of $topic is live on it"; }
     drop_lock; set_fail_class wait screen-running 600; echo "FAILED: a run of $topic in $rname is still going (SCREENDIR=$SCREENDIR screen -x $scr); not starting a second"; return 1
   fi
   machine
@@ -5627,8 +5665,9 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   rm -f "$pidf.claude"   # claude-host's answer of an earlier run must not be read as this one's
   runner_text "$1" "$2" "$sname" "$pidf" > "$runner"
   TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { drop_lock; host_fail "screen did not start" screen; return 1; }
+  base_took
   for _ in $(seq 1 20); do [ -s "$pidf" ] && break; sleep 0.5; done
-  [ -s "$pidf" ] || { drop_lock; "$S" -S "$scr" -X quit >/dev/null 2>&1; host_fail "the run's screen started no claude ($runner); its screen quit" screen; return 1; }
+  [ -s "$pidf" ] || { drop_lock; base_back; "$S" -S "$scr" -X quit >/dev/null 2>&1; host_fail "the run's screen started no claude ($runner); its screen quit" screen; return 1; }
   read -r cpid spid < "$pidf"
   cpid=$(pid_of_claude "$cpid" "$pidf.claude")   # the runner exec'd claude-host, whose child is claude
   # A run with a caller of its own (--start: bin/autofinish-run's /finish) ends as soon as it is
@@ -6425,6 +6464,156 @@ after_merge() {
   echo "== --after: merged origin/$m into $branch (a merge, never a rebase)"
 }
 
+# fire-merge-main (2026-12-09): every run starts on current main. A branch seeded before a main change otherwise runs on
+# its seed's base and pays it on every turn (#1344 cut AGENTS.md from 173 KB to 60 KB while 98 queued branches with no
+# --after still carried the old one). A run with no --after merges origin/<main> into its branch here, by after_merge's
+# road (landed.py's main, the fetch into origin/<m>, the clone's list-merge drivers, a merge and never a rebase), but
+# nothing here stops the run: a conflict is aborted and the run starts on its own base, as every run did before this,
+# and so does a fetch that fails or a merge git refuses (no committer identity, a lock). --after keeps its own road,
+# where a conflict is FAILED: there the step needs its predecessors' code, here the merge is only a fresher base.
+# Skipped, with a line: a tree with uncommitted tracked work or a merge already open (an interrupted run's, which the
+# next turn picks up: `merge --abort` may not rebuild such changes, and it would abort a merge that is not ours), a
+# repo with no remote (forge none), and `wharf-runs/base-merge` off (the owner's switch, a live limit).
+# After the landed proof, as after_merge is: a merge made here is no tip origin's landing holds. And after the brief is
+# found (restore-brief included), so a stopped build's preparation receipt is judged on the tip it validated.
+# A vendor builder's clone takes it too, with no road of its own: run-vendor installs the same drivers at its own start
+# (merge_drivers, idempotent: written once per clone, so issue [builder-clone-drivers]'s held sibling turn is not met
+# again here) and merges main itself before its checks (merge_main), so this only moves that merge before its first
+# turn; builder-host make writes the builder's identity (node-git-identity), and a builder without one says so here.
+# A merge made here that no session took is taken back (base_unmerge): left, it is a commit origin lacks, and the
+# queue's held_here would pin the step to this host for a merge any host makes again in a second. bm_tip holds it
+# until a session starts on it (base_took, at each road's real launch: run_headless, run_rc's screen, run-vendor);
+# a refusal or hand-back before that (the cap, memory, the login, spawn_back, a start lock given up on) takes it back
+# before the queue's word (queue_refused, lock_back), and any other exit does at cleanup. A road that ends its session
+# before any turn (a claim that moved, run-vendor's refusal for now, a screen that never started, twice) gives it back
+# first (base_back), so the same words take it back. A session's own commit on top keeps it (`kept`). Kept on purpose,
+# where a reset would move a tree under a live run (worse than the pin): run_rc's refusal of a second run while the
+# topic's screen is listed, and a session a lost claim ended that is still alive after 10 s. There held_here may hold
+# the step to this host until that run's own end.
+# Also skipped, with a line: a screen of this topic still listed (run_rc's refusal, met before the merge, so the live
+# run's worktree never moves under it), a worktree a live session's lock holds (a person's tab: its tree never moves
+# under it, and run-vendor's refusal for that lock finds no merge to reset), and an ignored or untracked file standing
+# where main adds a path since the merge base (the merge would stop on it with no conflict to name; tidy's
+# untracked_in_the_way is the model). The switch is read from a fresh
+# process at each fire, never this shell's startup eval: a job waiting on the start lock opened before an `off`.
+bm_tip=""; bm_pre=""; bm_live=""
+base_took() { [ -z "${bm_tip:-}" ] || { bm_live="$bm_tip"; bm_tip=""; }; }     # a session starts on the merge
+base_back() { [ -z "${bm_live:-}" ] || { bm_tip="$bm_live"; bm_live=""; }; }   # ...and ended before any turn
+base_merge() {
+  local m out rc un why lm n pre w l="" inway=() errf own gd mb
+  # the switch from a fresh process (the comment above). Its stdout alone: the startup's own warnings (a run-cap line
+  # that is no cap, an unreadable config file) come first on stderr, and only the switch's word is relayed
+  errf=$(mktemp "${TMPDIR:-/tmp}/base-merge.XXXXXX") || errf=/dev/null
+  out=$("$here/bin/dispatch" --base-merge 2>"$errf"); rc=$?
+  w=$(printf '%s\n' "$out" | grep -xE 'on|off' | tail -n 1)
+  grep '^dispatch: wharf-runs/base-merge' "$errf" 2>/dev/null | sed 's/^dispatch: /== base merge: /'
+  # a read that failed says why, its last word (the switch's own line, relayed above, is not why)
+  [ "$rc" = 0 ] || l=$(grep -v '^[[:space:]]*$' "$errf" 2>/dev/null | tail -n 1)
+  [ "$errf" = /dev/null ] || rm -f "$errf"
+  if [ "$rc" != 0 ] || [ -z "$w" ]; then
+    echo "== base merge: dispatch --base-merge gave no word (exit $rc${l:+: ${l#dispatch: }}): on, the default"; w=on
+  fi
+  [ "$w" != off ] || { echo "== base merge: off (wharf-runs/base-merge); the run starts on its own base"; return 0; }
+  [ "$dforge" != none ] || return 0   # no remote: no origin/<main> to merge
+  # a live session holds the worktree (checkpoint's lock: not handed over, seen within OWNER_TTL, run-vendor's own
+  # rule): a person's tab or a run that is still going. Its tree never moves under it, and no undo resets it later
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
+  # Fails closed: a lock file that is there but does not read (torn, `"seen": null`), or a read that crashed (no core),
+  # is no word that the tree is free; no lock file at all is (exit 3 says which)
+  own=$(python3 - "$core" "$gd" <<'PY' 2>/dev/null
+import os, sys, time
+sys.path.insert(0, sys.argv[1])  # cq: path-load the core's hooks folder, for common
+import common
+if not os.path.exists(os.path.join(sys.argv[2], common.OWNER_FILE)):
+    sys.exit(0)
+o = common.read_owner(sys.argv[2])
+if not o:
+    sys.exit(3)
+if o.get("handover"):
+    sys.exit(0)
+if time.time() - float(o.get("seen")) < common.OWNER_TTL:
+    print(o.get("session") or "a session")
+PY
+); rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "== base merge: $wt's lock could not be read: not merged, the run starts on its own base"; return 0
+  fi
+  if [ -n "$own" ]; then
+    echo "== base merge: session $own holds $wt (its lock is live); the run starts on its own base"; return 0
+  fi
+  # run_rc refuses a second run of a topic whose screen is listed: met here first, so a live run's tree never moves
+  if [ -d "$cache/screen" ] && { SCREENDIR="$cache/screen" "${DISPATCH_SCREEN:-/usr/bin/screen}" -ls 2>/dev/null || :; } \
+      | grep -v 'Dead' | grep -qE "^[[:space:]]*[0-9]+\.run-${rname}-${topic}[[:space:]]"; then
+    echo "== base merge: a run of $topic is still going (screen run-$rname-$topic); its tree is left as it stands"; return 0
+  fi
+  if git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1; then
+    echo "== base merge: a merge is already open in $wt; the run starts as it stands"; return 0
+  fi
+  if [ -n "$(git -C "$wt" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    echo "== base merge: uncommitted work in $wt; the run starts on its own base, that work as it stands"; return 0
+  fi
+  m=$(python3 "$here/bin/landed.py" main "$repo" 2>/dev/null) || m=main
+  [ -n "$m" ] || m=main
+  if ! out=$(git -C "$wt" fetch -q origin "+refs/heads/$m:refs/remotes/origin/$m" 2>&1); then
+    why=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
+    echo "== base merge: origin/$m did not fetch (${why:-no answer}); the run starts on its own base"; return 0
+  fi
+  if git -C "$wt" merge-base --is-ancestor "origin/$m" HEAD 2>/dev/null; then
+    echo "== base merge: $branch holds origin/$m already"; return 0
+  fi
+  # a path main adds that stands here untracked or ignored: git stops on it with no conflict (traps-overlay's last trap)
+  # From the merge base, so a path the branch deleted is none; with none (unrelated history, a shallow clone), from HEAD
+  mb=$(git -C "$wt" merge-base HEAD "origin/$m" 2>/dev/null) || mb=""
+  # (one the branch tracks too is git's to merge, a conflict or not: only an untracked or ignored one stops it)
+  while IFS= read -r -d '' l; do
+    git -C "$wt" cat-file -e "HEAD:$l" 2>/dev/null && continue
+    if [ -e "$wt/$l" ] || [ -L "$wt/$l" ]; then inway+=("$l"); fi
+  done < <(git -C "$wt" diff -z --name-only --no-renames --diff-filter=A "${mb:-HEAD}" "origin/$m" 2>/dev/null)
+  if [ ${#inway[@]} -gt 0 ]; then
+    l=$(printf '%s\n' "${inway[@]}" | head -n 3 | tr '\n' ' ')
+    echo "== base merge: origin/$m adds a path that stands untracked or ignored in $wt (${l% }); the run starts on its own base"
+    return 0
+  fi
+  if [ -n "${p_merge:-}" ]; then   # the clone's drivers first, as after_merge installs them (its comment says why)
+    lm=$(python3 "$p_merge" install "$wt" 2>/dev/null) || lm=""
+    [ -z "$lm" ] || printf '%s\n' "$lm" | sed 's/^/== base merge: /'
+  fi
+  pre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
+  n=$(git -C "$wt" rev-list --count "HEAD..origin/$m" 2>/dev/null)
+  # --no-stat: a main far ahead would print a line per file it changed into every run's log
+  # useConfigOnly: a host with no committer identity says so (the refusal below), never a merge by a guessed name
+  out=$(git -C "$wt" -c user.useConfigOnly=true merge --no-edit --no-ff --no-stat -m "Merge origin/$m: the run starts on current main (dispatch)" "origin/$m" 2>&1); rc=$?
+  if [ "$rc" != 0 ]; then
+    un=$(git -C "$wt" ls-files -u 2>/dev/null | awk -F '\t' '{print $2}' | sort -u | head -n 3 | tr '\n' ' ')
+    # MERGE_HEAD was absent above: any merge open now is this one, so the abort undoes only it
+    git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1 && git -C "$wt" merge --abort 2>/dev/null
+    if [ -n "$un" ]; then
+      echo "== base merge: origin/$m conflicts with $branch (unmerged ${un% }); aborted, the run starts on its own base"
+    else
+      why=$(printf '%s\n' "$out" | grep -E '^(fatal|error): ' | tail -n 1)
+      [ -n "$why" ] || why=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
+      echo "== base merge: git refused to merge origin/$m with no conflict (git: ${why:-exit $rc}); the run starts on its own base"
+    fi
+    return 0
+  fi
+  bm_pre="$pre"; bm_tip=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
+  echo "== base merge: merged origin/$m into $branch (main ahead by ${n:-?}; a merge, never a rebase)"
+}
+# the merge base_merge made, taken back where no session started on it (the comment above base_merge). Only while HEAD
+# is still that merge, and by `reset --keep`, which refuses rather than drop a local change
+base_unmerge() {
+  [ -n "${bm_tip:-}" ] && [ -n "${bm_pre:-}" ] || return 0
+  local t="$bm_tip"; bm_tip=""
+  if [ "$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" != "$t" ]; then
+    echo "== base merge: kept, $branch moved past it"; return 0
+  fi
+  if git -C "$wt" reset -q --keep "$bm_pre" 2>/dev/null; then
+    echo "== base merge: taken back, no run started on it ($branch at ${bm_pre:0:10} again)"
+  else
+    echo "== base merge: could not be taken back in $wt (reset --keep refused); the merge stays"
+  fi
+}
+
 # --start --dry-run: what would run, printed and nothing written — not even the log's header
 if [ "$start" = 1 ] && [ "$dry" = 1 ]; then
   sid="${lsid:-<session-id>}"; [ -n "$lresume" ] && [ "$lfork" = 0 ] && sid="$lresume"; sess_args; machine
@@ -6742,6 +6931,10 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   fi
   [ -n "$rel" ] || { set_fail_class job no-brief; echo "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
   brief="$wt/$rel"
+  # no --after: current main all the same, never a stop (fire-merge-main). Once the brief is found, so restore-brief
+  # judges its receipt on the tip it validated and a run with no brief makes no merge; before the brief's doc is read
+  # (the Ship: step, keel held, the tier), so those read main's newer copy, as an --after step's do
+  [ ${#afters[@]} -gt 0 ] || base_merge
   # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
   # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a
   # predecessor), is given the carry notes earlier steps left for it, writes its own for later steps, and never
@@ -6837,7 +7030,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   fi
   # S6 again, on the tree this run reads (the fetch above may have moved it since the first judgement):
   # the review must vouch for this brief (spawn_judge)
-  if ! spawn_judge "$wt" HEAD; then spawn_back; fi
+  if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
   record_dispatched || exit 1
   # S7's call 2: the store's waiting rows written here for the run's `ask apply` and marked taken by the claimed entry,
   # before the start lock (the read is a fetch); a refusal after it leaves them in the store for the next fire
@@ -7031,6 +7224,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     # never busy (dispatch-rc NEVER_STARTED): a dialog or a login prompt, the screen's contents above.
     # Once more the same way, then FAILED — never -p (the owner, 2026-10-13: "never headless")
     echo "never started interactively — retrying once, visible again"
+    base_back   # no turn ran: the retry takes the merge again, a refusal before it takes it back (queue_refused)
     queue_unstart
     # the first try may have marked its entry running: end it, or it reads "running here" for good (S1 has no sweep).
     # No claim on this road: take_lock gave up on a lock another process holds, and a claim would wait on that
@@ -7051,6 +7245,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     # 2026-11-07) — this host's failure, not the entry's: a claimed entry goes back to the queue for another host,
     # counted toward its cap, where its end removed it (rabbit-holes-s5, 2026-11-07/08)
     if [ "$rc" = 3 ]; then
+      base_back
       host_fail "never started interactively, twice — the screens' contents above; not run headless" never-started
     fi
   fi

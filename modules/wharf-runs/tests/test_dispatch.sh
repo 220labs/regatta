@@ -8521,8 +8521,10 @@ q.FLAGS.pop("--resumed")
 print(now, "|", q.bad_args(e))' 2>&1)" "None | flag '--resumed' is not one a queued run may carry" \
   "a resumed entry with --needs: this host's queue reads its args; an older host's (no --resumed in FLAGS) refuses it"
 
-# call 2 is outside the start lock: the store's read (a fetch) never holds another topic's start
-check "$(sed -n '/^  if ! spawn_judge "\$wt" HEAD; then spawn_back; fi$/,/^  take_lock back || exit 1$/p' "$B/dispatch" | grep -c '^  \[ "\$dry" = 1 \] || stored_write$')" "1" \
+# call 2 is outside the start lock: the store's read (a fetch) never holds another topic's start. The second
+# spawn_judge reads the tip before the base merge (fire-merge-main: --cc lists a merged CHANGELOG as unpushed work),
+# so its line names ${bm_pre:-HEAD}
+check "$(sed -n '/^  if ! spawn_judge "\$wt" "\${bm_pre:-HEAD}"; then spawn_back; fi$/,/^  take_lock back || exit 1$/p' "$B/dispatch" | grep -c '^  \[ "\$dry" = 1 \] || stored_write$')" "1" \
   "call 2 sits after the second spawn_judge and before take_lock (outside the start lock)"
 check "$(grep -c '\[ -n "\$qback" \] || stored_end' "$B/dispatch") $(grep -c 'run_headless; queue_ended; stored_end;' "$B/dispatch")" "1 1" \
   "call 3 after queue_ended on the rc road (under qback) and on the headless road"
