@@ -2782,6 +2782,10 @@ check "$(python3 -I "$M/tests/load_source.py" copies "$T/ls" | sed 's/: .*//' | 
   "modules/x/bin/drift:2 modules/x/bin/old.sh:2 modules/x/bin/sig:2 " \
   "  …and names a drifted body, a changed signature and a shell's call; not an equal copy, a comment or a suite"
 
+echo "gh-etag: common.api's GETs of an open repo are conditional on the last ETag, a 304 free of the REST limit"
+check "$(python3 -I "$M/tests/gh_etag.py" "$M/hooks" 2>&1)" "ok" \
+  "  a 304 reads as the kept body; a change, no ETag, a POST, a token, a spoilt file, a sealed repo, the off switches"
+
 # One sandbox (S9): a seatbelt profile, proxy, or vendor CLI turn composed outside vendorbox.py and fence.py fails
 echo "vendorbox_lint: one turn-box composition in vendorbox.py and fence.py (one-sandbox S9)"
 vl_out=$(python3 -I "$M/tests/vendorbox_lint.py" "$ROOT" 2>&1); vl_rc=$?

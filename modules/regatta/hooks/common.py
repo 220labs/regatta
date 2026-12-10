@@ -3667,21 +3667,151 @@ MERGE_POLICY = {"allow_merge_commit": False, "allow_squash_merge": False,
                 "allow_rebase_merge": True, "delete_branch_on_merge": True}
 
 
-def api(method, path, body=None, tok=None, timeout=15):
+# gh-etag (2026-12-10): GitHub answers a conditional GET whose resource has not changed with 304, and a 304
+# is not counted against the 5,000-an-hour REST limit (probed that day: 40 cached GETs moved X-RateLimit-Used
+# no more than the same time idle). One machine login's sweeps, claims and `pr stuck` re-read the same PRs,
+# branches and check runs every few minutes and ran it dry, so a GET of an open registry repo keeps the body
+# and ETag of its last 200 here, per user, and sends If-None-Match the next time. Best effort: a file that
+# does not read or write is a plain GET, never an error. Keyed by the token's hash too, since two logins may
+# see different answers. Off: the config key `regatta/gh-etag` reading `off`, or REGATTA_GH_ETAG=0 (suites).
+# Only GitHub itself is cached by default: a suite's stand-in at another API base keeps plain GETs unless it
+# sets REGATTA_GH_ETAG=1.
+# A confidential scope's repo is never cached: its bodies on disk would be readable to every other scope's
+# run on this Unix user, past run_gh's fence. Only repos `open_slugs` names count, and a torn registry
+# caches nothing (traps-guards: a fence fails closed). The open set is read again whenever the registry file
+# changes (a long-lived board serves for hours); a path no longer open has its kept file dropped at its next
+# GET, and the rest a repo kept while open age out within ETAG_KEEP.
+ETAG_KEEP = 2 * 86400   # a file not refreshed for this long is pruned now and then
+_ETAG_OPEN = {}          # {"sig": the registry file's stat when read, "open": its open slugs, lower-cased}
+_ETAG_TAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]*"')   # an entity-tag a header can carry; any other is no file
+
+
+def _etag_dir():
+    on = os.environ.get("REGATTA_GH_ETAG", "")
+    if on == "0" or (on != "1" and API != "https://api.github.com"):
+        return None
+    if config_line("regatta/gh-etag").strip().lower() == "off":
+        return None
+    home = os.path.expanduser("~")
+    xdg = os.environ.get("XDG_CACHE_HOME") or ""
+    base = (os.path.join(home, "Library", "Caches") if os.uname().sysname == "Darwin"
+            else xdg if os.path.isabs(xdg) else os.path.join(home, ".cache"))   # a relative one is ignored (XDG)
+    return os.path.join(base, "regatta", "gh-etag")
+
+
+def _etag_open(path):
+    """True when PATH reads an open registry repo (`/repos/<owner>/<name>/…`)."""
+    m = re.match(r"/repos/([^/?]+/[^/?]+)(?:[/?]|$)", path)
+    if not m:
+        return False
+    try:
+        p = repos_json()
+        st = os.stat(p) if p else None
+        sig = (str(p), st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_size) if st else None
+    except OSError:
+        sig = ("unreadable",)
+    if "open" not in _ETAG_OPEN or _ETAG_OPEN.get("sig") != sig:
+        try:
+            reg, torn = read_registry()
+            got = set() if torn else {x.lower() for x in open_slugs(reg)}
+        except Exception:  # noqa: BLE001  # cq: broad-except a registry that does not read caches nothing
+            got = set()
+        _ETAG_OPEN.update(sig=sig, open=got)
+    return m.group(1).lower() in _ETAG_OPEN["open"]
+
+
+def _etag_file(path, tok):
+    d = _etag_dir()
+    if not d:
+        return None
+    h = hashlib.sha256(("%s\0%s\0%s" % (API, path, hashlib.sha256(tok.encode()).hexdigest())).encode())
+    f = os.path.join(d, h.hexdigest()[:40] + ".json")
+    if _etag_open(path):
+        return f
+    if path.startswith("/repos/"):
+        with contextlib.suppress(OSError):
+            os.remove(f)   # kept while the repo was open: this path of a repo sealed since keeps nothing
+    return None
+
+
+def _etag_read(f):
+    try:
+        with open(f, encoding="utf-8") as fh:
+            got = json.load(fh)
+        ok = (isinstance(got, dict) and isinstance(got.get("etag"), str) and isinstance(got.get("body"), str)
+              and bool(_ETAG_TAG.fullmatch(got["etag"])))
+        return got if ok else None
+    except (OSError, ValueError):
+        return None
+
+
+def _etag_write(f, etag, raw):
+    tmp = None
+    try:
+        text = json.dumps({"etag": etag, "body": raw.decode("utf-8")})
+        d = os.path.dirname(f)
+        os.makedirs(d, mode=0o700, exist_ok=True)   # private repos' bodies: this user's alone
+        if stat.S_IMODE(os.stat(d).st_mode) & 0o077:
+            os.chmod(d, 0o700)   # a folder made wider earlier is narrowed, never written open
+        tmp = "%s.%d.%d.tmp" % (f, os.getpid(), threading.get_ident())   # a writer of its own per thread
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, f)   # whole files only: many sweepers share one user's cache
+        tmp = None
+        if os.urandom(1)[0] == 0:   # about 1 write in 256 prunes
+            cut = time.time() - ETAG_KEEP
+            for old in glob.glob(os.path.join(d, "*")):
+                with contextlib.suppress(OSError):
+                    if os.stat(old).st_mtime < cut:
+                        os.remove(old)
+    except (OSError, UnicodeDecodeError, TypeError, ValueError):
+        pass
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+
+
+def api(method, path, body=None, tok=None, timeout=15, _plain=False):
     """One request. Returns (status, decoded JSON or None); status 0 means it never got an
-    answer (no token, offline, timeout)."""
+    answer (no token, offline, timeout). A GET of an open repo is conditional on its last
+    answer's ETag (gh-etag): a 304 comes back as 200 with the kept body, free of the rate limit."""
     tok = tok or token()
     if not tok:
         return 0, None
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(API + path, data=data, method=method, headers={
-        "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
-        "Content-Type": "application/json", "User-Agent": "atlas-hooks"})
+    headers = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+               "Content-Type": "application/json", "User-Agent": "atlas-hooks"}
+    f = _etag_file(path, tok) if method == "GET" and body is None else None
+    kept = _etag_read(f) if f and not _plain else None   # _plain: no condition sent, the fresh 200 still kept
+    if kept:
+        headers["If-None-Match"] = kept["etag"]
+    req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
-            return r.status, (json.loads(raw) if raw else None)
+            got = json.loads(raw) if raw else None   # a body that does not parse is never kept
+            etag = r.headers.get("ETag") if f and r.status == 200 and getattr(r, "headers", None) else None
+            if etag and _ETAG_TAG.fullmatch(etag):
+                _etag_write(f, etag, raw)
+            elif f and kept:
+                with contextlib.suppress(OSError):
+                    os.remove(f)   # an answer with no usable ETag leaves nothing to be conditional on
+            return r.status, got
     except urllib.error.HTTPError as e:
+        if e.code == 304 and kept:
+            try:
+                got = json.loads(kept["body"]) if kept["body"] else None
+                with contextlib.suppress(OSError):
+                    os.utime(f)   # still current: the prune keeps it
+                return 200, got
+            except (ValueError, TypeError):
+                pass
+            # a kept body that does not parse: dropped, and asked once more with no cache at all, whether or not
+            # the drop worked (a folder this caller cannot write would otherwise send the same ETag again)
+            with contextlib.suppress(OSError):
+                os.remove(f)
+            return api(method, path, body, tok, timeout, _plain=True)
         try:
             return e.code, json.loads(e.read() or b"null")
         except Exception:

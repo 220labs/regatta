@@ -316,3 +316,12 @@ the registry entry's `forge`, else detection (no origin: `none`; a github.com or
 a setting says; any other: `git`). The checkpoint, sync, `pr`, keel's line, helloworld and ci-provider
 ask it before they call GitHub (hookwatch keeps a copy of its reading, as it loads no core); dispatch, pickup and the lander still go by the
 origin's GitHub slug until github-optional S4.
+
+## GitHub's REST limit
+
+`common.api`, the core's one REST caller, makes a GET of an open registry repo conditional on the ETag of its
+last answer (gh-etag, 2026-12-10). GitHub answers an unchanged resource with 304, which costs nothing of a login's
+5,000 calls an hour, and the core reads it as the kept body. The bodies stay in the user's cache folder (Library/Caches
+in the home folder on a Mac, `$XDG_CACHE_HOME` or .cache in the home folder elsewhere), under `regatta/gh-etag`, in a
+folder only that user may read; a confidential scope's repo is never cached. The config key `regatta/gh-etag` reading
+`off` turns it off; `REGATTA_GH_ETAG=0` does too, for one process.

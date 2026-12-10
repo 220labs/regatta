@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- gh-etag: `common.api` makes a GET of an open registry repo conditional on its last 200's ETag, kept per user in
+  the user's cache folder (Library/Caches in the home folder on a Mac, `$XDG_CACHE_HOME`, else .cache in the home
+  folder, elsewhere; `regatta/gh-etag`, the folder 0700) and keyed by path and the token's hash. GitHub's 304 costs
+  nothing of the 5,000-an-hour REST limit, so the sweeps', claims' and `pr stuck`'s re-reads of unchanged PRs,
+  branches and check runs stop spending the shared machine login's hour; a 304 reads as 200 with the kept body. A
+  confidential scope's repo, or any when the registry is torn, is never cached. Off: the config key `regatta/gh-etag`
+  reading `off`, or `REGATTA_GH_ETAG=0`.
+
 - park-wake-review: the spawn gate reads a `.review`'s `restamps` (`pickup restamp`'s judgement of text appended to a
   seed's brief since its review), each held to the review's own clean rule, the last vouching for the brief's hash;
   `review_override_keys` names every owner's override a review rests on, a restamp's too, at the gate and in the
