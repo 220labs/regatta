@@ -52,6 +52,10 @@ open-items gate in step 4, which still stops.
 started this run. Read `<this skill's base directory>/unattended.md` now, in full, and follow it — its first act comes before step 0,
 and its step parts apply at steps 1 and 4.
 
+After a compaction this file is attached again but the files it sent you to are not. Before the next step, read
+again in full each one this run is following: `unattended.md` under `--unattended`, `review.md` and `review-loop.md`
+partway through the review, `stops.md` before ending a stop, and any other this run's road named.
+
 **`--here`** (autofinish E7): runs `/finish` in this session. Without it, `hooks/cold_prompt.py`
 hands every typed `/finish` in a `claude/*` worktree to the launcher: a cold or Fable session's at once, blocking the prompt with where it runs; a warm one's
 through a context line that asks this session to commit its commit summary and then run the
@@ -91,7 +95,7 @@ no Phase 1–3 to run: read `<this skill's base directory>/nothing-to-finish.md`
 
 **The closing line.** Every completed `/finish` — this no-op path and Phase 3's report alike — ends
 with exactly one of these two lines, on its own, in upper case, as the very last thing
-said.:
+said:
 
 - Nothing actionable remains — no open items, no suggestion, no manual step owed:
   `✅ <OWNER>, IT'S FINE — THIS SESSION IS REALLY DONE. YOU HAVEN'T FORGOTTEN ANYTHING.`
@@ -129,9 +133,11 @@ keeps its existing slice and cap rules. No code wrap-up or history curation foll
 the last whole review. Prose step stamps may follow it. A later code or base move
 still asks coverage again and, when it says no, runs the review on that tip.
 
-**A build already prepared this tip** — its build-review record carries `preparation` (or a prepared
-spawn's `.review` sits on the tip with no brief beside it): read `<this skill's base directory>/prepared.md` now, in full, and follow it before
-step 0; its parts for steps 0, 5, 8, 9 and 11.2 replace the ordinary text they name. A missing or uncovered
+**A build already prepared this tip** — `<git dir>/claude/landing-ready.json` names this branch, or
+`<git dir>/claude/build-review.json` holds a `preparation` key (read either with Read), or a prepared spawn's `.review`
+sits on the tip with no brief beside it: read `<this skill's base directory>/prepared.md` now, in full, and follow it
+before step 0; its step 0 and 5 parts add to those steps, its step 8, 9 and 11.2 parts replace the ordinary text they
+name. A missing or uncovered
 record uses the ordinary preparation and review path below.
 
 0. **⚠ Gate — this session owns the checkout.** `cat "$(git rev-parse --git-dir)/claude/owner.json"`
@@ -143,7 +149,8 @@ record uses the ordinary preparation and review path below.
    hand-over commit (`git rev-parse HEAD`) in this finish's scratch record. Keep it separate from the preparation receipt and the raw
    checkpoint backup. If step 5 accepts more local work, record that accepted
    local tip again before fetching; never set this baseline from a fetched ref.
-   On the retained-preparation path, prepared.md's step 0 captures it before any fetch or rebase.
+   On the retained-preparation path, read `<this skill's base directory>/prepared.md` now, in full, and follow its
+   step 0 part, which captures it before any fetch or rebase.
 
 Read the whole branch first — it is the session's record:
 `git log --reverse --format='%h %s%n%b' main..HEAD` and `git diff --stat main...HEAD`.
@@ -163,8 +170,10 @@ session's work sharing the branch — note them; they're reported separately.
 
    A confidential repo, `/finish --local`, or a contract whose checks need deployed `live:`
    state uses `check <this worktree> --local` after preparation and after a changed rebase. A `live:`
-   deployment/drift command (live.md) stays local even when the code check uses CI. Unavailable CI
+   deployment/drift command (live.md, below) stays local even when the code check uses CI. Unavailable CI
    explains its local fallback in one line.
+   Local suites use the scoped line and pass memory under `CHECK_SLOTS`; `--full --fresh` reruns the whole
+   line for changes outside what scope or memory can see.
    `SKIP` and `PASSED` count as passing.
    A prose `check:` is run by hand. The check-owned list of commands with private inputs runs
    here beside CI without a slot, including the publish gate `helloworld check . --ref HEAD`;
@@ -173,7 +182,8 @@ session's work sharing the branch — note them; they're reported separately.
    Run a long check with the Bash tool's `run_in_background`; its first line names the log
    folder. It passes only with exit 0 and a summary ending `DONE <n>/<n>`; `PASSED <when> CI`
    reuses CI, while still running the commands with local inputs.
-   **`--unattended`**: no `run_in_background` there; start and poll the check as unattended.md's step 1 says.
+   **`--unattended`**: no `run_in_background` there; read `<this skill's base directory>/unattended.md` now, in full,
+   and follow its step 1 part to start and poll the check.
    **Anything but plain passes** — a red (exit 1), an `ABSENT` or `UNRUN` line, a `not run on this host`
    line, a killed script (`rc=137`, `rc=143`, `INTERRUPTED`), a publish gate refusing `no private word list`:
    read `<this skill's base directory>/check.md` now, in full, and follow it before calling the check failed — never your own
@@ -213,7 +223,8 @@ session's work sharing the branch — note them; they're reported separately.
    what the commit log already says.
 
 4. **⚠ Gate — no open items left.**
-   Unattended, a done build handed to its landing: unattended.md's step 4 part first.
+   Unattended, a done build handed to its landing: read `<this skill's base directory>/unattended.md` now, in full,
+   and follow its step 4 part first.
 
    First the **open steps** (entry D6-A of the layer's docs/design-docs-2026-10-14.md): `keel landing`
    (keel's own verb). Exit 0 (`landing: no brief on this branch names an open step`): none. Any other
@@ -274,7 +285,8 @@ session's work sharing the branch — note them; they're reported separately.
 
    Then run `keel landing` once more: from the marker on, helm's drain holds a board feedback Save
    back, but one saved between step 4 and here sits in this worktree's intake, which step 11's
-   `ExitWorktree remove` would delete. Any exit but 0: open-steps.md's step 6 part, before step 7.
+   `ExitWorktree remove` would delete. Any exit but 0: read `<this skill's base directory>/open-steps.md` now, in
+   full, and follow its step 6 part, before step 7.
 
 7. **Plan the final commits**: one change per commit in the repo's style (`Area: what
    changed` — see `git log main`), docs with the change they document, tooling on its own,
@@ -283,7 +295,8 @@ session's work sharing the branch — note them; they're reported separately.
 
 8. **Back up, then rebuild.**
    A prepared build whose current coverage still vouches for this code, with no new
-   code wrap-up, keeps its prepared commits: prepared.md's step 8, not the rebuild below.
+   code wrap-up, keeps its prepared commits: read `<this skill's base directory>/prepared.md` now, in full, and
+   follow its step 8 part, not the rebuild below.
    Before an ordinary rebuild, run `pr strays --forget-prepared`: its stray proof
    then uses the raw backup this rebuild creates. The retained path keeps both records.
    ```bash
@@ -304,7 +317,8 @@ session's work sharing the branch — note them; they're reported separately.
    bad tree as `-raw`, and every check here would then pass it.
 
 9. **Prove nothing changed** on the ordinary rebuild: `git diff <branch>-raw HEAD` prints nothing.
-   On the retained-preparation path, prepared.md's step 9 says what stands for it.
+   On the retained-preparation path, read `<this skill's base directory>/prepared.md` now, in full, and follow its
+   step 9 part, which says what stands for it.
    **Then prove nothing
    of main's is undone**: `git fetch -q origin && pr strays` (`--local`
    for `/finish --local`, offline, and on a repo with no remote — `pr status` says `the forge is none` — run `pr strays --local` alone, no fetch) prints `strays: none` — the diff above cannot see a path
@@ -398,7 +412,8 @@ session's work sharing the branch — note them; they're reported separately.
      state toggled, nothing in the log). `inferred` items go in their own **Unverified**
      list. A notification, a sound or a physical movement nobody observed is always
      `inferred`, whatever the system's state says.
-   - a principal build (step 1's `principal:` line): what principal.md's step 10 part says
+   - a principal build (step 1's `principal:` line): read `<this skill's base directory>/principal.md` now, in full,
+     and follow its step 10 part
    - learnings captured (file → one line each), and anything proposed via `/promote` / `/share`
    - manual steps still owed by the owner, and open items carried forward — each with where it is
      recorded (`TODO.md [<id>]`, `issue [<key>]` or its `outbox` receipt, a doc section, or a seed
@@ -445,7 +460,8 @@ session's work sharing the branch — note them; they're reported separately.
        Never merge main into a ready branch; it must remain rebaseable.
        After the rebase, if keel supports it, run `keel merge-driver --recount <this worktree> origin/main`
        and commit any staged derived headers before pushing or checking.
-       **When a build's review covers the change** (`covers`): covered.md's step 11.1 part, once the rebase is done.
+       **When a build's review covers the change** (`covers`): once the rebase is done, read `<this skill's base
+       directory>/covered.md` now, in full, and follow its step 11.1 part.
     2. `git push --force-with-lease=refs/heads/<branch>:<tip> -u origin <branch>` — the checkpoint hook already pushed
        the raw checkpoints and opened a `WIP:` pull request; the rewrite replaces them.
        `<tip>` is `git rev-parse origin/<branch>` as step 11.1 fetched it, the commit the proof below
@@ -463,7 +479,8 @@ session's work sharing the branch — note them; they're reported separately.
        later fetch, an `origin/<branch>` that is not that sha is someone else's push: stop, `rm` the
        `finishing` marker, and go back to step 5. The containment proof below is the first push's too.
        First prove remote containment (origin as step 11.1 just fetched it; skip when the
-       branch is not on origin). On the retained-preparation path of step 8, prepared.md's step 11.2 proof.
+       branch is not on origin). On the retained-preparation path of step 8, read `<this skill's base
+       directory>/prepared.md` now, in full, and follow its step 11.2 part for the proof.
        On the ordinary rebuild path run
        `git merge-base --is-ancestor origin/<branch> <branch>-raw`. If the applicable proof fails, GitHub gained a
        commit after step 5 — stop, `rm` the `finishing` marker, and go back to step 5. The
@@ -489,7 +506,7 @@ session's work sharing the branch — note them; they're reported separately.
     3. `pr ready --body-file <report>` (`--hold` in this `/finish`'s arguments: `pr ready --hold --body-file <report>`, then no 11.4) — renames the PR from `WIP: …`
        to the first commit's subject and puts the step-10 report in its body; opens the PR
        when the hook could not. No `gh` needed (a Mac may have none).
-       It releases only a tool-owned hold (holds.md). An owner's unmarked hold,
+       It releases only a tool-owned hold (holds.md, read at step 11.2 when a hold applies). An owner's unmarked hold,
        or this landing's explicit `--hold`, stays. Since this tip is already green, `pr merge`
        and automerge consume that same run; do not start another local check.
     4. **On the laptop (this host is `regatta/laptop`)** — the owner's `/finish` (typed,
@@ -497,14 +514,17 @@ session's work sharing the branch — note them; they're reported separately.
        the branch on merge), then `carried.py <primary checkout> --pull` (about.md says what it does), remove the
        `finishing` marker. **Do not delete the branch** — no agent may (about.md says why); hence `ExitWorktree` with `remove`
        below. `-raw` stays; the hook sweeps it later.
-       `pr merge` then handles what this branch **carries** (step 10): carried.md's step 11.4 part says
-       what to report.
+       `pr merge` then handles what this branch **carries** (step 10): read `<this skill's base directory>/carried.md`
+       now, in full, and follow its step 11.4 part, which says what to report.
        Copy the `rollback:` line `pr merge` prints into the report, on any repo.
+       No session adds `"merge": "auto"` to a repo's workflow.json (other-mac.md).
        **`pr merge` refuses** (`NOT merged — …` or `merge refused — …`): read `<this skill's base directory>/merge-refused.md` now, in full, and follow it.
        **On any other host (the other Mac)**: read `<this skill's base directory>/other-mac.md` now, in full, and follow it —
-       it says when this host takes the laptop's path above (`--merge`, a `merge: auto` repo, a landing a
-       laptop put in the queue, automerge) and otherwise asks the one merge question.
-       A `live:` system's restart after the pull: live.md.
+       it says when this host takes the laptop's path above (`--merge`, a `--yolo` or `--dnd` run without `--hold`
+       (unattended.md), a `merge: auto` repo, a landing a laptop put in the queue, automerge) and otherwise asks the
+       one merge question.
+       A `live:` system's restart after the pull: read `<this skill's base directory>/live.md` now, in full, and follow
+       its step 11.4 part.
 
     **A sibling repo** — this session also committed on a `claude/*` branch in another repo's own worktree:
     after this one's launch, read `<this skill's base directory>/siblings.md` now, in full, and follow it.

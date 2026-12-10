@@ -9,7 +9,7 @@ a github.com origin is always `github`). There is no pull request, and the gate 
 GitHub is the whole check line passed for the exact tree that lands:
 1. `git rebase main` on `none`; `git fetch -q origin && git rebase origin/main` on `git`.
 2. `check <this worktree> --verify` — `VERIFIED` when the whole line passed for this commit's tree
-   (step 2's run counts only if it was `--full` and the rebase moved nothing); otherwise run
+   (step 1's check run (`SKILL.md`) counts only if it was `--full` and the rebase moved nothing); otherwise run
    `check <this worktree> --full` (unattended.md's nohup form when unattended) and verify again. A
    failure is a failed check: fix on the branch, back to step 5.
 3. On `git`, push the branch exactly as step 11.2 does (its named lease, `--force-with-lease=refs/heads/<branch>:<tip>`,

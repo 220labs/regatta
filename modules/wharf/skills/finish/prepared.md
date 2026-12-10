@@ -28,11 +28,12 @@ New code uses ordinary curation; damaged or mismatched evidence needs resolution
 
 ## Step 5
 
-Such a branch never takes the retained-preparation path: its prepared history holds that seed commit,
-which must not reach `main` (the core judges a later seed of the same path by the oldest commit adding it), so
+A prepared spawn (its `.review` on the tip with no brief beside it, which step 5 `git rm`s) never takes the
+retained-preparation path: its prepared history holds the seed commit that brought that `.review`, which must not
+reach `main` (the core judges a later seed of the same path by the oldest commit adding it), so
 `pr strays --accept-prepared` refuses it and step 8's ordinary rebuild curates it away.
 On the retained-preparation path, commit any accepted prose and refresh
-`pr strays --accept-prepared <new locally accepted commit>` before the fetch below.
+`pr strays --accept-prepared <new locally accepted commit>` before step 5's `git fetch -q origin <branch>`.
 
 ## Step 8
 

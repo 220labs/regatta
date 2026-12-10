@@ -4,7 +4,8 @@ Part of the finish skill (`SKILL.md` beside this file). Read when `$ARGUMENTS` n
 
 **`/finish <branch> [--merge]` — finish work another session left** (D3,
 `docs/record/shipping-and-pickup-2026-09-25.md`). The owner's route from the phone for a branch a session
-paused on the other Mac: one message in any live session of that repo. `$ARGUMENTS` names a branch
+paused on the other Mac: one message in any live session of that repo. When `$ARGUMENTS` names a branch this
+session is not on:
 
 1. `pickup open '<branch>' --here` — the branch's worktree
    (from origin when that is the only copy), `.env` linked, a fast-forward, a stale lock

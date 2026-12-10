@@ -2,6 +2,9 @@
 
 Part of the finish skill (`SKILL.md` beside this file). Read at step 11.4 on any host but the laptop (`regatta/laptop`). The laptop's path it names is step 11.4's in `SKILL.md`.
 
+An unattended `--yolo` or `--dnd` run without `--hold` takes the laptop's path here, no question (unattended.md: the
+mode is the yes).
+
 **A repo whose `.claude/workflow.json` holds `"merge": "auto"`** is the standing yes:
 the laptop's path on every host, no question. Only the layer (the owner's D9, 2026-09-25: it
 merges once its check passes — docs/record/coding-on-workflow-2026-09-25.md) and the vault
@@ -31,8 +34,7 @@ chose automerge for it (docs/ci-automerge-rollout-2026-10-06.md, D1 = B), and st
 `pr ready` already armed it, so the question would come after the answer. Run `bin/pr
 merge`, which waits for automerge to launch it, and say `merged by automerge` in the
 report; to stop one, label the PR `hold` before step 3.
-Send the step-10 draft, preflighted, as a message first, then one `AskUserQuestion`: *"Merge PR #N (<title>) into main
-now?"* — options **Merge now** / **Leave it for my tap**. **Merge now** → exactly the
+Send the step-10 draft, preflighted, as a message first, then one `AskUserQuestion`: *"Merge [<repo>#N (<title>)](https://github.com/<owner>/<repo>/pull/N) into main now?"* — options **Merge now** / **Leave it for my tap**. **Merge now** → exactly the
 laptop's path (`SKILL.md`, step 11.4). Anything else, or no answer (a non-interactive session) → stop
 after step 3: remove the `finishing` marker, keep the branch and `-raw`, report the PR
 URL just above the closing line; the merge is the owner's tap on github.com, and `sync.py` brings

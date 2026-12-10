@@ -389,6 +389,9 @@ G4_NEW = ("bin/wharf", "bin/plan")   # S1's file, and S5's shim: not in the base
 # text under the old names: count those instead, and bin/plan as a baseline file, not as the new shim.
 G4_BEFORE_S5 = {"bin/helm": "bin/plan", "bin/helmlib.py": "bin/planlib.py", "bin/helm_render.py": "bin/plan_render.py",
                 "bin/test_helm.sh": "bin/test_plan.sh", "bin/test_wharf.sh": None}
+# finish-diet (2026-12-09) moved most of skills/finish/SKILL.md's text into .md files beside it: the list follows
+# the text, so that entry counts the folder's .md files as one, and the file count stays comparable.
+G4_FOLDERS = ("skills/finish/SKILL.md",)
 # G5's interim read: the grep docs/wharf-rename-2026-10-16.md S8 names for bin/test_vocabulary.sh
 LAND_WORDS = "land|lands|landed|landing|landings|relands?|lander"
 LAND_PATHS = ("bin", "hooks", "skills", "rules", "agents", "AGENTS.md", "README.md", "DESIGN.md", "templates", "settings")
@@ -605,6 +608,9 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
                 missing.append(f)
                 continue
             n += len(text.splitlines())
+            if f in G4_FOLDERS:
+                n += sum(len(p.read_text(errors="replace").splitlines())
+                         for p in sorted((root / f).parent.glob("*.md")) if p.name != (root / f).name)
             if "source shim" in text[:400].lower():   # moved to a regatta module: its lines left with it
                 shims.append(f)
         return n, missing, shims

@@ -981,12 +981,14 @@ for sk in "$M/skills/todo/SKILL.md" "$M/skills/finish/SKILL.md" "$M/skills/evacu
   grep -q 'todo-md route' "$sk" && grep -q 'todo-md file' "$sk"; check "$?" 0 "$(basename "$(dirname "$sk")") routes through todo-md route and todo-md file"
 done
 grep -q '^Issue:' "$M/skills/todo/SKILL.md"; check "$?" 0 "  /todo handoff names the brief's Issue: line"
-# /finish's review gate lives in review.md beside SKILL.md (finish-diet): the skill is the folder
-grep -qs -- '--loop' "$M"/skills/finish/*.md && grep -qs 'outbox' "$M"/skills/finish/*.md
+# /finish's review gate lives in review.md beside SKILL.md (finish-diet): the skill is the folder's run-facing
+# files, never about.md (the reasons, which no run reads), so a rule kept only there fails here
+grep -rqs --include='*.md' --exclude=about.md -- '--loop' "$M/skills/finish" &&
+  grep -rqs --include='*.md' --exclude=about.md 'outbox' "$M/skills/finish"
 check "$?" 0 "  /finish files review edges with --loop and counts an outbox receipt as recorded"
 python3 - "$M/skills/finish" <<'EOF'
 import pathlib, sys
-txt = "\n".join(p.read_text() for p in sorted(pathlib.Path(sys.argv[1]).glob("*.md")))
+txt = "\n".join(p.read_text() for p in sorted(pathlib.Path(sys.argv[1]).glob("*.md")) if p.name != "about.md")
 assert "`Found`" not in txt
 for k in ("finding", "where", "found", "class", "size", "auto", "reversible", "done_means", "key", "body"):
     assert f"`{k}`" in txt, k

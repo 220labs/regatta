@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The finish skill's SKILL.md drops from 104,604 bytes to under 40,000 (finish-diet, 2026-12-09): it loads whole at
+- The finish skill's SKILL.md drops from 104,604 bytes to 41,531 (finish-diet, 2026-12-09): it loads whole at
   every `/finish`, every unattended landing and again after compaction, so the branch-only text moved, as written, into
   files beside it (`unattended.md`, `review.md`, `review-loop.md`, `stops.md`, `other-mac.md` and 22 more), each named
   at its branch point by one line that says when it applies and to read it in full. The spine, every gate and stop,

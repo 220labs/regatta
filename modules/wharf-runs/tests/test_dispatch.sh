@@ -3791,9 +3791,10 @@ grep -q "keel yolo <the doc>" "$T/claude.calls"; check "$?" "1" "without --yolo:
 has "$T/claude.calls" "no D-item for it, and no WAITING line asks it" "  and the landing is never asked, on a WAITING line or a D-item (landing-no-ask)"
 grep -q "== yolo" "$HOME/yolo-off.log"; check "$?" "1" "  and no launch"
 # the launch's side: autofinish-run --by yolo asks /finish for --yolo, which follows the repo's key
-# the skill's folder, SKILL.md and its siblings: the unattended flags live in unattended.md (finish-diet)
-grep -qs '\*\*Without `--hold`\*\* — the mode is the' "$(dirname "$FINISH_SKILL")"/*.md; check "$?" "0" "/finish --yolo|--dnd: without --hold the mode is the yes (S3b)…"
-grep -qs 'no step 11.4 — `bin/pr merge` is denied to this run' "$(dirname "$FINISH_SKILL")"/*.md; check "$?" "0" "  …with --hold, a ready PR held from automerge"
+# the skill's folder, SKILL.md and its siblings: the unattended flags live in unattended.md (finish-diet); never
+# about.md, the reasons no run reads, so a rule kept only there fails here
+grep -rqs --include='*.md' --exclude=about.md '\*\*Without `--hold`\*\* — the mode is the' "$(dirname "$FINISH_SKILL")"; check "$?" "0" "/finish --yolo|--dnd: without --hold the mode is the yes (S3b)…"
+grep -rqs --include='*.md' --exclude=about.md 'no step 11.4 — `bin/pr merge` is denied to this run' "$(dirname "$FINISH_SKILL")"; check "$?" "0" "  …with --hold, a ready PR held from automerge"
 
 echo "--mode (skipper-modes S1, S3): the hint in the plist, the mode read again at fire time, the gate per mode"
 "$B/dispatch" $BR --repo "$T/repo" --mode bogus >/dev/null 2>&1; check "$?" "2" "--mode takes default, ask, dnd or yolo"

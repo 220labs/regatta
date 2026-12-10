@@ -2,8 +2,7 @@
 
 Part of the finish skill (`SKILL.md` beside this file). Read at step 4 when its list is not empty.
 
-If not, **stop here, before
-Phase 2**, and warn the owner:
+The open-items list is not empty: **stop here, before Phase 2**, and warn the owner:
 
 > ⚠ N open items before this branch can be finished:
 > 1. <item> — <where it's recorded, or "not recorded anywhere">
