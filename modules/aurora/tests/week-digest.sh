@@ -687,7 +687,7 @@ check "$(echo "$out_utc" | head -1 | grep -c ' · UTC$') $(echo "$out_utc" | gre
   "no helm/time-zone and TZ=UTC: prints UTC and names UTC in header"
 printf 'constructor\n' > "$(cfg_own helm/time-zone)"
 out_bad=$(TZ=UTC "$W" --days "$DAYS_TZ"); rc=$?
-check "$rc $(echo "$out_bad" | head -1 | grep -c ' · UTC$') $(echo "$out_bad" | grep -c '^### 2026-12-07 09:35 · tz-pst-1$')" "0 1 1" \
+check "$rc $(echo "$out_bad" | head -1 | grep -cF ' · host zone (UTC)') $(echo "$out_bad" | grep -c '^### 2026-12-07 09:35 · tz-pst-1$')" "0 1 1" \
   "invalid helm/time-zone: falls back to host zone cleanly without failing"
 printf 'Etc/UTC\n' > "$(cfg_own helm/time-zone)"
 out_etc=$(TZ=America/Los_Angeles "$W" --days "$DAYS_TZ")
