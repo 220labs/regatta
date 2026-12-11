@@ -175,6 +175,82 @@ prrun "$T/carry2.out" carry "$OLD" "origin/main"
 has "$T/carry2.out" "RUN code.py differs" "pr carry: a head whose code differs runs the whole line"
 has "$T/carry2.out" "EXIT 1" "  exit 1"
 
+echo "== CI's carry: main changed the patch's own module meanwhile — the two never ran together, so the line runs"
+# regatta#1319 (2026-12-11): main added a keel.sh case that the branch's keel change broke; the rebased head carried the
+# old head's green, every line of the patch the same, and keel's suite never ran on the pair
+fresh ap
+mkdir -p "$R/modules/n"; printf 'a\n' > "$R/modules/m/code.sh"; printf 't\n' > "$R/modules/m/test.sh"; printf 'n\n' > "$R/modules/n/x.sh"
+git -C "$R" add -A; git -C "$R" commit -qm modules; git -C "$R" push -q origin main; git -C "$W" pull -q
+branch claude/t/ap; printf 'b\n' > "$R/modules/m/code.sh"; git -C "$R" commit -qam "m: code"; ship claude/t/ap
+OLD=$(tip claude/t/ap)
+printf 'n2\n' > "$W/modules/n/x.sh"; main_commit "n: x"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap1 "$OLD"; git -C "$R" rebase -q origin/main
+NEW1=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap1.out" carry "$OLD" "$NEW1"
+has "$T/ap1.out" "CARRY the patch is ${OLD:0:8}'s" "pr carry: main changed another module meanwhile: carried"
+printf 't2\n' > "$W/modules/m/test.sh"; main_commit "m: test"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap2 "$OLD"; git -C "$R" rebase -q origin/main
+NEW2=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap2.out" carry "$OLD" "$NEW2"
+has "$T/ap2.out" "RUN main changed modules/m/test.sh since" "pr carry: main changed a file in the patch's module meanwhile: runs"
+has "$T/ap2.out" "in modules/m/ beside the patch: the two never ran together" "  …and says why"
+has "$T/ap2.out" "EXIT 1" "  exit 1"
+# the lists aside on main's side: a release line in the module's CHANGELOG ran with nothing
+printf '## Unreleased\n\n- m: a line\n' > "$W/modules/m/CHANGELOG.md"; main_commit "m: changelog"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap3 "$NEW2"; git -C "$R" rebase -q origin/main
+NEW3=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap3.out" carry "$NEW2" "$NEW3"
+has "$T/ap3.out" "CARRY the patch is ${NEW2:0:8}'s" "pr carry: main changed only the module's CHANGELOG: carried"
+# a module declaring the patch's module runs its code: helm's suite drives keel's
+mkdir -p "$W/modules/h/.claude-plugin"; printf '{"name": "h", "dependencies": ["m"]}\n' > "$W/modules/h/.claude-plugin/plugin.json"
+printf 'h\n' > "$W/modules/h/test.sh"; main_commit "h: a suite on m"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap4 "$NEW3"; git -C "$R" rebase -q origin/main
+NEW4=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap4.out" carry "$NEW3" "$NEW4"
+has "$T/ap4.out" "in modules/h/, which declares the patch's m: the two never ran together" \
+  "pr carry: main changed a module that declares the patch's: runs"
+has "$T/ap4.out" "EXIT 1" "  exit 1"
+# the CI runs beside every module
+mkdir -p "$W/.github/workflows"; printf 'on: push\n' > "$W/.github/workflows/c.yml"; main_commit "CI: a workflow"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap5 "$NEW4"; git -C "$R" rebase -q origin/main
+NEW5=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap5.out" carry "$NEW4" "$NEW5"
+has "$T/ap5.out" "RUN main changed .github/workflows/c.yml since" "pr carry: main changed the CI: runs"
+# a doc no module names still carries; a script under docs/ a module's file names is read beside it
+mkdir -p "$W/docs"; printf '# free\n' > "$W/docs/free.md"; main_commit "docs: free"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap7 "$NEW5"; git -C "$R" rebase -q origin/main
+NEW7=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap7.out" carry "$NEW5" "$NEW7"
+has "$T/ap7.out" "CARRY the patch is ${NEW5:0:8}'s" "pr carry: main changed a doc no module names: carried"
+printf 'python3 docs/run.py\n' > "$W/modules/n/x.sh"; printf 'print(1)\n' > "$W/docs/run.py"; main_commit "n: runs docs/run.py"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap8 "$NEW7"; git -C "$R" rebase -q origin/main
+NEW8=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap8.out" carry "$NEW7" "$NEW8"
+has "$T/ap8.out" "RUN main changed docs/run.py since" "pr carry: main changed a script under docs/ a module names: runs"
+has "$T/ap8.out" "a file a module names, read beside every module" "  …and says why"
+# the lists aside on the patch's side: a branch that only adds a CHANGELOG line carries over main's code
+branch claude/t/ap6; printf '\n- m: the branch\n' >> "$R/modules/m/CHANGELOG.md"; git -C "$R" commit -qam "m: changelog line"
+ship claude/t/ap6; OLD6=$(tip claude/t/ap6)
+git -C "$W" pull -q; printf 'c\n' > "$W/modules/m/code.sh"; main_commit "m: code again"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap6 "$OLD6"; git -C "$R" rebase -q origin/main
+NEW6=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/ap6.out" carry "$OLD6" "$NEW6"
+has "$T/ap6.out" "CARRY the patch is ${OLD6:0:8}'s" "pr carry: a patch of the module's CHANGELOG alone: carried over main's code"
+
+echo "== restack's own proof passes no apart: a DIRTY PR whose module main changed meanwhile is still restacked"
+fresh ar
+printf 'a\n' > "$R/modules/m/code.sh"; printf 't\n' > "$R/modules/m/test.sh"
+git -C "$R" add -A; git -C "$R" commit -qm modules; git -C "$R" push -q origin main; git -C "$W" pull -q
+branch claude/t/ar; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"; printf 'b\n' > "$R/modules/m/code.sh"
+git -C "$R" commit -qam "m: code, beta"; ship claude/t/ar
+printf '\n- [delta] **Delta** — main.\n' >> "$W/TODO.md"; printf 't2\n' > "$W/modules/m/test.sh"; main_commit "m: test, delta"
+OLD=$(tip claude/t/ar); pull 8 claude/t/ar "$OLD"
+prrun "$T/ar.out" restack 8
+has "$T/ar.out" "restacked — pushed ${OLD:0:8}" "restacked and pushed"
+NEW=$(tip claude/t/ar)
+prrun "$T/ar-carry.out" carry "$OLD" "$NEW"
+has "$T/ar-carry.out" "RUN main changed modules/m/test.sh since" "  and CI's carry runs that push"
+
 echo "== a DIRTY PR whose keel doc both sides edited apart: restacked, the doc text-merged"
 fresh kd
 printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"; printf '# Notes\n\nfirst\n\nmiddle\n\nlast\n' > "$R/docs/notes.md"

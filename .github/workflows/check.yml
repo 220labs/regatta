@@ -408,7 +408,8 @@ jobs:
   # `pr restack` pushes when GitHub marks a ready PR DIRTY where git's plain merge conflicts in list files
   # alone, and the 85-min re-run it would start tested nothing new: the PR's lines are the tested lines, and
   # main's own commits between the two bases are what `strict: false` (main-protection.json) already lands
-  # untested. No suite reads this repo's lists bar
+  # untested, unless they changed a module the patch's suites reach: then it runs (pr's base_overlap,
+  # regatta#1319: keel.sh's new case carried green over the keel change it failed on). No suite reads this repo's lists bar
   # `todo-md lint`, which runs here. `pr carry` judges it from git alone, and the judge is the base's copy (a
   # worktree of origin/$BASE), never the PR's own: a push that broke carry_verdict would otherwise decide its
   # own test (the build review). Any doubt (the newest `check` on the previous head not green, a commit not

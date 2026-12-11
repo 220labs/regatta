@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `pr carry` (CI's carry of an old head's green) runs the check when main changed, since the old head's fork, a
+  module the patch's suites reach: the same module, one that declares it or one it declares (plugin.json, followed
+  through), or, beside any module, `.github/`, `.claude-plugin/` or a file outside modules/ a module names (a script
+  under docs/ a suite runs). The two changes never ran together, and a test main
+  added can fail on the patch's code with every line of the patch the same (regatta#1319: a keel.sh case main added
+  carried green over the keel change that broke it). TODO.md and CHANGELOG.md stay aside on both sides, and a path
+  outside those still carries by its own lines. `pr restack` still pushes such a PR (its proof passes no `apart`),
+  so most restacked pushes now run the scoped share: a module CHANGELOG conflict mostly comes with code beside it.
+
 - ci-solid S5's fix round: render writes a GCP provider's absent `external_ip_access` as `true`, the one
   address a VM the quota rows count (the provider's own default is false); a host's class must match its
   provider's kind (fixed and slow Incus, rented GCP); R6, the quota rows and `min_idle` judge enabled pools

@@ -774,6 +774,12 @@ def refuse_sweep_gate(up, base, verb, hold=None):
 # commit, as this rebase does. A rebase whose only conflicts are list files, merged by item, is the tree
 # GitHub would land had it run the driver; the carry keeps the green only where the PR's own added and
 # removed lines are unchanged, so what it accepts untested is main's commits, which `strict: false` accepts.
+# Bar one case (regatta#1319, 2026-12-11): CI's carry (`pr carry`, `apart`) runs the check where main's commits
+# between the two forks changed a module the patch's suites reach (base_overlap): a test main added can fail on
+# the patch's code with every line the same, and keel.sh did. That runs most restacked pushes again (a module's
+# CHANGELOG conflict mostly comes with code beside it), a cost the owner's 2026-11-04 word ("not rerun the CI")
+# weighed against no such case; the owner's 2026-12-11 ask ("a keel regression can land with green CI") is the newer word.
+# strict: false still lands main's later commits untested at the merge: that gap is GitHub's, not the carry's.
 # Why no re-landing: automerge lands a ready PR's new head by itself, so no autofinish run is asked for and
 # autofinish-run's "no retry on the same tip" never meets it; the tip is new besides, a rebase's commits.
 #
@@ -1025,14 +1031,87 @@ def scope_silent(paths, cmds, up, revs, cwd=None):
 KEEL_STATUS = re.compile(rb"^[-+]Status:")   # keel's derived header line, as a diff line (changed_lines' bytes)
 
 
-def carry_verdict(before, after, up, cwd=None, scope=None, derived=()):
+CARRY_WIDE = (".github/", ".claude-plugin/")   # read beside every module: the CI (wharf's suites read its workflows)
+                                               # and the marketplace (`claude plugin validate` reads it with each plugin.json)
+
+
+def carry_area(path):
+    """What a change can break beside another: its module's name for `modules/<m>/…`, "*" for a path under
+    CARRY_WIDE, else None. A suite reads its module's code and tests together, so two edits in one module can fail
+    it together; a path outside modules/ and CARRY_WIDE (a README, a doc) has no suite that runs it beside another,
+    and keeps the carry by its own lines (#434's README)."""
+    parts = path.split("/")
+    if parts[0] == "modules" and len(parts) > 2:
+        return parts[1]
+    return "*" if path.startswith(CARRY_WIDE) else None
+
+
+def declared_closure(cwd, rev, m, memo):
+    """m and every module its plugin.json declares, followed through, as <rev> has them (check_scope.py's
+    declared_closure, read from git): a module's suite runs its dependencies' code (helm's runs keel's)."""
+    if m not in memo:
+        seen, todo = {m}, [m]
+        while todo:
+            r = run(cwd, "show", f"{rev}:modules/{todo.pop()}/.claude-plugin/plugin.json")
+            try:
+                deps = json.loads(r.stdout).get("dependencies") or [] if not r.returncode else []
+            except ValueError:
+                deps = []
+            for d in deps:
+                if isinstance(d, str) and d not in seen:
+                    seen.add(d)
+                    todo.append(d)
+        memo[m] = seen
+    return memo[m]
+
+
+def base_overlap(cwd, f_old, f_new, paths):
+    """The first (main's path, why) where main's commits between the two forks changed a path whose suites the
+    patch's paths reach too, list files aside on both sides: the same module, a module one side's module declares
+    (followed through, at <f_new>), or a CARRY_WIDE path, or one outside modules/ a module's file names (a script a
+    suite runs from docs/: named_by_modules), on either side beside any module. None when they share none or the fork
+    did not move; a RuntimeError when git cannot say, which the caller runs on. Narrower than check_scope.py's reach (a
+    module its files name by path is not followed), and wider nowhere: a miss here is a carry the old rule gave too."""
+    if f_old == f_new:
+        return None
+    theirs_all = sorted(m for m in names_between(cwd, f_old, f_new) if not carry_exempt(m))
+    loose = sorted({p for p in set(paths) | set(theirs_all) if carry_area(p) is None and not carry_exempt(p)})
+    named = named_by_modules(cwd, [f_new], loose) if loose else []
+    if named is None:
+        raise RuntimeError("git grep could not say which paths outside modules/ a module names")
+    named = set(named)
+    area = lambda p: "*" if p in named else carry_area(p)
+    mine = {area(p) for p in paths if not carry_exempt(p)} - {None}
+    if not mine:
+        return None
+    memo = {}
+    for m in theirs_all:
+        theirs = area(m)
+        if theirs is None:
+            continue
+        if theirs == "*" or "*" in mine:
+            wide = m if theirs == "*" else next(p for p in sorted(paths) if area(p) == "*")
+            return m, "beside the patch's " + ", ".join(sorted(mine)) + " (%s: %s, read beside every module)" % (
+                wide, "a file a module names" if wide in named else "CI or the marketplace")
+        for a in sorted(mine):
+            if a == theirs:
+                return m, f"in modules/{a}/ beside the patch"
+            if a in declared_closure(cwd, f_new, theirs, memo):
+                return m, f"in modules/{theirs}/, which declares the patch's {a}"
+            if theirs in declared_closure(cwd, f_new, a, memo):
+                return m, f"in modules/{theirs}/, which the patch's {a} declares"
+    return None
+
+
+def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=False):
     """(True, why) when <after>'s patch on its fork is <before>'s on its own, TODO.md and CHANGELOG.md aside:
     every other path either side changes holds the same entry at both heads and at both forks, or the same
     added and removed lines in order, whatever context and positions main's commits gave them, in a file that is
     exactly a clean merge of the PR's change onto main's (clean_merge). Then what CI would run on <after>
     differs from <before>'s run only by main's own commits and the lists, and the first is what the
     protection's `strict: false` already lands untested (check.yml's CI_SKIP_MAIN_PUSH comment; the restack
-    section's header says why).
+    section's header says why). With <apart> (`pr carry`, CI's judge alone) it runs where main's commits changed a
+    module the patch's suites reach (base_overlap): main's tests never met the patch's code (regatta#1319).
     With <scope> (the Linux trigger's, a list of commands: `pr carry --scope`), a path whose lines differ is
     carried over too when scope_silent() says no command of the list reads any of them; the why names them.
     A list that lists an entry twice, or a git that cannot answer, still runs: those are no difference of lines.
@@ -1051,6 +1130,17 @@ def carry_verdict(before, after, up, cwd=None, scope=None, derived=()):
     except RuntimeError as e:
         return False, str(e)
     lists = sorted(p for p in paths if carry_exempt(p))
+    if apart:
+        # CI's carry (`pr carry`): the old head's green proves the patch on its old main only. Where main changed the
+        # same module meanwhile, the two changes never ran together, and a test main added can fail on the patch's
+        # code with every line of the patch the same (regatta#1319, 2026-12-11: keel.sh's new case carried green
+        # over a keel change that broke it). restack's proof of the patch passes no `apart`: CI judges that push
+        try:
+            hit = base_overlap(cwd, f_old, f_new, paths)
+        except RuntimeError as e:
+            return False, str(e)
+        if hit:
+            return False, f"main changed {hit[0]} since {f_old[:8]}, {hit[1]}: the two never ran together"
     by_lines, differ = [], []   # differ: (path, why) whose lines differ, judged by the scope below when one is given
     for p in sorted(paths - set(lists)):
         if entry_at(cwd, before, p) == entry_at(cwd, after, p) and entry_at(cwd, f_old, p) == entry_at(cwd, f_new, p):
@@ -3164,7 +3254,7 @@ def main():
                 pos.append(a)
         if len(pos) != 2:
             sys.exit("pr carry: <before> <after> [--base <ref>] [--scope <cmds>]")
-        ok, why = carry_verdict(pos[0], pos[1], up, scope=scope)
+        ok, why = carry_verdict(pos[0], pos[1], up, scope=scope, apart=True)
         print(("CARRY " if ok else "RUN ") + why)
         sys.exit(0 if ok else 1)
     # an older core has no forge() (a checkout's `home` behind this module): it reads `github`, today's road, as its
