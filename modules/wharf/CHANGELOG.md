@@ -11,6 +11,10 @@
   lane stays routed beside `rest_labels`; an Incus provider needs a socket or an https url with its client
   certificate; drains take a lock; GARM's omitted max of 0 reads as 0; render writes TOML-legal characters; a
   cut-short error body is an API error; `--garm drain` without its pool says so. Eight regressions.
+  The landing's review: a non-UTF-8 `linux-capabilities` in the checkout is unread (exit 3), never an empty
+  vocabulary; a drain judges its own pool's change alone, so a refusal elsewhere in the file or an unread
+  origin never blocks lowering a max; an unknown pool key is refused (a note's key starts with `_`). Three
+  regressions.
 
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 

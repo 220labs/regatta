@@ -7546,6 +7546,9 @@ def garm_routed(repo, s):
             raise
         except Refusal as e:   # the strict readers' only refusals are reads that failed
             raise Unreadable("R2: %s" % e) from None
+        if has and raw is None:   # present but not UTF-8: an empty vocabulary would let R2 pass every capability
+            raise Unreadable("R2: could not read %s .github/ci/linux-capabilities (not UTF-8): nothing written"
+                             % (ref or "this checkout's"))
         if has and raw:
             caps |= {c.lower() for c in _read_ci_list(raw)}
     if lane is None:
@@ -7595,7 +7598,8 @@ def garm_render(doc, out, dry):
 def garm_plan(repo, doc, s, write=False, dry=False, only=None):
     """--garm plan, or apply with WRITE: the difference to GARM's own pools, then (apply, not dry) the writes,
     each read back. Refused before any write: R2, R6, a rented max past a quota row, a min-idle off a fixed host,
-    a pool GARM holds twice, a provider moved (garm.checks, garm.plan_refusals)."""
+    a pool GARM holds twice, a provider moved (garm.checks, garm.plan_refusals). A drain (ONLY) judges its own
+    pool's change alone: a refusal elsewhere in the file, or an unread origin, never blocks lowering a max."""
     if doc["repository"].lower() != s.lower():
         raise Refusal("the pools file serves %s, this checkout is %s: nothing judged" % (doc["repository"], s))
     who = common.unattended_caller() if write and not dry else None
@@ -7607,8 +7611,10 @@ def garm_plan(repo, doc, s, write=False, dry=False, only=None):
     changes = garm.plan(doc, pools, repo_info, controller)
     if only is not None:
         changes = [ch for ch in changes if ch["name"] == only and ch["verb"] in POOL_VERBS]
-    refused = garm.plan_refusals(changes) + garm_refusals(repo, doc, s)
-    if only is not None:
+    refused = garm.plan_refusals(changes)
+    if only is None:
+        refused += garm_refusals(repo, doc, s)
+    else:   # a drain: drain_refusals keeps it to a lowered max (R10), which raises no whole-file refusal
         refused += garm.drain_refusals(changes)
     if garm.capacity_increases(changes):
         try:

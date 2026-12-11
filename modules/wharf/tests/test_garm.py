@@ -621,7 +621,40 @@ class Garm(unittest.TestCase):
                             self.assertNotIn("GARM drift", out)
                             self.assertEqual(self.stub.writes[n:], [])
 
+    def test_undecodable_checkout_capabilities_stop_apply_and_drift(self):
+        self.assertEqual(self.run_cp("apply")[0], 0)
+        repo = self.routing_repo()
+        (repo / ".github" / "ci" / "linux-capabilities").write_bytes(b"linux-heavy\xff\n")
+        n = len(self.stub.writes)
+        with patch.object(self.cp, "_read_ci_blob", self.read_ci_blob), \
+                patch.object(self.cp, "load_linux_routing", self.load_linux_routing):
+            for verb, dry in (("apply", True), ("apply", False), ("drift", False)):
+                with self.subTest(verb=verb, dry=dry):
+                    rc, out, err = self.run_cp(verb, dry=dry, repo=repo)
+                    self.assertEqual(rc, 3, out + err)
+                    self.assertIn("linux-capabilities", err)
+                    self.assertEqual(self.stub.writes[n:], [])
+
+    def test_a_misspelled_pool_key_is_refused_a_note_is_not(self):
+        self.doc["pools"][0]["enable"] = False   # pools[0] is the fixed pool
+        self.doc["pools"][0]["_why"] = "the owner's note"
+        problems = self.g.validate(self.doc)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pool fixed.enable: not a pool field", problems[0])
+
     # ---- drain ----
+
+    def test_drain_is_not_blocked_by_a_refusal_elsewhere_in_the_file(self):
+        self.assertEqual(self.run_cp("apply")[0], 0)
+        self.doc["controller"]["garm"] = "v0.2.1"   # apply refuses this pin; a drain's lowered max cannot cause it
+        self.save()
+        self.assertEqual(self.run_cp("apply", dry=True)[0], 2)
+        with patch.object(self.cp, "garm_main_ref", side_effect=self.cp.Unreadable("origin unreached")):
+            rc, out, err = self.run_cp("drain", "fixed")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(json.loads(self.path.read_text())["pools"][0]["max"], 6)
+        fixed = next(p for p in self.stub.pools.values() if p["runner_prefix"] == "fixed")
+        self.assertEqual(fixed["max_runners"], 6)
 
     def test_drain_halves_and_r20_holds_beside_a_queue(self):
         self.assertEqual(self.run_cp("apply")[0], 0)

@@ -225,6 +225,12 @@ def _validate_host(name, h, providers):
     return out
 
 
+# A misspelled key would be dropped without a word (`enable: false` creating an enabled pool): refused, as a
+# provider's unknown field is; a key starting with '_' is a note.
+POOL_KEYS = {"name", "host", "flavor", "image", "os_arch", "priority", "max", "min_idle", "tags", "arch_tags",
+               "enabled", "canary", "extra_specs", "drained_from"}
+
+
 def _validate_pool(i, pl, seen, hosts, flavors):
     where = "pools[%d]" % i
     if not isinstance(pl, dict):
@@ -238,6 +244,8 @@ def _validate_pool(i, pl, seen, hosts, flavors):
     else:
         seen.add(name)
         where = "pool %s" % name
+    for k in sorted(k for k in set(pl) - POOL_KEYS if not (isinstance(k, str) and k.startswith("_"))):
+        out.append("%s.%s: not a pool field (a note's key starts with '_')" % (where, k))
     if not isinstance(pl.get("host"), str) or pl["host"] not in hosts:
         out.append("%s.host: a host the file names" % where)
     if not isinstance(pl.get("flavor"), str) or pl["flavor"] not in flavors:

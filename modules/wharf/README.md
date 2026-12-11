@@ -342,7 +342,8 @@ says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` a
   `runner_need_gb_p90` on a fixed or slow host; `quota` rows `cpus`, `addresses`, `instances` on a rented one),
   `pools` (`name`, GARM's runner prefix, `host`, `tags`, `arch_tags` while a queued job still asks an architecture,
   `priority`, `max`, `min_idle`, `flavor`, `image`, `os_arch`, `extra_specs`, `enabled`, and `canary`: true for a
-  pool under a label no check asks, which must not carry the share's labels and carries no share job for R2), and
+  pool under a label no check asks, which must not carry the share's labels and carries no share job for R2; any other
+  key is refused, bar a note's starting `_`), and
   `outside_garm`
   (`prefix`, `pool`: runners kept outside GARM, the floor's units, and the pool whose tags they carry). A secret
   is always `{"secret": "<name>"}`, never a value.
@@ -394,7 +395,8 @@ says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` a
   while a job may be queued; a dated backup beside it, both keeping the file's mode, `drained_from` kept) and
   applies that pool: only max/min-idle lowered (R10). Pending non-capacity edits, an absent pool, or a drain
   that would raise GARM's current capacity are refused before writing the file; two drains at once take turns on a
-  lock beside the file. Symlinked pools files are
+  lock beside the file. A drain judges its own pool's change alone: a refusal elsewhere in the file, or an origin
+  it cannot read, never blocks lowering a max. Symlinked pools files are
   refused too: pass their target explicitly with `--pools` to retain the link. R20: a fixed pool never past half of the max
   its drain started from while a job it would take (every label the job asks among the pool's tags) is queued,
   nor while the queue is unread; the file is lowered only if it still reads as the drain read it; a max raised by hand above
