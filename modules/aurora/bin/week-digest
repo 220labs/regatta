@@ -299,7 +299,8 @@ def parse_timeout():
         val = float(raw)
     except ValueError:
         val = -1.0
-    if not math.isfinite(val) or val <= 0:
+    # Above threading.TIMEOUT_MAX the supervisor's Event.wait raises OverflowError.
+    if not math.isfinite(val) or val <= 0 or val > threading.TIMEOUT_MAX:
         print("week-digest: --timeout needs finite positive seconds", file=sys.stderr)
         return None
     return val
@@ -348,8 +349,9 @@ def owner_tz():
                 except (KeyError, ValueError, OSError, ImportError):
                     break
             break
-    local_name = dt.datetime.now().astimezone().tzname() or "local"
-    return local_name, None
+    # No zone name to give: say it is the host's, since an abbreviation (PST) is wrong half the year.
+    local_name = dt.datetime.now().astimezone().tzname()
+    return (f"host zone ({local_name})" if local_name else "host zone"), None
 
 
 def format_local(ts, tz):
@@ -428,12 +430,30 @@ def project_of(path):
     return slug.rsplit("-projects-", 1)[-1] if "-projects-" in slug else slug
 
 
+def _linked_worktree(path):
+    """True when PATH's `.git` is a file pointing into a repo's worktrees folder. A submodule's
+    `.git` is a file too (`gitdir: …/.git/modules/<name>`), and it stays read."""
+    git = os.path.join(path, ".git")
+    if not os.path.isfile(git):
+        return False
+    try:
+        with open(git, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline(4096)
+    except OSError:
+        return True
+    return "/worktrees/" in first.replace("\\", "/")
+
+
 def _skip_dir(parent, name):
     if name in PROMOTE_SKIP_DIRS:
         return True
     if name == "worktrees" and os.path.basename(parent) == ".claude":
         return True
-    return os.path.isfile(os.path.join(parent, name, ".git"))
+    # os.walk never enters a linked folder; skip it before any probe follows the link
+    # (one into a cloud drive or a mount can stall or raise a permission prompt).
+    if os.path.islink(os.path.join(parent, name)):
+        return True
+    return _linked_worktree(os.path.join(parent, name))
 
 
 def promote_tags(fence=None, scope=None, timeout=PROMOTE_TIMEOUT):
@@ -494,7 +514,7 @@ def _promote_scan(fence, scope, deadline, state, lock, stop):
         if expired():
             return
         try:
-            if (top / ".git").is_file():
+            if _linked_worktree(str(top)):
                 continue
         except OSError:
             continue

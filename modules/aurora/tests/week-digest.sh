@@ -366,25 +366,33 @@ mkdir -p "$P/open/.claude/worktrees/topic-1/docs" "$P/open/.claude/worktrees/top
          "$P/open/node_modules/pkg" "$P/open/.venv/lib" "$P/open/__pycache__" \
          "$P/open/build" "$P/open/dist" "$P/open/target"
 printf '<!-- promote: coding --> WORKTREE_TAG_DIR\n' > "$P/open/.claude/worktrees/topic-1/docs/w.md"
-printf 'gitdir: /nonexistent\n' > "$P/open/.claude/worktrees/topic-2/.git"
+printf 'gitdir: /nonexistent/.git/worktrees/topic-2\n' > "$P/open/.claude/worktrees/topic-2/.git"
 printf '<!-- promote: coding --> WORKTREE_TAG_GITFILE\n' > "$P/open/.claude/worktrees/topic-2/docs/w.md"
-printf 'gitdir: /nonexistent\n' > "$P/open-wt/.git"
+printf 'gitdir: /nonexistent/.git/worktrees/open-wt\n' > "$P/open-wt/.git"
+# A nested linked worktree is skipped; a submodule (its .git a file too) is still read.
+mkdir -p "$P/open/nested-wt/docs" "$P/open/sub/docs"
+printf 'gitdir: /nonexistent/.git/worktrees/nested\n' > "$P/open/nested-wt/.git"
+printf '<!-- promote: coding --> WORKTREE_TAG_NESTED\n' > "$P/open/nested-wt/docs/w.md"
+printf 'gitdir: ../.git/modules/sub\n' > "$P/open/sub/.git"
+printf '<!-- promote: coding --> SUBMODULE_TAG_KEPT\n' > "$P/open/sub/docs/s.md"
 printf '<!-- promote: coding --> WORKTREE_TAG_SIBLING\n' > "$P/open-wt/docs/w.md"
 printf '<!-- promote: coding --> CMD_TAG_KEPT\n' > "$P/open/.claude/commands/c.md"
 for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
   printf '<!-- promote: coding --> GEN_TAG_SKIPPED\n' > "$P/open/$d/x.md"
 done
 out=$("$W" --promote-tags); rc=$?
+check "$(echo "$out" | grep -c SUBMODULE_TAG_KEPT)" 1 "--promote-tags still reads a submodule, whose .git is a file naming no worktrees folder"
 check "$rc $(echo "$out" | grep -c WORKTREE_TAG) $(echo "$out" | grep -c GEN_TAG_SKIPPED) $(echo "$out" | grep -c CMD_TAG_KEPT)" "0 0 0 1" \
   "--promote-tags skips .claude/worktrees, sibling linked worktrees, and generated trees while keeping .claude/commands"
 rm -f "$P/open/.claude/worktrees/topic-1/docs/w.md" "$P/open/.claude/worktrees/topic-2/.git" \
       "$P/open/.claude/worktrees/topic-2/docs/w.md" "$P/open-wt/.git" "$P/open-wt/docs/w.md" \
-      "$P/open/.claude/commands/c.md"
+      "$P/open/.claude/commands/c.md" "$P/open/nested-wt/.git" "$P/open/nested-wt/docs/w.md" \
+      "$P/open/sub/.git" "$P/open/sub/docs/s.md"
 for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
   rm -f "$P/open/$d/x.md"
 done
 
-for bad in "" "--json" "0" "-1" "nope" "inf" "nan"; do
+for bad in "" "--json" "0" "-1" "nope" "inf" "nan" "1e10"; do
   if [ -n "$bad" ]; then "$W" --promote-tags --timeout "$bad" > /dev/null 2> "$T/err"; rc=$?; else "$W" --promote-tags --timeout > /dev/null 2> "$T/err"; rc=$?; fi
   check "$rc $(grep -c '^week-digest: --timeout' "$T/err")" "2 1" "  invalid --timeout (${bad:-missing}): exit 2, one stderr line"
 done
@@ -477,12 +485,13 @@ cat > "$T/stalled.py" <<'PY'
 import os, subprocess, sys
 
 env = dict(os.environ, REGATTA_CONFIG=sys.argv[2], CLAUDE_REPOS_JSON=sys.argv[3])
-run = subprocess.run([sys.argv[1], "--promote-tags", "--timeout", "0.5"],
-                     env=env, capture_output=True, text=True, timeout=10)
+# The deadline also covers setup and the alpha walk: give a loaded runner room (the FIFO never returns).
+run = subprocess.run([sys.argv[1], "--promote-tags", "--timeout", "3"],
+                     env=env, capture_output=True, text=True, timeout=20)
 lines = run.stdout.splitlines()
 assert run.returncode == 1 and not run.stderr, run
 assert any("ALPHA_HIT" in line for line in lines), lines
-assert lines[-1].endswith("/beta/docs/stalled.md after 0.5s — partial result)"), lines
+assert lines[-1].endswith("/beta/docs/stalled.md after 3s — partial result)"), lines
 assert sum(line.startswith("(promote-tags stopped at ") for line in lines) == 1, lines
 assert "secret" not in run.stdout and "SECRET_HIT" not in run.stdout, lines
 print("ok")
