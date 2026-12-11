@@ -50,4 +50,6 @@ echo "== runner-add regressions"
 python3 -B "$D/test_runner_add.py" || rc=1
 echo "== finish report Stop preflight"
 python3 -B "$D/test_finish.py" || rc=1
+echo "== sync worktrees"
+python3 -B "$D/test_sync_worktrees.py" || rc=1
 exit $rc

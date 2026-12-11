@@ -2,9 +2,28 @@
 
 ## Unreleased
 
+- Worktree rescue recognizes short and qualified pull refspecs (`origin refs/heads/<branch>`),
+  including their optional `+` prefix, in reflog subjects, preventing recreation of a deleted
+  branch. Regressions exercise actual pulls with all four forms, remote deletion, pruning
+  and refusal to rescue.
+
 - On a pre-S2 core, `review-gate` reads the bundled launcher source itself so the launcher repo keeps both
   top-tier reviews. An absent optional source leaves planning available; a selected unreadable source or an
   ambiguous source refuses planning instead of silently dropping its gates.
+
+- Worktree rescue judges every local holder of a never-pushed tip: an empty agent worktree made at
+  that tip no longer hides the parent's work, any holder that will not push it is said with a ⚠
+  at each start, and the worktree's own HEAD log counts as an origin tie (a rebase onto
+  `origin/<branch>` writes it there alone). A D5 mark on a worktree proved on main stays until the
+  worktree goes, so removing it no longer restarts the 7-day grace. Deleted paths no longer count
+  toward the 500-path "changed within 2 h" cap. `--worktrees` walks every worktree under its own
+  bound, `CLAUDE_TEND_DRY_BUDGET` (480 s, below bin/tend's 600 s), ending "out of time at X; the
+  rest unchecked".
+
+- Worktree rescue recognizes origin's same branch with revision suffixes (`^0`, `~0`,
+  `@{0}`) in its reflog, so resetting to that tip cannot recreate a branch origin deleted.
+  Regression cases exercise the actual reset, deletion and rescue pass; the non-UTF-8
+  reflog case keeps its original bytes through the full pass.
 
 - The finish skill's SKILL.md drops from 104,604 bytes to 41,531 (finish-diet, 2026-12-09): it loads whole at
   every `/finish`, every unattended landing and again after compaction, so the branch-only text moved, as written, into
@@ -99,6 +118,21 @@
 
 - `test_review_gate.sh` and `test_checkpoint.sh` copy the caller's config dir without `wharf/transcripts/`, the
   transcript mirror's pull on the dream host, links kept as links (mirror-on; TODO.md [transcript-mirror-live] item 0).
+
+- `hooks/sync.py` (`tend_worktrees`, `remove_unpushed`, `commit_left`, `push_left`): rescues clean
+  unattended never-pushed `claude/*` worktrees whose commits cannot be proved on main (and are not
+  merged on GitHub, moved, `-raw`, or touched within 2 h) with one push through `checkpoint.py`'s
+  push path and WIP PR (`--worktrees` prints `push`, leaving `sync-unpushed` marked `rescue` on
+  failure, judged again in full at a start once it is 2 h idle; a rescued branch may then land through
+  autofinish's gates like any pushed one), only for a tip no other ref holds and no record names,
+  whose reflog shows it was made here and never names `origin/<name>`, and, on GitHub, once a read
+  names no PR from it (a local holder that will not push is said with a ⚠ each start); persists
+  a per-repo worktree cursor (`claude/worktree-cursor`) so budgeted passes resume after the last
+  tended worktree and wrap round while `--worktrees` stays a whole walk; refuses D5 checkpoints
+  whose staged change deletes more than half of HEAD's tracked tree without committing (saying once
+  per start that the worktree lost its files); and settles a non-fast-forward push rejection whose
+  PR GitHub closed or merged once with the PR instead of retrying every start.
+
 - ci-solid S3: `.github/ci/linux-routing.py` now checks non-architecture routing labels against `.github/ci/linux-capabilities`
   (`linux-heavy`, added to `.helloworld/allowlist.txt`), emits a matrix `include` row for every requested id (bare share lane
   included, so `include` is never empty), honours `CI_LINUX_ROUTING=off` with no policy commit, and warns while falling back to
