@@ -11,6 +11,7 @@
 #   bash modules/wharf-runs/tests/test_harness.sh
 #   TEST_HARNESS_PART=portable|darwin bash …   (one part; test_harness_mac.sh is the darwin one)
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # Two parts (harness-linux, 2026-11-22), so a Mac runner runs only what needs a Mac. `darwin`: Codex's research mode,
 # whose every turn runs under the real sandbox-exec seatbelt (harness refuses it elsewhere, "no seatbelt here", by
 # design, so off macOS its cases fail, or pass a refusal for the wrong reason), and the two live cases, the real list
@@ -42,9 +43,6 @@ PIDS=(); LT=; PT=; LB=   # the live blocks' folders, named in the trap: never a 
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}" ${LT:+"$LT"} ${PT:+"$PT"} ${LB:+"$LB"}' EXIT
 fails=0
 # a recursive delete under HOME goes through here: only under the suite's own $T (the core's home_rm lint)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 REAL_HOME=$HOME

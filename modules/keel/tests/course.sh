@@ -7,14 +7,13 @@
 # screen — at 1440, 720 and in a true 390 frame, both themes, with the text's contrast read off the page. Scratch paths only.
 #   bash modules/keel/tests/course.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 T=${KEEP_T:-$(mktemp -d)}; [ -n "${KEEP_T:-}" ] || trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 export MEMO_STATE_DIR="$T/state" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0 MEMO_SHEEP_BIN="" MEMO_SHEEP_STATE="$T/sheep"
 unset KEEL_UI_DIR
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 D="$T/repo/docs"; mkdir -p "$D/notes"; git -C "$T/repo" init -q -b main; printf -- '- physical: none\n' > "$T/repo/AGENTS.md"

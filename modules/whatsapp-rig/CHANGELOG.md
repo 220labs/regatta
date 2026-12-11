@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).
 - S11: once its account is on the comms book, chats/read use listed contacts (or `read=all`), `chats --unlisted --match` discovers others, and sends use comms' scope, confirmation and daily-cap rules. Self stays built in; public-account sends and ideas refuse confidential/mixed callers. Legacy reach and the unattended list remain until migration. Ideas and transport config stay in place; migrated sends also record comms ledger metadata. Declares the comms dependency and checks API 1. The switch is the shared book's raw account (its rig folded for case and spacing, so a closed "WhatsApp " never restores legacy reach; an account moved to another rig name is an account removed); before it, a registry or scope book that does not read leaves the rig as it was. A chat stored under a placeholder, or a name two chats share, is never listed; a closed scope contact still hides its chat; a send refuses when the contact's name names another entry; a ledger that cannot be written keeps the send's exit code, and an auto send waits until it can be written; a dangling link on the shared book's way (the book, its folder or the config dir itself), or a book path that cannot be read, refuses; `self` and `#N` resolve before any contact's name; `chats --unlisted` before migration says why it lists nothing. A dry run of an auto send writes no comms state; a comms that does not load (or predates the book keys this rig reads) leaves the rig as it was before migration and refuses after it.
 
 - `install --shortcuts [--check]` writes the intent road's missing shortcuts, unsigned, into a fresh

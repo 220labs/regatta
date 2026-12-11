@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
 - `bin/paste-paths`'s Stop hook now refuses a `🛑` closing line that points elsewhere for the owner's step
   (`CLOSING_POINTER` / `closing_pointer_findings`: a step noun `line`/`command`/`block`/`paste`/`link`/`step` or a
   step verb `run`/`paste`/`copy` followed by `above`, `below`, `in Do this now`, or `in`/`from my last message`),
@@ -19,6 +21,7 @@
   session is reused. Where nothing can tell it (no session id, no hail on the host, or a page on `main`, for which the
   lookout hails no session), `line` says so at once and names the background `keel serve` or `keel sheep wait` the
   session starts itself.
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py` and migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`.
 - A Save's one-doc pass (`keel lookout --only`, which the watch runs on every Save) reads only its own docs' routed
   history (lookout-only-routed): `routed_docs` takes the pass's keys and scans just the repos they name, each with the
   docs' paths as the `git log` pathspec, where the whole repo's `Routed:` history (about 1,770 git calls, 89 of a pass's

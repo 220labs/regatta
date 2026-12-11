@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
 - usage-report's Traps count also reads `docs/traps/traps-*.md`, each trap's full text, which stands for the terse
   `.claude/rules` bullet of the same lead (context-diet, 2026-12-09): the terse move is no new trap and no re-date, and
   a recurrence's date recorded in the archive still counts.
 - crew-report's default exclude holds `.claude/rules/**` beside AGENTS.md, so the traps' files are no docs added
   (traps-scoped); the README's default block says so.
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `asks.sh` and `tier-check.sh`'s `check()` variants.
 - `lib/judge.py`: `_needs_enrich()` now excludes `wharf-runs/landing-audit` alongside `wharf-runs/landing-road` when
   checking whether a landing already carries build-loop dials, so finish, skipped, and yard rows stamped with the audit
   share before `build-review.jsonl` arrives are still enriched (logbook #1019).

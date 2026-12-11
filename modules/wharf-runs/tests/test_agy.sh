@@ -6,6 +6,7 @@
 # Portable (Linux and macOS): no launchd, no real agy, no network.
 #   bash modules/wharf-runs/tests/test_agy.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED DISPATCH_DEPTH DISPATCH_MAX_DEPTH \
       CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDECODE CLAUDE_CONFIG_DIR GEMINI_CLI_HOME \
       HARNESS_DISPATCHED DISPATCH_HOST
@@ -14,9 +15,6 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
 trap 'kill $(cat "$T/agy.pids" 2>/dev/null) 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"

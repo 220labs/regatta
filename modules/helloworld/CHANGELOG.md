@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
 - `helloworld nightly` (issue loop S13): closes open `helloworld nightly: <name> held` logbook issues once a subsequent `on-green` merge or up-to-date twin (`state: none`) proves recovery (idempotent, masked).
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated `name-check.sh` to `modules/regatta/tests/lib/suite.sh`, and documented `helloworld.sh`'s `check()` variant.
 - The auto-merge gate no longer reads the bare word `automerge` on a whole-line YAML comment or in a
   one-line `runs-on: ${{ … }}` value, which held every nightly publish from 2026-11-09 to 2026-12-02;
   the merge verbs still refuse anywhere, and the word anywhere else.

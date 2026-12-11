@@ -6,6 +6,7 @@
 #   bash modules/helm/tests/test_helm.sh
 #   HELM_TEST_SEND_ONLY=1 bash modules/helm/tests/test_helm.sh   # send's scratch origin and yard alone
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/; helm itself is in libexec/, off PATH (C1)
 LX="$(cd "$B/../libexec" && pwd)"
 TD="$(cd "$(dirname "$0")" && pwd)"
@@ -58,6 +59,7 @@ fi
 fails=0
 failed_checks=()
 fail_check() { echo "  FAIL $1"; fails=$((fails+1)); failed_checks+=("$1"); }
+# local check(): routes failures through fail_check() to record failed_checks[] (kept as variant of suite.sh)
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail_check "$3: expected [$2] got [$1]"; fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) fail_check "$3: [$2] not in [${1:0:300}]";; esac; }
 hasnt() { case "$1" in *"$2"*) fail_check "$3: [$2] found";; *) echo "  ok   $3";; esac; }
@@ -66,7 +68,6 @@ hasnt() { case "$1" in *"$2"*) fail_check "$3: [$2] found";; *) echo "  ok   $3"
 chars() { python3 -c 'import sys; print(sys.stdin.readline().rstrip("\n")[:int(sys.argv[1])])' "$1"; }
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 # a state the code under test reaches by itself: polled every 0.1 s, up to 15 s, never a fixed sleep
 until_() { local i; for i in $(seq 1 150); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 

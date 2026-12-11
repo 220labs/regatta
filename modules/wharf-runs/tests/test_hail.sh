@@ -7,6 +7,7 @@
 # --when idle and `hail subs --fulfil`.
 #   bash modules/wharf-runs/tests/test_hail.sh [--message-peers]  # discovery/routing only: no sockets or ps
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset CLAUDE_REPOS_JSON CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_SESSION_ID DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_PLAN_SPACE HAIL_SPACE HAIL_FROM
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
@@ -14,8 +15,6 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 PIDS=()
 trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 posted() { python3 -c 'import json, sys
 for l in open(sys.argv[1]):

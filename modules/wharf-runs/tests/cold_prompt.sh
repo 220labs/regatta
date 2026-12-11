@@ -5,6 +5,7 @@
 # overlay's hooks/test_hooks.sh with S7 (2026-10-24). Scratch paths only; the runner is a stand-in.
 #   bash modules/wharf-runs/tests/cold_prompt.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # The run's own inputs, unset by pattern (AGENTS.md's attended-behaviour trap: a fixed list goes stale):
 # a dispatched run carries CLAUDE_UNATTENDED, the background switch and DISPATCH_*, and the hook passes
 # every prompt of an unattended session untouched.
@@ -18,7 +19,6 @@ H="$M/hooks"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 . "$M/tests/config_fixture.sh"; fixture_gitconfig "$T/gitconfig"
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 
 echo "cold_prompt: a typed /finish goes to the launcher"

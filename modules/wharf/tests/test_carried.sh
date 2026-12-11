@@ -7,11 +7,11 @@
 # in the overlay's hooks/test_hooks.sh. Scratch paths only; a bare origin per case, no network.
 #   bash modules/wharf/tests/test_carried.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 C="$M/hooks/carried.py"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # The suite's own git identity: check.yml's global one may be gone, and an ubuntu runner's hostname has no dot.
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1

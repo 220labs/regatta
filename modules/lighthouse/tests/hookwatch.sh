@@ -4,6 +4,7 @@
 # checkout is pinned and no launchd job is loaded: `install` runs --dry-run only, and refused.
 #   bash modules/lighthouse/tests/hookwatch.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 unset CLAUDE_CONFIG_DIR CLAUDE_UNATTENDED REGATTA_UNATTENDED HOOKWATCH_POST HOOKWATCH_ROOT HOOKWATCH_LOGINS HOOKWATCH_STATE GIT_SSH_COMMAND GIT_SSH
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 M="$(cd "$(dirname "$0")/../.." && pwd)"   # modules/
@@ -14,10 +15,8 @@ export HOME="$T/h" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null
 N=$(date +%s); export HOOKWATCH_NOW=$N HOOKWATCH_HOST=test HOOKWATCH_GH="python3 $T/gh.py"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in $(head -c 600 "$1")"; fails=$((fails+1)); fi; }
 # BSD date -r <epoch>; GNU date -d @<epoch> (its -r takes a file). Each fails cleanly on the other.
-dateat() { date -r "$1" "$2" 2>/dev/null || date -d "@$1" "$2"; }
 cat > "$T/gh.py" <<'EOF'
 import json, os, sys
 open(os.environ["GH_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\n")

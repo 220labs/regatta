@@ -5,6 +5,7 @@
 # made up: a scratch HOME and config dir, no network, nothing real read or written.
 #   bash modules/lighthouse/tests/hooks.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED   # the other unattended markers, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 unset REGATTA_HOME REGATTA_LEGACY REGATTA_STATE
@@ -24,7 +25,6 @@ echo server > "$(cfg_own lighthouse/design-host)"
 printf 'sessionpipe\nherdctl\n' > "$(cfg_own lighthouse/gated-tools)"   # the session-sync tool and its front end
 export GIT_CONFIG_GLOBAL="$T/gitconfig"; git config --global init.defaultBranch main
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # BSD stat takes -f, GNU stat -c; the GNU form fails cleanly on a Mac, so try it first.
 fmode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 

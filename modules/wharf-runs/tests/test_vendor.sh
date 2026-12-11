@@ -34,7 +34,7 @@ echo "ok   run by itself with a live config dir outside its temp root: refused (
 export TEST_VENDOR_EXCLUDE="${TEST_VENDOR_EXCLUDE-}" TEST_VENDOR_CLASSES="${TEST_VENDOR_CLASSES:-}"
 jobs="${TEST_VENDOR_JOBS:-}"
 if [ -z "$jobs" ]; then
-  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; h = core_path.hooks(); h and sys.path.insert(0, h); import cgroup; print(cgroup.pool_jobs(6))' "$(dirname "$0")/../lib" 2>/dev/null || echo 6)
+  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; h = core_path.find_hooks(); h and sys.path.insert(0, h); import cgroup; print(cgroup.pool_jobs(6))' "$(dirname "$0")/../lib" 2>/dev/null || echo 6)
 fi
 case "$jobs" in ''|*[!0-9]*|0) echo "FAIL TEST_VENDOR_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2;; esac
 if [ $# -gt 0 ] || [ "$jobs" = 1 ]; then

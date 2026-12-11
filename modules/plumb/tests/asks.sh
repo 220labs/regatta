@@ -15,6 +15,7 @@ export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json
 export ASKS_STATE="$T/state" ASKS_FINDINGS="$T/findings" GATE_LOG="$T/gate.jsonl" JEV_LOG="$T/jev.jsonl"
 mkdir -p "$HOME" "$(cfg_own)"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }

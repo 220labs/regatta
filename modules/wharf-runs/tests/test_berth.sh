@@ -4,6 +4,7 @@
 # --on auto and --slots. A scratch registry and config dir; a stand-in ssh; no network, no model.
 #   bash modules/wharf-runs/tests/test_berth.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
@@ -12,7 +13,6 @@ unset DISPATCH_HOST CLAUDE_UNATTENDED REGATTA_UNATTENDED DISPATCH_LABEL DISPATCH
 # the running session's id would make each case a typed skipper, whose dispatch runs the real `helm page` (S1)
 unset CLAUDE_CODE_SESSION_ID
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # hosts are fixture names (h1 the Mac under test, h2 its peer): no real host in the suite (the design's S6b)
 cat > "$T/repos.json" <<'EOF'
 {"repos": {"pub": {"hosts": ["h1", "h2"]}, "solo": {"hosts": ["h1"]}, "free": {"hosts": ["h1", "h2"]}, "far": {"hosts": ["h2"]}},

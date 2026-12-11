@@ -9,6 +9,7 @@
 # Without Chrome the render cases say they are skipped; off a Mac too, unless HELM_BOARD_ANY_OS=1. No network, no model.
 #   bash modules/helm/tests/test_board.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 TD="$(cd "$(dirname "$0")" && pwd)"
 export REGATTA_HOME="$(cd "$B/../../.." && pwd)"
@@ -25,7 +26,6 @@ printf %s "{\"providers\": {\"anthropic\": {\"ratio\": 0.0166, \"week_ending\": 
 unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL
 mkdir -p "$HOME" "$PLANS_DIR" "$PLAN_PROJECTS_DIR"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # the fixture: an owner's column of asks in six docs (S11: each with keel's tier, its options, its section; two docs of
 # one question, batched), an Embark memo, a ready PR; the other columns with costs; fifteen ships at sea and two home.

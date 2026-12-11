@@ -8,6 +8,7 @@
 # HELM_BOARD_ANY_OS=1 asks for it elsewhere (KEEL_CHROME names the browser). No network, no model.
 #   bash modules/helm/tests/test_engine.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 TD="$(cd "$(dirname "$0")" && pwd)"
 export REGATTA_HOME="$(cd "$B/../../.." && pwd)"
@@ -22,7 +23,6 @@ unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DI
 printf %s "{\"providers\": {\"anthropic\": {\"ratio\": 0.0166, \"week_ending\": \"2026-11-01\"}}}" > "$T/ratio.json"
 mkdir -p "$HOME" "$PLANS_DIR" "$PLAN_PROJECTS_DIR" "$T/config/lighthouse"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 echo "the adapter's proof and the view's html (node: tests/engine_proof.js)"
 if ! command -v node >/dev/null; then

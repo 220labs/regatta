@@ -2,12 +2,12 @@
 # Tests for bin/interruptions and hooks/attention.py — fixture transcripts, logs and repos under a
 # scratch HOME. No network, no model.            bash modules/plumb/tests/interruptions.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/; hooks/ beside it holds attention.py
 T=$(mktemp -d) || exit 1; trap 'rm -rf "$T"' EXIT
 # no registry unless a case names one: the Mac's own would fence the fixtures' path-less relay rows
 export CLAUDE_REPOS_JSON="$T/no-repos.json"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # A config dir of its own: the owner the closing lines address is the fixture's (Sam), and no overlay
 # is named, so the core and every peer come from this checkout (the public twin runs it the same).

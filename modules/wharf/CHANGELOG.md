@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
 - Worktree rescue recognizes short and qualified pull refspecs (`origin refs/heads/<branch>`),
   including their optional `+` prefix, in reflog subjects, preventing recreation of a deleted
   branch. Regressions exercise actual pulls with all four forms, remote deletion, pruning
@@ -76,6 +78,7 @@
   The comparison preserves trailing newlines too: extra blank lines and a missing line terminator refuse,
   with regression cases for both shapes.
 
+- code-quality S6: promoted `pasted-helper` from WARN to FAIL in `qualitylib.py` (exempting `modules/regatta/tests/lib/suite.sh` itself), unified `lib/core_path.py` to the core's canonical `templates/find_core.py` (using `find_hooks()` in `install.sh`), and migrated identical test suites to `suite.sh`.
 - quality's trap rule closes four edges (traps-followups, 2026-12-09): AGENTS.md's Traps counts as the index when the
   base's or HEAD's names the trap files or the base holds one, so deleting the rows opens no way back to bullets; a new
   `.md` under `.claude/rules/` that is no top-level `traps-*.md` fails where the repo keeps its traps in files (one

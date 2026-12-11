@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
 - `account pick` accepts `week_lend_finish_hard_max` in registry rules and budgets.json: a receipted finish uses
   that lend bar, including overdraw and held room, while builds and limits keep the plain bar. Invalid values
   fall back to the plain lend bar; finish ceilings and routing fences still apply.
@@ -14,6 +16,7 @@
   for `account vscode <label>` per existing token login (orca-sync makes a profile only at a login's first sync), and
   a profile whose wrapper path no longer starts (a removed worktree's copy) is no longer counted as ready.
 
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `mac_setup.sh` and `parity.sh`'s `check()` variants.
 - `health` skips macOS's PID 0 `kernel_task` row in the process-memory snapshot, preserving other processes'
   footprint alarms and restart advice instead of marking a valid snapshot blind.
 

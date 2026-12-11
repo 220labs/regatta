@@ -4,6 +4,7 @@
 # session is touched.
 #   bash modules/wharf-runs/tests/test_dispatch.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # A dispatch session runs this suite inside its own run: its depth, brief and marker would change
 # what is tested (re-review 2026-10-05: "a person's run is depth 1" failed under DISPATCH_DEPTH=1).
 unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED AUTOFINISH_STATE_DIR CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
@@ -52,6 +53,7 @@ export DISPATCH_ASK="$T/peer/bin/ask" DISPATCH_HELM="$T/peer/bin/helm"
 FUT=$(days_from_now 30); FY=${FUT%%-*}; FM=$((10#${FUT:5:2})); FD=$((10#${FUT:8:2}))
 E2=$(days_from_now 60); EM=$((10#${E2:5:2})); ED=$((10#${E2:8:2}))
 fail() { [ -z "${QUIET:-}" ] || return 0; echo "  FAIL $1"; failed+=("$1"); fails=$((fails+1)); }
+# local check(): honours $QUIET and routes failures through fail() (kept as variant of suite.sh)
 check() { [ -z "${QUIET:-}" ] || return 0; if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail "$3: expected [$2] got [$1]"; fi; }
 has()   { [ -z "${QUIET:-}" ] || return 0; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else fail "$3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fi; }
 hasnt() { [ -z "${QUIET:-}" ] || return 0; if [ ! -f "$1" ]; then fail "$3: no file $1 to read"; elif grep -qF -- "$2" "$1"; then fail "$3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; else echo "  ok   $3"; fi; }
@@ -84,7 +86,6 @@ export HOME="$T/home"; mkdir -p "$HOME/Library/LaunchAgents"
 FOLD="$HOME/.sheepfold"   # Sheepfold's folder, where dispatch writes its child links (header, The child link)
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 export ACCOUNTS_FILE="$T/no-accounts.json"   # no registry unless a case names one: the default is the config dir's lighthouse/accounts.json, the real one (B9)
 # a repo with a seeded branch on a bare origin
 git init -q --bare "$T/origin.git"

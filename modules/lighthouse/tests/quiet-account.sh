@@ -3,12 +3,12 @@
 # refusals, the agents it disables, the session it logs out, and what it reads back.
 #   bash modules/lighthouse/tests/quiet-account.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 unset SUDO_USER SUDO_UID   # the tool reads both: never the caller's
 C="$(cd "$(dirname "$0")/.." && pwd)"; Q="$C/bin/quiet-account"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 # id: `id -u` is the caller's uid (STUB_ROOT 0, else 501); `id -u NAME` is acct-svc's 503, acct-sys's 200, acct-me (or 501) 501, else none
 cat > "$T/bin/id" <<'SH'

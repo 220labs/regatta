@@ -7,6 +7,7 @@
 # and strict zero-writes verification. Scratch paths only; no network, no model.
 #   bash modules/wharf-runs/tests/test_tidy.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 
 D="$(cd "$(dirname "$0")" && pwd)"
 M="$(dirname "$D")"
@@ -17,14 +18,6 @@ T=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 fails=0
 
-check() {
-  if [ "$1" = "$2" ]; then
-    echo "  ok   $3"
-  else
-    echo "  FAIL $3: expected [$2] got [$1]"
-    fails=$((fails + 1))
-  fi
-}
 
 has() {
   case "$1" in

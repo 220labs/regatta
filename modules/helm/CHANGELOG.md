@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
 - helmlib's GitHub merged-PR read falls back to a 3000 s recheck, as landed.py's `GH_RECHECK` now says, not 600
   (gh-quota-2: helm's readers on every host spent the machine account's hourly GitHub quota).
 - Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint
   files, branches that add blueprints, `--text`, pickup, listeners and existing laid ships keep their roads.
 
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `test_helm.sh`'s `check()` variant.
 - The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
   queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
   no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.

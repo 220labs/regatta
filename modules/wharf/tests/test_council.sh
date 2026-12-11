@@ -15,6 +15,7 @@
 # concern.
 #   bash modules/wharf/tests/test_council.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR \
       CODEX_HOME REGATTA_COUNCIL_ARM CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
 for v in $(env | sed -n 's/^\(GATE_[A-Z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Z0-9_]*\)=.*/\1/p; s/^\(STUB_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
@@ -31,8 +32,6 @@ KC="$T/home"/Library/Keychains/login.keychain-db
 UT=""   # the user-road block's run root, under /private/tmp (fence.open_way): the trap removes it too
 trap '[ -f "$KC" ] && /usr/bin/security delete-keychain "$KC" 2>/dev/null; [ -n "$UT" ] && rm -r -f "${UT:?}"; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 jget()  { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1"; }
 mode_of() { python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }

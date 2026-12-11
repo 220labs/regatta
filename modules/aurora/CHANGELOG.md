@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
 - Scope dreams leave every P- and Q-item's `➤ Answer:` empty for the owner, with the pick on a separate
   `➤ Recommended:` line. Both the reference template and active evolve instructions state the shape,
   guarded by the evolve-pass suite; the branches pass keeps its deliberate pre-filled verdict.
@@ -18,6 +20,7 @@
   Registry and fence initialization now share the supervised deadline and retain `scan setup` on expiry;
   an inaccessible top-level `.git` probe skips that checkout so the remaining readable checkouts still contribute.
 
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated `aurora.sh`'s `rm_own` to `modules/regatta/tests/lib/suite.sh`, and documented the local `check()` variants.
 - `week-digest` reports the transcript mirror on every non-confidential read instead of silently reading this host
   alone: when `wharf/transcript-mirror` names peer hosts (read by `tend`'s rule, including one-word-per-line overlay
   notes), each configured host's session count and pull age are printed alongside any `MIRROR_DIR` host (`mirror` in

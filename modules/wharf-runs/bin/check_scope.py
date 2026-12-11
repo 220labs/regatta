@@ -173,8 +173,9 @@ for p in changed:
             name, rest = m.group(1), m.group(2)
             own.add(name)
             if not rest.startswith("tests/"): non_test_own.add(name)
-            # a suite or prose is the module's own; a skill or an agent is behaviour another suite may read
-            if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
+            # a suite or prose is the module's own; modules/regatta/tests/lib/ (shared suite helpers, S6), a skill or an agent is behaviour another suite may read
+            own_test = rest.startswith("tests/") and not (name == "regatta" and rest.startswith("tests/lib/"))
+            if name not in mods or not (own_test or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
             if not mapsrc or name in suited: continue
         # with a map, the sidecar's paths are the map's to place, as docs/ is
         if p.startswith(SIDECAR) and not mapsrc and has_side: side = side or p; continue

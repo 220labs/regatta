@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
 - dispatch writes Sheepfold's child link (ported from the overlay's dispatch, whose branch never landed before the
   move, the owner's keep of 2026-11-25): a run a session starts nests under that session in Sheepfold's list. The
   session's call makes the child's session id, and writes `<child id>.json` = `{"parent": "<session id>"}` into the
@@ -116,6 +118,7 @@
   `--list-shards` take the same per-shard scope.
 - `test_check.sh` holds its queue-position fixture until explicitly released, so a slow third waiter still
   sees the queued predecessor instead of racing a two-second sleep.
+- code-quality S6: taught `check_scope.py` that `modules/regatta/tests/lib/` is deep (running dependent modules' suites on changes to the shared suite library), unified `lib/core_path.py` to the core's canonical `templates/find_core.py` (using `find_hooks()` in `bin/hail` and the core-path test probes), migrated identical suites and `config_fixture.sh` to `suite.sh`, and documented `test_dispatch.sh`'s `check()` variant.
 - `check_scope.py`: a change to `.claude/rules/*.md` (the traps, read by no suite; traps-scoped, 2026-12-08) reaches no
   suite, as one under `docs/` does, where it ran the whole line, CI's Linux jobs included.
 - priority-carry (the owner, 2026-12-08): a raised or lowered build's rank goes on with what pushes its branch through.

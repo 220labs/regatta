@@ -5,6 +5,7 @@
 # cases are wharf's tests/test_ci_provider.sh. Scratch HOME and config dir; every name made up.
 #   bash modules/lighthouse/tests/ops.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset REGATTA_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 unset AUTOFINISH_CALLER_UNATTENDED   # unattended_caller() reads it too: `ops arm`'s attended case would refuse under it
@@ -16,7 +17,6 @@ export HOME="$T/home" REGATTA_CONFIG="$T/config"
 mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own lighthouse)" "$T/logs"
 printf '%s\n' "$T/logs" > "$(cfg_own regatta/log-dir)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 TOK="fake-desk-token-0123456789"; CTOK="cci_FAKECIRCLETOKEN987"
 SD="$(cfg_own lighthouse/secrets)"; TF="$SD/ops.env"

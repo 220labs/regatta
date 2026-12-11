@@ -5,6 +5,7 @@
 # projects folder, registry, vault and login dirs; no real memory is read or moved. No network.
 #   bash modules/atlas/tests/knowledge-home.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT   # physical: the tool reports resolved paths
@@ -15,7 +16,6 @@ H="$T/u"; export HOME="$H" REGATTA_CONFIG="$T/cfg"; mkdir -p "$H" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 S="$T/root"; mkdir -p "$S/modules"
 cp -R "$ROOT/modules/regatta" "$ROOT/modules/atlas" "$S/modules/"

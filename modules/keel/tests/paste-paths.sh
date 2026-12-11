@@ -2,6 +2,7 @@
 # Tests for bin/paste-paths — the built-in cases, then two fixture files through the real CLI.
 #   bash modules/keel/tests/paste-paths.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)  # /var is /private/var: the hand-over line's file link is compared resolved anyway
@@ -27,7 +28,6 @@ unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why
 form() {  # form <doc>: its spacesheep page — the form since 2026-10-14; unpinned, any page passes
   echo "https://spacesheep.dev/@sam/$(basename "$1" .md)"; }
 SPACE=https://spacesheep.dev/@sam/orch
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in [$1]"; fails=$((fails+1)) ;; esac; }
 
 python3 "$B/paste-paths" --self-test > "$T/self" 2>&1; rc=$?

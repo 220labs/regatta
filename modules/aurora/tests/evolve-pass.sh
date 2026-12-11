@@ -27,6 +27,7 @@ printf 'testhost\n' > "$(cfg_own regatta/host-name)"
 export EVOLVE_STATE="$L/aurora/evolve" ASKS_FINDINGS="$L/evolve/findings" CLAUDE_REPOS_JSON="$(cfg_own repos.json)"
 
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }

@@ -2,12 +2,12 @@
 # The selectors against stand-in suites: coverage, refusals, Linux proof runs and the Mac share.
 # No process inspection, network or real HOME; also exercise the portable fixture helpers.
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # check.sh's own modes, from whoever started this suite: the stand-in runs below set each where meant
 unset WHARF_RUNS_LINUX_PROOF WHARF_RUNS_SKIP_LINUX_OK WHARF_RUNS_CHECK_LANES
 D="$(cd "$(dirname "$0")" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 export HOME="$T/home"; mkdir -p "$HOME" "$T/config"
 . "$D/config_fixture.sh"
 printf 'caller must stay unchanged\n' > "$T/caller-gitconfig"

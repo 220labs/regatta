@@ -4,16 +4,16 @@
 # window opened (PICKUP_NO_START / --dry-run).
 #   bash modules/wharf-runs/tests/test_pickup.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 # the regatta core's hooks/ (common.py), found as the tools find it (lib/core_path.py); wharf's peers by its tool()
-CORE="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; print(core_path.hooks() or "")' "$B/../lib")"
+CORE="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; print(core_path.find_hooks() or "")' "$B/../lib")"
 [ -n "$CORE" ] || { echo "FAIL: the regatta core is missing"; exit 1; }
 # wharf's hooks/ (branches.py, checkpoint.py) and bin/ (session_status.py), the folders pickup imports from
 WHOOKS="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.tool("branches.py").parent)' "$CORE")"
 WBIN="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.tool("session_status.py").parent)' "$CORE")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -40; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
@@ -31,7 +31,6 @@ RCH=\''"$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home")/modules/wharf
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 export ACCOUNTS_FILE="$T/no-accounts.json"   # no registry unless a case names one: the default is the config dir's lighthouse/accounts.json, the real one (B9)
 mkdir -p "$HOME/.claude/projects" "$HOME/.claude/sessions" "$HOME/projects"
 git config --global user.name Test; git config --global user.email t@example.com

@@ -4,13 +4,13 @@
 # validates (its host, kind, when, text and --about patterns) and answers from a table; no network, no model.
 #   bash modules/helm/tests/test_charter.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 LX="$(cd "$B/../libexec" && pwd)"
 TD="$(cd "$(dirname "$0")" && pwd)"
 export REGATTA_HOME="$(cd "$B/../../.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 . "$TD/config_fixture.sh"; fixture_config "$T/config"
 export PLANS_DIR="$T/plans" PLAN_HOST=testhost HOME="$T/home" PLAN_NO_DEPLOY=1 PLAN_NO_MEMO=1 PLAN_NO_GH=1 PLAN_NO_WHARF=1 \
        MEMO_STATE_DIR="$T/memo" STALLS_HAIL="$T/hail" HAIL_CALLS="$T/hail-calls.jsonl" HAIL_VERDICTS="$T/hail-verdicts.json" \

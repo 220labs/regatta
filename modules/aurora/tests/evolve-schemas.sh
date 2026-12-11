@@ -21,6 +21,7 @@ mkdir -p "$CP" "$C/regatta" "$C/aurora/scopes" "$C/sextant" "$C/helm" "$P" "$L"
 printf '%s\n' "$P" > "$C/regatta/projects"; printf '%s\n' "$L" > "$C/regatta/log-dir"
 export EVOLVE_STATE="$L/aurora/evolve" CLAUDE_REPOS_JSON="$C/repos.json"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }

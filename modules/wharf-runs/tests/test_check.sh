@@ -4,10 +4,10 @@
 # --ci (by hand; wharf-runs' check.sh passes no flag) runs only the CI scope and workflow cases, without the
 # local slot/process tests.
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # this suite runs inside unattended /finish runs too; its cases set CLAUDE_UNATTENDED themselves
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED TURN_RELEASE CHECK_NO_PS
 # A hand run of check.sh may set this flag; nested fixtures select their own share.
@@ -965,6 +965,15 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
     "3" "…another .github/ file still reaches no module suite (plugin and the line's own commands, todo-md and quality, run)"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/check.yml | grep -c '^RUN.*modules/wharf changed')" \
     "1" "…check.yml reaches wharf's suite, which reads it (its roads and trigger cases)"
+  # code-quality S6: modules/regatta/tests/lib/ (shared suite helpers) is deep, so a change there runs every dependent module's suite;
+  # another file under modules/regatta/tests/ stays regatta's own (dependent modules skipped).
+  sl_out=$(CHECK_CMDS="$(printf '%s\n' "bash modules/regatta/tests/check.sh" "bash modules/atlas/tests/check.sh" "bash modules/wharf/tests/check.sh")" \
+    python3 "$B/check_scope.py" "$T/sc" "$at" modules/regatta/tests/lib/suite.sh)
+  check "$(printf '%s\n' "$sl_out" | grep -c '^RUN')" "3" "modules/regatta/tests/lib/ is deep: every dependent module's suite runs"
+  check "$(printf '%s\n' "$sl_out" | grep -c '^RUN.*uses modules/regatta, changed')" "2" "  each dependent runs for uses modules/regatta, changed"
+  st_out=$(CHECK_CMDS="$(printf '%s\n' "bash modules/regatta/tests/check.sh" "bash modules/atlas/tests/check.sh" "bash modules/wharf/tests/check.sh")" \
+    python3 "$B/check_scope.py" "$T/sc" "$at" modules/regatta/tests/check.sh)
+  check "$(printf '%s\n' "$st_out" | grep -c '^RUN'):$(printf '%s\n' "$st_out" | grep -c '^SKIP')" "1:2" "  another file under modules/regatta/tests/ stays own-only: dependents skipped"
   ( cd "$T/sc" && git reset -q --hard HEAD~1 ) > /dev/null 2>&1
   commit "docs/café-scope-case.md"
   check "$(bash "$T/sc/.github/ci/share.sh" scope "$at" | cut -c1-4)" "NONE" "a docs file with a non-ASCII name: NONE (paths unquoted)"

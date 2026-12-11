@@ -9,13 +9,13 @@
 # xhigh (D1-A), each with the Receipt its hand-back owes. No network, no model.
 #   bash modules/wharf/tests/test_agents.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/.." && pwd)"   # the module (B6)
 A="$B/agents"
 # keel is a peer (its own module, or an overlay's legacy bin/): found through the core, its cases skipped without it.
 KEEL=$(python3 "$B/../regatta/bin/regatta" which keel 2>/dev/null) || KEEL=""   # none: a line on stdout, exit 1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 echo "agents: the architect pair has one body"
 shared() { awk '/^<!-- shared:/{f=1} f' "$1"; }

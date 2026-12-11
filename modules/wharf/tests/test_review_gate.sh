@@ -4,6 +4,7 @@
 # stay with the agents until they join this module.)
 #   bash modules/wharf/tests/test_review_gate.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"   # the wharf module
 B="$M/bin"
 GATE="$M/../regatta/bin/gate"            # the core's
@@ -50,9 +51,6 @@ EOF
 export GATE_TABLE="$T/table.json"   # bin/gate reads this, except where a case names a scratch copy
 fails=0
 # BSD and GNU sed disagree on `-i ''` (GNU takes '' as the script and the real script as a file name); `-i.bak` and a rm work on both.
-sedi() { local f="${!#}"; sed -i.bak "$@" && rm -f "$f.bak"; }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 # ---------- plan ----------

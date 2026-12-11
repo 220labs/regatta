@@ -4,7 +4,6 @@ set -u
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_BRIEF
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-export REGATTA_CONFIG="$T/config"
 . "$B/../tests/config_fixture.sh"; fixture_config "$T/config"
 export HOME="$T/home" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$HOME"

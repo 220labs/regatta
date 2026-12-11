@@ -3,11 +3,11 @@
 # scratch repos, with the driver named as `merge.union.driver` the way `list-merge install` names it.
 #   bash modules/wharf/tests/test_list_merge.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 LM="$B/list-merge"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # git's identity in a file of the suite's own (a moved or bare runner has none; AGENTS.md's Traps); the
 # driver is configured per command (-c), so the machine's own config is never read or written
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"

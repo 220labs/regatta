@@ -3,13 +3,13 @@
 # never read.
 #   bash modules/lighthouse/tests/trust-projects.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 unset CLAUDE_CONFIG_DIR   # a session on another account's dir must not test against it (review 2026-10-03)
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export REGATTA_CONFIG="$T/config"; mkdir -p "$(cfg_own)"   # the projects folder: the default, under HOME
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 run() { HOME="$T" TRUST_PROJECTS_SETTLE=0 python3 "$B/trust-projects" "$@"; }
 has() { python3 -c "import json,sys; p=json.load(open(sys.argv[1])).get('projects',{}); print((p.get(sys.argv[2]) or {}).get('hasTrustDialogAccepted') is True)" "$T/.claude.json" "$1"; }
 

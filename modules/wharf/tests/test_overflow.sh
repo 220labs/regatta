@@ -4,11 +4,11 @@
 # No network, no GitHub, no real unit touched.
 #   bash modules/wharf/tests/test_overflow.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 CP="$M/bin/ci-provider"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # hermetic: the suite's own config dir, HOME (the state file and limits.jsonl live under it) and git identity; no
 # marker of the session that runs it (a tick refuses an unattended caller and a session)

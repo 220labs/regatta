@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).
 - `read` (S8): `bin/imessage-rig read --chat NAME|#N|self` with `--last`, `--since`, `--all`
   (tapbacks and group events) and `--json`, decoding `text` and `attributedBody` via
   a sibling 220 Labs tool's `body_of` under its MIT notice (dropping `U+FFFC` and matched LRO+PDF pairs while

@@ -6,6 +6,7 @@
 # LOOKOUT_AUTOFINISH). Nothing is hailed, dispatched or deployed for real.
 #                                                          bash modules/keel/tests/test_lookout.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d)
 T=$(cd "$T" && pwd -P)   # git prints resolved paths; /var vs /private/var would differ
@@ -35,8 +36,6 @@ unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SE
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 mkdir -p "$T/bin" "$T/state" "$T/sheep" "$T/ask" "$T/runs" "$T/srv"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 gitc() { git -C "$1" -c user.name=t -c user.email=t@t "${@:2}"; }
 

@@ -5,11 +5,11 @@
 # is synthetic. Portable: it runs on Linux too.
 #   bash modules/wharf/tests/test_council_arm_user.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 T="$(cd "$T" && pwd -P)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); fi; }
 hasnt() { if printf '%s\n' "$1" | grep -qF -- "$2"; then echo "  FAIL $3: unexpected [$2]"; printf '%s\n' "$1" | sed 's/^/         | /' | head -40; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 CHMOD="$(command -v chmod)"; LS="$(command -v ls)"

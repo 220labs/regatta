@@ -4,12 +4,12 @@
 # and `git` (a fast-forward of main gated on check --verify, A3); S3's quiet pieces (checkpoint's
 # publish and PR, sync's fetch, ci-provider's GitHub verbs). Throwaway repos over local bare remotes; no network.   bash modules/wharf/tests/test_forge.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 D="$(cd "$(dirname "$0")" && pwd)"; M="$(cd "$D/.." && pwd)"; ROOT="$(cd "$M/../.." && pwd)"
 PP="$M/templates/code/git-hooks/pre-push"; HOOK="$M/hooks/checkpoint.py"; PR="$M/libexec/pr"
 CHECK="$ROOT/modules/wharf-runs/bin/check"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { if grep -q -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: no [$2] in"; sed 's/^/      /' "$1"; fails=$((fails+1)); fi; }
 # what a dispatched or finishing run carries must not decide a case here (AGENTS.md's suite trap)
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID GIT_PUSH_OK VSCODE_GIT_COMMAND REGATTA_HOME GIT_SSH_COMMAND GIT_SSH

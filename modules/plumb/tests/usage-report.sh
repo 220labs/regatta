@@ -4,6 +4,7 @@
 # no model, nothing outside a scratch dir. Some cases read peers through the core's tool(): lighthouse's
 # publish, wharf's fork_claude_session.py, aurora's week-digest (the fork section skips without them).   bash modules/plumb/tests/usage-report.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/; the cases below name tools beside it
 peer() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import common; print(common.tool(sys.argv[2]) or "")' "$B/../lib" "$1"; }
 PUBLISH=$(peer publish); FORK=$(peer fork_claude_session.py); WD=$(peer week-digest)
@@ -16,8 +17,6 @@ printf 'data:project_data\n' > "$T/config/lighthouse/shares"   # bin/publish's d
 # the core's log dir, where the trim line reads the night's verdicts: a scratch one, never this Mac's
 mkdir -p "$T/config/regatta" && echo "$T/logdir" > "$T/config/regatta/log-dir"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 export TZ=America/Los_Angeles

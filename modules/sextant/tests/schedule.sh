@@ -5,6 +5,7 @@
 # with a stand-in claude. Scratch HOME and config dir, any OS; no launchd, no network, no model.
 #   bash modules/sextant/tests/schedule.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 R="$(cd "$D/../.." && pwd -P)"
 T=$(mktemp -d); T="$(cd "$T" && pwd -P)"; unrelated=""
@@ -15,7 +16,6 @@ unset REGATTA_HOME REGATTA_LEGACY SEXTANT_LABEL SEXTANT_LOG SEXTANT_WEEKLY SEXTA
       SEXTANT_LAUNCH_DIR SEXTANT_LAUNCHCTL SEXTANT_CLAUDE SEXTANT_CAP SEXTANT_LOG_DIR SOUNDINGS_BY_HAND WEEKLY_RUN \
       ATLAS_LAYER ATLAS_VAULT SPARKS_CONFIG CLAUDE_BULLETIN
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
 mkdir -p "$HOME" "$(cfg_own atlas)" "$CLAUDE_CONFIG_DIR" "$T/layer" "$T/vault"
 printf 'lay\n%s\n' "$T/layer" > "$(cfg_own atlas/layer)"; printf 'vlt\n%s\n' "$T/vault" > "$(cfg_own atlas/vault)"

@@ -9,6 +9,7 @@
 # match. No network, no model.
 #   bash modules/helm/tests/test_scope_doc.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 TD="$(cd "$(dirname "$0")" && pwd)"
 R="$(cd "$TD/../../.." && pwd)"
@@ -45,7 +46,6 @@ JSON
 printf '{"repos": {' > "$T/torn.json"
 export CLAUDE_REPOS_JSON="$T/repos.json"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 HELM="$B/../libexec/helm"
 refused() {   # refused <dir> <scope> [env…]: the exit code, and whether the refusal names the suite's folder
   local d="$1" s="$2"; shift 2

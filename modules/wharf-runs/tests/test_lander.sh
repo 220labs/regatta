@@ -6,6 +6,7 @@
 # waits for a recorded pass there (AGENTS.md), so this suite stays off check.sh's LINUX_OK list.
 #   bash modules/wharf-runs/tests/test_lander.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # a dispatched run's markers would change what is tested (AGENTS.md's attended-behaviour trap): the fixed names,
 # then every DISPATCH_*, RUN_SEED_*, SKIPPER_*, HELM_*, AUTOFINISH_* by pattern
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_REPOS_JSON \
@@ -15,7 +16,6 @@ D="$(cd "$(dirname "$0")" && pwd)"
 B="$(cd "$D/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | tail -8; fails=$((fails+1)); fi; }
 . "$D/config_fixture.sh"; fixture_config "$T/config"
 export HOME="$T/home"; mkdir -p "$HOME/projects"

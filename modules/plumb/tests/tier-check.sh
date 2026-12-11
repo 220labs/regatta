@@ -19,6 +19,7 @@ mkdir -p "$HOME" "$(cfg_own)"
 echo '{"model":"opus","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}}' > "$T/settings.json"
 echo '{"oauthAccount":{"emailAddress":"a@b","organizationType":"claude_max"}}' > "$T/claude.json"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }

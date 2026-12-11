@@ -5,6 +5,7 @@
 # synthetic projects). No network, no cloud, no GitHub.
 #   bash modules/lighthouse/tests/burst.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset REGATTA_HOME REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLOUDSDK_CONFIG CLOUDSDK_ACTIVE_CONFIG_NAME
 C="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$C/../.." && pwd -P)"
@@ -16,7 +17,7 @@ mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/bin" "$T/nogc"
 echo "$R" > "$(cfg_own home)"
 ST="$T/hm/.local/state/regatta"   # the state files, under the moved HOME
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
+# local has(): matches output text and clips its failure diagnostic (shared has reads a file).
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:400}]"; fails=$((fails+1));; esac; }
 hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:400}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 

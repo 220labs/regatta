@@ -16,6 +16,7 @@ unset CLAUDE_UNATTENDED   # the other unattended marker, which the loop above ne
 export REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/cc"
 mkdir -p "$T/config" "$T/cc"
 fails=0
+# local check(): dumps up to 20 lines of $T/out on failure (kept as variant of suite.sh)
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; sed 's/^/         | /' "$T/out" | head -20; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
