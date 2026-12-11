@@ -12508,25 +12508,28 @@ def team_page_refused(plan, top, text, block):
         return ("its Routed: page %s is another host's Team page — this host makes none, and only a deploy there "
                 "updates it" % r["space"])
     # sheep refuses every deploy while a stray of this doc's key, or (for a new page) one made in this checkout under
-    # another key, is still up (and while an update miss of this doc, or a drained miss of this checkout, waits to be
-    # deleted): `line` owes no page it would refuse (the landing review, round 1). Pins only, no MCP: `keel sheep` stays
-    # the road that retries the delete
+    # another key, is still up (and while an update miss of this doc waits to drain before it is let go): `line` owes no
+    # page it would refuse (the landing review, round 1). Pins only, no MCP: `keel sheep` reads whether a stray is gone,
+    # and never deletes it (keel deletes no page made before the deploy at hand: confidential-doc-watch)
     here = team_checkout(top)
     for k2, q in ps.items():
         if not isinstance(q, dict):
             continue
-        strays = list(q.get("team_strays") or [])
+        strays = [(st, False) for st in q.get("team_strays") or []]
         miss = q.get("team_miss")
-        if isinstance(miss, dict) and miss.get("space") and (k2 == key or (miss["space"] != q.get("space")
-                                                                            and miss.get("drained"))):
-            strays.append(miss)
-        for st in strays:
+        if isinstance(miss, dict) and miss.get("space") and k2 == key and not miss.get("drained"):
+            strays.append((miss, True))
+        for st, is_miss in strays:
             if not isinstance(st, dict):   # a hand-edited or older entry: every other stray reader skips it too
                 continue
             made = st.get("checkout")
             if (k2 == key and (not made or made == here)) or (not pin.get("space") and here and made == here):
-                return ("a page a deploy put outside team %s is still up (%s) — no new page until it is deleted; "
-                        "`keel sheep` retries the delete" % (block["team"], st.get("url") or st.get("space")))
+                if is_miss:   # a page the server put in another team (the owner may have moved it): keel lets it go
+                    return ("its page %s is outside team %s and waits to be let go — `%s sheep` drains its Saves and "
+                            "lets it go, left up as it is; no new page until then" % (st.get("url") or st.get("space"),
+                                                                                    block["team"], keel_cmd()))
+                return ("a page outside team %s is still up (%s) — no new page until it is deleted; keel deletes no "
+                        "page made before a deploy: delete it by hand" % (block["team"], st.get("url") or st.get("space")))
     return None
 
 
@@ -12906,7 +12909,7 @@ ADOPT_ALWAYS = ("space", "url", "ss", "aliases", "dropped_with", "taken", "seen_
                 "team_space", "team_miss", "checkout", "let_go")
 # What a pin drops with a page it lets go under a scope's Team (sheep-teams S4): the page and the cursors that
 # were that page's, as M19's lost space drops them, and the Team it was checked into; the owner's Saves (drained
-# from the page first: team_let_go), refused Saves, taken threads, block ids, the strays to delete and the checkout
+# from the page first: team_let_go), refused Saves, taken threads, block ids, the strays left for the owner and the checkout
 # they were all made in stay (a pin holding a Team page's Saves is that checkout's: the S4 fix round's round 2).
 TEAM_DROP = ("space", "url", "sha", "fmt", "events_after", "events_at", "opens_seen", "reads_seen", "link_shown",
              "team", "team_id", "account", "team_space")
@@ -12988,7 +12991,7 @@ def team_fence(pin, top, rel, space=None):
                    "nothing read or written from here" % rel)
 
 
-# A new page the server put outside the scope's Team (a domain in the Team's audience, a team value it reads otherwise)
+# A new page the server put outside the scope's Team (another team, or none it reads)
 # misses again on the next deploy: without a hold, every hook and `keel line` published the doc beyond the Team for a
 # moment, deleted it and spent a row of the publish budget (the S4 build review, round 4). One hold per Team, on this
 # Mac, for TEAM_HOLD_S: no deploy into it meanwhile, and `line` owes no page. Removing the file lifts it sooner.
@@ -13058,9 +13061,11 @@ def routed_elsewhere(key, space, team, top, ps=None):
 
 
 def team_strays_left(key, deadline=None, checkout=None, others=False):
-    """Delete the pages a Team deploy put outside the Team and could not delete (`team_strays`), before a deploy;
-    the URLs of those still up, each removed from its pin once gone. A drained update miss (`team_miss` whose page
-    was already let go) is promoted to `team_strays` first so it deletes before any new deploy. KEY's own strays
+    """The pages a Team deploy put outside the Team and could not delete at once (`team_strays`), as they stand before
+    a deploy: the URLs of those still up, each removed from its pin once get_space no longer finds it. Read only: keel
+    deletes no page made before the deploy at hand (confidential-doc-watch, the owner 2026-12-07: "the job should never
+    delete the docs I open"), so a stray is the owner's to delete. A drained update miss (`team_miss` whose page was
+    already let go) is settled first: its page stays up as it is, listed in `let_go`, and holds nothing. KEY's own strays
     hold every deploy of the doc. With OTHERS (this deploy would make a new page) a stray on another key made in this
     CHECKOUT holds it too: a stray stays on the key it was made under, and a rename or a landing deploys under a new
     key (round 3); a page already in the Team, or a doc whose page shows its commit, is never held by another doc's
@@ -13078,7 +13083,9 @@ def team_strays_left(key, deadline=None, checkout=None, others=False):
         if k2 == key and checkout and made and made != checkout:
             continue
         if k2 == key or (others and checkout and made == checkout):
-            team_stray_record(k2, miss["space"], miss.get("url") or "", checkout=made or checkout)
+            update_pin(k2, lambda old, s=miss["space"]: {k: v for k, v in old.items() if k != "team_miss"}
+                       if isinstance(old.get("team_miss"), dict) and old["team_miss"].get("space") == s
+                       and old["team_miss"].get("drained") else old)
     left = []
     for k2, q in sorted(pins().items()):
         if not isinstance(q, dict) or not q.get("team_strays"):
@@ -13091,12 +13098,22 @@ def team_strays_left(key, deadline=None, checkout=None, others=False):
                 continue  # KEY's own pin, shared by another checkout of the same folder name: its stray is not ours
             if not (isinstance(st, dict) and st.get("space")):
                 continue  # a hand-edited or older entry, skipped as every stray reader does: never dropped undeleted
-            why = team_gone(st["space"], deadline)
-            if why:
-                left.append(st.get("url") or st.get("space"))
-            else:
+            if team_gone_read(st["space"], deadline):
                 update_pin(k2, lambda old, st=st: without_stray(old, st))
+            else:
+                left.append(st.get("url") or st.get("space"))
     return left
+
+
+def team_miss_settle(space):
+    """Every local pin's `team_miss` of page SPACE dropped, called once that page was let go (its Saves and the owner's
+    words drained): it stays up as the owner left it, listed in the pin's `let_go`, and nothing deletes it. A twin's
+    undrained mark of the same page goes too, as team_stray_record cleared every pin's (a twin shares the page's
+    comments, which the let-go drained), so no twin's `line` waits on a page already let go."""
+    for k2, q in sorted(pins().items()):
+        if isinstance(q, dict) and isinstance(q.get("team_miss"), dict) and q["team_miss"].get("space") == space:
+            update_pin(k2, lambda old, s=space: {k: v for k, v in old.items() if k != "team_miss"}
+                       if isinstance(old.get("team_miss"), dict) and old["team_miss"].get("space") == s else old)
 
 
 def without_stray(old, st):
@@ -13135,19 +13152,69 @@ def team_stray_delete(key, space, url, deadline=None, checkout=None):
     return None
 
 
-def team_undo(key, space, url, miss, deadline=None, checkout=None, let_go=False):
-    """A page the server placed outside the scope's Team: recorded on the pin as a stray first (a delete the hook's
-    kill cuts short is retried by the next deploy), deleted at once with the key that made it (MCP delete_space, this
-    design's only page delete) and read back gone. `let_go`: an update miss whose Saves and comment answers were
-    drained first. The Stop's words name the page first: checkpoint keeps 120 of them."""
+def team_undo(key, space, url, miss, deadline=None, checkout=None):
+    """A page this deploy just made, which the server placed outside the scope's Team: recorded on the pin as a stray
+    first, deleted at once with the key that made it (MCP delete_space, this design's only page delete) and read back
+    gone. Only this deploy's own new page: a page made before it is never deleted (team_strays_left reads a stray that
+    did not delete, and leaves it to the owner). The Stop's words name the page first: checkpoint keeps 120 of them."""
     why = team_stray_delete(key, space, url, deadline, checkout=checkout)
     if why:
-        tail = "this commit went to it; the pin lets the page go; " if let_go else ""
-        return "spacesheep: %s is outside team — delete it by hand; %s; %sdeleting failed (%s)" % (url, miss, tail, why[:120])
-    if let_go:
-        return ("spacesheep: %s — %s, and this commit went to it; the pin lets the page go, and the page was deleted "
-                "at once" % (url, miss))
+        return "spacesheep: %s is outside team — delete it by hand; %s; deleting failed (%s)" % (url, miss, why[:120])
     return "spacesheep: %s — %s — the page was deleted at once; nothing was pinned" % (url, miss)
+
+
+def team_left_up(url, miss):
+    """The Stop's words for an update miss: the pinned page was let go and stays up as it is (the owner may have moved
+    it on purpose); the doc's next deploy makes a page in its Team."""
+    return ("spacesheep: %s — %s, and this commit went to it; the pin lets the page go and leaves it up as it is (keel "
+            "deletes no page made before a deploy)" % (url, miss))
+
+
+def narrow_words(words):
+    """The audience words a share of one page can change (team_narrow_line's): every word but a Team's domain."""
+    return [w for w in words or [] if isinstance(w, str) and not w.startswith("domain")]
+
+
+def team_narrow(space, res, team, deadline=None):
+    """(line, failed): team_narrow_line's words and the audience keel could not narrow (a list), or None."""
+    failed = []
+    return team_narrow_line(space, res, team, deadline, failed), (failed or None)
+
+
+def team_narrow_line(space, res, team, deadline, failed):
+    """The line for a page this deploy just made, which the server answered open beyond TEAM (RES, deploy's answer):
+    set to the Team's audience (MCP share_space, visibility private: the only audience keel ever changes, and only on
+    its own new page) and read back with get_space; where that does not take or does not read, the page is kept and
+    named, never deleted (confidential-doc-watch). A Team whose audience reaches a domain is the Team's own rule, which
+    no share of one page changes: named, kept."""
+    sp = load_lib("scope_publish")
+    url = res.get("url") or space
+    dom = sp.audience_domain(res)
+    flags = narrow_words(sp.audience_wide(res))
+    said = []
+    if flags:
+        try:
+            m = Mcp(sheep_key(), timeout=team_timeout(deadline))
+            m.call("share_space", {"uuid": space, "visibility": "private"})
+            got = m.call("get_space", {"uuid": space})
+            got = got if isinstance(got, dict) else {}
+            left = narrow_words(sp.audience_wide(got))
+            why = None if sp.audience_read(got) and not left else (
+                "get_space still reads it %s" % ", ".join(left) if left else "get_space names no audience")
+        except Exception as e:   # cq: broad-except Stop, or no answer: the page is kept and named, never deleted
+            why = str(e)[:120]
+        if why:
+            failed.extend(flags)
+            said.append("open beyond team %s (%s), and keel could not set it to the Team's audience (%s): kept, never "
+                        "deleted — `spacesheep share %s --visibility private` is the owner's" % (team, ", ".join(flags),
+                                                                                                why, space))
+        else:
+            said.append("came back open beyond team %s (%s), and was set to the Team's audience (private)"
+                        % (team, ", ".join(flags)))
+    if dom:
+        said.append("team %s's audience reaches a domain (lives in: %s), the Team's own rule: kept, never deleted"
+                    % (team, dom))
+    return "spacesheep: %s, a new page — %s" % (url, "; ".join(said))
 
 
 def team_let_go(key, space, p, pin, deadline=None, top=None, rel=None, text=None, ref="HEAD", miss_only=False):
@@ -13156,13 +13223,13 @@ def team_let_go(key, space, p, pin, deadline=None, top=None, rel=None, text=None
     as the deploy holds it (the file, or a branch's blob on sheep_blob's road), which the owner's comments are judged
     against. MISS_ONLY: SPACE is the pin's undrained `team_miss` page, which the pin no longer points at (a Routed: line
     moved it: line_first); drained by the miss record's cursors, and only the miss is marked, the pin's own page and
-    Team left as they are, so team_strays_left deletes it next (the S4 fix round)."""
+    Team left as they are; team_miss_settle then drops the miss, the page left up (the S4 fix round)."""
     try:
         mcp = Mcp(sheep_key(), timeout=team_timeout(deadline))
         drain_saves(mcp, key, space, path=p, row=None if p else pin_row(key, pin), miss=miss_only)
         if text is not None or p:
             # the owner's comment answers, notes and feedback too: once let go, no pull reads this page's threads again
-            # (and the D1-A delete removes them), so words typed there and not yet taken in keep the page until `sheep
+            # (and once let go it is read no more), so words typed there and not yet taken in keep the page until `sheep
             # pull --write` takes them (the landing review). Judged by the pull's own rules: its `sent`, its Team
             # ownership and git's newer answers, or a thread the pull keeps open would hold the page for good. A Stop
             # here keeps the pin's `space`, which that pull reads
@@ -13172,7 +13239,7 @@ def team_let_go(key, space, p, pin, deadline=None, top=None, rel=None, text=None
                 merged = dict(merged, **{k: v for k, v in (missed_view(merged, (merged.get("team_miss") or {}).get("checkout"))
                                                          or {}).items() if k in ("ss", "aliases", "dropped_with")})
             # a Team page's comments count by the owner's address, so with none known every one reads as no one's and
-            # the page would go (the D1-A delete with it) over the owner's words: kept until the key is set, and read
+            # the page would be let go over the owner's words: kept until the key is set, and read
             # by address only: a comment the text form returns names none, so one there keeps the page too (round 2)
             if not owner_email():
                 raise Stop("spacesheep: %s is not this Team's page, and no owner address is set to read its comments "
@@ -13303,11 +13370,11 @@ def landed_pin(top, repo, rel, key, every, ref):
 
 def kept_miss(mine, was, have=None, what=""):
     """{team_miss} to carry when the adopting pin MINE takes WAS's page: MINE's own pending update miss (its page outside
-    the Team) survives the drop, as it is that page's only record, which team_strays_left promotes and deletes at the
-    next deploy (the landing review); {} when it has none. A miss on main's own page HAVE, which adopt_page has just
-    read empty and drained, is drained (the S4 fix round). When WAS brings a miss too, MINE's goes to `team_strays`,
-    deleted before any new page (round 2), but only once drained: an undrained one keeps its own record for sheep's
-    drain road, and with WAS's undrained too, None, said with WHAT: no adoption this time (the S4 fix round)."""
+    the Team) survives the drop, as it is that page's only record, which sheep's drain road lets go at the next deploy
+    (the landing review); {} when it has none. A miss on main's own page HAVE, which adopt_page has just read empty and
+    drained, is drained (the S4 fix round). When WAS brings a miss too, a drained one of either is settled (its page left
+    up as it is: keel deletes no page made before a deploy), an undrained one keeps its own record for sheep's drain
+    road, and with both undrained, None, said with WHAT: no adoption this time (the S4 fix round)."""
     miss = mine.get("team_miss")
     if not (isinstance(miss, dict) and miss.get("space")):
         return {}
@@ -13316,10 +13383,10 @@ def kept_miss(mine, was, have=None, what=""):
     theirs = was.get("team_miss") if isinstance(was.get("team_miss"), dict) else None
     if not theirs:
         return {"team_miss": miss}
-    if miss.get("drained"):
-        return {"team_strays": [x for x in mine.get("team_strays") or [] if x != miss] + [miss]}
-    if theirs.get("drained"):   # WAS's drained miss is the one deleted at once; MINE's waits for its drain
-        return {"team_miss": miss, "team_strays": [x for x in mine.get("team_strays") or [] if x != theirs] + [theirs]}
+    if miss.get("drained"):   # let go and drained: its page stays up as it is, and no record is owed
+        return {}
+    if theirs.get("drained"):   # WAS's drained miss is settled (its page left up); MINE's waits for its drain
+        return {"team_miss": miss}
     print("memo: %s, and both pages hold an update miss not drained — no adoption this time; the next deploy drains "
           "this doc's first" % what, file=sys.stderr)
     return None
@@ -13429,20 +13496,21 @@ def adopt_page(top, branch, rel, key, repo, ref="HEAD", deadline=None):
 
 def miss_road(key, pin, block, p, deadline, top, rel, text, ref):
     """sheep's drain road for PIN's undrained `team_miss` of a page it no longer points at: drained (Saves and the
-    owner's untaken words first) and deleted at once; run before and after adoption, as a carry can bring one in
-    (the S4 fix round and its review). Returns the pin."""
+    owner's untaken words first) and let go, its page left up as it is (keel deletes no page made before a deploy);
+    run before and after adoption, as a carry can bring one in (the S4 fix round and its review). Returns the pin."""
     pending = pin.get("team_miss") if isinstance(pin.get("team_miss"), dict) else {}
     if (block and pending.get("space") and pending["space"] != pin.get("space") and not pending.get("drained")
             and pending.get("checkout") in (None, team_checkout(top))):
         # an update miss the pin was moved off before it drained (a Routed: line's page: line_first): nothing else
-        # ever reads that page again, so it drains here, its Saves and comment answers first, and team_strays_left
-        # deletes it below; before adoption, so no carry takes it undrained (the S4 fix round)
-        print("memo: %s's missed page %s — draining Saves before deleting it" % (rel, pending.get("url") or pending["space"]),
-              file=sys.stderr)
+        # ever reads that page again, so it drains here, its Saves and comment answers first, and is let go, left up
+        # as it is; before adoption, so no carry takes it undrained (the S4 fix round)
+        print("memo: %s's missed page %s — draining Saves, then letting it go (left up as it is)"
+              % (rel, pending.get("url") or pending["space"]), file=sys.stderr)
         pin = team_let_go(key, pending["space"], p, dict(pin, url=pending.get("url")), deadline, top=top, rel=rel, text=text,
                           ref=ref, miss_only=True)
-        # deleted at once, before any road below can stop the deploy (a Routed: page another host holds would stop every
-        # one, and team_strays_left's own call comes after it: the S4 fix round's review)
+        # settled at once, before any road below can stop the deploy (a Routed: page another host holds would stop
+        # every one, and team_strays_left's own call comes after it: the S4 fix round's review)
+        team_miss_settle(pending["space"])
         strays = team_strays_left(key, deadline, checkout=team_checkout(top))
         if strays:
             raise Stop("spacesheep: %s outside team %s — still up, delete by hand; no new page until it is gone"
@@ -13556,13 +13624,14 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
                        % (rel, pin.get("url") or lost, block["team"]))
         miss_rec = pin.get("team_miss") if isinstance(pin.get("team_miss"), dict) else None
         if miss_rec and miss_rec.get("space") == lost:
-            print("memo: %s's page %s missed team %s — draining Saves before deleting it"
+            print("memo: %s's page %s missed team %s — draining Saves, then letting it go (left up as it is)"
                   % (rel, pin.get("url") or lost, block["team"]), file=sys.stderr)
         else:
             print("memo: %s's page %s was not checked into team %s on this Mac — left as it is; the doc deploys to a new page there"
                   % (rel, pin.get("url") or lost, block["team"]), file=sys.stderr)
         pin = team_let_go(key, lost, p, pin, deadline, top=top, rel=rel, text=text,
                           ref=sha if src else "HEAD")
+        team_miss_settle(lost)   # every pin's mark of the page let go, a twin's included (as the other let-go roads)
     if block:
         strays = team_strays_left(key, deadline, checkout=team_checkout(top), others=not pin.get("space"))
         if strays:
@@ -13689,11 +13758,13 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         err = res.get("message") or res.get("error") or next((l for l in lines if l.startswith("✗")), lines[-1])
         cap = sheep_cap_words(cli, str(err), cached=deadline is not None)
         raise Stop("spacesheep deploy %s: %s%s" % (cap or "failed", str(err)[:200], " (not signed in? SPACESHEEP_KEY in .env)" if r.returncode == 3 else ""))
-    team_seen = None
+    team_seen, narrow = None, False
     if block:
-        # trusted on the server's answer alone (the design's option C): a new page outside the Team, or wider than
-        # it, is deleted at once; a pinned page the server reports elsewhere is let go (Saves and comment answers
-        # drained first), recorded as a stray and deleted, never written to again
+        # trusted on the server's answer alone (the design's option C): a new page outside the Team is deleted at once
+        # (this deploy's own page, never one made before it); a pinned page the server reports in another team is let
+        # go (Saves and comment answers drained first) and left up as it is, never written to again. Who may open a
+        # page is no miss (confidential-doc-watch): an update keeps the page, writes to it and names its audience; a
+        # new page that comes back wide is set to the Team's audience where keel can, else named
         sp = load_lib("scope_publish")
         updated = res.get("is_update") is True or bool(pin.get("space") and space == pin.get("space"))
         miss = sp.team_problem(block["team"], res, updated, pin_team_id=pin.get("team_id") if updated else None)
@@ -13712,8 +13783,9 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         if miss:
             here = team_checkout(top)
             # unbind first and remember the miss on every local pin bound to this page: a drain that stops on a down
-            # room or untaken comment answers keeps `space` until it drains, and the next deploy that lets the page go
-            # promotes `team_miss` to `team_strays` and deletes it (S4's landing ask, docs/sheep-teams-2026-11-03.md). No twin is left to bind it again (round 3).
+            # room or untaken comment answers keeps `space` until it drains, and the next deploy lets the page go once
+            # it drains (S4's landing ask, docs/sheep-teams-2026-11-03.md), never deleting it. No twin is left to bind
+            # it again (round 3).
             mark = {"space": space, "url": res["url"], "checkout": here}
             targets = {key} | {k2 for k2, q in pins().items()
                                if isinstance(q, dict) and (q.get("team_space") == space or q.get("space") == space)
@@ -13722,12 +13794,11 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
                 held = old.get("team_miss") if isinstance(old.get("team_miss"), dict) else {}
                 old = {k: v for k, v in old.items() if k != "team_space"}
                 if k2 != key and held.get("space") and held["space"] != space:
-                    # a twin's own miss of another page is that page's only record (S4 fix round): kept, a drained one
-                    # moved to its strays, which team_strays_left deletes
+                    # a twin's own miss of another page is that page's only record (S4 fix round): kept until it drains;
+                    # a drained one is settled, its page left up as it is
                     if not held.get("drained"):
                         return old
-                    return dict({k: v for k, v in old.items() if k != "team_miss"},
-                                team_strays=[x for x in old.get("team_strays") or [] if x != held] + [held])
+                    return {k: v for k, v in old.items() if k != "team_miss"}
                 return dict(old, team_miss=mark)
             for k2 in sorted(targets):
                 update_pin(k2, lambda old, k2=k2: unbind(old, k2))
@@ -13737,9 +13808,33 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             except Stop as e:   # the drain failed: keep the page until Saves/answers drain; still book the publish
                 sheep_book(cli, rel, cached=deadline is not None)
                 raise Stop("spacesheep: %s — %s, and this commit went to it; %s" % (res["url"], miss, e))
-            words = team_undo(key, space, res["url"], miss, deadline, checkout=here, let_go=True)
+            team_miss_settle(space)
             sheep_book(cli, rel, cached=deadline is not None)
-            raise Stop(words)
+            raise Stop(team_left_up(res["url"], miss))
+        wide = sp.audience_wide(res)
+        if wide and not updated:
+            # narrowed once the pin holds the page (below): a hook killed during share_space's posts leaves the page
+            # pinned, so the next deploy writes to it and helm's watch reads it, never an unrecorded wide page
+            narrow, line = True, None
+        elif wide and narrow_words(wide) and narrow_words(wide) == narrow_words(pin.get("narrow_failed")):
+            # keel made this page wide and could not narrow it: not the owner's setting, and not shared again here; a
+            # Team's domain is the Team's own rule, which neither keel nor that share changes, so the mark never holds it
+            line = ("spacesheep: %s is open beyond team %s (%s) — keel made it so and could not set it to the Team's "
+                    "audience; kept and written — `spacesheep share %s --visibility private` is the owner's"
+                    % (res["url"], block["team"], ", ".join(narrow_words(wide)), space))
+        elif wide and not narrow_words(wide):
+            # the Team's domain alone: the Team's own rule (team_narrow_line's words), never the owner's page setting
+            line = ("spacesheep: %s is open beyond team %s (%s) — the Team's own rule, which no share of one page "
+                    "changes: kept and written" % (res["url"], block["team"], ", ".join(wide)))
+        elif wide:
+            line = ("spacesheep: %s is open beyond team %s (%s) — the owner's setting: kept and written; keel changes "
+                    "no page's audience" % (res["url"], block["team"], ", ".join(wide)))
+        else:
+            line = None
+        if line and notes is not None:
+            notes.append(line)
+        elif line:
+            print(line, file=sys.stderr)
         team_seen = sp.team_of(res) or {}
 
     def change(pin):
@@ -13755,6 +13850,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             pin["fork"] = fork
         if block:  # the Team the page was checked into (S4): a pin without it is never written to under a block
             pin["team"], pin["team_space"], pin["checkout"] = block["team"], space, team_checkout(top)
+            if not narrow_words(sp.audience_wide(res)):   # back within its Team's own rule: a narrow keel owed is settled
+                pin.pop("narrow_failed", None)
             if team_seen.get("id"):
                 pin["team_id"] = str(team_seen["id"])
             owner = (res.get("space") or {}).get("owner") if isinstance(res.get("space"), dict) else None
@@ -13770,6 +13867,17 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         pin["dropped_with"] = dict(list(dw.items())[-200:])
         return pin
     update_pin(key, change)
+    if narrow:
+        # marked owed before the share: a hook killed during its posts leaves the mark, so no later update calls the
+        # page's audience the owner's setting; a narrow that takes lifts it
+        update_pin(key, lambda q: dict(q, narrow_failed=narrow_words(sp.audience_wide(res))))
+        line, failed = team_narrow(space, res, block["team"], deadline)
+        if not failed:
+            update_pin(key, lambda q: {k: v for k, v in q.items() if k != "narrow_failed"})
+        if notes is not None:
+            notes.append(line)
+        else:
+            print(line, file=sys.stderr)
     for t in orphans if space == pin.get("space") else []:
         # the first call pays the MCP handshake: three posts, each up to the Mcp's timeout (R7)
         if deadline is not None and time.time() + mcp.timeout * (3 if mcp.m is None else 1) > deadline:
@@ -14916,7 +15024,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         p, top, branch, rel, slug, key, _ = sheep_where(memo)
     # the pin, else the doc's `Routed:` line (doc_page): a host that never deployed the page reads it too
     pin = doc_page(key, p.read_text() if p else loc["text"], top=top, rel=rel)
-    # a page let go under a scope's Team (team_let_go, the D1-A delete included) leaves its drained Saves on the pin
+    # a page let go under a scope's Team (team_let_go, the page left up) leaves its drained Saves on the pin
     # with no page: they are applied as any Save, with no threads to read and no receipt to show (the landing review:
     # a Team hold kept them from any road for up to 6 h)
     held_only = bool(pin and not pin.get("space") and pin.get("saves") and pin.get("let_go"))
@@ -15201,13 +15309,15 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         if mark and mark != t["id"]:   # the mark is this tool's by its id too, where no `via` says so (finding E)
             update_pin(key, lambda pin: dict(pin, sent=sorted(set(pin.get("sent") or []) | {mark})))
     print("%s: merged %s and replied in %d thread%s, left open — %s" % (rel, what, len(replies), "" if len(replies) == 1 else "s", summary))
-    if away:   # its words taken: the missed page is let go and deleted here, so the next pull reads the doc's own page
+    if away:   # its words taken: the missed page is let go here, left up, so the next pull reads the doc's own page
         try:
             team_let_go(key, away["space"], p, dict(pin, url=away.get("url")), top=top, rel=rel,
                         text=None if p else new_text, miss_only=True)
+            team_miss_settle(away["space"])
             left = team_strays_left(key, checkout=team_checkout(top))
-            print("  its missed page %s: %s" % (away.get("url") or away["space"], "still up, delete by hand" if left
-                                                else "let go and deleted; run this again for the doc's own page"))
+            print("  its missed page %s: %s" % (away.get("url") or away["space"], "let go, left up as it is; %s" % (
+                "a page outside the Team is still up (%s)" % ", ".join(left) if left
+                else "run this again for the doc's own page")))
         except Stop as e:
             print("  its missed page %s stays: %s" % (away.get("url") or away["space"], str(e)[:200]))
     return 0
@@ -17159,9 +17269,59 @@ def sheep_blob(key, ref=None, gd=None):
                             "repo": name, "text": text, "sha": sha, "figs": figs_in_git(gd, ref, rel)})
 
 
+def sheep_watch(as_json=False):
+    """`keel sheep watch [--json]`, read-only (confidential-doc-watch): every page a Team pin on this host holds, with
+    the audience get_space reads for it now (scope_publish.watch_rows), for helm's doc watch. Calls get_space, and
+    list_teams before a page reads gone (a pin's team is the registry's id or slug): never a deploy, a share or a delete. Exit 0 when every page read, 1 when one did not, 2 when the pins or the key do
+    not read (the JSON's `error`)."""
+    sp = load_lib("scope_publish")
+    import time
+    rows, mcp = [], None
+    try:
+        ps = sp.read_pins(SHEEP_STATE)
+        if sp.watch_rows(ps, lambda s: ("unread", "")):   # no Team pin here: nothing to read, no key or server owed
+            k = sheep_key()
+            if not k:
+                raise ValueError("no spacesheep key on this host (SPACESHEEP_KEY, the overlay's .env or the CLI's login)")
+            mcp = Mcp(k, timeout=15)
+    except (ValueError, Stop) as e:
+        print(json.dumps({"error": str(e)}) if as_json else "watch: %s" % e)
+        return 2
+    teams = {}
+
+    def read_space(space):
+        try:
+            got = mcp.call("get_space", {"uuid": space})
+        except Stop as e:
+            return ("gone", None) if re.search(r"not[_ ]found", str(e), re.I) else ("unread", str(e))
+        return "ok", (got if isinstance(got, dict) else {})
+
+    def team_id_of(team):
+        """TEAM's id as list_teams gives it under this key (read once), or None: a page reads gone only so."""
+        if "read" not in teams:
+            got = mcp.call("list_teams", {})
+            got = got.get("teams") if isinstance(got, dict) else got
+            teams["read"] = {str(t.get(f)): str(t.get("id") or "") for t in (got if isinstance(got, list) else [])
+                             if isinstance(t, dict) for f in ("name", "slug", "id") if t.get(f)}
+        return teams["read"].get(team) or None
+    if mcp:
+        rows = sp.watch_rows(ps, read_space, team_id_of)
+    if as_json:
+        print(json.dumps({"at": int(time.time()), "rows": rows}, ensure_ascii=False))
+    else:
+        for r in rows:
+            what = (", ".join(r["audience"]) or "the Team's own") if r["state"] == "ok" else (
+                "gone" if r["state"] == "gone" else "unread (%s)" % r["why"])
+            print("%s %s — %s:%s, team %s: %s" % ("WIDE" if r["audience"] else "    ", r["url"] or r["space"], r["repo"],
+                                                r["doc"], r["team"], what))
+        print("watch: %d Team page(s), %d open beyond their Team, %d unread" % (
+            len(rows), sum(1 for r in rows if r["audience"]), sum(1 for r in rows if r["state"] == "unread")))
+    return 1 if any(r["state"] == "unread" for r in rows) else 0
+
+
 SHEEP_USAGE = ("usage: keel sheep <doc> | sheep pull <doc> [--write] [--plumb] [--take <id>]… | sheep wait <doc> [--quiet S] [--idle S] [--poll S] | "
                "sheep reply <doc> <thread id> <text|-> [--take] | sheep threads <doc> [<id>…] | "
-               "sheep check <doc> | sheep drain [--if-due] | sheep prune [--dry-run] | sheep --hook [--budget S] <doc>…")
+               "sheep check <doc> | sheep drain [--if-due] | sheep prune [--dry-run] | sheep watch [--json] | sheep --hook [--budget S] <doc>…")
 
 
 def sheep_main(args):
@@ -17234,6 +17394,8 @@ def sheep_main(args):
         return sheep_prune(dry="--dry-run" in flags)
     if rest == ["drain"] and set(flags) <= {"--if-due"}:
         return sheep_drain(if_due="--if-due" in flags)
+    if rest == ["watch"] and set(flags) <= {"--json"}:
+        return sheep_watch(as_json="--json" in flags)
     if rest[:1] == ["pull"] and len(rest) == 2 and set(flags) <= {"--write", "--plumb"}:
         if "--plumb" in flags and "--write" not in flags:   # plumb_where fast-forwards before any preview
             raise Stop("sheep pull --plumb commits and pushes: it takes --write")
@@ -17242,7 +17404,7 @@ def sheep_main(args):
         pin, line = sheep_check(rest[1])
         print(line)
         return 0 if pin and line.startswith("current") else 1
-    if rest[:1] in (["pull"], ["check"], ["drain"]) or (rest[:1] == ["prune"] and not set(flags) <= {"--dry-run"}):
+    if rest[:1] in (["pull"], ["check"], ["drain"], ["watch"]) or (rest[:1] == ["prune"] and not set(flags) <= {"--dry-run"}):
         raise Stop(SHEEP_USAGE)  # a subcommand's name is not a doc: "pull: no such file" told the owner nothing
     if len(rest) == 1 and not flags:
         # by hand a doc without D-items is mirrored too, as `memo line` does (2026-10-07); only the

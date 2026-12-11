@@ -12,6 +12,19 @@
   and refusing once (`stop-lint-above`). Phrases in the body, in quotes or backticks, or under `✅` or `⏳` lines
   pass, and `PASTE_ASK` is kept for replies with no fenced block; a `🛑` line reporting `"the command above failed"`
   is refused too, as the accepted mechanical cost, and rewritten to name the step.
+- A confidential scope's Team page the owner opened stays as the owner left it (confidential-doc-watch, 2026-12-07: a
+  `keel sheep` read a pinned page set to signed-in as a miss, deleted it and held the Team for 6 h). `scope_publish`'s
+  `team_problem` judges where a page lives alone, and `audience_wide` who may open it: an update to a pinned page open
+  beyond its Team (public, open, signed in, listed, a Team's domain rule) keeps the page, writes to it, sets no hold,
+  lets nothing go and prints one line naming the audience (the hook's row note on the checkpoint's road); a new page
+  that comes back wide is set to the Team's audience with `share_space` (private) and read back, else named, and kept
+  either way. No keel road deletes a page made before the deploy at hand: an update the server reports in another team
+  is let go and left up, a drained `team_miss` is settled rather than promoted to a stray, and a stray (a new page
+  whose at-once delete failed) is read with `get_space` and left to the owner, holding new pages until it is gone. The
+  only delete left is a new page outside its Team, at once, in the deploy that made it. `keel sheep watch [--json]`
+  (read-only: `get_space`, and `list_teams` before a page reads gone, as another account's key reads every page
+  not found) lists every Team pin's page with its live audience for helm's doc watch, and answers no rows, with no key
+  or server owed, where no Team pin is.
 - A Save on a doc off a claude/* branch, handed by `keel line`, no longer waits unseen (lookout-main-doc, logbook
   issue [lookout-main-doc]): the 2026-12-07 sitting's vault record on `main` had no page (a guarded repo is never
   mirrored), so its form was the `keel serve` that `line` detaches, whose exit woke no one, and no lookout reads such a

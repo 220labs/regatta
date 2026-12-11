@@ -33,6 +33,10 @@
     helm backlog [publish|hold KEY|kill KEY] [--repo DIR]... [--scope SCOPE] [--course-repo DIR] [--json]  # rank; publish/hold/kill: the Course
     helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed
     helm backlog --limit NAME       # a backlog live limit's trial read; no source reads
+    helm doc-watch [list [--all] [--json] | poll | silence <page> [--for 2h|3d|1w] | hide <page> | unsilence <page>]
+                                     # confidential scopes' pages open beyond their Team (bin/doc_watch.py): the ask
+                                     #   poll reads keel's `sheep watch`; silence and hide survive restarts, and a
+                                     #   change of audience raises the page again; it never deploys, shares or deletes
     helm limit skipper-wake         # the status-wake dial's trial read (helm/skipper-wake)
     helm limit adopt                # the net's switch, helm/adopt: on, dry or off (the default); exit 2 for any other
     helm adopt [--dry-run] [--json] # the yard's net (bin/adoptlib.py, ships-default S1): every build job on a queue this
@@ -1863,6 +1867,10 @@ def main(argv=None):
     sp.add_parser("backends"); sp.add_parser("list")
     s = sp.add_parser("yard-on"); s.add_argument("host"); s.add_argument("scopes", nargs="+")
     s.add_argument("--dry-run", dest="dry_run", action="store_true"); s.add_argument("--within", type=float, default=12.0)
+    s = sp.add_parser("doc-watch", help="confidential scopes' pages open beyond their Team: list, poll, silence, hide")
+    s.add_argument("verb", nargs="?", choices=("list", "poll", "silence", "hide", "unsilence"))
+    s.add_argument("page", nargs="?"); s.add_argument("--for", dest="span"); s.add_argument("--all", action="store_true")
+    s.add_argument("--json", action="store_true")
     s = sp.add_parser("issues", help="GitHub Issues and Project home for ships, steps and jobs")
     isp = s.add_subparsers(dest="issues_cmd")
     is_setup = isp.add_parser("setup")
@@ -1972,6 +1980,9 @@ def main(argv=None):
         import yardon
         return yardon.run(a.host, a.scopes, dry=a.dry_run, within=a.within,
                           err=lambda m: print(m, file=sys.stderr))
+    if a.cmd == "doc-watch":   # its own exit code: 2 a usage error or a cache that does not read
+        import doc_watch
+        return doc_watch.command(a)
     if a.cmd == "issues":
         if a.issues_cmd != "setup":
             print("usage: helm issues setup [--check | --create] [--json]", file=sys.stderr)

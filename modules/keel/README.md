@@ -209,11 +209,18 @@ retains the default confidential fence, and so do page mirrors, but for one road
 pages (`pages` or `all`, with the Team the owner set by hand) gets its Course pages in that Team (sheep-teams S4,
 `lib/scope_publish.py`). `keel sheep` and `keel line`'s plan ask `scope_publish` past `never_mirrored`; the deploy reads
 the CLI's version first (1.35.0, the first with `--team`, or it stops before any deploy), adds `--team`, and trusts the
-page only on the server's answer: a new page that names no `lives_in`, another team, a domain in its audience or an
-open flag is deleted at once (read back gone with `get_space`; one that will not delete stays on the pin's
-`team_strays`, and no new page is made until it is gone), and a pinned page the server reports outside the Team is let
-go after draining its Saves and checking untaken owner comment answers, then recorded as a stray and deleted the same
-way (if the drain or untaken comments hold it, `team_miss` defers deletion until `keel sheep` lets it go). The pin carries `team`, `team_id`, `account`, `checkout` (the common git dir it was made in: a
+page only on the server's answer: a new page that names no `lives_in` or another team is deleted at once, the only
+page keel ever deletes, as it is that deploy's own (read back gone with `get_space`; one that will not delete stays on
+the pin's `team_strays`, the owner's to delete by hand, and no new page is made until `get_space` no longer finds it),
+and a pinned page the server reports in another team is let go after draining its Saves and checking untaken owner
+comment answers, and left up as it is (if the drain or untaken comments hold it, `team_miss` keeps it bound until
+`keel sheep` lets it go). Who may open a page is no miss (confidential-doc-watch, 2026-12-07: the owner opens a
+confidential scope's page on purpose): an update to a pinned page open beyond its Team (public, open, signed in,
+listed, a Team's domain rule) keeps the page, writes to it, sets no hold, lets nothing go and prints one line naming
+the audience; a new page that comes back so is set to the Team's audience (`share_space`, private) where keel can,
+else named, and kept either way. No keel road deletes a page made before the deploy at hand or changes the audience of
+any other page. `keel sheep watch [--json]` (read-only: `get_space`, and `list_teams` before a page reads gone) lists every Team pin's page with its live
+audience, which helm's doc watch reads. The pin carries `team`, `team_id`, `account`, `checkout` (the common git dir it was made in: a
 pin key names a folder, which two checkouts may share, and another checkout's Team pin or page is never deployed to,
 pulled from, read, replied on, waited on or routed to, its checkout kept when its page is let go; a pin holding a stray
 is never pruned) and `team_space`, the page the Team was checked on: a pin whose page no pin on this Mac checked into the Team (a routed line's, an adoption's, M19's carry) is never

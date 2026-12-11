@@ -1669,6 +1669,16 @@ def road_cards():
     return out
 
 
+def doc_watch_cards():
+    """confidential-doc-watch: one guarded card per confidential page open beyond its Team (bin/doc_watch.py's cache,
+    which the ask poll fills); its reader costs its cards, never the board."""
+    try:
+        import doc_watch
+        return doc_watch.cards()
+    except Exception:   # cq: broad-except a reader that fails costs its cards, never the board
+        return []
+
+
 def trim_cards():
     """overhead-roi S9: one card in the owner's column for trim's standing advice — plumb's `trim advise --standing
     --json`, each tuned repo's newest night (a confidential scope's never: trim fences each at read, and a registry
@@ -2954,6 +2964,7 @@ def overview_state(scope_take=None):
     import main_check
     main_cards = main_check.cards()
     cards += main_cards
+    cards += doc_watch_cards()
     cards += todo_cards()
     held = held_cards(prs=prs)
     cards += held

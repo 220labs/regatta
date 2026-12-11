@@ -10,6 +10,19 @@
   files, branches that add blueprints, `--text`, pickup, listeners and existing laid ships keep their roads.
 
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `test_helm.sh`'s `check()` variant.
+- The doc watch (`bin/doc_watch.py`, confidential-doc-watch): the ask poll reads keel's `sheep watch --json` on every
+  host at most every half hour, and each confidential scope's page open beyond its Team (public, open, signed in, listed;
+  a domain where get_space's answer names one) is one guarded Decide card naming doc, page, audience and since when (the board host's poll reads each peer's
+  cache over ssh too, so a page pinned on another Mac or a yard is a card there): the notify ladder's lowest rung, the
+  board alone (the shared board shows its placeholder, the scope's own document the page). `regatta helm doc-watch`
+  lists the pages (`--all` with the hidden, `--json`), reads now (`poll`), and silences an alert for a span or for good
+  (`silence <page> [--for 2h|3d|1w]`), hides it from the board and the list (`hide`) or lifts both (`unsilence`); the
+  state is the cache's (ASK_CACHE_DIR's doc-watch.json), so it outlives restarts, and a change of the page's audience
+  raises it again. The watch never deploys, shares or deletes. A read that has failed for a day is one card: this
+  host's, a page whose audience never reads (silenced or hidden as "audience unknown" until it reads), a peer the board
+  host cannot read or whose own poll stopped; a poll that cannot tell whether it is the board host keeps the peers'
+  rows and the owner's silences of their pages as they are.
+
 - The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
   queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
   no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.

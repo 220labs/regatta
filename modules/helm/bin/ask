@@ -5942,6 +5942,8 @@ def poll_locked(a):
     repos = poll_repos(a.repos)
     if not (a.dry_run or a.repos) and surfaces.host() == laptop_name():
         poll_main_check(repos, sdl)
+    if not (a.dry_run or a.repos):
+        poll_doc_watch(sdl)   # the board host reads the peers' caches too
     helmlib.prefetch_prs(repos)   # every repo's PRs read in parallel: each scan below then reads the cache
     for repo in repos:
         try:
@@ -6548,6 +6550,19 @@ def poll_main_check(repos, deadline=None):
             print(line, file=sys.stderr)
     except Exception as e:  # one reader must never cost the asks, tick or board their pass
         print("ask poll: main check unread (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
+
+
+def poll_doc_watch(deadline=None):
+    """confidential-doc-watch: keel's Team pages on this host and who may open them (bin/doc_watch.py), at most every
+    half hour, and on the board host (doc_watch.board_host: None when it cannot tell, which keeps the peers' rows as
+    they are) each peer's cache, so their pages are cards on the board too; read-only, and one reader that fails
+    costs nothing else."""
+    try:
+        import doc_watch
+        for line in doc_watch.poll(deadline, peers=doc_watch.board_host()):
+            print("ask poll: " + line, file=sys.stderr)
+    except Exception as e:  # cq: broad-except one reader must never cost the asks, tick or board their pass
+        print("ask poll: doc watch unread (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
 
 
 def poll_actions(deadline=None):
