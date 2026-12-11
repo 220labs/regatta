@@ -1120,6 +1120,14 @@ def queue_view(d):
         m = re.match(r"a finish below normal is held \(priority (low|normal|high|force|[a-z]{1,12})\)", fh) if isinstance(fh, str) else None
         if m:
             v["finish_hold"] = m.group(0)
+        # the WIP hold's counts only, named again by this page's own repo word (dispatch-queue's `_wip_name` rule): the
+        # hold's name is the resolved folder's, which a link or another character makes differ (the build review, round 2)
+        wh = e.get("wip_hold")
+        rbase = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(str(v.get("repo") or "").rstrip("/")))[:100]
+        m = re.fullmatch(r"held: [A-Za-z0-9._-]{1,100} has (\d{1,6}) open PRs \(limit (\d{1,6})\)", wh) \
+            if isinstance(wh, str) else None
+        if m and rbase:
+            v["wip_hold"] = "held: %s has %s open PRs (limit %s)" % (rbase, m.group(1), m.group(2))
         for k in ("last_refusal",):
             if k in v:
                 v[k] = scrub(v[k], 160)

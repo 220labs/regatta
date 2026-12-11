@@ -200,8 +200,10 @@ if (E) ok('no documents at all: the adapter still answers, and says each source 
   u.hosts.queue.entries.push({ qid: 'fleet:w-s1', topic: 'w-s1', repo: 'w', state: 'waiting', kind: 'step', host: '', running_on: 'node-1', queued_at: NOW - 13 * 3600, needs: [], after: [], refused_by: {} });
   u.hosts.queue.entries.push({ qid: 'fleet:r-s1', topic: 'r-s1', repo: 'r', state: 'queued', kind: 'step', host: '', running_on: 'node-1', queued_at: NOW - 60, needs: [], after: [], refused_by: {} });
   u.hosts.queue.entries.push({ qid: 'fleet:l-s1', topic: 'l-s1', repo: 'l', state: 'queued', kind: 'step', host: '', pin_login: true, queued_at: NOW - 60, needs: [], after: [], refused_by: {} });
+  u.hosts.queue.entries.push({ qid: 'fleet:wip-s2', topic: 'wip-s2', repo: 'open', state: 'queued', kind: 'step', host: '', wip_hold: 'held: open has 16 open PRs (limit 15)', queued_at: NOW - 60, needs: [], after: [], refused_by: {} });
   const E3 = ADAPT(u, NOW), Q3 = Object.fromEntries(E3.queue.map((q) => [q.qid, q]));
   ok('Pin stays unavailable for waiting or running_on entries, and is offered for an independent login pin', ['fleet:w-s1', 'fleet:r-s1'].every((k) => Q3[k].acts.indexOf('pin') < 0) && Q3['fleet:l-s1'].acts.indexOf('pin') >= 0 && Q3['fleet:intake-lanes-s3'].acts.indexOf('pin') >= 0, JSON.stringify(['fleet:w-s1', 'fleet:r-s1', 'fleet:l-s1'].map((k) => Q3[k].acts)));
+  ok('wip_hold renders as held: <repo> has N open PRs (limit 15) in wait tone', Q3['fleet:wip-s2'].state === 'held: open has 16 open PRs (limit 15)' && Q3['fleet:wip-s2'].tone === 'wait' && Q3['fleet:wip-s2'].acts.indexOf('kick') >= 0 && Q3['fleet:wip-s2'].acts.indexOf('cancel') >= 0, JSON.stringify(Q3['fleet:wip-s2']));
   const nw = E3.needs.find((n) => /^w S1 waiting on node-1/.test(n.text));
   ok('a Needs line acts on the host its row names: the waiting entry\'s Watch on node-1, never this host', nw && nw.act === 'watch' && nw.host === 'node-1', JSON.stringify(nw));
   const v = clone(SRC); delete v.hosts.hosts['node-1'].records;

@@ -403,6 +403,19 @@
 #     dispatch"). A Mac with no queue home (wharf-runs/queue-repo) still refuses, as before it. A start of the
 #     queue's that gives up on the start lock (held 150 s by another start) goes back to the queue too, held only
 #     until this Mac's next claim (lock_back), and a claim takes nothing while the lock is held (claim-start-room);
+#   - while a repo has more than N open pull requests (`wharf-runs/wip-limit`, fleet-wide with optional `<repo>=<n>`
+#     overrides; 0 or unset means 15; mega-tidy D6-A, 2026-11-25), an unattended start of a new design step in that
+#     repo waits instead of starting. "A new design step" (dispatch-queue's is_design_step_brief and
+#     is_unattended_new_step): a brief that starts a step of a design doc (`Steps: S<n> …`, `Task: … S<n> … <doc>`,
+#     `Build [step] S<n> of|in|from <doc>`, or an un-negated `keel step <doc> S<n>`), has not already started on the
+#     branch (no run record of that brief and no post-brief work commits, unless `--next` starts a successor), and is
+#     not a fix round, requeue, PR landing, `kind: finish`, `relayed` or resumed entry, or `stalls`
+#     mid-step `re-dispatched` retry — started unattended (`--next`, an unattended caller, or a seed's own first start
+#     with no terminal or attended session). Fix rounds, finishes, continuations and anything the owner starts by hand
+#     still go. Open PRs are counted once per decision (`gh pr list --state open --limit 1000 --json number` with
+#     common.token(), else GitHub's paged `/repos/<slug>/pulls` REST API); an unreadable count prints one stderr line
+#     and lets the step go (brake, not gate). Over the limit, the step stays queued as `held: <repo> has N open PRs
+#     (limit 15)` in the cap's waiting words and starts once open PRs drop to N;
 #   --at     WHEN is `reset` (the next weekly limit reset + 10 min — what /later uses by default),
 #            `reset+MIN`, "YYYY-MM-DD HH:MM" in the target host's local time, or `@EPOCH`.
 #            Writes a one-shot launchd job (<prefix>.dispatch.<repo>.<topic>.<YYYYmmddHHMM>; the prefix
@@ -949,6 +962,46 @@ for path in (cfg / "wharf-runs/start-floor", cfg / "live/wharf-runs/start-floor"
   fi
   exit 1
 }
+wip_limit_refuse() {
+  [ "$probe$dry$start" = 000 ] && [ "${wip_attended:-0}" = 0 ] || return 0
+  local wout wrc wf=(--check --repo "$repo" --branch "$branch")
+  { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && wf+=(--next-start)
+  [ "${wip_unattended:-0}" = 1 ] && wf+=(--unattended)
+  [ -n "$note" ] && wf+=("--note=$note")
+  wout=$(python3 "$QG" wip-limit "${wf[@]}"); wrc=$?
+  [ "$wrc" = 3 ] || return 0
+  echo "dispatch: $wout${1:+, $1} — refused$(queue_on || echo ", with no queue home here (wharf-runs/queue-repo)"): end with the WAITING line — the next step waits for a run to end and for open PRs to drop to the limit (dispatch --next once one has)" >&2
+  exit 2
+}
+wip_limit_gate() {
+  [ "$start$probe" = 00 ] && [ -z "$landq" ] && [ "${finish_pick:-0}" = 0 ] && [ "${wip_judged:-0}" = 0 ] || return 0
+  local wout wrc wf=(--check --repo "$repo" --branch "$branch")
+  # before the fetch (no brief yet) only a queue entry's stored verdict is final: an entry left unjudged, or a run
+  # with no entry, waits for the call that reads the fetched brief, or a stale ref here would judge an older brief
+  [ -n "${1:-}" ] || [ -n "$fromq" ] || [ "$dry" = 1 ] || return 0
+  [ -n "$fromq" ] && wf+=(--qid "$fromq")
+  if [ -n "${1:-}" ]; then wf+=(--brief "$1")
+  elif [ -n "$fromq" ]; then wf+=(--stored-only --unjudged)
+  fi
+  [ "${wip_attended:-0}" = 1 ] && wf+=(--attended)
+  [ "${wip_unattended:-0}" = 1 ] && wf+=(--unattended)
+  { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && wf+=(--next-start)
+  [ -n "$note" ] && wf+=("--note=$note")
+  if [ "$dry" = 1 ]; then
+    python3 "$QG" wip-limit "${wf[@]}" --dry-run >&3 2>&4; wrc=$?
+    [ "$wrc" = 4 ] && return 0
+    wip_judged=1
+    [ "$wrc" = 3 ] && exit 0
+    return 0
+  fi
+  wout=$(python3 "$QG" wip-limit "${wf[@]}"); wrc=$?
+  [ "$wrc" = 4 ] && return 0
+  wip_judged=1
+  [ "$wrc" = 3 ] || return 0
+  drop_lock
+  queue_refused "$wout" hold || { set_fail_class wait wip-limit; echo "FAILED: $wout; the next step waits for a run to end"; }
+  exit 1
+}
 # The cap read again at the moment a judgement is made (live-limits, 2026-11-01): a landing's old land_queue waited
 # in one process for as long as the queue held it, and the $max_runs its start read was the cap of its enqueue (at
 # 13:53 that day two landings the sweep had claimed at a cap of 5 recounted at 3 and went back to queued). The
@@ -997,6 +1050,7 @@ resumed=0   # ask-resume-road S7: a resumed entry's claim (the queue's flag --re
 # exit (cleanup). Read once and unset, so no child carries it: not the run, nor a claim it makes at its end
 qchain="${DISPATCH_EXIT_CLAIMED:-}"; unset DISPATCH_EXIT_CLAIMED
 host_pin_why="${DISPATCH_HOST_PIN_WHY:-}"; unset DISPATCH_HOST_PIN_WHY
+wip_attended_in="${DISPATCH_WIP_ATTENDED:-}"; wip_unattended_in="${DISPATCH_WIP_UNATTENDED:-}"; wip_next_in="${DISPATCH_WIP_NEXT:-}"; wip_at_def_in="${DISPATCH_WIP_AT_DEFAULT:-}"; wip_attended=0; wip_unattended=0; wip_caller_given=0; wip_judged=0; unset DISPATCH_WIP_ATTENDED DISPATCH_WIP_UNATTENDED DISPATCH_WIP_NEXT DISPATCH_WIP_AT_DEFAULT
 # the builder rotation's arm as the enqueuing call drew it (buildercoin.py's header), carried by the road this
 # call came by: read once and unset, so neither the run's session nor any dispatch it starts inherits it (a
 # --next draws its own). A word that does not read is no arm
@@ -1162,6 +1216,8 @@ while [ $# -gt 0 ]; do
             life="$2"; shift 2;;
     --why) [ "$why_seen" = 0 ] || { echo "dispatch: --why given twice" >&2; exit 2; }
            why_seen=1; rqwhy="${2:-}"; [ -n "${rqwhy//[[:space:]]/}" ] || { echo "dispatch: --why takes a reason" >&2; exit 2; }; shift 2;;
+    --wip-caller) case "${2:-}" in attended) wip_attended_in=1;; unattended) wip_unattended_in=1;; next) wip_next_in=1;; *) echo "dispatch: --wip-caller takes attended, unattended or next" >&2; exit 2;; esac
+                  wip_caller_given=1; shift 2;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0;;   # the whole header, however long
     -*) echo "dispatch: unknown option $1" >&2; exit 2;;
     *) branch="$1"; shift;;
@@ -1209,7 +1265,7 @@ fi
 if [ "$resume_entry" = 1 ]; then
   if [ "$on_seen" = 1 ] && [ "$on_here" = 0 ] || [ "$hardpin$on_auto$cancel$next$probe$headless$yolo$ifroom$force$dry$start$lfork$be_skipper" != 0000000000000 ] \
      || [ -n "$at$note$origin$account$fallback$bg$mode$fromq$landq$qlabel$waitwhy$harness$qverb$evat$kfull$kfrom$kick$end$rqwhy$lsid$lresume$whyby${person#0}${afters[*]+x}" ] \
-     || [ "$model_given$effort_given$mode_given$prio_given$finishq$sweep$replace$kstream$requeue$harness_seen" != 0000000000 ] \
+     || [ "$model_given$effort_given$mode_given$prio_given$finishq$sweep$replace$kstream$requeue$harness_seen$wip_caller_given" != 00000000000 ] \
      || [ "${#extra_allow[@]}${#undeny[@]}" != 00 ]; then
     echo "dispatch: --resume-entry takes BRANCH --repo R and --answer JSON, --on here and --needs alone — refused for good" >&2; exit 7
   fi
@@ -1394,7 +1450,7 @@ if [ -n "$lresume" ] && [ "$lfork" = 0 ] && [ -n "$lsid" ]; then
   echo "dispatch: --resume keeps the session's own id; --session-id goes with --fork only" >&2; exit 2
 fi
 if [ "$start" = 1 ]; then
-  [ -z "$branch$at$on$note$mode$origin${afters[*]+x}" ] && [ "$cancel$next$probe$yolo$ifroom$hardpin" = 000000 ] || { echo "dispatch: --start takes no BRANCH, --at, --on, --pin, --note, --origin, --cancel, --next, --probe, --yolo, --if-room, --mode or --after" >&2; exit 2; }
+  [ -z "$branch$at$on$note$mode$origin${afters[*]+x}" ] && [ "$cancel$next$probe$yolo$ifroom$hardpin$wip_caller_given" = 0000000 ] || { echo "dispatch: --start takes no BRANCH, --at, --on, --pin, --note, --origin, --cancel, --next, --probe, --yolo, --if-room, --mode or --after" >&2; exit 2; }
   # --priority rides with --start since force-any: a landing's rank, on the checks below as a build's
   case "$prio" in low) echo "dispatch: --start takes --priority normal, high or force" >&2; exit 2;; esac
   start_prio="$prio"   # the caller's own word: a force raised by another while it waits spends none of its mark
@@ -2415,6 +2471,33 @@ ACCT="${DISPATCH_ACCOUNT:-${p_account:-$here/bin/account}}"   # the tests stand 
 case "${DISPATCH_DEPTH:-}" in ''|*[!0-9]*) d0=0;; *) d0=$DISPATCH_DEPTH;; esac
 if [ -n "${DISPATCH_LABEL:-}" ]; then depth=$(( d0 > 0 ? d0 : 1 )); else depth=$((d0 + 1)); fi
 maxdepth=${DISPATCH_MAX_DEPTH:-5}
+# A --next at depth 0 with no unattended marker is a person's: /todo's typed `dispatch B --next`, pickup's and keel's
+# own calls (REGATTA_DOOR pickup or keel), door.py's child (REGATTA_DOOR the scope's name: its admit serves attended
+# callers alone). A step's own chained --next runs inside a dispatched run, at depth 1 or more with its markers set
+# (the wip-limit build review, rounds 1 and 2)
+if [ "${wip_next_in:-0}" != 1 ] && [ "${wip_unattended_in:-0}" != 1 ] \
+   && { [ "$d0" = 0 ] || { [ -n "${DISPATCH_LABEL:-}" ] && [ "$wip_attended_in" = 1 ]; }; } \
+   && [ -z "${REGATTA_UNATTENDED:-}${CLAUDE_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}${WEEKLY_RUN:-}${SKIPPER_SCOPE:-}" ]; then
+  if [ "$wip_attended_in" = 1 ] || [ -t 0 ] \
+     || [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDECODE:-}${CODEX_SESSION_ID:-}${CODEX_THREAD_ID:-}${AGY_SESSION_ID:-}${AGY_CLI:-}${GEMINI_SESSION_ID:-}${GEMINI_CLI:-}" ]; then
+    wip_attended=1
+  elif [ -n "$branch" ] && [ "$cancel$probe" = 00 ] && [ "$d0" = 0 ] && python3 -B -c '
+import os, subprocess, sys
+r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=5)
+up = {int(f[0]): (int(f[1]), f[2] if len(f) > 2 else "") for ln in (r.stdout.splitlines() if r.returncode == 0 else []) for f in [ln.split(None, 2)] if len(f) >= 2 and f[0].isdigit() and f[1].isdigit()}
+p, seen = os.getppid(), set()
+while p > 1 and p not in seen and len(seen) < 64:
+    seen.add(p); p, c = up.get(p, (0, "")); c = c.strip()
+    if os.path.basename(c) in ("claude", "claude-code", "codex", "codex-cli", "agy", "gemini", "antigravity") or any(x in c for x in ("/claude/versions/", "/@openai/codex/", "/antigravity-cli/", "/@google/gemini-cli/")): sys.exit(0)
+sys.exit(1)' 2>/dev/null; then
+    wip_attended=1
+  fi
+fi
+if [ "$wip_attended" = 0 ] && { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ] || [ "${wip_unattended_in:-0}" = 1 ] \
+   || [ -n "${REGATTA_UNATTENDED:-}${CLAUDE_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}${WEEKLY_RUN:-}${SKIPPER_SCOPE:-}${REGATTA_DOOR:-}${DISPATCH_SHIP:-}${DISPATCH_PLAN:-}" ] \
+   || { [ "$d0" -gt 0 ] && { [ -z "${DISPATCH_LABEL:-}" ] || [ "$d0" -gt 1 ]; }; }; }; then
+  wip_unattended=1
+fi
 # skipper-modes S1: the run's mode at fire time (header, --mode): a `helm mode --branch` on this branch
 # (helmlib.branch_override, with the repo: the lowering verb for a run with no ship — follow-ups item 5)
 # under plan.json's task, then its ship (both on this Mac only; a ship's mode is a ceiling), the plist's
@@ -2994,6 +3077,7 @@ if [ "$next" = 1 ]; then
     if [ -z "$on" ] && own_full; then echo "dispatch: $ownwhy — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line (dispatch --next once one has)" >&2; exit 2; fi
     [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already (dispatch --status; warm or waiting ones not counted) — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
     [ -n "$on" ] || why=$(roomy) || { echo "dispatch: $why — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line — the next step waits for a run to end and memory to free (dispatch --next once one has)" >&2; exit 2; }
+    [ -n "$on" ] || queue_on || wip_limit_refuse
   fi
   since=$(git -C "$repo" diff --name-only "$(git -C "$repo" log -1 --format=%H "refs/heads/$branch" -- "$brief")" "refs/heads/$branch" -- . ':!docs/handoff' | head -3)
   [ -z "$since" ] || { echo "dispatch: work was committed after $brief (${since//$'\n'/, }) — it is the brief this step started from; write the next step's brief there last and commit it" >&2; exit 2; }
@@ -3398,7 +3482,7 @@ except ValueError:
 q = d.get("qid") or ""
 v = dict(q_res=d.get("result") or "", q_qid=q, q_ours="1" if q and q in (d.get("claimed") or []) else "0", q_berth=d.get("berth_prefer") or "",
          q_rank=str(d.get("rank") or "?"), q_off=d.get("offline") or "", q_why=d.get("no_room") or "", q_err=d.get("error") or "",
-         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "", q_proved=d.get("proved") or "")
+         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "", q_proved=d.get("proved") or "", q_wip=d.get("wip_hold") or "")
 print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 }
 # A run now on this Mac, through the queue: enqueued and, with room here, claimed and started at once.
@@ -3412,7 +3496,7 @@ print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 # --next as a direct run (S3, queue_close); one branch live on another host stays a refusal, exit 2 with the cap's
 # waiting words (CAP_RE and ASK_EXEMPT_RE key on them), --replace naming the way past it.
 queue_dispatch() {
-  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth="" q_proved=""
+  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth="" q_proved="" q_wip=""
   # a direct run's start is read from the bytes its job writes after this (run_shown); a --next set it already
   [ "$next" = 1 ] || { size0=0; [ -f "$log" ] && size0=$(wc -c < "$log"); }
   [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && pref="$self_host"
@@ -3431,7 +3515,7 @@ queue_dispatch() {
   [ "$qauto" = 1 ] && [ -z "$pin$pref" ] && pflags+=(--prefer-berth)
   qerr=$(mktemp)
   out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) ${pflags[@]+"${pflags[@]}"} ${by:+--by "$by"} \
-        ${waitwhy:+--wait "$waitwhy"} $([ "$replace" = 1 ] && echo --replace) $([ "$person" = 1 ] && echo --person) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
+        ${waitwhy:+--wait "$waitwhy"} $([ "$replace" = 1 ] && echo --replace) $([ "$person" = 1 ] && echo --person) $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $([ "$next" = 1 ] && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
         --cwd "${DISPATCH_ORIGIN:-$PWD}" --log "$log" "${qa[@]}" --claim "${qctx[@]}" 2>"$qerr"); rc=$?
   eval "$(qparse "$out")"
   # an exit that still printed its entry's id put the entry: it is queued, whatever failed after (the
@@ -3554,7 +3638,9 @@ queue_dispatch() {
   fi
   # queued, with no room here: exit 0 for a --next too (S3: it kept exit 2 and the cap's words in S1), and
   # the one closing line — the caller never dispatches the step again
-  if [ -n "$q_berth" ]; then
+  if [ -n "$q_wip" ]; then
+    echo "queued as $q_qid ($prio), rank $q_rank: $q_wip — a claim starts it once open PRs drop to the limit (dispatch --queue; dispatch $branch --cancel takes it off)"
+  elif [ -n "$q_berth" ]; then
     echo "queued as $q_qid ($prio), rank $q_rank: left to $q_berth, the repo's first berth up with room — it claims first; any eligible host with room, this Mac too, once it finds no room or after its grace, one sweep (dispatch --queue; dispatch $branch --cancel takes it off)"
   elif [ -n "$q_hold" ]; then
     echo "queued as $q_qid ($prio), rank $q_rank: $q_hold here — a claim can take it when the floor drops, or on another eligible host (dispatch --queue)"
@@ -3651,8 +3737,8 @@ queue_refused() {   # WHY [skip|hostfail]
   skipper_env; queue_args
   # the caller's cwd as its one-shot recorded it (DISPATCH_ORIGIN): launchd starts the job in /, and a run
   # sent from a confidential scope's checkout must queue in that scope, never the fleet ref (item 4)
-  local qrc out q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_err=""
-  out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) --cwd "${DISPATCH_ORIGIN:-$repo}" ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} "${qa[@]}" --refused "$1" ${sk[@]+"${sk[@]}"} "${qctx[@]}"); qrc=$?
+  local qrc out q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_err="" q_hold="" q_wip=""
+  out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) --cwd "${DISPATCH_ORIGIN:-$repo}" $([ "$wip_attended" = 1 ] && echo --attended) $([ "$wip_unattended" = 1 ] && echo --unattended) $({ [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && echo --next-start) ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} "${qa[@]}" --refused "$1" ${sk[@]+"${sk[@]}"} "${qctx[@]}"); qrc=$?
   if [ "$qrc" = 0 ]; then
     echo "queued again: $1 — this Mac skips it $skip_time; a host with room claims it (dispatch --queue)"
     return 0
@@ -3742,7 +3828,7 @@ spawn_back() {
 # is FAILED. Called after the fire path's quiet refusals (fire_refusals), so a refusal the run would meet
 # here anyway — the depth, --if-room — files no queue card (S3's second landing review, item 5).
 queue_fire() {
-  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_proved=""
+  local when out rc q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_why="" q_proved="" q_hold="" q_wip=""
   # the seconds spelled out: BSD date fills a field the format leaves out from the clock
   # GNU date reads no packed stamp: a one-shot's twelve digits spelled out for epochof (a claimed job's `q` stamp
   # reads on neither, as before)
@@ -3753,7 +3839,10 @@ queue_fire() {
   skipper_env; queue_args "$({ [ "${DISPATCH_HOST_PIN:-}" = 1 ] || [ "${DISPATCH_HOST_PREFER:-}" = 1 ]; } && echo "$self_host")"
   # a one-shot sent to a typed host: --pin's stays there (DISPATCH_HOST_PIN, its plist's, with DISPATCH_HOST_PIN_WHY),
   # --on's prefers it (DISPATCH_HOST_PREFER, S12). A plist written before S12 carries DISPATCH_HOST_PIN for a typed --on: still a pin
-  local qpin=()
+  local qpin=() qwip=()
+  [ "$wip_attended" = 1 ] && qwip+=(--attended)
+  [ "$wip_unattended" = 1 ] && qwip+=(--unattended)
+  { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && qwip+=(--next-start)
   if [ "${DISPATCH_HOST_PIN:-}" = 1 ]; then
     qpin+=(--pin "$self_host")
     [ -n "$host_pin_why" ] && qpin+=("--why=$host_pin_why")   # joined, as queue_dispatch's
@@ -3761,7 +3850,7 @@ queue_fire() {
     qpin+=(--prefer "$self_host")
   fi
   out=$(python3 "$Q" enqueue --repo "$repo" --branch "$branch" --priority "$prio" $(inherit_flag) ${when:+--queued-at "$when"} \
-        ${qpin[@]+"${qpin[@]}"} ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
+        ${qpin[@]+"${qpin[@]}"} ${qwip[@]+"${qwip[@]}"} ${needs:+--needs "$needs"} ${arm_need:+--arm-need "$arm_need"} ${harness_need:+$([ -z "${arm_need:-}" ] && echo "--arm-need $harness_need")} \
         --cwd "${DISPATCH_ORIGIN:-$repo}" --log "$log" "${qa[@]}" --claim "${qctx[@]}"); rc=$?
   eval "$(qparse "$out")"
   case "$rc" in 0|1|2|3|6) ;; *) [ -n "$q_qid" ] && rc=0;; esac
@@ -3805,6 +3894,7 @@ queue_fire() {
   fi
   if [ "$q_res" = "claimed here" ]; then echo "== the queue: $q_qid is claimed here already; its job runs the step"
   elif [ "$q_ours" = 1 ]; then echo "== into the queue at its time: $q_qid ($prio), claimed here, started by its own job"
+  elif [ -n "$q_wip" ]; then echo "== into the queue at its time: queued as $q_qid ($prio), rank $q_rank — $q_wip; a claim starts it once open PRs drop to the limit (dispatch --queue)"
   else echo "== into the queue at its time: queued as $q_qid ($prio), rank $q_rank${q_why:+ — no room here ($q_why)}; a claim starts it (dispatch --queue)"; fi
   return 0
 }
@@ -4663,6 +4753,11 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     [ -n "$harness" ] && cmd="$cmd --harness $harness"
     for b in ${afters[@]+"${afters[@]}"}; do cmd="$cmd --after $(printf '%q' "$b")"; done   # S9: the peer waits on them too
     [ "$dry" = 1 ] && cmd="$cmd --dry-run"
+    wip_caller=""
+    if [ "$wip_attended" = 1 ]; then wip_caller=attended
+    elif [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; then wip_caller=next
+    elif [ "$wip_unattended" = 1 ]; then wip_caller=unattended; fi
+    [ -n "$wip_caller" ] && cmd="$cmd \$(grep -qs -- --wip-caller $rbin && echo --wip-caller $wip_caller)"
     # --next: its log named here, so the start can be confirmed from it (confirm, over ssh)
     if [ "$next" = 1 ]; then
       rlog="\$HOME/Library/Logs/claude-weekly/$(printf '%q' "$(date +%Y-%m-%d)-dispatch-$topic.log")"; cmd="DISPATCH_LOG=$rlog $cmd"
@@ -4735,6 +4830,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
         if own_full; then echo "dispatch: $ownwhy, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line (dispatch --next once one has)" >&2; exit 2; fi
         [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already here, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
         why=$(roomy) || { echo "dispatch: $why here, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
+        wip_limit_refuse "and the peer is unreachable"
       fi
       [ -n "$account" ] || { [ "$harness" = agy ] || vendor_pending; } || fable_run || account=$("$ACCT" which 2>/dev/null) || account=""   # as above: a Fable tier, or agy, inherits none
       [ "$account_typed" = 1 ] || case "$account" in ''|auto|bound) ;; *) lends_out "$account" && account="";; esac   # as above: a lending login is not inherited
@@ -4754,6 +4850,9 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
         || { echo "dispatch: --after $b has not landed (${v:-no answer}), and there is no queue home here to wait in (wharf-runs/queue-repo) — refused: end with the WAITING line — the next step waits for a run to end and for $b to land (dispatch again once it has)" >&2; exit 2; }
     done
   fi
+  if [ "$probe$dry" = 00 ] && { [ "$direct" = 1 ] || [ "${DISPATCH_AT_DEFAULT:-0}" = 1 ] || [ "${wip_at_def_in:-0}" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && [ -z "$on" ] && ! queue_on; then
+    wip_limit_refuse
+  fi
   if [ "$probe$dry" = 00 ] && { [ "$direct" = 1 ] || [ "$next" = 1 ]; } && queue_on; then
     # the entry carries the skipper's env (queue_args), so the page goes first; only the queue's own
     # refusals follow it (peer-manager-relay S1, on main's queue road)
@@ -4772,6 +4871,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
         [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already, and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
         why=$(roomy) || { echo "dispatch: $why, and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end and memory to free (dispatch --next once one has)" >&2; exit 2; }
       fi
+      [ -z "$on" ] && wip_limit_refuse "and the queue could not take it (above)"
       # the one-shot judges neither the run's needs nor the scope's berths: where berth's pick was skipped for the
       # queue's claim, a run that needs a feature is refused, and one for a repo this Mac may not take (berth's
       # privacy filters) too (S5's review)
@@ -4852,6 +4952,9 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     [ -n "$opinwhy" ] && opinwhy_xml="<key>DISPATCH_HOST_PIN_WHY</key><string>$(printf '%s' "$opinwhy" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>"
   fi
   opref=""; [ -z "$opin" ] && { [ "$on_typed" = 1 ] || [ "${DISPATCH_HOST_PREFER:-}" = 1 ] || { [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ]; }; } && opref=1
+  watt_xml=""; [ "$wip_attended" = 1 ] && watt_xml="<key>DISPATCH_WIP_ATTENDED</key><string>1</string>"
+  [ "$wip_attended" = 0 ] && [ "$wip_unattended" = 1 ] && watt_xml="${watt_xml}<key>DISPATCH_WIP_UNATTENDED</key><string>1</string>"
+  { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && watt_xml="${watt_xml}<key>DISPATCH_WIP_NEXT</key><string>1</string>"
   skipper_plist() {   # the skipper's five, under both names, only when there is a skipper (R1)
     local k v
     for k in $SKIPPER_ENV; do
@@ -4864,12 +4967,27 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   $sessionkeys
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>$args</array>
-  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)${parent:+<key>DISPATCH_PARENT</key><string>$parent</string>}${csid:+<key>DISPATCH_SID</key><string>$csid</string>}</dict>
+  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${watt_xml}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)${parent:+<key>DISPATCH_PARENT</key><string>$parent</string>}${csid:+<key>DISPATCH_SID</key><string>$csid</string>}</dict>
   <key>StartCalendarInterval</key><dict><key>Month</key><integer>$((10#$mo))</integer><key>Day</key><integer>$((10#$dy))</integer><key>Hour</key><integer>$((10#$hr))</integer><key>Minute</key><integer>$((10#$mi))</integer></dict>
   <key>StandardOutPath</key><string>$log</string>
   <key>StandardErrorPath</key><string>$log</string>
 </dict></plist>"
-  if [ "$dry" = 1 ]; then echo "$xml"; exit 0; fi
+  if [ "$dry" = 1 ]; then
+    if [ "$probe" = 0 ]; then
+      wf_dry=(--check --repo "$repo" --branch "$branch")
+      [ "$wip_attended" = 1 ] && wf_dry+=(--attended)
+      [ "$wip_unattended" = 1 ] && wf_dry+=(--unattended)
+      { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ]; } && wf_dry+=(--next-start)
+      [ -n "$note" ] && wf_dry+=("--note=$note")
+      wf_dry+=(--dry-run)
+      if [ "$at_default" = 0 ] && [ "${DISPATCH_AT_DEFAULT:-0}" != 1 ] && [ "${wip_at_def_in:-0}" != 1 ] && [ "${wip_next_in:-0}" != 1 ]; then
+        python3 "$QG" wip-limit "${wf_dry[@]}" >&2 || true
+      else
+        python3 "$QG" wip-limit "${wf_dry[@]}"; [ $? != 3 ] || exit 0   # 3 alone is held; a crash is no verdict (Traps)
+      fi
+    fi
+    echo "$xml"; exit 0
+  fi
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   # one pending run per branch, as before — but a direct run leaves a pending /later job alone: it
   # was scheduled on purpose, and replacing it unasked would lose it silently (re-review 2026-10-05)
@@ -4992,7 +5110,7 @@ fi
 # runs at load, and `mine` judges a stale one): a claim in a year's last seconds failed its entry (the first
 # review's item 6; dispatch-queue start_job)
 if [ -n "${DISPATCH_YEAR:-}" ] && [ "$DISPATCH_YEAR" != "$(date +%Y)" ]; then echo "dispatch: scheduled for $DISPATCH_YEAR, it is $(date +%Y); not running" >&2; exit 0; fi
-exec 3>&1   # --dry-run prints here, past the log redirect
+exec 3>&1 4>&2   # --dry-run prints here, past the log redirect
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 mkdir -p "$(dirname "$log")" "$cache"
 # No `Bash(python3:*)` / `Bash(bash:*)`: an allow rule approves before the classifier looks, so an
@@ -6768,6 +6886,7 @@ fi
   # an agy build's login is the agy adapter's pick (account pick --provider antigravity), at its start: no Claude login
   # the start floor before any login pick: the run as carried (a vendor build meets its CLI's floor)
   start_floor_gate
+  wip_limit_gate
   { [ "$harness" = agy ] || vendor_pending; } || pick_account || {
     [ "$dry" != 1 ] || echo "DRY RUN: refused — ${acct_short:-${acct_fail:-account pick failed}}" >&3
     # the whole text rides on cleanup's word: its --refused-at reads every login's cooldown, a 200-character cut drops rows
@@ -7007,6 +7126,9 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
       exit 0
     fi
   fi
+  # the WIP limit judges the brief before an --after merge: origin/main's files merged in here would read as the step's
+  # own work since its brief, "already started" (the wip-limit build review, round 2)
+  [ ${#afters[@]} -eq 0 ] || [ -z "$rel" ] || wip_limit_gate "$wt/$rel"
   [ ${#afters[@]} -eq 0 ] || after_merge || exit 1
   [ -n "$rel" ] || rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
   if [ -z "$rel" ]; then
@@ -7033,7 +7155,11 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   brief="$wt/$rel"
   # no --after: current main all the same, never a stop (fire-merge-main). Once the brief is found, so restore-brief
   # judges its receipt on the tip it validated and a run with no brief makes no merge; before the brief's doc is read
-  # (the Ship: step, keel held, the tier), so those read main's newer copy, as an --after step's do
+  # (the Ship: step, keel held, the tier), so those read main's newer copy, as an --after step's do. The WIP gate
+  # judges the brief first, on the tip as it came: after the merge, main's files read as work after the brief, and
+  # `_step_already_started` would let a held new step go (the wip-limit build review's finding 7, met again on this
+  # road by fire-merge-main); its verdict is final for the run (wip_judged), so the later call returns at once
+  [ ${#afters[@]} -gt 0 ] || wip_limit_gate "$brief"
   [ ${#afters[@]} -gt 0 ] || base_merge
   # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
   # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a
@@ -7076,6 +7202,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   elif [ "$hrc" != 0 ]; then
     echo "== keel held could not tell (exit $hrc): $(printf '%s\n' "$held_why" | tail -n 1) — not held"
   fi
+  wip_limit_gate "$brief"
   # the brief as it fires decides the tier (tier_run): unread, a principal line refuses rather than run at the default.
   # A ship step's tier is its doc's as this worktree reads it (shipqueue.py fired), so a step an earlier one raised to
   # sr-worker or a principal tier runs at it; where that does not read, the brief as written decides

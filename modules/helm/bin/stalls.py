@@ -1801,18 +1801,22 @@ PICK_UNREAD = ("account pick failed", "no account registry here", "no account to
 OWN_UNREAD = ("read no rows", "no registry row is labelled", "recorded no registry login", "exhaustion row for",
               "row has no reset")   # own_reset_state's could-not-tell forms
 RETIRED_RE = re.compile(r"host (\S+) retired: ")
+WIP_HOLD_RE = re.compile(r"^held: [A-Za-z0-9._/-]+ has \d+ open PRs \(limit \d+\)")
 
 
 def limit_wait(why, pin=None):
     """True when a refusal's text is one of dispatch's own waits (LIMIT_WAITS above): a named login refused on its
     limits alone (its `--force` tail, never logged out or not set up), the run cap, the host's memory (dispatch's
-    `memory on`, a vendor build's headroom `no room:`), the start floor's hold (never its judge crashed), the start
+    `memory on`, a vendor build's headroom `no room:`), the start floor's hold (never its judge crashed), a repo's
+    open-PR WIP hold (`wharf-runs/wip-limit`), the start
     lock held past its wait (LOCK_WAIT), a queued finish's cap, memory or limit road, a host retired under a claim, or
     a Fable tier with no login that has room; `no account may run this now` only where one of its logins' rows is a reset's (RESETS_RE).
     PIN is the entry's host pin: a retirement of that very host is no wait."""
     w = str(why or "").strip()
     if w.endswith(FLOOR_UNREAD):   # the floor judge crashed: a "could not tell", raised past three attempts
         return False
+    if WIP_HOLD_RE.match(w):
+        return True
     if w.startswith(NO_ACCOUNT):   # a wait only where some login's row is one a reset lifts
         return any(RESETS_RE.match(row.partition(": ")[2]) for row in w[len(NO_ACCOUNT):].split("; "))
     if w.startswith("--account "):

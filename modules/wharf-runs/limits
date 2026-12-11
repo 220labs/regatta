@@ -148,6 +148,11 @@ wharf-runs/landing-audit  project  0  bin/build-review limit wharf-runs/landing-
 # moving forward"): an ask above it runs at it (harness_adapters/codex.py's effort_capped: the council's Codex arm, the
 # builder arms, Orca's Codex terminal). A fleet value, one line: none, minimal, low, medium, high, xhigh, max or ultra.
 wharf-runs/codex-effort-max  plain  xhigh  python3 bin/harness_adapters/codex.py effort-max
+# wip-limit: per-repo work-in-progress limit on open pull requests (mega-tidy D6-A, 2026-11-25): while a repo has more
+# than N open PRs, an unattended start of a new design step in that repo waits instead of starting; fix rounds, finishes
+# and attended starts still go. Fleet number, optional `<repo>=<n>` overrides (`20,regatta=30` or `regatta=25`); 0 or
+# unset is 15.
+wharf-runs/wip-limit  plain  15  bin/dispatch-queue wip-limit --trial
 # base-merge: whether a fired run with no --after merges origin/<main> into its branch first (fire-merge-main, 2026-12-09:
 # every run starts on current main; dispatch's base_merge, never a stop: a conflict starts the run on its own base). off
 # skips it on every host that reads it; on, the default, merges. A fleet value, one word; read at each fire on the host

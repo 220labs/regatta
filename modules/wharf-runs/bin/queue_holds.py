@@ -228,7 +228,7 @@ class Holds:
                         park["wake"], e.get("qid") or "an entry", park.get("reason") or "its sweep proves it")
                 return "its job is parked in dispatch's queue (%s: %s)" % (e.get("qid") or "an entry", park.get("reason") or "a person's word clears it")
             kind = "its finish" if e.get("kind") == "finish" else "its next step"
-            hold = e.get("start_hold") if e.get("state") == "queued" else None
+            hold = (e.get("start_hold") or e.get("wip_hold")) if e.get("state") == "queued" else None
             return "%s waits in dispatch's queue (%s %s)%s" % (kind, e.get("qid") or "an entry", e.get("state") or "?",
                                                                "; " + hold if isinstance(hold, str) and hold else "")
         return None

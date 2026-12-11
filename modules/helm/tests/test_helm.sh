@@ -6133,6 +6133,7 @@ rows = [card(30 * 3600, "queue-stuck", "sc-acct", "refused 4 times (last: --acco
         card(120, "queue-stuck", "sc-retp", "refused 5 times (last: host b3 retired: x)"),
         card(120, "queue-stuck", "sc-retu", "refused 5 times (last: host b3 retired: x)"),
         card(120, "queue-stuck", "sc-rd", "refused 5 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-wip", "refused 5 times (last: held: steprepo has 19 open PRs (limit 15))"),
         dict(card(3600, "queue-unclaimed", "sc-loc", "no host may claim it (box: lacks agy)"), key="local=hushscope:repo--sc-loc")]
 # 5001 later events: a card once per entry id stays read behind them (no tail cut, round 2's review)
 rows += [{"at": now - 30, "event": "claim", "key": "fleet:repo--fill%d" % i} for i in range(5001)]
@@ -6173,6 +6174,7 @@ entries = [e("sc-x", host="box-agy", **{"inelig_box-agy": now}), e("sc-old", att
              event_at=now - 1800, retired_back_at=now - 600),
            e("sc-retu", attempts=5, last_refusal="host b3 retired: x", handed_back_at={"box": now - 3600}),
            e("sc-rd", attempts=5, last_refusal="a fault", handed_back_at={"box": now - 3600}, redrawn_at=now - 60),
+           e("sc-wip", attempts=5, last_refusal="held: steprepo has 19 open PRs (limit 15)", handed_back_at={"box": now - 120}),
            e("sc-loc", qid="local=hushscope:repo--sc-loc")]
 helmlib.yard_hosts = lambda: ({"yard1"}, False)
 for s in stalls.judge_stuck_cards("testhost", now, Q(entries)):
@@ -6212,7 +6214,9 @@ print([stalls.limit_wait(w) for w in ("no account may run this now — a: week 9
       "no login has room now (acct-a: skipped (--skip); acct-b: no /finish skill in /x/acct-b/skills (a node's login made after b",
       "the own run cap (2 of 2 own runs busy); the next step waits for a run to end",
       "vendor build waits: the own run cap (2 of 2 own runs busy); the next step waits for a run to end",
-      "wharf-runs/own-cap does not read; starts held; the next step waits for a run to end")])
+      "wharf-runs/own-cap does not read; starts held; the next step waits for a run to end",
+      "held: steprepo has 19 open PRs (limit 15)",
+      "held: steprepo has 19 open PRs")])
 print([stalls.limit_wait("host H2 retired: x", p) for p in (None, "", "h2", "h3")])
 for why in (None, "not UTF-8"):   # absent, then a queue-home key that will not read: the queue gap, never "no queue"
     class Fresh:
@@ -6244,7 +6248,7 @@ S6 raise owner ['testhost', 'local=hushscope:repo--sc-loc', 'stuck'] no host may
 ['fleet:repo--sc-acct', 'fleet:repo--sc-old', 'fleet:repo--sc-retp', 'fleet:repo--sc-rqr', 'fleet:repo--sc-vfc', 'fleet:repo--sc-x', 'fleet:repo--sc-yard', 'local=hushscope:repo--sc-loc']
 {'fleet:repo--sc-acct': False, 'fleet:repo--sc-old': False, 'fleet:repo--sc-retp': False, 'fleet:repo--sc-rqr': False, 'fleet:repo--sc-vfc': False, 'fleet:repo--sc-x': False, 'local=hushscope:repo--sc-loc': True}
 0 0 0 0 {'queue': True} 0
-[True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, False]
+[True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, False, True, False]
 [True, True, False, True]
 0 {}
 0 {'queue': True}

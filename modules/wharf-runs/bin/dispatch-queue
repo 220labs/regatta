@@ -118,6 +118,9 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
     dispatch-queue floor                   the memory floor a force start must leave (headroom --floor; S4)
     dispatch-queue start-floor [--check --priority P --harness claude|codex|agy --arm WORD --needs N --finish]
                                            this host's provider start floor; --check exits 3 with the hold or 0 to start
+    dispatch-queue wip-limit [--trial] [--repo R] [--check --branch B [--qid QID] [--brief F] [--attended] [--unattended] [--next-start] [--note T] [--dry-run]]
+                                           the per-repo open-PR limit (wharf-runs/wip-limit, default 15); --check exits 3 with
+                                           the hold or 0 to start (4 with --unjudged when B's brief is not fetched here yet)
     dispatch-queue claim-floor             this host's claim floor (wharf-runs/claim-floor): the lowest priority it
                                            claims unpinned; exit 2 when the key does not read (it then claims only pins)
     dispatch-queue force-ok                exit 0 when this caller may have --priority force (the owner's terminal,
@@ -419,6 +422,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from typing import Iterator, Optional
 import uuid
 from pathlib import Path
 
@@ -6046,12 +6050,22 @@ def resume_op(entries, op, cur):
             done_hold(new, done)   # the branch's cancelled run may still be live: as a put over the done job is held
         if tomb is not None and ledger(new):
             ledger_carry(new, tomb, op, True)
+        new["wip_step"] = False
+        new.pop("wip_hold", None)
+        new.pop("wip_unjudged", None)
     elif st in LIVE and op.get("in_hand") and cur.get("id") == op["in_hand"]:
         return False, "in hand"
     elif st == RELAYED or st in LIVE:
         new, result, capped = resume_copy(cur, op), "queued", True
+        new["wip_step"] = False
+        new.pop("wip_hold", None)
+        new.pop("wip_unjudged", None)
     elif st == "queued":
         new, result, capped = copy.deepcopy(cur), "kept", False
+        if new.get("wip_step") or "wip_hold" in new or "wip_unjudged" in new:
+            new["wip_step"] = False
+            new.pop("wip_hold", None)
+            new.pop("wip_unjudged", None)
     else:
         return False, "busy %s" % st
     why = resume_shape(new, op, capped)
@@ -6178,7 +6192,9 @@ def apply_op(entries, op):
         elif got is not None:
             return got
         fin, cur_fin = new.get("kind") == FINISH, cur.get("kind") == FINISH
-        if not fin and not cur_fin and cur.get("vendor_retries"):
+        # a step's own --next (next_start) is the next step, never this one's retry: it starts its own count, and the
+        # WIP limit reads a carried count as work in progress (the wip-limit build review, round 2)
+        if not fin and not cur_fin and cur.get("vendor_retries") and not op.get("next_start"):
             new["vendor_retries"] = cur["vendor_retries"]
         # A stall retry is a new put, unlike --requeue. Keep the fact that this
         # arm already ran; only its own session's --next starts a new step.
@@ -6214,6 +6230,10 @@ def apply_op(entries, op):
             if (not fin and not cur_fin and not ledger(cur) and cur.get("state") == "ended"
                     and cur.get("outcome") == "pending" and cur.get("vendor_pending_built")):
                 new["vendor_pending_built"] = True
+            if cur.get("state") == RELAYED and not fin and not cur_fin and not op.get("next_start"):
+                new["wip_step"] = False
+                new.pop("wip_hold", None)
+                new.pop("wip_unjudged", None)
             entries[k] = new
             return True, "queued"
         if fin and not cur_fin and cur.get("state") in LIVE:
@@ -6254,6 +6274,12 @@ def apply_op(entries, op):
                 new["priority"] = cur["priority"]
                 if not fin:   # a finish carries no flags: its rank is the entry's priority alone (finish_bad)
                     new["args"] = [x for x in _rank_args(new.get("args"), cur["priority"])]
+            if (not op.get("replace") and not fin and not cur_fin
+                    and cur.get("wip_step") is False and not cur.get("wip_unjudged")
+                    and (new.get("wip_step") or new.get("wip_unjudged"))):
+                new["wip_step"] = False
+                new.pop("wip_hold", None)
+                new.pop("wip_unjudged", None)
             # `after` too (S9): a later put that names none (helm's retry, a fire-time requeue) never drops the
             # dependency silently; `--cancel` and a new dispatch with its own --after are the ways to change it
             # failed_on and host_fails (claim-host-failure) as refused_by and attempts: a re-put keeps the cap's count,
@@ -6444,7 +6470,7 @@ def apply_op(entries, op):
         if ledger(cur):
             # S2 (R6, R7): the claim is the key's next lease number, above every number it carried (hw: the round's)
             cur["lease_n"] = ledger_lease(cur, op) + 1
-        for f in ("recovery_request", "recovery_cancel"):
+        for f in ("recovery_request", "recovery_cancel", "wip_hold"):
             cur.pop(f, None)
         env0 = cur.get("env")
         if isinstance(env0, dict) and "DISPATCH_SID" in env0:
@@ -6532,6 +6558,12 @@ def apply_op(entries, op):
         hb = dict(cur.get("handed_back_at") or {}) if isinstance(cur.get("handed_back_at"), dict) else {}
         hb[hop] = op["at"]
         cur.update(state="queued", refused_by=rb, refused_until=ru, last_refusal=op["why"], session="", handed_back_at=hb)
+        if is_wip_hold(op.get("why")):
+            cur["wip_step"] = True
+            cur["wip_hold"] = op["why"]
+            cur.pop("wip_unjudged", None)
+        else:
+            cur.pop("wip_hold", None)
         if op.get("host_fail"):
             # a failure only this host meets (claim-host-failure): counted per host and in all, for the cap the verb judges
             fo = dict(cur.get("failed_on") or {}) if isinstance(cur.get("failed_on"), dict) else {}
@@ -6544,7 +6576,7 @@ def apply_op(entries, op):
         # hour's skip, and a pinned entry's re-offer at once, were both wrong for a run cut by a lid
         if not _match(cur, op.get("cond")):
             return False, "moved"
-        for f in ("claimed_by", "claimed_at", "running_on", "job", "started"):
+        for f in ("claimed_by", "claimed_at", "running_on", "job", "started", "wip_hold", "wip_unjudged"):
             cur.pop(f, None)
         if ledger(cur) and isinstance(cur.get("replace"), dict):
             # S2: the run was handed back, so none of the job is live: a person's waiting --replace takes the key now,
@@ -6553,7 +6585,7 @@ def apply_op(entries, op):
             # the replacement never ran: no requeue stamp, which redraw_op reads as its run started (round 1's review)
             entries[k]["seen_at"] = op["at"]
             return ok, "requeued"
-        cur.update(state="queued", session="", requeued_from=op["host"], requeued_at=op["at"], seen_at=op["at"])
+        cur.update(state="queued", session="", requeued_from=op["host"], requeued_at=op["at"], seen_at=op["at"], wip_step=False)
         if op.get("login"):
             # a sign-out's re-put (`--why login`), counted on the entry: cmd_requeue puts one back LOGIN_REPUT_MAX times,
             # however long the login's logged-out.json lasts (signout-midrun-edges b)
@@ -8524,6 +8556,806 @@ def listed_hold(e, floor=None, fleet=False, scope=None):
         return None
 
 
+# ---- per-repo WIP limit (wharf-runs/wip-limit, mega-tidy D6-A, 2026-11-25) -----------------------------------
+WIP_LIMIT_KEY = "wharf-runs/wip-limit"
+WIP_LIMIT_DEFAULT = 15
+WIP_HOLD_RE = re.compile(r"held: [A-Za-z0-9._-]{1,100} has \d{1,6} open PRs \(limit \d{1,6}\)")
+WIP_REPO_TOKEN_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._/-]{0,199})=(\d{1,5})")
+_WIP_STEP_STEPS_RE = re.compile(r"^[ \t*-]*Steps[*_]*:[*_ \t]*(?-i:S\d+)\b", re.M | re.I)
+# a Task line that names a step of a design doc: `S<n> of docs/<doc>.md` (build, run, measure, redo …) or `step of
+# docs/<doc>.md`; the step id is keel's (a capital S), the doc a docs/ path — never a TODO id's `-s5` or any `.md`
+# (the wip-limit build review, round 2)
+_WIP_DOC = r"[`<\"\[]?(?:\./)?(?:[A-Za-z0-9._-]+/)?docs/[^\s`>\])\"']+\.md"
+# a Task that leads with a verb of work on a started or finished step (fix, continue, amend, mark, review …) names no
+# new step, and the match stays on the Task's own line (the wip-limit build review, fix round 1)
+_WIP_TASK_NOT_NEW = r"(?:Fix|Continue|Amend|Mark|Review|Revert|Debug|Investigate|Verify|Audit|Re-?land|Close)\b"
+_WIP_STEP_TASK_RE = re.compile(
+    r"^[ \t*-]*Task[*_]*:(?![ \t]*" + _WIP_TASK_NOT_NEW + r")[^\n]*?(?:(?-i:\bS\d+)\b[^\n]{0,40}?|\bstep)[ \t]"
+    r"(?:of|in|from)[ \t]+(?:[A-Za-z0-9._-]+[ \t]+)?" + _WIP_DOC, re.M | re.I)
+_WIP_STEP_BODY_RE = re.compile(
+    r"^[ \t*-]*(?:Build|Implement)\s+(?:step\s+)?(?-i:S\d+)\b[^\n]*?\b(?:of|in|from)\s+"
+    r"[`<\"\[]?(?:\./)?(?:[A-Za-z0-9._-]+/)?docs/[^\s`>\])\"']+\.md", re.M | re.I)
+_WIP_KEEL_STEP_RE = re.compile(r"\bkeel\s+step\s+[`'\"]?(?P<doc>(?!<)[^\s`'\"<>]+)[`'\"]?\s+(?P<id>S\d+)\b")
+_WIP_FIX_RE = re.compile(
+    r"(?:^##\s+(?:Build\s+)?fix\s+round\b|^##\s+Continue\s+from\s+here\b"
+    r"|^#\s+[^\n]*\bfix\s+round\b|^[ \t*-]*Task[*_]*:\s*(?:[^\s]+\s+){0,3}?fix\s+round\b"
+    r"|^[ \t*-]*Task[*_]*:\s*(?:Restart\s+and\s+)?Land\b"
+    # a pick-up of an open pull request ("Task: PR #N open: finish it …") and a step's finish or completion: work that
+    # already started, and the runs that close open PRs (round 1 of the build review)
+    r"|^[ \t*-]*Task[*_]*:\s*PR\s+#\d+\s+open:"
+    r"|^[ \t*-]*Task[*_]*:\s*(?:Finish|Complete)\s+(?:step\s+)?S\d+\b)", re.M | re.I)
+_WIP_COUNTS: dict = {}
+_WIP_WARNED: set = set()
+
+
+def _wip_tokens(lines: list) -> tuple:
+    """(bare, overrides, canon_str, why) from LINES of wharf-runs/wip-limit. A note starts at a token opening with
+    `#` or `(` (the core's _split_note) and runs on over the lines after it, which the overlay writes one word a line,
+    until the next value (`<n>` or `<repo>=<n>`), as the core's config_project_entries reads it (the build review)."""
+    cleaned, noted, seen = [], False, False
+    for ln in lines:
+        toks = ln.split()
+        cut = next((i for i, t in enumerate(toks) if t.startswith(("#", "("))), len(toks))
+        head = []
+        for t in toks[:cut]:
+            if noted and not WIP_REPO_TOKEN_RE.fullmatch(t.rstrip(",")):
+                continue   # a split note's words, a number among them (`#`, `was`, `4`): only a <repo>=<n> ends it
+            noted = False
+            head.append(t)
+        seen = seen or bool(head)
+        if cut < len(toks) and seen:
+            noted = True   # a comment above the first value swallows nothing after it
+        cleaned.append(" ".join(head))
+    raw = " ".join(x for x in cleaned if x)
+    if not raw or raw.startswith(",") or raw.endswith(",") or ",," in re.sub(r"\s+", "", raw):
+        return None, {}, "", "%s holds no valid limit" % WIP_LIMIT_KEY
+    bare: Optional[int] = None
+    overrides: dict = {}
+    parts: list = []
+    for tok in [t for t in re.split(r"[\s,]+", raw) if t]:
+        if re.fullmatch(r"\d{1,5}", tok) and not (len(tok) > 1 and tok.startswith("0")):
+            if bare is not None:
+                return None, {}, "", "%s holds two fleet numbers (%d and %s)" % (WIP_LIMIT_KEY, bare, tok)
+            bare = int(tok)
+            parts.append(tok)
+            continue
+        m = WIP_REPO_TOKEN_RE.fullmatch(tok)
+        if not m or (len(m.group(2)) > 1 and m.group(2).startswith("0")):
+            return None, {}, "", "%s holds %r (want N or <repo>=N, 0 to 99999)" % (WIP_LIMIT_KEY, tok)
+        rk = m.group(1).strip("/").lower()
+        if not rk or ".." in rk.split("/") or rk in overrides:
+            return None, {}, "", "%s holds invalid or duplicate repo %r" % (WIP_LIMIT_KEY, m.group(1))
+        overrides[rk] = int(m.group(2))
+        parts.append("%s=%s" % (m.group(1).strip("/"), m.group(2)))
+    return bare, overrides, ",".join(parts), None
+
+
+def wip_limit_read() -> tuple:
+    """(bare, overrides, canon_str, why) from live else base config (live replaces config whole, as plain limits do)."""
+    for is_live, path in ((True, common.CONFIG / common.LIVE / WIP_LIMIT_KEY),
+                          (False, common.CONFIG / WIP_LIMIT_KEY)):
+        try:
+            path.lstat()
+        except OSError as x:
+            if isinstance(x, FileNotFoundError):
+                continue
+            return None, {}, "", "%s: %s" % (path.name, x.strerror or x)
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError) as x:
+            return None, {}, "", "%s does not read (%s)" % (WIP_LIMIT_KEY, x.__class__.__name__)
+        if not any(ln.split("#", 1)[0].strip() for ln in lines):
+            if is_live:
+                return None, {}, "", "%s holds no valid limit" % WIP_LIMIT_KEY
+            return None, {}, "", None
+        return _wip_tokens(lines)
+    return WIP_LIMIT_DEFAULT, {}, str(WIP_LIMIT_DEFAULT), None
+
+
+def _wip_repo_root(repo: str) -> Path:
+    """REPO's primary checkout path: resolves '', '.' and local relative checkouts against cwd, and folds `.claude` worktrees."""
+    raw = str(repo or ".").strip() or "."
+    cand = Path(raw)
+    if cand.is_absolute():
+        p = cand.resolve() if cand.exists() else Path(os.path.normpath(str(cand)))
+    elif raw in (".", "..") or raw.startswith(("./", "../")):
+        p = cand.resolve() if cand.exists() else Path(os.path.abspath(raw))
+    else:
+        # an entry's word is PROJECTS's first; a checkout of that name in the cwd only where PROJECTS has none (the
+        # build review, round 2: a same-named fixture clone in the cwd counted for the real repo)
+        rp = repo_path(raw)
+        if not (rp / ".git").exists() and (cand / ".git").exists():
+            rp = cand
+        p = rp.resolve() if rp.exists() else Path(os.path.normpath(str(rp)))
+    if not (p / ".git").exists() and p.exists():
+        for anc in p.parents:
+            if (anc / ".git").exists():
+                p = anc
+                break
+    if (p / ".git").is_file() and p.parent.name == "worktrees" and p.parent.parent.name == ".claude":
+        return p.parent.parent.parent
+    return p
+
+
+def _wip_name(rp: Path) -> str:
+    """RP's folder name as the hold text writes it: WIP_HOLD_RE's characters only, so every reader reads the hold."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", rp.name or "repo")[:100] or "repo"
+
+
+def wip_limit(repo: Optional[str] = None, warn: bool = True) -> int:
+    """Effective open-PR limit for REPO (or the fleet default): 0 or unset means 15; malformed config warns once."""
+    bare, overrides, _, why = wip_limit_read()
+    if why:
+        if warn and ("cfg", why) not in _WIP_WARNED:
+            _WIP_WARNED.add(("cfg", why))
+            print("dispatch: %s — using default %d" % (why, WIP_LIMIT_DEFAULT), file=sys.stderr)
+        bare, overrides = WIP_LIMIT_DEFAULT, {}
+    if repo is not None and overrides:
+        rp = _wip_repo_root(repo)
+        cands = []
+        rk = common.repo_key(str(rp))
+        if rk:
+            cands.append(rk.lower())
+        raw_clean = str(repo).strip().rstrip("/").lower()
+        cands.extend([repo_word(str(rp)).lower(), rp.name.lower()])
+        if raw_clean not in ("", ".", ".."):
+            cands.extend([raw_clean, os.path.basename(raw_clean)])
+        for c in cands:
+            if c and c in overrides:
+                val = overrides[c]
+                return WIP_LIMIT_DEFAULT if val == 0 else val
+    return WIP_LIMIT_DEFAULT if bare in (None, 0) else int(bare)
+
+
+_WIP_LIST_QUIET: bool = False
+
+
+@contextmanager
+def _wip_list_quiet() -> Iterator[None]:
+    global _WIP_LIST_QUIET
+    prev = _WIP_LIST_QUIET
+    _WIP_LIST_QUIET = True
+    try:
+        yield
+    finally:
+        _WIP_LIST_QUIET = prev
+
+
+def _wip_no_github() -> bool:
+    return bool(os.environ.get("PLAN_NO_GH") or os.environ.get("CLAUDE_HOOK_NO_GITHUB"))
+
+
+def _wip_warn_once(rname: str, why: str) -> None:
+    if ("pr", rname) not in _WIP_WARNED:
+        _WIP_WARNED.add(("pr", rname))
+        print("dispatch: wip-limit could not count open PRs in %s (%s) — letting the step go" % (rname, why),
+              file=sys.stderr)
+
+
+def _wip_github_slug(rp: Path) -> Optional[str]:
+    """`owner/name` on GitHub for checkout RP, via origin URL (including ssh aliases), repo_slug, or repos.json."""
+    rc, u = git_in(str(rp), "remote", "get-url", "origin", timeout=10)
+    url = u.strip() if rc == 0 and u else ""
+    if url:
+        slug = common.repo_slug(url)
+        if slug:
+            return slug
+        if common._on_github(str(rp), url):
+            m = re.search(r"[:/]([^/:\s]+/[^/:\s]+?)(?:\.git)?/?$", url)
+            if m:
+                return m.group(1)
+    slug = common.repo_slug(str(rp))
+    if slug:
+        return slug
+    reg, bad = common.read_registry()
+    if not bad and isinstance(reg, dict):
+        rk = common.repo_key(str(rp))
+        entry = (reg.get("repos") or {}).get(rk) if rk else None
+        gh = entry.get("github") if isinstance(entry, dict) else None
+        if isinstance(gh, str) and "/" in gh:
+            return gh.strip("/")
+    return None
+
+
+def _wip_api_open_prs(rp: Path, tok: Optional[str]) -> tuple:
+    """(count, err) via GitHub's paged `/repos/<slug>/pulls` REST API (up to 2000 open PRs)."""
+    slug = _wip_github_slug(rp)
+    if not slug:
+        return None, "no GitHub slug for %s" % rp.name
+    if not tok:
+        return None, "no GitHub token"
+    total = 0
+    for page in range(1, 21):
+        st, prs = common.api("GET", "/repos/%s/pulls?state=open&per_page=100&page=%d" % (slug, page), tok=tok)
+        if st != 200 or not isinstance(prs, list):
+            return None, ("GitHub API HTTP %d" % st if st else "GitHub API unreachable")
+        total += len(prs)
+        if len(prs) < 100:
+            return total, None
+    return total, None
+
+
+WIP_SEEN_S = 900   # how old a count a listing still names a hold by (claims count about every minute)
+
+
+def _wip_seen_path() -> Path:
+    return cache() / "wip-counts.json"
+
+
+def _wip_seen_read() -> dict:
+    try:
+        d = json.loads(_wip_seen_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _wip_seen_note(key: str, cnt: int) -> None:
+    """Keep the count a decision read, for listings, which never ask GitHub (the build review, round 2). Best effort."""
+    try:
+        d = {k: v for k, v in _wip_seen_read().items()
+             if isinstance(v, list) and len(v) == 2 and time.time() - _num(v[1]) < WIP_SEEN_S}
+        d[key] = [int(cnt), int(time.time())]
+        f = _wip_seen_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name("%s.%d.tmp" % (f.name, os.getpid()))
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, f)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _wip_seen_count(key: str) -> Optional[int]:
+    v = _wip_seen_read().get(key)
+    if isinstance(v, list) and len(v) == 2 and isinstance(v[0], int) and 0 <= time.time() - _num(v[1]) < WIP_SEEN_S:
+        return v[0]
+    return None
+
+
+def _wip_key(rp: Path) -> str:
+    return str(rp.resolve()) if rp.exists() else str(rp)
+
+
+def open_pr_count(repo: str, warn: bool = True) -> tuple:
+    """(count, err): open PRs in REPO, read once per repo per decision; (None, why) on error after one stderr line."""
+    rp = _wip_repo_root(repo or ".")
+    key = _wip_key(rp)
+    rname = rp.name or os.path.basename(key.rstrip("/")) or "repo"
+    if key in _WIP_COUNTS:
+        cnt, err = _WIP_COUNTS[key]
+        if cnt is None and warn:
+            _wip_warn_once(rname, err or "unreadable")
+        return cnt, err
+    if not (rp / ".git").exists():
+        why = "no git checkout at %s" % rname
+        if warn:
+            _wip_warn_once(rname, why)
+        _WIP_COUNTS[key] = (None, why)
+        return None, why
+    gh_bin = os.environ.get("DISPATCH_GH") or ""
+    tok: Optional[str] = None
+    gh_env = None
+    if not gh_bin and _wip_no_github():   # a host or suite that keeps off GitHub: the brake lets the step go
+        _WIP_COUNTS[key] = (None, "GitHub is off here")
+        return None, "GitHub is off here"
+    slug: Optional[str] = None
+    if not gh_bin:
+        fg, fwhy = common.forge_read(str(rp))
+        if fg in ("none", "git"):
+            _WIP_COUNTS[key] = (0, None)
+            return 0, None
+        if fg != "github":
+            why = fwhy or "origin unread"
+            if warn:
+                _wip_warn_once(rname, why)
+            _WIP_COUNTS[key] = (None, why)
+            return None, why
+        tok = common.token()
+        if tok and not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
+            gh_env = dict(os.environ, GH_TOKEN=tok)
+        slug = _wip_github_slug(rp)   # origin's repository, never gh's own pick (an upstream remote ranks first)
+    gh_why = ""
+    try:
+        r = subprocess.run([gh_bin or "gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", "number"]
+                           + (["--repo", slug] if slug else []),
+                           cwd=str(rp), env=gh_env, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as x:
+        gh_why = "%s" % (getattr(x, "strerror", None) or x.__class__.__name__)
+        r = None
+    if r is not None:
+        if r.returncode != 0:
+            gh_why = ((r.stderr or r.stdout or "").strip().splitlines() or ["gh exit %d" % r.returncode])[-1][:120]
+        else:
+            try:
+                rows = json.loads(r.stdout or "[]")
+            except ValueError:
+                rows = None
+            if isinstance(rows, list):
+                _WIP_COUNTS[key] = (len(rows), None)
+                _wip_seen_note(key, len(rows))
+                return len(rows), None
+            gh_why = "gh pr list did not return a JSON list"
+    if not gh_bin:
+        api_cnt, api_err = _wip_api_open_prs(rp, tok)
+        if api_cnt is not None:
+            _WIP_COUNTS[key] = (api_cnt, None)
+            _wip_seen_note(key, api_cnt)
+            return api_cnt, None
+        why = gh_why or api_err or "unreadable"
+    else:
+        why = gh_why or "unreadable"
+    if warn:
+        _wip_warn_once(rname, why)
+    _WIP_COUNTS[key] = (None, why)
+    return None, why
+
+
+def _brief_own_lines(text: str) -> str:
+    """TEXT without quoted lookout threads, fenced code blocks, indented code or markdown blockquotes."""
+    head = (text or "").split("The threads, as the lookout read them:", 1)[0]
+    lines = head.splitlines()
+    return "\n".join(ln for ln, in_fence in zip(lines, common.fenced(lines))
+                     if not in_fence and not re.match(r"^(?: {4}|\t|\s*>)", ln))
+
+
+def is_design_step_brief(text: str) -> bool:
+    """True when TEXT is a brief starting a step of a design doc and not a fix round, requeue or PR landing."""
+    own = _brief_own_lines(text)
+    if not own.strip() or _WIP_FIX_RE.search(own):
+        return False
+    if _WIP_STEP_STEPS_RE.search(own) or _WIP_STEP_TASK_RE.search(own) or _WIP_STEP_BODY_RE.search(own):
+        return True
+    for m in _WIP_KEEL_STEP_RE.finditer(own):
+        prefix = own[own.rfind("\n", 0, m.start()) + 1:m.start()]
+        if not re.search(
+                r"\b(?:no|not|never|without|neither|skip|omit|don['\u2019]?t)\s+"
+                r"(?:run(?:ning)?\s+|call(?:ing)?\s+|mark(?:ing)?\s+|stamp(?:ing)?\s+)?"
+                r"[`'\"]?\s*(?:python3?\s+)?(?:[^\s`'\"]*/)?$",
+                prefix, re.I):
+            return True
+    return False
+
+
+_WIP_SEEDED_FROM_RE = re.compile(r"^Seeded-From: (\S+) ([0-9a-f]{40})\s*$", re.M)
+_WIP_ROUTED_BY_RE = re.compile(r"^Routed-By:[^(\n]*\(([^)\n]*)\)[ \t]*$", re.M)
+_WIP_AGENT_CLI_NAMES = ("claude", "claude-code", "codex", "codex-cli", "agy", "gemini", "antigravity")
+_WIP_AGENT_CLI_PATHS = ("/claude/versions/", "/@openai/codex/", "/antigravity-cli/", "/@google/gemini-cli/")
+
+
+def _wip_branch_ref(rp: str, branch: str) -> Optional[str]:
+    """The ref to judge BRANCH at in RP: origin's when local is absent or an ancestor of origin's, else local."""
+    if not branch:
+        return None
+    gdir = Path(rp) / ".git"
+    if (gdir.is_dir() and not (gdir / "reftable").exists() and not (gdir / "packed-refs").exists()
+            and not (gdir / "refs/heads" / branch).exists()
+            and not (gdir / "refs/remotes/origin" / branch).exists()):
+        return None
+    local = "refs/heads/" + branch
+    remote = "refs/remotes/origin/" + branch
+    has_local = git_in(rp, "rev-parse", "--verify", "--quiet", local + "^{commit}", timeout=10)[0] == 0
+    has_remote = git_in(rp, "rev-parse", "--verify", "--quiet", remote + "^{commit}", timeout=10)[0] == 0
+    if has_local and has_remote:
+        rc, _ = git_in(rp, "merge-base", "--is-ancestor", local, remote, timeout=10)
+        return remote if rc == 0 else local
+    return local if has_local else remote if has_remote else None
+
+
+def _branch_brief_state(repo: str, branch: str, brief_path: Optional[str] = None) -> tuple:
+    """(brief_text_or_None, known_locally) for BRANCH in REPO (or BRIEF_PATH)."""
+    if brief_path:
+        try:
+            return Path(brief_path).read_text(encoding="utf-8", errors="replace"), True
+        except OSError:
+            return None, False
+    m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
+    if not m:
+        return None, True
+    rp_path = _wip_repo_root(repo or ".")
+    rp = str(rp_path)
+    gdir = rp_path / ".git"
+    if not gdir.exists():
+        return None, False
+    topic = m.group(1)
+    ref = _wip_branch_ref(rp, branch)
+    if ref:
+        try:
+            r = subprocess.run(["git", "-C", rp, "ls-tree", "--name-only", ref, "--", "docs/handoff/"],
+                               capture_output=True, text=True, timeout=10, env=_env())
+        except (OSError, subprocess.SubprocessError):
+            return None, False
+        if r.returncode != 0:
+            return None, False
+        briefs = sorted(x for x in r.stdout.splitlines()
+                        if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), x))
+        if briefs:
+            try:
+                b = subprocess.run(["git", "-C", rp, "show", "%s:%s" % (ref, briefs[-1])],
+                                   capture_output=True, timeout=10, env=_env())
+            except (OSError, subprocess.SubprocessError):
+                return None, False
+            if b.returncode == 0:
+                return b.stdout.decode("utf-8", "replace"), True
+            return None, False
+    if gdir.is_dir() and not (gdir / "worktrees").exists():
+        return None, bool(ref)
+    wt = worktree_of(rp, branch)
+    if wt:
+        rc, gd = git_in(wt, "rev-parse", "--absolute-git-dir", timeout=10)
+        if rc == 0 and gd:
+            try:
+                return (Path(gd) / "claude" / "landing-brief.md").read_text(encoding="utf-8", errors="replace"), True
+            except OSError:
+                return None, bool(ref)
+    return None, bool(ref)
+
+
+def branch_brief_text(repo: str, branch: str, brief_path: Optional[str] = None) -> Optional[str]:
+    """The newest brief text of BRANCH in REPO (or BRIEF_PATH), or None when none is reachable here yet."""
+    return _branch_brief_state(repo, branch, brief_path)[0]
+
+
+def _wip_primary_ref(rp_path: Path) -> Optional[str]:
+    try:
+        main = json.loads((rp_path / ".claude" / "workflow.json").read_text(encoding="utf-8")).get("main") or "main"
+    except (OSError, ValueError, AttributeError):
+        main = "main"
+    rp = str(rp_path)
+    cands = ["refs/remotes/origin/" + main, "refs/heads/" + main]
+    if main != "master":
+        cands.extend(["refs/remotes/origin/master", "refs/heads/master"])
+    for cand in cands:
+        if git_in(rp, "rev-parse", "--verify", "--quiet", cand + "^{commit}", timeout=10)[0] == 0:
+            return cand
+    return None
+
+
+def is_seed_first_start(repo: str, branch: str) -> bool:
+    """True when BRANCH has never recorded a run here and carries only seed commits/paths since its base."""
+    rp_path = _wip_repo_root(repo or ".")
+    rp = str(rp_path)
+    if any(r.get("branch") == branch and not r.get("probe")
+           and str(_wip_repo_root(str(r.get("repo") or "/nonexistent"))) == rp for r in records()):
+        return False
+    m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
+    if not m or not (rp_path / ".git").exists():
+        return True
+    topic = m.group(1)
+    ref = _wip_branch_ref(rp, branch)
+    if not ref:
+        return True
+    rc, meta = git_in(rp, "log", "-1", "--format=%P%x1f%s%x1f%b", ref, timeout=10)
+    if rc != 0:
+        return True
+    parents, subj, body = (meta.split("\x1f", 2) + ["", ""])[:3]
+    sf = _WIP_SEEDED_FROM_RE.search(body)
+    if sf and subj.startswith("Seed:") and parents.split()[:1] == [sf.group(2)]:
+        base = sf.group(2)
+    else:
+        tgt = _wip_primary_ref(rp_path)
+        rc_mb, mb = git_in(rp, "merge-base", tgt, ref, timeout=10) if tgt else (1, "")
+        base = mb.strip() if rc_mb == 0 and mb.strip() else ""
+    if not base:
+        return subj.startswith("Seed:")
+    rc_d, diff_out = git_in(rp, "diff", "--no-renames", "--name-only", base, ref, timeout=10)
+    if rc_d != 0:
+        return False
+    paths = [p for p in diff_out.splitlines() if p]
+    if not paths or not any(re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), p) for p in paths):
+        return False
+    extra = [p for p in paths if not p.startswith(("docs/handoff/", "docs/blueprints/"))]
+    if not extra:
+        return True
+    rc_lg, lg_out = git_in(rp, "log", "--format=%b%x1e", "%s..%s" % (base, ref), timeout=10)
+    bodies = lg_out.split("\x1e") if rc_lg == 0 else [body]
+    routed = {d.strip() for b in bodies for rm in _WIP_ROUTED_BY_RE.finditer(b or "") for d in rm.group(1).split(",")}
+    for p in extra:
+        if p not in routed:
+            return False
+        rc_p, pdiff = git_in(rp, "diff", "--no-ext-diff", "--no-color", "--no-renames", "-U0", base, ref, "--", p, timeout=10)
+        if rc_p != 0:
+            return False
+        changed = [ln for ln in pdiff.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+        if not changed or any(not ln[1:].startswith("Routed:") for ln in changed):
+            return False
+    return True
+
+
+def _under_agent_cli() -> bool:
+    """True when a supported agent CLI session is among this process's ancestors."""
+    anc = ancestry()
+    if not anc:
+        return False
+    for _, command in anc:
+        c = command.strip()
+        if os.path.basename(c) in _WIP_AGENT_CLI_NAMES or any(part in c for part in _WIP_AGENT_CLI_PATHS):
+            return True
+    return False
+
+
+_WIP_RESUME_NOTE_RE = re.compile(
+    r"^stalls: re-dispatched \(retry \d+ of \d+\)")   # an answer resumes its run through the answer store (RESUMED)
+
+
+def _wip_continuation_note(note: Optional[str]) -> bool:
+    """True when NOTE marks `stalls`'s mid-step re-dispatch retry."""
+    return bool(isinstance(note, str) and _WIP_RESUME_NOTE_RE.search(note.strip()))
+
+
+def _step_already_started(repo: str, branch: str, brief_text: str) -> bool:
+    """True when BRANCH's current brief already started (matching run record or post-brief work commits)."""
+    rp_path = _wip_repo_root(repo or ".")
+    rp = str(rp_path)
+    raw = (brief_text or "").encode("utf-8")
+    cur_blob = hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+    m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
+    topic = m.group(1) if m else ""
+    ref = _wip_branch_ref(rp, branch) if (rp_path / ".git").exists() and topic else None
+    bsha, bct = "", 0
+    if ref:
+        rc_ls, ls_out = git_in(rp, "ls-tree", "--name-only", ref, "--", "docs/handoff/", timeout=10)
+        briefs = sorted(x for x in (ls_out.splitlines() if rc_ls == 0 else [])
+                        if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), x))
+        if briefs:
+            rc_bl, bl_out = git_in(rp, "rev-parse", "%s:%s" % (ref, briefs[-1]), timeout=10)
+            if rc_bl == 0 and bl_out.strip():
+                cur_blob = bl_out.strip()
+            rc_lg, lg_out = git_in(rp, "log", "-1", "--format=%H%x1f%ct", ref, "--", briefs[-1], timeout=10)
+            if rc_lg == 0 and "\x1f" in lg_out:
+                sh_s, ct_s = lg_out.strip().split("\x1f", 1)
+                bsha, bct = sh_s, (int(ct_s) if ct_s.isdigit() else 0)
+    for r in records():
+        if (r.get("branch") != branch or r.get("probe")
+                or str(_wip_repo_root(str(r.get("repo") or "/nonexistent"))) != rp):
+            continue
+        rblob = r.get("brief_blob")
+        if rblob:
+            if rblob == cur_blob:
+                return True
+        elif not str(r.get("topic") or "").startswith("finish-") and (not bct or int(_num(r.get("started"))) >= bct):
+            return True
+    if not ref or not bsha:
+        return False
+    rc_rf, ref_out = git_in(rp, "rev-parse", ref + "^{commit}", timeout=10)
+    ref_sha = ref_out.strip() if rc_rf == 0 else ""
+    if not ref_sha or ref_sha == bsha:
+        return False
+    rc_d, diff_out = git_in(rp, "diff", "--no-renames", "--name-only", bsha, ref, timeout=10)
+    if rc_d != 0:
+        return False
+    extra = [p for p in diff_out.splitlines() if p and not p.startswith(("docs/handoff/", "docs/blueprints/"))]
+    if not extra:
+        return False
+    rc_b, b_out = git_in(rp, "log", "--format=%b%x1e", "%s..%s" % (bsha, ref), timeout=10)
+    routed = {d.strip() for b in (b_out.split("\x1e") if rc_b == 0 else [])
+              for rm in _WIP_ROUTED_BY_RE.finditer(b or "") for d in rm.group(1).split(",")}
+    for p in extra:
+        if p not in routed:
+            return True
+        rc_p, pdiff = git_in(rp, "diff", "--no-ext-diff", "--no-color", "--no-renames", "-U0", bsha, ref, "--", p, timeout=10)
+        if rc_p != 0:
+            return True
+        changed = [ln for ln in pdiff.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+        if not changed or any(not ln[1:].startswith("Routed:") for ln in changed):
+            return True
+    return False
+
+
+def _wip_caller_mode(attended: bool = False, check_ancestry: bool = True, next_start: bool = False,
+                     unattended: bool = False) -> str:
+    """'unattended', 'attended', or 'seed' for the current process."""
+    depth_s = str(os.environ.get("DISPATCH_DEPTH") or "0")
+    depth_n = int(depth_s) if depth_s.isdigit() else 0
+    caller_depth = (depth_n - 1) if os.environ.get("DISPATCH_LABEL") else depth_n
+    hard_unatt = (unattended or caller_unattended()
+                  or bool(os.environ.get("WEEKLY_RUN") or os.environ.get("SKIPPER_SCOPE")
+                          or os.environ.get("REGATTA_DOOR") or os.environ.get("DISPATCH_WIP_UNATTENDED") == "1")
+                  or (not attended and caller_depth > 0))
+    if attended:
+        return "attended"   # dispatch judged the caller attended (a typed start, a typed pickup or keel door)
+    if next_start or hard_unatt:
+        return "unattended"
+    if (sys.stdin.isatty() or any(os.environ.get(k) for k in (
+            "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+            "AGY_SESSION_ID", "AGY_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI"))
+            or (check_ancestry and _under_agent_cli())):
+        return "attended"
+    if os.environ.get("DISPATCH_SHIP") or os.environ.get("DISPATCH_PLAN"):
+        return "unattended"
+    return "seed"
+
+
+def is_unattended_new_step(repo: str, branch: str, attended: bool = False, next_start: bool = False,
+                           brief_path: Optional[str] = None, unattended: bool = False, note: str = "") -> tuple:
+    """(is_step_brief, unattended, known_brief) for REPO and BRANCH."""
+    if _wip_continuation_note(note):
+        return False, False, True
+    txt, known = _branch_brief_state(repo, branch, brief_path)
+    if not known:
+        return False, False, False
+    if not txt or not is_design_step_brief(txt):
+        return False, False, True
+    mode = _wip_caller_mode(attended=attended, check_ancestry=True, next_start=next_start, unattended=unattended)
+    # a brief read from origin's tracking ref alone (no local branch) may be a fetch behind: a hold judged on it would
+    # keep a fix round queued that no claim re-reads, so it stays unjudged and the fire's fetched brief decides (the
+    # wip-limit build review, fix round 1)
+    stale = False
+    if brief_path is None and mode in ("unattended", "seed"):
+        rp_s = str(_wip_repo_root(repo or "."))
+        stale = (_wip_branch_ref(rp_s, branch) == "refs/remotes/origin/" + branch
+                 and git_in(rp_s, "rev-parse", "--verify", "--quiet", "refs/heads/%s^{commit}" % branch, timeout=10)[0] != 0)
+    if mode == "unattended":
+        if not next_start and _step_already_started(repo, branch, txt):
+            return False, False, True
+        return (False, False, False) if stale else (True, True, True)
+    if mode == "attended":
+        return True, False, True
+    first = is_seed_first_start(repo, branch)
+    return (False, False, False) if (first and stale) else (True, first, True)
+
+
+def _entry_wip_disqualified(e: dict) -> bool:
+    # a run of it started already: a requeue, a vendor retry, a ledger job's settle that goes on (`continue`) or a
+    # wake (`woke`, `vendor_wake`) re-queues work in progress, never a new step (round 1 of the build review)
+    if (e.get("kind") == FINISH or e.get("requeued_from") or e.get("requeued_at")
+            or e.get("vendor_retries") or e.get("vendor_started")
+            or e.get("continue") or e.get("woke") or e.get("vendor_wake")):
+        return True
+    args = e.get("args")
+    if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
+        return False
+    return any(f == RESUMED or (f == "--note" and _wip_continuation_note(v)) for f, v in arg_items(args))
+
+
+def entry_wip_step(e: dict) -> bool:
+    """True when queue entry E is an unattended new design step subject to wharf-runs/wip-limit."""
+    if _entry_wip_disqualified(e):
+        return False
+    return bool(e.get("wip_step"))
+
+
+def is_wip_hold(why: Optional[str]) -> bool:
+    return bool(isinstance(why, str) and WIP_HOLD_RE.fullmatch(why))
+
+
+def _stored_wip_hold(e: dict) -> Optional[str]:
+    sh = e.get("wip_hold")
+    return sh if is_wip_hold(sh) else None
+
+
+def wip_limit_hold(e: dict, quiet: bool = False) -> Optional[str]:
+    """Why E waits on wharf-runs/wip-limit, or None (fail open at decision time; preserve stored hold on quiet list)."""
+    if not entry_wip_step(e):
+        return None
+    quiet = quiet or _WIP_LIST_QUIET
+    stored = _stored_wip_hold(e) if quiet else None
+    rp = _wip_repo_root(str(e.get("repo") or "/nonexistent"))
+    if quiet:
+        # a listing never asks GitHub (queue_holds and the hosts sampler read it under their own short bounds): the
+        # count a decision here read within WIP_SEEN_S, else the hold stored on the entry (the build review, round 2)
+        cnt = _wip_seen_count(_wip_key(rp)) if (rp / ".git").exists() else None
+    else:
+        cnt, _ = open_pr_count(str(rp), warn=True)
+    if cnt is None:
+        return stored
+    lim = wip_limit(str(rp), warn=not quiet)
+    if cnt <= lim:
+        return None
+    return "held: %s has %d open PRs (limit %d)" % (_wip_name(rp), cnt, lim)
+
+
+def listed_wip_hold(e: dict, floor: Optional[dict] = None, fleet: bool = False,
+                    scope: Optional[str] = None) -> Optional[str]:
+    """The repo-wide WIP hold a listing or enqueue reports for E, independent of host-local claim checks."""
+    _ = floor, fleet, scope
+    try:
+        return wip_limit_hold(e, quiet=True)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _wip_check_subject(a: argparse.Namespace) -> tuple:
+    """(repo_str, is_step, unatt, known) for `dispatch-queue wip-limit --check`."""
+    repo_str = a.repo or "."
+    note_arg = getattr(a, "note", "") or ""
+    if _wip_continuation_note(note_arg):
+        return repo_str, False, False, True
+    if a.qid:
+        try:
+            s, k = split_qid(a.qid)
+            if isinstance(s, (Fleet, Scope)):
+                flush(s)
+            entries, _ = s.view()
+            qe = entries.get(k) if isinstance(entries, dict) else None
+        except (Refused, Torn, Unreachable, OSError):
+            return repo_str, False, False, False
+        if not isinstance(qe, dict):
+            return repo_str, False, False, False
+        repo_str = a.repo or str(qe.get("repo") or ".")
+        br = a.branch or str(qe.get("branch") or "")
+        if _entry_wip_disqualified(qe):
+            return repo_str, False, False, True
+        if not qe.get("wip_step"):
+            unjudged = qe.get("wip_unjudged")
+            if unjudged not in ("unattended", "seed"):
+                return repo_str, False, False, True
+            if getattr(a, "stored_only", False):
+                # dispatch's pre-fetch call: an unjudged entry waits for the call that reads the fetched brief
+                return repo_str, False, False, False
+            txt, known = _branch_brief_state(repo_str, br, a.brief or None)
+            if not known:
+                return repo_str, False, False, False
+            if not txt or not is_design_step_brief(txt):
+                return repo_str, False, False, True
+            if unjudged == "unattended":
+                if not a.next_start and _step_already_started(repo_str, br, txt):
+                    return repo_str, False, False, True
+                return repo_str, True, True, True
+            return repo_str, True, is_seed_first_start(repo_str, br), True
+        if a.brief:
+            txt = branch_brief_text(repo_str, br, a.brief)
+            if txt is not None and not is_design_step_brief(txt):
+                return repo_str, False, False, True
+        return repo_str, True, True, True
+    is_step, unatt, known = is_unattended_new_step(
+        repo_str, a.branch or "", attended=a.attended, next_start=a.next_start, brief_path=a.brief,
+        unattended=bool(getattr(a, "unattended", False)), note=note_arg)
+    return repo_str, is_step, unatt, known
+
+
+def cmd_wip_limit(a: argparse.Namespace) -> int:
+    """`dispatch-queue wip-limit`: trial read, effective limit, or `--check` (and `--dry-run`) verdict."""
+    if a.trial:
+        bare, overrides, canon_str, why = wip_limit_read()
+        if why:
+            print("dispatch-queue wip-limit: %s" % why, file=sys.stderr)
+            return 2
+        note = " (default %d)" % WIP_LIMIT_DEFAULT if (bare == 0 or 0 in overrides.values()) else ""
+        print((canon_str or str(WIP_LIMIT_DEFAULT)) + note)
+        return 0
+    if not a.check:
+        print(wip_limit(a.repo or "."))
+        return 0
+    repo_str, is_step, unatt, known = _wip_check_subject(a)
+    if not known and a.unjudged:
+        return 4
+    if a.dry_run:
+        if not known and not a.qid and not a.brief and a.branch:
+            rp = _wip_repo_root(repo_str)
+            if _wip_branch_ref(str(rp), a.branch) is None:
+                lim = wip_limit(str(rp))
+                cnt, err = open_pr_count(str(rp))
+                if cnt is None:
+                    print("DRY RUN: wip-limit: %s open PR count unreadable (%s); %s is not fetched locally yet"
+                          % (rp.name, err or "unreadable", a.branch))
+                else:
+                    print("DRY RUN: wip-limit: %s has %d open PRs (limit %d); %s is not fetched locally yet"
+                          % (rp.name, cnt, lim, a.branch))
+                return 0
+        if not is_step:
+            return 0
+        rp = _wip_repo_root(repo_str)
+        lim = wip_limit(str(rp))
+        cnt, err = open_pr_count(str(rp))
+        if cnt is None:
+            print("DRY RUN: wip-limit go: %s open PR count unreadable (%s) — letting the step go"
+                  % (rp.name, err or "unreadable"))
+            return 0
+        if unatt and cnt > lim:
+            print("DRY RUN: held: %s has %d open PRs (limit %d)" % (_wip_name(rp), cnt, lim))
+            return 3
+        att = "; attended" if not unatt and cnt > lim else ""
+        print("DRY RUN: wip-limit go: %s has %d open PRs (limit %d%s)" % (rp.name, cnt, lim, att))
+        return 0
+    if not (is_step and unatt):
+        return 0
+    hold = wip_limit_hold({"wip_step": True, "repo": repo_str})
+    if hold:
+        print(hold)
+        return 3
+    return 0
+
+
 # ---- eligibility: what a host may claim (S5; docs/dispatch-queue-contract-2026-10-25.md "Eligibility") ----
 # Names are lower-case and opaque. The feature lines are the claiming host's own config, one line per host
 # (`wharf-runs/features`, `<host>:<name>,<name>`): a need is met by a host whose line names it, and a host
@@ -9826,7 +10658,7 @@ def claimable(e, h, t=None, fleet=False, floor=None, scope=None):
     # it, so the claim fetches the hosts ref only for an entry otherwise claimable here (prefer_wait reads this host's
     # copy alone: fleet-switch)
     if h == host_name():
-        return switch_hold(e, h) or start_floor_hold(e, floor)
+        return switch_hold(e, h) or start_floor_hold(e, floor) or wip_limit_hold(e)
     return None
 
 
@@ -9876,7 +10708,8 @@ def claim_hold_here(e, h, ctx, entries=None):
     if not claims_here():
         return "this host's queue-mode is writes"
     rc = rc_mod()
-    why = rc.builder_refusal() or fleet_fence(e, h) or only_refusal(e) or claim_floor_refusal(e, h) or start_floor_hold(e)
+    why = (rc.builder_refusal() or fleet_fence(e, h) or only_refusal(e)
+           or claim_floor_refusal(e, h) or start_floor_hold(e) or wip_limit_hold(e))
     if why:
         return why
     if switched_off(h, switch_lane(e)):
@@ -10909,7 +11742,8 @@ def _claim(ctx, out=None):
                 if e.get("state") == "queued" and not e.get("running_on") and _low(e.get("prefer")) == h \
                         and not e.get("host") and not e.get("prefer_off") and isinstance(s, Fleet) \
                         and why_not != UNREAD_WHY and "does not read" not in why_not and SWITCH_UNREAD not in why_not \
-                        and not why_not.endswith(LOGIN_UNREAD) and not why_not.startswith(FLOOR_WHY):   # a torn read passes; the floor binds every host, a release helps none
+                        and not why_not.endswith(LOGIN_UNREAD) and not why_not.startswith(FLOOR_WHY) \
+                        and not is_wip_hold(why_not):   # a torn read passes; the floor and wip-limit bind every host, a release helps none
                     refused_here.append((why_not, s, k, e, False))
                 continue
             eligible.append((s, k, e, False))
@@ -12221,6 +13055,24 @@ def cmd_enqueue(a, ctx):
          "priority": a.priority, "needs": needs, "host": pin, "pin_kind": pin_kind, "prefer": prefer, "confined": confined, "state": "queued",
          "queued_at": qat, "event_at": t, "put_at": t, "by": a.by or "", "from": h, "waiter": (a.wait or "")[:200], "attempts": 0,
          "session": "", "args": args, "env": env, "mode": mode, "account": acct}
+    if fin is None:
+        att_flag = bool(getattr(a, "attended", False))
+        unatt_flag = bool(getattr(a, "unattended", False))
+        next_flag = bool(getattr(a, "next_start", False))
+        note_val = _arg_of(args, "--note") or ""
+        is_step, unatt, known = is_unattended_new_step(
+            repo, a.branch, attended=att_flag, next_start=next_flag, unattended=unatt_flag, note=note_val)
+        e["wip_step"] = bool(is_step and unatt)
+        if not known and not _wip_continuation_note(note_val):
+            cmode = _wip_caller_mode(
+                attended=att_flag, check_ancestry=False, next_start=next_flag, unattended=unatt_flag)
+            if cmode == "unattended":
+                e["wip_unjudged"] = "unattended"
+            elif cmode == "seed" and not _under_agent_cli():
+                e["wip_unjudged"] = "seed"
+        wh = wip_limit_hold(e)
+        if wh:
+            e["wip_hold"] = wh
     if getattr(a, "inherit_priority", False) and a.priority == "normal":
         e[INHERIT] = True   # apply_op gives it its branch's rank and drops the marker (inherit_rank)
     if isinstance(store, Scope) and getattr(store, "spawn", False):
@@ -12355,6 +13207,11 @@ def cmd_enqueue(a, ctx):
         if a.after:
             # its grace counts from the put (prefer_wait), so it would lapse before the predecessor lands
             event("berth-not-preferred", key=k, host=h, why="--after: the grace would lapse before it may be claimed")
+        elif e.get("wip_hold") and not (isinstance(cur, dict) and (
+                (cur.get("state") == RELAYED and not getattr(a, "next_start", False))
+                or (cur.get("state") == "queued" and not a.replace
+                    and cur.get("wip_step") is False and not cur.get("wip_unjudged")))):
+            event("berth-not-preferred", key=k, host=h, why=e["wip_hold"])
         elif acct not in ("", "auto", "bound") or mode in ("yolo", "dnd"):
             # a named login or a landing mode: whether a peer holds the login or is armed is no row's word, and its
             # refusal would cost the grace where this host, which the put judged, claims it at once
@@ -12368,7 +13225,7 @@ def cmd_enqueue(a, ctx):
             rb = {x: v for x, v in _as_dict((cur if isinstance(cur, dict) else {}).get("refused_by")).items() if _low(x) != h}
             ru = {x: v for x, v in _as_dict((cur if isinstance(cur, dict) else {}).get("refused_until")).items() if x in rb}
             judged = dict(probe, key=k, priority=e.get("priority"), kind=e.get("kind"), args=e.get("args"), env=e.get("env"),
-                          refused_by=rb, refused_until=ru)
+                          wip_step=e.get("wip_step"), refused_by=rb, refused_until=ru)
             berth_pick, bwhy = berth_preference(judged, h, feats, ents if isinstance(ents, dict) else None, ctx)
             if not berth_pick:
                 event("berth-not-preferred", key=k, host=h, why=bwhy)
@@ -12481,6 +13338,8 @@ def cmd_enqueue(a, ctx):
         put["person"] = True
     if getattr(a, "wake", ""):
         put["wake"] = a.wake
+    if fin is None and getattr(a, "next_start", False):
+        put["next_start"] = True
     steps = put_steps(repo, a.branch, a.cwd if a.kind == FINISH else None)
     if steps:
         put["steps"] = steps   # S1: the moves log's put line names its steps (op_moves); never the entry's field
@@ -12609,6 +13468,7 @@ def cmd_enqueue(a, ctx):
                 if elig_why and ("the landing switch is off" in elig_why or (
                         LANDINGS_NEED in (cur.get("needs") or []) and any(only_here()) and not vendor_road(cur))):
                     out["elig_hold"] = elig_why
+                out["wip_hold"] = listed_wip_hold(cur, fleet=open_fleet(store), scope=scope_of_store(store))
             poll_tend(ctx, closed=retired_skip())
         if open_fleet(store) and not store.offline and r in ("queued", "replaced") \
                 and out["qid"] not in (out["claimed"] or []) and not out.get("proved"):
@@ -12733,7 +13593,8 @@ def cmd_resume(a, ctx):
     if a.arg or a.env or a.after or getattr(a, "kind", None) or a.pin or a.prefer or a.replace or a.refused or a.wait \
             or a.claim or a.tip or a.finish or a.priority != "normal" or getattr(a, "arm_need", "") \
             or a.why or a.log or a.queued_at or a.refused_at or a.skip_hour or getattr(a, "build_record", None) \
-            or getattr(a, "prefer_berth", None) or getattr(a, "person", False) or getattr(a, "wake", ""):
+            or getattr(a, "prefer_berth", None) or getattr(a, "person", False) or getattr(a, "wake", "") \
+            or getattr(a, "attended", False) or getattr(a, "unattended", False) or getattr(a, "next_start", False):
         raise resume_refused("enqueue --resume takes --repo, --branch, --on-here, --needs, --by and --cwd alone", FOR_GOOD)
     needs = sorted({n.strip().lower() for n in (a.needs or "").split(",") if n.strip()})
     if any(not NEED_RE.fullmatch(n) for n in needs):
@@ -13351,7 +14212,8 @@ START_SURE = 600          # dispatch-rc's START_WAIT (300 s from its watcher's o
 REPUT_SPENT = "It was put again once already and ended again with nothing run: it is not put a third time."
 # what the re-put copies from the dead entry: what was asked, never a claim's or a run's state (a new id, queued now)
 REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "pin_kind", "prefer", "confined", "args",
-                "env", "mode", "account", "pin_why", "pinned_why", "model_why", "account_why", "arm_need", "after", "spawn", "note")
+                "env", "mode", "account", "pin_why", "pinned_why", "model_why", "account_why", "arm_need", "after", "spawn", "note",
+                "wip_step", "wip_unjudged")
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox) \((queue-[a-z-]+)\)$")
@@ -13492,6 +14354,9 @@ def reput_dead(store, entries):
         if not lost:
             new = dict(e, id=uuid.uuid4().hex, state="queued", queued_at=t, event_at=t, put_at=t, by="", waiter="",
                        attempts=0, session="", **{"from": h}, reputs=1, reput_of=row.get("id"))
+            wh = wip_limit_hold(new)
+            if wh:
+                new["wip_hold"] = wh
             try:
                 r = store.do([{"op": "put", "key": k, "entry": new, "vacant": True}], "re-put %s by %s" % (k, h), defer=False)[0]
             except (Unreachable, Torn) as x:
@@ -15326,6 +16191,24 @@ def store_notes(rs):
     return out
 
 
+def _list_json(rs, bad, bad_stores, floor, notes):
+    """`list --json`: every entry with this host's holds beside it (cmd_list's, under _wip_list_quiet)."""
+    # bad_stores: which store did not read (queue_holds.py holds only the branches that route there); a
+    # failure no store names ("*") holds every branch
+    print(json.dumps({"entries": [dict(e, qid="%s:%s" % (s.name, k),
+                                     # this host's verdict, only where this host could claim it otherwise
+                                     start_hold=listed_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
+                                     # scope-queue: a node-local entry's word that only this host claims it, and why
+                                     store_note=store_note_of(s, e, notes),
+                                     start_hold_on=host_name(),
+                                     # the landing floor, every host's rule alike: its own words beside the start floor's
+                                     finish_hold=floor_refusal(e) if e.get("state") == "queued" else None,
+                                     # the repo's open-PR hold (wip-limit), the stored one where the count does not read
+                                     wip_hold=listed_wip_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None)
+                                for s, k, e in rs], "unreadable": bool(bad), "why": bad,
+                      "bad_stores": bad_stores}, sort_keys=True))
+
+
 def cmd_list(a, ctx):
     try:
         # --status rides on every `dispatch --status`: an offline home costs it 10 s, not a minute
@@ -15338,90 +16221,83 @@ def cmd_list(a, ctx):
         notes = store_notes(rs)
     except Exception as x:   # noqa: BLE001 — a listing every reader polls never fails on a note
         notes = {s.name: "this host only (%s)" % type(x).__name__ for s, _, _ in rs if isinstance(s, Local)}
-    if a.json:
-        # bad_stores: which store did not read (queue_holds.py holds only the branches that route there); a
-        # failure no store names ("*") holds every branch
-        print(json.dumps({"entries": [dict(e, qid="%s:%s" % (s.name, k),
-                                         # this host's verdict, only where this host could claim it otherwise
-                                         start_hold=listed_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
-                                         # scope-queue: a node-local entry's word that only this host claims it, and why
-                                         store_note=store_note_of(s, e, notes),
-                                         start_hold_on=host_name(),
-                                         # the landing floor, every host's rule alike: its own words beside the start floor's
-                                         finish_hold=floor_refusal(e) if e.get("state") == "queued" else None)
-                                    for s, k, e in rs], "unreadable": bool(bad), "why": bad,
-                          "bad_stores": bad_stores}, sort_keys=True))
-        return 0
-    if not rs and not bad:
-        if not a.status:
-            print("the queue is empty")
-        if a.all:
-            print(switch_footer())
-        return 0
-    h, memo = host_name(), []   # memo: takers_bit's reads, once a listing
-    for i, (s, k, e) in enumerate(rs):
-        bits = ["%s %s" % (e.get("state"), e.get("priority"))]
-        if e.get("state") == "queued":
-            bits.append("rank %d" % (i + 1))
-            hold = listed_hold(e, floor, open_fleet(s), scope_of_store(s))   # only what this host could claim (claimable's order)
-            if hold:
-                bits.append(hold)
-            why = claimable(e, h, fleet=open_fleet(s), floor=floor, scope=scope_of_store(s))
-            if why and why != hold:   # and who else may take it, and why each has not (takers_bit, agy-lanes-idle)
-                bits += ["not here: " + why] + [w for w in [takers_bit(s, e, h, memo)] if w]
-            if e.get("kind") == FINISH:
-                bits.append("a finish of %s" % str(e.get("tip") or "?")[:7])
-            said = after_said().get("%s:%s" % (s.name, k)) or [None, 0]
-            for x in e.get("after") or []:
-                b = after_label(x) if isinstance(x, dict) and x.get("branch") else None
-                if b:
-                    # the claim's last word on it, when this host judged it (the claim and the sweep re-judge)
-                    seg = next((x for x in (said[0] or "").split("; ") if x.startswith("after %s: " % b)), None)
-                    word = seg[len("after %s: " % b):] if seg else ("not holding at the last judgement here" if said[1] else "not judged here yet")
-                    bits.append("after %s (%s%s)" % (b, word, ", " + ago(said[1]) if said[1] else ""))
-        if e.get("state") == RELAYED:
-            # ask-resume-road S1: no host claims it; the skipper's answer starts the branch again
-            bits.append("ran on %s, relayed %s: waits for an answer" % (e.get("ran_on") or "?", ago(e.get("relayed_at"))))
-        if e.get("state") == "ended":
-            bits.append("ran %s on %s: %s" % (str(e.get("tip") or "?")[:7], e.get("ran_on") or "?",
-                                              e.get("outcome") or "its end not recorded yet") + (" %s" % e["gate"] if e.get("gate") else ""))
-        if e.get("vendor_end_session"):
-            bits.append("vendor %s: %s; %s" % (e.get("outcome"), e.get("end_why"), e.get("vendor_next")))
-        if ledger(e):
-            # S2: the job, its step and lease, and what holds it (a park, a landing, its proof)
-            bits.append("job %s step %s lease %s, %d of its budget spent" % (e["job_id"][:8], e.get("step") or 1,
-                                                                            e.get("lease_n") or 0, len(step_counted(e))))
-            if e.get("state") == PARKED:
-                bits += park_bits(park_of(e))
-            elif e.get("state") == LANDING:
-                bits.append("landing: pull request %s at %s" % (e.get("pr") or "?", str(e.get("head") or "?")[:7]))
-            elif e.get("state") == DONE:
-                bits.append("done: %s" % (_as_dict(e.get("proof")).get("road") or "?"))
-            if e.get("next"):
-                bits.append("its next step waits for its built settle")
-            if e.get("replace"):
-                bits.append("a person's --replace waits for its run to settle")
-        if e.get("running_on"):
-            bits.append("on " + e["running_on"])
-        if e.get("host"):
-            why_p = e.get("pinned_why") or (e.get("pin_why") if e.get("pin_kind") == "typed" else "")
-            bits.append("pinned " + e["host"] + (" (%s)" % str(why_p)[:60] if why_p else ""))
-        elif e.get("prefer") and e.get("state") != RELAYED:   # a relayed entry is claimed by no host, preferred or not
-            # S12: a preference, no pin — and once its host found no room, any host's
-            bits.append("prefers %s%s" % (e["prefer"], " (released: %s)" % str(e.get("prefer_why") or "any host")[:60] if e.get("prefer_off") else ""))
-        if e.get("needs"):
-            bits.append("needs " + ",".join(map(str, e["needs"])) if isinstance(e["needs"], list) else "needs ?")
-        bits += ["%s: %s" % (f.replace("_", " "), " ".join(str(e[f]).split())[:120]) for f in ("model_why", "account_why") if e.get(f)]
-        bits.append("queued " + ago(e.get("queued_at")))
-        if e.get("last_refusal"):
-            bits.append("last refused: " + str(e["last_refusal"])[:80])
-        note = store_note_of(s, e, notes)
-        if note:
-            bits.append(note)
-        print("%-28s queue %s · %s" % (e.get("topic", k), s.name, " · ".join(bits)))
-        print("    %s:%s  %s  (dispatch %s --cancel)" % (s.name, k, e.get("branch"), e.get("branch")))
-    for b in bad:
-        print("queue unreadable — %s" % b)
+    with _wip_list_quiet():
+        if a.json:
+            _list_json(rs, bad, bad_stores, floor, notes)
+            return 0
+        if not rs and not bad:
+            if not a.status:
+                print("the queue is empty")
+            if a.all:
+                print(switch_footer())
+            return 0
+        h, memo = host_name(), []   # memo: takers_bit's reads, once a listing
+        for i, (s, k, e) in enumerate(rs):
+            bits = ["%s %s" % (e.get("state"), e.get("priority"))]
+            if e.get("state") == "queued":
+                bits.append("rank %d" % (i + 1))
+                hold = listed_hold(e, floor, open_fleet(s), scope_of_store(s))   # only what this host could claim (claimable's order)
+                whold = listed_wip_hold(e, floor, open_fleet(s), scope_of_store(s))   # the per-repo open-PR hold (wip-limit)
+                if hold:
+                    bits.append(hold)
+                if whold:
+                    bits.append(whold)
+                why = claimable(e, h, fleet=open_fleet(s), floor=floor, scope=scope_of_store(s))
+                if why and why not in (hold, whold):   # and who else may take it, and why each has not (takers_bit, agy-lanes-idle)
+                    bits += ["not here: " + why] + [w for w in [takers_bit(s, e, h, memo)] if w]
+                if e.get("kind") == FINISH:
+                    bits.append("a finish of %s" % str(e.get("tip") or "?")[:7])
+                said = after_said().get("%s:%s" % (s.name, k)) or [None, 0]
+                for x in e.get("after") or []:
+                    b = after_label(x) if isinstance(x, dict) and x.get("branch") else None
+                    if b:
+                        # the claim's last word on it, when this host judged it (the claim and the sweep re-judge)
+                        seg = next((x for x in (said[0] or "").split("; ") if x.startswith("after %s: " % b)), None)
+                        word = seg[len("after %s: " % b):] if seg else ("not holding at the last judgement here" if said[1] else "not judged here yet")
+                        bits.append("after %s (%s%s)" % (b, word, ", " + ago(said[1]) if said[1] else ""))
+            if e.get("state") == RELAYED:
+                # ask-resume-road S1: no host claims it; the skipper's answer starts the branch again
+                bits.append("ran on %s, relayed %s: waits for an answer" % (e.get("ran_on") or "?", ago(e.get("relayed_at"))))
+            if e.get("state") == "ended":
+                bits.append("ran %s on %s: %s" % (str(e.get("tip") or "?")[:7], e.get("ran_on") or "?",
+                                                  e.get("outcome") or "its end not recorded yet") + (" %s" % e["gate"] if e.get("gate") else ""))
+            if e.get("vendor_end_session"):
+                bits.append("vendor %s: %s; %s" % (e.get("outcome"), e.get("end_why"), e.get("vendor_next")))
+            if ledger(e):
+                # S2: the job, its step and lease, and what holds it (a park, a landing, its proof)
+                bits.append("job %s step %s lease %s, %d of its budget spent" % (e["job_id"][:8], e.get("step") or 1,
+                                                                                e.get("lease_n") or 0, len(step_counted(e))))
+                if e.get("state") == PARKED:
+                    bits += park_bits(park_of(e))
+                elif e.get("state") == LANDING:
+                    bits.append("landing: pull request %s at %s" % (e.get("pr") or "?", str(e.get("head") or "?")[:7]))
+                elif e.get("state") == DONE:
+                    bits.append("done: %s" % (_as_dict(e.get("proof")).get("road") or "?"))
+                if e.get("next"):
+                    bits.append("its next step waits for its built settle")
+                if e.get("replace"):
+                    bits.append("a person's --replace waits for its run to settle")
+            if e.get("running_on"):
+                bits.append("on " + e["running_on"])
+            if e.get("host"):
+                why_p = e.get("pinned_why") or (e.get("pin_why") if e.get("pin_kind") == "typed" else "")
+                bits.append("pinned " + e["host"] + (" (%s)" % str(why_p)[:60] if why_p else ""))
+            elif e.get("prefer") and e.get("state") != RELAYED:   # a relayed entry is claimed by no host, preferred or not
+                # S12: a preference, no pin — and once its host found no room, any host's
+                bits.append("prefers %s%s" % (e["prefer"], " (released: %s)" % str(e.get("prefer_why") or "any host")[:60] if e.get("prefer_off") else ""))
+            if e.get("needs"):
+                bits.append("needs " + ",".join(map(str, e["needs"])) if isinstance(e["needs"], list) else "needs ?")
+            bits += ["%s: %s" % (f.replace("_", " "), " ".join(str(e[f]).split())[:120]) for f in ("model_why", "account_why") if e.get(f)]
+            bits.append("queued " + ago(e.get("queued_at")))
+            if e.get("last_refusal"):
+                bits.append("last refused: " + str(e["last_refusal"])[:80])
+            note = store_note_of(s, e, notes)
+            if note:
+                bits.append(note)
+            print("%-28s queue %s · %s" % (e.get("topic", k), s.name, " · ".join(bits)))
+            print("    %s:%s  %s  (dispatch %s --cancel)" % (s.name, k, e.get("branch"), e.get("branch")))
+        for b in bad:
+            print("queue unreadable — %s" % b)
     if a.all:
         print(switch_footer())
     return 0
@@ -16030,6 +16906,8 @@ def redraw_op(qid, k, e, t):
         return None
     if need in (e.get("needs") or []) and e.get("arm_need") != need:
         return None   # a typed need for the vendor's host: Opus in its place would still wait for that host, so it waits as typed
+    if wip_limit_hold(e):
+        return None   # held on open PRs everywhere, not waiting on its builder host
     if e.get("after"):
         if after_holds(qid, e, t, cached=True):
             return None
@@ -17155,6 +18033,9 @@ def _refused_settle_op(a, k, e, h, cond):
         hb = dict(e.get("handed_back_at") or {}) if isinstance(e.get("handed_back_at"), dict) else {}
         hb[h] = t
         fields = {"last_refusal": why_text, "handed_back_at": hb}
+        if is_wip_hold(why_text):
+            # as the refuse op stores it: the claim holds it from now on, and the listing shows it (round 1)
+            fields.update(wip_step=True, wip_hold=why_text, wip_unjudged=None)
         skip_until = cooldown_end(a.why, t, getattr(a, "refused_at", None)) if not a.host_failure else None
         if cls == "arm" and (a.skip_hour or skip_until) and until is None:
             # this host's login refused it (no login here, no room on this host's login): the host skip says it,
@@ -19642,6 +20523,8 @@ def cmd_claimable(a, ctx):
 def main(argv=None):
     global _HOST
     finish_readiness.cache_clear()
+    _WIP_COUNTS.clear()
+    _WIP_WARNED.clear()
     p = argparse.ArgumentParser(prog="dispatch-queue", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="verb", required=True)
 
@@ -19690,6 +20573,9 @@ def main(argv=None):
     # ask-resume-road S2: the resume put (dispatch --resume-entry), and its guarded form (dispatch's --on here)
     e.add_argument("--resume", action="store_true")
     e.add_argument("--on-here", action="store_true")
+    e.add_argument("--attended", action="store_true")
+    e.add_argument("--unattended", action="store_true")
+    e.add_argument("--next-start", action="store_true")
     rr = sub.add_parser("resume-record")
     ctxargs(rr)
     rr.add_argument("--repo", required=True)
@@ -19851,6 +20737,21 @@ def main(argv=None):
     sf.add_argument("--arm", default="")
     sf.add_argument("--needs", default="")   # accepted for older callers; a typed need judges no provider
     sf.add_argument("--finish", action="store_true")
+    wl = sub.add_parser("wip-limit")
+    wl.add_argument("--trial", action="store_true")
+    wl.add_argument("--repo", default="")
+    wl.add_argument("--check", action="store_true")
+    wl.add_argument("--branch", default="")
+    wl.add_argument("--qid", default="")
+    wl.add_argument("--brief", default="")
+    wl.add_argument("--attended", action="store_true")
+    wl.add_argument("--unattended", action="store_true")
+    wl.add_argument("--next-start", action="store_true")
+    wl.add_argument("--note", default="")
+    wl.add_argument("--unjudged", action="store_true")
+    wl.add_argument("--stored-only", action="store_true",
+                    help="with --qid: judge only the entry's stored verdict; an unjudged entry is unknown (exit 4 with --unjudged)")
+    wl.add_argument("--dry-run", action="store_true")
     sub.add_parser("agy-host")
     cp = sub.add_parser("cap")
     ctxargs(cp)
@@ -20027,6 +20928,8 @@ def main(argv=None):
                 print(why)
                 return 3
             return 0
+        if a.verb == "wip-limit":
+            return cmd_wip_limit(a)
         if a.verb == "mine":
             return cmd_mine(a, a)
         if a.verb == "requeue":

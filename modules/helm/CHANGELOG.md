@@ -422,6 +422,9 @@
   applied. `ask pend --worktree WT --answer JSON` writes a no-home host's answer as pending rows, checked as the store
   checks them and stamped `unattended` for an unattended caller. `ask apply` drops a stamped row on a held no-pick item
   (never ranking it as the owner's word) and a row whose line the item's Answer already holds.
+- Engine room queue rows render `wip_hold` (`held: <repo> has N open PRs (limit 15)`) in wait tone and
+  `stalls.limit_wait` treats fire-time WIP hand-backs as a wait rather than `queue-stuck` (`helm_render.py`,
+  `engine_adapter.js`, `stalls.py`, 2026-11-25).
 - `ask relay` refuses an unfinished choice scaffold before sending or recording an ask, with keel's hand-over
   refusal naming the blank lines; dry runs refuse too (ad-hoc-decisions S2, 2026-11-26).
 - `ask apply --answer`, a heard ANSWER line, `ask pend`, `ask stored` (its count and `--write`), apply's turn for a row

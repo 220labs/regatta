@@ -32,7 +32,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "110" "the proof ran every case (110)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "111" "the proof ran every case (111)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included
@@ -54,6 +54,7 @@ d = {"at": now, "here": "node-1",
      "queue": {"entries": [{"qid": "fleet:tide-s4", "topic": "tide-s4", "repo": "tide", "state": "queued", "priority": "normal", "kind": "step",
                             "host": "", "prefer": "", "queued_at": now - 900 - age, "attempts": 0, "needs": [], "after": [], "refused_by": {},
                             "start_hold": "held: below the start floor (high)", "start_hold_on": "node-1",
+                            "wip_hold": "held: tide has 16 open PRs (limit 15)",
                             "args": ["--secret"], "note": "a caller's note", "caller": "acct-a@node-1", "env": {"TOKEN": "x"}}],
                "dropped": 0, "fence_unreadable": False, "unreadable": False},
      "logins": [{"label": "acct-a", "eligible": True, "primary": True, "parked": False, "why": "week 40% < 90%", "sampled": now - 240 - age,
@@ -121,8 +122,8 @@ export HELM_HOSTS="$T/hosts-stub.py" HELM_OPS="$T/ops-stub.py" STUB_MODE="$T/mod
 echo ok > "$T/mode"
 printf '%s' '{"reserve": 0.2, "accounts": {"gh": {"provider": "github", "user": "acct-user", "month_minutes": 3000, "week_share": 0.35}, "cc": {"provider": "circleci", "org_slug": "gh/acct-org", "month_credits": 30000}}}' > "$T/config/lighthouse/ci-budgets.json"
 python3 "$T/engine.py" "$B" doc > "$T/doc.json" 2>"$T/doc.err" || { echo "  FAIL engine_state raised: $(tail -3 "$T/doc.err")"; fails=$((fails+1)); }
-check "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["hosts"]["queue"]["entries"][0]; print(e.get("start_hold"), e.get("start_hold_on"))' "$T/doc.json")" \
-  "held: below the start floor (high) node-1" "the board field allowlist carries the floor hold and its host"
+check "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["hosts"]["queue"]["entries"][0]; print(e.get("start_hold"), e.get("start_hold_on"), e.get("wip_hold"))' "$T/doc.json")" \
+  "held: below the start floor (high) node-1 held: tide has 16 open PRs (limit 15)" "the board field allowlist carries the floor hold, its host and the WIP hold"
 cat > "$T/read.py" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); blob = json.dumps(d)

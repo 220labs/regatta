@@ -145,6 +145,7 @@
       else if (e.state === 'waiting') { q.state = 'waiting on ' + (q.runningOn || e.claimed_by || '?'); q.tone = 'wait'; q.acts = ['watch', 'end']; }
       else if (q.held && q.held.indexOf('diverged work:') === 0) { q.state = 'needs branch reconciliation'; q.why = q.held; q.tone = 'bad'; q.acts = ['cancel']; }
       else if (e.finish_hold) { q.state = String(e.finish_hold); q.why = 'the landing floor: no host claims a landing below normal; a raise (autofinish-run --priority high) lifts it'; q.acts = ['kick', 'raise', 'cancel']; }
+      else if (e.wip_hold) { q.state = String(e.wip_hold); q.tone = 'wait'; q.why = 'wharf-runs/wip-limit: an unattended new design step waits while the repo is over its open-PR limit; it starts once open PRs drop to the limit, or when dispatched by hand'; q.acts = ['kick', 'cancel']; }
       else if (e.start_hold) { q.state = String(e.start_hold) + (e.start_hold_on ? ' on ' + e.start_hold_on : ''); q.why = q.pin ? 'pinned to ' + q.pin + ': it starts there once that floor drops, or on a raise' : 'the floor on that host holds this start; another eligible host may claim it'; q.acts = ['kick', 'raise', 'cancel']; }
       else if (q.after) { q.state = 'waits for ' + q.after; q.tone = 'wait'; q.why = 'after: its step must land first'; q.acts = ['cancel']; }
       else if (q.pin && !pinned) { q.state = 'cannot start: ' + q.pin + ' has no row'; q.tone = 'bad'; q.why = 'pinned to a host the hosts ref does not list'; q.acts = ['cancel']; }

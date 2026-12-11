@@ -362,6 +362,7 @@ q = {"entries": [
      "host": "alpha", "pin_kind": "typed", "pin_why": "live key in " + sys.argv[2] + " see https://example.invalid/x",
      "start_hold": "held: below the start floor (high)", "start_hold_on": "alpha",
      "finish_hold": "a finish below normal is held (priority low): no host claims a landing below normal; raise it with `autofinish-run <worktree> --priority high`",
+     "wip_hold": "held: open has 16 open PRs (limit 15)",
      "after": [{"branch": "claude/alpha/2026-11-01-b"}], "last_refusal": "no room in " + sys.argv[2]},
     {"qid": "fleet:open--c", "key": "open--c", "topic": "c", "repo": "open", "state": "queued", "confined": True},
     {"qid": "local=vault:secret--d", "key": "secret--d", "topic": "d", "repo": "secret", "state": "queued"},
@@ -374,6 +375,7 @@ q = {"entries": [
      "pinned_why": "commits origin lacks in its worktree here (abc1234567)", "by": "someone@example.invalid"},
     {"qid": "fleet:open--i", "key": "open--i", "topic": "i", "repo": "open", "state": "queued", "host": "beta",
      "args": ["--account", "acct-hidden", "--login-prefer"],
+     "wip_hold": "held: secret has 16 open PRs (limit 15)",
      "pinned_why": "uncommitted work in " + sys.argv[2] + "/wt on claude/alpha/2026-11-01-i", "pin_kind": "weird"},
     {"qid": "fleet:open--j", "key": "open--j", "topic": "j", "repo": "open", "state": "queued", "host": "beta",
      "pinned_why": "a reason no held_here writes yet"},
@@ -400,6 +402,8 @@ echo "the queue's S4 fields: the pin's kind, a held pin's why in fixed words, th
 qe() { echo "$v" | python3 -c "import json,sys; e={x['qid']: x for x in json.load(sys.stdin)['entries']}[sys.argv[1]]; print(eval(sys.argv[2]))" "$1" "$2"; }
 check "$(qe fleet:open--a 'e["start_hold"], e["start_hold_on"]')" "('held: below the start floor (high)', 'alpha')" "the page keeps the floor hold and the host that judged it"
 check "$(qe fleet:open--a 'e["finish_hold"]')" "a finish below normal is held (priority low)" "the page keeps the landing floor's hold, its head only"
+check "$(qe fleet:open--a 'e["wip_hold"]')" "held: open has 16 open PRs (limit 15)" "the page keeps the per-repo open-PR hold"
+check "$(qe fleet:open--i 'e["wip_hold"]')" "held: open has 16 open PRs (limit 15)" "  a wip_hold under another name (a link's target) is named by the page's own repo word"
 check "$(qe fleet:open--a 'e["host"], e["pin_kind"], e["pin_why"], e["by"], e["pin_login"]')" "('alpha', 'typed', 'live key in <path> see <url>', '0123abcd', False)" "a typed pin: its host, its kind, its pin_why scrubbed of paths and URLs, the session's first 8; its run names no login"
 check "$(qe fleet:open--h 'e["pin_login"]')" "True" "a run that names a login: pin_login true (repin never moves it), the label never passed"
 check "$(qe fleet:open--i 'e["pin_login"]')" "False" "a login it only prefers (--login-prefer, account-drain S3): no login pin"

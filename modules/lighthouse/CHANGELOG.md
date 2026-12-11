@@ -256,6 +256,8 @@
   `telegram-rig`'s credential files (`telegram-rig/bot.json` and `telegram-rig/api.json` in the config dir,
   `telegram-rig/user.session` in the state dir) across file tools and Bash on every host, keeping `ls`, `stat`,
   `ln -s` and `telegram-rig/config.json` allowed (`tests/hooks.sh`, `tests/parity.sh`).
+- `hosts`'s `queue_view` passes a queued entry's validated `wip_hold` (`held: <repo> has N open PRs (limit 15)`) to the
+  Engine room's rows (`wharf-runs/wip-limit`, 2026-11-25).
 - `connector_guard`: the login is read only where a login's own row names the server, so an identity
   tear leaves every other server as `*`, the closed list or no row decide (R10); with the overlay
   installed a missing `accounts.json` refuses such a row, as `design_route` does; deeply nested rows

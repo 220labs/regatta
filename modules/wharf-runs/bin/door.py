@@ -26,6 +26,8 @@ the guard's to refuse, as before.
   wharf read; for dispatch, started or queued; for a refusal, a fixed phrase from a short list — never a line
   of the tool's own output, so no file content, listing or log tail leaves (dispatch's `confirm` quotes the
   run log's last lines on a failed start; pickup quotes git's stderr and names routed docs).
+- **the owner's start.** dispatch's child gets `--wip-caller attended` too: admit passed an attended caller
+  alone, and the child (stdin closed, no session id) would otherwise read as a run's own --next to the WIP limit.
 - **the scope's own login.** dispatch's child gets `--account auto`: a --next otherwise stays on the
   caller's login (`account which`), which `account limits` refuses for a scope with a `login`; auto asks
   `account pick --repo`, which picks the scope's `login` row alone (scope_login) at fire time. The run's
@@ -282,8 +284,10 @@ def run(kind, tool, argv, cwd=None):
         return code
     if scope is None:
         return NOT_MINE
+    # --wip-caller attended: admit refused every unattended caller, and the child runs with stdin closed and no
+    # session id, so dispatch could not tell a terminal's door call from a run's (the wip-limit build review)
     child = ([sys.executable, tool] if kind == "seed" else ["bash", tool]) + list(argv) \
-        + (["--account", "auto"] if kind == "dispatch" else [])
+        + (["--account", "auto", "--wip-caller", "attended"] if kind == "dispatch" else [])
     rc, text = 124, ""   # 124: cut at the timeout, its words kept so far
     log, fh = open_log(repo, kind)
     try:

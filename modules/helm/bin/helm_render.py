@@ -4494,7 +4494,7 @@ ENGINE_ALLOW = {
         "queue": {"entries": [{"qid": _V, "topic": _V, "repo": _V, "state": _V, "priority": _V, "kind": _V, "host": _V,
                                "prefer": _V, "prefer_off": _V, "running_on": _V, "queued_at": _V, "claimed_at": _V,
                                "claimed_by": _V, "attempts": _V, "needs": _V, "last_refusal": _V,
-                               "start_hold": _V, "start_hold_on": _V, "finish_hold": _V,
+                               "start_hold": _V, "start_hold_on": _V, "finish_hold": _V, "wip_hold": _V,
                                "refused_by": {"*": _V}, "after": _V,
                                "pin_kind": _V, "pin_why": _V, "pinned_why": _V, "by": _V, "pin_login": _V,   # S4 + pin-why
                                "model_why": _V, "account_why": _V,

@@ -16,6 +16,8 @@ export BUILDERCOIN_PUBLISH=off   # a coin row's detached put onto the hosts ref 
 python3 "$(dirname "$0")/test_start_floor.py" || exit 1
 python3 "$(dirname "$0")/test_priority_carry.py" || exit 1   # priority-carry's pure cases
 [ "${1:-}" != --start-floor ] || exit 0
+python3 "$(dirname "$0")/test_wip_limit.py" || exit 1
+[ "${1:-}" != --wip-limit ] || exit 0
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 H="$(cd "$(dirname "$0")/../hooks" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

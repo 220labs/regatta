@@ -1444,6 +1444,19 @@
   runs this step alone. `tests/test_retire_tailnet.py`, a stub API on localhost.
 - The five existing overhead limits declare their group and current bounds for `regatta limit list --group overhead`;
   their readers and defaults stay at their current values until the overhead ROI readers step.
+- Per-repo open-PR work-in-progress brake (`wharf-runs/wip-limit`, mega-tidy D6-A, 2026-11-25): while a repo has more
+  than `N` open pull requests (`regatta limit get wharf-runs/wip-limit`, fleet value with optional `<repo>=<n>`
+  overrides; `0` or unset is `15`), an unattended start of a new design step (`Steps: S<n>`, `Task: … S<n> … <doc>`,
+  `Build [step] S<n> of|in|from <doc>`, or an un-negated `keel step <doc> S<n>`, started by `--next`, an unattended
+  caller, or a seed's own first start) stays queued as `held: <repo> has N open PRs (limit 15)` in the cap's waiting
+  words (and refuses in those words without a queue home), starting once open PRs drop to `N`. Fix rounds, finishes,
+  requeues, resumed relays, mid-step continuations and attended dispatches (door.py's child among them, marked
+  `--wip-caller attended`) still go; a Task that leads with work on a started step (Fix, Continue, Amend, Review …)
+  names no new step, and a brief read from origin's tracking ref alone waits for the fire's fetched brief; open PRs are counted once per repo
+  per decision (`gh pr list --state open --limit 1000 --json number` with `common.token()`, else GitHub's paged pulls
+  REST API), and an unreadable count prints one stderr line and lets the
+  step go. `dispatch --dry-run` prints the held or go line with the count read. A fired step is judged on its tip
+  before fire-merge-main's base merge, whose main files would read as work after the brief. Suite: `tests/test_wip_limit.py`.
 - `dispatch host` leaves out a retired host (host-list-retired, 2026-11-25): its hosts row stays on the ref, so the
   seven gone cloud nodes and a renamed runner read "on" for days. The list reads the register's copy on the same
   ref, names the retired hosts in one closing line (and `--json`'s `retired`), and still shows a retired host whose

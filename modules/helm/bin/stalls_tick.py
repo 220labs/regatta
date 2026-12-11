@@ -983,7 +983,8 @@ def act(s, dec, t):
                 "why": "%s refused it (exit %s): %s" % (shown[0], rc, why_tail)}
         if dec.get("what") == "relaunch" and NO_ACCOUNT_RE.match(err_last):
             line["no_account"] = True   # Memory.refusals skips it: the next tick asks the pick again
-        elif dec.get("what") == "relaunch" and err_last.endswith(": the limit road waits"):
+        elif (dec.get("what") == "relaunch" and err_last.endswith(": the limit road waits")) or (
+                rc == 2 and stalls.WIP_HOLD_RE.match(err_last.removeprefix("dispatch: "))):   # a repo's open PRs: a wait
             line["no_account"] = True
             line["limit_wait"] = True
         return line
