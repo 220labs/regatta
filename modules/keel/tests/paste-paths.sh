@@ -716,6 +716,12 @@ git init -q -b main "$T/plain-main"; mkdir -p "$T/plain-main/docs"; cp "$DOC" "$
 check "$(CLAUDE_UNATTENDED=1 owed_ "$T/plain-main/docs/d.md" course | grep -c 'uncommitted changes and no checkpoint to commit them')" "1" "line: off claude/*, an uncommitted doc owes no page (sheep refuses it, nothing commits it)"
 git -C "$T/plain-main" add -A; git -C "$T/plain-main" -c user.name=t -c user.email=t@t commit -q -m d
 check "$(owed_ "$T/plain-main/docs/d.md" course)" "None" "  committed, it does"
+mkdir -p "$T/plain-main/docs/d"; printf '<svg/>\n' > "$T/plain-main/docs/d/fig.svg"
+check "$(owed_ "$T/plain-main/docs/d.md" space)" "uncommitted changes and no checkpoint to commit them — commit first" \
+  "  …but an untracked figure in its folder owes no page again: sheep refuses a dirty figure folder too"
+check "$(CLAUDE_UNATTENDED=1 owed_ "$T/plain-main/docs/d.md" course | grep -c 'uncommitted changes and no checkpoint to commit them')" "1" \
+  "  …nor a course"
+rm -rf "$T/plain-main/docs/d"
 git -C "$R" remote set-url origin /tmp/not-github
 tr_ "$T/l.jsonl" "$DL"$'\n\n'"[course]($F1) | [space]($SPACE) — $FL"
 check "$(sc_ "$T/l.jsonl" | wc -c | tr -d ' ')" 0 "line: no GitHub origin — no github part owed"

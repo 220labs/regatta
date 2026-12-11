@@ -1813,6 +1813,11 @@ git -C "$TB" config --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin
 check "$(tie)" "None detached HEAD at no GitHub branch's tip" "a detached copy at a pull head's tracking ref: no branch named"
 git -C "$TB" update-ref refs/remotes/origin/claude/z HEAD
 check "$(tie)" "claude/z " "  …while a branch at the same tip is named, the pull head never counted beside it"
+# a single-branch clone fetches main alone: a tracking ref keel's own fetch wrote is claimed by no refspec, and is a branch
+TB="$T/tiesingle"; git init -q "$TB" && git -C "$TB" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one \
+  && git -C "$TB" config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main' \
+  && git -C "$TB" update-ref refs/remotes/origin/claude/q HEAD && git -C "$TB" checkout -q --detach
+check "$(tie)" "claude/q " "a single-branch clone: a tracking ref no refspec claims (keel's own fetch wrote it) names its branch"
 # A detached copy never deploys (the second landing review, 2026-12-07): with no page of the branch on this Mac a deploy
 # would mint a page no run drains, or roll a Routed: page back; at an older pinned commit it could put an older page
 # over the branch checkout's. It hands over this Mac's page when it shows the copy's commit or a newer one
@@ -1910,10 +1915,29 @@ gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" mv docs/s.md docs/s-renamed.md
 REN=$(git -C "$G/sh" rev-parse HEAD); gitc "$G/sh" push -q -f origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
 srun line "$T/shdet/docs/s.md" > "$T/s2m.out" 2> "$T/s2m.err"; rc=$?
 check "$rc" "0" "line on a clean detached copy whose branch then renamed the doc: exit 0"
-has "$T/s2m.err" "docs/s.md is no longer on GitHub's claude/sh (renamed or removed there)" "  …and it says so"
+has "$T/s2m.err" "docs/s.md is no longer on GitHub's claude/sh (renamed there to docs/s-renamed.md)" "  …and it says so, naming the new path"
+has "$T/s2m.err" "/shdet/docs/s-renamed.md's line" "  …and the line to hand over after the refresh, by its whole path, never the old path's (the fix round's review)"
 lacks "$T/s2m.err" "an edit here" "  …never as an edit no branch reaches"
 check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$REN" "  …and the stale tracking ref moves to GitHub's tip"
 check "$(lfind "$T/s2m.out")" "[]" "  …so the Stop hooks owe no GitHub link"
+gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" rm -q docs/s.md; gitc "$G/sh" commit -q -m "the doc removed"
+gitc "$G/sh" push -q -f origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
+srun line "$T/shdet/docs/s.md" > "$T/s2rm.out" 2> "$T/s2rm.err"; rc=$?
+check "$rc" "0" "line on a clean detached copy whose branch then removed the doc: exit 0"
+has "$T/s2rm.err" "docs/s.md is no longer on GitHub's claude/sh (removed there) — the branch has no such doc to link" "  …and it says so"
+lacks "$T/s2rm.err" "checkout --detach" "  …with no refresh, after which the doc would be gone"
+check "$(git -C "$G/sh" rev-parse refs/remotes/origin/claude/sh)" "$(git -C "$G/sh" rev-parse HEAD)" "  …and the stale tracking ref moves to GitHub's tip"
+check "$(lfind "$T/s2rm.out")" "[]" "  …so the Stop hooks owe no GitHub link"
+# a rename rewritten past git's similarity threshold reads as a delete and an add: never "removed", the refresh kept
+gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" rm -q docs/s.md; mkdir -p "$G/sh/docs"
+printf '# Wholly new\n\nother words\nand more\nand more still\n' > "$G/sh/docs/s-new.md"; gitc "$G/sh" add docs/s-new.md
+gitc "$G/sh" commit -q -m "the doc rewritten under a new name"
+gitc "$G/sh" push -q -f origin claude/sh && git -C "$G/sh" update-ref refs/remotes/origin/claude/sh "$SHB"
+srun line "$T/shdet/docs/s.md" > "$T/s2rw.out" 2> "$T/s2rw.err"; rc=$?
+check "$rc" "0" "line on a clean detached copy whose branch rewrote the doc under a new name: exit 0"
+has "$T/s2rw.err" "docs/s.md is no longer on GitHub's claude/sh (renamed or removed there; added there: docs/s-new.md)" \
+  "  …and it names what the branch added, never calling it removed (the leftovers' review)"
+has "$T/s2rw.err" "checkout --detach origin/claude/sh" "  …with the refresh"
 gitc "$G/sh" reset -q --hard "$SHB"; gitc "$G/sh" push -q -f origin "$SHB:claude/sh"; cp "$T/pins.bak" "$PINS"
 # line-lookout (2026-11-14): when the lookout is armed on this host and already reads the doc's page (its state
 # holds a comment baseline under the doc's key), stderr says its pass hails the session, so no sheep wait is

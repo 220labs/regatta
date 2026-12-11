@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `keel line` on a detached copy: a single-branch clone's tracking ref that keel's own fetch wrote names its branch
+  (no refspec claims it); a doc the branch renamed is named at its new path, with that doc's line to hand over after
+  the refresh, by its whole path; one the branch removed gets no refresh hint, which would leave no doc to link; and
+  where git cannot tell (a rename rewritten past its similarity threshold, a failed diff) the line keeps "renamed or
+  removed" and the refresh, naming the docs the branch added.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
 - `bin/paste-paths`'s Stop hook now refuses a `🛑` closing line that points elsewhere for the owner's step

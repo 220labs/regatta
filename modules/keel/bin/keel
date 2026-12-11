@@ -11107,8 +11107,11 @@ def origin_branch_ref(top, name):
         if dst_ref.startswith(pre) and dst_ref.endswith(post) and len(dst_ref) > len(pre) + len(post):
             srcs.add(src.replace("*", dst_ref[len(pre):len(dst_ref) - len(post)]))
     # the default refspec maps every name there from refs/heads/, a pull head's included: one another refspec also
-    # claims (refs/pull/42/head) is no branch, or not surely one
-    return srcs == {"refs/heads/" + name}
+    # claims (refs/pull/42/head) is no branch, or not surely one. A name no refspec claims at all is taken for one keel's
+    # attached fetch or a restack's update-ref wrote, as in a single-branch clone whose one refspec names main: a branch
+    # (the fix round's review, 2026-12-11). A pull head fetched there by hand reads as a branch too, as it does under
+    # the default refspec, and detached_gone drops that ref; HEAD keeps its commit
+    return not srcs or srcs == {"refs/heads/" + name}
 
 
 class Gone(str):
@@ -11146,9 +11149,47 @@ def detached_moved(top, branch, tip, rel=None):
     if kept:
         return kept
     t = shlex.quote(str(top))
-    what = ("%s is no longer on GitHub's %s (renamed or removed there)" % (rel, branch) if rel else
-            "GitHub's %s was rewritten past this detached copy (curated or restacked)" % branch)
-    return Gone("%s — refresh it: `git -C %s checkout --detach origin/%s`" % (what, t, branch))
+    if rel:
+        # after the refresh the doc is not at this path: name where it went, or say the branch has none to link
+        how, new = renamed_on(top, tip, rel)
+        refresh = "refresh it: `git -C %s checkout --detach origin/%s`" % (t, branch)
+        if how == "removed":
+            return Gone("%s is no longer on GitHub's %s (removed there) — the branch has no such doc to link"
+                        % (rel, branch))
+        if how == "renamed":
+            return Gone("%s is no longer on GitHub's %s (renamed there to %s) — %s, then hand over %s's line"
+                        % (rel, branch, new, refresh, os.path.join(str(top), new)))
+        return Gone("%s is no longer on GitHub's %s (renamed or removed there%s) — %s" % (
+            rel, branch, "; added there: " + ", ".join(new[:5]) if new else "", refresh))
+    return Gone("GitHub's %s was rewritten past this detached copy (curated or restacked) — refresh it: `git -C %s "
+                "checkout --detach origin/%s`" % (branch, t, branch))
+
+
+def renamed_on(top, tip, rel):
+    """Where `rel` went between HEAD and `tip`: ("renamed", <its new path>) by git's rename detection; ("removed",
+    None) only when the diff ran clean, deletes `rel` and adds no other file of its kind; else ("unknown", [those
+    added files]). A rename rewritten past git's similarity threshold, or past diff.renameLimit, reads as a delete and
+    an add, and a failed diff says nothing: neither is a removal (the leftovers' review, 2026-12-11)."""
+    r = git(top, "diff", "--name-status", "-z", "-M", "HEAD", tip, check=False)
+    if r.returncode:
+        return "unknown", []
+    f, i, deleted, added = r.stdout.split("\0"), 0, False, []
+    kind = os.path.splitext(rel)[1]
+    while i < len(f) and f[i]:
+        if f[i].startswith(("R", "C")):   # a rename or copy names two paths after its status
+            if f[i].startswith("R") and i + 2 < len(f) and f[i + 1] == rel:
+                return "renamed", f[i + 2]
+            if i + 2 < len(f) and os.path.splitext(f[i + 2])[1] == kind:
+                added.append(f[i + 2])
+            i += 3
+            continue
+        if i + 1 < len(f):
+            if f[i] == "D" and f[i + 1] == rel:
+                deleted = True
+            elif f[i] == "A" and os.path.splitext(f[i + 1])[1] == kind:
+                added.append(f[i + 1])
+        i += 2
+    return ("removed", None) if deleted and not added else ("unknown", added)
 
 
 def detached_gone(top, branch):
