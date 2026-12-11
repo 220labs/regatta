@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `check_scope.py` counts `.github/workflows/types.yml` as wharf's suite's input beside check.yml and check-linux.yml:
+  test_quality runs that workflow's two scripts, so a change to it alone no longer skips wharf's suite in a local
+  scoped check (code-quality S14's landing review). test_check covers it.
 - agy-two-logins S2: each Antigravity login's own bar reaches the builders. The owner's slot-share publication carries,
   beside each authorized login ref of a repo, that login's own narrowing bars as its registry row writes them (`bars`;
   never budgets.json or a live week line) and the

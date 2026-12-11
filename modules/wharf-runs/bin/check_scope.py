@@ -12,8 +12,8 @@ or a peer named by the module's files outside `tests/`, its shared `tests/check.
 dependencies, or that shard's scripts changed (ci-linux-scope S3);
 a change outside modules/ (bar docs/, .claude/rules/'s Markdown (the traps, read by no suite; traps-scoped,
 2026-12-08) and .github/, though .github/ci/ counts: the shares' scripts and list, which wharf's and wharf-runs'
-suites test; free CI's S2, 2026-11-04) runs the whole line; check.yml and
-check-linux.yml run wharf's suite, which reads them. A path under an in_place entry the base's own .gitignore
+suites test; free CI's S2, 2026-11-04) runs the whole line; check.yml,
+check-linux.yml and types.yml run wharf's suite, which reads them. A path under an in_place entry the base's own .gitignore
 ignores (wharf's `pr route` calls such an entry local state: a scope pass's records, landed through their own
 records PR) reaches no suite either, as docs/ does (evolve-in-place's landing review, 2026-12-04: regatta's records PRs
 ran the whole line); the base is CHECK_SCOPE_BASE, else the <base> argument where it names a commit, and the judge is
@@ -181,8 +181,9 @@ for p in changed:
         if p.startswith(SIDECAR) and not mapsrc and has_side: side = side or p; continue
         m = re.match(r"\.([^/]+)/", p)
         if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); non_test_own.add(m.group(1)); continue
-        # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)
-        if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml") and "wharf" in suited:
+        # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2),
+        # and so is types.yml, whose two scripts test_quality runs (code-quality S14)
+        if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml", ".github/workflows/types.yml") and "wharf" in suited:
             own.add("wharf"); non_test_own.add("wharf"); continue
         # .github/ci/ holds share.sh and its list (.circleci/ until S2, where it ran the whole line): still does
         rootmd = "/" not in p and p.endswith(".md")

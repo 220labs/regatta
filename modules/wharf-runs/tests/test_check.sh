@@ -965,6 +965,8 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
     "3" "…another .github/ file still reaches no module suite (plugin and the line's own commands, todo-md and quality, run)"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/check.yml | grep -c '^RUN.*modules/wharf changed')" \
     "1" "…check.yml reaches wharf's suite, which reads it (its roads and trigger cases)"
+  check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/types.yml | grep -c '^RUN.*modules/wharf changed')" \
+    "1" "…and so does types.yml, whose scripts test_quality runs (code-quality S14)"
   # code-quality S6: modules/regatta/tests/lib/ (shared suite helpers) is deep, so a change there runs every dependent module's suite;
   # another file under modules/regatta/tests/ stays regatta's own (dependent modules skipped).
   sl_out=$(CHECK_CMDS="$(printf '%s\n' "bash modules/regatta/tests/check.sh" "bash modules/atlas/tests/check.sh" "bash modules/wharf/tests/check.sh")" \
