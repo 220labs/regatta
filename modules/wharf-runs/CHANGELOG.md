@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `rc-hosts --owed` stays quiet on a Mac that names no launcher folder (no `wharf-runs/launcher-bin`, no overlay):
+  since S2 wharf-runs carries claude-host.c itself, and the launcher `--grant` would build from it names a folder
+  that Mac's jobs do not run from.
+
 - `dispatch` keeps its default target repo tied to the overlay marker when `launcher-bin` points elsewhere.
   The launcher folder selects only the executable; a data-only overlay does not need a `bin/` directory.
 

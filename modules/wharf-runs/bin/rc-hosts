@@ -1801,12 +1801,17 @@ def ready():
 def owed() -> list:
     """The labels of the jobs that start claude without claude-host on a Mac whose sitting is not done. Empty once ready(), where no job starts claude (nothing is charged to a versioned
     claude there), off a Mac (a Linux node writes plists too, but it has no TCC and no sitting), and
-    where claude-host.c cannot be found (no overlay: --grant could not build the launcher). Before 2026-11-25 every reader stayed quiet
+    where no launcher folder is named (no `wharf-runs/launcher-bin` and no overlay: claude-host's compiled
+    allowlist names a folder this Mac's jobs do not run from, so the launcher --grant builds would refuse
+    them; since S2 wharf-runs carries the source, so its presence no longer says so) or claude-host.c cannot
+    be found. Before 2026-11-25 every reader stayed quiet
     until a Mac's sitting, so a new laptop that never had one passed each check while macOS asked its
     privacy prompts again after every Claude Code update (a second laptop, for a week; the owner: "make
     sure this is not skipped in the next laptop config"). --owed says it, wharf's sync.py at every
     session start."""
     if sys.platform != "darwin" or ready():
+        return []
+    if common and hasattr(common, "launcher_bin") and not os.environ.get("RC_HOSTS_SOURCE") and common.launcher_bin() is None:
         return []
     src = source()
     if not src or not src.is_file():
