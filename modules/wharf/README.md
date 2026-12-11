@@ -36,7 +36,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--accept`, `--clone`, `--github`, `--branches`, `--hooks` |
 | `bin/scopes` | the registry's scopes: groups of repos worked on together, each written as a VS Code workspace file; which are confidential and on which login (`set`, `configure`); `windows` in the registry names a repo's own extra window (not a scope), written and kept out of git the same way |
 | `bin/github-repo` | a local repo onto GitHub, private, with the merge policy and CI settings, then registered |
-| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
+| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); `--garm render|plan|apply|drift|drain` writes GARM's pools from the pools file, `wharf/ci-pools.json` (GARM's pools, below); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
 | `bin/runner-user` | a Linux fleet node's CI runner login, made or repaired as root in one idempotent run: what `ci-provider --runner install` refuses the host for lacking, all but a user namespace (podman, uidmap, slirp4netns; subordinate ranges past every existing line; linger; a user slice at CPUWeight 20, below the node's sessions), one ssh key, and the wall checked — no sudo, no group or home shared with the node user (`--node-user`), each a failed run. Then, once, `ci-provider <repo> --runner add --host <node>-ci --admin <node>` (records the node user's sudo login, which R6 reads every login's runners through: the runner login cannot), and `ci-provider <repo> --runner install --host <node>-ci --name <node> --labels self-hosted,Linux`: the runner is named after its node. Off the allowlist until its publish review |
 | `bin/runner-daemon` | a repo's runners on a runner Mac for a login with no desktop session, each run by a LaunchDaemon (svc.sh's LaunchAgent, which `ci-provider --runner install` writes, runs only inside a login session): instance N in `<repo>-N`, named `<name>-N`, its pinned build, its registration from a token file, its daemon, and PyYAML in the login's python3; as root, idempotent, ok/made/would/owed/FAIL per step, `--check`; a found runner or daemon that is not this repo's and this instance's is a FAIL, the token reaches config.sh by its environment, never argv. Then `ci-provider <repo> --runner caps`. `ci-provider --runner status` and `remove` do not see these daemons: remove one with `launchctl bootout system/<label>` and its plist before `--runner remove`. Off the allowlist until its publish review |
 | `bin/ci-circleci` | a repo's CircleCI runs through the API: `trigger` a pipeline on a branch with parameters, `wait` for it, a job's `steps` output and `artifacts`, or all four as `run`; `rerun` a failed job's workflow from failed, once (one caller after another, not two at the same moment) and only on the checkout's branch unless `--branch` says otherwise; the token from the main checkout's `.env`, never printed |
@@ -136,6 +136,8 @@ check` names a missing one where an overlay is installed.
 | `wharf/ci-runner-user` | the runner's macOS user, named in the trust warning | `ci-provider --to self-hosted`, `--runner install` | the warning says "the runner's user" |
 | `wharf/ci-runner-kind` | older names of the self-hosted kind, one per line: an installer whose repos' `.github/ci.json` still name it after a Mac lists that name, and ci.json and `--to` read it as `self-hosted`, which is what `--to` writes back | `ci-provider`, `repos` (through `provider_from`) | no older names |
 | `wharf/ci-runner-caps.json` | `{"<runner name>": ["<capability>", …]}`: what each self-hosted runner can do (Capabilities, below) | `ci-provider --runner caps` (sets the custom labels), `--runner install` (registers with them) | `caps` refuses, naming the file; `install` takes the labels key's |
+| `wharf/ci-pools.json` | the pools file, the caps table's successor (ci-solid S5): the one repository GARM serves, the share's labels, GARM's address and login, its providers, flavors, hosts and pools (GARM's pools, below) | `ci-provider --garm` (render, plan, apply, drift, drain; drain lowers a pool's max in it) | `--garm` refuses: no pools file |
+| `wharf/garm-secrets/<name>` | a secret the pools file names by reference: today GARM's admin password, `controller.password` (`GARM_JWT`, where set, stands in for the login) | `ci-provider --garm plan`, `apply`, `drift`, `drain` | the login is unread: exit 3 |
 | `wharf/linux-runner-slots` | `<ssh alias>:<N>` lines, the alias as `--host` or `wharf/ci-runner-ssh` gives it: a dedicated Linux runner host (no sessions beside it) that may hold N runners, `--instance 2..N` and other repos' runners beside them | `ci-provider --runner install` / `--runner add` (reads/raises up to R6 physical cores and RAM less 2 GB); `ci-provider --overflow tick` on the desk host (how many of an overflow host's runners may be up) | one runner a Linux host |
 | `wharf/ci-runner-overflow` | `<ssh alias>` lines, the alias as `--host` gives it: a Linux runner host whose runners are overflow, kept stopped until the primaries cannot take the Linux share (Overflow runners, below); every host it does not name is a primary | `ci-provider --overflow`, `--runner status` (each host's role) | no overflow host: every runner a primary, and a tick moves nothing |
 | `wharf/ci-runner-limits` | a Linux runner's container cap, one line `cpus=<cores>,memory=<n>g` (a live limit: `regatta limit set ci-runner-limits … --all --why …`; free CI S6) | `ci-provider --runner install` on a Linux host (the unit's `--cpus` and `--memory`, fitted to the host's cores), `--runner limits` (prints it) | `cpus=3,memory=12g`; a value it cannot read refuses, never the default |
@@ -318,6 +320,90 @@ runner once a week while quiet. Should one still drop, a runner the tick once sa
 whose unit stays makes the tick exit 4, and `ops overflow` files one logbook issue (label `bug`, no mention) for the repo,
 closed by the next clean tick; a drop the tick never saw listed exits 3 saying so. `--runner status` counts the
 units that are not this repo's listed runners, and `--runner install` registers each again (and starts it).
+
+## GARM's pools
+
+GARM (D5 C of docs/ci-solid-2026-12-04.md) admits every Linux share runner: a runner a job, a pool kept warm
+(`min_idle` = `max`) on the fixed host, and the next pool by priority for a job queued past the backoff. One file
+says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` alone writes GARM's pools from it
+(R9). `lib/garm.py` holds its rules; `tests/test_garm.py` a whole file and a stub GARM.
+
+- **The file.** `repository` (owner/name), `share_labels` (the Linux share's labels, which every pool carries),
+  `controller` (`url`, `username`, `password`, `jwt_secret`, `db_passphrase`, `job_age_backoff_s`, `balancer`,
+  `garm`: the version tools.json pins; `port`, `bind`, and the absolute `config_dir`, `secrets_dir`, `providers_dir`
+  and `db_file` where render's defaults do not serve), `providers` (`kind` incus or gcp and that provider's fields;
+  an Incus provider's `instance_type` is `container` unless the file says `virtual-machine`, and it names a
+  `unix_socket_path` or an https `url` with `client_certificate` and `client_key`, as the provider itself requires,
+  and a GCP
+  provider's `external_ip_access` renders `true` unless the file says `false`, as the quota rows count it; the
+  provider's own default is false, no address and so no road to GitHub without Cloud NAT), `flavors`
+  (`cpus`, `ram_gb`), `hosts` (`class` fixed, slow or rented, fixed and slow on an Incus provider, rented on a
+  GCP one; `cores`, `ram_gb` and a measured
+  `runner_need_gb_p90` on a fixed or slow host; `quota` rows `cpus`, `addresses`, `instances` on a rented one),
+  `pools` (`name`, GARM's runner prefix, `host`, `tags`, `arch_tags` while a queued job still asks an architecture,
+  `priority`, `max`, `min_idle`, `flavor`, `image`, `os_arch`, `extra_specs`, `enabled`, and `canary`: true for a
+  pool under a label no check asks, which must not carry the share's labels and carries no share job for R2), and
+  `outside_garm`
+  (`prefix`, `pool`: runners kept outside GARM, the floor's units, and the pool whose tags they carry). A secret
+  is always `{"secret": "<name>"}`, never a value.
+  Each provider maps to exactly one host row: duplicate mappings cannot grant a physical host or quota boundary
+  another allocation. Different provider names also cannot grant duplicate allowances for the same configured
+  Incus host (the URL's hostname, case, a trailing dot and the port aside; a socket by its path) or GCP project.
+  An IP and its name, or a socket and a URL to one daemon, are not told apart: name one host one way. Incus projects and GCP zones share their respective capacity boundary; keep one
+  host/provider row for it. A canary must match none of the actual routed label sets, even if `share_labels` adds labels.
+- **`--garm render --out DIR`** writes GARM's `config.toml`, each provider's toml and `secrets.txt`: a value
+  GARM reads inline (the JWT secret, the database passphrase) is `@@secret:<name>@@`, a file a provider reads is
+  a path under `controller.secrets_dir`; the install fills both from the vault (S6). It reads nothing secret.
+- **`--garm plan`** prints the difference to GARM's pools (create, update, disable a pool the file lacks, never
+  delete it), the repository's balancer and the controller's backoff, and what apply would refuse. **`--garm
+  apply`** writes it and reads it back, what adds carriage (a create, an enable, a raise) before what takes it away
+  (a disable, a lowered max, a label removal), splitting mixed label edits so a refused create leaves old
+  capabilities in place; it refuses, before any write: R2
+  (every label set the share asks,
+  `CI_LINUX_RUNS_ON` widened by `.github/ci/linux-fast.json`, carried by an enabled pool, one holding a capability
+  of `.github/ci/linux-capabilities` by a pool on a fixed host; not judged while every pool but a canary is
+  disabled), R6 (the
+  summed max of a host's pools within its cores, their memory within its RAM less 2 GB, runner_add's `r6_fit`), a
+  rented host's max past a quota row, a `min_idle` off a fixed host (R6, the quota rows and `min_idle` judge
+  enabled pools; a disabled pool's residents are the transition's below), a tag naming a host, a pool without the
+  share's labels, a provider moved, and an unattended caller.
+  Before growing capacity, it also reads each existing pool's instances: old enabled pools still count at
+  their max, disabled pools at their resident count, and a lowered max at no less than its resident count.
+  This transition must fit R6 and quota rows too. Stage the old pool's reduction first and wait for enough
+  runners to leave before adding replacement capacity; keep its host, provider and flavor in the file meanwhile.
+  A flavor change is refused while any of that pool's residents remain, so a later growth cannot charge old
+  runners at a reduced flavor. Label additions are also split from max reductions and disables: additions
+  complete before any previous carrier loses its tags or capacity.
+  An enable, including one combined with a lowered max, completes before old-carrier removals. GARM's
+  routing read retains bare-lane rows as well as heavy rows for canary isolation, while eligibility callers
+  of `routed_label_sets` keep their existing maximal-set behavior. Plan, apply and drift also compare
+  `os_type` against the required `linux` value, independently of a pool's tags.
+  GARM's safety reads of checkout routing and capabilities are strict, as the reads of origin's main already
+  were: a failed file read exits 3 before any pool write. Origin's default branch is fetched before it is read
+  (origin unreached or a failed fetch exits 3, never a stale local ref taken for main), and the bare lane stays a
+  routed row beside `rest_labels`, where CI's own fallbacks still route. The shared routing planner retains its R19 fallback.
+- **`--garm drift`** reads GARM and GitHub's runners against the file: exit 0 clean, 4 drift, 3 unread (every
+  `--garm` verb exits 3 where GARM, GitHub or git could not be read, 2 on a refusal). A GARM runner carries its
+  pool's tags, including `self-hosted`, OS and architecture tags where configured. Extra labels are ignored
+  only when GitHub marks them `type: read-only`, or they are GARM's `runner-pool-id=` and
+  `runner-controller-id=` labels; a runner outside GARM with
+  any actual routed job's labels is drift unless `outside_garm` names it. The routing read includes the bare
+  light lane; additional declared `share_labels` cannot hide an unlisted production runner. Unread routing
+  exits 3 before reporting drift.
+- **`--garm drain POOL`** halves the pool's max in the file (rounded down, or up to R20's half for a fixed pool
+  while a job may be queued; a dated backup beside it, both keeping the file's mode, `drained_from` kept) and
+  applies that pool: only max/min-idle lowered (R10). Pending non-capacity edits, an absent pool, or a drain
+  that would raise GARM's current capacity are refused before writing the file; two drains at once take turns on a
+  lock beside the file. Symlinked pools files are
+  refused too: pass their target explicitly with `--pools` to retain the link. R20: a fixed pool never past half of the max
+  its drain started from while a job it would take (every label the job asks among the pool's tags) is queued,
+  nor while the queue is unread; the file is lowered only if it still reads as the drain read it; a max raised by hand above
+  `drained_from` starts a new drain from itself. The baseline also includes GARM's live max, read before choosing
+  the target: an unapplied file reduction cannot reset the halfway protection. GARM's least max is 1; a pool carrying nothing is `enabled:
+  false`, and GARM leaves a disabled pool's idle runners standing until each takes a job: set its `min_idle` to 0
+  and apply first where none may.
+- GARM v0.2.2 and its Incus and GCP providers v0.1.6 are pinned by URL and sha256 in `settings/tools.json`'s
+  `garm` section, apart from the quality gate's `tools`.
 
 ## Capabilities
 

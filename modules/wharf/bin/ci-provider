@@ -73,6 +73,20 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               while the primaries cannot take the Linux share, stopped once
                                               quiet (live: systemctl over ssh; --dry-run the plan); wharf's
                                               README, "Overflow runners"
+    ci-provider REPO --garm render --out DIR [--pools FILE] [--dry-run]
+                                              GARM's config.toml and its providers' files from the pools
+                                              file (wharf/ci-pools.json), secrets by reference (reads only)
+    ci-provider REPO --garm plan|drift [--pools FILE]
+                                              the difference to GARM's own pools over its API (plan), and
+                                              GitHub's runners beside it (drift: exit 0 clean, 4 drift,
+                                              3 unread); both only read
+    ci-provider REPO --garm apply [--pools FILE] [--dry-run]
+                                              GARM's pools written to the file's, read back (live; refused
+                                              on R2, R6, a quota row, a min-idle off a fixed host, and to an
+                                              unattended caller)
+    ci-provider REPO --garm drain POOL [--pools FILE] [--dry-run]
+                                              the pool's max halved in the file, then applied to it (live;
+                                              R20: a fixed pool never past half beside a queued share job)
     ci-provider REPO --pick [--apply] [--usage FILE] [--dry-run]
                                               the lane the check takes, by lighthouse's lanes,
                                               budgets and queue (live with --apply: the runs-on
@@ -428,6 +442,7 @@ import core_path  # noqa: E402 — the regatta core; none: one line, exit 2
 core_path.require()
 import common  # noqa: E402
 import runner_add  # noqa: E402
+import garm  # noqa: E402
 # The self-hosted kind's name, and the older names ci.json and --to read as it (the header): a kind
 # named after a machine is a host name in CI logic (the owner, 2026-10-31). The aliases are the
 # overlay's `wharf/ci-runner-kind`, read once, at import, like the rest of the table.
@@ -5305,8 +5320,9 @@ def load_linux_routing(repo, ref=None, strict=False):
     return list(pol["labels"]), list(rest)
 
 
-def routed_label_sets(labels, extra_pair):
-    """Effective runner label sets for a self-hosted lane under linux-fast.json, strict subsets dropped."""
+def routed_label_sets(labels, extra_pair, *, keep_subsets=False):
+    """Effective runner label sets under linux-fast.json: by default only the maximal sets (a strict subset of
+    another is dropped); keep_subsets=True keeps every row, as job-isolation checks need."""
     base = list(labels)
     if extra_pair is None or not base or hosted_name(lowered(base)):
         return [base]
@@ -5323,6 +5339,9 @@ def routed_label_sets(labels, extra_pair):
         out.append(cand)
         seen.append(low)
     # Any runner carrying a superset also carries its subsets, so only maximal label sets constrain eligibility.
+    # Canary isolation must also judge the subsets: a pool matching only light jobs must still be isolated.
+    if keep_subsets:
+        return out
     return [c for i, c in enumerate(out) if not any(seen[i] < seen[j] for j in range(len(seen)) if i != j)]
 
 
@@ -7420,6 +7439,301 @@ def show_overflow(repo, s, target=None):
                                              "" if r.get("ok", True) else ", failed"))
 
 
+# ---- GARM's pools (docs/ci-solid-2026-12-04.md S5, the owner's D5 C): lib/garm.py holds the file's rules ----
+
+GARM_JWT_VAR = "GARM_JWT"
+
+
+POOL_VERBS = ("create", "update", "disable", "replace", "refuse")   # a plan's changes to one pool, not the settings
+
+
+def garm_pools_path(given=None):
+    """The pools file: --pools, else the config dir's wharf/ci-pools.json."""
+    return given or str(common.CONFIG / garm.POOLS_KEY)
+
+
+def garm_doc(path):
+    try:
+        return garm.load(path)
+    except garm.PoolsError as e:
+        raise Refusal("the pools file does not read, so nothing is judged or written: %s" % e) from None
+
+
+def garm_pins():
+    """tools.json's `garm` section (GARM and its providers pinned by URL and sum), None when unread."""
+    try:
+        with open(TOOLS_JSON, encoding="utf-8") as fh:
+            got = json.load(fh).get("garm")
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def garm_api(doc):
+    """GARM's admin API, logged in: GARM_JWT where set, else the controller's password by its reference, a file
+    under the config dir's wharf/garm-secrets/ (never the file's own text)."""
+    c = doc["controller"]
+    token = os.environ.get(GARM_JWT_VAR) or None
+    api = garm.Api(c["url"], token)
+    if token:
+        return api
+    ref = common.CONFIG / "wharf" / "garm-secrets" / c["password"]["secret"]
+    try:
+        password = ref.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise Unreadable("GARM's login: neither %s nor the password's reference %s reads (%s)"
+                         % (GARM_JWT_VAR, ref, e.strerror or e)) from None
+    if not password:
+        raise Unreadable("GARM's login: %s is empty" % ref)
+    try:
+        api.login(c["username"], password)
+    except garm.ApiError as e:
+        raise Unreadable(str(e)) from None
+    return api
+
+
+def garm_read(api, doc):
+    """(GARM's repository, its pools, the controller's info), or Unreadable."""
+    try:
+        repo_info = api.repository(doc["repository"])
+        return repo_info, api.pools(repo_info.get("id")), api.controller()
+    except garm.ApiError as e:
+        raise Unreadable(str(e)) from None
+
+
+def garm_main_ref(repo):
+    """origin's default branch, fetched now, as the ref R2 reads (`origin/<branch>`); None where origin has no
+    default branch yet (it runs nothing). A write follows, as workflows()' reads: origin unreached or a failed
+    fetch is Unreadable, never a stale or absent local ref taken for what GitHub runs."""
+    def run(*args):
+        return subprocess.run(["git", "-C", repo, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+    try:
+        head = run("ls-remote", "--symref", "origin", "HEAD")
+        if head.returncode:
+            raise Unreadable("R2 needs origin's main: could not reach origin (%s)"
+                             % (head.stderr.strip()[:200] or "no output"))
+        m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", head.stdout, re.M)
+        if not m:
+            print("  origin has no default branch yet: only this checkout's routing judged")
+            return None
+        ref = "origin/%s" % m.group(1)
+        done = run("fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/%s" % (m.group(1), ref))
+        if done.returncode:
+            raise Unreadable("R2 needs origin's main: could not fetch %s (%s)"
+                             % (ref, done.stderr.strip()[:200] or "no output"))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unreadable("R2 needs origin's main: git: %s" % e) from None
+    return ref
+
+
+def garm_routed(repo, s):
+    """(label sets the Linux share asks, the capability vocabulary) for R2: the lane (CI_LINUX_RUNS_ON) widened by
+    linux-fast.json, read from this checkout and from origin's main, as GitHub runs either; the routing switch off
+    leaves the lane alone. A share on a hosted image asks no runner: ([], caps). Unreadable on any failed read."""
+    lane, why = overflow_share(s)
+    if why:
+        raise Unreadable("R2 needs the share's lane: %s" % why)
+    caps = set()
+    refs = [None]
+    main_ref = garm_main_ref(repo)
+    if main_ref:
+        refs.append(main_ref)
+    for ref in refs:
+        try:
+            raw, has = _read_ci_blob(repo, "linux-capabilities", ref=ref, strict=True)
+        except Unreadable:
+            raise
+        except Refusal as e:   # the strict readers' only refusals are reads that failed
+            raise Unreadable("R2: %s" % e) from None
+        if has and raw:
+            caps |= {c.lower() for c in _read_ci_list(raw)}
+    if lane is None:
+        return [], caps
+    rval, rerr = variable(s, LINUX_ROUTING_VAR, timeout=OVERFLOW_GH_TIMEOUT)
+    if rerr:
+        raise Unreadable("R2 needs %s's variable %s: %s" % (s, LINUX_ROUTING_VAR, rerr))
+    routed, seen = [], set()
+    try:
+        pairs = [None] if (rval or "").strip().lower() == "off" else [
+            load_linux_routing(repo, ref=ref, strict=True) for ref in refs]
+    except Unreadable:
+        raise
+    except Refusal as e:   # load_linux_routing reads an invalid policy as None: its refusals are failed reads
+        raise Unreadable("R2: %s" % e) from None
+    for pair in pairs + [None]:   # None: the bare lane, where CI's own fallbacks (R19) still route
+        for want in routed_label_sets(lane, pair, keep_subsets=True):
+            key = frozenset(lowered(want))
+            if key not in seen:
+                seen.add(key)
+                routed.append(want)
+    return routed, caps
+
+
+def garm_refusals(repo, doc, s):
+    routed, caps = garm_routed(repo, s)
+    return garm.checks(doc, routed=routed, caps=caps, pins=garm_pins())
+
+
+def garm_render(doc, out, dry):
+    """--garm render: GARM's config.toml, each provider's toml and secrets.txt under OUT (garm/…)."""
+    files = garm.render(doc)
+    for rel, text in sorted(files.items()):
+        path = os.path.join(out, rel)
+        if dry:
+            print("would write %s (%d lines)" % (path, text.count("\n")))
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print("wrote %s" % path)
+    names = sorted({row.split("\t")[0] for row in files["garm/secrets.txt"].splitlines()})
+    print("secrets by reference, filled by the install from the vault (garm/secrets.txt): %s" % ", ".join(names))
+    return 0
+
+
+def garm_plan(repo, doc, s, write=False, dry=False, only=None):
+    """--garm plan, or apply with WRITE: the difference to GARM's own pools, then (apply, not dry) the writes,
+    each read back. Refused before any write: R2, R6, a rented max past a quota row, a min-idle off a fixed host,
+    a pool GARM holds twice, a provider moved (garm.checks, garm.plan_refusals)."""
+    if doc["repository"].lower() != s.lower():
+        raise Refusal("the pools file serves %s, this checkout is %s: nothing judged" % (doc["repository"], s))
+    who = common.unattended_caller() if write and not dry else None
+    if who:
+        raise Refusal("--garm apply writes GARM's pools: an unattended caller is refused it (%s); --garm plan, "
+                      "or apply --dry-run, says what it would write" % who)
+    api = garm_api(doc)
+    repo_info, pools, controller = garm_read(api, doc)
+    changes = garm.plan(doc, pools, repo_info, controller)
+    if only is not None:
+        changes = [ch for ch in changes if ch["name"] == only and ch["verb"] in POOL_VERBS]
+    refused = garm.plan_refusals(changes) + garm_refusals(repo, doc, s)
+    if only is not None:
+        refused += garm.drain_refusals(changes)
+    if garm.capacity_increases(changes):
+        try:
+            instances = {gp.get("id"): api.instances(gp.get("id")) for gp in pools}
+        except garm.ApiError as e:
+            raise Unreadable(str(e)) from None
+        refused += garm.transition_refusals(doc, pools, instances)
+    if not garm.carrying(doc):
+        print("NOTE every pool is disabled (or a canary): GARM carries no share job, so R2 is not judged (the units "
+              "outside it carry the share)")
+    print("GARM %s for %s, from %s:" % ("apply" if write else "plan", s, doc["controller"]["url"]))
+    for line in garm.plan_lines(changes):
+        print("  " + line)
+    if refused:
+        print("%s:" % ("refused, nothing written" if write else "apply would refuse"))
+        for line in refused:
+            print("  " + line)
+        if write:
+            raise Refusal("%d refusal%s above" % (len(refused), "" if len(refused) == 1 else "s"))
+        return 0
+    if not write or dry or not changes:
+        return 0
+    for ch in changes:
+        try:
+            api.write(repo_info.get("id"), ch)
+        except garm.ApiError as e:
+            raise Refusal("%s; the writes before it stand: --garm plan says what is left" % e) from None
+        print("  wrote %s %s" % (ch["verb"], ch["name"]))
+    repo_info, pools, controller = garm_read(api, doc)
+    left = [ch for ch in garm.plan(doc, pools, repo_info, controller)
+            if only is None or (ch["name"] == only and ch["verb"] in POOL_VERBS)]
+    if left:
+        for line in garm.plan_lines(left):
+            print("  still: " + line)
+        raise Refusal("GARM read back other than the file after the writes")
+    print("GARM's pools are the file's")
+    return 0
+
+
+def garm_drift(repo, doc, s):
+    """--garm drift: GARM's pools and GitHub's runners against the file. Exit 0 clean, 4 drift, 3 unread."""
+    if doc["repository"].lower() != s.lower():
+        raise Refusal("the pools file serves %s, this checkout is %s: nothing judged" % (doc["repository"], s))
+    routed, _ = garm_routed(repo, s)
+    api = garm_api(doc)
+    repo_info, pools, controller = garm_read(api, doc)
+    runners, why = runners_of(s, complete=True)
+    if runners is None:
+        raise Unreadable("GitHub's runners unread: %s" % why)
+    changes = garm.plan(doc, pools, repo_info, controller)
+    lines = garm.plan_lines(changes) if changes else []
+    lines += garm.runner_drift(doc, pools, runners, routed=routed)
+    print("GARM drift for %s: %s" % (s, "none" if not lines else "%d line%s" % (len(lines), "" if len(lines) == 1 else "s")))
+    for line in lines:
+        print("  " + line)
+    return 4 if lines else 0
+
+
+def garm_drain(repo, doc, s, path, name, dry):
+    """--garm drain POOL: the pool's max halved in the file, then applied to that pool alone (R9: the file says,
+    apply writes; R10: a max lowered, never a label taken off). R20: a fixed pool never past half beside a queued
+    share job (garm.drain_target)."""
+    if doc["repository"].lower() != s.lower():
+        raise Refusal("the pools file serves %s, this checkout is %s: nothing drained" % (doc["repository"], s))
+    pools = [pl for pl in doc["pools"] if pl["name"] == name]
+    queued = None
+    live_max = 0
+    if pools and doc["hosts"][pools[0]["host"]]["class"] == "fixed":
+        _, live_pools, _ = garm_read(garm_api(doc), doc)
+        current = [gp for gp in live_pools if gp.get("runner_prefix") == name]
+        # Missing or duplicate pools are refused by the normal drain preflight. A present pool's maximum
+        # must read before choosing the halfway baseline: a file edit has not lowered live capacity yet.
+        if len(current) == 1:
+            live_max = current[0].get("max_runners", 0)   # GARM omits a max of 0 (omitempty)
+            if not isinstance(live_max, int) or isinstance(live_max, bool) or live_max < 0:
+                raise Unreadable("R20: pool %s's live maximum is unreadable" % name)
+        jobs, why = overflow_jobs(s)
+        if jobs is None:
+            print("NOTE the share's queued jobs unread (%s)" % why)
+        else:
+            queued = sum(1 for j in jobs if garm.pool_job(j, pools[0]))
+    row, why = garm.drain_target(doc, name, queued, live_max=live_max)
+    if row is None:
+        raise Refusal(why)
+    old = pools[0]
+    print("drain %s: max %d → %d, min_idle %d → %d (from %d)" % (name, old["max"], row["max"], old["min_idle"],
+                                                               row["min_idle"], row["drained_from"]))
+    who = common.unattended_caller() if not dry else None
+    if who:
+        raise Refusal("--garm drain writes the pools file and GARM: an unattended caller is refused it (%s)" % who)
+    lowered_doc = dict(doc, pools=[row if pl["name"] == name else pl for pl in doc["pools"]])
+    # Preflight before the file changes. The same restriction is judged again on the live write and read-back,
+    # so a pending label edit can never ride with a drain (R10).
+    garm_plan(repo, lowered_doc, s, write=True, dry=True, only=name)
+    if dry:
+        return 0
+    try:
+        bak = garm.write_pool(path, doc, row)
+    except (garm.PoolsError, OSError) as e:
+        raise Refusal("the pools file was not lowered: %s" % e) from None
+    print("the pools file lowered (%s kept as %s)" % (path, bak))
+    try:
+        return garm_plan(repo, garm_doc(path), s, write=True, only=name)
+    except Refusal as e:
+        # an unread GARM stays unread (exit 3), a refusal a refusal (exit 2)
+        raise type(e)("%s; the file is lowered, GARM is not: `--garm apply` writes it" % e) from None
+
+
+def garm_cmd(repo, verb, pools_path, out, pool, dry):
+    path = garm_pools_path(pools_path)
+    doc = garm_doc(path)
+    if verb == "render":
+        if not out:
+            raise Refusal("--garm render needs --out DIR")
+        return garm_render(doc, out, dry)
+    s = slug(repo)
+    if verb == "plan":
+        return garm_plan(repo, doc, s)
+    if verb == "apply":
+        return garm_plan(repo, doc, s, write=True, dry=dry)
+    if verb == "drift":
+        return garm_drift(repo, doc, s)
+    return garm_drain(repo, doc, s, path, pool, dry)
+
+
 def main(argv):
     # no abbreviations: `--runner add` reads its own flags by their full names (the landing review, 2026-12-06)
     ap = argparse.ArgumentParser(prog="ci-provider", description=__doc__.split("\n\n")[0], allow_abbrev=False)
@@ -7452,6 +7766,12 @@ def main(argv):
     g.add_argument("--overflow", choices=["on", "off", "tick", "reading"],
                    help="the overflow runners: on|off sets the live switch (CI_RUNNER_OVERFLOW; --check, --dry-run), "
                         "tick is the desk's minute pass, reading prints what a tick reads from GitHub as JSON (read-only)")
+    g.add_argument("--garm", choices=["render", "plan", "apply", "drift", "drain"],
+                   help="GARM's pools from the pools file (wharf/ci-pools.json): render its config files (--out DIR), "
+                        "plan or apply the difference to GARM's pools, drift against GARM and GitHub, drain POOL")
+    ap.add_argument("--pools", metavar="FILE", help="with --garm: the pools file (default: the config dir's %s)"
+                    % garm.POOLS_KEY)
+    ap.add_argument("--out", metavar="DIR", help="with --garm render: where garm/… is written")
     g.add_argument("--pick", action="store_true",
                    help="the lane the repo's check takes, by lighthouse's lanes and budgets (--apply writes it)")
     ap.add_argument("--check", nargs="?", const=True,
@@ -7481,6 +7801,18 @@ def main(argv):
         ap.error("unrecognized arguments: %s" % " ".join(bad_flags))
     positionals = ([a.repo] if a.repo is not None else []) + [tok for tok in extras if tok != "--"]
     add_count, add_alias = None, None
+    drain_pool = None
+    if (a.pools or a.out) and not a.garm:
+        ap.error("--pools and --out go with --garm only")
+    if a.out and a.garm != "render":
+        ap.error("--out goes with --garm render only")
+    if a.garm == "drain":
+        # `--garm drain POOL` or `REPO --garm drain POOL`: the last word is the pool
+        if not positionals:
+            ap.error("--garm drain needs the pool's name")
+        drain_pool = positionals.pop()
+        if "/" in drain_pool or os.path.isdir(drain_pool):
+            ap.error("--garm drain needs the pool's name (%s is a path)" % drain_pool)
     if a.runner == "add":
         if a.instance != 1:
             ap.error("--runner add chooses free instances automatically; omit --instance")
@@ -7618,6 +7950,14 @@ def main(argv):
         elif a.runner:
             labels = None if a.labels is None else [l.strip() for l in a.labels.split(",") if l.strip()]
             runner(repo, a.runner, a.dry_run, a.host, labels, a.name, a.instance)
+        elif a.garm:
+            if a.garm in ("plan", "drift") and a.dry_run:
+                ap.error("--garm %s only reads: it takes no --dry-run" % a.garm)
+            try:
+                return garm_cmd(repo, a.garm, a.pools, a.out, drain_pool, a.dry_run)
+            except Unreadable as e:
+                print("ci-provider: %s" % e, file=sys.stderr)
+                return 3
         elif a.pick:
             return pick(repo, a.apply, a.dry_run, a.usage)
         elif a.overflow == "tick":

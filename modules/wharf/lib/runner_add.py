@@ -153,6 +153,18 @@ def r6_check(host: str, target_units: int, phys_cpus: object, mem_bytes: object,
              mem_limit_str: str, existing_units: int = 0,
              installed_bytes: int = 0, unit_cap: object = None) -> tuple[object, object]:
     """Check physical cores (or an explicit unit ceiling), and installed plus proposed memory against RAM less 2 GB."""
+    unit_bytes = parse_mem_bytes(mem_limit_str)
+    return r6_fit(host, target_units, phys_cpus, mem_bytes, unit_bytes, existing_units=existing_units,
+                  installed_bytes=installed_bytes, unit_label=mem_limit_str, unit_cap=unit_cap)
+
+
+def r6_fit(host: str, target_units: int, phys_cpus: object, mem_bytes: object, unit_bytes: int,
+           existing_units: int = 0, installed_bytes: int = 0, unit_label: str = "",
+           unit_cap: object = None) -> tuple[object, object]:
+    """R6's arithmetic, shared by `--runner add` and `--garm apply` (ci-solid S5): `(cap, None)` when
+    target_units fit the physical cores (or a host's configured unit_cap, runner-host-limits) and, beside
+    what is installed, RAM less 2 GB at unit_bytes a unit; `(cap, why)` when not; an unreadable core
+    count or RAM refuses fail-closed."""
     p_cpus = _pos_int(phys_cpus)
     if p_cpus is None:
         return None, (
@@ -165,7 +177,8 @@ def r6_check(host: str, target_units: int, phys_cpus: object, mem_bytes: object,
             f"R6 limit on {host}: RAM size unreadable ({mem_bytes!r}); "
             "cannot verify R6 (refused fail-closed)"
         )
-    unit_bytes = parse_mem_bytes(mem_limit_str)
+    unit_bytes = max(1, unit_bytes)
+    label = unit_label or format_gb(unit_bytes)
     usable = max(0, m_bytes - RESERVE_BYTES)
     max_ram = existing_units + (usable - installed_bytes) // unit_bytes
     ceiling = p_cpus if unit_cap is None else unit_cap
@@ -181,7 +194,7 @@ def r6_check(host: str, target_units: int, phys_cpus: object, mem_bytes: object,
     if target_units > max_ram:
         return cap, (
             f"R6 limit on {host}: {format_gb(installed_bytes)} installed + "
-            f"{target_units - existing_units} × {mem_limit_str} exceeds RAM less 2 GB "
+            f"{target_units - existing_units} × {label} exceeds RAM less 2 GB "
             f"({format_gb(m_bytes)} RAM, {format_gb(usable)} usable; max {cap})"
         )
     return cap, None

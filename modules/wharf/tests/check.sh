@@ -48,6 +48,8 @@ echo "== Linux suite routing"
 python3 -B "$D/test_linux_routing.py" || rc=1
 echo "== runner-add regressions"
 python3 -B "$D/test_runner_add.py" || rc=1
+echo "== GARM's pools (ci-solid S5)"
+python3 -B "$D/test_garm.py" || rc=1
 echo "== finish report Stop preflight"
 python3 -B "$D/test_finish.py" || rc=1
 echo "== sync worktrees"

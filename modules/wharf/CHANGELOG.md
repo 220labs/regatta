@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- ci-solid S5's fix round: render writes a GCP provider's absent `external_ip_access` as `true`, the one
+  address a VM the quota rows count (the provider's own default is false); a host's class must match its
+  provider's kind (fixed and slow Incus, rented GCP); R6, the quota rows and `min_idle` judge enabled pools
+  only; wrongly typed names are problem lines, never a traceback; an odd fixed max drains to R20's half; a
+  drain keeps the pools file's mode. An Incus URL's boundary is its canonical hostname. Six regressions.
+  The second review's: R2 fetches origin's default branch before reading it (exit 3 when unreached); the bare
+  lane stays routed beside `rest_labels`; an Incus provider needs a socket or an https url with its client
+  certificate; drains take a lock; GARM's omitted max of 0 reads as 0; render writes TOML-legal characters; a
+  cut-short error body is an API error; `--garm drain` without its pool says so. Eight regressions.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
 - Worktree rescue recognizes short and qualified pull refspecs (`origin refs/heads/<branch>`),
@@ -26,6 +36,26 @@
   `@{0}`) in its reflog, so resetting to that tip cannot recreate a branch origin deleted.
   Regression cases exercise the actual reset, deletion and rescue pass; the non-UTF-8
   reflog case keeps its original bytes through the full pass.
+
+- ci-solid S5: GARM's checkout routing and capability reads now fail unread (exit 3) on file errors,
+  preventing apply or drift from silently dropping a capability. Capacity checks also reject different
+  provider names sharing an Incus host (its hostname, any case, port or trailing dot) or GCP project. Regressions cover both unread files with real
+  base reads, and duplicate fixed/rented allowances, while replacement fixtures use distinct endpoints.
+
+- ci-solid S5: runner drift checks every actual routing row, including the bare light lane, so extra
+  declared `share_labels` cannot hide unlisted production runners. Unread routing exits 3. Regressions
+  cover bare and heavy jobs, extra declared labels, unrelated control runners and a failed routing read.
+
+- ci-solid S5's latest confirmed fixes: a disabled replacement's enable and max update precede old-carrier
+  removals; canary isolation retains bare routing rows through the real routing helper; plan/apply/drift
+  reconcile `os_type` to Linux. Three regressions cover failed enables, bare-lane canaries and Windows drift.
+  The provider-move case uses a unique provider so duplicate-host validation cannot mask the intended refusal.
+
+- ci-solid S5's confirmed follow-up findings: flavor changes wait for resident runners to leave;
+  capability additions precede max reductions and old-carrier removals; drain includes the live maximum
+  in its halfway baseline. Canaries are checked against actual routing, and each provider maps to one
+  host capacity boundary. Eight API regressions cover sequential growth, failed updates, unapplied file
+  reductions, unread live maxima, canary matching and duplicate host mappings.
 
 - The finish skill's SKILL.md drops from 104,604 bytes to 41,531 (finish-diet, 2026-12-09): it loads whole at
   every `/finish`, every unattended landing and again after compaction, so the branch-only text moved, as written, into
@@ -53,6 +83,13 @@
   workflow paths, unreadable metadata, malformed refs and an origin whose base was never fetched fail closed,
   while a sibling name that is not UTF-8 and a linked `refs` folder read as git reads them. Only non-Git
   fixtures, empty `.git` fixtures and repositories without an origin fall back to local files.
+
+- ci-solid S5's confirmed landing findings: apply checks transition capacity against R6 and quota rows,
+  counting old enabled pools at max and disabled pools' resident runners, and splits mixed label edits so
+  replacement creates precede label removals. Drain refuses pending non-capacity changes before writing and
+  refuses symlinked pools files; drift requires every configured tag and ignores extra labels only by their
+  `read-only` type, rather than their name. The GARM API suite covers replacements that fail or wait for room,
+  pending drain edits, symlinks and missing default-named custom labels.
 
 - quality's trap-bullet rule reads the Traps where they now live (traps-scoped, 2026-12-08): a bullet added to a
   `.claude/rules/traps-*.md` file is held to `rule:` or `prose:` as one under AGENTS.md's Traps was, a bullet moved
@@ -115,6 +152,20 @@
 - coding-scope S2: `review-gate`'s `launcher_repo()` reads the launcher repo from `common.launcher_repo()` (the compiled
   path in wharf-runs' `claude-host.c`), never from `wharf-runs/launcher-bin` or `overlay_root()`, so a flipped overlay
   marker or config-table edit cannot move `LAUNCHER_GATES` off the layer repo.
+
+- ci-solid S5: GARM's pools from one file. `ci-provider --garm render|plan|apply|drift|drain` reads the config dir's
+  `wharf/ci-pools.json` (`lib/garm.py`): render writes GARM's and its providers' config, secrets by reference;
+  apply writes GARM's pools over its API and refuses R2 (a routed capability with no fixed carrier), R6, a rented
+  max past a quota row and a min-idle off a fixed host; drift reads GARM and GitHub's runners against the file;
+  drain halves a pool's max in the file and applies it, never past half of a fixed pool beside a queued share job
+  (R20). R6's arithmetic is runner_add's `r6_fit`, shared with `--runner add`. GARM v0.2.2 and both providers
+  v0.1.6 are pinned in `settings/tools.json`'s `garm` section. Cases against a stub GARM API in `tests/test_garm.py`.
+  A `canary` pool carries a label no check asks and no share job; Incus providers render containers unless told;
+  drift leaves GitHub's own labels aside; every unread read exits 3 (the build review's round 1). Apply writes what
+  adds carriage first, R20 counts the jobs the drained pool would take, R6 sums each pool at its own size, and a
+  drain never overwrites a file changed meanwhile (round 2).
+  The GARM HTTP stub now runs over byte streams through Python's HTTP handler and response parser, so all its
+  cases, including a truncated response, run without permission to open a listening socket.
 
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.
