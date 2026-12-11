@@ -103,6 +103,29 @@ for bad in '{"by": "sweep", "rule": "A", "merge": true}' '{"by": "someone", "rul
   fin bad "$TA" "$bad" "${QL2[@]}" > /dev/null 2> "$T/err"; check "$?" "2" "refused, never queued: $bad"
 done
 check "$(qget repo--bad state)" "" "  nothing of them queued (a skip rides only a chain relaunch, as a list of logins: overhead S12)"
+# the fix round (item H): a forced build's landing (finish.login) is judged by the enqueue verdicts with its login, as the
+# claim will judge it: where no host meets it (pinned here, the login not set up here), refused at the put, never queued
+# for good; where it is set up, queued with that account
+cat > "$T/account-forced" <<'PY'
+#!/usr/bin/env python3
+import json, sys
+label = sys.argv[2] if len(sys.argv) > 2 else ""
+if sys.argv[1:2] != ["limits"] or label != "acct-here":
+    sys.exit(3)   # account refuses an unknown or disabled label with no JSON
+print(json.dumps([{"label": "acct-here", "provider": "claude", "enabled": True, "here": True, "login_off": None,
+                   "logged_out": False}]))
+PY
+chmod +x "$T/account-forced"
+DISPATCH_ACCOUNT="$T/account-forced" fin fgone "$TA" '{"by": "handed", "rule": "C", "from": "laptop", "login": "acct-gone"}' \
+  --pin laptop --why "a test" "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "3" "a forced landing whose login no host meets: refused at the put (exit 3)"
+has "$T/err" "no host meets this run" "  saying no host meets it"
+has "$T/err" "login acct-gone is unavailable here" "  …for its login"
+check "$(qget repo--fgone state)" "" "  never queued"
+DISPATCH_ACCOUNT="$T/account-forced" fin fhere "$TA" '{"by": "handed", "rule": "C", "from": "laptop", "login": "acct-here"}' \
+  --pin laptop --why "a test" "${QL2[@]}" > /dev/null 2> "$T/err"
+check "$?" "0" "a forced landing whose login is set up here: queued"
+check "$(qget repo--fhere state account)" "queued acct-here" "  with that login as its account"
 fin sk "$TA" '{"by": "chain", "rule": "A", "from": "laptop", "skip": ["acct-c"], "skip_until": 1900000000}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a chain relaunch's put carries the login its claim's pick leaves out"
 check "$(qget repo--sk finish)" '{"by": "chain", "from": "laptop", "rule": "A", "skip": ["acct-c"], "skip_until": 1900000000}' "  stored as given"
 fin chh "$TA" '{"by": "chain", "chain_by": "handed", "owed": ["docs/x.md S1"], "rule": "C", "from": "laptop", "skip": ["acct-c"]}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a handed landing's chain relaunch carries chain_by=handed and owed"
@@ -758,6 +781,16 @@ for spec_priority in high force; do
   check "$([ -f "$SPEC_FORCE/s-spec" ] && echo kept || echo spent)" "kept" "  $spec_priority: the caller's force mark is kept"
 done
 rm -f "$SPEC_FORCE/s-spec"
+# built-park-landing (2026-12-10): a hand-over of a build forced onto a login (dispatch's AUTOFINISH_FORCED_LOGIN) names it
+# in the spec's rights (`login`) and meta (`account`), so the landing's claim runs there; with none, neither
+for forced in claude-a ""; do
+  DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-spec AUTOFINISH_FORCED_LOGIN="$forced" \
+    AUTOFINISH_DISPATCH="$T/spec-dispatch" FINISH_SPEC_CALLS="$T/spec.calls" \
+    "$B/autofinish-run" "$T/wt-u" --by typed --finish-spec > "$T/spec.json" 2> "$T/spec.err"
+  check "$?" "0" "--finish-spec with forced login [${forced:-none}]: exit 0"
+  check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["finish"].get("login", "-"), d["meta"].get("account", "-"))' "$T/spec.json")" \
+    "${forced:--} ${forced:--}" "  the spec's finish.login and meta.account: ${forced:-none}"
+done
 
 TS=$(mkbranch s)
 fin s "$TS" "$RIGHTS" "${QL2[@]}" > /dev/null
@@ -2267,6 +2300,40 @@ seed_cap_park fop ended
 "$B/dispatch" "$BR-fop" --repo "$T/repo" --cancel > "$T/out" 2>&1; check "$?" "0" "attended dispatch --cancel on ended non-finish ledger entry (ledger_state PARKED): exit 0"
 has "$T/out" "cancelled the queue entry fleet:repo--fop" "  cancels it instead of saying nothing to cancel"
 check "$(qget repo--fop state)" "done" "  transitions to done"
+
+# 6. built-park-landing (2026-12-10): a person's build put over a built park (its landing declined) is refused with the
+# landing's road and the rebuild's, never queued as a build again; the park stays
+qreset
+seed_cap_park fop parked
+python3 -B - "$QB" "$T/repo" "$BR-fop" <<'PY'
+import importlib.machinery, importlib.util, sys, time
+ld = importlib.machinery.SourceFileLoader("dq_bpl", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(q)
+k = q.key_of(sys.argv[2], sys.argv[3])
+t = int(time.time())
+st = q.store_of("fleet")
+park = {"reason": "no account may run it (claude-a: week 87%)", "cls": "person", "code": "launch-declined",
+        "at": t - 10, "by": "buildbox", "wake": "landed"}
+# its build forced onto a login (the entry's args, as queue_args writes them), its last attempt built (origin's proof)
+hist = list(st.view()[0][k].get("history") or [])
+hist.append({"i": len(hist), "n": 1, "host": "buildbox", "at": t - 60, "end": t - 10, "outcome": "built", "cls": None,
+             "code": "launch-declined", "step": 1, "session": "s-built"})
+r = st.do([{"op": "set", "key": k, "fields": {"park": park, "tip": "a" * 40, "outcome": None, "history": hist,
+            "args": ["--account", "claude-a", "--login-pin", "--account-why", "the owner forced it", "--force"]}}],
+          "test built park", defer=False)
+assert r == ["set"], r
+PY
+check "$?" "0" "  (the cap park made a built one)"
+"$B/dispatch" "$BR-fop" --repo "$T/repo" --person --account claude-a --force --account-why "the owner forced it" > "$T/out" 2>&1; check "$?" "2" "a person's build put over a built park: refused, exit 2"
+has "$T/out" "was built and waits for its landing" "  says it was built"
+# git worktree list names the worktree by its resolved path (macOS: /private/var for /var)
+has "$T/out" "/bin/autofinish-run $(cd "$T/wt-fop" && pwd -P) --by typed --account claude-a --force (a person's finish put" \
+  "  names the landing: autofinish-run by its path on its worktree, a person's (--by typed), on the login its build was forced onto"
+has "$T/out" "end with the WAITING line — the job waits for the owner's word" "  and keeps the parked job's waiting words (Stop hold, skipper relay)"
+hasnt "$T/out" "(a built park:" "  and the queue's road text is not said twice"
+has "$T/out" "dispatch $BR-fop --cancel, then dispatch it again" "  and the deliberate rebuild's road"
+hasnt "$T/out" "dispatch $BR-fop --person, typed by a person" "  never --person, which would build it again"
+check "$(qget repo--fop state)" "parked" "  the built park stays"
 
 # a bare-repo worktree (common dir ends in <name>.git, not /.git) must not rewrite repo to the bare repo's parent
 mkdir -p "$T/barewrap"

@@ -1691,6 +1691,23 @@ claim_as buildbox
 check "$(qget repo--login state host prefer claimed_by account)" "claimed  laptop buildbox acct-x" \
   "a preferred host missing the login releases the preference; another signed-in host claims it"
 qreset
+# built-park-landing's fix round (item G): a put that forces its login (--account L --force) records whether its caller was
+# attended, and the claim tells the fired dispatch (DISPATCH_FORCE_ATTENDED, never an entry's env), so only an attended
+# put's pin carries to the landing
+for who in attended unattended; do
+  "${Q5[@]}" --branch claude/laptop/2026-11-11-login --"$who" --arg=--account --arg=acct-x --arg=--login-pin --arg=--force \
+    > /dev/null 2>&1
+  want=True; [ "$who" = attended ] || want=None
+  check "$(qget repo--login force_attended)" "$want" "a forced put by an $who caller: force_attended $want"
+  claim_as laptop
+  wantenv=1; [ "$who" = attended ] || wantenv=None
+  check "$(pkey "$(qplists | head -1)" EnvironmentVariables DISPATCH_FORCE_ATTENDED)" "$wantenv" \
+    "  its claimed job carries DISPATCH_FORCE_ATTENDED=$wantenv (the claim's word: no entry's env may carry it, ENV_OK)"
+  qreset
+done
+"${Q5[@]}" --branch claude/laptop/2026-11-11-login --attended --arg=--account --arg=acct-x --arg=--login-pin > /dev/null 2>&1
+check "$(qget repo--login force_attended)" "None" "an attended put naming a login without --force: no force_attended"
+qreset
 echo "  a known cooldown ends the skip at its deadline"
 CD_AT=$(python3 -c 'import time; print(int(time.time()) // 60 * 60)')
 CD_END=$(( CD_AT + 1020 ))

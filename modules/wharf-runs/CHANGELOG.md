@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- built-park-landing (2026-12-10): a build put over a built park is refused, a person's included, with both roads: the
+  landing (`autofinish-run <worktree> --by typed`, a person's finish put, which takes a built park at any tip, with
+  `--account L --force` where the build's entry forced its login) and a deliberate rebuild (`dispatch <branch> --cancel`,
+  then the put). A person's put had cleared the park and the claim ran the build again, a whole fix round on a login at
+  87% of its week, which ended built and was declined again (two landings, 2026-12-08..10). A built park is a
+  `land`, `launch-declined` or `no-handover` park whose last attempt settled `built`: an end not yet settled, even one its
+  landing judge reclassified, and a decline its build's own review gate wrote (dispatch's `--launch-fixable`: a loop
+  stopped by its cap, held or never ended, findings open) still take a person's build put, which runs the fix round.
+  dispatch prints the two roads, and `dispatch --queue` and the park's card name them in place of `--person`.
 - `yard-node up` labels a node's Claude home with the Claude login where an Antigravity login shares its e-mail
   in the logins file: the walk's provider ranks the labels, a tie goes to the later row as before; `agy_route_emails`
   reads the logins file by label.
@@ -54,6 +63,21 @@
 - With a pre-S2 core, blueprint history still accepts Task specs naming the overlay's `bin/check`; unchanged
   pending Tasks are not cancelled and recreated as specification drift.
 
+- built-park-landing: a build its owner forced onto a login (`--account L --force`, its entry's `--login-pin … --force`),
+  put by an attended caller, hands its landing that login. dispatch's launch gate no longer declines it "no account may
+  run it", the hand-over passes `AUTOFINISH_FORCED_LOGIN`, autofinish-run skips its pick and starts `dispatch --start
+  --account L --force`, and a queued landing carries it as `finish.login` with the entry's `account` (finish_bad checks
+  the pair; the put's verdicts judge that login, so a put no host meets is refused). A person's `autofinish-run
+  --account L --force` says the same for a landing typed by hand (refused to an unattended caller). An unattended
+  caller's `--force` (the put's record, `force_attended`, which the claim passes as `DISPATCH_FORCE_ATTENDED`; a bare
+  `AUTOFINISH_FORCED_LOGIN` in its env), an unforced pin and a pick keep autofinish-run's own pick (the 2026-10-08
+  review's wall). A forced landing runs in paid overage as its forced build did: start_env drops the unattended
+  markers, so dispatch's refusal of an unattended `--force` past overage does not fire on this road. Not yet carried:
+  a landing a chain (`autofinish-run --by chain`), the lander or the drain road's rebuilt finish starts again picks
+  its own login, as before. A forced landing is judged against this host's logins only (a host reads only its own):
+  the put refuses where no candidate host meets the login by this host's word, but a landing settled from its build
+  (`ledger_to_finish`), or put where only peers could take it, stays queued where no host has the login, and the sweeps
+  card it `queue-unclaimed`, as any entry no host may claim.
 - gh-quota-5: a sweep reads every landing entry's PR of a repo in one GraphQL query (`prefetch_prs`, 50 a query, one
   point each), shaped as the REST answer `landing_sweep_op` reads, which then makes no REST call. Every sweeper (about
   nine, every 10 minutes) had read each of about 74 PRs by REST, and a PR's body changes whenever main moves, so the

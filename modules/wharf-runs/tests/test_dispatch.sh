@@ -3707,7 +3707,7 @@ cat > "$T/afrun" <<EOF
 [ "\$#" = 5 ] && [ -d "\$1" ] && [ "\$2" = --rule ] && [ "\$4" = --by ] || exit 2
 case "\$3" in C|L|M) ;; *) exit 2;; esac
 case "\$5" in handed|yolo|dnd|sweep|yard) ;; *) exit 2;; esac
-echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; [ -z "\${HANDOVER_FIX_ROUND:-}" ] || echo "fixround \$HANDOVER_FIX_ROUND" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"
+echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; [ -z "\${HANDOVER_FIX_ROUND:-}" ] || echo "fixround \$HANDOVER_FIX_ROUND" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"; [ -z "\${AUTOFINISH_FORCED_LOGIN:-}" ] || echo "forced \$AUTOFINISH_FORCED_LOGIN" >> "$T/af.calls"
 [ "\${YAFEXIT:-0}" = 0 ] || { echo "not started: stub exit \$YAFEXIT"; exit "\$YAFEXIT"; }
 echo "autofinish-run: started"
 EOF
@@ -3734,6 +3734,7 @@ grep -q "Taken unattended (" "$T/repo/.claude/worktrees/demo/docs/d.md"; check "
 has "$HOME/yolo-yes.log" "starting the launch: autofinish-run $T/repo/.claude/worktrees/demo --by yolo" "the build run ended clean: the launch starts"
 has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  through autofinish-run --rule M --by yolo (S3b: the mode's start)"
 has "$T/af.calls" "login unset unset" "  without the build's login: autofinish-run picks its own"
+hasnt "$T/af.calls" "forced " "  and with no forced login: none was forced (built-park-landing)"
 : > "$T/claude.calls"
 YMARK=no DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-allway.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
 has "$T/claude.calls" "memo exit 0" "a Reversible: no item with a pick: keel yolo takes it too (skipper-modes D1, all the way)"
@@ -3756,6 +3757,20 @@ echo '{"logins": {}}' > "$T/nologins.json"   # describes no row: the primary's l
 if part_on 3; then
 ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-noacct.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1
 has "$HOME/yolo-noacct.log" "== yolo: no launch — no account may run it (claude-nr: 5h 90%" "no account in the pool may run it: no launch"
+check "$(wc -c < "$T/af.calls" | tr -d ' ')" "0" "  autofinish-run never called"
+: > "$T/af.calls"
+# built-park-landing (2026-12-10): the build forced onto that login by its owner (--account L --force, put attended): its
+# landing goes on, on L past its ceiling as the build did, never declined "no account may run it"; an unforced pin is
+# declined as above, and so is a --force an unattended caller put (the fix round, item G: no owner's word to carry)
+ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-forced.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo --account claude-nr --force --account-why "the owner forced it" --wip-caller attended >/dev/null 2>&1
+has "$T/yolo-forced.log" "== account claude-nr (" "a forced pin's build runs on its login"
+has "$T/yolo-forced.log" "the build's forced pin carries: its landing runs on claude-nr" "  its landing's gate names the pin, no decline"
+has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  the launch starts"
+has "$T/af.calls" "forced claude-nr" "  carrying the forced login to autofinish-run (AUTOFINISH_FORCED_LOGIN)"
+: > "$T/af.calls"
+ACCOUNT_LOGINS="$T/nologins.json" DISPATCH_ACCOUNT="$T/acct" ACCOUNTS_FILE="$T/noacct.json" ACCOUNT_CLAUDE=false YMARK=yes DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$T/yolo-forced-un.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo --account claude-nr --force --account-why "a run forced it" --wip-caller unattended >/dev/null 2>&1
+has "$T/yolo-forced-un.log" "== account claude-nr (" "an unattended caller's forced pin: its build runs on that login (as before)"
+has "$T/yolo-forced-un.log" "== yolo: no launch — no account may run it (claude-nr: 5h 90%" "  but its landing carries no pin: declined as an unforced one"
 check "$(wc -c < "$T/af.calls" | tr -d ' ')" "0" "  autofinish-run never called"
 : > "$T/af.calls"
 echo dirt > "$T/repo/.claude/worktrees/demo/scratch-yolo"

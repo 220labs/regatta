@@ -287,6 +287,61 @@ cmd = af.start_cmd(types.SimpleNamespace(branch="b", path="/w", window="finish �
 print(" ".join(cmd[i] + " " + cmd[i + 1] for i, a in enumerate(cmd) if a == "--life"))
 PY
 )" "--life finish" "a landing starts as dispatch's finish class (--life finish), held or not"
+# built-park-landing (2026-12-10): the build's forced pin (AUTOFINISH_FORCED_LOGIN, dispatch's hand-over) goes to dispatch
+# --start as that login, forced, with its reason; with none the start names no login and picks as before
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import importlib.machinery, importlib.util, os, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+af.common.regatta_root = lambda: None
+t = types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p")
+out = []
+for v in ("claude-a", "", "auto", "a b"):
+    os.environ["AUTOFINISH_FORCED_LOGIN"] = v
+    cmd = af.start_cmd(t, "sid")
+    i = cmd.index("--account") if "--account" in cmd else -1
+    out.append(" ".join(cmd[i:i + 3]) if i >= 0 else "none")
+    out.append(str("--account-why" in cmd and "AUTOFINISH_FORCED_LOGIN" in af.DROP_JOB))
+print("; ".join(out))
+PY
+)" "--account claude-a --force; True; none; False; none; False; none; False" "a forced build's landing starts on its login, forced (--account L --force); anything else names none"
+# the fix round (items F, G, I): the queue's login shape alone (finish_bad's: no `+`, at most 60); an unattended
+# caller's bare AUTOFINISH_FORCED_LOGIN is no owner's word; a person's `--account L --force` sets the pin, refused to an
+# unattended caller, half of the pair, a non-label, or a claimed finish
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+out = []
+for v in ("acct+x", "a" * 61, "a" * 60):
+    os.environ["AUTOFINISH_FORCED_LOGIN"] = v
+    out.append("pin" if af.forced_login() else "none")
+os.environ["AUTOFINISH_FORCED_LOGIN"] = "claude-a"
+os.environ["CLAUDE_UNATTENDED"] = "1"
+out.append("unattended:" + ("pin" if af.forced_login() else "none"))
+os.environ.pop("CLAUDE_UNATTENDED")
+os.environ["SKIPPER_SCOPE"] = "s"   # the skipper scope is unattended too, as forced_flag_refusal reads it (second review)
+out.append("skipper:" + ("pin" if af.forced_login() else "none"))
+os.environ.pop("SKIPPER_SCOPE")
+os.environ.pop("AUTOFINISH_FORCED_LOGIN")
+def flag(acct, force, env=None, queue=None):
+    os.environ.pop("AUTOFINISH_FORCED_LOGIN", None)
+    for k, v in (env or {}).items():
+        os.environ[k] = v
+    try:
+        why = af.forced_flag_refusal(argparse.Namespace(account=acct, force=force, queue=queue))
+    finally:
+        for k in (env or {}):
+            os.environ.pop(k)
+    return "refused" if why else "set " + str(af.forced_login())
+out += [flag("claude-a", True), flag(None, False), flag("claude-a", False), flag(None, True), flag("auto", True),
+        flag("a b", True), flag("claude-a", True, {"REGATTA_UNATTENDED": "1"}), flag("claude-a", True, {"SKIPPER_SCOPE": "s"}),
+        flag("claude-a", True, queue="fleet:k")]
+print("; ".join(out))
+PY
+)" "none; none; pin; unattended:none; skipper:none; set claude-a; set None; refused; refused; refused; refused; refused; refused; refused" "a forced pin: the queue's login shape, never an unattended caller's env; --account L --force a person's only"
 hasnt "$T/claude.calls" "Bash(true" "  no allow rule for the contract's check: a branch may change it unwatched since D1-A (2026-10-13)"
 sed 's/.*--disallowedTools//' "$T/claude.calls" > "$T/denied"
 has "$T/denied" "Bash(ssh:*) Bash(python3 scripts/deploy.py:*)" "  denied: dispatch's list…"

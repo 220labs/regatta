@@ -303,6 +303,101 @@ E, k = claimed("p4")
 settle(E, k, outcome="launched", proof={"head": SHA, "pr": 9})
 ok(apply(E, {"op": "put", "key": k, "entry": job("p4", id="p4-put2"), "person": True})[1].startswith("busy landing"),
    "a landing: busy, a person's put included")
+print("  built-park-landing: a build put never clears a built park; its landing does, a rebuild cancels first")
+for code in ("land", "launch-declined"):
+    E, k = claimed("bpl")
+    extra = {} if code == "land" else {"code": code, "why": "no account may run it (claude-a: week 87%)"}
+    settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, **extra)
+    parked = copy.deepcopy(E[k])
+    r = apply(E, {"op": "put", "key": k, "entry": job("bpl", id="bpl-p", args=["--account", "claude-a", "--force"]),
+                  "person": True})
+    ok(parked["state"] == "parked" and parked["park"]["code"] == code and r[0] is False
+       and r[1].startswith("busy parked:") and "(a built park:" in r[1]
+       and "`autofinish-run <its worktree> --by typed`" in r[1]
+       and "dispatch %s --cancel" % branch("bpl") in r[1] and E[k] == parked,
+       "a person's build put over a %s park: refused with its landing and the rebuild's road, the park kept (%s)" % (code, r,))
+    r = apply(E, {"op": "put", "key": k, "entry": job("bpl", id="bpl-q")})
+    ok(r[0] is False and "(a built park:" in r[1] and E[k] == parked,
+       "  a plain build put over it names the same roads, never `--person` (%s)" % (r,))
+    bits = q.park_bits(q.park_of(E[k]), E[k])
+    ok(any("autofinish-run" in b and "--cancel" in b for b in bits), "  the listing names them too (%s)" % bits)
+    E2 = copy.deepcopy(E)
+    r = apply(E2, {"op": "put", "key": k, "entry": job("bpl", id="bpl-f", kind=q.FINISH, tip=SHA, args=[],
+                                                         finish={"by": "typed", "rule": "C"}), "person": True})
+    ok(r == (True, "replaced") and E2[k]["kind"] == q.FINISH and E2[k]["state"] == "queued",
+       "  a person's finish put still takes the built park: its landing (%s)" % (r,))
+    E2 = copy.deepcopy(E)
+    r = apply(E2, {"op": "put", "key": k, "entry": job("bpl", id="bpl-h", kind=q.FINISH, tip=SHA, args=[],
+                                                         finish={"by": "handed", "rule": "C"}), "wake": "landed"})
+    ok(r == (True, "replaced") and E2[k]["kind"] == q.FINISH, "  so does the landing's own put at its wake (%s)" % (r,))
+    apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 400})
+    r = apply(E, {"op": "put", "key": k, "entry": job("bpl", id="bpl-r", job_id="job-bpl2"), "person": True})
+    ok(r == (True, "queued") and E[k]["state"] == "queued" and E[k]["job_id"] == "job-bpl2",
+       "  a deliberate rebuild: --cancel, then the put, is a new job (%s)" % (r,))
+E, k = claimed("bpk", args=["--account", "claude-a", "--login-pin", "--force"])
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, code="launch-declined", why="no account may run it")
+r = apply(E, {"op": "put", "key": k, "entry": job("bpk", id="bpk-p"), "person": True})
+ok(r[0] is False and "`autofinish-run <its worktree> --by typed --account claude-a --force`" in r[1],
+   "  a build its entry forced onto a login: the landing's road names `--by typed --account L --force` (%s)" % (r,))
+E, k = claimed("bpn", args=["--account", "claude-a", "--login-pin"])
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, code="launch-declined", why="no account may run it")
+r = apply(E, {"op": "put", "key": k, "entry": job("bpn", id="bpn-p"), "person": True})
+ok(r[0] is False and "`autofinish-run <its worktree> --by typed`" in r[1] and "--force`" not in r[1],
+   "  a pin without --force names no login on the road (%s)" % (r,))
+E, k = claimed("bpe")
+apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+ended = E[k].get("park", {})
+ok(ended.get("code") == "land" and ended.get("reason") == q.LAND_ENDED and not q.built_park(E[k])
+   and not any("autofinish-run" in b for b in q.park_bits(ended, E[k])),
+   "  an end not yet settled parks `land` but proved nothing built: no built park, no landing road (%s)" % (ended,))
+r = apply(E, {"op": "put", "key": k, "entry": job("bpe", id="bpe-p"), "person": True})
+ok(r[0] is True, "  so a person's build put still takes it (test_queue_keeps' S3 case) (%s)" % (r,))
+E, k = claimed("bpd")
+apply(E, q.end_op(k, E[k], {"session": "sess-run"}))
+r = apply(E, q.launch_declined_op(k, E[k], "sess-run", "its last reply could not be read (session sess-run)", "launch-declined"))
+ok(r[0] is True and E[k]["park"].get("code") == "launch-declined" and not q.built_park(E[k]),
+   "  an unsettled end its landing judge reclassified `launch-declined` still proved nothing built: no built park (%s)"
+   % (E[k].get("park"),))
+r = apply(E, {"op": "put", "key": k, "entry": job("bpd", id="bpd-p"), "person": True})
+ok(r[0] is True, "  so a person's build put still takes it, the last attempt's outcome `ended`, never the reason (%s)" % (r,))
+print("  built-park-landing: a landing declined because the build's own review left findings open resumes the build")
+for road in ("settle", "reclass"):
+    E, k = claimed("bpr")
+    if road == "settle":
+        settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, code="launch-declined",
+               why="build-review: the loop was stopped at its cap with findings open", fixable=True)
+    else:
+        settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+        r = apply(E, q.launch_declined_op(k, E[k], "sess-run", "build-review: the loop was held with findings open",
+                                          "launch-declined", fixable=True))
+        assert r[0] is True, r
+    pk = E[k].get("park") or {}
+    ok(pk.get("code") == "launch-declined" and pk.get("fixable") is True and not q.built_park(E[k])
+       and not any("autofinish-run" in b for b in q.park_bits(pk, E[k])),
+       "  %s road: a review-gate decline parks `launch-declined`, marked fixable: no built park, no landing road (%s)"
+       % (road, pk))
+    r = apply(E, {"op": "put", "key": k, "entry": job("bpr", id="bpr-p"), "person": True})
+    ok(r == (True, "replaced") and E[k]["state"] == "queued" and E[k].get("kind") != q.FINISH,
+       "  %s road: a person's build put resumes the build there (the fix round), as before this branch (%s)" % (road, r))
+print("  built-park-landing: a build forced onto a login hands its landing that login (finish.login, the entry's account)")
+fin_l = {"by": "handed", "rule": "C", "merge": False, "hold": False, "from": "laptop", "login": "claude-a"}
+E, k = claimed("bpf", account="claude-a")
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish=fin_l, finish_meta={"account": "claude-a"})
+ok(r == (True, "queued") and E[k]["kind"] == q.FINISH and E[k].get("account") == "claude-a"
+   and E[k]["finish"].get("login") == "claude-a" and q.finish_bad(E[k]) is None,
+   "  the built settle's landing carries the forced login, and its account keeps the claim where that login is (%s)" % (r,))
+E, k = claimed("bpg", account="claude-a")
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish=fin_l)
+ok(r == (True, "parked") and E[k].get("kind") != q.FINISH and "finish.login" in E[k]["park"]["reason"],
+   "  a finish.login the landing's own account does not name is refused: parked built, said (%s)" % (r,))
+for bad in ("auto", "bound", "a b", 7):
+    ok(q.finish_bad(dict(job("bph", kind=q.FINISH, tip=SHA, account=bad), finish=dict(fin_l, login=bad))) is not None,
+       "  finish.login %r is no login label: refused" % (bad,))
+E, k = claimed("bpa")
+settle(E, k, outcome="failed", cls="job", code="no brief")
+r = apply(E, {"op": "put", "key": k, "entry": job("bpa", id="bpa-p"), "person": True})
+ok(r == (True, "replaced") and E[k]["state"] == "queued",
+   "  a person's build put over any other park still clears it (%s)" % (r,))
 E, k = claimed("p5")
 r = apply(E, {"op": "put", "key": k, "entry": job("p5", id="p5-put2", by="sess-other", **{"from": "buildbox"})})
 ok(r == (False, "busy running on laptop"), "another host's put over a live job: busy (kept by S3's outbox) (%s)" % (r,))

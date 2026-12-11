@@ -395,7 +395,7 @@ refusals and both write:
     (S4), at most CHAIN_RELAUNCHES times per tip (counted in
     `<git dir>/claude/autofinish-chain.json`), and a yolo launch it relaunches stays a yolo one;
   - the login (work-account E5, as `dispatch --account auto`; joined early on the owner's word,
-    2026-10-08): `bin/account pick --for finish --repo <primary> --json` at start time, so a second login, first in
+    2026-10-08; one exception, the owner's forced pin, at the end of this item): `bin/account pick --for finish --repo <primary> --json` at start time, so a second login, first in
     the walk, takes the run unless the repo is routed off it (tenancy, a scope's login); the pick's CLAUDE_CONFIG_DIR goes to
     the start (unset for the default dir, whose env must stay empty — bin/account's header), and
     `account` in the state and the log line names the row. Exit 3 from the pick (no row may run
@@ -411,7 +411,11 @@ refusals and both write:
     dir to start_runner, but never an overdrawn one, so an overdraw is always this run's own pick). Every pick asks
     `--overdraw` (lighthouse's account header, "Overdraw"), and its object reaches the `dispatch --start` as
     ACCOUNT_OVERDRAW_PICK, which logs it once the session began. A pick past PICK_TIMEOUT (a probe hanging) falls back
-    to `pick --cached`; --by typed picks `--cached` from the start (cold_prompt's 45 s, a hook's);
+    to `pick --cached`; --by typed picks `--cached` from the start (cold_prompt's 45 s, a hook's). The exception
+    (built-park-landing, 2026-12-10): a build its owner forced onto a login (`dispatch --account L --force`, put by an
+    attended caller) hands its landing that login, AUTOFINISH_FORCED_LOGIN from dispatch's hand-over or a claimed finish's
+    `login`, and a person's `--account L --force` here says the same (refused to an unattended caller): no pick, the
+    start runs `dispatch --start --account L --force` (forced_login);
   - no lock taken from a session at work: owner.json naming a session that is not the caller,
     live in the registry (~/.claude/sessions, its pid alive) and not `idle` — busy, waiting on a
     dialog — is a refusal, whoever calls (review, 2026-10-05: a typed hand-off took one), unless
@@ -719,7 +723,8 @@ KEEP_CLAUDE = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")
 DROP_DISPATCH = tuple(p + v for p in ("DISPATCH_", "RUN_SEED_") for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF"))
 # The old peer job's markers end with the job: in the /finish session they read as an unattended caller to
 # every suite and sibling launch it runs (fourth landing review, CR 5); kept while a job loaded before the switch may run
-DROP_JOB = ("AUTOFINISH_JOB", "AUTOFINISH_CALLER_UNATTENDED", "AUTOFINISH_SEND_BUDGET", "HANDOVER_VENDOR", "HANDOVER_OWED", "HANDOVER_FIX_ROUND")   # this launcher's own
+DROP_JOB = ("AUTOFINISH_JOB", "AUTOFINISH_CALLER_UNATTENDED", "AUTOFINISH_SEND_BUDGET", "HANDOVER_VENDOR", "HANDOVER_OWED", "HANDOVER_FIX_ROUND",
+            "AUTOFINISH_FORCED_LOGIN")   # this launcher's own
 # reads: a finish session's child launch (a sibling's yolo landing) must never inherit them (S5's landing review)
 # The unattended marker's vendor-neutral name goes as the old one does (the CLAUDE* prefix): the detached
 # dispatch --start would otherwise read the caller's marker under setsid, find no run record among its
@@ -2729,6 +2734,52 @@ def _caller_account_state(skip_list, skip_norm):
     return None, cfg, label, cooling, unskilled, kept
 
 
+FORCED_ENV = "AUTOFINISH_FORCED_LOGIN"   # dispatch's hand-over of a build its owner forced onto a login (forced_login)
+# dispatch-queue's FLAGS["--account"], the shape finish_bad checks a finish's `login` by: a pin the queue would refuse is
+# no pin here either (LOGIN_WORD allows `+` and 80 characters, so such a landing was refused and parked)
+ACCOUNT_WORD = re.compile(r"[A-Za-z0-9_.@-]{1,60}")
+
+
+def forced_login():
+    """The login the owner forced the branch's build onto (`dispatch --account L --force`, put attended: dispatch's
+    forced_pin; its queue entry's `--login-pin … --force`), which dispatch's hand-over passes in FORCED_ENV, a claimed
+    finish carries in its rights' `login`, and a person's `autofinish-run --account L --force` sets: the landing runs
+    there past its ceiling as the build did, named to its `dispatch --start` with `--force`, whose own named-login road
+    judges it (tenancy, sign-in). Not paid overage: start_env drops the unattended markers, so dispatch's refusal of an
+    unattended --force past paid overage never fires on this road, and a forced landing runs in overage as its forced
+    build did. None for anything else, which picks as before: a build on a second login must not run its landing past
+    that login's ceiling (review, 2026-10-08), unless its owner said so for this branch's work (built-park-landing,
+    2026-12-10); and None for an unattended caller, whose bare FORCED_ENV is no owner's word (a claimed finish an
+    unattended caller put reads as one: AUTOFINISH_CALLER_UNATTENDED)."""
+    v = (os.environ.get(FORCED_ENV) or "").strip()
+    if not v or v in ("auto", "bound") or not ACCOUNT_WORD.fullmatch(v) or unattended_caller() \
+            or any(os.environ.get(n) for n in PRIO_UNATTENDED):   # a skipper's scope too, as forced_flag_refusal reads it
+        return None
+    return v
+
+
+def forced_flag_refusal(args):
+    """`--account L --force` (built-park-landing's review, item F): a person's word that this landing runs on L past its
+    ceiling, as the build its owner forced there did: the road a built park's refusal names when the build's entry held
+    `--account L --force`. A person's only, as --merge and --person are: refused to an unattended caller. Valid, it sets
+    FORCED_ENV for this run (forced_login), never the caller's env. None, or the refusal's words."""
+    acct, force = getattr(args, "account", None), getattr(args, "force", False)
+    if acct is None and not force:
+        return None
+    if getattr(args, "queue", None):
+        return "--account and --force are a person's words, never a claimed finish's (its rights carry the login)"
+    if acct is None or not force:
+        return "--account and --force go together: the owner's word that LOGIN runs this landing past its ceiling"
+    if acct in ("auto", "bound") or not ACCOUNT_WORD.fullmatch(acct):
+        return "--account takes a login label ([A-Za-z0-9_.@-], at most 60), not %r" % acct
+    marker = unattended_caller() or next((n for n in PRIO_UNATTENDED if os.environ.get(n)), None)
+    if marker:
+        return ("--account %s --force is a person's word over that login's ceiling, and this caller is an unattended "
+                "run (%s)" % (acct, marker if isinstance(marker, str) else "unattended"))
+    os.environ[FORCED_ENV] = acct
+    return None
+
+
 def account_pick(t, cached=False, skip=()):
     """(label, dir, why) of the login the session runs on (header, the login). dir: the
     CLAUDE_CONFIG_DIR to start with, "" for the default login (unset), None to leave the env as
@@ -3549,6 +3600,9 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
         cmd += ["--model-why", "autofinish-run: preserve the selected finisher arm"]
     if priority:   # force-any: the finish's rank, judged in run_main (prio_refusal)
         cmd += ["--priority", priority]
+    if forced_login():   # the build's forced pin (forced_login): dispatch's named road, forced as the build was
+        cmd += ["--account", forced_login(), "--force", "--account-why",
+                "the owner's forced pin on its build, carried to its landing"]
     if queue:   # a claimed finish: dispatch's start holds that claim's slot and asks `mine` again (finish-as-task)
         cmd += ["--queued", queue[0], "--job", queue[1]]
     for a in allow:
@@ -4785,6 +4839,10 @@ def enqueue(t, args, by, via):
     if origin_has_tip and not pushed_fail:
         # a claim reads origin's later "no such branch" as a deletion only when origin held this tip (finish-gone-branch)
         rights["origin_has_tip"] = True
+    if forced_login():
+        # the build's forced pin rides to the claim (queued_main sets FORCED_ENV from it); the entry's `account` keeps the
+        # claim to a host where that login is set up (dispatch-queue's eligibility, login_here)
+        rights["login"] = forced_login()
     if digest0 and merge0:
         rights["digest"] = digest0
     if by0 == "chain" and by == HANDED and unpinned:
@@ -4834,6 +4892,8 @@ def enqueue(t, args, by, via):
             "unattended": bool(unattended_caller()),
             "waiter": (os.environ.get("DISPATCH_WAITER") or "")[:200],
         }
+        if forced_login():
+            meta["account"] = forced_login()   # ledger_to_finish's `account`: claimed only where the login is set up
         if args.priority:
             meta["priority"] = args.priority
         print(json.dumps({"tip": t.tip, "origin_has_tip": bool(origin_has_tip or none_here),
@@ -5150,6 +5210,10 @@ def queued_main(argv):
     vendor_ho = "build_record" in e and f.get("by") in (HANDED, "yolo", "dnd")
     owed_ok = f.get("by") in (HANDED, "lander", "chain") or vendor_ho
     os.environ["HANDOVER_OWED"] = "\n".join(f.get("owed") or []) if owed_ok else ""
+    if f.get("login"):
+        os.environ[FORCED_ENV] = str(f["login"])   # the build's forced pin, put by its hand-over (forced_login)
+    else:
+        os.environ.pop(FORCED_ENV, None)
     if vendor_ho:
         os.environ["HANDOVER_VENDOR"] = "1"
     else:
@@ -6216,6 +6280,9 @@ def main(argv):
     ap.add_argument("--skip-until", type=float, metavar="EPOCH",
                     help="--skip-login's: the second the stopped login's window resets, after which it is no longer left out")
     ap.add_argument("--signed", metavar="FILE", help="--by board's: the land the owner signed on the board (its yes and passkey assertion)")
+    ap.add_argument("--account", metavar="LOGIN",
+                    help="with --force: land on LOGIN past its ceiling, as a build its owner forced there (a person's word only)")
+    ap.add_argument("--force", action="store_true", help="--account's: the owner's word over LOGIN's ceiling for this landing")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--finish-spec", action="store_true",
                     help="judge the landing and print its queue settle spec JSON without queueing or starting")
@@ -6251,6 +6318,10 @@ def run_main(args):
             return 2
     if args.merge and args.hold:
         print("autofinish-run: --merge and --hold ask opposite things: one of them", file=sys.stderr)
+        return 2
+    why = forced_flag_refusal(args)
+    if why:
+        print("autofinish-run: %s" % why, file=sys.stderr)
         return 2
     if args.digest and not (args.by == "ship" and args.merge):
         print("autofinish-run: --digest goes with --merge --by ship", file=sys.stderr)
@@ -8810,6 +8881,16 @@ def start_here(t, args, prev, by, via):
             label, cfg, picked, why = limit_pick(t, stop_prev, text, cached=cached_pick)
             if why:
                 return refuse(t, args, why)
+        # the limit road moves the landing off the login that stopped it, the forced one included: start_cmd must name
+        # the login picked here, never the forced pin (built-park-landing's second review)
+        os.environ.pop(FORCED_ENV, None)
+    elif forced_login():
+        # the owner's forced pin on the build, carried (forced_login): no pick, which would refuse with every login past
+        # its ceiling ("no account may run it"), or move the landing off the login the owner named; dispatch --start
+        # takes it as `--account L --force` (start_cmd) and judges it there as it judged the build
+        _LAST_PICKED_TOKEN[0] = "_UNSET"   # use_account leaves the env: dispatch --start's own pick exports the login's
+        label, cfg, picked = forced_login(), None, "the owner's forced pin on its build (--account %s --force), carried" % (
+            forced_login())
     else:
         try:
             # cached for --dry, and for a typed hand-off: cold_prompt waits 45 s on this, in a prompt hook.

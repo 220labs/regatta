@@ -359,7 +359,11 @@
 #               queued one — refused without.
 #   --person    a person's word on the branch's parked job (queue-no-eat S3): the put clears its park, which no
 #               other put does (R6); refused to an unattended caller. A job waiting on its landing's pull request
-#               takes none: it waits for that merge.
+#               takes none: it waits for that merge. Nor does a built park (built-park-landing, 2026-12-10: its last
+#               attempt built, its landing declined or not yet put, and no review gate's decline): a build put there
+#               would build it again, so it is refused with both roads, the landing (`autofinish-run <worktree> --by
+#               typed`, with `--account L --force` where the build's entry forced its login) and a deliberate rebuild
+#               (`dispatch <branch> --cancel`, then the put).
 #   --wait and --replace go with a run now through this Mac's queue: refused with --at or a typed --on HOST,
 #               ignored (and said) with no queue home on any other road. With no --on they keep the run here, past the default
 #               host (berth's pick): its one-shot there would have no entry for them.
@@ -1050,6 +1054,9 @@ resumed=0   # ask-resume-road S7: a resumed entry's claim (the queue's flag --re
 # exit (cleanup). Read once and unset, so no child carries it: not the run, nor a claim it makes at its end
 qchain="${DISPATCH_EXIT_CLAIMED:-}"; unset DISPATCH_EXIT_CLAIMED
 host_pin_why="${DISPATCH_HOST_PIN_WHY:-}"; unset DISPATCH_HOST_PIN_WHY
+# the queue claim's word that the put which forced this build's login was attended (dispatch-queue's force_attended,
+# start_job): read once and unset, so no child carries it; forced_pin trusts it only under a queue job's claim
+force_attended_in="${DISPATCH_FORCE_ATTENDED:-}"; unset DISPATCH_FORCE_ATTENDED
 wip_attended_in="${DISPATCH_WIP_ATTENDED:-}"; wip_unattended_in="${DISPATCH_WIP_UNATTENDED:-}"; wip_next_in="${DISPATCH_WIP_NEXT:-}"; wip_at_def_in="${DISPATCH_WIP_AT_DEFAULT:-}"; wip_attended=0; wip_unattended=0; wip_caller_given=0; wip_judged=0; unset DISPATCH_WIP_ATTENDED DISPATCH_WIP_UNATTENDED DISPATCH_WIP_NEXT DISPATCH_WIP_AT_DEFAULT
 # the builder rotation's arm as the enqueuing call drew it (buildercoin.py's header), carried by the road this
 # call came by: read once and unset, so neither the run's session nor any dispatch it starts inherits it (a
@@ -1512,6 +1519,16 @@ acct_why() {
   if [ -n "$account_why" ]; then printf '%s' "$account_why"
   elif [ "$account_typed" = 1 ]; then printf '%s' "legacy typed login: queued before model-pin-why"
   else printf '%s' "chain: preserve the inherited login"; fi
+}
+# The owner's forced pin: --account LABEL with --force (a queue entry's `--account L --login-pin … --force`), put by an
+# attended caller (force_attended). Its build ran on L past L's ceiling on that word, so its landing does too
+# (built-park-landing, 2026-12-10): the hand-over passes it to autofinish-run as AUTOFINISH_FORCED_LOGIN, and the launch
+# gate's "no account may run it" does not decline it. A pin without --force, a preference, a pick, and a --force an
+# unattended caller put keep autofinish-run's own pick (the review of 2026-10-08)
+forced_pin() {
+  [ "$force" = 1 ] && [ "${force_attended:-0}" = 1 ] || return 1
+  case "$account" in ''|auto|bound) return 1;; esac
+  printf '%s' "$account"
 }
 topic="${branch##*/}"; topic="$(echo "$topic" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')"
 stopic="$topic"   # the branch's own topic, which spawn_judge reads its brief by
@@ -2497,6 +2514,17 @@ if [ "$wip_attended" = 0 ] && { [ "$next" = 1 ] || [ "${wip_next_in:-0}" = 1 ] |
    || [ -n "${REGATTA_UNATTENDED:-}${CLAUDE_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}${WEEKLY_RUN:-}${SKIPPER_SCOPE:-}${REGATTA_DOOR:-}${DISPATCH_SHIP:-}${DISPATCH_PLAN:-}" ] \
    || { [ "$d0" -gt 0 ] && { [ -z "${DISPATCH_LABEL:-}" ] || [ "$d0" -gt 1 ]; }; }; }; then
   wip_unattended=1
+fi
+# built-park-landing's review (item G): a forced pin (--account L --force) carries to the landing only where the put that
+# forced it was attended: this call's own caller (wip_attended: a session or a terminal, or the one-shot's plist word
+# DISPATCH_WIP_ATTENDED), or, for a queue claim, the entry's force_attended, which the put recorded and start_job
+# passes. An unattended caller's --force still runs its build there (an older hole), but never hands the landing a login
+force_attended=0
+if [ "$wip_attended" = 1 ] && [ -z "${REGATTA_UNATTENDED:-}${CLAUDE_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ]; then
+  force_attended=1
+elif [ -n "${DISPATCH_QUEUE_JOB:-}" ] && [ "$force_attended_in" = 1 ] \
+     && [ -z "${REGATTA_UNATTENDED:-}${CLAUDE_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ]; then
+  force_attended=1
 fi
 # skipper-modes S1: the run's mode at fire time (header, --mode): a `helm mode --branch` on this branch
 # (helmlib.branch_override, with the repo: the lowering verb for a run with no ship — follow-ups item 5)
@@ -3593,6 +3621,23 @@ queue_dispatch() {
       "busy "*"another branch's job"*)
         # another branch of this topic holds the key with a parked or landing job: no word of this branch clears it
         echo "dispatch: $branch's key is held — ${q_res#busy } (queue entry $q_qid): that branch's job is to be cancelled or landed first (dispatch <that branch> --cancel, by a person): end with the WAITING line — the job waits for the owner's word" >&2; exit 2;;
+      "busy parked"*"(a built park:"*)
+        # built-park-landing (2026-12-10): the job was built and waits for its landing; a build put (a person's
+        # included) would run its build step again, so the queue refuses it and this names the two roads: the landing,
+        # which this session may start itself, and a deliberate rebuild through --cancel
+        local bwt; bwt=$(git -C "$repo" worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
+        [ -n "$bwt" ] || bwt="<its worktree>"
+        local bwhy="${q_res#busy parked: }"; bwhy="${bwhy% (a built park:*}"   # the roads are said below, once
+        # `--by typed`: a person's finish put (autofinish-run carries --person for it alone), which takes the built park
+        # at any tip; its default `--by override` takes it only at the park's own tip (dispatch-queue's parked_put). A
+        # build its owner forced onto a login names that login, which the landing's road carries as the build's did
+        # (the queue's built_park_road reads the entry's args, never this put's): its words after the worktree are taken
+        local bland=" --by typed"
+        case "$q_res" in *'`autofinish-run <its worktree>'*'`'*)
+          bland="${q_res#*\`autofinish-run <its worktree>}"; bland="${bland%%\`*}";; esac
+        # the landing's line is pasteable: the launcher's own path (no PATH holds it on the Macs), the worktree quoted
+        local bwtq="$bwt"; [ "$bwt" = "<its worktree>" ] || bwtq=$(printf '%q' "$bwt")
+        echo "dispatch: $branch was built and waits for its landing (queue entry $q_qid: $bwhy) — a build put never lands it, it would build it again, so it is refused. Land it: $here/bin/autofinish-run $bwtq$bland (a person's finish put takes a built park). To build it again on purpose: dispatch $branch --cancel, then dispatch it again (both a person's, typed): end with the WAITING line — the job waits for the owner's word" >&2; exit 2;;
       "busy parked"*)
         # queue-no-eat S3: a parked job is no run to wait for — a person's word or the park's own wake clears it (R6),
         # so these are its own words, never the cap's waiting ones nor --cancel/--replace (S2's build review)
@@ -3601,7 +3646,7 @@ queue_dispatch() {
         echo "dispatch: $branch's job is ${q_res#busy } (queue entry $q_qid) — its landing waits for that pull request to merge, which proves it: end with the WAITING line — the job waits for its landing" >&2; exit 2;;
     esac
     case "$q_res" in
-      "busy running"*) qhow="dispatch --end it there to start it here (an ended ledger job parks: then dispatch $branch --person, typed by a person), or dispatch $branch --cancel there once its run is gone$rp";;
+      "busy running"*) qhow="dispatch --end it there to start it here (an ended ledger job parks: then dispatch $branch --person, typed by a person; one that ended built waits for its landing instead, which dispatch then names), or dispatch $branch --cancel there once its run is gone$rp";;
       "busy queued by"*) qhow="that session's step, still queued$([ -n "$rp" ] && echo "; --replace takes it over")";;
       *) qhow="dispatch $branch --cancel there boots its job out$rp";;
     esac
@@ -4259,7 +4304,7 @@ if isinstance(pk, dict) and d.get("session") == sys.argv[3] and d.get("branch") 
 ' "$p_review" "$wt" "$sid" "$branch" 2>/dev/null || true
 }
 queue_ended() {   # [rc|vendor]
-  local queue_end_pending=1 ho_decline_reason="" ho_decline_code="" decline_args=()
+  local queue_end_pending=1 ho_decline_reason="" ho_decline_code="" ho_decline_fixable="" decline_args=()
   [ "$start$probe" = 00 ] && [ -n "${sid:-}" ] || return 0
   # a run that lost its claim ran no step: its end word would remove an entry that may read running under this session
   # (a `started` push that landed but read as down); claim_back hands it back at once (queue-claim-dead), the sweep where
@@ -4419,6 +4464,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     # The judge ran before this settle. Carry its refusal in the same write as the built park,
     # including when the queue home is down and this word waits in the outbox.
     [ -z "$ho_decline_reason" ] || decline_args=(--code "$ho_decline_code" --why "$ho_decline_reason")
+    [ -z "$ho_decline_reason" ] || [ -z "$ho_decline_fixable" ] || decline_args+=(--launch-fixable)
     eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
       --outcome built --tip "$tip" --tip-on-origin ${decline_args[@]+"${decline_args[@]}"} "${qctx[@]}"); erc=$?
   else
@@ -4456,7 +4502,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
   esac
   return "$erc"
 }
-queue_declined() {   # REASON [CODE]: follow this run's end word with its landing refusal
+queue_declined() {   # REASON [CODE] [fixable]: follow this run's end word with its landing refusal
   [ "$start$probe" = 00 ] && [ -n "${sid:-}" ] && [ "${rc:-0}" = 0 ] || return 0
   [ -n "${qback:-}" ] && return 0
   requeued_end && return 0
@@ -4465,12 +4511,15 @@ queue_declined() {   # REASON [CODE]: follow this run's end word with its landin
   # hand-over, so a later refusal of its landing (the switch, origin's tip) stays a landing park, never an ask
   local code="${2:-launch-declined}"
   case "$1" in "open for "*|"its last reply stops for "*|"its relayed or waiting question"*) code=ask;; esac
+  # fixable (built-park-landing): the build's own review gate refused (findings open), so the park is unfinished work,
+  # never a built park: a person's build put there runs the fix round (dispatch-queue's built_park)
+  local fix=(); [ "${3:-}" = fixable ] && [ "$code" = launch-declined ] && fix=(--launch-fixable)
   if [ "${queue_end_pending:-0}" = 1 ]; then
-    ho_decline_reason="$1"; ho_decline_code="$code"
+    ho_decline_reason="$1"; ho_decline_code="$code"; ho_decline_fixable="${fix[*]:-}"
     return 0
   fi
   python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
-    --launch-reason "$1" --launch-code "$code" "${qctx[@]}"
+    --launch-reason "$1" --launch-code "$code" ${fix[@]+"${fix[@]}"} "${qctx[@]}"
 }
 # ask-resume-road S7 (docs/ask-resume-road-2026-11-06.md, "The fire path"): every build asks the answer store, through
 # helm's `ask stored` (helm owns the D-list reader and the pending rows; dispatch-queue's verbs read no doc). Three calls:
@@ -6268,14 +6317,14 @@ try:
 except (OSError, ValueError):
     pass' "$state" "$1"
 }
-declined() {   # one refusal, one next action, in the record helm reads for its card
+declined() {   # REASON [fixable] — one refusal, one next action, in the record helm reads for its card
   local action reason="${1//$'\n'/; }"
   reason="${reason//$'\r'/}"
   action=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import handover; print(handover.next_action(sys.argv[2]))' "$here/bin" "$reason")
   action="${action:-repair the named refusal, then retry the hand-over}"
   echo "== $m: no launch — $reason; to land: $action"
   note_launch "no launch — $reason; to land: $action"
-  queue_declined "$reason"
+  queue_declined "$reason" "" "${2:-}"
   ho_declined=1
 }
 no_handover() {   # RC — a default or ask run with no hand-over: its record says so, and helm cards a done one
@@ -6437,12 +6486,15 @@ PY
   if [ "$m" = handed ]; then
     # a fix round's landing was asked already (framework-overhead S11): the switch is no gate for it
     [ "$lv_landings" = 1 ] || [ "$fix_round" = 1 ] || { declined "the landing switch is off on this Mac (bin/autofinish arm --landings)"; ho_judged=1; return 1; }
-    if [ "$lv_gwkind" = no-account ]; then
+    if [ "$lv_gwkind" = no-account ] && ! forced_pin > /dev/null; then
       declined "$lv_gwhy"; ho_judged=1; return 1
     fi
-  elif [ "$lv_gwkind" = disarmed ] || [ "$lv_gwkind" = no-account ]; then
+  elif [ "$lv_gwkind" = disarmed ] || { [ "$lv_gwkind" = no-account ] && ! forced_pin > /dev/null; }; then
     declined "$lv_gwhy"; ho_judged=1; return 1
   fi
+  # the gate's pick reads every login, the forced one by its ceiling: the owner's --force on the build is the word over
+  # that ceiling for this branch's work, and the landing runs there (forced_pin), judged by dispatch --start's named road
+  [ "$lv_gwkind" = no-account ] && echo "== $m: ${lv_gwhy} — the build's forced pin carries: its landing runs on $(forced_pin) (--account $(forced_pin) --force)"
   # no week check: a landing waits on no login only, never on the week's pace (the owner, 2026-11-17: "remove
   # budget guard from autofinish"; until then a tight week declined every mode, R8)
   if [ -n "$(git -C "$wt" status --porcelain)" ]; then declined "$wt has uncommitted changes"; ho_judged=1; return 1; fi
@@ -6466,7 +6518,9 @@ PY
   # for the WAITING line then; this holds when the run printed the hand-over line anyway (the finish review)
   if [ -n "$p_gate" ] && [ -n "${sid:-}" ]; then
     why=$(python3 "$p_review" gate "$wt" --session "$sid" 2>&1)
-    case $? in 0) ;; 1) declined "$why"; ho_judged=1; return 1;; *) declined "its review record does not read (${why:-build-review gate failed})"; ho_judged=1; return 1;; esac
+    # either refusal is the build's own unfinished review, never a finished build: `fixable` keeps its park off the
+    # built parks, so a person's build put there runs the fix round (built-park-landing's review, item D)
+    case $? in 0) ;; 1) declined "$why" fixable; ho_judged=1; return 1;; *) declined "its review record does not read (${why:-build-review gate failed})" fixable; ho_judged=1; return 1;; esac
   fi
   if [ "$m" != handed ] && [ -n "$lv_open" ]; then   # handed read the docs above, including legacy landing-only asks
     declined "open for $who: $lv_open"; ho_judged=1; return 1
@@ -6507,7 +6561,7 @@ PY
     # review); the next launch's judge clears it (yolo_judge's first rm)
     [ "$m" = handed ] && owed=$(cat "$state.owed" 2>/dev/null)
     HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-      "$AFRUN" "$wt" --rule "$rule" --by "$by" --finish-spec > "$spec_out" 2>"$afspec"
+      AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" --finish-spec > "$spec_out" 2>"$afspec"
     arc=$?
     aout=$(cat "$afspec" 2>/dev/null)
     rm -f "$afspec"
@@ -6549,7 +6603,10 @@ yolo_launch() {   # RC — the build run's exit
   # process group, which launchd ends with the job: probed 2026-10-08 on the build Mac, a setsid grandchild
   # outlived a job that booted itself out (as cleanup does), a plain `( … ) &` child did not
   # without the build's login (pick_account exported it): autofinish-run picks its own, fresh, as
-  # the sweep's start_runner does — a build on a second login must not run on it past its ceiling (review, 2026-10-08)
+  # the sweep's start_runner does — a build on a second login must not run on it past its ceiling (review, 2026-10-08).
+  # That wall was the 2026-10-08 review's, guarding a login the build reached by the walk; a forced pin (forced_pin:
+  # --account L --force, the owner's word that L runs this branch's work past its ceiling) is carried instead, as
+  # AUTOFINISH_FORCED_LOGIN, or with every other login full the landing was declined "no account may run it" (2026-12-08)
   # its output through a file beside the run's record, never a pipe: a pipe would be held open by anything
   # it leaves running
   local aout afout="$state.afrun" tries=1 capline owed=""
@@ -6557,7 +6614,7 @@ yolo_launch() {   # RC — the build run's exit
   rm -f "$state.owed"
   while :; do
     HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-      "$AFRUN" "$wt" --rule "$rule" --by "$by" > "$afout" 2>&1
+      AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" > "$afout" 2>&1
     arc=$?
     aout=$(cat "$afout" 2>/dev/null)
     [ -z "$aout" ] || printf '%s\n' "$aout"

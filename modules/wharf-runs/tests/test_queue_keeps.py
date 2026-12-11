@@ -1850,6 +1850,55 @@ ok(rc == 0 and entry("s4lrre").get("park", {}).get("code") == "ask" and len(re_c
    "a reclass to an owner's question files one queue-parked card at once (%s %s)" % (err, re_cards))
 subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
 
+# built-park-landing's review, item D: a landing its build's own review gate declined (dispatch's `--launch-fixable`) is
+# unfinished work: its `launch-declined` park is marked, never a built park, on the settle road and the reclass road
+for road in ("settle", "reclass"):
+    tp = "s4fx" + road[:3]
+    br = "claude/laptop/2026-11-14-" + tp
+    subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+    e, _ = s4_start(tp, host="laptop", at=40000, sid="s-" + tp)
+    if road == "settle":
+        rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + tp, "--outcome", "built",
+                         "--tip", SHA3, "--tip-on-origin", "--code", "launch-declined", "--why", "build-review: findings open",
+                         "--launch-fixable", *CTX, host="laptop", at=40050)
+    else:
+        cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + tp,
+            "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=40050)
+        rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + tp, "--launch-reason",
+                         "build-review: findings open", "--launch-fixable", *CTX, host="laptop", at=40060)
+    pk = entry(tp).get("park", {})
+    ok(rc == 0 and pk.get("code") == "launch-declined" and pk.get("fixable") is True and not q.built_park(entry(tp)),
+       "a review gate's decline (%s road, --launch-fixable): `launch-declined`, marked fixable, no built park (%s %s)"
+       % (road, err, pk))
+    subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
+# dispatch's queue_declined passes the mark only for its `fixable` word, on both of its roads
+dsrc = (B / "dispatch").read_text()
+qd_fn = dsrc[dsrc.index("queue_declined() {"):dsrc.index("\n}\n", dsrc.index("queue_declined() {")) + 3]
+stub_q = T / "qd-stub.py"
+stub_q.write_text('import sys\nprint("Q " + " ".join(sys.argv[1:]))\n')
+qd_script = r'''
+start=0; probe=0; sid=s-qd; rc=0; qback=""; fromq=q; repo=/r; branch=b; Q=$1; qctx=(--ctx)
+requeued_end() { return 1; }
+queue_on() { return 0; }
+''' + qd_fn + r'''
+queue_declined "build-review: findings open" "" fixable
+queue_declined "origin does not hold this build tip"
+queue_declined "no hand-over: the mode is ask" no-handover fixable
+queue_end_pending=1; ho_decline_fixable=""
+queue_declined "build-review: findings open" "" fixable; echo "pending [$ho_decline_reason] [$ho_decline_code] [$ho_decline_fixable]"
+queue_declined "origin does not hold this build tip"; echo "pending [$ho_decline_reason] [$ho_decline_code] [$ho_decline_fixable]"
+'''
+qd = subprocess.run(["bash", "-u", "-c", qd_script, "qd", str(stub_q)], capture_output=True, text=True)
+qd_lines = qd.stdout.splitlines()
+ok(qd.returncode == 0 and len(qd_lines) == 5
+   and qd_lines[0].endswith("--launch-reason build-review: findings open --launch-code launch-declined --launch-fixable --ctx")
+   and "--launch-fixable" not in qd_lines[1] and "--launch-fixable" not in qd_lines[2]
+   and qd_lines[3] == "pending [build-review: findings open] [launch-declined] [--launch-fixable]"
+   and qd_lines[4] == "pending [origin does not hold this build tip] [launch-declined] []",
+   "dispatch's queue_declined: --launch-fixable for the review gate's word alone, said or held for the settle (%s %s)"
+   % (qd_lines, qd.stderr))
+
 # dead claimed entry whose run record read ended -> host or unknown in _sweep, never ended->built (land)
 e = s4_claim("s4deadrec", host="laptop", at=10000)
 record_of(e, ended=10040, end_reason="screen vanished")
@@ -1941,6 +1990,7 @@ _head_origin_tip() { printf '%s 1\n' "$proof_tip"; }
 yolo_judge() { ho_m=yolo; ho_rule=M; ho_by=yard; ho_spec_defer=1; return 2; }
 declined() { printf 'declined: %s\n' "$1"; }
 note_launch() { :; }
+forced_pin() { return 1; }   # no owner's forced pin here (built-park-landing: yolo_launch carries one)
 '''
 deferred_script += end_function + "\n" + launch_function + "\nqueue_ended; yolo_launch 0\n"
 
