@@ -5625,14 +5625,16 @@ def write_missing(wt, files):
     return written
 
 
-def commit_restore(wt, groups):
+def commit_restore(wt, groups, check=None):
     """Commit GROUPS ([(message, [(path, text)])]) onto HEAD, a commit each in order, and move the branch once: each is
     built on a scratch index with commit-tree, and the branch moves by one update-ref under a lease on the HEAD they
     were built on. A stop at any point (an error, a signal, a kill) leaves the branch where it was or holding them all,
     never the older briefs without the dispatch brief, which the receipt would stop counting and the fire would run
     (the narrow round's second S2). The real index takes the same entries just before the move, so a stop between
     leaves them staged, never a HEAD the index reads as deleted. True when the branch moved; ValueError when git refused
-    (the branch did not move, the index as it was)."""
+    (the branch did not move, the index as it was). A body given as bytes is stored as those bytes (no `--path`
+    filters: restore_by_review's reviewed brief); CHECK, given the [(blob, path)] built, may raise ValueError before the
+    real index or the branch is touched."""
     head = git(wt, "rev-parse", "--verify", "HEAD")
     if not head:
         raise ValueError("the branch's HEAD does not read")
@@ -5649,7 +5651,8 @@ def commit_restore(wt, groups):
         g("read-tree", head)
         for message, files in groups:
             for path, body in files:
-                blob = g("hash-object", "-w", "--stdin", "--path=" + path, data=body.encode("utf-8"))
+                blob = (g("hash-object", "-w", "--stdin", data=body) if isinstance(body, bytes) else
+                        g("hash-object", "-w", "--stdin", "--path=" + path, data=body.encode("utf-8")))
                 g("update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path))
                 entries.append((blob, path))
             tree = g("write-tree")
@@ -5657,6 +5660,8 @@ def commit_restore(wt, groups):
                 parent = g("commit-tree", tree, "-p", parent, data=message.encode("utf-8"))
     if parent == head:
         return False
+    if check:
+        check(entries)
     paths = [path for _, path in entries]
     for blob, path in entries:
         if git(wt, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, path)) is None:
@@ -5710,6 +5715,101 @@ def restore_prepared_brief(wt, by="build-review end"):
         unwrite(wt, written, head)
         raise
     return True
+
+
+def blob_sha256(wt, oid):
+    """The sha256 of blob OID's bytes as git stores them, or None when git cannot read it (restore_by_review's check)."""
+    r = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", oid], capture_output=True, timeout=NET_TIMEOUT)
+    return None if r.returncode else hashlib.sha256(r.stdout).hexdigest()
+
+
+def restore_by_review(wt, by="dispatch fire"):
+    """The brief's road where no preparation can answer (restore-brief's exit 3): HEAD holds exactly one
+    `docs/handoff/<date>-<topic>.review` of the branch's topic and no brief of the topic beside it; that brief's path is
+    the newest brief of the topic HEAD's history ever held (dispatch's fire takes the newest, `sort | tail -1`); and the
+    brief's last version on the branch before its removal hashes to the review's `sha256`. Then those bytes are written
+    back and committed as git stores them, the committed blob's sha256 compared with the review's before the branch
+    moves (the manual fix, four times on 2026-12-08..10; regatta-logbook issue 1029). Anything else is no restore: an
+    older step's brief while a newer one of the topic was in history (the fire would run that step again), a version
+    edited after the review (a `## Build fix round`, an owner's answer under it: the review vouches for the older bytes
+    alone, and restoring them would drop the edit), bytes only another ref holds (a rewritten branch: its history no
+    longer says which brief was newest). (rel, commit) restored; None for nothing to restore (no `.review`, two of them,
+    no sha256, no match, the brief there already, an uncommitted file at its path that is not those bytes), which keeps
+    restore-brief's exit 3. ValueError (exit 2, refused for now): a git read that did not answer (a missing answer may
+    conceal an unreadable input), a commit git refused, or a committed blob whose sha256 is not the review's."""
+
+    def ask(*args):
+        out = git(wt, *args)
+        if out is None:
+            raise ValueError("git could not answer (%s)" % args[0])
+        return out
+
+    branch = ask("branch", "--show-current")
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    if not topic:
+        return None
+    brief_re = re.compile(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic))
+    names = ask("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/handoff/").splitlines()
+    if any(brief_re.fullmatch(n) for n in names):
+        return None   # a brief of the topic is there: nothing to restore
+    reviews = [n for n in names if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.review" % re.escape(topic), n)]
+    if len(reviews) != 1:
+        return None   # none, or two dates of one topic: which brief it vouches for is no longer one answer
+    review = reviews[0]
+    rel = review[:-len(".review")] + ".md"
+    try:
+        want = json.loads(ask("show", "HEAD:" + review)).get("sha256")
+    except (json.JSONDecodeError, AttributeError):
+        return None   # a review that does not read as JSON vouches for nothing
+    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+        return None
+    # every brief path of the topic HEAD's history held: only the newest may come back, as dispatch's fire reads it
+    held = {n for n in ask("log", "--no-renames", "--format=", "--name-only", "HEAD", "--",
+                           ":(top)docs/handoff/").splitlines() if brief_re.fullmatch(n)}
+    if not held or max(held) != rel:
+        return None
+    # its last version before removal: the newest commit of HEAD's history that added or changed it (HEAD lacks it,
+    # so the change after that one removed it)
+    commit = ask("log", "-1", "--no-renames", "--format=%H", "--diff-filter=AMT", "HEAD", "--", ":(top)" + rel)
+    if not commit:
+        return None
+    oid = ask("rev-parse", "--verify", "%s:%s" % (commit, rel))
+    r = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", oid], capture_output=True, timeout=NET_TIMEOUT)
+    if r.returncode:
+        raise ValueError("git could not answer (cat-file)")
+    data = r.stdout
+    if hashlib.sha256(data).hexdigest() != want:
+        return None   # its last version is not the reviewed bytes (an edit after the review): never restored over it
+    f = Path(wt).resolve() / rel
+    if f.is_symlink() or (f.exists() and f.read_bytes() != data):
+        return None   # an uncommitted file there is someone's edit: never overwritten
+    head = ask("rev-parse", "--verify", "HEAD")
+    written = []
+
+    def same_bytes(entries):
+        # byte for byte: the blob the commit holds is compared with the review's sha256 before the branch moves
+        for blob, path in entries:
+            if path == rel and blob_sha256(wt, blob) != want:
+                raise ValueError("the committed blob's sha256 is not the review's")
+
+    try:
+        if not f.exists():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+            written.append(f)
+        msg = ("Docs: restore the dispatch brief by its review's sha256\n\n"
+               "No preparation receipt or build intent could restore %s, and HEAD keeps %s; the brief's last version "
+               "before its removal (%s) has the review's sha256 (%s), committed as those bytes.\n\nStood-By: %s"
+               % (rel, review, commit[:12], want[:12], by))
+        if not commit_restore(wt, [(msg, [(rel, data)])], check=same_bytes):
+            raise ValueError("nothing to commit")
+    except ValueError as ex:
+        unwrite(wt, written, head)
+        raise ValueError("the reviewed brief could not be committed (%s)" % ex) from ex
+    except BaseException:  # cq: broad-except re-raised, the written brief removed first
+        unwrite(wt, written, head)
+        raise
+    return rel, commit
 
 
 ITEM_HEAD_RE = re.compile(r"^\s*-\s+\*\*D(\d+)\b", re.M)
@@ -7398,13 +7498,31 @@ def main(argv):
         # dispatch's fire road (overhead-s7 D1-B): a build that prepared (its brief curated off the branch) and stopped
         # before its `end` (a limit, a crash, a restart, helm's stall road) gets its brief back from the validated
         # receipt, committed, before dispatch reads it. 0 restored, 3 nothing to restore (no validated intent, or the
-        # brief already on HEAD), 2 refused for now (git or origin could not answer, a commit that failed), 5 refused
+        # brief already on HEAD, and no `.review` on HEAD whose sha256 the newest brief's last version has: by_review), 2 refused for now (git or origin could not answer, a commit that failed), 5 refused
         # for good (damaged or differing evidence, an edited brief: no retry fixes it, so dispatch says "refused for
         # good" and helm's follow-up spends the retry; round 1's verifier, item 6) — never 1, which an uncaught error
         # exits with (AGENTS.md: a probe's refuse exit)
         # D2-C: a host with no receipt of the branch (the put was made elsewhere, the preparation ran on another Mac)
         # adopts the one origin's per-branch intent ref carries (landingready.adopt_intent), then restores from it alike
         landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+
+        def by_review(rc):
+            # built-park-landing (2026-12-10): where the receipt road has nothing (3), the spawn's `.review` on HEAD still
+            # names the brief's sha256, and the brief's last version on the branch, the newest of its topic, with those
+            # bytes is the brief (restore_by_review; regatta-logbook issue 1029's requeue road). Anything less keeps RC,
+            # so dispatch's no-brief stands as before
+            try:
+                got = restore_by_review(a.worktree)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as ex:
+                print("build-review: brief not restored by its review: %s" % ex, file=sys.stderr)
+                # git could not answer, a commit git refused, a write, a blob that is not the review's bytes: a retry
+                # may take it (never the evidence's refusal for good)
+                return 2
+            if not got:
+                return rc
+            print("build-review: restored %s from %s by its .review's sha256, committed" % (got[0], got[1][:12]))
+            return 0
+
         try:
             # read before the commit: once the brief is on HEAD, the receipt is no longer the evidence (prepared_evidence)
             branch = git(a.worktree, "branch", "--show-current") or ""
@@ -7415,7 +7533,7 @@ def main(argv):
                 if not landingready.adopt_intent(a.worktree, replace_stale=True):
                     print("build-review: no prepared brief to restore for this branch: the saved preparation (%s) is an "
                           "earlier history's, and origin carries none for this one" % stale, file=sys.stderr)
-                    return 3
+                    return by_review(3)
                 print("build-review: adopted the preparation origin's %s carries" % landingready.intent_ref(branch))
             target = prepared_brief(a.worktree, branch)[0]
             done = restore_prepared_brief(a.worktree, by="dispatch fire")
@@ -7428,7 +7546,7 @@ def main(argv):
             return 5 if isinstance(ex, ValueError) and not any(w in str(ex) for w in RESTORE_FOR_NOW) else 2
         if not done:
             print("build-review: no prepared brief to restore for this branch", file=sys.stderr)
-            return 3
+            return by_review(3)
         print("build-review: restored %s from the preparation receipt, committed" % target.relative_to(
             Path(a.worktree).resolve()).as_posix())
         return 0

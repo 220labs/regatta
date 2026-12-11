@@ -291,6 +291,141 @@ class LandingReadyTests(unittest.TestCase):
             rc = br.main(["restore-brief", str(self.wt)])
         return rc, out.getvalue()
 
+    def seeded_review_history(self, seed, edit=False):
+        """The branch as a spawn left it and a later round curated it: the brief SEED and its `.review` (naming SEED's
+        sha256) committed, then (EDIT) the brief edited after the review, then removed with the `.review` kept; no
+        receipt and no intent on origin."""
+        rel = self.brief.relative_to(self.wt).as_posix()
+        self.brief.with_suffix(".save").unlink()
+        self.brief.write_bytes(seed)
+        self.brief.with_suffix(".review").write_text(json.dumps(
+            {"sha256": hashlib.sha256(seed).hexdigest(), "origin": "spawn"}) + "\n")
+        self.commit("seed: the brief as reviewed")
+        if edit:
+            self.brief.write_bytes(seed + b"## Build fix round\n\nAn answer under it.\n")
+            self.commit("edit the brief")
+        self.brief.unlink()
+        self.commit("the brief curated off the branch")
+        return rel
+
+    def head_bytes(self, rel):
+        return subprocess.run(["git", "-C", str(self.wt), "show", "HEAD:" + rel], capture_output=True).stdout
+
+    def test_dispatch_fire_restores_the_brief_by_its_reviews_sha(self):
+        # built-park-landing (2026-12-10; regatta-logbook issue 1029): the receipt road has nothing (exit 3: no receipt
+        # here, none on origin), yet the spawn's `.review` on HEAD names the brief's sha256, and the branch's last
+        # version of the brief before its removal holds those bytes: written back byte for byte and committed, where
+        # dispatch failed `no-brief` for good
+        seed = "Build the intended change.\nKeep its bytes — exactly.\n".encode("utf-8")
+        rel = self.seeded_review_history(seed)
+        before = self.git("rev-parse", "HEAD")
+        rc, out = self.restore_brief()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("by its .review's sha256", out)
+        self.assertEqual(self.head_bytes(rel), seed)
+        self.assertEqual(self.git("rev-parse", "HEAD~1"), before)
+        self.assertIn("restore the dispatch brief by its review's sha256", self.git("log", "-1", "--format=%s"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.restore_brief()[0], 3)   # the brief is there now: nothing more to restore
+
+    def test_the_reviews_sha_restores_the_reviewed_bytes_past_a_clean_filter(self):
+        # byte for byte (the fix round's item K): a clean filter on the brief's path must not change what is committed,
+        # and the committed blob's sha256 is compared with the review's before the branch moves
+        seed = b"Build the intended change.\n"
+        (self.wt / ".gitattributes").write_text("docs/handoff/*.md filter=upper\n")
+        self.commit("a clean filter on briefs")
+        rel = self.seeded_review_history(seed)   # no filter defined yet: history holds the seed raw
+        self.git("config", "filter.upper.clean", "tr a-z A-Z")   # defined now: the restore's write alone meets it
+        self.git("config", "filter.upper.smudge", "cat")
+        rc, out = self.restore_brief()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(hashlib.sha256(self.head_bytes(rel)).hexdigest(), hashlib.sha256(seed).hexdigest())
+
+    def test_the_reviews_sha_refuses_a_committed_blob_that_is_not_its_bytes(self):
+        # the comparison itself: a written blob whose sha256 is not the review's moves nothing (exit 2, refused for now)
+        rel = self.seeded_review_history(b"Build the intended change.\n")
+        head = self.git("rev-parse", "HEAD")
+        with patch.object(br, "blob_sha256", return_value="0" * 64):
+            rc, out = self.restore_brief()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("is not the review's", out)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("ls-tree", "--name-only", "HEAD", "--", rel), "")
+        self.assertFalse(self.brief.exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_the_reviews_sha_says_for_now_when_git_cannot_answer(self):
+        # a git read that fails (the helper's None) is "git could not answer", exit 2, never "nothing to restore"
+        # (traps-landing: a missing leaf can conceal an unreadable input)
+        self.seeded_review_history(b"Build the intended change.\n")
+        head = self.git("rev-parse", "HEAD")
+        real_git = br.git
+        for verb in ("ls-tree", "show", "log"):
+            with self.subTest(verb=verb):
+                def git(wt, *args, verb=verb):
+                    return None if args[0] == verb and any("ready" in str(x) or x == "HEAD" for x in args[1:]) \
+                        else real_git(wt, *args)
+                with patch.object(br, "git", side_effect=git):
+                    rc, out = self.restore_brief()
+                self.assertEqual(rc, 2, out)
+                self.assertIn("brief not restored by its review: git could not answer (%s)" % verb, out)
+                self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_the_reviews_sha_never_reaches_past_heads_history(self):
+        # the branch rewritten (a fix round on another host): the reviewed bytes only in an older ref's history. No
+        # restore: HEAD's history must hold the brief as its newest of the topic (the fix round's item B)
+        seed = b"Build the intended change.\n"
+        rel = self.seeded_review_history(seed)
+        review = self.git("show", "HEAD:" + Path(rel).with_suffix(".review").as_posix())
+        self.git("update-ref", "refs/heads/before-rewrite", "HEAD")
+        self.git("reset", "-q", "--hard", "main")
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.with_suffix(".review").write_text(review + "\n")
+        (self.wt / "a.py").write_text("value = 3\n")
+        self.commit("the rewritten round")
+        self.assertEqual(self.git("log", "--format=%H", "HEAD", "--", rel), "")
+        head = self.git("rev-parse", "HEAD")
+        rc, out = self.restore_brief()
+        self.assertEqual(rc, 3, out)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("ls-tree", "--name-only", "HEAD", "--", rel), "")
+
+    def test_the_reviews_sha_restores_nothing_less(self):
+        # no `.review`, a sha no version has, two `.review`s of the topic, an uncommitted file at the brief's path, an
+        # edit after the review (a `## Build fix round` and its answer), or a newer brief of the topic in HEAD's history
+        # (a later step, removed in turn): exit 3, nothing written (the fix round's item B)
+        for case in ("no review", "no match", "two reviews", "uncommitted edit", "edit after review", "newer brief"):
+            with self.subTest(case=case):
+                self.git("reset", "-q", "--hard", self.raw)
+                self.git("clean", "-qfd")
+                rel = self.seeded_review_history(b"Build the intended change.\n", edit=case == "edit after review")
+                rv = self.brief.with_suffix(".review")
+                newer = self.wt / "docs/handoff/2026-12-05-ready.md"
+                if case == "no review":
+                    rv.unlink()
+                elif case == "no match":
+                    rv.write_text(json.dumps({"sha256": "0" * 64}) + "\n")
+                elif case == "two reviews":
+                    (self.wt / "docs/handoff/2026-11-20-ready.review").write_text(rv.read_text())
+                elif case == "newer brief":
+                    # the reviewer's four commits: seed and its review, the seed removed (review kept), a newer brief of
+                    # the topic (a next step or fix round), that brief removed: step 1's brief must not come back
+                    newer.write_text("Step 2: build the next part.\n")
+                    self.commit("the next step's brief")
+                    newer.unlink()
+                if case not in ("uncommitted edit", "edit after review"):
+                    self.commit(case)
+                elif case == "uncommitted edit":
+                    self.brief.write_text("Someone's own words.\n")
+                head = self.git("rev-parse", "HEAD")
+                rc, out = self.restore_brief()
+                self.assertEqual(rc, 3, out)
+                self.assertEqual(self.git("rev-parse", "HEAD"), head)
+                self.assertEqual(self.git("ls-tree", "--name-only", "HEAD", "--", rel), "")
+                if case == "uncommitted edit":
+                    self.assertEqual(self.brief.read_text(), "Someone's own words.\n")
+                    self.brief.unlink()
+
     def test_dispatch_fire_restores_a_stopped_builds_brief_from_its_receipt(self):
         # overhead-s7 D1-B: prepared, then stopped before `end` (no record ended): dispatch's fire restores and commits
         self.prepare()

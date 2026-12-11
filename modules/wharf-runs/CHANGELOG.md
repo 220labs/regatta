@@ -78,6 +78,15 @@
   the put refuses where no candidate host meets the login by this host's word, but a landing settled from its build
   (`ledger_to_finish`), or put where only peers could take it, stays queued where no host has the login, and the sweeps
   card it `queue-unclaimed`, as any entry no host may claim.
+- built-park-landing: `build-review restore-brief`, where the receipt road answers 3, restores the brief from the
+  branch's history when HEAD keeps exactly one `.review` of the topic, its brief is the newest of the topic HEAD's
+  history held, and that brief's last version before its removal hashes to the review's `sha256`: committed as those
+  bytes (no clean filter), the committed blob compared with the review's sha256 before the branch moves. Anything less
+  (an older step's brief, a version edited after the review, bytes only another ref holds) keeps exit 3 and dispatch's
+  `no-brief`; a git read that does not answer, or a blob that is not those bytes, is exit 2 (regatta-logbook issue
+  1029's requeue road; four manual restores on 2026-12-08..10). A brief under a git clean filter is committed right
+  but leaves its working file dirty; no repo filters its briefs.
+
 - gh-quota-5: a sweep reads every landing entry's PR of a repo in one GraphQL query (`prefetch_prs`, 50 a query, one
   point each), shaped as the REST answer `landing_sweep_op` reads, which then makes no REST call. Every sweeper (about
   nine, every 10 minutes) had read each of about 74 PRs by REST, and a PR's body changes whenever main moves, so the
