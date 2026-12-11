@@ -81,6 +81,7 @@ BLOB=$(printf '# demo brief\n' | git hash-object --stdin)
 # moves below (bin/blueprintlib.py; dispatch --next and pickup seed read blueprints, wharf-on-orca S5)
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; mkdir -p "$HOME/Library/LaunchAgents"
+FOLD="$HOME/.sheepfold"   # Sheepfold's folder, where dispatch writes its child links (header, The child link)
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
 rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
@@ -1560,6 +1561,89 @@ has "$T/err" "its seed carries docs/handoff/2026-10-03-evm.md, newer than the br
 s6clear
 
 fi
+# ---- part 3: the child link (dispatch's header): a run started for a session nests under it in Sheepfold
+if part_on 3; then
+echo "the child link: a run started for a session nests under it in Sheepfold (header, The child link)"
+KIDS="$FOLD/children"; [ -d "$FOLD" ] && rm_own "$FOLD"
+UUIDRE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+cl_rec() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)" "$1"; }
+cl_kids() { ls -A "$KIDS" 2>/dev/null | wc -l | tr -d ' '; }
+cl_env() { python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"].get(sys.argv[2], ""))' "$1" "$2"; }
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-caller "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>"$T/link.err"
+P=$(pl); PL=$(basename "$P" .plist); KSID=$(cl_env "$P" DISPATCH_SID)
+check "$(cl_env "$P" DISPATCH_PARENT)" "sess-caller" "a session's scheduled run carries the session's id in its plist"
+check "$(printf '%s\n' "$KSID" | grep -cE "$UUIDRE")" "1" "  and the child's id its caller made, one claude takes as --session-id"
+check "$(cat "$KIDS/$KSID.json" 2>&1)" '{"parent": "sess-caller"}' "  linked here once scheduled: children/<child id>.json names the parent"
+# ships-default S3's one line to a typed caller (whose asks go where) is main's, not the link's: the link adds none
+check "$(grep -v "^dispatch: the run's asks go to " "$T/link.err")" "" "  silently: a caller reads every line dispatch prints"
+check "$(ls -A "$KIDS" | grep -c '^\.')" "0" "  no temporary file left (tmp + rename)"
+: > "$T/env.calls"; : > "$T/claude.calls"
+DISPATCH_PARENT=sess-caller DISPATCH_SID=$KSID DISPATCH_LOG="$T/link.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+has "$T/claude.calls" "--session-id $KSID " "fired: the run is the session its caller linked"
+check "$(cl_rec session) $(cl_rec parent)" "$KSID sess-caller" "  its record names it, and gains parent="
+has "$T/link.log" "== linked: child $KSID of session sess-caller (Sheepfold)" "  linked again where it runs, and its log says so"
+check "$(grep -cE '^DISPATCH_(PARENT|SID)=' "$T/env.calls")" "0" "  the session inherits neither variable: its own dispatch names itself"
+DISPATCH_PARENT=sess-caller DISPATCH_SID=$KSID DISPATCH_LOG="$T/link2.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+S2=$(cl_rec session)
+check "$([ "$S2" != "$KSID" ] && printf '%s\n' "$S2" | grep -cE "$UUIDRE") $(cl_rec parent)" "1 sess-caller" \
+  "the same id fired again (a re-armed job), a run record here names it: a new id, under the same parent"
+check "$(cat "$KIDS/$S2.json" 2>&1)" '{"parent": "sess-caller"}' "  linked where it runs"
+DISPATCH_PARENT=sess-caller DISPATCH_SID=not-a-uuid DISPATCH_LOG="$T/link3.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(cl_rec session | grep -cE "$UUIDRE") $(cl_rec parent)" "1 sess-caller" "  a carried child id that is no session id: a fresh one, the parent kept"
+CLAUDE_CODE_SESSION_ID=sess-hand DISPATCH_PARENT=sess-caller DISPATCH_LOG="$T/link4.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(cl_rec parent)" "sess-caller" "  a fired job run by hand inside a session: the job's parent, never the session it sits in"
+env -u DISPATCH_LABEL -u CLAUDE_CODE_SESSION_ID "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1; P=$(pl); PL=$(basename "$P" .plist)
+check "$(grep -c 'DISPATCH_PARENT\|DISPATCH_SID' "$P")" "0" "no CLAUDE_CODE_SESSION_ID: no parent and no child id in the plist"
+N0=$(cl_kids)
+DISPATCH_LOG="$T/nolink.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(cl_kids) $(cl_rec parent)" "$N0 " "  and its run links nothing, its record no parent"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID='../x' "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
+check "$(grep -c 'DISPATCH_PARENT' "$(pl)") $(cl_kids)" "0 $N0" "an id that is no file name in Sheepfold's reader is no parent"
+rm_own "$KIDS"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-dry "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --dry-run >/dev/null 2>&1
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-probe "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --probe >/dev/null 2>&1
+check "$(cl_kids) $(grep -c DISPATCH_PARENT "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.probe.*.plist 2>/dev/null | head -1)" 2>/dev/null)" "0 0" \
+  "a dry run links nothing, nor a probe (whose plist names no parent)"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.probe.*.plist
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-carry DISPATCH_PARENT= "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
+check "$(cl_kids) $(grep -c DISPATCH_PARENT "$(pl)")" "0 0" "a session's call that carries DISPATCH_PARENT, even empty (a rebuilt resume): never its own child"
+# silent when the folder cannot be written: a caller reads every line dispatch prints
+mkdir -p "$KIDS"; chmod 555 "$KIDS"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-ro "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>"$T/link-ro.err"; rc=$?
+chmod 755 "$KIDS"
+check "$rc $(grep -v "^dispatch: the run's asks go to " "$T/link-ro.err")" "0 " "a children/ folder it cannot write: scheduled, and nothing said (root writes it anyway)"
+# pruned at each write: links older than 14 days go; younger ones, and anything not a link, stay
+mkdir -p "$KIDS"; : > "$KIDS/old.json"; : > "$KIDS/.old.json.tmp.1"; : > "$KIDS/notes.txt"; : > "$KIDS/young.json"
+ago() { python3 -c 'import datetime, sys; print((datetime.datetime.now() - datetime.timedelta(days=int(sys.argv[1]))).strftime("%Y%m%d%H%M"))' "$1"; }
+touch -t "$(ago 15)" "$KIDS/old.json" "$KIDS/.old.json.tmp.1" "$KIDS/notes.txt"; touch -t "$(ago 13)" "$KIDS/young.json"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-prune "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
+check "$(ls -A "$KIDS" | grep -E '^(old|young|notes|\.old)' | LC_ALL=C sort | xargs)" "notes.txt young.json" "a write prunes links older than 14 days, and only links"
+echo "  over ssh: the caller links the child it named; the peer carries both on"
+: > "$T/ssh.calls"; rm_own "$KIDS"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-far "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" >/dev/null 2>&1
+FSID=$(grep -o 'DISPATCH_SID=[0-9a-f-]*' "$T/ssh.calls" | tail -1); FSID=${FSID#DISPATCH_SID=}
+has "$T/ssh.calls" "DISPATCH_PARENT=sess-far DISPATCH_SID=$FSID " "the parent and a child id made here cross the wire"
+check "$(printf '%s\n' "$FSID" | grep -cE "$UUIDRE") $(cat "$KIDS/$FSID.json" 2>&1)" '1 {"parent": "sess-far"}' "  linked on this Mac, the parent's, once the peer took it"
+rm_own "$KIDS"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-far "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" --dry-run >/dev/null 2>&1
+env -u DISPATCH_LABEL STUB_SSH_RC=1 CLAUDE_CODE_SESSION_ID=sess-far "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at "@$EP" >/dev/null 2>&1
+check "$(cl_kids)" "0" "  a dry run, or a peer that refused, links nothing"
+env -u DISPATCH_LABEL DISPATCH_PARENT=sess-far DISPATCH_SID=$FSID "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null 2>&1
+check "$(cl_env "$(pl)" DISPATCH_PARENT) $(cl_env "$(pl)" DISPATCH_SID) $(cl_kids)" "sess-far $FSID 0" \
+  "  the peer's plist carries both, and it links nothing until its run starts (no session there)"
+echo "  --start: its caller's own session only, never a carried parent"
+rm_own "$KIDS"; LS1=$(python3 -c 'import uuid; print(uuid.uuid4())'); LS2=$(python3 -c 'import uuid; print(uuid.uuid4())')
+CLAUDE_CODE_SESSION_ID=sess-launcher DISPATCH_LOG="$T/start-link.log" "$B/dispatch" --start go "$T/repo" "finish · link" --session-id "$LS1" --headless >/dev/null 2>&1
+check "$(cat "$KIDS/$LS1.json" 2>&1)" '{"parent": "sess-launcher"}' "a session's --start links its run"
+env -u CLAUDE_CODE_SESSION_ID DISPATCH_PARENT=sess-far DISPATCH_SID=$FSID DISPATCH_LOG="$T/start-link2.log" "$B/dispatch" --start go "$T/repo" "finish · link2" --session-id "$LS2" --headless >/dev/null 2>&1
+check "$(cl_rec session) $([ -e "$KIDS/$LS2.json" ] && echo linked || echo none) $(cl_kids)" "$LS2 none 1" \
+  "  autofinish-run's (no session, a carried parent and id): its own id, linked nowhere"
+CLAUDE_CODE_SESSION_ID=sess-other DISPATCH_LOG="$T/start-link3.log" "$B/dispatch" --start go "$T/repo" "finish · link3" --resume "$LS1" --headless >/dev/null 2>&1
+check "$(cl_rec session) $(cl_rec parent) $(cat "$KIDS/$LS1.json" 2>&1) $(cl_kids)" "$LS1  {\"parent\": \"sess-launcher\"} 1" \
+  "  a plain --resume continues a session: its link kept as it was, no parent recorded, nothing new linked"
+rm -f "$(pl)"; rm_own "$FOLD"
+fi
+
 # ---- part 2: a direct run goes through launchd (an orphaned watcher, 2026-10-05)
 if part_on 2; then
 echo "a direct run goes through launchd (an orphaned watcher, 2026-10-05)"
@@ -4971,6 +5055,85 @@ PY
 qfire() { python3 "$T/qfire.py" "$1" "$B/dispatch" > "$T/qfire.sh"; bash "$T/qfire.sh"; }
 qenv() { python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"][sys.argv[2]])' "$@"; }
 qreset
+
+# the child link on the queue road (dispatch's header, The child link): the entry carries the parent and the id
+if part_on 3; then
+QK="$FOLD/children"; [ -d "$FOLD" ] && rm_own "$FOLD"
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 CLAUDE_CODE_SESSION_ID=sess-q "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
+QP=$(qplists "$HA" | head -1); QKID=$(qenv "$QP" DISPATCH_SID 2>/dev/null)
+check "$(qenv "$QP" DISPATCH_PARENT 2>&1) $(printf '%s\n' "$QKID" | grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')" "sess-q 1" \
+  "a session's run through the queue, claimed here: its job carries the session and the child's id to the fire path"
+check "$(cat "$QK/$QKID.json" 2>&1)" '{"parent": "sess-q"}' "  linked on the caller's host once the entry is put"
+hasnt "$T/out" "linked:" "  silently: a caller reads every line dispatch prints"
+check "$("${QGIT[@]}" show refs/regatta/queue:queue/repo--demo.json 2>/dev/null | python3 -c 'import json, sys; e = json.load(sys.stdin)["env"]; print(e.get("DISPATCH_PARENT"), e.get("DISPATCH_SID"))' 2>&1)" \
+  "sess-q None" "  the claim spent the id: the stored entry keeps the parent alone, so no later hand-out reuses it"
+: > "$T/claude.calls"; : > "$T/env.calls"
+QLOG=$(qenv "$QP" DISPATCH_LOG)
+DISPATCH_MAX_RUNS=5 qfire "$QP"
+has "$T/claude.calls" "--session-id $QKID " "  fired: the run is the session its caller linked"
+has "$QLOG" "== linked: child $QKID of session sess-q (Sheepfold)" "  and links it where it runs"
+check "$(grep -cE '^DISPATCH_(PARENT|SID)=' "$T/env.calls")" "0" "  its session inherits neither variable"
+qreset; rm_own "$FOLD"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-at "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --headless > /dev/null 2>&1
+QAP=$(pl); QAK=$(qenv "$QAP" DISPATCH_SID 2>/dev/null)
+rm_own "$FOLD"   # as the 14 days' prune would take the link of a run scheduled that far out
+# fired now, in this year: $FUT is 30 days out, so in December its plist names next year and the year guard refuses it
+python3 -c 'import plistlib, sys, time; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"]["DISPATCH_YEAR"] = time.strftime("%Y"); plistlib.dump(d, open(sys.argv[1], "wb"))' "$QAP"
+DISPATCH_MAX_RUNS=5 qfire "$QAP" > /dev/null 2>&1
+check "$(qget repo--demo state) $(cat "$QK/$QAK.json" 2>&1)" 'claimed {"parent": "sess-at"}' \
+  "a one-shot that fires and puts its entry writes its link again, before any host may take it"
+qreset; rm_own "$FOLD"; rm -f "$QAP"
+# A live run's own --next is stored on its entry, before any host starts that step. The queue reply
+# takes an early return in dispatch; exercise that return through the CLI, retaining every preflight.
+cat > "$T/qrecorded.py" <<'PY'
+import json, os, sys
+if sys.argv[1] == "enqueue":
+    args = sys.argv[2:]
+    env = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--env")
+    with open(os.environ["QLINK_ENV"], "w") as f:
+        json.dump(env, f)
+    print(json.dumps({"result": "next recorded", "qid": "fleet:repo--step"}))
+else:
+    os.execv(sys.executable, [sys.executable, os.environ["QREAL"]] + sys.argv[1:])
+PY
+own sess-A
+DISPATCH_LABEL= DISPATCH_QUEUE_BIN="$T/qrecorded.py" QREAL="$QB" QLINK_ENV="$T/qlink-env.json" nx --on here > "$T/qlink-next.out" 2>&1
+check "$?" "0" "a recorded --next returns successfully before its child starts"
+has "$T/qlink-next.out" "your --next step was recorded" "  it takes the recorded-next return"
+QNSID=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("DISPATCH_SID", ""))' "$T/qlink-env.json")
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("DISPATCH_PARENT", ""))' "$T/qlink-env.json") $(printf '%s\n' "$QNSID" | grep -cE "$UUIDRE")" \
+  "sess-A 1" "  the stored next step carries the caller and a new child id"
+check "$(cat "$QK/$QNSID.json" 2>&1)" '{"parent": "sess-A"}' "  its child link exists on the caller's host before a later remote start"
+hasnt "$T/qlink-next.out" "linked:" "  the recorded-next link is silent"
+rm_own "$FOLD"
+cat > "$T/qlink.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("dq", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld)); ld.exec_module(q)
+sid = "0b6c5a1e-1f2a-4c3d-8e9f-a0b1c2d3e4f5"
+env = {"DISPATCH_PARENT": "sess-q", "DISPATCH_SID": sid}
+# a claim spends the id in the stored entry (never in the claimer's copy), and a hand-back finds none
+mine = {"id": "e1", "state": "queued", "env": dict(env)}
+entries = {"k": dict(mine, env=mine["env"])}
+q.apply_changes(entries, [{"op": "claim", "key": "k", "host": "hosta", "at": 10, "job": "j1", "cond": {"id": "e1"}}])
+q.apply_changes(entries, [{"op": "requeue", "key": "k", "host": "hosta", "at": 11, "cond": {"id": "e1"}}])
+print(entries["k"]["state"], sorted(entries["k"]["env"]), sorted(mine["env"]))
+print(q.bad_args({"args": [], "env": env}))
+print(q.bad_args({"args": [], "env": {"DISPATCH_PARENT": "../x"}}))
+print(q.bad_args({"args": [], "env": {"DISPATCH_PARENT": "sess-q", "DISPATCH_SID": "NOT-A-UUID"}}))
+print(sorted(q.carried_env({"env": env}).items()) == sorted(env.items()))
+print(sorted(q.carried_env({"env": env, "requeued_at": 5})), sorted(q.carried_env({"env": env, "resumed_from": "x"})))
+print(q.REC_ENV["parent"], "session" in q.REC_ENV)
+PY
+check "$(python3 "$T/qlink.py" "$QB" 2>&1)" "queued ['DISPATCH_PARENT'] ['DISPATCH_PARENT', 'DISPATCH_SID']
+None
+env DISPATCH_PARENT '../x' is no session id
+env DISPATCH_SID 'NOT-A-UUID' is no session id
+True
+['DISPATCH_PARENT'] ['DISPATCH_PARENT']
+DISPATCH_PARENT False" \
+  "a claim spends the id (the claimer's copy keeps it); the queue holds both to their patterns; a requeued or resumed entry's job drops it, and a record's rebuild carries the parent alone"
+fi
 
 # peer-manager-relay S1 on the queue road: a typed skipper's queued run carries the page in its entry
 if part_on 1; then
@@ -8401,6 +8564,22 @@ d = plistlib.load(open(sys.argv[1], "rb")); a, e = d["ProgramArguments"], d.get(
 print("--model" not in a, e.get("DISPATCH_SKIPPER"), e.get("DISPATCH_SHIP"), e.get("DISPATCH_MODE") or ("ask" if "ask" in a else ""), e.get("DISPATCH_DEPTH") != "4")' "$RSP" 2>&1)" \
   "True sk-9 ship-9 ask True" "  its plist: no unreasoned model pin; the record's skipper, ship and mode ask; never the record's chain depth"
 hasnt "$T/calls" "ssh" "  scheduled here, whatever the default host's pick"
+"$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
+# the child link (dispatch's header): the record's parent rides the rebuilt one-shot, never the session relaying the answer
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["parent"] = "sess-orig"; json.dump(d, open(sys.argv[1], "w"))' "$RSR/s-rsn.json"
+printf '{"t": 1, "rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-9 (skipper, 2026-11-23): A", "from": "sk-9"}\n' > "$RSNG/claude/pending-answers.jsonl"
+[ -d "$FOLD" ] && rm_own "$FOLD"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-relay "$B/dispatch" $RSN --repo "$T/repo" --resume-entry --on here > "$T/out" 2>&1; rc=$?
+RSP=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rsn.*.plist 2>/dev/null | head -1)
+check "$rc $(python3 -c 'import plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb")).get("EnvironmentVariables") or {}; print(e.get("DISPATCH_PARENT"), e.get("DISPATCH_SID"))' "$RSP" 2>&1) $(ls -A "$FOLD/children" 2>/dev/null | wc -l | tr -d ' ')" \
+  "0 sess-orig None 0" "  a session relaying the answer: the record's parent in the plist, no id of the relay's, nothing linked under it"
+"$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d.pop("parent"); json.dump(d, open(sys.argv[1], "w"))' "$RSR/s-rsn.json"
+printf '{"t": 1, "rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-9 (skipper, 2026-11-23): A", "from": "sk-9"}\n' > "$RSNG/claude/pending-answers.jsonl"
+env -u DISPATCH_LABEL CLAUDE_CODE_SESSION_ID=sess-relay "$B/dispatch" $RSN --repo "$T/repo" --resume-entry --on here > "$T/out" 2>&1; rc=$?
+RSP=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rsn.*.plist 2>/dev/null | head -1)
+check "$rc $(python3 -c 'import plistlib, sys; e = plistlib.load(open(sys.argv[1], "rb")).get("EnvironmentVariables") or {}; print(e.get("DISPATCH_PARENT"), e.get("DISPATCH_SID"))' "$RSP" 2>&1) $(ls -A "$FOLD/children" 2>/dev/null | wc -l | tr -d ' ')" \
+  "0 None None 0" "  a record with no parent (every one before the child link): none in the plist, and the relay is never its parent"
 "$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
 rm -f "$RSR/s-rsn.json" "$RSNG/claude/pending-answers.jsonl"; git -C "$T/repo" worktree remove --force "$T/wt-rsn" 2>/dev/null
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"

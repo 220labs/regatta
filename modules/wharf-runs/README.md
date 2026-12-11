@@ -162,6 +162,22 @@ fallback and every automatic vendor failure retry settle the same job; retries u
 backoff, and keep the sole builder eligible after that backoff. Held and capped vendor ends park as unfinished.
 These words and the moves log stay in the confidential scope's own shared store or local store when it has none.
 
+## Child links
+
+A run dispatched from a Claude Code session nests under that session in Sheepfold. Once the run is
+queued, scheduled or accepted by a peer, dispatch silently writes `<child session id>.json`, holding
+`{"parent": "<calling session id>"}`, into the home folder's `.sheepfold/children/`. The parent and child
+IDs travel with the job; the run writes the link again on the host where it starts and records its
+`parent`. Link writes use a temporary file and rename, prune links older than 14 days, and never
+prevent a run when the folder cannot be written.
+
+Retries take a fresh child ID under the original parent. A rebuilt resume keeps its recorded parent;
+a plain `--resume` keeps its existing session and link. Probes and dry runs write no links. `--start`
+links only a calling session. Links live on the caller's and run's hosts: a chain crossing hosts, or a
+step handed back after its first claim and run on another host, may show outside the original parent's
+group on a machine that lacks that run's link. A run started through the confidential door carries no
+parent: the door drops the caller's session.
+
 ## Switching a host's lanes off and on
 
 `dispatch host off [HOST] [--lane builds|finishes] [--why TEXT]` holds HOST's new claims from every

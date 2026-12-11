@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- dispatch writes Sheepfold's child link (ported from the overlay's dispatch, whose branch never landed before the
+  move, the owner's keep of 2026-11-25): a run a session starts nests under that session in Sheepfold's list. The
+  session's call makes the child's session id, and writes `<child id>.json` = `{"parent": "<session id>"}` into the
+  home folder's `.sheepfold/children/` on its own host once the run is put (queued, scheduled, or taken by a peer over
+  ssh), tmp + rename, pruning links over 14 days. The parent and the id ride every road as `DISPATCH_PARENT` and
+  `DISPATCH_SID` (the queue entry's env, which the queue holds to their patterns; the one-shot's plist; the ssh line),
+  never into the session; the run's host links it again where it starts, and its record gains `parent`. The queue's
+  first claim spends the id in the stored entry, so whatever hands the entry out again (a refusal, a requeue, a
+  re-put, a vendor retry, a resume copy), a never-busy retry and an id a record here already names take a new one; a
+  resume rebuilt from a record keeps that record's parent, never the session relaying the answer. `--start` links only
+  a calling session, a plain `--resume` links nothing, and a probe or a dry run neither. A live run that records the
+  caller's `--next` links it on the caller's host before returning, and a one-shot that fires and puts its entry
+  writes its link again first (the prune runs at 14 days). A link lives on the host its caller ran on and where the
+  run runs, so a chain's steps run elsewhere, or a step handed back after its first claim and run elsewhere, show
+  un-nested on the first caller's machine; helm's stall retry and a run through the confidential door carry no
+  parent. A host on an older checkout skips such an entry silently, with no card, until it fast-forwards. Header:
+  The child link.
+
 - `rc-hosts --owed` stays quiet on a Mac that names no launcher folder (no `wharf-runs/launcher-bin`, no overlay):
   since S2 wharf-runs carries claude-host.c itself, and the launcher `--grant` would build from it names a folder
   that Mac's jobs do not run from.

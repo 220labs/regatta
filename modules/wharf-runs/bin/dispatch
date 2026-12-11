@@ -563,6 +563,33 @@
 #            continued run was never "never busy" (exit 3) and one stuck before its first turn was ended idle
 #            instead. keel's lookout wakes a doc's own session by this road (S6: keel/lookout-wake).
 #
+# The child link (Sheepfold's contract, its README's "Child links"; ported from the overlay's own dispatch,
+# whose branch never landed before the move here, the owner's keep of 2026-11-25): a run started for a
+# session nests under that session in Sheepfold's list. Nothing else records who started whom: claude's
+# session record has no parent for a session a launcher started, and sessionpipe (0.5.0, read 2026-11-26)
+# never sets one either. The link is one file in the home folder's .sheepfold/children/, named
+# <child session id>.json and holding {"parent": "<parent session id>"}, written tmp + rename on the
+# parent's machine (Sheepfold reads only there); each write prunes links older than 14 days, and nothing
+# but children/ is written in the .sheepfold folder. The caller is a session when its
+# CLAUDE_CODE_SESSION_ID is set, it is no fired job (DISPATCH_LABEL) and it carries no DISPATCH_PARENT, even an
+# empty one: a typed session, or a run's own --next (a chain nests flat under its topmost listed ancestor,
+# Sheepfold's rootOf, on a machine that holds each step's link: a step's link is written on the host its caller
+# ran on and where it runs, so steps run elsewhere show un-nested on the first caller's machine). Such a call
+# makes the child's session id itself, since the run may start on any host
+# and days later, and links it here, silently, once the run is put: queued, scheduled, or accepted by a peer
+# over ssh. The parent and that id ride every road the run takes, as the skipper's variables do
+# (DISPATCH_PARENT, DISPATCH_SID: the ssh line, the one-shot's plist, the queue entry's env), and the run's
+# host links it again where it starts (its record gains `parent`), which serves a Sheepfold there that lists
+# the parent from another machine. The id is spent once: the queue's claim drops it from the stored entry
+# (its own job carries it), so whatever hands the entry out again (a refusal, a requeue, a re-put, a retry, a
+# resume copy) takes a new id, linked where it runs; so do a start that retries (never busy) and an id a run
+# record on this host already names. A one-shot that fires and puts its entry writes its link again first.
+# A resume rebuilt from a run record keeps that record's parent, never the session relaying the answer (helm's
+# stall retry carries none). Neither variable reaches the session or any process this script starts.
+# A probe and a dry run link nothing; a plain --resume continues a session and links and records no parent;
+# --start links only a caller that is a session itself, never a carried parent (autofinish-run's start drops
+# CLAUDE*: its /finish is the sweep's or a build's, never a session's).
+#
 # The run writes in a worktree of its own (the primary stays on main) on the branch as it is on
 # origin. It never launches: the checkpoint hook commits and pushes the branch, /finish merges. The
 # guards are the prompt, hooks/checkpoint.py (command text; it runs under -p) and the repo's
@@ -1004,6 +1031,7 @@ afters=(); brief_afters=(); brief_named=(); brief_needs=""; landq=""; qlabel="";
 # before the flags: --slots counts the queue's claims (qreserved) under $cache, and every later home path is
 # written through it, $LA or $runs (S2a's landing review, item 2: a public line names no $HOME path of its own)
 cache="$HOME/Library/Caches/run-seed"; lockd="$cache/start.lock"
+kids="$HOME/.sheepfold/children"   # Sheepfold's child links (header, The child link): link_child writes only here
 # fleet-switch: `dispatch host [on|off [HOST] [--lane builds|finishes] [--why TEXT]] [--json]`, each host's lanes on
 # or off in real time from any host (dispatch-queue switch; HOST defaults to this one). A word, not a flag: no branch
 # is named `host` (a branch is claude/*)
@@ -1923,7 +1951,7 @@ if [ "$resume_entry" = 1 ]; then
     # the record's flags and env as a plain dispatch of the branch takes them: --priority dropped (no queue, no rank,
     # and an unattended caller is refused a raise), the mode said by --mode only below default (default is the run's
     # own, and a raise is never given: the ceiling lowered it), the record's skipper and ship by their variables
-    rargs=(); renv=()
+    rargs=(); renv=(DISPATCH_PARENT=)   # the child link: set even when the env reader below prints nothing
     # one python reads the verb's JSON and writes both lists NUL-separated (escapes, never a raw byte in this script:
     # bash drops NULs as it reads a file, and grep then reads it as binary — round 1 of S2's build review); the
     # record's DISPATCH_DEPTH stays out, as the caller's own chain depth decides the next run's (chain_depth)
@@ -1941,10 +1969,12 @@ while i < len(a):
 if d.get("mode") == "ask":
     out += ["--mode", "ask"]
 sys.stdout.write("".join(x + "\0" for x in out))' "$rtmp")
+    # the child link (header): the record's parent, set even when empty, so the session that relays the answer is never
+    # the rebuilt run's parent (the queue road's copy keeps the entry's), and never the spent id: the run takes a new one
     while IFS= read -r -d '' x; do renv+=("$x"); done < <(python3 -c 'import json, sys
-env = json.load(open(sys.argv[1])).get("env") or {}
+env = dict({"DISPATCH_PARENT": ""}, **(json.load(open(sys.argv[1])).get("env") or {}))
 sys.stdout.write("".join("%s=%s\0" % (k, v) for k, v in sorted(env.items())
-                         if k not in ("DISPATCH_MODE", "DISPATCH_DEPTH") and "\n" not in str(v)))' "$rtmp")
+                         if k not in ("DISPATCH_MODE", "DISPATCH_DEPTH", "DISPATCH_SID") and "\n" not in str(v)))' "$rtmp")
     echo "== $branch: no queue home here — the one-shot run, $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("said") or "")' "$rtmp")" >&2
     rm -f "$rtmp"
     # the guarded road's row, and the --answer row ask pend wrote above, wait in this host's worktree: its one-shot stays
@@ -2440,6 +2470,39 @@ resolve_mode() {
 # Refusals say what to do instead. `pickup next` is the hand-over only in a repo dispatch refuses
 # (D1, 2026-10-05); here the step ends naming what it waits on (the overlay's working rules).
 deep() { echo "dispatch: this would be run $depth of a chain of unattended runs, each started by the one before (DISPATCH_DEPTH); past $maxdepth a person starts the next — end with the WAITING line: the next step waits for $who to start it (dispatch --next by hand starts a new chain)"; }
+# The child link (header). A link's ids are file names in Sheepfold's reader (its src/local.ts LINK_FILE,
+# [A-Za-z0-9_-]{1,128}): anything else is no id. A child's id is one claude takes as --session-id, a
+# lower-case UUID as new_id makes. A write never fails the run.
+new_id() { { uuidgen 2>/dev/null || python3 -c "import uuid; print(uuid.uuid4())"; } | tr 'A-Z' 'a-z'; }   # no uuidgen on every Linux image (uuid-runtime)
+link_id() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ "${#1}" -le 128 ]; }
+child_id() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
+link_child() {   # CHILD PARENT
+  local d="$kids" t
+  link_id "$1" && link_id "$2" && [ "$1" != "$2" ] || return 1
+  mkdir -p "$d" 2>/dev/null || return 1
+  find "$d" -maxdepth 1 -type f \( -name '*.json' -o -name '.*.tmp.*' \) -mmin +$((14 * 24 * 60)) -delete 2>/dev/null
+  t="$d/.$1.json.tmp.$$"
+  { printf '{"parent": "%s"}\n' "$2" > "$t"; } 2>/dev/null && mv -f "$t" "$d/$1.json" 2>/dev/null && return 0
+  rm -f "$t"; return 1
+}
+# who this run is for, and the child's id where the caller made it: a session's own call (link_own) makes the id
+# when it puts the run (link_make); a fired job (DISPATCH_LABEL: a one-shot's plist or a claimed entry's job, whatever
+# session a hand-run of it sits in), a peer's ssh line or a rebuilt resume (DISPATCH_PARENT set, even empty) carries
+# both on. --start takes only a calling session, a probe none. Out of the environment at once: no process this script starts inherits them (a vendor build's own dispatch
+# call would carry a spent id on), and every road names them itself
+link_own=0; csid=""
+if [ "$start" = 1 ]; then parent="${CLAUDE_CODE_SESSION_ID:-}"
+elif [ -z "${DISPATCH_LABEL:-}" ] && [ -z "${DISPATCH_PARENT+set}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then parent="$CLAUDE_CODE_SESSION_ID"; link_own=1
+else parent="${DISPATCH_PARENT:-}"; csid="${DISPATCH_SID:-}"; fi
+unset DISPATCH_PARENT DISPATCH_SID
+{ [ "$probe" = 0 ] && link_id "$parent"; } || { parent=""; link_own=0; }
+{ [ -n "$parent" ] && child_id "$csid"; } || csid=""
+link_make() { [ "$link_own" = 1 ] && [ -z "$csid" ] && csid=$(new_id); child_id "$csid" || csid=""; return 0; }
+link_put() {   # the caller's link, once its run is put (never on a dry run); said in the run's log, not here, where a
+  [ "$link_own" = 1 ] && [ -n "$csid" ] && [ "$dry" = 0 ] || return 0   # caller reads every line dispatch prints
+  link_child "$csid" "$parent"
+  return 0
+}
 # a cancel given a linked worktree as --repo resolves it to its primary checkout: both launchd labels and fleet
 # queue entries are keyed by the primary checkout, never a worktree's folder name (only when --git-common-dir ends in
 # /.git, so git submodules and bare-repo worktrees stay untouched)
@@ -3300,6 +3363,10 @@ queue_args() {
   for v in $SKIPPER_ENV; do
     val="${v%%:*}"; val="${!val}"; [ -n "$val" ] && qa+=(--env "${v#*:}=$val")
   done
+  # the child link (header): the session the run is for, and the id its caller linked
+  [ -n "$parent" ] && qa+=(--env "DISPATCH_PARENT=$parent")
+  [ -n "$csid" ] && qa+=(--env "DISPATCH_SID=$csid")
+  return 0
 }
 # run_shown: the run's `== started:` line in its log by DISPATCH_NEXT_WAIT (confirm's limit), the bytes after
 # size0 — queue_started prints it once the run's record exists, after every refusal the job meets (mine, the
@@ -3383,6 +3450,7 @@ queue_dispatch() {
     # could run the step on a second Mac (the second review's item 5). Any other exit is a crash (5, or a
     # signal) that could not tell whether the put landed: the same (the third review's item 9)
     *) cat "$qerr" >&2; rm -f "$qerr"; own_lock_put   # it may have put the entry: the mark stays (round 1's review)
+       link_put   # and its child link, for the same reason: a link to an id that never runs is pruned in 14 days
        echo "dispatch: the queue does not read (dispatch-queue exit $rc) — refused, not scheduled: a one-shot beside an entry it cannot see could run $branch twice. End with the WAITING line — the next step waits for a run to end and for the queue to read (dispatch --queue says why; dispatch again once it reads)" >&2; exit 2;;
   esac
   if [ "$rc" = 0 ] && put_proved; then own_lock_back "its branch was proved done, nothing runs"; exit 0; fi
@@ -3396,6 +3464,7 @@ queue_dispatch() {
   [ "$rc" = 0 ] && own_lock_put   # an entry put, or this host's job of the branch holds the step: either runs there
   if [ "$q_res" = "next recorded" ]; then
     # its run is live here and recorded our --next step (S3/S4): the caller ends cleanly, nothing queued again
+    link_put   # the stored next step may run on another host: link it on this caller's host now
     echo "$branch is running here (queue entry $q_qid): your --next step was recorded and will run after it (dispatch --queue)"
     hand_lock
     queue_close; exit 0
@@ -3454,6 +3523,7 @@ queue_dispatch() {
     esac
     echo "dispatch: $branch is ${q_res#busy } (queue entry $q_qid) — one branch, one host: end with the WAITING line — the next step waits for a run to end (that one; $qhow)" >&2; exit 2
   fi
+  link_put   # the entry is put (or waits in the outbox): its run comes under the id this caller made
   # the reason, not "did not answer" alone: a put that lost the lease thrice waits there too (the fourth review's item 11)
   [ -n "$q_off" ] && echo "dispatch: the entry waits in this Mac's outbox ($q_off), which every queue call and the sweep retry" >&2
   [ -z "$q_err" ] || echo "dispatch: queued as $q_qid, but its claim here failed ($q_err) — a later claim starts it (dispatch --queue)" >&2
@@ -3695,6 +3765,9 @@ queue_fire() {
         --cwd "${DISPATCH_ORIGIN:-$repo}" --log "$log" "${qa[@]}" --claim "${qctx[@]}"); rc=$?
   eval "$(qparse "$out")"
   case "$rc" in 0|1|2|3|6) ;; *) [ -n "$q_qid" ] && rc=0;; esac
+  # the child link (header): the entry is put, and any host may take it. A one-shot fires on the host that wrote it,
+  # its caller's for a local --at, so its link is written again here: the 14 days' prune may have taken it since
+  [ "$rc" = 0 ] && [ -n "$parent" ] && [ -n "$csid" ] && link_child "$csid" "$parent"
   case "$rc" in
     0) if put_proved; then exit 0; fi
        if [ -n "$q_proved" ] && [ "$q_ours" != 1 ]; then
@@ -4477,6 +4550,7 @@ if vendor_pending && [ "$account_typed" = 0 ]; then case "$account" in ''|auto|b
 # is dropped (a typed one stays, and a re-draw to Opus lands it on an armed host)
 case "$arm_word" in argon-high:*|gpt-big:*|gpt-mid:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) [ "$mode_given" = 0 ] && case "$mode" in yolo|dnd) mode=default;; esac;; esac
 if [ -n "$at" ]; then
+  link_make   # a session's own call names its child now: every road below carries the id (header, The child link)
   [ "$probe" = 1 ] || skipper_env
   [ "$probe" = 1 ] || ship_mode >&2 || exit 2
   [ "$probe" = 1 ] || [ "$depth" -le "$maxdepth" ] || { deep >&2; exit 2; }
@@ -4562,7 +4636,9 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # default's is; DISPATCH_HOST_PIN it has read since S3
     pinv=""; [ "$on_default$on_auto" = 00 ] && { if [ "$hardpin" = 1 ]; then pinv="DISPATCH_HOST_PIN=1 ${rqwhy:+DISPATCH_HOST_PIN_WHY=$(printf '%q' "$rqwhy") }"; else pinv="DISPATCH_HOST_PREFER=1 "; fi; }
     atd=""; [ "$at_default" = 1 ] && [ "$next" = 0 ] && atd="DISPATCH_AT_DEFAULT=1 "   # the raise block's: no --at given
-    cmd="${skenv# }${skenv:+ }${pinv}${atd}DISPATCH_ARM=${arm_word:--} ${arm_step:+DISPATCH_ARM_STEP=$arm_step }DISPATCH_DEPTH=$d0 $rbin $(printf '%q' "$branch") --at $at"
+    # the child link (header): the parent and the id linked here once the peer takes it; a peer's older checkout reads neither
+    lenv=""; [ -n "$parent" ] && lenv="DISPATCH_PARENT=$parent ${csid:+DISPATCH_SID=$csid }"
+    cmd="${skenv# }${skenv:+ }${lenv}${pinv}${atd}DISPATCH_ARM=${arm_word:--} ${arm_step:+DISPATCH_ARM_STEP=$arm_step }DISPATCH_DEPTH=$d0 $rbin $(printf '%q' "$branch") --at $at"
     # only the flags given: the peer's fire-time read of the brief's Tier: line decides the rest (tier_run)
     [ "$model_given" = 1 ] && cmd="$cmd --model $(printf '%q' "$model")"
     [ "$effort_given" = 1 ] && cmd="$cmd --effort $(printf '%q' "$effort")"
@@ -4640,6 +4716,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
         [ -n "$own_lock_wt" ] && { own_lock_st="$(git -C "$own_lock_wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"; own_lock_back "$on only raised a finish waiting there, no run was put"; }
         [ "$rc" = 0 ] && [ "$dry" = 0 ] && [ -n "$pr_up" ] && spend_mark; exit "$rc"
       fi
+      [ "$rc" = 0 ] && link_put   # the peer took it: linked on this Mac, the parent's (header, The child link)
       # --next: scheduled is not started — the run's header in the peer's log, as here
       [ "$rc" = 0 ] && [ "$dry$probe" = 00 ] && mark_dispatched "$on" peer
       [ "$rc" = 0 ] && branch_entry_yield >&2   # the peer replaces its own; this Mac's sweep reads this one
@@ -4787,7 +4864,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   $sessionkeys
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>$args</array>
-  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)</dict>
+  <key>EnvironmentVariables</key><dict><key>DISPATCH_LABEL</key><string>$label</string><key>DISPATCH_LOG</key><string>$log</string><key>DISPATCH_YEAR</key><string>$yr</string><key>DISPATCH_PUT_AT</key><string>$putat</string><key>DISPATCH_DEPTH</key><string>$depth</string><key>DISPATCH_ORIGIN</key><string>$(printf '%s' "$ocwd" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>${opin:+<key>DISPATCH_HOST_PIN</key><string>1</string>}${opinwhy_xml}${opref:+<key>DISPATCH_HOST_PREFER</key><string>1</string>}${mode:+<key>DISPATCH_MODE</key><string>$mode</string>}${arm_word:+<key>DISPATCH_ARM</key><string>$arm_word</string>}${arm_step:+<key>DISPATCH_ARM_STEP</key><string>$arm_step</string>}$(skipper_plist)${parent:+<key>DISPATCH_PARENT</key><string>$parent</string>}${csid:+<key>DISPATCH_SID</key><string>$csid</string>}</dict>
   <key>StartCalendarInterval</key><dict><key>Month</key><integer>$((10#$mo))</integer><key>Day</key><integer>$((10#$dy))</integer><key>Hour</key><integer>$((10#$hr))</integer><key>Minute</key><integer>$((10#$mi))</integer></dict>
   <key>StandardOutPath</key><string>$log</string>
   <key>StandardErrorPath</key><string>$log</string>
@@ -4809,6 +4886,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   # bootout returns before the old job is gone (rc-hosts met "5: Input/output error" here): retry once
   "$LC" bootstrap "$DOM" "$plist" 2>/dev/null || { sleep 2; "$LC" bootstrap "$DOM" "$plist"; } || { rm -f "$plist"; echo "dispatch: launchctl bootstrap failed (plist removed)" >&2; exit 1; }
   own_lock_put   # the one-shot is loaded: the run comes at its fire
+  link_put
   echo "scheduled $label for $at (host-local); log $log"
   branch_entry_yield >&2
   [ "$probe" = 1 ] || mark_dispatched "$self_host"
@@ -5267,12 +5345,17 @@ pstart() {
 # usual case) wrote its record over the predecessor's (a test run of 2026-10-05, 1 in ~10).
 # --start's caller chose the id (its lock is written with it before the start)
 new_state() {
-  # uuidgen is not on every Linux image (uuid-runtime): python's uuid4 stands in (trim S6's landing review)
-  sid=${lsid:-}; [ -n "$sid" ] || sid=$( { uuidgen 2>/dev/null || python3 -c "import uuid; print(uuid.uuid4())"; } | tr 'A-Z' 'a-z')
-  [ -n "$lresume" ] && [ "$lfork" = 0 ] && sid="$lresume"   # a plain --resume keeps its id
+  # uuidgen is not on every Linux image (uuid-runtime): python's uuid4 stands in (new_id; trim S6's landing review)
+  # the child's id its caller linked (header, The child link): once, and never one a record here already names
+  sid=${lsid:-}; [ -n "$sid" ] || { [ -n "$csid" ] && ! sid_used "$csid" && sid="$csid"; }; csid=""
+  [ -n "$sid" ] || sid=$(new_id)
+  [ -n "$lresume" ] && [ "$lfork" = 0 ] && { sid="$lresume"; parent=""; }   # a plain --resume keeps its id: no new child
   state="$runs/$(date +%Y%m%d-%H%M%S)-$rname.$topic.${sid:0:8}.json"
+  [ -n "$parent" ] && [ "$dry" = 0 ] && link_child "$sid" "$parent" && echo "== linked: child $sid of session $parent (Sheepfold)"
   sess_args
 }
+# a run record on this host names the session already: its id is spent (a requeue's entry, a re-armed job)
+sid_used() { grep -qsF "\"session\": \"$1\"" "$runs"/*."${1:0:8}".json; }
 # claude's words for the session, into $sargs: a fresh one under our id; --resume, the id kept; or a
 # fork, the one form in which claude takes a caller's id beside --resume (header, --start)
 sess_args() {
@@ -5318,6 +5401,7 @@ chain_record() {
   [ "$vendor_pending_built" = 1 ] && crec+=(vendor_pending_built=1)   # a CI pending wait after its build: the run resumes
   [ -n "$vendor_wake" ] && crec+=(vendor_wake="$vendor_wake")   # a proved wake after its build: the run resumes
   crec+=(prio="$prio")   # the run's rank in the queue (dispatch --priority); S4's --next inherits it
+  [ -n "$parent" ] && crec+=(parent="$parent")   # the session it was started for (header, The child link)
   crec+=(max_h="$max_h")   # the lifetime cap's hours, dispatch-rc's watcher's (run_max_s); `life` names a landing's
   [ -n "$life" ] && crec+=(life="$life")
   [ -n "$fromq" ] && crec+=(queue="$fromq" queue_job="${DISPATCH_LABEL:-}")
