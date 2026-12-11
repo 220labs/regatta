@@ -60,6 +60,14 @@ Read `README.md` first: it is the chart. For an agent:
 - The node-up receiver runs from stdin before a checkout may exist. A shared login helper travels as source
   in that same bundle; adding an import alone makes fresh nodes fail before their clone/setup steps. The direct
   script prefers its own checkout's table over a configured core that may still be older.
+- **A node cannot vouch for a repo it does not clone.** Symptom: a shared `up` that cloned builder-host's
+  `node_lacks` by the guest's own tenancy would have put a client tenant's repo, or one outside the render's
+  verdict, on a node every login of its walk reaches (the bug-1715 landing review: two such repos on the shared
+  yard node, none in its handed tenant). Cause: a node's tenancy names only the tenants of what it clones. Clone
+  only through the rendering Mac's plan (`up --node NAME`: expansion and CLONES_OPEN); `yard-node up` without
+  `--node` makes a render-less guest's builders over its checkouts and refuses a guest with a clone plan or
+  scope, as one rendered with `--node` has.
+  prose: which tenant holds a repo on the Mac is runtime state the node cannot read, exercised by `tests/shared_node.py`.
 - `clock` (knowledge-layers S7) changes a live scheduler with `schedule` and `fire`: in a session,
   `list`, `check`, `board` and `--dry-run` only, unless the owner asked for the job. Like `yard-node`
   it is off the allowlist until listed and written as if public: hosts, labels, the workspace and the

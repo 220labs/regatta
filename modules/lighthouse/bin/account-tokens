@@ -333,7 +333,7 @@ def local_walk_note(label, thome):
     if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
                                       and x.get("via") != "orca" and x.get("token_secret") for x in rows):
         return None
-    return f"the node's walk has no token row {label}: `yard-node up` from the Mac with --label {thome}={label} writes it"
+    return f"the node's walk has no token row {label}: `yard-node up --node NAME` from the Mac with --label {thome}={label} writes it"
 
 
 def local_token_info(home, provider="claude"):
@@ -581,7 +581,7 @@ def walk_note():
     if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
                                       and x.get("via") != "orca" and x.get("token_secret") for x in rows):
         return None
-    return f"the node's walk has no token row {label}: `yard-node up` from the Mac with --label {tilde_h}={label} writes it"
+    return f"the node's walk has no token row {label}: `yard-node up --node NAME` from the Mac with --label {tilde_h}={label} writes it"
 
 def wired_here():
     # as the local road's home_wired: the skills link and the first-start keys only `account add` writes

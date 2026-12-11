@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `yard-node up` without `--node` makes a render-less shared guest's builders over agent-ssh (node-up's
+  `shared-up`: steps 8 and 9 over its checkouts), cloning nothing into the node user's projects: a repo the node
+  lacks is the rendering Mac's tenancy verdict, which the node cannot read. A guest with a clone plan or scope (one
+  rendered with `--node`) refuses it, and its builders reach the open repos through `yard-node up --node NAME` from
+  the Mac holding its node folder, which builder-host's repair hint now names first (logbook #1715). Dry runs
+  contact no host, unattended writes still refuse, and an empty `--node ""` is refused as before.
 - built-park-landing (2026-12-10): a build put over a built park is refused, a person's included, with both roads: the
   landing (`autofinish-run <worktree> --by typed`, a person's finish put, which takes a built park at any tip, with
   `--account L --force` where the build's entry forced its login) and a deliberate rebuild (`dispatch <branch> --cancel`,
