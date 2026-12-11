@@ -1226,6 +1226,10 @@ PYLINE
   }
   check "$(wr_run_ids modules/wharf-runs/tests/test_autofinish_run.sh)" "wharf-runs-core wharf-runs-landing wharf-runs-tools " "a shard's own script reaches that shard and the two judging ones"
   check "$(wr_run_ids modules/wharf-runs/tests/test_dispatch.sh)" "wharf-runs-core wharf-runs-dispatch-1 wharf-runs-dispatch-2 wharf-runs-dispatch-3 wharf-runs-dispatch-4 wharf-runs-tools " "test_dispatch.sh reaches its four part shards and the two judging ones alone"
+  # ci-solid S13: the module's CHANGELOG.md beside a test edit keeps that edit's shards; alone it runs every shard
+  check "$(wr_run_ids "$(printf 'modules/wharf-runs/tests/test_queue.sh\nmodules/wharf-runs/CHANGELOG.md')")" "$(wr_run_ids modules/wharf-runs/tests/test_queue.sh)" "test_queue.sh beside the CHANGELOG.md runs test_queue.sh's shards alone"
+  check "$(wr_run_ids modules/wharf-runs/CHANGELOG.md | wc -w | tr -d ' ')" "16" "the CHANGELOG.md alone still reaches all 16 shards"
+  check "$(wr_run_ids "$(printf 'modules/wharf-runs/tests/test_queue.sh\nmodules/wharf-runs/CHANGELOG.md\nmodules/wharf-runs/bin/dispatch')" | wc -w | tr -d ' ')" "16" "a code edit beside them reaches all 16 shards"
   check "$(wr_run_ids modules/wharf-runs/tests/test_vendor.py)" "wharf-runs-core wharf-runs-tools wharf-runs-vendor wharf-runs-macos " "test_vendor.py reaches vendor, its delegated macos shard and the two judging ones"
   check "$(wr_run_ids modules/wharf-runs/tests/test_harness.sh)" "wharf-runs-core wharf-runs-tools wharf-runs-macos " "test_harness.sh reaches tools, its delegated macos shard and core, which judges"
   check "$(wr_run_ids modules/wharf-runs/tests/config_fixture.sh | wc -w | tr -d ' ')" "16" "a shared tests/ helper reaches all 16 shards"

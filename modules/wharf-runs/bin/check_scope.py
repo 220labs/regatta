@@ -172,7 +172,8 @@ for p in changed:
         if m and (not mapsrc or m.group(1) in mods):
             name, rest = m.group(1), m.group(2)
             own.add(name)
-            if not rest.startswith("tests/"): non_test_own.add(name)
+            # the module's CHANGELOG.md is shard-neutral: beside a test edit it keeps that edit's shards (ci-solid S13)
+            if not rest.startswith("tests/") and rest != "CHANGELOG.md": non_test_own.add(name)
             # a suite or prose is the module's own; modules/regatta/tests/lib/ (shared suite helpers, S6), a skill or an agent is behaviour another suite may read
             own_test = rest.startswith("tests/") and not (name == "regatta" and rest.startswith("tests/lib/"))
             if name not in mods or not (own_test or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
@@ -343,14 +344,17 @@ def shard_why(m, sh):
     if m in non_test_own: return "modules/%s changed" % m
     if m in own:
         prefix = "modules/%s/tests/" % m
+        tests_changed = False
         for p in changed:
             if not p.startswith(prefix): continue
+            tests_changed = True
             if sh in judges: return "%s changed, and %s-%s judges every shard's scripts" % (p, m, sh)
             rel = p[len(prefix):]
             stem = re.sub(r"\.(sh|py)$", "", rel) if "/" not in rel else None
             keys = {rel, stem}   # helm's --list-shards names some scripts with their extension
             if stem is None or keys & own_stems[sh] or not keys & all_scripts:
                 return "%s changed" % p
+        if not tests_changed: return "modules/%s changed" % m   # its CHANGELOG.md alone: every shard, as before
     hit = sorted(shard_reach[sh] & deep)
     if hit: return "uses modules/%s, changed" % hit[0]
     if m in universal and (own or deep): return "modules/%s checks every module" % m
