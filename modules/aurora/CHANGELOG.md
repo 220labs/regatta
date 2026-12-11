@@ -6,6 +6,17 @@
   `➤ Recommended:` line. Both the reference template and active evolve instructions state the shape,
   guarded by the evolve-pass suite; the branches pass keeps its deliberate pre-filled verdict.
 
+- `week-digest`: `--promote-tags` walks primary checkouts only (skipping `.claude/worktrees`, linked worktrees whose
+  `.git` is a file, and dependency/build/cache folders) under a `--timeout` deadline (180 s by default), printing
+  what it found and one line naming where it stopped with exit 1 when cut short; the text digest prints the header
+  date and each session's time in the owner's zone (`helm/time-zone` via the core's config reader, else `TZ` or
+  `/etc/localtime`), naming the zone once in its header, while `--json` keeps UTC `ts` and `start`.
+  The deadline also covers individual file reads and stalled filesystem calls; partial results retain the hits
+  already read and name only a location cleared by the confidential fence.
+  Timeout diagnostics now require a `quote` verdict, including directory progress under `--scope`, and use a
+  generic marker until then. Confidential checkouts and nested folders are fenced before any `.git` probe.
+  Registry and fence initialization now share the supervised deadline and retain `scan setup` on expiry;
+  an inaccessible top-level `.git` probe skips that checkout so the remaining readable checkouts still contribute.
 - `week-digest` reports the transcript mirror on every non-confidential read instead of silently reading this host
   alone: when `wharf/transcript-mirror` names peer hosts (read by `tend`'s rule, including one-word-per-line overlay
   notes), each configured host's session count and pull age are printed alongside any `MIRROR_DIR` host (`mirror` in

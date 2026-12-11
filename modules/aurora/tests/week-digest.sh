@@ -360,6 +360,332 @@ else
 fi
 chmod 644 "$MK"; rm -f "$MK" "$(cfg_own wharf-runs/host)"
 
+echo "week-digest-bound: --promote-tags skips worktrees and generated trees, and enforces --timeout"
+mkdir -p "$P/open/.claude/worktrees/topic-1/docs" "$P/open/.claude/worktrees/topic-2/docs" \
+         "$P/open/.claude/commands" "$P/open-wt/docs" \
+         "$P/open/node_modules/pkg" "$P/open/.venv/lib" "$P/open/__pycache__" \
+         "$P/open/build" "$P/open/dist" "$P/open/target"
+printf '<!-- promote: coding --> WORKTREE_TAG_DIR\n' > "$P/open/.claude/worktrees/topic-1/docs/w.md"
+printf 'gitdir: /nonexistent\n' > "$P/open/.claude/worktrees/topic-2/.git"
+printf '<!-- promote: coding --> WORKTREE_TAG_GITFILE\n' > "$P/open/.claude/worktrees/topic-2/docs/w.md"
+printf 'gitdir: /nonexistent\n' > "$P/open-wt/.git"
+printf '<!-- promote: coding --> WORKTREE_TAG_SIBLING\n' > "$P/open-wt/docs/w.md"
+printf '<!-- promote: coding --> CMD_TAG_KEPT\n' > "$P/open/.claude/commands/c.md"
+for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
+  printf '<!-- promote: coding --> GEN_TAG_SKIPPED\n' > "$P/open/$d/x.md"
+done
+out=$("$W" --promote-tags); rc=$?
+check "$rc $(echo "$out" | grep -c WORKTREE_TAG) $(echo "$out" | grep -c GEN_TAG_SKIPPED) $(echo "$out" | grep -c CMD_TAG_KEPT)" "0 0 0 1" \
+  "--promote-tags skips .claude/worktrees, sibling linked worktrees, and generated trees while keeping .claude/commands"
+rm -f "$P/open/.claude/worktrees/topic-1/docs/w.md" "$P/open/.claude/worktrees/topic-2/.git" \
+      "$P/open/.claude/worktrees/topic-2/docs/w.md" "$P/open-wt/.git" "$P/open-wt/docs/w.md" \
+      "$P/open/.claude/commands/c.md"
+for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
+  rm -f "$P/open/$d/x.md"
+done
+
+for bad in "" "--json" "0" "-1" "nope" "inf" "nan"; do
+  if [ -n "$bad" ]; then "$W" --promote-tags --timeout "$bad" > /dev/null 2> "$T/err"; rc=$?; else "$W" --promote-tags --timeout > /dev/null 2> "$T/err"; rc=$?; fi
+  check "$rc $(grep -c '^week-digest: --timeout' "$T/err")" "2 1" "  invalid --timeout (${bad:-missing}): exit 2, one stderr line"
+done
+"$W" --promote-tags --timeout=0 > /dev/null 2> "$T/err"
+check "$? $(grep -c '^week-digest: --timeout' "$T/err")" "2 1" "  invalid --timeout=0: exit 2, one stderr line"
+
+# Deterministic deadline test (patched time.monotonic) plus real CLI --timeout: prints partial hits and stop line, exit 1, never naming confidential folders
+mkdir -p "$T/dl/projects/alpha/docs" "$T/dl/projects/beta/docs" "$T/dl/projects/secret/docs" "$T/dl/cfg/regatta"
+printf '%s\n' "$T/dl/projects" > "$T/dl/cfg/regatta/projects"
+printf '{"repos": {"alpha": {}, "beta": {}, "secret": {}}, "scopes": {"sec": {"repos": ["secret"], "confidential": true}}}\n' > "$T/dl/repos.json"
+printf '<!-- promote: coding --> ALPHA_HIT\n<!-- promote: coding --> LATE_HIT\n' > "$T/dl/projects/alpha/docs/a.md"
+printf '<!-- promote: coding --> BETA_HIT\n' > "$T/dl/projects/beta/docs/b.md"
+printf '<!-- promote: coding --> SECRET_HIT\n' > "$T/dl/projects/secret/docs/s.md"
+cat > "$T/deadline.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, os, sys
+from types import SimpleNamespace
+from unittest import mock
+
+sys.dont_write_bytecode = True
+os.environ["REGATTA_CONFIG"] = sys.argv[2]
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[3]
+spec = importlib.util.spec_from_loader("wd_dl", importlib.machinery.SourceFileLoader("wd_dl", sys.argv[1]))
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+
+now = [100.0]
+real_open = open
+def fake_open(path, *a, **kw):
+    if str(path).endswith("a.md"):
+        now[0] = 102.0
+    return real_open(path, *a, **kw)
+out = io.StringIO()
+with mock.patch.object(wd.time, "monotonic", side_effect=lambda: now[0]), \
+     mock.patch.object(wd.threading, "Thread", side_effect=lambda target, **kw: SimpleNamespace(start=target)), \
+     mock.patch("builtins.open", side_effect=fake_open), \
+     mock.patch.object(wd.sys, "argv", [sys.argv[1], "--promote-tags", "--timeout", "1"]), \
+     contextlib.redirect_stdout(out):
+    rc = wd.main()
+lines = out.getvalue().splitlines()
+print(rc, len(lines), lines[0], lines[-1])
+PY
+dl_out=$(python3 "$T/deadline.py" "$W" "$T/dl/cfg" "$T/dl/repos.json")
+check "$dl_out" "1 2 $T/dl/projects/alpha/docs/a.md:1:<!-- promote: coding --> ALPHA_HIT (promote-tags stopped at $T/dl/projects/alpha/docs/a.md after 1s — partial result)" \
+  "  --promote-tags at deadline inside a file: keeps the first hit, skips later lines, exit 1"
+# When a confidential scope precedes the stop point, it is counted as fenced and never named in the stopped line
+mkdir -p "$T/dl/projects/zeta/docs"
+printf '<!-- promote: coding --> ZETA_TAG\n' > "$T/dl/projects/zeta/docs/z.md"
+cat > "$T/deadline_sec.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, os, sys
+from types import SimpleNamespace
+from unittest import mock
+
+sys.dont_write_bytecode = True
+os.environ["REGATTA_CONFIG"] = sys.argv[2]
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[3]
+spec = importlib.util.spec_from_loader("wd_dl2", importlib.machinery.SourceFileLoader("wd_dl2", sys.argv[1]))
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+
+# Advance the clock while fencing secret, then stop at zeta without naming secret.
+now = [0.0]
+real_fences = wd.registry_fences
+def fake_fences(scope):
+    fence, mfence, torn, confidential = real_fences(scope)
+    def timed_fence(path):
+        verdict = fence(path)
+        if str(path).endswith("/secret"):
+            now[0] = 2.0
+        return verdict
+    return timed_fence, mfence, torn, confidential
+out = io.StringIO()
+with mock.patch.object(wd.time, "monotonic", side_effect=lambda: now[0]), \
+     mock.patch.object(wd.threading, "Thread", side_effect=lambda target, **kw: SimpleNamespace(start=target)), \
+     mock.patch.object(wd, "registry_fences", side_effect=fake_fences), \
+     mock.patch.object(wd.sys, "argv", [sys.argv[1], "--promote-tags", "--timeout", "1"]), \
+     contextlib.redirect_stdout(out):
+    rc = wd.main()
+txt = out.getvalue()
+print(rc, "secret" in txt, "(1 folder(s) of a confidential scope not read — its own pass reads them)" in txt, f"(promote-tags stopped at {os.path.join(os.path.dirname(sys.argv[3]), 'projects', 'zeta')} after 1s — partial result)" in txt)
+PY
+check "$(python3 "$T/deadline_sec.py" "$W" "$T/dl/cfg" "$T/dl/repos.json")" "1 False True True" \
+  "  confidential folder before deadline is counted and never named in stopped line"
+cli_dl=$(REGATTA_CONFIG="$T/dl/cfg" CLAUDE_REPOS_JSON="$T/dl/repos.json" "$W" --promote-tags --timeout 1e-9); cli_rc=$?
+check "$cli_rc $(echo "$cli_dl" | grep -c '^(promote-tags stopped at .* after 1e-09s — partial result)$')" "1 1" \
+  "  real CLI --promote-tags --timeout 1e-9: exits 1 with one stopped line"
+
+# A FIFO blocks inside open(), beyond the reach of between-file or per-line checks.
+mkfifo "$T/dl/projects/beta/docs/stalled.md"
+cat > "$T/stalled.py" <<'PY'
+import os, subprocess, sys
+
+env = dict(os.environ, REGATTA_CONFIG=sys.argv[2], CLAUDE_REPOS_JSON=sys.argv[3])
+run = subprocess.run([sys.argv[1], "--promote-tags", "--timeout", "0.5"],
+                     env=env, capture_output=True, text=True, timeout=10)
+lines = run.stdout.splitlines()
+assert run.returncode == 1 and not run.stderr, run
+assert any("ALPHA_HIT" in line for line in lines), lines
+assert lines[-1].endswith("/beta/docs/stalled.md after 0.5s — partial result)"), lines
+assert sum(line.startswith("(promote-tags stopped at ") for line in lines) == 1, lines
+assert "secret" not in run.stdout and "SECRET_HIT" not in run.stdout, lines
+print("ok")
+PY
+check "$(python3 "$T/stalled.py" "$W" "$T/dl/cfg" "$T/dl/repos.json")" ok \
+  "  a stalled filesystem open: exits at the deadline with partial hits and one safe stop line"
+rm -f "$T/dl/projects/beta/docs/stalled.md"
+
+echo "week-digest-bound: progress paths and checkout probes obey the fence"
+mkdir -p "$T/dl/projects/alpha/sealed/docs"
+printf '<!-- promote: coding --> SEALED_HIT\n' > "$T/dl/projects/alpha/sealed/docs/s.md"
+cat > "$T/progress_fence.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, os, sys
+import errno
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.dont_write_bytecode = True
+os.environ["REGATTA_CONFIG"] = sys.argv[2]
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[3]
+spec = importlib.util.spec_from_loader("wd_progress", importlib.machinery.SourceFileLoader("wd_progress", sys.argv[1]))
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+
+def run(fence, now, scope=None):
+    out, err = io.StringIO(), io.StringIO()
+    argv = [sys.argv[1], "--promote-tags", "--timeout", "1"]
+    if scope:
+        argv += ["--scope", scope]
+    with mock.patch.object(wd, "registry_fences", return_value=(fence, None, False, False)), \
+         mock.patch.object(wd.time, "monotonic", side_effect=lambda: now[0]), \
+         mock.patch.object(wd.threading, "Thread", side_effect=lambda target, **kw: SimpleNamespace(start=target)), \
+         mock.patch.object(wd.sys, "argv", argv), \
+         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = wd.main()
+    assert not err.getvalue(), err.getvalue()
+    return rc, out.getvalue().splitlines()
+
+# Expire at an outside top-level checkout, its os.walk row, or a nested directory.
+# No quote has been reached, so even the projects root must stay out of the diagnostic.
+for stage in ("top", "directory", "nested"):
+    now, calls = [0.0], []
+    def scoped_fence(path):
+        path = Path(path)
+        calls.append(path)
+        if ((stage == "top" and path.name == "alpha") or
+            (stage == "directory" and path.name == "alpha" and calls.count(path) == 2) or
+            (stage == "nested" and path == wd.common.PROJECTS / "alpha" / "docs")):
+            now[0] = 2.0
+        return "quote" if "beta" in path.parts else "outside"
+    rc, lines = run(scoped_fence, now, "wanted")
+    assert (rc, lines) == (1, ["(promote-tags stopped at scan setup after 1s — partial result)"]), (stage, rc, lines)
+
+# After a quote, an outside project cannot replace the last permitted location.
+now = [0.0]
+def after_quote(path):
+    path = Path(path)
+    if path.name == "beta":
+        now[0] = 2.0
+    return "quote" if "alpha" in path.parts else "outside"
+rc, lines = run(after_quote, now, "wanted")
+assert rc == 1 and "ALPHA_HIT" in "\n".join(lines), (rc, lines)
+assert "/alpha/" in lines[-1] and "beta" not in "\n".join(lines), lines
+
+# Permission errors from .git probes must never occur on fenced checkouts, at either depth.
+real_path_is_file, real_isfile = Path.is_file, os.path.isfile
+for hidden in (wd.common.PROJECTS / "secret", wd.common.PROJECTS / "alpha" / "sealed"):
+    fenced = []
+    def fence(path):
+        if Path(path) == hidden or hidden in Path(path).parents:
+            fenced.append(Path(path))
+            return "fenced"
+        return "quote"
+    def path_is_file(path):
+        if Path(path) == hidden / ".git":
+            raise PermissionError(str(path))
+        return real_path_is_file(path)
+    def isfile(path):
+        if Path(path) == hidden / ".git":
+            raise PermissionError(str(path))
+        return real_isfile(path)
+    with mock.patch.object(Path, "is_file", path_is_file), \
+         mock.patch.object(wd.os.path, "isfile", side_effect=isfile):
+        rc, lines = run(fence, [0.0])
+    assert rc == 0 and fenced == [hidden], (hidden, rc, fenced, lines)
+    assert "(1 folder(s) of a confidential scope not read — its own pass reads them)" in lines, lines
+    assert str(hidden) not in "\n".join(lines), lines
+
+# Keep real Path.is_file(): Python 3.9 propagates EACCES from its stat call.
+real_stat = Path.stat
+blocked = wd.common.PROJECTS / "beta" / ".git"
+def stat(path, *args, **kwargs):
+    if Path(path) == blocked:
+        raise PermissionError(errno.EACCES, "fixture denied", str(path))
+    return real_stat(path, *args, **kwargs)
+with mock.patch.object(Path, "stat", stat):
+    rc, lines = run(lambda path: "quote", [0.0])
+text = "\n".join(lines)
+assert rc == 0 and "ALPHA_HIT" in text and "ZETA_TAG" in text, (rc, lines)
+assert "promote-tags stopped" not in text, lines
+print("ok")
+PY
+check "$(python3 "$T/progress_fence.py" "$W" "$T/dl/cfg" "$T/dl/repos.json")" ok \
+  "  scoped progress and .git probes obey the fence; an inaccessible checkout does not abort the scan"
+
+cat > "$T/setup_timeout.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, os, subprocess, sys, threading
+from types import SimpleNamespace
+from unittest import mock
+
+sys.dont_write_bytecode = True
+os.environ["REGATTA_CONFIG"] = sys.argv[2]
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[3]
+spec = importlib.util.spec_from_loader("wd_setup", importlib.machinery.SourceFileLoader("wd_setup", sys.argv[1]))
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+
+if sys.argv[-1] == "--stall":
+    # A blocked fence initialization must not keep the CLI alive past the deadline.
+    with mock.patch.object(wd.common, "gather_fence", side_effect=lambda *a, **kw: threading.Event().wait()), \
+         mock.patch.object(wd.sys, "argv", [sys.argv[1], "--promote-tags", "--scope", "sec", "--timeout", "0.2"]):
+        raise SystemExit(wd.main())
+
+for operation in ("read_registry", "gather_fence"):
+    now = [0.0]
+    original = getattr(wd.common, operation)
+    def delayed(*args, **kwargs):
+        now[0] = 2.0
+        return original(*args, **kwargs)
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(wd.common, operation, side_effect=delayed), \
+         mock.patch.object(wd.time, "monotonic", side_effect=lambda: now[0]), \
+         mock.patch.object(wd.threading, "Thread", side_effect=lambda target, **kw: SimpleNamespace(start=target)), \
+         mock.patch.object(wd, "_promote_scan") as scan, \
+         mock.patch.object(wd.sys, "argv", [sys.argv[1], "--promote-tags", "--scope", "sec", "--timeout", "1"]), \
+         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = wd.main()
+    assert rc == 1 and not err.getvalue(), (operation, rc, err.getvalue())
+    assert out.getvalue() == "(promote-tags stopped at scan setup after 1s — partial result)\n", out.getvalue()
+    scan.assert_not_called()
+
+child = subprocess.run([sys.executable, "-B", __file__] + sys.argv[1:] + ["--stall"],
+                       capture_output=True, text=True, timeout=10)
+assert child.returncode == 1 and not child.stderr, child
+assert child.stdout == "(promote-tags stopped at scan setup after 0.2s — partial result)\n", child
+print("ok")
+PY
+check "$(python3 "$T/setup_timeout.py" "$W" "$T/dl/cfg" "$T/dl/repos.json")" ok \
+  "  registry and fence initialization share the deadline; stalled setup returns one safe marker and exit 1"
+
+echo "week-digest-bound: owner's timezone in text digest, UTC kept in --json"
+DAYS_TZ=$(python3 -c 'import datetime as d; print(max(7, (d.date.today() - d.date(2026, 12, 7)).days + 2))')
+DAYS_SUM=$(python3 -c 'import datetime as d; print(max(7, (d.date.today() - d.date(2026, 7, 7)).days + 2))')
+mkdir -p "$L/$(slug "$P/open")" "$(cfg_own helm)"
+cat > "$L/$(slug "$P/open")/tz1.jsonl" <<'JSONL'
+{"type": "user", "origin": {"kind": "human"}, "sessionId": "tz-pst-1", "timestamp": "2026-12-07T09:35:00.000Z", "message": {"content": "TZWINTER morning prompt"}}
+JSONL
+cat > "$L/$(slug "$P/open")/tz2.jsonl" <<'JSONL'
+{"type": "user", "origin": {"kind": "human"}, "sessionId": "tz-eve-2", "timestamp": "2026-12-07T02:25:00.000Z", "message": {"content": "TZMIDNIGHT evening prompt"}}
+JSONL
+cat > "$L/$(slug "$P/open")/tz3.jsonl" <<'JSONL'
+{"type": "user", "origin": {"kind": "human"}, "sessionId": "tz-pdt-3", "timestamp": "2026-07-07T09:35:00.000Z", "message": {"content": "TZSUMMER summer prompt"}}
+JSONL
+printf 'America/Los_Angeles\n' > "$(cfg_own helm/time-zone)"
+out=$(TZ=UTC "$W" --days "$DAYS_TZ"); rc=$?
+want_day=$(python3 -c 'import datetime as d, zoneinfo; print(d.datetime.now(zoneinfo.ZoneInfo("America/Los_Angeles")).date().isoformat())')
+check "$rc $(echo "$out" | head -1 | grep -c "($want_day) · America/Los_Angeles$") $(echo "$out" | grep -c 'America/Los_Angeles')" "0 1 1" \
+  "helm/time-zone America/Los_Angeles (over TZ=UTC): header date and zone named once in header"
+check "$(echo "$out" | grep -c '^### 2026-12-07 01:35 · tz-pst-1$')" 1 \
+  "  session at 09:35 UTC printed 01:35 under fixture zone America/Los_Angeles"
+check "$(echo "$out" | grep -c '^### 2026-12-06 18:25 · tz-eve-2$')" 1 \
+  "  session at 02:25 UTC printed 2026-12-06 18:25 (previous day in owner's zone)"
+check "$(echo "$out" | grep -Ec '09:35|02:25')" 0 \
+  "  no raw UTC session times printed in text digest"
+out_sum=$(TZ=UTC "$W" --days "$DAYS_SUM")
+check "$(echo "$out_sum" | grep -c '^### 2026-07-07 02:35 · tz-pdt-3$')" 1 \
+  "  summer session at 09:35 UTC printed 02:35 (DST via ZoneInfo)"
+out_json=$(TZ=UTC "$W" --days "$DAYS_TZ" --json)
+check "$(echo "$out_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+s = {x["session"]: x for x in d["sessions"]}
+print(s["tz-pst-1"]["start"], s["tz-pst-1"]["prompts"][0]["ts"], "America/Los_Angeles" in json.dumps(d))')" \
+  "2026-12-07T09:35:00.000Z 2026-12-07T09:35:00.000Z False" \
+  "  --json keeps UTC start and ts unchanged"
+rm -f "$(cfg_own helm/time-zone)"
+out_env=$(TZ=America/Los_Angeles "$W" --days "$DAYS_TZ")
+check "$(echo "$out_env" | head -1 | grep -c ' · America/Los_Angeles$') $(echo "$out_env" | grep -c '^### 2026-12-07 01:35 · tz-pst-1$')" "1 1" \
+  "no helm/time-zone: falls back to TZ"
+out_utc=$(TZ=UTC "$W" --days "$DAYS_TZ")
+check "$(echo "$out_utc" | head -1 | grep -c ' · UTC$') $(echo "$out_utc" | grep -c '^### 2026-12-07 09:35 · tz-pst-1$')" "1 1" \
+  "no helm/time-zone and TZ=UTC: prints UTC and names UTC in header"
+printf 'constructor\n' > "$(cfg_own helm/time-zone)"
+out_bad=$(TZ=UTC "$W" --days "$DAYS_TZ"); rc=$?
+check "$rc $(echo "$out_bad" | head -1 | grep -c ' · UTC$') $(echo "$out_bad" | grep -c '^### 2026-12-07 09:35 · tz-pst-1$')" "0 1 1" \
+  "invalid helm/time-zone: falls back to host zone cleanly without failing"
+printf 'Etc/UTC\n' > "$(cfg_own helm/time-zone)"
+out_etc=$(TZ=America/Los_Angeles "$W" --days "$DAYS_TZ")
+check "$(echo "$out_etc" | head -1 | grep -c ' · UTC$') $(echo "$out_etc" | grep -c '^### 2026-12-07 09:35 · tz-pst-1$')" "1 1" \
+  "helm/time-zone Etc/UTC: normalizes to UTC and formats in UTC"
+rm -f "$(cfg_own helm/time-zone)" "$L/$(slug "$P/open")/tz1.jsonl" "$L/$(slug "$P/open")/tz2.jsonl" "$L/$(slug "$P/open")/tz3.jsonl"
+
 echo "an older core (no transcript.machine_start): the read refuses in one line, --promote-tags still runs"
 mkdir -p "$T/old/modules"; cp -R "$D/../regatta" "$T/old/modules/regatta"; cp -R "$D" "$T/old/modules/aurora"
 printf 'TAIL_BYTES = 2_000_000\n' > "$T/old/modules/regatta/hooks/transcript.py"
