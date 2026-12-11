@@ -603,7 +603,7 @@ fi
 # The regatta core (lib/core_path.py, C2) and the peers it finds (common.tool): keel (M4), account and
 # trust-projects (lighthouse, G12), ask and helm (helm, G22; the overlay's until B12). One call, read
 # once; a missing peer is an empty value and its caller's fallback.
-core=""; overlay=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p_gate=""; p_pr=""; p_wharf=""
+core=""; overlay=""; lbin=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p_gate=""; p_pr=""; p_wharf=""
 # The private values (the scrub's conventions): the peers and their ssh aliases (`wharf-runs/ssh`,
 # <host>:<alias> a line), the dispatch host (`wharf-runs/dispatch-host`), the launchd label prefix
 # (`wharf-runs/label-prefix`, and `wharf-runs/label-prefix-previous`: the one before a move, whose jobs
@@ -679,13 +679,30 @@ out["projects"] = str(common.PROJECTS) if common else os.path.expanduser("~/proj
 # `wharf-runs/queue-repo` alone until S2 (dispatch-queue's header: no helm/logbook-repo fallback yet)
 out["qkeys"] = "1" if os.path.exists(os.path.join(cfg, "wharf-runs/queue-repo")) else ""
 if common:
+    import subprocess
     old = common.overlay_root()
-    if old and (old / "bin").is_dir():
-        # its main checkout, as the old code anchored on its own: a worktree goes away at /finish
-        import subprocess
+    if old and old.is_dir():
+        # The marker selects the default repo even when the data-only overlay has no bin directory.
         gd = subprocess.run(["git", "-C", str(old), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            capture_output=True, text=True).stdout.strip()
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
         out["overlay"] = os.path.dirname(gd) if gd.endswith("/.git") else str(old.resolve())
+    lb = common.launcher_bin() if hasattr(common, "launcher_bin") else (old / "bin" if old else None)
+    if lb and lb.is_dir():
+        # its main checkout, as the old code anchored on its own: a worktree goes away at /finish
+        if lb.is_symlink():
+            out["lbin"] = str(lb)
+        else:
+            gd = subprocess.run(["git", "-C", str(lb), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+            top = subprocess.run(["git", "-C", str(lb), "rev-parse", "--show-toplevel"],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+            if gd.endswith("/.git") and top:
+                main_top = os.path.dirname(gd)
+                rel = os.path.relpath(str(lb.resolve()), os.path.realpath(top))
+                out["lbin"] = os.path.normpath(os.path.join(main_top, rel))
+            else:
+                resolved = lb.resolve()
+                out["lbin"] = str(resolved)
     for var, name in (("p_account", "account"), ("p_trust", "trust-projects"), ("p_keel", "keel"),
                       ("p_ask", "ask"), ("p_helm", "helm"), ("p_gate", "review-gate"), ("p_todo", "todo-md"),
                       ("p_pr", "pr"), ("p_merge", "list-merge")):
@@ -713,13 +730,12 @@ p_review="$here/bin/build-review"   # the build's review record (build-review), 
 [ -n "$core" ] || { echo "dispatch: the regatta core is missing — install the \`regatta\` plugin, or name a clone in the regatta config dir's \`home\` file" >&2; exit 2; }
 # The default repo: the overlay's checkout where one is installed (the config dir's `regatta/overlay`),
 # else the main checkout of the clone this file sits in — never a worktree, whose branch is not the run's.
-# The job's script path likewise: the overlay's shim (the path its jobs always named, kept for good:
-# claude-host starts only the overlay's scripts, B14a's D2), else this module in the main checkout; a
-# worktree's copy goes away at /finish.
+# The job executable comes from launcher-bin independently (the overlay bin fallback on an older core),
+# else this module in the main checkout; a worktree copy goes away at /finish.
 mainco="$(cd "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
 primary="${overlay:-$mainco}"
 jobbin="$mainco/modules/wharf-runs/bin/dispatch"
-[ -n "$overlay" ] && [ -f "$overlay/bin/dispatch" ] && jobbin="$overlay/bin/dispatch"
+[ -n "$lbin" ] && [ -f "$lbin/dispatch" ] && jobbin="$lbin/dispatch"
 RCH="${DISPATCH_RCHOSTS:-$here/bin/rc-hosts}"
 LC="${DISPATCH_LAUNCHCTL:-launchctl}"
 # The launcher (dispatch-queue S7's Linux half): launchd's launchctl on a Mac, as before; elsewhere this module's

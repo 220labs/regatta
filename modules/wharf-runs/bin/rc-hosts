@@ -229,19 +229,30 @@ TCC_JOB = OURS + "tcc-probe"   # --probe-all's and the walk's touches, a child o
 TCC_RESULTS = LAUNCHER.with_name("claude-host.tcc.json")   # --probe-all's last answer, per build
 
 
-def primary():
-    """The checkout claude-host's allowlist names (never a worktree): the overlay's, where one is
-    installed (its claude-host.c lists its scripts), else this module in the main checkout (the
-    config dir's `home`), else the module this file sits in."""
-    old = common.overlay_root() if common else None   # the overlay's marker (the `legacy` file until B14b)
-    if old:
-        return old
+def launcher_dir():
+    """The bin/ folder claude-host's allowlist names (never a worktree): `wharf-runs/launcher-bin`
+    (else the overlay's bin/, via the core's launcher_bin), else this module's bin/ in the main
+    checkout (the config dir's `home`), else this file's own bin/."""
+    lb = (common.launcher_bin() if hasattr(common, "launcher_bin") else (common.overlay_root() / "bin" if common.overlay_root() else None)) if common else None
+    if lb:
+        return lb
     home = common.config_line("home") if common else ""
     mod = Path(home).expanduser() / "modules" / "wharf-runs" if home else None
-    return mod if mod and (mod / "bin").is_dir() else BIN.parent
+    return (mod / "bin") if mod and (mod / "bin").is_dir() else BIN
 
 
-PRIMARY = primary()
+def primary():
+    """The checkout claude-host's allowlist names (never a worktree): launcher_dir()'s parent."""
+    return launcher_dir().parent
+
+
+LAUNCHER_BIN = launcher_dir()
+PRIMARY = LAUNCHER_BIN.parent
+
+
+def _lbin():
+    """The launcher's bin/ folder: LAUNCHER_BIN, or PRIMARY / 'bin' when a test moved PRIMARY."""
+    return PRIMARY / "bin" if PRIMARY != LAUNCHER_BIN.parent else LAUNCHER_BIN
 # bin/claude-host.c's SCRIPTS: the overlay's scripts it starts. CLAIMERS are the ones that start
 # claude (bin/account's `claude -p` runs under usage-report), which --agents wants through it.
 SCRIPTS = ("dispatch", "dispatch-rc", "weekly-run", "autofinish", "usage-report", "rc-hosts")
@@ -574,18 +585,21 @@ def config_dir_of(plist):
 
 
 def source():
-    """claude-host.c — the launcher's source, the overlay's file (it names the overlay's scripts):
-    RC_HOSTS_SOURCE for the tests, else the overlay's bin/ (B14b: tool() has no overlay fallback
-    any more, and the file lives nowhere else), else wherever the core finds it; None when nowhere."""
+    """claude-host.c — the launcher's source: RC_HOSTS_SOURCE for the tests, else wharf-runs' own
+    copy (`bin/claude-host.c`, via common.tool), else the launcher folder's copy (`launcher_bin()`),
+    None when nowhere."""
     v = os.environ.get("RC_HOSTS_SOURCE")
     if v:
         return Path(v)
     if not common:
         return None
-    ov = common.overlay_root()
-    if ov and (Path(ov) / "bin" / "claude-host.c").is_file():
-        return Path(ov) / "bin" / "claude-host.c"
-    return common.tool("claude-host.c")
+    found = common.tool("claude-host.c")
+    if found:
+        return found
+    lb = common.launcher_bin() if hasattr(common, "launcher_bin") else (common.overlay_root() / "bin" if common.overlay_root() else None)
+    if lb and (lb / "claude-host.c").is_file():
+        return lb / "claude-host.c"
+    return None
 
 
 def ident(path, rc, host):
@@ -1816,7 +1830,7 @@ def owed_line(labels: list) -> str:
         return ""
     shown = ", ".join(labels[:3]) + (f" +{len(labels) - 3}" if len(labels) > 3 else "")
     return (f"this Mac owes its claude-host sitting: {len(labels)} job(s) start claude bare ({shown}), so macOS"
-            f" asks its privacy prompts again after every Claude Code update — {PRIMARY / 'bin' / 'rc-hosts'}"
+            f" asks its privacy prompts again after every Claude Code update — {_lbin() / 'rc-hosts'}"
             " --grant, at this Mac's screen (about 5 min)")
 
 
@@ -1829,7 +1843,7 @@ def allowed(argv):
     if argv[0] in ("claude", str(CLAUDE)):
         return True
     i = 1 if argv[0] == "/usr/bin/python3" and len(argv) > 1 else 0
-    return argv[i] in {str(PRIMARY / "bin" / s) for s in SCRIPTS}
+    return argv[i] in {str(_lbin() / s) for s in SCRIPTS}
 
 
 def startable(argv):
@@ -1870,7 +1884,7 @@ def claimer(arg):
                 if not cds:
                     return name, False
                 word = os.path.join(expand(cds[-1]), word)
-            return name, os.path.normpath(word) == str(PRIMARY / "bin" / name)
+            return name, os.path.normpath(word) == str(_lbin() / name)
     return None
 
 
@@ -1894,7 +1908,7 @@ def agent_problem(args):
         if hit and str(LAUNCHER) not in a:
             name, ours = hit
             if not ours:
-                return f"runs {name} from outside {PRIMARY / 'bin'}, which claude-host's allowlist names", "outside"
+                return f"runs {name} from outside {_lbin()}, which claude-host's allowlist names", "outside"
             return f"runs {name}, which starts claude, without claude-host", "bare"
     return None
 
@@ -1931,7 +1945,7 @@ def automations(on):
     counted = 0
     # a fire's own clock writes and loads the plist each night: the primary's, or this module's own
     # (the copy rc-hosts runs from), never another checkout's
-    ours = {str((PRIMARY / "bin" / "clock").resolve()), str((BIN / "clock").resolve())}
+    ours = {str((_lbin() / "clock").resolve()), str((BIN / "clock").resolve())}
     outside = lambda cl: "/" in cl and str(Path(os.path.expandvars(cl)).expanduser().resolve()) not in ours
     for a in autos:
         name = a.get("name") or a.get("id")
@@ -1972,7 +1986,7 @@ def automations(on):
         elif not hit[1]:
             tag = "OUTSIDE " if on else "note    "
             counted += on
-            print(f"  {tag} automation {name}: launches {hit[0]} from outside {PRIMARY / 'bin'}, which claude-host's allowlist names")
+            print(f"  {tag} automation {name}: launches {hit[0]} from outside {_lbin()}, which claude-host's allowlist names")
         else:
             print(f"  ok       automation {name}: Orca starts its run; {hit[0]} is the primary checkout's")
     return counted
@@ -2072,7 +2086,7 @@ def agents(fix=False, quiet=False):
         return 0
     outside = sum(1 for b in bad if b[3] == "outside")
     if outside:
-        print(f"           {outside} job(s) run a script outside {PRIMARY / 'bin'}: claude-host won't start"
+        print(f"           {outside} job(s) run a script outside {_lbin()}: claude-host won't start"
               " them — point each at the primary checkout's script")
     if not quiet:
         counted += automations(on)
@@ -2089,7 +2103,7 @@ def fix_agent(label, plist, dest=None):
     if args and args[0] == "/bin/sh" and len(args) == 3 and args[1] == "-c":
         line = args[2]
         for s in CLAIMERS:
-            path = str(PRIMARY / "bin" / s)
+            path = str(_lbin() / s)
             line = line.replace(f"'{path}'", f"'{LAUNCHER}' '{path}'")
         new = args[:2] + [line]
     else:
@@ -2322,7 +2336,7 @@ def tcc_job(mode, only=(), timeout=60):
     LOGS.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
     log = LOGS / "tcc-probe.log"
-    args = [str(LAUNCHER), "/usr/bin/python3", str(PRIMARY / "bin" / "rc-hosts"), "--tcc-run", mode, *only]
+    args = [str(LAUNCHER), "/usr/bin/python3", str(_lbin() / "rc-hosts"), "--tcc-run", mode, *only]
     try:
         load(TCC_JOB, {"Label": TCC_JOB, "ProgramArguments": args, "RunAtLoad": True,
                        "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
@@ -2348,7 +2362,7 @@ def primary_knows():
     finds it ($REGATTA_HOME, else the config dir's `home`), and judge that file's text (rc-hosts-shim-knows,
     2026-11-13: --probe-all and --grant refused on every Mac though the code they would run knew --tcc-run)."""
     try:
-        text = (PRIMARY / "bin" / "rc-hosts").read_text()
+        text = (_lbin() / "rc-hosts").read_text()
         shim = re.search(r"^__file__, _regatta_code = _regatta_load\('([^']+)'\)$", text, re.M)
         if shim:
             home = os.environ.get("REGATTA_HOME") or (common.config_line("home") if common else "")
@@ -2357,7 +2371,7 @@ def primary_knows():
     except OSError:
         ok = False
     if not ok:
-        print(f"  FAIL     {PRIMARY / 'bin' / 'rc-hosts'} does not know --tcc-run yet: land this first,"
+        print(f"  FAIL     {_lbin() / 'rc-hosts'} does not know --tcc-run yet: land this first,"
               " and fast-forward that checkout")
     return ok
 

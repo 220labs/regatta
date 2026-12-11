@@ -812,19 +812,29 @@ check "$(line "$T/out-e5" e-self)" "start (E)" "  and the launcher's own files"
 check "$(line "$T/out-e5" e-wf)" "start (B)" "  and the launcher's own workflow.json"
 check "$(line "$T/out-e5" e-boot)" "start (B)" "  and bootstrap.sh"
 check "$(line "$T/out-e5" e-hooks-small)" "start (B)" "  and B, under 100 lines"
-echo "D1-A (2026-10-13): outside the launcher only a repo's autofinish_exclude and in_place gate; C launches a gate"
-mkdir -p "$T/overlay/launcher-repo"; rm -rf "$T/cfg-launch"; cp -R "$REGATTA_CONFIG" "$T/cfg-launch"; echo "$T/overlay/launcher-repo" > "$T/cfg-launch/regatta/overlay"
+echo "D1-A (2026-10-13) & coding-scope S2: LAUNCHER comes from wharf-runs' claude-host.c, never launcher-bin or overlay_root"
+mkdir -p "$T/overlay/regatta-overlay" "$T/overlay/wrong-repo/bin" "$T/cfg-launch/wharf-runs" "$T/s2-c"
+rm -rf "$T/cfg-launch"; cp -R "$REGATTA_CONFIG" "$T/cfg-launch"; mkdir -p "$T/cfg-launch/wharf-runs"
+echo "$T/overlay/regatta-overlay" > "$T/cfg-launch/regatta/overlay"
+echo "$T/overlay/wrong-repo/bin" > "$T/cfg-launch/wharf-runs/launcher-bin"
 for k in guarded orca-deny log-dir projects; do [ -e "$T/cfg-launch/regatta/$k" ] || echo "$T/$k" > "$T/cfg-launch/regatta/$k"; done
-check "$(env -u AUTOFINISH_LAUNCHER -u AUTOFINISH_LANDER REGATTA_CONFIG="$T/cfg-launch" python3 - "$B/autofinish" <<'EOF' 2>&1
+printf 'static const char *p = "%%s/projects/launcher-repo/bin/%%s";\n' > "$T/s2-c/claude-host.c"
+cat > "$T/s2-launch.py" <<'PY'
 import sys
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
-print(m.LAUNCHER, bool(m.touches_gate("/x/launcher-repo", "main", [], ["hooks/a.py"])), bool(m.touches_gate("/x/shop", "main", [], ["hooks/a.py"])))
-EOF
-)" "launcher-repo True False" "the launcher is the repo named for the overlay checkout by default: touches_gate reads hooks/ there, not elsewhere (a reader only)"
+print(m.LAUNCHER,
+      bool(m.touches_gate("/x/launcher-repo", "main", [], ["bin/autofinish"])),
+      bool(m.touches_gate("/x/regatta-overlay", "main", [], ["bin/autofinish"])),
+      bool(m.touches_gate("/x/wrong-repo", "main", [], ["bin/autofinish"])),
+      bool(m.touches_gate("/x/shop", "main", [], ["hooks/a.py"])))
+PY
+check "$(env -u AUTOFINISH_LAUNCHER -u AUTOFINISH_LANDER REGATTA_CONFIG="$T/cfg-launch" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-c/claude-host.c" python3 "$T/s2-launch.py" "$B/autofinish" 2>&1)" \
+  "launcher-repo True False False False" \
+  "after a flip, LAUNCHER comes from claude-host.c, never overlay_root or launcher-bin: touches_gate names bin/autofinish there alone"
 # rename S4 (M10): AUTOFINISH_LANDER is the old name of AUTOFINISH_LAUNCHER, read until S8; the new one wins
 lname() { env -u AUTOFINISH_LAUNCHER -u AUTOFINISH_LANDER "$@" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("autofinish", sys.argv[1]).load_module().LAUNCHER)' "$B/autofinish" 2>&1; }
-check "$(lname)" "None" "  no overlay installed: no repo is the launcher's"
+check "$(lname AUTOFINISH_LAUNCHER_SOURCE="$T/s2-c/missing.c")" "None" "  no launcher source: no repo is the launcher's"
 check "$(lname AUTOFINISH_LANDER=shop)" "shop" "  the old env alone still names the launcher's repo (alias until S8)"
 check "$(lname AUTOFINISH_LANDER=shop AUTOFINISH_LAUNCHER=household)" "household" "  beside the new one, the new one wins"
 ae gaterepo > "$T/out-g"
@@ -1224,7 +1234,7 @@ check "$(sed -n 7p "$T/brief-held")" "a binary (docs/b.bin): no landing carries 
 check "$(sed -n 8p "$T/brief-held")" "None" "  .github/workflows/ lands, its check run as on every road"
 check "$(sed -n 9p "$T/brief-held")" "the branch's diff could not be read (or is empty)" "  a diff that will not read holds, never merges (finding 7)"
 
-echo "the passkey pin (no-typed-finish's landing review): bootstrap.sh's regatta/board-keys holds on every unattended road"
+echo "the passkey pin (no-typed-finish & coding-scope S2 D3-B): board-keys and bootstrap.sh hold on every road, in layer and regatta-overlay"
 mk bf bf-board bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"
 mk bf bf-boot bootstrap.sh "config_table() { echo 'regatta/owner sam'; }"
 mk bf bf-attr bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"   # its diff hidden by an attribute
@@ -1233,27 +1243,118 @@ git -C "$(wtp bf bf-attr)" add -A && git -C "$(wtp bf bf-attr)" commit -qm "hide
 mk bf bf-nul bootstrap.sh "config_table() { echo 'regatta/board-keys cred.spki'; }"    # a NUL makes git read it binary
 printf '# \0\n' >> "$(wtp bf bf-nul)/bootstrap.sh"
 git -C "$(wtp bf bf-nul)" commit -qam "a NUL" -m "Deployed: no" && git -C "$(wtp bf bf-nul)" push -q
-python3 - "$B/autofinish" "$T/projects/bf" <<'PYBOARD' > "$T/board-held" 2>&1
+mk bf bf-bk board-keys "regatta/board-keys cred1.spki"
+mk bf bf-bk-dep board-keys "regatta/board-keys cred1.spki" "Deployed: yes"
+mk bf bf-post-shim bootstrap.sh '#!/bin/bash
+exec regatta overlay "$@"'
+# D3-B: regatta-overlay (post-S8 / post-S11 tree: board-keys file, 5-line bootstrap.sh shim, no heredoc)
+(oldrepo regatta-overlay '{"checkpoint": true, "main": "main", "merge": "auto", "autofinish": "all"}' \
+  '{"checkpoint": true, "main": "main", "merge": "auto", "autofinish": "all", "autofinish_exclude": ["board-keys", "bootstrap.sh", ".claude/workflow.json", ".github/workflows/", "values", "links", "repos.json", "settings/"]}')
+printf '# passkeys\nregatta/board-keys orig.spki\n' > "$T/projects/regatta-overlay/board-keys"
+printf '#!/bin/bash\nexec regatta overlay "$@"\n' > "$T/projects/regatta-overlay/bootstrap.sh"
+printf 'regatta/owner sam\n' > "$T/projects/regatta-overlay/values"
+git -C "$T/projects/regatta-overlay" add -A && git -C "$T/projects/regatta-overlay" commit -qm "overlay files" && git -C "$T/projects/regatta-overlay" push -q origin main
+mk regatta-overlay ov-bk board-keys "regatta/board-keys new.spki"
+mk regatta-overlay ov-bk-dep board-keys "regatta/board-keys new.spki" "Deployed: yes"
+mk regatta-overlay ov-bk-attr board-keys "regatta/board-keys new.spki"
+printf 'board-keys -diff\n' > "$(wtp regatta-overlay ov-bk-attr)/.gitattributes"
+git -C "$(wtp regatta-overlay ov-bk-attr)" add -A && git -C "$(wtp regatta-overlay ov-bk-attr)" commit -qm "hide bk diff" -m "Deployed: no" && git -C "$(wtp regatta-overlay ov-bk-attr)" push -q
+mk regatta-overlay ov-bk-nul board-keys "regatta/board-keys new.spki"
+printf '# \0\n' >> "$(wtp regatta-overlay ov-bk-nul)/board-keys"
+git -C "$(wtp regatta-overlay ov-bk-nul)" commit -qam "bk nul" -m "Deployed: no" && git -C "$(wtp regatta-overlay ov-bk-nul)" push -q
+mk regatta-overlay ov-shim bootstrap.sh '#!/bin/bash
+# tweaked shim
+exec regatta overlay "$@"'
+mk regatta-overlay ov-wf .claude/workflow.json '{"checkpoint": true, "main": "main", "merge": "auto", "autofinish": "all"}'
+mk regatta-overlay ov-gh .github/workflows/ci.yml "name: ci"
+mk regatta-overlay ov-vals values "regatta/owner sam
+regatta/board-keys fake.spki"
+ghjson
+cat > "$T/board-held.py" <<'PYBOARD'
 import os, sys
+from pathlib import Path
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
-bf = sys.argv[2]
-w = lambda t: os.path.join(bf, ".claude", "worktrees", t)
-print(m.board_keys_change(bf, w("bf-board"), "main"))
+bf, ov = sys.argv[2], sys.argv[3]
+w = lambda r, t: os.path.join(r, ".claude", "worktrees", t)
+b = lambda t: "claude/laptop/2026-10-05-" + t
+g = lambda r, t: m.git(w(r, t), "rev-parse", "--absolute-git-dir")
+print(m.board_keys_change(bf, w(bf, "bf-board"), "main"))
 m.LAUNCHER = "bf"
 for t in ("bf-board", "bf-boot"):
-    print("|".join(str(x) for x in (m.board_keys_change(bf, w(t), "main"), m.held_slice(bf, w(t), "main", "yolo"),
-                                    m.brief_held(bf, w(t), "main"), m.handed_held(bf, w(t), "main"))))
-print("|".join(str(m.board_keys_change(bf, w(t), "main")) for t in ("bf-attr", "bf-nul")))
+    print("|".join(str(x) for x in (m.board_keys_change(bf, w(bf, t), "main"), m.held_slice(bf, w(bf, t), "main", "yolo"),
+                                    m.brief_held(bf, w(bf, t), "main"), m.handed_held(bf, w(bf, t), "main"))))
+print("|".join(str(m.board_keys_change(bf, w(bf, t), "main")) for t in ("bf-attr", "bf-nul")))
 os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="color.diff", GIT_CONFIG_VALUE_0="always")
-print(m.board_keys_change(bf, w("bf-board"), "main"))
+print(m.board_keys_change(bf, w(bf, "bf-board"), "main"))
+# D3-B: all 6 callers (held_slice, brief_held, handed_held, verdict, deployed board row, sweep board row)
+# on BOTH repo names (bf as layer, and regatta-overlay), independent of any overlay marker
+m.landings_armed = lambda: False
+m.armed = lambda: {"by": "test"}
+m._read_week = lambda repo: ("ok", "test")
+for label, repo, t_plain, t_dep in (("layer", bf, "bf-bk", "bf-bk-dep"), ("overlay", ov, "ov-bk", "ov-bk-dep")):
+    cfg = m.repo_config(repo, "main")
+    v_sw = m.verdict(repo, Path(w(repo, t_plain)), b(t_plain), Path(g(repo, t_plain)), "main", cfg, reply="Done.")
+    lv_dep = m.land_verdict(repo, w(repo, t_dep), b(t_dep), "main", mode_hint="yolo")
+    lv_sw = m.land_verdict(repo, w(repo, t_plain), b(t_plain), "main", mode_hint="default")
+    res = [
+        "passkey pin" in str(m.held_slice(repo, w(repo, t_plain), "main", "yolo") or ""),
+        "passkey pin" in str(m.brief_held(repo, w(repo, t_plain), "main") or ""),
+        "passkey pin" in str(m.handed_held(repo, w(repo, t_plain), "main") or ""),
+        v_sw.startswith("skip: the passkey pin (board-keys"),
+        lv_dep["verdict"] == "held" and bool(lv_dep["deployed"]) and "passkey pin" in (lv_dep["why"] or ""),
+        lv_sw["verdict"] == "nobody" and "passkey pin" in (lv_sw["why"] or ""),
+    ]
+    print(label, all(res), res)
+# post-S11 tree: overlay alone (even with LAUNCHER=None), and D2-C (nothing else held in regatta-overlay)
+m.LAUNCHER = None
+ov_cfg = m.repo_config(ov, "main")
+v_ov = m.verdict(ov, Path(w(ov, "ov-bk")), b("ov-bk"), Path(g(ov, "ov-bk")), "main", ov_cfg, reply="Done.")
+lv_ov_dep = m.land_verdict(ov, w(ov, "ov-bk-dep"), b("ov-bk-dep"), "main", mode_hint="yolo")
+lv_ov_sw = m.land_verdict(ov, w(ov, "ov-bk"), b("ov-bk"), "main", mode_hint="default")
+print("post-s11-ov",
+      "passkey pin" in str(m.board_keys_change(ov, w(ov, "ov-bk"), "main") or ""),
+      "passkey pin" in str(m.board_keys_change(ov, w(ov, "ov-bk-attr"), "main") or ""),
+      "passkey pin" in str(m.board_keys_change(ov, w(ov, "ov-bk-nul"), "main") or ""),
+      v_ov.startswith("skip: the passkey pin (board-keys"),
+      lv_ov_dep["verdict"] == "held" and bool(lv_ov_dep["deployed"]) and lv_ov_sw["verdict"] == "nobody")
+print("d2c-unheld",
+      [m.board_keys_change(ov, w(ov, t), "main") for t in ("ov-shim", "ov-wf", "ov-gh", "ov-vals")],
+      all(m.held_slice(ov, w(ov, t), "main", "yolo") is None
+          and m.brief_held(ov, w(ov, t), "main") is None
+          and m.handed_held(ov, w(ov, t), "main") is None
+          for t in ("ov-shim", "ov-wf", "ov-gh", "ov-vals")))
+m.LAUNCHER = "bf"
+print("post-s11-layer-shim", m.board_keys_change(bf, w(bf, "bf-post-shim"), "main"))
 PYBOARD
+python3 "$T/board-held.py" "$B/autofinish" "$T/projects/bf" "$T/projects/regatta-overlay" > "$T/board-held" 2>&1
 check "$(sed -n 1p "$T/board-held")" "None" "  outside the launcher's repo bootstrap.sh is no pin"
 PIN="the passkey pin (bootstrap.sh's regatta/board-keys): lands by a person's /finish only"
 check "$(sed -n 2p "$T/board-held")" "$PIN|$PIN|$PIN|$PIN" "  in it, a board-keys line holds under yolo, at the brief and handed"
 check "$(sed -n 3p "$T/board-held")" "None|None|None|None" "  another bootstrap.sh line lands"
 check "$(sed -n 4p "$T/board-held")" "$PIN|$PIN" "  a -diff attribute or a NUL byte cannot hide it: both sides' files are read (round 1)"
 check "$(sed -n 5p "$T/board-held")" "$PIN" "  nor a colour setting in the user's git config"
+check "$(sed -n 6p "$T/board-held")" "layer True [True, True, True, True, True, True]" "  D3-B: all 6 callers hold on board-keys in the layer"
+check "$(sed -n 7p "$T/board-held")" "overlay True [True, True, True, True, True, True]" "  D3-B: all 6 callers hold on board-keys in regatta-overlay (no marker needed)"
+check "$(sed -n 8p "$T/board-held")" "post-s11-ov True True True True True" "  D3-B post-S11: regatta-overlay alone holds board-keys (-diff and NUL too) even with LAUNCHER=None"
+check "$(sed -n 9p "$T/board-held")" "d2c-unheld [None, None, None, None] True" "  D2-C: bootstrap.sh shim, workflow.json, .github/workflows/ and values are not held by any road"
+check "$(sed -n 10p "$T/board-held")" "post-s11-layer-shim None" "  post-S11 layer editing its bootstrap.sh shim is not held"
+# S2's review: with no launcher source (the public twin has no claude-host.c) LAUNCHER is None, and the repo the
+# marker names, whose committed keys boardsign trusts, still holds; another repo does not
+rm -rf "$T/cfg-twin"; cp -R "$T/cfg-launch" "$T/cfg-twin"; rm -f "$T/cfg-twin/wharf-runs/launcher-bin"
+echo "$T/projects/bf" > "$T/cfg-twin/regatta/overlay"
+cat > "$T/twin-held.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
+bf, ov = sys.argv[2], sys.argv[3]
+w = lambda r, t: os.path.join(r, ".claude", "worktrees", t)
+print(m.LAUNCHER, "passkey pin" in str(m.board_keys_change(bf, w(bf, "bf-bk"), "main") or ""),
+      "passkey pin" in str(m.handed_held(bf, w(bf, "bf-bk"), "main") or ""),
+      "passkey pin" in str(m.board_keys_change(ov, w(ov, "ov-bk"), "main") or ""))
+PY
+check "$(env -u AUTOFINISH_LAUNCHER -u AUTOFINISH_LANDER REGATTA_CONFIG="$T/cfg-twin" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-c/missing.c" python3 "$T/twin-held.py" "$B/autofinish" "$T/projects/bf" "$T/projects/regatta-overlay" 2>&1)" \
+  "None True True True" "  no launcher source: the marker's repo still holds a board-keys change, beside regatta-overlay (S2's review)"
 
 echo "--by handed (task-shape S2, D1-C): handed_held holds nothing that reads, bar what does not"
 python3 - "$B/autofinish" "$T/projects/bf" <<'PYHANDED' > "$T/handed-held" 2>&1

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The core's confinement cases keep JSON arguments outside a nested quoted command substitution, so Bash 3.2
+  runs every case and compares its answer instead of reporting success after JSON parsing errors.
+
 - gh-etag: `common.api` makes a GET of an open registry repo conditional on its last 200's ETag, kept per user in
   the user's cache folder (Library/Caches in the home folder on a Mac, `$XDG_CACHE_HOME`, else .cache in the home
   folder, elsewhere; `regatta/gh-etag`, the folder 0700) and keyed by path and the token's hash. GitHub's 304 costs
@@ -9,6 +12,14 @@
   branches and check runs stop spending the shared machine login's hour; a 304 reads as 200 with the kept body. A
   confidential scope's repo, or any when the registry is torn, is never cached. Off: the config key `regatta/gh-etag`
   reading `off`, or `REGATTA_GH_ETAG=0`.
+
+- coding-scope S2: `common.launcher_bin()` reads `wharf-runs/launcher-bin` (else the overlay's `bin/`), and
+  `common.launcher_repo()` parses the launcher repo's folder name from wharf-runs' `claude-host.c` (`projects/<name>/bin`
+  in C string literals only), never from `launcher-bin` or the overlay marker. `libexec/limit` reads a row's overlay
+  history across its current holder and `PAST_HOLDERS` (`values` and `bootstrap.sh`) so moving rows out of `bootstrap.sh`
+  does not date every row anew. `tests/overlay_refs.py` reads `wharf-runs/launcher-bin` (parent folder name) before
+  falling back to `regatta/overlay` when given no `--name` or `--marker`, `tests/own_config.py` skips its sibling
+  read-only linter `overlay_refs.py`, and `tests/overlay_refs.txt` drops the removed `overlay_root` references.
 
 - park-wake-review: the spawn gate reads a `.review`'s `restamps` (`pickup restamp`'s judgement of text appended to a
   seed's brief since its review), each held to the review's own clean rule, the last vouching for the brief's hash;

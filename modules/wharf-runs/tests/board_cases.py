@@ -116,6 +116,42 @@ check("  a filter-only config_values reads nothing past its own body",
       bs.committed_words("config_values() {\n  config_table | awk '{ print }'\n}\nlater() {\n  cat <<'EOF'\nregatta/board-keys %s\nEOF\n}\n" % W8), [])
 check("  a key after the table's EOF is not the table's",
       bs.committed_words("config_table() {\n  cat <<'EOF'\nregatta/owner Sam\nEOF\n}\nregatta/board-keys %s\nEOF\n" % W8), [])
+check("  plain board-keys text is read directly (D3-B)",
+      bs.committed_words("# passkeys\nregatta/board-keys %s\n" % W8), [W8])
+check("  comments in board-keys are ignored",
+      bs.committed_words("# regatta/board-keys %s\n" % W8), [])
+check("  a vertical-tab inside a comment never smuggles a board-keys row",
+      bs.committed_words("# comment\x0bregatta/board-keys %s\n" % W8, source="board-keys"), [])
+check("  a shell function without config_table is not read as plain board-keys",
+      bs.committed_words("later() {\n  cat <<'EOF'\nregatta/board-keys %s\nEOF\n}\n" % W8), [])
+# D3-B (coding-scope S2): `board-keys` file wins over `bootstrap.sh`, and `values` pins nothing
+OV_BK = S / "overlay-bk"
+subprocess.run(bf.GIT + ["init", "-q", "-b", "main", str(OV_BK)], check=True)
+(OV_BK / "bootstrap.sh").write_text("#!/bin/bash\nexec regatta overlay \"$@\"\n")
+(OV_BK / "values").write_text("regatta/owner Sam\nregatta/board-keys %s\n" % owner.word)
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "add", "bootstrap.sh", "values"], check=True)
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "commit", "-q", "-m", "values only"], check=True)
+bf.config(CFG, OV_BK, [owner.word])
+has("a regatta/board-keys row in values alone pins nothing (coding-scope S2)", bs.pinned(common)[1], "config dir alone")
+(OV_BK / "board-keys").write_text("# empty board-keys\n")
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "add", "board-keys"], check=True)
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "commit", "-q", "-m", "empty board-keys"], check=True)
+has("  with empty board-keys and row in values, still pins nothing", bs.pinned(common)[1], "config dir alone")
+(OV_BK / "board-keys").write_text("# owner passkey\nregatta/board-keys %s\n" % owner.word)
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "commit", "-q", "-am", "pin in board-keys"], check=True)
+check("  committed in board-keys with a 5-line bootstrap.sh shim: pinned",
+      (sorted(bs.pinned(common)[0]), bs.pinned(common)[1]), ([owner.cred], None))
+# once board-keys exists on main, an old bootstrap.sh heredoc never shadows it
+(OV_BK / "bootstrap.sh").write_text("#!/bin/bash\nconfig_table() {\n  cat <<'EOF'\nregatta/board-keys %s\nEOF\n}\n" % other.word)
+(OV_BK / "board-keys").write_text("# cleared\n")
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "commit", "-q", "-am", "clear board-keys"], check=True)
+bf.config(CFG, OV_BK, [other.word])
+has("  once board-keys is present on main, an old heredoc in bootstrap.sh is ignored", bs.pinned(common)[1], "config dir alone")
+# a symlink at board-keys is refused rather than read as a plain file
+(OV_BK / "board-keys").unlink()
+os.symlink("values", str(OV_BK / "board-keys"))
+subprocess.run(bf.GIT + ["-C", str(OV_BK), "commit", "-q", "-am", "link board-keys"], check=True)
+has("  a symlink at board-keys is refused", bs.pinned(common)[1], "not a plain file")
 bf.overlay(OV, [])
 bf.config(CFG, OV, [])
 has("nothing pinned anywhere", bs.pinned(common)[1], "no passkey is pinned")

@@ -1594,6 +1594,9 @@ check "$(W "$WH" check "$T/pin/2026-10-19-pin.md" --json | python3 -c "import js
   "e98fda3439561d4537e1a3be298652f693f7f0ff672c7a88a9a8f9f06d327c4d" "the digest of an unchanged file is the one main's blueprintlib gave it"
 check "$(python3 - "$B" "$T/pin/2026-10-19-pin.md" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/../lib")
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import core_path; core_path.require()
 import blueprintlib as b
 bp = b.load(sys.argv[2]); st = bp["by_id"]["pin"]
@@ -1602,8 +1605,20 @@ task = lambda spec: {"tasks": [{"id": "t1", "task_title": "pin", "status": "disp
 rows = lambda spec: [r[0] for r in b.diff(bp, "testhost", {"pin": {"orca_task": "t1"}}, task(spec))["orca"]]
 print(b.spec_of(bp, st).endswith(b.yard_rules()), rows(b.spec_of(bp, st)), rows(b.spec_of(bp, st, rules=False)), rows("another brief"),
       rows(st["section"] + "\n\n" + b.YARD_RULES_PAST[0]), "bin/check <worktree>" in b.spec_of(bp, st))
+import common
+old_layer = Path("/srv/projects/old-layer")
+old_core = SimpleNamespace(tool=common.tool, overlay_root=lambda: old_layer)
+historical = tuple(r.replace("{check}", str(old_layer / "bin/check")) for r in (b.YARD_RULES,) + b.YARD_RULES_PAST)
+with patch.dict(sys.modules, {"common": old_core}):
+    assert all(rows(st["section"] + "\n\n" + r) == ["ok"] for r in historical)
+    print("old_core", len(b._past_rules()),
+          all(rows(st["section"] + "\n\n" + r) == ["ok"] for r in historical), "changed" in rows("another brief"))
+    old_core.overlay_root = lambda: None
+    print("no_overlay", len(b._past_rules()))
 PY
-)" "True ['ok'] ['ok'] ['changed', 'ok'] ['ok'] True" "  the spec ends in the rules, bin/check's among them; a Task made before them, or under their earlier text, is not drift; another brief is"
+)" "True ['ok'] ['ok'] ['changed', 'ok'] ['ok'] True
+old_core 5 True True
+no_overlay 2" "  the rules keep historical Task specs unchanged on an older core; another brief is still drift"
 
 echo "  wharf apply --watch --launch: the launches started, capped, and reported launched"
 mkdir -p "$WS/bin"

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -166,6 +167,59 @@ class LaneTests(unittest.TestCase):
             self.write("bootstrap.sh", "y\n")
             self.commit()
             self.assertEqual(self.road()["name"], "small")   # another repo's bootstrap.sh is no gate
+
+    def test_older_core_keeps_launcher_gates_and_both_top_tier_reviews(self):
+        self.base({}, [("bin/autofinish", "old\n")])
+        self.write("bin/autofinish", "new\n")
+        self.commit()
+        source = self.scratch / "claude-host.c"
+        source.write_text('/* projects/comment-only/bin/dispatch */\n'
+                          'static const char *p = "%s/projects/repo/bin/%s";\n')
+        old = SimpleNamespace(**{k: v for k, v in vars(planner.common).items()
+                                 if k not in ("launcher_repo", "launcher_bin")})
+        tool = old.tool
+        old.tool = lambda name: source if name == "claude-host.c" else tool(name)
+        env = {"AUTOFINISH_LAUNCHER": "", "AUTOFINISH_LANDER": "", "AUTOFINISH_LAUNCHER_SOURCE": ""}
+        with patch.object(planner, "common", old), patch.dict(os.environ, env):
+            self.assertEqual(planner.launcher_repo(), "repo")
+            self.assertEqual(planner.gated_path(str(self.repo), "main"), "bin/autofinish")
+            p = planner.plan(str(self.repo), "main")
+        self.assertEqual(p["reviewer"]["effort"], "xhigh")
+        self.assertEqual(p["code_review"]["level"], "xhigh")
+        self.assertIsNotNone(p["code_review"]["agent"])
+
+    def test_older_core_without_optional_launcher_source_still_plans(self):
+        old = SimpleNamespace(**{k: v for k, v in vars(planner.common).items()
+                                 if k not in ("launcher_repo", "launcher_bin")})
+        tool = old.tool
+        old.tool = lambda name: None if name == "claude-host.c" else tool(name)
+        env = {"AUTOFINISH_LAUNCHER": "", "AUTOFINISH_LANDER": "", "AUTOFINISH_LAUNCHER_SOURCE": ""}
+        self.write("f.py", "x = 1\n")
+        self.commit()
+        with patch.object(planner, "common", old), patch.dict(os.environ, env):
+            self.assertIsNone(planner.launcher_repo())
+            p = planner.plan(str(self.repo), "main")
+            self.assertIsNone(p["gated"])
+            self.assertEqual(p["reviewer"]["effort"], "high")
+            self.base({"autofinish_exclude": ["tools/"]}, [("tools/run.py", "old\n")])
+            self.write("tools/run.py", "new\n")
+            self.commit()
+            p = planner.plan(str(self.repo), "main")
+        self.assertEqual(p["gated"], "tools/run.py")
+        self.assertEqual((p["reviewer"]["effort"], p["code_review"]["level"]), ("xhigh", "xhigh"))
+
+    def test_older_core_refuses_an_unreadable_or_ambiguous_launcher_source(self):
+        old = SimpleNamespace(**{k: v for k, v in vars(planner.common).items()
+                                 if k not in ("launcher_repo", "launcher_bin")})
+        source = self.scratch / "claude-host.c"
+        env = {"AUTOFINISH_LAUNCHER": "", "AUTOFINISH_LANDER": "", "AUTOFINISH_LAUNCHER_SOURCE": str(source)}
+        with patch.object(planner, "common", old), patch.dict(os.environ, env):
+            with self.assertRaisesRegex(SystemExit, "launcher.*core"):
+                planner.plan(str(self.repo), "main")
+            source.write_text('static const char *a = "%s/projects/one/bin/%s";\n'
+                              'static const char *b = "%s/projects/two/bin/%s";\n')
+            with self.assertRaisesRegex(SystemExit, "launcher.*core"):
+                planner.plan(str(self.repo), "main")
 
     def test_in_place_is_never_docs_only(self):
         # the vault: a record git tracks under its in_place entry (`pr route`: vault)

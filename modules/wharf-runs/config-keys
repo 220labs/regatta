@@ -32,3 +32,4 @@ wharf-runs/load-margin
 # wharf-runs/trust-vendor-review, its old key, read only while builder-oversight has no value.
 # Nor wharf-runs/landing-road: optional, a host limit by trim size band (`finish` or `yard`, one word or per band;
 # autofinish-run's "The yard", overhead-roi S8), nor wharf-runs/landing-audit: optional, a project limit (0-100, default 0).
+# Nor wharf-runs/launcher-bin: optional (absent: the overlay's bin/, via common.launcher_bin; coding-scope S2).

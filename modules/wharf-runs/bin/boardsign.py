@@ -17,10 +17,11 @@ started row of this very head no older than REJUDGE_AGE, and no refusal recorded
 pressed again, never replayed from its file.
 
 Where the key is pinned: the core's `regatta/board-keys`, one `<credential id>.<SPKI, base64url>` word per enrolled
-browser (no space: the overlay's values split on spaces), read as the overlay commits it — its `bootstrap.sh`'s
-config table (`config_table`, or `config_values` in the older shape) on the overlay's `main`, through git — and refused when the config dir's copy differs, so a plain
+browser (no space: the overlay's values split on spaces), read as the overlay commits it — its `board-keys` file
+(D3-B, from S3 on; never `values`) or, until S3, its `bootstrap.sh`'s config table (`config_table`, or `config_values`
+in the older shape) on the overlay's `main`, through git — and refused when the config dir's copy differs, so a plain
 file write (a fixture leaked into a live config dir) pins nothing. A key swapped in the overlay is a commit to its
-bootstrap.sh, whose `regatta/board-keys` lines bin/autofinish's `board_keys_change` holds on every unattended road
+`board-keys` (or `bootstrap.sh` before S3), which bin/autofinish's `board_keys_change` holds on every unattended road
 (no road holds the rest of the launcher's gates since the owner's word of 2026-12-05). The overlay is the one the config dir's
 `regatta/overlay` marker names: a process that rewrites the marker to a repo of its own making, or the overlay clone's
 refs, has set out to defeat the gates (the design's second bar), as one holding the token has. Nothing here holds against a process that
@@ -40,7 +41,8 @@ import time
 from pathlib import Path
 
 KEY = "regatta/board-keys"
-BOOTSTRAP = "bootstrap.sh"      # the overlay's file whose config table writes the config dir
+BOARD_KEYS_FILE = "board-keys"  # D3-B: the dedicated file holding the pinned passkeys (from S3 on; never `values`)
+BOOTSTRAP = "bootstrap.sh"      # the older holder: config_table/config_values heredoc (read only before S3)
 RP_ID = "localhost"             # an IP address is no relying party (WebAuthn L3, 5.1.3), so the page opens as localhost
 ORIGIN_RE = re.compile(r"\Ahttp://localhost(?::\d{1,5})?\Z")
 UP, UV = 0x01, 0x04
@@ -90,13 +92,17 @@ def yes_for(facts, signed):
 
 
 # ---- the pinned keys ------------------------------------------------------------------------------------------
-def committed_words(text, key=KEY):
+_SHELL_TABLE_RE = re.compile(r"^\s*(?:\w+\s*\(\)\s*\{|cat\s+<<)|^#!", re.M)
+
+
+def _heredoc_words(text, key=KEY):
     """The words after `key` in a bootstrap.sh's config table: the quoted heredoc inside `config_table() {` (the
     overlay's shape since 2026-11-26, which `config_values` filters) or, in the older shape, inside `config_values() {`;
     [] when the key is absent there. The heredoc must open before the function's closing `}`, so a function that only
     filters (today's `config_values`) reads nothing."""
     state = None                # None: outside; "fn": in a table function, before its heredoc; "doc": in the heredoc
-    for line in (text or "").splitlines():
+    for raw in (text or "").split("\n"):
+        line = raw.rstrip("\r")
         if state is None:
             if re.match(r"\s*(config_table|config_values)\s*\(\)\s*\{", line):
                 state = "fn"
@@ -115,18 +121,71 @@ def committed_words(text, key=KEY):
     return []
 
 
+def _plain_words(text, key=KEY):
+    """The words after `key` in the `board-keys` data file (comments and blank lines ignored; split on LF alone as
+    bash's line reader does, never Python's vertical-tab splitlines; a later row for the same key replaces an earlier
+    one, matching the installer's loop)."""
+    out = []
+    for raw in (text or "").split("\n"):
+        s = raw.rstrip("\r").strip()
+        if not s or s.startswith("#"):
+            continue
+        words = s.split()
+        if words[0] == key:
+            out = words[1:]
+    return out
+
+
+def committed_words(text, key=KEY, source=None):
+    """The words after `key` in the overlay's committed `board-keys` file (D3-B, from S3 on) or, until S3,
+    in `bootstrap.sh`'s config table heredoc; never `values`. When SOURCE is omitted, shell-script text is
+    parsed as a bootstrap.sh heredoc and plain table text as `board-keys`."""
+    if source == BOARD_KEYS_FILE:
+        return _plain_words(text, key)
+    if source == BOOTSTRAP or _SHELL_TABLE_RE.search(text or ""):
+        return _heredoc_words(text, key)
+    return _plain_words(text, key)
+
+
+def _git_entry(overlay, path):
+    """(mode, kind) of PATH on refs/heads/main, (None, None) when absent; raises ValueError on git failure."""
+    r = subprocess.run(["git", "-C", str(overlay), "ls-tree", "refs/heads/main", "--", path],
+                       capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise ValueError((r.stderr.strip().splitlines() or ["git ls-tree"])[-1][:120])
+    line = r.stdout.strip()
+    if not line:
+        return None, None
+    parts = line.split(None, 3)
+    return (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+
+
 def overlay_words(overlay, key=KEY):
-    """(words, why): the key's words as the overlay's `main` commits them, read through git, never the working tree."""
+    """(words, why): the key's words as the overlay's `main` commits them — `board-keys` where present
+    (D3-B, never `values`), else `bootstrap.sh`'s old heredoc until S3 — read through git, never the working tree."""
     if not overlay:
         return None, "no overlay is named (regatta/overlay), so no passkey is pinned"
     try:
         # the branch by its full name: a tag called `main` would otherwise shadow it
-        r = subprocess.run(["git", "-C", str(overlay), "show", "refs/heads/main:" + BOOTSTRAP], capture_output=True, text=True, timeout=20)
+        holder, cand = None, BOARD_KEYS_FILE
+        for cand in (BOARD_KEYS_FILE, BOOTSTRAP):
+            mode, kind = _git_entry(overlay, cand)
+            if mode is not None:
+                if mode not in ("100644", "100755") or kind != "blob":
+                    return None, "the overlay's committed %s is not a plain file" % cand
+                holder = cand
+                break
+        if holder is None:
+            return None, "the overlay's committed %s or %s could not be read (neither on main)" % (BOARD_KEYS_FILE, BOOTSTRAP)
+        r = subprocess.run(["git", "-C", str(overlay), "show", "refs/heads/main:" + holder],
+                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return None, "the overlay's committed %s could not be read (%s)" % (BOOTSTRAP, type(e).__name__)
+        return None, "the overlay's committed %s could not be read (%s)" % (holder or cand, type(e).__name__)
+    except ValueError as e:
+        return None, "the overlay's committed %s could not be read (%s)" % (holder or cand, e)
     if r.returncode:
-        return None, "the overlay's committed %s could not be read (%s)" % (BOOTSTRAP, (r.stderr.strip().splitlines() or ["git show"])[-1][:120])
-    return committed_words(r.stdout, key), None
+        return None, "the overlay's committed %s could not be read (%s)" % (holder, (r.stderr.strip().splitlines() or ["git show"])[-1][:120])
+    return committed_words(r.stdout, key, source=holder), None
 
 
 def parse_words(words):

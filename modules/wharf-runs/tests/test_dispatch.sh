@@ -926,6 +926,56 @@ ovl_cfg; env -u DISPATCH_ASK -u DISPATCH_HELM REGATTA_CONFIG="$T/config-ovl" DIS
 has "$T/claude.calls" "modules/helm/bin/ask apply" "  the real lookup: helm's bin/ask, which the allow rules name since B14a"
 has "$T/claude.calls" "modules/helm/libexec/helm report --task demo" "  and helm's console for the reports"
 grep -q "$OVL/bin/" "$T/claude.calls"; check "$?" "1" "  never the overlay's shims (B14a)"
+# coding-scope S2: wharf-runs/launcher-bin overrides regatta/overlay for dispatch's jobbin
+python3 - "$B/dispatch" "$T/s2-discovery" <<'PY'
+import ast
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+source = Path(sys.argv[1]).read_text().split("<<'CORE'\n", 1)[1].split("\nCORE\n", 1)[0]
+block = next(n for n in ast.parse(source).body if isinstance(n, ast.If)
+             and isinstance(n.test, ast.Name) and n.test.id == "common")
+code = compile(ast.Module(body=[block], type_ignores=[]), sys.argv[1], "exec")
+root = Path(sys.argv[2])
+overlay, layer = root / "overlay", root / "layer"
+overlay.mkdir(parents=True)
+(layer / "bin").mkdir(parents=True)
+import subprocess
+for repo in (overlay, layer):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+def discover(marker, launcher, older=False):
+    common = SimpleNamespace(overlay_root=lambda: marker, tool=lambda name: None, module_path=lambda name: None)
+    if not older:
+        common.launcher_bin = lambda: launcher
+    scope = {"common": common, "out": {}, "os": os}
+    exec(code, scope)
+    return scope["out"]
+
+# A data-only overlay has no bin directory; launcher-bin selects only the executable.
+out = discover(overlay, layer / "bin")
+assert out.get("overlay") == str(overlay.resolve()), out
+assert out.get("lbin") == str((layer / "bin").resolve()), out
+assert discover(overlay, root / "missing").get("overlay") == str(overlay.resolve())
+assert not discover(None, layer / "bin").get("overlay")
+(overlay / "bin").mkdir()
+out = discover(overlay, None, older=True)
+assert out.get("overlay") == str(overlay.resolve()), out
+assert out.get("lbin") == str((overlay / "bin").resolve()), out
+print("dispatch discovery: overlay selects repo; launcher-bin selects executable")
+PY
+check "$?" "0" "  launcher-bin never changes the default repo, including a data-only overlay or an older core"
+LBIN="$(cd "$T" && pwd -P)/s2-layer/bin"; mkdir -p "$LBIN" "$T/config-ovl/wharf-runs"
+printf '#!/bin/sh\n' > "$LBIN/dispatch"; chmod +x "$LBIN/dispatch"
+printf '#!/bin/sh\n' > "$OVL/bin/dispatch"; chmod +x "$OVL/bin/dispatch"
+echo "$LBIN" > "$T/config-ovl/wharf-runs/launcher-bin"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.[0-9]*.plist
+REGATTA_CONFIG="$T/config-ovl" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:15" >/dev/null
+has "$(pl)" "<string>$LBIN/dispatch</string>" "  wharf-runs/launcher-bin sets dispatch's jobbin even when regatta/overlay points elsewhere (coding-scope S2)"
+rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.demo.[0-9]*.plist
+rm -f "$T/config-ovl/wharf-runs/launcher-bin" "$OVL/bin/dispatch"
 # orchestration B2: what a retry needs to start the same step again, under the same skipper
 check "$(python3 -c '
 import json, sys

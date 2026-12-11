@@ -446,9 +446,15 @@ def bare_writes(path):
         out.append((n, lines[n - 1].strip()[:160]))
     return out
 
+_HERE = os.path.dirname(os.path.realpath(__file__))
+# Read-only check-line linters beside own_config.py, never fixture-writing suites: overlay_refs.py (on
+# autofinish_exclude) reads wharf-runs/launcher-bin from the caller's live REGATTA_CONFIG and never writes.
+_LINTERS = frozenset((os.path.realpath(os.path.join(_HERE, "overlay_refs.py")),))
+
 if __name__ == "__main__":
     verb = sys.argv[1]
-    files = [f for f in sys.argv[2:] if os.path.basename(f) != "own_config.py"]   # its own patterns, not a suite
+    files = [f for f in sys.argv[2:]
+             if os.path.basename(f) != "own_config.py" and os.path.realpath(f) not in _LINTERS]   # own patterns / linters, not suites
     if verb == "lint":
         hits = [h for h in map(lint, files) if h]
         if hits:

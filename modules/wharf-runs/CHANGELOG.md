@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+- `dispatch` keeps its default target repo tied to the overlay marker when `launcher-bin` points elsewhere.
+  The launcher folder selects only the executable; a data-only overlay does not need a `bin/` directory.
+
 - The invitation regression uses strict resolution to assert a symlink-loop error across Python versions;
   Python 3.13+ may return the unresolved path from non-strict resolution instead of raising.
+
+- With a pre-S2 core, blueprint history still accepts Task specs naming the overlay's `bin/check`; unchanged
+  pending Tasks are not cancelled and recreated as specification drift.
 
 - gh-quota-5: a sweep reads every landing entry's PR of a repo in one GraphQL query (`prefetch_prs`, 50 a query, one
   point each), shaped as the REST answer `landing_sweep_op` reads, which then makes no REST call. Every sweeper (about
@@ -107,6 +113,18 @@
 - Typed dispatches schedule directly or enqueue without `helm send` or a sender-side lay (ships-default S5).
   Their puts name their ships and scopes for yard adoption; `--skipper`, worktree lock handover and wharf's
   `start_sent` for ships already laid remain supported.
+
+- coding-scope S2: `rc-hosts`, `dispatch`, `dispatch-rc` and `blueprintlib.py` read `common.launcher_bin()`
+  (`wharf-runs/launcher-bin`, else the overlay's `bin/`) instead of equating the overlay's checkout with the compiled
+  launcher path. `autofinish` takes `LAUNCHER` from `common.launcher_repo()` (the compiled path in wharf-runs'
+  `claude-host.c`), never from `launcher-bin` or `overlay_root()`. D3-B: `board_keys_change` holds changes to
+  `board-keys` (and `bootstrap.sh`'s `regatta/board-keys` until S3) in both `LAUNCHER` and `regatta-overlay` by name
+  across all six callers, independent of any host's overlay marker; `boardsign.py` reads `board-keys` (and the old
+  `bootstrap.sh` heredoc until S3), never `values`.
+- coding-scope S2: `bin/claude-host.c`, the host launcher's source, copied byte-identical from the layer's `bin/` (off the
+  allowlist, on `autofinish_exclude`): `rc-hosts`' `source()` and `common.launcher_repo()` read this copy, so the gates no
+  longer follow the overlay marker; `test_rc_hosts` asserts its bytes and `source_sha()` equal the layer's where an
+  overlay is named.
 
 - A landing whose PR merges at a head it made itself ends `done: landed`, no longer parked person-class "head moved"
   (logbook #1746: park-prevention S1 and S2 on 2026-12-08). The queue entry keeps every head its landing owns: each

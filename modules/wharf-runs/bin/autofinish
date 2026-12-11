@@ -320,7 +320,8 @@ E_LAUNCHES = 5         # the launch door: E (and B where no B ran at the first a
 # the check line, and review-gate, which reads these same lists (`autofinish_exclude`, `review_xhigh`, `in_place`,
 # and LAUNCHER_GATES in the launcher's repo: its gated_path) to run a gated path's review at the top tier at any size,
 # bar a week the budget lowers. GATES stays for the board's keys and the readers that name it; it holds nothing.
-# One path still holds on every unattended road: bootstrap.sh's regatta/board-keys lines (board_keys_change).
+# One path still holds on every unattended road: the passkey pin, a `board-keys` change or bootstrap.sh's
+# regatta/board-keys lines, in the layer, `regatta-overlay` and the marker's repo (board_keys_change).
 # The list lives in the core's path_classes (LAUNCHER_GATES) since S6's landing review, so review-gate's lane
 # keeps the same paths on the full review; an older core without it keeps this copy.
 try:
@@ -329,9 +330,19 @@ except ImportError:
     GATES = ("hooks/", "bin/autofinish", "skills/finish/", "skills/autofinish/", "bin/review-gate",
              "bin/pr", "bin/keel", "bin/memo", "bin/account", "repos.json", ".claude/workflow.json", "bootstrap.sh",
              "templates/code/git-hooks/")
-# the repo GATES apply to, by folder name; AUTOFINISH_LANDER, the old name of AUTOFINISH_LAUNCHER, is read until S8
-# Default: the overlay checkout's folder name (overlay_root), none where no overlay is installed, so no repo is the launcher's.
-LAUNCHER = os.environ.get("AUTOFINISH_LAUNCHER") or os.environ.get("AUTOFINISH_LANDER") or (common.overlay_root().name if common.overlay_root() else None)
+# the repo GATES apply to, by folder name; AUTOFINISH_LANDER, the old name of AUTOFINISH_LAUNCHER, is read until S8.
+# Default: parsed from the compiled path in wharf-runs' copy of claude-host.c (`projects/<name>/bin`), never from
+# `wharf-runs/launcher-bin` or the overlay marker, so no config-table edit moves the gates (coding-scope S2).
+def launcher_repo():
+    name = os.environ.get("AUTOFINISH_LAUNCHER") or os.environ.get("AUTOFINISH_LANDER")
+    if name:
+        return name
+    src = os.environ.get("AUTOFINISH_LAUNCHER_SOURCE")
+    return common.launcher_repo(src) if hasattr(common, "launcher_repo") else None
+
+
+LAUNCHER = launcher_repo()
+OVERLAY_REPO = "regatta-overlay"   # D1-A / D3-B: held beside the layer by name, never by one host's marker
 OWNER = common.OWNER_NAME or "the owner"   # who the verdicts and refusals say is waited on
 OWNER_S = OWNER + "'s"
 LAPTOP = common.LAPTOP  # rule B runs on the laptop only (D3, D6)
@@ -603,37 +614,56 @@ def allowlist_added(wt, base, tip):
 
 
 BOARD_KEYS = "regatta/board-keys"
+BOARD_KEYS_FILE = "board-keys"
 
 
-def _bootstrap_text(wt, rev):
-    """bootstrap.sh's bytes at REV as text (a NUL or a stray byte read as boardsign's bash would), "" where REV has no
-    such file, or None when it did not read. `git show` of the blob: no diff attribute, textconv or colour reaches it."""
-    if git(wt, "ls-tree", "--name-only", rev, "--", "bootstrap.sh") == "":
-        return ""
+def _repo_blob(wt, rev, name):
+    """(entry, raw_bytes) of NAME at REV: ("", b"") when absent, (ls-tree line, bytes) when present, or None when
+    unreadable. `git ls-tree` + `git show`: no diff attribute, textconv or colour reaches it, and a symlink or
+    directory replacing a file changes the entry too."""
+    entry = git(wt, "ls-tree", rev, "--", name)
+    if entry is None:
+        return None
+    if entry == "":
+        return "", b""
+    parts = entry.split(None, 3)
+    if len(parts) >= 2 and parts[1] != "blob":
+        return entry, b""
     try:
-        r = subprocess.run(["git", "-C", str(wt), "show", f"{rev}:bootstrap.sh"], capture_output=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(wt), "show", f"{rev}:{name}"], capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.stdout.decode("utf-8", "replace").replace("\0", "") if r.returncode == 0 else None
+    return (entry, r.stdout) if r.returncode == 0 else None
 
 
 def board_keys_change(repo, wt, main):
-    """The one path every unattended road still holds (no-typed-finish's landing review, 2026-12-06): in the launcher's
-    repo, a branch whose bootstrap.sh changes what names BOARD_KEYS. boardsign trusts any passkey the overlay's
-    committed bootstrap.sh pins, so a run that lands its own key there could sign board landings, mode ask included;
-    such a change lands by a person's /finish only. It compares the two sides' files, never a diff's text, so a
-    `.gitattributes` line, a NUL byte or a colour setting cannot blind it (the landing review's round 1): the words
-    boardsign's `committed_words` reads, and every line naming the key. Returns the hold's words, or None. A side that
-    will not read is a hold."""
-    if Path(repo).name != LAUNCHER:
+    """The one path every unattended road still holds (D3-B, 2026-12-06): in the layer (LAUNCHER, from
+    claude-host.c, until S11 removes its config) and in `regatta-overlay` (from S8 on) — matched by folder
+    name, never by one host's overlay marker, since a flipped and an unflipped host trust different copies —
+    a branch that changes `board-keys` or whose `bootstrap.sh` changes what names BOARD_KEYS. boardsign trusts
+    any passkey committed there, so such a change lands by a person's /finish only. It compares the two sides'
+    files directly, never a diff's text, so `.gitattributes`, a NUL byte or a colour setting cannot blind it.
+    Returns the hold's words, or None. A side that will not read is a hold."""
+    # the marker's repo too, read at call time: boardsign trusts that overlay's committed keys, and where no launcher
+    # source parses (the public twin, which has no claude-host.c, or an older core) LAUNCHER is None (S2's review)
+    ov = common.overlay_root()
+    if Path(os.path.abspath(repo)).name not in {n for n in (LAUNCHER, OVERLAY_REPO, ov.name if ov else None) if n}:
         return None
     tip = git(wt, "rev-parse", "HEAD")
     base = git(wt, "merge-base", f"{base_ref(repo, main)}", tip) if tip else None
     if not base:
         return "the passkey pin could not be judged (no merge base)"
-    old, new = _bootstrap_text(wt, base), _bootstrap_text(wt, tip)
-    if old is None or new is None:
+    old_bk, new_bk = _repo_blob(wt, base, BOARD_KEYS_FILE), _repo_blob(wt, tip, BOARD_KEYS_FILE)
+    if old_bk is None or new_bk is None:
+        return f"the passkey pin could not be judged ({BOARD_KEYS_FILE} did not read)"
+    if old_bk != new_bk:
+        return f"the passkey pin ({BOARD_KEYS_FILE}'s {BOARD_KEYS}): lands by a person's /finish only"
+    old_bs, new_bs = _repo_blob(wt, base, "bootstrap.sh"), _repo_blob(wt, tip, "bootstrap.sh")
+    if old_bs is None or new_bs is None:
         return "the passkey pin could not be judged (bootstrap.sh did not read)"
+    old = old_bs[1].decode("utf-8", "replace").replace("\0", "")
+    new = new_bs[1].decode("utf-8", "replace").replace("\0", "")
     try:
         bs = common.load_source("boardsign", str(Path(__file__).resolve().parent / "boardsign.py"))
         words = bs.committed_words
@@ -642,7 +672,7 @@ def board_keys_change(repo, wt, main):
 
     def named(text):
         return [l.strip() for l in text.splitlines() if BOARD_KEYS in l]
-    if words(old) != words(new) or named(old) != named(new):
+    if words(old, source="bootstrap.sh") != words(new, source="bootstrap.sh") or named(old) != named(new):
         return f"the passkey pin (bootstrap.sh's {BOARD_KEYS}): lands by a person's /finish only"
     return None
 

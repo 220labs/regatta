@@ -7,18 +7,19 @@
 # name: the overlay checkout's folder name, spelt in the text
 name modules/wharf-runs/bin/builder-host 2 — the registry's hosts line is the knowledge repo's to write: the fix it prints names that repo's registry and knowledge-commit's repo argument (private file)
 name modules/wharf-runs/tests/test_builder_host.sh 1 — the case that reads builder-host's message above (private file)
+name modules/wharf-runs/bin/claude-host.c 4 — the host launcher's source, copied byte-identical from the layer (coding-scope S2): its compiled allowlist path names the launcher repo, which autofinish and review-gate read as LAUNCHER (private file)
+name modules/sextant/libexec/sextant-host.c 2 — the Sparks launcher's source, copied byte-identical from the layer (coding-scope S2): its compiled path names the script it runs (private file)
 
 # root: a mention of the core's overlay_root in code, or a call of a module's own overlay()/_overlay() wrapper, qualified or not
-root modules/regatta/hooks/common.py 3 — the definition itself, and legacy_root, its old name kept as an alias
+root modules/regatta/hooks/common.py 4 — the definition itself, legacy_root (its old alias), and launcher_bin()'s fallback before wharf-runs/launcher-bin is set
 root modules/regatta/bin/regatta 1 — `regatta check` says whether the marker's path is a directory
 root modules/regatta/libexec/limit 1 — a host's live limit rows are read from the overlay's git history, the one writer of them
-root modules/wharf-runs/bin/autofinish 2 — one line, read twice: the launcher repo, whose own gates the lander keeps, is the overlay checkout's name
-root modules/wharf-runs/bin/blueprintlib.py 1 — the overlay's bin/check spelling a blueprint's past check lines named
-root modules/wharf-runs/bin/boardsign.py 1 — a board land's pinned passkey is the overlay's committed `regatta/board-keys` line, read from its main through git, so a key written to the config dir alone pins nothing (helm-board-ux S5, D3-A)
-root modules/wharf-runs/bin/dispatch 1 — a run's job names the overlay's main checkout where its bin/ is, the path older jobs named
-root modules/wharf-runs/bin/dispatch-rc 2 — (one in its docstring) the overlay's shim path, the one its jobs always named, kept matching
-root modules/wharf-runs/bin/rc-hosts 2 — the overlay's scripts, and bin/claude-host.c, which the host launcher is built from
-root modules/wharf/bin/review-gate 1 — launcher_repo(): the small lane keeps bin/autofinish's launcher repo, the overlay checkout's name, off the one-reviewer road (since review-gate's small lane, carried at coding-deps-test's landing)
+root modules/wharf-runs/bin/autofinish 1 — board_keys_change also holds the repo the marker names, whose committed keys boardsign trusts, where no launcher source parses (the public twin, an older core; coding-scope S2's review)
+root modules/wharf-runs/bin/dispatch 1 — the marker selects the default repo independently of launcher-bin; its bin directory remains the older-core executable fallback
+root modules/wharf-runs/bin/dispatch-rc 2 — the same older-core fallback, read twice, in primary_bin
+root modules/wharf-runs/bin/rc-hosts 4 — the same older-core fallback, read twice, in launcher_dir() and source()
+root modules/wharf-runs/bin/blueprintlib.py 1 — retain the overlay bin/check historical Task specs when an independently installed core predates launcher_bin
+root modules/wharf-runs/bin/boardsign.py 1 — a board land's pinned passkey is the overlay's committed `board-keys` (or `bootstrap.sh` before S3), read from its main through git, so a key written to the config dir alone pins nothing (helm-board-ux S5, D3-A; coding-scope S2)
 root modules/wharf-runs/bin/yard-node 1 — whether the overlay is among the checkouts a yard node carries (private file)
 root modules/wharf/hooks/sync.py 1 — config on move: a session start runs the overlay's bootstrap.sh --config where its primary checkout moved (config-on-move, 2026-12-02)
 root modules/lighthouse/bin/account 5 — overlay(), its wrapper: fix lines name the overlay's bootstrap.sh by path (the wrapper's def, its overlay_root call, one call of it, two docstrings)

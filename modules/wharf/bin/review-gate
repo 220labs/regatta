@@ -385,12 +385,29 @@ def walked_code(path):
 
 def launcher_repo():
     """The repo bin/autofinish applies its GATES to, by folder name: its own reading (AUTOFINISH_LAUNCHER, the
-    old AUTOFINISH_LANDER, else the overlay checkout's name), or None where no overlay is installed."""
+    old AUTOFINISH_LANDER, else the compiled path in wharf-runs' copy of claude-host.c), never from launcher-bin
+    or the overlay marker, so no config-table edit moves the gates (coding-scope S2); None where absent."""
     name = os.environ.get("AUTOFINISH_LAUNCHER") or os.environ.get("AUTOFINISH_LANDER")
     if name:
         return name
-    root = common.overlay_root()
-    return root.name if root else None
+    src = os.environ.get("AUTOFINISH_LAUNCHER_SOURCE")
+    if hasattr(common, "launcher_repo"):
+        return common.launcher_repo(src)
+    # Independently installed plugins can have a pre-S2 core: read the same bundled source, never config.
+    src = src or common.tool("claude-host.c")
+    if not src:
+        return None
+    try:
+        with open(src, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except (OSError, TypeError):
+        raise SystemExit("review-gate: launcher source does not read; update the regatta core before planning")
+    tokens = re.findall(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', text, re.S)
+    names = {m.group(1) for token in tokens if token.startswith('"')
+             for m in re.finditer(r'(?<![\w-])projects/([^/"\\\s%]+)/bin(?:/|["\s\\])', token)}
+    if len(names) != 1:
+        raise SystemExit("review-gate: launcher repo is absent or ambiguous; update the regatta core before planning")
+    return names.pop()
 
 
 def band(n, docs=False):

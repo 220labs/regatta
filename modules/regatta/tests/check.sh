@@ -910,7 +910,7 @@ for case in sys.argv[2:]:
     print(json.dumps(held), common.confinement_holds("nx/kids/start", held) if isinstance(held, list) else "-")
 PY2
 AGR='{"accounts": [{"label": "acct-g", "provider": "antigravity"}, {"label": "acct-c", "provider": "codex"}]}'
-check "$(python3 -I "$T/agyc.py" "$M/hooks" \
+agyc_out=$(python3 -I "$T/agyc.py" "$M/hooks" \
   "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"./nx/*/\"]}}}]" \
   "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"../up\"]}}}]" \
   "[$AGR, {\"t\": {\"confined\": []}}]" \
@@ -919,7 +919,8 @@ check "$(python3 -I "$T/agyc.py" "$M/hooks" \
   "[{\"accounts\": [{\"label\": \"acct-g\", \"provider\": \"antigravity\", \"enabled\": false}]}, {}]" \
   "[null, {\"t\": {\"confined\": {\"acct-x\": [\"a\"]}}}]" \
   "[null, null]" \
-  "[{\"rows\": []}, null]")" \
+  "[{\"rows\": []}, null]")
+check "$agyc_out" \
 '["nx/*", "regatta"] True
 [] False
 [] False
@@ -2445,11 +2446,13 @@ check "$(py 'print(common.autofinish_window({}, "claude/h/2026-11-01-finish-stal
 echo "no module gains a new reference into the overlay (overlay_refs)"
 OR="$M/tests/overlay_refs.py"
 # rc and stderr read with the verdict: a crash (rc 1) or an input that does not read (rc 2) is never a pass
-mk="${REAL_RC:-$REAL_HOME/.config/regatta}/regatta/overlay"
+rc_real="${REAL_RC:-$REAL_HOME/.config/regatta}"
+lb="$rc_real/wharf-runs/launcher-bin"
+mk="$rc_real/regatta/overlay"
 # the name kind is the private repo's: on the twin (no .helloworld/) a stranger's overlay is never judged by this list
-if { [ -e "$mk" ] || [ -L "$mk" ]; } && [ -d "$ROOT/.helloworld" ]; then want="rc=0"; else want="overlay_refs: no overlay named here: the name kind is not checked
+if { [ -e "$lb" ] || [ -L "$lb" ] || [ -e "$mk" ] || [ -L "$mk" ]; } && [ -d "$ROOT/.helloworld" ]; then want="rc=0"; else want="overlay_refs: no overlay named here: the name kind is not checked
 rc=0"; fi
-check "$(python3 "$OR" "$ROOT" --marker "$mk" 2>&1; echo "rc=$?")" "$want" \
+check "$(REGATTA_CONFIG="$rc_real" python3 "$OR" "$ROOT" 2>&1; echo "rc=$?")" "$want" \
   "  today's references are the allow-list's, each with its reason (else: <kind> <file>: found, allowed)"
 mkdir -p "$T/or/modules/m/bin" "$T/or/modules/m/tests" "$T/or/modules/m/hooks"
 # the stand-in name is spelt apart: the lint must find it whole, and this file holds only its halves
@@ -2486,6 +2489,28 @@ mkdir -p "$T/or2cfg/regatta" "$T/or2hm/.config/regatta/regatta"; printf '/srv/pr
 cp "$T/or2cfg/regatta/overlay" "$T/or2hm/.config/regatta/regatta/overlay"
 check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
   "  …and the config dir's marker, when it has one, names the overlay"
+mkdir -p "$T/or2cfg/wharf-runs"
+printf '/srv/projects/regatta-overlay\n' > "$T/or2cfg/regatta/overlay"
+printf '/srv/projects/%s/bin\n' "$on" > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …with wharf-runs/launcher-bin set, a flipped overlay marker still judges the launcher repo's word (coding-scope S2)"
+rm -f "$T/or2cfg/regatta/overlay"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …and wharf-runs/launcher-bin alone works with no overlay marker"
+printf '/srv/projects/regatta-overlay\n' > "$T/or2cfg/regatta/overlay"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" --marker "$T/or2cfg/regatta/overlay" 2>&1 | grep -c '^name modules/m/bin/linked')" "0" \
+  "  …explicit --marker still overrides wharf-runs/launcher-bin"
+printf 'bin\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a launcher-bin with no parent repo name exits 2 rather than falling back to the marker"
+printf '/bin\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a root /bin launcher-bin exits 2 too"
+printf '\n\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a blank launcher-bin exits 2 too"
+rm -f "$T/or2cfg/wharf-runs/launcher-bin"
+printf '/srv/projects/%s\n' "$on" > "$T/or2cfg/regatta/overlay"
 check "$(REGATTA_CONFIG= HOME="$T/or2hm" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
   "  …with REGATTA_CONFIG unset, the home folder's config dir, as the core's CONFIG"
 rmdir "$T/or2/.helloworld"
@@ -2504,6 +2529,41 @@ check "$(for k in mkdir mkblank mkbad mkdead; do python3 "$OR" "$T/or" --allow "
   "  a marker that is a folder, blank, undecodable or a dangling link: exit 2, never read as no overlay"
 printf '\377\376\n' > "$T/or/allow3.txt"
 check "$(python3 "$OR" "$T/or" --allow "$T/or/allow3.txt" --name "$on" 2>/dev/null; echo "rc=$?")" "rc=2" "  an allow-list that does not read: exit 2"
+
+echo "common.launcher_bin and common.launcher_repo (coding-scope S2)"
+mkdir -p "$T/lb-cfg/regatta" "$T/lb-cfg/wharf-runs" "$T/lb-src"
+printf 'owner\n' > "$T/lb-cfg/regatta/owner"; printf 'g\n' > "$T/lb-cfg/regatta/guarded"
+: > "$T/lb-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/lb-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/lb-cfg/regatta/projects"
+cat > "$T/lb-src/claude-host.c" <<'CFILE'
+/* comment: /srv/projects/comment-only/bin/dispatch */
+// line comment: /srv/projects/line-only/bin/dispatch
+static const char *fmt1 = "%s/projects/layer-box/bin/%s";
+static const char *fmt2 = "%s/projects/layer-box/bin/rc-hosts";
+static const char *fmt3 = "must live under projects/layer-box/bin\n";
+static const char *errf = "bad: projects/%s/bin";
+static const char quote = '"';
+CFILE
+cat > "$T/lb-src/ambig.c" <<'CFILE'
+static const char *a = "%s/projects/one/bin/%s";
+static const char *b = "%s/projects/two/bin/%s";
+CFILE
+cat > "$T/lb-check.py" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import common
+print("none:", common.launcher_bin())
+(common.CONFIG / "regatta/overlay").write_text("/srv/projects/old-layer\n")
+print("fallback:", common.launcher_bin())
+(common.CONFIG / "wharf-runs/launcher-bin").write_text("/srv/projects/old-layer/bin\n")
+(common.CONFIG / "regatta/overlay").write_text("/srv/projects/regatta-overlay\n")
+print("key:", common.launcher_bin())
+print("repo:", common.launcher_repo(sys.argv[2]))
+print("ambig:", common.launcher_repo(sys.argv[3]))
+print("missing:", common.launcher_repo(sys.argv[3] + ".gone"))
+PY
+check "$(REGATTA_CONFIG="$T/lb-cfg" python3 "$T/lb-check.py" "$M/hooks" "$T/lb-src/claude-host.c" "$T/lb-src/ambig.c" | tr '\n' '|')" \
+  "none: None|fallback: /srv/projects/old-layer/bin|key: /srv/projects/old-layer/bin|repo: layer-box|ambig: None|missing: None|" \
+  "  launcher_bin reads wharf-runs/launcher-bin over regatta/overlay; launcher_repo parses C string literals only"
 
 # 2026-10-25: a block of test_helm.sh run in a shell whose HOME was the real one emptied the build
 # Mac's run records. A suite's recursive or glob delete under HOME goes
@@ -2558,6 +2618,10 @@ printf 'REGATTA_CONFIG="$T/c"\nprintf x > "$REGATTA_CONFIG/wharf-runs/only"\n' >
 ln -s "$T/oc/no-such" "$T/oc/h.sh"
 check "$(python3 "$M/tests/own_config.py" lint "$T"/oc/*.sh "$T"/oc/*.py | sed "s#$T/oc/##; s#:.*##" | tr '\n' ' ')" "a.sh c.sh g.sh h.sh e.py " \
   "  the lint: a write into a handed dir, a one-command prefix, an unexported assignment, an unreadable file and a python read flagged; an export, a fixture and the guard not"
+cp "$T/oc/e.py" "$T/oc/overlay_refs.py"
+check "$(python3 "$M/tests/own_config.py" lint "$M/tests/overlay_refs.py" "$T/oc/overlay_refs.py" | sed "s#$T/oc/##; s#:.*##")" "overlay_refs.py" \
+  "  …and only the sibling read-only linter overlay_refs.py is skipped, never another file of that name"
+rm -f "$T/oc/overlay_refs.py"
 # every python suite that takes its config dir from its caller, run by itself with a live-looking dir outside its
 # temp root: refused (exit 2) before its first write, the dir as it was
 mkdir -p "$T/oc/live/wharf-runs"; printf 'node-x-antigravity:agy\n' > "$T/oc/live/wharf-runs/features"

@@ -123,7 +123,7 @@ fi
 # test_harness and test_rc_hosts run their portable parts in the Linux shard `tools` (harness-linux, 2026-11-22: 453 and
 # 128 cases, 83 s and 7 s in .circleci/linux-local.sh); their darwin parts, the Mac shard `macos` through
 # test_harness_mac.sh (Codex research mode under the real sandbox-exec seatbelt, two live cases) and
-# test_rc_hosts_mac.sh (claude-host's clang and codesign build, TCC; it needs the overlay, so CI runners skip it).
+# test_rc_hosts_mac.sh (claude-host's clang and codesign build, TCC; from wharf-runs' own bin/claude-host.c since coding-scope S2, so CI's macOS share runs it too).
 # check.sh runs both suites as `portable` (TEST_HARNESS_PART, TEST_RC_HOSTS_PART, below), so a Mac's whole line
 # never runs a darwin part twice; a plain test_harness.sh on a Mac still runs both.
 # test_check_ci and test_handover waited in `macos` for their Linux proof until ci-parallel (2026-11-22), which proved

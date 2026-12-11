@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- coding-scope S2: `docs-index`'s `NOT_LIVE` names `claude-host.c` and `sextant-host.c` by file name wherever they sit
+  (including in `--also` repos), so moving records and rewriting prefixes never alters either launcher source's bytes.
+
 - `knowledge-commit`'s mechanical registration vouches for hosts a scope's `berths` name, not only a repo's `hosts`
   (scope-hosts-readers).
 - `knowledge-home init` puts `evolve/` in in_place and the ignore lines beside memory/ and dreams/, and an existing home missing it is named, as dreams/ is (evolve-in-place-followups): aurora's `evolve where` reads an anchor without evolve/ as not ready, so every home init built read `ready no`.

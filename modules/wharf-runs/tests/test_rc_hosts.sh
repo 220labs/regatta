@@ -8,7 +8,7 @@ set -u
 # Two parts (harness-linux, 2026-11-22), so a Mac runner runs only what needs a Mac: `portable` is every case before
 # claude-host's, which needs no overlay and passes on Linux (launchctl, pgrep, ps, lsof and scutil are this suite's
 # stand-ins, and a plist is read with Python's plistlib, as rc-hosts reads one); `darwin` is claude-host's build and
-# every case after it, which compile the overlay's claude-host.c with clang, sign it with codesign, inject a dylib,
+# every case after it, which compile wharf-runs' claude-host.c (the overlay's before coding-scope S2) with clang, sign it with codesign, inject a dylib,
 # read TCC's rows with csreq and plutil, and stand on that build. Unset: both on a Mac, the portable part elsewhere.
 part="${TEST_RC_HOSTS_PART:-}"
 case "$part" in ""|portable|darwin) ;; *) echo "FAIL TEST_RC_HOSTS_PART must be portable or darwin, or unset: got [$part]"; exit 2;; esac
@@ -46,10 +46,10 @@ touch "$HOME/.local/bin/claude"; chmod +x "$HOME/.local/bin/claude"   # claude-h
 ln -s "$B/rc-hosts" "$T/coding/bin/rc-hosts"
 mkdir -p "$HOME/projects/overlay/bin"; ln -s "$B/rc-hosts" "$HOME/projects/overlay/bin/rc-hosts"   # the primary's, which the walk's job runs
 export CLAUDE_REPOS_JSON="$T/coding/repos.json" RC_HOSTS_SOURCE="$T/coding/bin/claude-host.c" RC_HOSTS_CLOSING="$T/closing"
-# claude-host.c is the overlay's (it names the overlay's scripts), in the caller's overlay checkout
+# claude-host.c lives in wharf-runs/bin/ (coding-scope S2), else the caller's overlay checkout
 # (SUITE_OVERLAY); the darwin part builds it, so without one that part says so and is skipped (the portable part
 # never reads it: it runs on a host with no overlay, CI's included)
-CH="${SUITE_OVERLAY:+$SUITE_OVERLAY/bin/claude-host.c}"; [ -f "$CH" ] || CH=""
+CH="$B/claude-host.c"; [ -f "$CH" ] || CH="${SUITE_OVERLAY:+$SUITE_OVERLAY/bin/claude-host.c}"; [ -f "$CH" ] || CH=""
 echo '{"repos": {"demo": {"hosts": ["laptop"], "rc": true}}}' > "$T/coding/repos.json"
 # launchctl: a host is running while $T/pids/<label> holds its pid; every call is logged.
 cat > "$T/stub/launchctl" <<EOF
@@ -495,6 +495,62 @@ d, why = m.login_home("acct-tok")
 print(d is None, "setup-token login (inference-only)" in (why or ""))
 PY
 )" "True True" "rc-hosts holds a confidential scope's Remote Control host when its login is a setup-token row"
+
+echo "wharf-runs/launcher-bin (coding-scope S2): rc-hosts, dispatch-rc and blueprintlib follow launcher-bin past a flipped overlay"
+mkdir -p "$T/s2-layer/bin" "$T/s2-overlay/bin" "$T/s2-cfg/regatta" "$T/s2-cfg/wharf-runs"
+printf '#!/bin/sh\n' > "$T/s2-layer/bin/dispatch"; chmod +x "$T/s2-layer/bin/dispatch"
+printf '#!/bin/sh\n' > "$T/s2-overlay/bin/dispatch"; chmod +x "$T/s2-overlay/bin/dispatch"
+printf '/* layer source */\n' > "$T/s2-layer/bin/claude-host.c"
+printf '/* overlay source */\n' > "$T/s2-overlay/bin/claude-host.c"
+printf 'owner\n' > "$T/s2-cfg/regatta/owner"; printf 'g\n' > "$T/s2-cfg/regatta/guarded"
+: > "$T/s2-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/s2-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/s2-cfg/regatta/projects"
+printf '%s/s2-overlay\n' "$T" > "$T/s2-cfg/regatta/overlay"
+printf '%s/s2-layer/bin\n' "$T" > "$T/s2-cfg/wharf-runs/launcher-bin"
+cat > "$T/s2-readers.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+from pathlib import Path
+B, T = Path(sys.argv[1]), Path(sys.argv[2])
+def load(name, path):
+    l = importlib.machinery.SourceFileLoader(name, str(path))
+    s = importlib.util.spec_from_loader(name, l)
+    m = importlib.util.module_from_spec(s)
+    l.exec_module(m)
+    return m
+rch = load("rch_s2", B / "rc-hosts")
+layer_bin = T / "s2-layer" / "bin"
+ov_bin = T / "s2-overlay" / "bin"
+print("rc_dir", rch.launcher_dir() == layer_bin, rch.allowed([str(layer_bin / "dispatch")]), rch.allowed([str(ov_bin / "dispatch")]))
+print("rc_claimer", rch.claimer(str(layer_bin / "dispatch")), rch.claimer(str(ov_bin / "dispatch")))
+print("rc_src", rch.source() in (layer_bin / "claude-host.c", B / "claude-host.c"), rch.source() != ov_bin / "claude-host.c")
+drc = load("drc_s2", B / "dispatch-rc")
+print("drc_bin", drc.primary_bin("dispatch") == str(layer_bin / "dispatch"))
+sys.path.insert(0, str(B))
+bp = load("bp_s2", B / "blueprintlib.py")
+past = "\n".join(bp._past_rules())
+print("bp_past", str(layer_bin / "check") in past, str(ov_bin / "check") not in past)
+# stamp equality (R11): source_sha() depends on file bytes alone, never on path
+copy_a, copy_b = T / "s2-copy-a.c", T / "s2-copy-b.c"
+copy_a.write_bytes((layer_bin / "claude-host.c").read_bytes())
+copy_b.write_bytes((layer_bin / "claude-host.c").read_bytes())
+os.environ["RC_HOSTS_SOURCE"] = str(copy_a); sha_a = rch.source_sha()
+os.environ["RC_HOSTS_SOURCE"] = str(copy_b); sha_b = rch.source_sha()
+print("stamp_same", bool(sha_a) and sha_a == sha_b)
+PY
+check "$(env -u RC_HOSTS_SOURCE REGATTA_CONFIG="$T/s2-cfg" python3 "$T/s2-readers.py" "$B" "$T" | tr '\n' '|')" \
+  "rc_dir True True False|rc_claimer ('dispatch', True) ('dispatch', False)|rc_src True True|drc_bin True|bp_past True True|stamp_same True|" \
+  "  rc-hosts, dispatch-rc and blueprintlib all follow wharf-runs/launcher-bin after an overlay flip, and source_sha() is path-independent"
+if [ -f "$B/claude-host.c" ] && [ -n "${SUITE_OVERLAY:-}" ] && [ -f "$SUITE_OVERLAY/bin/claude-host.c" ]; then
+  cmp -s "$B/claude-host.c" "$SUITE_OVERLAY/bin/claude-host.c"; check "$?" "0" \
+    "  R11: wharf-runs' bin/claude-host.c is byte-identical to the layer's copy"
+  sha_mod=$(RC_HOSTS_SOURCE="$B/claude-host.c" python3 -c 'import importlib.machinery, importlib.util, sys; l=importlib.machinery.SourceFileLoader("r", sys.argv[1]); s=importlib.util.spec_from_loader("r", l); m=importlib.util.module_from_spec(s); l.exec_module(m); print(m.source_sha())' "$B/rc-hosts")
+  sha_old=$(RC_HOSTS_SOURCE="$SUITE_OVERLAY/bin/claude-host.c" python3 -c 'import importlib.machinery, importlib.util, sys; l=importlib.machinery.SourceFileLoader("r", sys.argv[1]); s=importlib.util.spec_from_loader("r", l); m=importlib.util.module_from_spec(s); l.exec_module(m); print(m.source_sha())' "$B/rc-hosts")
+  check "$sha_mod" "$sha_old" "  R11: rc-hosts source_sha() stamp on modules/wharf-runs/bin/claude-host.c equals the layer copy's"
+  SH="$(dirname "$(dirname "$B")")/sextant/libexec/sextant-host.c"
+  if [ -f "$SUITE_OVERLAY/bin/sextant-host.c" ]; then cmp -s "$SH" "$SUITE_OVERLAY/bin/sextant-host.c"; check "$?" "0" \
+    "  R11: sextant's libexec/sextant-host.c is byte-identical to the layer's copy"; fi
+else
+  echo "  --   R11's copy cases skipped: no overlay here holding bin/claude-host.c (SUITE_OVERLAY)"
+fi
 fi   # the portable part's end
 
 if want darwin && [ -z "$CH" ]; then echo "  --   test_rc_hosts: the darwin part skipped: no claude-host.c here (the overlay's launcher source)"; fi

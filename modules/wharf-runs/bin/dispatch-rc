@@ -4263,14 +4263,25 @@ TIDIER_PREV = label_prefix_previous() + ".dispatch-tidy" if label_prefix_previou
 def primary_bin(name):
     """The path a launchd job calls, never this file's own: a worktree is removed once it launches and
     the job would be left calling a path that no longer exists (bin/tiling's install does the same).
-    Where an overlay is installed (the core's overlay_root) its shim, the path its jobs always named
-    (dispatch and the launcher's other scripts stay there for good, B14a's D2); else this module's copy
-    in the main checkout of the clone it sits in."""
-    old = common.overlay_root() if common else None
-    if old:
-        top = main_checkout(str(old)) or str(old)
-        if os.path.isfile(os.path.join(top, "bin", name)):
-            return os.path.join(top, "bin", name)
+    Where a launcher folder is configured (the core's launcher_bin: wharf-runs/launcher-bin, else the
+    overlay's bin/) its shim, the path its jobs always named (dispatch and the launcher's other scripts
+    stay there for good, B14a's D2); else this module's copy in the main checkout of the clone it sits in."""
+    lb = (common.launcher_bin() if hasattr(common, "launcher_bin") else (common.overlay_root() / "bin" if common.overlay_root() else None)) if common else None
+    if lb:
+        lbin = str(lb)
+        if not lb.is_symlink():
+            top = main_checkout(lbin)
+            if top:
+                try:
+                    wt = subprocess.run(["git", "-C", lbin, "rev-parse", "--show-toplevel"],
+                                        capture_output=True, text=True, timeout=10,
+                                        stdin=subprocess.DEVNULL).stdout.strip()
+                except (OSError, subprocess.TimeoutExpired):
+                    wt = ""
+                if wt:
+                    lbin = os.path.normpath(os.path.join(top, os.path.relpath(os.path.realpath(lbin), os.path.realpath(wt))))
+        if os.path.isfile(os.path.join(lbin, name)):
+            return os.path.join(lbin, name)
     top = main_checkout(HERE)
     if top:
         main = os.path.join(top, os.path.relpath(HERE, os.path.dirname(os.path.dirname(os.path.dirname(HERE)))))

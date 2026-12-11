@@ -560,14 +560,17 @@ def row_changes(rows, key, h, w, spec=None):
 
 
 _OVERLAY = {}
+# coding-scope S2/S3: a row moving from bootstrap.sh into values must pair its `-` and `+` across both files
+# so S3 does not date every row anew; each current holder names its past holder(s).
+PAST_HOLDERS = {"values": ("bootstrap.sh",)}
 
 
 def overlay_commits(key):
     """(commits newest first, why not read): [(sha, at, subject, old tokens or None, new tokens or None)] for each
     overlay commit that changed KEY's row (`<key> <values…>`, as the overlay's config table holds it), read with
-    `git log -G` over the files that hold the row today (else every file that ever held it), each dated by when it
-    was committed (%cI: a rebased commit keeps an older author date). (None, why) when an overlay is named but cannot be read;
-    ([], None) when none is named. Cached per key."""
+    `git log -G` over the files that hold the row today and any named past holder in PAST_HOLDERS (else every file
+    that ever held it), each dated by when it was committed (%cI: a rebased commit keeps an older author date).
+    (None, why) when an overlay is named but cannot be read; ([], None) when none is named. Cached per key."""
     if key in _OVERLAY:
         return _OVERLAY[key]
     root = common.overlay_root()
@@ -598,7 +601,8 @@ def overlay_commits(key):
         if not files:
             _OVERLAY[key] = ([], None)
             return _OVERLAY[key]
-        r = subprocess.run(git + ["log", "-p", "--no-color", "--no-ext-diff", "-U0",
+        files = sorted(set(files) | {p for f in files for p in PAST_HOLDERS.get(f, ())})
+        r = subprocess.run(git + ["log", "-p", "--no-renames", "--no-color", "--no-ext-diff", "-U0",
                                   "--format=@@commit%x09%H%x09%cI%x09%s", "-G", pat] + revs + ["--"] + files,
                            capture_output=True, text=True, errors="replace", timeout=20, stdin=subprocess.DEVNULL)
         if r.returncode != 0:

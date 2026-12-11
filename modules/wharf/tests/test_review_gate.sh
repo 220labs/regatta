@@ -162,6 +162,40 @@ check "$(plan "$T/g6")" "small normal reviewer xhigh main...HEAD"           "  a
 gated "$T/glaunch" nothing_listed   # the launcher's own repo: bin/autofinish's gates, which its list does not repeat
 check "$(AUTOFINISH_LAUNCHER=glaunch plan "$T/glaunch")" "small normal reviewer xhigh main...HEAD" "  the launcher's own gates (hooks/) are the top tier in the launcher's repo"
 check "$(AUTOFINISH_LAUNCHER=elsewhere plan "$T/glaunch")" "small normal reviewer-high high main...HEAD" "  and only there"
+# coding-scope S2: launcher_repo reads the compiled path in wharf-runs' claude-host.c, never launcher-bin or overlay_root
+mkdir -p "$T/s2-cfg/regatta" "$T/s2-cfg/wharf-runs" "$T/s2-src"
+printf 'owner\n' > "$T/s2-cfg/regatta/owner"; printf 'g\n' > "$T/s2-cfg/regatta/guarded"
+: > "$T/s2-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/s2-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/s2-cfg/regatta/projects"
+printf '%s/regatta-overlay\n' "$T" > "$T/s2-cfg/regatta/overlay"
+printf '%s/wrong-repo/bin\n' "$T" > "$T/s2-cfg/wharf-runs/launcher-bin"
+printf 'static const char *p = "%%s/projects/layer-box/bin/%%s";\n' > "$T/s2-src/claude-host.c"
+for rname in layer-box regatta-overlay wrong-repo; do
+  git init -q -b main "$T/$rname"; mkdir -p "$T/$rname/bin"
+  printf '#!/bin/sh\necho old\n' > "$T/$rname/bin/autofinish"
+  git -C "$T/$rname" add -A && git -C "$T/$rname" -c user.email=t@t -c user.name=t commit -q -m init
+  git -C "$T/$rname" checkout -q -b claude/x
+  printf '#!/bin/sh\necho new\n' > "$T/$rname/bin/autofinish"
+  git -C "$T/$rname" -c user.email=t@t -c user.name=t commit -qam edit
+done
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/layer-box")" \
+  "small normal reviewer xhigh main...HEAD" "  after a flip, a layer branch editing bin/autofinish still gets top tier from claude-host.c (coding-scope S2)"
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/regatta-overlay")" \
+  "small normal reviewer-high high main...HEAD" "  the flipped overlay marker never moves LAUNCHER_GATES onto regatta-overlay"
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/wrong-repo")" \
+  "small normal reviewer-high high main...HEAD" "  nor does a wharf-runs/launcher-bin edit move LAUNCHER_GATES"
+# D2-C (S8): regatta-overlay's bootstrap.sh, .claude/workflow.json and .github/workflows/ get top tier via autofinish_exclude
+git init -q -b main "$T/ov-d2c"; mkdir -p "$T/ov-d2c/.claude" "$T/ov-d2c/.github/workflows"
+printf '{"autofinish_exclude": ["board-keys", "bootstrap.sh", ".claude/workflow.json", ".github/workflows/", "values", "links", "repos.json", "settings/"]}\n' > "$T/ov-d2c/.claude/workflow.json"
+printf '#!/bin/bash\nexec regatta overlay "$@"\n' > "$T/ov-d2c/bootstrap.sh"
+printf 'name: ci\n' > "$T/ov-d2c/.github/workflows/check.yml"
+git -C "$T/ov-d2c" add -A && git -C "$T/ov-d2c" -c user.email=t@t -c user.name=t commit -q -m init
+for f in bootstrap.sh .claude/workflow.json .github/workflows/check.yml; do
+  git -C "$T/ov-d2c" checkout -q -B "claude/ov-$(basename "$f")" main
+  printf '# edit\n' >> "$T/ov-d2c/$f"
+  git -C "$T/ov-d2c" -c user.email=t@t -c user.name=t commit -qam "edit $f"
+  check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/ov-d2c")" \
+    "small normal reviewer xhigh main...HEAD" "  D2-C: overlay $f gets top tier through autofinish_exclude"
+done
 gated "$T/g3" nothing_listed   # main lists nothing; the branch lists the path itself
 printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/g3/.claude/workflow.json"
 git -C "$T/g3" -c user.email=t@t -c user.name=t commit -qam list

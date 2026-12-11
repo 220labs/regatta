@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On a pre-S2 core, `review-gate` reads the bundled launcher source itself so the launcher repo keeps both
+  top-tier reviews. An absent optional source leaves planning available; a selected unreadable source or an
+  ambiguous source refuses planning instead of silently dropping its gates.
+
 - The finish skill's SKILL.md drops from 104,604 bytes to 41,531 (finish-diet, 2026-12-09): it loads whole at
   every `/finish`, every unattended landing and again after compaction, so the branch-only text moved, as written, into
   files beside it (`unattended.md`, `review.md`, `review-loop.md`, `stops.md`, `other-mac.md` and 22 more), each named
@@ -74,6 +78,10 @@
   heavy suites while the burst VMs carried the light ones, and is `[]` again since 2026-12-09, when they stopped: the
   light suites run on any share runner. Set it to `["X64"]` only while they are up (ci-solid S4). test_linux_routing
   and wharf-runs' check cases read the committed value, so either passes.
+
+- coding-scope S2: `review-gate`'s `launcher_repo()` reads the launcher repo from `common.launcher_repo()` (the compiled
+  path in wharf-runs' `claude-host.c`), never from `wharf-runs/launcher-bin` or `overlay_root()`, so a flipped overlay
+  marker or config-table edit cannot move `LAUNCHER_GATES` off the layer repo.
 
 - council's Claude arm is bounded at 7,200 s (was 1,800 s): a Fable `xhigh` arm was cut with no paper. The Codex
   arm keeps harness's 1,800 s ceiling.

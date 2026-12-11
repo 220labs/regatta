@@ -6,6 +6,9 @@
   keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and share its link,
   never a claude.ai Artifact. The sounder still publishes nothing itself.
 
+- coding-scope S2: `libexec/sextant-host.c`, the Sparks launcher's source, copied byte-identical from the layer's `bin/`
+  (off the allowlist, on `autofinish_exclude`), for S4's installer to build from.
+
 - `principal`'s whole-verb bound follows council's longest arm, now the Claude arm's 7,200 s.
 
 - The portfolio predicts `lands: auto` for a build touching `autofinish_exclude` (it lands with the top-tier review

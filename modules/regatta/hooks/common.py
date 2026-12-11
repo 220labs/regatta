@@ -510,6 +510,45 @@ def overlay_root():
 
 legacy_root = overlay_root   # the old name (B1 to B14a), for a module copy older than B14b; read the marker
 
+_C_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.S)
+_LAUNCHER_REPO_RE = re.compile(r'(?<![\w-])projects/([^/"\\\s%]+)/bin(?:/|["\s\\])')
+
+
+def launcher_bin():
+    """The folder the host launcher's allowlist names: `wharf-runs/launcher-bin`, else the overlay's `bin/`,
+    or None. A Path to the bin folder itself, so flipping the overlay marker off the layer never moves the
+    launchers' compiled path (docs/coding-scope-2026-12-05.md S2)."""
+    v = config_line("wharf-runs/launcher-bin")
+    if v:
+        return Path(v).expanduser()
+    ov = overlay_root()
+    return ov / "bin" if ov else None
+
+
+def launcher_repo(source=None):
+    """The launcher repo's folder name, parsed from wharf-runs' copy of claude-host.c's compiled path
+    (`projects/<name>/bin`), never from `wharf-runs/launcher-bin` or the overlay marker, so no config-table
+    edit moves the gates (docs/coding-scope-2026-12-05.md S2). None when the source is absent or ambiguous."""
+    if source:
+        src = Path(source)
+    else:
+        mod = module_path("wharf-runs")
+        src = (mod / "bin" / "claude-host.c") if mod else None
+        if not (src and src.is_file()):
+            src = tool("claude-host.c")
+    if not src or not src.is_file():
+        return None
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    names = set()
+    for tok in _C_TOKEN_RE.findall(text):
+        if tok.startswith('"'):
+            for m in _LAUNCHER_REPO_RE.finditer(tok):
+                names.add(m.group(1))
+    return next(iter(names)) if len(names) == 1 else None
+
 
 TOOL_DIRS = ("bin", "libexec", "hooks")   # libexec: a tool reached as `regatta <name>`, kept off PATH (C1)
 

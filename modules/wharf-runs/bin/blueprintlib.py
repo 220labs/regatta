@@ -671,16 +671,20 @@ def _check_tool():
 
 def _past_rules():
     """YARD_RULES_PAST, plus the rules as a Task made before B14b holds them: filled in with the
-    overlay's `bin/check`, which _check_tool() named first until then. Without it every pending Task
+    launcher folder's `check`, which _check_tool() named first until then. Without it every pending Task
     reads as spec drift and `wharf apply` re-specs whole plans (the B14b landing review)."""
     past = tuple(r.replace("{check}", _check_tool()) for r in YARD_RULES_PAST)
     try:
         import common
-        ov = common.overlay_root()
-    except Exception:  # noqa: BLE001 — no core on the path: no overlay to have named
-        ov = None
-    if ov:
-        home, p = str(Path.home()), str(Path(ov).expanduser() / "bin" / "check")
+        if hasattr(common, "launcher_bin"):
+            lb = common.launcher_bin()
+        else:
+            overlay = common.overlay_root()
+            lb = overlay / "bin" if overlay else None
+    except Exception:  # noqa: BLE001 — no core on the path: no launcher folder to have named
+        lb = None
+    if lb:
+        home, p = str(Path.home()), str(Path(lb).expanduser() / "check")
         past += tuple(r.replace("{check}", "~" + p[len(home):] if p.startswith(home + "/") else p)
                       for r in (YARD_RULES,) + YARD_RULES_PAST)
     return past

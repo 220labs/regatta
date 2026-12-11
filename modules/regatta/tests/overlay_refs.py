@@ -10,14 +10,16 @@ kind but the name.
 
 Kinds, each counted per file tracked under modules/:
   name    the overlay checkout's folder name as a word (its path's `<name>/`, `projects/<name>` and the
-          bare repo name alike). The name is a private word, so this file never spells it: it is the
-          basename of the path the `regatta/overlay` marker holds (--marker, by default the config dir's,
-          REGATTA_CONFIG, else .config/regatta in the home folder), or --name. Without a marker the kind is skipped with one
-          line on stderr. CI has no marker (check.yml gives each job a fresh config dir), so this kind is
-          judged by the check line's own run on a Mac with the overlay, never by CI. Only in the private
-          repo (a .helloworld/ beside the root): the allow-list holds this owner's overlay, so the public
-          twin, whose user's overlay may have any name, skips the kind unless --name is given. Every file;
-          a tracked link is judged by the path it holds, never by its target's text.
+          bare repo name alike). The name is a private word, so this file never spells it: when neither
+          --name nor --marker is given, it is read from the config dir's `wharf-runs/launcher-bin` (its
+          parent folder's name, so a flipped Mac whose overlay marker moved off the layer still judges
+          the same word; coding-scope S2), else `regatta/overlay` (REGATTA_CONFIG, else .config/regatta
+          in the home folder). Without either, the kind is skipped with one line on stderr. CI has neither
+          (check.yml gives each job a fresh config dir), so this kind is judged by the check line's own
+          run on a Mac, never by CI. Only in the private repo (a .helloworld/ beside the root): the
+          allow-list holds this owner's overlay, so the public twin, whose user's overlay may have any
+          name, skips the kind unless --name is given. Every file; a tracked link is judged by the path
+          it holds, never by its target's text.
   root    any mention of the core's overlay_root (or legacy_root, its old name) — a call, a getattr's
           string, an alias — and a call of a module's own wrapper, `overlay(…)` or `_overlay(…)`, qualified
           or not (account's, sheep's, atlaslib's): each hands a module the overlay's path or says whether it
@@ -124,21 +126,39 @@ def allowed(path):
     return out, bad
 
 
-def marker_name(path):
-    """The overlay checkout's folder name from the marker's first line; None only where there is no marker
-    (the core's config_read: absent is no value, present and unreadable is an answer). A marker that is a
-    directory, a dangling link, undecodable or blank raises Unread: read as "no overlay", it would drop
-    the name kind without a word."""
+def _read_path_line(path, label):
+    """First non-blank line of PATH as a Path; None only where PATH does not exist. A file that is a
+    directory, a dangling link, undecodable or blank raises Unread: read as absent, it would drop the
+    name kind without a word."""
     p = Path(path)
     if not os.path.lexists(p):
         return None
     try:
         v = next((l.strip() for l in p.read_text(encoding="utf-8-sig").splitlines() if l.strip()), "")
     except (OSError, UnicodeDecodeError) as e:
-        raise Unread("the marker %s does not read (%s)" % (path, e))
+        raise Unread("the %s %s does not read (%s)" % (label, path, e))
     if not Path(v).name:
-        raise Unread("the marker %s names no path" % path)
-    return Path(v).name
+        raise Unread("the %s %s names no path" % (label, path))
+    return Path(v)
+
+
+def marker_name(path):
+    """The overlay checkout's folder name from the marker's first line; None only where there is no marker."""
+    v = _read_path_line(path, "marker")
+    return v.name if v is not None else None
+
+
+def launcher_bin_name(path):
+    """The launcher repo's folder name from `wharf-runs/launcher-bin` (its parent folder's basename, since
+    the key holds `<repo>/bin`); None only where the key file is absent. Present and unreadable or lacking
+    a parent folder name raises Unread rather than silently falling back to the overlay marker."""
+    v = _read_path_line(path, "launcher-bin")
+    if v is None:
+        return None
+    parent = Path(os.path.normpath(os.path.expanduser(str(v)))).parent.name
+    if not parent or parent in (".", ".."):
+        raise Unread("the launcher-bin %s names no repo" % path)
+    return parent
 
 
 def problems(root, allow_path, name):
@@ -169,14 +189,17 @@ def main(argv):
     g.add_argument("--marker", help="the regatta/overlay marker whose path names the overlay (default: the config dir's)")
     g.add_argument("--name", help="the overlay checkout's folder name (a suite's stand-in)")
     a = ap.parse_args(argv)
+    launcher_bin = None
     if not a.name and not (Path(a.root) / ".helloworld").is_dir():
         a.marker = None   # the public twin: the name kind is the private repo's (its allow-list is this owner's)
     elif not a.name and not a.marker:
         cfg = os.path.expanduser(os.environ["REGATTA_CONFIG"]) if os.environ.get("REGATTA_CONFIG") \
             else os.path.join(str(Path.home()), ".config", "regatta")   # the core's CONFIG, spelt apart for the gate
+        launcher_bin = os.path.join(cfg, "wharf-runs", "launcher-bin")
         a.marker = os.path.join(cfg, "regatta", "overlay")
     try:
-        name = a.name or (marker_name(a.marker) if a.marker else None)
+        name = (a.name or (launcher_bin_name(launcher_bin) if launcher_bin else None)
+                or (marker_name(a.marker) if a.marker else None))
         if not name:
             print("overlay_refs: no overlay named here: the name kind is not checked", file=sys.stderr)
         out = problems(a.root, a.allow, name)

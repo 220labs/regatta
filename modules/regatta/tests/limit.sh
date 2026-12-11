@@ -764,7 +764,53 @@ printf 'config_values() {\ncat <<EOF\nwharf-runs/check-slots host-q:2\nEOF\n}\n'
 printf '%s\n' "$O" > "$C/regatta/overlay"
 check "$(LIMIT_HOST=host-q "$L" limit get run-cap --on host-q 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 4 → 3, \"rows: the run-cap row gone\"$")" 1 \
   "a commit that drops the key's whole row is read as the change it is"
-rm_own "$T/peer-b/live" "$O" "$C/regatta"
+rm_own "$T/peer-b/live" "$O" "$H" "$HB"
+
+echo "limit: history across a move from bootstrap.sh to values (coding-scope S2)"
+O="$T/overlay-move"; mkdir -p "$O"
+og() { git -C "$O" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@" > /dev/null 2>&1; }
+og init -q
+OLD_AT="$(ago 48)"
+printf 'config_table() {\ncat <<EOF\nwharf-runs/run-cap host-q:4 peer-b:5\nEOF\n}\n' > "$O/bootstrap.sh"
+og add bootstrap.sh; GIT_AUTHOR_DATE="$OLD_AT" GIT_COMMITTER_DATE="$OLD_AT" og commit -q -m 'bootstrap: set host-q 4 peer-b 5'
+OLD_AT2="$(ago 36)"
+printf 'config_table() {\ncat <<EOF\nwharf-runs/run-cap host-q:4 peer-b:2\nEOF\n}\n' > "$O/bootstrap.sh"
+GIT_AUTHOR_DATE="$OLD_AT2" GIT_COMMITTER_DATE="$OLD_AT2" og commit -q -am 'bootstrap: peer-b down to 2'
+# S3 move commit (today): identical row leaves bootstrap.sh and enters values — must not date either row anew
+printf 'config_table() {\ncat values\n}\n' > "$O/bootstrap.sh"
+printf 'wharf-runs/run-cap host-q:4 peer-b:2\n' > "$O/values"
+og add bootstrap.sh values; og commit -q -m 'S3: move config_table into values'
+printf '%s\n' "$O" > "$C/regatta/overlay"
+printf 'host-q:4\npeer-b:2\n' > "$T/peer-b/wharf-runs/run-cap"
+check "$("$L" limit get run-cap --on peer-b 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 5 → 2, \"bootstrap: peer-b down to 2\"$")" 1 \
+  "  a move from bootstrap.sh to values with unchanged tokens does not date peer-b anew"
+check "$(LIMIT_HOST=host-q "$L" limit get run-cap --on host-q 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 3 → 4, \"bootstrap: set host-q 4 peer-b 5\"$")" 1 \
+  "  nor host-q, whose last real change was the earlier bootstrap.sh commit"
+check "$(CLAUDE_CODE_SESSION_ID=sess-here "$L" limit set run-cap peer-b:5 --why 'old change, not held by today move' > /dev/null 2>&1; echo $?)" 0 \
+  "  and today's move commit does not falsely trigger the 24 h reversal guard"
+rm_own "$T/peer-b/live" "$H" "$HB"
+# A move commit that also changes one host dates only that host, keeping the other's earlier bootstrap.sh commit
+printf 'wharf-runs/run-cap host-q:6 peer-b:2\n' > "$O/values"
+og commit -q -am 'values: host-q up to 6'
+check "$("$L" limit get run-cap --on peer-b 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 5 → 2, \"bootstrap: peer-b down to 2\"$")" 1 \
+  "  a later values edit to host-q still keeps peer-b's earlier bootstrap.sh commit"
+check "$(LIMIT_HOST=host-q "$L" limit get run-cap --on host-q 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 4 → 6, \"values: host-q up to 6\"$")" 1 \
+  "  while dating host-q to the values edit"
+# Move commit that edits one host simultaneously with moving from bootstrap.sh to values
+O2="$T/overlay-move2"; mkdir -p "$O2"
+og2() { git -C "$O2" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@" > /dev/null 2>&1; }
+og2 init -q
+printf 'config_table() {\ncat <<EOF\nwharf-runs/run-cap host-q:4 peer-b:5\nEOF\n}\n' > "$O2/bootstrap.sh"
+og2 add bootstrap.sh; GIT_AUTHOR_DATE="$OLD_AT" GIT_COMMITTER_DATE="$OLD_AT" og2 commit -q -m 'bootstrap: initial caps'
+printf 'config_table() {\ncat values\n}\n' > "$O2/bootstrap.sh"
+printf 'wharf-runs/run-cap host-q:4 peer-b:2\n' > "$O2/values"
+og2 add bootstrap.sh values; og2 commit -q -m 'S3: move and lower peer-b'
+printf '%s\n' "$O2" > "$C/regatta/overlay"
+check "$("$L" limit get run-cap --on peer-b 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 5 → 2, \"S3: move and lower peer-b\"$")" 1 \
+  "  a move commit that also changes peer-b dates peer-b to that commit"
+check "$(LIMIT_HOST=host-q "$L" limit get run-cap --on host-q 2>/dev/null | grep -c "by the overlay's [0-9a-f]*, 3 → 4, \"bootstrap: initial caps\"$")" 1 \
+  "  while leaving unchanged host-q dated to its bootstrap.sh commit"
+rm_own "$T/peer-b/live" "$O" "$O2" "$C/regatta"
 
 echo "limit: the finish review's cases"
 rm_own "$H" "$C/live/wharf-runs/run-cap"; printf 'host-a:3\n' > "$C/wharf-runs/run-cap"
