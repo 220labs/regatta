@@ -22,7 +22,7 @@ case "${1:-}" in
 import sys
 sys.path.insert(0, sys.argv[1] + "/lib")
 import core_path
-h = core_path.hooks()
+h = (getattr(core_path, "find_hooks", None) or core_path.hooks)()
 print("core:            %s" % (h or "MISSING — install the regatta plugin, or name a clone in the config dir's home file"))
 if not h:
     sys.exit(1)
@@ -69,7 +69,7 @@ PY
     clock=$(python3 -c 'import sys
 sys.path.insert(0, sys.argv[1] + "/lib")
 import core_path
-h = core_path.hooks()
+h = (getattr(core_path, "find_hooks", None) or core_path.hooks)()
 if not h:
     sys.exit("wharf: the regatta core is not found — nothing scheduled")
 sys.path.insert(0, h)

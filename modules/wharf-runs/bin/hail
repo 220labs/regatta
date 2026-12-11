@@ -129,7 +129,7 @@ def peer_core_path():
         return None
     mod = types.ModuleType("hail_peer_core_path")
     exec(compile(src, "core_path.py", "exec"), mod.__dict__)
-    return mod.hooks()
+    return (getattr(mod, "find_hooks", None) or mod.hooks)()
 
 
 if "HAIL_EMBEDDED" in globals():

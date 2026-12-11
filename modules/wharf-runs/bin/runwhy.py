@@ -118,7 +118,7 @@ def core_verbs():
         import os
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))  # cq: path-load the module lib finds the core
         import core_path  # noqa: E402 — the regatta core (C2)
-        hooks = core_path.hooks()
+        hooks = core_path.find_hooks()  # None where the core is missing; hooks() would exit 2 (code-quality S6)
         if hooks and str(hooks) not in sys.path:
             sys.path.insert(0, str(hooks))  # cq: path-load the core hooks hold common
         import common  # noqa: E402
