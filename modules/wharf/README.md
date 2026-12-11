@@ -33,7 +33,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `bin/review-gate` | `/finish`'s review step: the planned reviews (one below 100 inserted lines off the judges' paths, otherwise two), the docs lane with no build loop, and one merged list from the reports |
 | `skills/finish`, `skills/evacuate`, `skills/todo` | land a branch; park a session's open items; keep `TODO.md` short |
 | `templates/code/` | what a new project starts with: `AGENTS.md`'s session contract, the CI and automerge workflows, the pre-push guard |
-| `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--clone`, `--github`, `--branches`, `--hooks` |
+| `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--accept`, `--clone`, `--github`, `--branches`, `--hooks` |
 | `bin/scopes` | the registry's scopes: groups of repos worked on together, each written as a VS Code workspace file; which are confidential and on which login (`set`, `configure`); `windows` in the registry names a repo's own extra window (not a scope), written and kept out of git the same way |
 | `bin/github-repo` | a local repo onto GitHub, private, with the merge policy and CI settings, then registered |
 | `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
@@ -66,6 +66,14 @@ wharf-runs' `rc-hosts`, wharf-runs' `harness` (council's Codex arm, its sibling 
 module's own `ci-provider`, its sibling in `bin/`, loaded directly (missing or broken, its CI line
 says `ci-provider unloadable`). The registry is the core's `repos_json()`:
 `$CLAUDE_REPOS_JSON`, else `wharf/repos.json` in the regatta config dir.
+
+`repos --accept` accepts pending invitations only for registered repos, sent by the repo's owner,
+when this host's token belongs to the registry's `machine_account`. It runs without cloning or
+trusting projects, quietly doing nothing for another account or when no invitations are pending.
+Session start runs it detached and bounded, at most once an hour per host, with the stamp at
+`wharf/.invites-checked` in the config dir. Node setup runs it before cloning, including first-boot
+retries before the config links exist. `repos --clone` also accepts invitations before cloning.
+`REGATTA_ACCEPT_INVITES=off` or `CLAUDE_HOOK_NO_GITHUB` disables the session-start pass.
 
 `repos --clone` and status inherit scope berths when a repo omits `hosts`. An open scope
 without berths permits any fleet host, explicit berth lists narrow that default, and every

@@ -507,8 +507,9 @@ M = repos.machine_account()
 check(bool(M), f"repos.json names it [{M}]")
 class Access:
     """GitHub's collaborator and invitation endpoints, for one repo o/x and the account M."""
-    def __init__(self, perm="none", invited=False, me=None, invites=(), list_status=200):
-        self.perm, self.invited, self.me, self.invites, self.list_status = perm, invited, me, list(invites), list_status
+    def __init__(self, perm="none", invited=False, me=None, invites=(), list_status=200, patch_status=204):
+        self.perm, self.invited, self.me, self.invites = perm, invited, me, list(invites)
+        self.list_status, self.patch_status = list_status, patch_status
         self.calls = []
     def api(self, method, path, body=None, tok=None, timeout=15):
         self.calls.append((method, path))
@@ -523,7 +524,7 @@ class Access:
         if path == "/user/repository_invitations":
             return (self.list_status, self.invites) if self.list_status == 200 else (self.list_status, {"message": "rate limited"})
         if method == "PATCH" and path.startswith("/user/repository_invitations/"):
-            return 204, None
+            return self.patch_status, None
         return 404, None
 def writes(acc):
     return [c for c in acc.calls if c[0] != "GET"]
@@ -531,7 +532,8 @@ common.api = Access(perm="write").api
 check(repos.collaborator("o/x", "t", False) == (0, ""), "push already: silent")
 common.api = Access(invited=True).api
 r, note = repos.collaborator("o/x", "t", False)
-check(r == 0 and "invited, not yet accepted" in note, f"invited: said, not a failure [{note}]")
+check(r == 0 and "invited, not yet accepted" in note and "repos --accept" in note,
+      f"invited: said, not a failure, names automatic repos --accept [{note}]")
 acc = Access(); common.api = acc.api
 r, note = repos.collaborator("o/x", "t", False)
 check(r == 1 and "has no push" in note and not writes(acc), "neither: a failure, nothing written")
@@ -572,6 +574,54 @@ check(writes(acc) == [("PATCH", "/user/repository_invitations/1")] and "x: " in 
 acc = Access(me=M, list_status=403); out = accept(acc, REG)
 check("unreadable (HTTP 403)" in out and not writes(acc),
       f"an error body is said, not iterated (it crashed --clone before) [{out.strip()}]")
+
+print("bin/repos --accept: runs accept_invitations alone (invite-accept-auto)")
+def run_accept_cli(acc, reg, tok="t"):
+    common.api, common.token = acc.api, (lambda: tok)
+    orig_load, orig_clone, orig_trust, orig_status, orig_argv = (
+        repos.load, repos.clone, repos.trust_and_host, repos.status, sys.argv)
+    touched = []
+    repos.load = lambda: reg
+    repos.clone = lambda *a, **k: touched.append("clone")
+    repos.trust_and_host = lambda *a, **k: touched.append("trust")
+    repos.status = lambda *a, **k: touched.append("status") or ""
+    sys.argv = ["repos", "--accept"]
+    out = io.StringIO()
+    code = 0
+    try:
+        with contextlib.redirect_stdout(out):
+            repos.main()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
+    finally:
+        repos.load, repos.clone, repos.trust_and_host, repos.status, sys.argv = (
+            orig_load, orig_clone, orig_trust, orig_status, orig_argv)
+    return code, out.getvalue(), touched
+INV_FULL = INV + [{"id": 4, "repository": {"full_name": "o/y"}, "inviter": {"login": "o"}, "expired": True}]
+acc = Access(me=M, invites=INV_FULL)
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 0 and writes(acc) == [("PATCH", "/user/repository_invitations/1")] and "x: " in out and not touched,
+      f"--accept: accepts owner invite for listed repo alone, leaves other inviter/unlisted/expired, no clone/trust/status [{code} {out.strip()}]")
+acc = Access(me=M.upper(), invites=[{"id": 9, "repository": {"full_name": "O/X"}, "inviter": {"login": "O"}}])
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 0 and writes(acc) == [("PATCH", "/user/repository_invitations/9")] and "x: " in out and not touched,
+      f"--accept: case-insensitive GitHub login and slug match [{code} {out.strip()}]")
+acc = Access(me="sam", invites=INV_FULL)
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 0 and not out and not writes(acc) and not touched,
+      "--accept: non-machine token is quiet, writes nothing, exits 0")
+acc = Access(me=M, invites=[])
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 0 and not out and not writes(acc) and not touched,
+      "--accept: nothing pending is quiet, exits 0")
+acc = Access(me=M, list_status=403)
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 1 and "unreadable (HTTP 403)" in out and not writes(acc) and not touched,
+      f"--accept: unreadable invitations exits 1 [{code} {out.strip()}]")
+acc = Access(me=M, invites=INV, patch_status=500)
+code, out, touched = run_accept_cli(acc, REG)
+check(code == 1 and "NOT accepted (HTTP 500)" in out and not touched,
+      f"--accept: failed PATCH exits 1 [{code} {out.strip()}]")
 
 print("merge_pr_waiting")
 class PR:
@@ -975,6 +1025,16 @@ code, reg, _ = run(200, True, invite_status=403)
 check("not registered" in code and not reg, f"an invitation that fails: not registered [{code}]")
 code, reg, _ = run(200, True)
 check(reg and reg[0][1] == "o/adopt", "read back, with main, invited: registered")
+inv_out = io.StringIO()
+with contextlib.redirect_stdout(inv_out):
+    gr.common.api, gr.machine = (lambda m, p, b=None, tok=None, timeout=15: (201, None)), "m"
+    gr.invite("o/adopt", "t")
+inv_text = inv_out.getvalue()
+check("accepted automatically" in inv_text and "sync.py" in inv_text and "node-up" in inv_text and "repos --accept" in inv_text,
+      f"invite() says acceptance is automatic with its roads [{inv_text.strip()}]")
+doc = gr.__doc__ or ""
+check("accepted automatically" in doc and "sync.py" in doc and "node-up" in doc and "repos --accept" in doc,
+      "github-repo header says acceptance is automatic with its roads")
 sys.exit(1 if fails else 0)
 EOF
 

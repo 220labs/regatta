@@ -11,7 +11,12 @@
                         `NO CI (circleci, no .circleci/config.yml)`
                         (a check.yml on main is read as Actions CI, whatever ci.json says: Actions
                         runs it); `ci: no origin/main`; `ci: ci-provider unloadable (<error>)`
-  repos --clone         bring this host up to repos.json: on the other Mac first accept the machine
+  repos --accept        on a host whose token is the machine account: accept pending invitations to
+                        repos listed in repos.json, sent by their owner — nothing else (no clones,
+                        no trust, no status listing). Quiet when the token is not the machine
+                        account, exit 0 on nothing to do; runs unattended from sync.py (hourly) and
+                        node-up before cloning.
+  repos --clone         bring this host up to repos.json: first accept the machine
                         account's pending invitations to repos listed here (from the owner only),
                         then clone the missing repos with the pre-push guard in each, trust every
                         repo in every Claude Code config dir here (bin/trust-projects) and load
@@ -538,7 +543,7 @@ def collaborator(slug, tok, apply, knowledge=False):
     # an invitation expires after 7 days: an expired one counts as none, so --apply sends anew
     if st == 200 and isinstance(inv, list) and any((i.get("invitee") or {}).get("login") == m
                                                    and not i.get("expired") for i in inv):
-        return 0, f"{m} invited, not yet accepted — repos --clone on the other Mac accepts it"
+        return 0, f"{m} invited, not yet accepted — accepted automatically by repos --accept (sync.py hourly, node-up before clones)"
     if not apply or knowledge:
         return 1, f"{m} has no push" + (" — knowledge repo, invite by hand" if knowledge
                                         else " — repos --github --apply invites it")
@@ -547,28 +552,44 @@ def collaborator(slug, tok, apply, knowledge=False):
 
 
 def accept_invitations(repos):
-    """On the host whose token is the machine account (the other Mac): accept its pending invitations
-    to repos listed in repos.json, sent by their owner — nothing else. The owner's side is
-    collaborator() on the laptop; this is the half only the invitee can do."""
+    """On a host whose token is the machine account: accept its pending invitations to repos listed
+    in repos.json, sent by their owner — nothing else. The owner's side is collaborator() on the
+    laptop; this is the half only the invitee can do. Returns the number of API failures (0 when
+    everything succeeded or there is nothing to do)."""
     m = machine_account()
     tok = common.token()
-    if not tok or not m:
-        return
+    if not tok or not isinstance(m, str) or not m:
+        return 0
     st, me = common.api("GET", "/user", tok=tok)
-    if st != 200 or not isinstance(me, dict) or me.get("login") != m:
-        return
-    listed = {spec["github"]: name for name, spec in repos.items() if spec.get("github")}
+    if st != 200 or not isinstance(me, dict) or (me.get("login") or "").lower() != m.lower():
+        return 0
+    listed = {spec["github"].lower(): name for name, spec in repos.items()
+              if isinstance(spec, dict) and isinstance(spec.get("github"), str) and spec["github"]}
     st, inv = common.api("GET", "/user/repository_invitations", tok=tok)
     if st != 200 or not isinstance(inv, list):
         # an error body is a dict: iterated, it crashed --clone before any clone (review, 2026-10-07)
-        print(f"  invitations for {m} unreadable (HTTP {st}) — clones below may say \"Repository not found\"")
-        return
+        print(f"  invitations for {m} unreadable (HTTP {st}) — clones may say \"Repository not found\"")
+        return 1
+    bad = 0
     for i in inv:
-        slug = (i.get("repository") or {}).get("full_name")
-        if slug not in listed or (i.get("inviter") or {}).get("login") != slug.split("/")[0]:
+        if not isinstance(i, dict) or i.get("expired"):
             continue
-        st, _ = common.api("PATCH", f"/user/repository_invitations/{i['id']}", tok=tok)
-        print(f"  {listed[slug]}: " + (f"{m} accepted the invitation" if st == 204 else f"invitation NOT accepted (HTTP {st})"))
+        repo_obj = i.get("repository") if isinstance(i.get("repository"), dict) else {}
+        inv_obj = i.get("inviter") if isinstance(i.get("inviter"), dict) else {}
+        slug = repo_obj.get("full_name") or ""
+        inviter = inv_obj.get("login") or ""
+        if not isinstance(slug, str) or not isinstance(inviter, str) or "/" not in slug:
+            continue
+        if slug.lower() not in listed or inviter.lower() != slug.split("/", 1)[0].lower():
+            continue
+        inv_id = i.get("id")
+        if inv_id is None:
+            continue
+        st, _ = common.api("PATCH", f"/user/repository_invitations/{inv_id}", tok=tok)
+        if st != 204:
+            bad += 1
+        print(f"  {listed[slug.lower()]}: " + (f"{m} accepted the invitation" if st == 204 else f"invitation NOT accepted (HTTP {st})"))
+    return bad
 
 
 def trust_and_host():
@@ -686,6 +707,8 @@ def main():
             paths = common.cloned_repos()
         branch_report(paths, fetch, "--classify" in args, "--reap" in args, fence, scope)
         return
+    if "--accept" in args:
+        sys.exit(1 if accept_invitations(repos) else 0)
     if "--hooks" in args:
         install_hooks(repos)
         return

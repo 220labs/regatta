@@ -19,7 +19,7 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      2026-10-18). An org repo is an employer's: it is cloned on the laptop only and the machine
      account is not invited (the rules on working with the owner "Hosts": each employer gets its own VM;
      only the owner's own and the ventures' repos stay on both Macs). Adding the other Mac to its hosts later makes
-     bin/repos --github --apply invite it, but the other Mac's repos --clone accepts only an invitation
+     bin/repos --github --apply invite it, but repos --accept / --clone accepts only an invitation
      from the slug's owner, so it would still not clone — that is for the VM design to settle.
      Its registration is reviewed, not mechanical (knowledge-commit). Hard limit: an org on
      GitHub Free refuses branch protection on a private repo (HTTP 403, an employer's org,
@@ -39,8 +39,10 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      a PR required, no force-push, no deletion) where main is still unprotected — never over
      protection that exists, so the required `check` above survives (2026-11-17).
   5. The pre-push guard from templates/code/git-hooks/pre-push, as bin/repos --hooks installs it.
-  5b. repos.json's machine_account (the other Mac's login) invited with push — not for --owner;
-     bin/repos --clone on the other Mac accepts it. Until then the other Mac cannot clone the repo.
+  5b. repos.json's machine_account (the other Mac's and nodes' login) invited with push — not for
+     --owner; accepted automatically by `bin/repos --accept` wherever that token lives (wharf's
+     sync.py at session start, at most once an hour per host, and node-up before cloning on a node;
+     `bin/repos --accept` or `bin/repos --clone` still runs it by hand).
   6. A line in the layer's repos.json, launched through knowledge-commit --open/--in like any
      layer change, so every host's bin/repos knows it: inside the `repos` block, beside its
      siblings, wherever that block sits in the file, and in its scope's `repos` list. Its scope
@@ -333,12 +335,15 @@ def hosts_said(hosts):
 
 
 def invite(slug, tok):
-    """The machine account a collaborator with push — invited here, accepted by bin/repos --clone
-    on the other Mac. Without it the other Mac's clone reads "Repository not found" (nine repos, 2026-10-07)."""
+    """The machine account a collaborator with push — invited here, accepted automatically by
+    bin/repos --accept where that token lives (wharf's sync.py at session start, hourly, and
+    node-up before cloning on a node; bin/repos --clone runs it too). Without it other hosts'
+    clones read "Repository not found" (nine repos, 2026-10-07)."""
     if not machine:
         return True
     st, _ = common.api("PUT", f"/repos/{slug}/collaborators/{machine}", {"permission": "push"}, tok=tok)
-    say(f"{machine} invited to {slug} with push" if st in (201, 204)
+    say(f"{machine} invited to {slug} with push (accepted automatically via sync.py hourly and node-up before cloning; or run bin/repos --accept)"
+        if st in (201, 204)
         else f"⚠ {machine} NOT invited to {slug} (HTTP {st}) — bin/repos --github --apply")
     return st in (201, 204)
 

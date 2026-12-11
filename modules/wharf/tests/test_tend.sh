@@ -323,5 +323,103 @@ mkdir -p "$OV/.claude"; echo '{}' > "$OV/.claude/settings.json"; OG add .claude/
 echo '{"x": 1}' > "$OV/.claude/settings.json"
 cfgstart > /dev/null; check "$(runs)" 7 "moved, with only .claude/ edited (Claude Code's own settings, which --config never reads): --config runs"
 OG checkout -q -- .claude/settings.json
+
+echo "sync.py: automatic invitation acceptance (repos --accept, hourly stamp)"
+export REGATTA_CONFIG="$T/inv-config"; mkdir -p "$(cfg_own wharf)"
+echo "$M/../.." > "$(cfg_own home)"
+printf '{"machine_account": "m", "repos": {"x": {"github": "o/x"}, "y": {"github": "o/y"}}}\n' > "$(cfg_own wharf/repos.json)"
+# A scratch copy of wharf holding sync.py, lib/ and a stand-in bin/repos that logs each call.
+IV="$T/inv-wharf"; mkdir -p "$IV/hooks" "$IV/lib" "$IV/bin"
+cp "$M/hooks/sync.py" "$IV/hooks/sync.py"
+cp -R "$M/lib/." "$IV/lib/"
+cat > "$IV/bin/repos" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+with open(os.environ["INV_LOG"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+PY
+chmod +x "$IV/bin/repos"
+cat > "$T/invstart.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sync", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.spawn_accept_invitations()
+PY
+invrun() { env -u CLAUDE_HOOK_NO_GITHUB -u CLAUDE_REPOS_JSON ${NO_GH:+CLAUDE_HOOK_NO_GITHUB=1} INV_LOG="$T/inv.log" REGATTA_ACCEPT_INVITES="${IMODE-inline}" python3 "$T/invstart.py" "$IV/hooks/sync.py"; }
+icount() { grep -c '^--accept$' "$T/inv.log" 2>/dev/null || echo 0; }
+ISTAMP="$(cfg_own wharf/.invites-checked)"
+IMODE=off invrun; check "$(icount)|$([ -e "$ISTAMP" ] && echo yes || echo no)" "0|no" "REGATTA_ACCEPT_INVITES=off: no call, no stamp"
+NO_GH=1 invrun; check "$(icount)|$([ -e "$ISTAMP" ] && echo yes || echo no)" "0|no" "CLAUDE_HOOK_NO_GITHUB=1: no call, no stamp"
+mv "$(cfg_own wharf/repos.json)" "$T/inv-repos.keep"
+invrun; check "$(icount)|$([ -e "$ISTAMP" ] && echo yes || echo no)" "0|no" "no registry: no call, no stamp"
+mv "$T/inv-repos.keep" "$(cfg_own wharf/repos.json)"
+invrun; check "$(icount)|$([ -f "$ISTAMP" ] && echo yes || echo no)" "1|yes" "first call: runs repos --accept and writes hourly stamp"
+invrun; check "$(icount)" 1 "second call within the hour: held by the hourly stamp"
+python3 -c 'import os, sys, time; t = time.time() - 3605; os.utime(sys.argv[1], (t, t))' "$ISTAMP"
+invrun; check "$(icount)" 2 "past one hour: runs repos --accept again and refreshes stamp"
+invrun; check "$(icount)" 2 "refreshed stamp holds another immediate call"
+rm -f "$ISTAMP"
+IMODE= invrun
+for _ in $(seq 1 100); do [ "$(icount)" = 3 ] && break; sleep 0.1; done
+check "$(icount)|$([ -f "$ISTAMP" ] && echo yes || echo no)" "3|yes" "detached road (REGATTA_ACCEPT_INVITES unset): child runs repos --accept and stamps"
+# End-to-end on a stub API: real sync.py + real repos.accept_invitations with hourly stamp holding a second pass.
+env -u CLAUDE_REPOS_JSON -u CLAUDE_HOOK_NO_GITHUB python3 - "$M/hooks/sync.py" "$M/bin/repos" "$ISTAMP" <<'PY' || fails=$((fails+1))
+import contextlib, importlib.machinery, importlib.util, io, os, sys
+from pathlib import Path
+def load(name, path):
+    ld = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, ld)
+    mod = importlib.util.module_from_spec(spec)
+    ld.exec_module(mod)
+    return mod
+sync = load("sync_inv_e2e", sys.argv[1])
+repos = load("repos_inv_e2e", sys.argv[2])
+stamp = Path(sys.argv[3])
+stamp.unlink(missing_ok=True)
+calls = []
+def stub_api(method, path, body=None, tok=None, timeout=15):
+    calls.append((method, path))
+    if path == "/user":
+        return 200, {"login": "m"}
+    if path == "/user/repository_invitations":
+        return 200, [
+            {"id": 10, "repository": {"full_name": "o/x"}, "inviter": {"login": "o"}},
+            {"id": 11, "repository": {"full_name": "o/y"}, "inviter": {"login": "other"}},
+            {"id": 12, "repository": {"full_name": "o/unlisted"}, "inviter": {"login": "o"}},
+        ]
+    if method == "PATCH" and path == "/user/repository_invitations/10":
+        return 204, None
+    return 404, None
+repos.common.api = stub_api
+repos.common.token = lambda: "t"
+sync.accept_invitations_run = lambda: repos.accept_invitations(repos.load())
+os.environ["REGATTA_ACCEPT_INVITES"] = "inline"
+os.environ.pop("CLAUDE_HOOK_NO_GITHUB", None)
+with contextlib.redirect_stdout(io.StringIO()):
+    sync.spawn_accept_invitations()
+first_calls = list(calls)
+with contextlib.redirect_stdout(io.StringIO()):
+    sync.spawn_accept_invitations()
+patches = [c for c in first_calls if c[0] == "PATCH"]
+assert patches == [("PATCH", "/user/repository_invitations/10")], patches
+assert calls == first_calls, (first_calls, calls)
+print("  ok   stub-API end-to-end: owner invite accepted, other/unlisted left, second call held by hourly stamp")
+
+# A second start cannot pass the same check while the first holds its lock, even before a stamp exists.
+import fcntl
+from concurrent.futures import ThreadPoolExecutor
+stamp.unlink()
+with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert not sync.invites_due(stamp), "another start passed the held lock"
+    assert not stamp.exists(), "a start that lost the lock wrote the stamp"
+with ThreadPoolExecutor(max_workers=8) as pool:
+    due = list(pool.map(lambda _: sync.invites_due(stamp), range(8)))
+assert due.count(True) == 1, due
+future = sync.time.time() + 60
+os.utime(stamp, (future, future))
+assert not sync.invites_due(stamp), "a backwards clock step reopened the hourly window"
+print("  ok   simultaneous starts: one hourly pass, held lock skips, backwards clock keeps the stamp")
+PY
 unset REGATTA_CONFIG
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

@@ -112,6 +112,12 @@ missing or of another version, by a detached child that checks each archive's su
 could not fetch is said once at a later start, one line a tool. REGATTA_TOOLS_FETCH=inline runs it in place, any
 other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB (a suite keeps the hooks offline).
 
+At every start too, after the fast-forwards, `bin/repos --accept` runs in a detached, bounded child at most once
+an hour per host (stamped at `wharf/.invites-checked` in the config dir): wherever this host's GitHub token is
+`repos.json`'s `machine_account`, pending owner invitations for registered repos are accepted automatically
+(quiet no-op on other tokens, without a registry, or offline). REGATTA_ACCEPT_INVITES=inline runs it in place,
+any other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB.
+
 At every start too, after the fast-forwards, the overlay's `bootstrap.sh --config` where its checkout moved since the
 config dir's last --config (config-on-move, 2026-12-02: the owner's "config reaches every host with no new tool";
 nothing re-ran it after a pull, so values drifted from the table): the overlay is the `regatta/overlay` marker's
@@ -1973,9 +1979,78 @@ def config_notes():
     return [f"⚠ the overlay's config: {l}" for l in text.splitlines() if l.strip()]
 
 
+INVITES_ACCEPT_ENV = "REGATTA_ACCEPT_INVITES"   # unset or empty: detached; `inline`: in place (the suite); else off
+INVITES_STAMP = "wharf/.invites-checked"        # in the config dir: touched when an accept pass starts
+INVITES_EVERY = 3600                            # seconds between passes: at most once an hour per host
+INVITES_BUDGET = 60                             # seconds: bounded child wait for bin/repos --accept
+
+
+def invites_due(stamp):
+    """True, and STAMP touched, when no accept pass started in the last INVITES_EVERY seconds.
+    A nonblocking lock covers the check and touch across simultaneous session starts.
+    A stamp that will not read or write says no: a start never forks a network pass it cannot throttle."""
+    import fcntl
+    stamp = Path(stamp)
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                if time.time() - stamp.stat().st_mtime < INVITES_EVERY:
+                    return False
+            except FileNotFoundError:
+                pass
+            stamp.touch()
+            os.utime(stamp)
+    except OSError:
+        return False
+    return True
+
+
+def accept_invitations_run():
+    """Run `bin/repos --accept`, bounded: accepts pending owner invitations for listed repos when
+    this host's token is the machine account; quiet no-op otherwise."""
+    tool = Path(__file__).resolve().parent.parent / "bin" / "repos"
+    if not tool.is_file():
+        return
+    try:
+        subprocess.run([sys.executable, str(tool), "--accept"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=INVITES_BUDGET)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def spawn_accept_invitations():
+    """accept_invitations_run() in a detached child at most once an hour per host (after the layer's
+    fast-forward), so a repo github-repo created becomes cloneable on machine-account hosts without
+    running repos --clone by hand. Quiet no-op without a registry, offline, or under
+    REGATTA_ACCEPT_INVITES=off / CLAUDE_HOOK_NO_GITHUB."""
+    mode = os.environ.get(INVITES_ACCEPT_ENV, "")
+    if mode not in ("", "inline") or os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
+        return
+    try:
+        import common  # noqa: E402
+        if common.repos_json() is None:
+            return
+        stamp = common.CONFIG / INVITES_STAMP
+    except (ImportError, OSError):
+        return
+    if not invites_due(stamp):
+        return
+    if mode == "inline":
+        accept_invitations_run()
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--accept-invites-run"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def main():
     if sys.argv[1:2] == ["--tools-run"]:  # spawn_tools' detached child
         fetch_tools()
+        return
+    if sys.argv[1:2] == ["--accept-invites-run"]:  # spawn_accept_invitations' detached child
+        accept_invitations_run()
         return
     if sys.argv[1:2] == ["--config-run"] and len(sys.argv) == 4:  # spawn_config's detached child (common: core_path)
         config_run(Path(sys.argv[2]), sys.argv[3])
@@ -2109,6 +2184,10 @@ def main():
             config.append(f"⚠ the overlay's config: {exc}")
     for_user.extend(config)
     for_model.extend(config)
+    try:
+        spawn_accept_invitations()
+    except (OSError, subprocess.SubprocessError):
+        pass
     for_user.extend(merge_driver_note(repos))  # the owner's: set once per repo, said once
     sheep = sheep_notes()  # both readers: the model can run the fix, the owner sees the leak
     for_user.extend(sheep)

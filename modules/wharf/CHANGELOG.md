@@ -9,6 +9,9 @@
   the closing lines, the report template and its preflight stay in SKILL.md; the reasons a run never acts on gather in
   `about.md`. The tests that read the skill's prose read the folder.
 
+- Invitation acceptance's hourly stamp is checked and touched under a nonblocking lock, so simultaneous
+  session starts launch only one pass. A backwards clock step keeps that pass's stamp current.
+
 - `ci-provider` reads optional `wharf/ci-runner-host-limits` policies per runner SSH alias for
   unit ceilings and container CPU/memory caps. Dedicated hosts can exceed their physical-core
   count while installed memory, the 2 GB RAM reserve and parent-host R6 checks still apply.
@@ -19,6 +22,15 @@
   `.claude/rules/traps-*.md` file is held to `rule:` or `prose:` as one under AGENTS.md's Traps was, a bullet moved
   between AGENTS.md and those files is no new trap, and once AGENTS.md's Traps is their index a bullet added there
   fails, naming the files. The reviewer agents read every rule file whose `paths:` cover their slice.
+
+- `repos --accept` runs `accept_invitations` alone (no clones, no trust, no status listing), quiet when the token is
+  not `repos.json`'s `machine_account` and exiting 0 when there is nothing to do; expired invitations are skipped and
+  login/slug comparisons are case-insensitive (invite-accept-auto, 2026-12-07). `sync.py` runs it detached and bounded
+  at session start at most once an hour per host (stamped at `wharf/.invites-checked` in the config dir;
+  `REGATTA_ACCEPT_INVITES=inline` runs in place, any other non-empty value or `CLAUDE_HOOK_NO_GITHUB` skips it).
+  `github-repo` and `repos --github` now note that acceptance is automatic via `sync.py` and `node-up` rather than a
+  hand `repos --clone` step. The README lists `--accept`, its invitation rules, automatic callers, hourly stamp
+  and session-start opt-out.
 
 - The pre-push template's A2 door admits main only on the judge's word: `main_push.py` prints the one line `admit`
   on its admitting exit 0, and the hook passes main only on exit 0 with exactly that line. An exit 0 alone, as from
