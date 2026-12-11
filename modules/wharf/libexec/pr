@@ -112,9 +112,11 @@
   pr stuck [--json] [--dry-run]   on the repo's scope yard, else the primary laptop: list ready
                                   claude/* PRs by stop kind. DIRTY conflicts restack refuses at a
                                   local head request refinish for the tick; list conflicts stay with restack.
-                                  Required reds are reported by source, never rerun here. An
+                                  Required reds are reported by source, never rerun here (from
+                                  origin/<base>'s main-protection.json, none when absent). An
                                   unarmed PR reruns its newest non-skipped automerge.yml run at
-                                  that head, through `autofinish-run lander spend reruns` first.
+                                  that head, through `autofinish-run lander spend reruns` first,
+                                  when origin/<base> holds automerge.yml.
                                   Holds and live runs are listed without action; a `lander-hold`
                                   with no record in this Mac's lander.json is `orphan`, the owner's
                                   (stuck-ships S5, raised once by the tick, S3). --dry-run spends
@@ -146,6 +148,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1825,10 +1828,190 @@ def stuck_owner(primary):
     return owner
 
 
-def stuck_required(primary):
-    """The local protection file's union of both supported lists, never the protection endpoint."""
+def _stuck_git_file(primary, base, rel, read, env, sha):
+    """Read rel from origin/<base> (its commit sha) when present; raise StuckUnreadable if non-blob or unreadable."""
+    paths = [str(p) for p in reversed(Path(rel).parents) if str(p) != "."] + [rel]
+    # Bytes: an ancestor pathspec lists all its children, and a sibling's name need not be UTF-8.
+    t = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "-z", "-t", "--full-tree",
+                        sha, "--", *paths], cwd=primary,
+                       capture_output=True, timeout=120, env={**os.environ, **env})
+    if t.returncode:
+        err = t.stderr.decode("utf-8", "replace").strip()[:200]
+        raise StuckUnreadable(f"origin/{base} did not read: {err}")
+    entries = {}
+    for entry in t.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
+            continue
+        head, sep, path = entry.partition("\t")
+        parts = head.split()
+        if not sep or len(parts) != 3:
+            raise StuckUnreadable(f"origin/{base} returned an invalid tree entry")
+        if path in paths:
+            entries[path] = parts
+    for path in paths[:-1]:
+        if path in entries and entries[path][1] != "tree":
+            raise StuckUnreadable(f"{path} on origin/{base} is not a directory")
+    if rel not in entries:
+        return None
+    parts = entries[rel]
+    if parts[1] != "blob" or parts[0] not in ("100644", "100755"):
+        raise StuckUnreadable(f"{rel} on origin/{base} is not a regular file")
+    if not read:
+        return True
+    r = subprocess.run(["git", "cat-file", "blob", parts[2]], cwd=primary,
+                       capture_output=True, timeout=60, env={**os.environ, **env})
+    if r.returncode:
+        raise StuckUnreadable(f"{rel} on origin/{base} did not read")
+    return r.stdout.decode("utf-8")
+
+
+def _stuck_fs_file(root, rel, read):
+    """Read rel from root's working tree; None only when absent, OSError on links, bad types, or perms."""
+    cur = root
+    for comp in Path(rel).parts[:-1]:
+        cur = cur / comp
+        try:
+            mode = os.lstat(cur).st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            raise OSError(f"{comp} is not a directory")
+    path = root / rel
     try:
-        d = json.loads((Path(primary) / ".github" / "main-protection.json").read_text())
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{rel} is not a regular file")
+    if read:
+        return path.read_text()
+    with open(path, "rb"):
+        pass
+    return True
+
+
+def _stuck_ref_path(common_dir, ref):
+    """The loose ref's path in the git dir: None only when absent. Links are followed here
+    (a git-new-workdir `refs` is one); a non-directory part, a non-file or no read access raises."""
+    cur = common_dir
+    for comp in Path(ref).parts[:-1]:
+        cur = cur / comp
+        try:
+            mode = os.stat(cur).st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            raise OSError(f"{comp} is not a directory")
+    path = common_dir / ref
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{ref} is not a regular file")
+    with open(path, "rb"):
+        pass
+    return True
+
+
+def _stuck_base_env(root, base, gitdir=None):
+    """Anchor Git at root (or at gitdir, the common dir `stuck` found); only a repo with no
+    origin may use local files without the base ref."""
+    if gitdir is not None:
+        gd = Path(gitdir)
+        if not gd.is_dir():
+            raise OSError(f"{gd} is not a directory")
+        return _stuck_ref_env(root, base, {"GIT_DIR": str(gd)}, gd)
+    gd = root / ".git"
+    try:
+        mode = gd.stat().st_mode
+    except FileNotFoundError:
+        if gd.is_symlink():
+            raise OSError(".git is a dangling symlink")
+        return None
+    if stat.S_ISDIR(mode):
+        with os.scandir(gd) as entries:
+            if next(entries, None) is None:
+                return None  # Empty .git fixtures have no repository to discover.
+    elif not stat.S_ISREG(mode):
+        raise OSError(".git is not a file or directory")
+    env = {"GIT_DIR": str(gd), "GIT_WORK_TREE": str(root)}
+    repo = run(root, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    if repo.returncode:
+        raise StuckUnreadable(".git does not read: " + repo.stderr.strip()[:200])
+    return _stuck_ref_env(root, base, env, Path(repo.stdout.strip()))
+
+
+def _stuck_ref_env(root, base, env, common_dir):
+    """(env, origin/<base>'s commit) when it reads as one; None for a repo with no origin; else raise."""
+    ref = f"refs/remotes/origin/{base}"
+    # show-ref --quiet also returns 1 for a malformed loose ref. Check its path,
+    # including unreadable ancestors even when a packed ref could otherwise answer.
+    loose = _stuck_ref_path(common_dir, ref)
+    found = run(root, "show-ref", "--verify", "--quiet", ref, env=env)
+    if found.returncode not in (0, 1):
+        raise StuckUnreadable(f"{ref} does not read: {found.stderr.strip()[:200]}")
+    if found.returncode == 0:
+        commit = run(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}", env=env)
+        sha = commit.stdout.strip()
+        if commit.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            raise StuckUnreadable(f"{ref} is not a readable commit")
+        return env, sha
+    if loose is not None:
+        raise StuckUnreadable(f"{ref} exists but does not read")
+    origin = run(root, "config", "--get", "remote.origin.url", env=env)
+    if origin.returncode != 1:
+        raise StuckUnreadable(f"{ref} is missing or unreadable; cannot use working-tree files")
+    return None
+
+
+def _stuck_tree_file(primary, base, rel, read=True, gitdir=None, pin=None):
+    """Read base files; filesystem fallback is only for non-Git fixtures or repos with no origin.
+    pin (a dict shared by one pass's reads) holds the base commit the first read resolved, so a
+    fetch between two reads cannot pair files from two commits."""
+    root = Path(primary).absolute()
+    try:
+        if not root.is_dir():
+            raise OSError("repo root is not a directory")
+        got = _stuck_base_env(root, base, gitdir)
+        if got is not None:
+            env, sha = got
+            if pin is not None:
+                sha = pin.setdefault("sha", sha)
+            return _stuck_git_file(root, base, rel, read, env, sha)
+        return _stuck_fs_file(root, rel, read)
+    except StuckUnreadable:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise StuckUnreadable(f"{rel} does not read: {e}") from e
+
+
+def stuck_required(primary, base="main", gitdir=None):
+    """The base protection file's union of both supported lists, never the protection endpoint;
+    [] when the base has no protection file."""
+    names = _stuck_protection(primary, base, gitdir)
+    return [] if names is None else names
+
+
+def stuck_inputs(primary, base, gitdir=None):
+    """(required, has automerge.yml), read once per pass. automerge.yml without a protection file
+    is refused, as main's exit 2 did: a rerun there arms a PR GitHub would merge red at once."""
+    pin = {}
+    names = _stuck_protection(primary, base, gitdir, pin)
+    has_am = stuck_has_automerge(primary, base, gitdir, pin)
+    if names is None and has_am:
+        raise StuckUnreadable(f"{common.AUTOMERGE_YML} without {common.MAIN_PROTECTION} on {base}: "
+                              "nothing is required, so no rerun")
+    return names or [], has_am
+
+
+def _stuck_protection(primary, base, gitdir=None, pin=None):
+    """The required names, or None when the base has no protection file."""
+    try:
+        text = _stuck_tree_file(primary, base, common.MAIN_PROTECTION, read=True, gitdir=gitdir, pin=pin)
+        if text is None:
+            return None
+        d = json.loads(text)
         r = d["required_status_checks"]
         checks, contexts = r.get("checks", []), r.get("contexts", [])
         if not isinstance(checks, list) or not isinstance(contexts, list):
@@ -1837,6 +2020,8 @@ def stuck_required(primary):
         if any(not isinstance(n, str) or not n for n in names):
             raise ValueError("a required context has no name")
         return sorted(set(names))
+    except StuckUnreadable:
+        raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise StuckUnreadable(".github/main-protection.json does not read: %s" % e) from e
 
@@ -2022,6 +2207,11 @@ def stuck_dirty(slug, tok, primary, p, base, row, stop):
     row.update(request={"road": "refinish", "worktree": row["worktree"], "head": sha}, reason=why)
 
 
+def stuck_has_automerge(primary, base, gitdir=None, pin=None):
+    """True when base (origin/<base>, else primary) holds common.AUTOMERGE_YML."""
+    return bool(_stuck_tree_file(primary, base, common.AUTOMERGE_YML, read=False, gitdir=gitdir, pin=pin))
+
+
 def stuck_rerun(slug, tok, p, primary, dry):
     """No direct arming. The workflow re-reads holds and demands a non-skipped check.yml run.
     Spend before POST, including a refused/ambiguous POST: a lost response must not evade the cap."""
@@ -2065,7 +2255,7 @@ def stuck_rerun(slug, tok, p, primary, dry):
     return f"automerge.yml run {rid}: rerun HTTP {st} (cap spent)"
 
 
-def stuck_one(slug, tok, p, primary, base, required, dry=False):
+def stuck_one(slug, tok, p, primary, base, required, dry=False, has_automerge=None):
     head = p.get("head") or {}
     ref, sha = head.get("ref"), head.get("sha")
     row = {"number": p["number"], "branch": ref, "head": sha, "kind": "unknown", "request": None,
@@ -2128,7 +2318,12 @@ def stuck_one(slug, tok, p, primary, base, required, dry=False):
                    reason="required check red: wait for pending checks" if row["pending"]
                    else "required check red: the owner's, never rerun here")
     elif not p.get("auto_merge"):
-        row.update(kind="unarmed", reason=stuck_rerun(slug, tok, p, primary, dry))
+        if has_automerge is None:
+            has_automerge = stuck_has_automerge(primary, base)
+        if not has_automerge:
+            row.update(kind="unarmed", reason=f"no .github/workflows/automerge.yml on origin/{base}: nothing to rerun")
+        else:
+            row.update(kind="unarmed", reason=stuck_rerun(slug, tok, p, primary, dry))
     elif state in (None, "unknown"):
         row["reason"] = "GitHub has not judged mergeability: read next tick"
     else:
@@ -2139,13 +2334,14 @@ def stuck_one(slug, tok, p, primary, base, required, dry=False):
 def stuck(args, slug, tok, base):
     if any(a not in ("--json", "--dry-run") for a in args[1:]):
         raise SystemExit("pr stuck: [--json] [--dry-run]")
-    primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
+    gitdir = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    primary = str(gitdir.parent)
     result = {"repo": slug, "host": common.host_name().lower(), "owner": None, "prs": []}
     rc = 0
     try:
         result["owner"] = stuck_owner(primary)
         if result["host"] == result["owner"]:
-            required = stuck_required(primary)
+            required, has_am = stuck_inputs(primary, base, gitdir)
             prs = stuck_pages(slug, "pulls?state=open", tok)
             for p in prs:
                 head = p.get("head") or {}
@@ -2158,7 +2354,8 @@ def stuck(args, slug, tok, base):
                     raise StuckUnreadable("the PR changed or did not read: try next tick")
                 if detail.get("state") != "open" or detail.get("draft") is not False:
                     continue
-                result["prs"].append(stuck_one(slug, tok, detail, primary, base, required, "--dry-run" in args))
+                result["prs"].append(stuck_one(slug, tok, detail, primary, base, required, "--dry-run" in args,
+                                                    has_automerge=has_am))
     except (StuckUnreadable, OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         result["error"] = str(e)
         rc = 2

@@ -56,14 +56,16 @@ def workflow(i=20, conclusion="cancelled", **kw):
 
 class API:
     """Reject every unexpected verb, path, query or body. REST shapes, not gh-shaped stubs."""
-    def __init__(self, p=None, checks=None, statuses=None, runs=None, post=201, prs=None):
+    def __init__(self, p=None, checks=None, statuses=None, runs=None, post=201, prs=None, runs_status=200):
         self.p = p or pull()
         self.prs = prs
         self.checks = checks if checks is not None else [check()]
         self.statuses = statuses or []
         self.runs = runs if runs is not None else [workflow()]
         self.posts = []
+        self.gets = []
         self.post = post
+        self.runs_status = runs_status
 
     def __call__(self, method, path, body=None, tok=None, **kw):
         assert tok == "tok", tok
@@ -78,6 +80,7 @@ class API:
             self.posts.append(path)
             return self.post, None
         assert method == "GET" and body is None, (method, path)
+        self.gets.append(route)
         if route.startswith("pulls/") and route[6:].isdigit():
             assert q == {}, q
             pool = self.prs if self.prs is not None else [self.p]
@@ -98,7 +101,220 @@ class API:
             return 200, {"statuses": copy.deepcopy(self.statuses[(page - 1) * 100:page * 100])}
         assert route == "actions/workflows/automerge.yml/runs", path
         assert q == {"head_sha": [SHA], "event": ["pull_request"]}, q
+        if self.runs_status != 200:
+            return self.runs_status, {"message": "Not Found"}
         return 200, {"workflow_runs": copy.deepcopy(self.runs[(page - 1) * 100:page * 100])}
+
+
+class TreeFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def git(self, repo, *args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                              capture_output=True, text=True, timeout=30).stdout.strip()
+
+    def repo(self, name, origin=True):
+        repo = self.root / name
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.files(repo)
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "-qm", "base")
+        if origin:
+            self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        return repo
+
+    def files(self, repo):
+        protection = repo / pr.common.MAIN_PROTECTION
+        protection.parent.mkdir(parents=True, exist_ok=True)
+        protection.write_text(json.dumps({"required_status_checks": {"contexts": ["check"]}}))
+        am = repo / pr.common.AUTOMERGE_YML
+        am.parent.mkdir(parents=True, exist_ok=True)
+        am.write_text("on: pull_request\n")
+
+    def unreadable(self, repo, protection=True):
+        if protection:
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(str(repo), "main")
+        with self.assertRaises(pr.StuckUnreadable):
+            pr.stuck_has_automerge(str(repo), "main")
+
+    def test_committed_non_tree_ancestors(self):
+        for ancestor in (".github", ".github/workflows"):
+            for mode in ("100644", "120000", "160000"):
+                with self.subTest(ancestor=ancestor, mode=mode):
+                    repo = self.repo(ancestor.replace("/", "-") + mode)
+                    self.git(repo, "rm", "-qr", "--cached", ancestor)
+                    oid = (self.git(repo, "rev-parse", "HEAD") if mode == "160000"
+                           else self.git(repo, "hash-object", pr.common.MAIN_PROTECTION))
+                    self.git(repo, "update-index", "--add", "--cacheinfo", mode, oid, ancestor)
+                    self.git(repo, "commit", "-qm", "non-tree ancestor")
+                    self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+                    # Valid local files cannot stand in for the malformed base tree.
+                    self.unreadable(repo, protection=ancestor == ".github")
+
+    def test_filesystem_links_to_valid_files_and_directories(self):
+        for rel in (".github", ".github/workflows", pr.common.MAIN_PROTECTION, pr.common.AUTOMERGE_YML):
+            with self.subTest(rel=rel):
+                repo = self.root / rel.replace("/", "-")
+                repo.mkdir()
+                self.files(repo)
+                path = repo / rel
+                target = repo / "target"
+                path.rename(target)
+                path.symlink_to(target, target_is_directory=target.is_dir())
+                if rel in (".github", pr.common.MAIN_PROTECTION):
+                    with self.assertRaises(pr.StuckUnreadable):
+                        pr.stuck_required(str(repo), "main")
+                if rel != pr.common.MAIN_PROTECTION:
+                    with self.assertRaises(pr.StuckUnreadable):
+                        pr.stuck_has_automerge(str(repo), "main")
+
+    def test_local_fallback_only_without_origin(self):
+        for kind in ("non-git", "empty-git", "unborn", "committed"):
+            with self.subTest(kind=kind):
+                repo = self.root / kind
+                repo.mkdir()
+                self.files(repo)
+                if kind == "empty-git":
+                    (repo / ".git").mkdir()
+                elif kind in ("unborn", "committed"):
+                    self.git(repo, "init", "-q", "-b", "main")
+                    if kind == "committed":
+                        self.git(repo, "add", ".")
+                        self.git(repo, "commit", "-qm", "base")
+                self.assertEqual(pr.stuck_required(str(repo), "main"), ["check"])
+                self.assertTrue(pr.stuck_has_automerge(str(repo), "main"))
+
+    def test_unfetched_origin_cannot_use_local_files(self):
+        repo = self.repo("unfetched", origin=False)
+        self.git(repo, "remote", "add", "origin", "https://example.invalid/o/r.git")
+        self.unreadable(repo)
+        # A different branch's origin ref does not establish this base's absence.
+        self.git(repo, "update-ref", "refs/remotes/origin/other", "HEAD")
+        self.unreadable(repo)
+
+    def test_bad_base_refs_cannot_use_local_files(self):
+        for kind in ("bad-content", "missing-object", "tree"):
+            with self.subTest(kind=kind):
+                repo = self.repo(kind)
+                ref = repo / ".git/refs/remotes/origin/main"
+                if kind == "tree":
+                    tree = self.git(repo, "rev-parse", "HEAD^{tree}")
+                    self.git(repo, "update-ref", "refs/remotes/origin/main", tree)
+                else:
+                    ref.write_text("not a ref\n" if kind == "bad-content" else "f" * 40 + "\n")
+                self.unreadable(repo)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read chmod-000 fixtures")
+    def test_git_metadata_permissions_cannot_use_local_files(self):
+        for has_base in (True, False):
+            for rel in (".git", ".git/objects", ".git/refs", ".git/HEAD", ".git/packed-refs",
+                        ".git/config", ".git/refs/remotes/origin"):
+                with self.subTest(has_base=has_base, rel=rel):
+                    repo = self.repo(str(has_base) + rel.replace("/", "-"))
+                    self.git(repo, "pack-refs", "--all")
+                    if not has_base:
+                        self.git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+                    path = repo / rel
+                    if rel == ".git/refs/remotes/origin":
+                        path.mkdir(parents=True, exist_ok=True)
+                    # Keep packed-refs present even when the last packed ref was removed.
+                    if rel == ".git/packed-refs" and not path.exists():
+                        path.write_text("# pack-refs with: peeled fully-peeled sorted\n")
+                    mode = path.stat().st_mode & 0o777
+                    try:
+                        path.chmod(0o000)
+                        self.unreadable(repo)
+                    finally:
+                        path.chmod(mode)
+
+    def test_separate_git_dir_reads_the_base(self):
+        work, store = self.root / "work", self.root / "store"
+        store.mkdir()
+        self.git(self.root, "init", "-q", "-b", "main", "--separate-git-dir", str(store / "repo.git"), str(work))
+        self.files(work)
+        self.git(work, "add", ".")
+        self.git(work, "commit", "-qm", "base")
+        self.git(work, "remote", "add", "origin", "https://github.com/o/r.git")
+        self.git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
+        # stuck's primary is the common dir's parent, which holds no checkout here.
+        gitdir = str(store / "repo.git")
+        self.assertEqual(pr.stuck_required(str(store), "main", gitdir), ["check"])
+        self.assertEqual(pr.stuck_inputs(str(store), "main", gitdir), (["check"], True))
+
+    def test_one_pass_reads_one_base_commit(self):
+        repo = self.repo("race")
+        both = self.git(repo, "rev-parse", "HEAD")
+        self.git(repo, "rm", "-q", pr.common.MAIN_PROTECTION, pr.common.AUTOMERGE_YML)
+        self.git(repo, "commit", "-qm", "neither")
+        self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        real = pr._stuck_protection
+
+        def fetch_after(*a, **k):
+            got = real(*a, **k)
+            self.git(repo, "update-ref", "refs/remotes/origin/main", both)   # a fetch lands mid-pass
+            return got
+
+        with patch.object(pr, "_stuck_protection", side_effect=fetch_after):
+            # Both files from the commit the pass first read: never "automerge.yml without protection".
+            self.assertEqual(pr.stuck_inputs(str(repo), "main", str(repo / ".git")), ([], False))
+        self.assertEqual(pr.stuck_inputs(str(repo), "main", str(repo / ".git")), (["check"], True))
+
+    def test_non_utf8_sibling_and_linked_refs(self):
+        repo = self.repo("odd-name")
+        blob = self.git(repo, "hash-object", "-w", pr.common.MAIN_PROTECTION)
+        # By plumbing: a Mac's filesystem refuses a name that is not UTF-8.
+        subprocess.run([b"git", b"-C", os.fsencode(repo), b"update-index", b"--add", b"--cacheinfo",
+                        b"100644," + blob.encode() + b",.github/\xffodd"], check=True, capture_output=True)
+        self.git(repo, "commit", "-qm", "odd sibling")
+        self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertIn(b"\xff", subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "HEAD", ".github/"],
+                                              check=True, capture_output=True).stdout)
+        self.assertEqual(pr.stuck_required(str(repo), "main"), ["check"])
+        self.assertTrue(pr.stuck_has_automerge(str(repo), "main"))
+        # A git-new-workdir style refs folder is a link git follows, so the read follows it too.
+        linked = self.repo("linked-refs")
+        refs = linked / ".git/refs"
+        refs.rename(self.root / "refs-store")
+        refs.symlink_to(self.root / "refs-store", target_is_directory=True)
+        self.assertEqual(pr.stuck_required(str(linked), "main"), ["check"])
+        self.assertTrue(pr.stuck_has_automerge(str(linked), "main"))
+
+    def test_valid_worktree_and_broken_git_files(self):
+        repo = self.repo("primary")
+        worktree = self.root / "worktree"
+        self.git(repo, "worktree", "add", "-qb", "topic", str(worktree))
+        self.assertEqual(pr.stuck_required(str(worktree), "main"), ["check"])
+        self.assertTrue(pr.stuck_has_automerge(str(worktree), "main"))
+        # Keep valid local files, so failure cannot be confused with their absence.
+        gitfile = worktree / ".git"
+        original = gitfile.read_text()
+        try:
+            for text in ("not a gitfile\n", "gitdir: missing\n"):
+                gitfile.write_text(text)
+                self.unreadable(worktree)
+            gitfile.write_text(original)
+            if os.geteuid() != 0:
+                gitfile.chmod(0o000)
+                self.unreadable(worktree)
+        finally:
+            gitfile.chmod(0o644)
+            gitfile.write_text(original)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read chmod-000 fixtures")
+    def test_broken_nested_repo_cannot_discover_enclosing_repo(self):
+        self.repo("outer")
+        inner = self.repo("outer/inner")
+        objects = inner / ".git/objects"
+        try:
+            objects.chmod(0o000)
+            self.unreadable(inner)
+        finally:
+            objects.chmod(0o755)
 
 
 class Checks(unittest.TestCase):
@@ -112,9 +328,139 @@ class Checks(unittest.TestCase):
             p.write_text('{"required_status_checks":{"contexts":"check"}}')
             with self.assertRaises(pr.StuckUnreadable):
                 pr.stuck_required(t)
-            p.unlink()
+            p.write_text("{not json")
             with self.assertRaises(pr.StuckUnreadable):
                 pr.stuck_required(t)
+            p.unlink()
+            self.assertEqual(pr.stuck_required(t), [])
+            p.symlink_to(Path(t) / "missing")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(t)
+            p.unlink()
+            p.mkdir()
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(t)
+            p.rmdir()
+            p.parent.rmdir()
+            self.assertEqual(pr.stuck_required(t), [])
+            p.parent.symlink_to(Path(t) / "missing-dir")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(t)
+            p.parent.unlink()
+            p.parent.write_text("not a dir")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(t)
+        with self.assertRaises(pr.StuckUnreadable):
+            pr.stuck_required(str(Path(t) / "absent-root"))
+
+        # origin/<base> governs main-protection.json when remote ref exists.
+        with tempfile.TemporaryDirectory() as t:
+            g = Path(t) / "repo"
+            g.mkdir()
+            subprocess.run(["git", "-C", str(g), "init", "-q", "-b", "main"], check=True)
+            (g / "README.md").write_text("hi\n")
+            subprocess.run(["git", "-C", str(g), "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(g), "commit", "-qm", "init"], check=True)
+            base_no = subprocess.run(["git", "-C", str(g), "rev-parse", "main"],
+                                     check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(g), "update-ref", "refs/remotes/origin/main", base_no], check=True)
+            mp = g / pr.common.MAIN_PROTECTION
+            mp.parent.mkdir()
+            mp.write_text(json.dumps({"required_status_checks": {"contexts": ["untracked"]}}))
+            self.assertEqual(pr.stuck_required(str(g), "main"), [])
+
+            subprocess.run(["git", "-C", str(g), "add", pr.common.MAIN_PROTECTION], check=True)
+            subprocess.run(["git", "-C", str(g), "commit", "-qm", "add prot"], check=True)
+            base_yes = subprocess.run(["git", "-C", str(g), "rev-parse", "main"],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(g), "update-ref", "refs/remotes/origin/main", base_yes], check=True)
+            mp.unlink()
+            self.assertEqual(pr.stuck_required(str(g), "main"), ["untracked"])
+
+            # Non-blob entry (tree or symlink) in origin/<base> fails closed.
+            mp.symlink_to("other.json")
+            subprocess.run(["git", "-C", str(g), "add", pr.common.MAIN_PROTECTION], check=True)
+            subprocess.run(["git", "-C", str(g), "commit", "-qm", "symlink prot"], check=True)
+            base_sym = subprocess.run(["git", "-C", str(g), "rev-parse", "main"],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(g), "update-ref", "refs/remotes/origin/main", base_sym], check=True)
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_required(str(g), "main")
+
+    def test_automerge_bad_paths_and_permissions_fail_closed(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = Path(t) / "fs"
+            r.mkdir()
+            (r / ".github").write_text("not a dir")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(r), "main")
+            (r / ".github").unlink()
+            (r / "target-file").write_text("x")
+            (r / ".github").symlink_to(r / "target-file")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(r), "main")
+            (r / ".github").unlink()
+            (r / ".github").mkdir()
+            (r / ".github" / "workflows").write_text("not a dir")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(r), "main")
+            (r / ".github" / "workflows").unlink()
+            (r / ".github" / "workflows").symlink_to(r / "target-file")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(r), "main")
+            (r / ".github" / "workflows").unlink()
+            (r / ".github" / "workflows").symlink_to(r / "missing")
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(r), "main")
+            (r / ".github" / "workflows").unlink()
+            if os.geteuid() != 0:
+                (r / ".github" / "workflows").mkdir()
+                try:
+                    os.chmod(r / ".github" / "workflows", 0o000)
+                    with self.assertRaises(pr.StuckUnreadable):
+                        pr.stuck_has_automerge(str(r), "main")
+                finally:
+                    os.chmod(r / ".github" / "workflows", 0o755)
+                try:
+                    os.chmod(r / ".github", 0o000)
+                    with self.assertRaises(pr.StuckUnreadable):
+                        pr.stuck_has_automerge(str(r), "main")
+                finally:
+                    os.chmod(r / ".github", 0o755)
+                git_nopush = Path(t) / "git-no-remote"
+                git_nopush.mkdir()
+                subprocess.run(["git", "-C", str(git_nopush), "init", "-q", "-b", "main"], check=True)
+                (git_nopush / ".github").mkdir()
+                try:
+                    os.chmod(git_nopush / ".git", 0o000)
+                    with self.assertRaises(pr.StuckUnreadable):
+                        pr.stuck_has_automerge(str(git_nopush), "main")
+                finally:
+                    os.chmod(git_nopush / ".git", 0o755)
+
+            g = Path(t) / "git-bad-am"
+            g.mkdir()
+            subprocess.run(["git", "-C", str(g), "init", "-q", "-b", "main"], check=True)
+            am = g / pr.common.AUTOMERGE_YML
+            am.parent.mkdir(parents=True)
+            am.symlink_to("other.yml")
+            subprocess.run(["git", "-C", str(g), "add", pr.common.AUTOMERGE_YML], check=True)
+            subprocess.run(["git", "-C", str(g), "commit", "-qm", "symlink am"], check=True)
+            sha_sym = subprocess.run(["git", "-C", str(g), "rev-parse", "main"],
+                                     check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(g), "update-ref", "refs/remotes/origin/main", sha_sym], check=True)
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(g), "main")
+            am.unlink()
+            am.mkdir()
+            (am / "nested.yml").write_text("x\n")
+            subprocess.run(["git", "-C", str(g), "add", pr.common.AUTOMERGE_YML], check=True)
+            subprocess.run(["git", "-C", str(g), "commit", "-qm", "tree am"], check=True)
+            sha_tree = subprocess.run(["git", "-C", str(g), "rev-parse", "main"],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "-C", str(g), "update-ref", "refs/remotes/origin/main", sha_tree], check=True)
+            with self.assertRaises(pr.StuckUnreadable):
+                pr.stuck_has_automerge(str(g), "main")
 
     def test_latest_pending_then_newest(self):
         rows = [check(result="cancelled", t=NOW - 100), check(t=NOW),
@@ -213,6 +559,9 @@ class Recovery(unittest.TestCase):
         self.t = tempfile.TemporaryDirectory()
         self.addCleanup(self.t.cleanup)
         self.root = Path(self.t.name)
+        am = self.root / pr.common.AUTOMERGE_YML
+        am.parent.mkdir(parents=True, exist_ok=True)
+        am.write_text("on: pull_request\n")
         self.api = API()
         self.tool = M.parent / "wharf-runs" / "bin" / "autofinish-run"
         self.stack = contextlib.ExitStack()
@@ -325,7 +674,7 @@ class Recovery(unittest.TestCase):
                 out = io.StringIO()
                 with patch.object(pr, "stuck_owner", return_value="yard"), \
                         patch.object(pr.common, "host_name", return_value="yard"), \
-                        patch.object(pr, "stuck_required", return_value=["check"]), \
+                        patch.object(pr, "stuck_inputs", return_value=(["check"], True)), \
                         patch.object(pr, "git", return_value=str(self.root / ".git")), \
                         patch.object(pr, "stuck_local", side_effect=local_by_ref), \
                         bad_patch, contextlib.redirect_stdout(out):
@@ -360,6 +709,101 @@ class Recovery(unittest.TestCase):
         r = self.row(mergeable_state="unknown", auto_merge={"enabled_by": {}})
         self.assertEqual(r["kind"], "unknown")
         self.assertEqual(self.api.posts, [])
+
+    def test_missing_protection_judges_prs_without_required_checks(self):
+        repo = self.root / "no-protection"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)   # no origin
+        self.api.checks = [check(result="failure")]
+        self.api.prs = [
+            pull(number=7, auto_merge=None),
+            pull(number=8, head={"ref": REF + "-2", "sha": SHA, "repo": {"full_name": "o/r"}},
+                 auto_merge={"enabled_by": {}}),
+        ]
+        self.api.runs_status = 404
+        out = io.StringIO()
+        with patch.object(pr, "stuck_owner", return_value="yard"), \
+                patch.object(pr.common, "host_name", return_value="yard"), \
+                patch.object(pr, "git", return_value=str(repo / ".git")), \
+                contextlib.redirect_stdout(out):
+            rc = pr.stuck(["stuck", "--json", "--dry-run"], "o/r", "tok", "main")
+        res = json.loads(out.getvalue())
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertEqual([(r["number"], r["kind"], r["red"]) for r in res["prs"]],
+                         [(7, "unarmed", []), (8, "clean", [])], res)
+        self.assertNotIn("actions/workflows/automerge.yml/runs", self.api.gets)
+        reason = res["prs"][0]["reason"]
+        self.assertIn("no .github/workflows/automerge.yml", reason)
+        self.assertFalse(reason.startswith(("no non-skipped", "rerun not spent")), reason)
+
+        # origin/main commit governs automerge.yml presence when remote ref exists (even with untracked tree file).
+        git_repo = self.root / "git-no-automerge"
+        git_repo.mkdir()
+        subprocess.run(["git", "-C", str(git_repo), "init", "-q", "-b", "main"], check=True)
+        (git_repo / "README.md").write_text("hi\n")
+        subprocess.run(["git", "-C", str(git_repo), "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "-qm", "init"], check=True)
+        base_sha = subprocess.run(["git", "-C", str(git_repo), "rev-parse", "main"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(git_repo), "update-ref", "refs/remotes/origin/main", base_sha], check=True)
+        wt_am = git_repo / pr.common.AUTOMERGE_YML
+        wt_am.parent.mkdir(parents=True)
+        wt_am.write_text("on: pull_request\n")
+        self.assertFalse(pr.stuck_has_automerge(str(git_repo), "main"))
+        self.api.gets.clear()
+        out = io.StringIO()
+        with patch.object(pr, "stuck_owner", return_value="yard"), \
+                patch.object(pr.common, "host_name", return_value="yard"), \
+                patch.object(pr, "git", return_value=str(git_repo / ".git")), \
+                contextlib.redirect_stdout(out):
+            rc = pr.stuck(["stuck", "--json", "--dry-run"], "o/r", "tok", "main")
+        res = json.loads(out.getvalue())
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertNotIn("actions/workflows/automerge.yml/runs", self.api.gets)
+        self.assertEqual(res["prs"][0]["kind"], "unarmed")
+        self.assertIn("no .github/workflows/automerge.yml", res["prs"][0]["reason"])
+
+        subprocess.run(["git", "-C", str(git_repo), "add", pr.common.AUTOMERGE_YML], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "-qm", "add automerge"], check=True)
+        with_am = subprocess.run(["git", "-C", str(git_repo), "rev-parse", "main"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(git_repo), "update-ref", "refs/remotes/origin/main", with_am], check=True)
+        wt_am.unlink()
+        self.assertTrue(pr.stuck_has_automerge(str(git_repo), "main"))
+        # automerge.yml without a protection file: no pass, never a rerun that would arm a red PR.
+        self.api.gets.clear()
+        out = io.StringIO()
+        with patch.object(pr, "stuck_owner", return_value="yard"), \
+                patch.object(pr.common, "host_name", return_value="yard"), \
+                patch.object(pr, "git", return_value=str(git_repo / ".git")), \
+                contextlib.redirect_stdout(out):
+            rc = pr.stuck(["stuck", "--json"], "o/r", "tok", "main")
+        res = json.loads(out.getvalue())
+        self.assertEqual((rc, res["prs"]), (2, []), res)
+        self.assertIn("without", res["error"])
+        self.assertEqual(self.api.posts, [])
+
+        # When origin/main holds main-protection.json and working tree lacks it, red PRs stay red (never rerun).
+        mp = git_repo / pr.common.MAIN_PROTECTION
+        mp.write_text(json.dumps({"required_status_checks": {"contexts": ["check"]}}))
+        subprocess.run(["git", "-C", str(git_repo), "add", pr.common.MAIN_PROTECTION], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "-qm", "add protection"], check=True)
+        with_mp = subprocess.run(["git", "-C", str(git_repo), "rev-parse", "main"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", str(git_repo), "update-ref", "refs/remotes/origin/main", with_mp], check=True)
+        mp.unlink()
+        self.api.gets.clear()
+        out = io.StringIO()
+        with patch.object(pr, "stuck_owner", return_value="yard"), \
+                patch.object(pr.common, "host_name", return_value="yard"), \
+                patch.object(pr, "git", return_value=str(git_repo / ".git")), \
+                contextlib.redirect_stdout(out):
+            rc = pr.stuck(["stuck", "--json", "--dry-run"], "o/r", "tok", "main")
+        res = json.loads(out.getvalue())
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertEqual([(r["number"], r["kind"], [x["context"] for x in r["red"]]) for r in res["prs"]],
+                         [(7, "red", ["check"]), (8, "red", ["check"])], res)
+        self.assertNotIn("actions/workflows/automerge.yml/runs", self.api.gets)
 
 
 class Dirty(unittest.TestCase):

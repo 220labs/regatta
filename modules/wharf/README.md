@@ -83,9 +83,13 @@ as written (main's rule), and `hosts: []` keeps a repo GitHub-only.
 `regatta pr stuck [--json] [--dry-run]` reads ready `claude/*` PRs on one host per repo: its scope's yard,
 else the configured laptop. It reports required reds by source, holds and live runs, and requests re-finish
 for a DIRTY PR restack refuses only at this host's worktree head under S1's stop predicate. List conflicts stay
-with `pr restack`. An unarmed PR can rerun its newest non-skipped `automerge.yml` run at that head, through
-`autofinish-run lander spend reruns` first (two per branch, the existing lander store). Required checks come
-from the repo's `.github/main-protection.json`, both `checks[].context` and `contexts`. The Linux context
+with `pr restack`. An unarmed PR can rerun its newest non-skipped `automerge.yml` run at that head (when
+`.github/workflows/automerge.yml` is present), through `autofinish-run lander spend reruns` first (two per branch, the existing lander store). Required checks come
+from the base's `.github/main-protection.json`, both `checks[].context` and `contexts` (none when the file is absent;
+a base holding `automerge.yml` without it is an incomplete read, exit 2).
+Both this file and `automerge.yml` are read from `origin/<base>`, with non-directory ancestors and linked files
+rejected. A repository without an origin may fall back to local files; unreadable Git metadata, corrupt refs
+and an origin whose base has not been fetched are incomplete reads, never evidence that a file is absent. The Linux context
 keeps its name on Actions too; when absent, its pending trigger or a trigger successful within an hour
 counts as pending. Nothing arms automerge directly. JSON's `prs` rows carry `kind`, `red`, `pending` and
 an optional `request: {road, worktree, head}` for the tick to re-judge; exit 2 and `error` mean an incomplete

@@ -22,6 +22,17 @@
   Install, add, provisioning and recommendations share the policy; malformed or duplicate
   entries refuse. Hosts without a policy and the global defaults keep their existing limits.
 
+- `pr stuck` reads `.github/main-protection.json` and `.github/workflows/automerge.yml` once a pass from
+  one commit of `origin/<base>`, through the repository's own git dir (a separate git dir included), never the primary
+  checkout's working tree. An absent protection file means no required checks, where it used to exit 2 (such a
+  repo's DIRTY and orphan rows are now judged, raised and offered refinish as anywhere else); an
+  absent `automerge.yml` makes an unarmed PR report that there is nothing to rerun (not raised), with no
+  Actions call. `automerge.yml` without a protection file still exits 2: a rerun there would arm a PR GitHub
+  merges red at once. A failed read is never an absent file: non-directory ancestors, linked protection or
+  workflow paths, unreadable metadata, malformed refs and an origin whose base was never fetched fail closed,
+  while a sibling name that is not UTF-8 and a linked `refs` folder read as git reads them. Only non-Git
+  fixtures, empty `.git` fixtures and repositories without an origin fall back to local files.
+
 - quality's trap-bullet rule reads the Traps where they now live (traps-scoped, 2026-12-08): a bullet added to a
   `.claude/rules/traps-*.md` file is held to `rule:` or `prose:` as one under AGENTS.md's Traps was, a bullet moved
   between AGENTS.md and those files is no new trap, and once AGENTS.md's Traps is their index a bullet added there

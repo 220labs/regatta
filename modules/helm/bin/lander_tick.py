@@ -34,7 +34,8 @@ stop's tip, the PR's head) is not asked again while that run stands: "raised onc
 this Mac's store reads it stuck, so a person's `lander reset` on the same run asks the road again.
 
 From `pr stuck` (run in each repo's checkout; it answers rows only on the repo's one owning host): `red` (a required
-check red: the owner's, never rerun), `unarmed` with no rerun made, `orphan` (a `lander-hold` with no record), and
+check red: the owner's, never rerun), `unarmed` with no rerun made (bar a repo whose base has no automerge.yml:
+nothing to rerun, nothing stuck; a repo with no protection file is judged like any other), `orphan` (a `lander-hold` with no record), and
 `dirty` with no road here (another host's ship, or no refinish request for a worktree here) past OTHER_DIRTY_S are
 raised once per head on the lander key, bar a stop outside S1's refinish predicate (judge_launches' own card) and a
 branch this pass's own stalls drive or hold with no stall (stalls' `launch_held`). A row pr stuck could not judge
@@ -575,7 +576,8 @@ def pr_rows(repo, mode_now, brake=None):
 
 
 def unarmed_raised(reason):
-    """`unarmed` with nothing rerun: no run to rerun, or the rerun's cap spent (S4's row)."""
+    """`unarmed` with nothing rerun: no run to rerun, or the rerun's cap spent (S4's row); never a
+    repo with no automerge.yml on its base, where nothing is stuck."""
     r = str(reason or "")
     return r.startswith("no non-skipped") or r.startswith("rerun not spent")
 
