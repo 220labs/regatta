@@ -309,6 +309,24 @@ def node_home(provider, label, home, occupied=()):
     return Path(home) / ".regatta-logins" / label / facts(provider)["dir"]
 
 
+def builder_home(provider, label, row_home, home, owner_home=None):
+    """The home a vendor builder at HOME takes the owner's row LABEL in (ROW_HOME, the owner's own spelling, relative
+    to OWNER_HOME where given, as account-tokens' tilde_home reads it): its native home for the owner's native row, else
+    its own `.regatta-logins/<label>/<dir>` (agybuild's own-limits walk, node-up's antigravity_dirs). account-tokens
+    delivers there and builder-host reports it, by this one rule. ValueError for a home or label that does not read."""
+    try:
+        if owner_home and not row_home.startswith("~/"):
+            # tilde_home's reading: `~user/…` or an absolute path under the owner's home is the owner's `~/…`
+            got = Path(row_home).expanduser()
+            if got.is_relative_to(owner_home):
+                row_home = "~/" + str(got.relative_to(owner_home))
+        asked = Path(home) / row_home[2:] if row_home.startswith("~/") else Path(row_home).expanduser()
+    except RuntimeError:   # `~user/…` naming no user
+        raise ValueError("login home names no user") from None
+    native = Path(home) / facts(provider)["dir"]
+    return native if asked == native else node_home(provider, label, home, occupied=[native])
+
+
 def picked(provider, repo, tool, cached=False, prefer=None):
     """Metadata only from the common picker; None: no registry, or no enabled codex/antigravity row (the native home)."""
     args = [str(tool), "pick", "--provider", provider, "--repo", str(repo), "--json"]

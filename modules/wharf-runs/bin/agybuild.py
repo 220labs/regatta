@@ -47,7 +47,8 @@ PERSON_REFUSAL_RE = re.compile(r"(same login as |limits unknown|rules\.\w+ .* is
 
 
 class LimitsSpent(LimitsHeld):
-    """The login's own reading says spent: lighthouse's judge() refused it on a ceiling, a lock or a cooldown (never a
+    """The login is spent: lighthouse's judge() refused its own reading (its own bars included) on a ceiling, a lock or
+    a cooldown, or the owner's reading of that login refused it (agy-two-logins S2) (never a
     sign-in, the login's end, paid overage or a rule that does not read: PERSON_REFUSAL_RE). The one LimitsHeld
     that is a usage limit (account-drain S5: vendorlib's LimitStop, the build back in the queue); every other one, a
     fence or a reading that is unknown, is a hold a person reads."""
@@ -247,7 +248,8 @@ def _slot_json(path, uid):
 
 
 def _builder_fence_gate(wt):
-    """The owner's fresh routing permission, never the owner's quota or exhaustion records."""
+    """The owner's fresh routing permission, with each login's own bars and the owner's verdict on that login where
+    its reading can say; never the owner's own lend bar or exhaustion records."""
     import math
     import pwd
     import stat
@@ -304,7 +306,28 @@ def _builder_fence_gate(wt):
     refs = rv.get("logins")
     if not isinstance(refs, list) or not refs or not all(login_road.valid_identity(r) for r in refs):
         raise LimitsHeld("owner's fence: limits unknown (authorized login identity missing)")
+    # each login's own limits verdict and bars by the owner's rules (dispatch-rc's _antigravity_room): an absent room
+    # is the owner unable to say, never a grant of more than the builder's own probe; whatever is present must read
+    if not all(_login_verdict_reads(r) for r in refs):
+        raise LimitsHeld("owner's fence: limits unknown (an authorized login's limits verdict does not read)")
     return refs
+
+
+BAR_KEYS = ("week_soft_max", "week_max", "week_hard_max", "window_soft_max", "window_max", "free_below",
+            "window_hard_max", "pace_headroom")   # dispatch-rc's _AGY_BAR_KEYS, old aliases as written
+# the owner's refusals that are a person's word (dispatch-rc's _AGY_PERSON_WHY, and paid overage): held, never requeued
+OWNER_PERSON_WHY = ("extra usage", "a ceiling rule does not read", "antigravity row shares another row's login")
+
+
+def _login_verdict_reads(ref):
+    """A published login ref's `room`, `why` and `bars` read: room a bool where present, false with a reason; bars an
+    object of BAR_KEYS, each a finite number."""
+    import math
+    if "room" in ref and (type(ref["room"]) is not bool or (ref["room"] is False and not isinstance(ref.get("why"), str))):
+        return False
+    bars = ref.get("bars", {})
+    return isinstance(bars, dict) and all(k in BAR_KEYS and not isinstance(v, bool) and isinstance(v, (int, float))
+                                          and math.isfinite(v) for k, v in bars.items())
 
 
 def _builder_own_limits_gate(home=None, refs=None):
@@ -319,8 +342,8 @@ def _builder_own_limits_gate(home=None, refs=None):
         if not tool:
             raise ValueError("account tool missing")
         acct = common.load_source("agy_builder_account", str(tool))
-        # The owner's publication grants routing for an identity, never a drain lift. The builder's
-        # own probe, exhaustion and static bars decide whether this home has room.
+        # The owner's publication grants routing for an identity, never a drain lift. The builder's own probe and
+        # exhaustion, judged by the login's own bars where the owner publishes them, decide whether this home has room.
         a = {"label": "builder-agy", "provider": "antigravity", "home": Path(home) if home else acct.run_home("antigravity"),
              "rules": {"drain": False}}
         if not a["home"].is_dir():
@@ -337,13 +360,19 @@ def _builder_own_limits_gate(home=None, refs=None):
             lim, at = acct.rolled(c["limits"]), c["at"]
         if lim is None:
             raise ValueError("no own agy probe answered, none fresh cached")
-        selected = None
+        selected = owner_bar = None
         if refs:
             import login_road
             digest = login_road.email_digest(lim.get("email") or email)
             selected = next((r for r in refs if r["email_sha256"] == digest), None)
             if not selected:
                 raise ValueError("this home's sign-in is not an authorized login")
+            # the login's own bars (a 70% week, say) on this home's own reading, which default rules would pass
+            a["rules"].update(selected.get("bars") or {})
+            if selected.get("room") is False:
+                # the owner's reading of this very login refuses it: spent, so the next home is tried and the build
+                # requeues if none (a person's refusal holds, below)
+                owner_bar = "own login: owner's bar: %s" % selected["why"]
         # A fresh native probe vouches for its sign-in even when a previous run's log names an older one.
         a["email"] = lim.get("email") or email
         t = acct.now()
@@ -356,6 +385,8 @@ def _builder_own_limits_gate(home=None, refs=None):
         raise LimitsHeld("own login: limits unknown (%s)" % ex) from ex
     if not ok:
         raise (LimitsHeld if person else LimitsSpent)("own login: %s" % why)
+    if owner_bar:
+        raise (LimitsHeld if selected["why"].startswith(OWNER_PERSON_WHY) else LimitsSpent)(owner_bar)
     if selected:
         return {"account": selected["id"], "email": a["email"], "home": str(a["home"]), "builder": True}
 
@@ -390,7 +421,8 @@ def identity(wt):
     """The Antigravity row's ceiling/ownership verdict and the domain/email agy must be signed in to.
     Judges 5-hour and weekly ceilings via `account pick --provider antigravity` where `accounts.json`
     exists. On a builder (exit 4 on an open repo), the owner's `slot-share` decides routing
-    and the authorized builder home's probe/cache and exhaustion decide limits via `judge()`."""
+    and the authorized builder home's probe/cache and exhaustion decide limits via `judge()`, by the login's own
+    bars where the owner publishes them, and the owner's verdict on that login where its reading can say."""
     domain = "".join(agy._config_first("wharf-runs/agy-domain").split()).lower()
     if not domain:
         raise Error("wharf-runs/agy-domain is not set")

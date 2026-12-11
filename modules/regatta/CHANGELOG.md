@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- agy-two-logins S2: `login_road.builder_home`, the home a vendor builder takes an owner's row in (native for the
+  owner's native row, else `.regatta-logins/<label>/<dir>`), one rule for account-tokens' delivery and builder-host's
+  report.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Compatibility cases run beside the finder parity check.
 
 - The core's confinement cases keep JSON arguments outside a nested quoted command substitution, so Bash 3.2

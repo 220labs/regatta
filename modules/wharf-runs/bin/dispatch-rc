@@ -2042,7 +2042,63 @@ def _limits_repo(acct, label, key, env, memo):
     return memo[k]
 
 
-def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None):
+# a login's own narrowing bars, each key as its registry row writes it (account's NARROWING_RULES and their old
+# aliases, which account's judge on the builder reads exactly as the owner's does: an old `window_max` keeps its flat
+# reading, `pace_headroom` its hard line), so a builder judges its own fresh probe by the owner's rules wherever the
+# owner's own reading is unknown too; the registry row only, never budgets.json or live week lines (the Course doc)
+_AGY_BAR_KEYS = ("week_soft_max", "week_max", "week_hard_max", "window_soft_max", "window_max", "free_below",
+                 "window_hard_max", "pace_headroom")
+_AGY_RULE_BAD = "a ceiling rule does not read (the row is refused)"
+# the keys account reads through rule_num, its default standing in for a value that does not read
+_AGY_DEFAULTED = ("free_below", "pace_headroom")
+# the owner's refusals that are a person's word, never a spent plan: the builder holds them
+_AGY_PERSON_WHY = (_AGY_RULE_BAD, "antigravity row shares another row's login")
+
+
+def _antigravity_bars(rules):
+    """({key: number}, None) of a row's own bars, or (None, why) where one present does not read. Read as account's
+    judge reads them (AGENTS.md's narrowing trap): a narrowing key that does not read refuses the row; `free_below` or
+    `pace_headroom` that does not read is left out, as account's rule_num falls back to its default for both; `rules`
+    that is no object reads as none, as account's rules_of reads it."""
+    if not isinstance(rules, dict):
+        return {}, None
+    out = {}
+    for key in _AGY_BAR_KEYS:
+        if key not in rules:
+            continue
+        v = rules[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            if key in _AGY_DEFAULTED:
+                continue
+            return None, _AGY_RULE_BAD
+        out[key] = v
+    return out, None
+
+
+def _antigravity_room(row, rules=None):
+    """What the owner publishes of one authorized login for one repo beyond its identity (agy-two-logins S2): `bars`,
+    the login's own narrowing bars from its registry row (RULES), which a builder applies to its own probe; `room`
+    true when the owner's verdict passes there; `room` false with the sanitized reason when the owner's reading of the
+    login refuses it (a ceiling, Antigravity's lock, paid overage) or its row is refused for a person (a bar that does
+    not read, a login another row shares); no `room` when the owner cannot say (limits unknown) or refuses by its own
+    lend bar or cooldown, which are the owner's and leave the builder's own quota to decide. A builder judges its home by default rules, so a login's own bar reaches it only by these."""
+    bars, bad = _antigravity_bars(rules)
+    if bad:
+        return {"room": False, "why": bad}
+    out = {"bars": bars} if bars else {}
+    if row.get("eligible") is True:
+        out["room"] = True
+        return out
+    why = _sanitize_antigravity_why(row.get("why"))
+    # the login's own state only: never the owner's lend bar or its own exhaustion log's cooldown, which are the owner's
+    # and leave a builder's own quota to decide (main's independence; the brief: no lend change)
+    reading = _AGY_SAFE_WHY_RE.fullmatch(why) and not why.startswith(("limits unknown", "cooling down"))
+    if row.get("eligible") is False and (reading or why in _AGY_PERSON_WHY):
+        out.update(room=False, why=why)
+    return out
+
+
+def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None, rules=None):
     """Fresh routing verdicts even when the owner's probe is cooling down or backed off.
 
     Old account tools without the separate field grant nothing. Never infer a fence
@@ -2062,8 +2118,9 @@ def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None):
                     ref = row.get("login")
                     if fence["eligible"] and login_road.valid_identity(ref):
                         ref = {k: ref[k] for k in ("id", "email_sha256")}
+                        ref.update(_antigravity_room(row, (rules or {}).get(label)))
                         refs = repos[key].setdefault("logins", [])
-                        if ref not in refs:
+                        if all(r["id"] != ref["id"] for r in refs):
                             refs.append(ref)
                         repos[key].update(eligible=True, why="allowed")
                     elif not repos[key]["eligible"]:
@@ -2103,6 +2160,12 @@ def _publish_antigravity(mine):
     if not labels:
         return {"at": now_s, "probed_at": now_s, "eligible": False,
                 "why": AG_NO_ROW, "repos": {}}
+    # each enabled login's own bars, as its registry row writes them (_antigravity_room)
+    bar_rules = {}
+    for r in rows:   # the enabled row's, the first of a label as `labels` reads it
+        if (isinstance(r, dict) and r.get("label") in labels and r.get("provider") == "antigravity"
+                and r.get("enabled", True) is not False):
+            bar_rules.setdefault(r["label"], r.get("rules"))
     acct = acct_env or str(common.tool("account") or "")
     if not acct or not os.path.isfile(acct):
         return {"at": now_s, "probed_at": now_s, "eligible": False,
@@ -2162,7 +2225,7 @@ def _publish_antigravity(mine):
                             "why": _sanitize_antigravity_why(pr.get("why")) if pr else prev_why}
         return {"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
                 "probe_ok": False, "why": prev_why, "repos": repos_out,
-                "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env)}
+                "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)}
     whys = []
     probe_ok = False
     repos_out = {k: {"eligible": False, "why": "limits unknown"} for k in open_keys}
@@ -2213,7 +2276,7 @@ def _publish_antigravity(mine):
         if repos_out[k]["eligible"] is not True:
             repos_out[k] = {"eligible": False, "why": "; ".join(repo_whys[k]) or "limits unknown"}
     # after each label's probe (the routing verdict reads the same --cached answer the eligibility loop just read)
-    fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env)
+    fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env, bar_rules)
     if any(v.get("eligible") is True for v in repos_out.values()):
         ok_why = next((v["why"] for v in repos_out.values() if v.get("eligible") is True and v.get("why")), "eligible")
         return {"at": now_s, "probed_at": now_s, "eligible": True, "probe_ok": True, "why": ok_why, "repos": repos_out,

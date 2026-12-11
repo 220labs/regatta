@@ -823,7 +823,18 @@ reading can outdate an old exhaustion record. The owner's slot publication grant
 only routing permission, through a separate `antigravity.fence` verdict per open
 repo with opaque row and expected-email references. The selected home must match an
 authorized email, which is verified again before prompts; the conversation retains
-that identity. Labels and addresses stay out of the shared publication.
+that identity. Labels and addresses stay out of the shared publication. Each reference
+also carries that login's own narrowing bars as its registry row writes them (`bars`: its
+week and window maxima, old aliases as written; never budgets.json or a live week line), which the builder applies to its own probe of that home,
+and the owner's limits verdict for the repo (`room`, with the sanitized reason when
+false; absent where the owner cannot say). A home whose login is past its own bar (a
+70% week at 71%) or refused by the owner's reading is skipped as spent, so the next home
+runs and a build with none requeues; a bar that does not read, a shared login or paid
+overage holds (agy-two-logins S2). builder-host make and check report each labelled
+login in the builder's own `.regatta-logins/<label>/.gemini`: `ok`, `owed`
+(`account-tokens --label <label>` delivers it from the vault; a bad file is owed too, as a
+build only skips that home) or `--` (another tenant's login, one no repo the builder takes may run, or, on a
+node, one in no home of its own, which `account-tokens --check` on the Mac reads).
 Confidential scopes are omitted and tenancy/confinement still apply even
 when the owner's quota is unknown or exhausted. A missing, stale or older publication
 without the verdict and identity references holds with `owner's fence:`; no combined quota bit

@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pwd
 from pathlib import Path
 import subprocess
 import sys
@@ -77,6 +78,50 @@ class LoginRoad(unittest.TestCase):
         self.save_rows()
         r = self.cli("account", "pick", "--provider", "antigravity", "--cached", "--json")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+    def test_three_rows_and_a_login_bar(self):
+        # agy-two-logins S2: N rows, never a pair. The first holds its own week bar (70%, drain false): at 71% its own
+        # row refuses it and the pick goes on; at 69% it runs; the third stands when the second is spent too.
+        homes = [self.base / ("agy-" + s) / ".gemini" for s in ("x", "y", "z")]
+        rows = [dict(label="acct-row-" + s, provider="antigravity", home=str(h), email=s + "@example.invalid",
+                     rules=dict(week_max=90)) for s, h in zip("xyz", homes)]
+        rows[0]["rules"] = dict(week_max=70, week_hard_max=70, drain=False)
+        self.rows = rows
+        self.save_rows()
+
+        def week(*used):
+            for row, h, pct in zip(rows, homes, used):
+                h.mkdir(parents=True, exist_ok=True)
+                limits = dict(seven_day=pct, five_hour=0, locked=[], seven_day_resets=time.time() + 86400,
+                              email=row["email"])
+                (h / "usage-probe.json").write_text(json.dumps(dict(at=time.time(), limits=limits)))
+            r = self.cli("account", "pick", "--provider", "antigravity", "--cached", "--json")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads(r.stdout)
+
+        pick = week(71, 10, 10)
+        self.assertEqual(pick["account"], "acct-row-y")
+        self.assertIn("71", json.dumps(pick.get("skipped")))
+        self.assertEqual(week(69, 10, 10)["account"], "acct-row-x")
+        self.assertEqual(week(71, 95, 10)["account"], "acct-row-z")
+
+    def test_builder_home_by_the_owner_row(self):
+        b, owner = self.base / "builder", self.base / "owner"
+        tilde = lambda *parts: os.path.join("~", *parts)   # the owner's own spelling, relative to the owner's home
+        self.assertEqual(road.builder_home("antigravity", "acct-t", tilde(".gemini"), b), b / ".gemini")
+        # the owner's native home spelled absolute is native too, read against the owner's home as account-tokens reads it
+        self.assertEqual(road.builder_home("antigravity", "acct-t", str(owner / ".gemini"), b, owner_home=owner),
+                         b / ".gemini")
+        for spelling in (tilde(".regatta-logins", "acct-z", ".gemini"), str(owner / "agy-acct-z" / ".gemini")):
+            self.assertEqual(road.builder_home("antigravity", "acct-z", spelling, b, owner_home=owner),
+                             b / ".regatta-logins/acct-z/.gemini")
+        # `~user/…` naming the owner is the owner's `~/…`, as tilde_home reads it
+        me, mine = pwd.getpwuid(os.getuid()), Path(pwd.getpwuid(os.getuid()).pw_dir)
+        self.assertEqual(road.builder_home("antigravity", "acct-t", "~" + me.pw_name + "/.gemini", b, owner_home=mine),
+                         b / ".gemini")
+        for label, spelling in (("../x", tilde("x", ".gemini")), ("acct-z", "~nouser-acct-qz/.gemini")):
+            with self.assertRaises(ValueError):
+                road.builder_home("antigravity", label, spelling, b)
 
     def test_probes_use_each_row_home(self):
         # Each stand-in rejects a home or selector mismatch before returning its own figure.

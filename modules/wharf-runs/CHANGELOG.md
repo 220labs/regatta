@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- agy-two-logins S2: each Antigravity login's own bar reaches the builders. The owner's slot-share publication carries,
+  beside each authorized login ref of a repo, that login's own narrowing bars as its registry row writes them (`bars`;
+  never budgets.json or a live week line) and the
+  owner's limits verdict there (dispatch-rc `_antigravity_room`: `room` true, false with its sanitized reason, or
+  absent where the owner cannot say). agybuild judges a builder home's own probe by those bars and skips a home whose
+  login is past its bar or refused by the owner's reading (spent, so the next home runs and a build with none
+  requeues; a bar that does not read, a shared login or paid overage holds), which the builder's default rules would
+  pass: a login at 71% of its own 70% week no longer runs on a builder. builder-host make and check report each labelled
+  login of the owner's registry in the builder's own `.regatta-logins/<label>/.gemini`: `ok`, `owed` naming
+  `account-tokens --label <label>` (never a sign-in; a bad file too, never the whole builder's FAIL), or `--` (another
+  tenant's login, one no repo the builder takes may run, or on a node one in no home of its own, which the Mac's check
+  reads).
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
 - dispatch writes Sheepfold's child link (ported from the overlay's dispatch, whose branch never landed before the

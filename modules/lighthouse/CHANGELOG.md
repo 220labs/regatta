@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- agy-two-logins S2: account-tokens names a builder's home for a row through the core's `login_road.builder_home`,
+  the rule builder-host reports by; login_road's cases run three agy rows, the first refused at 71% of its own 70%
+  week bar and run at 69%.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
 - `account pick` accepts `week_lend_finish_hard_max` in registry rules and budgets.json: a receipted finish uses

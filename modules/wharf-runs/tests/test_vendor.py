@@ -1380,6 +1380,137 @@ class BuilderHookTests(unittest.TestCase):
             with self.assertRaisesRegex(v.agybuild.LimitsHeld, "authorized login identity missing"):
                 v.agybuild.identity(self.root)
 
+    def test_builder_three_logins_meet_the_owners_bar(self):
+        """agy-two-logins S2: the owner publishes each login's own limits verdict and bars (a 70% week, say), and a
+        builder skips a home whose login the owner's reading or its own reading by those bars refuses, which its default
+        rules would pass. Three logins, never a pair: the first over its bar, the second not on this builder, the third
+        picked, its home alone in the box."""
+        import login_road
+        rc = v.common.load_source("review_dispatch_rc_bar", B / "dispatch-rc")
+        labels = ["acct-x", "acct-y", "acct-z", "acct-w"]
+        emails = {l: l[-1] + "@example.invalid" for l in labels}
+        refs = {l: login_road.identity_ref(l, emails[l]) for l in labels}
+        verdict = {"acct-x": (False, "week 71% ≥ 70% (week hard ceiling); resets Mon 18:00"),
+                   "acct-y": (True, "week 10% < 90% (week ceiling)"), "acct-z": (True, "week 10% < 90% (week ceiling)"),
+                   "acct-w": (False, "limits unknown")}
+        def limits(acct, label, key, env, memo):
+            return 0, json.dumps([{"label": label, "provider": "antigravity", "login": refs[label],
+                                   "eligible": verdict[label][0], "why": verdict[label][1],
+                                   "fence": {"eligible": True, "why": "allowed"}}])
+        with patch.object(rc, "_limits_repo", side_effect=limits):
+            fence = rc._antigravity_fences("account-stub", labels, ["project"], int(time.time()))
+        got = fence["repos"]["project"]["logins"]
+        self.assertEqual([r["id"] for r in got], [refs[l]["id"] for l in labels])
+        self.assertEqual([r.get("room") for r in got], [False, True, True, None])
+        self.assertEqual(got[0]["why"], verdict["acct-x"][1])
+        self.assertNotIn("why", got[3])   # the owner cannot say: the builder's own probe judges alone
+        for private in labels + list(emails.values()):
+            self.assertNotIn(private, json.dumps(fence))
+        # a login's own bars ride beside its ref (old aliases read), whether or not the owner's reading can say; a bar
+        # that does not read, or a login another row shares, refuses for a person
+        bar = {"week_max": 70, "week_hard_max": 70, "drain": False, "lend_max": 50}
+        self.assertEqual(rc._antigravity_room({"eligible": False, "why": "limits unknown"}, bar),
+                         {"bars": {"week_max": 70, "week_hard_max": 70}})
+        # old window keys travel as written, so the builder's judge keeps their old reading (a flat window_max, the
+        # hard line pace_headroom makes); the owner's lend bar never travels
+        old = {"window_max": 80, "pace_headroom": 20, "free_below": 10}
+        self.assertEqual(rc._antigravity_room({"eligible": True}, old)["bars"], old)
+        self.assertEqual(rc._antigravity_room({"eligible": True}, bar)["room"], True)
+        # read as account's judge reads them: a free_below or pace_headroom that does not read is left out (its
+        # default stands), and rules that are no object are none (rules_of), never a person's refusal
+        self.assertEqual(rc._antigravity_room({"eligible": True}, {"week_max": 70, "pace_headroom": "20",
+                                                                   "free_below": None}),
+                         {"bars": {"week_max": 70}, "room": True})
+        self.assertEqual(rc._antigravity_room({"eligible": True}, "70"), {"room": True})
+        for rules, row in (({"week_hard_max": "70%"}, {"eligible": True}),
+                           (None, {"eligible": False, "why": "rules.week_hard_max '70%' is not a number (refused)"}),
+                           (None, {"eligible": False, "why": "same login as acct-b (both read one account)"})):
+            got_r = rc._antigravity_room(row, rules)
+            self.assertIs(got_r["room"], False, (rules, row))
+            self.assertIn(got_r["why"], ("a ceiling rule does not read (the row is refused)",
+                                         "antigravity row shares another row's login"))
+        # the owner's own lend bar and its exhaustion log's cooldown are the owner's, never the login's: no room
+        for why in ("week 75% ≥ 50% (lend bar: past it, own work only); resets Tue 10:09",
+                    "cooling down until Tue 10:02 (a window locked)"):
+            self.assertNotIn("room", rc._antigravity_room({"eligible": False, "why": why}, None), why)
+        cfg = self.root / "builder-config-bar"
+        (cfg / "wharf-runs").mkdir(parents=True)
+        me = pwd.getpwuid(os.getuid()).pw_name
+        share = self.root / "share-bar"
+        (share / me).mkdir(parents=True)
+        (cfg / "wharf-runs/slot-share").write_text(str(share))
+        (cfg / "wharf-runs/builder-source").write_text(json.dumps({"owner": me}))
+        publication = share / me / "runs.json"
+        def publish(logins):
+            f = copy.deepcopy(fence)
+            f["repos"]["project"]["logins"] = logins
+            publication.write_text(json.dumps({"at": int(time.time()), "cap": 4,
+                                              "antigravity": {"at": int(time.time()), "fence": f}}))
+        native = self.root / ".gemini"
+        own_z = self.root / ".regatta-logins/acct-z/.gemini"
+        own_z.mkdir(parents=True)   # acct-y has no home on this builder: never delivered here, so skipped
+        signed = {native: emails["acct-x"], own_z: emails["acct-z"]}
+        week = {native: 71, own_z: 10}
+        def judge(a, lim, t, at=None):   # account's week hard ceiling, on the rules the builder's row carries
+            bar = a["rules"].get("week_hard_max", 100)
+            return lim["seven_day"] < bar, "week %d%% %s %d%% (week hard ceiling)" % (
+                lim["seven_day"], "<" if lim["seven_day"] < bar else "≥", bar)
+        acct = SimpleNamespace(read_cache=lambda a: {"at": time.time(), "limits": {"email": signed[a["home"]],
+                                                                                   "seven_day": week[a["home"]]}},
+                               agy_email_at=lambda h: (None, None), now=time.time, CACHE_S=600, rolled=lambda lim: lim,
+                               agy_read=lambda a: (None, None), judge=judge,
+                               login_refusal=lambda a: None, login_end_refusal=lambda *a: None,
+                               overage_on=lambda lim: False)
+        with patch.object(v.common, "CONFIG", cfg), patch.object(v.common, "read_registry", return_value=({}, None)), \
+                patch.object(v.common, "repo_key", return_value="project"), \
+                patch.object(v.common, "_checkout_of", return_value=None), \
+                patch.object(v.common, "load_source", return_value=acct), patch.object(v.common, "tool", return_value="account-stub"), \
+                patch.object(v.agybuild.agy, "_config_first", return_value="example.invalid"), \
+                patch.object(v.agybuild.agy, "_fenced_why", return_value=None), \
+                patch.object(v.agybuild.agy, "_account_tool", return_value="account-stub"), \
+                patch.object(v.subprocess, "run", return_value=subprocess.CompletedProcess([], 4, "", "")), \
+                patch.dict(v.agybuild.PICKED_LOGINS, {}, clear=True), patch.dict(v.agybuild.ACTIVE_LOGINS, {}, clear=True):
+            self.assertTrue(native.is_dir())
+            publish(got)
+            self.assertEqual(v.agybuild.identity(self.root), (refs["acct-z"]["id"], "example.invalid", emails["acct-z"]))
+            self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(own_z))
+            # under its bar the native login runs first again
+            publish([dict(got[0], room=True, why=None) if i == 0 else r for i, r in enumerate(got)])
+            self.assertEqual(v.agybuild.identity(self.root)[0], refs["acct-x"]["id"])
+            self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(native))
+            # every login this builder holds over its bar: spent, so the queue puts the build back
+            publish([dict(r, room=False, why="week 71% ≥ 70% (week hard ceiling)") for r in got])
+            with self.assertRaisesRegex(v.agybuild.LimitsSpent, "owner's bar: week 71%"):
+                v.agybuild.identity(self.root)
+            # paid overage is a person's word, held, never requeued as spent
+            publish([dict(r, room=False, why="extra usage on: work here may bill past the plan "
+                                           "(account pick --allow-overage, attended only)") for r in got[:1]])
+            with self.assertRaises(v.agybuild.LimitsHeld) as held:
+                v.agybuild.identity(self.root)
+            self.assertNotIsInstance(held.exception, v.agybuild.LimitsSpent)
+            # the owner cannot say (no room), but the login's own bars stand: its 71% is past its 70% on this home's
+            # own reading, so spent, and the next home runs; without the bars the default rules would have passed it
+            noroom = [{k: v for k, v in r.items() if k not in ("room", "why")} for r in got]
+            publish(noroom)
+            self.assertEqual(v.agybuild.identity(self.root)[0], refs["acct-x"]["id"])
+            publish([dict(noroom[0], bars={"week_hard_max": 70})] + noroom[1:])
+            self.assertEqual(v.agybuild.identity(self.root)[0], refs["acct-z"]["id"])
+            publish([dict(noroom[0], bars={"week_hard_max": 70})])
+            with self.assertRaisesRegex(v.agybuild.LimitsSpent, r"own login: week 71% ≥ 70%"):
+                v.agybuild.identity(self.root)
+            # a person's refusal (a bar that does not read, a shared login) holds, never requeues
+            publish([dict(got[0], room=False, why="a ceiling rule does not read (the row is refused)")])
+            with self.assertRaises(v.agybuild.LimitsHeld) as held:
+                v.agybuild.identity(self.root)
+            self.assertNotIsInstance(held.exception, v.agybuild.LimitsSpent)
+            # a verdict that does not read holds every login, never grants
+            for bad in ({"room": "yes"}, {"room": False}, {"bars": {"week_hard_max": "70"}}, {"bars": {"drain": 1}},
+                        {"bars": {"lend_max": 50}},
+                        {"bars": [70]}):
+                publish([dict(got[2], **bad)])
+                with self.assertRaisesRegex(v.agybuild.LimitsHeld, "limits verdict does not read"):
+                    v.agybuild.identity(self.root)
+
     def test_agy_home_takes_the_builders_own_signin_or_its_keychain(self):
         """agybuild.home: a builder with neither its own sign-in file nor a builder keychain is refused (never the
         owner's login item); its own file alone is enough (agy-builder-signin)."""

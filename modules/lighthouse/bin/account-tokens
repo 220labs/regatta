@@ -539,10 +539,8 @@ if kind.startswith("builder-") and provider != "claude":
     # a vendor builder reads its native home and its home folder's .regatta-logins/<label>/<dir> alone (agybuild's own-limits walk,
     # node-up's antigravity_dirs): the owner's row home is the owner's layout, never the builder's, so the native
     # home stays native and any other row takes its secondary home (the build review's item 6)
-    asked = HOME / rel_home[2:] if rel_home.startswith("~/") else Path(rel_home).expanduser()
-    native_here = HOME / login_facts["dir"]
     try:
-        h = native_here if asked == native_here else node_home(provider, label, HOME, occupied=[native_here])
+        h = builder_home(provider, label, rel_home, HOME)
     except ValueError as e:
         fail(str(e))
     rel_home = tilde(h)
