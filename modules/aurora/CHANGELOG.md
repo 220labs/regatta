@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Design: split the embark-shape redo into three separately checked landings: the bounded memo,
+  explicit mechanism briefs and queue receipts, then withdrawal of the stand-date question.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - Scope dreams leave every P- and Q-item's `➤ Answer:` empty for the owner, with the pick on a separate
