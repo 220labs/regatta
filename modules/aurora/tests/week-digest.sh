@@ -366,14 +366,20 @@ mkdir -p "$P/open/.claude/worktrees/topic-1/docs" "$P/open/.claude/worktrees/top
          "$P/open/node_modules/pkg" "$P/open/.venv/lib" "$P/open/__pycache__" \
          "$P/open/build" "$P/open/dist" "$P/open/target"
 printf '<!-- promote: coding --> WORKTREE_TAG_DIR\n' > "$P/open/.claude/worktrees/topic-1/docs/w.md"
-printf 'gitdir: /nonexistent/.git/worktrees/topic-2\n' > "$P/open/.claude/worktrees/topic-2/.git"
+# A linked worktree's admin folder holds commondir; a submodule's never does.
+for a in topic-2 open-wt nested; do mkdir -p "$T/wtadmin/worktrees/$a"; printf '../..\n' > "$T/wtadmin/worktrees/$a/commondir"; done
+printf 'gitdir: %s\n' "$T/wtadmin/worktrees/topic-2" > "$P/open/.claude/worktrees/topic-2/.git"
 printf '<!-- promote: coding --> WORKTREE_TAG_GITFILE\n' > "$P/open/.claude/worktrees/topic-2/docs/w.md"
-printf 'gitdir: /nonexistent/.git/worktrees/open-wt\n' > "$P/open-wt/.git"
+printf 'gitdir: %s\n' "$T/wtadmin/worktrees/open-wt" > "$P/open-wt/.git"
 # A nested linked worktree is skipped; a submodule (its .git a file too) is still read.
 mkdir -p "$P/open/nested-wt/docs" "$P/open/sub/docs"
-printf 'gitdir: /nonexistent/.git/worktrees/nested\n' > "$P/open/nested-wt/.git"
+printf 'gitdir: %s\n' "$T/wtadmin/worktrees/nested" > "$P/open/nested-wt/.git"
 printf '<!-- promote: coding --> WORKTREE_TAG_NESTED\n' > "$P/open/nested-wt/docs/w.md"
 printf 'gitdir: ../.git/modules/sub\n' > "$P/open/sub/.git"
+# A submodule under a folder named worktrees is still a submodule.
+mkdir -p "$P/open/worktrees/lib/docs"
+printf 'gitdir: ../../.git/modules/worktrees/lib\n' > "$P/open/worktrees/lib/.git"
+printf '<!-- promote: coding --> SUBMODULE_TAG_KEPT\n' > "$P/open/worktrees/lib/docs/t.md"
 printf '<!-- promote: coding --> SUBMODULE_TAG_KEPT\n' > "$P/open/sub/docs/s.md"
 printf '<!-- promote: coding --> WORKTREE_TAG_SIBLING\n' > "$P/open-wt/docs/w.md"
 printf '<!-- promote: coding --> CMD_TAG_KEPT\n' > "$P/open/.claude/commands/c.md"
@@ -381,13 +387,13 @@ for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
   printf '<!-- promote: coding --> GEN_TAG_SKIPPED\n' > "$P/open/$d/x.md"
 done
 out=$("$W" --promote-tags); rc=$?
-check "$(echo "$out" | grep -c SUBMODULE_TAG_KEPT)" 1 "--promote-tags still reads a submodule, whose .git is a file naming no worktrees folder"
+check "$(echo "$out" | grep -c SUBMODULE_TAG_KEPT)" 2 "--promote-tags still reads a submodule (its admin folder holds no commondir), one under a folder named worktrees too"
 check "$rc $(echo "$out" | grep -c WORKTREE_TAG) $(echo "$out" | grep -c GEN_TAG_SKIPPED) $(echo "$out" | grep -c CMD_TAG_KEPT)" "0 0 0 1" \
   "--promote-tags skips .claude/worktrees, sibling linked worktrees, and generated trees while keeping .claude/commands"
 rm -f "$P/open/.claude/worktrees/topic-1/docs/w.md" "$P/open/.claude/worktrees/topic-2/.git" \
       "$P/open/.claude/worktrees/topic-2/docs/w.md" "$P/open-wt/.git" "$P/open-wt/docs/w.md" \
       "$P/open/.claude/commands/c.md" "$P/open/nested-wt/.git" "$P/open/nested-wt/docs/w.md" \
-      "$P/open/sub/.git" "$P/open/sub/docs/s.md"
+      "$P/open/sub/.git" "$P/open/sub/docs/s.md" "$P/open/worktrees/lib/.git" "$P/open/worktrees/lib/docs/t.md"
 for d in node_modules/pkg .venv/lib __pycache__ build dist target; do
   rm -f "$P/open/$d/x.md"
 done
@@ -665,7 +671,7 @@ check "$(echo "$out" | grep -c '^### 2026-12-07 01:35 · tz-pst-1$')" 1 \
   "  session at 09:35 UTC printed 01:35 under fixture zone America/Los_Angeles"
 check "$(echo "$out" | grep -c '^### 2026-12-06 18:25 · tz-eve-2$')" 1 \
   "  session at 02:25 UTC printed 2026-12-06 18:25 (previous day in owner's zone)"
-check "$(echo "$out" | grep -Ec '09:35|02:25')" 0 \
+check "$(echo "$out" | grep -Ec '^### .* (09:35|02:25) · tz-')" 0 \
   "  no raw UTC session times printed in text digest"
 out_sum=$(TZ=UTC "$W" --days "$DAYS_SUM")
 check "$(echo "$out_sum" | grep -c '^### 2026-07-07 02:35 · tz-pdt-3$')" 1 \

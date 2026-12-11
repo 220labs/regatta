@@ -51,9 +51,10 @@ its folder is no layout the rule reads; on a core older than that rule the mirro
 
 `--promote-tags` is the dream's other raw read: every `<!-- promote:` line in a Markdown file
 in a primary checkout under the projects folder, as `grep -rn` prints it, never descending into
-`.claude/worktrees`, linked worktrees (`.git` as a file), dependency/build trees, or a
-confidential scope's folders. Bounded by `--timeout` (180 s by default): past the deadline it prints
-what it found and one line naming where it stopped, and exits 1, even if a filesystem read stalls.
+`.claude/worktrees`, linked worktrees (a `.git` file pointing into a repo's worktrees folder; a
+submodule's is read), dependency/build trees, or a confidential scope's folders. Bounded by
+`--timeout` (180 s by default): past the deadline it prints what it found and one line naming where
+it stopped, and exits 1, even if a filesystem read stalls in a call the kernel lets return.
 """
 from __future__ import annotations
 
@@ -431,17 +432,22 @@ def project_of(path):
 
 
 def _linked_worktree(path):
-    """True when PATH's `.git` is a file pointing into a repo's worktrees folder. A submodule's
-    `.git` is a file too (`gitdir: …/.git/modules/<name>`), and it stays read."""
+    """True when PATH's `.git` is a file naming a linked worktree's admin folder. A submodule's
+    `.git` is a file too (`gitdir: …/.git/modules/<name>`), and it stays read: git writes
+    `commondir` into every linked worktree's admin folder and never into a submodule's, so the
+    test is that file, not the path's words (a submodule may sit under a folder named worktrees)."""
     git = os.path.join(path, ".git")
     if not os.path.isfile(git):
         return False
     try:
         with open(git, encoding="utf-8", errors="replace") as fh:
-            first = fh.readline(4096)
+            first = fh.readline(4096).strip()
     except OSError:
         return True
-    return "/worktrees/" in first.replace("\\", "/")
+    if not first.startswith("gitdir:"):
+        return False
+    gitdir = os.path.join(path, first[len("gitdir:"):].strip())
+    return os.path.isfile(os.path.join(gitdir, "commondir"))
 
 
 def _skip_dir(parent, name):
@@ -449,8 +455,8 @@ def _skip_dir(parent, name):
         return True
     if name == "worktrees" and os.path.basename(parent) == ".claude":
         return True
-    # os.walk never enters a linked folder; skip it before any probe follows the link
-    # (one into a cloud drive or a mount can stall or raise a permission prompt).
+    # os.walk never enters a linked folder; skip it before _linked_worktree reads through it
+    # (the fence's realpath and os.walk's own stat have already followed it).
     if os.path.islink(os.path.join(parent, name)):
         return True
     return _linked_worktree(os.path.join(parent, name))
