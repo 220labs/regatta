@@ -20,6 +20,7 @@ unset REGATTA_HOME REGATTA_LEGACY CLAUDE_CONFIG_DIR
 export HOME="$T/home" REGATTA_CONFIG="$T/config" HEALTH_LOG_DIR="$T/logs" HEALTH_TCC=off HEALTH_RCB=off HEALTH_DISK=off HEALTH_KALLOC=off
 export HEALTH_PROCMEM=off   # top/sysctl are read only by the footprint cases below
 export HEALTH_OVERRIDES=off   # the override read's own cases turn it on, with helm and a stand-in API
+export HEALTH_QUIET=off   # quiet-logins' own cases below name a stand-in, never the real fleet
 unset ASK_GH_API GH_TOKEN GITHUB_TOKEN CLAUDE_REPOS_JSON
 mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/logs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
@@ -856,6 +857,48 @@ check "$(log | grep -c '^override notice 7f3a-91c2: not filed (no helm/mention')
   "  an override this read could not file: posted though no scope is confidential"
 rm -f "$LD/override-owed.json" "$LD/override-read.json" "$LD/override-notices.json"
 rm -rf "$(cfg_own helm)" "$T/rg/modules/helm" "$T/rg/modules/keel"
+
+echo "quiet service logins: apply, log, post owed once; off runs nothing"
+grep -qF 'QUIET="${HEALTH_QUIET:-on}"' "$HB"; check $? 0 "quiet logins on by default"
+cat > "$T/quiet-stub" <<'SH'
+#!/bin/sh
+[ "$*" = --fleet ] || exit 2
+echo called >> "$QUIET_TEST_CALLS"
+cat "$QUIET_TEST_RESULT"
+SH
+export QUIET_TEST_CALLS="$T/quiet-calls" QUIET_TEST_RESULT="$T/quiet-result"
+printf 'acct-worker: made\noffline: unreachable\n' > "$QUIET_TEST_RESULT"
+HEALTH_QUIET_CMD="$T/quiet-stub" HEALTH_CHECK_CMD=true run
+check "$(log | grep '^quiet logins:')" "quiet logins: off (QUIET in bin/health)" "off is logged"
+check "$([ -e "$QUIET_TEST_CALLS" ] && echo called || echo none)" none "off never calls fleet"
+qrun() { HEALTH_QUIET=on HEALTH_QUIET_CMD="$T/quiet-stub" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run; }
+qrun
+check "$(log | grep -c '^  acct-worker: made$') $(log | grep -c '^  offline: unreachable$')" '1 1' "apply logs each alias including unreachable"
+check "$(log | grep -c 'quiet logins fails on')" 0 "unreachable alias raises no owed notice"
+printf 'acct-worker: owed\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$(log | grep -c '^- posted: --post quiet logins fails on')" 1 "owed after apply posts"
+check "$(cat "$T/logs/health.last.quiet")" 'acct-worker: owed' "notice names owed alias"
+qrun
+check "$(log | grep -c 'quiet logins: failing, already posted')" 1 "same owed state posts once"
+printf 'acct-worker: ok\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$([ -e "$T/logs/health.last.quiet" ] && echo owed || echo clear)" clear "recovery clears notice state"
+printf 'acct-worker: owed\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$(log | grep -c '^- posted: --post quiet logins fails on')" 1 "recurrence posts anew"
+printf 'acct-worker: unreachable (timeout)\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$([ -e "$T/logs/health.last.quiet" ] && echo owed || echo clear)" owed "a day out of reach keeps the owed notice"
+printf 'acct-worker: owed\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$(log | grep -c 'quiet logins: failing, already posted')" 1 "  so owed again is not posted twice"
+printf 'acct-worker: ok\noffline: unreachable\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$([ -e "$T/logs/health.last.quiet" ] && echo owed || echo clear)" clear "another alias out of reach keeps no settled notice"
+printf 'acct-worker: owed\noffline: unreachable\n' > "$QUIET_TEST_RESULT"
+qrun
+check "$(log | grep -c '^- posted: --post quiet logins fails on')" 1 "  so its recurrence posts anew"
 
 echo "no core: one line, exit 2"
 cp "$HB" "$T/lonely-health"

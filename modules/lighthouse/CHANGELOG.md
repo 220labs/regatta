@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `quiet-account --self [--check]` disables eleven per-user Apple indexing and knowledge agents
+  without sudo or logging out. `--fleet [--check]` sends the script over ssh to the overlay's
+  `lighthouse/quiet-logins`, including Macs with no checkout; unreachable aliases do not stop
+  the run, and each alias is bounded (`QUIET_SSH_TIMEOUT`, 120 s) so a wedged host reads
+  unreachable rather than stalling it. Both `=> disabled` and the older `=> true` read as off. Daily
+  `health` reapplies it and posts once for settings still owed (`HEALTH_QUIET=off`
+  skips it). Volume indexing remains the owner's separate `mdutil` step.
+
 - agy-two-logins S2: account-tokens names a builder's home for a row through the core's `login_road.builder_home`,
   the rule builder-host reports by; login_road's cases run three agy rows, the first refused at 71% of its own 70%
   week bar and run at 69%.

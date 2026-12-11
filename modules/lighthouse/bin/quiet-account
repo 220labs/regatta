@@ -6,22 +6,122 @@
 # alone; LaunchAgents its desktop login loaded into gui/<uid> end with the session.
 #
 #   sudo sh quiet-account USER [--keep-session] [--console]
+#   sh quiet-account --self [--check]
+#   sh quiet-account --fleet [--check]
+# --self disables only this login's agents, refuses root and never logs out a session. --fleet
+# sends this script on stdin to the service-login aliases in lighthouse/quiet-logins; no remote
+# checkout or sudo is needed. Neither road changes volume indexing (the owner's mdutil step).
 #
 # Why: a fresh account logged in once at the console keeps macOS's per-user agents running; on a build host its
 # mediaanalysisd took 185 % CPU for over two hours while every regatta limit there sat at its floor (lighthouse's
-# reef, 2026-11-04). Root only (another user's gui domain); never a system account (uid under 501), never the
+# reef, 2026-11-04). The USER road is root only (another user's gui domain); never a system account (uid under 501), never the
 # account sudo was called from (judged by uid too, so its number is refused as its name is), and never a logout of the
 # account that holds the screen (the owner of /dev/console: a root shell carries no SUDO_* to name its caller) unless
 # `--console` says so (a service login that logs itself in); `--keep-session` logs nothing out, so it skips that test.
 # An argument it does not know, an empty one included, is refused, never ignored. Idempotent: a second run disables nothing new and finds no session. Exit 0 done,
-# 2 refused, 3 a step that did not take (said). The labels are Apple's own agents, read from launchctl on
-# macOS 27 (2026-11-04); a label this macOS does not know is disabled all the same, harmlessly.
+# 1 a --check (or fleet apply) with settings owed, 2 refused (or a fleet alias left unchecked by the local wrapper),
+# 3 a self/USER apply that did not take (said). A fleet alias whose remote exits 0 without a line per label is owed.
+# An unreachable alias alone never fails the fleet run. The labels are Apple's own agents, read from launchctl on
+# macOS 27 (the first four on 2026-11-04, the other seven on 2026-12-08); a label this macOS does not know is
+# disabled all the same, harmlessly. print-disabled says `=> disabled` (macOS 13 on) or `=> true` (older): both count.
+# A fleet alias whose ssh outlives QUIET_SSH_TIMEOUT seconds (default 120) reads unreachable (timeout).
 set -u
-LABELS="com.apple.mediaanalysisd com.apple.photoanalysisd com.apple.photolibraryd com.apple.corespotlightd"
-usage() { echo "usage: sudo sh quiet-account USER [--keep-session] [--console]" >&2; exit 2; }
+LABELS="com.apple.mediaanalysisd com.apple.photoanalysisd com.apple.photolibraryd com.apple.corespotlightd com.apple.managedcorespotlightd com.apple.knowledge-agent com.apple.siriknowledged com.apple.suggestd com.apple.spotlightknowledged com.apple.spotlightknowledged.importer com.apple.spotlightknowledged.updater"
+usage() { echo "usage: quiet-account USER [--keep-session] [--console] (sudo), or --self|--fleet [--check]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 u="$1"; shift; keep=""; console=""
 [ -n "$u" ] || usage
+case "$u" in
+  --self|--fleet)
+    checking=""
+    if [ $# -gt 0 ]; then [ "$1" = --check ] || usage; checking=1; shift; fi
+    [ $# -eq 0 ] || usage
+    if [ "$u" = --fleet ]; then
+      # Only the initiating checkout needs the core. The stdin copy takes --self above any imports.
+      lib="$(cd "$(dirname "$0")/../lib" && pwd)"
+      aliases=$(python3 - "$lib" <<'PY'
+import re
+import sys
+sys.path.insert(0, sys.argv[1])  # cq: path-load a tool loading its own lib
+import find_core
+sys.path.insert(0, find_core.hooks())  # cq: path-load load the discovered regatta core
+import common
+lines, why = common.config_read("lighthouse/quiet-logins")
+if why:
+    sys.exit("quiet-account: cannot read lighthouse/quiet-logins: " + why)
+aliases = " ".join(lines or []).split()
+if any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*", a) for a in aliases):
+    sys.exit("quiet-account: invalid alias in lighthouse/quiet-logins")
+print("\n".join(dict.fromkeys(aliases)))
+PY
+      ) || exit 2
+      # Each alias is bounded as a whole (macOS has no timeout(1)): keepalives catch a dead link,
+      # not a live sshd whose launchctl hangs, and one stall would stop health's calendar job.
+      remote() {
+        python3 - "${QUIET_SSH_TIMEOUT:-120}" "$0" "$@" <<'PY'
+import subprocess
+import sys
+try:
+    limit, script, argv = float(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    with open(script, "rb") as src:
+        r = subprocess.run(argv, stdin=src, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=limit)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+except Exception as e:  # the wrapper itself failed: its own code, never one a remote can give
+    sys.stderr.write("quiet-account: " + str(e) + "\n")
+    sys.exit(125)
+sys.stdout.write(r.stdout.decode("utf-8", "replace"))
+sys.exit(r.returncode if r.returncode >= 0 else 255)
+PY
+      }
+      rc=0; nlabels=0
+      for l in $LABELS; do nlabels=$((nlabels+1)); done
+      for alias in $aliases; do
+        if [ -n "$checking" ]; then
+          out=$(remote ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$alias" sh -s -- --self --check); remote_rc=$?
+        else
+          out=$(remote ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$alias" sh -s -- --self); remote_rc=$?
+        fi
+        # A clean exit counts only with one ok or made line per label: a forced command or an
+        # empty stdin that exits 0 has answered nothing.
+        answered=$(printf '%s\n' "$out" | grep -cE '^(ok|made) com\.apple\.')
+        case "$remote_rc" in
+          0) if [ "$answered" -ne "$nlabels" ]; then result=owed; [ "$rc" = 2 ] || rc=1
+             else case "$out" in *"made "*) result=made;; *) result=ok;; esac; fi;;
+          255) result=unreachable;;
+          124) result="unreachable (timeout)";;
+          125) result="unchecked (the local ssh wrapper failed)"; rc=2;;
+          *) result=owed; [ "$rc" = 2 ] || rc=1;;
+        esac
+        printf '%s: %s\n' "$alias" "$result"
+      done
+      exit "$rc"
+    fi
+    uid=$(id -u) || exit 2
+    [ "$uid" != 0 ] || { echo "quiet-account: --self refuses root" >&2; exit 2; }
+    disabled=$(launchctl print-disabled "gui/$uid" 2>/dev/null) || disabled=""
+    is_disabled() {
+      printf '%s\n' "$1" | awk -v label="$2" '$1 == "\"" label "\"" && $2 == "=>" && ($3 == "true" || $3 == "disabled") {found=1} END {exit !found}'
+    }
+    rc=0
+    if [ -n "$checking" ]; then
+      for l in $LABELS; do
+        if is_disabled "$disabled" "$l"; then echo "ok $l"
+        else echo "owed $l"; rc=1; fi
+      done
+    else
+      for l in $LABELS; do
+        launchctl disable "gui/$uid/$l" || rc=3
+      done
+      after=$(launchctl print-disabled "gui/$uid" 2>/dev/null) || after=""
+      for l in $LABELS; do
+        if ! is_disabled "$after" "$l"; then echo "owed $l"; rc=3
+        elif is_disabled "$disabled" "$l"; then echo "ok $l"
+        else echo "made $l"; fi
+      done
+    fi
+    exit "$rc";;
+esac
 while [ $# -gt 0 ]; do
   case "$1" in --keep-session) keep=1;; --console) console=1;; *) usage;; esac
   shift

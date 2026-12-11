@@ -68,7 +68,7 @@ check "$([ -e "$T/calls" ] && echo called || echo none)" "none" "no refusal touc
 echo "-- a desktop session open"
 : > "$T/session"; : > "$T/calls"
 out=$(STUB_ROOT=0 SUDO_USER=acct-me run acct-svc); check "$?" "0" "exit 0"
-for l in mediaanalysisd photoanalysisd photolibraryd corespotlightd; do
+for l in mediaanalysisd photoanalysisd photolibraryd corespotlightd managedcorespotlightd knowledge-agent siriknowledged suggestd spotlightknowledged spotlightknowledged.importer spotlightknowledged.updater; do
   has "$(cat "$T/calls")" "launchctl disable gui/503/com.apple.$l" "disables $l in its gui domain"
 done
 has "$(cat "$T/calls")" "launchctl bootout gui/503" "logs its desktop session out"

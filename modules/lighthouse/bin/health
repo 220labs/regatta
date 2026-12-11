@@ -20,7 +20,9 @@
 # login's `logged-out.json` (stuck-ships S2; HEALTH_LOGGED_OUT=off skips it, HEALTH_ACCOUNT_CMD names
 # the account tool); and (5) the override read's logbook issues, each a phone push through helm's mention, with
 # its three records in the core's log dir (override-read.json, override-notices.json, override-owed.json:
-# override-intent S1, below). It never runs bootstrap --hooks. The tend is sync.py's tend
+# override-intent S1, below); and (6) quiet-account's per-user launchctl disables in configured
+# service logins, read back after apply, never a logout (HEALTH_QUIET=off skips it).
+# It never runs bootstrap --hooks. The tend is sync.py's tend
 # only (`sync.py --tend`): no declared settings, no `secrets check --fix`, which launchd could not
 # read Drive for. No model runs; the log is health.log in LOGDIR below.
 #
@@ -103,6 +105,7 @@
 # same for the free-disk line. HEALTH_SESSIONS (on|off) and HEALTH_SESSIONS_CMD do the same for the vendor CLIs' session
 # hooks (below). HEALTH_KALLOC (on|off), HEALTH_ZPRINT_CMD and HEALTH_ZPRINT_TIMEOUT (seconds, 60) do the same for
 # the kernel-leak line. HEALTH_CHECK_CMD replaces the check, HEALTH_BULLETIN_CMD bulletin.py.
+# HEALTH_QUIET=off skips the daily quiet-account --fleet apply; HEALTH_QUIET_CMD replaces it in tests.
 #
 # Then the override read (override-intent S1, the owner's D1-E): the core's override_read lists every open repo's
 # branches through the GitHub API and files, through helm's logbook road, a mention for each review saying
@@ -157,6 +160,7 @@ DISK="${HEALTH_DISK:-on}"  # the free-disk line (header)
 LOGGED_OUT="${HEALTH_LOGGED_OUT:-on}"  # logged-out logins (`account logged-out --probe`)
 OVERRIDES="${HEALTH_OVERRIDES:-on}"    # the override read and notice check (override-intent S1)
 SESSIONS="${HEALTH_SESSIONS:-on}"  # the vendor CLIs' session hooks (`vendor-hooks sessions`)
+QUIET="${HEALTH_QUIET:-on}"  # service logins' per-user indexers, without logging out a session
 ACCOUNT="${HEALTH_ACCOUNT_CMD:-$BIN/account}"
 BARRIER="${HEALTH_BARRIER:-on}"  # Evolve S6 Monday barrier watchdog (deadman ping --fail past Monday deadline)
 state="$LOGDIR/health.last"   # the failure last posted; a repeat posts nothing
@@ -191,6 +195,32 @@ post_once() {
 }
 
 python3 "$LIB/health_ff.py"
+if [ "$QUIET" = on ]; then
+  echo "quiet logins:"
+  qout=$(sh "${HEALTH_QUIET_CMD:-$BIN/quiet-account}" --fleet 2>&1); qrc=$?
+  [ -z "$qout" ] || printf '%s\n' "$qout" | sed 's/^/  /'
+  qowed=$(printf '%s\n' "$qout" | sed -n '/: owed$/p')
+  if [ -n "$qowed" ]; then
+    post_once "$state.quiet" "quiet logins" "$qowed"
+  elif [ "$qrc" != 0 ]; then
+    post_once "$state.quiet" "quiet logins" "could not check or apply (exit $qrc): $qout"
+  else
+    # a day an alias the notice names as owed was only out of reach settles nothing: its post
+    # stays once a week; another alias out of reach keeps nothing
+    qkeep=""
+    if [ -f "$state.quiet" ]; then
+      while IFS= read -r ql; do
+        qa=${ql%: owed}; [ "$qa" != "$ql" ] || continue
+        case "
+$qout" in *"
+$qa: unreachable"*) qkeep=1;; esac
+      done < "$state.quiet"
+    fi
+    [ -n "$qkeep" ] || rm -f "$state.quiet"
+  fi
+else
+  echo "quiet logins: off (QUIET in bin/health)"
+fi
 if [ "$TEND" = on ] && [ -z "${HEALTH_TEND_CMD:-}" ] && [ -z "$(peer tend)" ]; then
   echo "tend: wharf's bin/tend not installed — skipped"
 elif [ "$TEND" = on ]; then
