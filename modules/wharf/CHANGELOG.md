@@ -623,6 +623,15 @@
   longer reads ready there and missing in the hook after `pr merge` moved main; and `door` starts empty, so an
   inherited one never prints the no-GitHub words on a GitHub repo. test_forge covers each with a stub judge.
   The installed copies refresh with `repos --hooks` on each Mac once this is on main (node-up runs it on a node).
+- code-quality S14 (D5-B): `.github/workflows/types.yml` runs pyright `basic` for Python 3.9 (the npm tarball
+  `1.1.414`, pinned by its `sha512` integrity sum) on `schedule` and `workflow_dispatch` only, over every Python
+  file under `modules/` that `qualitylib.kind()` names (`.py` and extensionless python `#!` tools). Green whatever
+  the error count; red when pyright does not complete or `summary.filesAnalyzed` falls short of the list. Its JSON
+  is kept as a 35-day artifact, and one line (errors, by rule, by module, skipped) goes to the job summary.
+  `PYRIGHT_SKIP` leaves out a file pyright never finishes on: `modules/helm/bin/stalls_tick.py` ran past 540 s
+  alone, while the other 377 files took 269 s on one thread (2026-12-11); a run past `PYRIGHT_TIMEOUT` ends
+  in one line, not a traceback. On `.helloworld/allowlist.txt`; test_quality covers the workflow's shape and
+  both scripts on stubs, and fails when the workflow is missing.
 - `/finish` takes a review round's exit 6, a land and split (rabbit-holes S8): it writes the split, ends the landing's
   loop `land-split` and lands; where a split ended the branch's step, its verifier reads a raised item a carried finding
   names, below S1, as `verdict: CARRIED`, and step 4 counts the carried findings as recorded in the split's step.

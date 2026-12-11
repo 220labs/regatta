@@ -1048,6 +1048,169 @@ out=$(q "$R" --whole); check "$?" 0 "--whole passes a clean tree"
 has "$out" "1 markers in the tree (sed-i 1)" "  counting markers by rule"
 has "$(q "$R" --whole --waivers)" "WAIVER modules/m/bin/w.sh:2 cq: sed-i a reason long enough" "  --waivers prints each"
 
+echo "== types.yml: advisory nightly pyright workflow (code-quality S14)"
+ROOT_DIR="$(cd "$B/../../.." && pwd)"
+WF_TYPES="$ROOT_DIR/.github/workflows/types.yml"
+if [ -f "$WF_TYPES" ]; then
+  out=$(python3 - "$WF_TYPES" "$ROOT_DIR/.github/main-protection.json" <<'PY'
+import json, sys, yaml
+
+wf_path, prot_path = sys.argv[1], sys.argv[2]
+doc = yaml.safe_load(open(wf_path, encoding="utf-8"))
+on = doc.get("on", doc.get(True, {}))
+assert set(on) == {"schedule", "workflow_dispatch"}, "unexpected triggers: %r" % (list(on),)
+job = doc["jobs"]["types"]
+assert "vars.CI_RUNS_ON_FULL" in job["runs-on"], job["runs-on"]
+assert len(doc["jobs"]) == 1, list(doc["jobs"])
+steps = {s.get("name"): s for s in job["steps"] if s.get("name")}
+fetch_env = steps["fetch pinned pyright"]["env"]
+assert fetch_env["PYRIGHT_VERSION"] in fetch_env["PYRIGHT_TARBALL"], fetch_env
+assert fetch_env["PYRIGHT_INTEGRITY"].startswith("sha512-"), fetch_env
+up = steps["upload pyright JSON"]
+assert up["uses"].startswith("actions/upload-artifact@"), up
+assert up["with"]["retention-days"] == 35, up["with"]
+assert "pyright.json" in up["with"]["path"], up["with"]
+if sys.argv[2] and __import__("os").path.isfile(prot_path):
+    ctxs = [c["context"] for c in json.load(open(prot_path))["required_status_checks"]["checks"]]
+    assert "types" not in ctxs, ctxs
+print("ok")
+PY
+  )
+  check "$out" "ok" "types.yml triggers, CI_RUNS_ON_FULL, pin, 35-day artifact, not required"
+
+  mkdir -p "$T/ty_scripts" "$T/ty_node" "$T/ty_repo/modules/wharf/lib" "$T/ty_repo/modules/alpha" "$T/ty_repo/modules/beta"
+  python3 - "$WF_TYPES" "$T/ty_scripts" <<'PY'
+import re, sys, textwrap, yaml
+
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+steps = {s.get("name"): s["run"] for s in doc["jobs"]["types"]["steps"] if s.get("name") and "run" in s}
+for key, out_name in (("fetch pinned pyright", "fetch.py"), ("run pyright", "run.py")):
+    m = re.search(r"<<'PY'\n(.*?)\nPY\s*$", steps[key], re.S)
+    assert m, "missing PY heredoc in %s" % key
+    open("%s/%s" % (sys.argv[2], out_name), "w", encoding="utf-8").write(textwrap.dedent(m.group(1)) + "\n")
+PY
+
+  python3 - "$T/ty_scripts/fetch.py" "$T/ty_fetch" <<'PY'
+import base64, hashlib, io, os, subprocess, sys, tarfile
+
+fetch_py, base = sys.argv[1], sys.argv[2]
+os.makedirs(base, exist_ok=True)
+good_tgz = os.path.join(base, "good.tgz")
+with tarfile.open(good_tgz, "w:gz") as tf:
+    data = b"console.log('ok');\n"
+    info = tarfile.TarInfo("package/index.js")
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+good_sum = "sha512-" + base64.b64encode(hashlib.sha512(open(good_tgz, "rb").read()).digest()).decode("ascii")
+r1 = subprocess.run([sys.executable, fetch_py, good_tgz, good_sum, os.path.join(base, "out1")], capture_output=True, text=True)
+assert r1.returncode == 0, r1.stderr
+assert os.path.isfile(os.path.join(base, "out1", "package", "index.js"))
+r2 = subprocess.run([sys.executable, fetch_py, good_tgz, "sha512-" + "A" * 88, os.path.join(base, "out2")], capture_output=True, text=True)
+assert r2.returncode != 0 and "integrity mismatch" in r2.stderr, (r2.returncode, r2.stderr)
+sym_tgz = os.path.join(base, "sym.tgz")
+with tarfile.open(sym_tgz, "w:gz") as tf:
+    info = tarfile.TarInfo("package/link")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    tf.addfile(info)
+sym_sum = "sha512-" + base64.b64encode(hashlib.sha512(open(sym_tgz, "rb").read()).digest()).decode("ascii")
+r3 = subprocess.run([sys.executable, fetch_py, sym_tgz, sym_sum, os.path.join(base, "out3")], capture_output=True, text=True)
+assert r3.returncode != 0 and "unexpected link" in r3.stderr, (r3.returncode, r3.stderr)
+PY
+  check "$?" 0 "types.yml fetch step checks sha512 integrity and rejects links"
+
+  cp "$B/../lib/qualitylib.py" "$T/ty_repo/modules/wharf/lib/qualitylib.py"
+  printf 'x: int = 1\n' > "$T/ty_repo/modules/alpha/a.py"
+  printf '#!/usr/bin/env python3\ny = 2\n' > "$T/ty_repo/modules/beta/tool"
+  printf '#!/usr/bin/env bash\necho hi\n' > "$T/ty_repo/modules/beta/helper.sh"
+  git -C "$T/ty_repo" init -q && git -C "$T/ty_repo" add -A && git -C "$T/ty_repo" commit -qm init
+
+  cat > "$T/ty_node/node" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+
+a = sys.argv[1:]
+if len(a) != 4 or a[1] != "-p" or a[3] != "--outputjson":
+    sys.stderr.write("bad args: %r\n" % (a,))
+    sys.exit(9)
+cfg = json.load(open(a[2], encoding="utf-8"))
+assert cfg["typeCheckingMode"] == "basic" and cfg["pythonVersion"] == "3.9", cfg
+inc = set(cfg["include"])
+mode = os.environ["TY_STUB_MODE"]
+assert ("modules/alpha/a.py" in inc) == (mode != "skip"), inc
+assert "modules/beta/tool" in inc and "modules/beta/helper.sh" not in inc, inc
+if mode == "skip":
+    print(json.dumps({"version": "1.1.414", "generalDiagnostics": [], "summary": {"filesAnalyzed": len(inc), "errorCount": 0}}))
+    sys.exit(0)
+if mode == "hang":
+    import time
+    time.sleep(30)
+if mode == "errors":
+    out = {
+        "version": "1.1.414",
+        "generalDiagnostics": [
+            {"file": os.path.abspath("modules/alpha/a.py"), "severity": "error", "rule": "reportArgumentType", "message": "x"},
+            {"file": os.path.abspath("modules/beta/tool"), "severity": "error", "rule": "reportOptionalMemberAccess", "message": "y"},
+        ],
+        "summary": {"filesAnalyzed": len(inc), "errorCount": 2, "warningCount": 0, "timeInSec": 1.2},
+    }
+    print(json.dumps(out))
+    sys.exit(1)
+if mode == "short":
+    print(json.dumps({"generalDiagnostics": [], "summary": {"filesAnalyzed": len(inc) - 1, "errorCount": 0}}))
+    sys.exit(0)
+if mode == "crash":
+    sys.stderr.write("fatal error\n")
+    sys.exit(2)
+if mode == "badjson":
+    print("not json")
+    sys.exit(0)
+EOF
+  chmod +x "$T/ty_node/node"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=errors GITHUB_STEP_SUMMARY="$T/ty_sum" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out.json" "1.1.414" 2>&1)
+  check "$?" 0 "types.yml run stays green when pyright exits 1 with errors and all files analyzed"
+  check "$([ -e "$T/ty_repo/pyrightconfig.json" ] && echo left || echo clean)" "clean" "  pyrightconfig.json is removed after the run"
+  check "$([ -f "$T/ty_out.json" ] && echo yes || echo no)" "yes" "  JSON output is written for the artifact"
+  sum_line=$(cat "$T/ty_sum")
+  check "$(wc -l < "$T/ty_sum" | tr -d ' ')" "1" "  summary writes one line to GITHUB_STEP_SUMMARY"
+  has "$sum_line" "3/3 files, 2 errors" "  summary reports file and error counts"
+  has "$sum_line" "by rule: reportArgumentType=1, reportOptionalMemberAccess=1" "  summary reports errors by rule"
+  has "$sum_line" "by module: alpha=1, beta=1" "  summary reports errors by module"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=short GITHUB_STEP_SUMMARY="$T/ty_sum2" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out2.json" "1.1.414" 2>&1)
+  check "$?" 1 "types.yml fails when summary.filesAnalyzed is below the list length"
+  has "$out" "expected at least 3" "  naming the shortfall"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=crash GITHUB_STEP_SUMMARY="$T/ty_sum3" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out3.json" "1.1.414" 2>&1)
+  check "$?" 1 "types.yml fails when pyright exits with a fatal code"
+  has "$out" "exit 2" "  naming the exit code"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=badjson GITHUB_STEP_SUMMARY="$T/ty_sum4" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out4.json" "1.1.414" 2>&1)
+  check "$?" 1 "types.yml fails when pyright emits unreadable JSON"
+  has "$out" "unreadable JSON" "  saying why"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=skip PYRIGHT_SKIP="modules/alpha/a.py modules/gone.py" GITHUB_STEP_SUMMARY="$T/ty_sum5" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out5.json" "1.1.414" 2>&1)
+  check "$?" 0 "types.yml leaves a PYRIGHT_SKIP file out of the list and the expected count"
+  has "$(cat "$T/ty_sum5")" "2/2 files, 0 errors" "  the count is the list's without it"
+  has "$(cat "$T/ty_sum5")" "| skipped: modules/alpha/a.py" "  and the summary names it (a named file not in the tree is not)"
+
+  out=$(cd "$T/ty_repo" && PATH="$T/ty_node:$PATH" TY_STUB_MODE=hang PYRIGHT_TIMEOUT=1 GITHUB_STEP_SUMMARY="$T/ty_sum6" \
+    python3 "$T/ty_scripts/run.py" "$T/ty_node/index.js" "$T/ty_out6.json" "1.1.414" 2>&1)
+  check "$?" 1 "types.yml fails with a message, not a traceback, when pyright runs past PYRIGHT_TIMEOUT"
+  has "$out" "did not finish within 1 s" "  naming the bound"
+  hasnt "$out" "Traceback" "  no traceback"
+  check "$([ -e "$T/ty_repo/pyrightconfig.json" ] && echo left || echo clean)" "clean" "  pyrightconfig.json is removed after a timeout too"
+  grep -q 'PYRIGHT_SKIP:' "$WF_TYPES"; check "$?" 0 "types.yml's run step names its PYRIGHT_SKIP list"
+else
+  echo "  FAIL types.yml missing at $WF_TYPES: its cases cannot run"; fails=$((fails+1))
+fi
+
 echo "== shellcheck: one run at a time, whatever the pool"
 SCS="$T/sc-one"; mkdir -p "$SCS"
 cat > "$SCS/shellcheck" <<EOF
