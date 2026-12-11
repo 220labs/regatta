@@ -32,6 +32,8 @@
 #   * to refs/build-intent/claude/**  — a prepared build's saved intent (its brief, carried off the
 #     branch by wharf-runs' landing preparation), so another host's dispatch restores it (overhead-s7
 #     D2-C, 2026-11-15): one commit beside the branch, replaced by the loop's end, never a branch;
+#   * to refs/ship-picks/**  — dispatch --ship's kept step picks, created or replaced beside the
+#     branches; clearing picks replaces the commit with empty picks, never deletes the ref (D1-A);
 #   * to refs/lookout/claude/**  — creation only: keel lookout's take of an event, one ref per event and attempt, made
 #     before a host acts on it so that one host acts (lookout-realtime S7): an existing one is never moved, and a
 #     host whose hook lacks this row fails closed, a card naming `repos --hooks`;
@@ -118,6 +120,7 @@ agent_refused() {  # stdin: the refs; stdout: each ref an agent may not push, th
 					refs/heads/claude/*|refs/wip/claude/*) ;;
 					refs/build-review/claude/*) ;;
 					refs/build-intent/claude/*) ;;
+					refs/ship-picks/*) ;;
 					refs/lookout/claude/*)
 						case "$remote_sha" in
 							*[!0]*) printf '  %s (a take is never moved)\n' "$remote_ref" ;;
@@ -201,7 +204,7 @@ fi
 
 printf 'refusing this push: an agent may push only its own branches.\n\n' >&2
 printf 'Not allowed here:\n%s\n\n' "$refused" >&2
-printf 'Allowed: refs/heads/claude/**, refs/wip/claude/**, refs/build-review/claude/**, refs/build-intent/claude/** and a new refs/lookout/claude/**, never a deletion.\n\n' >&2
+printf 'Allowed: refs/heads/claude/**, refs/wip/claude/**, refs/build-review/claude/**, refs/build-intent/claude/**, refs/ship-picks/** and a new refs/lookout/claude/**, never a deletion.\n\n' >&2
 if [ -n "${door:-}" ]; then
 	printf 'This repo has no GitHub: main moves through `pr merge` once `check --full` passed on the tip.\n' >&2
 	printf 'Do not retry, and do not look for another way to move main.\n' >&2

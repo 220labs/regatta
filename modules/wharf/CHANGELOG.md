@@ -16,6 +16,10 @@
   outside those still carries by its own lines. `pr restack` still pushes such a PR (its proof passes no `apart`),
   so most restacked pushes now run the scoped share: a module CHANGELOG conflict mostly comes with code beside it.
 
+- The pre-push template allows creates and updates under `refs/ship-picks/*` for
+  `dispatch --ship`'s kept picks. Deletions and sibling namespaces remain refused;
+  installed copies refresh through `repos --hooks`.
+
 - ci-solid S5's fix round: render writes a GCP provider's absent `external_ip_access` as `true`, the one
   address a VM the quota rows count (the provider's own default is false); a host's class must match its
   provider's kind (fixed and slow Incus, rented GCP); R6, the quota rows and `min_idle` judge enabled pools

@@ -1682,7 +1682,7 @@ echo "repos --branches --classify: noop, a probably-launched branch whose merge 
   H="$B/../templates/code/git-hooks/pre-push"
   z=0000000000000000000000000000000000000000; a=1111111111111111111111111111111111111111
   ck "$(grep -c '<<' "$H")" "0" "pre-push: no heredoc (a temp file a sandbox cannot make)"
-  for SH in sh bash "bash --posix" dash "busybox sh"; do
+  for SH in /bin/sh bash "bash --posix" dash "busybox sh"; do
     command -v "${SH%% *}" > /dev/null || continue
     run() { printf "$1" | env -u GIT_PUSH_OK -u VSCODE_GIT_COMMAND ${2:+VSCODE_GIT_COMMAND=$2} $SH "$H" 2>"$T/pp.err"; echo $?; }
     ck "$(run "refs/heads/claude/x $a refs/heads/claude/x $z\n")" "0" "$SH: a claude/* branch passes"
@@ -1701,6 +1701,18 @@ echo "repos --branches --classify: noop, a probably-launched branch whose merge 
     ck "$(run "$a $a refs/build-intent/main $z\n")" "1" "$SH: main's intent ref refused"
     ck "$(run "$a $a refs/build-intent/$a $z\n")" "1" "$SH: a source pin's name (no claude/*) refused"
     ck "$(run "$z $z refs/build-intent/claude/x $a\n")" "1" "$SH: an intent ref's deletion refused"
+    # kept ship picks (ship-steps S2, D1-A): create/update only, within this exact namespace
+    p=refs/ship-picks/docs-sample-md
+    ck "$(run "$a $a $p $z\n")" "0" "$SH: a new ship-picks ref passes"
+    ck "$(run "$a $a $p 2222222222222222222222222222222222222222\n")" "0" "$SH: a ship-picks ref's replacement passes"
+    ck "$(run "(delete) $z $p $a\n")" "1" "$SH: a ship-picks ref's deletion refused"
+    ck "$(sed -n '/^Not allowed here:/,/^Allowed/p' "$T/pp.err" | sed -n 2p)" "  $p (deletion)" "$SH:   naming the deleted ref"
+    ck "$(grep -c '^Allowed: .*refs/ship-picks/\*\*.*never a deletion\.' "$T/pp.err")" "1" "$SH:   allowed message names ship-picks and keeps the deletion rule"
+    ck "$(run "$a $a refs/ship-picks-other/docs-sample-md $z\n")" "1" "$SH: a sibling ship-picks namespace refused"
+    ck "$(run "$a $a refs/ship-pick/docs-sample-md $z\n")" "1" "$SH: the singular ship-pick namespace refused"
+    ck "$(run "$a $a refs/ship-picks $z\n")" "1" "$SH: the bare ship-picks ref refused"
+    ck "$(run "$a $a $p $z\n$a $a refs/heads/main $z\n")" "1" "$SH: ship-picks and main in one push refused"
+    ck "$(run "$a $a $p $z\n(delete) $z refs/heads/claude/x $a\n")" "1" "$SH: ship-picks and a branch deletion in one push refused"
     # keel lookout's take (lookout-realtime S7): a claude/* branch's take created, never moved, never deleted
     ck "$(run "$a $a refs/lookout/claude/h/x/hd/answer/$a/1 $z\n")" "0" "$SH: a new take passes (keel lookout, S7)"
     ck "$(run "$a $a refs/lookout/claude/h/x/hd/answer/$a/1 $a\n")" "1" "$SH: an existing take is never moved"
