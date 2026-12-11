@@ -13,6 +13,7 @@ W="$M/tests/gate_sites.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 fails=0
+# local check(): prints multi-line got/want on failure (kept as variant of suite.sh)
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails+1)); fi; }
 walk() { python3 -I "$W" "$@" 2>&1; }
 

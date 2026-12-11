@@ -8,6 +8,7 @@
 # and the two reads, the autofinish_exclude case's and overlay_refs', are the caller's config dir's `regatta/overlay` marker.
 #   bash modules/regatta/tests/check.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 # the caller's config dir, read before the scratch one replaces it: the autofinish_exclude case names the overlay by it
@@ -28,7 +29,6 @@ unset GATE_TABLE JEV_ENV_FILE JEV_LOG TYPESAFE_API_KEY TYPESAFE_BASE_URL COST_RA
 PYBIN="$(python3 -c 'import sys; print(sys.executable)')"
 export HOME="$T/home" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$(cfg_own)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 py() { python3 -I -c "import sys; sys.path.insert(0, '$M/hooks'); import common; $1"; }
 RG="$M/bin/regatta"
 
@@ -2793,6 +2793,89 @@ if [ -f "$ROOT/modules/wharf/bin/todo-md" ]; then
   [ "$r" -eq 0 ] || echo "$out" | grep FAIL
 else
   echo "  --   wharf absent: TODO.md not judged"
+fi
+
+echo "core finder parity: every lib/find_core.py and lib/core_path.py matches templates/find_core.py (code-quality S6)"
+TPL="$M/templates/find_core.py"
+check "$([ -f "$TPL" ] && echo yes || echo no)" "yes" "  the canonical template modules/regatta/templates/find_core.py exists"
+fc_diff=""
+fc_count=0
+for fc in "$ROOT"/modules/*/lib/find_core.py "$ROOT"/modules/*/lib/core_path.py; do
+  [ -f "$fc" ] || continue
+  fc_count=$((fc_count + 1))
+  cmp -s "$TPL" "$fc" || fc_diff="${fc_diff}${fc#"$ROOT/"} "
+done
+check "$fc_diff" "" "  all $fc_count find_core.py and core_path.py copies match templates/find_core.py byte-for-byte"
+check "$([ "$fc_count" -ge 1 ] && echo yes || echo no)" "yes" "  at least one module copy checked"
+# a differing copy is caught; helm_render.py's prepend compiles cleanly; --suite-lib resolves suite.sh
+mkdir -p "$T/fc/m/lib"; cp "$TPL" "$T/fc/m/lib/find_core.py"; printf '# drift\n' >> "$T/fc/m/lib/find_core.py"
+check "$(cmp -s "$TPL" "$T/fc/m/lib/find_core.py" && echo same || echo drift)" "drift" "  a differing copy is detected"
+check "$(python3 - "$TPL" <<'PY'
+import sys
+src = "__file__ = '/peer/probe/lib/find_core.py'\n" + open(sys.argv[1]).read()
+compile(src, "peer.py", "exec")
+print("ok")
+PY
+)" "ok" "  templates/find_core.py compiles with a prepended __file__ (helm_render peer probe)"
+python3 -I "$M/tests/core_finder.py" "$TPL"
+check "$?" 0 "  core finder keeps accepted layouts, precedence, malformed registry handling and missing-core contracts"
+
+echo "shared suite library: isolated plugin copy finds tests/lib/suite.sh (code-quality S6)"
+# Copy one module alone (no modules/regatta beside it) and verify its suite still finds suite.sh via
+# REGATTA_HOME, via REGATTA_CONFIG/home, and via installed_plugins.json, and exits 2 when no core is configured.
+if [ -d "$ROOT/modules/atlas" ]; then
+  ISO="$T/iso-mod"
+  mkdir -p "$ISO"
+  cp -R "$ROOT/modules/atlas" "$ISO/atlas"
+  # 1. via REGATTA_HOME
+  out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via REGATTA_HOME (atlas/tests/routine.sh)"
+  # 2. via REGATTA_CONFIG/home
+  mkdir -p "$T/iso-cfg-home"; printf '%s\n' "$ROOT" > "$T/iso-cfg-home/home"
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-cfg-home" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via REGATTA_CONFIG/home"
+  # 3. via installed_plugins.json (installPath pointing directly at modules/regatta)
+  mkdir -p "$T/iso-cc/plugins"
+  python3 -c 'import json, sys; json.dump({"plugins": {"regatta@regatta": [{"installPath": sys.argv[1]}]}}, open(sys.argv[2], "w"))' "$M" "$T/iso-cc/plugins/installed_plugins.json"
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via installed_plugins.json"
+  # 4. no core configured at all -> exits 2 cleanly
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" HOME="$T/iso-empty-u" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 2 "  isolated plugin copy with no core configured exits 2"
+  # 5. wharf-runs config_fixture.sh sourced after suite.sh and env scrub (isolated copy): does not re-run core_path.py
+  if [ -f "$ROOT/modules/wharf-runs/tests/config_fixture.sh" ]; then
+    ISOW="$T/iso-wr/wharf-runs"
+    mkdir -p "$ISOW/lib" "$ISOW/tests"
+    cp "$ROOT/modules/wharf-runs/lib/core_path.py" "$ISOW/lib/"
+    cp "$ROOT/modules/wharf-runs/tests/config_fixture.sh" "$ISOW/tests/"
+    cat > "$ISOW/tests/probe.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+unset REGATTA_HOME CLAUDE_CONFIG_DIR
+export HOME="$T/u" REGATTA_CONFIG="$T/empty"
+. "$(dirname "$0")/config_fixture.sh"
+type sedi >/dev/null 2>&1 && type dateat >/dev/null 2>&1 && echo ok
+EOF
+    out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISOW/tests/probe.sh" 2>&1); rc=$?
+    check "$rc:$out" "0:ok" "  isolated wharf-runs copy: config_fixture.sh skips core_path.py when suite.sh already sourced"
+    out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-cfg-home" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash -c 'T=$(mktemp -d); trap '\''rm -rf "$T"'\'' EXIT; . "$1"; fixture_config "$T/config"; type dateat >/dev/null && echo ok' _ "$ISOW/tests/config_fixture.sh" 2>&1); rc=$?
+    check "$rc:$out" "0:ok" "  isolated wharf-runs copy: config_fixture.sh finds suite.sh via REGATTA_CONFIG/home when sourced first"
+  fi
+else
+  echo "  --   atlas absent: isolated plugin copy check uses a synthetic module"
+  ISO="$T/iso-syn/mod"
+  mkdir -p "$ISO/lib" "$ISO/tests"
+  cp "$TPL" "$ISO/lib/find_core.py"
+  cat > "$ISO/tests/s.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
+fails=0; check 1 1 ok; [ "$fails" -eq 0 ]
+EOF
+  out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/tests/s.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated synthetic module finds suite.sh via REGATTA_HOME"
 fi
 
 echo "the vendor box: tests/vendorbox_cases.py (the launcher every vendor turn composes through)"

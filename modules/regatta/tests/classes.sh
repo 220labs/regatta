@@ -6,10 +6,10 @@
 # config dir's `regatta/overlay` marker; writes nothing. check.sh runs it.
 #   bash modules/regatta/tests/classes.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # `.claude/workflow.json`'s `autofinish_exclude` is hand-kept: a path a live hook or an overlay shim runs from
 # this checkout, missing from it, lands through autofinish unreviewed (the B4-fixes review, 2026-10-20: the core's

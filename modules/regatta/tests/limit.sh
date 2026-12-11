@@ -6,6 +6,7 @@
 # Scratch HOME and config dirs; every host and login name made up (host-a, peer-b, peer-c, acct-x).
 #   bash modules/regatta/tests/limit.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 T="$(mktemp -d)"
@@ -37,8 +38,6 @@ mkdir -p "$PEER_B_HOME"
 printf 'peer-b:alias-b\npeer-c:alias-c\n' > "$C/wharf-runs/ssh"
 
 fails=0
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # what this host's readers read, each in a fresh process
 cap() { DISPATCH_HOST="${1:-host-a}" "$W/bin/dispatch" --cap 2>/dev/null; }
 slots() { CHECK_HOST="${1:-host-a}" "$W/bin/check" --slots 2>/dev/null; }

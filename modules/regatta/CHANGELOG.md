@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Compatibility cases run beside the finder parity check.
+
 - The core's confinement cases keep JSON arguments outside a nested quoted command substitution, so Bash 3.2
   runs every case and compares its answer instead of reporting success after JSON parsing errors.
 
@@ -26,6 +28,7 @@
   `review_override_keys` names every owner's override a review rests on, a restamp's too, at the gate and in the
   daily read. The sha256 refusal names the restamp road.
 
+- code-quality S6: added shared suite library `tests/lib/suite.sh` (`check`, `has`, `rm_own`, `sedi`, `dateat`) and canonical core-finder template `templates/find_core.py` (with `--suite-lib` for isolated plugin copies and a parity case in `tests/check.sh`); migrated identical core suites and documented `gate_sites.sh`'s `check()` variant.
 - `hooks/limit_presets.py`: `overhead()` now places `wharf-runs/landing-audit` before `wharf-runs/landing-road` so a
   partial preset write never turns the yard road on ahead of its audit share, keeping `wharf/review-tiers` as the last
   recipe entry (logbook #1019).

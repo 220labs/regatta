@@ -9,6 +9,7 @@
 # keychain cases make their own under it. Run by tests/check.sh.
 #   bash modules/regatta/tests/fence.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CODEX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset SSH_AUTH_SOCK ANTHROPIC_API_KEY REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED   # the holders stand-in is an attended suite's
@@ -26,7 +27,6 @@ cleanup() {
 }
 trap cleanup EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 F() { python3 - "$M/hooks" "$@" <<PY
 import sys; sys.path.insert(0, sys.argv[1]); import fence
 $(cat)
