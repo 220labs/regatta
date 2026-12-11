@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The invitation regression uses strict resolution to assert a symlink-loop error across Python versions;
+  Python 3.13+ may return the unresolved path from non-strict resolution instead of raising.
+
 - gh-quota-5: a sweep reads every landing entry's PR of a repo in one GraphQL query (`prefetch_prs`, 50 a query, one
   point each), shaped as the REST answer `landing_sweep_op` reads, which then makes no REST call. Every sweeper (about
   nine, every 10 minutes) had read each of about 74 PRs by REST, and a PR's body changes whenever main moves, so the
@@ -57,6 +60,14 @@
   entry with a recorded PR still reads `/pulls/N` each sweep. `judge` takes `recheck` and `stamp` and reuses GitHub's
   answer in one process for 5 minutes, a tip seen but not here refusing it alike. `closed_unmerged` takes `recheck`
   and never says superseded beside a merged PR that holds the branch's known work.
+
+- `node-up.py` now runs the core's `repos --accept` before cloning on a node — both inside `clone_added` and on the
+  `step_clones` path (refreshing the core and registry checkouts under `clones.lock` first, falling back to `clone_keys()`
+  and `--overlay`'s `repos.json` before Step 4 links `CFG/home` and `CFG/wharf/repos.json`, and retrying `yard-clone.service`
+  once on a first-boot repository-not-found failure after accepting invitations; noting a pre-PR `bin/repos` fallback rather
+  than passing silently) — so pending machine-account invitations are accepted automatically; a clone or fetch that still says
+  "not found" (or a first-boot `yard-clone.service` failure whose invocation-scoped journal reports a repository not found,
+  never exit 5 / missing unit) names the missing invitation in its `FAIL` line (invite-accept-auto, 2026-12-07).
 
 - `check_scope.py`: a change to `.claude/rules/*.md` (the traps, read by no suite; traps-scoped, 2026-12-08) reaches no
   suite, as one under `docs/` does, where it ran the whole line, CI's Linux jobs included.
