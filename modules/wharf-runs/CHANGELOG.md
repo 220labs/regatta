@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `yard-node up` labels a node's Claude home with the Claude login where an Antigravity login shares its e-mail
+  in the logins file: the walk's provider ranks the labels, a tie goes to the later row as before; `agy_route_emails`
+  reads the logins file by label.
 - `check_scope.py` counts `.github/workflows/types.yml` as wharf's suite's input beside check.yml and check-linux.yml:
   test_quality runs that workflow's two scripts, so a change to it alone no longer skips wharf's suite in a local
   scoped check (code-quality S14's landing review). test_check covers it.
