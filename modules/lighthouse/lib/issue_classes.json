@@ -1,0 +1,203 @@
+{
+  "gate_regex": "· S5 launch stopped at (\\S+)",
+  "owner_gates": ["G11", "G4", "held", "G1"],
+  "g1_split_date": "2026-11-01",
+  "classes": [
+    {
+      "id": "S1",
+      "census_class": "stall S1 run gone or failed",
+      "recurrence_class": "run gone or failed (S1)",
+      "title_regex": "^stall on \\S+: .* · S1 ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S2",
+      "census_class": "stall S2 cap wait",
+      "recurrence_class": "cap wait (S2)",
+      "title_regex": "^stall on \\S+: .* · S2 ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S3",
+      "census_class": "stall S3 max lifetime",
+      "recurrence_class": "max lifetime (S3)",
+      "title_regex": "^stall on \\S+: .* · S3 ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S4",
+      "census_class": "stall S4 launch stopped: network, sleep, limit",
+      "recurrence_class": "launch stopped: network, sleep, limit (S4)",
+      "title_regex": "^stall on \\S+: .* · S4 ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S5",
+      "census_class": "stall S5 launch stopped at a gate",
+      "recurrence_class": "landing stopped (S5)",
+      "title_regex": "^stall on \\S+: .* · S5 ",
+      "whose": "machine",
+      "landing": true,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S6",
+      "census_class": "stall S6 waits on the owner or never started",
+      "recurrence_class": "waits on the owner (S6)",
+      "title_regex": "^stall on \\S+: .* · S6 ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "S7",
+      "census_class": "stall S7",
+      "recurrence_class": "task waits (S7)",
+      "title_regex": "^stall on \\S+: .* · S7 ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "stall_guarded",
+      "census_class": "stall in a guarded repo",
+      "recurrence_class": "stall in a guarded repo",
+      "title_regex": "^stall on \\S+: (?:S\\d|unsure|start path dead|skipper won't start) in a guarded repo",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "canary",
+      "census_class": "start path dead",
+      "recurrence_class": "start path dead",
+      "title_regex": "start path dead",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": []
+    },
+    {
+      "id": "stall_other",
+      "census_class": "stall, other shape",
+      "recurrence_class": "stall, other",
+      "title_regex": "^stall on ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": true,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "ask",
+      "census_class": "ask unanswered",
+      "recurrence_class": "ask unanswered",
+      "title_regex": "unanswered\\s*$",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "helm stalls_tick",
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": ["The class moved"]
+    },
+    {
+      "id": "queue",
+      "census_class": "queue entry ended with nothing run",
+      "recurrence_class": "queue entry ended with nothing run",
+      "title_regex": "^Queue: ",
+      "whose": "machine",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "wharf-runs dispatch-queue",
+      "recovery_comment_prefixes": ["Closed by the queue's sweep", "Cleared on ", "Cleared by tidy on "],
+      "disposition_comment_prefixes": []
+    },
+    {
+      "id": "main_check",
+      "census_class": "main check red",
+      "recurrence_class": "main check red",
+      "title_regex": "^main check red: ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "helm main_check",
+      "recovery_comment_prefixes": ["Recovered:"],
+      "disposition_comment_prefixes": ["No longer read:"]
+    },
+    {
+      "id": "nightly",
+      "census_class": "twin nightly held",
+      "recurrence_class": "twin nightly held",
+      "title_regex": "^helloworld nightly: ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "helloworld nightly",
+      "recovery_comment_prefixes": ["Published:", "Cleared:"],
+      "disposition_comment_prefixes": []
+    },
+    {
+      "id": "budget",
+      "census_class": "CI budget",
+      "recurrence_class": "CI budget",
+      "title_regex": "^CI budget: ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "lighthouse ops",
+      "recovery_comment_prefixes": ["Cleared:"],
+      "disposition_comment_prefixes": ["Superseded by "]
+    },
+    {
+      "id": "overdraw",
+      "census_class": "login overdraw",
+      "recurrence_class": "login overdraw",
+      "title_regex": "^(Overdraw|Lend lift): ",
+      "whose": "owner",
+      "landing": false,
+      "has_stall_suffix": false,
+      "sensor": "lighthouse ops",
+      "recovery_comment_prefixes": ["Cleared:"],
+      "disposition_comment_prefixes": []
+    }
+  ],
+  "dispositions": {
+    "state_reasons": ["not_planned"],
+    "comment_prefixes": ["No longer read:", "Superseded by ", "The class moved"]
+  }
+}

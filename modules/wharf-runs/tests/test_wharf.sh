@@ -132,7 +132,6 @@ blocks:
     tier: worker
     model: sonnet
     effort: high
-    physical: none
     done_when: {marker: "docs/d.md#B6a"}
     timeout_seconds: 7200
     retries: 2
@@ -212,6 +211,63 @@ cat > "$CR/docs/d.md" <<'EOF'
 
 EOF
 out=$(SW check "$CF"); check "$?" "0" "a valid blueprint: exit 0"
+check "$(python3 - "$B" "$CF" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import blueprintlib as b
+text = open(sys.argv[2]).read()
+old = b.load(sys.argv[2], text=text)
+new = b.load(sys.argv[2], text=text.replace("\nblocks:\n", "\nsteps:\n", 1))
+assert old["steps"] is old["blocks"]
+assert old["steps"] == new["steps"]
+assert b.step_digests(old) == b.block_digests(old) == b.step_digests(new)
+assert b.STEP_LINES == b.BLOCK_LINES
+assert b._check_step is b._check_block
+assert b.waves(blocks=old["blocks"]) == new["waves"]
+assert "steps" in b.as_json(old, "testhost") and "blocks" not in b.as_json(old, "testhost")
+for key in ("steps", "blocks"):
+    try:
+        b.load(sys.argv[2], text=text.replace("\nblocks:\n", "\n%s: []\n%s:\n" %
+                            (key, "blocks" if key == "steps" else "steps"), 1))
+    except b.BlueprintError as e:
+        assert "steps and blocks" in str(e)
+    else:
+        raise AssertionError("both keys accepted")
+print("legacy and new steps, aliases, both-key refusals")
+PY
+)" "legacy and new steps, aliases, both-key refusals" "blueprint step vocabulary preserves legacy inputs and API aliases"
+check "$(python3 - "$B/wharf" <<'PY'
+import copy, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+w = SourceFileLoader("wharf_legacy_ledger", sys.argv[1]).load_module()
+raw = {"id": "old-helm", "tasks": {"worker": {"orca_task": "worker-task"}},
+       "blueprints": {"demo": {"ledger": [
+           {"block": "shell", "op": "shell", "state": "done", "task": "shell-task", "id": "0"},
+           {"block": "worker", "op": "worker-start", "state": "done", "task": "worker-task"},
+           {"block": "seed", "op": "seed", "state": "done", "id": "seed-branch"}]}}}
+with patch.object(w.helmlib, "load_plan", side_effect=lambda pid: copy.deepcopy(raw)), \
+     patch.object(w, "ship_repo", return_value=("shop", Path("."))):
+    ship = w.Ship("old-helm", {"name": "demo"}, False)
+    calls = []
+    ship.call = lambda *args: (calls.append(args) or (None, None))
+    def unexpected(*args):
+        raise AssertionError("a completed shell reached the start path")
+    ship.built_before_retry = unexpected
+    shell = {"id": "shell", "raw": {"provider": "shell", "command": "must never run"}}
+    for _ in range(2):
+        assert "sent its end again" in ship.start(shell, "shell-task", "run", "coord")
+        assert calls[-1][0] == "task-update" and "completed" in calls[-1][2]
+        ship.reload()
+    ship.dry = True
+    worker = {"id": "worker", "raw": {"provider": "orca", "retries": 0}}
+    assert "started 1 times already" in ship.spent(worker)
+    assert ship.started("seed")["id"] == "seed-branch"
+assert all("step" not in row for row in raw["blueprints"]["demo"]["ledger"])
+print("old Helm ledger prevents reruns and preserves retry counts")
+PY
+)" "old Helm ledger prevents reruns and preserves retry counts" "wharf reads legacy ledger rows without depending on Helm normalization"
 # rename S5 (H1): a ship's tasks written before it (no `block`, the doer as `owner`) are the file's as they are
 check "$(python3 - "$B" "$CF" <<'PY2'
 import sys
@@ -229,18 +285,33 @@ for st in bp["blocks"]:
 rows = blueprintlib.diff(bp, "testhost", old, None)["plan"]
 new = {st["id"]: blueprintlib.plan_fields(bp, st, "testhost", bp["meta"]["repo"]) for st in bp["blocks"]}
 print(sorted(set(r[0] for r in rows)), sorted(set(r[0] for r in blueprintlib.diff(bp, "testhost", new, None)["plan"])),
-      new["pick"].get("by"), new["probe"]["block"])
+      new["pick"].get("by"), new["probe"]["step"])
 PY2
 )" "['ok'] ['ok'] sam probe" "a task from before S5 (owner, no block) is no drift; a new one names its block and its doer by"
+# an ended step whose Task's spec drifted is completed, never re-specced: a re-spec dropped its Task
+# id and the same pass's complete crashed on task-update --id None (2026-11-27)
+check "$(python3 - "$B" "$CF" <<'PY3'
+import sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/../lib")
+import core_path; core_path.require()
+import blueprintlib
+bp = blueprintlib.load(sys.argv[2])
+first = bp["waves"][0][0]
+plan = {first: dict(blueprintlib.plan_fields(bp, bp["by_id"][first], "testhost", bp["meta"]["repo"]), orca_task="task_e")}
+orca = {"tasks": [{"id": "task_e", "task_title": first, "status": "ready", "spec": "an older spec", "deps": "[]"}]}
+acts = lambda e: sorted(r[0] for r in blueprintlib.diff(bp, "testhost", plan, orca, ended=e)["orca"] if r[1] == first)
+print(acts(lambda sid: sid == first), acts(lambda sid: False))
+PY3
+)" "['complete'] ['changed', 'start']" "an ended step's drifted Task completes, no re-spec; an open one still re-specs"
 # rename S5 (H1): bin/plan's chain and apply are a shim now, and say what wharf says (where a shim is found)
 [ -z "$PLAN" ] || check "$(PLANS_DIR="$T/ship_plans" "$PLAN" chain "$CF")" "$(PLANS_DIR="$T/ship_plans" "$B/wharf" check "$CF")" "plan chain and wharf check print the same graph"
 has "$out" "ship demo — repo shop, skipper regatta, created 2026-10-16" "  the header: manager: is read as the skipper"
-has "$out" "5 blocks in 4 waves" "  the waves: probe; pick and remote; build; launch"
-has "$out" "probe   orca/claude worker sonnet·high done when marker docs/d.md#B6a · retries 2, timeout 2h" "  a block's line"
+has "$out" "5 steps in 4 waves" "  the waves: probe; pick and remote; build; launch"
+has "$out" "probe   orca/claude worker sonnet·high done when marker docs/d.md#B6a · retries 2, timeout 2h" "  a step's line"
 has "$out" "claude/testhost/2026-10-16-probe" "  its branch: claude/<host>/<created>-<id>"
-has "$out" "claude/buildbox/2026-10-16-remote" "  a buildbox block's branch names buildbox"
+has "$out" "claude/buildbox/2026-10-16-remote" "  a buildbox step's branch names buildbox"
 has "$out" "launch  shell \`bin/autofinish-run <wt> --by chain\` · launched by autofinish  ← build, remote" "  a launch, after both"
-check "$(SW check "$CF" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['waves'], d['blocks'][1]['items'], d['blocks'][0]['done_when'], d['blocks'][0]['timeout_seconds'])")" \
+check "$(SW check "$CF" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['waves'], d['steps'][1]['items'], d['steps'][0]['done_when'], d['steps'][0]['timeout_seconds'])")" \
   "[['probe'], ['pick', 'remote'], ['build'], ['launch']] ['D1', 'D2'] {'marker': 'docs/d.md#B6a'} 7200" "--json: waves, flow lists and maps, numbers"
 d1=$(SW check "$CF" --json | python3 -c "import json,sys; print(json.load(sys.stdin)['digest'])")
 sed -i.bak 's/^Not this: live$/Not this: live   /' "$CF"
@@ -249,6 +320,23 @@ sed -i.bak 's/^Not this: live   $/Not this: live, ever/' "$CF"
 hasnt "$(SW check "$CF" --json | python3 -c "import json,sys; print(json.load(sys.stdin)['digest'])")" "$d1" "  and changes with a section's text"
 mv "$CF.bak" "$CF"; sed -i.bak 's/^Not this: live   $/Not this: live/' "$CF"; rm -f "$CF.bak"
 check "$(SW check "$CF" --json | python3 -c "import json,sys; print(json.load(sys.stdin)['digest'])")" "$d1" "  restored: the same digest"
+# Digests captured from the loader before the contract field was retired, including the block's digest.
+check "$(python3 - "$B/wharf" "$CF" "$T/legacy-blueprint.md" <<'PY'
+import sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader as L
+w = L("legacy_blueprint", sys.argv[1]).load_module()
+p = Path(sys.argv[3])
+p.write_text(Path(sys.argv[2]).read_text().replace("    effort: high\n", "    effort: high\n    physical: none\n", 1))
+expected = "e85bb6d028c4ba7fd4ac0da22c9a077df813598e83b0ce2855275e34c862b59b"
+block = "5e42043d5cd85d25110af6e663a7ca1d80802d5b8de8d4cd733ac825f6e3e47a"
+plain = w.blueprintlib.load(p)
+w.helmlib.load_plan = lambda pid: {"blueprints": {"demo": {"file": str(p), "digest": expected, "pin": {"repo": "shop"}}}}
+pinned = w.load_recorded("legacy", p)
+print(w.blueprintlib.digest(plain) == expected, w.blueprintlib.digest(pinned) == expected,
+      w.blueprintlib.block_digests(pinned)["probe"] == block)
+PY
+)" "True True True" "a legacy blueprint and its recorded pin keep the accepted ship and block digests"
 [ -f "$OVL/docs/orchestration-orca-2026-10-15.md" ] && check "$(sed -n 1,200p "$OVL/docs/orchestration-orca-2026-10-15.md" | python3 -c "
 import sys; sys.path.insert(0, '$B'); import blueprintlib
 t = sys.stdin.read(); i = t.index('\`\`\`\n---\nship:') + 4; j = t.index('\`\`\`', i)
@@ -257,7 +345,7 @@ ex = t[i:j].replace('\nsteps:\n', '\nblocks:\n').replace(' lands: ', ' launch: '
 try:
     blueprintlib.load('docs/blueprints/2026-10-15-orca-ship-build.md', ex)
 except blueprintlib.BlueprintError as e:
-    print(e.problems)")" "['block b6-parser: no \`## b6-parser\` section — its brief is what the worker is handed']" \
+    print(e.problems)")" "['step b6-parser: no \`## b6-parser\` section — its brief is what the worker is handed']" \
   "the design doc's own example parses; its one problem is the brief it leaves out"
 
 echo "  invalid blueprints: each refused, exit 2, with the line or the block"
@@ -272,39 +360,68 @@ PY
   check "$rc" "2" "  $1: exit 2"; has "$out" "$2" "    $1: says so"
 }
 bad "a cycle" "a cycle in depends_on: probe" "t = t.replace('depends_on: []', 'depends_on: [launch]', 1)"
-bad "an unknown dependency" "block launch: depends_on biuld, which is no block" "t = t.replace('[build, remote]', '[biuld, remote]')"
-bad "a typo in a key" "block pick: depend_on is not a key of a decision block" "t = t.replace('    depends_on: [probe]\n  - id: build', '    depend_on: [probe]\n  - id: build')"
-bad "an orca block with no agent" "block probe: an orca block names its agent" "t = t.replace('    agent: claude\n', '', 1)"
-bad "effort with no model" "block build: effort needs a model on an Orca block" "t = t.replace('    agent: codex\n', '    agent: codex\n    effort: high\n')"
-bad "a host the repo does not list" "block probe: host is here or one of the repo's hosts in repos.json (buildbox, laptop)" "t = t.replace('    host: here\n', '    host: nowhere\n', 1)"
-bad "a remote block's done_when that reads a worktree here" "block probe: done_when's marker reads a worktree here; a block on buildbox ends by pr_merged or memo_answered" "t = t.replace('    host: here\n', '    host: buildbox\n', 1)"
-bad "yolo on Orca" "block probe: yolo is not for orca blocks" "t = t.replace('    host: here\n', '    host: here\n    yolo: true\n', 1)"
-bad "a missing brief" "block build: no \`## build\` section" "t = t.replace('## build\n', '### build\n')"
+bad "an unknown dependency" "step launch: depends_on biuld, which is no step" "t = t.replace('[build, remote]', '[biuld, remote]')"
+bad "a typo in a key" "step pick: depend_on is not a key of a decision step" "t = t.replace('    depends_on: [probe]\n  - id: build', '    depend_on: [probe]\n  - id: build')"
+bad "an orca step with no agent" "step probe: an orca step names its agent" "t = t.replace('    agent: claude\n', '', 1)"
+bad "effort with no model" "step build: effort needs a model on an Orca step" "t = t.replace('    agent: codex\n', '    agent: codex\n    effort: high\n')"
+bad "a host the repo does not list" "step probe: host is here or one the registry's host policy places the repo on (buildbox, laptop)" "t = t.replace('    host: here\n', '    host: nowhere\n', 1)"
+# hosts_of through the core's repo_host_policy (scope-hosts-readers): with no `hosts` an open repo inherits its scope's
+# berths, an open scope with none the fleet (any host-shaped name: the start judges it), never "no host"; a confidential
+# scope's berths stay explicit and an open scope's `berths: []` admits nobody
+cp "$T/config/wharf/repos.json" "$T/repos.keep"
+cat > "$T/config/wharf/repos.json" <<'JSON'
+{"repos": {"shop": {}, "berthed": {}, "closed": {}, "vault": {}, "lone": {}},
+ "scopes": {"open": {"repos": ["shop"]}, "berthed": {"repos": ["berthed"], "berths": ["Laptop", "new-node"]},
+            "closed": {"repos": ["closed"], "berths": []},
+            "sec": {"repos": ["vault"], "confidential": true, "berths": ["laptop"]},
+            "lone": {"repos": ["lone"], "confidential": true}}}
+JSON
+cat > "$T/hosts_of.py" <<'HOSTS'
+import sys
+sys.path.insert(0, sys.argv[1] + "/../lib")
+import core_path
+core_path.require()
+import common
+bl = common.load_source("bl", sys.argv[1] + "/blueprintlib.py")
+for k in ("shop", "berthed", "closed", "vault", "lone"):
+    h = bl.hosts_of(k)
+    print("%s=%s." % (k, "fleet" if h is None else ",".join(sorted(h))))
+HOSTS
+out=$(python3 -W ignore "$T/hosts_of.py" "$B" 2>&1)
+has "$out" "shop=fleet." "hosts_of: an open repo with no hosts or berths inherits the fleet, never no host"
+has "$out" "berthed=laptop,new-node." "hosts_of: a repo with no hosts inherits its open scope's berths, lower-cased"
+has "$out" "closed=." "hosts_of: an open scope's berths: [] admits nobody, never no filter"
+has "$out" "vault=laptop." "hosts_of: a confidential scope's berths stay explicit"
+has "$out" "lone=." "hosts_of: a confidential scope without berths never inherits the fleet"
+cp "$T/repos.keep" "$T/config/wharf/repos.json"
+bad "a remote step's done_when that reads a worktree here" "step probe: done_when's marker reads a worktree here; a step on buildbox ends by pr_merged or memo_answered" "t = t.replace('    host: here\n', '    host: buildbox\n', 1)"
+bad "yolo on Orca" "step probe: yolo is not for orca steps" "t = t.replace('    host: here\n', '    host: here\n    yolo: true\n', 1)"
+bad "a missing brief" "step build: no \`## build\` section" "t = t.replace('## build\n', '### build\n')"
 bad "a brief without the handoff lines" "\`## remote\` lacks the handoff lines Why, Not this" "t = t.replace('Why: a host\n', '').replace('Not this: Orca', 'Orca')"
-bad "a heading for no block" "\`## notes\` is a section for no block" "t = t + '\n## notes\nx\n'"
-bad "a heading that is no id" "\`## Notes on it\` — every \`## \` heading names a block" "t = t + '\n## Notes on it\nx\n'"
-bad "three retries" "block probe: retries is 0 to 2" "t = t.replace('retries: 2', 'retries: 3')"
+bad "a heading for no step" "\`## notes\` is a section for no step" "t = t + '\n## notes\nx\n'"
+bad "a heading that is no id" "\`## Notes on it\` — every \`## \` heading names a step" "t = t + '\n## Notes on it\nx\n'"
+bad "three retries" "step probe: retries is 0 to 2" "t = t.replace('retries: 2', 'retries: 3')"
 bad "a tab" "line 8: found character '\\t' that cannot start any token" "t = t.replace('    depends_on: []', '\t  depends_on: []')"
 bad "a key twice" "line 13: key tier twice" "t = t.replace('tier: worker', 'tier: worker\n    tier: sr-worker')"
-bad "a second block with one id" "block pick: a second block with this id" "t = t.replace('  - id: remote', '  - id: pick')"
-bad "host auto on an Orca block" "block probe: host auto is a claude-code block's (dispatch places it by berth); an Orca block names its host" "t = t.replace('    host: here\\n', '    host: auto\\n', 1)"
+bad "a second step with one id" "step pick: a second step with this id" "t = t.replace('  - id: remote', '  - id: pick')"
+bad "host auto on an Orca step" "step probe: host auto is a claude-code step's (dispatch places it by berth); an Orca step names its host" "t = t.replace('    host: here\\n', '    host: auto\\n', 1)"
 bad "a mode that is no mode" "front matter: mode is one of default, ask, dnd, yolo" "t = t.replace('created: ', 'mode: loud\\ncreated: ', 1)"
-bad "a decision with no items" "block pick: items is a list like [D2, D3]" "t = t.replace('items: [D1, D2]', 'items: []')"
-bad "a done_when of two kinds" "block probe: done_when is one of" "t = t.replace('{marker: \"docs/d.md#B6a\"}', '{marker: x, check: y}')"
-bad "a marker with no item" "block probe: done_when's marker is <doc>#<item>" "t = t.replace('{marker: \"docs/d.md#B6a\"}', '{marker: \"docs/d.md\"}')"
-bad "a done_when on a claude-code block" "block remote: a claude-code block ends by its own launch" "t = t.replace('    account: auto\n', '    account: auto\n    done_when: {file: x}\n')"
-bad "a claude-code id pickup seed refuses" "block rm: a claude-code block's id is its seed topic" "t = t.replace('remote', 'rm')"
-bad "pr_merged on a shell block with no branch" "block launch: done_when's pr_merged on a shell block needs its branch:" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    done_when: {pr_merged: true}\n')"
-bad "a shell block with no command" "block launch: a shell block has a command" "t = t.replace('    command: \"bin/autofinish-run <wt> --by chain\"\n', '')"
+bad "a decision with no items" "step pick: items is a list like [D2, D3]" "t = t.replace('items: [D1, D2]', 'items: []')"
+bad "a done_when of two kinds" "step probe: done_when is one of" "t = t.replace('{marker: \"docs/d.md#B6a\"}', '{marker: x, check: y}')"
+bad "a marker with no item" "step probe: done_when's marker is <doc>#<item>" "t = t.replace('{marker: \"docs/d.md#B6a\"}', '{marker: \"docs/d.md\"}')"
+bad "a done_when on a claude-code step" "step remote: a claude-code step ends by its own launch" "t = t.replace('    account: auto\n', '    account: auto\n    done_when: {file: x}\n')"
+bad "a claude-code id pickup seed refuses" "step rm: a claude-code step's id is its seed topic" "t = t.replace('remote', 'rm')"
+bad "pr_merged on a shell step with no branch" "step launch: done_when's pr_merged on a shell step needs its branch:" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    done_when: {pr_merged: true}\n')"
+bad "a shell step with no command" "step launch: a shell step has a command" "t = t.replace('    command: \"bin/autofinish-run <wt> --by chain\"\n', '')"
 bad "no front matter" "a blueprint starts with a \`---\` front matter" "t = t[4:]"
 bad "a plain value with a colon" "line 12: mapping values are not allowed here" "t = t.replace('tier: worker', 'tier: a: b')"
-bad "an account on Orca (D8: acct-a always)" "block probe: account is not for orca blocks" "t = t.replace('    host: here\n', '    host: here\n    account: acct-c\n', 1)"
-bad "yolo on claude-code (pickup seed has no --yolo)" "block remote: yolo is not for claude-code blocks" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    yolo: true\n', 1)"
-bad "retries on a shell block (it runs once)" "block launch: retries is not for shell blocks" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    retries: 1\n')"
-bad "a launch whose only worktree is on the build Mac" "block launch: <wt> is a worktree here; remote runs on buildbox, its worktree is there" "t = t.replace('    depends_on: [build, remote]\n', '    depends_on: [remote]\n')"
-bad "a shell block on the build Mac" "block launch: host is not for shell blocks" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    host: buildbox\n')"
-bad "a Q-item memo cannot read" "block pick: items is a list like [D2, D3]" "t = t.replace('items: [D1, D2]', 'items: [Q1]')"
-bad "a decision's title that is a list" "block pick: title is a non-empty string" "t = t.replace('    items: [D1, D2]\n', '    items: [D1, D2]\n    title: [a, b]\n')"
+bad "an account on Orca (D8: acct-a always)" "step probe: account is not for orca steps" "t = t.replace('    host: here\n', '    host: here\n    account: acct-c\n', 1)"
+bad "yolo on claude-code (pickup seed has no --yolo)" "step remote: yolo is not for claude-code steps" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    yolo: true\n', 1)"
+bad "retries on a shell step (it runs once)" "step launch: retries is not for shell steps" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    retries: 1\n')"
+bad "a launch whose only worktree is on the build Mac" "step launch: <wt> is a worktree here; remote runs on buildbox, its worktree is there" "t = t.replace('    depends_on: [build, remote]\n', '    depends_on: [remote]\n')"
+bad "a shell step on the build Mac" "step launch: host is not for shell steps" "t = t.replace('    launch: autofinish\n', '    launch: autofinish\n    host: buildbox\n')"
+bad "a Q-item memo cannot read" "step pick: items is a list like [D2, D3]" "t = t.replace('items: [D1, D2]', 'items: [Q1]')"
+bad "a decision's title that is a list" "step pick: title is a non-empty string" "t = t.replace('    items: [D1, D2]\n', '    items: [D1, D2]\n    title: [a, b]\n')"
 bad "a key that is a list" "a key that is a list or map" "t = t.replace('    retries: 2\n', '    retries: 2\n    ? [a, b]\n    : x\n', 1)"
 bad "a merge that is neither yes nor no (skipper-resilience S2)" "front matter: merge is yes or no" "t = t.replace('created: 2026-10-16', 'created: 2026-10-16\nmerge: maybe')"
 bad "an empty sent_by" "front matter: sent_by is a non-empty string" "t = t.replace('created: 2026-10-16', 'created: 2026-10-16\nsent_by: \"\"')"
@@ -319,12 +436,12 @@ out=$(PLAN_HOST=buildbox SW apply "$T/remote.md" --plan rm1 --dry-run); has "$ou
 check "$(printf '%s' "$out" | grep -c -- '--on buildbox')" "0" "      no --on to itself"
 
 echo "  principal tiers (principal tier S5): no silent opus/high"
-bad "a principal tier below xhigh" "block probe: tier principal-worker runs at xhigh (max only after a named miss); effort high is below it" "t = t.replace('tier: worker\n    model: sonnet\n', 'tier: principal-worker\n    model: opus\n', 1)"
-bad "a principal tier on another model" "block probe: tier principal-worker runs on opus; model sonnet would run it elsewhere" "t = t.replace('tier: worker\n    model: sonnet\n    effort: high\n', 'tier: principal-worker\n    model: sonnet\n    effort: xhigh\n', 1)"
-bad "a principal tier on Codex" "block build: tier principal-worker runs on Claude; a codex block names another tier" "t = t.replace('    agent: codex\n', '    agent: codex\n    tier: principal-worker\n')"
-bad "a principal tier the section contradicts" "\`## probe\` says Tier: principal-architect, its block tier: principal-worker" "t = t.replace('tier: worker\n    model: sonnet\n    effort: high\n', 'tier: principal-worker\n', 1).replace('Tier: Sonnet 5.5 high', 'Tier: principal-architect')"
-bad "a principal section on an Orca block with no tier: key" "block probe: its section says Tier: principal-worker; an Orca block runs at its tier: key" "t = t.replace('    tier: worker\n    model: sonnet\n    effort: high\n', '', 1).replace('Tier: Sonnet 5.5 high', 'Tier: principal-worker')"
-bad "a principal claude-code block whose section names no tier" "\`## remote\` names no tier on its Tier: line; dispatch runs a claude-code block at what that line says — name principal-worker there" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    tier: principal-worker\n', 1)"
+bad "a principal tier below xhigh" "step probe: tier principal-worker runs at xhigh (max only after a named miss); effort high is below it" "t = t.replace('tier: worker\n    model: sonnet\n', 'tier: principal-worker\n    model: opus\n', 1)"
+bad "a principal tier on another model" "step probe: tier principal-worker runs on opus; model sonnet would run it elsewhere" "t = t.replace('tier: worker\n    model: sonnet\n    effort: high\n', 'tier: principal-worker\n    model: sonnet\n    effort: xhigh\n', 1)"
+bad "a principal tier on Codex" "step build: tier principal-worker runs on Claude; a codex step names another tier" "t = t.replace('    agent: codex\n', '    agent: codex\n    tier: principal-worker\n')"
+bad "a principal tier the section contradicts" "\`## probe\` says Tier: principal-architect, its step tier: principal-worker" "t = t.replace('tier: worker\n    model: sonnet\n    effort: high\n', 'tier: principal-worker\n', 1).replace('Tier: Sonnet 5.5 high', 'Tier: principal-architect')"
+bad "a principal section on an Orca step with no tier: key" "step probe: its section says Tier: principal-worker; an Orca step runs at its tier: key" "t = t.replace('    tier: worker\n    model: sonnet\n    effort: high\n', '', 1).replace('Tier: Sonnet 5.5 high', 'Tier: principal-worker')"
+bad "a principal claude-code step whose section names no tier" "\`## remote\` names no tier on its Tier: line; dispatch runs a claude-code step at what that line says — name principal-worker there" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    tier: principal-worker\n', 1)"
 python3 - "$CF" "$T/principal.md" <<'PY'
 import sys
 t = open(sys.argv[1]).read()
@@ -335,7 +452,7 @@ open(sys.argv[2], "w").write(t)
 PY
 out=$(SW check "$T/principal.md" 2>&1); check "$?" "0" "  a block that names a principal tier and nothing else passes check"
 has "$out" "probe   orca/claude principal-worker opus·xhigh done when" "    its line shows the tier's model and effort, not the default"
-has "$out" "principal-architect fable·xhigh" "    a claude-code block's too"
+has "$out" "principal-architect fable·xhigh" "    a claude-code step's too"
 P $SHIP blueprints --id pr1 > /dev/null
 out=$(SW apply "$T/principal.md" --plan pr1 --dry-run)
 has "$out" "worker-start --task <probe> --agent claude --model opus --effort xhigh" "    Orca starts it at opus/xhigh, never at its own default"
@@ -353,8 +470,8 @@ print(b.brief_tier("TIER: Principal-worker"), b.brief_tier("Tier: principal work
       b.run_of({"tier": ["worker"]}), b.principal({"a": 1}))
 PY
 )" "principal-worker ? ? (None, None) False" "  case-blind; principal said unclearly is ?, never a silent default; a YAML list or map is no tier"
-bad "a tier that is a YAML list (a problem, not a traceback)" "block probe: tier is one of worker" "t = t.replace('tier: worker\n', 'tier: [worker]\n', 1)"
-bad "a principal claude-code block naming its effort" "block remote: a claude-code block runs tier principal-worker at opus xhigh from its brief; name no model or effort" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    tier: principal-worker\n    effort: max\n', 1).replace('Tier: Opus 5.5 high', 'Tier: principal-worker')"
+bad "a tier that is a YAML list (a problem, not a traceback)" "step probe: tier is one of worker" "t = t.replace('tier: worker\n', 'tier: [worker]\n', 1)"
+bad "a principal claude-code step naming its effort" "step remote: a claude-code step runs tier principal-worker at opus xhigh from its brief; name no model or effort" "t = t.replace('    provider: claude-code\n', '    provider: claude-code\n    tier: principal-worker\n    effort: max\n', 1).replace('Tier: Opus 5.5 high', 'Tier: principal-worker')"
 bad "a section that says principal unclearly" "\`## remote\` says principal on its Tier: line but names no principal tier exactly" "t = t.replace('Tier: Opus 5.5 high', 'Tier: principal, Opus xhigh')"
 
 echo "  the block rule's sizes (trim S4): a warning past 1,000 expected code lines or for a chain with no depends_on, never a refusal"
@@ -372,33 +489,33 @@ sizebp() {  # <file> <chain|flat> <id:lines>...
 }
 sizebp "$T/size.md" chain big:1200 small:800
 out=$(SW check "$T/size.md" 2>&1); check "$?" "0" "a 1,200-line block: check still exits 0"
-has "$out" "warning: block big: 1,200 expected code lines, past the block rule's 1,000 — split it" "  …and warns of it"
-hasnt "$out" "block small:" "  an 800-line block: no warning"
+has "$out" "warning: step big: 1,200 expected code lines, past the step rule's 1,000 — split it" "  …and warns of it"
+hasnt "$out" "step small:" "  an 800-line step: no warning"
 has "$out" "big    shell \`true\` · 1,200 lines expected" "  the graph line shows the size"
 hasnt "$out" "none waits on another" "  a chain with depends_on: no chain warning"
-check "$(SW check "$T/size.md" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d['warnings']), d['blocks'][0]['lines'])")" "1 1200" "  --json: the warning and the key"
+check "$(SW check "$T/size.md" --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d['warnings']), d['steps'][0]['lines'])")" "1 1200" "  --json: the warning and the key"
 sizebp "$T/size.md" chain big:1000 small:-
 out=$(SW check "$T/size.md" 2>&1); check "$?" "0" "  exactly 1,000 lines, and a block with no size: valid"
 hasnt "$out" "warning:" "  …and no warning (over 1,000 is the gate's xhigh)"
 sizebp "$T/size.md" flat one:400 two:500
 out=$(SW check "$T/size.md" 2>&1); check "$?" "0" "a chain of two blocks with no depends_on: exit 0"
-has "$out" "warning: 2 work blocks and none waits on another (depends_on, directly or through a decision): nothing orders their work" "  …and a warning"
+has "$out" "warning: 2 work steps and none waits on another (depends_on, directly or through a decision): nothing orders their work" "  …and a warning"
 sizebp "$T/size.md" flat one:400
 out=$(SW check "$T/size.md" 2>&1); check "$?" "0" "  one block alone: valid"
 hasnt "$out" "none waits on another" "  …and no chain to name"
 printf '  - id: pick\n    kind: decision\n    doc: docs/d.md\n    items: [D1]\n---\n' > "$T/size2.md"; sed '$d' "$T/size.md" >> "$T/size2.md.h"
 cat "$T/size2.md.h" "$T/size2.md" > "$T/size3.md"; rm -f "$T/size2.md" "$T/size2.md.h"
 out=$(SW check "$T/size3.md" 2>&1); check "$?" "0" "  one work block and a decision block: valid"
-hasnt "$out" "none waits on another" "  …and no chain warning: a decision is no block of work"
+hasnt "$out" "none waits on another" "  …and no chain warning: a decision is no step of work"
 sizebp "$T/size.md" flat probe:400 build:900
 sed '$d' "$T/size.md" > "$T/size3.md"; printf '  - id: pick\n    kind: decision\n    doc: docs/d.md\n    items: [D1]\n    depends_on: [probe]\n---\n' >> "$T/size3.md"
-has "$(SW check "$T/size3.md" 2>&1)" "warning: 2 work blocks and none waits on another" "  a decision's own depends_on does not chain the work blocks: build would start beside probe, still warned"
+has "$(SW check "$T/size3.md" 2>&1)" "warning: 2 work steps and none waits on another" "  a decision's own depends_on does not chain the work steps: build would start beside probe, still warned"
 # through a decision: two work blocks both after one decision start together; probe, then a decision, then build is a chain
 dbp() {  # <file> <build's depends_on> <second's depends_on>
   printf -- '---\nship: sizes\nrepo: shop\ncreated: 2026-11-01\nblocks:\n  - id: probe\n    provider: shell\n    command: "true"\n    depends_on: [%s]\n  - id: pick\n    kind: decision\n    doc: docs/d.md\n    items: [D1]\n    depends_on: [%s]\n  - id: build\n    provider: shell\n    command: "true"\n    depends_on: [pick]\n---\n' "$2" "$3" > "$1"
 }
 dbp "$T/size3.md" pick ""
-has "$(SW check "$T/size3.md" 2>&1)" "warning: 2 work blocks and none waits on another" "  two work blocks both after one decision start together: warned"
+has "$(SW check "$T/size3.md" 2>&1)" "warning: 2 work steps and none waits on another" "  two work steps both after one decision start together: warned"
 dbp "$T/size3.md" "" probe
 out=$(SW check "$T/size3.md" 2>&1); check "$?" "0" "  probe, a decision after it, build after the decision: valid"
 hasnt "$out" "none waits on another" "  …a chain through the decision, no warning"
@@ -406,13 +523,13 @@ unset -f dbp
 # probe free, build after a decision that waits on nothing: build is a wave later, yet nothing orders the work
 printf -- '---\nship: sizes\nrepo: shop\ncreated: 2026-11-01\nblocks:\n  - id: probe\n    provider: shell\n    command: "true"\n  - id: pick\n    kind: decision\n    doc: docs/d.md\n    items: [D1]\n  - id: build\n    provider: shell\n    command: "true"\n    depends_on: [pick]\n---\n' > "$T/size3.md"
 out=$(SW check "$T/size3.md" 2>&1); check "$?" "0" "  probe, and build after a decision of its own: valid"
-has "$out" "warning: 2 work blocks and none waits on another (depends_on, directly or through a decision): nothing orders their work" "  …warned in words true where the waves differ"
+has "$out" "warning: 2 work steps and none waits on another (depends_on, directly or through a decision): nothing orders their work" "  …warned in words true where the waves differ"
 sizebp "$T/size.md" chain one:~ two:800
 out=$(SW check "$T/size.md" 2>&1); check "$?" "0" "  lines: ~ (YAML null) is no size, never a refusal"
 check "$(printf '%s\n' "$out" | grep '^  one ')" "  one  shell \`true\`" "  …and its graph line shows none"
 sizebp "$T/size.md" chain big:lots
 out=$(SW check "$T/size.md" 2>&1); check "$?" "2" "a lines: that is no whole number is refused, as every bad key is"
-has "$out" "block big: lines is the block's expected code lines, a whole number" "  …naming it"
+has "$out" "step big: lines is the step's expected code lines, a whole number" "  …naming it"
 # a Course doc's Action plan: each step's `· lines: <n>`
 cat > "$T/plan-doc.md" <<'EOF'
 # A design — what it is (design, 2026-11-01)
@@ -446,7 +563,7 @@ Status: proposed — 0 of 0 decisions answered · action plan: 0 of 4 steps done
 EOF
 out=$(SW check "$T/plan-doc.md" 2>&1); check "$?" "0" "wharf check <doc>: a Course doc's Action plan is read, exit 0"
 has "$out" "4 steps in its Action plan, 2 with expected code lines" "  the steps inside the Action plan only (not a fence, not a later section)"
-has "$out" "warning: step S1: 1,200 expected code lines, past the block rule's 1,000" "  a 1,200-line step warns"
+has "$out" "warning: step S1: 1,200 expected code lines, past the step rule's 1,000" "  a 1,200-line step warns"
 hasnt "$out" "step S2:" "  an 800-line step does not"
 has "$out" "S3  no size" "  a step with no expected size is listed, not an error"
 has "$out" "step S4 (line 14): lines: 'many' is no plain number of code lines" "  a size that names no number: a warning"
@@ -491,13 +608,13 @@ has "$out" "not recorded — the first apply records it" "  the digest is not re
 has "$out" 'orca: no Run recorded for this blueprint — run-create "shop/demo (wharf apply)" first' "  no Run: nothing read from Orca"
 has "$out" "start    probe   ready once created: worker-start --task <probe> --agent claude --model sonnet --effort high" "  the first wave starts once created"
 has "$out" "gate     pick    gate-create on its task: docs/d.md#D1, D2" "  the decision gets its gate"
-has "$out" "create   launch  task-create --task-title launch --deps build,remote" "  deps by block id"
-has "$out" "add      remote  plan task remote (claude-code)" "  the plan side: every block a task to add"
+has "$out" "create   launch  task-create --task-title launch --deps build,remote" "  deps by step id"
+has "$out" "add      remote  plan task remote (claude-code)" "  the plan side: every step a task to add"
 has "$out" "to do: 5 add, 5 create, 1 gate, 1 start" "  the count"
 check "$([ -s "$T/orca-plan.calls" ] && echo called || echo none)" "none" "  and Orca was never called"
 check "$(SW check "$CF" --plan cp --accept | tail -1 | cut -c1-47)" "accepted demo into plan cp: digest ${d1:0:12}" "--accept records the digest"
-check "$(python3 -c "import json; d=json.load(open('$T/ship_plans/cp/plan.json'))['blueprints']['demo']; print(d['digest'] == '$d1', sorted(d['blocks']), d['file'].endswith('2026-10-16-demo.md'))")" \
-  "True ['build', 'launch', 'pick', 'probe', 'remote'] True" "  in plan.json: the digest, a digest per block, the file"
+check "$(python3 -c "import json; d=json.load(open('$T/ship_plans/cp/plan.json'))['blueprints']['demo']; print(d['digest'] == '$d1', sorted(d['steps']), d['file'].endswith('2026-10-16-demo.md'))")" \
+  "True ['build', 'launch', 'pick', 'probe', 'remote'] True" "  in plan.json: the digest, a digest per step, the file"
 has "$(SW check "$CF" --plan cp | tail -1)" "the digest accepted" "  plan chain then says it matches"
 cp "$CF" "$T/demo.orig"
 python3 - "$CF" <<'PY'
@@ -509,7 +626,7 @@ PY
 out=$(SW apply "$CF" --plan cp --dry-run); rc=$?
 check "$rc" "1" "a changed file: the dry run refuses, exit 1"
 has "$out" "wharf apply: refused — changed since accepted" "  says refused"
-has "$out" "added extra; changed remote" "  names the blocks that changed"
+has "$out" "added extra; changed remote" "  names the steps that changed"
 check "$(SW apply "$CF" --plan cp --dry-run --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['refused'], d['accepted'] == '$d1')")" "True True" "  --json says refused too"
 cp "$T/demo.orig" "$CF"
 # the live compile (B7) is tested against its own stub below: a live apply here would reach the real Orca app
@@ -573,20 +690,33 @@ PY
 O() { HARNESS_ORCA="$T/orca-plan" STUB_STATE="$T/orca-plan.json" STUB_CALLS="$T/orca-plan.calls" ELECTRON_RUN_AS_NODE=1 SW "$@"; }
 out=$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-run); check "$?" "0" "a dry run against Orca: exit 0"
 has "$out" "orca: Run run_1 (coordinator term_c): 5 tasks, 1 gates, 1 dispatches" "  the Run read back"
-has "$out" "ok       probe   task_p completed" "  a completed block is ok"
+has "$out" "ok       probe   task_p completed" "  a completed step is ok"
 check "$(echo "$out" | grep '^  resolve\|^  ok       pick')" "  ok       pick    gate gate_1 waits on docs/d.md#D1, D2" "  a decision with its gate pending waits while D2 is unanswered"
 has "$out" "stalled  build   dispatch ctx_b1 exited with no worker_done (S1: the tick's)" "  a dispatch Orca calls exited, no worker_done: stalled"
 has "$out" "changed  remote  spec differ from task_r (ready) — re-spec: fail it cancelled, create it again" "  Orca's spec is not the brief: changed"
-has "$out" "start    remote  dispatch claude/buildbox/2026-10-16-remote --pin buildbox --account auto" "  a ready claude-code block starts through dispatch --pin buildbox (a named host: S12's pin)"
-has "$out" "create   launch  task-create --task-title launch --deps build,remote" "  a block Orca lacks: create"
-has "$out" "orphan   —       Orca task task_x (gone-block, pending) is in the Run but no block of the file" "  a Task no block names: orphan"
+has "$out" 'start    remote  dispatch claude/buildbox/2026-10-16-remote --pin buildbox --why "blueprint host: buildbox" --account auto' "  a ready claude-code step starts through dispatch --pin buildbox --why (a named host: S12's pin)"
+# a step naming its login: the start row dispatch would run carries the reason dispatch requires (model-pin-why)
+cat > "$T/start_text.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import blueprintlib as b
+bp = {"meta": {"created": "2026-10-16"}}
+for acct in ("acct-c", "auto"):
+    st = {"id": "named", "kind": "session", "raw": {"provider": "claude-code", "host": "here", "account": acct}}
+    print(b._start_text(bp, st, "testhost"))
+PY
+check "$(python3 "$T/start_text.py" "$B")" 'dispatch claude/testhost/2026-10-16-named --account acct-c --account-why "blueprint: the step names its login"
+dispatch claude/testhost/2026-10-16-named --account auto' "  a step naming a login starts with its reason; auto needs none"
+has "$out" "create   launch  task-create --task-title launch --deps build,remote" "  a step Orca lacks: create"
+has "$out" "orphan   —       Orca task task_x (gone-block, pending) is in the Run but no step of the file" "  a Task no block names: orphan"
 has "$out" "ok       probe   plan task as the file says" "  the plan side: a task as declared"
 has "$out" "add      pick    plan task pick (memo), orca_task task_d (found by its title)" "  a Task found by its title: added with its id"
-has "$out" "orphan   old     plan task of this ship, no block of the file" "  a plan task the file dropped"
+has "$out" "orphan   old     plan task of this ship, no step of the file" "  a plan task the file dropped"
 has "$out" "record   remote  orca_task task_r (found by its title)" "  a recorded id Orca no longer has: the Task found by its title is recorded"
 check "$(cut -d' ' -f1-2 "$T/orca-plan.calls" | sort -u | tr '\n' '|')" \
   "orchestration gate-list|orchestration run-show|orchestration task-list|orchestration worker-list|" "  Orca was asked the four reads, nothing else"
-check "$(grep -c 'ELECTRON_RUN_AS_NODE=unset' "$T/orca-plan.calls")/$(wc -l < "$T/orca-plan.calls" | tr -d ' ')" "4/4" "  through the orca adapter's call: ELECTRON_RUN_AS_NODE cleared"
+# the four reads, plus the adapter's one `task-list --help` probe for --full (the concise view of Orca 1.4.259 at the latest)
+check "$(grep -c 'ELECTRON_RUN_AS_NODE=unset' "$T/orca-plan.calls")/$(wc -l < "$T/orca-plan.calls" | tr -d ' ')" "5/5" "  through the orca adapter's call: ELECTRON_RUN_AS_NODE cleared"
 has "$(grep task-list "$T/orca-plan.calls")" "--from term_c" "  task-list from the recorded coordinator"
 cp "$CR/docs/d.md" "$T/d.md.orig"
 printf '\n  > **Proceeding with A** (session, 2026-10-16)\n' >> "$CR/docs/d.md"
@@ -596,12 +726,9 @@ cp "$T/d.md.orig" "$CR/docs/d.md"
 # skipper-modes S3: in mode dnd a gate resolves as taken where nothing is held; the doc is not written here
 smode() { python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d.pop("mode", None) if sys.argv[2] == "-" else d.update(mode=sys.argv[2]); json.dump(d, open(p, "w"))' "$T/ship_plans/cp/plan.json" "$1"; }
 smode dnd
-check "$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-run | grep -c '^  resolve')" "0" \
-  "mode dnd in a repo whose contract has no physical: line: held, the gate waits (keel reads none as physical)"
-printf -- '- physical: none\n' > "$CR/AGENTS.md"   # the contract the dnd cases below need, never committed
 check "$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-run | grep '^  resolve')" \
   "  resolve  pick    gate gate_1: answered (taken unattended (dnd): D2 A) — gate-resolve, then task-update completed" "mode dnd: D2's bare pick, nothing held — the gate resolves as taken"
-check "$(grep -c 'Taken unattended' "$CR/docs/d.md")" "0" "  …and nothing is written to the doc: the next block's dnd run writes it"
+check "$(grep -c 'Taken unattended' "$CR/docs/d.md")" "0" "  …and nothing is written to the doc: the next step's dnd run writes it"
 python3 - "$CR/docs/d.md" <<'PY'
 import sys
 p = sys.argv[1]; t = open(p).read(); i = t.index("- **D2")
@@ -615,9 +742,9 @@ check "$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-
   "  ok       pick    gate gate_1 waits on docs/d.md#D1, D2" "mode ask: the gate waits on the owner's answer"
 smode -
 # a pinned ship's doc taken under dnd (follow-ups): memo_answered reads it from the pin's branch on origin,
-# and the contract's physical: from the ship's main checkout, which has neither the doc nor its folder
+# whose main checkout has neither the doc nor its folder
 PO="$T/pin-origin.git"; PM="$T/pin-main"; git init -q --bare "$PO"; git init -q -b main "$PM"
-printf -- '- physical: none\n' > "$PM/AGENTS.md"; git -C "$PM" add -A; git -C "$PM" commit -qm contract; git -C "$PM" remote add origin "$PO"
+printf -- '# Test repository\n' > "$PM/AGENTS.md"; git -C "$PM" add -A; git -C "$PM" commit -qm contract; git -C "$PM" remote add origin "$PO"
 git -C "$PM" push -q origin main; git -C "$PM" checkout -q -b claude/pin/doc; mkdir -p "$PM/docs"; cp "$T/d.md.orig" "$PM/docs/d.md"
 git -C "$PM" add -A; git -C "$PM" commit -qm doc; git -C "$PM" push -q origin claude/pin/doc; git -C "$PM" checkout -q main; rm -rf "$PM/docs"
 pinned() { python3 - "$B/wharf" "$PM" "$1" <<'PY'
@@ -629,10 +756,45 @@ bp = {"path": "/nowhere/x.md", "meta": {"repo": sys.argv[2]}}
 print(w.memo_answered(bp, rec, sys.argv[3] or None)("docs/d.md", ["D1", "D2"]))
 PY
 }
-check "$(pinned dnd)" "(True, 'taken unattended (dnd): D2 A')" "a pinned ship's doc in mode dnd: read from its branch on origin, D2 taken (physical: none in the ship's main)"
+check "$(pinned dnd)" "(True, 'taken unattended (dnd): D2 A')" "a pinned ship's doc in mode dnd: read from its branch on origin, D2 taken without consulting a contract"
 check "$(pinned '')" "(False, None)" "  with no mode, the same doc waits on the owner"
-printf -- '- physical: the box\n' > "$PM/AGENTS.md"
-check "$(pinned dnd)" "(False, None)" "  the ship's main says physical: dnd holds the item, the gate waits"
+check "$(python3 - "$B/wharf" "$T/d.md.orig" <<'PY'
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from importlib.machinery import SourceFileLoader as L
+w = L("keel_compat", sys.argv[1]).load_module()
+m = w._mod("memo", w.common.tool("keel"))
+def legacy_dnd(it, lines, physical=None):
+    if not (physical or "").startswith("- physical: none"):
+        return "the older reader requires the retired third argument"
+    return m.dnd_held(it, lines)
+old = SimpleNamespace(parse=m.parse, yolo_settled=m.yolo_settled, dnd_held=legacy_dnd)
+w.doc_path = lambda *a: Path(sys.argv[2])
+for reader in (m, old):
+    w._mod = lambda *a: reader
+    print(w.memo_answered({}, mode="dnd")("d.md", ["D2"]))
+PY
+)" "(True, 'taken unattended (dnd): D2 A')
+(True, 'taken unattended (dnd): D2 A')" "the current Wharf caller takes the same dnd pick with current and older Keel interfaces"
+# keel-answer-shapes S2: mode yolo stops where keel yolo does, on a Pick: any item whose pick is no set
+printf '# Marked\n\n- **D1 — which shares**\n  - A — one\n  - B — two\n  - C — three\n\n  Pick: any\n\n  Reversible: yes\n\n  ➤ Recommended: %%s\n\n  ➤ Answer:\n' > "$T/marked.tmpl"
+check "$(python3 - "$B/wharf" "$T/marked.tmpl" "$T" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("wharf_set", sys.argv[1])
+w = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(w)
+tmpl = Path(sys.argv[2]).read_text()
+for rec in ("A + C", "A, then C"):
+    doc = Path(sys.argv[3]) / "marked.md"
+    doc.write_text(tmpl % rec)
+    w.doc_path = lambda *a: doc
+    print(rec, "|", w.memo_answered({}, mode="yolo")("marked.md", ["D1"]))
+PY
+)" "A + C | (True, 'taken unattended (yolo): D1 A + C')
+A, then C | (False, None)" "mode yolo: a recommended set is taken; a pick-any item whose pick is no set waits, as keel yolo stops on it"
 rm -f "$CR/AGENTS.md"
 # skipper-modes S3b: a blueprint's mode is a file any run can write, and a raise is a yes to merge
 wm() { python3 - "$B/wharf" "$1" <<'PY'
@@ -688,7 +850,7 @@ check "$(CLAUDE_UNATTENDED=dispatch bash -c "$(declare -f wmj); B='$B' wmj")" "T
   "  bp_mode_judge reads the ship's mode once: torn then healed, the refusal is still judged torn"
 # vendor-fence (F1 of docs/codex-agy-gaps-2026-10-29.md): an Orca block of another agent meets the vendor fence —
 # a confidential repo's text only on a login its tenant owns, account pick naming it; a Claude block's rule unchanged
-VR="$T/vfrepo"; git init -q -b main "$VR"; printf -- '- physical: none\n' > "$VR/AGENTS.md"; VR=$(cd "$VR" && pwd -P)
+VR="$T/vfrepo"; git init -q -b main "$VR"; printf -- '# Test repository\n' > "$VR/AGENTS.md"; VR=$(cd "$VR" && pwd -P)
 printf '{"repos": {}, "scopes": {"all": {"repos": ["*"]}, "conf": {"confidential": true, "repos": ["%s"]}}}\n' "$VR" > "$T/vf-repos.json"
 cat > "$T/vf-account" <<'PY'
 #!/usr/bin/env python3
@@ -709,12 +871,12 @@ vf() { env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED -u CLAUDE_CODE_SESSION_ID 
          HARNESS_ACCOUNT="$T/vf-account" HARNESS_DISPATCH="$T/vf-dispatch" "$@"; }
 out=$(vf bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
 case "$out" in *"in confidential scope conf"*"codex-x, is not one"*) r=named;; *) r="$out";; esac
-check "$r" "named" "an Orca codex block in a confidential repo, the Codex login no tenant's: refused, scope and login named (vendor-fence)"
+check "$r" "named" "an Orca codex step in a confidential repo, the Codex login no tenant's: refused, scope and login named (vendor-fence)"
 check "$(vf env STUB_OWNS=1 bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")" "None" "  a Codex login its tenant owns: the start passes"
-check "$(vf bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr claude")" "None" "  a Claude block in the same repo: its rule unchanged"
+check "$(vf bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr claude")" "None" "  a Claude step in the same repo: its rule unchanged"
 out=$(vf env STUB_OWNS=1 STUB_SLOTS="3 3" bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
 case "$out" in *"3 runs are busy of 3"*"the next step waits for a run to end"*) r=capped;; *) r="$out";; esac
-check "$r" "capped" "  the run cap full: an Orca codex block waits, in the cap's waiting words (review: F6's tick)"
+check "$r" "capped" "  the run cap full: an Orca codex step waits, in the cap's waiting words (review: F6's tick)"
 out=$(vf env STUB_OWNS=1 STUB_SLOTS_FAIL=1 bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
 case "$out" in *"run cap did not read"*) r=held;; *) r="$out";; esac
 check "$r" "held" "  a cap that does not read holds it: the tick carries no marker"
@@ -722,7 +884,7 @@ check "$r" "held" "  a cap that does not read holds it: the tick carries no mark
 # gate as `harness run --runner orca` does — a node session's apply never starts an open repo's block
 WN="$T/s6wnode"; git init -q -b main "$WN"; WN=$(cd "$WN" && pwd -P)
 printf '{"repos": {}, "scopes": {"node": {"confidential": true, "repos": ["%s"]}}}\n' "$WN" > "$T/s6w-repos.json"
-WO="$T/s6wopen"; git init -q -b main "$WO"; printf -- '- physical: none\n' > "$WO/AGENTS.md"; WO=$(cd "$WO" && pwd -P)
+WO="$T/s6wopen"; git init -q -b main "$WO"; printf -- '# Test repository\n' > "$WO/AGENTS.md"; WO=$(cd "$WO" && pwd -P)
 s6w() { (cd "$1" && env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED -u CLAUDE_CODE_SESSION_ID WHARF_NO_WEEK=1 CLAUDE_REPOS_JSON="$T/s6w-repos.json" \
          python3 - "$B/wharf" "$2" "$WO" <<'PY'
 import sys
@@ -733,8 +895,8 @@ PY
 ); }
 out=$(s6w "$WN" claude)
 case "$out" in *"refused for good, a run out of a confidential scope"*"a --start from inside a confidential scope"*) r=gated;; *) r="$out";; esac
-check "$r" "gated" "item 4 (S6's fifth review): an Orca block of an open repo, applied from inside a node: refused by the spawn gate"
-check "$(s6w "$WO" claude)" "None" "  the same block applied from an open caller: the start passes"
+check "$r" "gated" "item 4 (S6's fifth review): an Orca step of an open repo, applied from inside a node: refused by the spawn gate"
+check "$(s6w "$WO" claude)" "None" "  the same step applied from an open caller: the start passes"
 # the refusal an apply writes reaches plan.json: Ship.save reloads the plan and copies back only what it
 # names, and dropped mode_refused, so the next tick recorded the run's mode (the follow-ups' landing review)
 mkdir -p "$T/wplans/ms"; echo '{"id": "ms", "tasks": {}}' > "$T/wplans/ms/plan.json"
@@ -775,7 +937,7 @@ check "$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-
 [ "$HELM_NAMES" = old ] && ended=landed || ended=launched
 PLANS_DIR="$T/ship_plans" "$HM" report cp --task build --status "$ended" > /dev/null
 has "$(cd "$CR" && O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-run)" "complete build   the plan has it ended, task_b is dispatched: task-update completed" \
-  "the plan has a block launched, Orca has it dispatched: complete"
+  "the plan has a step launched, Orca has it dispatched: complete"
 (cd "$CR" && STUB_DOWN=1 O apply docs/blueprints/2026-10-16-demo.md --plan cp --dry-run > /dev/null 2>"$T/err"); check "$?" "3" "Orca unreadable with a Run recorded: exit 3"
 has "$(cat "$T/err")" "wharf apply: Orca unread — orca orchestration run-show: no runtime (runtime_unavailable)" "  and why"
 
@@ -866,7 +1028,7 @@ if cmd == "orchestration run-show":
 if cmd == "orchestration task-create":
     t = {"id": nid("task"), "run_id": opt("--run"), "task_title": opt("--task-title"), "display_name": opt("--display-name"),
          "spec": opt("--spec"), "deps": opt("--deps", "[]"), "status": "pending", "result": None}
-    st["tasks"].append(t); settle(); ok({"task": t, "mutation": {"requestId": nid("req")}})
+    st["tasks"].append(t); settle(); ok({"taskId": t["id"], "status": t["status"], "mutation": {"requestId": nid("req")}})   # Orca's flat answer since 2026-11
 if cmd == "orchestration task-list":
     ok({"tasks": [t for t in st["tasks"] if t["run_id"] == opt("--run")]})
 if cmd == "orchestration task-update":
@@ -918,7 +1080,7 @@ if a[0] == "pick":
 sys.exit(0 if a[0] == "ships" else 4)
 PY
 chmod +x "$WS/orca" "$WS/account"
-printf '# wrepo\n\n- physical: none\n' > "$WR/AGENTS.md"
+printf '# wrepo\n\n' > "$WR/AGENTS.md"
 cat > "$WR/docs/d.md" <<'EOF'
 # A doc
 
@@ -961,23 +1123,23 @@ BP="$WR/docs/blueprints/2026-10-17-three.md"
 out=$(W "$WH" apply "$BP" --plan wp); check "$?" "0" "the first apply compiles the ship: exit 0"
 has "$out" "Run run_" "  a Run, said"
 check "$(n 'orchestration run-create')/$(n 'terminal create --worktree path:'"$WR"' --title wharf three')" "1/1" "  one run-create, from a coordinator terminal made in the repo's checkout"
-check "$(n 'orchestration task-create')/$(n 'orchestration gate-create')" "3/1" "  a Task per block, a gate on the decision"
+check "$(n 'orchestration task-create')/$(n 'orchestration gate-create')" "3/1" "  a Task per step, a gate on the decision"
 check "$(sq "[(t['task_title'], t['status'], [[x['task_title'] for x in st['tasks'] if x['id'] == d][0] for d in json.loads(t['deps'])]) for t in st['tasks']]")" \
-  "[('probe', 'dispatched', []), ('pick', 'blocked', ['probe']), ('launch', 'pending', ['probe', 'pick'])]" "  Orca's deps are the Tasks' own ids; the ready block started at once"
+  "[('probe', 'dispatched', []), ('pick', 'blocked', ['probe']), ('launch', 'pending', ['probe', 'pick'])]" "  Orca's deps are the Tasks' own ids; the ready step started at once"
 TP=$(sq "[t['id'] for t in st['tasks'] if t['task_title'] == 'probe'][0]"); RUN=$(sq "list(st['runs'])[0]")
 CO=$(sq "list(st['runs'].values())[0]['coordinator_handle']"); DP=$(sq "st['workers'][0]['dispatchId']"); OWN=$(sq "st['workers'][0]['terminal']")
 GT=$(sq "st['gates'][0]['id']")
-has "$(grep '^orchestration task-create' "$WS/calls" | head -1)" "--task-title probe --display-name claude/testhost/2026-10-17-probe" "  titled by block, shown by branch"
-has "$(grep '^orchestration task-create' "$WS/calls" | head -1)" "Task: write probe.txt" "  the spec is the block's brief whole"
+has "$(grep '^orchestration task-create' "$WS/calls" | head -1)" "--task-title probe --display-name claude/testhost/2026-10-17-probe" "  titled by step, shown by branch"
+has "$(grep '^orchestration task-create' "$WS/calls" | head -1)" "Task: write probe.txt" "  the spec is the step's brief whole"
 has "$(grep '^orchestration task-create' "$WS/calls" | head -1)" "\\n\\n### Yard rules\\n\\n- Read a file's first lines on \`main\`" "  and the Yard rules below it (yard-smooth, 2026-10-19)"
-hasnt "$(grep '^orchestration task-create --spec shell:' "$WS/calls")" "Yard rules" "  a shell block's spec carries none"
+hasnt "$(grep '^orchestration task-create --spec shell:' "$WS/calls")" "Yard rules" "  a shell step's spec carries none"
 check "$(n "orchestration worker-start --task $TP --worktree path:$WR/.claude/worktrees/probe --terminal $OWN")" "1" "  the start: worker-start --task in our worktree by path, on a picked login's terminal (orca.start)"
-check "$(git -C "$WR/.claude/worktrees/probe" symbolic-ref --short HEAD)" "claude/testhost/2026-10-17-probe" "  the worktree made our way, on the block's branch"
+check "$(git -C "$WR/.claude/worktrees/probe" symbolic-ref --short HEAD)" "claude/testhost/2026-10-17-probe" "  the worktree made our way, on the step's branch"
 check "$(git -C "$WR/.claude/worktrees/probe" rev-parse HEAD)" "$(git -C "$WR" rev-parse main)" "  from local main"
-has "$(sq "st['terminals']['$OWN']['command']")" "env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --model sonnet --effort high" "  the login terminal runs claude with the block's model and effort"
+has "$(sq "st['terminals']['$OWN']['command']")" "env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --model sonnet --effort high" "  the login terminal runs claude with the step's model and effort"
 has "$(cat "$WS/acct")" "ships --pin three acct-a" "  the ship pinned to the login it started on"
 check "$(pj "(p['blueprints']['three']['orca_run'], p['blueprints']['three']['coordinator'], p['tasks']['probe']['orca_task'], p['tasks']['probe']['orca_dispatches'], p['tasks']['launch']['provider'])")" \
-  "('$RUN', '$CO', '$TP', ['$DP'], 'shell')" "  plan.json: the Run, its coordinator, each block's Task and Dispatch, the plan fields"
+  "('$RUN', '$CO', '$TP', ['$DP'], 'shell')" "  plan.json: the Run, its coordinator, each step's Task and Dispatch, the plan fields"
 check "$(pst 'probe pick launch')" "probe=running pick=waiting launch=planned" "  plan report lines: probe running, pick waiting on its gate"
 check "$(pj "len(p['blueprints']['three']['ledger']) == sum(1 for e in p['blueprints']['three']['ledger'] if e['state'] == 'done')")" "True" "  every ledger line settled"
 
@@ -1015,13 +1177,13 @@ has "$out" "probe: worker-stop $DP: processAction none" "  its answer said"
 has "$out" "orca  start    launch  ran \`basename $WR/.claude/worktrees/probe > \"\$WOUT\"\`: exit 0" "  the shell launch ran, <wt> its predecessor's worktree"
 check "$(cat "$WOUT")" "probe" "  and it really ran"
 check "$(sq "[t['status'] for t in st['tasks']]")" "['completed', 'completed', 'completed']" "  every Task completed in Orca"
-check "$(pst 'probe pick launch')" "probe=done pick=done launch=done" "  every block done in the plan"
+check "$(pst 'probe pick launch')" "probe=done pick=done launch=done" "  every step done in the plan"
 check "$(n 'orchestration task-create')/$(n 'orchestration gate-resolve')/$(n 'orchestration worker-start')" "3/1/1" "  three creates, one resolve, one start in all"
-has "$out" "every block ended: the ship is marked ended, its coordinator $CO closed" "  the ship ended: marked, its coordinator closed"
+has "$out" "every step ended: the ship is marked ended, its coordinator $CO closed" "  the ship ended: marked, its coordinator closed"
 check "$(sq "st['terminals']['$CO']['state']")" "closed" "  the terminal really closed in Orca"
 out=$(W "$WH" status three --plan wp); check "$?" "0" "wharf status: exit 0"
 has "$out" "ship three — Run $RUN, coordinator $CO" "  the ship's Run"
-has "$out" "probe   done     orca completed  dispatch $DP completed" "  a block: the plan, Orca, the Dispatch"
+has "$out" "probe   done     orca completed  dispatch $DP completed" "  a step: the plan, Orca, the Dispatch"
 has "$(W "$WH" apply "$BP" --plan wp --once)" "wharf apply --once: three ended" "plan apply is wharf apply's shim; --once leaves an ended ship alone"
 out=$(W "$WH" apply "$BP" --plan wp); check "$?" "0" "an attended apply of the ended ship opens it again"
 has "$out" "(the last one is gone)" "  its closed coordinator is replaced (terminal show: connected false), the Run taken by run-use"
@@ -1031,10 +1193,10 @@ echo "  wharf next, dispatch --next's question: a ship's block has its successor
 PB=$(pj "p['tasks']['probe']['branch']")
 WN() { W env "$E_SHIP"="$1" DISPATCH_TASK="$2" "$WH" next "$PB" "${@:3}"; }   # a session's own record: its plan and block
 out=$(WN wp probe); check "$?" "0" "a ship's block asking from its own plan: exit 0"
-has "$out" "is block probe of ship three" "  says the block and the ship"
-has "$out" "next is pick (a decision), launch" "  names the blueprint's next blocks, a decision said as one"
+has "$out" "is step probe of ship three" "  says the step and the ship"
+has "$out" "next is pick (a decision), launch" "  names the blueprint's next steps, a decision said as one"
 has "$out" "nothing is seeded here" "  and that wharf apply starts them"
-check "$(WN wp probe --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['ship'], d['block'], ','.join(d['next']))")" "three probe pick,launch" "  --json says the same"
+check "$(WN wp probe --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['ship'], d['step'], ','.join(d['next']))")" "three probe pick,launch" "  --json says the same"
 out=$(WN wp probe --repo "$WR"); check "$?" "0" "  --repo the blueprint's own: the same"
 out=$(WN wp probe --repo "$T/elsewhere"); check "$?/$out" "1/" "  --repo another: not this ship's block, nothing printed"
 out=$(W env "$E_SHIP"=wp "$WH" next "$PB"); check "$?/$out" "1/" "wharf's own start (a plan, no block): exit 1, so the seed goes on"
@@ -1067,11 +1229,11 @@ PK() { env PICKUP_HOST=laptop PICKUP_NO_START=1 CLAUDE_CODE_SESSION_ID=9aaaaaaa-
 out=$(PK seed hand-topic --file "$T/hbrief.md" --repo "$HR" --no-start --no-fetch 2>&1); check "$?" "0" "seed: exit 0"
 HBR="claude/laptop/$TODAY-hand-topic"
 check "$(git -C "$HR" diff --name-only main "$HBR" | tr '\n' ' ')" "docs/blueprints/$TODAY-hand-topic.md docs/handoff/$TODAY-hand-topic.md " "the seed commit holds the brief and its blueprint"
-has "$out" "and its one-block blueprint docs/blueprints/$TODAY-hand-topic.md" "  and says so"
+has "$out" "and its one-step blueprint docs/blueprints/$TODAY-hand-topic.md" "  and says so"
 git -C "$HR" show "$HBR:docs/blueprints/$TODAY-hand-topic.md" > "$T/hbp/$TODAY-hand-topic.md"
 out=$(W "$WH" check "$T/hbp/$TODAY-hand-topic.md"); check "$?" "0" "wharf check passes on the handoff's blueprint"
-has "$out" "hand-topic  claude-code" "  one block, provider claude-code"
-has "$out" "1 blocks in 1 waves" "  a one-block ship"
+has "$out" "hand-topic  claude-code" "  one step, provider claude-code"
+has "$out" "1 steps in 1 waves" "  a one-step ship"
 check "$(python3 - "$T/hbp/$TODAY-hand-topic.md" "$B" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[2])
@@ -1083,7 +1245,7 @@ PY
 )" "hdemo hand-topic claude-code False True True" "  the brief's lines are its section (a heading demoted), the repo a name under ~/projects"
 check "$(git -C "$HR" show "$HBR:docs/handoff/$TODAY-hand-topic.md" | cmp - "$T/hbrief.md" && echo same)" "same" "the brief is still there, as written: pickup and dispatch read it"
 out=$(PK seed hand-two --file "$T/hbrief.md" --repo "$HR" --no-start --no-fetch --no-blueprint 2>&1)
-check "$(git -C "$HR" diff --name-only main "claude/laptop/$TODAY-hand-two")" "docs/handoff/$TODAY-hand-two.md" "--no-blueprint (a ship's own block, wharf's seed): the brief alone"
+check "$(git -C "$HR" diff --name-only main "claude/laptop/$TODAY-hand-two")" "docs/handoff/$TODAY-hand-two.md" "--no-blueprint (a ship's own step, wharf's seed): the brief alone"
 printf '# t\nTask: only a task\n' > "$T/hshort.md"
 out=$(PK seed hand-three --file "$T/hshort.md" --repo "$HR" --no-start --no-fetch 2>&1); check "$?" "0" "a brief that makes no valid blueprint still seeds…"
 check "$(git -C "$HR" diff --name-only main "claude/laptop/$TODAY-hand-three")" "docs/handoff/$TODAY-hand-three.md" "  …as the brief alone"
@@ -1098,7 +1260,7 @@ has "$out" "keel's hold could not judge a step the brief names (could not tell: 
 check "$(git -C "$HR" show-ref --verify --quiet "refs/heads/claude/laptop/$TODAY-hand-four"; echo $?)" "1" "  no seed branch made"
 sed 's#Steps: S3 of docs/x.md#Steps: S3 of docs/nosuch.md#' "$T/hbrief.md" > "$T/hbrief-n.md"
 out=$(PK seed hand-five --file "$T/hbrief-n.md" --repo "$HR" --no-start --no-fetch 2>&1); check "$?" "1" "a brief naming a doc in no commit: the seed refused (could not tell, never not held)"
-has "$out" "could not tell: docs/nosuch.md is not on" "  keel's reason, quoted"
+has "$out" "the brief's Course doc docs/nosuch.md is not on main" "  its reason, named (pickup's own doc check, before keel's hold: seed-plan-base)"
 
 echo "  a crash between a call and its record replays once"
 SB="$WR/docs/blueprints/2026-10-17-solo.md"
@@ -1108,7 +1270,7 @@ out=$(W "$WH" apply "$SB" --plan wp); check "$?" "0" "  the next apply: exit 0"
 has "$out" "ledger: task-create solo was sent and never recorded — Orca's state decides" "  the dangling line said"
 check "$(grep -c 'task-create --spec shell: echo' "$WS/calls")" "1" "  no second task-create: the Task found by its title"
 check "$(pj "p['tasks']['solo']['orca_task']")" "$(sq "[t['id'] for t in st['tasks'] if t['task_title'] == 'solo'][0]")" "  and recorded"
-check "$(wc -l < "$WCOUNT" | tr -d ' ')" "1" "  the block ran once"
+check "$(wc -l < "$WCOUNT" | tr -d ' ')" "1" "  the step ran once"
 sed 's/ship: solo/ship: solo2/; s/id: solo/id: solo2/' "$SB" > "$WR/docs/blueprints/2026-10-17-solo2.md"; SB="$WR/docs/blueprints/2026-10-17-solo2.md"
 W env WHARF_CRASH=shell:solo2 "$WH" apply "$SB" --plan wp > /dev/null 2>&1; check "$?" "9" "  a shell block dies after its command, before its record"
 out=$(W "$WH" apply "$SB" --plan wp); check "$(wc -l < "$WCOUNT" | tr -d ' ')" "2" "  the next apply does not run it again"
@@ -1123,18 +1285,18 @@ calls=$(wc -l < "$WS/calls")
 sed -i.bak 's/^Task: write probe.txt$/Task: write probe.txt twice/' "$BP"; rm -f "$BP.bak"
 out=$(W "$WH" apply "$BP" --plan wp); check "$?" "1" "a changed digest refuses: exit 1"
 has "$out" "refused — changed since accepted" "  says so"
-has "$out" "changed probe" "  names the block"
+has "$out" "changed probe" "  names the step"
 check "$(wc -l < "$WS/calls" | tr -d ' ')" "$(echo $calls | tr -d ' ')" "  and Orca was not called"
 out=$(W "$WH" apply "$WR/docs/blueprints/2026-10-17-fresh.md" --plan wp --once); check "$?" "2" "--once on a ship never compiled: exit 2"
 has "$out" "its first compile is an attended \`wharf apply\`" "  says whose it is"
 GB="$WR/docs/blueprints/2026-10-17-gated.md"
 out=$(W env CLAUDE_UNATTENDED=dispatch "$WH" apply "$GB" --plan wp); check "$?" "0" "a ship whose blocks may not start: exit 0"
 has "$out" "orca  refuse   o1   refused: a session start is attended only (CLAUDE_UNATTENDED=dispatch)" "  unattended: an Orca start refused"
-has "$out" "orca  refuse   rem  refused: host: buildbox — a claude-code block there starts by \`dispatch --pin buildbox\`" "  a claude-code block on another host: dispatch's, not apply's"
-has "$out" "orca  refuse   ro   refused: host: buildbox — no Orca environment paired as buildbox" "  an Orca block on an unpaired host: refused, naming the pairing"
+has "$out" "orca  refuse   rem  refused: host: buildbox — a claude-code step there starts by \`dispatch --pin buildbox --why ...\`" "  a claude-code step on another host: dispatch's, not apply's"
+has "$out" "orca  refuse   ro   refused: host: buildbox — no Orca environment paired as buildbox" "  an Orca step on an unpaired host: refused, naming the pairing"
 out=$(W env CLAUDE_UNATTENDED=dispatch STUB_ENVS=buildbox "$WH" apply "$GB" --plan wp --once)
 has "$out" "ro   refused: a session start is attended only" "  paired: past the host's gate, to the next one (attended only)"
-out=$(W env DISPATCH_DEPTH=1 "$WH" apply "$GB" --plan wp --once); has "$out" "refused: a ship starts its blocks at depth 0 (DISPATCH_DEPTH=1)" "  below depth 0: refused"
+out=$(W env DISPATCH_DEPTH=1 "$WH" apply "$GB" --plan wp --once); has "$out" "refused: a ship starts its steps at depth 0 (DISPATCH_DEPTH=1)" "  below depth 0: refused"
 out=$(W env STUB_WEEK=none "$WH" apply "$GB" --plan wp --once); has "$out" "refused: the week says none: acct-a: week at 99 %" "  a login with no week left: refused (account pick --cached)"
 check "$(n 'orchestration worker-start')" "1" "  and nothing started"
 out=$(W python3 - "$T/wplans/wp/wharf-gated.lock" "$WH" "$GB" <<'PY'
@@ -1177,7 +1339,7 @@ check "$(grep -c 'orchestration worker-start' "$WS/calls")" "2" "    and nothing
 unset HARNESS_PEER_BUILDBOX
 
 echo "  the review's cases (2026-10-17)"
-mkbp() { { printf -- '---\nship: %s\nrepo: %s\ncreated: 2026-10-17\nblocks:\n' "$1" "$WR"; printf "$2"; printf -- '---\n'; } > "$WR/docs/blueprints/2026-10-17-$1.md"; echo "$WR/docs/blueprints/2026-10-17-$1.md"; }
+mkbp() { { printf -- '---\nship: %s\nrepo: %s\ncreated: 2026-10-17\nsteps:\n' "$1" "$WR"; printf "$2"; printf -- '---\n'; } > "$WR/docs/blueprints/2026-10-17-$1.md"; echo "$WR/docs/blueprints/2026-10-17-$1.md"; }
 DB=$(mkbp dec '  - id: ask\n    kind: decision\n    doc: docs/d.md\n    items: [D1]\n  - id: after\n    provider: shell\n    command: "echo d >> \\"$WCOUNT\\""\n    depends_on: [ask]\n')
 W env WHARF_CRASH=gate-resolve:ask "$WH" apply "$DB" --plan wp > /dev/null 2>&1; check "$?" "9" "a crash after gate-resolve, before its record"
 out=$(W "$WH" apply "$DB" --plan wp); has "$out" "orca  complete ask" "  the next apply completes the decision's Task"
@@ -1215,7 +1377,7 @@ RB=$(mkbp rspec '  - id: gate3\n    kind: decision\n    doc: docs/d.md\n    item
 W env STUB_FAIL="orchestration task-update" "$WH" apply "$RB" --plan wp > /dev/null 2>&1
 sed -i.bak 's/echo r1/echo r2/' "$RB"; rm -f "$RB.bak"; W "$WH" check "$RB" --plan wp --accept > /dev/null
 out=$(W "$WH" apply "$RB" --plan wp)
-check "$(grep -c '^r1$' "$WCOUNT")/$(grep -c '^r2$' "$WCOUNT")" "1/1" "a re-specced shell block runs its new command on its new Task (not the old Task's end sent again)"
+check "$(grep -c '^r1$' "$WCOUNT")/$(grep -c '^r2$' "$WCOUNT")" "1/1" "a re-specced shell step runs its new command on its new Task (not the old Task's end sent again)"
 SB3=$(mkbp coord '  - id: co1\n    provider: shell\n    command: "true"\n    depends_on: []\n')
 W "$WH" apply "$SB3" --plan wp > /dev/null 2>&1
 terms=$(sq "len(st['terminals'])")
@@ -1317,7 +1479,7 @@ PY
 out=$(W "$WH" apply "$QA" --plan wp --once)
 has "$out" "orca  relay    qa  question msg_qa1 → the skipper's next prompt" "a question in the Run: relayed to the live skipper"
 QF="$T/asks/skipper-0000-4000-8000-000000000000.jsonl"
-has "$(cat "$QF")" "ASK $WR asks/qa — Orca question msg_qa1 from dispatch" "  its line names the ship, the block and the message"
+has "$(cat "$QF")" "ASK $WR asks/qa — Orca question msg_qa1 from dispatch" "  its line names the ship, the step and the message"
 has "$(cat "$QF")" "Restart the killed suites now? — reply: orca orchestration reply --id msg_qa1" "  with the text and the reply verb"
 W "$WH" apply "$QA" --plan wp --once > /dev/null
 check "$(wc -l < "$QF" | tr -d ' ')" "1" "  a second pass: not relayed again"
@@ -1399,7 +1561,7 @@ qadd asks3 qc msg_qc3 "Delete the old branch?"
 out=$(HW "$QC" --plan wp --once)
 has "$out" "question msg_qc3 → hailed to skipper · tdock (queued via talk)" "the lease holder's skipper: the question is hailed to its session"
 has "$(cat "$T/hail.calls")" "skipper-0000-4000-8000-000000000000 --kind ask --when idle --no-file --text Orca question msg_qc3 from asks3/qc in plan wp (dispatch " \
-  "  hail <its session> --kind ask --when idle --no-file, naming the question, the ship and block, the plan"
+  "  hail <its session> --kind ask --when idle --no-file, naming the question, the ship and step, the plan"
 has "$(cat "$T/hail.calls")" " — reply: orca orchestration reply --id msg_qc3 " "  with the reply verb"
 has "$(cat "$T/hail.calls")" "HAIL_SPACE=sp-tdock" "  on its record's page, never the caller's HAIL_SPACE"
 hasnt "$(cat "$T/hail.calls")" "Delete the old branch" "  the worker's words stay in Orca: a pointer, not the question"
@@ -1432,6 +1594,9 @@ check "$(W "$WH" check "$T/pin/2026-10-19-pin.md" --json | python3 -c "import js
   "e98fda3439561d4537e1a3be298652f693f7f0ff672c7a88a9a8f9f06d327c4d" "the digest of an unchanged file is the one main's blueprintlib gave it"
 check "$(python3 - "$B" "$T/pin/2026-10-19-pin.md" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/../lib")
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import core_path; core_path.require()
 import blueprintlib as b
 bp = b.load(sys.argv[2]); st = bp["by_id"]["pin"]
@@ -1440,8 +1605,20 @@ task = lambda spec: {"tasks": [{"id": "t1", "task_title": "pin", "status": "disp
 rows = lambda spec: [r[0] for r in b.diff(bp, "testhost", {"pin": {"orca_task": "t1"}}, task(spec))["orca"]]
 print(b.spec_of(bp, st).endswith(b.yard_rules()), rows(b.spec_of(bp, st)), rows(b.spec_of(bp, st, rules=False)), rows("another brief"),
       rows(st["section"] + "\n\n" + b.YARD_RULES_PAST[0]), "bin/check <worktree>" in b.spec_of(bp, st))
+import common
+old_layer = Path("/srv/projects/old-layer")
+old_core = SimpleNamespace(tool=common.tool, overlay_root=lambda: old_layer)
+historical = tuple(r.replace("{check}", str(old_layer / "bin/check")) for r in (b.YARD_RULES,) + b.YARD_RULES_PAST)
+with patch.dict(sys.modules, {"common": old_core}):
+    assert all(rows(st["section"] + "\n\n" + r) == ["ok"] for r in historical)
+    print("old_core", len(b._past_rules()),
+          all(rows(st["section"] + "\n\n" + r) == ["ok"] for r in historical), "changed" in rows("another brief"))
+    old_core.overlay_root = lambda: None
+    print("no_overlay", len(b._past_rules()))
 PY
-)" "True ['ok'] ['ok'] ['changed', 'ok'] ['ok'] True" "  the spec ends in the rules, bin/check's among them; a Task made before them, or under their earlier text, is not drift; another brief is"
+)" "True ['ok'] ['ok'] ['changed', 'ok'] ['ok'] True
+old_core 5 True True
+no_overlay 2" "  the rules keep historical Task specs unchanged on an older core; another brief is still drift"
 
 echo "  wharf apply --watch --launch: the launches started, capped, and reported launched"
 mkdir -p "$WS/bin"
@@ -1494,6 +1671,18 @@ printf '{"session": "busy-0000-4000-8000-000000000000", "branch": "claude/testho
 sleep 300 & BSY=$!; printf '{"pid": %s, "sessionId": "busy-0000-4000-8000-000000000000", "status": "shell"}' "$BSY" > "$T/sess/busy.json"
 out=$(L env WHARF_WATCH_PASSES=1 STUB_GH_MERGED=claude/testhost/2026-10-17-lb1 "$WH" apply --watch --launch --launches 1 --every 0 "$LB" --plan wp)
 has "$out" "raised: waits for its lock (session busy-000 holds it, live, not handed over)" "a lock a live session holds and never handed over: the launch waits"
+# gone to other work (bin/autofinish's gone_elsewhere): busy, its transcript outside, no write for 45 min — taken, as
+# autofinish-run's lock_refusal takes it; then the launch is undone for the cases after
+mkdir -p "$T/ccd/projects/x"
+printf '{"type": "user", "cwd": "%s", "message": {"role": "user", "content": "go on"}}\n' "$T/elsewhere" > "$T/ccd/projects/x/busy-0000-4000-8000-000000000000.jsonl"
+printf '{"session": "busy-0000-4000-8000-000000000000", "branch": "claude/testhost/2026-10-17-lb2", "seen": %s}' "$(( $(date +%s) - 2700 ))" > "$G2/claude/owner.json"
+printf '{"pid": %s, "sessionId": "busy-0000-4000-8000-000000000000", "status": "busy"}' "$BSY" > "$T/sess/busy.json"
+out=$(L env CLAUDE_CONFIG_DIR="$T/ccd" WHARF_WATCH_PASSES=1 STUB_GH_MERGED=claude/testhost/2026-10-17-lb1 "$WH" apply --watch --launch --launches 1 --every 0 "$LB" --plan wp)
+check "$(wc -l < "$WS/afrun.calls" | tr -d ' '):$(tail -n 1 "$WS/afrun.calls" | cut -d' ' -f1 | sed 's|.*/||')" "2:lb2" \
+  "  its holder busy but gone to other work (transcript outside, no write for 45 min): the launch starts (the landing review, 2026-11-20)"
+sed -i.bak '$d' "$WS/afrun.calls" && rm -f "$WS/afrun.calls.bak" "$G2/claude/autofinish.json" "$T/ccd/projects/x/busy-0000-4000-8000-000000000000.jsonl"
+printf '{"session": "busy-0000-4000-8000-000000000000", "branch": "claude/testhost/2026-10-17-lb2", "seen": %s}' "$(date +%s)" > "$G2/claude/owner.json"
+printf '{"pid": %s, "sessionId": "busy-0000-4000-8000-000000000000", "status": "shell"}' "$BSY" > "$T/sess/busy.json"
 python3 -c "import json, time; p='$G2/claude/owner.json'; d=json.load(open(p)); d['handover']=time.time(); json.dump(d, open(p, 'w'))"
 printf '{"pid": %s, "sessionId": "busy-0000-4000-8000-000000000000", "status": "busy"}' "$BSY" > "$T/sess/busy.json"
 out=$(L env WHARF_WATCH_PASSES=1 STUB_GH_MERGED=claude/testhost/2026-10-17-lb1 "$WH" apply --watch --launch --launches 1 --every 0 "$LB" --plan wp)
@@ -1521,7 +1710,7 @@ check "$(pst 'launch-lb1 launch-lb2')" "launch-lb1=launched launch-lb2=launched"
 
 echo "  the yard's start fixes (skipper-resilience S1, 2026-10-22): the trust step, the worktree Orca does not know yet, the brake, --orphans"
 # trust-projects, as a stub: records the config dir it ran for and, unless STUB_TRUST=no, writes what the
-# dialog would into that dir's .claude.json (the default login's is $HOME/.claude.json)
+# dialogs would (trust, and the external-imports dialog's No) into that dir's .claude.json (the default login's is $HOME/.claude.json)
 cat > "$WS/trust" <<'PY'
 #!/usr/bin/env python3
 import json, os
@@ -1529,7 +1718,8 @@ d = os.environ.get("CLAUDE_CONFIG_DIR")
 open(os.environ["STUB_TRUST_CALLS"], "a").write("%s\n" % (d or "default"))
 if os.environ.get("STUB_TRUST") != "no":
     f = os.path.join(d, ".claude.json") if d else os.path.join(os.environ["HOME"], ".claude.json")
-    j = json.load(open(f)); j.setdefault("projects", {})[os.environ["STUB_TRUST_REPO"]] = {"hasTrustDialogAccepted": True}
+    j = json.load(open(f)); j.setdefault("projects", {})[os.environ["STUB_TRUST_REPO"]] = {
+        "hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesWarningShown": True, "hasClaudeMdExternalIncludesApproved": False}
     json.dump(j, open(f, "w"))
 PY
 chmod +x "$WS/trust"
@@ -1571,7 +1761,7 @@ out=$(WT env STUB_WT_LIST=/elsewhere "$WH" apply "$S1F" --plan wp --once)
 has "$out" "not started: worktree not yet known to Orca (retried next pass)" "the first pass: said, and nothing started"
 check "$(( $(wstarts) - before ))/$(ledger s1f)/$(pj "p['tasks']['sf'].get('wt_deferred') is not None")" "0/[]/True" "  no ledger line, so spent() counts nothing"
 out=$(WT env STUB_WT_LIST=/elsewhere "$WH" apply "$S1F" --plan wp --once)
-check "$(( $(wstarts) - before ))/$(ledger s1f)" "1/['done']" "  the second pass starts it anyway (a registry that never lists it must not hold a block for ever)"
+check "$(( $(wstarts) - before ))/$(ledger s1f)" "1/['done']" "  the second pass starts it anyway (a registry that never lists it must not hold a step for ever)"
 S1G=$(oneblock s1g sg); before=$(wstarts)
 out=$(WT env STUB_WT_LIST="/elsewhere:$(cd "$WR" && pwd -P)/.claude/worktrees/sg" "$WH" apply "$S1G" --plan wp)
 check "$(( $(wstarts) - before ))/$(pj "p['tasks']['sg'].get('wt_deferred')")" "1/None" "a worktree Orca lists: started at once, nothing deferred"
@@ -1646,11 +1836,11 @@ yp() { python3 -c "import json; p=json.load(open('$YD/plans/$1/plan.json')); pri
 gt() { git -C "$1" -c user.name=t -c user.email=t@t "${@:2}"; }
 git init -q --bare -b main "$YD/origin.git"
 YR="$HOME/projects/yardrepo"; git clone -q "$YD/origin.git" "$YR" 2>/dev/null
-printf '# yardrepo\n\n- physical: none\n' > "$YR/AGENTS.md"; gt "$YR" add -A; gt "$YR" commit -qm init; gt "$YR" push -q origin main 2>/dev/null
+printf '# yardrepo\n\n' > "$YR/AGENTS.md"; gt "$YR" add -A; gt "$YR" commit -qm init; gt "$YR" push -q origin main 2>/dev/null
 YBR=claude/testhost/2026-10-22-yb; YW="$YR/.claude/worktrees/yb"
 gt "$YR" worktree add -q "$YW" -b "$YBR"; mkdir -p "$YW/docs/blueprints"
 # ybp <ship> <repo> <front matter lines> <blocks>: the last two as printf formats, \n for a newline (mkbp's way)
-ybp() { { printf -- '---\nship: %s\nrepo: %s\ncreated: 2026-10-22\n%bblocks:\n' "$1" "$2" "$3"; printf "$4"; printf -- '---\n'; } > "$YW/docs/blueprints/2026-10-22-$1.md"
+ybp() { { printf -- '---\nship: %s\nrepo: %s\ncreated: 2026-10-22\n%bsteps:\n' "$1" "$2" "$3"; printf "$4"; printf -- '---\n'; } > "$YW/docs/blueprints/2026-10-22-$1.md"
         echo "$YW/docs/blueprints/2026-10-22-$1.md"; }
 shellblock() { printf '%s' '  - id: '"$1"'\n    provider: shell\n    command: "echo '"$1"' >> \\"$YOUT\\""\n'; }
 # a decision on a doc that is not there: its gate never opens, so the ship stays un-ended and holds its pin
@@ -1664,7 +1854,7 @@ YL=$(ybp yloose loose '' "$(shellblock yl)"); YN=$(ybp ynull nullrepo '' "$(shel
 Y8=$(ybp yeight yardrepo '' '  - id: y8\n    provider: shell\n    command: "echo y8-${CLAUDE_UNATTENDED:-none}-${DISPATCH_DEPTH:-unset} >> \\"$YOUT\\""\n')
 Y9=$(ybp ynine yardrepo '' "$(shellblock y9)")
 pushed blueprints
-check "$(grep -c '^    command: "echo y1 >> \\"$YOUT\\""$' "$Y1")" "1" "(the fixture: a shell block's command quoted as the suite's others)"
+check "$(grep -c '^    command: "echo y1 >> \\"$YOUT\\""$' "$Y1")" "1" "(the fixture: a shell step's command quoted as the suite's others)"
 
 out=$(Y "$WH" apply --yard "$Y1" --plan yp1 2>&1); check "$?" "0" "off the yard: --yard exit 0"
 has "$(cat "$YD/ssh.calls")" "-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- --pinned " "  re-run over the yard's alias (wharf-runs/ssh)"
@@ -1681,7 +1871,7 @@ check "$(yp yp1 "p['blueprints']['yone']['main'] == '$YR', p['blueprints']['yone
 check "$(yp yp1 "[p['blueprints']['yone']['laid_by'][k] for k in ('mode', 'depth', 'session', 'host')]")" "['attended', 0, 'mgr-1', 'testhost']" \
   "  laid_by computed on the caller: attended, depth 0, its session, its host"
 check "$(yp yp1 "p['blueprints']['yone']['merge']")" "{'value': 'yes', 'why': 'default'}" "  merge: yes by default, recorded with why"
-check "$(cat "$YD/yout")" "y1" "  and the first apply ran its block there"
+check "$(cat "$YD/yout")" "y1" "  and the first apply ran its step there"
 
 : > "$YD/ssh.calls"
 out=$(YH "$WH" apply --yard "$Y2" --plan yp2 2>&1); check "$?" "0" "on the yard: --yard exit 0"
@@ -1715,7 +1905,7 @@ out=$(Y "$WH" check "$Y1" --plan yp1 --accept 2>&1); check "$?" "2" "wharf check
 has "$out" "wharf check --accept: yone refused — it is pinned" "  says so, as apply does"
 check "$([ "$(cat "$YD/plans/yp1/plan.json")" = "$before" ] && echo same)" "same" "  plan.json unchanged: the ship stays on its copy"
 
-YNR="$HOME/projects/nullrepo"; git init -q -b main "$YNR"; printf '# n\n\n- physical: none\n' > "$YNR/AGENTS.md"
+YNR="$HOME/projects/nullrepo"; git init -q -b main "$YNR"; printf '# n\n\n' > "$YNR/AGENTS.md"
 YNB="$YNR/2026-10-22-ynull.md"; sed 's/^\(    command: "echo \)yn/\1yn-plain/' "$YN" > "$YNB"
 Y "$HM" $SHIP wharf --id ypn > /dev/null
 out=$(Y "$WH" apply "$YNB" --plan ypn 2>&1); check "$?" "0" "a scope with yard null: the plain apply goes ahead (no yard named yet, nothing refused: until S3)"
@@ -1750,7 +1940,7 @@ YF="$YW/docs/blueprints/2026-10-22-yfar.md"
 { printf -- '---\nship: yfar\nrepo: yardrepo\ncreated: 2026-10-22\nblocks:\n  - id: yf\n    provider: orca\n    agent: claude\n    host: farhost\n---\n'; brief yf t t; } > "$YF"
 pushed far   # the push check comes first: the load, which holds the host rule, reads a pushed file
 out=$(Y "$WH" apply --yard "$YF" --plan ypf 2>&1); check "$?" "2" "host: farhost, a host that is no scope's yard: refused at compile, exit 2"
-has "$out" "block yf: host: farhost has no launcher from the yard; run that step by hand or as a pickup" "  says so"
+has "$out" "step yf: host: farhost has no launcher from the yard; run that step by hand or as a pickup" "  says so"
 sed 's/host: farhost/host: yardhost/' "$YF" > "$YD/near.md"
 check "$(Y "$WH" check "$YD/near.md" > /dev/null 2>&1; echo $?)" "0" "  host: yardhost, a yard, passes"
 
@@ -1775,7 +1965,7 @@ has "$(cat "$YD/ssh.calls")" '"mode": "unattended"' "  carried across as unatten
 check "$(yp yp5 "p['blueprints']['yfive']['laid_by']['mode'], p['blueprints']['yfive']['merge']")" "unattended {'value': 'no', 'why': 'unattended'}" \
   "  recorded so on the yard, and its merge is no, why unattended"
 out=$(Y env DISPATCH_SHIP=s DISPATCH_PLAN=p "$WH" apply --yard "$Y9" --plan yp9s 2>&1)
-check "$(yp yp9s "p['blueprints']['ynine']['laid_by']['mode']" 2>/dev/null || echo "$out" | tail -3)" "unattended" "a lay from inside a ship's block (its env, no CLAUDE_UNATTENDED): unattended"
+check "$(yp yp9s "p['blueprints']['ynine']['laid_by']['mode']" 2>/dev/null || echo "$out" | tail -3)" "unattended" "a lay from inside a ship's step (its env, no CLAUDE_UNATTENDED): unattended"
 out=$(Y env CLAUDE_UNATTENDED=1 "$WH" apply --yard "$Y8" --plan yp8 2>&1); check "$?" "0" "an unattended lay through the yard: laid"
 check "$(grep y8 "$YD/yout")" "y8-laid_by-0" "  the yard runs it as unattended (CLAUDE_UNATTENDED restored), so start_refusal judges it as here"
 : > "$YD/ssh.calls"
@@ -1799,7 +1989,7 @@ br=$1; shift
 case "$br" in claude/*) ;; *) echo "dispatch: BRANCH must be claude/*" >&2; exit 2;; esac
 repo=; next=0
 while [ $# -gt 0 ]; do case "$1" in
-  --repo) repo=$2; shift 2;; --account|--model|--effort) [ -n "${2:-}" ] || exit 2; shift 2;; --next) next=1; shift;;
+  --repo) repo=$2; shift 2;; --account|--model|--effort|--model-why|--account-why) [ -n "${2:-}" ] || exit 2; shift 2;; --next) next=1; shift;;
   --needs) n=$(printf '%s' "${2:-}" | tr 'A-Z' 'a-z'); [[ $n =~ ^[a-z0-9][a-z0-9._-]{0,39}(,[a-z0-9][a-z0-9._-]{0,39})*$ ]] \
              || { echo "dispatch: --needs takes lower-case feature names, a,b (wharf-runs/features names each host's)" >&2; exit 2; }; shift 2;;
   *) echo "dispatch: unknown option $1" >&2; exit 2;; esac; done
@@ -1822,6 +2012,9 @@ case "${STUB_DISPATCH:-}" in
   fail1) echo "dispatch: launchctl bootstrap failed (plist removed)" >&2; exit 1;;
   late1) mark; echo "dispatch: a step after the schedule failed" >&2; exit 1;;
   sig) mark; exit 3;;
+  proved) echo "dispatch: $br proved done, nothing runs — nothing queued, already landed: every file it changed read so on origin/main; superseded words elsewhere (new work pushed past that head runs)"; exit 0;;
+  claimclosed) echo "dispatch: $br proved done, nothing runs — its claim read it superseded: its PR #9 closed unmerged at ccccccc (entry fleet:k1); new work pushed past that head runs"; exit 0;;
+  closed) echo "dispatch: $br proved done, nothing runs — nothing queued, closed unmerged: its PR #9 closed unmerged at ccccccc (a person's dispatch still runs it)"; exit 0;;
 esac
 mark; echo "started from the queue: yardhost:q2 (normal) on this Mac, at once; log /dev/null"
 SH
@@ -1844,44 +2037,49 @@ YS() { YH env YD="$YD" WHARF_DISPATCH="$YD/dispatch" WHARF_PICKUP="$YD/pickup" "
 # checkout is a worktree in the scratch dir, so the file it echoes is a committed, pushed blueprint
 sentbr() {
   local br="claude/testhost/2026-11-01-$1" wt="$YD/sent-$1"
-  gt "$YR" worktree add -q "$wt" -b "$br" main; mkdir -p "$wt/docs/handoff" "$wt/docs/blueprints"
+  gt "$YR" worktree add -q "$wt" -b "$br" "${SENT_FROM:-main}"; mkdir -p "$wt/docs/handoff" "$wt/docs/blueprints"
   { [ -z "${3:-}" ] || printf '%b' "$3"; brief "$1" "do $1" "done" | sed 1d; } > "$wt/docs/handoff/2026-11-01-$1.md"
   { printf -- '---\nship: %s\nrepo: yardrepo\ncreated: 2026-11-01\nblocks:\n' "$1"; printf "$2"; printf -- '---\n'
     for id in $(printf "$2" | sed -n 's/^  - id: //p'); do brief "$id" "do $id" "done"; done; } > "$wt/docs/blueprints/2026-11-01-$1.md"
-  gt "$wt" add -A; gt "$wt" commit -qm "Seed: $1"
+  gt "$wt" add -A
+  # SENT_FROM: a seed made beside that branch (pickup's `--beside` road, which a brief's Course doc takes on its own),
+  # its trailer naming the source's tip unless SENT_NO_TRAILER
+  if [ -n "${SENT_FROM:-}" ] && [ -z "${SENT_NO_TRAILER:-}" ]; then
+    gt "$wt" commit -qm "Seed: $1" -m "Seeded-From: $SENT_FROM $(gt "$YR" rev-parse "$SENT_FROM")"
+  else gt "$wt" commit -qm "Seed: $1"; fi
   echo "<!-- sent -->" >> "$wt/docs/blueprints/2026-11-01-$1.md"
   gt "$wt" commit -qam "Send: $1 (helm send)"; gt "$wt" push -q -u origin "$br" 2>/dev/null
   echo "$wt/docs/blueprints/2026-11-01-$1.md"
 }
 ccblock() { printf '%s' '  - id: '"$1"'\n    provider: claude-code\n'; }
-ledger() { yp "$1" "[(e['state'], e.get('id'), e.get('waited')) for e in p['blueprints']['$2']['ledger'] if e['op'] == 'seed' and e['block'] == '$2']"; }   # <plan> <ship>, its block of the same name
+ledger() { yp "$1" "[(e['state'], e.get('id'), e.get('waited')) for e in p['blueprints']['$2']['ledger'] if e['op'] == 'seed' and e['step'] == '$2']"; }   # <plan> <ship>, its block of the same name
 SJ=$(sentbr sentjob "$(ccblock sentjob)$(ccblock plainjob)")
 SJB=claude/testhost/2026-11-01-sentjob
 has "$(cd "$YR" && YD="$YD" "$YD/dispatch" "$SJB" --repo "$YR" --next 2>&1)" "work was committed after docs/handoff/2026-11-01-sentjob.md" "(the fixture: dispatch --next refuses a sent branch, helm send's commit after its brief: so the yard dispatches it plain)"
 : > "$YD/dispatch.calls"
 out=$(YS "$WH" apply --yard "$SJ" --plan yps --gen 0 2>&1); check "$?" "0" "a sent ship laid on its yard: exit 0"
-has "$out" "sentjob   started $SJB by dispatch, the branch it was sent on (started)" "  its block started by dispatch on the sent branch"
+has "$out" "sentjob   started $SJB by dispatch, the branch it was sent on (started)" "  its step started by dispatch on the sent branch"
 check "$(grep -c . "$YD/dispatch.calls")" "1" "  one dispatch"
 check "$(head -1 "$YD/dispatch.calls")" "$SJB --repo $YR | ship=yps task=none" "  plain dispatch <branch> --repo, the ship's env (DISPATCH_SHIP, no DISPATCH_TASK)"
 check "$(grep -c '^seed sentjob ' "$YD/pickup.calls")" "0" "  pickup seed never ran for it"
 check "$(yp yps "p['tasks']['sentjob']['seeded_branch'], p['tasks']['sentjob']['branch']")" "$SJB $SJB" "  seeded_branch and branch: the sent branch, which branch() reads back"
 check "$(ledger yps sentjob)" "[('done', '$SJB', None)]" "  one settled seed line naming the branch: started() reads it"
 has "$(Y "$HM" state yps | python3 -c "import json, sys; print([t.get('progress') for t in json.load(sys.stdin)['tasks'] if t['id'] == 'sentjob'])")" "dispatched $SJB, the branch it was sent on" "  the plan says running on it"
-has "$out" "plainjob  seeded and dispatched claude/yardhost/" "a block of the same ship whose id is not the branch's topic: seeded, as before"
+has "$out" "plainjob  seeded and dispatched claude/yardhost/" "a step of the same ship whose id is not the branch's topic: seeded, as before"
 check "$(grep -c "^seed plainjob --file .* --repo $YR --no-blueprint | ship=yps task=none\$" "$YD/pickup.calls")" "1" "  pickup seed <id> --no-blueprint, the ship's env"
 out=$(YS "$WH" apply --yard "$SJ" --plan yps --gen 0 2>&1); check "$?" "0" "the pass again (a rejoin): exit 0"
-has "$out" "sentjob   started already (the ledger)" "  the sent block: started already"
+has "$out" "sentjob   started already (the ledger)" "  the sent step: started already"
 check "$(grep -c . "$YD/dispatch.calls")/$(grep -c . "$YD/pickup.calls")" "1/1" "  nothing dispatched or seeded twice"
 
 SC=$(sentbr sentwait "$(ccblock sentwait)"); SCB=claude/testhost/2026-11-01-sentwait; : > "$YD/dispatch.calls"
 out=$(YS env STUB_DISPATCH=unread "$WH" apply --yard "$SC" --plan ypc --gen 0 2>&1); check "$?" "0" "dispatch saying the queue does not read: exit 0"
 has "$out" "sentwait  not started: dispatch refused $SCB — dispatch: the queue does not read" "  not started, dispatch's reason said"
 check "$(yp ypc "sorted(set((e['state'], e.get('waited')) for e in p['blueprints']['sentwait']['ledger'] if e['op'] == 'seed'))")" "[('failed', True)]" \
-  "  each line failed, as waited: it spends none of the block's starts"
+  "  each line failed, as waited: it spends none of the step's starts"
 for _ in 1 2 3; do YS env STUB_DISPATCH=unread "$WH" apply --yard "$SC" --plan ypc --gen 0 > /dev/null 2>&1; done
 check "$(yp ypc "[(e['state'], e.get('waits', 0) >= 4) for e in p['blueprints']['sentwait']['ledger'] if e['op'] == 'seed']")" "[('failed', True)]" \
   "  the same wait, pass after pass, its words changing (dispatch's counts): one ledger line, its waits counted"
-hasnt "$(Y "$HM" state ypc | python3 -c "import json, sys; print([t['status'] for t in json.load(sys.stdin)['tasks'] if t['id'] == 'sentwait'])")" "failed" "  three more answers in those words: the block is not failed"
+hasnt "$(Y "$HM" state ypc | python3 -c "import json, sys; print([t['status'] for t in json.load(sys.stdin)['tasks'] if t['id'] == 'sentwait'])")" "failed" "  three more answers in those words: the step is not failed"
 n0=$(grep -c . "$YD/dispatch.calls")
 out=$(YS env STUB_DISPATCH=queued "$WH" apply --yard "$SC" --plan ypc --gen 0 2>&1)
 has "$out" "sentwait  started $SCB by dispatch, the branch it was sent on (queued as yardhost:q1)" "  the next pass dispatches it again: queued, said"
@@ -1893,7 +2091,7 @@ for _ in 1 2 3; do YS env STUB_DISPATCH=never "$WH" apply --yard "$SV" --plan yp
 check "$(yp ypv "sorted(set(e.get('waited') for e in p['blueprints']['sentnever']['ledger'] if e['op'] == 'seed'))")" "[None]" \
   "\"refused, never queued\" (no host may take it): no wait, each refusal counted"
 has "$(Y "$HM" state ypv | python3 -c "import json, sys; print([t['status'] for t in json.load(sys.stdin)['tasks'] if t['id'] == 'sentnever'])")" "failed" \
-  "  so the block fails once its starts are spent, as any start that keeps failing"
+  "  so the step fails once its starts are spent, as any start that keeps failing"
 
 SN=$(sentbr sentnob "$(ccblock sentnob)"); SNB=claude/testhost/2026-11-01-sentnob
 gt "$YD/sent-sentnob" rm -q docs/handoff/2026-11-01-sentnob.md; gt "$YD/sent-sentnob" commit -qm "no brief"
@@ -1907,6 +2105,18 @@ has "$out" "sentwork  raised: not started — $SWB holds work past its brief (bu
 check "$(grep -c . "$YD/dispatch.calls")/$(grep -c . "$YD/pickup.calls")" "0/0" "  neither dispatched nor seeded, either one (pickup would refuse the open topic)"
 check "$(yp ypn2 "len([e for e in p['blueprints']['sentnob'].get('ledger') or [] if e.get('op') == 'seed'])")/$(yp ypw "len([e for e in p['blueprints']['sentwork'].get('ledger') or [] if e.get('op') == 'seed'])")" "0/0" "  and no start spent"
 has "$(Y "$HM" state ypw | python3 -c "import json, sys; print([t.get('progress') for t in json.load(sys.stdin)['tasks'] if t['id'] == 'sentwork'])")" "holds work past its brief" "  the plan says why"
+# a sent seed made beside its sender's branch, which holds the brief's Course doc (seed-plan-base): the source's
+# commits are none of the seed's, so it starts; the same branch with no Seeded-From trailer still reads as work
+PSB=claude/testhost/2026-11-01-plansrc
+gt "$YR" worktree add -q "$YD/plansrc" -b "$PSB" main; mkdir -p "$YD/plansrc/docs"; echo plan > "$YD/plansrc/docs/plan.md"
+gt "$YD/plansrc" add -A; gt "$YD/plansrc" commit -qm "the plan, on the sender's branch only"
+SBS=$(SENT_FROM=$PSB sentbr sentbes "$(ccblock sentbes)"); SBSB=claude/testhost/2026-11-01-sentbes; : > "$YD/dispatch.calls"
+out=$(YS "$WH" apply --yard "$SBS" --plan ypbs --gen 0 2>&1)
+has "$out" "started $SBSB by dispatch, the branch it was sent on" "a sent seed made beside its sender's branch: started on it"
+check "$(grep -c . "$YD/dispatch.calls")" "1" "  one dispatch"
+SBN=$(SENT_FROM=$PSB SENT_NO_TRAILER=1 sentbr sentbno "$(ccblock sentbno)"); SBNB=claude/testhost/2026-11-01-sentbno
+out=$(YS "$WH" apply --yard "$SBN" --plan ypbn --gen 0 2>&1)
+has "$out" "$SBNB holds work past its brief (docs/plan.md): not started on it" "  without its Seeded-From trailer: the source's commit is work, raised as before"
 
 SK=$(sentbr sentcut "$(ccblock sentcut)"); SKB=claude/testhost/2026-11-01-sentcut; : > "$YD/dispatch.calls"
 YS env WHARF_CRASH=seed:sentcut "$WH" apply --yard "$SK" --plan ypk --gen 0 > /dev/null 2>&1; check "$?" "9" "a crash after dispatch answered, before its record: exit 9"
@@ -1935,6 +2145,12 @@ has "$(sentone sentlate late1)" "sentlate  started claude/testhost/2026-11-01-se
 has "$(sentone sentsig sig)" "sentsig  raised: dispatched claude/testhost/2026-11-01-sentsig, not confirmed started" \
   "any other exit (a signal): a start, raised to the skipper"
 check "$(ledger yp-sentsig sentsig)" "[('done', 'claude/testhost/2026-11-01-sentsig', None)]" "  settled done: never sent twice"
+has "$(sentone sentproved proved)" "landed: claude/testhost/2026-11-01-sentproved proved done by dispatch, nothing runs" \
+  "a landed proof is done, though another line says superseded (park-prevention S1's landing review)"
+has "$(sentone sentclosed closed)" "raised: dispatched claude/testhost/2026-11-01-sentclosed, its pull request closed unmerged" \
+  "a closed unmerged proof is raised, never done"
+has "$(sentone sentclaimclosed claimclosed)" "raised: dispatched claude/testhost/2026-11-01-sentclaimclosed, its pull request closed unmerged" \
+  "a closed unmerged proof read at the claim is raised too, never done (round 2)"
 sentone sentneed "" '---\nneeds: [GPU, docker]\n---\n' > /dev/null
 has "$(grep '^claude/testhost/2026-11-01-sentneed ' "$YD/dispatch.calls")" "--repo $YR --needs docker,gpu | ship=yp-sentneed" "the brief's needs: line, as pickup reads it: --needs docker,gpu"
 out=$(sentone sentbadneed "" '---\nneeds: gpu!!\n---\n')
@@ -1943,16 +2159,26 @@ has "$out" "sentbadneed  not started: dispatch refused claude/testhost/2026-11-0
 check "$(ledger yp-sentbadneed sentbadneed | cut -c1-23)" "[('failed', None, None)" "  a failed start, counted: no host is guessed for it"
 f=$(sentbr senttask "$(ccblock senttask)")
 YS env DISPATCH_TASK=other-block "$WH" apply --yard "$f" --plan yp-senttask --gen 0 > /dev/null 2>&1
-check "$(grep '^claude/testhost/2026-11-01-senttask ' "$YD/dispatch.calls" | sed 's/.* task=//')" "none" "  a caller that is itself a block (DISPATCH_TASK): the start carries none"
+check "$(grep '^claude/testhost/2026-11-01-senttask ' "$YD/dispatch.calls" | sed 's/.* task=//')" "none" "  a caller that is itself a step (DISPATCH_TASK): the start carries none"
 f=$(sentbr senttick "$(ccblock senttick)")
 out=$(YS env STALLS_DEADLINE=$(( $(date +%s) + 545 )) "$WH" apply --yard "$f" --plan yp-senttick --gen 0 2>&1)
-has "$out" "senttick  started claude/testhost/2026-11-01-senttick by dispatch" "the yard's tick (about 545 s left when wharf begins): a sent block starts"
+has "$out" "senttick  started claude/testhost/2026-11-01-senttick by dispatch" "a caller with 545 s left: a sent step starts"
+# yard-start-budget: the time check stays. ask poll's own wharf step gives a start its time, but a caller with less
+# left than the start's 400 s and its 30 s margin is still refused: dispatch never runs, no ledger line, no start spent
+f=$(sentbr sentshort "$(ccblock sentshort)")
+: > "$YD/dispatch.calls"
+out=$(YS env STALLS_DEADLINE=$(( $(date +%s) + 420 )) "$WH" apply --yard "$f" --plan yp-sentshort --gen 0 2>&1)
+has "$out" "sentshort  refused: it needs 400s, more than is left before the tick's kill time" "a caller with 420 s left (under 400 + 30): a sent step is refused its start"
+check "$(grep -c . "$YD/dispatch.calls")/$(ledger yp-sentshort sentshort)" "0/[]" "  dispatch never called, nothing on the ledger: no start spent"
+out=$(YS env STALLS_DEADLINE=$(( $(date +%s) + 585 )) "$WH" apply --yard "$f" --plan yp-sentshort --gen 0 2>&1)
+has "$out" "sentshort  started claude/testhost/2026-11-01-sentshort by dispatch" "  the next pass with the poll's wharf step's time (600 s less wharf_once's 15): it starts"
 f=$(sentbr sentmodel '  - id: sentmodel\n    provider: claude-code\n    model: claude-opus-5-5\n    effort: high\n')
 YS "$WH" apply --yard "$f" --plan yp-sentmodel --gen 0 > /dev/null 2>&1
-has "$(grep '^claude/testhost/2026-11-01-sentmodel ' "$YD/dispatch.calls")" "--model claude-opus-5-5 --effort high" "a block's own model and effort (helm send --text's): passed to dispatch, never only shown"
+has "$(grep '^claude/testhost/2026-11-01-sentmodel ' "$YD/dispatch.calls")" "--model claude-opus-5-5 --effort high" "a step's own model and effort (helm send --text's): passed to dispatch, never only shown"
+has "$(grep '^claude/testhost/2026-11-01-sentmodel ' "$YD/dispatch.calls")" "--model-why wharf: explicit model or effort on the sent step" "the sent step records why its model is pinned"
 f=$(sentbr sentold "$(ccblock sentold)")
 for _ in 1 2 3; do YS env STUB_DISPATCH=fail1 "$WH" apply --yard "$f" --plan yp-sentold --gen 0 > /dev/null 2>&1; done
-has "$(YS "$WH" apply --yard "$f" --plan yp-sentold --gen 0 2>&1)" "sentold  not started: 3 starts failed" "  (the fixture: three counted failures spend a block's starts)"
+has "$(YS "$WH" apply --yard "$f" --plan yp-sentold --gen 0 2>&1)" "sentold  not started: 3 starts failed" "  (the fixture: three counted failures spend a step's starts)"
 python3 - "$YD/plans/yp-sentold/plan.json" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1]))
@@ -2022,7 +2248,7 @@ pushed absolute-repo
 out=$(Y env YARD_HOME="$YH2" "$WH" apply --yard "$Y11" --plan yp11 2>&1); check "$?" "0" "a repo: given as the caller's path, laid on a yard whose HOME differs: exit 0"
 check "$(yp yp11 "p['blueprints']['yeleven']['pin']['repo'], p['blueprints']['yeleven']['main']")" "yardrepo $YH2/projects/yardrepo" \
   "  keyed on the pin's repo: the yard's own clone, not the caller's path"
-check "$(tail -1 "$YD/yout")" "$(cd "$YH2/projects/yardrepo" && pwd -P)" "  and its block ran in that clone"
+check "$(tail -1 "$YD/yout")" "$(cd "$YH2/projects/yardrepo" && pwd -P)" "  and its step ran in that clone"
 # the finish review: the plan side of diff() wants the pin's key too, or a path `repo:` reads "differ: repo" every pass
 check "$(Y env HOME="$YH2" python3 - "$B" "$YD/plans/yp11" <<'PY'
 import json, sys; sys.path.insert(0, sys.argv[1]); import blueprintlib
@@ -2054,7 +2280,7 @@ check "$(wc -c < "$YD/afrun.calls" | tr -d ' ')" "0" "  a session's: no launch"
 out=$(YT env SKIPPER_SCOPE=dock "$WH" apply --once --all 2>&1)
 check "$(wc -c < "$YD/afrun.calls" | tr -d ' ')" "0" "  a skipper's: no launch"
 out=$(YT env DISPATCH_SHIP=ypm "$WH" apply --once --all 2>&1)
-check "$(wc -c < "$YD/afrun.calls" | tr -d ' ')" "0" "  a ship's block (its env): no launch"
+check "$(wc -c < "$YD/afrun.calls" | tr -d ' ')" "0" "  a ship's step (its env): no launch"
 out=$(Y env -u CLAUDE_CODE_SESSION_ID WHARF_AUTOFINISH_RUN="$WS/afrun" AFRUN_CALLS="$YD/afrun.calls" WHARF_DISPATCH_RC="$WS/drc" "$WH" apply --once --all 2>&1)
 check "$(wc -c < "$YD/afrun.calls" | tr -d ' ')" "0" "  off the yard, from a tick-like shell: no launch"
 out=$(YT "$WH" apply --once --all --dry-run 2>&1)
@@ -2089,11 +2315,11 @@ unset -f YT lblock
 
 # the tick on the yard: a pinned ship read from the plan's copy, with its branch on no checkout here
 touch "$HOME/.studio-brake";Y "$WH" apply --yard "$Y3" --plan yp3 > /dev/null 2>&1; rm -f "$HOME/.studio-brake"
-check "$(grep -c y3 "$YD/yout")" "0" "a ship laid under the brake: compiled, its block not started"
+check "$(grep -c y3 "$YD/yout")" "0" "a ship laid under the brake: compiled, its step not started"
 gt "$YR" worktree remove --force "$YW"; gt "$YR" branch -q -D "$YBR"
 out=$(YH "$WH" apply --once --all 2>&1); check "$?" "0" "  its branch checked out nowhere, the yard's tick: exit 0"
 hasnt "$out" "gone from this Mac" "  the pinned ship is found (its copy in the plan)"
-check "$(grep -c y3 "$YD/yout")" "1" "  and its block started by the tick"
+check "$(grep -c y3 "$YD/yout")" "1" "  and its step started by the tick"
 python3 - "$YD/plans" <<'PY'
 import json, os, sys
 root = sys.argv[1]; p = json.load(open(os.path.join(root, "yp1", "plan.json")))
@@ -2114,15 +2340,15 @@ has "$out" "raised: launch: finish is the skipper's (none named)" "  said"
 Y env PLANS_DIR="$YD/plans3" "$HM" $SHIP wharf --id ypi > /dev/null
 touch "$HOME/.studio-brake"; Y env PLANS_DIR="$YD/plans3" "$WH" apply "$YNR/inflight.md" --plan ypi > /dev/null 2>&1; rm -f "$HOME/.studio-brake"
 check "$(grep -c if1 "$YD/yout")/$(python3 -c "import json; print(bool(json.load(open('$YD/plans3/ypi/plan.json'))['blueprints']['inflight'].get('digest')))")" "0/True" \
-  "a ship with host: farhost accepted while its scope has no yard (its shell block held by the brake)"
+  "a ship with host: farhost accepted while its scope has no yard (its shell step held by the brake)"
 sed 's/"yard": null/"yard": "testhost"/' "$YREG" > "$YD/inyard.json"
 out=$(Y env PLANS_DIR="$YD/plans3" CLAUDE_REPOS_JSON="$YD/inyard.json" "$WH" apply --once --all 2>&1); check "$?" "0" "  its scope gains a yard (this host): the tick exit 0"
-has "$out" "inflight: warning — block if2: host: farhost has no launcher from the yard" "  one warning, naming the block"
+has "$out" "inflight: warning — step if2: host: farhost has no launcher from the yard" "  one warning, naming the step"
 check "$(grep -c if1 "$YD/yout")" "1" "  and the tick keeps driving it"
 out=$(Y env PLANS_DIR="$YD/plans3" CLAUDE_REPOS_JSON="$YD/inyard.json" "$WH" apply --once --all 2>&1)
-check "$(printf '%s' "$out" | grep -c 'warning — block if2')" "0" "  the next tick: not said again"
+check "$(printf '%s' "$out" | grep -c 'warning — step if2')" "0" "  the next tick: not said again"
 out=$(Y env CLAUDE_REPOS_JSON="$YD/inyard.json" "$WH" check "$YNR/inflight.md" 2>&1); check "$?" "2" "  a new compile of it (no plan that accepted it): refused, exit 2"
-has "$out" "block if2: host: farhost has no launcher from the yard" "    says so"
+has "$out" "step if2: host: farhost has no launcher from the yard" "    says so"
 rm -f "$T/config/wharf-runs/ssh"
 unset -f Y YH yp gt ybp shellblock pushed YS sentbr ccblock sentone ylf
 echo "  the on-main reads (skipper-resilience S9): work already on main is never built again"
@@ -2134,7 +2360,7 @@ git init -q --bare -b main "$OMO"
 git clone -q "$OMO" "$OMR" 2>/dev/null; git clone -q "$OMO" "$OMS" 2>/dev/null
 git -C "$OMR" symbolic-ref HEAD refs/heads/main; git -C "$OMS" symbolic-ref HEAD refs/heads/main
 mkdir -p "$OMR/docs/blueprints" "$OMR/old"
-printf '# om\n\n- physical: none\n' > "$OMR/AGENTS.md"; echo base > "$OMR/base.txt"; echo old > "$OMR/old/o.txt"
+printf '# om\n\n' > "$OMR/AGENTS.md"; echo base > "$OMR/base.txt"; echo old > "$OMR/old/o.txt"
 mkdir -p "$OMR/docs"; printf -- '- **M1** — not built yet\n- **M2** — not built yet\n' > "$OMR/docs/om.md"   # the design doc, on main before the plan
 git -C "$OMR" add AGENTS.md base.txt old docs/om.md; git -C "$OMR" "${GC[@]}" commit -qm "Init"; git -C "$OMR" push -q origin main 2>/dev/null
 git -C "$OMS" pull -q origin main 2>/dev/null
@@ -2165,7 +2391,7 @@ OMMAIN=$(git -C "$OMR" rev-parse main)
 omstranger out/fa.txt "built elsewhere" "Docs: fa landed by a sibling"
 FA=$(ombp oma fa '    done_when: {file: out/fa.txt}\n')
 out=$(OT "$WH" apply "$FA" --plan omp 2>&1)
-has "$out" "launched via $(git -C "$OMR" log -1 --format=%h origin/main -- out/fa.txt)" "(1) a done_when file on origin/main: the block ends, launched via the commit that put it there"
+has "$out" "launched via $(git -C "$OMR" log -1 --format=%h origin/main -- out/fa.txt)" "(1) a done_when file on origin/main: the step ends, launched via the commit that put it there"
 check "$(oms fa)/$(omst fa | cut -d: -f1)" "0/launched" "  no worker started; the plan says launched"
 check "$([ -n "$(omwt fa)" ] && echo made || echo none)/$(git -C "$OMR" rev-parse main)" "none/$OMMAIN" "  no worktree made, the local main untouched (a fetch of origin's main only)"
 check "$(omq fa)" "completed" "  and Orca's Task completed by the next pass"
@@ -2175,7 +2401,7 @@ MB=$(ombp omb mb '    done_when: {marker: docs/om.md#M1}\n')
 out=$(OT "$WH" apply "$MB" --plan omp 2>&1); has "$out" "launched via" "(1) a done_when marker whose item says Built on origin/main: ended"
 MC=$(ombp omc mc '    done_when: {marker: docs/om.md#M2}\n'); before=$(wstarts)
 out=$(OT "$WH" apply "$MC" --plan omp 2>&1)
-check "$(( $(wstarts) - before ))/$(printf '%s' "$out" | grep -c 'launched via')" "1/0" "  an item that says not built: no hit, the block starts"
+check "$(( $(wstarts) - before ))/$(printf '%s' "$out" | grep -c 'launched via')" "1/0" "  an item that says not built: no hit, the step starts"
 NC=$(ombp omn nc '    done_when: {file: out/nc.txt}\n'); before=$(wstarts)
 out=$(OT "$WH" apply "$NC" --plan omp 2>"$OM/err"); check "$(( $(wstarts) - before ))" "1" "no hit (the file is not on main): today's start"
 check "$(cat "$OM/err")" "" "  and nothing said on stderr"
@@ -2206,7 +2432,7 @@ prj() { printf '[%s, [{"number": %s, "merged_at": %s, "head": {"ref": "claude/te
 OA() { OT env -u PLAN_NO_GH WHARF_BIN="$B" STUB_API="$OM/api.json" STUB_API_CALLS="$OM/api.calls" "$OM/wharf-api" "$@"; }
 PA=$(ombp ompa pa); before=$(wstarts)
 out=$(OA apply "$PA" --plan omp 2>&1)
-has "$out" "launched via #7" "(2) a merged PR whose head is the block's branch: launched via #N"
+has "$out" "launched via #7" "(2) a merged PR whose head is the step's branch: launched via #N"
 check "$(( $(wstarts) - before )) $(head -1 "$OM/api.calls")" "0 GET /repos/testowner/demo/pulls?state=closed&per_page=10&head=testowner:claude%2Ftesthost%2F2026-10-23-pa" "  nothing started; asked for the closed pulls of that head"
 PB=$(ombp ompb pb); before=$(wstarts)
 out=$(OA apply "$PB" --plan omp 2>&1); check "$(( $(wstarts) - before ))/$(printf '%s' "$out" | grep -c 'launched via')" "1/0" "  a PR closed unmerged (merged_at null): no hit, the block starts"
@@ -2257,7 +2483,7 @@ out=$(OT "$WH" apply "$BH" --plan omp 2>&1); check "$(( $(wstarts) - before ))/$
 omstranger sib/x.txt "theirs" "Feat: x"; SIBSHA=$(git -C "$OMS" rev-parse --short=7 HEAD)
 SA=$(ombp omsa sa '    owns: [sib/]\n'); before=$(wstarts)
 out=$(OT "$WH" apply "$SA" --plan omp 2>&1)
-has "$out" "raised: a sibling may have built this ($SIBSHA)" "(4) an owned path moved on main by a commit of no block of this ship: raised, naming it"
+has "$out" "raised: a sibling may have built this ($SIBSHA)" "(4) an owned path moved on main by a commit of no step of this ship: raised, naming it"
 check "$(( $(wstarts) - before ))/$(omst sa)" "0/waiting:a sibling may have built this ($SIBSHA)" "  not started; a waiting report for the skipper"
 OT "$WH" apply "$SA" --plan omp --once > /dev/null 2>&1
 check "$(grep -c "a sibling may have built this" "$T/wplans/omp/events.jsonl")" "1" "  the next pass holds it and reports nothing again"
@@ -2280,7 +2506,7 @@ git -C "$OMS" "${GC[@]}" cherry-pick FETCH_HEAD > /dev/null 2>&1; git -C "$OMS" 
 { printf -- '---\nship: chain\nrepo: %s\ncreated: 2026-10-23\nblocks:\n  - id: sd\n    provider: orca\n    agent: claude\n    done_when: {file: src/own.txt}\n' "$OMR"
   printf '  - id: se\n    provider: orca\n    agent: claude\n    depends_on: [sd]\n---\n'; brief sd t t; brief se t t; } > "$OMR/docs/blueprints/2026-10-23-chain.md"
 before=$(wstarts); out=$(OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-chain.md" --plan omp 2>&1)
-check "$(omst sd | cut -d: -f1)/$(oms se)/$(printf '%s' "$out" | grep -c 'sibling may')" "launched/1/0" "  the predecessor landed as a rebased copy: it ends, and the next block starts (its own patch is no stranger's)"
+check "$(omst sd | cut -d: -f1)/$(oms se)/$(printf '%s' "$out" | grep -c 'sibling may')" "launched/1/0" "  the predecessor landed as a rebased copy: it ends, and the next step starts (its own patch is no stranger's)"
 check "$(git -C "$OMR" merge-base --is-ancestor origin/main claude/testhost/2026-10-23-se && echo on)/$(git -C "$OMR" config --get branch.claude/testhost/2026-10-23-se.merge || echo none)" "on/none" \
   "  and its branch starts from the origin/main that holds the predecessor's work (local main is behind), tracking nothing"
 SF=$(ombp omsf sf '    owns: [src/own.txt]\n'); out=$(OT "$WH" apply "$SF" --plan omp 2>&1)
@@ -2291,22 +2517,22 @@ omstranger out/lw.txt "built" "Feat: lw elsewhere"
 { printf -- '---\nship: lship\nrepo: %s\ncreated: 2026-10-23\nblocks:\n  - id: lw\n    provider: orca\n    agent: claude\n    done_when: {file: out/lw.txt}\n' "$OMR"
   printf '  - id: ll\n    provider: shell\n    command: "true"\n    depends_on: [lw]\n    launch: finish\n---\n'; brief lw t t; } > "$OMR/docs/blueprints/2026-10-23-lship.md"
 before=$(wstarts); out=$(OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-lship.md" --plan omp 2>&1)
-check "$(omst lw | cut -d: -f1)/$(omst ll | cut -d: -f1)/$(( $(wstarts) - before ))" "launched/launched/0" "a launch: finish block after a worker the reads ended: launched too, no skipper to wait for"
+check "$(omst lw | cut -d: -f1)/$(omst ll | cut -d: -f1)/$(( $(wstarts) - before ))" "launched/launched/0" "a launch: finish step after a worker the reads ended: launched too, no skipper to wait for"
 check "$(printf '%s' "$out" | grep -c "launch: finish is the skipper's")" "0" "  and not raised as the skipper's"
 omstranger out/lx.txt "built" "Feat: lx elsewhere"
 { printf -- '---\nship: lship3\nrepo: %s\ncreated: 2026-10-23\nblocks:\n  - id: lx\n    provider: orca\n    agent: claude\n    done_when: {file: out/lx.txt}\n' "$OMR"
   printf '  - id: ly\n    provider: shell\n    command: "true"\n    depends_on: [lx]\n    launch: finish\n---\n'; brief lx t t; } > "$OMR/docs/blueprints/2026-10-23-lship3.md"
 touch "$HOME/.studio-brake"; OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-lship3.md" --plan omp > /dev/null 2>&1; rm -f "$HOME/.studio-brake"
-check "$(omst lx | cut -d: -f1)/$(omst ly | cut -d: -f1)" "launched/planned" "  (the reads end a worker under the brake; its launch block waits)"
+check "$(omst lx | cut -d: -f1)/$(omst ly | cut -d: -f1)" "launched/planned" "  (the reads end a worker under the brake; its launch step waits)"
 W "$HM" report omp --task lx --status done --progress "rebuilt by hand" > /dev/null
 out=$(OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-lship3.md" --plan omp 2>&1)
-check "$(omst ly | cut -d: -f1)" "waiting" "  once the predecessor reports a rebuild since, its on_main flag no longer ends the launch block"
+check "$(omst ly | cut -d: -f1)" "waiting" "  once the predecessor reports a rebuild since, its on_main flag no longer ends the launch step"
 { printf -- '---\nship: lship2\nrepo: %s\ncreated: 2026-10-23\nblocks:\n  - id: lv\n    provider: orca\n    agent: claude\n' "$OMR"
   printf '  - id: lm\n    provider: shell\n    command: "true"\n    depends_on: [lv]\n    launch: finish\n---\n'; brief lv t t; } > "$OMR/docs/blueprints/2026-10-23-lship2.md"
 touch "$HOME/.studio-brake"; OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-lship2.md" --plan omp > /dev/null 2>&1; rm -f "$HOME/.studio-brake"
 W "$HM" report omp --task lv --status launched --progress "launched via #12" > /dev/null   # landed by a launch, not by the reads
 out=$(OT "$WH" apply "$OMR/docs/blueprints/2026-10-23-lship2.md" --plan omp 2>&1)
-check "$(omst lm | cut -d: -f1)" "waiting" "  a predecessor a launch landed (its progress says launched via #N too): the launch block is not ended by it"
+check "$(omst lm | cut -d: -f1)" "waiting" "  a predecessor a launch landed (its progress says launched via #N too): the launch step is not ended by it"
 
 # before a retry: (1)-(3) again, (4) not
 RA=$(ombp omra ra '    retries: 1\n    owns: [rsib/]\n    done_when: {file: out/ra.txt}\n'); before=$(wstarts)

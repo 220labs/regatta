@@ -7,12 +7,21 @@
 #   --schedule   write and load one launchd agent: `crew-report week --write --publish` on Mondays at 07:30
 #                local time (after usage-report's morning render, so the cost CSVs are complete)
 #   --remove     unload that agent and delete its plist
+#   --schedule-usage [--export]   off a Mac (a yard node; on a Mac the overlay's `bootstrap.sh --schedule` writes it):
+#                write and load usage-report's tick, every 15 min and at load, as the Macs' usage job; --export
+#                adds `tick --export`, the node's one fenced folder of what trim reads (trim-node-usage, 2026-11-11).
+#                Loaded through wharf-runs' bin/systemd-launchctl (a user timer from the plist), under
+#                `<wharf-runs/label-prefix>.usage` where that key is set: the Macs' own label for the job
+#   --remove-usage   unload that job and delete its plist
 # Nothing here runs by itself: the job exists only after someone runs --schedule.
 #
 # Environment (the tests use it, so they never touch the real launchd):
 #   PLUMB_LAUNCH_DIR  where the plist goes        (default ~/Library/LaunchAgents)
 #   PLUMB_LAUNCHCTL   the launchctl to call      (default launchctl)
 #   PLUMB_LABEL       the job's label             (default dev.regatta.plumb.crew-report)
+#   PLUMB_USAGE_LABEL the usage job's label       (default <wharf-runs/label-prefix>.usage, else dev.regatta.usage)
+#   PLUMB_OS          this system's name          (default `uname`; Darwin is a Mac)
+#   PLUMB_LOG_DIR     the usage job's log folder  (default ~/Library/Logs/claude-weekly, the Macs' usage.log's)
 # The plist records the path of the crew-report it was installed from: from a linked worktree it
 # names the main checkout instead (as the core's install.sh does), since /finish removes a worktree.
 set -eu
@@ -26,6 +35,46 @@ la=${PLUMB_LAUNCH_DIR:-$HOME/Library/LaunchAgents}
 lc=${PLUMB_LAUNCHCTL:-launchctl}
 uid=$(id -u)
 plist="$la/$label.plist"
+os=${PLUMB_OS:-$(uname)}
+cfg=${REGATTA_CONFIG:-$HOME/.config/regatta}
+prefix=""
+# a label file that is there but does not read (unreadable, a folder, a link to nothing): the usage verbs refuse rather than fall back to
+# the default label and load a second job beside the prefix's (the landing review's D4-A); the other verbs carry on
+unread=""
+# the first line with any text, every blank dropped, as the core's config_line reads it (wharf-runs' install.sh).
+# A folder is judged by `-f`, never by sed's exit: macOS 27's sed reads a folder as empty and exits 0 (probed on
+# 27.2.1, 2026-11-25), where older ones failed, so the folder case passed as "no prefix" and main's suite went red.
+if [ -e "$cfg/wharf-runs/label-prefix" ] || [ -L "$cfg/wharf-runs/label-prefix" ]; then
+  if [ -f "$cfg/wharf-runs/label-prefix" ] && [ -r "$cfg/wharf-runs/label-prefix" ]; then
+    prefix=$(sed -n '/[^[:space:]]/{s/[[:space:]]//g;p;q;}' "$cfg/wharf-runs/label-prefix" 2>/dev/null) \
+      || { prefix=""; unread="$cfg/wharf-runs/label-prefix"; }
+  else
+    unread="$cfg/wharf-runs/label-prefix"
+  fi
+fi
+ulabel=${PLUMB_USAGE_LABEL:-${prefix:-dev.regatta}.usage}
+# the labels a usage job here may have loaded before, as wharf-runs' install.sh boots its own out: a moved prefix's
+# (label-prefix-previous) and the default's once a prefix is set, so a move never leaves two ticks exporting at once
+prev=""
+if [ -e "$cfg/wharf-runs/label-prefix-previous" ] || [ -L "$cfg/wharf-runs/label-prefix-previous" ]; then
+  if [ -f "$cfg/wharf-runs/label-prefix-previous" ] && [ -r "$cfg/wharf-runs/label-prefix-previous" ]; then
+    prev=$(sed -n '/[^[:space:]]/{s/[[:space:]]//g;p;q;}' "$cfg/wharf-runs/label-prefix-previous" 2>/dev/null) \
+      || { prev=""; unread="${unread:+$unread and }$cfg/wharf-runs/label-prefix-previous"; }
+  else
+    unread="${unread:+$unread and }$cfg/wharf-runs/label-prefix-previous"
+  fi
+fi
+old_ulabels=""
+[ -z "${PLUMB_USAGE_LABEL:-}" ] && [ -n "$prev" ] && [ "$prev.usage" != "$ulabel" ] && old_ulabels="$prev.usage"
+[ -z "${PLUMB_USAGE_LABEL:-}" ] && [ "$ulabel" != dev.regatta.usage ] && old_ulabels="$old_ulabels dev.regatta.usage"
+uplist="$la/$ulabel.plist"
+if [ "$os" = Darwin ]; then ulc=$lc; else ulc=${PLUMB_LAUNCHCTL:-$here/../wharf-runs/bin/systemd-launchctl}; fi
+# the usage verbs' label is read from those files unless PLUMB_USAGE_LABEL names it
+label_unread() {
+  [ -n "$unread" ] && [ -z "${PLUMB_USAGE_LABEL:-}" ] || return 0
+  echo "plumb: $unread does not read; the usage job's label is unknown, so nothing is loaded or removed (fix the file, or set PLUMB_USAGE_LABEL)" >&2
+  exit 1
+}
 
 case "${1:-}" in
   --check)
@@ -89,6 +138,62 @@ PY
     rm -f "$plist"
     echo "plumb: removed $label"
     ;;
+  --schedule-usage)
+    if [ "$os" = Darwin ] && [ -z "${PLUMB_USAGE_ON_DARWIN:-}" ]; then
+      echo "plumb: on a Mac the overlay's bootstrap.sh --schedule writes the usage job; not loading a second one" >&2
+      exit 1
+    fi
+    [ "$os" = Darwin ] || [ -x "$ulc" ] || [ -n "${PLUMB_LAUNCHCTL:-}" ] || { echo "plumb: no wharf-runs bin/systemd-launchctl beside this module ($ulc): nothing loads the job here" >&2; exit 1; }
+    case "${2:-}" in --export|"") ;; *) echo "usage: install.sh --schedule-usage [--export]" >&2; exit 2 ;; esac
+    label_unread
+    logs=${PLUMB_LOG_DIR:-$HOME/Library/Logs/claude-weekly}
+    mkdir -p "$la" "$logs"
+    python3 - "$job" "$ulabel" "$uplist" "$logs" "${2:-}" <<'PY'
+import os, plistlib, sys
+here, label, out, logs, export = sys.argv[1:6]
+env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + os.path.expanduser("~/.local/bin")}
+# A job does not inherit the installer's shell: carry the overrides that say where things are.
+for k in ("REGATTA_CONFIG", "REGATTA_HOME", "CLAUDE_REPOS_JSON", "USAGE_CONFIG"):
+    if os.environ.get(k):
+        env[k] = os.environ[k]
+plist = {
+    "Label": label,
+    "ProgramArguments": ["/usr/bin/python3", os.path.join(here, "bin", "usage-report"), "tick"] + (["--export"] if export else []),
+    # every 15 min, as the Macs' job (the overlay's usage_plist): an interval, so a host down at a slot runs the next
+    "StartInterval": 900,
+    "RunAtLoad": True,
+    "EnvironmentVariables": env,
+    "StandardOutPath": os.path.join(logs, "usage.log"),
+    "StandardErrorPath": os.path.join(logs, "usage.log"),
+}
+with open(out, "wb") as f:
+    plistlib.dump(plist, f)
+PY
+    for old in $old_ulabels; do
+      "$ulc" bootout "gui/$uid/$old" 2>/dev/null || true
+      rm -f "$la/$old.plist"
+    done
+    "$ulc" bootout "gui/$uid/$ulabel" 2>/dev/null || true
+    "$ulc" bootstrap "gui/$uid" "$uplist" 2>/dev/null || { sleep 2; "$ulc" bootstrap "gui/$uid" "$uplist"; }
+    echo "plumb: scheduled $ulabel (usage-report tick${2:+ --export} every 15 min) — $uplist"
+    ;;
+  --remove-usage)
+    # on a Mac the label is the overlay's own usage job (bootstrap.sh's, under the same prefix): never this one's to remove
+    if [ "$os" = Darwin ] && [ -z "${PLUMB_USAGE_ON_DARWIN:-}" ]; then
+      echo "plumb: on a Mac the usage job is the overlay's (bootstrap.sh --schedule); not removing it" >&2
+      exit 1
+    fi
+    [ "$os" = Darwin ] || [ -x "$ulc" ] || [ -n "${PLUMB_LAUNCHCTL:-}" ] || { echo "plumb: no wharf-runs bin/systemd-launchctl beside this module ($ulc): nothing can unload the job here, so nothing removed" >&2; exit 1; }
+    label_unread
+    # a moved prefix's job and the default label's too, as --schedule-usage boots them out (the build review)
+    for old in $old_ulabels; do
+      "$ulc" bootout "gui/$uid/$old" 2>/dev/null || true
+      rm -f "$la/$old.plist"
+    done
+    "$ulc" bootout "gui/$uid/$ulabel" 2>/dev/null || true
+    rm -f "$uplist"
+    echo "plumb: removed $ulabel"
+    ;;
   "") echo "plumb: the plugin needs no install; --schedule adds the weekly job, --check says what is set" ;;
-  *) echo "usage: install.sh [--check | --schedule | --remove]" >&2; exit 2 ;;
+  *) echo "usage: install.sh [--check | --schedule | --remove | --schedule-usage [--export] | --remove-usage]" >&2; exit 2 ;;
 esac

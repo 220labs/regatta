@@ -7,31 +7,127 @@ themselves. Requires the core (`regatta`); the rest of the module moves in piece
 | --- | --- |
 | `bin/orca-host` | Orca on this Mac kept to the registry: the app and its CLI, one project group per scope (anchor first, coloured, worktrees from local `main` in `.claude/worktrees/`), and the pairing to the Macs whose Orca it drives (`check`, `setup`, `scopes`, `pair PEER`, `--on PEER <verb>`); on a Linux peer the same verbs over `orca-ide`, its release `.deb` and the server's systemd user unit |
 | `bin/orca-serve-agent` | a Mac's Orca run as a headless server under a LaunchAgent in the login session, so it survives a reboot and reaches the keychain (`HOST\|here [--remove] [--dry-run]`); the agent's label is a config key. On Linux the systemd user unit `orca-serve.service` with linger, the one the agent guest's cloud-init writes |
-| `bin/dispatch`, `run-seed` | a seeded `claude/*` branch started with nobody at the keyboard: now, at a time, on another Mac (`--on`), or as the next step of a chain (`--next`); the run's records, its watcher and its window (`dispatch-rc`). With a queue home `--on` (a host, or `here`) is a preference — that host claims the entry first, any eligible host once it has waited a sweep or that host finds no room — and `--pin` the hard pin, for a run only that host can do (dispatch-queue S12) |
-| `bin/dispatch-queue` | `dispatch`'s fleet queue: one git ref every host claims from by compare-and-swap, a node-local queue per confidential scope, the outbox and the sweep; `dispatch --queue`, `--sweep`, `--priority` are its faces. A finish is an entry like a build (finish-as-task): one rank rule for every kind of task, a finish ahead of a build of the same priority, `--priority` taken as a build takes it (`autofinish-run --priority`, or `dispatch BRANCH --priority` raising one already queued), and a tombstone per finished tip, so no host runs a tip twice. `hosts put` writes a host's row for the Engine room page to `refs/regatta/hosts` (the queue's lease, the one other ref under the owner's D6-A exception), `hosts get` reads them (`--cached` skips the fetch); the page's verbs (the Engine room's S4): `repin QID HOST|any` and `cancel QID`, each refused to an unattended caller, and `features` for the row; `dispatch-rc settle --stale` ends the old peer road's records no run is behind |
-| `bin/systemd-launchctl` | launchctl's verbs (`bootstrap`, `bootout`, `print`, `kickstart`) over systemd's user manager: the launcher dispatch, dispatch-queue and `regatta check` use off macOS, so a Linux node runs the same plists — a RunAtLoad job as a transient unit, an interval or calendar job as a unit pair with an enabled timer |
-| `bin/autofinish`, `autofinish-run` | the lander: a sweep that judges each idle `claude/*` worktree by the start rules in its header and, once armed on a Mac, starts a fresh unattended `/finish` on it; `install.sh --schedule` adds the sweep. `autofinish arm --landings`, the landing switch apart from the sweep's, has a done `default` build hand its landing to dispatch, `--by handed` (task-shape S3) |
+| `bin/dispatch`, `run-seed` | a seeded `claude/*` branch started with nobody at the keyboard: now, at a time, on another Mac (`--on`), or as the next step of a chain (`--next`); the run's records, its watcher and its window (`dispatch-rc`). With a queue home `--on` (a host, or `here`) is a preference — that host claims the entry first, any eligible host once it has waited a sweep or that host finds no room — and `--pin` the hard pin, for a run only that host can do (dispatch-queue S12). `--account LABEL` prefers the login at fire time, then walks on under its normal rules; a usage-limit requeue drops that preference. `--account-pin LABEL` explicitly binds the login independently of the host. `--next` carries its inherited login as a preference |
+| `bin/dispatch-queue` | `dispatch`'s fleet queue: one git ref every host claims from by compare-and-swap, each confidential scope's own shared queue on a repo of the scope's (the registry's `queue_repo`, claimed by the scope's berths alone; a node-local folder on the putting host where it has none), the outbox and the sweep; `dispatch --queue`, `--sweep`, `--priority` are its faces. A finish is an entry like a build (finish-as-task): one rank rule for every kind of task, a finish ahead of a build of the same priority, a rank that goes on with its branch (priority-carry: a landing at its build's, an untyped re-put at its entry's, a waited-on step lifted to its waiter's in the order), `--priority` taken as a build takes it (`autofinish-run --priority`, or `dispatch BRANCH --priority` raising one already queued), a host's last free slot from a cap of 2 up kept from builds below `force` while a finish it could claim now waits, and a tombstone per finished tip, so no host runs a tip twice. `hosts put` writes a host's row for the Engine room page to `refs/regatta/hosts` (the queue's lease, the one other ref under the owner's D6-A exception), `hosts get` reads them (`--cached` skips the fetch); the page's verbs (the Engine room's S4): `repin QID HOST|any` and `cancel QID`, each refused to an unattended caller, and `features` for the row; `redraw QID ARM --why TEXT`, the owner's move of a queued build's drawn builder arm in place, refused to an unattended caller too; `dispatch-rc settle --stale` ends the old peer road's records no run is behind |
+| `bin/systemd-launchctl` | launchctl's verbs (`bootstrap`, `bootout`, `print`, `kickstart`) over systemd's user manager: the launcher dispatch, dispatch-queue and `regatta check` use off macOS, so a Linux node runs the same plists — a RunAtLoad job as a transient unit, an interval or calendar job as a unit pair with an enabled timer, a KeepAlive job (keel's lookout watch) as an enabled unit that restarts always, its PathState a condition |
+| `bin/autofinish`, `autofinish-run` | the lander: a sweep that judges each idle `claude/*` worktree by the start rules in its header and, once armed on a Mac, starts a fresh unattended `/finish` on it (a claimed finish's clean, unheld stale worktree, on a claim of another host's put, is moved to its tip past the start's refusals, before `landing()`, the old HEAD kept on a local `<branch>-stale-<head7>`); `install.sh --schedule` adds the sweep. `autofinish arm --landings`, the landing switch apart from the sweep's, has a done `default` build hand its landing to dispatch, `--by handed` (task-shape S3) |
 | `bin/pickup` | a session's branch picked up, seeded, reviewed or moved between Macs (`/pickup`, `/move`, `/later`) |
 | `bin/harness` | one set of verbs over every coding-agent CLI (Claude Code, Codex, Orca, Antigravity's `agy`), its adapters in `bin/harness_adapters/`; `dispatch BRANCH --harness agy` builds a seeded branch with agy on a builder host (its features line names `agy`) |
-| `bin/hail` | a pointer delivered to any session `harness` names — Claude Code's inbox socket (only to one idle 60 s or more, read back from the receiver), `codex queue` by thread, Orca's mailbox, a peer Mac over ssh, else helm's Talk, the mailbox (a row the peer's bell pulls, where ssh runs only the other way) and the file road; `--when idle` keeps a subscription that `hail subs --fulfil` sends |
-| `bin/wharf`, `blueprintlib.py` | a ship's blueprint checked and applied, block by block (`wharf check`, `wharf apply`); `wharf check <doc.md>` lists a Course doc's step sizes and warns past the block rule's window (`BLOCK_LINES`); `wharf apply --yard` lays it, pinned, on its scope's yard, and a plain apply of a ship whose scope has a yard is refused |
-| `bin/rc-hosts` | one Remote Control host per registry repo on this Mac; `--agents` also judges the clock's automations (what each one's launcher line starts, and whether its precheck fires it) |
+| `bin/hail` | a pointer delivered to any session `harness` names — Claude Code's inbox socket (only to one idle 60 s or more, read back from the receiver), `codex queue` by thread, Orca's mailbox, a peer Mac over ssh, else helm's Talk, the mailbox (a row the peer's bell pulls, where ssh runs only the other way) and the file road; a busy target is held as a subscription that `hail subs --fulfil` sends once it idles (the default; `--when now` refuses instead) |
+| `bin/wharf`, `blueprintlib.py` | a ship's blueprint checked and applied, step by step (`wharf check`, `wharf apply`); `wharf check <doc.md>` lists a Course doc's step sizes and warns past the step rule's window (`STEP_LINES`); `wharf apply --yard` lays it, pinned, on its scope's yard, and a plain apply of a ship whose scope has a yard is refused |
+| `bin/rc-hosts` | one Remote Control host per scope (its anchor) and per repo in no scope on this Mac, at interactive priority, 2 sessions each; an anchor serving leaves spawns `same-dir` with a `--settings` file naming them in `permissions.additionalDirectories`; `--agents` also judges the clock's automations (what each one's launcher line starts, and whether its precheck fires it) |
 | `bin/launcherlib.py` | the one rule for starting a job through claude-host (ask `rc-hosts --launcher`, executable or bare); `rc-hosts`, `clock` and helm load it |
-| `bin/clock` | the calendar: every agent-run job as an Orca automation, one launcher line on haiku in a neutral workspace (`schedule`, or `--launchd` for the OS form kept), launchd left the script jobs and `dispatch --at`; `list` both Macs, `check` (G5: an agent-run job on launchd, a confidential pass without its `--account`), `board` one page, `fire` a long job detached through launchd, or as an automation's precheck (seam P: a scheduled run starts no claude in Orca); `canary beat|check` a start path's heartbeat (the hourly `canary` automation's precheck fires the beat through launchd, `check` fails a beat past its window and a run that never beat) |
-| `bin/yard-node`, `node/` | the yard node: a hypervisor host (Ubuntu 24.04 autoinstall, an Incus preseed) and its agent guest's `#cloud-config`, rendered from the config dir and driven over `ssh <alias> incus …` (`render`, `apply`, `launch`, `snap`, `check`; `words`, the publish gate's word list to a named node, which every host's queue sweep runs `--all` hourly); a new named node comes up from the scripts alone: `add --node NAME --like OTHER --address IP` writes this host's side (the node folder, its ssh alias, its `regatta/fleet-ssh` line) and prints the post-install and sign-in lines, and after the owner's one sign-in `up --node NAME` sends `node/node-up.py` over ssh (the clones to origin, the overlay's `--config` and `--hooks`, the node's own walk, the first run, the fleet keys, both timers, a verdict), copies the word list and names the registry's hosts and berths still owed; a named node (`--node NAME`) is the same guest as a cloud VPS, its scope's repos in it, bought and booted through OpenTofu (`cloud plan|apply|show`; `tofu/hostinger/`, the guest's render as a post-install script; `tofu/oci/`, one arm64 Oracle A1.Flex with its A1 quota and a budget alert, the render as its user-data); every guest gets Node and sessionpipe in `/usr/local`, and a named node's clone unit gates sessionpipe's hooks with keel's `sheep` and writes no sink until the owner adds the sessions key; once the node's config names a queue home, the same unit joins it to the fleet — the queue's jobs (`dispatch --queue-jobs`) and one request for lighthouse's reef bounds, which the first sweep seeds (`reef apply --seed`), rerun by `yard-join.path` when the key or an overlay's marker lands; with `runner` set, the guest is also a CI runner's berth (`node/runner/`: its login, rootless podman's packages and ids, the nftables fence; the runner is wharf's `ci-provider --runner install`) |
+| `bin/jobguard.py` | the real-launcher rule: with the real `launchctl` (the bare word, or `/bin/launchctl`) or a `systemd-launchctl` whose bootstrap of that plist runs a real `systemctl` or `systemd-run`, a plist outside the real user's `Library/LaunchAgents` and run jobs' folder is refused (the home from the password database, never `$HOME`; the shim's unit folder likewise), so a suite's temp HOME never loads a job; dispatch-queue's job install and sweep/poll ensure, dispatch's two bootstraps, dispatch-rc's tidy-soon and the shim ask it. Also the run jobs' folder's one home (`.local/state/wharf-runs/jobs` under the home): a run's own jobs (dispatch's one-shots, the queue's claimed starts) are written there, never in LaunchAgents, so macOS raises no "may run in the background" notice per run; one RunAtLoad loader in LaunchAgents (`<prefix>.jobs-load`, written beside the first run job, registered once) runs `dispatch --load-jobs` at each login, which bootstraps every plist there launchd does not hold (`jobguard.py load`; Darwin only) |
+| `bin/clock` | the calendar: every agent-run job as an Orca automation, one launcher line on haiku in a neutral workspace (`schedule`, or `--launchd` for the OS form kept), launchd left the script jobs and `dispatch --at`; `list` both Macs, `check` (G5: an agent-run job on launchd, a confidential pass without its `--account`), `board` one page, `fire` a long job detached through launchd, or as an automation's precheck (seam P: a scheduled run starts no claude in Orca); `canary beat|start|check` a start path's heartbeat (the hourly `canary` automation's precheck fires the beat through launchd, `check` fails a beat past its window and a run that never beat; a per-login probe's start with no beat after it fails too) |
+| `bin/canary-probe` | the daily per-login canary: `dispatch --probe` of each enabled claude login on this Mac, judged at its first turn; `account pick` skips a login whose last probe never reached one; `install.sh --schedule-probe` adds the daily launchd job on a Mac that runs unattended work |
+| `bin/yard-node`, `node/` | the yard node: a hypervisor host (Ubuntu 24.04 autoinstall, an Incus preseed) and its agent guest's `#cloud-config`, rendered from the config dir and driven over `ssh <alias> incus …` (`render`, `apply`, `launch`, `snap`, `check`; `words`, the publish gate's word list and the Drive vault's `regatta/fleet/` values to a named node's config dir, which every host's queue sweep runs `--all` hourly); a new named node comes up from the scripts alone: `add --node NAME --like OTHER --address IP` writes this host's side (the node folder, its ssh alias, its `regatta/fleet-ssh` line) and prints the post-install and sign-in lines (`--role ROLE` writes a role profile's keys first, `node/profiles/`), and after the owner's one sign-in `up --node NAME` sends `node/node-up.py` over ssh (the clones to origin, the overlay's `--config` and `--hooks`, the node's own walk, the first run, the fleet keys, both timers, a verdict), copies the word list and names the registry's hosts and berths still owed; a named node (`--node NAME`) is the same guest as a cloud VPS, its scope's repos in it, bought and booted through OpenTofu (`cloud plan|apply|show`; `tofu/hostinger/`, the guest's render as a post-install script; `tofu/oci/`, one arm64 Oracle A1.Flex with its A1 quota and a budget alert, the render as its user-data); every guest gets Node and sessionpipe in `/usr/local`, and a named node's clone unit gates sessionpipe's hooks with keel's `sheep` and writes no sink until the owner adds the sessions key; once the node's config names a queue home, the same unit joins it to the fleet — the queue's jobs (`dispatch --queue-jobs`) and one request for lighthouse's reef bounds, which the first sweep seeds (`reef apply --seed`), rerun by `yard-join.path` when the key or an overlay's marker lands; every login dir gets the modules' skills and agents from the core's `node/link-logins`, at each start of that unit and from `yard-link.timer` every 5 minutes, so a login made after boot has /finish within minutes, and the same pass fast-forwards the node's clones (`node-up.py clones`), then, where the overlay's clone moved since its last `--config` there, runs it again with `up`'s put-backs (the node's pause, its walk, its own features rows, never the Macs' kick keys); with `runner` set, the guest is also a CI runner's berth (`node/runner/`: its login, rootless podman's packages and ids, the nftables fence; the runner is wharf's `ci-provider --runner install`); `node/crash-capture.sh`, run as root on an installed host, arms kdump and a 15 s journal sync so a crash leaves a record (`--check` compares only) |
 | `bin/check` | a checkout's check through its PR CI by default, with private inputs checked here; `--local` or unavailable CI uses local slots |
-| `bin/build-review` | the record of a build's own review loop: each dispatched build merges main in, runs `/finish`'s two reviewers, has a fresh reviewer verify each S1 and S2, fixes the confirmed ones, checks and repeats in its own session only while a round confirms a finding or its check is red (at most `wharf-runs/build-review-rounds`, 3), and records each round beside `autofinish.json` and the ended loop in the log dir's `build-review.jsonl`; a brief's `Review: finish only` line opts a doc-only run out. `covers` tells `/finish` its review may be skipped (the loop ended clean on the same code, its last review on the tip it handed over; a later tests-only check fix kept); `--phase finish` keeps an unattended landing's own loop, and `picks` says which of its verified findings' choices it takes itself; `compare` sets the builds' review beside the finishes' |
+| `bin/build-review` | the record of a build's own review loop: each dispatched build completes its wrap-up, curates and rebases before the last whole review, runs `/finish`'s planned reviewers, has a fresh reviewer verify each S1 and S2, fixes the confirmed ones, checks and repeats in its own session only while a round confirms a finding or its check is red (at most `wharf-runs/build-review-rounds`, banded by the diff's size: 2 by default), and records each round beside `autofinish.json` and the ended loop in the log dir's `build-review.jsonl`; a docs-only diff automatically skips the build loop, as does a brief's `Review: finish only` line. The planner names one reviewer under 100 inserted lines off classes 1 and 2; `build-review cap WORKTREE [--phase build|finish]` caps a loop at one full round under 100 inserted lines, including gated paths (the docs lane's build passes keep the configured cap for check repairs, while `--phase finish` caps `< 100` docs lines at 1, a full-lane read keeps the configured cap if a later fix shrinks the diff, and a vendor build whose review was clean and whose check was fixed after it ends clean where the lane cut the loop below the configured cap), with the existing narrow round still available. `covers` tells `/finish` its review may be skipped (the loop ended clean on the same code, its last review on the tip it handed over; a later tests-only check fix kept); `--phase finish` keeps an unattended landing's own loop, and `picks` says which of its verified findings' choices it takes itself, which it asks of the run's skipper and which stop; `compare` sets the builds' review beside the finishes'. Each round is also a `Build-review:` commit on the branch's own round ref, `refs/build-review/<branch>` (pushed beside it, never on the branch), so its rounds count across sessions and hosts, build and finish rounds alike, and two rules judge each round on that count — A, findings that do not converge; B, a diff that grows — in shadow until `wharf-runs/diverge-mode` is `arm` (rabbit-holes S1). Armed, a hit asks the owner `Redesign?`: `redesign` writes the D-item from the ref's evidence, the run ends `diverging` and relays it, and the woken run's `answer` splits, continues one more cap or lands as is; the ref is the stop's only store (rabbit-holes S2); a pick counts only from the owner's commit or a skipper's relay of that item, never a builder's own (rabbit-holes S7). Since S8 (D11-B) the armed road is `wharf-runs/diverge-road`'s: `split` continues a first trip one more cap by itself and lands a second trip, or a next loop that did not fall, as `land-split` — `split` writes the open findings into the Course doc as a new step whose `## Split from S<n> into S<m>` section owes a fresh architect's design pass (keel holds it), and the landing's verifier reads them as that step's (`carried`, `verdict: CARRIED`, never an S1); an open S1, a live system or a `Reversible: no` choice stays the owner's `Redesign?`. A loop ended at its cap runs `park`: one fix round of the branch (a `## Build fix round` section in its brief, dispatched with `dispatch --next`, counted on the round ref), and once that is spent or cannot start, the park as a D-item in the brief, relayed with helm's `bin/ask relay` and carded by its `Ask:` trailer, so a capped run never idles until the reaper ends it (build-cap-park) |
 | `hooks/cold_prompt.py` | every typed `/finish` in a `claude/*` worktree handed to a fresh run: cold or Fable at once, warm after the session commits its summary |
 | `hooks/force_mark.py` | the owner's typed message asking for "force", in any wording ("use the force", "force it"; never one with a refusing word within six words, a flag or rank named, a description or a git or OS force verb), marks the session for one `dispatch --priority force` (UserPromptSubmit; quoted, pasted, framed and subagent prompts never do) |
-| `bin/check_scope.py` | which commands of the check line a change reaches: `check`'s scope, and what `.github/ci/share.sh scope` asks for the Linux PR check and `share.sh macos --scoped` or `whole --scoped` for the Macs' (Linux share on or off); `macos-scope` prints its first-parent input, which on a local merge is that merge's delta |
+| `bin/check_scope.py` | which commands of the check line a change reaches: `check`'s scope (a module's suite by the module rule, and a sharded `tests/check.sh --shard <name>` by that shard's scripts, files outside `tests/` and the peers each names; in any repo, the commands a `.claude/check-scope.json` map gives globs, read from the check line's ref unattended), and what `.github/ci/share.sh scope` asks for the Linux PR check and `share.sh macos --scoped` or `whole --scoped` for the Macs' (Linux share on or off); `macos-scope` prints its first-parent input, which on a local merge is that merge's delta |
 | `bin/queue_holds.py` | whether dispatch's queue holds a branch's next step: the one reader autofinish, helm's stalls and sextant's soundings share |
+| `bin/stalecopy.py` | whether origin's branch took in every change a branch's copy here has (history: every commit one origin held, so a curation's containment proof took it in; content, never patch-id, for the probe without a branch), and the reset to it with a local `<branch>-local-pre-reset[-N]` backup: the one test and settle the landing's origin gate and dispatch's build road share (`stalecopy.py judge|settle`) |
+| `libexec/tidy` | a read-only windowed census (`regatta tidy`) over thirteen classes of unfinished work across `--repo` and the window, printing a Markdown digest or `--json`, dry unless `--apply` (confidential scopes walked from one registry snapshot and failed closed; peer and laptop worktrees and dispatched runs read over `ssh … bash -s` with nothing copied, GitHub standing in when the laptop does not answer; the census reads `pr stuck --json --dry-run` for C1–C3 (S8); `--apply` takes C1, C8 and C9's actions (S2) and C2's lander refinish road where `pr stuck` asked it (S8), sorts C11's whole TODO items with Sonnet on the weekly host (the gate's `tidy.todo` row, off to turn it off) and files each `auto` one in the log dir's `tidy/last-report.json` as a candidate `helm backlog` reads, starting no build of it (S7), and writes its report and asks ledger on a report branch of its own (S3), pruned of reports over 30 days old; `--scheduled` is the daily run, the open pass and a pass of each confidential scope this host is the yard of (`--shards`), whose report stays on the scope's anchor repo, run by the overlay's launchd job and a node's `yard-tidy.timer` (S4)) |
 | `hooks/close_reason.py` | a host session rc-hosts closed says why in its own last line (SessionEnd; wire it last, and give SessionEnd hooks 30 s) |
+
+Tidy reads updated review overflow comments across pages, including comments on closed issues, as report evidence;
+it starts no work from them. Its apply pass runs online TODO lint and saves a count-only daily census under the log
+dir's `tidy/days/`, for the rendering host's day-report. Scoped and repository-limited passes leave that open snapshot
+alone. Overflow findings alone are enough to publish the pass's report.
 
 The tools after `orca-serve-agent` find the core as wharf does (`lib/core_path.py`) and every peer
 through `common.tool()`: wharf (a hard edge: `branches`, `checkpoint`, `session_status`), keel,
 plumb's `tier_check`, lighthouse's `account` and the project-management tools `ask`, `helm` and
 `helmlib` (absent: a run's prompt drops the ask lines, `wharf check` refuses). Which Mac is which,
 who the owner is and where an overlay lives are config, below; the code names none of them.
+
+A landing meeting a build's unwritten split asks the owner through Redesign? (exit 5). It never takes over that
+split: finish-phase `split` and `end --outcome land-split` require a recorded round in this session's own finish loop.
+
+Codex and Antigravity caps use `build-review park` too, including on builder rows. The vendor record's `cap_park`
+receipt lets the queue take its recorded fix round as the next step or park its question with `wake: answer`.
+A Claude build's cap does the same through its supervisor: dispatch reads park's receipt from `build-review show`
+and passes it as `dispatch-queue ended --cap-park`, and the settle takes the recorded `--next` only where that
+session put it between the loop's cap end and park's record (`park_wrote_next`); else the cap parks for a person.
+A round records a green post-fix check green where the loop ends on it and on its last round, so a repaired green
+check at the cap earns the narrow round; below the cap a check repaired after its review stays red, so its review is granted.
+
+Normal dispatch briefs name `Tier: worker`, `sr-worker` or `principal-worker`; omit model, effort and
+login flags. Exceptional `--model` or `--effort` pins need `--model-why TEXT`, and a named `--account`
+(a preference) or `--account-pin` (a bind) needs `--account-why TEXT`. Reasons travel with the entry and appear in the queue and board;
+`--why` remains the host pin's reason.
+
+Typed dispatches schedule directly or put their builds on the fleet queue without laying a ship first
+(ships-default S5). The put names the ship and scope the yard's net adopts; the scope's skipper hears
+its asks unless `--skipper` names the typing session. Explicit `helm send` of a blueprint remains available,
+and wharf's `start_sent` still starts the steps of ships already laid.
+
+A caller that needs cancellation completed sets `DISPATCH_CANCEL_CONFIRM=1` on `dispatch BRANCH --cancel`.
+It requires exit zero and the line `dispatch: cancellation confirmed`. The queue and each peer must
+confirm completion; an unread queue, pending outbox, live entry, remaining job or unconfirmed peer returns 4.
+Peers running an older dispatcher cannot supply a receipt. Ordinary cancellation retains its best-effort exit.
+
+The armed helm tick also finds completed builds whose own finish never started. Its `--by lander --road done`
+requires a full review loop on the exact tip with no open findings, held only for a recognized transient reason
+or left without an end after its run died (its last check green). A current queue read must show no active entry
+anywhere; a dead host's claim must be reaped first, and no live session may hold the build. Under the queue ledger
+the held loop's job parks `review-held`; `parked_put` takes this road's finish over it at its tip only when its reason
+is one of the transient words (queue_holds' `done_held_park`). It needs the consent the build's own hand-over
+needs: a `default` branch dispatch started with a hand-over (`handed`: the switch on at its start), on a Mac whose
+landing switch is still on, or a fix round. The road spends one start per tip in
+`lander.json`, and keeps mode `ask`, owner holds (an unmarked `hold`; build CI's own is `/finish`'s to take off),
+binary and launcher gates. `/finish` runs all its gates and judges review coverage afresh.
+
+Before the last whole build review, complete the wrap-up and run `build-review prepare WORKTREE
+--message-file FILE --brief FILE --base origin/main` (use the configured main ref). The message file
+holds the final subject, why and co-author trailer. Preparation keeps checkpoints on `<branch>-raw`,
+saves the brief's intent in the git directory, removes that brief and its sidecars, curates one completed
+change without changing its wrap-up tree, rebases and publishes with an exact lease. It refuses a remote
+edit this build lacks, a rebase conflict or a failed final message scan. A later whole round repeats
+preparation without `--brief`; a narrow round retains its existing slice. Vendor launchers do this
+before their whole reviews too. Prepared checks use `--ci-no-merge`; nothing here readies or merges a PR.
+The vault (an `in_place` path `pr route` reads as tracked) keeps its checks and whole review on its existing
+history road; a scope's knowledge home, its `in_place` git-ignored, is reviewed as a plain PR repo.
+Before removing a brief, preparation pins its source commit and atomically saves a `phase: preparing`
+receipt with its intent. Failures retain that evidence for tier, step and decision gates. Successful
+publication atomically replaces it with `phase: published`; only published receipts prove preparation
+completed. Unreadable receipts hold the gates and cannot be recorded as absent evidence at a clean end.
+Both workflows are checked again after fetching, before any history rewrite. A held, capped, asked or diverging build
+restores and commits its validated saved brief for redispatch; the vendor launcher publishes that commit.
+A build that stops before its end gets the brief back at dispatch's fire (`build-review restore-brief`), from this
+host's receipt or, on any other host, from the intent preparation publishes to origin's
+`refs/build-intent/<branch>` (overhead-s7 D2-C); the loop's end retires that ref and archiving the branch deletes it
+(wharf's pre-push allows `refs/build-intent/claude/**`).
+Until then a spawn's `.review` left the branch with its brief, so the put-time spawn readers (the queue's route
+and claim, dispatch's first judgement) judge the preparation's source commit in place of a tip without its brief
+(`build-review prepared-source`, overhead-s7 D4-A): a prepared spawn queues in `local=_spawn` as it did before.
+Ordinary finish puts retain prepared landings on their source host (a host that claims no finish refuses them, until the finish entry carries the evidence: TODO.md [overhead-s7-finish-host]), because those puts do not transport the receipt and source objects. Vendor hand-over's
+existing evidence transport remains available.
+
+Each build loop's end saves `coverage` in its worktree record and durable log: `version: 1`,
+`covered`, `why`, `at` (epoch seconds), `tip`, `base`, `base_tip`, `reviewed`, `code_hash` (the
+whitespace-sensitive code diff hash). `preparation` carries the raw backup and prepared tip/base
+when preparation ran. A negative result still ends the loop and leaves review to `/finish`.
+The receipt also keeps `intent` (the brief text), `brief_path` (its original relative path) and
+`brief_tip` (the original source commit, kept across later preparation), `older` (the older briefs of the
+topic it took, with their `.review` and `.save`, as the HEAD it took them from held them) and `older_tip` (that
+commit, pinned) for another host; its `brief` path is local to the source host. A restore commits each older brief
+on its own, in date order, then the dispatch brief, and moves the branch once.
+`build-review covers WORKTREE --json` returns a fresh object with the same shape, exit 0 only when
+covered. A later landing must rejudge its current tip: a saved yes never grants credit for a move.
+The build's end judges prospective credit for another session; an ordinary read still refuses
+its own session's record. Older records have no snapshot and keep the existing live judge.
+
+On a node, `node-up` and `builder-host make` give each login a saved git identity:
+`yard node agent`, with `<login>@<the node's tailnet DNS name>`. Until Tailscale
+names the node, the address uses `yard-node.invalid`; a later setup replaces that
+placeholder. Any other name or address stays as set, a builder's earlier
+`Regatta builder` identity included. Both setup verdicts
+ask `git var GIT_COMMITTER_IDENT`, and `builder-host check` reads the builder's
+saved identity independently of a temporary identity in its caller's environment.
+Dispatch reports a failed `--after` merge's git error. Unmerged paths mean a
+conflict; other failures return a claimed entry to the fleet for another host.
 
 Finish launches ask `account pick --for finish`: lighthouse's live `week-max-finish` may raise their
 week ceiling without raising a build's. `autofinish-run` gives each pick attempt a fresh pipe receipt,
@@ -40,11 +136,199 @@ including the cached retry and a claimed finish (after the queue's `mine` check)
 removed before the session starts. A bare purpose flag or environment word grants no allowance;
 subsequent builds use the normal ceiling. No existing purpose marker was present on these roads.
 The sweep and dispatch's completed-build handover also use finish receipts for their cached and
-fresh landing preflights; a build's `--if-room` check keeps the normal ceiling. Those preflights keep
-the primary's pace rule, so a line on the primary clears `autofinish-run`'s pick but not rules A, B, E
-and M, dispatch's handover or helm's relaunch. Past a login's line a finish is refused, and the week's
-`none` then stops rules C, D and L too: a deployed branch waits there. Landings are Claude sessions: a Codex or agy login's line is judged by `account`, and has no effect
+fresh landing preflights; a build's `--if-room` check keeps the normal ceiling. Since 2026-11-17 no
+landing pauses on a tight week (the owner: no budget guard on autofinish): the account pick alone
+decides rules A to M, dispatch's handover and helm's relaunch, while builds keep the pace rule. Past a
+login's line a finish is refused, and the pick's `none` then stops every rule: a deployed branch waits there. Landings are Claude sessions: a Codex or agy login's line is judged by `account`, and has no effect
 until a landing runs on that provider.
+
+Blueprints written by `pickup seed` use `steps:`. `wharf check` and `wharf apply` accept
+legacy `blocks:` too, refuse a blueprint containing both keys, and keep existing accepted
+digests valid. New plan records use `steps` and task fields use `step`.
+
+A ledger finish's `finished` word carries its PR, readied head, job ID and lease number. `pr ready` freezes
+that head in the owning finish's protected state; a later commit in the same session cannot replace it, though the
+word also carries the finish's other own heads (each earlier ready of that PR, and the head its session ended on where its own push sent it).
+`launched` becomes `landing`, kept until that PR merges at one of those heads, or at a head `pr restack` made from one,
+which its comment on the PR records (posted by the repo's OWNER, the registry's `machine_account` or the sweeping token's own login). A different merged head parks; a closed unmerged PR
+or 48 hours without merge proof parks with the lander's wake. A stopped finish keeps its gate, and the lander's
+existing road predicates and caps still judge a wake. A run that never started queues again under its host budget.
+The supervisor's end and waiter's result fold into one attempt in either order. A hand landing needs
+`landed.judge`; non-GitHub finishes verify their own session's recorded final head on local main (`none`)
+or current origin main (`git`). Queued local-only work and a finish without a confirmed first push stay queued.
+First-death parks reach the existing automatic retry; its second-death cap and same-tip refusals still hold.
+Done entries alone expire after seven days. A vendor pre-flight
+fallback and every automatic vendor failure retry settle the same job; retries use its common step budget and
+backoff, and keep the sole builder eligible after that backoff. Held and capped vendor ends park as unfinished.
+These words and the moves log stay in the confidential scope's own shared store or local store when it has none.
+
+## Switching a host's lanes off and on
+
+`dispatch host off [HOST] [--lane builds|finishes] [--why TEXT]` holds HOST's new claims from every
+queue it claims from (the fleet's, a scope's shared store, its own node-local queue) at its next claim, from any host (a phone session's included), with no config copied:
+the word is `switches.json` at the root of `refs/regatta/hosts`, which every writer of that ref
+keeps. `dispatch host on …` opens it again; `dispatch host` (`--json`) lists every host this host
+knows of (the config's and the ref's) and its lanes. HOST defaults to this host. Lanes: `builds`
+(every entry but a finish) and `finishes`; with no `--lane`, both. A host's name covers its builder
+rows (`<host>-codex`, `<host>-antigravity`): `off <host>` holds all three, `on <host>` opens all three,
+and a row's own name switches that row alone. Off holds new claims only: a run already going
+finishes. A switch entry that does not read holds its name, a file that does not read holds every
+host, and a home this host never fetched holds it too (fail closed); no word opens a lane those hold
+but the lane it names, and the owner's next word rewrites a torn file with every host this host
+knows (its config's, the hosts ref's rows, and each builder row's host) switched off, then the word (a git read that fails writes nothing). Each lane records
+who switched it off: an unattended run may switch a host off, and on only a lane its own session
+switched off. An `on` keeps the entry, its `on` naming who opened each lane, when and why, so a
+lost off reads in `dispatch host` (`<host>  on — switched on by …`) as someone's word, and each switch
+commit's message names the word and its host (switch-wiped, 2026-11-21: two ons erased a host's off
+and nothing said whose; no other writer of the ref has ever dropped the file).
+The switch is the real-time layer; `wharf-runs/features`' `-finish-queue` stays the config's word.
+It is judged in the claim alone, never in an enqueue's "no host meets the need" test, so work for a
+host switched off still queues for it; a preference for such a host waits for nothing, and a vendor
+arm's draw (`dispatch-queue fresh`) counts no builder whose builds lane is off.
+
+## Retiring a gone host
+
+From an attended terminal, `dispatch-queue retire HOST --why 'machine reclaimed' --dry-run`
+previews the owner's declaration that a host is gone for good. Remove `--dry-run` to apply it.
+Its last readable hosts sample must be at least six hours old, and none of its live queue entries,
+including those in a scope's shared queue, may have been seen within those six hours. Scope activity is
+read freshly on every retirement lease attempt; an unread configured scope queue refuses retirement.
+Both `CLAUDE_UNATTENDED` and `REGATTA_UNATTENDED`
+(and the peer caller marker) refuse the verb. It needs no change to `DISPATCH_HOST`.
+Both verbs also refuse a confidential caller or an unreadable scope registry: the reason is
+published to the fleet without a review.
+
+One fleet queue lease records who declared it (the caller's OS login), when, why and from which host,
+alongside freeing its fleet entries. Scope claims are reconciled against that declaration with writes
+conditional on their entry id, claim, job and last activity. A retry of `retire`, a sweep (including a
+writes-only sweep), or a peer's next claim retries interrupted scoped cleanup. Running builds end with a recovery card; running
+finishes keep a `died` record, parked when the ledger recovers its outcome, with the existing one-retry limit for that tip. Claimed and
+waiting entries, and a queued next step held for its run there, return to queued with their rank,
+place and needs intact. Pins remain: a host-local login or work held on the gone disk still needs
+recovery and a fresh dispatch. Cards name `refs/wip/<branch>`: fetch that ref from origin where it
+exists before re-dispatching, since the next run may overwrite the dead host's only pushed copy.
+Work never pushed from its disk cannot be recovered by this verb.
+
+After the queue part, `retire` removes the host's machines from the tailnet, so a retired host leaves no
+record anywhere. It lists the tailnet's devices through Tailscale's API and deletes each one whose
+OS hostname is HOST, a second registration of one hostname (machine name `HOST-<n>`) included. It
+deletes only a device whose answer says it is offline and that was unseen for the same six hours. It
+keeps a device with no last-seen time, one shared in from another tailnet, one whose machine name reads
+HOST while its own hostname is another (a console rename), one carrying another fleet host's name, and
+every one of HOST's while the fleet has an unretired `HOST-<vendor>` row (a builder on that machine) or
+the hosts ref does not read. Devices that do not match are never touched. `--dry-run` prints what
+it would delete. The credential is a Tailscale OAuth
+client with the `devices:core` write scope. It is read as `TAILSCALE_OAUTH_CLIENT_ID` and
+`TAILSCALE_OAUTH_CLIENT_SECRET` from the config dir's `regatta/secrets/regatta.env`, exchanged for a
+token, and never printed. Without the client the queue part still runs, and the verb prints one `owed:`
+line naming the machines and the two keys. A failed API call, or a hosts ref that does not read, exits 4
+with the same line; a device kept for a standing builder row is owed the same way, exit 0.
+`retire HOST` on a host retired already runs only this tailnet step, so a host retired before the step
+existed is finished by retiring it again.
+
+The register is `retired.json` on `refs/regatta/queue`, outside the queue entries and under the same
+lease as claims. Later claims by that host are refused, including a claim that loses a lease to
+retirement. Its sweep and sampler leave it retired; `hosts get` hides its raw cached sample and
+returns its declaration separately as `retired`. `lighthouse/bin/hosts` reports that declaration.
+Changed host samples publish the hosts ref and a new queue commit together with an atomic push,
+leasing both refs. A sample arriving before retirement's first push invalidates its queue lease;
+retirement winning first refuses the sampler. A home without atomic-push support refuses sampling.
+A silent card names the retirement command once both the hosts sample and entry cross the floor,
+including a queued next step held by a peer's run.
+When the queue home cannot answer, fleet claims and fired jobs wait for a current retirement
+read, even for an entry only this host's outbox holds. Watch replay also respects retirement.
+Before granting a fleet job permission to start, `mine` conditionally refreshes the claim's
+activity on the queue ref. Retirement then sees recent activity, or wins first and makes that
+permission write fail. A moved claim or failed publication grants no start permission.
+Scoped start permission publishes host activity in `starts.json` beside the hosts rows and advances the fleet
+queue ref in the same atomic push. Retirement takes that queue lease and checks the host activity on every retry,
+so a scoped authorization either prevents retirement or is refused after retirement wins. This fence publishes
+only a host name and timestamp; scope names, entries and job details remain in the scope's queue.
+A cached retirement read without any cached queue ref reports unknown status; a fresh read that
+verifies the ref is absent still reports a known empty register.
+
+Reversible: the queue half only. `dispatch-queue unretire HOST --why 'machine restored' [--dry-run]` lets the host
+sample and claim again and keeps its earlier declaration in the register. It is also owner-only;
+it does not revive ended runs, nor the tailnet machines `retire` deleted: a returning host joins
+the tailnet again with `tailscale up`, by the owner's hands. Retirement needs the queue home to answer and is never deferred
+to an outbox. As with other queue protocol changes, fleet writers must run the updated code;
+an older writer does not enforce the register, and any queue write it makes rebuilds the ref's root
+without `retired.json`, erasing it. Every write of the updated code writes `retired.json`, `{}` included,
+and `retire` and `unretire` also write a copy at the root of `refs/regatta/hosts` in the same atomic push
+(older code keeps every entry beside `hosts/`), so a queue commit without the file is read through that
+copy, which holds the owner's latest word, and the next updated write puts the file back.
+Such a write also drops the moves log (`log/`) and `leases.json` (queue-no-eat S1); each host's next
+updated write restores its own day files and lease numbers from its local copy. `dispatch-queue moves`
+(`dispatch --queue --moves`) reads the log, `--audit` each host's copy against the ref, and a torn
+hosts row, which holds the protocol switch S2 waits on, is cleared by retiring its host.
+
+Lifetime cuts (exit 4) settle as `unfinished`: two further lifetimes may continue the build, and a third
+cut parks it at its existing budget. Landing refusals retain their reason as `launch-declined` or
+`no-handover` parks, still woken by a finish put; an owner question is an `ask` park woken by an answer.
+The judge's refusal travels with the built settle; a later refusal shares its session and lease, so it cannot
+change a newer job. The fresh queue handler applies the cut and answer rules even when an older supervisor
+still sends `--park`; an ask keeps any host pin protecting unpublished work until the answer arrives.
+A missing brief first checks whether the current build tip landed; a proved tip settles `landed`, and
+an absent brief without that proof refuses for good. The park sweep also settles landed branches that
+remain on origin, or proves a park superseded by a closed unmerged PR holding every known tip. Open PRs,
+later work, missing objects and unanswered reads keep that closed-PR proof from settling the park.
+
+The same two proofs are asked before a build runs (S1 of docs/park-prevention-2026-12-06.md). A claim with room
+reads its entry's own branch, outside the start lock: landed, the entry is proved done (`landed`) while still
+queued, and no slot, job or start permission is taken; closed unmerged, it is proved `superseded`, but only for
+an entry an unattended caller put (`put_unattended`): a person's put on a closed branch still runs. A read that
+proves neither is not repeated for that job within `LANDED_RECHECK` (9 min, `landed-said.json`). An unattended
+build put on such a branch queues nothing and answers `already landed: …` or `closed unmerged: …`, exit 0, which
+dispatch says as done (`proved done, nothing runs`, which pickup and wharf read), in neither the cap's waiting
+words nor a failure's. A finish, a branch not on origin, `waiting`, `gone` and `unknown` run as before; so does a
+branch pushed past its landed or closed head, a brief committed past it included (judge's content road reads no
+`docs/handoff/`, so the gate asks for a brief added after the branch's newest other work, on origin's tip or unpushed
+here; a landing's own seed brief, one inherited from main or an older copy here is no new round), a closed branch whose pull request is open again, an entry held
+here for what origin lacks (`pinned_why`), and one holding a recorded `--next`. Origin's tip is the tip a proof must
+hold, so an older copy of the branch in this clone never proves work origin went on past. The log says
+`claim-proved` and `put-proved`.
+
+## A dead entry's card, and its one re-put
+
+An entry that ends with nothing run (`queue-failed`, `queue-host-failed`, `queue-not-queued`) files one stall
+issue in the logbook (`helm/logbook-repo`): `Queue: fleet:<key> ended (<card>)`, and a later death of the same
+entry comments on that open card whatever its kind, never a second issue; a death of another branch of the key
+(another day's branch of the topic) files a card of its own. The queue closes its own cards on
+proof (S12 of docs/issue-loop-2026-11-21.md): each host's sweep, at most hourly, reads the logbook's open stall
+issues and closes a fleet card, with a comment naming the proof, once the key's entry of the card's own branch
+(a key drops the date and host, so another branch of the topic can share it) was claimed again and its run started
+since the card's newest death (its opening, or its newest `Again on` comment: an entry running under a session for
+ten minutes, a vendor build of it ended, a build of it relayed, or a build that left the queue `running`, each a
+run that started since, in the ref's removal log, which now names each departure's repo, start and put), or once its
+branch landed on main
+(`landed.judge`, without a fetch). It reads the issue again before
+closing, so two hosts that reach one proof close it once (two passes in the same seconds may both comment). A
+close whose state change failed is retried with the state alone, and a card a person reopened after the queue
+closed it (or closed and reopened between two passes: its events say so) stays open until a new death; a guarded repo's card closes with no names in
+its comment, and none closes while the guard list does not read. A finish's tombstone is no start proof, and a
+card whose title names no queue id (a guarded or node-local entry's) is never read.
+`dispatch-queue closers --dry-run` lists what it would close and why it keeps the rest, writing to no issue (it
+fetches the queue ref, and landed's cached GitHub road may stamp its proof file).
+
+The audit says whether any job was eaten: `dispatch-queue audit --no-eat` reads each queue ref this host reaches
+(the moves log, the removal log, the entries, the lease numbers) and names every departure with no proof, every put
+gone with no departure, a lease number handed out twice, two unended starts of one branch and a moves-log line lost
+(`bin/no_eat.py`'s rules N1 to N5 and `cut`); it exits 3 on a finding. Each claiming host's sweep runs it at most hourly and
+writes its verdict to `queue-audit.json` beside `queue.jsonl`, which `regatta check` reads; the host the weekly jobs
+run on files each new finding once, in one `queue-audit` logbook issue (a second, counts only, for a confidential
+store or a guarded repo). It judges only the days every host still keeps in the log, and an entry from before the
+ledger, which never carried a proof, is listed as `LEGACY` and never fails it.
+
+The dead fleet entry is put again once: the host that ended it keeps its snapshot (the queue cache's `dead.json`)
+and, at its sweep a sweep later, puts it with a new id and `reputs` 1, under the queue's compare-and-swap into
+an empty key alone. Nothing is put when the key holds anything (a person's new put, a tombstone), when another
+entry of the key came and went since, when the branch landed or left origin, or a week after the death, or for a put the
+home refused (`queue-not-queued`: its dispatcher was told, and a fired one-shot runs the step itself), a finish or a
+refusal no wait fixes (any `refused for good`), nor on a host whose queue mode is `writes` (it enqueues nothing of its own); a home that does not
+answer waits for the next pass, and so does an entry that held the key before the death: the dead one goes in once
+it leaves. An entry that dies after its re-put is never
+put a third time: its card stays open with a line saying so. A login's wait is no death (the cap, memory and a
+login refuse and stay queued), so the host's next pass is the answer the re-put waits for.
 
 ## Install
 
@@ -58,6 +342,41 @@ the tools here will find.
   `${REGATTA_CONFIG:-~/.config/regatta}/wharf/repos.json`. Its `repos` and `scopes` decide what
   each Mac's Orca holds.
   To preview a branch's edit of the registry, point `CLAUDE_REPOS_JSON` at that copy.
+  A confidential scope's `queue_repo` (scope-queue, 2026-11-16) is the key of one of the scope's own repos, in no
+  other confidential scope, that every berth clones (its knowledge or yard repo): `dispatch-queue` keeps the scope's
+  queue on that repo's origin, as the fleet's ref (`refs/regatta/queue`, the same CAS and lease), so any of the scope's
+  `berths` claims what any host of the scope put — its own runs, the spawns out of it and its landings — and no
+  host off the berths ever does. A scope with no `queue_repo` or no `berths`, one whose repo is not cloned here or has
+  no origin, or whose origin is the fleet's own home keeps the putting host's `queue-local/<scope>/` folder, as before;
+  `dispatch --queue` names that scope and why per entry, and the Engine room counts such entries, naming none. Once a
+  scope has one, each host's sweep moves its local entries into it, once (`scope-migrated` in `queue.jsonl`), including
+  a host in queue-mode `writes`, which replays every scope's outbox and claims nothing. Migration reserves a local
+  entry as `transferring` under its lock before publishing; an interrupted transfer stays unclaimable locally and is
+  recovered by the next sweep to the same destination. Its shared entry carries a migration id, kept in its departure
+  receipt without the ordinary log's expiry, so recovery never republishes a consumed entry. All writers must run this
+  protocol before enabling `queue_repo`; an older writer would discard that receipt. A scoped job's `mine` also needs
+  a successful fleet start fence before granting start permission. Unread held work keeps a put local, and a berth
+  missing a requested feature still checks whether it holds work another berth lacks. An unread scope store's cached
+  keys prove presence only: both queue holds and `has` follow scope routing, with missing keys treated as unknown.
+  A local branch without a checked-out worktree still protects commits origin lacks. Migration rechecks automatic
+  finish pins too, and checks held work and origin possession for every unpinned local finish, so a writes-only host
+  can publish a landing once its work and tip reach origin; genuine typed pins keep their meaning. A fallback to a
+  local folder reserves the branch in the shared queue as nonclaimable before activating the local entry. A live
+  shared owner prevents the fallback, and an unread reservation drops the staged intent and refuses the put (exit 4,
+  nothing scheduled). Interrupted reservations recover after restart; local departures release only their own
+  reservation, and migration converts that reservation to the shared entry once its work is safe to share. A put of
+  the branch from the host that holds the fallback (its run's own `--next`, a re-dispatch) goes to that folder and
+  re-keys the reservation; a transferring local entry is cancelled by its branch, and a retired host's reservation is
+  removed by the retirement, with a card. Trade-offs to weigh before enabling: a berth that cannot reach the scope's
+  origin claims none of the scope's entries, its own pinned put included (the local folder ran those offline); an
+  unread scope store holds every branch routing could place there, open repos included; and a scope's store is
+  drained (`dispatch --queue` empty for it) before its `queue_repo` is removed, or its entries leave every reader.
+  Example: `"scopes": {"acme": {"confidential": true, "repos": ["acme-knowledge", "acme-app"], "berths": ["host-a", "host-b"], "queue_repo": "acme-knowledge"}}`.
+  A confidential scope's `"fence": "logins"` (scope-anywhere; the core's `scope_fence`, any other value reading as
+  hosts) holds its runs to the logins of the tenant holding its repos rather than to hosts of its own: a berth claims an
+  entry of the scope's repo only where lighthouse's `account tenancy` finds one of that tenant's logins, for the entry's
+  own CLI, set up and signed in there, and a shared yard node its berths name may carry its repos (`yard-node`, whose
+  `up` hands the node the tenancy). Its entries stay in its own store; the berths still decide which hosts may try.
 - **Peers**, through the core's `common.tool()`: `scopes` (the scope order, the anchor, twins
   last; not yet in any published module — the wharf module will carry it, the overlay's
   checkout does until then) — without it `scopes` refuses and `check` names it as a fault;
@@ -71,41 +390,64 @@ the tools here will find.
   | `wharf-runs/ssh` | `<peer>:<ssh alias>` — how `orca-host --on PEER` reaches it, and `wharf apply --yard` a yard | `--on` knows no peer; `--yard` falls back to `bin/harness`'s peers |
   | `wharf-runs/node/*` | the yard node's values, one per line: `ssh`, `name`, `user`, `ssh-keys`, `tailscale` (`<role>:<address>`), `logins`, `size`, `pool`, `orca-release`, `runner` (the CI runner's login, free CI S6) (`yard-node`'s header; `orca-host setup` on a Linux box without the guest's installer installs that release too) | `yard-node` names the missing key, exit 2; `orca-host setup`, the latest release |
   | `wharf-runs/nodes/<NAME>/*` | a named node's values (`yard-node --node NAME`): the keys above, `name` defaulting to NAME, plus `orca-pair` (`<host>` per line: each HOST's Orca holds the node's guest, `<name>-agent`, as an environment; `orca-host` reads it beside `orca-pairs`, and its `--on` reaches the node by the folder's own `ssh`, never `wharf-runs/ssh`), `provider` (`hostinger` or `oci`), `scope` (the registry scope it serves; none: a shared node), `carry` (`<repo key> [<sparse path>]` per line, cloned beside the scope's), `marketplace` (`owner/repo`), `plan`, `price`, `data-center`, `template` (Hostinger's; `price` too for an Oracle size off the defaults), `region`, `ocpus`, `memory`, `boot`, `ubuntu`, `a1-cores`, `a1-memory`, `budget`, `alert-email`, `ssh-from` (Oracle's: `yard-node`'s header), `secrets` (the env file under the secrets folder holding `HOSTINGER_API_TOKEN`, or `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_FINGERPRINT` and `OCI_PRIVATE_KEY_PATH`; default: the scope's first repo's), and `address`, `vps-id` that `cloud show` writes (`add` writes `address` and `ssh`); for `up`: `overlay` (the overlay's clone on the node; default this host's overlay checkout, where the node carries it), `features` (the names its `wharf-runs/features` line takes; none by default: a capable node meets `finish-queue` by its own readiness, and `add` never copies it) and `queue-repos` (its `wharf-runs/queue-repos`, written whole) | `yard-node` names the missing key, exit 2; no token: the file and the key, exit 2; no folder or no `orca-pair`: the node pairs with no Mac; a folder or key that does not read: `orca-host` names it, as a missing `orca-pairs` with an overlay |
+  | `wharf-runs/node/nfs`, `wharf-runs/nodes/<NAME>/nfs`, `nfs-server`; `wharf-runs/nfs/server`, `root`, `options`, `refuse` | a node's NFS shares, one per line (an empty file: none, and `--apply` takes the node's block out), and a named node's own server spelling; the fleet's server (`<address>:<export folder>`, a share's source `<that>/<share>`), the folder the shares mount under, the mount options (default: NFSv3, hard, systemd's automount, a 10-minute idle unmount), and the exports no node may mount, judged on a source's whole path (`yard-node mounts`, which renders one fstab block; `--check` reads the node's fstab and units through `node/nfs-mounts.py` over ssh; `--apply` makes them under sudo; `yard-node check` judges them too) | no `nfs`: no mounts; shares with no server or root: `yard-node` names the key, exit 2 |
   | `wharf-runs/tofu/<NAME>/` | written, not read by hand: the node's OpenTofu state, 0600; `cloud apply` refuses unless this path resolves into a vault's `_secrets` (the state holds the VPS's root password, or the tenancy's OCIDs) | `cloud plan` and `show` make it; `apply` refuses |
   | `wharf-runs/serve-label` | the LaunchAgent label `orca-serve-agent` installs, first non-blank line; read on the Mac the agent is installed on (not on Linux: the unit is `orca-serve.service`) | `org.regatta.orca-serve` |
   | `wharf-runs/serve-label-previous` | an older label `orca-serve-agent` boots out and removes first, so one agent serves | none |
+  | `wharf-runs/tidy-report-repo` | the repo whose `.claude/worktrees/tidy-report` holds `regatta tidy --apply`'s report branch (`claude/<host>/<date>-tidy-report`: `docs/tidy/tidy-<date>.md` and the rolling `docs/tidy/asks.md`), an absolute path, its lines joined with spaces (the overlay writes one word a line); only a repo the pass read, never a fenced one; a `--scope` pass ignores it and reports on the scope's anchor repo (the first entry of its `repos`) | the checkout `tidy` runs from, when it is one the pass read; else no report |
   | `wharf-runs/dispatch-host` | the Mac a run goes to when `dispatch` names none (`--on`); it has no larger run cap since 2026-10-31 (`wharf-runs/run-cap` below) | the first peer of `wharf-runs/ssh`, with one line on stderr; none, this Mac |
   | `wharf-runs/label-prefix` | the reverse-DNS prefix of the launchd jobs `dispatch`, `dispatch-rc`, `rc-hosts` and the sweep write and find (`<prefix>.dispatch.<repo>.<topic>…`, `<prefix>.autofinish`) | `org.regatta.claude` |
   | `wharf-runs/label-prefix-previous` | the prefix the jobs had before a label move, one word: its jobs are still ours while they drain. `dispatch` finds and clears a branch's job under it (`--cancel`, a reschedule), and the queue drops its `queue-sweep` and `queue-poll` once the new sweep loads; `dispatch-rc refresh-tidy` relabels its tidier; `rc-hosts` relabels its hosts and reaper (a plain run, or `--reap`'s converge; a host's sessions end with it) and reports the count, and `--agents` reads its jobs as ours; the core's check reads its `queue-sweep` while the new one is absent. New jobs take `label-prefix` only. Equal to it: none | none: no job under another prefix is ours |
   | `wharf-runs/launcher-id` | claude-host's codesign identifier, which `rc-hosts --grant` signs it with and its build stamp holds; set it to the old `<prefix>-host` before a label move, so the move leaves the build and its grants as they are until the next signing | `<label-prefix>-host` |
   | `wharf-runs/rc-hosts` | the Macs that run Remote Control hosts (`rc-hosts`): host names, separated by spaces, commas or lines, compared lower-case. A Mac the key leaves out wants no host, and the plain run and the hourly `--reap` retire each one once its last session is gone; `--check` says the key keeps hosts off there. A key written empty names no Mac | absent: every Mac whose registry entry names it runs its hosts |
-  | `wharf-runs/public-repos` | repo folder names a Codex or agy run through `harness` stays out of, beside the overlay's own checkout and anything under `projects/oss/` | those two only, with one line on stderr |
+  | `wharf-runs/public-repos` | repo folder names a Codex or agy run through `harness` stays out of, beside anything under `projects/oss/` (the overlay's own checkout is private, never on it, since 2026-11-24) | `projects/oss/` only, with one line on stderr |
   | `wharf-runs/agy-mode` | the permission mode an interactive harness agy run starts in (dispatched builds use the explicit permission flag): `accept-edits` (edits only, every shell command soft-denied) or `auto` (agy's edits-and-safe-commands mode) | `accept-edits` |
   | `wharf-runs/agy-domain` | optional; the domain agy's own log must show the builder signed in to. Pre-flight checks the model catalog and refuses a logged address of another domain; each turn checks it again at init before sending anything (a fenced repo still needs a login its tenant owns); `builder-host make` copies this key | no Antigravity build; pre-flight falls back before sending a task |
   | `wharf-runs/brake-label` | the launchd job the studio brake stops (SIGSTOP), first non-blank line; a `wharf` start waits while that job's process is stopped, as it does while the brake's sentinel file (`.studio-brake` in the home folder) exists | only the file brakes |
   | `wharf-runs/headroom` | `<host>:avail=<min % free>,swap=<max GB>,rate=<max MB/s swapping>`, `*:` for any other host — the memory `headroom` lets `dispatch` start a run in; the same names on macOS and Linux | 10 % free, 50 MB/s, no swap rule |
-  | `wharf-runs/run-cap` | optional; changed live with `regatta limit set run-cap <host>:<n> --why '…'` (as `check-slots`, `headroom`, `load-max` and `load-margin`: this module's `limits` file; the core's README, Limits). `<host>:<n>`, a whole number from 1 to 999: the runs that host holds at once, its first line winning, a value split one word per line reading as one and a note after `#` or `(` as nothing; `DISPATCH_MAX_RUNS` over it. `dispatch --cap` answers it for wharf and helm, and `--slots` for berth, so a peer reads what the host starts by. No `*` line: the default is `dispatch`'s own. A line that is no cap reads as none, said on stderr | 3 |
+  | `wharf-runs/finish-linger` | optional; changed live with `regatta limit set finish-linger <host>:<n> --why '…'`, a fleet value of whole minutes from 0 to 240, `check --linger` its reader. How long an unattended finish's check waits for its head's CI before the summary ends `PENDING` (exit 4) and the session hands the head on (`check --ci-pending`, docs/finish-two-phase-2026-12-01.md S1); 0 is today's wait. A value with a leading 0 or one that is no number is refused | 30 |
+  | `wharf-runs/run-cap` | optional; changed live with `regatta limit set run-cap <host>:<n> --why '…'` (as `check-slots`, `headroom`, `load-max` and `load-margin`: this module's `limits` file; the core's README, Limits). `<host>:<n>`, a whole number from 1 to 999: the total busy slots that host holds at once (own + peers), its first line winning, a value split one word per line reading as one and a note after `#` or `(` as nothing; `DISPATCH_MAX_RUNS` over it. `dispatch --cap` answers it for wharf and helm, and `--slots` for berth, so a peer reads what the host starts by. No `*` line: the default is `dispatch`'s own. A line that is no cap reads as none, said on stderr | 3 |
+  | `wharf-runs/own-cap` | optional; `<host>:<n>`, 1 to 999, changed live with `regatta limit set own-cap 4 --on <host> --why 'reserve builder room'`. Caps the machine owner's own busy runs and reservations, including vendor runs, without counting peers. Claims, direct starts, vendor harness starts (ordinary, research and Orca retries) and a ship's Orca workers wait at this ceiling, including force starts; a queued landing keeps its last slot as it keeps the machine's. Builders keep their existing shared total cap. With own-cap 4 and run-cap 7, four owner runs leave three slots for builders whose rows permit them. The machine total still binds own + peers, so a smaller total can hold own starts before own-cap; reef can lower that total while leaving the configured own-cap alone, and never raises own-cap. `dispatch-rc own-cap` reads the configured value, and refuses (exit 2) one that does not read; malformed entries or unreadable layers hold starts. With the core unavailable, starts require both cap files to be absent | absent: no own ceiling |
+  | `wharf-runs/start-floor` | optional provider floors: `<provider>:low`, `normal`, `high` or `force` (`claude:high`, `codex:normal`, `antigravity:high`; `agy` aliases `antigravity`, and either spelling replaces or unsets the same live line). `*:<floor>` serves providers without a line; a bare floor file reads as `*:`. Set one or more with `regatta limit set wharf-runs/start-floor claude:high codex:normal --on <host> --why 'reserve starts'` (`--all` for the fleet); `get` reads the table, and `unset wharf-runs/start-floor codex --on <host> --why 'restore starts'` removes one provider's live line. Each run meets its provider's floor, by its recorded harness, decoded arm or arm need; below it an entry stays queued, shown as `held: below the start floor (high)` on `dispatch --queue` and helm's board, with the judging host. The claim, sweep and direct fire path judge it; the next claim after the floor drops can take it, bar a builder coin's vendor arm, which the sweep re-draws as Opus once it has waited 30 minutes (`redraw_op`) and which then meets Claude's floor. A finish passes: a queued entry of kind `finish`, or autofinish-run's own `--start`, proved by its one-use receipt; a build's typed `--needs finish-queue` grants nothing. A malformed provider line uses `force` for that provider and says so once; a word that names no provider (`cladue:high`), or several values on one line (`claude:high,codex:normal`; one per line), holds every provider below force, and `regatta limit set` refuses it; an unreadable file, including the live layer, or one holding only a note, holds all providers below force. A vendor draw falling back to Claude meets Claude's floor again before it starts | `low`: nothing held |
+  | `wharf-runs/claim-floor` | optional; the lowest priority this host claims from any queue, fleet or node-local: `<host>:low`, `normal`, `high` or `force`, `*:` for a host without a line. Set it with `regatta limit set wharf-runs/claim-floor force --on <host> --why '…'` (a builder user's row, `<host>-<vendor>`, is a host of its own); `regatta limit unset wharf-runs/claim-floor <host> --why '…'` restores the config's. An entry below the floor stays queued: a fleet entry for another host, a node-local one (a confidential scope's) until the floor is lifted; the sweep's `queue-unclaimed` card names the floor where no other host may take it. It is shown on `dispatch --queue` as `not here: wharf-runs/claim-floor is force here: …`; an entry pinned to this host (`--pin`, or the queue's own held-here pin; a named `--account` pins a login, not a host) is claimed whatever its priority, and a typed `--on` is a preference, not a pin. The priority is read as put (a low entry's age promotion orders the queue, it raises nothing). A value that does not read (outside the four, a line with no host, several values on one line, an empty or undecodable file, the live layer included) leaves the host claiming pinned entries only (`does not read here` for a file it cannot read, `is malformed here` for one it can), and `regatta limit set` refuses it | `low`: every priority |
   | `wharf-runs/load-max` | `<load per core> [log]` — a host whose 5-minute load per core is at or over it is passed over for the next one its scope allows; `log` records the pick without acting on it | 1.5; log only while `load-margin` is unset or `log` too |
   | `wharf-runs/finisher-rotation` | `until YYYY-MM-DD`: the finisher rotation's switch and its last day. `autofinish-run` draws each finisher by coin, Opus 5.5 or Sonnet 5.5 at `medium`, and records the run in the log dir's `finisher-rotation.jsonl`; with the rotation off every finish run still writes its row, `arm` null (task-shape S1). A repo any of whose scopes says `"rotation": false` (or a `rotation` that is no bool), or one in no scope, keeps today's finisher; a confidential scope rotates unless it opts out so, its row carrying `scope` and `confidential: true` (the core's `scope_rotates`, since scope-rotation 2026-11-04; `autofinish-run`'s header; `autofinish-run rotation` reads the rows back) | today's finisher, dispatch's default model |
-  | `wharf-runs/builder-rotation` | `until YYYY-MM-DD`: the builder rotation's switch and its last day (S6 of the Trim design). A run whose brief is specced — its `Tier:` line names `worker` or Sonnet — or plain Opus — Opus alone, no tier word, no effort but `high` (since 2026-11-03) — and that no `--model` or `--effort` was given for draws its builder once where `dispatch` enqueues or schedules it, by `wharf-runs/builder-odds` (below; Opus 5.5, Sonnet 5.5 and Gemini 4 Argon, each `high`; 3 in 5 Sonnet and no Argon until S3 of the Argon design, 1 in 5 before 2026-11-03); an Argon draw runs only on a builder host (its `wharf-runs/features` line names `agy`, its row on the hosts ref fresh) and adds `--needs agy`, else it falls back to Opus, the row saying `fallback`; the row's `brief_class` says which class (trim does not split by it yet: TODO.md [trim-brief-class]); every road carries the draw (`DISPATCH_ARM`), and the run's record and one row in the log dir's `builder-rotation.jsonl` keep it, which trim reads as `arm_source: coin`. A repo any of whose scopes says `"rotation": false` (or a `rotation` that is no bool), one in no scope or a registry that does not read draws nothing; a confidential scope draws unless it opts out so (the owner, 2026-11-04: one scope does, the others draw), and its row carries `scope` and `confidential: true`, which trim counts in its arm tallies only (the core's `scope_rotates`, since scope-rotation 2026-11-04); such a scope draws the claude arms only, never Argon (Google), and a vendor word fires there as its Opus fallback. The fire path asks the key again on the host the run fires on, so every host that claims runs needs it (the overlay's config line on each, the Linux node included): a host without it drops the arm, said in the run's log (`bin/buildercoin.py`'s header) | today's builder: opus/high, or a principal tier's |
-  | `wharf-runs/builder-odds` | optional; a fleet limit, changed live with `regatta limit set builder-odds 'opus-high=1,sonnet-high=2,argon-high=0' --all --why '…'` (this module's `limits` file). The builder coin's whole weight per arm, by the arm's name, in any order, an arm left out weighing 0; or, as a live value only, positional in the coin's order `opus:sonnet:argon:gpt-big:gpt-mid` (three or five weights, e.g. `0:0:0:1:1`), read ahead of the named base line (a named base, never `1:2:2:1:1`: the config's grammar reads `1:` there as a host's word). A weight of 0 is never drawn; with both Claude weights 0 a worker brief draws `gpt-mid` and an sr-worker brief `gpt-big`, a principal tier stays Claude. Read where a run is drawn and again where it fires: a weight of 0 for the drawn arm there runs today's builder, unrecorded, and a value that does not read draws nothing. The row's `odds` writes the weights as `o:s:a`, which `buildercoin.py`'s `odds_of` reads beside #459's `n/d` (S3 of docs/argon-builder-arm-2026-11-03.md) | `opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1` (1:2:2:1:1; the owner's D2, S8) |
+  | `wharf-runs/builder-rotation` | `until YYYY-MM-DD`: the builder rotation's switch and its last day (S6 of the Trim design). A run whose brief is sized — its `Tier:` line names `worker` or Sonnet (mid), `sr-worker` or Opus (big), reasons and effort included, never a principal tier (since 2026-11-14; specced or plain Opus before) — and that no `--model` or `--effort` was given for draws its builder once, by its size's weight per arm times the odds (`SIZE_ODDS`: worker 1:2:0:1:2:0:1:1:1:0:0, sr-worker 3:0:0:1:1:1:2:0:0:1:1 in coin order, the owner's 2026-12-05 odds: sr-worker Neon High 2 and Neon xhigh 1, worker Neon High and both Hydrogens 1 each; other weights unchanged) where `dispatch` enqueues or schedules it, by `wharf-runs/builder-odds` (below; Opus 5.5, Sonnet 5.5, Gemini 4 Argon, Codex's GPT big and mid, and Gemini 4 Carbon; 3 in 5 Sonnet and no Argon until S3 of the Argon design, 1 in 5 before 2026-11-03); an Argon or Carbon draw runs only on a builder host (its `wharf-runs/features` line names `agy`, its row on the hosts ref fresh) and adds `--needs agy`, else it waits for one (or falls back to Opus under `draw-override`, the row saying `fallback`); the row's `brief_class` says which class (trim does not split by it yet: TODO.md [trim-brief-class]); every road carries the draw (`DISPATCH_ARM`), and the run's record and one row in the log dir's `builder-rotation.jsonl` keep it, which trim reads as `arm_source: coin`; a visible run's row is its watcher's, written once the start is known (`never_started` true for a run that sat at a first-run dialog, which trim leaves out of every tally). One arm per step: a re-dispatch, retry, requeue or another host's claim of a step runs the arm its first started draw ran (`DISPATCH_ARM_STEP`, the row's `kept_from`), a `--next` draws its own; each host's fenced rows (a confidential scope's stay) go onto `refs/regatta/hosts` as `rotation/<host>.json` (`dispatch-queue rotation put|get`), which another host's draw reads. A repo any of whose scopes says `"rotation": false` (or a `rotation` that is no bool), one in no scope or a registry that does not read draws nothing; a confidential scope draws unless it opts out so (the owner, 2026-11-04: one scope does, the others draw), and its row carries `scope` and `confidential: true`, which trim counts in its arm tallies only (the core's `scope_rotates`, since scope-rotation 2026-11-04); such a scope draws the claude arms only, never Argon or Carbon (Google), and a vendor word fires there as its Opus fallback. The fire path asks the key again on the host the run fires on, so every host that claims runs needs it (the overlay's config line on each, the Linux node included): a host without it drops the arm, said in the run's log (`bin/buildercoin.py`'s header) | today's builder: opus/high, or a principal tier's |
+  | `wharf-runs/builder-odds` | optional; a fleet limit, changed live with `regatta limit set builder-odds 'opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1' --all --why '…'` (this module's `limits` file). The builder coin's whole weight per arm, by the arm's name, in any order, an arm left out weighing 0; or, as a live value only, positional in the coin's order `opus:sonnet:argon:gpt-big:gpt-mid:carbon:neon:hydrogen:hydrogen-xhigh:opus-xhigh:neon-xhigh` (three or five through eleven weights, e.g. `0:0:0:1:1` or `1:1:0:1:1:1:1:1:1:1:1`), read ahead of the named base line (a named base, never `1:1:1:1:1:1`: the config's grammar reads `1:` there as a host's word). A weight of 0 is never drawn; a sized brief draws by its size's weight per arm times these odds (`SIZE_ODDS`, live as `builder-odds-worker` and `builder-odds-sr-worker`; `builder-rotation`, above), a principal tier stays Claude. Read where a run is drawn and again where it fires: a weight of 0 for the drawn arm there runs today's builder, unrecorded, and a value that does not read draws nothing. The row's `odds` writes the weights by `:`, which `buildercoin.py`'s `odds_of` reads in 3- and 5- through 11-weight forms beside #459's `n/d` (S3 of docs/argon-builder-arm-2026-11-03.md) | `opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1` (1:1:0:1:1:1:1:1:1:1:1, every host, Hydrogen in Argon's place by google-models D1-B; the owner, 2026-11-14, 2026-11-20 and 2026-11-23, Neon 1; 1:1:0:1:1:1:0:1 until hydrogen-xhigh, 1:2:0:1:1:2 before; Neon and Hydrogen appended at 0, google-models S3; Hydrogen xhigh appended at 1, and Opus xhigh at 1 by opus-xhigh, which an unsized brief draws too though the owner named sr-worker only) |
+  | `wharf-runs/builder-odds-worker`, `wharf-runs/builder-odds-sr-worker` | optional; fleet limits, changed live with `regatta limit set builder-odds-worker 'opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0' --all --why '…'`: each arm's weight for a worker or sr-worker brief, multiplied into `builder-odds`; 0 is never drawn for that size; read at the draw and again at fire, where a Claude word its size now weighs 0 runs today's builder and a vendor word fires as drawn (`bin/buildercoin.py` `SIZE_KEYS`; the owner, 2026-11-16 and 2026-11-17) | `SIZE_ODDS`: worker 1:2:0:1:2:0:1:1:1:0:0, sr-worker 3:0:0:1:1:1:2:0:0:1:1 (the owner, 2026-12-05: sr-worker Neon High / Neon xhigh, worker Hydrogen High / Hydrogen xhigh / Neon High; the other weights unchanged) |
   | `wharf-runs/load-margin` | `<load per core> [log]` — how much lighter a later host must be than the ones passed over | 0.5; log only while `load-max` is unset or `log` too |
-  | `wharf-runs/build-review-rounds` | optional. The build loop's round cap, a whole number from 1 to 20 (`build-review cap`), read at each round, so a change holds from the next one; a value split one word per line reads as one, a note after `#` or `(` as nothing. A value that does not read is the default, said on stderr | 3 |
+  | `wharf-runs/build-review-rounds` | optional; a project-shaped limit (overhead-roi S5), changed live with `regatta limit set build-review-rounds '*:docs=0,lt100=1,lt300=2,lt1000=2,ge1000=2' --on <host>` (or `<project>:…` for one project; a bare line written before S5 reads as `*:`). The build loop's round cap by trim's size band (review-gate's inserted lines; docs where every path is prose), a band left out reading the next larger band's; a plain number serves every band (1 to 5 by `regatta limit`; a hand-written 6 to 20 still reads). A judge's or a leak gate's own file, or a lane whose paths do not read, never takes fewer than the ge1000 word, and a loop that runs runs one round at least (the floors: wharf's `tests/test_floors.py`). Read at each round, so a change holds from the next one; a diff under 100 inserted lines caps each review loop at one full round (`build-review cap WORKTREE [--phase build|finish]`; the docs lane's build passes keep the configured cap for check repairs, while `--phase finish` caps `< 100` docs lines at 1, and a loop read in the full lane keeps it), with the existing narrow round and answered continue kept; a value split one word per line reads as one, a note after `#` or `(` as nothing. A value that does not read is the default, said on stderr | `docs=0,lt100=1,lt300=2,lt1000=2,ge1000=2` (the owner's live cap of 2, 2026-11-12; 3 before S5) |
+  | `wharf-runs/build-review-narrow` | optional; a project-shaped limit since overhead-roi S5, changed live with `regatta limit set build-review-narrow '*:off' --on <host>` (`<project>:off` for one project). `on` grants a review loop one narrow round past its round cap, in a build, a vendor build and /finish's own loop alike, where the capped round's real findings are all fixed and its check green: `build-review narrow` prints the range, the capped round's reviewed head to the fix tip, and its reviewers judge that diff alone; clean ends the loop clean, anything real keeps the cap (docs/finish-second-review-2026-11-02.md D2, the owner's 2026-11-08 pick). `off` keeps the plain cap and holds a gated cap fix. Anything else is the default, said on stderr, bar the gated cap fix, which reads it as `off` | on |
+  | `wharf-runs/build-review-bar` | optional; a project-shaped limit since overhead-roi S5, changed live with `regatta limit set build-review-bar '*:any' --on <host>` (`<project>:any` for one project). What a confirmed finding must be to grant a review loop one more round, in a build, a vendor build and /finish's own loop alike (docs/review-economy-2026-11-10.md S1, D1-B): `code` a confirmed S1 or S2 on a code path (docs/, TODO.md, a CHANGELOG and `tests/` bar a suite runner are not; a skill, an agent, a README are; in the vault every path is), `any` every confirmed S1 or S2 (the loop before S1), `s1` a confirmed S1 on a code path, `class-a` a confirmed item of the verifier's class A, any severity, on a code path. A confirmed S1 or S2 on an `autofinish_exclude` path grants under every bar; a round whose confirmed findings all sit below it ends clean, their fixes in passing unread by another round. Anything else is the default, said on stderr | code |
+  | `wharf-runs/build-review-cap-action` | optional; a project-shaped limit since overhead-roi S5, changed live with `regatta limit set build-review-cap-action '*:stop' --on <host>` (`<project>:stop` for one project). What /finish's own loop does after a narrow round that confirmed real findings (docs/review-economy-2026-11-10.md S2, D4-B): `fix-and-land` fixes them as `build-review picks` says (a `fix`, a `take` it writes under Taken unattended), checks the fix green, ends the loop `fixed-at-cap` (each finding's own file moved, no other code bar a suite `covers` vouches past) and lands, the PR body listing each under **Fixed unreviewed at the cap**; `stop` keeps the cap and its fix round, as before S2. A head on an `autofinish_exclude` path instead gets `fix-and-review` (framework-overhead S5, D4-C): fix only the printed items, commit, check green and record the checked tip with `cap-action --phase finish --check green`; `narrow` grants one review over that fix in the same run, then clean lands or a real finding holds, with no further fix or round. Narrow off holds this gated action. A `stop` pick, an `ask` pick (a `Reversible: yes` pick held by its class or condition, its skipper's: framework overhead S13), an S1, a head naming no readable file, an UNVERIFIABLE S1 left, or the vault holds under either (`build-review cap-action` says which). Anything else, or a key or core that does not read, is `stop`, said on stderr (a narrowing that does not read narrows) | fix-and-land |
+  | `wharf-runs/diverge-mode` | optional; changed live with `regatta limit set diverge-mode <host>:arm` (a plain limit, the host the build runs on). What a hit of the build loop's divergence rules does (docs/rabbit-holes-2026-11-02.md S1): `shadow` records it on the round, logs a `kind: diverge` line with the evidence and runs on; `arm` stops the loop, `build-review round` exiting 5 with the evidence block, for the run to write the `Redesign?` item (`build-review redesign`), end it `diverging` and relay it, which dispatch's build prompt, `/finish`'s step 1 and run-vendor do since S2; since S8 that is `diverge-road ask`'s road, and the default `split` road continues a first trip and lands and splits a second (exit 6, below). Arming is the owner's, after S4's two weeks of every host's trips (D2-B). Anything else is the default, said on stderr | shadow (D2-B) |
+  | `wharf-runs/diverge-floor` | optional, live as `diverge-mode`. Rule A: at the branch count's round 3 or later, real findings at least this and over half of round 1's; 0 turns A off | 5 |
+  | `wharf-runs/diverge-ratio` | optional, live as `diverge-mode`. Rule B: at round 2 or later, the branch's code lines added against main at least this times round 1's; 0 turns B off | 2.0 (1.5 until rabbit-holes S8) |
+  | `wharf-runs/diverge-lines` | optional, live as `diverge-mode`. Rule B's second half: and at least this many more lines; 0 turns B off | 200 |
+  | `wharf-runs/diverge-road` | optional, live as `diverge-mode`. Who takes an armed trip (rabbit-holes S8, D11-B): `split`, the step's first trip continues one more cap by itself (exit 0) and a second trip or a flat next loop lands and splits (exit 6: `build-review split`, then `end --outcome land-split`); `ask`, every trip the owner's `Redesign?` (D1-A, exit 5). An open S1, a live system (the brief's `Live:` line, or on a branch with no brief and no trace of a dispatched build its `Deployed:` commit record via `common.deployed`) or a `Reversible: no` choice is the owner's on either road | split |
+  | `wharf-runs/diverge-second` | optional, live as `diverge-mode`. The rules a trip after the first counts on: `any`, `A`, `B`, or `off` (a later hit logged only) | any |
+  | `wharf-runs/diverge-flat` | optional, live as `diverge-mode`. Rule F, the flat road: `on` lands and splits where the loop after a first trip's rule continue, at the cap it was granted, found no fewer real findings a round than the trip's loop and did not end clean; `off` lets it run to its cap | on |
+  | `wharf-runs/builder-oversight` | optional, a project-shaped limit (overhead-roi S5). Per builder family (`claude`, `codex`, `antigravity`), `all` or the inserted lines under which `build-review covers` credits its clean loop after the usual clean-loop and unchanged-code proofs; `0` credits none (`claude` binds the yard road too, while a vendor build on the yard uses D3-C). A vendor's loop is never credited on a judge's or gated path, at any word; a value that does not read credits no one | `claude=all,codex=0,antigravity=0`: every Claude loop, no vendor's |
+  | `wharf-runs/trust-vendor-review` | optional, the old key, read only while `builder-oversight` has no value. Exactly `on` credits Codex and Antigravity loops under 100 inserted lines (it meant any size before overhead-roi S5); anything else grants no vendor credit | off |
+  | `wharf-runs/landing-road` | optional; a host limit by size band, changed live with `regatta limit set landing-road <host>:yard --why '…'` or a band list (`<host>:lt100=yard,ge1000=finish`; framework-overhead S8, D3-C; banded since overhead-roi S8). Who lands a done build's hand-over on this host: `finish`, today's unattended /finish run (`autofinish-run --by handed`); `yard`, dispatch hands over `--by yard` where any code band reads yard, which lands with no session and no model call a tip `build-review covers --road yard` vouches for (its loop's last whole review clean on that exact code hash, no gated path whoever built it, and a Codex or Antigravity build only under 100 changed lines off the judges' paths, though no vendor hand-over reaches the yard yet: TODO.md [overhead-s8-vendor-yard]) whose own size band reads yard, where nothing holds it as a hand-over (mode ask, handed_held, the landing switch, rule L, stamps owed, a fix round, an unprepared tip, open or landing-only D-items, moved publish gate inputs (`.helloworld/` or `.opensource/`)), readying the PR, restacking it on the list files and leaving the merge to automerge on CI green; anything else goes on to /finish. A value that does not read is `finish`, said on stderr | finish |
+  | `wharf-runs/landing-audit` | optional, a project-shaped limit (overhead-roi S8). The audit share: the percent (0-100) of covered clean build loops whose landing still takes /finish's whole review on either road, chosen by a hash of the loop record's session id and start (not the branch's name, files or commit messages; the draw is the same on every host, while the share is the covering host's), so what a skipped review would find stays measured. A value that does not read audits every loop | 0: none (the lean and standard presets set 20) |
   | `wharf-runs/queue-repo` | the home of `dispatch`'s fleet queue (`dispatch-queue`'s header): `owner/name` on GitHub, or a path or URL; `off` turns the queue off. Every host that claims needs write on it; set the URL that host's git reaches | none: no queue, and `dispatch` runs as before it (`helm/logbook-repo` stands in once S2 lands) |
-  | `wharf-runs/queue-repos` | the repos this host claims from the fleet queue, one repo key per line; `<key> pinned` takes that repo's entries only when pinned here (`--pin`, a named login; a preference is no pin: dispatch-queue's `fleet_fence`) | every repo cloned here |
+  | `wharf-runs/queue-repos` | the repos this host claims from the fleet queue, one repo key per line; `<key> pinned` takes that repo's entries only when pinned here (`--pin`; a login constraint or a preference is no host pin: dispatch-queue's `fleet_fence`) | every repo cloned here |
   | `wharf-runs/queue-mode` | optional (dispatch-queue S10(g)). `writes`, or `<host>:writes` for one host: that host's queue home is for its own writes alone — `dispatch --requeue`'s ops, replayed from the outbox by its sweep at wake. It enqueues none of its own runs and claims nothing; `claim`, the default, as before. No host claims in a DarkWake (`pmset -g systemstate` without Graphics) | `claim` |
   | `wharf-runs/hosts-sample` | optional (the Engine room's S2). `off`: the sweep and the claims never start lighthouse's `hosts sample --put`, so this host puts no row on `refs/regatta/hosts` (`dispatch-queue hosts`); the suites' fixtures write it | on wherever a queue home and lighthouse are |
-  | `wharf-runs/kick-roads` | optional (dispatch-queue S8, `bin/kicklib.py`): the kick's switch and its roads, `<host>:<road>[,<road>…]` (`sheep`, `orca`, `ssh`, tried in the order the line names them) or `<host>:none`; a value split one word per line, and a note after `#` or `(`, read as one line, a host's first line winning. The file's presence turns the kick on: a host that enqueued what it does not take kicks every eligible peer over the first road that takes it. A host with no line gets what exists: `orca` where `orca-pairs` names the pair this way, `ssh` where `wharf-runs/ssh` or `wharf-runs/kick-ssh` has its alias; `sheep` only where a line names it (a kicker cannot see a peer's listener; `dispatch --roads` prints what exists here, this host's listener included) | absent: no kick, and the pending poll is every host's way to hear |
+  | `wharf-runs/kick-roads` | optional (dispatch-queue S8, `bin/kicklib.py`): the kick's switch and its roads, `<host>:<road>[,<road>…]` (`sheep`, `orca`, `ssh`, tried in the order the line names them) or `<host>:none`; a value split one word per line, and a note after `#` or `(`, read as one line, a host's first line winning. The file's presence turns the kick on: a host that enqueued what it does not take kicks every eligible peer over the first road that takes it. A host with no line gets what exists: `orca` where `orca-pairs` names the pair this way, `ssh` where `wharf-runs/ssh` or `wharf-runs/kick-ssh` has its alias. A node's builder rows (`<name>-agent-antigravity`, `<name>-agent-codex`, for the node `<name>-agent`) inherit its ssh road when they have no direct alias; `none` still disables inheritance. The node's receiver relays through its existing sudo to each configured builder's receiver, which starts its own suffixed sweep in its user manager; no builder ssh key or node kick config is needed. Each relay is logged as `builder-kick` in the node's `kicks.jsonl`, and the builder's `heard` row records `sweep_started`. `sheep` only where a line names it (a kicker cannot see a peer's listener; `dispatch --roads` prints what exists here, this host's listener included) | absent: no kick sent; receiving a kick still starts the local sweeps |
   | `wharf-runs/kick-ssh` | optional (`bin/kicklib.py`): `<host>:<ssh alias>`, read by the kick and message roads, after `wharf-runs/ssh`. For a host the ssh road may reach that no other reader of `wharf-runs/ssh` may: a scope's node, which berth would otherwise probe and place one-shots on, and pickup, stalls and `account doctor` would read. A line here is a road for `reached()`, as an alias in `wharf-runs/ssh` is; it reaches a host the entry's scope `berths` or a `wharf-runs/features` line name, since a repo with no berths takes its peers from `wharf-runs/ssh` alone | none: the ssh road reaches only what `wharf-runs/ssh` names |
   | `wharf-runs/kick-space` | optional (`bin/kicklib.py`): the space id of the private page that declares `kick/*` (`<meta name="ss-streams">`), published once under the kickers' full key's account. The sheep road presses over that space's stream socket, which presses only the streams its page declares; the kicker's python3 needs the `websockets` package (14.0+), and a host lacking either says so in `kicks.jsonl` and `dispatch --roads` and kicks over the next road | none: the sheep road is unavailable |
   | `wharf-runs/kick-stream` | optional (S8): `<host>:<stream>`, the spacesheep stream a host's kick listener hears on, for a listener shared through `--on-dir` (`dispatch-rc kick-listen install --shared DIR`) | `kick/<host>` |
-  | `wharf-runs/power` | optional (S10(e), read by helm's stalls). `<host>:sleeps` for a host that may sleep, beside the core's laptop, which may unless its line says otherwise: unreachable, with no queue word of its own younger than two sweeps, it reads `asleep`; any other host stays `unreachable` | only the laptop may sleep |
-  | `wharf-runs/host` | optional: this user's fleet host row; builder users have a row separate from the physical Mac | the machine's host name |
+  | `wharf-runs/power` | optional (S10(e), read by helm's stalls). `<host>:sleeps` for a host that may sleep, beside the core's laptops (`regatta/laptops`, else `regatta/laptop`), which may unless its line says otherwise: unreachable, with no queue word of its own younger than two sweeps, it reads `asleep`; any other host stays `unreachable` | only the laptops may sleep (`regatta/laptops`, else `regatta/laptop`) |
+  | `wharf-runs/host` | optional: this user's fleet host row; `node-up` writes `<name>-agent` on a node so a transient hostname reset never renames its row, and `builder-host` writes `<host>-<vendor>` for a builder user | the machine's host name |
   | `wharf-runs/only` | optional: features every locally claimed build must need; finishes are refused on this user | no extra claim filter |
   | `wharf-runs/launchd-domain` | optional: `user` loads jobs into `user/<uid>` with `LimitLoadToSessionType` Background | `gui/<uid>` |
-  | `wharf-runs/slot-share` | optional: absolute shared folder with one owned directory per user. Each publish records live runs, reservations, the raw registry sha256 and this user's cap. Builders refuse claims when the owner's publication is missing, stale or differs from make's registry receipt; their effective cap is the lower of their own row and the owner's published cap. Owners select a peer's cap row through their first `regatta/fleet-ssh` binding of `<host>:<user>@localhost` (make prints it, including custom `--host` names), else `<owner-host>-<user>`; a missing or invalid cap inherits their own cap. A peer's published host or cap never narrows its count | no sharing |
-  | `wharf-runs/builder-source` | optional: `builder-host make` receipt naming the owner and the raw and rewritten registry digests; refresh with make after registry changes. `check` reports registry and cap differences | no receipt; a builder configured with `only` and a user domain refuses claims until make |
-  | `wharf-runs/features` | optional. One `<host>:<name>,<name>` line per host: the features that host has, lower-case opaque names a run asks for with `dispatch --needs a,b` or a `needs:` line in a seed brief. A host claims a queued run only if every need is met by its feature line or a built-in rule; a need no host that may take the repo meets is refused at enqueue (exit 3), never queued. Example: `host-a:feat-a,feat-b`. `finish-queue` is built in on Darwin and on a non-Mac with a loaded autofinish schedule, a valid publish word list and `/finish` in every enabled Claude login dir (the same probe as `install.sh --check`, once per queue pass). An explicit `finish-queue` grants it; `<host>:-finish-queue` overrides both grants. An unreadable features file holds finishes, and host samples omit negations. A missing prerequisite is named in the claim refusal and the queue row | none: only built-in needs |
+  | `wharf-runs/slot-share` | optional: absolute shared folder with one owned directory per user. Each publish records live runs, reservations, the raw registry sha256 and this user's cap; an owner's also writes the registry's bytes into each builder's drop folder in its own (`for-<builder>/registry.json`, 0640 in a folder of the builder's group that `builder-host make` makes, 02750), which that builder's sweep re-copies from (`dispatch-rc builder-refresh`). Builders refuse claims when the owner's publication is missing, stale or differs from make's registry receipt; their effective cap is the lower of their own row and the owner's published cap. Owners select a peer's cap row through their first `regatta/fleet-ssh` binding of `<host>:<user>@localhost` (make prints it, including custom `--host` names), else `<owner-host>-<user>`; a missing or invalid cap inherits their own cap. A peer's published host or cap never narrows its count. An owner keeps one slot per live peer (`<host>-<user>`, its publication fresh and under its own cap, stopping at the lower of its cap and the peer's published one) whose open-fleet build, one this host lacks a feature for, the peer's line grants and no run's own `--next`, ranks ahead of the owner's next; a peer that starts no run for 20 min of kept passes is passed over for an hour (`run-seed/peer-holds.json`; agy-claim-stall) | no sharing |
+  | `wharf-runs/builder-gh-as` | optional, a Linux node's: the GitHub login whose token node-up's step 9 has `builder-host make --gh-as` share with each of the node's builder users (agy's, Codex's) (the owner's word: the access the node's own runs have, no second token), piped from the node user's gh, never printed | the builder's gh and everything that needs its clone owed |
+  | `wharf-runs/builder-source` | optional: `builder-host make` receipt naming the owner, the raw and rewritten registry digests and the two homes the copy is rewritten between; the builder's sweep refreshes the copy and this receipt when the owner's published registry moves (since 2026-11-11: no make after a registry change), keeping the old copy on a drop file that is a link, not the owner's, group- or other-writable, torn or not the published digest. `check` reports registry and cap differences | no receipt; a builder configured with `only` and a user domain refuses claims until make |
+  | `wharf-runs/features` | optional. One `<host>:<name>,<name>` line per host: the features that host has, lower-case opaque names a run asks for with `dispatch --needs a,b` or a brief's `needs: a,b` line in a leading `---` block (its first line `---`, closed by another), which every road that reads the brief joins: `dispatch`, `--next`, `pickup seed`, the yard's send; a line that is not names refuses. Only a branch's newest brief is read, so a later step's or fix round's brief repeats the line. A host claims a queued run only if every need is met by its feature line or a built-in rule; a need no host that may take the repo meets is refused at enqueue (exit 3), never queued. Example: `host-a:feat-a,feat-b`. A run that must stay on one host (its data or model store never leaves it) needs that host's own feature, `<host>-store` (`needs: host-a-store` for `host-a`), built in: that host alone meets it, with no line, so every host's copy judges it the same. A preference lapses when the host is at its cap, a need never does, so the entry waits for that host. A need no host this copy names meets (an unknown feature, a store of a host no line, berth or clone host names) is refused at enqueue, and a claiming host whose line lacks it skips the entry: it is never claimed. `finish-queue` is built in on Darwin and on a non-Mac with a loaded autofinish schedule, a valid publish word list and `/finish` in every enabled Claude login dir (the same probe as `install.sh --check`, once per queue pass). An explicit `finish-queue` grants it; `<host>:-finish-queue` overrides both grants. An unreadable features file holds finishes, and host samples omit negations. A missing prerequisite is named in the claim refusal and the queue row | none: only built-in needs |
+  | `wharf-runs/base-merge` | optional, a live limit (fire-merge-main, 2026-12-09). `off`: a fired run with no `--after` starts on its branch as it stands; otherwise `dispatch` merges `origin/<main>` into the branch first (a merge, never a rebase), and a conflict, a failed fetch or a merge git refuses is one `== base merge:` line in the run's log and the run starts unmerged. `dispatch --base-merge` prints what it reads. `--after`'s own merge, FAILED on a conflict, never reads it | on |
 
   The core's own keys are read too: `regatta/laptop` (the Mac with a screen: a run's window opens
   there only), `regatta/owner` (the name the closing lines and refusals address, and the `by` of a
@@ -119,14 +461,19 @@ the tools here will find.
 
 ## Hail
 
-`hail REF (--text T | --file F) [--kind event|report|ask] [--about REPO:BRANCH:DOC[#Dn]] [--thread ID]
-[--host here|<peer>] [--when now|idle] [--dry-run] [--json]` prints one record, `{road, verdict, target, at}`,
-the verdict `delivered`, `queued`, `held`, `unreachable` or `refused`. The frame is fixed text,
+`hail REF (--text T | --file F) [--kind event|report|ask|moved] [--about REPO:BRANCH:DOC[#Dn]] [--thread ID]
+[--host here|<peer>] [--when idle|now] [--dry-run] [--json]` prints one record, `{road, verdict, target, at}`,
+the verdict `delivered`, `queued`, `held`, `unreachable` or `refused`. By default a busy target is held as a
+`hail-subs.jsonl` row (`queued`) that `hail subs --fulfil` sends once it idles; `--when now` refuses it instead. The frame is fixed text,
 `HAIL <kind> from <sender> — <text> — about <repo>:<branch>:<doc>#<Dn> @<sha>`: a pointer, never an
 answer's words (a text carrying one is refused). A hail is data to its receiver; it approves nothing.
 It keeps `hail.jsonl` and the `--when idle` rows, `hail-subs.jsonl`, in keel's state dir
 (`MEMO_STATE_DIR` moves it). Without helm's `asklib.py` the Talk and file roads
-are skipped, said in the record.
+are skipped, said in the record. `--kind moved` (keel's lookout watch, lookout-realtime S8) tells a session its work
+moved to a fresh run on another host: the file road first and always, a line kept for the session's next prompt on
+this host whether its process lives or not (helm's prompt hook prints it under its own header), then the socket road
+while the session is live; no Talk or mailbox road. It names the session by its full id, and refuses `--host`,
+`--thread` and `--no-file`.
 
 **Message peers** use the fleet's `refs/regatta/hosts`, read through `dispatch-queue hosts get --cached`
 when `wharf-runs/queue-repo` is set. The sampler's `hosts put` refreshes that local ref (each claim and sweep starts it where
@@ -175,13 +522,21 @@ through `bin/systemd-launchctl` as a user timer, beside an overlay too, under `<
 where that key is set; a prefix moved (`label-prefix-previous`) boots the old job out. `--check` also names what a
 `/finish` needs on the host: the publish gate's word list and the `finish` skill in each enabled Claude login dir.
 
+`sh modules/wharf-runs/install.sh --schedule-probe` (with `--dry-run` first) writes and loads `dev.regatta.canary-probe`,
+`bin/canary-probe` daily at 04:30, on this Mac: install it on a Mac that runs unattended work and nowhere else
+(the install is what names the host); `--remove-probe` takes it and its beats away. It is a launchd job by choice, as
+the sweep is: its start path is the one a fired job walks. An overlay's `wharf-runs/clock-scripts` replaces
+`clock`'s default list, so it names `dev.regatta.canary-probe` there, or `clock check` reads the job as an agent-run one
+still on launchd.
+
 ## Check
 
 `check <worktree> [--ci-wait MIN] --out <dir>` defaults to PR CI (`--ci` is also accepted) when
 a PR workflow and required checks exist, gh answers and every matching scope permits it. Commit
 before calling it. A PR whose required checks are green on this exact tree counts as `PASSED <when> CI`
 on both roads, before any fetch, push or label edit. Otherwise it fetches origin/main and merges it if needed, aborting a conflict and reporting
-its files, then pushes only the current `claude/*` branch without force. It finds or opens a non-draft
+its files, then pushes only the current `claude/*` branch without force (bar a DIRTY curated PR's rebase, below, pushed
+with a lease on the head it read). It finds or opens a non-draft
 PR labelled `hold`, keeping automerge off, and waits for this exact head's required contexts from
 origin/main's `.github/main-protection.json` (never the branch's own), else the branch protection API. The Linux matrix and scoped macOS share run in parallel, spending
 CI minutes; each call may open or ready a PR. Dispatch asks both builders to use it in their
@@ -192,27 +547,74 @@ the hold CI added; a hold already present before CI, or an explicit landing `--h
 
 A PR already readied by `/finish` cannot receive a merge of main unless `--ci-merge-main` is given;
 that flag is the owner's yes, refused unattended. With main moved, a ready landing uses the local
-line unless `--ci-no-merge` requires a rebase. Use `/finish` to rebase a landing PR.
+line unless `--ci-no-merge` requires a rebase, or the PR reads DIRTY (below: a held one is rebased, a launched one
+falls back naming it). Use `/finish` to rebase a landing PR.
+
+`--ci-pending MIN` bounds an unattended finish's wait (finish-two-phase S1; MIN from `check --linger`,
+`wharf-runs/finish-linger`, 0 off): MIN minutes from check's start, the shorter of it and `--ci-wait`. Once the head is
+pushed with its PR open, no answer (the window, a refused or timed-out gh read) ends the summary `PENDING CI — <why>:
+local inputs passed, the head's verdict is owed` and exits 4, with no slot held and no local line; a red inside the window,
+CI's or a local input's, is `FAILED`, and a job GitHub never started, a PR reading DIRTY and a run cancelled whole
+(none owes a verdict) fall back as before. A fallback line from the CI
+road runs under the same window: still waiting for a slot or running at its end, it is stopped, its slot given back,
+and the summary ends `PENDING <passed>/<total> by the linger — …`, exit 4; the line's local inputs run first, and a
+window that ends before they passed ends `INTERRUPTED <passed>/<total> by the linger`, exit 75. A checkout the road never reached (a
+confidential scope, an unreadable registry, no gh, no PR workflow) runs its line whole. Never with `--builder`, `--local`
+or the local-only options. A round recorded while the check is owed takes no `--check`; a loop whose last round found
+nothing then ends `build-review end --outcome reviewed`, which vouches for nothing until `build-review checked
+<worktree> --summary DIR` (any session, the tick's included) completes it to `clean` on the green a check run's folder
+holds: `DONE n/n` with no UNRUN line, a whole line's run of a commit on the branch with the same code. A red the
+linger meets is `FAILED <n>/<m>, <k> red before the linger stopped the line`, exit 1, never PENDING; both PENDING lines
+name the head and whether it is on origin (`<out>/ci-pushed`), and a helper killed after the push, once every local input passed (`ci-local-passed`), ends `PENDING CI` too.
+Local inputs running beside CI stop at that same window, even after a CI green. A stopped input supplies no pass,
+including one whose TERM handler exits zero; the check ends interrupted when those local inputs remain owed.
 New PRs open as drafts, labelled before they are readied; a failed label call leaves a draft.
 Once readied, later checkpoint pushes run the PR's CI too. A signal ends the helper with `INTERRUPTED`,
 and build-review counts a clean merge of main as no new code.
 Commands with inputs CI lacks are in check_ci.py's explicit
-`LOCAL_COMMANDS` list: today the contract's private publish gate, `helloworld check . --ref HEAD`.
+`LOCAL_COMMANDS` list: today the contract's private publish gate, `helloworld check . --ref HEAD`, and the
+core's `overlay_refs.py .` lint, whose name kind reads the caller's overlay marker.
 Unattended checks include listed commands from both main and the branch, so a new gate runs
-before it lands and a branch cannot drop main's gate; each runs once.
+before it lands and a branch cannot drop main's gate; each runs once. A listed command only main's
+line names, whose script the branch lacks, reads `ABSENT`, as on the local road.
 They run here beside the CI wait, without a slot, including when CI was already green; their result
 counts in the summary and a local failure fails the check. CI green ends `DONE n/n`; red or a moved PR head ends `FAILED`
 and exits 1, with each failed job and its failing log lines in the summary, full failed-step logs
 beside it where GitHub Actions provides them (external jobs retain their log link). Missing gh,
 network, a refused push, no PR, a branch already landed or no verdict within `--ci-wait` (whole minutes, default 120) prints
-one fallback line and runs the local check. Confidential or guarded repos (the core's `fenced_scopes`), an unreadable scope registry,
+one fallback line and runs the local check (under `--builder`, once CI is the branch's road, it ends `PENDING CI`
+instead: below). Its reason (also `<out>/ci-unavailable`) names the call and its exit code,
+`command refused: git push (exit 1)`, the program and its verb words only (no argument past them: no URL, ref or token),
+and an OSError, ValueError, TypeError, KeyError or AttributeError check_ci did not expect names its type and line
+(any other exception stays red, as before) (`internal error: KeyError at check_ci.py:<n> in hold`). A call that times out is no such answer yet: a gh read, the fetch or the push
+of this head is tried again after 15, 30, then 60 s while the `--ci-wait` window lasts (PR writes never are), and a red
+already read on the tree stays `FAILED` unless a later read reads it green (a rerun); a timeout or a pending read never
+clears it. A PR GitHub reads DIRTY (it conflicts with main) runs no CI, so `check` reads its `mergeStateStatus` (a read of its own,
+on a ready PR whose main moved and in the wait while no required context reports) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
+the branch (check's mark, a hold note or /finish's curation on it, never an unheld launch) it takes main once (a curated
+PR rebased onto origin/main and pushed with a lease on the head it read, a build's PR merged as on its start) and waits on
+the new head, a conflict aborted and `FAILED`; under `--ci-no-merge` it is `FAILED main moved; …`; anyone else's PR falls
+back (or `PENDING CI`) with the DIRTY reason named. A required run cancelled whole (every failed job `cancelled` by a person, a newer run or before any step ended; one GitHub cut at its timeout-minutes
+stays red), once every other required context has ended, is no
+verdict, never `FAILED` (dirty-pr-ci-wait, 2026-12-03). Before falling back, `check` asks `headroom check --no-log`:
+on a host over its memory limits (exit 3) it runs no local line, prints `check: CI unavailable (<why>) and this host has
+no room (<reason>); no local fallback`, ends the summary `INTERRUPTED 0/0 by no room — …` and exits 75 (neither pass nor
+red: run `check` again later); room, or a headroom that cannot tell, falls back as before. `--local` and the local-only options (`--only`, `--full`, `--fresh`, `--builder`) never ask. Guarded repos and confidential ones (the core's `fenced_scopes`), an unreadable scope registry,
 uncommitted work, a branch outside `claude/*` and local-only `--only`, `--full` or `--fresh` also
-use the local road. `--local` forces it; `--only`, `--full` and `--fresh` also bypass CI reuse.
+use the local road, but for a confidential repo whose main (origin/main, else main; never the branch) holds a
+`pull_request` workflow and a `.github/ci/line` declaring every command of its AGENTS.md check line: its code and PR
+CI are on GitHub either way, so it takes CI (the owner, 2026-11-27: "ci yes"). `--local` forces it; `--only`, `--full` and `--fresh` also bypass CI reuse.
 A required failure returns red immediately, even while another job is pending
 or missing, and never falls back locally. When gh reports no checks yet, check keeps polling
 until a verdict or the wait limit. CI neither waits for a local slot nor fills its pass memory.
-CI's coverage comes from `.github/ci/share.sh line`: contract commands neither it nor the explicit
-local list runs remain `UNRUN <command>`, exit 3. Without that CI line to compare, check runs locally.
+CI's coverage comes from `.github/ci/share.sh line` where the repo has one (regatta), else from
+`.github/ci/line`, any repo's declaration: one check-line command per line, written exactly as AGENTS.md writes
+it, for each command its PR CI runs (`#` lines are notes; an exact match only, and a line naming no command of
+the check line is said and ignored; unattended, origin/main's file, as the check line is). Contract commands
+neither CI's line nor the explicit local list runs remain `UNRUN <command>`, exit 3. Without a CI line to
+compare, check runs locally. An unattended run (any builder: Claude, Codex, Antigravity) that starts one of the
+`.sh` suites CI's line covers by hand is denied by wharf's checkpoint hook, which points it at `check --ci`; the
+UNRUN ones stay its to run.
 
 With the landing switch on, a completed default build hands its landing to dispatch (`--by handed`).
 The hand-over reads its changed documents and review result, and requires a clean tree whose exact tip
@@ -226,51 +628,433 @@ decisions, warnings and unfinished waits hold. Every refusal records a `to land:
 `launch` field, which helm shows in one S6 card independently of the closing line.
 
 `bash modules/wharf-runs/tests/check.sh` — scratch paths only; no Orca, no network, no real launchd
-(macOS). The suites run in three lanes at once, test_dispatch alone in one, each lane printed whole, in lane order,
-when it ends; `WHARF_RUNS_CHECK_LANES=1` runs them one after another. A suite the checkout lacks is
+(macOS). A sentinel `launchctl` (and, off macOS, `systemctl` and `systemd-run` where the host has them) sits first
+on every suite's PATH: it refuses a verb that changes a job, records it, and the check fails naming the call and
+the suite that made it; a read goes to the real command. A case stubs its launcher with a path (`--launchctl`,
+`DISPATCH_LAUNCHCTL`, both `SYSTEMD_LAUNCHCTL_SYSTEMCTL` and `_RUN`): `bin/jobguard.py` judges a bare word real. The suites run in three lanes at once (test_dispatch heads lane 1), each lane printed whole, in lane order,
+when it ends; `WHARF_RUNS_CHECK_LANES=1` runs them one after another, and a one-lane run (that, or `--shard`)
+prints as it runs. A suite the checkout lacks is
 skipped with a line.
+
+Vendor builds (`run_vendor`) keep the start cap, memory and provider floor checks: the CLI's own floor under the start lock, and Claude's floor again for an arm that falls back to Opus.
 
 `bash modules/wharf-runs/tests/check.sh --list-shards` prints a partition of every script;
 `--shard NAME` runs one group in one lane; off macOS it runs `LINUX_OK`'s suites only, and
 `WHARF_RUNS_LINUX_PROOF=1` runs the group whole, to prove a candidate. The check line names the suite
 once (a Mac's whole line runs it in lanes); `share.sh` splits it into one id per shard. The PR's
-`check-linux` runs the eight that passed on Linux (#500, 2026-11-05; `pickup` waited a day for the self-hosted runners' `lsof`); and `queue` since its finish cases judge a prepared host by
-stand-ins (mac-share-speed, 2026-11-06); the macOS share runs `wharf-runs-macos`.
+`check-linux` runs the eight that passed on Linux (#500, 2026-11-05; `pickup` waited a day for the self-hosted runners' `lsof`); and `queue` (two jobs, `queue-1` and `queue-2`, since queue-halves) since its finish cases judge a prepared host by
+stand-ins (mac-share-speed, 2026-11-06); `check-ci` and `vendor` since ci-parallel and vendor-linux (2026-11-22); the macOS share runs `wharf-runs-macos`, only the suites' darwin parts (test_harness_mac.sh, test_rc_hosts_mac.sh, test_vendor_mac.sh; mac-light, 2026-11-22).
+`test_vendor` runs `TEST_VENDOR_JOBS` slices at once (unset: 6, or the cgroup's CPU quota where that is smaller), each in its own scratch dirs; `TEST_VENDOR_JOBS=1`
+or a named class runs it in one process.
 `test_harness` needs macOS's research seatbelt, and `test_rc_hosts` compiles and signs the TCC
 launcher; both stay in `macos`.
 `share.sh` names a command ending in `tests/check.sh --shard NAME` as `<module>-NAME`, and a plain
-`bash <module>/tests/check.sh` whose script answers `--list-shards` as one such id per shard. Both Actions matrices
+`bash <module>/tests/check.sh` whose script answers `--list-shards` as one such id per shard, as it does that command inside
+a file guard, `{ [ ! -f F ] || bash <module>/tests/check.sh; }` (keel's and helm's), the guard on each shard. Both Actions matrices
 read `share.sh linux-ids`; CircleCI's static matrix must match `.github/ci/linux-ids`.
 
 ## Vendor builds
 
 `dispatch BRANCH --harness agy|codex`, typed Gemini/GPT models and the vendor
-coin arms use `run-vendor`.
+coin arms use `run-vendor`. Every builder and harness runner (`vendorlib.py`,
+`agybuild.py`, `harness_adapters/codex.py`, `harness_adapters/agy.py` and
+`harness_adapters/orca.py`) composes its box (scratch home, temp folder, environment
+and wrapped command) through `modules/regatta/hooks/vendorbox.py` (enforced by
+`modules/regatta/tests/vendorbox_lint.py`), keeping only argv building and stream
+parsing in the adapters. A build runs under its vendor's own wall with no proxy;
+the seatbelt and its proxy are the council arms' (wharf's `council`, and
+`harness_adapters/codex.py` when it runs one), and each arm stays on it by S1 and
+S6: agy's ("`read_file` read a canary outside the workspace and the one beside the
+login (agy's stream: 17 and 24 bytes)"), Claude's ("`Read` and the sandboxed `Bash`
+read a canary no deny rule named; `WebFetch` connected to a loopback listener"), and
+Codex's until a held host/user vendor verdict enables its own wall (D3-A / S6 / p10). A typed `--harness agy` with no model runs `gemini-4-neon-high`, Antigravity's own default
+(`agybuild.MODEL`, which the cross-vendor Antigravity review of a Codex or Claude build follows too; Carbon before
+google-models S3). On Neon and Hydrogen a turn asked `xhigh` (a review the gate plans at xhigh) runs that family's
+`-xhigh` id; Argon and Carbon top at `high` and run it there (the agy adapter's `model_for` and `effort_for`). The
+`hydrogen-xhigh` and `neon-xhigh` coin arms run their own xhigh model ids, every turn at `--effort xhigh`.
 The launcher owns fetch, the initial merge, explicit branch pushes, checks,
 fresh reviews and the verifier, then resumes the builder thread for fixes.
+While a builder turn runs, the launcher saves its current files as a local snapshot commit under
+`refs/vendor-checkpoints/<branch>`, at most once per checkpoint `PUSH_EVERY` (600 seconds), and publishes
+it to `refs/wip/<branch>` on origin only after the turn, behind the trust check: a Codex or Antigravity turn
+can write the git dir, so while it lives no launcher git may run a hook, a clean filter or a signer it planted
+(every snapshot call runs under `core.hooksPath=/dev/null`, blobs are hashed with `hash-object --no-filters`,
+`commit-tree` with `--no-gpg-sign`). The trust check covers the hooks dirs and the config keys that run code,
+by value: a change during a live turn holds it, one another process makes between turns is adopted, and
+rescue or requeue compares against the run's last check. These snapshots include untracked files and use
+a temporary index and `commit-tree`; the builder's HEAD and index stay as they were. The scope fence
+still applies, protected paths and `.codex/` / `.gemini/` stay out, and conflict markers refuse a snapshot.
+A cap, signal, refused continuation or crash takes a final snapshot before end handling or a reset.
+Its ref, commit, file count and added/deleted line counts appear in the run record and end line.
+A failed push retains the commit under `refs/vendor-checkpoints/<branch>` locally and records that publication is owed.
+Each queue sweep rescues dead vendor worktrees before claiming work, respecting live process, launcher
+and session locks and the turn's git trust proof; it also retries an owed snapshot push. A record with no
+trust digest, a taint hold, or one from before vendor checkpoints is never pushed; a settled end and a
+worktree unchanged since its confirmed rescue are not snapshotted again, and rescue writes only its own
+keys over the record as it is on disk.
+An automatic retry retains its claim while publication is owed, including when the end is replayed
+from the outbox. It becomes claimable after the sweep confirms publication in the ended run's record.
+A hard-crashed run without an end marker also keeps its claim until that sweep confirms its final
+snapshot or a clean published tree. A skipped or failed rescue grants no release; this covers untracked work. Both holds are bounded
+(`VENDOR_WAIT_BOUND`, six sweeps or an hour, whichever comes first): then the claim ends `died` with a card
+naming rescue's last reason. A worktree that is gone confirms at once.
+Vendor publications lease the last observed or successfully published side ref. If another host
+has replaced it, the old host keeps its work separately at `refs/wip/claude/recovery-<sha>`
+(locally and on origin when reachable), and leaves the successor's snapshot intact.
+
+The next vendor build restores unfinished side-ref work before its first turn and tells the builder
+where it came from. Completed turns replace their consumed snapshot with their committed head on the
+side ref, so curation cannot make a later build restore an obsolete partial turn. This also retires
+an adopted snapshot when the resumed turn is too short to create a new receipt. A failed completion
+push keeps an owed receipt and local head ref for finalization or rescue to retry; consumption is
+recorded after origin acknowledges it. A restart reconciles that receipt before selecting any saved work
+and holds while retirement is still owed. Manual requeue and automatic retry keep the same hold,
+including deferred queue operations, until publication succeeds or a successor replaces the old offer.
+Finalization records an unpaid retirement as a checkpoint error. Already-incorporated snapshots
+record adoption for the next turn to retire, including when the merged snapshot adds nothing to an advanced branch.
+Reading a remote ref grants no replacement lease when
+restoration refuses; explicitly discarding saved work observes and authorizes that replacement.
+Merge drivers install before the first turn captures its trust digest, including a restored turn. A branch
+past the snapshot's base merges the saved edits over its current tip, including an `--after` merge
+or restored briefs (git 2.38 or newer, checked before this restoration). Already incorporated changes
+need no restoration. Conflicting changes and divergent history never hold and are never dropped: the
+snapshot goes to `refs/wip/claude/recovery-<sha>` (locally and on origin), the run's record names it
+(`snapshot_recovery`), one line of the first prompt tells the builder, and the build starts from the
+branch tip. Different local edits still hold for inspection. An existing local snapshot newer than origin's
+copy is retained. `run-vendor --discard-wip` retires saved work through the same durable publication
+receipt as completion, replacing the side ref with the current branch head under its observed lease.
+An owed discard publication holds the build before its first turn; the sweep retries it, so finalization
+or a later host cannot resurrect an old unpublished receipt. A restored turn finishes
+before the launcher's usual merge of current main. Completed turns still commit and push on the
+branch. A cut continuation's half-finished files are snapshotted (`Reason: cut continuation`) before its
+reset and are never restored: a clean end or rescue retires them from the side ref, keeping them under a
+recovery ref, and another host that finds one there recovers it instead of restoring it. A restart whose
+retirement publication is still owed is held, so no other host restores the obsolete snapshot.
+The initial merge and check's later merge settle header-only plan conflicts through keel's
+merge reader even when the builder cannot reach its configured driver. Status counts the merged
+steps and Routed keeps the branch's own line (one inherited unchanged yields to main's); any other conflict goes to
+one merge run (below).
 Only a clean review/check end schedules a changed next brief. Landing stays
-with `/finish`. `build-review review WORKTREE --cli antigravity|codex` runs one
+with `/finish`. A failed, held or capped build reports its reason, last round,
+tip, host, log path and next move on its existing PR through the landing's
+commenter; no PR is opened. A refused comment is one line in the run log.
+The queue keeps the outcome and reason for `dispatch --queue --all`. A failed
+ledger build that started a vendor turn retries within its step budget and backoff on the same branch
+and arm, with the same priority, needs, routing and original note. Holds and caps park as unfinished.
+Legacy entries retain their one automatic retry and leave a second failure ended for inspection.
+Failure
+context travels separately to the retry's first prompt. A retry of a run that had committed
+its build resumes it: the first turn may add nothing and the loop goes on at the check. The retry entry
+retains the preceding end's details. Stops by signal or the queue
+and before-turn waits neither comment nor request this retry.
+A moved main that does not merge cleanly, at the start merge or at the check's CI-road merge, takes one road
+(`merge_main`, merge-hold-heal): a conflict confined to keel's plan headers is settled by keel's rule (`planmerge`);
+any other goes to one merge run. On a builder row (`wharf-runs/only` names the arm's CLI, as on every vendor build's
+host, whose user has no Claude login) that run is one fresh turn of the build's own CLI and model
+(docs/merge-hold-heal-2026-11-17.md D1-B): the launcher merges that main tip and leaves the merge open, conflicts and
+all, and the turn resolves each file keeping both sides' intent, runs the conflicted modules' suites through
+`check --only` and writes a one-line verdict; the launcher stages what it resolved. Elsewhere it is one Claude run,
+`merge-<topic>`, through `dispatch --start` (Sonnet `high`, `--account auto`), which merges and resolves the same way,
+its record `no_push` (dispatch-rc's `push_run` pushes nothing of it on any end road) and its checkpoint's push off.
+Before a builder's turn the launcher records each conflict's working file hash (or absence) and index stages; an
+untouched binary, binary-driver, symlink or modify/delete conflict holds with its path before the launcher stages
+anything. An explicit staged choice counts as a resolution, as does a changed file or deletion. Submodule conflicts
+hold persistently before a turn starts; text conflicts keep the marker proof using their configured marker length.
+Either way the launcher proves the merge (the verdict, no unmerged path, no conflict marker, nothing unstaged or
+untracked) and commits it with a `Merge-run: suites passed` line, and the build goes on from it; anything else is
+aborted and reset (a commit kept as `refs/merge-runs/<session>`), on a time-out or a stop too. A Claude run past its
+time that `dispatch --end` cannot end is never reset under: its merge stays open, a commit it made is kept as that ref
+with the branch moved back, and the build's end pushes nothing. One merge run per (branch, main tip)
+(`claude/merge-runs.json` in the common git dir; a refused Claude start is a wait, three on one tip a hold); none
+starts with under 900 s of the build's time left; an `ask` branch, the cap, or a run that does not settle it holds as
+before, its reason in the hold line. `build-review review WORKTREE --cli antigravity|codex` runs one
 review round. A row declaring a second
 vendor uses that vendor for reviews; an unavailable declared road holds the
 loop. Each turn repeats the scope fence and scans its message before sending.
 
 Antigravity uses the landed `harness_adapters/agy.py` argv helper with
 `--dangerously-skip-permissions`, `--sandbox`, and stdin stream-json, without
-a plan mode. Its per-run keychain comes from the builder keychain alone;
-the scratch home carries only Regatta's guards, a local AGENTS.md pointer
+a plan mode. On macOS the builder's own sign-in file is copied in (0600, the per-run
+keychain left empty), else the builder keychain's item fills the per-run keychain; on Linux it copies the builder user's own native `.gemini/antigravity-cli/antigravity-oauth-token`
+under the moved HOME (0600, its directory 0700; no links). An agy build never runs
+as a node's own user (the Argon design's D1, answered B for Linux nodes on 2026-11-07):
+on Linux `agybuild.builder_wall` refuses, before any turn, a uid with no make receipt
+(`wharf-runs/builder-source`), the receipt's owner itself, or one that can list or search
+its owner's home, so the wall is the kernel's permission denied, never a guard's word
+(a pre-flight refusal: exit 3, the fallback). Linux agy ignores
+`GEMINI_CLI_HOME`. Pre-flight starts agy with empty stdin and checks its native
+sandbox startup without a model call. A `Terminal sandbox unavailable` diagnostic
+holds the run even if agy also says it enabled the sandbox; missing startup
+confirmation holds it too. Each turn repeats this check before sending a task.
+On Ubuntu the refusal names the required per-binary AppArmor `userns` grant;
+installing that profile is a host administration step. There is no unsandboxed fallback.
+On both platforms,
+the scratch home carries Regatta's guards and any verified sheep-gated reporting, a local AGENTS.md pointer
 and the conversation state kept between build and fix turns. Reviewers and
 verifier each start a fresh conversation. The common git directory is added
 to the sandbox for commits in linked worktrees. No live vendor probe is part
 of the test suite; real-user keychain and sandbox probes remain S2/S9's.
 
-The default `wharf-runs/builder-odds` is `1:2:2:1:1`: Opus, Sonnet, Argon,
-GPT big (`gpt-6.1-sol`, xhigh), GPT mid (the same model, high). Named weights
-such as `gpt-big=1,gpt-mid=1` also read. Omitted and zero weights never draw.
-With both Claude weights zero, worker/Sonnet briefs take GPT mid and
-sr-worker/Opus briefs take GPT big; principal tiers stay Claude. At the next draw, any positive
-Claude weight restores the earlier specced/plain brief rule. If every arm
-eligible for a class weighs zero, the current Claude builder remains the
-fallback. Codex entries need the `codex` feature on a fresh builder host.
+On a builder without `accounts.json`, pre-flight matches an authorized login against
+the native agy home and the separate `.regatta-logins/<label>/.gemini` homes. Other home
+layouts need registry rows so `account pick` can select them. Each candidate uses
+lighthouse's quota probe, cache, exhaustion records and `judge()`.
+A failed probe may use its own cached reading for at most 20 minutes; otherwise
+it holds with `own login: limits unknown (…)`. Its 5-hour and weekly refusals say
+`own login:` followed by the judge's reason, including cooldowns; a newer native
+reading can outdate an old exhaustion record. The owner's slot publication grants
+only routing permission, through a separate `antigravity.fence` verdict per open
+repo with opaque row and expected-email references. The selected home must match an
+authorized email, which is verified again before prompts; the conversation retains
+that identity. Labels and addresses stay out of the shared publication.
+Confidential scopes are omitted and tenancy/confinement still apply even
+when the owner's quota is unknown or exhausted. A missing, stale or older publication
+without the verdict and identity references holds with `owner's fence:`; no combined quota bit
+grants permission. Owner publications retain their combined verdicts for older
+readers, whose limits still hold them until they update. Hosts with `accounts.json`
+keep their existing `account pick` road.
+
+Headless Chrome will not start inside agy's seatbelt, and `--sandbox` stays on.
+A builder turn (never a reviewer's) gets a render relay instead: its
+`KEEL_CHROME` and `CHROME` name `bin/chrome-relay`, which hands Chrome's own
+argv to a broker (`bin/renderrelay.py`) the launcher runs beside the turn,
+outside the seatbelt, as the same builder user, through a folder in the turn's
+own temp folder (`TMPDIR`), which no other turn is handed and the broker never
+reads or writes for a call. The broker runs only the flags it lists, headless, one local
+page under the worktree or that temp folder, the network off (a dead proxy, no
+name resolves). Chrome writes into a folder in the launcher's cache, and the
+broker copies a plain file from there to a path under the same roots, walking
+each folder from the root's descriptor and following no link. Every call runs
+on a fresh profile of the broker's own, in place of any `--user-data-dir` asked
+for, whose downloads go to the call's own folder: without one, a page's scripted
+`<a download>` landed in the builder's Downloads folder (probed, 2026-11-08). On
+a Mac, Chrome and its helpers run under a `sandbox-exec` file wall compiled by
+`fence.profile` (`modules/regatta/hooks/fence.py`): no data read
+under the builder's home or the launcher's temp folder (the run's agy box and its
+sign-in token) but in the two roots and the call's own folder, with Chrome's own
+sandbox off (`--no-sandbox`: it cannot start inside another), the renderer
+sandbox traded for the file wall a page actually reaches. A worktree page read
+the box's token by XHR and by an iframe before it (2026-11-08). Off a Mac there
+is no wall; a Mac whose `sandbox-exec` is missing renders nothing. A
+render ends when Chrome exits,
+when its output is complete (Chrome may never exit), at the timeout (what it
+wrote is kept), when its caller stops waiting, or at the turn's end. keel's
+`chrome_path()` callers (its render, ui and decision cases) and helm's board
+and engine cases reach it unchanged; keel.sh's cases that name the Mac's Chrome
+by path do not, and pitchlib's pages load a web font the relay's network-off
+flags block. The build prompt names it. The broker runs chrome-headless-shell
+where `builder-host make` installed it (Chrome for Testing's build, pinned with
+its hash, root's and read only in `/Users/Shared/regatta-chrome`): full Chrome
+crashed as a builder on a Mac with no display, and the shell drew there.
+Full Chrome is the fallback.
+
+A yard node gets the same pinned build (node-chrome, 2026-11-10): `node-up.py`'s
+step 2b runs `bin/chromeshell.py` (the install `builder-host make` shares) as the
+node user, and where it reads short, through the node user's sudo, into
+`/opt/regatta-chrome` (linux64, or linux-arm64; each zip's sha256 pinned in
+`renderrelay.py`), with the apt packages its `ldd` reads as not found and a font
+where fontconfig lists none. Then one headless screenshot as the node user: the
+host's `wharf-runs/features` line carries `chrome-shell` only on that PNG, a
+typed `chrome-shell` included (never `chrome`, which names the Claude in Chrome
+extension since needs-chrome). `node-up.py chrome --host HOST` runs that step alone on an
+existing node (the owner's, as `up` is: refused under an unattended caller). keel's `chrome_path()` takes the installed shell after a Mac's
+Google Chrome and before a Chrome on PATH, and keel.sh's browser cases run it
+on a node (with `--no-sandbox`, as keel passes on Linux: Ubuntu's AppArmor
+refuses Chrome's own sandbox a user namespace). With no Chrome on the host there is no
+relay, and the suites skip their render cases as before. A node's agy turns get
+no relay even with the shell in: on Linux the relay has no file wall, so
+`renderrelay.broker_chrome()` stays None until the owner's config holds
+`wharf-runs/linux-relay` reading `on` and `builder-host make` has copied it to
+the builder (TODO.md [node-relay-wall] decides it).
+`REGATTA_RENDER_CHROME` names the Chrome the broker runs, and
+`REGATTA_RENDER_TIMEOUT` (300 s, longer than any caller's own bound, so a
+caller's timeout decides) bounds one render. A loopback server inside
+the turn is still refused: the relay serves files only.
+
+`node-up` never puts `agy` on a node's own row (it takes it off, and a typed one
+fails the verdict). On a Linux node with agy in its `.local/bin` it makes the agy
+builder user through the node user's sudo, as `builder-user` makes a Mac's: a user
+and group named `antigravity`, no other group, none shared with the node user, no
+sudo, its home 0700 and the node user's closed to others, agy copied into its
+`.local/bin` by the builder itself; its sign-in, in its own `.gemini`, is the
+owner's, said `owed` until there. It then probes the wall as the builder: the node
+user's home, `.gemini`, `.codex`, `.claude`, `.claude.json`, config dir and
+`projects` each answer permission denied. Its step 9 then makes the builder's own
+host row `<host>-antigravity` (agy-linux-host): it writes the node's
+`wharf-runs/slot-share` (`/var/lib/regatta-slots`) and runs `builder-host make
+antigravity` through the node user's sudo, with no `--cap`: an existing builder run-cap row stays, and a new one
+takes the owner's `wharf-runs/run-cap` row for the builder's row, else the node's own. Where the
+node's `wharf-runs/builder-gh-as` names one, it shares that gh account with the builder (the
+owner's word; without it gh and the clone stay owed). `builder-host`'s Linux road
+reads the user step 8 made (never makes it), gives the builder its config dir, its
+own clone and the saved git identity described above (never the node
+user's clone), agy's home and guards as the builder, its sweep as a timer in its
+own user manager, which linger keeps running with nobody logged in, the shared cap's
+folder and the node user's runs published there; and its agy feature only once its
+own check passes there, the builder's sign-in included, taking it off when one does
+not. node-up then names the row in the node's own `wharf-runs/features` exactly when
+the builder's own line does. The registry's lists that leave the builder off Regatta (where
+any do), the run-cap row and the fleet-ssh alias stay the owner's (owed). The harness road (`dispatch BRANCH
+--harness agy`) meets the same wall on Linux as the vendor road (the adapter's
+`builder_wall`, which `agybuild` and dispatch-queue's `agy_here` read too).
+
+Open scopes without `berths` admit every fleet host: lighthouse's configured hosts, each host a
+`wharf-runs/features` line names, and registered, non-retired nodes whose row on the locally cached
+hosts ref was sampled within a day. Builders are eligible for every open scope's repo, under the open-repo rule
+below (a repo no scope takes stays off them). A repo
+without `hosts` inherits its scope's berths; `hosts: []` is GitHub-only. Every matching scope
+narrows placement, so an open umbrella cannot hide a confidential scope. A confidential scope
+without `berths` never inherits the fleet: its repos stay on the judging host (its node-local
+queue) and clone only where their `hosts` name. A fleet row is taken when its name is a plain
+host name; a row the sampler marks a builder counts for an open scope's repo alone, and this host goes last.
+
+**The open-repo rule** (the owner, 2026-12-06: every open repo on every builder; builder-open-repos). A builder
+host, a Mac's `<host>-codex` / `<host>-antigravity` and a node's, made by `builder-host make` (node-up's step 9 on a
+node, so `yard-node up` too), takes every repo of a scope not marked confidential: its `wharf-runs/queue-repos` lists
+each and its projects folder clones each, as the builder through its gh. The set is the core's `open_scope_repos`
+for the builder's host row (never a repo any confidential scope takes, an open umbrella's included; a repo's own
+`hosts` and its scopes' `berths` narrow a builder as any host, `hosts: []` keeps a repo GitHub-only), less the
+vault's repo (`lighthouse/vault`), less any repo a tenant other than the owner tenant may hold (yard-node's
+tenancy rule, as a node's expansion reads it), and on a node less any repo the node user has no checkout of (its
+clones are the rendering host's tenancy verdict). A registry or tenancy that does not read writes regatta alone.
+`builder-host check` and `builder-host repos` (read only) FAIL on a builder missing an open repo from its list or its
+clones, or holding a clone unfinished or without wharf's pre-push template, naming it, with exit 1 but its feature
+kept; a list naming a confidential scope's repo or one the rule leaves out, or no list at all, is a failure that
+holds the feature, as on main, and so is a checkout in the builder's projects folder that the rule no longer admits
+(a scope turned confidential, the vault's repo, another tenant's): named, never deleted, as it may hold unpushed
+work, so a node's `make` says it as owed (its feature check holds the builder) and a Mac's make FAILs and takes the
+feature off, whatever its clone steps did, until a person moves it aside. An Antigravity builder's set is narrowed
+further by the owner's routing confinement of its agy rows (the core's `antigravity_confinement`), as agybuild's start
+gate would hold every build of a repo those rows are confined out of; berth leaves its row off such a repo. `repos` exits 3 where it reached no verdict (owed), never 0. `yard-node check` runs
+`repos` as root in each running guest that holds a builder, from the node user's own checkout: the user is
+yard-node's config, never the builder's receipt, and a tool path anyone but root or that user can write is not run. The rule needs root on a Mac (the builder's home and the owner's tenancy) and the guest's root on
+a node, so neither health's daily pass nor the hourly sweep, which run as the owner, runs it: a drift shows at the
+next `builder-host check`, `yard-node check` or `up`, never in the logbook by itself (TODO.md [builder-open-drift]).
+
+`yard-node up` grows a non-builder node's clones to the open scopes' repos the owner tenant (the one
+holding the configured vault) holds, and to the open scopes' repos no tenant holds (`CLONES_OPEN`: left in no
+tenant on the node, open to every login of its walk as here; a Codex login a tenant confines stays off the node's
+fence while they ride or stand), beside its own scope and carry list as the render clones them
+(sparse paths kept, `hosts: []` left out); each added repo meets its explicit host and berth lists.
+The owner tenant reaches the node in the one tenancy handover (scope-anywhere's `tenants_payload`: each
+tenant holding a clone, under an opaque name, on stdin), trimmed to that expanded set,
+so employer seats stay outside those repos there as here; the plan rides beside it on stdin, and
+node-up writes it only once the handed tenancy holds every clone it adds bar those `CLONES_OPEN` names, which it
+records (`clones.open`) and refuses to leave untenanted once the host gives them a tenant; a key a tenant later
+takes stays bound to it on the node (`CLONES_KEPT`) while its checkout stands past the expansion's fences (never
+cloned anew), and stays recorded in `clones.open` while the plan holds it; one the plan no longer takes and no tenant
+may keep (`CLONES_CLOSED`: a confidential scope, a host policy, no tenant) is bound on the node with no login, off the
+clones file and still recorded while it stands, until the owner moves it aside. The initial boot keeps its
+rendered scope and carry list; builders keep their existing clone set. Unread or linked tenancy, a
+tenant of the node's own or walk-level tenants stop the expansion alone (a FAIL line naming what
+needs reconciliation; the rest of `up` still runs). `add --like` never copies queue-repos, and `up`
+writes that fence only when the node folder explicitly supplies it. Existing node fences stay in
+place until deliberately removed.
+
+A scope node walks its scope's `login` and the labels its node folder's `logins` key names beside it (the owner,
+2026-12-06); a label that is another confidential scope's login refuses the render. Such an extra login serves the
+node's open repos alone (its carry, and while one walks the expansion below): `up` sends it only where the tenancy it hands over holds every repo of the scope by
+tenants that do not name it (`scope_extras`), else holds it off `--fence`, `--label` and `--mapped` with an owed line,
+and asks node-up (`FENCE_HOLD_UNBOUND`) to keep it off its fence where that handover does not stand on the node.
+While one walks, `up` grows the node's clones as a shared node's (above: the owner tenant's open-scope repos and the
+untenanted ones), the scope's repos bound to the scope's login in the handover and the owner tenant's to that tenant's
+logins of the node; no other confidential scope's repo is added, nor one of its own scope that its render's set
+lacks (an absolute entry, a glob over an unlisted key). Where the open repos' Codex hold would take the scope's own
+login off its fence (a Codex login a tenant here confines), the node does not expand. A scope node with no `logins` key
+walks its scope's login alone and keeps its scope and carry list, as before, and so does one none of whose extra logins
+walks. The way back is not built: once expanded, an `up` that sends the render's set again is refused by node-up's
+shrink guard while the expanded checkouts stand (as for a shared node that loses its owner tenancy), and the node keeps
+its tenancy until they are moved aside there; meanwhile a login a tenant here confines as Codex, the scope's own
+included, stays off its fence, `up` still reading the node's `clones.open` with no `logins` key. Where that read
+fails, the scope's own login keeps its fence (held by node-up where the handover does not stand) unless this Mac's
+tenants file is there but does not read, which holds it, failing closed.
+
+The agy builder's fence reads the node owner's Antigravity verdict (dispatch-rc's
+`_publish_antigravity`), which needs an Antigravity row in the node's own walk, while
+the agy sign-in is the builder's, so no signed-in row carries one (node-agy-walk,
+2026-11-20). `yard-node up` hands node-up each Antigravity row's confinement from the
+Mac's tenants file (`--agy-route LABEL=KEY,…`: a routing login's `confined` entries), and on a node
+with an agy builder node-up writes the overlay's row, for a label of the node's login
+fence, at agy's native home (`.gemini` in the node user's home, made empty and closed
+where it is missing), with that confinement in the node's `lighthouse/tenants.json`: inside the handed owner
+tenant for a route it alone confines, else as the entry `agy-routing`. It fails closed: there an Antigravity row no route
+confines is dropped, as is every one when the tenants file cannot hold the entry whole
+(a link, an unreadable file, a tenant of the node's own, or walk-level `tenants`), and
+with no route the builder's fence is said `owed`. With no route left, the entry is
+taken out, and the file goes with it rather than staying as `{}`, which would end the
+walk's own tenancy.
+
+A Linux node with Codex in its `.local/bin` gets a `codex` builder beside it, by
+the same two steps (linux-builder-host): step 8 makes the user and installs Codex
+by npm as the builder, at the node user's release, into its own `.local` (npm's
+bin is a link into that package), then loads its own AppArmor profile
+`yard-codex-codex` granting userns wherever `/etc/apparmor.d` is (the payload's
+`yard-codex-userns` asks for `apparmor_parser`, which the load needs too), never on the rule's sysctl (the payload's names the node
+user's binary alone; `yard-node check` fails a running guest whose Codex builder
+lacks it); its sign-in is its own `codex login
+--device-auth`, the owner's, once, never a copy of the node user's `auth.json`.
+Step 9 makes the row `<host>-codex` through `builder-host make codex`, whose
+feature `codex` waits for `codex login status` and the vendor road's pre-flight to
+pass as the builder (a refused pre-flight fails make, so `up` reads it). The vendor
+road's Codex pre-flight meets the same wall on Linux, so a node's own row never
+carries codex there; the Codex harness road does not yet (TODO.md
+[agy-linux-host]). `builder-host probe codex` as root re-runs itself as the
+builder: the vendor road's own pre-flight and one write under Codex's sandbox.
+
+The default `wharf-runs/builder-odds` is `1:1:0:1:1:1:1:1:1:1:1` in coin order:
+Opus High, Sonnet High, Argon High (0), GPT big, GPT mid, Carbon High, Neon High, Hydrogen High,
+Hydrogen xhigh, Opus xhigh, Neon xhigh. Neon xhigh is appended as coin 10, running
+`gemini-4-neon-xhigh` at `xhigh` through agy. Earlier positional values and named values omitting it
+give it 0; every existing coin keeps its arm. Its base weight 1 also lets unsized briefs draw it.
+
+At the default base odds, a worker brief draws Opus 1, Sonnet 2, GPT big 1, GPT mid 2,
+Neon High 1, Hydrogen High 1 and Hydrogen xhigh 1. An sr-worker brief draws Opus 3,
+Opus xhigh 1, GPT big 1, GPT mid 1, Carbon 1, Neon High 2 and Neon xhigh 1, never Hydrogen.
+These are the owner's 2026-12-05 size defaults: "sr worker should be neon high / neon xhigh,
+and worker brief should be hydrogen high / hydrogen xhigh / neon high".
+The live limits `wharf-runs/builder-odds-worker` and `wharf-runs/builder-odds-sr-worker` replace
+these size weights, multiplied by `builder-odds`; omitted and zero weights never draw.
+Principal tiers keep their Claude route. Codex entries need `codex` on a fresh builder host;
+Argon, Carbon, Neon or Hydrogen entries at either level need `agy`.
+
+`yard-node up` tests Codex's sandbox under the vendor adapter's own `fence_profile`,
+including its filesystem table and scratch environment, before offering the `codex` feature.
+It also requires spacesheep's CLI and a signed-in handle on shared nodes. Install a missing
+CLI with npm into a prefix the node user owns (its `.local`); node-up installs a CLI only where the node's role
+wants it (`spacesheep@1.36.2`, agy, `uv` 0.13.7; below). When unsigned,
+up starts `spacesheep login` detached on the node and prints its device approval link.
+Approve it on any device within 5 minutes (a flow older than that is ended and started anew), then run up again for a clean verdict.
+`--dry-run` describes the login without starting it. A node rendered for a confidential
+scope gets no spacesheep check or login; a node whose scope cannot be told (no registry,
+a dangling marker, a node rendered before the scope key) FAILs `not judged`, saying why,
+and gets no check or login either. Vendor-only nodes (a nonempty login fence naming
+exclusively known vendor accounts) report no sessions: their spacesheep verdict is `--`
+and they start no login, even when the CLI is missing. A node with `wharf-runs/only` (a builder) is
+the same, whatever its fence (builder provisioning S2, amending node-sheep-signin): its sink is the
+carried sessions key in its config dir's `regatta/.env`, which the verdict names `ok` or `owed`.
+
+Role profiles (builder provisioning S2): `node/profiles/<role>/` declares each role once — what it
+wants, signs in, writes, takes as root, checks and joins — in a closed vocabulary its README lists.
+`yard-node add --node NAME --role ROLE [--like OTHER] [--with addon-ci-runner]` writes the profile's
+`role`, `only`, `wants`, `config` and `logins` (by provider, this host's walk row) first, refusing a
+folder value that differs, a `held` role, a Mac's and a builder `--like` a scope node; `--like` fills
+the rest, and `--with` writes the CI add-on's `runner`. The render writes `only` into the guest at
+first boot beside the login fence. `up` pushes the fence where the node's file differs, hands node-up
+the role's `wants` (spacesheep at its pin by npm, agy by its own installer, uv and uvx at their pin by Astral's
+standalone installer, so a finish node runs a `uvx pytest -q` check; into the node user's `.local`; each read
+by `--version` in the verdict) and `orca off`, reads Codex's AppArmor profile as the node user and runs
+`sudo -n /usr/local/sbin/yard-codex-userns` only where it is stale, and names the node's `queue-repo`
+pause when the verdict of a host the registry lists is red.
+
+A node rendered from this change heals sessionpipe's control folders in its clone unit, after each
+clone and on later starts (the unit is written once, at first boot, so an older node heals through
+`up` alone); `up` does the same after `sheep gate`. Eligible repos follow the session privacy gate, including a
+confidential scope's valid `publish: all`. A name or service needing repair does not stop eligible
+folders being added; a listed private folder or unread policy does. An unpaired node prints `owed`
+with the exact `sessionpipe control pair` command, eligible folders, auto mode and the sessions'
+machine name (config.json's `machine`, else keel/machines' row for the guest host), the name the
+misnamed check compares with. Pairing stays in the owner's terminal. A paired name differing from the sessions' machine
+fails the verdict and names `sheep gate` and `sheep control` as the repair.
 
 `sudo builder-user codex --gh-as LOGIN` creates the vendor user and the same
 home ACL wall as the other builder user. It uses the readable Homebrew CLI
@@ -278,19 +1062,86 @@ and shares the sudo user's ChatGPT plan login (`--cli-from USER` selects a
 trusted source), as gh access is shared. Login contents are never printed.
 The runtime needs `wharf-runs/only` naming `codex`, the scope registry and a
 signed-in CLI with the requested model/effort in its local model catalog.
-The builder Codex home must hold only the generated Regatta PreToolUse
-handler (`vendor-hooks apply`); the launcher checks it before trusting it
-headlessly. Reviews grant the worktree read access, keeping the run fence.
+The builder's hooks must hold the generated Regatta PreToolUse handler
+(`vendor-hooks apply`), optionally with the exact reporting entries `sheep gate`
+writes. The launcher derives these from keel's writer, its installed gate path
+and Claude Code's installed sessionpipe seed before trusting them headlessly.
+Other hooks, wrappers, arguments and event entries are refused, and so is an
+ungated sessionpipe `notify` in Codex's config.toml, judged by keel's own reader:
+`sheep gate` refuses over one but leaves it in place.
+Reviews grant the worktree read access, keeping the run fence.
+An agy turn is never sent an `--effort` above the level its model's name fixes (`gemini-4-argon-high` runs
+`high` when review-gate plans `xhigh`; agy 1.5.5 refuses the pair), and each review round keeps every turn's
+effort as planned and as run (`xhigh planned, high run`: the round's `efforts.txt` and `merged.md`, the run
+record's `review_efforts` and `effort_run`, the round's note where one ran lower); Codex runs what it is asked, up to `wharf-runs/codex-effort-max`
+(`xhigh` by default, a live limit): an ask above it runs at the ceiling, said on stderr.
 Host installation and real-user probes remain the owner's steps; the
 builder-host installer includes S9's hardening.
-`sudo builder-host make codex` (`check codex`, `probe codex`) wires `<host>-codex` (`codex` feature and `only`), the builder's `.codex` hooks and `AGENTS.md` (written again after any sweep pass that moves its clone; another `CODEX_HOME` is refused), its own sweep LaunchDaemon, and the Mac's shared slot folder, checking `codex login status` as the builder with no model call.
+`builder-host make` without `--cap` keeps the builder's existing run-cap row; an explicit `--cap` sets it.
+A row above the owner's published cap passes check: dispatch enforces the lower cap. Zero or invalid rows fail;
+check names a live-limit repair using the effective cap, or a Mac's explicit `make --cap` for a base row.
+Matching owner and builder rows stay valid when the owner's shared cap drops.
+`yard-node up` also keeps a node-owned Antigravity walk row outside the render's fence on an explicitly shared node
+while its directory exists. Other rows still meet the fence. Its `logins` reports the native `.gemini` home and separate
+`.regatta-logins/<label>/.gemini` homes once their sign-in files exist. Repeated setup preserves
+each routed label and its exact confinement, allocating a separate home when the native one is occupied.
+`builder-host make` installs PyYAML into the builder's user base for each
+python3 its check runs (a turn reads it through `PYTHONUSERBASE`, which
+agybuild carries in, its HOME being a scratch box) (the sweep's PATH's first, and `/usr/bin/python3`; a
+PEP 668 Python takes `--break-system-packages`, still `--user`), and holds the
+sweep when it cannot; `check` reads PyYAML and takes one headless-Chrome
+screenshot as the builder (no Chrome: owed).
+`sudo builder-host make codex` (`check codex`, `probe codex`) wires `<host>-codex` (`codex` feature and `only`), the builder's `.codex` hooks and `AGENTS.md` (written again after any sweep pass that moves its clone; another `CODEX_HOME` is refused), its own sweep LaunchDaemon, and the Mac's shared slot folder, checking `codex login status` as the builder with no model call. Both vendors' make also installs the builder's session reporting: sessionpipe (on the shared PATH, `/opt/homebrew/bin` or `/usr/local/bin`) with `--backfill 0 --claude-code` as the builder, then keel's `sheep gate`, which writes the CLI's gated reporting entries beside regatta's; the sessions-only key comes on stdin with `--sessions-key-stdin` (owed until then), and `check` fails a home whose CLI file lacks those entries or holds an ungated or extra one, or which lacks `regatta/guarded` or its registry (`wharf/repos.json`), and either refuses the reporting at make. `check` also reads lighthouse's `vendor-hooks sessions` as the builder: a hooks file keel's sheep reads never hooked fails it (docs/vendor-hooks-gated-2026-11-07.md).
+
+Existing builders on Mac and Linux require an upgrade for checkout alarms. After the new code reaches
+the primary checkout, rerun `builder-host make VENDOR` there as root for every existing builder, preserving
+its `--owner`, `--host`, `--cap` and, where used, `--gh-as` settings. Then run
+`builder-host check VENDOR --owner USER --host HOST` and require exit 0 with no FAIL. `make` copies the
+owner's `helm/logbook-repo` and `helm/mention` and replaces the installed sweep command with the shared
+health pass. A clone's fast-forward and the routine registry refresh do not install those keys or replace
+that command. Rollout is incomplete until every existing builder has completed make and passed check;
+missing owner alarm configuration or any failed check remains an outstanding upgrade.
 
 `check WORKTREE --builder` keeps module suites and TODO lint, leaving
-`claude plugin validate` and the private publish gate to the landing. Omitted
-commands are reported as skipped and never remembered as passed. A launcher
+`claude plugin validate` and the private publish gate to the landing. It takes
+the PR's CI first, as the default road does (check-ci-every-repo, 2026-11-11),
+so a Codex or Argon round runs no CI-capable suite on a Mac: the PR is held
+(`hold`) before it is readied, and a landing-only command CI does not cover is a
+`SKIP` line, neither run nor UNRUN; a contract command CI's line does not carry
+verbatim (regatta's TODO lint, which CI runs without `--base`) is UNRUN, exit 3,
+for /finish. Once CI is the branch's road (its PR workflow, gh, a claude/* branch,
+a GitHub origin and main's required checks read), a builder's check never runs the
+local line: a CI with no verdict (the `--ci-wait` window, gh refusing four reads in
+a row, no PR, the helper killed by a signal) or a local input past
+`CHECK_CI_LOCAL_BOUND` (1800 s) ends the summary `PENDING CI — <why>` and exits 75,
+and the run holds the step until it is dispatched again (builder-ci-only,
+2026-11-28). Each input's watcher enforces its bound while CI waits; if no watcher
+thread can start, the input is bounded before the CI wait. Timeout and signal
+cleanup kills the input's process group, including children that ignore TERM
+after their parent exits. The local fallback stays for a repo with no CI road for the checkout
+(a confidential scope, no gh, uncommitted work, no CI line), with no headroom gate
+for a builder, and on that road the omitted commands are reported as skipped and
+never remembered as passed.
+A red CI's fix turn gets each failing context's line and its `ci-<n>.log` tail; a
+conflict merging main, or a head moved under the wait, holds the run instead. A launcher
 records its own PID across review gaps, a separate turn PID, the thread,
 provider tokens and the final outcome. Pre-flight failure returns a claimed
 entry to the fleet as its Claude fallback, keeping its hard pin. If the pinned
 host cannot run Claude, the fallback stays queued there. A failure after a vendor starts
 belongs to that vendor. Record readers and
 the finish hand-over are S5.
+
+## Without GitHub
+
+`check --verify` is the stand-in for CI before a merge without GitHub: it runs nothing and says
+whether the whole check line passed for a commit's tree. A suite the branch deleted from both its line
+and its tree is `DROPPED`, owed no pass; one only the branch's line names needs an attended `--full`.
+
+The forge is the core's `forge()` (github-optional S4). On `git` (a plain remote) `dispatch` and `pickup`
+work as on GitHub, through `git ls-remote` and fetches, with no pull request to read; on `none` (no remote)
+`dispatch` runs every step on this host, pinned (`--on here` forced, a peer's name and `--after` refused),
+pushes and fetches nothing, and makes the run's worktree from the local branch. `autofinish` judges the
+same idle and reply rules there, its GitHub rule replaced (on `git` the branch pushed and origin's tip
+ours; on `none` nothing remote), and the lander lands through `/finish`'s `pr merge` behind `check
+--verify`; the yard never readies anything off GitHub, and a `none` repo's queued finish stays pinned here.
+Not yet: pruning a landed `claude/*` branch from a plain remote, and sync's worktree tending on `none`.

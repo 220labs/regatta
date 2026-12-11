@@ -12,7 +12,7 @@ it on use: one phrase, one run. A --next inherits force as high, never as force.
 Not the owner's words, so no mark (the frame filters):
 - a prompt carrying `agent_id` (a subagent's), which neither writes nor clears the session's mark, or
   starting `<task-notification` or `<agent-message`;
-- hail's frame (`HAIL event|report|ask from … — `) and sessionpipe control's (`Message via <host>
+- hail's frame (`HAIL event|report|ask|moved from … — `) and sessionpipe control's (`Message via <host>
   (sessionpipe control, …):`), on any line: a peer's or a device's message relayed into the prompt, and
   every line after the frame is that message, never the owner's;
 - the phrase inside quotes ("…", '…', “…”, ‘…’, `…`), a fenced block, a `>` quote line, a
@@ -24,6 +24,17 @@ by hand, so no session writes one by accident (checkpoint guards accidents: a pa
 variable passes). A negated phrase ("don't use the force") is no mark. A prompt that is
 not the owner's (a notification, an agent message, a frame from its first line) leaves the mark as it is.
 Wiring: one line in the overlay's `bootstrap.sh --hooks` (S4), on every host.
+
+The overrule mark (scope-judge-override, 2026-11-19), the same road for a second word: a prompt whose own
+words say override or overrule (the bare verb, OVERRULE) writes `overrule/<session_id>` beside the force folder,
+and every other prompt the owner types removes it, as above, and pickup's leak record beside it
+(`<session_id>.leak`), so only the owner's very next prompt after a refused leak can answer it. Its one reader is
+`pickup seed --from --override`,
+which accepts the brief judge's `leak` on it (never a scan hit) and spends it. The frame filters, the quote cuts,
+the negation window, the question veto and the talk-about skips are the force mark's; the flag named
+(`--override`) and the feature's nouns (the override mark, flag, word) are talk, never an ask. The owner's word
+for the owner's own reason: the mark says "the owner said overrule this turn", and the session still has to
+choose `--override` for the brief the owner meant. checkpoint denies a hand write of this folder too.
 
 Never exits non-zero (exit 2 on UserPromptSubmit erases the prompt), stdlib, Python 3.9.
 Tests: modules/wharf-runs/tests/test_priority.sh. No seam: the folder is under HOME, as dispatch reads it.
@@ -61,7 +72,7 @@ OVER = re.compile(r"\b(?:instead of|rather than|anything but|other than)\s+(?:\w
 TALK = re.compile(r"\b(?:this|that|these|those|your|my|our|their|its|his|her|which|whose|task|police|air|armed|"
                   r"labou?r|work|in|de)\s+$", re.I)
 LOOKBACK = 300   # chars of context read before a mention: the whole prefix per mention went quadratic on long prompts
-HAIL_FRAME = re.compile(r"^[ \t]*HAIL (event|report|ask) from .+ — ", re.M)   # bin/hail's FRAME_RE
+HAIL_FRAME = re.compile(r"^[ \t]*HAIL (event|report|ask|moved) from .+ — ", re.M)   # bin/hail's KINDS (moved: keel's notice)
 PIPE_FRAME = re.compile(r"^[ \t]*Message via \S+ \(sessionpipe control\b", re.M)   # sessionpipe's frame(), 0.x
 NOT_OWNERS = ("<task-notification", "<agent-message")
 # what the owner quoted or pasted rather than said: cut before the phrase is looked for
@@ -76,6 +87,21 @@ QUOTED = [re.compile(p, re.S) for p in (
 
 def mark_dir():
     return Path.home() / "Library" / "Caches" / "run-seed" / "force"   # dispatch's $cache/force
+
+
+def overrule_dir():
+    return Path.home() / "Library" / "Caches" / "run-seed" / "overrule"   # pickup's overrule_mark()
+
+
+# The owner's word to overrule the brief judge (the docstring's overrule mark): the bare verb, override or overrule,
+# never a past or descriptive form ("overridden", "overrides", "overruled": talk about config, the landing review),
+# never inside a longer word, never the flag named (`--override`, an autocorrected —override) or "the/an/no
+# override", never the feature's own nouns or a config noun after it. A word in plain engineering talk ("override
+# the default timeout") still marks: pickup takes the mark only when it is newer than the leak it refused, for those
+# same bytes, so a word said before the owner saw the leak passes nothing.
+OVERRULE = re.compile(r"(?<![-\w—–])(?<!\bthe )(?<!\ban )(?<!\bno )overr(?:ide|ule)\b"
+                      r"(?![\s-]*(?:mark|marks|flag|option|word|field|rule|rules|switch|file|files|setting|settings|"
+                      r"config|value|values|method|methods)\b)(?![=.]\w)", re.I)
 
 
 def owners_words(prompt):
@@ -114,11 +140,21 @@ VETO = 3   # a refusing word this close before any mention refuses the whole mes
 
 
 def says_force(data):
+    return says(data, PHRASE)
+
+
+def says_overrule(data):
+    return says(data, OVERRULE)
+
+
+def says(data, phrase):
+    """Does the prompt's own words ask for PHRASE (force, or overrule): the frame and quote cuts, the talk
+    skips, the question and refusal vetoes, the negation window, all one rule for both marks."""
     words = owners_words(data.get("prompt"))
     toks = [(m.start(), m.group()) for m in WORD.finditer(words)]
     starts = [at for at, _ in toks]
     asked = False
-    for m in PHRASE.finditer(words):
+    for m in phrase.finditer(words):
         before = words[max(0, m.start() - LOOKBACK):m.start()]
         if RANK.search(before) or TALK.search(before):
             continue
@@ -152,16 +188,22 @@ def main():
     sid = str(data.get("session_id") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
         return
-    try:
-        d = mark_dir()
-        f = d / sid
-        if says_force(data):
-            d.mkdir(parents=True, exist_ok=True)
-            f.write_text("%s\n" % (data.get("cwd") or ""))
-        elif f.exists():
-            f.unlink()
-    except OSError:
-        pass   # a hook never costs the owner the prompt
+    for d, said in ((mark_dir(), says_force), (overrule_dir(), says_overrule)):
+        try:
+            f = d / sid
+            if said(data):
+                d.mkdir(parents=True, exist_ok=True)
+                f.write_text("%s\n" % (data.get("cwd") or ""))
+            else:
+                if f.exists():
+                    f.unlink()
+                # pickup's leak record beside the overrule mark: a prompt that is no overrule ends the leak's turn,
+                # so only the owner's very next prompt after a refusal can answer it (the landing's narrow review)
+                leak = d / (sid + ".leak")
+                if said is says_overrule and leak.exists():
+                    leak.unlink()
+        except OSError:
+            pass   # a hook never costs the owner the prompt
 
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+# Egress fence for rootless CI runner user `ci`, the same chain as the fleet's runner berth: a job's traffic
+# leaves from a socket `ci` owns (rootless podman's network is a process of that login). Kept off: the
+# tailnet (CGNAT and its IPv6 range inside fc00::/7), RFC 1918, link-local and cloud metadata, and every
+# address of the host's own (a packet to a local address, its public one included, is routed through lo). Let through: DNS to the
+# host's resolvers, which sit inside those ranges, and everything public. Only a socket `ci` owns matches,
+# so replies to the owner's own inbound ssh take the policy, accept.
+table inet cifence
+delete table inet cifence
+table inet cifence {
+    chain output {
+        type filter hook output priority 0; policy accept;
+        meta skuid "ci" jump ci_out
+    }
+    chain ci_out {
+        ip daddr { 127.0.0.53, 100.100.100.100, 169.254.169.254 } meta l4proto { tcp, udp } th dport 53 return
+        meta oifname "lo" counter drop
+        ip daddr { 127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop
+        ip6 daddr { ::1, fc00::/7, fe80::/10 } counter drop
+    }
+}

@@ -4,7 +4,7 @@
     pitch check <docs-root|document.md> [--config pitch.json] [--json]
     pitch build <deck folder>|<document.md> [--deck admiral|commodore|all] [--config pitch.json] [--check]
     pitch memo <document.md> [--config pitch.json] [--check] [--replace]
-    pitch review <document.md>
+    pitch review <document.md> [--config pitch.json]
     pitch renders <document.md> [--config pitch.json] [--links]
     pitch calibrate glyphs|render [<docs-root>] [--config pitch.json] [--shots DIR]
 
@@ -32,7 +32,8 @@ overwrite a page it did not write unless `--replace` says to. `--check` compares
 
 `review` holds a captain review (a document whose title ends `(captain review, <date>)`) to its
 template, skills/captain/TEMPLATE.md, before any render exists; `check` holds the same rules once
-there are renders. It needs no config. `renders` lists a document's renders and the URL its sidecar
+there are renders. It needs no config; the nearest `pitch.json`, where there is one, sets the cutover to
+the plan-first template (`review.plan_from`). `renders` lists a document's renders and the URL its sidecar
 records for each; `--links` prints them as one Markdown line, exit 1 when one is unpublished.
 
 `calibrate` holds the fit estimate to headless Chrome, by hand: `glyphs` measures the config's face
@@ -188,12 +189,31 @@ def cmd_memo(a):
     return 0
 
 
+def _nearest_cutover(md):
+    """The cutover of the nearest config where one reads, else the default's (None)."""
+    try:                                # review needs no config
+        return pl.find_config(md.resolve().parent, load_glyphs=False).plan_from
+    except SystemExit:                  # no config at all
+        return None
+    except Exception as e:              # one that does not read: said once, and the default cutover holds
+        print(f"pitch review: the nearest {pl.CONFIG_NAME} does not read ({type(e).__name__}: {e}); the default "
+              f"cutover {pl.DEFAULTS['review']['plan_from']} holds", file=sys.stderr)
+        return None
+
+
 def cmd_review(a):
     md = Path(a.doc)
     if not md.is_file():
         raise CouldNotRun(f"pitch review: no such document: {a.doc}")
     text = md.read_text(encoding="utf-8")
-    findings = pl.review_problems(text, md.name) if pl.is_review(text) else [
+    if a.config:                        # a config named is the one `pitch check --config` holds it to
+        try:
+            plan_from = pl.find_config(None, a.config, load_glyphs=False).plan_from
+        except (SystemExit, Exception) as e:     # find_config exits on a missing file
+            raise CouldNotRun(f"pitch review: --config {a.config} does not read ({type(e).__name__}: {e})")
+    else:
+        plan_from = _nearest_cutover(md)
+    findings = pl.review_problems(text, md.name, plan_from) if pl.is_review(text) else [
         ("review.title", f"{md.name}: not a captain review; its title ends `(captain review, <yyyy-mm-dd>)`")]
     for r, m in findings:
         print(f"{r:28} {m}")
@@ -255,6 +275,7 @@ def main(argv=None):
     m.add_argument("--replace", action="store_true", help="overwrite a page `pitch memo` did not write")
     r = sub.add_parser("review", help="hold a captain review to its template; no config needed")
     r.add_argument("doc", metavar="doc")
+    r.add_argument("--config", help="the config whose review.plan_from holds, as `pitch check --config` reads it")
     n = sub.add_parser("renders", help="a document's renders and the URL its sidecar records for each")
     n.add_argument("doc", metavar="doc")
     n.add_argument("--config")

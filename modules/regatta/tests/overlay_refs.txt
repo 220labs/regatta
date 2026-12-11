@@ -1,0 +1,61 @@
+# The references into the overlay's checkout each module makes today, with why (overlay_refs.py's allow-list).
+# <kind> <file> <count> — <reason>. Enumerated once on 2026-11-11 (coding-deps-test); none is removed by that
+# change. A new line is a new dependency on the overlay: it needs the owner's reviewed reason, and the file is on
+# .claude/workflow.json's autofinish_exclude, so no branch adds one and lands unattended. Never write the
+# overlay's name here: it is a private word, and this file is public.
+
+# name: the overlay checkout's folder name, spelt in the text
+name modules/wharf-runs/bin/builder-host 2 — the registry's hosts line is the knowledge repo's to write: the fix it prints names that repo's registry and knowledge-commit's repo argument (private file)
+name modules/wharf-runs/tests/test_builder_host.sh 1 — the case that reads builder-host's message above (private file)
+name modules/wharf-runs/bin/claude-host.c 4 — the host launcher's source, copied byte-identical from the layer (coding-scope S2): its compiled allowlist path names the launcher repo, which autofinish and review-gate read as LAUNCHER (private file)
+name modules/sextant/libexec/sextant-host.c 2 — the Sparks launcher's source, copied byte-identical from the layer (coding-scope S2): its compiled path names the script it runs (private file)
+
+# root: a mention of the core's overlay_root in code, or a call of a module's own overlay()/_overlay() wrapper, qualified or not
+root modules/regatta/hooks/common.py 4 — the definition itself, legacy_root (its old alias), and launcher_bin()'s fallback before wharf-runs/launcher-bin is set
+root modules/regatta/bin/regatta 1 — `regatta check` says whether the marker's path is a directory
+root modules/regatta/libexec/limit 1 — a host's live limit rows are read from the overlay's git history, the one writer of them
+root modules/wharf-runs/bin/autofinish 1 — board_keys_change also holds the repo the marker names, whose committed keys boardsign trusts, where no launcher source parses (the public twin, an older core; coding-scope S2's review)
+root modules/wharf-runs/bin/dispatch 1 — the marker selects the default repo independently of launcher-bin; its bin directory remains the older-core executable fallback
+root modules/wharf-runs/bin/dispatch-rc 2 — the same older-core fallback, read twice, in primary_bin
+root modules/wharf-runs/bin/rc-hosts 4 — the same older-core fallback, read twice, in launcher_dir() and source()
+root modules/wharf-runs/bin/blueprintlib.py 1 — retain the overlay bin/check historical Task specs when an independently installed core predates launcher_bin
+root modules/wharf-runs/bin/boardsign.py 1 — a board land's pinned passkey is the overlay's committed `board-keys` (or `bootstrap.sh` before S3), read from its main through git, so a key written to the config dir alone pins nothing (helm-board-ux S5, D3-A; coding-scope S2)
+root modules/wharf-runs/bin/yard-node 1 — whether the overlay is among the checkouts a yard node carries (private file)
+root modules/wharf/hooks/sync.py 1 — config on move: a session start runs the overlay's bootstrap.sh --config where its primary checkout moved (config-on-move, 2026-12-02)
+root modules/lighthouse/bin/account 5 — overlay(), its wrapper: fix lines name the overlay's bootstrap.sh by path (the wrapper's def, its overlay_root call, one call of it, two docstrings)
+root modules/lighthouse/bin/health 1 — the daily health job runs the overlay's bootstrap.sh --check where there is one
+root modules/lighthouse/lib/health_ff.py 1 — the shared primary-checkout pass fast-forwards the overlay's checkout beside the core's (since health's shared fast-forward pass, carried at coding-deps-test's re-landing)
+root modules/lighthouse/bin/vendor-hooks 1 — atlaslib.overlay(): with no vault key and no overlay, the vault wall's pointer names atlas's own XDG default (since the vault wall, carried at coding-deps-test's landing)
+root modules/lighthouse/hooks/secrets_guard.py 1 — the same test in the guard: no key and no overlay walls atlas's XDG default, as vendor-hooks' pointer names it
+root modules/plumb/bin/knowledge-numbers 1 — the layer repo's checkout the numbers are counted in
+root modules/atlas/bin/knowledge-commit 1 — atlaslib.overlay(): with an overlay installed and no core found, it refuses rather than guess
+root modules/atlas/lib/atlaslib.py 2 — overlay(), its own test that an overlay is installed (the def and one call): a missing atlas key is then an error
+root modules/keel/bin/sheep 4 — _overlay(), its wrapper: sheep finds the overlay's .env without loading the core (the def, a call, two docstrings)
+root modules/keel/hooks/sheep_gate.py 2 — _overlay(), its test that an overlay is installed (the def and one call): an unreadable guarded list then fails closed
+root modules/wharf-runs/node/node-up.py 3 — overlay(), the node's run of the overlay's bootstrap.sh --hooks and --config where the node carries it (private file)
+root modules/aurora/bin/evolve 2 — the knowledge layer's checkout, through a getattr, is one of the paths evolve reads (and its docstring)
+root modules/sextant/lib/portfoliolib.py 2 — one line, a hasattr beside the call: the overlay's checkout name, so the portfolio counts it as infrastructure
+
+# marker: the config dir's regatta/overlay marker, spelt out (most only test that an overlay is installed)
+marker modules/regatta/hooks/common.py 4 — overlay_installed() and overlay_root(), with their docstrings
+marker modules/regatta/bin/regatta 1 — `regatta check` names a config dir from before the marker
+marker modules/regatta/libexec/limit 1 — the module docstring says where the limit rows are read
+marker modules/atlas/lib/atlaslib.py 2 — installed or not decides whether a missing atlas key is an error (and its docstring)
+marker modules/wharf-runs/bin/boardsign.py 2 — the module docstring and the refusal with no overlay named, both saying where the board land's pinned key is read (helm-board-ux S5)
+marker modules/aurora/bin/evolve 1 — a vault role with no overlay reads the stranger's default
+marker modules/aurora/bin/weekly-run 1 — the same default, in the shell
+marker modules/aurora/install.sh 2 — an overlay schedules the night itself, so install.sh loads no second job
+marker modules/sextant/install.sh 2 — the same, for /sextant's job
+marker modules/wharf-runs/install.sh 2 — the same, for the queue sweep
+marker modules/keel/bin/sheep 2 — sheep finds the overlay's .env without loading the core (and its docstring)
+marker modules/keel/hooks/sheep_gate.py 1 — installed or not decides whether an unreadable guarded list fails closed
+marker modules/lighthouse/bin/account 3 — installed or not decides whether a missing key file is an error (two reads, a docstring)
+marker modules/lighthouse/hooks/design_route.py 1 — the same, for the accounts file
+marker modules/lighthouse/hooks/connector_guard.py 1 — the same, for the accounts file: a missing registry refuses rather than reading as unlabeled
+marker modules/wharf-runs/bin/clock 1 — the docstring: with an overlay a missing clock key is an error (private file)
+marker modules/wharf-runs/bin/dispatch 1 — a run's fence keeps the overlay's checkout (the marker's path) among the paths it may read
+marker modules/wharf-runs/bin/orca-host 1 — the docstring: with an overlay a missing key is an error
+marker modules/wharf-runs/node/agent.payload.yaml 1 — the node's path unit watches the marker (private file)
+marker modules/wharf-runs/node/node-up.py 2 — config on move: the timer pass finds the overlay's clone by the marker --config wrote, and the header says so (private file; config-on-move, 2026-12-02)
+marker modules/wharf/lib/knowledge.py 2 — installed or not decides whether a missing atlas role is named (and its docstring)
+marker modules/wharf/hooks/sync.py 1 — the docstring: config on move finds the overlay's checkout by the marker (config-on-move, 2026-12-02)

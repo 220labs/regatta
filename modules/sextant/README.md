@@ -16,13 +16,13 @@ caps, weekly ceilings and non-goals the owner decided. Candidates and the portfo
 | `bin/sextant` | `sextant north-star init\|show\|check`: the deployment's North Star, `sextant/north-star.json` in the regatta config dir (a link to wherever the owner keeps it). `init` imports what is decided (the builds and soundings caps, the three weekly ceilings in the owner's units, goals from a Markdown file's Goals bullets, the ventures' gates) and infers nothing; `show` prints each ceiling in both columns from `cost-ratio.json`; `check` exits 0 (strategic allocation permitted), 3 (no complete goal or no file: maintenance runs, strategic allocation is blocked) or 4 (unusable). Never validated by the core's config check: a typo fails only this verb |
 | `bench/redaction/` | can a classifier find what a memo should not put in git? Five arms over an invented corpus |
 | `skills/sounding/` | `/sounding <idea> [--light] [--yolo] [--principal]`: one architect-family agent picked by scope (`architect`, `sr-architect`, `sounder`) sounds the idea — a Landscape of what exists, a one-line Verdict — and the doc reaches the owner in full, as a chat questionnaire or with its reversible picks taken unattended; `--principal` runs `principal-architect` (a venture: `sounder` at `xhigh`) beside the council, a fresh synthesis, two `reviewer-high` passes and a Receipt |
-| `bin/principal` | `/sounding --principal`'s council road: `run` (wharf's `council run`, beside the head's blind draft), `examine`, `receipt` (the council's rows for the doc's Receipt) and `check` (the doc's Receipt against the record), kept in the doc's folder, `<stem>/council/`; a refused or failed arm is recorded and said, never the sounding's end |
+| `bin/principal` | `/sounding --principal`'s council road: `run` (wharf's `council run`, beside the head's blind draft), `examine`, `receipt` (the council's rows for the doc's Receipt) and `check` (the doc's Receipt against the record), kept in the doc's folder, `<stem>/council/`; `run --check`, the preflight that stops the sounding before any head is spawned when any arm would not start (exit 3); `run` and `examine` stop at any failure (exit 4), naming each and its fix, every asset kept: `run --redo ARM` and `examine --arms ARM` redo only what failed, and `keep` puts the blind draft into the record; an arm the gate table turns off is the Receipt's stated limitation, never a stop |
 | `agents/sounder.md` | the sounder: an architect for an idea outside any repo — a venture, a pitch, a tool to build or adopt — held to the ventures README's four gates, with a money flow and a smallest test |
 | `skills/sextant/` | `/sextant`: the weekly pass — research what changed, review the layer against it, adopt the small things, log the rest with verdicts, measure, and start the queued soundings (step 2c); unattended once a week |
 | `libexec/sextant-run` | `where` (the paths `/sextant` uses: the core's CLI, atlas's layer and vault, the ideas pool, plumb's usage reports, the owner's name) and `run` (the weekly job's own runner when aurora is not installed); off PATH, `regatta sextant-run …` |
 | `bin/pitch`, `bin/pitchlib.py` | a document's renders held to one method: `pitch check <root\|doc>` refuses a deck or page that breaks a rule (words, type, fit, contrast, the page contract, claims the document makes, a captain review's shape, the sidecar), `pitch build <doc\|deck> [--deck admiral\|commodore\|all]` writes the admiral deck (spoken) and the commodore deck (sent, with links) from the ```` ```deck ```` fence at the document's end (the admiral also from the export's `slides.json`), `pitch memo <doc>` writes the captain page from the document, `pitch review <doc>` holds a captain review to its template, `pitch renders <doc> [--links]` lists the renders and their published links, `pitch calibrate glyphs\|render` measures the deck's face and holds the fit estimate to headless Chrome (by hand, never in a check); config in `pitch.json` |
 | `skills/pitch/` | `/pitch <doc> [captain\|admiral\|commodore\|all]`: a document rendered for its readers, the page read in full, the commodore deck sent and the admiral deck spoken over, built never typed, published through the Artifact tool, the page first, their links in the sidecar; `method.md` is the method behind every rule, `config.md` every `pitch.json` key, the sidecar's shape and a pytest template |
-| `skills/captain/` | `/captain <topic\|doc> [--for <reader>]`: a captain review, one document for the person who decides, written first in `TEMPLATE.md`'s shape (the answer, where things stand, the options with their four lines, the best three, a D-list), fact-checked, then rendered by `/pitch` |
+| `skills/captain/` | `/captain <topic\|doc> [--for <reader>]`: a captain review, one document for the person who decides, written first in `TEMPLATE.md`'s shape (the answer, the plan with its dated steps, where things stand, why not another way, a D-list), fact-checked, then rendered by `/pitch` |
 | `tests/check.sh` | the suite (macOS: it records real audio with `say`), the bench's `--help`, the launcher compiled, the queue's, the weekly job's, the North Star's and `principal`'s suites |
 
 Install, from a clone (the shell and launchd face): `sh modules/sextant/install.sh --check` says
@@ -31,6 +31,9 @@ what is found, `--launcher` builds and schedules Sparks' job, `--remove` takes i
 takes it out). As a plugin:
 `claude plugin marketplace add <this repo>`, then `claude plugin install sextant@regatta` (it
 needs the core, `regatta`); the plugin puts `sparks`, `redactions`, `soundings`, `sextant` and `pitch` on the Bash PATH.
+
+The sounder's shared architect instructions use **step** for each unit of a blueprint,
+matching Course action plans and the fleet's briefs.
 
 ## Sparks, the ideas intake
 
@@ -60,7 +63,32 @@ every repo (audio is not text), and what a note proposes binning waits for a per
 `.config/regatta` in the home folder) — a link to wherever you keep it. The keys, with an example, are in
 `bin/sparks`'s header: `inbox`, `notes`, `archive`, `prompt` (a file beside the config),
 `language`, `split`, `route`, `written`, `source`, `host` (the one Mac that runs it), `also` (more configs the same
-job runs after this one), `redact_approved`, `apple_notes`, `voice_memos`, `notify`, `publish`.
+job runs after this one), `redact_approved`, `apple_notes`, `voice_memos`, `intake`, `notify`, `publish`.
+
+**Command intake** runs before the inbox is listed, after the host check and under the config's
+pass lock, so notes it writes can be filed in that pass:
+
+```json
+"intake": [{"command": ["<path-to-reader>", "ideas"], "label": "message ideas"}]
+```
+
+Each command is an argv list, with a nonempty label, run in order without a shell and with no
+stdin. Stdout and stderr go directly to the Sparks log. An exit failure, missing command,
+malformed entry or 60-second timeout (startup and execution together) adds one status line; the remaining commands and pass
+continue. A timeout kills the command's process group. SIGINT, SIGTERM, SIGHUP or SIGQUIT sent to
+the pass kills that group before it exits and releases its lock; cleanup never waits indefinitely to reap a child. A pass
+started by `--chain` (the launchd job's road) is not covered yet: the chain forwards no signal
+(issue [sparks-chain-cancel]).
+`--dry-run` reports the planned intake
+without running it; lookup calls such as `--inboxes` never run intake. `SPARKS_INTAKE` overrides
+the list as JSON (`[]` disables it for a run).
+
+Under the launcher, these children inherit its Full Disk Access: use only trusted commands
+from the private config, and have them report counts and status rather than private message
+text. A command must not daemonize: one that starts its own session or process group escapes
+the timeout and the cancel. This key needs no launcher rebuild or additional grant. Each `also`
+config runs its own intake on its configured host, under its pass lock (its own where the config
+names its own `state`).
 
 **Private values** come through the config dir, one file each, written by whoever installs the
 modules: `sextant/sparks.json` (the default config), `sextant/sextant.json` (a second root
@@ -148,3 +176,9 @@ over the default row by row (a site it lacks runs the core's row) — changes an
 
 `sparks.redact` off with `when_off: fail` refuses every pass of a config that asks for
 redaction; give it a classifier (and the config its `redact_approved` quote) to turn it on.
+
+## Without GitHub
+
+Sparks needs GitHub: it files each note through a pull request it merges itself. On a plain git
+remote the note's branch is pushed and left there unmerged; with no remote nothing is filed. The pass
+says which in one line.

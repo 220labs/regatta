@@ -570,6 +570,22 @@ git -C "$R" config --local --get merge.union.driver | grep -q "list-merge.* %O %
 check "$?" 0 "  this file through its shebang, falling back to union"
 check "$(git config --global --get merge.union.driver)" "" "  and never the global config"
 python3 "$LM" install "$R" --check --here; check "$?" 0 "  and --check passes after"
+git -C "$R" config --get merge.keel.driver | grep -q 'list-merge.* keel %O %A %B %P %L;'
+check "$?" 0 "  the same install registers keel header merging"
+git -C "$R" config --unset merge.keel.driver
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 1 "  --check notices a missing keel driver too"
+python3 "$LM" install "$R" --here >/dev/null
+git -C "$R" config merge.keel.driver 'my-plan-driver %O %A %B'
+python3 "$LM" install "$R" --here >/dev/null
+check "$(git -C "$R" config --get merge.keel.driver)" 'my-plan-driver %O %A %B' "  a custom keel driver is left alone"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 1 "  --check reports that custom driver"
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 0 "  a union-only consumer accepts the custom keel driver"
+git -C "$R" config --unset merge.union.driver
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 1 "  union-only still requires the union driver"
+python3 "$LM" install "$R" --here --union-only >/dev/null
+check "$(git -C "$R" config --get merge.keel.driver)" 'my-plan-driver %O %A %B' "  union-only install leaves keel alone"
+python3 "$LM" install "$R" --force --here >/dev/null
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 0 "  --force replaces it"
 R="$T/foreign"; git init -q "$R"; git -C "$R" config merge.union.driver "my-own %O %A %B"
 python3 "$LM" install "$R" --here >/dev/null; check "$(git -C "$R" config --get merge.union.driver)" "my-own %O %A %B" \
   "a repo's own union driver is left alone"

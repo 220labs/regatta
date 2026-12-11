@@ -28,6 +28,7 @@ spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.mod
 T = os.environ["T"]
 pr.common.token = lambda: "tok"
 pr.common.repo_slug = lambda url: "o/r"
+pr.common.forge = lambda *a, **k: "github"   # the origin is a local bare repo; GitHub is what is faked here
 def load(name, default):
     try:
         return json.load(open(os.path.join(T, name)))
@@ -146,12 +147,14 @@ tip() { git -C "$O" rev-parse "refs/heads/$1"; }
 
 echo "== a DIRTY PR on a TODO.md append: restacked and pushed"
 fresh a
+git -C "$R" config merge.keel.driver 'custom-keel %O %A %B'
 branch claude/t/a; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"; printf 'x = 2\n' > "$R/code.py"
 git -C "$R" commit -qam "Branch: beta"; ship claude/t/a
 git -C "$W" pull -q; printf '\n- [delta] **Delta** — main.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
 OLD=$(tip claude/t/a); pull 7 claude/t/a "$OLD"
 prrun "$T/a.out" restack 7
 has "$T/a.out" "EXIT 0" "exit 0"
+check "$(git -C "$R" config --get merge.keel.driver)" 'custom-keel %O %A %B' "restacking checks only the union driver"
 has "$T/a.out" "restacked — pushed ${OLD:0:8}" "says it pushed"
 NEW=$(tip claude/t/a)
 [ "$NEW" != "$OLD" ]; check "$?" 0 "origin's branch moved"
@@ -159,6 +162,8 @@ git -C "$O" merge-base --is-ancestor main "$NEW"; check "$?" 0 "  onto main's ti
 check "$(git -C "$O" show "$NEW:TODO.md" | grep -c '^- \[')" 3 "  TODO.md holds alpha, beta and delta"
 check "$(git -C "$O" show "$NEW:code.py")" "x = 2" "  the branch's code kept"
 has "$T/a.out" "COMMENT 7 **pr restack:** rebased" "a comment says so on the PR"
+has "$T/comments.json" "<!-- pr-restack pushed=$NEW --> <!-- pr-restack from=$OLD -->" \
+  "  with its receipt, new head from old, which the queue's landed road reads (head-moved-own-push)"
 check "$(git -C "$R" rev-parse refs/heads/claude/t/a)" "$NEW" "the local branch (no worktree on it) follows"
 check "$(git -C "$R" worktree list | wc -l | tr -d ' ')" 1 "the scratch worktree is gone"
 prrun "$T/carry.out" carry "$OLD" "$NEW"
@@ -169,6 +174,59 @@ git -C "$R" fetch -q origin
 prrun "$T/carry2.out" carry "$OLD" "origin/main"
 has "$T/carry2.out" "RUN code.py differs" "pr carry: a head whose code differs runs the whole line"
 has "$T/carry2.out" "EXIT 1" "  exit 1"
+
+echo "== a DIRTY PR whose keel doc both sides edited apart: restacked, the doc text-merged"
+fresh kd
+printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"; printf '# Notes\n\nfirst\n\nmiddle\n\nlast\n' > "$R/docs/notes.md"
+git -C "$R" add -A; git -C "$R" commit -qm "keel docs"; git -C "$R" push -q origin main
+branch claude/t/kd; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"
+printf '# Notes\n\nwork first\n\nmiddle\n\nlast\n' > "$R/docs/notes.md"; git -C "$R" commit -qam "Branch: beta"; ship claude/t/kd
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — main.\n' >> "$W/TODO.md"
+printf '# Notes\n\nfirst\n\nmiddle\n\nmain last\n' > "$W/docs/notes.md"; main_commit "TODO: delta"
+OLD=$(tip claude/t/kd); pull 7 claude/t/kd "$OLD"
+prrun "$T/kd.out" restack 7
+has "$T/kd.out" "EXIT 0" "exit 0: merge=keel is no driven attribute"
+check "$(git -C "$O" show "$(tip claude/t/kd):docs/notes.md" | grep -c -e 'work first' -e 'main last')" 2 "  the doc holds both sides"
+
+echo "== a DIRTY PR whose ship step stamped the line beside a sibling's: keel's resolver settles it (ship-queue's fourth landing review)"
+fresh ks
+printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"
+plan() {   # plan <S2 status> <S3 status> <done count>: a Course doc whose S2 and S3 sit on adjacent lines
+  printf '# Fork — a ship (design, 2026-11-20)\n\nStatus: building — 0 of 0 decisions answered · action plan: %s of 4 steps done\n\n## Action plan — the steps\n\n' "$3"
+  printf -- '- **S1 — the base** — t · session `sr-worker` | project `r` | — · after: — · lines: 300 · status: done 2026-11-20 claude/h/2026-11-20-fork-s1\n'
+  printf -- '- **S2 — the left** — t · session `worker` | project `r` | — · after: S1 · lines: 300 · status: %s\n' "$1"
+  printf -- '- **S3 — the right** — t · session `worker` | project `r` | — · after: S1 · lines: 300 · status: %s\n' "$2"
+  printf -- '- **S4 — the join** — t · session `worker` | project `r` | — · after: S2, S3 · lines: 300 · status: not started\n'
+}
+plan "not started" "not started" 1 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" add -A; git -C "$R" commit -qm "a ship's doc"; git -C "$R" push -q origin main
+branch claude/t/ks; plan "not started" "done 2026-11-21 claude/t/ks" 2 > "$R/docs/fork-2026-11-20.md"; printf 'x = 5\n' > "$R/code.py"
+git -C "$R" commit -qam "S3"; ship claude/t/ks
+git -C "$W" pull -q; plan "done 2026-11-21 claude/t/s2" "not started" 2 > "$W/docs/fork-2026-11-20.md"; main_commit "S2"
+OLD=$(tip claude/t/ks); pull 7 claude/t/ks "$OLD"
+prrun "$T/ks.out" restack 7
+has "$T/ks.out" "EXIT 0" "exit 0"
+has "$T/ks.out" "keel's resolver: docs/fork-2026-11-20.md" "  settled by keel's resolver, said"
+NEW=$(tip claude/t/ks)
+check "$([ "$NEW" != "$OLD" ] && echo moved || echo same)" moved "  pushed"
+git -C "$O" show "$NEW:docs/fork-2026-11-20.md" > "$T/ks.doc"
+has "$T/ks.doc" "status: done 2026-11-21 claude/t/s2" "  main's S2 stamp kept"
+has "$T/ks.doc" "status: done 2026-11-21 claude/t/ks" "  the branch's S3 stamp kept"
+has "$T/ks.doc" "action plan: 3 of 4 steps done" "  the Status line derived from the merged plan, never a side's 2"
+prrun "$T/ks-carry.out" carry "$OLD" "$NEW"
+has "$T/ks-carry.out" "RUN docs/fork-2026-11-20.md differs" "  pr carry (CI's) never carries it: the whole line runs on that push"
+# the same doc where the branch also wrote another line main changed: keel cannot settle it, refused as before
+fresh kx
+printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"
+plan "not started" "not started" 1 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" add -A; git -C "$R" commit -qm "a ship's doc"; git -C "$R" push -q origin main
+branch claude/t/kx; plan "done 2026-11-21 claude/t/kx" "not started" 2 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" commit -qam "S2 here"; ship claude/t/kx
+git -C "$W" pull -q; plan "blocked" "not started" 1 > "$W/docs/fork-2026-11-20.md"; main_commit "S2 there"
+OLD=$(tip claude/t/kx); pull 7 claude/t/kx "$OLD"
+prrun "$T/kx.out" restack 7
+has "$T/kx.out" "conflicts under git's plain merge" "  one step both sides stamped differently: refused, never guessed"
+check "$(tip claude/t/kx)" "$OLD" "  nothing pushed"
 
 # a mode change keeps the blob id: the carry must still see it (the build review's probe)
 printf '#!/bin/sh\n' > "$W/tool.sh"; chmod +x "$W/tool.sh"; main_commit "tool"
@@ -502,6 +560,19 @@ prrun "$T/w2.out" restack 26
 lacks "$T/w2.out" "RERUN" "  not asked again"
 rm -f "$T/rerun-refused" "$T/checks.json"
 
+echo "== red, no path changed on both sides, a pick that stops on code: refused as a conflict, never a KeyError (ship-queue's fifth landing review)"
+fresh rk
+branch claude/t/rk; printf 'x = 2\n' > "$R/code.py"; git -C "$R" commit -qam "x"
+printf 'x = 1\n' > "$R/code.py"; printf 'g = 1\n' > "$R/g.py"; git -C "$R" add -A; git -C "$R" commit -qm "x back, g"; ship claude/t/rk
+git -C "$W" pull -q; printf 'x = 3\n' > "$W/code.py"; main_commit "x three"
+OLD=$(tip claude/t/rk); pull 32 claude/t/rk "$OLD" false blocked
+printf '{"%s": {"conclusion": "failure", "started": "2000-01-01T00:00:00Z", "created": "2000-01-01T00:00:00Z", "run": 96}}' "$OLD" > "$T/checks.json"
+prrun "$T/rk.out" restack 32
+lacks "$T/rk.out" "Traceback" "  no traceback"
+has "$T/rk.out" "conflicts under git's plain merge" "  the code conflict said, as main says it"
+check "$(tip claude/t/rk)" "$OLD" "  nothing pushed"
+rm -f "$T/checks.json"
+
 echo "== red: a running required check, a cancelled run, an unreadable run, a push that fails: no push, no loop"
 fresh rr
 branch claude/t/rr; printf 'x = 2\n' > "$R/code.py"; git -C "$R" commit -qam "x"; ship claude/t/rr
@@ -613,6 +684,213 @@ prrun "$T/z.out" restack 28
 has "$T/z.out" "README.md (merge=union) changed on both sides" "a union main added after the fork: read at main's tip, refused"
 check "$(tip claude/t/z)" "$OLD" "  origin untouched"
 rm -f "$T/checks.json"
+
+echo "== the Linux carry's scope: a path whose lines differ is carried over only where no Linux suite reads it (ci-linux-scope S2)"
+# The judge is this pr's own tree (its check_scope.py over its modules), as the base's worktree is in check-linux.yml.
+LX="$(printf 'bash modules/regatta/tests/check.sh\nbash modules/wharf/tests/check.sh')"
+fresh sc
+branch claude/t/sc; mkdir -p "$R/modules/m/bin" "$R/docs/handoff"; printf 'x = 1\n' > "$R/modules/m/bin/tool"
+printf '# brief\n' > "$R/docs/handoff/2026-11-11-sc.md"; git -C "$R" add -A; git -C "$R" commit -qm "tool, brief"; ship claude/t/sc
+OLD=$(tip claude/t/sc)
+# curated: the same code, the brief dropped (what /finish's curation makes)
+git -C "$R" checkout -q --detach origin/main; mkdir -p "$R/modules/m/bin"; printf 'x = 1\n' > "$R/modules/m/bin/tool"
+git -C "$R" add -A; git -C "$R" commit -qm "tool"; CUR=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc1.out" carry "$OLD" "$CUR" --scope "$LX"
+has "$T/sc1.out" "CARRY the patch is ${OLD:0:8}'s but for docs/handoff/2026-11-11-sc.md (check_scope.py: 2 of 2 Linux suites SKIP), list files aside (none)" "a brief-only re-push: carried, the brief named first"
+has "$T/sc1.out" "EXIT 0" "  exit 0"
+prrun "$T/sc2.out" carry "$OLD" "$CUR"
+has "$T/sc2.out" "RUN docs/handoff/2026-11-11-sc.md differs between the two patches" "  the same push with no --scope (the Macs' carry): runs, unchanged"
+prrun "$T/sc3.out" carry "$OLD" "$CUR" --scope ""
+has "$T/sc3.out" "not scope-silent: no Linux command to judge the paths by" "  an empty list: runs"
+# a code change beside the dropped brief
+printf 'x = 2\n' > "$R/modules/m/bin/tool"; git -C "$R" commit -qam "tool 2"; C2=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc4.out" carry "$OLD" "$C2" --scope "$LX"
+has "$T/sc4.out" "RUN docs/handoff/2026-11-11-sc.md differs between the two patches (its added or removed lines) (and 1 more path(s)); not scope-silent: modules/m/bin/tool changed: a module or the marketplace runs" "a code change beside it: runs"
+has "$T/sc4.out" "EXIT 1" "  exit 1"
+# a skill's Markdown is read by suites: any modules/ path runs (share.sh scope's rule, which `plugin` leans on)
+git -C "$R" checkout -q --detach "$CUR"; mkdir -p "$R/modules/wharf/skills/sc"; printf '# a skill\n' > "$R/modules/wharf/skills/sc/SKILL.md"
+git -C "$R" add -A; git -C "$R" commit -qm "skill"; C3=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc5.out" carry "$OLD" "$C3" --scope "$LX"
+has "$T/sc5.out" "not scope-silent: modules/wharf/skills/sc/SKILL.md changed: a module or the marketplace runs" "a skills/ .md change: runs"
+has "$T/sc5.out" "EXIT 1" "  exit 1"
+# a workflow, which check_scope.py alone would read as reaching no suite (bar check.yml and check-linux.yml)
+git -C "$R" checkout -q --detach "$CUR"; mkdir -p "$R/.github/workflows"; printf 'name: x\n' > "$R/.github/workflows/automerge.yml"
+git -C "$R" add -A; git -C "$R" commit -qm "wf"; C4=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc6.out" carry "$OLD" "$C4" --scope "$LX"
+has "$T/sc6.out" "not scope-silent: .github/workflows/automerge.yml is under .github/, the CI that runs the Linux list" "a .github/workflows/ change: runs"
+check "$(CHECK_CMDS="$LX" python3 "$B/../wharf-runs/bin/check_scope.py" "$B/../.." x .github/workflows/automerge.yml | grep -c '^SKIP')" "2" "  (check_scope.py alone SKIPs it: the rule is the carry's own, share.sh's)"
+# the scope's own rule changed, though its lines differ only there
+git -C "$R" checkout -q --detach "$CUR"; mkdir -p "$R/modules/wharf-runs/bin"; printf '# x\n' > "$R/modules/wharf-runs/bin/check_scope.py"
+git -C "$R" add -A; git -C "$R" commit -qm "scope"; C5=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc7.out" carry "$OLD" "$C5" --scope "$LX"
+has "$T/sc7.out" "not scope-silent: modules/wharf-runs/bin/check_scope.py is the scope's own rule" "a check_scope.py change: runs"
+# a second doc beside the dropped brief: both carried over, both named
+git -C "$R" checkout -q --detach "$CUR"; mkdir -p "$R/docs"; printf 'a\n' > "$R/docs/note.md"
+git -C "$R" add -A; git -C "$R" commit -qm "note"; C6=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc8.out" carry "$OLD" "$C6" --scope "$LX"
+has "$T/sc8.out" "but for docs/handoff/2026-11-11-sc.md, docs/note.md (check_scope.py: 2 of 2 Linux suites SKIP)" "two docs differ: carried, both named"
+# a path check_scope.py itself runs the whole line for
+git -C "$R" checkout -q --detach "$CUR"; printf 'a\n' > "$R/notes.txt"; git -C "$R" add -A; git -C "$R" commit -qm "notes"; C7=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc9.out" carry "$OLD" "$C7" --scope "$LX"
+has "$T/sc9.out" "not scope-silent: \`bash modules/regatta/tests/check.sh\` runs: notes.txt changed, outside modules/" "a root file: check_scope.py's RUN, the suite named"
+# a script under docs/ that a suite runs (wharf-runs' test_build_review.sh runs one): named under modules/, never silent
+git -C "$R" checkout -q --detach origin/main; mkdir -p "$R/modules/m/tests" "$R/docs/x"
+printf 'python3 "$D/../../../docs/x/tool.py"\n' > "$R/modules/m/tests/t.sh"; printf 'v = 1\n' > "$R/docs/x/tool.py"
+git -C "$R" add -A; git -C "$R" commit -qm "suite, script"; N1=$(git -C "$R" rev-parse HEAD)
+printf 'v = 2\n' > "$R/docs/x/tool.py"; git -C "$R" commit -qam "script 2"; N2=$(git -C "$R" rev-parse HEAD)
+prrun "$T/sc10.out" carry "$N1" "$N2" --scope "$LX"
+has "$T/sc10.out" "not scope-silent: docs/x/tool.py is named by a file under modules/ (a suite may run it)" "a docs/ script a module's suite names: runs"
+has "$T/sc10.out" "EXIT 1" "  exit 1"
+# a runner login whose gitconfig numbers or colours grep's matches must not hide the name (round 2's verifier)
+GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=grep.lineNumber GIT_CONFIG_VALUE_0=true GIT_CONFIG_KEY_1=grep.column \
+  GIT_CONFIG_VALUE_1=true GIT_CONFIG_KEY_2=color.ui GIT_CONFIG_VALUE_2=always prrun "$T/sc11.out" carry "$N1" "$N2" --scope "$LX"
+has "$T/sc11.out" "not scope-silent: docs/x/tool.py is named by a file under modules/ (a suite may run it)" "  …under grep.lineNumber, grep.column and color.ui=always too"
+# nor a .gitattributes in the checkout (the PR's own, in CI) that marks modules/ binary
+printf 'modules/** -diff\n' > "$R/.gitattributes"
+prrun "$T/sc12.out" carry "$N1" "$N2" --scope "$LX"
+has "$T/sc12.out" "not scope-silent: docs/x/tool.py is named by a file under modules/ (a suite may run it)" "  …nor a checkout's .gitattributes marking modules/ binary"
+rm -f "$R/.gitattributes"
+git -C "$R" checkout -q --detach
+
+echo "== a local branch main rewrote (#392's shape): judged by content, not ancestry (tidy pass S5)"
+fresh rw
+branch claude/t/rw; mkdir -p "$R/docs/handoff"; printf '# brief\n' > "$R/docs/handoff/2026-11-19-s.md"
+git -C "$R" add -A; git -C "$R" commit -qm "Seed: s"
+printf 'x = 2\n' > "$R/code.py"; git -C "$R" commit -qam "work 1"
+printf 'y = 1\n' > "$R/new.py"; printf '\000\001\002' > "$R/img.bin"; printf '\n- [beta] **Beta** — b.\n' >> "$R/TODO.md"
+git -C "$R" add -A; git -C "$R" commit -qm "work 2"; PRE=$(git -C "$R" rev-parse HEAD); ship claude/t/rw
+B0=$(git -C "$R" rev-parse origin/main)
+# main moves, then /finish curates: one commit onto main's tip, the brief dropped, pushed over the old tip
+git -C "$W" pull -q; printf 'r1 main\n' > "$W/README.md.new"; tail -n +2 "$W/README.md" >> "$W/README.md.new"
+mv "$W/README.md.new" "$W/README.md"; main_commit "README"
+git -C "$R" fetch -q origin; git -C "$R" checkout -q --detach origin/main
+git -C "$R" checkout -q "$PRE" -- code.py new.py img.bin TODO.md; git -C "$R" commit -qm "Curated: s"
+CUR=$(git -C "$R" rev-parse HEAD); git -C "$R" push -q -f origin "$CUR:refs/heads/claude/t/rw"; git -C "$R" checkout -q --detach
+check "$(git -C "$R" rev-parse refs/heads/claude/t/rw)" "$PRE" "  (the local branch is still the pre-curation tip)"
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — d.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
+pull 21 claude/t/rw "$CUR"
+prrun "$T/s1.out" restack 21 --dry-run
+has "$T/s1.out" "would push ${CUR:0:8}" "its whole change is in the head, the brief aside: no refusal"
+lacks "$T/s1.out" "holds commits" "  no stale-branch finding"
+# variant <name> <commit message> <edit…>: the local branch is PRE plus one commit of that edit
+variant() { git -C "$R" checkout -q --detach "$PRE"; (cd "$R" && eval "$2"); git -C "$R" add -A; git -C "$R" commit -qm "$1"
+  git -C "$R" update-ref refs/heads/claude/t/rw "$(git -C "$R" rev-parse HEAD)"; git -C "$R" checkout -q --detach; }
+variant more "printf 'z = 1\n' > more.py"
+prrun "$T/s2.out" restack 21 --dry-run
+has "$T/s2.out" "holds commits the PR's head lacks (more.py not as the head has it)" "a file the head lacks: refused, named"
+variant ws "printf 'x = 2 \n' > code.py"
+prrun "$T/s3.out" restack 21 --dry-run
+has "$T/s3.out" "holds commits the PR's head lacks (code.py not as the head has it)" "a space changed inside a line: refused (whitespace counts)"
+variant mode "chmod +x code.py"
+prrun "$T/s4.out" restack 21 --dry-run
+has "$T/s4.out" "(code.py not as the head has it)" "a mode change with the same text: refused"
+variant bin "printf '\000\001\003' > img.bin"
+prrun "$T/s5.out" restack 21 --dry-run
+has "$T/s5.out" "(img.bin not as the head has it)" "a binary changed: refused, though its diff text says only 'differ'"
+variant doc "mkdir -p docs && printf 'n\n' > docs/notes.md"
+prrun "$T/s6.out" restack 21 --dry-run
+has "$T/s6.out" "(docs/notes.md not as the head has it)" "a doc outside docs/handoff/ the head lacks: refused"
+variant brief "printf '# brief, round 2\n' > docs/handoff/2026-11-19-s.md; printf 'r\n' > docs/handoff/2026-11-19-s.review"
+prrun "$T/s7.out" restack 21 --dry-run
+has "$T/s7.out" "would push ${CUR:0:8}" "briefs the branch created under docs/handoff/ (a .review too): no work"
+# commits of its own that net to nothing, off the old main: nothing to lose
+git -C "$R" checkout -q --detach "$B0"; printf 'q\n' > "$R/tmp.txt"; git -C "$R" add -A; git -C "$R" commit -qm tmp
+git -C "$R" rm -q tmp.txt; git -C "$R" commit -qm "tmp gone"
+git -C "$R" update-ref refs/heads/claude/t/rw "$(git -C "$R" rev-parse HEAD)"; git -C "$R" checkout -q --detach
+prrun "$T/s8.out" restack 21 --dry-run
+has "$T/s8.out" "would push ${CUR:0:8}" "commits that net to nothing: no refusal"
+# a revert of the head's own change: past the head it is refused by ancestry, diverged by the path it touched
+git -C "$R" checkout -q --detach "$CUR"; printf 'x = 1\n' > "$R/code.py"; git -C "$R" commit -qam "undo code"
+git -C "$R" update-ref refs/heads/claude/t/rw "$(git -C "$R" rev-parse HEAD)"; git -C "$R" checkout -q --detach
+prrun "$T/s10.out" restack 21 --dry-run
+has "$T/s10.out" "holds commits the PR's head lacks (its commits past the head)" "a commit past the head that reverts its change: refused"
+variant revert "printf 'x = 1\n' > code.py"
+prrun "$T/s11.out" restack 21 --dry-run
+has "$T/s11.out" "(code.py not as the head has it)" "a diverged branch that reverted a path the head changes: refused"
+# lacked_by_head itself, on trees no filesystem need hold: a CR and a non-UTF-8 byte in names, a type change
+cat > "$T/lacked.py" <<'PY'
+import importlib.machinery, importlib.util, os, subprocess, sys
+pr_path, repo = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("prmod", pr_path)
+spec = importlib.util.spec_from_loader("prmod", loader); pr = importlib.util.module_from_spec(spec); loader.exec_module(pr)
+idx = os.path.join(repo, ".git", "lb-index")
+def git(*a, inp=None, env=None):
+    r = subprocess.run(["git", *a], cwd=repo, input=inp, capture_output=True, env={**os.environ, **(env or {})})
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip().decode()
+def commit(files, parent, msg):
+    if os.path.exists(idx):
+        os.remove(idx)
+    info = b"".join(b"%s %s\t%s\0" % (mode, git("hash-object", "-w", "--stdin", inp=data).encode(), name)
+                    for name, (mode, data) in files.items())
+    git("update-index", "-z", "--index-info", inp=info, env={"GIT_INDEX_FILE": idx})
+    tree = git("write-tree", env={"GIT_INDEX_FILE": idx})
+    ps = parent if isinstance(parent, tuple) else (parent,) if parent else ()
+    return git("commit-tree", tree, *[a for x in ps for a in ("-p", x)], "-m", msg)
+F, CR, L1 = b"100644", b"Icon\r", b"caf\xe9"
+base = {b"base.txt": (F, b"a\n"), b"docs/handoff/old.md": (F, b"# old\n")}
+B = commit(base, None, "base")
+git("update-ref", "refs/heads/main", B)
+head = {**base, b"base.txt": (F, b"b\n"), CR: (F, b"h\n"), L1: (F, b"h\n")}
+H = commit(head, B, "head")
+P = commit(head, B, "pre-curation")
+cases = [
+    ("the same content", P, []),
+    ("a CR in a name, content differs", commit({**head, CR: (F, b"l\n")}, B, "l1"), ["Icon\r"]),
+    ("a non-UTF-8 name, content differs", commit({**head, L1: (F, b"l\n")}, B, "l2"), [os.fsdecode(L1)]),
+    ("a docs/handoff file main has, made a link", commit({**head, b"docs/handoff/old.md": (b"120000", b"x")}, B, "l3"),
+     ["docs/handoff/old.md"]),
+    ("a brief the branch created", commit({**head, b"docs/handoff/new.md": (F, b"# b\n")}, B, "l4"), []),
+    ("a revert after the work", commit({**head, b"base.txt": (F, b"a\n")}, P, "revert"), ["base.txt"]),
+]
+bad = [f"{name}: {got!r} not {want!r}" for name, local, want in cases
+       for got in [pr.lacked_by_head(repo, "main", local, H)] if got != want]
+def judge(name, main, local, head, want):
+    git("update-ref", "refs/heads/main", main)
+    got = pr.lacked_by_head(repo, "main", local, head)
+    if got != want:
+        bad.append(f"{name}: {got!r} not {want!r}")
+# the same edit in the second of two identical windows: the head's diff text, hunk headers dropped, reads the
+# same, yet its content is not local's (the landing review's probe)
+win = b"a\nb\nc\nX\nd\ne\nf\n"
+WB = commit({b"f.txt": (F, win + b"s1\ns2\ns3\ns4\n" + win)}, None, "windows")
+WH = commit({b"f.txt": (F, win.replace(b"X", b"Y") + b"s1\ns2\ns3\ns4\n" + win)}, WB, "head: first")
+judge("an edit in another identical window", WB,
+      commit({b"f.txt": (F, win + b"s1\ns2\ns3\ns4\n" + win.replace(b"X", b"Y"))}, WB, "local: second"), WH, ["f.txt"])
+judge("the head's own edit, committed apart", WB,
+      commit({b"f.txt": (F, win.replace(b"X", b"Y") + b"s1\ns2\ns3\ns4\n" + win)}, WB, "local: first"), WH, [])
+# a change that came in by one merge's own edit and left by another's: the revert guard reads merges' own edits
+MB = commit({b"p": (F, b"p0\n"), b"q": (F, b"q0\n")}, None, "mb")
+MN = commit({b"p": (F, b"p0\n"), b"q": (F, b"q0\n"), b"m": (F, b"m1\n")}, MB, "main 1")
+L0 = commit({b"p": (F, b"p0\n"), b"q": (F, b"q1\n")}, MB, "own work")
+M1 = commit({b"p": (F, b"p1\n"), b"q": (F, b"q1\n"), b"m": (F, b"m1\n")}, (L0, MN), "merge main, p edited")
+MH = commit({b"p": (F, b"p1\n"), b"q": (F, b"q1\n"), b"m": (F, b"m1\n")}, MN, "curated head")
+MN2 = commit({b"p": (F, b"p0\n"), b"q": (F, b"q0\n"), b"m": (F, b"m1\n"), b"n": (F, b"n1\n")}, MN, "main 2")
+M2 = commit({b"p": (F, b"p0\n"), b"q": (F, b"q1\n"), b"m": (F, b"m1\n"), b"n": (F, b"n1\n")}, (M1, MN2), "merge, p undone")
+judge("a revert inside a merge of a change a merge brought", MN2, M2, MH, ["p"])
+# local merged a main newer than the head's base, then set a path main changed back: the head (on the old base)
+# holds that content, yet the restack's rebase onto main brings main's change in over it
+NB = commit({b"p": (F, b"p0\n"), b"q": (F, b"q0\n")}, None, "nb")
+NM = commit({b"p": (F, b"p1\n"), b"q": (F, b"q0\n")}, NB, "main: p")
+NH = commit({b"p": (F, b"p0\n"), b"q": (F, b"q1\n")}, NB, "curated head on the old base")
+NL = commit({b"p": (F, b"p0\n"), b"q": (F, b"q1\n")}, NB, "pre-curation")
+NLM = commit({b"p": (F, b"p1\n"), b"q": (F, b"q1\n")}, (NL, NM), "merge main")
+judge("a path main changed, set back after a newer main", NM,
+      commit({b"p": (F, b"p0\n"), b"q": (F, b"q1\n")}, NLM, "p back"), NH, ["p"])
+judge("  …and the same local with nothing set back", NM, NLM, NH, [])
+print("; ".join(bad) or "all ok")
+PY
+git init -q "$T/lb"
+check "$(python3 "$T/lacked.py" "$PR" "$T/lb" 2>&1)" "all ok" "lacked_by_head: a CR or non-UTF-8 name compared, a type change no brief, a revert lacking, an edit in another window, a revert inside a merge, a path set back after a newer main"
+# the real run: pushed, and the local branch left where it was (S6's to move)
+git -C "$R" update-ref refs/heads/claude/t/rw "$PRE"
+git -C "$R" worktree add -q "$T/rw-wt" claude/t/rw   # the suite's last case: the trap clears it with $T
+prrun "$T/s9.out" restack 21
+has "$T/s9.out" "EXIT 0" "the pre-curation local branch: restacked, exit 0"
+has "$T/s9.out" "is on its pre-curation tip ${PRE:0:8}, whose change the head holds" "  its worktree named on its pre-curation tip"
+lacks "$T/s9.out" "reset --keep" "  no reset advice for a tip that holds commits"
+check "$(git -C "$O" show "$(tip claude/t/rw):TODO.md" | grep -c -e Beta -e Delta)" 2 "  the pushed head holds both TODO lines"
+check "$(git -C "$R" rev-parse refs/heads/claude/t/rw)" "$PRE" "  the local branch is untouched"
 
 echo
 [ "$fails" = 0 ] && echo "restack: all passed" || echo "restack: $fails failed"

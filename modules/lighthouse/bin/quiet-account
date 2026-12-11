@@ -1,0 +1,65 @@
+#!/bin/sh
+# quiet-account — a Mac account that no one uses at the desktop (a service login, a vendor builder's user) stops
+# indexing: media and photo analysis and Spotlight's per-user indexer are disabled in its GUI domain (they stay off
+# at its next login), and its desktop session, if one is open, is logged out (launchctl bootout of its gui domain).
+# Its processes outside the desktop (ssh, a `login -pf` shell, LaunchDaemons, jobs in its user/<uid> domain) are left
+# alone; LaunchAgents its desktop login loaded into gui/<uid> end with the session.
+#
+#   sudo sh quiet-account USER [--keep-session] [--console]
+#
+# Why: a fresh account logged in once at the console keeps macOS's per-user agents running; on a build host its
+# mediaanalysisd took 185 % CPU for over two hours while every regatta limit there sat at its floor (lighthouse's
+# reef, 2026-11-04). Root only (another user's gui domain); never a system account (uid under 501), never the
+# account sudo was called from (judged by uid too, so its number is refused as its name is), and never a logout of the
+# account that holds the screen (the owner of /dev/console: a root shell carries no SUDO_* to name its caller) unless
+# `--console` says so (a service login that logs itself in); `--keep-session` logs nothing out, so it skips that test.
+# An argument it does not know, an empty one included, is refused, never ignored. Idempotent: a second run disables nothing new and finds no session. Exit 0 done,
+# 2 refused, 3 a step that did not take (said). The labels are Apple's own agents, read from launchctl on
+# macOS 27 (2026-11-04); a label this macOS does not know is disabled all the same, harmlessly.
+set -u
+LABELS="com.apple.mediaanalysisd com.apple.photoanalysisd com.apple.photolibraryd com.apple.corespotlightd"
+usage() { echo "usage: sudo sh quiet-account USER [--keep-session] [--console]" >&2; exit 2; }
+[ $# -ge 1 ] || usage
+u="$1"; shift; keep=""; console=""
+[ -n "$u" ] || usage
+while [ $# -gt 0 ]; do
+  case "$1" in --keep-session) keep=1;; --console) console=1;; *) usage;; esac
+  shift
+done
+[ "$(id -u)" = 0 ] || { echo "quiet-account: run it with sudo (another user's gui domain is root's)" >&2; exit 2; }
+uid="$(id -u "$u" 2>/dev/null)" || { echo "quiet-account: no user $u" >&2; exit 2; }
+[ "$uid" -ge 501 ] 2>/dev/null || { echo "quiet-account: $u (uid $uid) is a system account: refused" >&2; exit 2; }
+[ "$u" != "${SUDO_USER:-}" ] && [ "$uid" != "${SUDO_UID:-}" ] \
+  || { echo "quiet-account: $u is the account sudo was called from: refused" >&2; exit 2; }
+if [ -z "$keep" ] && [ -z "$console" ]; then
+  cons="$(stat -f %u /dev/console 2>/dev/null)" \
+    || { echo "quiet-account: cannot read who holds the screen (/dev/console): refused (--console to log out anyway)" >&2; exit 2; }
+  [ "$cons" != "$uid" ] \
+    || { echo "quiet-account: $u holds the screen now: refused (--keep-session, or --console to log it out anyway)" >&2; exit 2; }
+fi
+rc=0; took=""
+for l in $LABELS; do
+  if launchctl disable "gui/$uid/$l"; then took="$took $l"
+  else echo "quiet-account: launchctl disable gui/$uid/$l failed" >&2; rc=3; fi
+done
+[ -z "$took" ] || echo "disabled for $u (uid $uid):$took"
+if [ -z "$keep" ] && launchctl print "gui/$uid" > /dev/null 2>&1; then
+  if launchctl bootout "gui/$uid"; then
+    echo "logged out $u's desktop session"
+    sleep 3
+  else
+    echo "quiet-account: launchctl bootout gui/$uid failed: the session stays" >&2; rc=3
+  fi
+elif [ -z "$keep" ]; then
+  echo "no desktop session for $u"
+fi
+for l in $LABELS; do
+  n="${l#com.apple.}"
+  if pgrep -u "$uid" -x "$n" > /dev/null 2>&1; then
+    if [ -n "$keep" ]; then echo "$n still runs (--keep-session): it stops at the session's end"
+    else echo "quiet-account: $n still runs for $u" >&2; rc=3; fi
+  fi
+done
+launchctl print-disabled "gui/$uid" 2>/dev/null | grep -E "$(echo "$LABELS" | tr ' ' '|')" || true
+[ "$rc" = 0 ] && echo "quiet-account: $u is quiet"
+exit "$rc"

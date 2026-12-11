@@ -4,6 +4,8 @@
 # caller takes the fallback its comment names — never a stack trace. Scratch paths only.
 #   bash modules/wharf/tests/peers.sh
 set -u
+unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
@@ -21,6 +23,42 @@ check "$(py 'import branches; b = type("B", (), {"name": "claude/laptop/2026-10-
       "pickup review claude/laptop/2026-10-19-x (with wharf-runs installed)" "G3: the review line names pickup and the module it comes with"
 check "$(py 'import sync; print(sync.user_settings_notes())')" "([], [])" "G8: no claude-settings, no settings note"
 check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" "[]" "  no sheep, no sessionpipe note"
+# a sheep with hooks_heal (hooks-everywhere): its lines come first, then the notes read what is left; one without it
+# only notes, as before. A stand-in sheep in a scratch keel, removed after: the cases below want keel absent.
+mkdir -p "$T/tree/modules/keel/bin" "$T/tree/modules/keel/.claude-plugin"
+printf '{"name": "keel"}\n' > "$T/tree/modules/keel/.claude-plugin/plugin.json"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x/sessionpipe-hook claude-code Stop"}]}]}}\n' > "$T/claude/settings.json"
+cat > "$T/tree/modules/keel/bin/sheep" <<'PY'
+import os
+from pathlib import Path
+HEALED = []
+def hooks_heal():
+    HEALED.append(1)
+    return ["sessionpipe: healed one"]
+def hook_totals():
+    return {"gated": 1, "ungated": 0, "absent": 0}, [], 1, 0, ([] if HEALED else [Path("/d/settings.json")])
+def control_notes():
+    return []
+if os.environ.get("NO_HEAL"):
+    del hooks_heal
+PY
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  a sheep with hooks_heal: the heal's line, and no dark note once healed"
+check "$(NO_HEAL=1 py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; n = sync.sheep_notes(); print(len(n), "never hooked" in n[0])')" \
+  "1 True" "  …one without it notes the dark dir, as before"
+acct="$T/home"/.claude-acct-a   # spelled apart: the publish gate reads a fixture under a folder `home` as a machine path
+mkdir -p "$acct"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x/sessionpipe-hook claude-code Stop"}]}]}}\n' > "$acct/settings.json"
+mv "$T/claude/settings.json" "$T/claude/settings.json.off"
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  …the heal runs where only another login dir is hooked"
+acct0="$T/home"/.claude-acct-0   # sorts first; its settings.json a folder, which no read takes
+mkdir -p "$acct0/settings.json"
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  …and a login dir whose settings.json will not read skips itself, never the heal"
+rm -rf "$acct0" "$acct" "$T/claude/settings.json.off"
+rm -rf "$T/tree/modules/keel" "$T/claude/settings.json"
+check "$(py 'import sync; print(sync.sitting_notes())')" "[]" "  no wharf-runs, no claude-host sitting note"
 check "$(py 'import checkpoint; print(checkpoint.MEMO, checkpoint.spawn_autofinish("--worktree", "/x"))')" "None False" "G1, G4: checkpoint finds neither keel nor the lander, and starts nothing"
 check "$(py 'import checkpoint, common, pathlib; r = checkpoint.autofinish_at_stop(pathlib.Path("/x"), {"last_assistant_message": "Done.\n\n" + common.DECLARED_LINE}, "s", pathlib.Path("/x"), True); print(r[1], "no autofinish is installed" in (r[0] or ""))')" \
       "None True" "G1: the declared line with no lander is blocked, not noted — nothing would launch the branch"
@@ -46,5 +84,51 @@ check "$(rpy "$T/reg/overlay/repos.json" "sys.path.insert(0, \"$T/tree/modules/w
       "('secret',) True False" "G32: session_status's guard is the registry's list, with no helmlib (or planlib)"
 check "$(rpy "$T/reg/bare.json" "sys.path.insert(0, \"$T/tree/modules/wharf/bin\"); import session_status as s; print(s.GUARDED)" 2>&1 | tail -1)" "()" \
       "  a registry without the list, and no helmlib (or planlib): nothing named guarded (a stranger's default)"
+
+echo "closing classes: the core table and wharf agree (stuck-ships S7)"
+for owner in "" Sam; do
+  mkdir -p "$T/cfg/regatta"; printf '%s\n' "$owner" > "$T/cfg/regatta/owner"
+  check "$(py 'sys.path.insert(0, sys.argv[1] + "/../bin"); import session_status as s, common
+cases = ((common.LANDER_PREFIX + "fix round 1 of 3", "lander", s.LANDER, "⏳"),
+         (common.PENDING_PREFIX + "the lander’s suite (test_lander.sh), then the two reviewers", "pending", s.PENDING, "⏳"),
+         (common.HANDOVER_LINE, "handed", s.HANDED, "⏳"),
+         (common.PENDING_PREFIX + "the reviewers", "pending", s.PENDING, "⏳"),
+         (common.WAITING_PREFIX + "settle the check red on main", "waiting", s.WAITING, "🛑"),
+         ("RELAYED TO skipper-1 — the open item", "relayed", s.RELAYED, "⏳"),
+         (common.FINISH_LINES[0], "done", s.DONE, "✅"),
+         (common.IDLE_PREFIX + "answered", "idle", s.DONE, "✅"))
+for line, kind, status, mark in cases:
+    text = common.marked(kind, line)
+    print(common.ending(text)[0] == kind, common.ending_mark(text) == (mark, mark), s.closing(text) == status)
+line = common.marked("lander", cases[0][0])
+print(common.ending(line + "\n[doc](/tmp/course.md)")[0] == "lander",
+      common.ending("```\n" + line + "\n```")[0] is None,
+      common.ending(line + "\nMore prose.")[2][0] == "after",
+      common.closing_kind(common.PENDING_PREFIX + "the reviewers, then " + cases[0][0]) == "pending")')" \
+"True True True
+True True True
+True True True
+True True True
+True True True
+True True True
+True True True
+True True True
+True True True True" "classes, marks and ending boundaries, owner=[$owner]"
+done
+
+# the claude-host sitting note (2026-11-25), with a stand-in rc-hosts: on a Mac its --owed line, marked; elsewhere
+# none, as nothing there is charged to a versioned claude
+echo "sync.py's sitting note"
+RH="$T/tree/modules/wharf-runs/bin"; mkdir -p "$RH"
+printf 'import sys\nif sys.argv[1:] == ["--owed"]:\n    print("this Mac owes its claude-host sitting: stand-in")\n' > "$RH/rc-hosts"
+want="['⚠ this Mac owes its claude-host sitting: stand-in']"; [ "$(uname)" = Darwin ] || want="[]"
+check "$(py 'import sync; print(sync.sitting_notes())')" "$want" "rc-hosts --owed's line, marked, at every session start on a Mac"
+check "$(CLAUDE_UNATTENDED=1 py 'import sync; print(sync.sitting_notes())')" "[]" "  an unattended run: no note (it can neither sit it nor tell the owner)"
+check "$(REGATTA_UNATTENDED=1 py 'import sync; print(sync.sitting_notes())')" "[]" "  …REGATTA_UNATTENDED alike"
+printf 'import sys\n' > "$RH/rc-hosts"
+check "$(py 'import sync; print(sync.sitting_notes())')" "[]" "  nothing owed: no note"
+printf 'import sys\nprint("rc-hosts: unknown --owed", file=sys.stderr)\nprint("noise")\nsys.exit(2)\n' > "$RH/rc-hosts"
+check "$(py 'import sync; print(sync.sitting_notes())')" "[]" "  an rc-hosts that refuses --owed (an older one: exit 2) is no note"
+rm -f "$RH/rc-hosts"; rmdir "$RH" "$T/tree/modules/wharf-runs"
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

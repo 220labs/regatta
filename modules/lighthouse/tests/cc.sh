@@ -7,16 +7,19 @@ if [ "$(uname)" != Darwin ] || ! command -v zsh >/dev/null; then echo "  skip: c
 unset REGATTA_HOME REGATTA_LEGACY
 M="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-export REGATTA_CONFIG="$T/config"; mkdir -p "$REGATTA_CONFIG/lighthouse"; echo seat- > "$REGATTA_CONFIG/lighthouse/cc-prefix"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
+export REGATTA_CONFIG="$T/config"; mkdir -p "$(cfg_own lighthouse)"; echo seat- > "$(cfg_own lighthouse/cc-prefix)"
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # HOME is the scratch dir: bin/account's Path.home() and cc.zsh's $HOME both read it, so the
 # default dir is $T/.claude.
-mkdir -p "$T/projects/privy/sub" "$T/projects/other" "$T/bin" "$T/.claude-w" "$T/a b"
+mkdir -p "$T/projects/privy/sub" "$T/projects/other" "$T/bin" "$T/.claude-w" "$T/.claude-acct-t" "$T/a b"
+printf 'standin-oat-seat-t\n' > "$T/.claude-acct-t/.oauth-token"; chmod 600 "$T/.claude-acct-t/.oauth-token"
 cat > "$T/accounts.json" <<'EOF'
 {"accounts": [
   {"label": "seat-w", "provider": "claude", "home": "~/.claude-w"},
+  {"label": "seat-t", "provider": "claude", "home": "~/.claude-acct-t", "token_secret": "SEAT_T"},
   {"label": "seat-s", "provider": "claude", "home": "~/a b"},
   {"label": "seat-f", "provider": "claude", "home": "~/.claude-f", "enabled": false},
   {"label": "seat-p", "provider": "claude", "home": "~/.claude", "primary": true, "tenant": "owner"}],
@@ -38,6 +41,14 @@ check "$(run "$T/projects/other" p -p hi)" "dir=[unset] tok=[unset] n=2 args=[-p
   "cc p: the default dir runs with CLAUDE_CONFIG_DIR unset"
 check "$(run "$T/projects/other" s)" "dir=[$T/a b] tok=[unset] n=0 args=[]" \
   "cc s: a home with a space reaches claude whole"
+check "$(run "$T/projects/other" t -p ok)" "dir=[$T/.claude-acct-t] tok=[standin-oat-seat-t] n=2 args=[-p ok]" \
+  "cc t: a token row reads CLAUDE_CODE_OAUTH_TOKEN from <home>/.oauth-token, replacing any caller token"
+check "$(run "$T/projects/other" t --remote-control x; echo "rc=$?")" "account: seat-t is a setup-token login (inference-only): cannot serve Remote Control
+rc=1" \
+  "cc t --remote-control: refused up front on a token login"
+check "$(run "$T/projects/other" t --chrome; echo "rc=$?")" "account: seat-t is a setup-token login (inference-only): cannot serve Claude in Chrome
+rc=1" \
+  "cc t --chrome: refused up front on a token login"
 out=$(run "$T/projects/privy/sub" w); rc=$?
 check "$rc $(echo "$out" | grep -c "^account: privy is off seat-w: it is owner's, which runs on seat-p only .* or \`cc p\` in a Terminal$")" "1 1" \
   "cc w inside another tenant's repo: refused, claude never starts, the tenant's way in named"
@@ -49,7 +60,7 @@ rc=1" \
 check "$(run "$T/projects/other" f; echo "rc=$?")" "account: seat-f is disabled in $T/accounts.json
 rc=1" \
   "cc f: a disabled row is refused, claude never starts"
-rm "$REGATTA_CONFIG/lighthouse/cc-prefix"
+rm "$(cfg_own lighthouse/cc-prefix)"
 check "$(run "$T/projects/other" q; echo "rc=$?")" "account: no account 'q' in $T/accounts.json
 rc=1" \
   "no cc-prefix key: the letter is the label"

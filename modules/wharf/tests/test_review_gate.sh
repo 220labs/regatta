@@ -8,12 +8,14 @@ M="$(cd "$(dirname "$0")/.." && pwd)"   # the wharf module
 B="$M/bin"
 GATE="$M/../regatta/bin/gate"            # the core's
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(GATE_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # the caller's overrides
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID   # attended cases by default; unattended cases set them explicitly
 # The config dir: the caller's when it names one (an overlay's private values and its legacy
 # checkout, where usage-report and tier_check are found until plumb moves), else a scratch one
 # naming a guarded repo of its own. The core is the one beside this module.
 if [ -z "${REGATTA_CONFIG:-}" ]; then
-  export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$REGATTA_CONFIG/regatta"; echo notes-vault > "$REGATTA_CONFIG/regatta/guarded"
+  export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own regatta)"; echo notes-vault > "$(cfg_own regatta/guarded)"
 fi
 export REGATTA_CONFIG; unset REGATTA_HOME REGATTA_LEGACY
 export CLAUDE_CONFIG_DIR="$T/claude-config"   # no plugin registry but the suite's own
@@ -23,9 +25,14 @@ GUARD=$(core 'print((common.guarded_repos() + ("",))[0])')
 # a caller's config that names no guarded repo (a CI job's empty one, REGATTA_CONFIG=$(mktemp -d)):
 # a copy of it naming one of its own, as without a config — else the guarded cases ran on "" and
 # failed on a CI runner (suites-host, 2026-10-20). An overlay's always names one (OVERLAY_KEYS).
-# cp -R keeps links: drop the copy's `guarded` first, so the write never lands in a link's target.
+# The copy follows a linked root and keeps the links inside it: drop the copy's `guarded` first, so the write never lands in a link's
+# target. It leaves out wharf/transcripts/, the transcript mirror's pull of the other Macs on the dream host
+# (TODO.md [transcript-mirror-live] item 0).
 if [ -z "$GUARD" ]; then
-  mkdir -p "$T/regatta-config"; cp -R "$REGATTA_CONFIG/." "$T/regatta-config/" 2>/dev/null
+  mkdir -p "$T/regatta-config"; python3 -c 'import os, shutil, sys
+s, d = sys.argv[1:3]
+w = os.path.join(os.path.realpath(s), "wharf")
+shutil.copytree(s, d, symlinks=True, dirs_exist_ok=True, ignore=lambda p, n: ["transcripts"] if os.path.realpath(p) == w and "transcripts" in n else [])' "$REGATTA_CONFIG" "$T/regatta-config" 2>/dev/null
   mkdir -p "$T/regatta-config/regatta"; rm -f "$T/regatta-config/regatta/guarded"
   echo notes-vault > "$T/regatta-config/regatta/guarded"
   export REGATTA_CONFIG="$T/regatta-config"; GUARD=notes-vault
@@ -49,6 +56,9 @@ has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3:
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
 # ---------- plan ----------
+python3 "$M/tests/test_review_lane.py" || fails=$((fails+1))
+# the floors (overhead-roi S5): every overhead dial at its loosest on a scratch config, each gate still refusing
+python3 "$M/tests/test_floors.py" || fails=$((fails+1))
 mkrepo() {  # mkrepo DIR LINES — main holds old.py (300 lines); HEAD deletes it and adds LINES lines
   git init -q -b main "$1"
   python3 -c "import sys; open(sys.argv[1]+'/old.py','w').write('y = 2\n' * 300)" "$1"
@@ -67,6 +77,9 @@ print(json.dumps({"cachedUsageUtilization": {"fetchedAtMs": int((1_800_000_000 -
 EOF
 }
 export CLAUDE_TIER_CLAUDE_JSON="$T/claude.json" CLAUDE_TIER_APP_HISTORY="$T/none.json" CLAUDE_TIER_NOW=1800000000
+# no fleet reading (tier_check's room_elsewhere): the week cases judge this login alone, as with every login out;
+# the room case below names a file of rows
+export CLAUDE_TIER_ACCOUNTS_JSON="$T/no-fleet.json"
 plan() { python3 "$B/review-gate" plan --repo "$1" --json | python3 -c "import json,sys; p=json.load(sys.stdin); print(p['tier'], p['budget'], p['reviewer']['agent'], p['code_review']['args'])"; }
 for n in 50 99 100 1000 1001; do mkrepo "$T/r$n" $n; done
 if [ -z "$TC" ]; then
@@ -84,6 +97,14 @@ check "$(plan "$T/r100")"  "medium tight reviewer-high xhigh main...HEAD"   "tig
 week 92
 check "$(plan "$T/r1001")" "large lowest reviewer-high high main...HEAD"    "lowest week: high + CR high on top"
 check "$(plan "$T/r100")"  "medium lowest reviewer-high high main...HEAD"   "lowest week: high + CR high in the middle"
+printf '[{"label":"acct-room","provider":"claude","home":"%s/acct-room","here":true,"eligible":true}]' "$T" > "$T/fleet-room.json"
+check "$(CLAUDE_TIER_ACCOUNTS_JSON="$T/fleet-room.json" plan "$T/r1001")" "large normal reviewer xhigh main...HEAD" \
+  "a lowest week on this login while another login has room: no tier lowered (the owner, 2026-11-18)"
+week 85
+check "$(CLAUDE_TIER_ACCOUNTS_JSON="$T/fleet-room.json" plan "$T/r1001")" "large normal reviewer xhigh main...HEAD" "  a tight one too"
+check "$(CLAUDE_TIER_ACCOUNTS_JSON="$T/fleet-room.json" python3 "$B/review-gate" plan --repo "$T/r1001" | grep -c 'normal — this login only; acct-room has room')" 1 \
+  "  and the plan says which login has room"
+week 92
 python3 -c "import json; print(json.dumps({'cachedUsageUtilization': {'fetchedAtMs': 1800000000000, 'utilization': {'limits': [{'kind': 'weekly_all', 'percent': 85.0}]}}}))" > "$T/claude.json"
 check "$(plan "$T/r1001")" "large tight reviewer high main...HEAD"          "no reset time: the 80% rule still holds"
 rm -f "$T/claude.json"
@@ -119,8 +140,62 @@ gated "$T/g1" autofinish_exclude; gated "$T/g2" review_xhigh
 check "$(plan "$T/g1")" "small normal reviewer xhigh main...HEAD"           "a one-line change to a listed path: xhigh + CR xhigh"
 check "$(plan "$T/g2")" "small normal reviewer xhigh main...HEAD"           "  review_xhigh counts as the list does (class 3 after S6)"
 python3 "$B/review-gate" plan --repo "$T/g1" > "$T/plan5.txt" 2>&1
-has "$T/plan5.txt" "path: hooks/h.py is on the base's autofinish_exclude" "  plan names the path"
+has "$T/plan5.txt" "path: hooks/h.py is on the base's gated lists" "  plan names the path"
 check "$(plan "$T/r50")" "small normal reviewer-high high main...HEAD"      "  no workflow.json on the base: the size rule alone"
+gated "$T/g4" in_place   # no-typed-finish: in_place lands unattended now, so its review is the top tier
+check "$(plan "$T/g4")" "small normal reviewer xhigh main...HEAD"           "  in_place counts as the list does (no road holds it since 2026-12-05)"
+lanecr() { python3 "$B/review-gate" plan --repo "$1" --json | python3 -c "import json,sys; p=json.load(sys.stdin); print(p['lane']['name'], p['code_review']['agent'])"; }
+check "$(lanecr "$T/g1")" "full code-reviewer"                                "  a listed path keeps the full lane and the code reviewer"
+check "$(lanecr "$T/g4")" "full code-reviewer"                                "  in_place too: the full lane, never the small lane's one reviewer"
+git init -q -b main "$T/g5"; mkdir -p "$T/g5/.claude" "$T/g5/hooks"   # a list entry spelled ./hooks/ names hooks/
+printf '{"autofinish_exclude": ["./hooks/"]}\n' > "$T/g5/.claude/workflow.json"; echo 'a = 1' > "$T/g5/hooks/h.py"
+git -C "$T/g5" add -A && git -C "$T/g5" -c user.email=t@t -c user.name=t commit -q -m init
+git -C "$T/g5" checkout -q -b claude/x; echo 'b = 2' >> "$T/g5/hooks/h.py"
+git -C "$T/g5" -c user.email=t@t -c user.name=t commit -qam add
+check "$(plan "$T/g5")" "small normal reviewer xhigh main...HEAD"           "  a ./ entry names the same path"
+git init -q -b main "$T/g6"; mkdir -p "$T/g6/.claude" "$T/g6/hooks"
+printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/g6/.claude/workflow.json"; echo 'a = 1' > "$T/g6/hooks/h.py"
+git -C "$T/g6" add -A && git -C "$T/g6" -c user.email=t@t -c user.name=t commit -q -m init
+git -C "$T/g6" checkout -q -b claude/x; echo 'b = 2' > "$T/g6/hooks/a\"b.py"
+git -C "$T/g6" add -A && git -C "$T/g6" -c user.email=t@t -c user.name=t commit -q -m quoted
+check "$(plan "$T/g6")" "small normal reviewer xhigh main...HEAD"           "  a C-quoted path under a listed folder: still the top tier (-z)"
+gated "$T/glaunch" nothing_listed   # the launcher's own repo: bin/autofinish's gates, which its list does not repeat
+check "$(AUTOFINISH_LAUNCHER=glaunch plan "$T/glaunch")" "small normal reviewer xhigh main...HEAD" "  the launcher's own gates (hooks/) are the top tier in the launcher's repo"
+check "$(AUTOFINISH_LAUNCHER=elsewhere plan "$T/glaunch")" "small normal reviewer-high high main...HEAD" "  and only there"
+# coding-scope S2: launcher_repo reads the compiled path in wharf-runs' claude-host.c, never launcher-bin or overlay_root
+mkdir -p "$T/s2-cfg/regatta" "$T/s2-cfg/wharf-runs" "$T/s2-src"
+printf 'owner\n' > "$T/s2-cfg/regatta/owner"; printf 'g\n' > "$T/s2-cfg/regatta/guarded"
+: > "$T/s2-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/s2-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/s2-cfg/regatta/projects"
+printf '%s/regatta-overlay\n' "$T" > "$T/s2-cfg/regatta/overlay"
+printf '%s/wrong-repo/bin\n' "$T" > "$T/s2-cfg/wharf-runs/launcher-bin"
+printf 'static const char *p = "%%s/projects/layer-box/bin/%%s";\n' > "$T/s2-src/claude-host.c"
+for rname in layer-box regatta-overlay wrong-repo; do
+  git init -q -b main "$T/$rname"; mkdir -p "$T/$rname/bin"
+  printf '#!/bin/sh\necho old\n' > "$T/$rname/bin/autofinish"
+  git -C "$T/$rname" add -A && git -C "$T/$rname" -c user.email=t@t -c user.name=t commit -q -m init
+  git -C "$T/$rname" checkout -q -b claude/x
+  printf '#!/bin/sh\necho new\n' > "$T/$rname/bin/autofinish"
+  git -C "$T/$rname" -c user.email=t@t -c user.name=t commit -qam edit
+done
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/layer-box")" \
+  "small normal reviewer xhigh main...HEAD" "  after a flip, a layer branch editing bin/autofinish still gets top tier from claude-host.c (coding-scope S2)"
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/regatta-overlay")" \
+  "small normal reviewer-high high main...HEAD" "  the flipped overlay marker never moves LAUNCHER_GATES onto regatta-overlay"
+check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/wrong-repo")" \
+  "small normal reviewer-high high main...HEAD" "  nor does a wharf-runs/launcher-bin edit move LAUNCHER_GATES"
+# D2-C (S8): regatta-overlay's bootstrap.sh, .claude/workflow.json and .github/workflows/ get top tier via autofinish_exclude
+git init -q -b main "$T/ov-d2c"; mkdir -p "$T/ov-d2c/.claude" "$T/ov-d2c/.github/workflows"
+printf '{"autofinish_exclude": ["board-keys", "bootstrap.sh", ".claude/workflow.json", ".github/workflows/", "values", "links", "repos.json", "settings/"]}\n' > "$T/ov-d2c/.claude/workflow.json"
+printf '#!/bin/bash\nexec regatta overlay "$@"\n' > "$T/ov-d2c/bootstrap.sh"
+printf 'name: ci\n' > "$T/ov-d2c/.github/workflows/check.yml"
+git -C "$T/ov-d2c" add -A && git -C "$T/ov-d2c" -c user.email=t@t -c user.name=t commit -q -m init
+for f in bootstrap.sh .claude/workflow.json .github/workflows/check.yml; do
+  git -C "$T/ov-d2c" checkout -q -B "claude/ov-$(basename "$f")" main
+  printf '# edit\n' >> "$T/ov-d2c/$f"
+  git -C "$T/ov-d2c" -c user.email=t@t -c user.name=t commit -qam "edit $f"
+  check "$(unset AUTOFINISH_LAUNCHER AUTOFINISH_LANDER; REGATTA_CONFIG="$T/s2-cfg" AUTOFINISH_LAUNCHER_SOURCE="$T/s2-src/claude-host.c" plan "$T/ov-d2c")" \
+    "small normal reviewer xhigh main...HEAD" "  D2-C: overlay $f gets top tier through autofinish_exclude"
+done
 gated "$T/g3" nothing_listed   # main lists nothing; the branch lists the path itself
 printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/g3/.claude/workflow.json"
 git -C "$T/g3" -c user.email=t@t -c user.name=t commit -qam list
@@ -284,6 +359,50 @@ if [ -n "$BL" ]; then
   printf 'Task: build\nTier: Principal-worker\n' > "$T/pb/docs/handoff/2026-10-26-x.md"; git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qam back
   git -C "$T/pb" rm -q docs/handoff/2026-10-26-x.md && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm "step 5"
   check "$(planp "$T/pb" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"        "  /finish step 5 removed the brief: read as it stood before, still the top tier"
+  # step 8: the backup, then the curation leaves no commit on HEAD touching the brief (the local road reviews here)
+  git -C "$T/pb" branch -f claude/x-raw HEAD
+  git -C "$T/pb" reset -q --soft "$(git -C "$T/pb" merge-base main HEAD)" && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm curated
+  check "$(planp "$T/pb" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"        "  …and step 8 curated it away: read from <branch>-raw, still the top tier"
+  git -C "$T/pb" branch -D -q claude/x-raw
+  check "$(planp "$T/pb" | cut -d' ' -f3,4,7)" "reviewer-high high None"                               "  …with no -raw backup and no receipt: the size rule"
+  # two briefs of the topic removed in one step-5 commit: the newest decides, as on HEAD
+  mkdir -p "$T/pb/docs/handoff"
+  printf 'Task: build\nTier: sr-worker\n' > "$T/pb/docs/handoff/2026-10-25-x.md"
+  printf 'Task: build\nTier: principal-worker\n' > "$T/pb/docs/handoff/2026-10-27-x.md"
+  git -C "$T/pb" add -A && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm "two briefs"
+  git -C "$T/pb" rm -q docs/handoff/2026-10-25-x.md docs/handoff/2026-10-27-x.md && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm "step 5 again"
+  git -C "$T/pb" branch -f claude/x-raw HEAD
+  git -C "$T/pb" reset -q --soft "$(git -C "$T/pb" merge-base main HEAD)" && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm curated2
+  check "$(planp "$T/pb" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-27-x.md"        "  …two briefs removed at once: the newest dated one, still the top tier"
+  git -C "$T/pb" branch -D -q claude/x-raw
+  # a ship step's brief (dispatch --ship): the tier its run gets at fire is its step's who: in the doc, which an
+  # earlier step may have raised after the brief was written (shipqueue's fired); the review follows it, the
+  # brief's own Tier: line a floor (the fifth landing review's finding left, B)
+  if [ -n "$(core 'print(common.tool("shipqueue.py") or "")')" ]; then
+    mkrepo "$T/ps" 20 >/dev/null
+    mkdir -p "$T/ps/docs/handoff"
+    shipdoc() {  # shipdoc TIER — the doc's S2 at session TIER, committed
+      printf '# P (design, 2026-11-20)\n\nStatus: building\n\n## Action plan\n\n- **S1 — the base** — a · session `worker` | project `p` | — · after: — · lines: 100 · status: done 2026-11-20 claude/x-s1\n- **S2 — the top** — b · session `%s` | project `p` | — · after: S1 · lines: 100 · status: not started\n' "$1" > "$T/ps/docs/p-2026-11-20.md"
+      git -C "$T/ps" add -A && git -C "$T/ps" -c user.email=t@t -c user.name=t commit -q -m "doc $1"
+    }
+    printf 'Task: build\nTier: sr-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "a ship step raised to principal-worker in the doc at HEAD: the top tier, though its brief says sr-worker"
+    shipdoc sr-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  the doc's step at sr-worker, as the brief: the size rule"
+    printf 'Task: build\nTier: principal-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam floor
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "  the brief's own principal-worker is a floor: a doc that says sr-worker lowers nothing"
+    printf 'Task: build\nTier: sr-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker; printf 'Owner: Ren\351\n' >> "$T/ps/docs/p-2026-11-20.md"; git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam latin1
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "  a doc holding a non-UTF-8 byte reads leniently, as fired reads it: still the top tier"
+    printf 'Task: build\nTier: sr-worker\nShip: docs/no-such-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam gone
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  a Ship: doc that is not at HEAD: the brief's own line decides"
+    printf 'Task: build\nTier: sr-worker\n\n```\nShip: docs/p-2026-11-20.md S2\n```\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  a Ship: line quoted in a fence names no step: the size rule"
+  else echo "  --   wharf-runs' shipqueue not found: the ship-tier cases skipped"; fi
 else echo "  --   wharf-runs' blueprintlib not found: the brief cases skipped"; fi
 
 # ---------- merge ----------
@@ -459,6 +578,15 @@ check "$(last 'print(r.get("phase"))')" "finish" "--phase finish: the landing's 
 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase land >/dev/null 2>&1
 check "$?" "2" "a phase it does not know: a usage error"
 check "$(last "print(r.get('head') == '$(git -C "$T/rse" rev-parse HEAD)')")" "True" "a merge's line names the commit it reviewed (build-review covers compares with it)"
+check "$(last 'print(r.get("dials", {}).get("wharf/review-tiers"), r.get("audit"), r.get("band") in (None, "docs", "lt100", "lt300", "lt1000", "ge1000"), r.get("judge_path") in (None, True, False), "judge" in r)')" \
+  "one=100,xhigh=1000 False True True True" \
+  "  and its stamps (overhead-roi S1): the dials it read, the band, a judge's path or not, audit or not"
+printf '#!/bin/sh\nprintf "%%s\\n" "$4" > "%s"\necho "not covered: the audit share: stub"\nexit 1\n' "$T/covers-base" > "$T/covers-audit"; chmod +x "$T/covers-audit"
+git -C "$T/rse" update-ref refs/remotes/origin/main HEAD
+REVIEW_GATE_COVERS="$T/covers-audit" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r.get("audit"))') $(cat "$T/covers-base")" "True origin/main" \
+  "  a finish's audit stamp asks covers against origin/main where it exists, never a lagging local main (S8's landing review)"
+git -C "$T/rse" update-ref -d refs/remotes/origin/main
 printf '#!/bin/sh\necho "not covered: no build-review record"\nexit 1\n' > "$T/covers-no"; chmod +x "$T/covers-no"
 printf '#!/bin/sh\necho "covered: stub"\n' > "$T/covers-yes"; chmod +x "$T/covers-yes"
 n0=$(wc -l < "$T/gate.jsonl")
@@ -473,6 +601,144 @@ check "$(last 'print(r["phase"], r["skipped"], r["reviewer"], r["code_review"], 
 check "$(last 'print("diff" in r, "models" in r)')" "False False" "skipped: no diff or models, so usage-report numbers leaves it out"
 python3 "$B/review-gate" skipped --repo "$T/rse" >/dev/null 2>&1
 check "$?" "2" "skipped without --why: a usage error"
+echo "overhead-roi-s8-left 5-9, 13, 18: finish_audit stickiness, uncommitted match, base resolution, timeout, unattended override, finish dials"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; m = common.load_source("rg_to", sys.argv[2]); print(m.AUDIT_COVERS_TIMEOUT)' "$M/../regatta/hooks" "$B/review-gate")" \
+  "60" "finding 9: covers call in _log/skipped is bounded at 60 s (AUDIT_COVERS_TIMEOUT)"
+git init -q -b main "$T/rf8"; printf 'a = 1\n' > "$T/rf8/a.py"
+git -C "$T/rf8" add a.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm init
+git -C "$T/rf8" checkout -q -b claude/x/2026-12-07-rf8
+seq 1 120 | sed 's/^/u = /' > "$T/rf8/up.py"
+git -C "$T/rf8" add up.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm upstream
+git -C "$T/rf8" update-ref refs/remotes/origin/main HEAD
+git -C "$T/rf8" update-ref refs/remotes/origin/HEAD HEAD
+seq 1 5 | sed 's/^/b = /' > "$T/rf8/br.py"
+git -C "$T/rf8" add br.py && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qm branch
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: no build-review record for claude/x/2026-12-07-uncommitted-fix"\nexit 1\n' "$T/rf8-base" > "$T/covers-branch-unc"; chmod +x "$T/covers-branch-unc"
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: the worktree has uncommitted changes: commit them, then ask again"\nexit 1\n' "$T/rf8-base" > "$T/covers-real-unc"; chmod +x "$T/covers-real-unc"
+printf '#!/bin/sh\nprintf "%%s" "$4" > "%s"\necho "not covered: the code changed since the last review"\nexit 1\n' "$T/rf8-base" > "$T/covers-changed"; chmod +x "$T/covers-changed"
+# Finding 6 + 7 + 8:
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f6a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"], r["diff"], r["band"])') $(cat "$T/rf8-base")" \
+  "False {'added': 5, 'removed': 0, 'base': 'origin/main'} lt100 origin/main" \
+  "findings 6 & 8: uncommitted in branch name is False (not None); _log resolves bare main to origin/main once for diff, band and covers"
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f7a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --base HEAD~1 --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(cat "$T/rf8-base")" "HEAD~1" "finding 7: --base HEAD~1 is not prefixed with origin/ even when origin/HEAD exists"
+REVIEW_GATE_COVERS="$T/covers-branch-unc" CLAUDE_CODE_SESSION_ID=f7b python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --base HEAD --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(cat "$T/rf8-base")" "HEAD" "finding 7: --base HEAD is not prefixed with origin/"
+# Finding 5: None (uncommitted) is not cached; True stays True across fix commits; new session re-asks fresh; sessionless True carries across ancestor fix commit
+REVIEW_GATE_COVERS="$T/covers-real-unc" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "None" "findings 5 & 6: real uncommitted-changes message stamps None"
+REVIEW_GATE_COVERS="$T/covers-audit" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: None was not locked in, so committed round 1 stamps True"
+printf 'b = 99\n' >> "$T/rf8/br.py" && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qam "fix commit"
+REVIEW_GATE_COVERS="$T/covers-changed" CLAUDE_CODE_SESSION_ID=f5a python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: round 2 after a fix commit in the same finish session keeps True"
+REVIEW_GATE_COVERS="$T/covers-changed" CLAUDE_CODE_SESSION_ID=f5b python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "False" "finding 5: a new finish session re-asks covers fresh"
+REVIEW_GATE_COVERS="$T/covers-audit" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: sessionless round 1 stamps True"
+printf 'b = 100\n' >> "$T/rf8/br.py" && git -C "$T/rf8" -c user.email=t@t -c user.name=t commit -qam "fix commit 2"
+REVIEW_GATE_COVERS="$T/covers-changed" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rf8" --no-model --no-shadow --phase finish >/dev/null 2>&1
+check "$(last 'print(r["audit"])')" "True" "finding 5: sessionless round 2 on descendant fix commit keeps True"
+# Finding 13: REVIEW_GATE_COVERS refused for unattended callers (both skipped and finish_audit)
+n0=$(wc -l < "$T/gate.jsonl")
+out=$(REGATTA_UNATTENDED=1 REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "spoof" --repo "$T/rse" 2>&1)
+check "$?" "1" "finding 13: unattended skipped refuses REVIEW_GATE_COVERS"
+check "$(printf '%s' "$out" | grep -c 'REVIEW_GATE_COVERS refused for unattended caller')" "1" "  saying why"
+check "$(wc -l < "$T/gate.jsonl")" "$n0" "  and nothing logged"
+out=$(CLAUDE_UNATTENDED=dispatch REVIEW_GATE_COVERS="$T/covers-audit" CLAUDE_CODE_SESSION_ID=f13 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish 2>&1)
+check "$(printf '%s' "$out" | grep -c 'REVIEW_GATE_COVERS refused for unattended caller')" "1" "finding 13: unattended finish_audit refuses REVIEW_GATE_COVERS"
+check "$(last 'print(r["audit"])')" "False" "  and gets the real verdict (no forged True)"
+cat > "$T/f9_to.py" <<'PY9'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_f9", sys.argv[2])
+repo = sys.argv[3]
+marker = os.path.join(repo, ".git", "claude", m.FINISH_AUDIT_FILE)
+if os.path.exists(marker):
+    os.unlink(marker)
+orig = m.subprocess.run
+def fake_run(cmd, *a, **kw):
+    if "covers" in cmd:
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+    return orig(cmd, *a, **kw)
+m.subprocess.run = fake_run
+os.environ["CLAUDE_CODE_SESSION_ID"] = "f9to"
+v = m.finish_audit(repo, "origin/main")
+m.subprocess.run = orig
+print(v, os.path.exists(marker))
+PY9
+check "$(python3 "$T/f9_to.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rf8")" "None False" \
+  "finding 9: covers timeout returns None and caches no marker"
+# S8-left landing review: a change that will not list is UNLISTED (truthy), never None, so every gate fails closed
+git init -q -b main "$T/rgl"; mkdir -p "$T/rgl/.claude" "$T/rgl/hooks"
+printf '{"autofinish_exclude": ["hooks/"]}\n' > "$T/rgl/.claude/workflow.json"; printf 'a = 1\n' > "$T/rgl/a.py"
+git -C "$T/rgl" add -A && git -C "$T/rgl" -c user.email=t@t -c user.name=t commit -qm init
+git -C "$T/rgl" checkout -q -b claude/x/2026-12-08-rgl; printf 'h = 1\n' > "$T/rgl/hooks/h.py"
+git -C "$T/rgl" add -A && git -C "$T/rgl" -c user.email=t@t -c user.name=t commit -qm hook
+cat > "$T/rgl.py" <<'PYL'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_rgl", sys.argv[2])
+repo = sys.argv[3]
+seen = [m.gated_path(repo, "main")]
+orig = m.subprocess.run
+def stall(cmd, *a, **kw):
+    if "diff" in cmd:
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+    return orig(cmd, *a, **kw)
+def fail(cmd, *a, **kw):
+    if "diff" in cmd:
+        return subprocess.CompletedProcess(cmd, 128, b"", b"fatal")
+    return orig(cmd, *a, **kw)
+for fake in (stall, fail):
+    m.subprocess.run = fake
+    seen.append(m.gated_path(repo, "main") == m.UNLISTED)
+m.subprocess.run = orig
+print(*seen)
+PYL
+check "$(python3 "$T/rgl.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rgl")" "hooks/h.py True True" \
+  "S8-left review: gated_path answers the path, and UNLISTED (not None) on a diff that times out or fails"
+# S8-left landing review: the sessionless audit cache keys on the record covers judges, so a new build loop clears it
+cat > "$T/rga.py" <<'PYA'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1]); import common
+m = common.load_source("rg_rga", sys.argv[2])
+repo = sys.argv[3]
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+class Br:
+    def __init__(self, rec): self.rec = rec
+    def covering_record(self, wt): return self.rec, "the log's newest line"
+a = {"agent": "codex", "session": "s1", "started": 1, "ended": 2}
+b = {"agent": "codex", "session": "s2", "started": 3, "ended": 4}
+m.peer = lambda name, alias: Br(a)
+m._save_audit(m._audit_context(repo, "origin/main"), True)
+g = lambda *c: subprocess.run(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"] + list(c), check=True, capture_output=True)
+with open(os.path.join(repo, "br.py"), "a") as fh: fh.write("b = 101\n")
+g("commit", "-qam", "fix 3")
+same = m._cached_audit(repo, m._audit_context(repo, "origin/main"))
+m.peer = lambda name, alias: Br(b)
+print(same, m._cached_audit(repo, m._audit_context(repo, "origin/main")))
+PYA
+check "$(python3 "$T/rga.py" "$M/../regatta/hooks" "$B/review-gate" "$T/rf8")" "True None" \
+  "S8-left review: a sessionless kept True carries for the same loop and is re-asked once covers judges a new one"
+# Finding 18: finish merge and skipped stamp wharf-runs/landing-audit and wharf-runs/landing-road in dials (build keeps only review-tiers)
+if [ -f "$M/../wharf-runs/bin/build-review" ] && [ -f "$M/../wharf-runs/bin/autofinish-run" ]; then
+  mkdir -p "$T/f18-cfg/wharf-runs"
+  printf '*:20\n' > "$T/f18-cfg/wharf-runs/landing-audit"
+  printf 'f18host:lt100=yard,ge1000=finish\n' > "$T/f18-cfg/wharf-runs/landing-road"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase build >/dev/null 2>&1
+  check "$(last 'print(sorted(r["dials"].items()))')" "[('wharf/review-tiers', 'one=100,xhigh=1000')]" \
+    "finding 18: --phase build keeps only wharf/review-tiers in dials"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host CLAUDE_CODE_SESSION_ID=f18m python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1
+  check "$(last 'print(sorted(r["dials"].items()))')" \
+    "[('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'docs=yard,lt100=yard,lt300=finish,lt1000=finish,ge1000=finish'), ('wharf/review-tiers', 'one=100,xhigh=1000')]" \
+    "finding 18: --phase finish stamps landing-audit and landing-road in dials"
+  REGATTA_CONFIG="$T/f18-cfg" AUTOFINISH_HOST=f18host REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "covered" --repo "$T/rse" >/dev/null 2>&1
+  check "$(last 'print(sorted((r.get("dials") or {}).items()))')" \
+    "[('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'docs=yard,lt100=yard,lt300=finish,lt1000=finish,ge1000=finish')]" \
+    "finding 18: skipped stamps landing-audit and landing-road in dials"
+fi
 rm -rf "$T/ud"
 if [ -n "$UR" ]; then
 (unset REVIEW_GATE_LOG; USAGE_DATA="$T/ud" python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow >/dev/null 2>&1)
@@ -499,6 +765,7 @@ has "$T/out5.txt" "review-gate: Jev shadow skipped: $GUARD is not sent to TypeSa
 check "$(wc -l < "$T/jev.jsonl" | tr -d ' ')" "0" "guarded repo: no Jev call made"
 
 echo "the table (settings/models.json through bin/gate)"
+python3 "$B/review-gate" plan --repo "$T/r100" > "$T/plan.txt" 2>&1
 has "$T/plan.txt" "subagent_type reviewer-high (effort: high), provider claude" "plan prints the reviewer row's provider"
 has "$T/plan.txt" "code-review: subagent_type code-reviewer, provider claude" "…and the code-review row's"
 cp "$T/table.json" "$T/models.json"
@@ -584,9 +851,28 @@ rm -rf "$T/g7-logs"
 (unset REVIEW_GATE_LOG; g7 merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow > "$T/g7-merge.txt" 2>&1)
 check "$(wc -l < "$T/g7-logs/review-gate.jsonl" 2>/dev/null | tr -d ' ')" "1" "merge with no usage-report: the log line in the core's log dir"
 has "$T/g7-merge.txt" "usage data folder not read (usage-report not installed)" "  said once"
+(unset REVIEW_GATE_LOG; g7 merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$T/rse" --no-model --no-shadow --phase finish >/dev/null 2>&1)
+check "$(python3 -c "import json; r=[json.loads(l) for l in open('$T/g7-logs/review-gate.jsonl')][-1]; print(r['phase'], sorted(r['dials'].items()))")" \
+  "finish [('wharf/review-tiers', 'one=100,xhigh=1000')]" "  --phase finish with no wharf-runs: omits landing dials cleanly (G7)"
 
 echo "the finish skill's unattended loop: what it tells a landing to run, its allow rules let it run (landing-fixes-in-run)"
-SK="$M/skills/finish/SKILL.md"; AFR="$M/../wharf-runs/bin/autofinish-run"
+# the skill is SKILL.md and the files it sends a run to (finish-diet): the loop is review-loop.md's
+SK="$T/finish-skill.md"; AFR="$M/../wharf-runs/bin/autofinish-run"
+{ cat "$M/skills/finish/SKILL.md"; for f in "$M"/skills/finish/*.md; do [ "${f##*/}" = SKILL.md ] || cat "$f"; done; } > "$SK"
+python3 - "$M/skills/finish/review-loop.md" > "$T/ask-order.txt" <<'PY2'
+import sys
+text = open(sys.argv[1]).read()
+fix = text.index("  2. **Fix**")
+check = text.index("3. **Check**", fix)
+record = text.index("4. **Record**", check)
+again = text.index("5. **Again**", record)
+commit = text.index("Ask: <the brief>#D<n>", fix)
+relay = text.index("`bin/ask relay <the brief> D<n>`", fix)
+end = text.index("--outcome asked", fix)
+assert fix < check < commit < relay < record < end < again, "ask brief must follow curation/check and precede relay, record and asked end"
+print("curate/check, commit ask brief, relay, record, end asked")
+PY2
+check "$?" "0" "a mixed round curates and checks before committing its ask brief, then relays, records and ends asked"
 if [ -f "$AFR" ]; then
   python3 - "$SK" "$AFR" > "$T/fl.txt" <<'PY2'
 import fnmatch, re, sys
@@ -602,6 +888,8 @@ PY2
   grep '^DENIED ' "$T/fl.txt" | sed 's/^/         | /'
   check "$(grep -E '^allowed build-review (round|end) <this worktree> --phase finish' "$T/fl.txt" | cut -d' ' -f3 | sort -u | tr '\n' ' ')" "end round " "  its round and end by the finish phase, right after the worktree, as the rule names them"
   check "$(grep -c '^allowed build-review picks ' "$T/fl.txt")" "1" "  and the picks it takes or stops on"
+  check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print("helm/bin/ask apply" in L("afr_ask", sys.argv[1]).load_module().FINISH_TOOLS)' "$AFR")" \
+    "True" "  and helm's ask apply, which G4 runs for pending board feedback in the landing's worktree"
 else
   echo "  --   skipped: no wharf-runs beside wharf (its allow rules live there)"
 fi

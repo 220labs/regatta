@@ -21,7 +21,7 @@ export INTERRUPTIONS_OUTBOX="$T/outbox"
 export INTERRUPTIONS_RUNS="$T/runs"   # bin/dispatch's run records: one names seed-run-0002
 mkdir -p "$T/runs"; echo '{"session": "seed-run-0002"}' > "$T/runs/r.json"; echo 'not json' > "$T/runs/bad.json"
 export INTERRUPTIONS_LOGINS=""      # the default login only: $HOME/.claude.json
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR CLAUDE_UNATTENDED REGATTA_UNATTENDED
 mkdir -p "$P/transcripts/harbor" "$T/live/-x" "$T/outbox"
 NOW=$(python3 -c 'import datetime as d; print(d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
 OLD=2020-01-01T00:00:00.000Z
@@ -34,6 +34,22 @@ echo "the hook"
 out=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make deploy"},"session_id":"s3ss10n-id","cwd":"'"$P"'/harbor"}' \
   | python3 "$B/../hooks/attention.py"); rc=$?
 check "$out|$rc" "|0" "PermissionRequest: prints nothing (stdout would answer the dialog), exits 0"
+uout=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cp /cfg/.claude-acct-a/projects/x/tool-results/f.pdf /tmp/f.pdf"},"session_id":"u-sess","agent_id":"a2b2e92a","agent_type":"principal-architect","cwd":"'"$P"'/harbor"}' \
+  | CLAUDE_UNATTENDED=dispatch python3 "$B/../hooks/attention.py"); urc=$?
+check "$(echo "$uout" | j 'd["hookSpecificOutput"]["hookEventName"], d["hookSpecificOutput"]["decision"]["behavior"], d["hookSpecificOutput"]["decision"]["message"]')|$urc" \
+  "PermissionRequest deny refused: unattended run, no one to approve; take another road|0" \
+  "PermissionRequest in an unattended run (subagent included): denied with the unattended reason, exits 0"
+uout2=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cp /a /b"},"session_id":"u-sess","cwd":"'"$P"'/harbor"}' \
+  | REGATTA_UNATTENDED=dispatch python3 "$B/../hooks/attention.py")
+check "$(echo "$uout2" | j 'd["hookSpecificOutput"]["decision"]["behavior"], d["hookSpecificOutput"]["decision"]["message"]')" \
+  "deny refused: unattended run, no one to approve; take another road" \
+  "  REGATTA_UNATTENDED alone: denied the same way"
+wout=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"EnterWorktree","tool_input":{},"session_id":"u-sess","cwd":"'"$P"'/harbor"}' \
+  | CLAUDE_UNATTENDED=dispatch python3 "$B/../hooks/attention.py")
+check "$wout" "" "  unattended EnterWorktree with no path: silent in attention.py so worktree_allow.py's allow stands"
+rm -f "$ATTENTION_LOG_DIR"/*.jsonl
+out=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make deploy"},"session_id":"s3ss10n-id","cwd":"'"$P"'/harbor"}' \
+  | python3 "$B/../hooks/attention.py")
 echo 'not json' | python3 "$B/../hooks/attention.py"; check "$?" "0" "garbage on stdin: still exit 0"
 L=$(cat "$ATTENTION_LOG_DIR"/*.jsonl)
 check "$(echo "$L" | wc -l | tr -d ' ')" "1" "one line logged, none for the garbage"
@@ -220,6 +236,26 @@ open(p, "w").write(s)
 EOF
 g commit -qam answers
 check "$("$B/interruptions" --days 0 --json | j 'd["channels"]["memo"]["n"], d["channels"]["memo"]["kinds"].get("recommended"), d["channels"]["memo"]["kinds"].get("overruled")')" "2 1 1" "bakery's D1 took the pick, D2 overruled it"
+
+# a relay reads as the pick it carries, not as free text (embark 2026-11-02 D3-A, landing-rest): its own projects
+# folder, so the counts the cases below read stay the bakery's
+RP="$T/relayproj"; R="$RP/cannery"; mkdir -p "$R/docs"
+g init -q
+D="$R/docs/y-2026-11-09.md"
+printf '# Fixture\n\n' > "$D"
+for n in 1 2 3; do printf -- '- **D%s — Pick.**\n  A — this\n  B — that\n  ➤ Recommended: B\n  ➤ Answer:\n\n' "$n" >> "$D"; done
+g add -A; g commit -qm doc
+python3 - "$D" <<'EOF'
+import sys
+p = sys.argv[1]; parts = open(p).read().split("  ➤ Answer:\n")
+answers = ["  Relayed from the skipper (skipper, 2026-11-09): B — the recommended pick, on the owner's standing word\n",
+           "  Relayed from the skipper (skipper, 2026-11-09): A — not the pick\n",
+           "  Taken unattended (Sam's yolo, 2026-11-09): B\n"]
+open(p, "w").write(parts[0] + "".join("  ➤ Answer:\n" + a + rest for a, rest in zip(answers, parts[1:])))
+EOF
+g commit -qam answers
+check "$(INTERRUPTIONS_PROJECTS="$RP" "$B/interruptions" --days 0 --json | j 'd["channels"]["memo"]["n"], d["channels"]["memo"]["kinds"].get("recommended"), d["channels"]["memo"]["kinds"].get("overruled")')" "3 2 1" \
+  "a relay's B and a take's B read as the pick, a relay's A as overruled"
 fi
 
 echo "the fence: a confidential scope's rows counted, never quoted (knowledge-layers S4)"
@@ -256,6 +292,157 @@ printf '%s\n' '{"timestamp": "'"$NOW"'", "cwd": "'"$P"'/household", "sessionId":
 check "$(INTERRUPTIONS_SOURCES="$T/listans" "$B/interruptions" --days 7 --no-memo --json --list all 2>&1 | j '[(r["kind"], r["answer"]) for r in d["rows"] if r["question"] == "Q-list"]')" \
   "[('recommended', 'z (Recommended)')]" "joined and judged, never a crash (this Mac's week, 2026-10-22)"
 
+
+echo "straight counts: as recommended, superseded no pick, WAITING FOR SOMETHING and RELAYED TO"
+mkdir -p "$T/straight-src/r" "$T/empty-attn" "$T/empty-outbox"
+python3 - "$T/straight-src/r/s.jsonl" "$NOW" "$P" <<'EOF'
+import json, sys
+path, now, projects = sys.argv[1:]
+F = "`" * 3
+def opt(*ls): return [{"label": x, "description": ""} for x in ls]
+def use(tid, qs):
+    return {"timestamp": now, "cwd": projects + "/household", "sessionId": "str80001",
+            "message": {"content": [{"type": "tool_use", "id": tid, "name": "AskUserQuestion", "input": {"questions": qs}}]}}
+def res(tid, answers):
+    return {"timestamp": now, "toolUseResult": {"answers": answers},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": "answered"}]}}
+seq = [0]
+def say(text):
+    seq[0] += 1
+    return {"type": "assistant", "uuid": "su%d" % seq[0], "timestamp": now, "cwd": projects + "/household",
+            "sessionId": "str80001", "message": {"id": "sm%d" % seq[0], "content": [{"type": "text", "text": text}]}}
+qs = [
+    {"question": "S-as-rec", "options": opt("A (Recommended)", "B")},
+    {"question": "S-other-note", "options": opt("A (Recommended)", "B")},
+    {"question": "S-take-rec", "options": opt("Option A: fast (Recommended)", "Option B: slow")},
+    {"question": "S-contra", "options": opt("Option A: fast (Recommended)", "Option B: slow")},
+    {"question": "S-negated", "options": opt("A (Recommended)", "B")},
+    {"question": "S-unranked-rec", "options": opt("A", "B")},
+    {"question": "S-superseded", "options": opt("A (Recommended)", "B")},
+    {"question": "S-sup-opt", "options": opt("A (Recommended)", "B")},
+    {"question": "S-true-other", "options": opt("A (Recommended)", "B")},
+    {"question": "S-contra-late", "options": opt("A (Recommended)", "B")},
+]
+ans = {
+    "S-as-rec": "as recommended",
+    "S-other-note": "Other — As recommended, keep it short",
+    "S-take-rec": "take the recommendation",
+    "S-contra": "As recommended, Option B",
+    "S-negated": "not as recommended",
+    "S-unranked-rec": "as recommended",
+    "S-superseded": "superseded, no pick",
+    "S-sup-opt": "Superseded by B",
+    "S-true-other": "B",
+    "S-contra-late": "as recommended, but B",
+}
+rows = [
+    use("st1", qs),
+    res("st1", ans),
+    # Non-handoffs: WAITING FOR SOMETHING (pending, handed, unaddressed, short, with Do this now, after earlier WAITING FOR YOU)
+    say("\u23f3 SAM, THIS SESSION IS WAITING FOR SOMETHING \u2014 PR #12's CI."),
+    say("\u23f3 SAM, THIS SESSION IS WAITING FOR SOMETHING \u2014 dispatch's launch (autofinish-run)"),
+    say("## Do this now\n\n" + F + "bash\ngit status\n" + F + "\n\nTHIS SESSION IS WAITING FOR SOMETHING \u2014 dispatch's launch (autofinish-run)"),
+    say("\u23f3 WAITING FOR SOMETHING \u2014 check 99"),
+    say("## Do this now\n\n" + F + "bash\ngit status\n" + F + "\n\n\u23f3 SAM, THIS SESSION IS WAITING FOR SOMETHING \u2014 check 99"),
+    say("Earlier stop: SAM, THIS SESSION IS WAITING FOR YOU \u2014 say go.\n\n\u23f3 THIS SESSION IS WAITING FOR SOMETHING \u2014 autofinish-run\n[PR #12](https://example.com/pr/12)"),
+    # Non-handoffs: RELAYED TO (marked, unmarked, addressed, with Do this now and trailing link)
+    say("\u23f3 RELAYED TO skipper \u00b7 harbor \u2014 D1"),
+    say("RELAYED TO coding-7 \u2014 D1"),
+    say("## Do this now\n\n" + F + "bash\ngit status\n" + F + "\n\n\u23f3 SAM, RELAYED TO skipper \u00b7 harbor \u2014 D1"),
+    say("**Do this now**\n\n" + F + "bash\nbin/ask status\n" + F + "\n\n\u23f3 RELAYED TO skipper \u00b7 harbor \u2014 D1\n[run](https://example.com/r)"),
+    # True positives that must still count as hand-offs
+    say("\U0001f6d1 SAM, THIS SESSION IS WAITING FOR YOU \u2014 approve the release."),
+    say("## Do this now\n\n" + F + "bash\ngit push origin v2\n" + F + "\n\n\U0001f6d1 SAM, THIS SESSION IS WAITING FOR YOU \u2014 push v2."),
+    say("Earlier: \u23f3 RELAYED TO skipper \u2014 staging.\n\n\U0001f6d1 SAM, THIS SESSION IS WAITING FOR YOU \u2014 approve the rollback."),
+    say("\u23f3 SAM, THIS SESSION IS WAITING FOR SOMETHING \u2014 old note\n\n**Do this now**\n\n" + F + "bash\nclaude auth login\n" + F),
+    # a WAITING FOR YOU line with an unaddressed WAITING FOR SOMETHING line after it: still the owner's hand-off
+    say("\U0001f6d1 SAM, THIS SESSION IS WAITING FOR YOU \u2014 approve.\n\nWAITING FOR SOMETHING \u2014 note"),
+]
+with open(path, "w") as f:
+    for r in rows:
+        f.write(json.dumps(r) + "\n")
+EOF
+STJ=$(INTERRUPTIONS_SOURCES="$T/straight-src" ATTENTION_LOG_DIR="$T/empty-attn" INTERRUPTIONS_OUTBOX="$T/empty-outbox" \
+  "$B/interruptions" --days 7 --no-memo --json --list all)
+sk() { echo "$STJ" | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(r['kind'] for r in d['rows'] if r['channel']=='ask' and r['question']==sys.argv[1]))" "$1"; }
+check "$(sk S-as-rec) $(sk S-other-note) $(sk S-take-rec)" "recommended recommended recommended" \
+  "AskUserQuestion: as recommended, Other + note and take the recommendation count as recommended"
+check "$(sk S-contra) $(sk S-contra-late) $(sk S-negated) $(sk S-unranked-rec) $(sk S-sup-opt) $(sk S-true-other)" \
+  "free-text free-text free-text free-text free-text other-option" \
+  "  contradictions, negations, unranked asks and option-picking superseded stay non-recommended; B stays other-option"
+check "$(sk S-superseded)" "superseded" "  superseded, no pick is classified as superseded, not free-text"
+check "$(echo "$STJ" | j 'd["channels"]["ask"]["n"], d["channels"]["ask"]["predictable_pct"], d["predictable_pct"]')" \
+  "10 33 33" "  superseded is left out of predictable_pct's denominator (3 of 9 ranked = 33%)"
+check "$(INTERRUPTIONS_SOURCES="$T/straight-src" ATTENTION_LOG_DIR="$T/empty-attn" INTERRUPTIONS_OUTBOX="$T/empty-outbox" \
+  "$B/interruptions" --days 7 --no-memo | grep -c '^| AskUserQuestion | 10 | .* | 3 (33%) | 1 | 5 | 0 | 1 | 0 |$')" \
+  "1" "  and the AskUserQuestion table row prints the superseded column"
+check "$(echo "$STJ" | j 'd["channels"]["handoff"]["n"], sorted(r["kind"] for r in d["rows"] if r["channel"]=="handoff")')" \
+  "5 ['handback', 'handback', 'handback', 'login', 'paste']" \
+  "handoff: all ten WAITING FOR SOMETHING / RELAYED TO shapes excluded; all five WAITING FOR YOU / trailing-block hand-offs still counted"
+
+if [ -n "$KEEL" ]; then
+  SP="$T/straight-proj"; MR="$SP/mill"; mkdir -p "$MR/docs" "$T/empty-src"
+  git -C "$MR" init -q
+  MD="$MR/docs/z-2026-11-30.md"
+  cat > "$MD" <<'EOF'
+# Fixture
+
+- **D1 — First.**
+  A — one
+  B — two
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D2 — Second.**
+  A — one
+  B — two
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D3 — Third.**
+  A — one
+  B — two
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D4 — Fourth.**
+  A — one
+  B — two
+  ➤ Recommended: A
+  ➤ Answer:
+EOF
+  git -C "$MR" -c user.name=t -c user.email=t@t add -A
+  git -C "$MR" -c user.name=t -c user.email=t@t commit -qm doc
+  python3 - "$MD" <<'EOF'
+import sys
+p = sys.argv[1]
+parts = open(p).read().split("  ➤ Answer:\n")
+answers = ["  as recommended\n", "  As recommended — ship it\n", "  superseded, no pick\n", "  B\n"]
+open(p, "w").write(parts[0] + "".join("  ➤ Answer:\n" + a + rest for a, rest in zip(answers, parts[1:])))
+EOF
+  git -C "$MR" -c user.name=t -c user.email=t@t commit -qam answers
+  MJ=$(INTERRUPTIONS_PROJECTS="$SP" INTERRUPTIONS_SOURCES="$T/empty-src" ATTENTION_LOG_DIR="$T/empty-attn" INTERRUPTIONS_OUTBOX="$T/empty-outbox" \
+    "$B/interruptions" --days 0 --json --list all)
+  check "$(echo "$MJ" | j 'd["channels"]["memo"]["n"], sorted(d["channels"]["memo"]["kinds"].items()), d["channels"]["memo"]["predictable_pct"]')" \
+    "4 [('overruled', 1), ('recommended', 2), ('superseded', 1)] 67" \
+    "memo: as recommended counts as recommended, superseded no pick as superseded (excluded from 2/3 = 67% predictable), B as overruled"
+  check "$(INTERRUPTIONS_PROJECTS="$SP" INTERRUPTIONS_SOURCES="$T/empty-src" ATTENTION_LOG_DIR="$T/empty-attn" INTERRUPTIONS_OUTBOX="$T/empty-outbox" \
+    "$B/interruptions" --days 0 --list predictable | wc -l | tr -d ' ')" \
+    "2" "  --list predictable prints D1 and D2 only, never superseded D3"
+  asks_verdict=$(INTERRUPTIONS_PROJECTS="$SP" INTERRUPTIONS_SOURCES="$T/empty-src" ATTENTION_LOG_DIR="$T/empty-attn" INTERRUPTIONS_OUTBOX="$T/empty-outbox" \
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[2]); import common; a = common.load_source("asks", sys.argv[1]); ov, _ = a.overrule_rows(0); ans, _ = a.answer_rows(0); print(len(ov), ov[0]["kind"], len(ans), sorted(x[2] for x in ans))' "$B/asks" "$(cd "$B/../../regatta/hooks" && pwd)")
+  check "$asks_verdict" "1 overruled 3 [0, 1, 1]" \
+    "  asks overrule_rows keeps only B, and cusum answer_rows scores D1/D2 as took=1, D4 as 0, leaving superseded D3 out"
+fi
+
+
+echo "a corpus.py that fails to load costs the memo and ask readings, never the other channels"
+BR="$T/broken-corpus"; mkdir -p "$BR/empty"
+cp -R "$B/.." "$BR/plumb"; echo 'raise RuntimeError("probe: corpus broken")' >> "$BR/plumb/bench/decisions/corpus.py"
+ln -s "$(cd "$B/../../regatta" && pwd)" "$BR/regatta"
+BJ=$(INTERRUPTIONS_PROJECTS="$BR/empty" INTERRUPTIONS_SOURCES="$BR/empty" ATTENTION_LOG_DIR="$BR/empty" INTERRUPTIONS_OUTBOX="$BR/empty" \
+  "$BR/plumb/bin/interruptions" --days 1 --no-memo --json 2>/dev/null | j 'sorted(d["channels"])')
+check "$BJ" "['ask', 'handoff', 'memo', 'notice', 'permission', 'relay', 'repeat']" "  --no-memo still reads every channel"
 
 echo "no peers: the regatta core alone (regatta-modules G13, G14)"
 PR="$(cd "$B/.." && pwd)"

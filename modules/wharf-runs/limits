@@ -1,15 +1,156 @@
 # The limits `regatta limit` changes live (modules/regatta/libexec/limit; live-limits, 2026-11-01): a key, its shape
-# (`host`, a line per host; `*` where a `*:` line serves a host without one; `plain`, one value), its default here,
+# (`host`, a line per host; `*` where a `*:` line serves a host without one; `plain`, one value;
+# `provider`, a line per provider with CLI aliases normalized), its default here,
 # and its trial read, run from this folder on a scratch config dir that holds only the value tried: it must print the
 # value back, as the key's own reader reads it, or the value is refused. A new limit adds its line, with a case.
 wharf-runs/run-cap      host   3                 DISPATCH_HOST={host} bin/dispatch --cap
+wharf-runs/own-cap      host   none              DISPATCH_HOST={host} bin/dispatch-rc own-cap
+wharf-runs/start-floor  provider  low            bin/dispatch-queue start-floor --provider {login}
+# claim-floor: the lowest priority a host claims from any queue (fleet or node-local); an entry pinned to the host is
+# claimed whatever its priority, and a value that does not read leaves the host claiming pins only (bin/dispatch-queue's
+# claim_floor_read). force: the host takes forced and pinned work alone.
+wharf-runs/claim-floor  host*  low               DISPATCH_HOST={host} bin/dispatch-queue claim-floor
 wharf-runs/check-slots  host*  2                 CHECK_HOST={host} bin/check --slots
+# finish-linger: the minutes an unattended finish's check waits for its head's CI before its summary ends PENDING (exit
+# 4: local inputs passed, the verdict owed) and the session hands the head on (docs/finish-two-phase-2026-12-01.md R1,
+# S1; the finish skill passes `check --linger` as --ci-pending). 0 turns the bound off: today's wait, and the owner's way
+# back from D1-A. A fleet value, whole minutes; read at each finish's check on the host that runs it.
+# bounds: 0-240
+wharf-runs/finish-linger  plain  30              bin/check --linger
 wharf-runs/headroom     host*  avail=10,rate=50  HEADROOM_HOST={host} bin/headroom limits
 # load-max and load-margin are the placing host's rule: berth on that host judges every candidate's load by it, so a
 # host's value changes how it places runs, not how others place onto it.
 wharf-runs/load-max     plain  1.5               bin/berth --load-key wharf-runs/load-max
 wharf-runs/load-margin  plain  0.5               bin/berth --load-key wharf-runs/load-margin
-# builder-odds is the builder coin's weight per arm, by name here (bin/buildercoin.py; S3 and S8 of docs/argon-builder-arm-2026-11-03.md);
-# a live value may also be positional, opus:sonnet:argon:gpt-big:gpt-mid. Read where a run is drawn and again where it fires:
-# a weight of 0 is never drawn. A fleet value, one line.
-wharf-runs/builder-odds plain  opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1  bin/buildercoin.py odds
+# builder-odds is the builder coin's weight per arm, by name here (bin/buildercoin.py; S3 and S8 of docs/argon-builder-arm-2026-11-03.md,
+# carbon-arm and google-models S3); a live value may also be positional, opus:sonnet:argon:gpt-big:gpt-mid:carbon:neon:hydrogen:hydrogen-xhigh:opus-xhigh:neon-xhigh. Read where a run is drawn and again
+# where it fires: a weight of 0 is never drawn. A fleet value, one line. Every arm 1 by default but Argon, whose 1 is Hydrogen's, so every host reads one
+# value (the owner, 2026-11-14: "same odds for claude, codex, and agy - 2 models each"; 2026-11-20: "fix all the limits to
+# be the same"; Neon and Hydrogen appended at 0, google-models S3; Hydrogen took Argon's 1 by its D1-B, 2026-11-22; Neon 1
+# by the owner's 2026-11-23 odds; Hydrogen xhigh appended at 1, hydrogen-xhigh; Opus xhigh appended at 1, opus-xhigh). Their 1s
+# here are meant for sr-worker briefs, the owner's asks, but an unsized brief draws by this line alone, so it draws them too.
+# The owner, 2026-12-05: "sr worker should be neon high / neon xhigh"; Neon xhigh appended at 1 here also draws unsized briefs.
+wharf-runs/builder-odds plain  opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1  bin/buildercoin.py odds
+# builder-odds-worker and builder-odds-sr-worker: each arm's weight for a worker or sr-worker brief (bin/buildercoin.py's
+# SIZE_KEYS), multiplied into builder-odds; 0 is never drawn for that size. The defaults are SIZE_ODDS (the owner,
+# 2026-11-16; 2026-11-17: "save Gemini tokens", worker Argon 2→1, Carbon →0, sr-worker Carbon 2→1, Argon 1→0; 2026-11-20:
+# "fix all the limits to be the same", so every host reads them; google-models D1-B, 2026-11-22: worker Argon 1→0, Hydrogen 0→1; the owner, 2026-11-23: worker Neon 0→1, sr-worker
+# Hydrogen High 0→1 and Hydrogen xhigh 1, appended by hydrogen-xhigh; the owner, 2026-11-24, sr-worker: Opus xhigh 1, appended by
+# opus-xhigh, Opus 4→3, GPT big 2→1, GPT mid 0→1, Hydrogen High 1→2; a worker never draws Opus xhigh). Same forms as builder-odds; read where a run is drawn and again where it fires, where a Claude word its
+# size now weighs 0 runs today's builder and a vendor word fires as drawn. A fleet value, one line.
+# The owner, 2026-12-05: "worker brief should be hydrogen high / hydrogen xhigh / neon high": each 1.
+wharf-runs/builder-odds-worker plain  opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0  bin/buildercoin.py odds --size gpt-mid
+# The owner, 2026-12-05: "sr worker should be neon high / neon xhigh": Neon takes the Hydrogen 2:1 weights.
+wharf-runs/builder-odds-sr-worker plain  opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1  bin/buildercoin.py odds --size gpt-big
+# draw-override: whether a vendor draw may become Claude by itself (bin/buildercoin.py's OVERRIDE_KEY). `none`, the default:
+# the draw stands, a vendor entry waits for its builder host. `claude`, the owner's override: the coin's Opus fallback, the
+# queue's 30-minute re-draw and dispatch's pre-flight fallback come back. A fleet value, one word.
+wharf-runs/draw-override plain  none  bin/buildercoin.py override
+# the build loop's divergence rules (docs/rabbit-holes-2026-11-02.md S1), read at each round on the host the build runs on.
+# diverge-mode shadow logs a hit and runs on (D2-B); arm stops the loop at exit 5, a Redesign? item's road (S2: dispatch's
+# build prompt, /finish's step 1 and run-vendor each write the item, end diverging and relay it). Arming is the owner's,
+# after S4's two weeks of every host's trips (D2-B). 0 is a rule off: the floor A, the ratio or the lines B; the ratio
+# 2.0 since S8 (S4's measure: 8 splits and 2 false stops of 56 trips, where 1.5 gave 9 and 4).
+# Armed, diverge-road says who takes a trip (S8, D11-B, the owner 2026-11-25): split, a first trip continues one more cap
+# by itself and a second trip, or a next loop that does not fall (diverge-flat on), lands what passes and splits the
+# open findings into a new step of the doc; ask, every trip is the owner's Redesign? item (D1-A, until S8). An open S1, a
+# live system or a Reversible: no choice is the owner's on either road. diverge-second: the rules a trip after the first
+# counts on (any, A, B, or off: none, a later hit logged only).
+wharf-runs/diverge-mode   plain  shadow            bin/build-review limit wharf-runs/diverge-mode
+wharf-runs/diverge-floor  plain  5                 bin/build-review limit wharf-runs/diverge-floor
+wharf-runs/diverge-ratio  plain  2.0               bin/build-review limit wharf-runs/diverge-ratio
+wharf-runs/diverge-lines  plain  200               bin/build-review limit wharf-runs/diverge-lines
+wharf-runs/diverge-road   plain  split             bin/build-review limit wharf-runs/diverge-road
+wharf-runs/diverge-second plain  any               bin/build-review limit wharf-runs/diverge-second
+wharf-runs/diverge-flat   plain  on                bin/build-review limit wharf-runs/diverge-flat
+# the build loop's narrow round past its round cap (review-narrow-round; docs/finish-second-review-2026-11-02.md D2, the
+# owner's 2026-11-08 pick): on grants one round over the capped round's fix where its findings are all fixed and its
+# check green; off keeps the plain cap and holds a gated cap fix, as does a value that does not read there (S5). Read at
+# each call on the host the loop runs on, for the loop's project (overhead-roi S5: the project shape, D3-B; a value no
+# word stands before, as every live value written while these keys were plain, reads as `*:`).
+# group: overhead
+# bounds: on|off
+wharf-runs/build-review-narrow  project  on       bin/build-review limit wharf-runs/build-review-narrow --project {project}
+# the build and landing loops' round cap (docs/finish-second-review-2026-11-02.md D2-B; the owner, 2026-11-01: a limit
+# changes without a build), read at each round on the host the loop runs on, for the loop's project. Banded since
+# overhead-roi S5: a word per trim size band (docs, lt100, lt300, lt1000, ge1000, by every inserted line of the diff
+# the loop first read in the full lane, review-gate's docs rule: docs when every path is prose), a band left out
+# reading the next larger band's; a plain number serves every band (1 to 5 by `regatta limit`, as the bounds say; a
+# hand-written 6 to 20 still reads, as before S5). Under review-gate's
+# `wharf/review-tiers` one= lines a loop runs one round, as before; a diff on a judge's or a leak gate's own file never
+# runs fewer than the ge1000 word (D2-B), and a loop that runs runs one whole round at least (the floors, F6 and F8).
+# The docs word says whether a build loop is owed on prose (0: none, which review-gate's docs lane already holds); a
+# loop that runs on prose runs one. The default is the owner's live cap of 2 (2026-11-12) with the lane's one round
+# under 100 lines spelt out: the standard preset's words.
+# group: overhead
+# bounds: 0-5 per band; docs 0-1; any band holding code at least 1
+wharf-runs/build-review-rounds  project  docs=0,lt100=1,lt300=2,lt1000=2,ge1000=2  bin/build-review limit wharf-runs/build-review-rounds --project {project}
+# what grants one more round (docs/review-economy-2026-11-10.md S1, D1-B, the owner 2026-11-11): code a confirmed S1/S2
+# on a code path (prose and tests/ bar a runner left out), any every confirmed S1/S2 (the loop before S1), s1 a confirmed S1
+# on a code path, class-a a confirmed class-A item on a code path; an autofinish_exclude path grants under every bar.
+# group: overhead
+# bounds: any|code|s1|class-a
+wharf-runs/build-review-bar     project  code     bin/build-review limit wharf-runs/build-review-bar --project {project}
+# what a landing's loop does after a narrow round that confirmed real findings (docs/review-economy-2026-11-10.md S2,
+# D4-B, the owner 2026-11-11): fix-and-land fixes them as their picks say, checks and lands, the PR body listing each as
+# fixed unreviewed at the cap; stop keeps the cap and its fix round (the loop before S2). A head on an autofinish_exclude
+# path gets fix-and-review instead (framework-overhead S5, D4-C); a stop pick, an S1, a head naming no readable file or
+# the vault holds under either.
+# group: overhead
+# bounds: stop|fix-and-land
+wharf-runs/build-review-cap-action  project  fix-and-land  bin/build-review limit wharf-runs/build-review-cap-action --project {project}
+# builder-oversight: which builders' clean build loops `build-review covers` credits, so /finish may skip its own review
+# (overhead-roi S5, over trust-vendor-review): per builder family, `all` or the inserted lines (review-gate's count) under
+# which a clean loop counts, 0 none. A vendor family (codex, antigravity) never counts on a judge's or a gated path, at
+# any word (F6). The default is the owner's live reading: every Claude loop counts, as before; no vendor loop, as with
+# trust-vendor-review off. Read at each `covers` for the loop's project; a value that does not read credits no one,
+# said on stderr. On the yard road (`covers --road yard`), `claude` binds Claude loops too; a vendor build is judged by
+# the yard's own D3-C rule (small lane, under 100 changed lines, off judges' and gated paths).
+# group: overhead
+# bounds: per builder family claude|codex|antigravity, all or 0-100000 inserted lines
+wharf-runs/builder-oversight  project  claude=all,codex=0,antigravity=0  bin/build-review limit wharf-runs/builder-oversight --project {project}
+# trust-vendor-review, the key builder-oversight replaces, read only while builder-oversight has no value: `on` is codex
+# and antigravity at 100 (it meant any size before S5: narrowed to under 100 lines, said in S5's change), anything else none.
+# alias: wharf-runs/builder-oversight
+# bounds: on|off
+wharf-runs/trust-vendor-review  plain  off  bin/build-review limit wharf-runs/trust-vendor-review
+# tidy's starts a pass under --apply (docs/tidy-pass-2026-11-05.md D1-A, S2): a C1 fix seed and a C8 cleanup landing
+# count one each; `--max-starts` lowers it for one pass, never raises it. A fleet value, one whole number; 0 starts
+# nothing. The pass starts no build of a TODO item (S7): its sort files candidates, and the backlog's own limit
+# (helm/backlog-todo-starts) says how many of them start.
+wharf-runs/tidy-max-starts   plain  4  libexec/tidy --limit wharf-runs/tidy-max-starts
+# tidy-worktrees: whether a pass moves this host's stale worktrees to origin's tip (docs/tidy-pass-2026-11-05.md D2-A, S6):
+# on only for a host's own `<host>:on` line, set by the owner once a host; a `*:` line or any other value reads off. Each
+# move is a clean, unlocked worktree with no live session whose whole change origin's tip holds, its old tip kept first at
+# refs/backup/tidy/<branch>/<date>.
+wharf-runs/tidy-worktrees    host   off  TIDY_HOST={host} libexec/tidy --limit wharf-runs/tidy-worktrees
+# landing-road: who lands a done build's hand-over on this host (docs/framework-overhead-2026-11-12.md D3-C, S8). finish:
+# today's /finish run. yard: autofinish-run --by yard lands a tip `build-review covers --road yard` vouches for with no
+# session (ready, restack, automerge), and anything else goes on to /finish. Banded since overhead-roi S8: a word per trim
+# size band (docs, lt100, lt300, lt1000, ge1000, review-gate's band of the landing's diff, which `covers` reports), a band
+# left out reading the next larger band's; one word serves every band. Read at each hand-over on the host that lands it;
+# a value that does not read is finish, and so is a band that does not read. Off unless the owner sets it (the lean and
+# standard presets set every band to yard).
+# group: overhead
+# bounds: finish|yard per band
+wharf-runs/landing-road  host*  finish  AUTOFINISH_HOST={host} bin/autofinish-run landing-road
+# landing-audit: the audit share (overhead-roi S8), the percent of covered clean build loops that still take the
+# finish's whole review, so what a skipped review would have found stays measured (trim judge's audit sample, R16).
+# Applied in `build-review covers`, so on either landing road: an audited loop goes to /finish, which reviews it. Which
+# loops: a hash of the loop's own session id and start (the record build-review writes, not the branch's name, files or
+# commit messages), under the share; the same record yields the same draw on every host, while the share is the covering host's. 0, the default, audits none (today's
+# reading); the lean and standard presets set 20, thorough 100. Read at each `covers` for the loop's project; a value
+# that does not read audits every loop, said on stderr.
+# group: overhead
+# bounds: 0-100
+wharf-runs/landing-audit  project  0  bin/build-review limit wharf-runs/landing-audit --project {project}
+# codex-effort-max is the owner's ceiling on a Codex run's reasoning effort (2026-11-09: GPT-6 Astra at xhigh, "now and
+# moving forward"): an ask above it runs at it (harness_adapters/codex.py's effort_capped: the council's Codex arm, the
+# builder arms, Orca's Codex terminal). A fleet value, one line: none, minimal, low, medium, high, xhigh, max or ultra.
+wharf-runs/codex-effort-max  plain  xhigh  python3 bin/harness_adapters/codex.py effort-max
+# base-merge: whether a fired run with no --after merges origin/<main> into its branch first (fire-merge-main, 2026-12-09:
+# every run starts on current main; dispatch's base_merge, never a stop: a conflict starts the run on its own base). off
+# skips it on every host that reads it; on, the default, merges. A fleet value, one word; read at each fire on the host
+# that fires the run.
+# bounds: on|off
+wharf-runs/base-merge  plain  on  bin/dispatch --base-merge

@@ -2,10 +2,1047 @@
 
 ## Unreleased
 
+- helmlib's GitHub merged-PR read falls back to a 3000 s recheck, as landed.py's `GH_RECHECK` now says, not 600
+  (gh-quota-2: helm's readers on every host spent the machine account's hourly GitHub quota).
+- Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint
+  files, branches that add blueprints, `--text`, pickup, listeners and existing laid ships keep their roads.
+
+- The stall judge reads a vendor run parked on its sweep's `ci` wake (park-prevention S2: a third pending end) as
+  queued, never an S1 at its park: wharf-runs' queue reader names such a park `its job waits on its wake`, which is
+  no person's park; dispatch's queue cards it once the wake stays unproved past 48 hours.
+- The tick discovers completed build loops with no finish record and starts the lander's capped `done` road,
+  including a transient held end and an unended loop whose run is gone; active or unread fleet activity, a live
+  session of the build and a first landing the Mac never handed over (the landing switch off, a yolo or dnd branch)
+  hold it, and a wait on what did not read keeps the launches gap open. The judge lives in `stalls_done.py` (stalls.py
+  stays under wharf's 3000-line gate), and a build whose PR was merged or closed by hand, whose branch origin lacks or
+  whose PR carries the owner's `hold` raises no stall (the road's `done_let_go`), never a dead card for landed work.
+
+- `stalls.py`: a vendor run record that ends `pending` (`vendor-pending-retry`: CI gave no verdict within `--ci-wait` or
+  a `gh` read was refused) reads as queued (`pending: queued again`), as a retry or `limit` stop does, and `run_ends`
+  emits no digest row for requeued vendor attempts in `queued_runs` while the queue holds the branch; once its CI waits
+  are spent and it parks, it raises and digests as before.
+
+- `digestlib.py`: a run whose review loop ended at its cap and whose fix round the queue holds (build-review park's
+  `--next`, taken by the settle since wharf-runs' cap fix-round road) owes its next step to the queue, no decision
+  hailed; dispatch's launch note for it, "a next step is queued", already reads to `stalls.py` as the queue's
+  (logbook #1277).
+- `stalls.py` / `stalls_tick.py` / `helmlib.py`: ended or gone run records whose branches already landed (`landed.py`'s
+  content, proof-file or `pr merge` roads, or a merged pull request via `landed.py` or `helmlib`'s PR cache, including
+  pre-curation local tips before the merge) are skipped rather than emitted, whatever their class (`S1`, `S2`, `S3`,
+  `S5`, `S6`, unsure); a fault in that check reads as unlanded. Unclosed `S3` (`max lifetime`) records older than
+  `helm/s3-max-age-h` / `STALLS_S3_MAX_AGE_H` (default `48` hours) are skipped with a logged reason (`skip` in
+  `stalls.jsonl`, once per record), counted on the board apart from its old stalls (`stalls_aged`, "N S3 past 48h, not retried") (a run-end digest, inside its 24 h horizon, owes the owner the cut work only
+  where `helm/s3-max-age-h` is shorter than that);
+  an `S3` that ended on a closing line or with open asks is still raised past the cap, and live unlanded
+  `max lifetime` records still retry.
+
+- A run with no skipper that named its scope at the put (ships-default S3: the record's `ship_scope`, dispatch's
+  `DISPATCH_SCOPE`) is heard by that scope's skipper on the yard: `bin/ask relay` resolves to the scope's skipper live
+  here when the ship's lease is not read yet, and helm's stalls (`scoped_asks`) take an open ask its relay found no
+  skipper for on typed-send's road at once, while the run still builds as well as at its end, with no 15-minute deaf
+  wait (a landed branch's open row moves nothing): relayed to the scope's skipper live here, or
+  noted in the yard's moved store, which starts the skipper there. One no skipper takes within 30 minutes of its first
+  note is raised to the owner (R16: the yard road's `wait`); a mode-ask question stays the owner's card. `adoptlib.py`
+  loads the ship id rule from wharf-runs' `shipid.py`, and adopts a job whose put named a net id under that id;
+  a run's task written into an adopted ship goes to the step of the run's own branch (`helmlib.adopted_task`: `helm
+  report`, `bin/ask relay`, the tick's report and dispatch's `--mode`), and a report, a relay's event, a digest, an
+  answer or a mode that no
+  step holds writes nothing there (`helmlib.adopted_known`): a branchless task would keep the ship from ending; a
+  relay's reply names such a ship (`--plan`) only once a step holds the branch and a skipper took its lease from the
+  yard (`ask`'s `reply_plan`), so the ship's lease never fences the skipper's answer; that answer still closes the
+  ask in the ship, found by the run's asks row, whoever holds the lease by then. An ask the scope's live skipper holds
+  waits R16's 30 minutes before it is raised, and one whose holder rotated goes to the scope's current skipper under a
+  stall key of its own. An adopted ship's mode is a ceiling over a run's own (`helmlib.run_task_mode`: its fire, its
+  environment, its record) and over a `helm mode --branch` entry (`fire_mode`), never a word that raises it, and never
+  written back as the run's own word (`helmlib.own_mode`); the skipper's side and `ask answer`'s ask-mode refusal
+  read it the same way, so an ask-mode run's question in a yolo ship stays the owner's. The
+  tick reports no scope-marked run whose ship is not on its host, and the Stop hook and the ask guard read the put's
+  scope as `bin/ask relay` does. The deaf rule's readers moved
+  from `stalls.py` (at 3000 lines) to `bin/typedask.py`; `stalls` names each as before.
+- Stuck ships, the landing review's fixes: a drop's ended runs speak on stderr, never in the tick's JSON, and wait
+  for a pass with time; a stuck key whose repo no longer resolves waits alone, named in the tick, while the others go
+  on; an architect action whose caps were reset survives a fresh PR row until it is done; the revision's hold reads
+  the key's newest architect row, and keeps it through a fresh PR row whether or not its reset's receipt was
+  journalled; receipts and tips are read from stdout alone; the gh-api road's 404 and 422 read by message; the
+  revision's dispatch waits for the tool's whole time and is tried again when it never started; an unchanged PR head
+  is retired evidence; a finished drop's card says dropped; a stuck episode's stop is judged by its source and time,
+  never its rule text, so a drop's own stop opens no second issue; a dead limit road's raise keeps the road's reason;
+  the board's stuck card stands only for this Mac's stop cards on the branch. A stuck episode's evidence is the commit
+  its runs name (a PR row's head and the landing stop's tip alike), so a drop after a PR row opened the issue opens no
+  second one; a key stuck before `stuck_at` takes its episode from its first stop, or the ladder's first sight, and
+  the label road's cutoff never moves with the row; a merged PR resets a branch behind its head or gone after the
+  merge; the revision brief quotes the source's fix-round section, so dispatch never reads it as its own.
+
+- `helm adopt` and `bin/adoptlib.py` (ships-default S1, the yard's net): ask poll's wharf step on a scope's yard (the
+  tick where that step did not run) adopts every build job of a queue it reads into a ship (a Course doc's steps into
+  that doc's one ship, read from the put's line or, as the put reads it, the branch's brief), held by the yard under a
+  lease of kind `adopted` that `skipperlib.needs()` and the sidecar count only once a run asks (the stale-sidecar clock
+  from that ask), and sets every task's status from the queue as its ledger reads it and from `landed.py`'s proof on
+  main (`launched`); a built task stays built, and never `failed`. `helm/adopt` is `off` by default; `dry` logs the
+  yard's pass while a hand `helm adopt` still acts, `on` acts. A confidential scope's adopted ship carries a fixed topic
+  and is on no shared board, page or Talk, and named in no line or JSON row of the pass (a scope flagged since its
+  adoption too), and a guarded repo's a fixed topic; `branch_mode` reads no mode from an adopted ship but an owner's,
+  as a ceiling over every plan naming the branch. A step whose job is cancelled, or whose branch is off origin unproved,
+  leaves its ship, which ends without it until a new job reopens both; the pass resumes where a cut pass stopped and
+  judges a jobless unproved branch at most hourly, and the net takes only the wharf step's time past wharf's 520 s,
+  the tick running it when the step had too little (`PLAN_ADOPT_OWED`, which ask's poll hands on). A guarded list that
+  does not read adopts nothing; a repo listed by a confidential scope or guarded since its adoption fences its ship;
+  an adopted ship the net ended rolls off the board the day after.
+
+- Architect revisions are published and read back at their exact tip before dispatch.
+  Their reset identity is journalled before execution, so a lost receipt resumes without
+  clearing counts twice. Escalations retain the actual stop time separately from retry age.
+
+- Replacing a stuck episode counts its issue's closing comment toward the hourly
+  notification cap. A later explicit reset releases a completed architect revision's
+  suppression of the old stop, including DIRTY PRs on that head.
+
+- Stuck-issue promotion waits for notification policy, hourly allowance and deadline room.
+  Closed episodes preserve fresh failures; a later explicit reset retires an unfinished
+  architect action. Drop keeps its issue and lander hold until queue and peer cancellation
+  are confirmed.
+
+- Stuck ships keep one escalation issue per cap episode. Only label events from the
+  configured owner take `drop` (end runs and transfer the PR to an owner hold) or
+  `architect` (reset caps and seed a design revision). Resets and merged heads close
+  the episode; without a notification road the store still supplies a board card.
+
+- Stall retries retain the builder coin's `neon-xhigh:10:…` word, including its two-digit coin.
+
+- `tests/check.sh` schedules test_helm's old/new narratives as separate bounded workers in the `ships` shard
+  and plain runs, keeping both within a one-worker cgroup quota (ci-solid S2 review).
+- The backlog's issue-reference fixture constructs its synthetic citation through a variable so online TODO
+  lint does not treat its key as a real logbook dependency (S17 review).
+- stalls: a vendor run record that ends `limit` (account-drain S5: a usage limit after a turn, exit 1, no retry flag) reads
+  as queued, as a retry does, where the queue holds its branch: no S1 card for a build the queue put back.
+- backlog: under lighthouse/drain `on`, the slack starts are split by the steered odds the draw rolls (account-drain
+  S5), never the owner's unsteered ones.
+
+- `backlog_start.py` / `backlog_sources.py` / `backlog.py` (issue loop S10): the backlog's starter now takes
+  `ops:takeable` logbook bugs under `helm/backlog-todo-starts` and every starter budget; `helm/backlog-arm` gains
+  `bugs` (bugs only, steps and TODOs stay dry without spending bug budgets). Before seeding, the starter records the
+  attempt by GitHub `node_id` in `backlog-started.json` (kept for good past 30 days and branch deletion), swaps
+  `ops:auto` on before removing `ops:takeable` (restoring `ops:takeable` before deleting `ops:auto` if seed or
+  dispatch fails), seeds topic `bl-bug-<n>-<slug>` with a bounded brief (`Task`, `Issue`, `Backlog`, `Tier: worker`,
+  optional `Where`, `Done means`, `Not this`, and quoted body prose — never comments), and dispatches at `normal`
+  priority, unpinned, under `--needs landings`. The landing review added: no bug starts while the desk's verdict log
+  is unread, or into a public repo (`projects/oss/`, `wharf-runs/public-repos`, an unset list holding all); under
+  `bugs` a takeable bug in ready is judged too; a dispatch refusal records `dispatch_refused` and redispatches the
+  same seed a day on (only while its own seed alone reads it at sea, at most three times; an unanswered dispatch keeps
+  `ops:auto`), and the at-sea read keeps what put each bug at sea (`sea_by`). keel's `brief_docs` skips the brief's quoted prose, and todo-md's lint exempts the blueprint copy.
+- `tests/check.sh` runs in shards (suite-cap-split / `ci-solid` S2): `--list-shards` prints the partition and `--shard NAME`
+  runs one group, `ask-old` and `ask-new` (test_ask's two name halves, `HELM_NAMES=old|new`, which ran one after the
+  other), `ships` (test_helm) and `rest` (every other part), so check-linux runs `helm-<shard>` jobs on the bare share
+  lane. The whole suite ran 22.7 min (median) on the fastest Linux runner and up to its 40-minute step on the slower
+  ones. A plain run is every part, as before; a part no shard names fails the script's partition check. Side-by-side
+  jobs are bounded to `min(8, cgroup CPU quota)` via `regatta`'s `hooks/cgroup.py` (R16; `HELM_CHECK_JOBS` overrides).
+  `HELM_CHECK_JOBS` takes 1 to 9999 without a leading zero (`00` or a twenty-digit count left the side loop spinning),
+  and a shard `shard_parts` does not know fails the partition check.
+  The side pool counts only parts still running, pruned once seen ended, so a reused pid holds no slot.
+- test_ask's two outbox-timeout cases (a row that times out while another repo's is retried; two timeouts stop the
+  pass) sleep only in the stand-in dispatch's own git call, which still outlasts the row's 1-s limit: the stub slept
+  5 s on every git call naming the repo, the pass's own included, 170 s and 324 s of each name half on a Linux run
+  and a source of their failures under load. Every assertion is unchanged.
+
+- The backlog's starter reads its pass's room from `drain plan --json` (account-drain S6, the backlog seam): under this
+  host's `lighthouse/drain` mode `on`, each start that every arm the builder odds draw holds its share of 3 points of
+  slack for is one more, so `helm/backlog-starts-pass` and `-queue-max` rise for that pass to 6 at most (an owner's 0
+  stays 0; Sailing next and its sail offers fill to them through the doc's `lift`; the doc's limits stay the owner's),
+  and a start past the owner's `starts-pass` is taken only while every arm its brief may draw holds its share of the
+  slack; `advise` and `off` log the room in the pass's `drain` row and start nothing more. A slack start's record keeps
+  its charge, and a later pass charges each backlog entry still queued past the owner's `queue-max` first, as the plan
+  counts live runs only. A typed `helm backlog publish` between passes builds with the last pass's lift while it is
+  under two hours old. Every guard is unchanged; a sounding stays Sextant's road.
+- `stalls.py` (issue loop S13): `S3` (`max lifetime`) retries via `ACTIONS` (`"S3": "retry"`, carrying `owner` and `cut.limit` when present) so the tick retries lifetime ends and closes escalated S3 issues on proof as it closes `S1` run-gone issues; a run the cap cut after a closing line or with open asks is still raised, never retried.
+- `main_check_cases.py` counts `nightly gmail-rig` in `check.yml`'s nightly step list (`comms` S5).
+
+- The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
+  account-drain S3): a preference walks on at fire time.
+
+- Backlog keeps a duplicate bug Key's issue identity across scoped reads, including when another member is
+  fenced. A label confirmed by the desk's read-back and later removed says removed even after a lost write
+  reply; the README describes the Course exception for releasing an existing bug hold.
+
+- `main_check_cases.py` counts `nightly comms` in `check.yml`'s nightly step list (`comms` S3).
+- The Engine room shows a typed pin's diverged hold as needing branch reconciliation, as a held pin's (model-pin-why's
+  finish review).
+- Backlog bugs: every bug word is shown and none takes an askable word's slot; a hold on a bug keeps its release
+  and `helm backlog hold` refuses a new one (the desk's); bug rows offer no Course answer; a duplicate Key re-keys
+  every member by its issue; a scoped read lists an open scope's bugs; the desk's failures read as unread.
+- Backlog bugs: takeable needs the `ops:takeable` label (an unarmed desk's verdict says "label not written"); the
+  Course doc asks no word for a bug; the todo skill's `Issue: owner/name#N [key]` line marks work at sea and a
+  bare `#N` no longer does; a bug with no known target is counted on the source's state, not as confidential.
+- Backlog rejects malformed bug headers before legacy fallback, matches issue/PR labels and
+  qualified GitHub references regardless of case, and honors explicit PR issue identities over number-only matching.
+- Backlog source fencing matches GitHub repository slugs regardless of casing. Failed bugs
+  stay under Needs your word even when earlier fix labels, briefs or pull requests remain.
+- Backlog lists open logbook bugs with Size estimates, an issue link, the desk's verdict and what
+  each waits on. Takeable bugs need no owner decision; Issue briefs and `ops:auto` fix pull
+  requests mark existing work at sea. Source and target scopes are fenced before publication.
+- `helm backlog start [--dry-run]`, the backlog's starter (backlog S4): an hourly pass on `weekly_host("backlog")` (`install.sh
+  --schedule-backlog`; a landing's end there kickstarts it) runs the Course pass, then starts Sailing next's items whose
+  sail stood past the grace or that the owner answered, each guard judged afresh and every budget read live: the start
+  floor of every drawable arm (D4-A), each arm's room, the week envelope and project shares at the estimate of the last
+  week's starts, the backlog's own queued entries, the pass's starts and TODO starts. A start is the seed road, normal
+  and unpinned, the chain's last run. `helm/backlog-arm` stays off: the pass logs what it would start (the dry
+  fortnight) to `backlog/passes.jsonl` with a queue sample, and starts nothing.
+  The non-dry pass fetches any queued or running entry's missing branch into its remote-tracking ref (`origin/<branch>`);
+  the preview, the board's own build, standalone Course commands and `--dry-run` fetch no git refs and read a ref-less
+  branch as unread. `--dry-run`, a session's form, pulls, publishes, fetches and writes nothing.
+  Once the Course repo is bound, the starter's bar rides into the Course pass's own build (`publish` takes it), so an
+  item the starter could never start shows blocked on the page and its Sailing next slot goes to the item behind it.
+  A bug (issue loop S9's) is barred until S10 builds its start road, so a takeable bug holds no slot; a human step
+  stays the owner's word. A start is held where the repo's checkout is behind origin's main, or where the step reads
+  `done` on origin's main or an unmerged `claude/*` ref (a curated landing carries no brief), each line judged by
+  keel's own step parse (no grep dialect: Apple git's `-E` has no `\s`) and barred before rank so its slot goes to
+  the next item; a refused seed gives its slot and budget back to the next item.
+- The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
+  (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
+  page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and
+  guarded repos are counted, never named. A day that did not read, or was written under another fence or guarded
+  list, says why. Only the Mac that renders usage-report writes the reports, so another Mac's board says unread.
+  No push (issue loop S16, D3-C).
+- `helm send` reaches a logins-fenced scope's yard on the shared node this Mac drives (`wharf-runs/node/name`,
+  peer `<name>-agent`) by its guest's alias, `wharf-runs/node/agent-ssh` (never `node/ssh`, the Incus host's), when the
+  core's `berth_shared_nodes` admits it for the scope and for every other confidential scope taking the repo; a
+  hosts-fenced confidential scope naming that node is still refused (logins-fenced-yard).
+- A TODO item is takeable once tidy's sort called it `auto` twice a day apart on its text as it stands (D2-B).
+- The backlog skips council drafts, papers and rounds (a `council*` folder) and a bench's arms (`docs/plumb/bench-*/`):
+  their steps repeat their entry doc's, and two once ranked ready.
+- A `claude/<branch> landed` dependency with no local or origin ref asks origin (`ls-remote`): a branch origin still
+  holds keeps its tip, and an unread origin holds, rather than reading landed under any merged PR of that head name.
+- The board reads the starter's last pass (two hours, judged again when the registry or guards changed) instead of
+  building the backlog in every 5-minute ask poll.
+- An hourly Course pass whose rewrite equals the branch tip commits, pushes and deploys nothing while the page and
+  origin show that tip; a Save the pull committed since is pushed if keel could not, then redeployed, uncommitted.
+- A non-human step of `lines: 0` is estimated at its fixed cost, never $0.
+- `helm backlog --dry-run` without `start` is refused.
+- A start judges the arms dispatch would draw for its brief (the rotation window, the repo's scope, the brief's size, a
+  confidential scope's Claude arms), so a vendor arm outside the rotation never holds a Claude start; odds of all 0
+  read as Claude's, not unread. A claimed or waiting queue entry reads at sea. An item the starter could never start is
+  blocked before the rank fills Sailing next, so it holds no slot.
+- An arm's room is judged for the item's repo (`account limits --repo`): another tenant's login grants none.
+- A land whose autofinish-run neither landed nor refused (a crash, a timeout) reads "Land not confirmed", never
+  "Land refused": read the PR before pressing again. An unattended run neither starts nor replaces the board's
+  server, whose drains would carry its marker into every land.
+- `test_main_check` counts `tailscale-rig`'s nightly check step alongside the other suites (tailscale-rig S1).
+- `ask poll` runs wharf's pass as its own step, `helm tick --wharf-only`, before the repos' scan, the tick and the
+  lookout, with up to 10 minutes of the poll's budget, and the tick then makes no second wharf pass (`PLAN_NO_WHARF`).
+  Inside the tick wharf's pass came after the stall judge and the passes that run to the tick's deadline, so on
+  a busy yard (226 stalls, the judge about 5 minutes, escalations to the deadline) it began with under a minute of the
+  tick's 600 s, and every session start the send road laid was refused "it needs 400s" at every tick since
+  2026-11-30. wharf's own time check still refuses a start that could not end before the step's kill; a step that
+  exits non-zero, prints no answer or is cut off by the poll leaves the tick its wharf pass, as before, and a
+  malformed `ASK_WHARF_TIMEOUT` or `ASK_WHARF_CMD` costs the step, never the poll. The step keeps 520 s of the
+  budget (`TICK_FLOOR`) for the scan, the tick and the jobs after it, and is skipped (the tick keeps its pass) where
+  what is left past that holds no session start. After a step the scan stops 460 s before the poll's deadline (a
+  repo it cuts is carried from the last poll), so a mirror's compaction never eats the tick's floor and its ping,
+  and the tick stops 120 s short of it (`REST_RESERVE`), so the lookout, the board and the resume outbox still run.
+  A step the studio brake skipped hands the tick no `PLAN_NO_WHARF`, so the tick reads the brake again; any other
+  ended step is the poll's one wharf pass (a start it refused for time waits a poll), so `TICK_STARTS` holds per poll.
+  A skipper's hail the scan's deadline defers rings no owner's banner and is hailed the next poll. A poll that starts a session can ping up to
+  the step's time later than the last: deadman's default grace is 1200 s since (lighthouse).
+- Reports count from the records the work leaves (report-truth, 2026-11-25): Decided reads every answer written into a
+  doc in git on any branch, who and pick by keel's own shapes (cached per commit); Finished reads every step a Course doc
+  stamps done; Spend reads plumb's usage CSVs by ship, else repo, a confidential row's cost kept unnamed, and this Mac's
+  days past the newest CSV priced live every 15 minutes (a day neither holds says "counted once collected", never $0); another
+  Mac that collects once a day leaves the windows from the day before its newest CSV "counted once collected". The header's
+  today reads the same window where it is counted, else the ships' own costs as before. Before, Finished and Spend read 0 all week and Decided only the board's own picks.
+  An answer is dated by the first commit on any ref that brought it in after the newest that took it out, so a letter
+  given again after a reopen counts anew and a rebased branch's old author time dates nothing; an answer made before
+  the window is remembered for 60 days, so its landing stays a copy once the branch is pruned; a stash is no ref, and a
+  read git would not answer is never cached as "no answers". A doc's answer reads as auto on a positive mark only (another
+  viewer's page Save, a builder's `— session <id>`), never on an agent trailer alone, under which
+  sessions commit the owner's Saves. The same
+  letter another source gave the item earlier in the week is git's copy however late the doc's commit lands, and a
+  relay is named by the checkout that holds its cwd (`ask` logs the doc's checkout), so a skipper's or a subfolder's
+  relay is no second decision beside git's copy.
+- The nightly workflow contract covers the shared temporary Linux routing override; nightly suite names and
+  the main-check reader's verdicts stay stable.
+- The Engine room shows a parked ledger job (queue-no-eat S3) as it shows a relayed one: its park in fixed words, Cancel only, never claimed or aged into Needs a hand; the built-in `keep` need is no chip, and the not-shown count names done jobs.
+- The backlog Course page carries every line helm did not write: a paragraph typed on GitHub under the
+  header, Other items or Refused answers, an owner's own heading, and a D-item the owner added with its
+  answer move to Open feedback, quoted, at the next rewrite rather than vanishing.
+  Words typed inside helm's own D-item (between its rows, after its title) or after an Other items or
+  Refused answers row carry too; a line feedback already quotes is never carried twice.
+- A page comment on the Refused answers heading no longer keeps that heading from closing early
+  feedback, and a refused Save's card is saved as soon as keel's pull has taken the Save off the pin,
+  so a later failure in the same pass cannot lose it.
+- Backlog S3's landing review: one 14-day D-number lease window on every Course road. A GitHub edit
+  and a session `helm backlog hold|kill` on an expired lease are refused, as a page Save already was.
+  Each word is judged at its own commit's time, an unparseable commit's hold included, so a hold typed
+  while its lease was live stands when the next pass comes later; an expired lease has its own card.
+  `helm backlog hold|kill` refuses a tip that does not parse and a D-item whose action a hand edit
+  changed, and a dropped Save's no-pick answer box carries to Open feedback.
+- The board's Open feedback box is folded at rest, one button per doc, and opens on a click or a draft: an open box on
+  each of a night's docs grew the feed past G8's ceiling. A receipt that trims the sent words keeps the caret in place.
+  `ask apply` compares a doc with HEAD's as a checkout writes it, so a CRLF checkout takes feedback, and `ask stored`
+  prunes a dead store row from an interrupted apply's batches too, which the next apply would replay.
+- The drain leaves a board feedback Save undrained, with no receipt, while a `/finish` is landing the worktree that
+  holds the branch (its `finishing` marker): that landing read the intake at G4 and its `ExitWorktree` would remove it.
+  `/finish` reads `keel landing` again at step 6, right after the marker, and applies feedback saved since G4. An adopt that
+  rewrites a sibling's batch keeps its mtime, so the batch keeps its replay order.
+- The drain's feedback append judges the `finishing` marker again under the intake lock, and keel's landing read
+  of the branch's own intake takes that lock, so a Save whose drain began before `/finish` touched the marker is held
+  or seen by step 6, never appended after it.
+- `ask apply` keeps a feedback row it drops (its doc gone at HEAD or out of the worktree) whole in the git dir's
+  `claude/feedback-dropped.jsonl` and names it, since the board cleared the box already; a batch it cannot read stays
+  for the next apply instead of being removed with the read ones.
+- `ask apply` rotates its batches as `pending-answers.batch-*`, so a store prune's `<file>.<pid>` leftover is never
+  replayed as one, and takes this branch's feedback left in a sibling worktree that has since checked out another
+  branch (the landing review, round 2). A journaled sibling row is taken too and its journal retired; a sibling that
+  will not read or lock, or a batch cut mid-character, ends no apply; one row's error keeps that row, never the batch.
+  A same-day line identical to one already in the doc no longer proves an interrupted write landed. The held road
+  records the branch the drain resolved, never the tree's checkout at write time.
+- A board feedback Save the drainer refuses for good (a branch gone from origin, guarded, an invalid key: the
+  answers' final refusals, never a viewer's) leaves the feedback outbox, so no later Save resends it; its words leave the
+  box with the rest of the submitted text once the outbox is empty, and the toast quotes them (board-doc-feedback's
+  landing fix round, D1-A). Words typed since that Save stay, unsaved.
+- Backlog S3's second landing review: a word typed in an unparseable commit takes that commit's time
+  for its lease and its stored time, and a pass whose cursor was left on such a commit never credits
+  the fixing commit with what it held. The Course pass adopts a diverged origin only when origin moved
+  on from the tip it last confirmed there (`origin_tip` in the Course state), so a force-push that drops
+  a hold is refused rather than read. A dropped Save's no-pick words carry beside different words on
+  the tip, and helm's own Open feedback heading after an owner's early marker is no longer quoted.
+  Its second round: an origin rewound past the confirmed tip never moves it back, so a replay pushed on
+  the rewound tip is refused too; a kill left as it was in a later unparseable commit keeps its first
+  time (its cooldown no longer restarts); and `helm backlog hold|kill` carries a box's words that pick no
+  word to Open feedback before writing its own word there.
+- A stall's re-dispatch of a step that never drew (no recorded arm, no reasoned pin) opens its own coin step
+  (`DISPATCH_ARM_STEP=new`), so dispatch's draw never keeps the branch's earlier step's arm (model-pin-why's landing
+  review). Cases in `test_helm.sh`.
+- The tick drops a yard's moved row (`helm skipper --moved … --drop`) once that ask is no longer open on the run's
+  host, answered in the typed session or its run gone; nothing dropped it then, so the row kept or started a scope
+  skipper on the yard for the rest of its 45 minutes with no question to relay.
+- The file road keeps hail's moved notice for a gone session (lookout-realtime S8): asklib's file backend with `keep`
+  writes the line for the session's next prompt on this Mac whether its process lives or not, never a peer's queue,
+  and marks it with the line's `kind`; `ask_guard.py prompt` prints `kind: moved` lines first under their own header
+  (stop, read the seed branch and the doc's `Routed:` line on origin, write nothing more on this branch), the relays
+  after them under theirs.
+- `helm send --handoff` refuses a ship's step seed (a brief headed `# <sid> — step of ship <name>`), which it would
+  have laid as a second ship of the same branch, and a made blueprint whose name main already holds; both exit 2,
+  so dispatch runs the branch on today's road.
+- A board land (helm-board-ux S5, D3-A): a ready PR's card on the local board has **Land** and **Hold**. Land opens a
+  sheet naming `repo#pr @ head`, and your passkey (Touch ID) signs that PR at that head; the drain hands it to
+  `autofinish-run --by board`, which verifies it and lands it through `pr merge --board`. A land from the room, or with no
+  passkey assertion (the token road alone), is refused before anything runs. Hold labels the PR `hold`, from either road,
+  and takes a tool's hold note out of its body, so the next `pr ready` leaves the owner's label on.
+  The page now opens as `http://localhost:<port>` (a passkey's relying party is a domain, never an IP address; drafts and
+  modes kept under the old `127.0.0.1` origin stay there, once). The server serves `/enrol`, which makes this browser's
+  passkey and shows the `regatta/board-keys` word to commit in the overlay, and names the pinned keys' credential ids in
+  the page. A page that cannot sign (VS Code's Simple Browser frames it, where WebAuthn is off) offers to open the board in
+  the default browser at that card instead (`POST /browser`, the token's and the Origin's checks). Pull-request and held
+  cards carry the PR's slug, number and head (`land_facts`). Land is offered only where a worktree of the PR's branch on this host
+  stands at that head (where the drain lands from), and a land's or a hold's answer — landed, held, or refused with its
+  why — shows on its card and as a toast. The server holds `[::1]` on its port as well as `127.0.0.1`, and serves nothing
+  when another process holds it, so nothing else answers as `localhost`.
+- `ask answer` refuses a skipper's take that leads with a listed letter (by keel's own lead: "Option B …", "Yes, B, but …",
+  never the article "A cron job …") and still reads as no pick to keel ("A — <reason>", "B, but <condition>"), saying to
+  send that letter alone; intake had reopened such an answer for the owner and held the doc's later landings
+  (one-sandbox's D2, 2026-11-24); `as recommended` is offered only where keel's `pick_letter` names that letter. A
+  letter-led take whose `--from` or `--source` holds a ':', or whose header runs past 80 characters, is refused for
+  that, since keel reads no pick under such a header. The owner's own words, words with no
+  letter, and an item with no listed options read here pass as before; on `--send-only`, or a doc on another branch,
+  the take is judged by the letters A–H alone. A take that doubts, refuses, hedges or conditions its letter (keel's own
+  stop words: "A — not sure", "B, unless …") or names another is told to leave the item for the owner, never advised a
+  letter; "A" before a listed verb or joiner ("A is fine, because …", "A because …") is the letter, before any other
+  word ("A series of jobs", "A GitHub Action") the article; a `Reversible: no` item gets its own refusal, no letter. The
+  refusal offers `--pick <letter> "<why>"` too where that road takes the item, and an answer given with `--pick` is not
+  judged here (keel reads its shape as the letter). The file queue's relay hint names `--pick` and the letter alone.
+- `helm send <branch> --handoff` (typed-send): dispatch's typed road. A seed's claude/* branch with its topic's
+  brief and no blueprint of its own gets a one-block one made from the brief (pickup's shape, its block the topic),
+  committed with the send's rewrite; `--model` and `--effort` go on its block; laid with `--detach`, the listener is
+  offered, laid as unattended (a dispatch is no merge yes). Refused before anything is laid (exit 2, so dispatch keeps
+  its own road) for a branch with no brief, one holding work past it (wharf's past_seed rule, which the yard's start
+  applies), a blueprint of more than one block or none of the branch's topic, or `--plan`/`--text`; exit 6 for a
+  branch sent already and any stop once its commit may be on origin (dispatch then stops too).
+  A push refused under `--handoff` exits 6 too when origin gained a Send commit (its `Sent-By:` trailer) since the
+  push's base, so a concurrent send from a host on another date is caught as well. The send builds on the origin tip it
+  judged, never the tracking ref as it reads later, so a send fetched or pushed here meanwhile is caught too.
+  A seed made beside another branch counts its blueprint from the source's tip, so the source's own is not taken for it.
+- Every peer load (keel, branches, harness, launcherlib, landed, usage-report, ask, dispatch-rc) goes through the core's `common.load_source`, reached by helmlib's `_common()` where `peer()` already found the path; helm_render's load of ask beside it and the `ask_guard` hook, which loads helmlib itself, use the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- ask-resume-road S4 (`docs/ask-resume-road-2026-11-06.md`): `cmd_relay`'s `reply_flags` drops `--mode` and keeps
+  `--needs` alone for one release (for the absent case's fallback), `git_road` drops the `Ask-Resume` trailer and
+  `scan_repo` drops the `resumes` read (`RESUME_TRAILER`, `RESUME_FLAGS_RE`, `resume_flags_of` removed); `poll_hail`
+  calls `hail --json` and acts on the verdict table (`delivered` and `--when idle` `subs` subscriptions hailed with no
+  banner; other `queued` roads and `held` recorded with the banner; exit 2 `refused` recorded for good with the banner;
+  exit 3 `unreachable` or timeout retried across polls for up to `RESUME_OUTBOX_DAYS`, 3 days, in
+  `cache_dir()/hail-retries.json`, deferring the banner until delivery, non-waking/refused verdict, skipper exit or
+  expiry), and its text fallback cuts the prose first past hail's 400-character limit so `--branch` and `--repo` stay
+  whole. `README.md`'s `bin/ask` row updated; `TODO.md` `[ask-outbox]` and `[resume-from-record]` closed naming the
+  design doc.
+- `tests/test_ask.sh`: the `ask-resume-road` S3 record-fallback case expects an unreasoned recorded model not to be
+  carried, paired with a sibling case where `model_why` preserves the recorded model beside `--needs`
+  (model-pin-why fix round 3, 2026-11-27).
+
+- ask-resume-road S3: `ask answer`'s `resume()` hands an open repo's answer to `dispatch B --repo T --resume-entry --answer <json>`
+  and a guarded or confidential repo's (`helmlib.guarded()`, `guard_unread()` or `common.fenced_scopes()`) to the worktree's
+  pending rows (`add_pending(..., unattended=unattended_caller())`) and `dispatch B --repo T --resume-entry --on here`,
+  after checking the item on `origin/<branch>` inside `resume()`'s single 100 s deadline (a 45 s origin-fetch cap subtracted
+  from dispatch's remaining budget); exit 7 rings the banner naming why and whether the answer waits in the store for the
+  branch's next run, while any exit other than 0 and 7 (or a timeout) is kept in `cache_dir()/resume-outbox.jsonl` with the
+  caller's `origin`, `session`, `guarded` and `unattended` and retried as that caller by `poll_resume` at the end of `ask poll`
+  on every host (3-day TTL, skipping a repo's remaining rows after one timeout and stopping the pass after two). `--mode` is
+  accepted and ignored with a line, `--needs` is passed through to `--resume-entry` for one release, and `resume_extra`,
+  `resumed_rows`, `record_resumed`, `RESUME_NOTE`, `GUARDED_NOTE`, `NOTE_MAX` and any `resumed.jsonl` in the cache are removed.
+- One `trim` card in the owner's column carries trim's standing advice (plumb's `trim advise --standing --json`, a
+  confidential scope's never), the first open repo's line and a count of the other open repos (a guarded repo never
+  makes the card nor hides an open one's line); no card on a night with no line (overhead-roi S9).
+- The lander tick raises every DIRTY ready PR `pr stuck` lists that no road takes, a worktree here or not, past 60
+  minutes (a stale worktree after another host launched the PR reached no card), bar a stop outside S1's refinish
+  predicate and a branch the same pass's own stalls drive or hold (stalls' `launch_held`, new in `judge()`'s answer);
+  such a row counts its wait on its own run id, `pr:<head>:dirty` (a raise already made at that head stays raised while
+  its issue is open, the line marked `carried`; its real start rides on the line as `dirty_since`), and a row `pr stuck` reads `unknown` leaves its repo
+  unread for the pass, so a raised row's issue never closes while origin/main waits for its fetch (stuck-ships S3's
+  landing review). A stop judge_launches leaves to a yard of its scope, or leaves for a registry that does not read, is
+  held, so its DIRTY row gets no second card here; and a branch held only by a queue that did not read leaves its repo
+  unread for the pass, so a raised row's issue is not closed and reopened around the outage.
+- `ask apply` drops an answer row whose doc will not take it (keel's Stop) with a line, rather than ending every later
+  apply on it. An interrupted feedback write that HEAD holds beside other edits of its doc settles without a second
+  append; one whose doc a later commit left out resumes on the new HEAD.
+- Held feedback is dated by its Save, not by the day a later run applies it; a feedback row whose doc resolves
+  outside the worktree (a linked folder) is dropped with a line rather than held for good.
+- Feedback writes journal their exact original and proposed documents before changing the worktree. Interrupted
+  writes resume only against the matching branch, HEAD and index; subsequent edits remain untouched and pending.
+  Board feedback replay checks complete branch history, including renamed documents, and waits on unread history.
+- The Engine room's model and login pills sit beside an unconstrained entry's `any host` rather than replacing it
+  (model-pin-why's build review, 2026-11-27).
+- Stall records retain `model_why`, so the complete record-to-retry path preserves a reasoned model pin
+  (model-pin-why review, 2026-11-26).
+- Stall redispatches preserve a reasoned model pin or matching drawn arm; an unreasoned recorded default lets
+  the brief choose again (model-pin-why, 2026-11-25). Engine room queue rows show model/login reasons as escaped
+  tooltips and name a diverged copy's reconciliation hold without offering a kick or raise.
+- ask-resume-road S7: `ask stored --repo R --branch B --worktree WT [--write | --end] [--entry ID]` reads the answer store
+  (dispatch-queue `answers get`) at a fire, drops each row origin's branch answers (the item closed, the row's line already
+  its Answer, or a non-owner row on an item a no-pick holds), and prints how many rows would apply in the worktree;
+  `--write` writes them as pending rows and marks them taken, `--end` files one logbook notice per taken row nothing
+  applied. `ask pend --worktree WT --answer JSON` writes a no-home host's answer as pending rows, checked as the store
+  checks them and stamped `unattended` for an unattended caller. `ask apply` drops a stamped row on a held no-pick item
+  (never ranking it as the owner's word) and a row whose line the item's Answer already holds.
+- `ask relay` refuses an unfinished choice scaffold before sending or recording an ask, with keel's hand-over
+  refusal naming the blank lines; dry runs refuse too (ad-hoc-decisions S2, 2026-11-26).
+- `ask apply --answer`, a heard ANSWER line, `ask pend`, `ask stored` (its count and `--write`), apply's turn for a row
+  stamped unattended, and owner intake judge a no-pick hold by git (`git_held`, keel's `nopick_holds`): a box a builder
+  emptied under the hold no longer reads as open, so an unattended run's owner-named line is dropped there and an
+  owner's answer from another checkout goes by owner intake, committed before dispatch. A history that will not read
+  counts as held for now for an unattended caller or a row stamped for one, never a drop for good: the stored row stays
+  in the store, `ask pend` refuses for now, a heard line on an empty box is kept stamped, apply keeps the row and an unattended
+  `apply --answer` fails loudly. An attended caller reads the box, as before, and an owner's `--branch` answer refuses
+  where the branch's doc or its history does not read rather than queue a run that would refuse it; where origin's
+  branch could not be fetched and no local copy shows the hold it is kept in the resume outbox, and `ask poll` judges the hold from origin before it queues the run, never committing owner intake itself, and a row origin holds is dropped and kept nowhere (no pending row where the doc is); the poll's fetch runs in its own process group, killed whole at its timeout;
+  the guarded road falls back to the box where only the history does not read (ad-hoc-decisions S3, 2026-11-26).
+- Pasted D-items in feedback above Other items keep the block's first marker, so both early
+  and later owner feedback survive a rewrite and Session word inserts above the early block.
+  A marker typed between D-items ends at the next D-item helm wrote, one typed under Other items
+  at Refused answers (render's, above a card), and the next marker reopens it; a pasted title on
+  an empty D-list or in trailing feedback moves nothing. A hold, a kill and the first publish's
+  page-identity rewrite keep the Course doc's final newline.
+- The backlog Course's finish review (2026-11-27): an answer typed in a commit whose doc does not parse keeps that
+  commit as its author, so an owner's fixing edit never vouches for an agent's approve (a box whose title the broken
+  doc shared is refused, to be retyped); an unparseable commit's boxes read as a parsed one's ("as recommended"
+  included); words in a box that picked no word carry to Open feedback even when the item leaves the page or the
+  previous page does not parse; `helm backlog kill` of an item off the page judges its hold from the state, not a
+  stale release lease; and keel lists one Course row per page across linked worktrees.
+- The backlog Course no longer drops the owner's words in four corners (backlog S3's build review, 2026-11-27):
+  feedback typed in the page's header carries up to the next line helm wrote there; the words in an answer box
+  that picked no word carry, quoted, into Open feedback as the box empties; a hold or kill typed in a GitHub edit
+  that left the doc unparseable is taken (narrowing words only, read box by box under each unique title); and a
+  `helm backlog hold|kill` whose push timed out after origin took it reports the word written. A Course branch
+  this clone lost (a first pass refused before its first commit, its branch at main's tip, archived as merged) is
+  made again from origin's copy, else at the cursor, instead of refusing every later pass.
+- The ask poll and the board leave `docs/backlog/` out: the Course doc's D-items reach the owner
+  through its memo card, under the weekly allowance, never as one ask each.
+- A pass whose cursor sits on an unparseable Course commit reads answers against the newest one
+  that parses, so the owner's fix is not credited with every answer already there; a push git
+  gave up on whose ref origin holds counts as pushed, never rewinds the leases.
+
+- The backlog Course keeps feedback typed above Other items, ends it before generated rows and
+  resumes carrying notes and later feedback. Session word sections insert above that earlier
+  marker, so a rewrite preserves the owner's words without quoting helm's rows as theirs.
+
+- The backlog Course pass fast-forwards its branch from origin first and pushes each commit before
+  its page shows it; a refused push rewinds the branch and cursor, so an owner's GitHub edit made
+  during a pass is read by the next one instead of jamming the branch. A first publish keel could
+  not start (no page key or CLI, a never-mirrored repo) is refused before it marks a page pending
+  (backlog S3's landing fix round, D1-A and D2-A).
+
+- A malformed skipper wake dial suppresses status reports while ended-session and fenced-ship
+  charter cleanup continues. Unreadable live overrides refuse the dial instead of restoring a
+  periodic base value; permission and UTF-8 failures have regression coverage.
+- `helm/skipper-wake` joins the overhead limits: `on-change` (the existing default), `5min` or `off`.
+  The charter pass and Talk listener read it through the live layer; questions and answers remain active.
+  Held REPORTs and replayed script statuses are acknowledged by their confirmed Talk ids, so the next
+  listen waits for new traffic. A virtual day covers quiet waits and real wakes for every value.
+  `5min` counts from the sending pass's start with 120 s of slack, so a pass that starts up to 120 s earlier
+  in its poll or a clock stepped back never skips a status, and a status queued in hail counts from its delivery
+  only when that delivery came more than five minutes after the send; an empty
+  dial file reads as `on-change`; the charter hint names the dial's cadence. A status `off` holds back is
+  remembered by its Talk id, and one handed back again counts as a replay and pauses, so a listener never spins.
+- Decide's trade-offs fold has regression coverage for unread or older peers, malformed tables and cell cap
+  boundaries; a failed fold preserves the decision, and an edit beyond the visible cap still moves its hash
+  (helm-tradeoffs fix review, 2026-11-25).
+- `skipperlib.py` strips any inherited `CLAUDE_CODE_OAUTH_TOKEN` before applying a picked login's env, carries a token
+  row's `CLAUDE_CODE_OAUTH_TOKEN` into `skipper-run` (`row_env`: read from the file account's JSON names, `token_file`),
+  and omits `--remote-control` when starting a skipper on an inference-only setup-token login; that skipper's brief
+  names its Talk page alone as its door.
+- stalls: an S2 start of the next step (a `--next` the cap refused) sets DISPATCH_ARM_STEP=new, so its draw is the new
+  step's own and never keeps the step before's arm; the tick's own DISPATCH_ARM_STEP never reaches a re-dispatch
+  (coin-fixes-2).
+- Decide folds a D-item's trade-offs table into its options, each row's Gets, Costs or risks and Outcome when inside
+  its option's button, as keel's Course page does (`doc_decisions`' new `tradeoffs` field, doc text under K6); the
+  question's context line no longer flattens the table into raw pipes (helm-tradeoffs, 2026-11-24).
+- Pending document feedback commits only the clean document, preserving unrelated staged work and the original
+  index on failure. Existing document edits retain intake, so an agent's Answer cannot become the owner's through
+  a feedback commit. Applies recover interrupted batches under a consumer lock and preserve arrivals and retries.
+- Board feedback held by a live worktree enters `ask apply` intake, with event deduplication and commit-failure
+  recovery. Landing waits for intake to be consumed. Further Saves send only added feedback and preserve each
+  outstanding event across delayed receipts. Typing in feedback no longer charges the ringed decision's metrics.
+- Decide gives each document one Open feedback box, saved with its answers or on its own. The action drainer
+  appends it through keel's Course merge with owner/date attribution and creates the section when absent;
+  viewer checks, guarded-repo checks, branch commits and event deduplication follow the answer road. Feedback
+  enters pending intake while a live session holds the worktree, and commits through `ask apply` before landing.
+- Ships counts a Course doc's plan as a ship (doc-ships, 2026-11-24): a doc on an unguarded checkout whose Keel Status is
+  `building` or `blocked` and whose plan has a step not done is a ladder row, its steps the bars (`after:` as their
+  dependencies, superseded steps dropped), its page linking the doc in place of the mode switch. Read-only; nothing is
+  read when the guard list or the registry cannot be trusted, and backlog's fence judges each doc, so a confidential
+  folder inside an open repo, or a link into one, stays home; a doc a plan.json ship names (by repo and path, a
+  worktree's copy, a rolled-off ship's, a guarded step's) stays that ship's. A scope's word in a doc ship's text is
+  scrubbed as the Backlog scrubs it, and two docs titled alike carry their stems. Fleet draws no lane for a doc ship (no
+  card rides one); the extension opens a doc ship's doc on GitHub, as `helm open` serves plan.json ships only. The board said 0 ships
+  while builds dispatched from docs, which write no plan.json. Doc steps carry no times, so their ETAs are rough.
+- `ask`'s `issue_open(mention=False)` is the quiet bug writer (the issue loop's S2): every `@name` and `@org/team` in the
+  title and body broken with a zero-width space, an operation's marker (`op=`) in the body, any marker the caller's text quotes broken, the read after a lost reply
+  (`issue_by_op`, every page) before anything is said, so a create that reached GitHub is never made twice, and a
+  destination other than the logbook (`repo=`, a scope's own). Beside it `issue_comment` (post, or grow one comment),
+  `issue_pages`, and the outbox (`bug_outbox`, `outbox_put|entries|done`), which the poll drains through wharf's
+  `todo-md drain` when an entry waits; `tests/test_bug_writer.py` on `tests/gh_bug_stub.py`, a `gh api` stand-in that
+  checks its arguments.
+- `ask answer` refuses an owner's source route from an unattended caller before reading the doc or trying
+  delivery, including dry runs, send-only replies and branch resumes. The guard and mode-ask's own check
+  share the core's three-marker rule; attended chat answers still commit as the owner's own.
+  The fallback handles missing imports and helpers explicitly; unrelated core errors propagate.
+- stalls_tick's `ARM_WORD` reads wharf-runs' tenth builder arm, `opus-xhigh`, and its coin 9, as buildercoin's
+  grammar does.
+- The board's S6 (`helm-board-ux` S6): **Skippers** (`?view=skippers`, `G` `K`) draws each active or won't-start skipper
+  as a watch card across two balanced columns, troubled first, with its lease ring, context and age meters, ship
+  coordinates, open asks inline on keel's decision component (Save and `⌘⏎`), recent updates and stream sheet, a
+  400-character Hail pointer (`Stop` and `Hand over` drawn disabled until a verified author road), fenced for K6 and
+  confidential scopes; **Reports** (`?view=reports`, `G` `R`, `←`/`→` and `[`/`]`) draws 7 days of 07:00-to-07:00
+  windows in `board_tz()` with a 7-day bar strip, four summary tiles (`$e`), quiet-day banner, and Landed, Finished,
+  Decided and Spend lists; **Later** (`G` `L`, `S` then `1`/`2`/`3` wake choices, `Bring back`) holds snoozed and done
+  cards with their wake times; **VS Code** runs `code -n -g <path>:<line>` from the local server's signed `POST /action`
+  (`kind: "open"`, resolved from `state.json`) and links `vscode://file/` off-server from a browser-local root. Also
+  closes S4's two carry-overs: `open_page`'s early return starts the room listener, and a card whose doc no rendering
+  host read keeps its `k<15>` digest for snooze while refusing answers as `no item hash` rather than `changed`.
+- `ask answer --pick <letter> ["<why>"]`: a skipper's own take on a `Reversible: yes` item writes
+  `Relayed from <who> (<source>, <date>): B — session <id>`, which keel reads as B, so intake no longer reopens
+  it for the owner and the landing no longer stops on it (relay-letter, 2026-11-24: three such items on one branch,
+  each a skipper's letter followed by its reasons, read as no listed option picked). The reason goes to the ask log,
+  never the box: words the owner adds on the same line then read as theirs, not as the skipper's (landing review). The ASK line's reply and the
+  skipper's prompt, the re-hail and the git road's hail name the flag where a skipper may take a pick (an item with
+  options, a `➤ Recommended:` line and `Reversible: yes`, as far as each reads the item: `reply_hint`); the listener
+  reads the old `"<text>"` reply too. Where the
+  doc is read, `--pick` is refused with one of the owner's routes, on any other item, for a letter the item does not
+  list, and with a `:` in `--from` or `--source` (keel would read no relay). A non-owner answer to a `Reversible: no`
+  item is the owner's alone: refused here, on the branch's git and, with `--send-only`, on the relay's own record,
+  dropped by `apply`, and an unattended session's owner route is refused too where the doc or the branch is read (it
+  carries no yes; the owner answers on the page or GitHub). The owner's relayed words
+  keep their lines.
+- stalls_tick's `ARM_WORD` reads wharf-runs' ninth builder arm, `hydrogen-xhigh`, and its coin 8, as buildercoin's
+  grammar does.
+- The Course pass rewinds a push that stalls, and a hold/kill whose push is refused; restores the
+  leases a refused pass chose; takes origin's branch over a keel Save commit it already read; holds
+  a sail whose answer picks no word; restarts a sail's grace when it left the page; rewrites an
+  unparseable tip; keeps the owner's notes and Open feedback; refuses a kill on a held item. keel's
+  Save recovery keeps a Routed page's space (the fix round's build review). A held item's release
+  D-item sits outside the page cap, so a full page never strands a hold; the carried feedback keeps
+  the owner's own headings, and a note ends at a whole line render writes in its section, and Open feedback opens where keel reads it (review rounds 2 to 4).
+
+- A held backlog item stays on the Course page as a `release` D-item; an owner's release lifts the
+  hold, so a forged hold costs one answer. One unparseable Course commit is skipped with a refusal
+  line instead of stopping every later read (backlog S3's landing review).
+
+- Course Saves validate their original page's action, options and answer meaning before intake.
+  Explicit owner confirmations retain per-item provenance, including unchanged answers; final
+  decision rows recalculate their visibility after holds and approvals (backlog S3's third fix round).
+
+- The backlog Course takes each Save into a separate commit, preserving earlier narrowing words
+  and each viewer's attribution. Retained leases accept late hold/kill Saves from their original
+  page version. Recommendation answers follow the committed letter; Course state and publication
+  output pass through the final public scrub (backlog S3's second confirmed-findings round).
+
+- Backlog Course fixes preserve answer provenance across title edits, accept Course handle URLs,
+  synchronize CLI words with origin, and remove held/killed items before selecting sailing work.
+  Page identity persists in state and `Routed:` metadata; unresolved pages hold rewrites. Branch-only
+  memo cards link to the published page (backlog S3's confirmed findings).
+
+- `helm backlog publish` maintains the rolling Course doc on its own branch without a worktree,
+  pulling Saves before each rewrite and publishing through keel. D-numbers stay tied to item keys;
+  sail, approve and raise require an owner commit, while hold and kill only narrow. The preview
+  reads these words, the live grace and weekly allowance; attended `hold` and `kill` write the same
+  ledger. No work starts here (backlog S3).
+
+- `ask`'s `hand_over_own_lock` and `take_back_own_lock` use the core's `hand_over_lock` and `take_back_lock`, the rule
+  dispatch now applies on its every put (seed-lock-handover, 2026-11-22).
+- stalls: a landing cut at dispatch's lifetime cap while still at work (autofinish-run's `Cut at its lifetime cap while
+  still at work`) is S4, as a network or limit stop is: `NET_RE` gains it, character for character autofinish-run's
+  `S4_RE`, its curated `end_tip` counts as its own tip and its live waiter or queued re-put holds the card, as a limit
+  stop's do; a cut whose head origin lacks is the owner's S5 (`--by chain` would push a half-done head, or
+  meet "neither holds the other"), and so is a cut with a git operation mid-way; a cut whose check the cap cut
+  still runs (its pid read as that check, as dispatch-rc reads one) gets no card for dispatch-rc's check grace and
+  read time, then is the owner's, and a cut another host ran waits as long before its S4 (the tick's relaunch gate, `lander_tick.gate_open`,
+  takes either switch for it; its `CHAIN_CAP_RE` reads a cut's spent relaunch, so that key goes stuck as an API-error
+  end's does, and a `ps` that does not answer holds a cut as a running check). The
+  S4 card and title name the lifetime cap (finish-turn-end).
+- stalls: a run that ended on a sign-out and was not put back (its one re-put spent, a pinned login, no mark) is S5's
+  sign-in card naming the login, never S1's API-error retry, which would meet the same login (signout-midrun-edges d).
+- The main-check reader no longer reads a nightly step skipped before a step that ran in the same job as cut: a
+  cut skips only what follows it. A weekday night with the Linux share on runs only `nightly macos-share` on the
+  Mac and the Linux list in check.yml's `nightly-linux` jobs (`nightly <id>` each), so the Mac part's per-suite
+  steps are skipped by their `if:` and run nowhere else that night (mac-light, 2026-11-22).
+- `ask listen` survives a failed listen: it retries with a growing pause (5 s to 2 min) and ends after
+  `LISTEN_FAILS` (8) failures in a row, or at once with no Talk CLI or a refused key. It answers the messages it
+  drops as replays (`spacesheep talk reply "memo: …" --to <id>`, in a body that wakes nobody, once per id), and a
+  message handed back whose Talk id the session already took is a replay of any kind, so the link stops handing
+  back the backlog a listener never answered.
+- The board's theme button walks keel's light → dark → night cycle (theme.js's `KTHEME`), shows the stars where a press
+  goes to night, and carries night into a framed doc.
+
+- `eligible_rows`, the skipper's last-resort login list, skips a row whose last per-login probe reached no
+  first turn (`account limits`' `probe`, orca-launcher S6): the skipper would hang at that login's start.
+
+- `ask`'s resume of an answer nothing listens for dispatches with no builder coin (`DISPATCH_ARM=-`) while wharf-runs'
+  `build-review stands` says a Redesign? question or a Cap park item stands on the branch (build-cap-park D1-A): a coin
+  could draw a vendor arm that run-vendor's pre-flight declines, and under draw-override `none` the queue re-queued that
+  draw hourly, so the answer was never carried out. Any answer but `stands`' exit 3 is no coin; no build-review here,
+  the draw as before, and a dry run names the read without making it (its round-ref sync is a write). A guarded
+  refusal's hint carries `DISPATCH_ARM` beside the ship's variables.
+- The board's card for a run re-put after a sign-out says its login was signed out and the next run draws another.
+- The README's issue road names the owner-override notice (label `override`), filed through `ask`'s `issue_open` by the core's `override_notice`.
+- The stall tick no longer raises a run to its owner while its retry still waits in dispatch's queue: every
+  unsettled retry (queued at once, put back when it fired, a peer's one-shot) waits uncounted while the queue holds
+  the branch, for at most six hours after its put, and counts as before when the queue does not read. A retry
+  carries the stopped run's priority (force as high), retried once at normal where a queued finish of the branch
+  makes dispatch refuse the flag; a retry whose run started later than its backoff backs off from that start; the
+  tick reuses the judge's queue read. The digest names
+  an API-error or usage-limit end in whole words.
+- `ask`'s `issue_open` takes `mention=False`: a bug filed with no `helm/mention`, as the issue road's rule asks
+  (lighthouse's dropped overflow runners, runner-overflow).
+- `ask answer`, resuming a run with the doc in a checkout here, marks the caller's own checkpoint lock on that
+  worktree handed over before the put (undone when the put is refused), so the fresh run is not refused its writes,
+  and tells the caller to leave the worktree.
+- Framework overhead S4 build-review fixes: `ship_sig` hashes only what the report says (an escalated or reworded
+  question no longer sends an identical report); a mailbox charter's lapse reads the newest run of failed hails
+  (gaps of at most `FAIL_GAP`, 45 minutes: the tick runs mid-poll, so two passes sit up to two `ask poll` budgets plus its interval apart), so silence between a stray failure and a new one is no span, and hail's
+  own `error` verdicts (killed, no record) never count toward it; a replacement PR holds while the branch builds on
+  its pushed head (`_pr_at_tip`).
+  The charter hint says this host's `ask poll` renews a quiet charter only while that poll ran within
+  `CHARTER_LAPSE` (its stamp `charter-poll-ran.json` beside `STALLS_LOG`); otherwise it tells the session to renew itself.
+- `ask listen` no longer ends on replays alone (listen-replay-wake): `--replays` defaults to none, so a quiet
+  link of old REPORTs keeps the listener up (its pause still a minute at most) where the old 30 ended it after about
+  27 minutes and woke the skipper to re-arm it. `--replays N` still bounds it; a failed Talk CLI and a link stopped
+  past `--max` still end it. The Stop check's `ask listen --session <id>` names no `--replays`, so it takes this default.
+  A REPORT dropped for another reason (not JSON, not an object, a plan not on this Mac), which looped unsaid once
+  replays stopped ending the listener, now wakes it once (a plan not on this Mac once a plan, whatever its
+  reports say), kept in the heard record first; heard again it is said
+  once a run and wakes nobody, and where the record cannot be written it is said, never woken on; each such line
+  quotes the dropped line, labelled as data. A bare `ask listen` in a session runs with its own `--session`, so the
+  Stop check's probe finds it between Talk calls too, rather than nagging a second listener into being.
+  With no end on replays, a session's listener ends quietly at its next body once its session's `claude` has (a
+  signal the sandbox refuses reads as alive), before it judges that body, so an orphan keeps no line as heard and
+  stops matching the Stop check's probe.
+- Framework overhead S4 review fixes: a cached replacement PR supersedes a retained task or digest PR when its
+  head matches the current local branch tip. Host-side charter renewal uses the harness's configured fleet
+  identity, bounds each yard independently within the poll deadline, and remembers attempt order in
+  `charter-renew-tried.json` beside the local charter records so a stalled yard cannot starve the rest.
+- Framework overhead S4 review fixes: the ordinary host's `ask poll` renews non-mailbox charters while the
+  local harness lists their sessions live, independently of report delivery and without a model wake. Quiet
+  socket, codex, orca, file and road-less charters keep subsequent change reports and questions; ended or
+  unread sessions do not renew. Expired queued reports are retried unchanged, without counting TTL expiry
+  toward a charter's lapse (`test_charter.sh --overhead-fixes`).
+- Framework overhead S4 (docs/framework-overhead-2026-11-12.md D2-B), `bin/charterlib.py` and `libexec/helm`:
+  `report_pass` hails a charterer (`hail --kind report --when idle`) only when its report changed since the last one
+  sent — a ship's block state, lease, PR, check, or open question moved — remembering each ship's clock-free
+  fingerprint (`ship_sig`) across ticks in `charter-reports.json` beside `STALLS_LOG` (cleared for a ship on a new
+  `--join` or `--leave`); a mailbox charter's `CHARTER_LAPSE` is judged from the last report sent so a quiet charter
+  does not lapse by silence, while failed hail attempts since then still lapse it once they span `CHARTER_LAPSE`
+  (2026-11-16).
+- google-models S3: stalls_tick's `ARM_WORD` reads the builder coin's eight arms (`neon-high`, `hydrogen-high`
+  appended, coin `[0-7]`), as buildercoin's grammar does.
+- `stalls` reads any laptop in `regatta/laptops` that does not answer as asleep, not only this Mac's laptop
+  (docs/two-laptops-2026-11-19.md).
+- `helm board --scope NAME` (`bin/scope_doc.py`, scope console S1) writes a confidential scope's own document, from inside
+  that scope only: its cards whole, from the shared pass's own card list (a ship's from its copy before `public()`; a
+  session, run, stall or ship task judged by its folder, bar the relative-key and peer-path cases D5 moved to S2), each guarded one with `shared_key` (the shared page's placeholder key, by
+  `helm_render.guarded_digests`, the strip's own rule), its ships' asks grouped under their docs, titled by path; a card's host and costs
+  (list and effective) as fields of their own; three files and a key, mode 0600, in `console/` of the anchor's git common
+  dir. It refuses (exit 3) a torn registry, an open or unknown scope, a folder outside the scope or in two, a host without
+  the anchor's own clone, and an anchor another confidential scope takes; a card two confidential scopes take is in
+  neither document, counted. The shared pass and its four deployed files are unchanged (`tests/test_scope_doc.sh`).
+
+- The Engine room's queue line says how many entries are queued on one host alone, in a confidential scope's local
+  folder (lighthouse's `local_only`, scope-queue), naming none; `dispatch --queue` on that host names the scope and why.
+- `stalls`'s tick relaunches a landing on a tight week (the owner, 2026-11-17: no budget guard on autofinish): the week
+  stops a build's redispatch only; until then only a usage-limit S4's relaunch passed it. No login with room still
+  refuses either. `week_refusal(repo, finish)` drops its `limit` argument.
+
+- Talk nudges and Session-tab waiters honor valid `sheep.publish: all` policies and fail closed on
+  unread policy. The board and backlog retain their confidential fence.
+
+- `stalls` skips a vendor build's merge run (a record with `merge_for`, run-vendor's `merge_run`): its launcher
+  judges it, and it is never the later record that hides the build it served (merge-hold-heal).
+- `stalls`'s `judge_runs` cards a live run as an `S6` stall at once (`TOOL_USE_STALL`, 35 min, above dispatch's 30-min Bash cap) when its newest
+  transcript entry — its subagents' (`subagents/agent-*.jsonl`) included, read through `claude_code.py`'s
+  `pending_tool` — is a `tool_use` with no matching `tool_result` for over 35 minutes, naming the tool and the call on
+  the card instead of waiting for the 8 h lifetime cap (`unattended-ask-deny`).
+
+- `stalls`'s `judge_runs` reads `"its last turn hit a usage limit"` (`LIMIT_END`) and `LIMIT_RE` on a gone run as an
+  `S1` usage-limit stop (`limit=True`), matching its handling of `API_ERROR_END`. Matching reply text requires
+  error provenance from the adapter; ordinary assistant text quoting a limit stays unclassified.
+  Adapter status ignores sidechain replies and errors, keeping a sidechain limit from causing a main-build retry.
+- `ask poll`'s cache mirrors no longer pile up git's own upkeep (ask-mirror-repack: a build Mac, 2026-11-14, load 232, ~120
+  detached repacks and lazy blob fetches in one mirror). A mirror is cloned whole (the old `--filter=blob:none`, which a
+  local clone ignores but which made origin a promisor, so each later `git show` fetched its blob), and an old partial one is
+  cloned again at the next poll; `maintenance.auto=false` and `gc.auto=0` are set at clone and at every poll; the poll
+  repacks a mirror itself, in the foreground, past 20 packs or 2000 loose objects, and not again for 6 h in a mirror
+  where that failed or timed out; and a poll ends while another holds `poll.lock` in the cache (after a second's wait,
+  so a dry run's brief check never costs a tick). An old partial mirror is quieted before its re-clone, which may
+  fail; and the git groups a poll starts are recorded in `poll.children`, so a poll killed outright (SIGKILL) has
+  them reaped by the next one, only a recorded group with a live member that names the cache's mirrors
+  folder and whose live leader, if any, started at the recorded time (never a group 0 or 1, nor the poll's own).
+  A clone that fails or times out carries the repo for an hour rather than start again every poll; a dry run says it
+  skips an old partial mirror, and the board reads the checkout instead of one, as a later doc reads empty there with
+  lazy fetch off; a kept (`.keep`) pack never counts toward the repack threshold, and the prune after a repack runs
+  only with time left, never marking a good repack failed. A full regatta mirror packs to 26 MB here.
+- The charterer's side (docs/charterer-2026-11-01.md S5), `bin/charterlib.py`: `helm charter PLAN... [--scope S]`
+  charters each ship on its yard, one ssh call per yard, refused (exit 6) under every unattended marker on this Mac
+  before any call; a bare `helm charter --renew` renews every charter of this session's, the mailbox's included, joining
+  again one the yard let lapse on the road its record names (never one left there), and a join with no `--road` keeps its record's road; `--release [PLAN...]` leaves, by any caller; `--status` lists them from this Mac's records. `helm send`
+  charters what it sent by default (`--listen` keeps the pull, `--detach` neither), and `ask listen --wake report`
+  shows a hail as a hail and renews this session's charters on each `HAIL report` before it wakes the session, at most
+  once a minute across listeners, a failed try included; a replayed hail is said once and wakes nobody: a report when
+  it repeats the last one heard from its yard (judged on the yard's newest in a body), an event, an ask or a run-end digest
+  when heard before (each stamped with its own time inside hail's text cap, so a second one reads apart; an unstamped one,
+  keel's page hail, when the body's lines from its sender and kind, in order, line up with those heard from it, so a
+  new line between two alike wakes); `helm charter P1 --json P2` takes P2 as a PLAN, `--release P1 --json P2` both, and a
+  mailbox charter's hint drops the 15-minute lapse but still renews on each hail, which rejoins one the pass lapsed (2026-11-05; the landing's reviews, 2026-11-14 and 2026-11-15; its fix round, 2026-11-16).
+- The Engine room offers Pin and Unpin independently of a queue entry's named login (login-pin-independent).
+  Known host pins can be removed with `pin_login` true or unknown; held pins, running entries and finishes
+  keep their restrictions. The adapter/view proof covers both independent controls.
+  The S6 cooling-login card for an unpinned named entry is raised by the host that put it alone, not one per host.
+
+- Decide's landing review, round 2: `/doc` fails closed as K6 does (404 under `guard_unread`, for a guarded repo, and a
+  guarded checkout is skipped); a relay's standing-asks record is no doc's ship; a nested repo's doc finds its ship and
+  mode through its checkout's path, not its folder name.
+- Decide's landing review, round 1: a kept `= recommended` stays while a poll could not read its row's tier (`no tier`), so
+  it is no longer dropped for good; a mode picked on a doc with no ship, or a ship not on the timeline, is kept as
+  `{mode, at, from}` and yields to a mode set since, as S12's rule does for a listed ship (a bare string kept before is ignored).
+- `helm issues setup` (`bin/issues.py`, queue-issues S2): sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`helm/ships-repo`, `helm/ships-project`, `helm/issues-host`, optional `helm/auto-add`). `--check` runs anywhere and reports `ok`, `made`, `owed` or `FAIL` across the keys, the 11 labels (`ship`, `step`, `job`, `jobs-day` and the 7 states), a private ships repo with Issues on, the Project, its `Status` and `Host` fields, its `Ships` board and `Steps` table views (`label:ship`, `label:step`; a view whose filter would take a `job` issue fails, D1-A), its workflows, the machine account's access and the machine token's `project` scope. GraphQL shows a workflow without its filter: an enabled `Auto-add sub-issues to project` fails, and any enabled workflow but the built-ins that add nothing stays `owed` until `helm/auto-add` records it as `<workflow name>: <filter>`. ProjectV2 has no collaborators field, so the machine account's access is its own token's `viewerCanUpdate`. `--create`, under the owner's login, creates the missing labels, Project, fields and views and grants `WRITER`; on a Project with no items it turns the default view into `Steps` (on one it did not create, only a lone unfiltered table named `View <n>`) and rewrites Status options (on one it did not create, keeping and naming every option it did not make), and it grants a role it could not read only on a Project the same run created.
+
+- S12's landing review: the tick leaves a usage-limit stop alone while the stopped run's own waiter still runs
+  (`_waiter_alive`), as its end may be putting the relaunch; no second start races it or spends a retry. Case in
+  `test_helm.sh`.
+
+- The usage-limit pacing exemption applies only to landing relaunches. Build retries and next steps still
+  refuse a tight week, including ones marked as usage-limit stops. Cases in `test_helm.sh`.
+
+- S12's tick checks current origin before applying local account capacity to a limit relaunch, so a stale
+  `curated` hint cannot block a fleet put once origin holds HEAD. Limit-wait refusals are classified from the
+  complete last stderr line before their display text is shortened; long quota diagnostics keep their backoff
+  without spending the refusal cap. Cases in `test_helm.sh`.
+
+- The run-end digest (framework overhead S3, `bin/digestlib.py`): the tick writes one digest per skippered run
+  that ended — its outcome, the PR and its state, the check, the review loop's rounds, what is owed and by whom —
+  into its ship (a `digest` task event; on another host, `helm report`'s Talk REPORT) and the board's task card,
+  and hails the skipper (`hail --kind report --when idle`) only where a decision is owed that no relay carried: a
+  done end, a hand-over, a queued step or a retry the tick takes itself wakes nobody. `stalls.py` lists the ends
+  (`run_ends`, with the run's own build-review loop read on its host); `digests.jsonl` beside the stall log is the
+  memory (a first pass seeds it; a hail the tick may not make yet stays owed, three tries at most). A guarded repo,
+  or one the hail's fence holds, sends only the digest's words (who owes, the counts), never its line, PR or rule;
+  an end waits until dispatch has written its launch, and the tick's own raise of a stall counts as one — on a
+  later pass too: a digest that owed no decision is re-opened once, re-written and hailed. The PR comes from the
+  PR cache alone (`repo_prs(cached_only=True)`, never a `gh` call inside the poll's kill time) and through
+  `pr_state` with the branch's tip, so a PR the branch moved on after is none of the run's; the digest event moves
+  no task's `updated`, and a run after it clears the card's digest. `tests/test_digest.sh`.
+
+- `stalls.judge_launches` reads a landing loop ended `asked` (framework overhead S13: a pick relayed to the run's skipper)
+  as it reads one ended `diverging`: an ask where the poll holds it, never the fix round's S5 card.
+- A landing stopped by a login's usage limit acts at once in the tick too, and takes the `limit` road when the stop's
+  worktree holds curated work origin lacks (framework overhead S12). `stalls.judge_launches` skips an S4 stop whose
+  relaunch is already in `dispatch-queue`, keeps a usage-limit stop whose `/finish` curated locally (`end_tip`) or
+  pushed (`pushed`) as S4 rather than S5's moved-tip card, and tags it with `limit`, `curated` and `af_account`.
+  `stalls_tick` runs the first relaunch of a usage-limit S4 with no 10-minute initial wait, accepts the `--landings`
+  switch beside `armed`, runs `autofinish-run --by lander --road limit` when origin lacks the worktree's HEAD and
+  `--by chain --skip-login <login>` otherwise, backs off on `: the limit road waits` without spending `REFUSALS`, and
+  raises once when a lander road exits spent or dead. Cases in `tests/test_helm.sh`.
+
+- Preserve the original text and digest when rejoining an already-sent legacy blueprint, while writing steps when the send changes metadata.
+
+- Preserve edits through legacy step aliases across plan saves. Refuse a send before seeding when the yard's helm predates steps (its `send --status --step` probe), and rewrite quoted legacy YAML keys by their parsed source spans.
+
+- Blueprint units are steps in the console, send path and messages. Store readers accept legacy block fields and preserve state API aliases; new plan writes use step fields.
+- `220labs.regatta` 0.1.1: a title-bar action (`regatta.board.openPublished`) and a top row
+  "Board on spacesheep" in `regatta.board` open the published board through the spacesheep-page road
+  (Sheepfold's mirror tab when active, else the browser), hidden when no URL is known. `helm board --deploy`
+  records the pinned space's URL in `overview-url.txt` and `state.json`'s `header.board_url`; a host
+  without a deploy reads optional `helm/board-url` from the regatta config dir.
+
+- The board, as the owner saw it on 2026-11-14: a skipper's own record (`helm page` with no topic) is no ship,
+  its runs' cards kept in the loose lane; every time reads the state's zone (`helm/time-zone`, else the Mac's);
+  a step past its ETA projects half a step past now, never on the now line; the ladder's axis hides a label that
+  would overlap another or the now pill; the head drops stalls' read counts; the Engine room leads with the
+  machines that build, CI runners (`helm/ci-hosts`) grouped below and hosts quiet for two days folded last,
+  counted in one Needs line with the retire verb.
+- The charter pass (charterer S4): every tick pass on a yard hails each charterer session once, `hail --kind report
+  --when idle`, one line per ship it charters (`bin/charterlib.py`); a ship that has ended is skipped and its charterers
+  left, as a session hail's mailbox road logs `ended` is, and a ship of a guarded repo or confidential scope is never hailed. The mailbox is now in
+  `CHARTER_SEES_END`, so a charter on that road does not lapse on idle silence, leaving as `lapsed` once post-renewal failed hails span `CHARTER_LAPSE`, a report has waited in the mailbox past
+  hail's own 24-hour horizon for a Mac that has not pulled since, or the pass never hails it (a guarded ship read as
+  such, no hail) and it was not renewed; a fence that could not tell neither hails nor lapses. The `charterer` rung of `notify.question` has its road:
+  `hail --kind ask --about REPO:BRANCH:DOC#Dn` to each charterer of the question's ship, and a settled `event` hail to each once it is
+  answered or cleared (`bin/ask` `push()` and `withdraw()`). `tests/test_charter.sh`, with a hail stand-in that checks hail's arguments.
+- Standing asks survive their skipper: shipless relays keep a durable record, and typed sessions' ships
+  fall to the owner when their skipper is gone or its remote registry cannot be read. The board cards
+  the ask immediately; the tick's notify ladder mentions the owner in the logbook after a minimum
+  15-minute hold, retaining its quiet hours, cap and answer withdrawal. The laptop covers these
+  records even without a yard; leased ships keep their yard's road.
+  Standing records stay out of branch-mode lookup, and a real ship keeps its answer routing.
+  Fallback liveness reads share the tick's deadline; deferred ships remain unread. The acting tick
+  records a document-only answer so the next relay starts a fresh hold without aging unanswered replays.
+  Workers tend their local records through an asks-only tick; successful liveness observations restart
+  the unread hold. View-only answers also refresh ask blockers and the open-ask count before rendering.
+  Abandoned worktrees and normal branch cleanup can settle from newer cached answers, validated by
+  question content and commit lineage (including archives and local landing proofs). Live writers and
+  local edits retain their own doc. Leased asks keep their replacement skipper's board road, and older
+  tick callers without an asks-only flag retain the dead-man reservation.
+  A standing question or block older than the stall horizon (`HELM_STALL_DAYS`, 7 days) stays a card and
+  opens no new rung (an issue already open stays), so typed ships made before the record are not mentioned all
+  at once; a skipper whose newest record is live in any login's registry, an Orca profile's included, reads live;
+  a standing record's cards name no ship on the board and keep their own keys; the record is written in one save.
+  Standing blocks record successful live reads (`block_live`) and wait the full `RELAY_UNANSWERED` hold (`floor`
+  and `after`); once a standing ask whose skipper reads gone is due, each acting pass fetches its branch once under
+  `read_budget` and re-reads `ask_answered`, until it is answered or stale, so an answer sent from another host
+  (`--send-only`) closes the record and withdraws its issue (D1-A). A dry or refused pass makes no such fetch, and
+  a relay whose plans dir or record event log cannot be written keeps its asks row and closing line, losing only
+  the standing record.
+
+- `stalls_tick`'s `ARM_WORD` reads the builder coin's sixth arm, `carbon-high`, and its coin 0 to 5 (carbon-arm).
+- Decide's landing review: a kept `= recommended` remembers the item's hash it was taken on and is dropped once a poll
+  moves it, so an edited recommendation is never drawn as picked; yolo's confirm lists an unmarked question with a prose
+  recommendation; an open sheet takes the focus, so Return or Space never picks the option ringed behind it; a doc with
+  no Course page or GitHub address toasts on a deployed board rather than open the board again. `helm open` replaces
+  only its own checkout's older server (another checkout's live one is reused), the framed doc's relative links resolve
+  from its file, keel's tier, class and letter move the deploy check, and a doc's ship comes from its branch's plan task
+  when no card of it carries one. A kept pick is voided only from a snapshot newer than the one it was taken on (a tab
+  on an older one never deletes another tab's), a doc framed inline keeps its group, a doc with no address to open has
+  no href, the server's code stamp covers helmlib and keel too, and a server that cannot be stopped is reused rather
+  than doubled on a new port.
+- `helm board --open` serves the board on the local server and prints its 127.0.0.1 address: only there does Decide's
+  step 2 frame the whole doc from disk (D4-C). A pending R confirm on a prose recommendation survives the next poll, and a
+  kept `= recommended` whose question a poll made yours (conditional, reopened, unmarked) is dropped, never counted or saved.
+- The board's tab bar stacks icon over label up to 920 px (751 px of tabs, 32 of padding, 68 of spacesheep's reserves, and a margin for badges and a classic scrollbar), and a tab shrinks rather than widen the page: backlog S1's
+  sixth tab made the row 766 px wide, so every width from 521 to 765 scrolled sideways (main's nightly 2026-11-10).
+  The self-test counts six views (seven with the Engine room), reads every label whole, and adds a 921 px frame in spacesheep's reserves; the frames' deadline is 18 s for nine frames.
+- stalls: the deaf rule for a typed skipper (typed-send). A RELAYED run whose skipper is a typed session kept on
+  dispatch's own road (the record's `manager_typed`), its ask unanswered 15 min while that session sits idle, is
+  an S6 stall: moved to the scope's skipper live here by the tick's relay (`bin/ask relay` with that skipper's road,
+  once; every open ask judged; an ask-mode one raised, never moved), else raised to the owner saying why. A moved
+  ask stays watched: raised when its skipper is gone, its move found no road, or it waits 15 min there too. bin/ask
+  skips the file road for a skipper `DISPATCH_SKIPPER_SCOPE` names.
+- A moved ask is a need (typed-send D1-B, the owner's pick). With no scope skipper live on the run's host, the deaf
+  rule moves the ask to the scope's yard: the tick's relay act runs `helm skipper --moved SCOPE --ref DOC#Dn --from
+  HOST --run NAME` there (over the yard's ssh alias, or at home on the yard) each pass, and relays with the skipper's
+  road once one is live; raised when none is up 15 min after the first note (`YARD_START_WAIT`), and no refusal
+  meanwhile. On the yard, skipperlib keeps the row in `<host>-<scope>.moved.json`: an open row (`MOVED_FOR`, 45 min
+  from its first note) starts the skipper, keeps it past the belt, and lists on `helm skipper --ships`; the sidecar's
+  `--hold` takes it, which counts as the start's take; the skipper's `bin/ask answer` drops it. The ask.json row keeps
+  its `manager_host`, so a skipper on another host is called gone only when that host says so (the peer road).
+  Since its build review: the moved relay speaks as the run (its reply resumes the branch, `--needs` kept); a run
+  whose asks all moved is judged where they went once its typed session closes; a peer's typed run is left to its
+  own host's tick; an ask answered by the resume road is never deaf (read from the Relay row bin/ask logs for every
+  answer since the fifth re-landing, as main's ask-resume-road S3 removed the resumed.jsonl it read).
+
+- The Engine room draws a `relayed` queue entry (ask-resume-road S1) as `relayed · waits for an answer`: tone wait,
+  Cancel only, never aged into bad, in neither the queued nor the claimed count, never in Needs a hand.
+- ask-listen-quiet: `ask listen` wakes nobody on an ask whose branch has landed — the reply's `--branch` (with
+  `--repo`, by name or path), else the branch its doc's linked worktree here holds (never the primary checkout's, never a re-hail's fallback), proved by wharf-runs' `landed.py` as helm
+  reads it (no fetch; GitHub's merged PR at most once per its recheck; a tip holding a `docs/handoff/` brief main lacks, a
+  landed branch dispatched again, reads not landed) and whose item, same title, is on origin's main,
+  said once as a replay; a verdict is judged again after 10 minutes. `ask answer`'s resume road refuses such a branch,
+  its origin tip read fresh first (a branch pushed again resumes): exit 1, nothing queued, nothing written. Beside
+  listen-replay-wake's endless listen, a replayed ASK, ANSWER or HAIL
+  first seen mid-run is said once. `helmlib.dep_landed` takes `fresh=True` to judge past its memo.
+- stuck-ships S3: the tick roads a stopped landing's next move (`bin/lander_tick.py`; `stalls_tick.LANDER_ROADS` is
+  True) where the relaunch gate is on here (autofinish's `armed` or the `landings` switch, never the tick's own `armed`
+  alone) and the tick is not disarmed: a login stop `autofinish-run W --by lander --road login`, a G4 stop `lander stand`
+  then `--road stand`, a review stop past its finish loop `lander round` (asked once per stop; a round sent outside
+  the tick is out when the store's `round_at` is since the stop, hold or none; raised once out 30 h with no new stop, 12 h until a landing could run 16 h), and a DIRTY ready PR that
+  `pr stuck` requests `--road refinish`; `pr stuck`'s red, unarmed-with-no-rerun and orphan rows, and another host's
+  DIRTY PR past 60 minutes, are raised once per head; a road's DEAD_ROAD_RC is raised once, its STUCK_RC sets the key
+  `stuck` (`lander stuck`) and is raised once — all on the key `[lander, repo, branch]` (key_kind `lander`), bypassing
+  decide()'s RETRIES and REFUSALS. An API-error end keeps today's chain relaunch; its RETRIES, or the chain's own cap
+  text, sets the lander's key stuck instead of raising the landing key. Each armed pass settles this Mac's held PRs
+  (`lander settle`) and resets a gone branch's spent caps (`lander reset`). One Mac roads a stop: a stop whose record
+  ran on a yard of the repo's scope is that yard's; with no such yard it is raised here and roaded nowhere. With the
+  gate off or the tick disarmed every such stop is raised on its landing key as before. decide()'s relaunch takes the
+  same gate (the landings switch now arms a network S4's relaunch too), bar a yolo or dnd landing's, which waits for
+  autofinish's `armed`. Cases: `tests/test_lander_tick.sh`.
+
+- The Engine room's `--pin` chip shows the entry's `pin_why` on its tooltip and in the Unpin confirm; the Pin card
+  records `pinned from the board`. `ask`'s guarded road pins with a fixed `--why` (pin-why).
+- main-check's reader judges each suite across the nightly's parts (nightly-split): check.yml's scheduled run is three
+  jobs at once, each skipping the others' `nightly <id>` steps, so a suite red in any part is red, green in one is green,
+  and only a suite no part finished reads as cut.
+- rabbit-holes S2: an ask card whose item is a build's `Redesign?` question carries the label `redesign?` (its own lane
+  at the head of the owner's column), on the ship's cards and the poll's; stalls read a worktree whose build-review loop
+  ended `diverging`, unanswered, as that ask, never a stall, where the poll holds its ask (a run gone after it) or a
+  vendor build's relay reached a skipper (its `relayed`, not the relay's exit); a landing's fix-round card is skipped on
+  its own loop's diverging end only, where the poll holds its ask. The ask poll reads a `Redesign?` item in a brief
+  (`docs/handoff/`), and only that item of a brief.
+
+- Backlog reads a step's whole kind segment: an `after:` behind `|` orders the step, a part it does not know
+  (`module`, a pinned `host`, `live`) makes it a word owed, and a step whose status keel cannot read shows as a
+  word owed, ranked after every real word, with the steps source marked partly unread.
+
+- Backlog normalizes absolute and dot-relative brief paths against the repository root, preserves
+  visible decision priority in final ranks, and excludes parked soundings from the allowance.
+
+- ask_guard's deny names the D-item's trade-offs table beside `Reversible:` (d-tradeoffs, 2026-11-08).
+
+- `ask listen` wakes nobody on a replayed ASK (helm-ask-replay): one this session's listener printed before
+  (kept 30 days in the cache dir's `listen/`), or whose item is answered. The run's own doc decides when it is on
+  this Mac (an answer waiting in its pending row counts); only where it is not do the other roads speak: the ship's
+  `answered` event after the run's own relay (a re-hail's `--plan` read too; an open newer relay wakes, and a re-hail whose
+  ship holds no local event for it — or recorded another host — reads as another Mac's, never reading a docless event's
+  main-checkout fallback as the run's worktree); where the ship holds no relay of it,
+  an answer this Mac committed or Talk delivered (`ask answer`'s new `listen/answered.jsonl`, scoped to that repo) after a listener here
+  heard that same ASK (a new question under a reused D-number wakes); else the main checkout's copy (its file, its origin/main;
+  never for a `--send-only` run, whose doc is another Mac's). A replayed ANSWER the listener printed before wakes
+  nobody either, except a guarded answer's pointer, which names no item. `ask answer --send-only` writes the
+  ship's `answered` only once the send went or was handed to the session's own SendMessage (an unreachable one leaves the ask open), and a failure to write it after the send went is said, never a traceback, with this Mac's delivered record still kept. Each is said once in
+  a run of replays, as a replayed REPORT is; a check that fails wakes the session. The link's end line reads
+  "only lines heard before (REPORTs, ASKs, ANSWERs)". The record matches a real run session only (a run with no
+  session id, a Codex or Antigravity child's, keeps none, while its open ask in the ship still wakes), and the main checkout settles an ASK only by its newest
+  copy (origin/main over a lagging file) and only for the same item title (a D-number reused in a revised doc wakes).
+  An empty, deleted or unreadable doc at origin/main never falls back to an older answered file; the file decides
+  only when there is no origin/main ref. A plain shell's `ask listen --session <id>` keeps a heard record of its own (`shell-heard-<id>.json`).
+  An ANSWER heard before wakes again, and is kept, once this worktree relayed its item anew after the listener printed it.
+- The board's fixture holds a card with a 60-character unbroken path in its title and ref; the 390 px frames read it
+  wrapping inside its card, a guard on board.css's own wrap (`.cards` clips, so the page's scrollWidth would not see it).
+- Remove the retired repo-wide physical class from the dnd ask-guard guidance and fixture contracts.
+
+- A lander closing line belongs to the landing rules; the run rules never retry it as abandoned
+  work or classify it as an unknown ending (stuck-ships S7).
+- Vendor stalls read the launcher's end and last reply, including between turns with no vendor child. Builder hosts are read through `regatta/fleet-ssh`; failed, held and capped builds are raised from their recorded outcome, and a queued finish is left to its claiming owner's landing.
+
+- `stalls_tick.LANDER_ROADS` (False until stuck-ships S3) says whether the tick roads a lander stop;
+  `autofinish-run lander armed` reads it.
+- Backlog fences optional JSON files before reading, preserves repository-link identities through
+  fencing, and keeps external candidate destinations inside an explicit repository selection.
+
+- Backlog reserves only the newest handoff for each branch's topic and retains unread-source
+  verdicts across repositories. CI share target and runs-on moves select the share lane's price.
+
+- Backlog normalizes project weights before calculating finite shares, fences TODO sources before
+  either read, and checks original and resolved external locations before reducing their identities.
+
+- Backlog toggle keys act only on focused item summaries, preserving link and filter activation.
+  Escape closes the board's open sheets before handling the backlog item beneath them.
+
+- Backlog applies Helm's guarded policy to shared exports and checks confidential document
+  locations before reading them. Unread guards suppress the export; supplied null scopes are fenced.
+- Explicitly blocked steps retain their hold, and scheduled soundings reserve their items at sea.
+
+- Backlog's external sources retain confidential path identities and check every row and envelope
+  scope label, including malformed values, before admitting an item to the shared view.
+- Backlog previews present items in rank order across JSON, Markdown and the board. Invalid or
+  duplicate project-share weights are refused before calculating the preview budgets. A project
+  the share line does not name weighs as the named ones do on average.
+- Backlog holds a step whose `after:` names two refs side by side (`S3 S1`), fences a root or a brief
+  path that loops, and no longer counts the external rows a stale backlog drops as confidential.
+  A set slug is read whole (`in-flight S2`); a malformed repo value, or an unreadable folder on a
+  brief's path, skips that row or path alone; a scoped read counts no open repo as confidential,
+  judging every label of a row before its count.
+  A confidential scope's read runs only from inside that scope, its yard included, from a folder
+  sheep_gate holds (never a worktree outside its checkout), and says so whole; an open scope's read
+  follows the guarded policy and scrubs its own name, as the shared export does. A `--repo` worktree
+  outside its checkout is judged by that checkout.
+
+- `helm backlog` derives and fences candidate work, folds item keys, reads work at sea, and ranks
+  four-currency estimates from state priors. Nine live limits have trial readers. The board's Backlog
+  view publishes an allowlisted snapshot with disabled answer buttons; nothing starts or takes a word.
+
 - The board takes keel's Porthole tokens (rounded type, pill chips) and rounder cards, timeline and comment sheet (28 px).
+- Decide aligns its rows and focused cards with Porthole's 30 px wash look and 521–760 px tab bar, clears open Engine
+  room confirms and keel's focus across view switches while keeping `Escape` while typing from cancelling an Engine
+  confirm, and lets `_take_port` fall back cleanly when `ps` is sandbox-denied.
+- Decide keeps picks in page memory when browser storage refuses a write, so Copy answers exports the latest picks
+  and clears; Save retries their storage before marking them saved.
+- The local whole-doc view reads ask poll's mirror before checkout refs, so a decision on a newly pushed branch
+  opens before this checkout fetches, and a stale checkout ref cannot override the mirror's newer doc.
+- Decide keeps distinct question keys in distinct form IDs, scopes local modes and yolo's confirmation by ship ID
+  even when ships share a title, and recomputes each doc's group and wait label from decisions still owed.
+- Decide re-sorts each group oldest first after a pick or mode switch moves a doc between groups, so its previous
+  position cannot put a newer doc ahead of older ones.
+- Decide's mode switch refolds what the new mode takes on every doc it rules, a question typed into and cleared
+  included; the reconcile moves a doc that changes group, so one holding a field's draft is never drawn twice; the doc's
+  age shares the repo's span, which the phone width hides as the prototype hides its date.
+- Decide (helm-board-ux S11), to the helm council's round-6 prototype: the docs grouped by why (a step waits, one way
+  or held, the rest oldest first, one-question docs batched), counted tabs (All, Decisions, To land, Stuck, Waiting,
+  People, Later), the tier line, the Embark memo (read once, it leaves), each doc's skipper-mode switch (yolo behind a
+  confirm listing what it would take) and Take N safe (the irreversible ones behind one more confirm). Every question
+  is keel's decision component (S8's seams: `decision.css` and `window.KDC` inlined, one id per question across docs),
+  keyed as on the Course page; picks are this browser's drafts until S4's writer, the switch too (`helm-modes`, per
+  ship, else per doc, the poll's mode its start; a doc no task was sent on starts at ask). Space steps a question: its section, then the whole doc, which
+  `helm open`'s server renders from disk at `/doc` (only a doc the board lists; the worktree's file, else the branch's
+  blob; `helm open` replaces a server older than the route on the same port, so this browser's picks stay with the board) and the board frames beside the feed, or under the question below 1300 px; a deployed board opens the Course
+  page's own tab (D4, answered C). `ask poll` rows carry keel's `tier` as S12's [tier, class] and its `rec`; a doc's group in `queue` its `ship` and `mode`, and a doc of a ship shares the ship's mode pick in this browser while starting from its own. G8 measured: the 106-card night is 17,515 px
+  at 1440, under the prototype's own 19,816 px, and over the doc's six-screen target, which the prototype misses too.
+- Decide's whole-doc frame takes the board's theme and keel's `embed` class at `/doc` (a frame with no script never ran
+  either) and follows a theme switch; below 1300 px the page scrolls to the framed question. main's red check counts
+  under Stuck; yolo's confirm lists no pick from a doc yolo stops at and names that doc; an item kept open only by
+  git's no-pick hold reads reopened, never taken. `_take_port` matches its root as a whole word, and `/doc`'s git road
+  decodes with replacement and reads a missing git as a miss. The frame has a doctype (keel's build has none: quirks
+  mode before), opens its links in a new tab (GitHub refuses to be framed), keeps the theme it opened with in its
+  address so a redraw never reloads it, and scrolls the page below its sticky title bar; yolo's stop on a board doc
+  is the board's one judge, and a pending one-way pick whose question a poll made reversible, conditional or reopened
+  is dropped, never written unasked. A pending confirm also ends when the poll moved the recommendation it named or
+  dropped its letter, and when a search hides its question (both clear the drawn confirm); the frame's in-page links stay
+  in the frame; a doc that moves into a group not drawn before keeps its inline frame.
+- Ship pages include polled decisions from their compiled documents before a task asks, in For you and yolo's
+  confirmation. A shared document belongs to each of its ships; a later task relay never repeats the pick there.
+  Shipped receipts choose before, on time or after due from timestamps even when the slip rounds to zero.
+- `helmlib.doc_decisions` carries keel's `decision_tier` for each open item (`tier`, an ask field the guarded drop
+  covers), and yolo's confirmation reads it: a held class on a `Reversible: yes` pick is named, and a conditional the
+  poll's 80-character `recommended` cut still stops its document, as does an open item with no pick (keel's
+  `pre-filled`); keel's tier decides alone over a dnd relay's `held`, and a relay's `none` and `unmarked` read as
+  keel reads them. `board_sig` hashes a ship's set due and shipped dates (S12's build review).
+- `bin/ask relay`, `answer`, `apply` and `poll`, `skipperlib.doc_answer` and `helm_render.doc_decision_counts` treat
+  an item intake reopened (`> **Reopened.** no listed option picked`) as open until a later owner Answer or
+  `Design-pass:` releases its hold (`helmlib.doc_item_open`; `helmlib.doc_decisions` keeps its options for the card;
+  `answer` and `apply` require an owner route to release it), so a run held at `dispatch --next` relays it
+  (rabbit-holes S5, D4-B).
+- `ask answer --branch` takes validated owner intake into an item reopened on a no-pick answer before
+  resuming its run. Open repositories receive the intake commit on origin before dispatch judges the
+  branch's hold; guarded answers stay in their unheld local checkout and resume pinned there. A failed
+  intake or an Answer that still picks none starts no run.
+- A run's listener keeps no pending row for a heard ANSWER on an item reopened on a no-pick (a heard line is no
+  owner's yes) and says so, naming the local `ask answer` road; `ask_settled` judges the main checkout's copies with
+  git; owner intake committed but not dispatched logs nothing and keeps the ask open, naming the `--send-only
+  --branch` re-answer that logs the one row (a guarded repo's names the pinned `dispatch … --pin here` instead, its
+  intake being local). On an open repo, owner intake is refused while a live session holds the branch's worktree on
+  this Mac (its next commit would no longer hold origin's tip), a lock an ended run left not counting, and moves the
+  caller's own checkout of the branch with the push; a live holder is read from every session registry, an Orca
+  profile's included. A listener hearing an ANSWER whose owner row is pending already reads it kept. A guarded repo's
+  refused dispatch after intake logs the one row and closes the ask (no re-answer can run there), its hint the refused
+  put with its ship variables. `skipperlib.doc_held`: an item held on a no-pick is the owner's question
+  (`owners_ask`, stalls' clock), never a skipper's to be chased for.
 - A refused build's card puts dispatch's cause and next action first, so the evidence summary keeps them visible.
 - Landing retries use the finish week ceiling in their preflight, so a login past its build ceiling
   can reach autofinish-run; build retries keep the normal ceiling.
+
+- The Engine room shows a queued run's `held: below the start floor` verdict and the host whose floor holds it,
+  and a low finish's landing-floor hold (`a finish below normal is held`) in its own words.
 
 - Builder retry words recognize both GPT arms and reject pre-flight fallback arms.
 
@@ -13,6 +1050,20 @@
   <the landing's, else high>`, never a plain normal build; the command quotes shell arguments (landing-fixes-in-run).
 - `stalls_tick`'s `ARM_WORD` reads the builder coin's third arm, `argon-high`, and its coin 0 to 2 (the fallback's
   `opus-high:2:…` too), held to wharf-runs' `buildercoin.py` grammar by its suite (S3 of the Argon design).
+- Fleet, Ships and a ship's page (helm-board-ux S12), to the helm council's round-6 prototype. Fleet is the ships
+  board: a lane per ship (or repo, or whom), striped every other row, a column per status — what needs you, counted
+  by kind with a link to Decide, blocked, running with its last report and spend, parked or relayed, done today — the
+  idle and old counts under it, and one line to the Engine room. Ships is the ladder of ETAs on S2's data: one axis of
+  calendar days, each ship's bar from its start to its ETA with the elapsed part in its hue, its due flag, the
+  projected ETA's ring with the slip in days, a shipped ship's burst; a click unfolds its steps with their
+  dependencies as elbows, a broken one red; below 520 px a card per ship. A ship's page (`?view=ship&ship=<id>`)
+  carries its facts, the mode switch (a pick kept in this browser until S4's writer; yolo asks first, naming the
+  irreversible picks it would take), its ladder on its own axis, its cards for you and its tasks; the first open of a
+  shipped ship on this device sets off the fireworks. The timeline's rows gain `repo` (from the public copy: a guarded
+  step's is `guarded`), `mode` and `skipper`; each bar `by`, `progress`, `started` and `updated`.
+- The ship's yolo confirmation includes snoozed open asks and stops only the document containing a conditional,
+  missing or reopened pick. Task asks keep their document identity without poll rows; Keel's reopened flag travels
+  from the poll to the board and triggers a redeploy when it changes.
 - Talk's peer relays and live-run reminders share hail's message peers (node-hail) through wharf-runs' shared reader,
   never the harness, so nodes need no placement alias; a reader that will not load keeps the configured ssh roads. They
   use the fleet host identity on Linux, and Stop-hook peer reads share one ten-second budget, every peer asked at once with the whole budget left.

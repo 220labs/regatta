@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # health — bring the knowledge checkouts to origin's main, then the overlay's check, unattended.
+# `health --ff-only` is also every host's ten-minute primary-checkout pass: the
+# queue sweep and builder jobs call it. lib/health_ff.py owns its fast-forward,
+# lock repair and helm logbook alarms; the daily pass uses that same code.
 #
 # Scheduled on the always-on Mac only (the overlay's bootstrap.sh --schedule; launchd runs the
 # overlay's old path, an exec shim to this file), daily at 20:40: nobody sits there, so nothing
@@ -15,7 +18,9 @@
 # knowledge-commit, when the check or the tend fails in a way it has not already reported, so the
 # next session on either Mac sees it; and (4) `account logged-out --probe`, which clears a signed-in
 # login's `logged-out.json` (stuck-ships S2; HEALTH_LOGGED_OUT=off skips it, HEALTH_ACCOUNT_CMD names
-# the account tool). It never runs bootstrap --hooks. The tend is sync.py's tend
+# the account tool); and (5) the override read's logbook issues, each a phone push through helm's mention, with
+# its three records in the core's log dir (override-read.json, override-notices.json, override-owed.json:
+# override-intent S1, below). It never runs bootstrap --hooks. The tend is sync.py's tend
 # only (`sync.py --tend`): no declared settings, no `secrets check --fix`, which launchd could not
 # read Drive for. No model runs; the log is health.log in LOGDIR below.
 #
@@ -72,6 +77,16 @@
 # the night's pass ended ok. Posted like a failing check, under its own state file. Read-only: df,
 # and du only on a fail; the space is the owner's content, so nothing is ever deleted.
 #
+# Then the kernel-leak watch (2026-11-01): wired kernel memory in the two kalloc.1024 zones, read with
+# `zprint`; warn at 2 GiB in the log, alarm at 4 GiB posted once like a failing check. Where it works
+# and why is in its block below. Read-only.
+#
+# Then the process-memory watch: macOS top's MEM footprint (compressed/swapped memory
+# included), warn at 4 GiB and alarm at 8 GiB, with informational swap usage. Linux
+# is quietly n/a because RSS measures something different. Read-only; never restarts
+# a process. HEALTH_PROCMEM (on|off), HEALTH_TOP_CMD, HEALTH_TOP_TIMEOUT (seconds, 60)
+# and HEALTH_SYSCTL_CMD stand in for the reads in the suite.
+#
 # Where things are (regatta-modules B9): the core through lib/find_core.py; every peer through
 # `common.tool()` — wharf's `tend` and `sync.py`, wharf-runs' `rc-hosts`, atlas's `bulletin.py` and
 # `knowledge-commit` — and a peer not installed is a logged skip, never a failure of the pass (the
@@ -85,7 +100,18 @@
 # HEALTH_TCC (on|off) and HEALTH_TCC_CMD do the same for the privacy survey (`log show` is slow and
 # reads the real Mac), HEALTH_RCB (on|off) and HEALTH_RCB_CMD for the Remote Control hosts' line. HEALTH_ORCA (on|off), HEALTH_LAUNCHCTL_CMD and HEALTH_ORCA_CMD do the same
 # for the serve agent. HEALTH_DISK (on|off), HEALTH_DF_CMD, HEALTH_DU_CMD and HEALTH_DISK_VOL do the
-# same for the free-disk line. HEALTH_CHECK_CMD replaces the check, HEALTH_BULLETIN_CMD bulletin.py.
+# same for the free-disk line. HEALTH_SESSIONS (on|off) and HEALTH_SESSIONS_CMD do the same for the vendor CLIs' session
+# hooks (below). HEALTH_KALLOC (on|off), HEALTH_ZPRINT_CMD and HEALTH_ZPRINT_TIMEOUT (seconds, 60) do the same for
+# the kernel-leak line. HEALTH_CHECK_CMD replaces the check, HEALTH_BULLETIN_CMD bulletin.py.
+#
+# Then the override read (override-intent S1, the owner's D1-E): the core's override_read lists every open repo's
+# branches through the GitHub API and files, through helm's logbook road, a mention for each review saying
+# `override: owner` that no start site named (one per code, looked up first: a closed notice is never filed again);
+# a ref is read again only once it moves (the log dir's override-read.json). Then this host's `health --check`: a
+# host lacking helm/logbook-repo, helm/mention or a token is posted like a failing check where an override can
+# matter (a confidential scope in this host's registry, or an override this read could not file), and only logged
+# elsewhere: a public install lacking helm's keys raises no weekly alarm. HEALTH_OVERRIDES (on|off);
+# the suite stubs the API with helm's ASK_GH_API.
 set -uo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # A fetch or push stalled on a half-open connection would hold the job, and launchd skips a
@@ -94,24 +120,34 @@ export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAlive
 export BOOTSTRAP_UNATTENDED=1  # --check skips what launchd cannot read (Drive's secrets folder)
 BIN="$(cd "$(dirname "$0")" && pwd)"
 LIB="$BIN/../lib"
+# The fleet's ten-minute pass has no daily checks, bulletin or vault writes. Its
+# stdout belongs to the sweep log; the daily pass below uses the same implementation.
+if [ "${1:-}" = --ff-only ]; then shift; exec python3 "$LIB/health_ff.py" "$@"; fi
 # core <python, with sys and common imported> [args…]: one question to the regatta core.
 core() { local code=$1; shift; python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import find_core
 sys.path.insert(0, find_core.hooks()); import common
 $code" "$LIB" "$@"; }
 peer() { core 'print(common.tool(sys.argv[2]) or "")' "$1" 2>/dev/null; }
+# `health --check`: whether this host can file the override notice (override-intent S1) — helm/logbook-repo,
+# helm/mention and a token, read through helm's ask. Exit 0 when it can, 1 naming the host and what it lacks; run on
+# any host that starts runs (each start site files the notice of an override its gate passed). Nothing schedules it
+# there: the daily pass runs it for its own host, and its read files what a start host could not.
+if [ "${1:-}" = --check ]; then
+  gaps=$(core 'print("; ".join(common.override_notice_gaps()))') || { echo "the regatta core would not load — nothing checked"; exit 2; }
+  h=$(core 'print(common.host_name())' 2>/dev/null || hostname -s)
+  if [ -z "$gaps" ]; then echo "override notice: $h can file it"; exit 0; fi
+  echo "override notice: $h cannot file it, it lacks $gaps"; exit 1
+fi
+# The daily log and its post_once state stay where they always were; health_ff.py keeps its
+# own state in the core's LOG_DIR, which the ten-minute sweep shares.
 LOGDIR="${HEALTH_LOG_DIR:-$HOME/Library/Logs/claude-weekly}"
 mkdir -p "$LOGDIR"
 exec >>"$LOGDIR/health.log" 2>&1
 echo "== $(date '+%Y-%m-%d %H:%M')"
 C=$(core 'print(common.overlay_root() or "")') || { echo "the regatta core would not load (missing, or its config incomplete: the core's bin/regatta check names the keys) — nothing checked"; exit 2; }
-# the ff checkouts, plus the core's own: the moved tools run from it, so it drifts as they did (B9 review)
-FF=$(core 'import os; ff = common.config_lines("lighthouse/ff") or []; r = common.regatta_root()
-seen = {os.path.realpath(os.path.expanduser(x)) for x in ff}
-print("\n".join(ff + ([str(r)] if r and os.path.realpath(str(r)) not in seen else [])))')
 VAULT_REPO=$(core 'print(common.config_line("lighthouse/vault"))')
 COMMIT="${HEALTH_COMMIT:-$(peer knowledge-commit)}"
 BULLETIN="${HEALTH_BULLETIN_CMD:-$(peer bulletin.py)}"
-SYNC=$(peer sync.py)
 TEND="${HEALTH_TEND:-on}"  # on since R5 printed clean on the always-on Mac, 2026-10-05 (header)
 TCC="${HEALTH_TCC:-on}"    # the privacy survey (header)
 CANARY="${HEALTH_CANARY:-on}"  # the start-path canary's line (header)
@@ -119,36 +155,12 @@ ORCA="${HEALTH_ORCA:-on}"  # the serve agent's line (header)
 RCB="${HEALTH_RCB:-on}"    # the Remote Control hosts' line (header)
 DISK="${HEALTH_DISK:-on}"  # the free-disk line (header)
 LOGGED_OUT="${HEALTH_LOGGED_OUT:-on}"  # logged-out logins (`account logged-out --probe`)
+OVERRIDES="${HEALTH_OVERRIDES:-on}"    # the override read and notice check (override-intent S1)
+SESSIONS="${HEALTH_SESSIONS:-on}"  # the vendor CLIs' session hooks (`vendor-hooks sessions`)
 ACCOUNT="${HEALTH_ACCOUNT_CMD:-$BIN/account}"
+BARRIER="${HEALTH_BARRIER:-on}"  # Evolve S6 Monday barrier watchdog (deadman ping --fail past Monday deadline)
 state="$LOGDIR/health.last"   # the failure last posted; a repeat posts nothing
 
-# ff <repo>: fast-forward main to origin/main when it is checked out and clean; say why not.
-ff() {
-  local r=$1 n; n=$(basename "$r")
-  [ -d "$r/.git" ] || { echo "ff $n: not a repo"; return; }
-  [ "$(git -C "$r" symbolic-ref --quiet --short HEAD)" = main ] || { echo "ff $n: not on main — left"; return; }
-  # Dirt only under the repo's in_place records does not stop it (sync.py's gated_dirt, D3): git
-  # refuses an overlapping file by itself.
-  # Without wharf's sync.py, any dirt stops it.
-  local gated
-  if [ -n "$SYNC" ]; then
-    gated=$(python3 -c "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import sync; print(len(sync.gated_dirt(Path(sys.argv[2]))))" "$(dirname "$SYNC")" "$r" 2>/dev/null || echo 1)
-  else
-    gated=$(git -C "$r" status --porcelain 2>/dev/null | grep -c . || true)
-  fi
-  [ "$gated" = 0 ] || { echo "ff $n: uncommitted changes — left"; return; }
-  local m; for m in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do  # sync.py's BUSY
-    [ -e "$r/.git/$m" ] && { echo "ff $n: $m in progress — left"; return; }
-  done
-  git -C "$r" fetch -q origin main 2>/dev/null || { echo "ff $n: fetch failed — left"; return; }
-  local before; before=$(git -C "$r" rev-parse --short HEAD)
-  if git -C "$r" merge -q --ff-only origin/main 2>/dev/null; then
-    [ "$before" = "$(git -C "$r" rev-parse --short HEAD)" ] && echo "ff $n: current" \
-      || echo "ff $n: $before → $(git -C "$r" rev-parse --short HEAD)"
-  else
-    echo "ff $n: could not fast-forward (diverged, or git busy) — left"
-  fi
-}
 host=$(core 'print(common.host_name())' 2>/dev/null || hostname -s)
 
 # post_once <state file> <what fails> <failures>: one bulletin line, committed — unless the same
@@ -178,8 +190,7 @@ post_once() {
   fi
 }
 
-[ -n "$FF" ] || echo "ff: no lighthouse/ff key — nothing fast-forwarded"
-while IFS= read -r r; do [ -n "$r" ] && ff "${r/#\~/$HOME}"; done <<< "$FF"
+python3 "$LIB/health_ff.py"
 if [ "$TEND" = on ] && [ -z "${HEALTH_TEND_CMD:-}" ] && [ -z "$(peer tend)" ]; then
   echo "tend: wharf's bin/tend not installed — skipped"
 elif [ "$TEND" = on ]; then
@@ -272,6 +283,125 @@ for f in found:
     post_once "$state.canary" "a start path's canary" "no beat inside its window, so a start may reach no first turn: $ckeys — clock canary check says which, and the helm board's card"
   else
     post_once "$state.canary" "a start path's canary" "clock canary check could not tell (exit $crc) — run it by hand to see why"
+  fi
+fi
+
+# Evolve S6 barrier watchdog: on the host that runs the Monday job, compare evolve-barrier-latest.json
+# against the expected cycle and its Monday deadline; past it, `deadman ping <yard> --fail` opens the
+# alarm issue with the owner's mention (a plain Sunday ping would be closed minutes later by helm's tick).
+if [ "$BARRIER" != on ]; then
+  echo "barrier: off (BARRIER in bin/health)"
+elif [ -e "$HOME/.studio-brake" ]; then
+  echo "barrier: not read — the studio brake holds ($HOME/.studio-brake)"
+else
+  bverdict=$(core 'import datetime, json, os, re
+from pathlib import Path
+host, logdir, now_s, mh_s, bf_s = sys.argv[2:7]
+monday_here = False
+if mh_s:
+    monday_here = (mh_s.lower() == host.lower())
+else:
+    cj = common.config_lines("wharf-runs/clock-jobs") or []
+    mhosts = []
+    for ln in cj:
+        s = ln.split("#", 1)[0].strip()
+        if ":" in s:
+            h, j = [x.strip() for x in s.split(":", 1)]
+            if j in ("sextant", "evolve-monday", "evolve-barrier", "evolve-portfolio"):
+                mhosts.append(h.lower())
+    if mhosts:
+        monday_here = (host.lower() in mhosts)
+    else:
+        ah = Path(common.CONFIG) / "aurora" / "host"
+        ash = Path(common.CONFIG) / "aurora" / "skip-hosts"
+        if ah.exists() or ah.is_symlink() or ash.exists() or ash.is_symlink():
+            v, wline, _ = common.weekly_host("sextant")
+            if v == "refuse":
+                print("fail\taurora/host unreadable (%s)" % wline)
+                sys.exit(0)
+            monday_here = (v == "run")
+        elif (Path.home() / "Library" / "LaunchAgents"
+              / ("%s.plist" % (os.environ.get("SEXTANT_LABEL") or "dev.regatta.sextant"))).is_file():
+            # the label the install.sh of sextant writes (SEXTANT_LABEL, default dev.regatta.sextant)
+            monday_here = True
+if not monday_here:
+    print("skip\tMonday job not scheduled on %s — skipped" % host)
+    sys.exit(0)
+if now_s:
+    ns = now_s[:-1] + "+00:00" if now_s.endswith("Z") else now_s
+    now = datetime.datetime.fromisoformat(ns)
+    if now.tzinfo is None:
+        now = now.astimezone()
+else:
+    now = datetime.datetime.now().astimezone()
+iso = now.date().isocalendar()
+exp_cycle = "%04d-W%02d" % (iso[0], iso[1])
+mon = datetime.date.fromisocalendar(iso[0], iso[1], 1)
+deadline = datetime.datetime(mon.year, mon.month, mon.day, 2, 0, 0, tzinfo=now.tzinfo)
+cands = [Path(bf_s)] if bf_s else [Path(logdir) / "evolve-barrier-latest.json", Path(common.LOG_DIR) / "evolve-barrier-latest.json"]
+bpath = next((p for p in cands if p.exists()), cands[0])
+if not any(p.exists() for p in cands):
+    # Armed only once a barrier record has existed on this host: until S7 wires the Monday job to
+    # `evolve reconcile`, nothing writes one, and a daily alarm would mention the owner for nothing
+    # (pick B of the landing review). A stale or unreadable record still alarms.
+    print("skip\tnot armed — no %s on this host yet" % bpath.name)
+    sys.exit(0)
+doc, err = None, None
+if not bpath.is_file():
+    err = "no %s" % bpath.name
+else:
+    try:
+        doc = json.loads(bpath.read_text(encoding="utf-8"))
+    except Exception as e:
+        err = "%s unreadable (%s)" % (bpath.name, e.__class__.__name__)
+if isinstance(doc, dict) and doc.get("cycle") == exp_cycle and isinstance(doc.get("deadline"), str):
+    ds = doc["deadline"]
+    ds = ds[:-1] + "+00:00" if ds.endswith("Z") else ds
+    try:
+        dd = datetime.datetime.fromisoformat(ds)
+        if dd.tzinfo is None:
+            dd = dd.replace(tzinfo=now.tzinfo)
+        deadline = dd
+    except ValueError:
+        pass
+valid = (
+    isinstance(doc, dict)
+    and doc.get("cycle") == exp_cycle
+    and isinstance(doc.get("expected"), list)
+    and isinstance(doc.get("missing"), list)
+    and bool(re.fullmatch(r"[0-9a-f]{64}", str(doc.get("plan_sha") or "")))
+)
+if valid:
+    print("ok\t%s (%d expected, %d missing, plan %s)" % (exp_cycle, len(doc["expected"]), len(doc["missing"]), doc["plan_sha"][:12]))
+elif now < deadline:
+    print("skip\tbefore Monday deadline (%s) for %s — not due yet" % (deadline.strftime("%Y-%m-%dT%H:%M%z"), exp_cycle))
+else:
+    why = err or ("cycle is %r, expected %s" % (doc.get("cycle") if isinstance(doc, dict) else None, exp_cycle)
+                  if not (isinstance(doc, dict) and doc.get("cycle") == exp_cycle)
+                  else "missing expected/missing lists or plan_sha")
+    print("fail\t%s past %s" % (why, deadline.strftime("%Y-%m-%dT%H:%M%z")))
+' "$host" "$LOGDIR" "${HEALTH_NOW:-}" "${HEALTH_MONDAY_HOST:-}" "${HEALTH_BARRIER_FILE:-}" 2>/dev/null)
+  bkind=$(printf '%s\n' "$bverdict" | awk -F'\t' 'NR==1 {print $1}')
+  bmsg=$(printf '%s\n' "$bverdict" | awk -F'\t' 'NR==1 {print $2}')
+  if [ "$bkind" = skip ]; then
+    echo "barrier: $bmsg"
+  elif [ "$bkind" = ok ]; then
+    echo "barrier: ok — $bmsg"
+  elif [ "$bkind" = fail ]; then
+    echo "barrier: FAIL — $bmsg"
+    DEADMAN="${HEALTH_DEADMAN_CMD:-}"
+    if [ -n "$DEADMAN" ]; then
+      "$DEADMAN" ping "$host" --fail --why "no evolve barrier this week" 2>&1 | sed 's/^/  /'
+    else
+      dm=$([ -f "$BIN/deadman" ] && echo "$BIN/deadman" || peer deadman)
+      if [ -n "$dm" ]; then
+        python3 "$dm" ping "$host" --fail --why "no evolve barrier this week" 2>&1 | sed 's/^/  /'
+      else
+        echo "  barrier: failing — lighthouse deadman not installed"
+      fi
+    fi
+  else
+    echo "barrier: could not check evolve-barrier-latest.json"
   fi
 fi
 
@@ -383,6 +513,143 @@ else
   else echo "disk: $free GB free on $vol"; rm -f "$state.disk"; fi
 fi
 
+# The kernel-leak watch (the 2026-10-27 RAM-leak design in regatta's docs/, D3-A): on macOS 26.x a `#!` script started by
+# its `#!` line that starts another `#!` script leaked 1 KiB of wired kernel memory per run, freed only by a
+# restart (`data_shared.kalloc.1024` on 26.3, `data.kalloc.1024` on 26.5): the always-on Mac held 7 GB after
+# 12.7 days and swapped. 27.2 fixed it; this tells us if an update brings it back. The two zones are read
+# one at a time with `zprint <zone>` (no root; a non-root user sees the size columns as 0, so bytes = the
+# in-use count x 1024, the column under the header's `inuse`: a fixed position would read a neighbouring
+# column, all 0 for this user, if zprint's layout moved) and summed. A zone the OS does not have prints
+# nothing at all and is left out of the sum (output with no row for the zone is a moved layout, blind) (27.2 has both, probed; 26.3 had data_shared…, probed by the RAM-leak design; 26.5's data… is from an outside write-up, not probed); with neither, or no zprint
+# (Linux, CI), one quiet "n/a" line, never a failure. A zprint that fails, or whose header has no `inuse`, is
+# not "n/a": the watch is blind, and that is posted like a failing check under its own state file, so a
+# regression cannot hide behind it (what did read is still judged: a partial sum over the alarm line alarms, and
+# a partial ok clears nothing); the alarm's state is left as it was. Warn at 2 GiB is logged only; the
+# alarm at 4 GiB is posted like a failing check, under its own state file, the text holding the alarm line
+# and no reading (post_once compares text), once a week while it lasts. As the disk line: a warn keeps what
+# was posted, only a reading under the warn line clears it. Thresholds in GiB from the config dir's
+# `lighthouse/kalloc-warn-gb` and `lighthouse/kalloc-alarm-gb` (a number, decimals allowed), else these
+# defaults; a value that is no positive number is the default, and so are both when warn is not under alarm
+# (inverted, the warn band that holds a posted alarm would vanish). HEALTH_KALLOC (on|off) and
+# HEALTH_ZPRINT_CMD (replaces zprint, a path or a name) and HEALTH_ZPRINT_TIMEOUT (seconds, 60) are for the suite, as the other lines' HEALTH_*_CMD.
+KALLOC_ZONES="data.kalloc.1024 data_shared.kalloc.1024"
+KALLOC_WARN_GB=2 KALLOC_ALARM_GB=4   # defaults, GiB
+KALLOC="${HEALTH_KALLOC:-on}"        # the kernel-leak watch (above)
+kalloc_gb() {  # <config key> <default>: a positive number from the key, else the default
+  local v; v=$(core 'print(common.config_line(sys.argv[2]))' "$1" 2>/dev/null)
+  case "$v" in ''|*[!0-9.]*|*.*.*|.|*.) echo "$2"; return;; esac
+  awk -v v="$v" 'BEGIN {exit !(v + 0 > 0)}' && echo "$v" || echo "$2"
+}
+# kzprint <zone>: zprint's own output, exit and stderr, bounded in time (launchd skips a calendar job's later fires
+# while it is still running, and zprint asks the kernel at the moment of memory pressure the watch is for); a
+# timeout is exit 124. HEALTH_ZPRINT_TIMEOUT (seconds) is for the suite.
+kzprint() { python3 -I -c 'import os, subprocess, sys
+try:
+    t = float(sys.argv[3])
+except ValueError:
+    t = 60.0
+if not 0 < t <= 86400:   # also nan and inf; past about 2.1e6 s poll() overflows its millisecond int
+    t = 60.0
+try:
+    p = subprocess.Popen([sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+except OSError as e:
+    sys.stderr.write("%s\n" % e); sys.exit(127)
+try:
+    out, err = p.communicate(timeout=t)
+except subprocess.TimeoutExpired:
+    p.kill()   # no wait: a zprint stuck in the kernel may not die, and this must not wait for it
+    sys.stderr.write("no answer in %g s\n" % t); sys.stderr.flush(); os._exit(124)
+sys.stdout.write(out.decode("utf-8", "replace")); sys.stderr.write(err.decode("utf-8", "replace"))
+rc = p.returncode
+sys.exit(128 - rc if rc < 0 else rc)   # a signal is 128+n, as a shell reports it' "$zp" "$1" "${HEALTH_ZPRINT_TIMEOUT:-60}"; }
+if [ "$KALLOC" != on ]; then
+  echo "kalloc: off (KALLOC in bin/health)"
+else
+  # /usr/bin/zprint by default, not the first on PATH: health's PATH puts Homebrew's directories first, and a cask
+  # of that name (a Clojure formatter) would be read for the kernel's
+  zp=$(command -v "${HEALTH_ZPRINT_CMD:-/usr/bin/zprint}" 2>/dev/null || true)   # a path or a name, as the other overrides
+  if [ ! -x "$zp" ]; then echo "kalloc: n/a — no zprint here"   # also an empty $zp
+  else
+    kw=$(kalloc_gb lighthouse/kalloc-warn-gb "$KALLOC_WARN_GB"); ka=$(kalloc_gb lighthouse/kalloc-alarm-gb "$KALLOC_ALARM_GB")
+    if ! awk -v w="$kw" -v a="$ka" 'BEGIN {exit !(w + 0 < a + 0)}'; then
+      echo "kalloc: thresholds $kw/$ka GiB ignored — warn must be under alarm; the defaults $KALLOC_WARN_GB/$KALLOC_ALARM_GB hold"
+      kw=$KALLOC_WARN_GB; ka=$KALLOC_ALARM_GB
+    fi
+    kz=""; kcount=0; kblind=""; kerr=""; kef=$(mktemp "$LOGDIR/health.kalloc.err.XXXXXX" 2>/dev/null) || kef="$LOGDIR/health.kalloc.err.$$"   # per run: a hand run may overlap the daily one
+    for z in $KALLOC_ZONES; do
+      zo=$(kzprint "$z" 2>"$kef"); zrc=$?
+      # the column header's `inuse` is one token, the zone's name two there ("zone name") and one in a row
+      n=$(printf '%s\n' "$zo" | awk -v z="$z" '/^zone name/ {for (i = 1; i <= NF; i++) if ($i == "inuse") col = i - 1}
+        $1 == z {print ((col && $col ~ /^[0-9]+$/) ? $col + 0 : "?"); exit}')
+      # a row that came with a non-zero exit still counts: the leak is what it is, and the exit is posted beside it
+      case "$n" in ''|'?') ;; *) kz="${kz:+$kz, }$n in $z"; kcount=$((kcount + n));; esac
+      if [ "$zrc" != 0 ]; then kblind="${kblind:+$kblind; }zprint $z exited $zrc"; [ -s "$kef" ] && kerr="${kerr:+$kerr
+}$(head -c 400 "$kef")"
+      elif [ "$n" = "?" ]; then kblind="${kblind:+$kblind; }zprint $z has no inuse column"
+      elif [ -z "$n" ] && [ -s "$kef" ]; then   # no row and a complaint: not a zone the OS lacks (that prints nothing at all)
+        kblind="${kblind:+$kblind; }zprint $z printed no row and said something"; kerr="${kerr:+$kerr
+}$(head -c 400 "$kef")"
+      elif [ -z "$n" ] && case "$zo" in *[![:space:]]*) true;; *) false;; esac; then   # output, but no row starts with the zone: a moved layout (no pipe: under pipefail grep -q's early exit fails a large one)
+        kblind="${kblind:+$kblind; }zprint $z printed no row for the zone"; fi
+    done
+    rm -f "$kef"
+    klvl=""
+    if [ -n "$kz" ]; then
+      # level (ok|warn|alarm) and the size as text, from the byte count (awk: the thresholds may be decimals)
+      kv=$(awk -v n="$kcount" -v w="$kw" -v a="$ka" 'BEGIN {
+        b = n * 1024; g = b / 1073741824
+        lvl = (g >= a) ? "alarm" : (g >= w) ? "warn" : "ok"
+        printf "%s %s\n", lvl, (g >= 1) ? sprintf("%.2f GiB", g) : sprintf("%.1f MiB", b / 1048576) }')
+      klvl=${kv%% *}; ksize=${kv#* }
+      case "$klvl" in alarm|warn|ok) ;; *) kblind="${kblind:+$kblind; }the size arithmetic gave nothing"; klvl="";; esac
+    fi
+    # Blind (a zone that did not read, a moved column, a broken awk) is its own post, beside the reading of
+    # what did read: a partial sum already over the alarm line is a certain alarm, the sum only grows.
+    if [ -n "$kblind" ]; then
+      echo "kalloc: not read — $kblind${kz:+ (read: $kz)}"
+      [ -z "$kerr" ] || printf '%s\n' "$kerr" | sed 's/^/  /'
+      post_once "$state.kalloc.blind" "the kernel-memory watch" "zprint did not give the kalloc.1024 reading, so the leak watch is blind (the zone and its exit are in health.log) — run zprint on the kalloc.1024 zones by hand to see why"
+    else rm -f "$state.kalloc.blind"; fi
+    if [ -z "$kz" ]; then
+      [ -n "$kblind" ] || echo "kalloc: n/a — neither zone ($KALLOC_ZONES) is in zprint here"
+    else
+      case "$klvl" in
+        alarm) echo "kalloc: ALARM $ksize wired in kalloc.1024 ($kz; alarm at $ka GiB, warn at $kw)"
+          post_once "$state.kalloc" "kernel memory (kalloc.1024)" "wired kernel memory in the kalloc.1024 zones is at or over $ka GiB, as the macOS 26 script-chain leak did; only a restart frees it, before the Mac swaps — the 2026-10-27 RAM-leak design in regatta's docs/";;
+        warn) echo "kalloc: warn $ksize wired in kalloc.1024 ($kz; warn at $kw GiB, alarm at $ka)";;
+        ok) [ -n "$kblind" ] || { echo "kalloc: $ksize wired in kalloc.1024 ($kz)"; rm -f "$state.kalloc"; };;   # a part-read ok clears nothing
+      esac
+    fi
+  fi
+fi
+
+# Process footprint, beside the wired-kernel watch. kalloc_gb's validation applies
+# to these independent config keys too. Warn keeps an alarm; only a clean reading
+# below warn clears it. A failed read is its own post and clears no alarm; n/a/off
+# leave both records alone. The helper logs the largest process and swap each run,
+# and all other processes above warn in top's 20-row snapshot. Posted names/pids and
+# threshold stay fixed while sizes move, following post_once's weekly cadence.
+PROCMEM="${HEALTH_PROCMEM:-on}"
+if [ "$PROCMEM" != on ]; then
+  echo "procmem: off (PROCMEM in bin/health)"
+else
+  pw=$(kalloc_gb lighthouse/procmem-warn-gb 4); pa=$(kalloc_gb lighthouse/procmem-alarm-gb 8)
+  if ! awk -v w="$pw" -v a="$pa" 'BEGIN {exit !(w + 0 < a + 0)}'; then
+    echo "procmem: thresholds $pw/$pa GiB ignored — warn must be under alarm; the defaults 4/8 hold"
+    pw=4; pa=8
+  fi
+  pmfail=$(python3 -I "$LIB/health_procmem.py" "$pw" "$pa"); pmrc=$?
+  case "$pmrc" in
+    0) rm -f "$state.procmem" "$state.procmem.blind";;
+    10) rm -f "$state.procmem.blind";;
+    20) rm -f "$state.procmem.blind"; post_once "$state.procmem" "process memory" "$pmfail";;
+    30) post_once "$state.procmem.blind" "the process-memory watch" "$pmfail";;
+    40) ;;   # off macOS: no reading, so no evidence of recovery
+    *) echo "procmem: not read — footprint reader exited $pmrc"
+      post_once "$state.procmem.blind" "the process-memory watch" "the process footprint reader failed, so the watch is blind — see health.log";;
+  esac
+fi
+
 # hookwatch's pin (autofinish-exclude S4), read from its state as text, whichever check runs below:
 # bootstrap.sh --check never reads it, and a pin on a Mac nobody watches must reach the bulletin
 # (the landing review, finding 14). Posted once per pin by post_once's own rule.
@@ -396,6 +663,45 @@ if isinstance(s, dict) and s.get("to"):
     print("%s pinned at %s by hookwatch (%s)%s" % (os.path.basename(str(s.get("root") or "the primary")), str(s["to"])[:12],
           s.get("why") or "a hook fault", "; revert PR %s" % s["pr"] if s.get("pr") else ""))' 2>/dev/null)
 if [ -n "$pin" ]; then echo "hookwatch: $pin"; post_once "$state.pin" "hookwatch's pin" "$pin"; else rm -f "$state.pin"; fi
+
+# The override read (override-intent S1, D1-E): every branch of every open repo through the GitHub API, and a
+# logbook mention for each review saying `override: owner` that no start site named yet (the core's override_read,
+# one notice per code, looked up first). Then this host's own --check: a host that cannot file a notice is posted.
+if [ "$OVERRIDES" != on ]; then
+  echo "overrides: off (OVERRIDES in bin/health)"
+else
+  oread=$(core 'print("\n".join(common.override_read()))' 2>&1); printf '%s\n' "$oread"
+  ogaps=$(core 'print("; ".join(common.override_notice_gaps()))' 2>/dev/null) || ogaps="a check that ran (the core's gap check failed)"
+  # posted only where an override can matter (override-intent's fix round, D1-A): this host's registry holds a
+  # confidential scope (a torn one or a core that will not say counts), or this read met an override it could not file
+  oconf=$(core 'reg, torn = common.read_registry(); print("yes" if torn or common.confidential_scopes(reg=reg) else "no")' 2>/dev/null) || oconf=yes
+  if [ -z "$ogaps" ]; then rm -f "$state.notice"
+  elif [ "$oconf" != no ] || printf '%s\n' "$oread" | grep -q '^override notice .*: not filed'; then
+    echo "override notice: cannot file, lacks $ogaps"; post_once "$state.notice" "the override notice" "$host lacks $ogaps — an owner override started here reaches nobody (health --check)"
+  else rm -f "$state.notice"; echo "override notice: cannot file, lacks $ogaps — not posted: no confidential scope here, and no override this read could not file"; fi
+fi
+
+# The vendor CLIs' session hooks (vendor-hooks-gated, 2026-11-07): `vendor-hooks sessions` reads keel's `sheep check`
+# and exits 3 while a Codex or agy hooks file reads "never hooked" where this Mac gates sessions; posted like a failing
+# check, naming the files and `sheep gate`, under its own state file. 0 is clean or a gate refused here (its line
+# says why); any other exit is "could not tell". Read-only: `vendor-hooks apply` is what gates.
+if [ "$SESSIONS" = on ]; then
+  echo "sessions:"
+  if [ -n "${HEALTH_SESSIONS_CMD:-}" ]; then ss=$("$HEALTH_SESSIONS_CMD" 2>&1); else ss=$(python3 "$BIN/vendor-hooks" sessions 2>&1); fi
+  ssrc=$?
+  printf '%s\n' "$ss" | sed 's/^/  /'
+  if [ "$ssrc" = 0 ]; then rm -f "$state.sessions"
+  elif [ "$ssrc" = 3 ]; then
+    files=$(printf '%s\n' "$ss" | sed -n 's/^FAIL \(.*\): never hooked — .*/\1/p' | paste -sd ',' - | sed 's/,/, /g')
+    post_once "$state.sessions" "a vendor CLI's session hooks" "${files:-a hooks file} never hooked, so its sessions do not report — run keel's sheep gate (or lighthouse's vendor-hooks apply)"
+  else
+    # could not tell: the posted state stays, as logged-out's below, so a dark file posted before is never posted
+    # again as new once it reads again (round 1's review)
+    echo "sessions: could not tell (exit $ssrc) — skipped"
+  fi
+else
+  echo "sessions: off (SESSIONS in bin/health)"
+fi
 
 if [ "$LOGGED_OUT" = on ] && [ -x "$ACCOUNT" ]; then
   # a probe that fails or prints no list is "could not tell": the posted state stays, so a recovery never posts a

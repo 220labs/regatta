@@ -28,8 +28,8 @@ and a host's own write needs no ssh and no peer awake. Nothing here places work:
 any eligible host with room, so a host that shrinks when it is overloaded and grows back when it is idle is what
 moves runs to the hosts with room.
 
-The bounds, one line per host in `lighthouse/reef` (a live limit: `regatta limit set reef <host>:<line>`, or
-`<line> --all` for a line per host; a `*:` line, for every host without its own, only in the base file
+The bounds, one line per host in `lighthouse/reef` (a live limit: `regatta limit set reef <host>:<line> --why '…'`,
+or `<line> --all --why '…'` for a line per host; a `*:` line, for every host without its own, only in the base file
 `<config>/lighthouse/reef`): `mode=on|advise|off`, `run=<floor>-<ceiling>`, `check=<floor>-<ceiling>`. `mode=on` needs
 both ranges; reef never moves a limit outside them, and moves one back inside at its next turn (bar a value the
 owner set by hand outside them, below); `run=N-N` pins a value. No line, or `mode=advise`, prints and logs what it would do and writes nothing; `mode=off` returns at once.
@@ -39,7 +39,11 @@ any host), so reef records what it saw and holds a whole cooldown, then judges f
 since. A hand-set value outside the bounds is not moved back inside: reef holds that limit, saying so, while the
 value and that limit's range stay as they were when it saw the hand set (a raise above a seeded ceiling stays the
 owner's). A range changed after it is the newer word: the hand set is spent for good (a baseline row), and the value
-clamps. While a limit is held the other is still judged, bar growth past held check slots, which keeps the order. One turn at a time per host (a lock beside the ledger): a turn that overlaps another exits 0.
+clamps. limit's own guard (`regatta limit set`) refuses for 24 h a move that undoes another writer's change to the
+same key, and counts a row with no session, written from a host it reads as this one, as reef's own: reef's step
+against a hand set made from a session or from another host is refused until that change is a day old, retried each
+cooldown (a clamp, every sweep), while one typed in a terminal here holds only reef's one cooldown; a session, or a
+terminal on another host, that undoes a reef move within 24 h needs `--over` (issue [reef-limit-guard]). While a limit is held the other is still judged, bar growth past held check slots, which keeps the order. One turn at a time per host (a lock beside the ledger): a turn that overlaps another exits 0.
 
 The rule, one step a turn, at most one change (or tried change) per host a COOLDOWN, judged over the samples of the
 last WINDOW taken since that change (at least MIN_POINTS of them, so the load the last change made is what is
@@ -50,11 +54,27 @@ measured before the next):
           for a slot holds memory, not CPU).
   cold  — the median load per core under 0.6× load-max, the newest sample under it too and at most one sample at
           or over it, none over load-max; free memory over twice headroom's `avail`, no swapping (a steady baseline
-          under 0.6× grows back, a load still rising never does). A hold says which of these failed: check slots up one while checks fill every slot (running or waiting), at their ceiling the run cap
-          up one while every run slot is busy (an idle host gains nothing from more room, and a burst could land on
-          it at once).
+          under 0.6× grows back, a load still rising never does). A hold says which of these failed: check slots up one while checks fill every slot (running or waiting), else the run cap
+          up one while its run demand fills every run slot: the busy ones (the sampler's, `dispatch --slots`: the
+          live runs, other CLIs' and a slot-share peer's, and the queue's reservations) plus the queued entries this
+          host could claim now (`dispatch-queue claimable`: the claim's own claimable(), the start floor and a need
+          the host lacks keeping an entry out, an --after only once the after test here passed it, a live run's own
+          --next left to that run's slot, none on a host that claims nothing or from a store that did not read),
+          read only when that step is judged. A cold host with work waiting grows though its slots are not all
+          taken yet; an idle host with nothing claimable holds (it gains nothing from more room, and a
+          burst could land on it at once), and a reader that fails counts no demand.
   else  — holds.
-CI runners on a host count in its load, which is the point: reef gives a host's room to its CI before its runs.
+The load is attributed (reef-blame-fix, 2026-11-20: a 10-core Mac's run cap sat at 1 for 20 h, cut for a load its one run
+likely did not make). Each sample splits the CPU the host used by process tree (hosts' load_shares): this login's runs and checks
+(each live run's claude and each check slot's holder, with everything under them), CI's runners, other logins (a
+builder's runs), this login's other work, the system. The history keeps the runs' part, and where at least MIN_POINTS
+points of the window carry it, the load rules above read the runs' own share of the load (load per core × that part)
+in place of the whole load: a host over load-max whose load its runs did not make holds (no step down, and no growth
+into a host loaded past its line), its line naming what made the load; under load-max, a host whose runs' share is
+cold grows, a CI's or a builder's load beside it notwithstanding, so long as the window's newest point carries the
+split and its whole load is not over load-max. Memory and swapping are
+judged whole, as before; a window without the split (an older sampler, a `ps` that failed) judges the whole load. A
+builder's own row counts its own runs, so its reef steps its own cap for its own load.
 
 Exit 0 done (a hold included); 2 a usage error, a refused line, or `apply` or `seed` under an unattended caller (a
 dispatched run never changes a limit; the sweep's job carries no marker); 3 a write that failed or read back
@@ -96,6 +116,9 @@ LIMITS = {"check": "wharf-runs/check-slots", "run": "wharf-runs/run-cap"}
 SHRINK = ("check", "run")   # the order a hot host gives up slots
 GROW = ("check", "run")     # the order a cold host takes them back
 MODES = ("on", "advise", "off")
+# hosts' load_shares classes, as a hold or a change names what made the load
+SOURCE_WORDS = {"runs": "this login's runs and checks", "ci": "CI's runners", "logins": "other logins (a builder's runs)",
+                "mine": "this login's other work", "system": "the system (Spotlight, the OS)"}
 
 
 class Refused(ValueError):
@@ -161,18 +184,29 @@ def bounds(host):
 # ---- the readings ---------------------------------------------------------------------------------------
 
 def tool(name):
-    env = os.environ.get("REEF_TOOL_" + name.upper())
+    """The command for peer NAME; REEF_TOOL_<NAME> (dashes as underscores) stands one in for the suite. wharf-runs'
+    dispatch-queue from this checkout's module first (the version this file was built with, as hosts' peer()), then
+    the core's lookup; None when it is nowhere."""
+    env = os.environ.get("REEF_TOOL_" + name.upper().replace("-", "_"))
     if env:
         return [env]
     if name == "regatta":
         return [str(Path(find_core.hooks()).resolve().parent / "bin" / "regatta")]
+    if name == "dispatch-queue":
+        p = Path(__file__).resolve().parents[2] / "wharf-runs" / "bin" / name
+        p = p if p.is_file() else common.tool(name)
+        return [sys.executable, str(p)] if p else None
     return [sys.executable, str(Path(__file__).resolve().parent / name)]
 
 
 def run(cmd, timeout=180, host=None):
     # HOST: limit names this host by LIMIT_HOST, else the core's host_name(), while the sampler's row may carry
     # DISPATCH_HOST's spelling; the row's name is the one reef judges, so limit is told it
-    env = dict(os.environ, LIMIT_HOST=host) if host else None
+    # and a session's id never rides on reef's write: limit judges a change's writer by it, so a reef move made from a
+    # sweep typed in a session would read as another writer to every later launchd reef, which could not undo it
+    # for 24 h (reef-why's landing review, 2026-11-14)
+    env = {k: v for k, v in dict(os.environ, LIMIT_HOST=host).items()
+           if k not in ("CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID")} if host else None
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -194,6 +228,22 @@ def row_of(path):
         return None
 
 
+def queued_here(host):
+    """How many queued entries HOST (this host) could claim now, `dispatch-queue claimable`'s count, or None when it
+    does not answer: the caller counts None as no demand (a queue that cannot be read never grows a cap)."""
+    cmd = tool("dispatch-queue")
+    if not cmd:
+        return None
+    try:
+        # its own process group, killed whole on the timeout: the queue's fetch runs git under the clone's lock, and a
+        # git left running past a killed parent would outlive the lock (dispatch-queue's _clone_run)
+        r = common.run_group(cmd + ["claimable"], 120, env=dict(os.environ, DISPATCH_HOST=host))   # the host reef judges
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stdout.strip()
+    return int(out) if r.returncode == 0 and out.isdigit() else None
+
+
 def current(host, which):
     """The limit's value on HOST as `regatta limit get` reads it, an int or None."""
     rc, out, _ = run(tool("regatta") + ["limit", "get", LIMITS[which], "--on", host], timeout=90, host=host)
@@ -213,8 +263,28 @@ def window(row, now, since=None):
             and isinstance(p[0], (int, float)) and start < p[0] <= now + 60]
 
 
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def own_points(pts):
+    """[(at, load per core × the runs' part of the CPU)] for each point that carries both: the load this login's runs
+    and checks made, the sampler's fifth number (hosts' load_shares)."""
+    return [(p[0], p[1] * p[4]) for p in pts if len(p) >= 5 and num(p[1]) and num(p[4]) and 0 <= p[4] <= 1]
+
+
+def source(row):
+    """What made the load, from the newest row's load_by: `CI's runners 6.2 cores, …` biggest first (the classes
+    using a tenth of a core or more, four at most), or "" when the row has none."""
+    lb = row.get("load_by") if isinstance(row.get("load_by"), dict) else {}
+    bits = sorted(((v, k) for k, v in lb.items() if num(v) and v >= 0.1 and k in SOURCE_WORDS), reverse=True)[:4]
+    return ", ".join("%s %.1f cores" % (SOURCE_WORDS[k], v) for v, k in bits)
+
+
 def judge(row, now, since=None):
-    """("hot"|"cold"|"hold", why) from the row's window (since SINCE) and its newest readings."""
+    """("hot"|"cold"|"hold", why) from the row's window (since SINCE) and its newest readings. Where at least
+    MIN_POINTS points carry the runs' part of the CPU, the load rules read the runs' own share of the load, never the
+    host's whole load: a load the runs do not make is not theirs to give back, nor a reason to hold their growth."""
     lim = row.get("limits") or {}
     lmax = lim.get("load_max") or 1.5
     pts = window(row, now, since)
@@ -226,40 +296,78 @@ def judge(row, now, since=None):
     avail, rate = mem.get("avail"), mem.get("rate")
     a_lim, r_lim = lim.get("avail"), lim.get("rate")
     med = statistics.median(loads)
-    hot = []
+    own = own_points(pts)
+    src = source(row)
+    made = "; made by %s (newest sample)" % src if src else ""
+    hot, not_runs = [], None
     if med > lmax * HOT_LOAD:
-        hot.append("load %.2f per core (median of %d) over load-max %.2f" % (med, len(loads), lmax))
+        if len(own) < MIN_POINTS:
+            hot.append("load %.2f per core (median of %d) over load-max %.2f" % (med, len(loads), lmax))
+        else:
+            o_med = statistics.median(v for _, v in own)
+            if o_med > lmax * HOT_LOAD:
+                hot.append("load %.2f per core (median of %d) over load-max %.2f, its runs' share %.2f over it on its own%s"
+                           % (med, len(loads), lmax, o_med, made))
+            else:
+                not_runs = "load %.2f per core (median of %d) over load-max %.2f, its runs' share only %.2f: not its runs' load%s" % (
+                    med, len(loads), lmax, o_med, made)
     if isinstance(avail, (int, float)) and a_lim and avail < a_lim * HOT_AVAIL:
         hot.append("%.0f %% free, under %.0f %%" % (avail, a_lim * HOT_AVAIL))
     if isinstance(rate, (int, float)) and r_lim and rate > r_lim * HOT_RATE:
         hot.append("swapping %.0f MB/s, over %.0f" % (rate, r_lim * HOT_RATE))
     if hot:
-        return "hot", "; ".join(hot)
+        return "hot", "; ".join(hot + ([not_runs] if not_runs else []))
+    if not_runs:
+        # over load-max, not by its runs: nothing given back, and no growth into a host loaded past its line either
+        return "hold", not_runs + " — holds"
     rates = [p[3] for p in pts if isinstance(p[3], (int, float))]
-    newest = max((p for p in pts if isinstance(p[1], (int, float))), key=lambda p: p[0])[1]
     line, why_not = lmax * COLD_MEDIAN, []
-    if med >= line:
-        why_not.append("median load %.2f per core, not under %.2f (0.6× load-max)" % (med, line))
+    last = max((p for p in pts if isinstance(p[1], (int, float))), key=lambda p: p[0])
+    if len(own) >= MIN_POINTS and max(own)[0] == last[0]:
+        # the runs' own share is the load judged: another login's or CI's load holds no growth of this host's runs.
+        # Only while the newest point carries the split (a newest load unsplit is judged whole), and never into a host
+        # whose newest sample is over load-max, whoever made it
+        series, what = [v for _, v in own], "its runs' share of the load"
+        newest = max(own)[1]
+        if last[1] > lmax:
+            why_not.append("newest sample's whole load %.2f, over load-max %.2f" % (last[1], lmax))
+    else:
+        series, what = loads, "load"
+        newest = last[1]
+    o_med = statistics.median(series)
+    if o_med >= line:
+        why_not.append("median %s %.2f per core, not under %.2f (0.6× load-max)" % (what, o_med, line))
     if newest >= line:
         why_not.append("newest sample %.2f, not under %.2f (rising)" % (newest, line))
-    if sum(1 for x in loads if x >= line) > 1:
-        why_not.append("%d samples at or over %.2f" % (sum(1 for x in loads if x >= line), line))
-    if max(loads) > lmax * COLD_PEAK:
-        why_not.append("a sample at %.2f, over %.2f (0.8× load-max)" % (max(loads), lmax * COLD_PEAK))
+    if sum(1 for x in series if x >= line) > 1:
+        why_not.append("%d samples at or over %.2f" % (sum(1 for x in series if x >= line), line))
+    if max(series) > lmax * COLD_PEAK:
+        why_not.append("a sample at %.2f, over %.2f (0.8× load-max)" % (max(series), lmax * COLD_PEAK))
     floor = (a_lim or 10) * COLD_AVAIL
     if not (isinstance(avail, (int, float)) and avail > floor):
         why_not.append("%s %% free, cold needs over %.0f %%" % ("?" if avail is None else "%.0f" % avail, floor))
     if not all(r < 1 for r in rates + ([rate] if isinstance(rate, (int, float)) else [])):
         why_not.append("swapping in the window")
     if not why_not:
-        return "cold", "load %.2f per core (median of %d), at most %.2f, %.0f %% free, no swapping" % (med, len(loads), max(loads), avail)
+        if series is loads:
+            return "cold", "load %.2f per core (median of %d), at most %.2f, %.0f %% free, no swapping" % (med, len(loads), max(loads), avail)
+        return "cold", "its runs' share of the load %.2f per core (median of %d), at most %.2f, of a load of %.2f%s; %.0f %% free, no swapping" % (
+            o_med, len(series), max(series), med, made, avail)
     return "hold", "within load-max %.2f, not cold: %s" % (lmax, "; ".join(why_not))
 
 
-def decide(row, b, cur, now, last_change=None, demand=None, held=()):
+def run_words(busy, queued, cap):
+    """`<busy> of <cap> run slots busy`, and what waits for this host beside them (QUEUED: None, the queue unread)."""
+    return "%s of %d run slots busy%s" % ("?" if busy is None else busy, cap, ", the queue unread" if queued is None
+                                          else ", %d more queued for here" % queued if queued else "")
+
+
+def decide(row, b, cur, now, last_change=None, demand=None, held=(), queued=0):
     """The plan: {"state", "why", "changes": [(which, from, to, why)], "note"} for the row, the bounds B, the
     current values CUR ({"run": n, "check": n}), the last change's time on this host, DEMAND, the checks running
-    or waiting here (None: unknown), and HELD, the limits a hand set holds (never moved). Pure: the suite's."""
+    or waiting here (None: unknown), HELD, the limits a hand set holds (never moved), and QUEUED, the queued
+    entries this host could claim now (None: unread, counted as none), or a callable that reads them, called only
+    when the run cap's growth is judged (plan["queued"] says what it read). Pure but for that callable: the suite's."""
     state, why = judge(row, now, last_change)
     plan = {"state": state, "why": why, "changes": [], "note": ""}
     if b.get("mode") == "off":
@@ -286,6 +394,7 @@ def decide(row, b, cur, now, last_change=None, demand=None, held=()):
                 return plan
         plan["note"] = "hot at every floor: nothing left to give back here"
     elif state == "cold":
+        rb = None   # the busy run slots, once the run cap is judged
         for k in GROW:
             if k in held:
                 if k == "check" and rng[k] and cur[k] < rng[k][1]:
@@ -301,14 +410,28 @@ def decide(row, b, cur, now, last_change=None, demand=None, held=()):
                 return plan
             if not rng[k] or cur[k] >= rng[k][1]:
                 continue
-            busy = slots.get("busy") if k == "run" else demand
-            if not (isinstance(busy, int) and busy >= cur[k]):
-                plan["note"] = "room, and %s of %d %s busy: no need to grow" % (
-                    busy if busy is not None else "?", cur[k], "run slots" if k == "run" else "check slots (running or waiting)")
-                return plan
+            if k == "run":
+                # run demand: the busy slots and what waits for this host; a reader that failed counts none
+                rb = slots.get("busy") if isinstance(slots.get("busy"), int) else None
+                if callable(queued):
+                    queued = plan["queued"] = queued()
+                need = (rb or 0) + (queued if isinstance(queued, int) else 0)
+                if need < cur[k]:
+                    plan["note"] = "room, and %s: no need to grow" % run_words(rb, queued, cur[k])
+                    continue
+            elif not (isinstance(demand, int) and demand >= cur[k]):
+                plan["note"] = "room, and %s of %d check slots (running or waiting) busy: no need to grow" % (
+                    demand if demand is not None else "?", cur[k])
+                continue
+            if plan["note"]:
+                plan["note"] = "room, and %s of %d check slots busy; %s: run cap %d → %d" % (
+                    demand if demand is not None else "?", cur["check"], run_words(rb, queued, cur[k]), cur[k], cur[k] + 1)
+            elif k == "run":   # check slots at their ceiling: the run step still names the demand it grew for
+                plan["note"] = "room, and %s: run cap %d → %d" % (run_words(rb, queued, cur[k]), cur[k], cur[k] + 1)
             plan["changes"].append((k, cur[k], cur[k] + 1, why))
             return plan
-        plan["note"] = "room, at every ceiling" if any(rng.values()) else "room; no bounds to grow into (%s)" % KEY
+        if not plan["note"]:
+            plan["note"] = "room, at every ceiling" if any(rng.values()) else "room; no bounds to grow into (%s)" % KEY
     return plan
 
 
@@ -466,7 +589,7 @@ def make_plan(a, host):
             if rk and isinstance(cur.get(k), int) and not rk[0] <= cur[k] <= rk[1] \
                     and (k in seen or hand.get(k) == (cur[k], rng_s[k])):
                 held.add(k)
-    plan = decide(row, b, cur, now, last_change(host), check_demand(), held)
+    plan = decide(row, b, cur, now, last_change(host), check_demand(), held, lambda: queued_here(host))
     held_note = "; ".join("held: %s %d was set by hand outside its bounds %d-%d (reef leaves it while the value and its range stand)"
                           % ((LIMITS[k], cur[k]) + tuple(b[k])) for k in sorted(held))
     if seen and b["mode"] == "on" and any(c[3].startswith("outside its bounds") for c in plan["changes"]):
@@ -481,6 +604,7 @@ def make_plan(a, host):
         plan["note"] = held_note + ("; " + plan["note"] if plan["note"] else "")
     plan.update(host=host, at=int(now), mode=b["mode"], bounds=canon(b), source=src, current=cur, seen=seen,
                 spent=spent, ranges=rng_s)
+    plan.setdefault("queued", None)   # not read this turn: no run-cap growth was judged
     return plan, None
 
 
@@ -577,7 +701,10 @@ def cmd_apply(a):
             record(dict(entry, done=False))
             continue
         # limit set reads the value back itself and exits 3 when it reads otherwise: its 0 is the proof
-        code, out, err = run(tool("regatta") + ["limit", "set", LIMITS[k], "%s:%d" % (host, t)], timeout=180, host=host)
+        # --why: limit set refuses a change without one (since 2026-11-04); every write reef tried failed on it
+        # until reef-why (2026-11-13), so the laptop sat at 2 check slots through a day of load 5-26
+        code, out, err = run(tool("regatta") + ["limit", "set", LIMITS[k], "%s:%d" % (host, t), "--why", "reef: " + why],
+                             timeout=180, host=host)
         done = code == 0
         record(dict(entry, done=done, tried=True, **({} if done else {"error": tail(err, out)})))
         if not done:
@@ -630,7 +757,9 @@ def seed(host, row=None, dry_run=False):
     if dry_run:
         print("reef %s: would set %s %s:%s" % (host, KEY, host, line))
         return 0
-    code, out, err = run(tool("regatta") + ["limit", "set", KEY, "%s:%s" % (host, line)], timeout=180, host=host)
+    code, out, err = run(tool("regatta") + ["limit", "set", KEY, "%s:%s" % (host, line), "--why",
+                                            "reef seed: from run cap %d, check slots %d" % (cur["run"], cur["check"])],
+                         timeout=180, host=host)
     now = int(time.time())
     if code in (0, 3):   # 3: limit set wrote the line and read it back otherwise; the line stands, so does its baseline
         record({"at": now, "host": host, "key": KEY, "from": None, "to": line, "seeded": True, "mode": "on",

@@ -114,6 +114,21 @@ has "$T/c6" "ERROR bin/late names a record by the path it left" "  names the fil
 check "$(DI relink)" "rewrote bin/late" "relink fixes it"
 has "$R/bin/late" "docs/record/pickup-b-2026-09-25.md and [B](../docs/record/pickup-b-2026-09-25.md)" "  the path and the link"
 rm "$R/bin/late"
+mkdir -p "$R/docs/probe-2026-10-02/out" "$R/modules/wharf-runs/bin" "$R/modules/sextant/libexec"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/claude-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/sextant-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/modules/wharf-runs/bin/claude-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/modules/sextant/libexec/sextant-host.c"
+printf 'evidence: docs/pickup-b-2026-09-25.md and [B](../../pickup-b-2026-09-25.md)\n' > "$R/docs/probe-2026-10-02/out/deps.txt"
+cp "$R/bin/claude-host.c" "$T/host.before"; cp "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"
+DI check --strict > "$T/c7"; check $? 0 "the stamped hosts and a dated evidence folder naming a moved record: no ERROR"
+check "$(DI relink)" "" "  relink rewrites none of them"
+cmp -s "$R/bin/claude-host.c" "$T/host.before" && cmp -s "$R/bin/sextant-host.c" "$T/host.before"; check $? 0 "  bin/claude-host.c and bin/sextant-host.c: byte for byte as written"
+cmp -s "$R/modules/wharf-runs/bin/claude-host.c" "$T/host.before" && cmp -s "$R/modules/sextant/libexec/sextant-host.c" "$T/host.before"; check $? 0 "  modules/ copies of claude-host.c and sextant-host.c: byte for byte as written (coding-scope S2)"
+cmp -s "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"; check $? 0 "  docs/<topic>-<date>/: byte for byte as written"
+printf 'undated: docs/pickup-b-2026-09-25.md\n' > "$R/docs/handoff/plain.txt"
+check "$(DI relink)" "rewrote docs/handoff/plain.txt" "  an undated docs/ folder is still live"
+rm -r "$R/bin/claude-host.c" "$R/bin/sextant-host.c" "$R/modules" "$R/docs/probe-2026-10-02" "$R/docs/handoff/plain.txt"
 check "$(DI move pickup-a-2026-09-29.md; echo "rc=$?")" "refused pickup-a-2026-09-29.md: already in docs/record/
 rc=1" "moving one already moved: refused, exit 1"
 
@@ -122,7 +137,9 @@ git -C "$R" branch -q -D claude/laptop/2026-10-01-busy
 git init -q -b main "$O"; git -C "$O" config user.email t@t; git -C "$O" config user.name t
 printf 'see projects/layer/docs/memo-2026-09-20.md\nand (`layer` docs/memo-2026-09-20.md), (layer docs/memo-2026-09-20.md), layer `docs/memo-2026-09-20.md`\n' > "$O/index.md"
 printf 'only prose: (`layer` docs/memo-2026-09-20.md)\n' > "$O/prose.md"
-mkdir -p "$O/memory" "$O/.claude"; printf 'then: projects/layer/docs/memo-2026-09-20.md\n' > "$O/memory/n.md"
+mkdir -p "$O/memory" "$O/.claude" "$O/modules/wharf-runs/bin"; printf 'then: projects/layer/docs/memo-2026-09-20.md\n' > "$O/memory/n.md"
+printf '// projects/layer/docs/memo-2026-09-20.md\n' > "$O/modules/wharf-runs/bin/claude-host.c"
+cp "$O/modules/wharf-runs/bin/claude-host.c" "$T/also-host.before"
 printf '{"in_place": ["memory/"]}\n' > "$O/.claude/workflow.json"; git -C "$O" add -A; git -C "$O" commit -qm o
 DI move memo-2026-09-20.md --section --also "$O" > "$T/m2"
 has "$T/m2" "refused memo-2026-09-20.md: named in AGENTS.md, other/index.md, other/prose.md — moves at /embark" "--section: a record a live file outside docs/ or another repo names is refused — a prose-only form included"
@@ -134,6 +151,7 @@ has "$R/AGENTS.md" "docs/record/memo-2026-09-20.md" "the build's form: AGENTS.md
 has "$O/index.md" "layer/docs/record/memo-2026-09-20.md" "  and --also's repo"
 has "$O/index.md" 'and (`layer` docs/record/memo-2026-09-20.md), (layer docs/record/memo-2026-09-20.md), layer `docs/record/memo-2026-09-20.md`' "  in its prose forms too"
 has "$O/memory/n.md" "then: projects/layer/docs/memo-2026-09-20.md" "  but never that repo's records (in_place)"
+cmp -s "$O/modules/wharf-runs/bin/claude-host.c" "$T/also-host.before"; check $? 0 "  nor a stamped launcher source in --also's repo"
 
 echo "due"
 git -C "$R" add -A; git -C "$R" commit -qm memo

@@ -4,33 +4,57 @@ Every Claude Code session that writes works in its own git worktree on its own `
 the checkpoint hook commits each turn there, pushes it, and keeps the primary checkout on `main`;
 `/finish` turns the branch into clean commits and lands it through a pull request.
 
+`council fences --arms codex --wall vendor --home <repo>` probes Codex's own wall. Only a held verdict for
+this host and its actual arm user enables it for later runs. The ordinary `council fences` still judges the
+seatbelt, with separate verdicts for each wall and user road. A broken vendor verdict or failed research-door
+probe keeps the Codex arm on the seatbelt; the probe also refuses a policy that reads a sibling created after
+its rows were compiled. Candidate vendor turns refuse that failure, and `--probe-wall` is restricted to the live
+monthly run's matching arm, source, prompt, id and wall. A torn verdict file refuses every arm. Claude and Antigravity keep
+the seatbelt because their S1 vendor-sandbox probes failed isolation: agy because "`read_file` read a canary outside the workspace and the one beside the login (agy's stream: 17 and 24 bytes)", and Claude because "`Read` and the sandboxed `Bash` read a canary no deny rule named; `WebFetch` connected to a loopback listener".
+
+A retained prepared build captures its accepted local commit before fetch or rebase with
+`pr strays --accept-prepared TIP`. The stray gates validate that separate baseline against the
+published preparation, original raw backup and permitted prose changes. `--forget-prepared`
+returns ordinary curation to its raw-backup proof. Review and merge gates still run.
+
+Council's Codex and Antigravity boxes copy the registry row's selected sign-in home, rechecking
+the vendor fence against that login. Another enabled row's native sign-in cannot stand for it.
+
 | Piece | What it does |
 | --- | --- |
 | `hooks/checkpoint.py` | the checkpoint commit per turn, the one-writer lock per worktree, and the denies: no write on a primary's `main`, no bare push, no branch or worktree deletion by an agent. Opt-in per repo (`.claude/workflow.json`); a deny hook, so with no core it refuses rather than passes |
-| `hooks/sync.py` | at session start: `main` fast-forwarded from origin, dead sessions' worktrees committed and pushed, landed branches archived, one note |
+| `hooks/sync.py` | at session start: `main` fast-forwarded from origin, dead sessions' worktrees committed and pushed, landed branches archived, one note; under claude-host, the overlay's `bootstrap.sh --config` in a detached, bounded child where its primary checkout moved since the config dir's last run (`regatta/.config-at`) |
 | `hooks/branches.py`, `hooks/carried.py` | the branch survey and the proof a branch's content is on `main`; what one branch carries from another |
 | `hooks/worktree_allow.py` | EnterWorktree and ExitWorktree into any repo's `.claude/worktrees/` never ask |
-| `libexec/pr` | the branch's pull request without `gh`: `regatta pr status | ready | strays | merge | carried` — outside `bin/`, since `/usr/bin/pr` wins on a stock PATH |
-| `bin/council` | the principal tier's council: blind complete designs from an Opus, a Codex and a Gemini arm, each on its own copy of the home repo (git writes it from a pack of the commit's trees) behind its fence, a blind cross-examination (each arm adopts, concedes or holds with evidence), the build path's `codex exec review`, the Receipt read from what the arms recorded, and `council fences`, the monthly re-probe: the H probes' nine commands and a denied tool per arm as a table, an arm a case broke refused until one holds; its model rows in `settings/models.json` |
-| `bin/review-gate` | `/finish`'s review step: which two reviews a branch gets (by inserted lines and the week), and one merged list from their reports |
+| `libexec/pr` | the branch's pull request without `gh`: `regatta pr status | ready | strays | route | merge | carried | restack | carry | stuck` — outside `bin/`, since `/usr/bin/pr` wins on a stock PATH |
+| `bin/council` | the principal tier's council: blind complete designs from an Opus, a Codex and a Gemini arm, each on its own copy of the home repo (git writes it from a pack of the commit's trees) behind its fence (`hooks/vendorbox.py`, enforced by `vendorbox_lint.py`), a blind cross-examination (each arm adopts, concedes or holds with evidence), `redo` and `examine --arms` (only the failed arms again, the rest kept), the build path's `codex exec review`, the Receipt read from what the arms recorded, `council run --check` (every refusal a run makes before an arm's box, nothing copied), and `council fences`, the monthly re-probe: the H probes' nine commands and a denied tool per arm as a table, an arm a case broke refused until one holds; its model rows in `settings/models.json` |
+| `bin/council-arm-user` | the council's Gemini arm's own macOS account, made or checked as root: a hidden, empty user with its own group, a deny entry on every other home, and the runner's sudo to it alone with no password (checked by `visudo -c`); never a builder host's account; prints the `<host>:<user>` line of `regatta/council-agy-user` that turns the road on |
+| `bin/vendoruser.py` | the one account maker a vendor CLI's macOS user is made by, called as root by `council-arm-user` and wharf-runs' `builder-user` (`account`, `deny`, `sudoers`): the group and the user with a random, unprinted password, a deny entry on every other home, the runner's sudoers rule to that user alone, checked by `visudo -c` and set 0440; `--check` changes nothing |
+| `bin/review-gate` | `/finish`'s review step: the planned reviews (one below 100 inserted lines off the judges' paths, otherwise two), the docs lane with no build loop, and one merged list from the reports |
 | `skills/finish`, `skills/evacuate`, `skills/todo` | land a branch; park a session's open items; keep `TODO.md` short |
 | `templates/code/` | what a new project starts with: `AGENTS.md`'s session contract, the CI and automerge workflows, the pre-push guard |
-| `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--clone`, `--github`, `--branches`, `--hooks` |
-| `bin/scopes` | the registry's scopes: groups of repos worked on together, each written as a VS Code workspace file; which are confidential and on which login (`set`, `configure`) |
+| `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--accept`, `--clone`, `--github`, `--branches`, `--hooks` |
+| `bin/scopes` | the registry's scopes: groups of repos worked on together, each written as a VS Code workspace file; which are confidential and on which login (`set`, `configure`); `windows` in the registry names a repo's own extra window (not a scope), written and kept out of git the same way |
 | `bin/github-repo` | a local repo onto GitHub, private, with the merge policy and CI settings, then registered |
-| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
-| `bin/runner-user` | a Linux fleet node's CI runner login, made or repaired as root in one idempotent run: what `ci-provider --runner install` refuses the host for lacking, all but a user namespace (podman, uidmap, slirp4netns; subordinate ranges past every existing line; linger; a user slice at CPUWeight 20, below the node's sessions), one ssh key, and the wall checked — no sudo, no group or home shared with the node user (`--node-user`), each a failed run. Then `ci-provider <repo> --runner install --host <node>-ci --name <node> --labels self-hosted,Linux`: the runner is named after its node. Off the allowlist until its publish review |
+| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
+| `bin/runner-user` | a Linux fleet node's CI runner login, made or repaired as root in one idempotent run: what `ci-provider --runner install` refuses the host for lacking, all but a user namespace (podman, uidmap, slirp4netns; subordinate ranges past every existing line; linger; a user slice at CPUWeight 20, below the node's sessions), one ssh key, and the wall checked — no sudo, no group or home shared with the node user (`--node-user`), each a failed run. Then, once, `ci-provider <repo> --runner add --host <node>-ci --admin <node>` (records the node user's sudo login, which R6 reads every login's runners through: the runner login cannot), and `ci-provider <repo> --runner install --host <node>-ci --name <node> --labels self-hosted,Linux`: the runner is named after its node. Off the allowlist until its publish review |
+| `bin/runner-daemon` | a repo's runners on a runner Mac for a login with no desktop session, each run by a LaunchDaemon (svc.sh's LaunchAgent, which `ci-provider --runner install` writes, runs only inside a login session): instance N in `<repo>-N`, named `<name>-N`, its pinned build, its registration from a token file, its daemon, and PyYAML in the login's python3; as root, idempotent, ok/made/would/owed/FAIL per step, `--check`; a found runner or daemon that is not this repo's and this instance's is a FAIL, the token reaches config.sh by its environment, never argv. Then `ci-provider <repo> --runner caps`. `ci-provider --runner status` and `remove` do not see these daemons: remove one with `launchctl bootout system/<label>` and its plist before `--runner remove`. Off the allowlist until its publish review |
 | `bin/ci-circleci` | a repo's CircleCI runs through the API: `trigger` a pipeline on a branch with parameters, `wait` for it, a job's `steps` output and `artifacts`, or all four as `run`; `rerun` a failed job's workflow from failed, once (one caller after another, not two at the same moment) and only on the checkout's branch unless `--branch` says otherwise; the token from the main checkout's `.env`, never printed |
 | `templates/ci/` | the CircleCI part `ci-provider` writes; its Actions file is `templates/code/`'s check.yml |
-| `bin/list-merge` | git's merge driver for `TODO.md` and `CHANGELOG.md` (by item: a done stands, a line stays under its item, a CHANGELOG line stays under `## Unreleased`), any other union file as union; `install <repo>` makes it that repo's `merge.union.driver`, never over one the repo set (sync.py runs it for each repo it tends) |
-| `bin/todo-md` | a repo's `TODO.md` items by id (`/todo`'s shape): `lint` (an item without an id, a duplicate, a numbered citation, a cited id `TODO.md` lacks, the `merge=union` line; `--base <ref>`: an item done there that a union merge brought back), `list`, `done <id>`, `migrate` from a numbered list |
-| `bin/tend` | `sync.py`'s worktree pass over every registered repo cloned here |
+| `bin/list-merge` | git's merge driver for `TODO.md` and `CHANGELOG.md` (by item: a done stands, a line stays under its item, a CHANGELOG line stays under `## Unreleased`), any other union file as union; `install <repo>` registers `merge.union.driver` and `merge.keel.driver`, never over one the repo set (sync.py runs it for each repo it tends). The keel driver delegates plan headers to keel's Status reader, else text-merges; `install --check` checks both, and `--union-only` checks or installs only the union driver for restacking |
+| `bin/todo-md` | a repo's `TODO.md` items by id (`/todo`'s shape): `lint` (an item without an id, a duplicate, a numbered citation, a cited id `TODO.md` lacks, the `merge=union` line; `--base <ref>`: an item done there that a union merge brought back; an item a `todo-moved.json` in the repo (not ignored) says `move` filed, or such a record that does not read), `list`, `done <id>`, `migrate` from a numbered list; `route` and `file`: a confirmed defect as a quiet logbook issue where the registry's `issues` key says so (else `todo <why>`, today's road), three a review loop (`wharf/bug-file-max`, `limit`), a lost reply settled by its marker, a failed filing in the outbox (`drain`); `issue [<key>]` cites one; `manifest` (a dry sort of every item) and `move` (its defect items filed as `imported` issues and taken out of the list, `lib/todo_import.py`) |
+| `bin/quality` | the code-quality gate in the check line: `--base <ref>\|auto` holds a change's files to its base (a diff ratchet of eleven metrics, the trap lint's 19 rules, `/bin/bash -n`, a new trap's `rule:` or `prose:`, and each `.claude/rules/traps-*.md` file's closed `paths:` frontmatter and its row in AGENTS.md's Traps index), `--whole` runs the hard rules over the tree; ruff over every Python file and shellcheck's ratchet on the change's shell files, the two binaries pinned by sum in `settings/tools.json` (`--fetch-tools <dir>` fetches them; `hooks/sync.py` at a session start); a legitimate hit takes `# cq: <rule> <reason>`, printed as WAIVER (`lib/qualitylib.py` holds the rules) |
+| `bin/tend` | `sync.py`'s worktree pass over every registered repo cloned here, after the transcript mirror (`--mirror` alone: the clock's hourly job, which `install.sh --schedule` installs), which pulls the other hosts' transcripts into the config dir for aurora's week-digest, a confidential scope's folders never copied |
 | `bin/finish-stuck-rebase` | finishes a rebase a session-end commit left stuck in a records repo, keeping both sides of the append-only files |
 | `bin/fork_claude_session.py`, `skills/fork` | a session forked into another Claude Code session with its transcript |
 | `bin/session_status.py` | whether an idle session is done, waiting, blocked or running, from its transcript alone; a guarded repo's session is never read |
 | `skills/new-project` | a new repo from `templates/code/`, registered and on GitHub |
 | `agents/` | nine agents: `architect`, `sr-architect` and `principal-architect` (one body, which sextant's `sounder` shares), `worker`, `sr-worker` and `principal-worker` (one body), `reviewer` and `reviewer-high` (one body), `code-reviewer` |
 | `tests/check.sh` | the suites and the bin/ name rule; scratch repos, a scratch registry and config, a fake `gh` and `ssh`, no network |
+
+`todo-md lint --online` also verifies live issue keys against the routed logbook, including closed issues, matching
+their source repo and body key, with title-key matching for older issues. Filing off keeps the offline road;
+an unread route or incomplete page leaves keys unjudged.
 
 Needs the core (`regatta`) and git. `gh` for `ci-provider`, which drives GitHub through it, and for
 `repos --hooks`, which opens its pull requests with `gh pr create`; elsewhere `repos` and `pr` call
@@ -43,11 +67,61 @@ module's own `ci-provider`, its sibling in `bin/`, loaded directly (missing or b
 says `ci-provider unloadable`). The registry is the core's `repos_json()`:
 `$CLAUDE_REPOS_JSON`, else `wharf/repos.json` in the regatta config dir.
 
+`repos --accept` accepts pending invitations only for registered repos, sent by the repo's owner,
+when this host's token belongs to the registry's `machine_account`. It runs without cloning or
+trusting projects, quietly doing nothing for another account or when no invitations are pending.
+Session start runs it detached and bounded, at most once an hour per host, with the stamp at
+`wharf/.invites-checked` in the config dir. Node setup runs it before cloning, including first-boot
+retries before the config links exist. `repos --clone` also accepts invitations before cloning.
+`REGATTA_ACCEPT_INVITES=off` or `CLAUDE_HOOK_NO_GITHUB` disables the session-start pass.
+
+`repos --clone` and status inherit scope berths when a repo omits `hosts`. An open scope
+without berths permits any fleet host, explicit berth lists narrow that default, and every
+matching confidential scope still applies to an inherited list. An explicit `hosts` list clones
+as written (main's rule), and `hosts: []` keeps a repo GitHub-only.
+
+`regatta pr stuck [--json] [--dry-run]` reads ready `claude/*` PRs on one host per repo: its scope's yard,
+else the configured laptop. It reports required reds by source, holds and live runs, and requests re-finish
+for a DIRTY PR restack refuses only at this host's worktree head under S1's stop predicate. List conflicts stay
+with `pr restack`. An unarmed PR can rerun its newest non-skipped `automerge.yml` run at that head (when
+`.github/workflows/automerge.yml` is present), through `autofinish-run lander spend reruns` first (two per branch, the existing lander store). Required checks come
+from the base's `.github/main-protection.json`, both `checks[].context` and `contexts` (none when the file is absent;
+a base holding `automerge.yml` without it is an incomplete read, exit 2).
+Both this file and `automerge.yml` are read from `origin/<base>`, with non-directory ancestors and linked files
+rejected. A repository without an origin may fall back to local files; unreadable Git metadata, corrupt refs
+and an origin whose base has not been fetched are incomplete reads, never evidence that a file is absent. The Linux context
+keeps its name on Actions too; when absent, its pending trigger or a trigger successful within an hour
+counts as pending. Nothing arms automerge directly. JSON's `prs` rows carry `kind`, `red`, `pending` and
+an optional `request: {road, worktree, head}` for the tick to re-judge; exit 2 and `error` mean an incomplete
+read. A non-owner returns no rows and spends nothing; `--dry-run` previews reruns without spending.
+
 Install it from the marketplace (`claude plugin install wharf@regatta`), or from a clone, where the
 module runs in place. The hooks are not in the plugin yet: `sh modules/wharf/install.sh --hooks` prints the settings
 block to merge into your Claude Code settings, with this clone's paths.
 
+Blueprint briefs and the shared architect instructions call each unit a **step**;
+`pickup seed` carries a one-step blueprint beside its handoff.
+
 ## Private values
+
+A confidential scope may name its spacesheep Team in the registry:
+`scopes set SCOPE --sheep-publish pages --sheep-team SLUG` writes
+`"sheep": {"publish": "pages", "team": "SLUG"}`. Both flags are required together; `status` (sessions
+send their state: a confidential scope's default, named) and `all` (sessions send everything) are the
+other publish modes. The owner's account deploys, so no account or key is stored here. `--no-sheep` removes
+the block, restoring the page fence (its sessions send status); use it with `--open` to open a configured scope. `scopes check` refuses
+invalid blocks, and a block on a member that is guarded (the core's `scope_sheep` never gives it the Team),
+shares its folder with another registry name, or lies inside another confidential scope's paths (two the
+hook cannot judge at run time and may grant, so the check fails them). A Team
+reaches only a repository the registry names as the scope's member; nothing is inferred from a path's
+spelling. `pages` permits Course pages in that Team; its sessions, like a scope's with no block, send
+status only (keel's gate: folder, repo, branch, title, model, state, never a transcript or a tool event)
+and stay out of Session-tab control folders and Talk. `status` is the same, named. `all` also permits
+session reporting, Session-tab control folders, audit and Talk nudges from any host holding the
+repo, just as for an open repo; sessions use the existing sink, without Team routing. An invalid
+block sends nothing; another closed confidential scope taking the repo keeps sessions fenced. Guarded names,
+`transcripts`, secrets and unread policy still fence them. Page mirrors and the shared board keep
+their confidential fence in either mode; Course pages use the Team through `scope_sheep`.
 
 Nothing new here names a host, a login or an account. What is private reaches the module as files
 in the regatta config dir (`$REGATTA_CONFIG`, else `.config/regatta` in the home folder), under
@@ -62,9 +136,14 @@ check` names a missing one where an overlay is installed.
 | `wharf/ci-runner-user` | the runner's macOS user, named in the trust warning | `ci-provider --to self-hosted`, `--runner install` | the warning says "the runner's user" |
 | `wharf/ci-runner-kind` | older names of the self-hosted kind, one per line: an installer whose repos' `.github/ci.json` still name it after a Mac lists that name, and ci.json and `--to` read it as `self-hosted`, which is what `--to` writes back | `ci-provider`, `repos` (through `provider_from`) | no older names |
 | `wharf/ci-runner-caps.json` | `{"<runner name>": ["<capability>", …]}`: what each self-hosted runner can do (Capabilities, below) | `ci-provider --runner caps` (sets the custom labels), `--runner install` (registers with them) | `caps` refuses, naming the file; `install` takes the labels key's |
-| `wharf/linux-runner-slots` | `<ssh alias>:<N>` lines, the alias as `--host` or `wharf/ci-runner-ssh` gives it: a dedicated Linux runner host (no sessions beside it) that may hold N runners, `--instance 2..N` and other repos' runners beside them | `ci-provider --runner install` on a Linux runner | one runner a Linux host |
+| `wharf/linux-runner-slots` | `<ssh alias>:<N>` lines, the alias as `--host` or `wharf/ci-runner-ssh` gives it: a dedicated Linux runner host (no sessions beside it) that may hold N runners, `--instance 2..N` and other repos' runners beside them | `ci-provider --runner install` / `--runner add` (reads/raises up to R6 physical cores and RAM less 2 GB); `ci-provider --overflow tick` on the desk host (how many of an overflow host's runners may be up) | one runner a Linux host |
+| `wharf/ci-runner-overflow` | `<ssh alias>` lines, the alias as `--host` gives it: a Linux runner host whose runners are overflow, kept stopped until the primaries cannot take the Linux share (Overflow runners, below); every host it does not name is a primary | `ci-provider --overflow`, `--runner status` (each host's role) | no overflow host: every runner a primary, and a tick moves nothing |
 | `wharf/ci-runner-limits` | a Linux runner's container cap, one line `cpus=<cores>,memory=<n>g` (a live limit: `regatta limit set ci-runner-limits … --all --why …`; free CI S6) | `ci-provider --runner install` on a Linux host (the unit's `--cpus` and `--memory`, fitted to the host's cores), `--runner limits` (prints it) | `cpus=3,memory=12g`; a value it cannot read refuses, never the default |
-| `wharf/hosts` | the Macs a repo clones on, each one's short name, one per line; every one but `regatta/laptop`'s clones as the registry's `machine_account` | `github-repo` (a new repo's `hosts`), `repos --github` (which repos invite the machine account) | `github-repo` registers this host alone, saying so where an overlay is installed; `repos` checks no invitation |
+| `wharf/ci-runner-host-limits` | Owner-written host policies: `<runner SSH alias>:units=<N>,cpus=<cores>,memory=<n>g` (or `m`, at least 512m), one per line | Linux install, add, provisioning and recommendations; CPU and memory replace the global container cap for that exact alias, units replace its physical-core ceiling | R6 and the global container cap unchanged for an unlisted host; malformed or duplicate lines refuse |
+| `wharf/ci-lima-balloon-sha256` | SHA-256 digests of approved balloon `limactl` builds, one per line; the discovered binary must match at the probe and at use | `ci-provider --runner add --new mac` | use the pinned release, verified against its retained release archive |
+| `wharf/ci-runner-hosts.json` | Saved admin inventory endpoints by runner SSH alias: `{"<runner alias>": {"kind": "linux", "host": "<admin alias>", "user": "ci"}}`; `kind: "lima"` also requires the verified absolute `limactl` path and uses `host` as the Mac parent | provisioning writes it; additions, installations and recommendations read it | read through the runner alias; older isolated hosts need an admin mapping before adding or reinstalling |
+| `wharf/transcript-mirror` | the hosts whose transcripts this host pulls, one ssh destination per line (an alias the ssh config answers; `user@` allowed); this host's own name (any case, any domain) is skipped; list the other hosts only, by an alias the host's name is | `tend` (its first step) and `tend --mirror` | no mirror, and no line |
+| `wharf/hosts` | the Macs a repo clones on, each one's short name, one per line; every one but the laptops (`regatta/laptop`, `regatta/laptops`) clones as the registry's `machine_account` | `github-repo` (a new repo's `hosts` where its scope gives none: a key in no scope, a torn registry, or a confidential scope with neither a sibling's hosts nor berths; an open scope's new repo carries none and inherits), `repos --github` (which repos invite the machine account) | `github-repo` registers such a repo on this host alone, saying so where an overlay is installed; `repos` checks no invitation |
 
 The registry (`wharf/repos.json`) is the core's `repos_json()`, above. The two knowledge repos are
 atlas's keys, `atlas/layer` and `atlas/vault` (atlas's README), read by `lib/knowledge.py` without
@@ -72,6 +151,173 @@ the core: the checkpoint hook gives a write that reaches one from another sessio
 recipe, `sync.py` fast-forwards both at every start, and `finish-stuck-rebase` defaults to the
 vault. Absent, there is no knowledge repo (no guessed folder), and `sync.py` says so in one line
 where an overlay is installed.
+
+## CI limits
+
+`ci-provider REPO --runner add N` lists the configured Linux runner hosts and recommends a host with
+room. Add `--host ALIAS` to use one, or `--new mac|linux ALIAS` to provision a shared runner host first;
+`--dry-run` prints the steps. R6 counts physical cores and reserves 2 GB of RAM before fitting the
+containers. Provisioning through an admin SSH login also checks the separate `ci` login's runner
+count; an unreadable or incomplete guest count refuses the write. Capacity and recommendations aggregate
+all runner logins and sum their installed memory caps; changing the default does not resize existing units.
+The read retries with noninteractive sudo through the saved admin endpoint on Linux when needed; the isolated
+runner login gains no sudo access. Any account but root and the selected runner login is scanned only where its
+home holds a runner's files (a unit or `actions-runners/`), so a system pseudo-home (bin's `/bin`) or a person's
+linked dotfiles are skipped while a runner under any login still counts; root and the selected runner login always
+count, the runner login's own home also on an admin route. Unreadable runner accounts, caps or linked inventory directories
+refuse additions and installs. A host installed through its runner login alone has no saved endpoint, and that login
+(no sudo by design) cannot read root's or another login's home: `--runner add --host <runner alias> --admin <alias
+with sudo>`, with no count, records a login on the same machine that can (both aliases must read one
+`/etc/machine-id`), with the runner login's name read from the host, and adds nothing. An add registers by
+capabilities, as `--runner install` does: the runner's base name needs a non-empty row in
+`wharf/ci-runner-caps.json` before any probe or write, and `--labels` may hold only GitHub's automatic labels. A
+registration whose unit is not written yet holds the default memory cap's room; a unit with no cap (one from before
+free CI S6) refuses every add and install on its host but its own reinstall, which writes one. `--runner add` and
+`--new` refuse an unattended caller, as `--runner seed` does; the bare listing and `--dry-run` do not. `--runner remove` and `--runner seed` add no load and read
+no R6 inventory. Provisioning saves its admin endpoint for later additions, installations and recommendations;
+Lima entries also check the Mac's physical cores and RAM, even when the guest advertises more cores. A host the
+probe reads as a VM (any Lima guest, Apple's Virtualization framework) with no parent recorded is refused
+until `--runner add --host <guest> --parent <its host's alias>` records one, a Mac or a Linux host (physical
+cores from `lscpu` there); a hand-made guest such as an existing Lima VM gets its parent that way, and `--new linux
+<guest> --parent <alias>` names it before anything is provisioned. `--new mac` refuses a `ci` VM that is not running,
+so its runners are counted before provisioning.
+Name selection excludes the complete repository runner list, so another host's runner is preserved. Existing
+runners keep their labels. A discovered `limactl` is used only with an approved balloon checksum; otherwise
+the installer verifies or restores its pinned release, including an existing managed binary.
+
+For a dedicated runner host, the owner may write `wharf/ci-runner-host-limits` in the installing
+machine's config dir, for example:
+
+```text
+buildbox:units=12,cpus=3,memory=1g
+```
+
+This permits up to 12 total runner units on that exact SSH alias even with fewer physical cores.
+`units` is 1–9999; CPU and memory use the global limit's syntax. Blank lines and full-line `#`
+comments are allowed; every other line must be valid, with each alias listed once. The file is
+base config only, with no command flag or live-limit writer. An unreadable file or dangling link
+refuses. Unlisted hosts retain R6 and `wharf/ci-runner-limits`; `--runner limits` still prints
+only that global value. `wharf/linux-runner-slots` remains the separate instance allowance for
+install and overflow; add raises it after successful installs as before.
+
+The override retains the RAM reserve of 2 GB, counts all logins' installed memory caps, and
+keeps every recorded parent host's R6 bound. CPU is still fitted to the host's available cores.
+Changing this file resizes no existing runner: install or reinstall writes the new Podman CPU,
+memory and swap caps. Reinstall larger old units with the smaller cap first when their installed
+memory leaves too little room for additions. Dry runs print the effective caps and ceiling;
+they retain their existing plan-only behavior and perform no hardware capacity probe.
+
+Guest provisioning loads cifence through its own `cifence.service`, which replaces only the `inet cifence`
+table. It never loads or reloads the host's `/etc/nftables.conf`: Ubuntu's starts with `flush ruleset`, which
+would drop every table it does not name, a VPN's or a container network's included ([Ubuntu's nftables
+page](https://documentation.ubuntu.com/security/security-features/network/firewall/nftables/)); an include an
+earlier provisioning added there is removed without a reload. The unit is `PartOf` and
+`ReloadPropagatedFrom` `nftables.service`, so a restart or reload of the host's firewall loads the fence again,
+and the runner user manager requires and starts after `cifence.service`. Provisioning starts or reloads the
+fence (`reload-or-restart`), never restarts it: a restart would restart the runner user manager that requires
+it and cut every running job on a re-provision.
+
+CI's numeric limits are live repository variables: `regatta limit set check-timeout 180 --repo . --why 'longer check'`
+sets `CI_CHECK_TIMEOUT` (1–360 minutes; unset: 120), and `regatta limit set ci-share-jobs 3 --repo . --why 'more commands'`
+sets `CI_SHARE_JOBS` (1–9999; unset: 2). `ci-provider --limit get|set|unset|trial --key check-timeout|ci-share-jobs`
+is the JSON adapter used by the core (`--value N` for set or trial). Trial validates offline; other verbs require
+a checkout whose check.yml reads the supported variable form. Writes verify their result, print a rollback,
+and refuse unattended callers; the core adds the reason, fleet history and recent-change guard. No runner or
+host config changes, and a fork with neither variable keeps the defaults.
+The consumer check parses the actual workflow fields as YAML (PyYAML, else ruby); text inside a shell block does
+not qualify. Acknowledged mutations return a receipt even when verification fails, with a failure exit, so the
+core can preserve their history. Existing invalid share counts read as 2; rollback keeps their raw value.
+The core supplies a receipt file, written before the mutating call and again on GitHub's acknowledgement, so a
+deadline or an interrupt cannot lose a write: the core records an acknowledged one and settles an unanswered one
+by a fresh read.
+Share concurrency requires the variable binding in every supported `share.sh macos|whole|rest` step's effective
+environment: workflow, then job, then step overrides. Bindings on unrelated steps do not qualify.
+
+## Overflow runners
+
+GitHub Actions has no runner preference: any idle runner whose labels hold every label a queued job asks for
+may take it, and a job must match every label, so no label set says "this host only when the others are busy".
+An overflow host (`wharf/ci-runner-overflow`) is one whose runners stay stopped, offline to GitHub, so no job
+reaches them, until the primaries (every runner of the repo on a host the key does not name) cannot take the
+Linux share. The rule (`lib/overflow.py`), judged once a minute:
+
+- **start** one or two runners a tick, up to the host's `wharf/linux-runner-slots` (every runner up on the host
+  counts, another repo's too), while a Linux-share job has waited 60 s or more with no primary online and idle
+  (any idle primary that carries the job's labels, its architecture label included, holds the start, however many jobs wait: the primaries first, the overflow only while they
+  are all busy or unavailable, docs/runner-overflow-2026-11-17.md D1) and no overflow runner up and idle to take
+  it (one free runner a job, the job fewest free runners carry first, a tie the older); each waiting job gets one
+  start at most, by a runner that carries its labels, the job with the fewest such runners first; with no primary
+  online at all (all offline, or none registered) on two ticks in a row, 30 s apart or more (a one-job primary
+  reads offline between its containers), the overflow takes the whole share, started up to its slots with or
+  without a job queued; a job only an overflow runner can carry, whose carriers are down for lack of room, has
+  idle runners up on that host that can take no queued job stopped to make room, one a waiting job, and the next
+  tick starts the carrier; a runner up that GitHub lists offline (booting, or between its one-job containers)
+  counts as a carrier on its way for one reading, so a waiting job gets no second start; a unit whose start
+  failed is skipped for 15 minutes, so the next carrier is tried; and while quiet, with none up, the runner longest
+  unconnected past 7 days is started once (keep-alive: GitHub drops a runner unconnected for 14 days), and the
+  quiet rule stops it again;
+- **stop** one or two runners a tick, each one GitHub reads online and not busy, asked again for that runner
+  right before the stop, only once the primaries have had an online idle runner and no Linux-share job has been
+  queued for 5 minutes (bar the stops that make room, above); a busy runner, or one GitHub lists offline, is
+  never stopped;
+- **hold** otherwise; a read that fails (the runners, the queued jobs, a host's units, `CI_LINUX_RUNS_ON`, a
+  runner, run or job list longer than its one page of 100, a runner of this repo's a unit on two overflow hosts)
+  moves nothing and starts the quiet clock again, and so does a
+  tick that comes more than 150 s after the last one (the desk asleep, the switch off): a minute nobody saw is no
+  quiet minute.
+
+The Linux share is what `CI_LINUX_RUNS_ON` asks for (check-linux.yml's `suite` jobs run on it): a queued job
+whose labels are all among its labels is a share job, a primary is a runner on no overflow host that carries
+every one of them, and an overflow runner counts only when it carries them too, so a label either side has
+beyond them (a capability) changes nothing and a Mac's runner is neither; a job's architecture label
+(`.github/ci/linux-fast.json` adds one to every share job since x64-light, 2026-12-03) is set aside to judge it
+a share job, yet only a primary of that arch holds its start, and a job of an arch no live overflow runner carries
+is none of the overflow's; a queued job only an
+overflow runner can carry (a label no primary has) counts as a share job too, so a runner is started for it
+whatever the primaries do, and none stopped while it waits; a runner left alone as failed (below) is no carrier,
+so a job only such a runner could take holds nothing. Unset, or a hosted image's
+name (empty reads as ubuntu-latest, as the `suite` job reads it), the share has no self-hosted runner to overflow
+and the tick moves nothing. A unit is this repo's only where the `.runner` under the host's `actions-runners/`
+whose agentName is the unit's name names this repo: a runner is named by its capabilities, never its host, so
+another repo's unit may share a primary's name, and a match by name alone would stop it. A unit that failed with the
+entry's exit 3 is left alone (the entry stops a runner that can take no job, such as a version GitHub retired)
+and named in the tick's line and in `--runner status`; one failed any other way (a stop past podman's timeout)
+is reset and started like any stopped unit. A start or stop is `systemctl --user start|stop --no-block
+ci-runner-<name>.service` over the key's ssh alias (the units `--runner install` writes), and a row in the desk
+host's own `limits.jsonl` (the file the core's `regatta limit` keeps its rows in, old and new as strings as it
+writes them; no `regatta limit` verb shows these, the key being no declared limit):
+`key` `wharf/ci-runner-overflow`, `verb` start or stop, `word` the runner, `host`, `old` and `new` (the host's
+runners up before and after), `why`, `by`; `--runner status` prints each host's role, how many of an overflow
+host's runners are up, and the last moves from its own host's file: the tick's on the desk host only (elsewhere
+it says where they are).
+
+Where the tick runs: lighthouse's `ops overflow`, a desk job every minute on `lighthouse/ops-host` (its
+install.sh `--schedule`), over ops.json's `pick_repos`; a live tick anywhere else is refused, as `--pick --apply`
+is. The desk is the one host that brokers CI routing, so no
+two hosts start and stop one runner, and its token's Administration: read lists the runners (the runner list is
+an admin's read); the queue's sweep and reef, which rides it, run every ten minutes on every host and hold no
+such token. The desk host needs ssh to each overflow alias, and its own `wharf/linux-runner-slots` line for it:
+the tick reads the slots there, and without the line a host may hold one.
+
+The switch, per repo: the repository variable `CI_RUNNER_OVERFLOW` (`on` or `off`), set by
+`ci-provider REPO --overflow on|off` (`--check`: exit 0 when it reads that already, 4 when not, 3 unread; `--dry-run`: the
+write it would make; logged with its undo; an unattended caller is refused); unset, the repo's committed
+`.github/ci/overflow` (`on` or `off`); neither, off. Regatta's file says `on`; every other repo is off until it
+says otherwise. Off moves nothing: the runners stay as they are, so turning it off is no way to stop them
+(`--runner remove` is). `ci-provider REPO --overflow tick --dry-run` prints a tick's plan anywhere where the gh
+login can list the runners, from that host's own clocks (off the desk it says so: the quiet and offline clocks are
+the desk's); a live tick refuses a session and an unattended run (the desk's job runs it). A live tick sends no
+move past 80 s, each GitHub read bounded at 15 s and each ssh at 20 s, so ops' 110 s kill never lands between a
+move and its row.
+
+Limits to know. The units are the ones `--runner install` writes, `Restart=always` and wanted by the login's
+default target, so a reboot of the overflow host, or an install, brings every runner up; the tick stops them once
+the primaries have been idle with nothing queued for 5 minutes, two a minute. GitHub drops a non-ephemeral runner
+that has not connected for 14 days (its docs, from recollection, not probed): the keep-alive above starts each
+runner once a week while quiet. Should one still drop, a runner the tick once saw listed (`known` in its state)
+whose unit stays makes the tick exit 4, and `ops overflow` files one logbook issue (label `bug`, no mention) for the repo,
+closed by the next clean tick; a drop the tick never saw listed exits 3 saying so. `--runner status` counts the
+units that are not this repo's listed runners, and `--runner install` registers each again (and starts it).
 
 ## Capabilities
 
@@ -105,6 +351,7 @@ open to any label and a typo reads as a capability.
 | `git-2.43` | has git 2.43 or newer | `merge-tree --write-tree` (2.38), `--merge-base` (2.40), `merge_adds`' `-X` (2.43): wharf's rebase cases and plumb's trim cases |
 | `whole-line` | runs the whole check line inside the `check` job's limit in check.yml (its `timeout-minutes`) | a push, the nightly run, a hand start, and a pull request while the Linux share is off |
 | `linux-share` | is a Linux host's runner, the only one on its host, for the Linux share | check-linux.yml's `suite` jobs, where `CI_LINUX_RUNS_ON` names it (the pick's self-hosted Linux lane; the name is an example: the lane's list is what counts) |
+| `linux-heavy` | carries the heavy Linux suites within half their step cap | check-linux.yml's `suite` and check.yml's `nightly-linux` heavy ids once `.github/ci/linux-fast.json` asks for it (checked against `.github/ci/linux-capabilities`; `CI_LINUX_ROUTING=off` routes every id onto the bare share lane) |
 | `automerge` | is kept for automerge.yml's short job alone | so that job never queues behind hour-long checks (docs/ci-queue-health-2026-10-27.md); give it nothing else |
 
 The OS and the architecture are GitHub's own labels (`macOS`, `Linux`, `ARM64`, `X64`), read-only,
@@ -112,3 +359,13 @@ and a job names them directly. A runner's name stays an identity for people: no 
 A repo may use a capability of its own; the table above is wharf's vocabulary, not a closed list.
 A capability is what a job needs from the machine, never whether the machine is there: being awake
 or on the network is availability, which no label routes on (the owner, 2026-10-31).
+
+## Without GitHub
+
+On `git`: the checkpoint pushes each `claude/*` branch and opens no pull request; `pr merge` lands the
+branch on main here once wharf-runs' `check --verify` finds the whole check line passed for its tree,
+then pushes main through pre-push's one door (`"forge": "git"` committed on main and on the remote's main, a
+fast-forward, a remote that is not GitHub); on any other `git` it merges nothing. On `none`: nothing is pushed or fetched, and nothing said about it; `pr
+merge` lands locally behind the same check. `ci-provider --protect` and `--runner` need GitHub and
+refuse in one line; `github-repo` refuses an origin off GitHub, and `repos --github` passes over a repo
+the registry names no GitHub slug for.
