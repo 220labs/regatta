@@ -138,7 +138,97 @@ def load_memo():
 
 
 def sh(*args, cwd=None):
-    return subprocess.run(args, capture_output=True, text=True, cwd=cwd).stdout
+    # errors="replace": one non-UTF-8 byte in an old revision must not lose the whole channel
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", cwd=cwd).stdout
+
+
+def file_history(repo: str, rel: str) -> list:
+    """Oldest first, with the path each blob actually had. Lower similarity recovers edited moves.
+
+    A delete/add of decision documents could be a re-file Git could not follow. That first
+    snapshot, or a shallow boundary, cannot date an answer it holds; only earlier history can.
+    A copy (`C`, which `--follow` reports beside renames) is the document's introduction: its
+    source stays, so the source's history is another document's and is never read as this one's.
+    A followed rename starts fresh too when its source is not a decision document, is excluded,
+    or the whole commit pairs that source with another destination.
+    """
+    log = sh("git", "-C", repo, "log", "--follow", "-M20%", "--format=%H %ct",
+             "--name-status", "-z", "--", rel)
+    parts, commits = iter(log.split("\0")), []
+    sha, ts = None, None
+    for part in parts:
+        token = part.lstrip("\n")
+        if re.fullmatch(r"[0-9a-f]{40,64} \d+", token):
+            sha, ts = token.split()
+        elif token and sha:
+            old = next(parts, None)
+            path = next(parts, None) if token.startswith(("R", "C")) else old
+            if old is None or path is None:
+                break  # a log cut mid-entry (git killed): keep the whole entries read so far
+            commits.append((sha, int(ts), path, token, old))
+    for i, (sha, ts, path, status, source) in enumerate(commits):
+        if status.startswith("C") or (status.startswith("R") and not same_document_rename(repo, sha, source, path)):
+            # Newest first: everything older belongs to another document or a template.
+            commits = commits[:i] + [(sha, ts, path, "A", source)]
+            break
+    commits.reverse()
+    if not commits:
+        return []
+    first_sha, _, _, status, _ = commits[0]
+    header = sh("git", "-C", repo, "cat-file", "commit", first_sha).split("\n\n", 1)[0]
+    parents = [l.split()[1] for l in header.splitlines() if l.startswith("parent ")]
+    dated = status == "A" and bool(header)
+    if parents:
+        visible = sh("git", "-C", repo, "show", "-s", "--format=%P", first_sha).split()
+        dated = dated and len(parents) == 1 and visible == parents
+        if dated:
+            dated = sh("git", "-C", repo, "cat-file", "-t", parents[0]).strip() == "commit" and not refiled_from(
+                repo, parents[0], first_sha)
+    return [(sha, ts, path, i > 0 or dated, status.startswith(("R", "C")))
+            for i, (sha, ts, path, status, _) in enumerate(commits)]
+
+
+DATED_NAME = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+def same_document_rename(repo: str, sha: str, source: str, path: str) -> bool:
+    """Validate --follow's source against the whole commit and the parent's corpus scope.
+
+    Path-limited rename detection can steal a source actually filed elsewhere in the commit.
+    Keep the diff unrestricted so its stronger pairing wins, including non-Markdown destinations.
+    A dated memo renamed to another date is a new memo written from its sibling's template.
+    """
+    if any(x in "/" + source for x in EXCLUDE):
+        return False
+    was, now = (set(DATED_NAME.findall(os.path.basename(p))) for p in (source, path))
+    if was and now and not was & now:
+        return False
+    parts = iter(sh("git", "-C", repo, "diff-tree", "-r", "-M20%", "--diff-filter=R",
+                    "--name-status", "-z", sha + "^", sha).split("\0"))
+    for status in parts:
+        if status:
+            old, new = next(parts, None), next(parts, None)
+            if old is None or new is None:
+                return False  # a cut diff proves no pairing: start the document fresh
+            if (old == source) != (new == path):  # either end paired elsewhere: another document
+                return False
+    return "➤ Answer" in sh("git", "-C", repo, "show", "%s^:%s" % (sha, source))
+
+
+def refiled_from(repo: str, parent: str, sha: str) -> list:
+    """Decision documents `sha` deleted: the corpus would have read each (a `➤ Answer` line in
+    `parent`, no EXCLUDE part, unpaired by `-M20%`), so a document added beside one may be its
+    unfollowed re-file; a decision document moved elsewhere in the commit is no candidate.
+    Detect renames across the whole tree before filtering genuine deletions to Markdown sources.
+    An unrelated deletion (a README, a brief) proves nothing either way and leaves the add dated."""
+    gone = [p for p in sh("git", "-C", repo, "diff-tree", "-r", "-M20%", "--diff-filter=D",
+                          "--name-only", "-z", parent, sha).split("\0")
+            if p.endswith(".md") and not any(x in "/" + p for x in EXCLUDE)]
+    if not gone:
+        return []
+    held = sh("git", "-C", repo, "grep", "-l", "-z", "--fixed-strings", "\u27a4 Answer", parent, "--",
+              *(":(literal)" + p for p in gone))
+    return [p.split(":", 1)[1] if ":" in p else p for p in held.split("\0") if p]
 
 
 def norm(s):
@@ -314,7 +404,7 @@ def kind_new(done, rec, final, options):
 
 def row(it, repo, path, m, rec, final, kind, known, touched, wait, has_options):
     """One corpus row; a D10 row also carries `shape: new` (questions.py words its state by it)."""
-    rec_date = dt.datetime.utcfromtimestamp(rec[1]).strftime("%Y-%m-%d")
+    rec_date = dt.datetime.utcfromtimestamp(rec[1]).strftime("%Y-%m-%d") if rec[1] is not None else None
     out = {
         "key": "%s:%s:%s" % (os.path.basename(repo), os.path.basename(path), it["id"]),
         "repo": os.path.basename(repo), "file": os.path.relpath(path, ROOT),
@@ -322,8 +412,9 @@ def row(it, repo, path, m, rec, final, kind, known, touched, wait, has_options):
         "body": it["body"], "recommendation": rec[0], "final": final, "rec_date": rec_date,
         "kind": kind, "y_override": int(kind == "overruled"), "y_touched": int(touched),
         "known": int(known), "bulk": int(bool(BULK_RE.match(final or ""))),
-        "wait_hours": round((wait[0] - rec[1]) / 3600, 1) if wait else None,
+        "wait_hours": round((wait[0] - rec[1]) / 3600, 1) if wait and rec[1] is not None else None,
         "answered_ts": wait[0] if wait else None,  # bin/interruptions windows D-items on it
+        "answered_commit": wait[1] if wait else None,
         "has_options": has_options,
         "state_chars": len((it["title"] or "") + (it["body"] or "") + rec[0]),
     }
@@ -346,37 +437,64 @@ def build(memo):
             continue
         # both sides resolved: git names the toplevel by its real path, grep by the one it was given
         rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo))
-        log = sh("git", "-C", repo, "log", "--follow", "--format=%H %ct %an", "--reverse", "--", rel)
-        commits = [l.split(" ", 2) for l in log.split("\n") if l.strip()]
+        commits = file_history(repo, rel)
         if not commits:
             skipped["uncommitted"] += 1
             continue
         first, changed_at = {}, {}
         new_first, answered_at = {}, {}  # D10's shape: first Recommended line, first non-empty block
-        for sha, ts, author in commits:
-            blob = sh("git", "-C", repo, "show", "%s:%s" % (sha, rel))
+        answered_seen = set()
+        previous_answers, previous_titles = {}, {}
+        for sha, ts, historic_path, dated, moved in commits:
+            blob = sh("git", "-C", repo, "show", "%s:%s" % (sha, historic_path))
             if not blob:
                 continue
             try:
                 _, its, _ = memo.parse(blob)
             except Exception:
                 continue
+            # D-ids repeat in every memo: across a rename, an item whose title differs is
+            # another document's, and its earlier state is dropped rather than carried.
+            retitled = {it["id"] for it in its if moved and it["id"] in previous_titles
+                        and norm(it["title"]) != previous_titles[it["id"]]}
+            for key in retitled:
+                for state in (first, changed_at, new_first, answered_at, previous_answers):
+                    state.pop(key, None)
+                answered_seen.discard(key)
             for it in its:
+                proven = dated and it["id"] not in retitled  # a followed move dates what it first holds
                 if it.get("shape") == "new":
-                    if it["recommended"]:  # a pick filled in later counts from that commit
-                        new_first.setdefault(it["id"], (it["recommended"], int(ts), sha))
-                    if (it["answer"] or "").strip() and it["id"] not in answered_at:
-                        answered_at[it["id"]] = (int(ts), sha, author)
+                    if it["recommended"] and it["id"] not in new_first:
+                        if moved and it["id"] in first:  # converted at a move: asked when the old box was
+                            new_first[it["id"]] = (it["recommended"], first[it["id"]][1], first[it["id"]][2])
+                        else:  # a pick filled in later counts from that commit
+                            new_first[it["id"]] = (it["recommended"], ts if proven else None, sha)
+                    if (it["answer"] or "").strip() and it["id"] not in answered_seen:
+                        answered_seen.add(it["id"])
+                        if moved and it["id"] in first:
+                            # A conversion carries provenance only while its answer is unchanged.
+                            if norm(it["answer"]) != norm(previous_answers.get(it["id"])):
+                                if dated:
+                                    answered_at[it["id"]] = (ts, sha)
+                            elif it["id"] in changed_at:
+                                answered_at[it["id"]] = changed_at[it["id"]]
+                            elif first[it["id"]][1] is not None:  # the prefill stood: its own commit
+                                answered_at[it["id"]] = first[it["id"]][1:]
+                        elif proven:
+                            answered_at[it["id"]] = (ts, sha)
                     continue
                 a = it["answer"]
                 if a is None:
                     continue
                 if it["id"] not in first:
-                    first[it["id"]] = (a, int(ts), sha)
+                    first[it["id"]] = (a, ts if proven else None, sha)
                 elif it["id"] not in changed_at and norm(a) != norm(first[it["id"]][0]):
-                    changed_at[it["id"]] = (int(ts), sha, author)
+                    changed_at[it["id"]] = (ts, sha)
+            previous_answers = {it["id"]: it["answer"] for it in its}
+            previous_titles.update({it["id"]: norm(it["title"]) for it in its})  # the last title each id had
         try:
-            lines, its, _ = memo.parse(open(path, encoding="utf-8", errors="replace").read())
+            with open(path, encoding="utf-8", errors="replace") as source:
+                lines, its, _ = memo.parse(source.read())
         except Exception:
             skipped["parse-error-head"] += 1
             continue

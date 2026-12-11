@@ -324,5 +324,6 @@ overruled accepted-answered
 overruled overruled
 accepted+note superseded
 True False False" "another option or a take-back after as recommended / superseded by still overrules; a plain note and a later design do not"
+python3 "$H/../../tests/interruptions_dates.py" "$T" || fails=$((fails+1))
 echo
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi

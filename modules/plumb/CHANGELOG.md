@@ -2,8 +2,25 @@
 
 ## Unreleased
 
+- `interruptions` documents when a move preserves an answer's proven date and when it may establish
+  a new date, including re-dated memos and changed old answer boxes.
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
+- `knowledge-numbers` gives `interruptions` 900 s, as `asks` does: reading each document's history before its
+  moves took the memo channel to about 4 min warm on a loaded node, close to the old 300 s cut.
+- The decision corpus dates a pick or answer first filled in at a followed move at that commit, and refuses a
+  followed rename whose destination the whole commit pairs with another source.
+- The decision corpus dates a D-item first added in the commit that moves its document at that commit,
+  and a `git log` cut mid-entry ends one document's history instead of the whole memo channel.
+- The decision corpus never follows a dated memo renamed to another date (`embark-2026-11-23.md` to
+  `embark-2026-11-30.md`): the new memo written from its sibling's template starts its own history.
+- The decision corpus detects renames before filtering deleted sources to Markdown, so moving a
+  record to a non-Markdown path no longer leaves a separate document's initial dates unknown.
+- The decision corpus checks followed renames against the whole commit's source pairing and the
+  parent's decision document. A deleted brief, an excluded template or a source moved elsewhere
+  starts the new document's own history, preserving its recommendation and answer dates.
+- `asks` skips undated interruptions before collecting overrule weeks or replaying answer acceptance,
+  including all-history (`--days 0`) reads, while retaining dated answers.
 - usage-report's Traps count also reads `docs/traps/traps-*.md`, each trap's full text, which stands for the terse
   `.claude/rules` bullet of the same lead (context-diet, 2026-12-09): the terse move is no new trap and no re-date, and
   a recurrence's date recorded in the archive still counts.
@@ -13,7 +30,15 @@
 - `lib/judge.py`: `_needs_enrich()` now excludes `wharf-runs/landing-audit` alongside `wharf-runs/landing-road` when
   checking whether a landing already carries build-loop dials, so finish, skipped, and yard rows stamped with the audit
   share before `build-review.jsonl` arrives are still enriched (logbook #1019).
-
+- Moving and converting an old answer box dates a changed answer at the move commit; an unchanged
+  answer carries its prior provenance or stays undated.
+- `interruptions` follows a decision document's historical paths, including edited renames, so moves
+  preserve answer dates. Ambiguous delete/add and shallow histories stay undated and outside dated
+  windows; all history retains them explicitly. The corpus includes the proven answer commit. A copy
+  starts its own history, an item whose title changed across a rename starts fresh, and since the
+  recommendation is now read from a document's real first commit, some rows' kinds change too.
+- `knowledge-numbers` renders interruptions' summary and measured zeros; an unavailable reading names
+  its timeout, exit, startup, empty-output or JSON failure in Markdown and JSON, without printing raw diagnostics.
 - `day-report` prices each vendor builder's run (Codex, agy) on the day it ended, by its vendor's own ratio, in a `vendor`
   block beside the Claude spend and never in it, labelled by vendor, on the page, in the Markdown and in the JSON (issue
   loop S21; the shape D4-A's split named). A run that ended on an earlier day whose report is written and did not count it

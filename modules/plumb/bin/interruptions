@@ -51,13 +51,18 @@ for a standing permission, a verb the session runs itself, or a login done once 
 Aurora's dream (question 5). Under `--json` the rows are in `rows` only with `--list`; without it `rows`
 is empty and `rows_note` says why. The JSON's `total` is the sum of each channel's `in_total` (its `n`
 less what is outside the total: relays and unattended repeats, counted in `outside_total`).
+An answer whose introducing commit cannot be proved stays out of dated windows; `--days 0`
+keeps it as `undated` (`ts: null` in JSON), after the dated rows. A followed move of the same document
+preserves an unchanged answer's proven date. A move Git cannot follow, a re-dated memo or a changed
+old answer box may date at the move.
 
 The fence (knowledge-layers S4): a row from a confidential scope's session, doc or repo (the core's
 gather_fence, judged by the cwd, the transcript and the doc it came from) is counted and never
 quoted — its question, answer, note and file blanked, its project `(confidential)`, and left out of
 `--list`; so is an untrusted repo of one in the trust count. `--scope <scope>` keeps that scope's
 rows alone, quoted, a confidential scope's own included. Read-only, bar trust-projects --check (also read-only). Python 3.9,
-stdlib only. The memo channel takes about 30 s (git history of every doc); --no-memo skips it.
+stdlib only. The memo channel takes minutes (git history of every doc, before its moves too: about 4 min
+warm on a loaded node, 2026-12-11); --no-memo skips it.
 """
 import argparse
 import collections
@@ -183,7 +188,7 @@ def stamp(s):
 def row(channel, ts, project, session, question, kind, recommended="", answer=None, note="", where=()):
     """One row; `where` the paths it came from (a cwd, a transcript, a doc), for the fence alone —
     fenced() reads it and drops it before any output."""
-    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts is not None else "undated",
             "project": project, "session": session, "question": question, "recommended": recommended,
             "answer": answer, "note": note, "kind": kind, "_where": [str(w) for w in where if w]}
 
@@ -565,10 +570,12 @@ def _memo_rows(since):
     for it in items:
         if (not it.get("known") and it["kind"] != "superseded") or it["kind"] not in MEMO_KIND:
             continue
-        # when it took the owner's attention: the answer, else the ask (a UTC date)
-        ts = it.get("answered_ts") or dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(
-            tzinfo=dt.timezone.utc).timestamp()
-        if since and ts < since:
+        # A written answer with no proven introducing commit stays undated. The ask's date
+        # is a fallback only for an unchanged recommendation acted on without a written answer.
+        ts = it.get("answered_ts")
+        if ts is None and not (it.get("shape") == "new" and (it.get("final") or "").strip()) and it.get("rec_date"):
+            ts = dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp()
+        if since and (ts is None or ts < since):
             continue
         rows.append(row("memo", ts, it["repo"], it["file"], "%s %s" % (it["id"], it["title"] or ""),
                         MEMO_KIND[it["kind"]], it["recommendation"], it["final"],
@@ -600,7 +607,7 @@ def summarise(rows, days, trust):
         if not days:
             # all history: each channel over its own span — the transcripts reach back further
             # than the first `➤ Answer:` doc, so one shared span would understate a newer channel
-            ts = [r["ts"] for r in rs]
+            ts = [r["ts"] for r in rs if r["ts"] is not None]
             span = max(1.0, (max(ts) - min(ts)) / 86400) if ts else 0
             c["span_days"] = round(span)
             c["per_week"] = round(len(ts) * 7 / span, 1) if span else None
@@ -631,7 +638,7 @@ def main(argv=None):
     since = (dt.datetime.now() - dt.timedelta(days=a.days)).timestamp() if a.days else 0
     rows = transcript_rows(since) + attention_rows(since) + ([] if a.no_memo else memo_rows(since) or [])
     rows = fenced(rows, fence, a.scope)
-    rows.sort(key=lambda r: r["ts"], reverse=True)
+    rows.sort(key=lambda r: r["ts"] if r["ts"] is not None else float("-inf"), reverse=True)
     s = summarise(rows, a.days, trust_waiting(fence, a.scope))
     if a.scope:
         s["scope"] = a.scope

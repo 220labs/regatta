@@ -569,6 +569,8 @@ def overrule_rows(days):
             continue
         if x.get("fenced") or x.get("project") == getattr(common, "CONFIDENTIAL", "(confidential)"):
             continue
+        if x.get("date") == "undated":
+            continue  # all-history interruptions can include answers with no proven date
         out.append({"id": ask_id(x.get("session", ""), x.get("ts", ""), x.get("question", "")),
                     "date": x.get("date"), "week": iso_week(x["date"]), "channel": x["channel"],
                     "kind": x["kind"], "project": x.get("project"), "session": x.get("session")})
@@ -1128,6 +1130,8 @@ def answer_rows(days):
     for x in rows:
         if x.get("channel") not in ("ask", "memo") or x.get("fenced") or x.get("project") == getattr(common, "CONFIDENTIAL", "(confidential)"):
             continue
+        if x.get("date") == "undated":
+            continue  # a CUSUM replay needs a dated answer
         if x.get("kind") not in ("recommended", "overruled", "other-option", "free-text") or not (x.get("ts") or x.get("date")):
             continue
         if x["kind"] == "free-text" and x.get("channel") == "ask" and not x.get("recommended"):

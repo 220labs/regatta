@@ -191,6 +191,14 @@ put, until joined peer evidence establishes the dispatched cohort and denominato
 
 `knowledge-numbers` counts blueprint steps from either `steps` or legacy `blocks` in a
 ship's plan record, with `steps` taking precedence.
+Its interruptions cell uses the tool's JSON summary, including a measured zero. A missing reading
+says whether the tool timed out, failed, printed no rows or returned unreadable JSON; the JSON report
+keeps that reason under `interruptions_7d.error`.
+
+`interruptions` dates document answers from their introducing commits across historical paths,
+including edited renames. A delete/add that cannot be followed, or a shallow history that cannot
+prove an answer's date, stays outside dated windows. `--days 0 --list all` retains those answers as
+`undated` (`ts: null` in JSON); a recommendation's date never substitutes for an unproved answer date.
 
 ## crew-report
 

@@ -21,4 +21,7 @@ Read `README.md` first. For an agent:
 - The core is found by `lib/find_core.py`; a peer (usage-report, keel, publish) through
   `common.tool()`, and its absence is a line in the report, never a stack trace. The suite pins
   each peer with `CREW_REPORT_<NAME>` (a stub, or `none`), never through the lookup.
+- A decision's date comes from its introducing commit at that commit's path. `git log --follow`
+  alone is insufficient if every blob is read at today's path. Keep an unproved date unknown
+  through the interruptions window and its report; the recommendation's date cannot replace it.
 - check: `bash modules/plumb/tests/check.sh`.
