@@ -366,10 +366,26 @@ case "${1:-}" in
         # The plan, in the line's order: kind[i] is LINUX (its Linux job's), SKIP (out of scope, why in
         # note[i]), IN (a shard `whole` runs inside an earlier entry's command, ref[i]) or RUN (cmd[i]).
         # `whole` runs a command ids split into shards once, as the line names it (a Mac's three lanes),
-        # not shard by shard in one lane each; every shard of it shares one module's scope verdict
+        # only when every shard of it runs; when scoping skips any shard, each RUN shard keeps its
+        # `--shard` command so skipped shards are not run inside the bare script (ci-linux-scope S3).
         kind=(); eid=(); cmd=(); note=(); ref=()
         shard_re='^(.*) --shard [a-z0-9-]+([ ;}].*)?$'   # the selector's name ends at a space, `;` or `}` (ids()'s sed)
         line=""; [ "$1" != whole ] || { line="$(line_of "$repo")" || exit 2; }
+        partial_bases=""
+        if [ -n "$line" ] && [ -n "$scoped" ]; then
+            partial_bases="$(ALL="$all" VERDICT="$verdict" python3 -c '
+import os, re
+skip = {p[0] for l in os.environ["VERDICT"].splitlines() for p in (l.split("\t", 2),) if len(p) >= 2 and p[1] == "SKIP"}
+bases = set()
+for l in os.environ["ALL"].splitlines():
+    if not l: continue
+    i, c = l.split("\t", 1)
+    if i in skip and " --shard " in c:
+        bases.add(re.sub(r" --shard [a-z0-9-]+(?=[ ;}]|$)", "", c))
+for b in sorted(bases):
+    print(b)
+')"
+        fi
         ran_base=""; ran_i=""; n=0
         while IFS=$'\t' read -r id c; do
             eid[n]="$id"; cmd[n]=""; note[n]=""; ref[n]=""
@@ -383,7 +399,8 @@ case "${1:-}" in
             fi
             # the command less its selector, which a guarded command holds before its `; }`
             base="$c"; [[ "$c" =~ $shard_re ]] && base="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
-            if [ -n "$line" ] && [ "$base" != "$c" ] && printf '%s\n' "$line" | grep -Fxq -- "$base"; then
+            if [ -n "$line" ] && [ "$base" != "$c" ] && printf '%s\n' "$line" | grep -Fxq -- "$base" \
+               && ! printf '%s\n' "$partial_bases" | grep -Fxq -- "$base"; then
                 if [ "$base" = "$ran_base" ]; then kind[n]=IN; ref[n]="$ran_i"; n=$((n + 1)); continue; fi
                 ran_base="$base"; ran_i=$n; c="$base"
             fi

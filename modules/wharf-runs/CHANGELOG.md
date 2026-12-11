@@ -69,6 +69,25 @@
   "not found" (or a first-boot `yard-clone.service` failure whose invocation-scoped journal reports a repository not found,
   never exit 5 / missing unit) names the missing invitation in its `FAIL` line (invite-accept-auto, 2026-12-07).
 
+- Per-shard scope (`bin/check_scope.py`, `.github/ci/share.sh`; ci-linux-scope S3): a `tests/check.sh --shard <name>`
+  command now gets its verdict from that shard's own scripts (and any delegated Mac-part script under `dirname "$0"`),
+  `wharf-runs` files outside `tests/` (plus shared `tests/` helpers no shard owns), and the peers each names
+  (`tools/scope_replay.py`'s rule), falling back to module-wide scope when `--list-shards` is absent or unreadable.
+  `share.sh whole --scoped` now passes only the RUN shards as `--shard` arguments when any shard is SKIPped instead of
+  collapsing to the bare `check.sh` (collapsing only when every shard runs). Unsharded `check.sh` keeps module-wide
+  scope; replay and fixture cases in `tests/test_check.sh` and `tests/test_shards.sh`.
+  The partial-suite lookup preserves a guarded command's closing `; }` too, keeping skipped shards out of
+  `whole --scoped`; regression cases cover guarded partial and whole runs. Delegates are followed through, cycles
+  ended, in any spelling a script that resolves its own folder names a tests/ file by (`"$D/x.py"` too: keel's
+  `plan_merge.sh` runs `test_plan_merge.py`, which runs wharf's list-merge), and `tests/check.sh` is shared reach
+  (its explicit peers: Aurora's `scope-pass` reaches pickup). Every module's peer rule also reads a pathlib join off a
+  modules folder (`B.parents[1] / "helm/bin"`, `… / "modules" / "helm"`), never one off a config or log root
+  (`common.CONFIG / "lighthouse"`, a key). A shard whose script carries `check-scope: judges every shard's scripts`
+  (test_check.sh's tools, test_shards.sh's core) runs on any change under its module's tests/; the replay sample
+  sits beside the suite (`tests/scope-replay-prs.json`) so a refresh reaches every shard. keel's and helm's
+  `--list-shards` take the same per-shard scope.
+- `test_check.sh` holds its queue-position fixture until explicitly released, so a slow third waiter still
+  sees the queued predecessor instead of racing a two-second sleep.
 - `check_scope.py`: a change to `.claude/rules/*.md` (the traps, read by no suite; traps-scoped, 2026-12-08) reaches no
   suite, as one under `docs/` does, where it ran the whole line, CI's Linux jobs included.
 - priority-carry (the owner, 2026-12-08): a raised or lowered build's rank goes on with what pushes its branch through.

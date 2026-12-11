@@ -262,6 +262,14 @@ CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_sc
   "$repo" origin/main modules/wharf-runs/tests/check.sh > "$T/scope"
 check "$?" 0 "the shared scope reader accepts every shard command"
 check "$(grep -c '^RUN' "$T/scope"):$(grep -c '^SKIP' "$T/scope")" "16:0" "a wharf-runs test change reaches all sixteen shards for check and share.sh"
+# check-scope: judges every shard's scripts (the cases here read the real tree's shards)
+CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
+  "$repo" origin/main modules/wharf-runs/tests/test_autofinish.sh > "$T/scope-one"
+check "$?" 0 "per-shard scope accepts one shard's script change"
+check "$(grep -c '^RUN' "$T/scope-one"):$(grep -c '^SKIP' "$T/scope-one")" "3:13" "a shard script change reaches its own shard and the two that judge every shard (core, tools)"
+CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
+  "$repo" origin/main modules/wharf-runs/tests/test_dispatch.sh > "$T/scope-parts"
+check "$(grep -c '^RUN' "$T/scope-parts"):$(grep -c '^SKIP' "$T/scope-parts")" "6:10" "a part-split suite change reaches its four shards and the two judging ones alone"
 printf 'test_extra\n' >> "$T/share/modules/wharf-runs/tests/suites"
 bash "$T/share/.github/ci/share.sh" ids > "$T/out" 2>&1
 check "$?" 2 "a broken shard partition refuses the ids"

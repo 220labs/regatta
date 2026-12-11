@@ -143,7 +143,7 @@ kill $lp $hp 2>/dev/null; wait $lp $hp 2>/dev/null; rm -rf "$T/slots/slot-1" "$T
 echo "a slot taken, the rest queued in turn"
 Q=$(mk q 'bash turn.sh')
 export ORDER="$T/order"; : > "$ORDER"
-WHO=A HOLD=2 "$B/check" --local "$Q" > "$T/A.out" 2>&1 & pa=$!
+TURN_RELEASE="$T/release1" WHO=A "$B/check" --local "$Q" > "$T/A.out" 2>&1 & pa=$!
 until_ "[ -s '$T/slots/slot-1/since' ]"   # written last since 2026-10-27, after pid and checkout
 check "$(cat "$T/slots/slot-1/pid")" "$pa" "the slot holds the holder's pid"
 check "$(cat "$T/slots/slot-1/checkout")" "$(cd "$Q" && pwd -P)" "…and its checkout"
@@ -153,6 +153,7 @@ WHO=C HOLD=0 "$B/check" --local "$Q" > "$T/C.out" 2>&1 & pc=$!
 until_ "grep -q waiting '$T/C.out'"
 check "$(grep -c "waiting for a slot — all 1 taken: pid $pa $(cd "$Q" && pwd -P) (since " "$T/B.out")" "1" "a waiter says it waits, and for whom"
 check "$(grep -c '1 ahead in the queue' "$T/C.out")" "1" "the next one says how many are ahead"
+touch "$T/release1"   # keep A in its slot until both waiters reported their positions
 wait $pa $pb $pc
 check "$(tr '\n' ' ' < "$ORDER")" "A start A end B start B end C start C end " "one at a time, in order of arrival"
 check "$(grep -c waiting "$T/B.out")" "1" "the wait is printed once"
@@ -1179,13 +1180,214 @@ PYLINE
     CHECK_CMDS="$(printf '%s\n' "$pairs" | cut -f2-)" python3 "$B/check_scope.py" "$ROOT" base "$1" | grep -v '^SCOPE' | sed -n "${n}p" | cut -f1
   }
   for m in keel wharf-runs wharf plumb; do check "$(verdict_of "modules/$m/bin/zz" sextant)" "RUN" "sextant's suite is reached by modules/$m, which it runs by name"; done
-  # wharf-runs runs as shards (`wharf-runs-<shard>` ids): judge a Linux one and a Mac one, never the gone `wharf-runs`
-  # id, whose empty line number made `sed -n "p"` print every verdict
-  for m in lighthouse plumb aurora atlas helloworld; do
+  # per-shard scope (ci-linux-scope S3): files outside tests/ reach every shard; a shard's own scripts reach it alone
+  for m in lighthouse atlas helloworld; do
     for id in wharf-runs-core wharf-runs-macos; do
-      check "$(verdict_of "modules/$m/bin/zz" "$id")" "RUN" "wharf-runs' suite ($id) is reached by modules/$m, which its tools resolve by name"
+      check "$(verdict_of "modules/$m/bin/zz" "$id")" "RUN" "wharf-runs' shared code reaches $id on modules/$m"
     done
   done
+  for id in wharf-runs-tools wharf-runs-dispatch-1; do
+    check "$(verdict_of "modules/plumb/bin/zz" "$id")" "RUN" "wharf-runs' $id names modules/plumb in its own scripts"
+  done
+  for id in wharf-runs-core wharf-runs-macos; do
+    check "$(verdict_of "modules/plumb/bin/zz" "$id")" "RUN" "wharf-runs' shared node code reaches $id on Plumb through a pathlib join"
+  done
+  check "$(verdict_of "modules/sextant/bin/zz" wharf-runs-queue-2)" "RUN" "wharf-runs-queue-2 names modules/sextant"
+  check "$(verdict_of "modules/sextant/bin/zz" wharf-runs-core)" "SKIP" "wharf-runs-core does not name modules/sextant"
+  check "$(verdict_of "modules/helm/bin/zz" wharf-runs-core)" "RUN" "wharf-runs-core names modules/helm"
+  check "$(verdict_of "modules/helm/bin/zz" wharf-runs-pickup)" "RUN" "wharf-runs-pickup reaches Helm through shared code using pathlib"
+  check "$(verdict_of modules/aurora/bin/scope-pass wharf-runs-pickup)" "RUN" "pickup reaches Aurora's scope-pass through the shared runner's explicit peer reference"
+  check "$(verdict_of modules/helm/libexec/helm wharf-runs-queue-1)" "RUN" "queue-1 reaches Helm through delegated test_resume_queue.sh"
+  check "$(verdict_of modules/helm/bin/helm_render.py wharf-runs-vendor)" "RUN" "vendor reaches Helm through a pathlib join"
+  check "$(verdict_of modules/plumb/lib/trimlib.py wharf-runs-vendor)" "RUN" "vendor reaches Plumb through a pathlib join"
+  for m in lighthouse plumb aurora atlas helloworld; do
+    check "$(CHECK_CMDS="bash modules/wharf-runs/tests/check.sh" python3 "$B/check_scope.py" "$ROOT" base "modules/$m/bin/zz" | grep -v '^SCOPE' | cut -f1)" \
+      "RUN" "unsharded check.sh keeps module-wide scope on modules/$m"
+  done
+  # check-scope: judges every shard's scripts (these cases read the real tree's shards, so any tests/ change runs them)
+  echo "per-shard scope: shard scripts, helpers, delegated Mac parts, replay and share.sh whole --scoped (ci-linux-scope S3)"
+  wr_run_ids() {
+    local pairs wr_cmds
+    pairs="$(bash "$ROOT/.github/ci/share.sh" ids | grep '^wharf-runs-')"
+    wr_cmds="$(printf '%s\n' "$pairs" | cut -f2-)"
+    CHECK_CMDS="$wr_cmds" python3 "$B/check_scope.py" "$ROOT" base "$1" \
+      | P="$pairs" awk -F'\t' 'BEGIN{split(ENVIRON["P"], a, "\n"); for (k in a) { split(a[k], x, "\t"); ids[k]=x[1] }} !/^SCOPE/ { n++; if ($1=="RUN") print ids[n] }' | tr '\n' ' '
+  }
+  check "$(wr_run_ids modules/wharf-runs/tests/test_autofinish_run.sh)" "wharf-runs-core wharf-runs-landing wharf-runs-tools " "a shard's own script reaches that shard and the two judging ones"
+  check "$(wr_run_ids modules/wharf-runs/tests/test_dispatch.sh)" "wharf-runs-core wharf-runs-dispatch-1 wharf-runs-dispatch-2 wharf-runs-dispatch-3 wharf-runs-dispatch-4 wharf-runs-tools " "test_dispatch.sh reaches its four part shards and the two judging ones alone"
+  check "$(wr_run_ids modules/wharf-runs/tests/test_vendor.py)" "wharf-runs-core wharf-runs-tools wharf-runs-vendor wharf-runs-macos " "test_vendor.py reaches vendor, its delegated macos shard and the two judging ones"
+  check "$(wr_run_ids modules/wharf-runs/tests/test_harness.sh)" "wharf-runs-core wharf-runs-tools wharf-runs-macos " "test_harness.sh reaches tools, its delegated macos shard and core, which judges"
+  check "$(wr_run_ids modules/wharf-runs/tests/config_fixture.sh | wc -w | tr -d ' ')" "16" "a shared tests/ helper reaches all 16 shards"
+  check "$(wr_run_ids modules/wharf-runs/bin/dispatch | wc -w | tr -d ' ')" "16" "a wharf-runs file outside tests/ reaches all 16 shards"
+  python3 - "$B/check_scope.py" "$T/delegates" > "$T/delegates.out" 2>&1 <<'PYDELEGATES'
+import os, subprocess, sys
+from pathlib import Path
+scope_bin, root = sys.argv[1], Path(sys.argv[2])
+tests = root / "modules/a/tests"
+tests.mkdir(parents=True)
+for peer in ("b", "c", "d", "e", "f"):
+    (root / "modules" / peer).mkdir()
+(tests / "check.sh").write_text('# modules/e/bin/tool\ncase "${1:-}" in --list-shards) printf "alpha\\tentry\\nbeta\\tidle\\n";; esac\n')
+(tests / "entry.sh").write_text('bash "$(dirname "$0")/middle.sh"\n')
+(tests / "middle.sh").write_text('bash "$(dirname "$0")/leaf.sh"\necho B.parents[1] / "c-extra/lib"\necho B.parents[1] / "d/lib"\n')
+(tests / "leaf.sh").write_text('echo modules/b/bin/tool\nbash "$(dirname "$0")/entry.sh"\n')
+(tests / "idle.sh").write_text("echo B.parents[1] / 'c/lib'\necho common.CONFIG / 'f' / 'key'\n")
+env = dict(os.environ, CHECK_CMDS="\n".join("bash modules/a/tests/check.sh --shard " + s for s in ("alpha", "beta")))
+for peer, want in (("b", ["RUN", "SKIP"]), ("c", ["SKIP", "RUN"]), ("d", ["RUN", "SKIP"]), ("e", ["RUN", "RUN"]), ("f", ["SKIP", "SKIP"])):
+    r = subprocess.run([sys.executable, scope_bin, str(root), "base", "modules/" + peer + "/bin/tool"],
+                       env=env, text=True, capture_output=True, check=True, timeout=60)
+    got = [line.split("\t", 1)[0] for line in r.stdout.splitlines()[1:]]
+    assert got == want, (peer, got, r.stdout)
+def verdicts(change):
+    r = subprocess.run([sys.executable, scope_bin, str(root), "base", change], env=env, text=True, capture_output=True, check=True, timeout=60)
+    return [line.split("\t", 1)[0] for line in r.stdout.splitlines()[1:]]
+assert verdicts("modules/a/tests/entry.sh") == ["RUN", "SKIP"], verdicts("modules/a/tests/entry.sh")
+(tests / "idle.sh").write_text("# check-scope: judges every shard's scripts\n")
+assert verdicts("modules/a/tests/entry.sh") == ["RUN", "RUN"], verdicts("modules/a/tests/entry.sh")
+print("recursive delegates keep peer reach local, terminate cycles and preserve module-name boundaries; runner peers reach every shard; config-root joins are no use; a judging script runs on any tests/ change")
+PYDELEGATES
+  check "$?" "0" "recursive delegate and cycle fixture ($(tail -1 "$T/delegates.out"))"
+  # Replay against tools/scope_replay.py's rule, including delegated and pathlib integration paths,
+  # over the cached 50-PR sample (beside this suite, so a refresh reaches every shard; private, skipped on the twin).
+  PR_CACHE="$ROOT/modules/wharf-runs/tests/scope-replay-prs.json"
+  if [ -f "$PR_CACHE" ]; then
+    python3 - "$ROOT" "$B/check_scope.py" "$PR_CACHE" > "$T/replay.out" 2>&1 <<'PYREPLAY'
+import json, os, re, subprocess, sys
+wt, scope_bin, cache = sys.argv[1:]
+rows = json.load(open(cache))
+pairs = [l.split("\t", 1) for l in subprocess.check_output(["bash", ".github/ci/share.sh", "ids"], cwd=wt, text=True).splitlines() if l]
+lx = [l.split("#")[0].strip() for l in open(os.path.join(wt, ".github/ci/linux-ids")) if l.split("#")[0].strip()]
+lp = [(i, c) for i, c in pairs if i in lx]
+shards = {}
+for l in subprocess.check_output(["bash", "modules/wharf-runs/tests/check.sh", "--list-shards"], cwd=wt, text=True).splitlines():
+    n, ss = l.split("\t", 1)
+    shards[n] = [s.split(":", 1)[0] for s in ss.split()]
+PEER = re.compile(r"(?:modules|\.\.)/(%s)(?![\w-])" % "|".join(re.escape(x) for x in os.listdir(os.path.join(wt, "modules")) if x != "wharf-runs"))
+PATH_PEER = re.compile(r'''/\s*["']([^/"']+)(?:/|["'])''')
+modules = set(os.listdir(os.path.join(wt, "modules"))) - {"wharf-runs"}
+def mentions_in(paths):
+    out = set()
+    for p in paths:
+        try:
+            text = open(p, "rb").read().decode("utf-8", "replace")
+            out |= set(PEER.findall(text))
+            for mt in PATH_PEER.finditer(text):   # a join off a modules folder only, never a config or log root
+                left = text[text.rfind("\n", 0, mt.start()) + 1:mt.start()].rstrip()
+                while left.endswith(")") and "(" in left: left = left[:-1].rstrip()
+                if mt.group(1) in modules and re.search(r"""(?:\bmodules['"]?|\bparents\[\d+\]|\bparent)$""", left):
+                    out.add(mt.group(1))
+        except OSError: pass
+    return out
+wr = os.path.join(wt, "modules/wharf-runs")
+shared = [os.path.join(r, f) for r, ds, fs in os.walk(wr)
+          for rel in (os.path.relpath(r, wr),) if rel != "tests" and not rel.startswith(("tests/", ".")) and "/." not in rel
+          for f in fs if not f.endswith(".md")]
+shared.append(os.path.join(wr, "tests/check.sh"))
+shared_m = mentions_in(shared) | {"regatta"}
+test_files = [os.path.join(wr, "tests", f) for f in os.listdir(os.path.join(wr, "tests")) if f.endswith((".sh", ".py"))]
+def shard_inputs(scripts):
+    pending = [os.path.join(wr, "tests", s + ext) for s in scripts for ext in (".sh", ".py", "")
+               if os.path.isfile(os.path.join(wr, "tests", s + ext))]
+    seen = set()
+    while pending:
+        p = pending.pop()
+        if p in seen: continue
+        seen.add(p)
+        text = open(p, "rb").read().decode("utf-8", "replace")
+        if "dirname" in text:
+            pending.extend(f for f in test_files if "/" + os.path.basename(f) in text)
+    return seen
+inputs = {n: shard_inputs(ss) for n, ss in shards.items()}
+shard_m = {n: mentions_in(fs) for n, fs in inputs.items()}
+judges = {n for n, fs in inputs.items() if any(b"check-scope: judges every shard's scripts" in open(f, "rb").read() for f in fs)}
+all_s = {s for ss in shards.values() for s in ss}
+def shard_reached(ch, sh):
+    for p in ch:
+        if p.startswith("modules/wharf-runs/"):
+            rest = p[len("modules/wharf-runs/"):]
+            if not rest.startswith("tests/"): return True
+            if sh in judges: return True
+            stem = re.sub(r"\.(sh|py)$", "", os.path.basename(rest))
+            if stem in shards[sh] or stem not in all_s: return True
+    peers = {m.group(1) for m in (re.match(r"modules/([^/]+)/(.*)", p) for p in ch) if m and m.group(1) != "wharf-runs"
+             and not (m.group(2).startswith("tests/") or (m.group(2).endswith(".md") and not m.group(2).startswith(("skills/", "agents/"))))}
+    return bool(peers & (shared_m | shard_m[sh]))
+env = dict(os.environ, CHECK_CMDS="\n".join(c for _, c in lp))
+bad = 0
+for r in rows:
+    ch = r["files"]
+    if any(p.startswith(".github/") or p == "modules/wharf-runs/bin/check_scope.py" for p in ch): continue
+    out = subprocess.check_output(["python3", scope_bin, wt, "origin/main", "\n".join(ch)], cwd=wt, env=env, text=True).splitlines()
+    if out[0].startswith("SCOPE\tthe whole line:"): continue
+    vs = dict(zip([i for i, _ in lp], [l.split("\t", 1)[0] for l in out[1:]]))
+    want = {i: ("RUN" if shard_reached(ch, i[len("wharf-runs-"):]) else "SKIP") for i in lx if i.startswith("wharf-runs-")}
+    got = {i: vs[i] for i in want}
+    if got != want:
+        print("MISMATCH", r["number"], {k: (got[k], want[k]) for k in want if got[k] != want[k]})
+        bad += 1
+assert bad == 0, f"{bad} replay mismatches"
+print(f"replayed {len(rows)} PRs: 0 mismatches")
+PYREPLAY
+    check "$?" "0" "scope_replay rule matches check_scope.py across the 50-PR sample ($(tail -1 "$T/replay.out"))"
+  else
+    echo "  --   skipped: no modules/wharf-runs/tests/scope-replay-prs.json"
+  fi
+  # share.sh whole --scoped runs only the RUN shards via --shard instead of bare check.sh
+  mk
+  mkdir -p "$T/mac/modules/wharf-runs/tests" "$T/mac/modules/wharf-runs/.claude-plugin" "$T/mac/modules/wharf-runs/bin"
+  echo '{}' > "$T/mac/modules/wharf-runs/.claude-plugin/plugin.json"
+  echo x > "$T/mac/modules/wharf-runs/bin/tool"
+  cat > "$T/mac/modules/wharf-runs/tests/check.sh" <<'SHCHECK'
+#!/bin/sh
+case "${1:-}" in
+  --list-shards) printf 'alpha\ta\nbeta\tb\ngamma\tc\n'; exit 0 ;;
+  --shard) touch "$(dirname "$0")/../../../ran-$2"; exit 0 ;;
+  *) touch "$(dirname "$0")/../../../ran-all"; exit 0 ;;
+esac
+SHCHECK
+  printf 'echo alpha\n' > "$T/mac/modules/wharf-runs/tests/a.sh"
+  printf 'echo modules/b/bin/tool\n' > "$T/mac/modules/wharf-runs/tests/b.sh"
+  printf 'echo gamma\n' > "$T/mac/modules/wharf-runs/tests/c.sh"
+  printf 'a\nwharf-runs-alpha\nwharf-runs-beta\n' > "$T/mac/.github/ci/linux-ids"
+  printf '          id: [a, wharf-runs-alpha, wharf-runs-beta]\n' > "$T/mac/.circleci/parts/check-linux.yml"
+  python3 - "$T/mac/.github/workflows/check.yml" <<'PYLINE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("bash modules/c/tests/check.sh", "bash modules/c/tests/check.sh && bash modules/wharf-runs/tests/check.sh"))
+PYLINE
+  ( cd "$T/mac" && git add -A && git -c user.name=t -c user.email=t@t commit -qm sharded ) > /dev/null 2>&1
+  pr modules/wharf-runs/tests/a.sh
+  ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
+  check "$?:$(ranof)" "0:alpha" "whole --scoped on one shard's script runs only --shard alpha, not bare check.sh"
+  check "$(grep -c '^SKIP wharf-runs-beta:' "$T/mac.out"):$(grep -c '^SKIP wharf-runs-gamma:' "$T/mac.out")" "1:1" "…and SKIPs the other shards"
+  ( cd "$T/mac" && git reset -q --hard HEAD^1 && git branch -q -D topic && rm -f ran-* ) > /dev/null 2>&1
+  pr modules/b/bin/tool
+  ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
+  check "$?:$(ranof)" "0:b beta" "whole --scoped on a peer only beta names runs --shard beta and b, not alpha or gamma"
+  ( cd "$T/mac" && git reset -q --hard HEAD^1 && git branch -q -D topic && rm -f ran-* ) > /dev/null 2>&1
+  pr modules/wharf-runs/bin/tool
+  ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
+  check "$?:$(ranof)" "0:all" "whole --scoped when all shards run still collapses to bare check.sh once"
+  # Keep the file guard in both base-command readers: losing its `; }` would run the bare suite even
+  # though beta and gamma say SKIP. Keel and helm use this guarded spelling in the real line.
+  ( cd "$T/mac" && git reset -q --hard HEAD^1 && git branch -q -D topic && rm -f ran-* ) > /dev/null 2>&1
+  python3 - "$T/mac/.github/workflows/check.yml" <<'PYLINE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("bash modules/wharf-runs/tests/check.sh",
+    "{ [ ! -f modules/wharf-runs/bin/tool ] || bash modules/wharf-runs/tests/check.sh; }"))
+PYLINE
+  ( cd "$T/mac" && git add -A && git -c user.name=t -c user.email=t@t commit -qm guarded ) > /dev/null 2>&1
+  pr modules/wharf-runs/tests/a.sh
+  ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
+  check "$?:$(ranof)" "0:alpha" "guarded whole --scoped runs only --shard alpha when other shards skip"
+  check "$(grep -c '^SKIP wharf-runs-beta:' "$T/mac.out"):$(grep -c '^SKIP wharf-runs-gamma:' "$T/mac.out")" "1:1" "guarded whole --scoped names both skipped shards"
+  ( cd "$T/mac" && git reset -q --hard HEAD^1 && git branch -q -D topic && rm -f ran-* ) > /dev/null 2>&1
+  pr modules/wharf-runs/bin/tool
+  ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
+  check "$?:$(ranof)" "0:all" "guarded whole --scoped still collapses a fully reached suite once"
   # -B4: the step's `env:` (CI_SHARE_JOBS, mac-share-speed) sits between its `if:` and its `run:`
   check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "needs.carry.outputs.carry != 'true'")" "1" "check.yml's macOS step yields to a carried green"
   check "$(grep -c -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml")" "1" "check.yml's macOS step asks for the scope"

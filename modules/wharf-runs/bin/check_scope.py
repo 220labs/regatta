@@ -6,6 +6,10 @@
 Prints a `SCOPE<tab><said>` line, then one `RUN<tab><why>` or `SKIP<tab><why>` per command, in order.
 The rules are `check`'s header (its scope paragraphs): a module's suite runs when the module changed, or one it
 uses (its plugin.json dependencies, followed through, or a module its files name by path, one hop);
+a sharded suite (`tests/check.sh --shard <name>`, where `check.sh` answers `--list-shards`) runs when the
+module changed outside `tests/`, one of that shard's own scripts (or a `tests/` file no shard owns) changed,
+or a peer named by the module's files outside `tests/`, its shared `tests/check.sh` runner, its declared
+dependencies, or that shard's scripts changed (ci-linux-scope S3);
 a change outside modules/ (bar docs/, .claude/rules/'s Markdown (the traps, read by no suite; traps-scoped,
 2026-12-08) and .github/, though .github/ci/ counts: the shares' scripts and list, which wharf's and wharf-runs'
 suites test; free CI's S2, 2026-11-04) runs the whole line; check.yml and
@@ -153,8 +157,8 @@ side = None   # the first changed sidecar path
 # linux-ids and pr's scope_silent pass the Linux list alone, which never holds that line-<n> command
 has_side = any(sidecar_cmd(c) for c in cmds) or os.path.isfile(os.path.join(wt, ".github/ci/bro.sh"))
 claimed, mapped = {}, []   # claimed: command index -> the first changed path its globs match; mapped: paths the map placed
-# own: modules whose own suite runs; deep: changes other modules' suites follow (code, not a suite or prose)
-own, deep, roots, why_all = set(), set(), False, None
+# own: modules whose own suite runs; non_test_own: changed outside tests/; deep: changes other modules' suites follow
+own, non_test_own, deep, roots, why_all = set(), set(), set(), False, None
 # with a map, the module rule places a module's paths only where the line holds that module's own suite: a module
 # whose suite is not on the line (a repo whose line is one runner) leaves its paths for the map to place, or the
 # whole line runs; its dependents still follow it
@@ -168,15 +172,17 @@ for p in changed:
         if m and (not mapsrc or m.group(1) in mods):
             name, rest = m.group(1), m.group(2)
             own.add(name)
+            if not rest.startswith("tests/"): non_test_own.add(name)
             # a suite or prose is the module's own; a skill or an agent is behaviour another suite may read
             if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
             if not mapsrc or name in suited: continue
         # with a map, the sidecar's paths are the map's to place, as docs/ is
         if p.startswith(SIDECAR) and not mapsrc and has_side: side = side or p; continue
         m = re.match(r"\.([^/]+)/", p)
-        if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); continue
+        if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); non_test_own.add(m.group(1)); continue
         # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)
-        if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml") and "wharf" in suited: own.add("wharf"); continue
+        if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml") and "wharf" in suited:
+            own.add("wharf"); non_test_own.add("wharf"); continue
         # .github/ci/ holds share.sh and its list (.circleci/ until S2, where it ran the whole line): still does
         rootmd = "/" not in p and p.endswith(".md")
         if rootmd: roots = True
@@ -192,46 +198,171 @@ if why_all:
            else "%s changed, outside modules/" % why_all)
     say("the whole line: " + why, ["RUN\t" + why] * len(cmds)); sys.exit(0)
 names = sorted(set(mods) | own)
+def peer_pattern(m):
+    peers = [re.escape(x) for x in names if x != m]
+    # Also read pathlib joins such as B.parents[1] / "peer/bin" (group 2); mentions_in keeps one only off a
+    # modules folder, never off a config or log root (common.CONFIG / "lighthouse" / …: a key, not a use).
+    return re.compile(r'''(?:(?:modules|\.\.)/(%s)|/\s*['"](%s))(?![\w-])''' % (("|".join(peers),) * 2)) if peers else None
+MODULE_ROOT = re.compile(r"""(?:\bmodules['"]?|\bparents\[\d+\]|\bparent)$""")
+def module_join(text, at):
+    """whether the pathlib join at `at` (its `/`) starts from a modules folder (`… / "modules"`, `X.parents[2]`,
+    `X.parent`): a join off a config or log root (`common.CONFIG / "lighthouse"`) is a key named like a module"""
+    left = text[text.rfind("\n", 0, at) + 1:at].rstrip()
+    while left.endswith(")") and "(" in left:   # Path(__file__).resolve().parent.parent → its last segment
+        left = left[:-1].rstrip()
+    return bool(MODULE_ROOT.search(left))
+def mentions_in(paths, pat):
+    out = set()
+    if not pat: return out
+    for p in paths:
+        try:
+            if os.path.getsize(p) > 2_000_000: continue
+            with open(p, "rb") as fh: text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        for mt in pat.finditer(text):
+            if mt.group(1): out.add(mt.group(1))
+            elif module_join(text, mt.start()): out.add(mt.group(2))
+    return out
 def mentions(m):
     """the modules m's files (not Markdown) name by path"""
-    out = set()
+    pat = peer_pattern(m)
+    if not pat: return set()
+    paths = []
     # a suite names a peer as `modules/<peer>` or `$D/../<peer>/` (sextant's principal.sh runs wharf's council
     # that way): both read as a use, which errs only towards RUN (free-ci S3's finish review)
-    pat = re.compile(r"(?:modules|\.\.)/(%s)(?![\w-])" % "|".join(re.escape(x) for x in names if x != m))
     for root, dirs, files in os.walk(os.path.join(wt, "modules", m)):
         dirs[:] = [d for d in dirs if not d.startswith(".") or d == ".claude-plugin"]
         for f in files:
-            if f.endswith(".md"): continue
-            p = os.path.join(root, f)
-            try:
-                if os.path.getsize(p) > 2_000_000: continue
-                with open(p, "rb") as fh: out |= set(pat.findall(fh.read().decode("utf-8", "replace")))
-            except OSError:
-                pass
+            if not f.endswith(".md"): paths.append(os.path.join(root, f))
+    out = mentions_in(paths, pat)
     out.discard(m); return out
-def reach(m):
-    """what m's suite may see change: its declared dependencies, followed through, and what its own
-    files name by path (one hop: a loose mention followed through would reach everything)"""
+def declared_closure(m):
     seen, todo = set(), [m]
     while todo:
         x = todo.pop()
         for d in declared(x) if x in mods else []:
             if d not in seen and d != m: seen.add(d); todo.append(d)
-    seen |= mentions(m); seen.discard(m); return seen
+    return seen
+def reach(m):
+    """what m's suite may see change: its declared dependencies, followed through, and what its own
+    files name by path (one hop: a loose mention followed through would reach everything)"""
+    seen = declared_closure(m) | mentions(m)
+    seen.discard(m); return seen
 universal = [m for m in mods if all(m in declared(x) for x in mods if x != m)]   # the core: every other module declares it
 run_why = {}
-for m in mods:
-    if m in own: run_why[m] = "modules/%s changed" % m; continue
-    hit = sorted(reach(m) & deep)
-    if hit: run_why[m] = "uses modules/%s, changed" % hit[0]
-    elif m in universal and (own or deep): run_why[m] = "modules/%s checks every module" % m
-    elif roots and not declared(m): run_why[m] = "a root Markdown file changed, which modules/%s checks" % m
+def module_why(m):
+    if m in run_why: return run_why[m]
+    if m in own: w = "modules/%s changed" % m
+    else:
+        hit = sorted(reach(m) & deep)
+        if hit: w = "uses modules/%s, changed" % hit[0]
+        elif m in universal and (own or deep): w = "modules/%s checks every module" % m
+        elif roots and not declared(m): w = "a root Markdown file changed, which modules/%s checks" % m
+        else: w = None
+    run_why[m] = w
+    return w
+def shard_of(c):
+    s = suite_of(c)
+    if not s or not re.search(r"(?:^|\s)modules/%s/tests/check\.sh(?=[ ;}]|$)" % re.escape(s), c):
+        return None
+    m = re.search(r"\s--shard\s+([a-z0-9-]+)(?=[ ;}]|$)", c)
+    return (s, m.group(1)) if m else None
+# a test script carrying this line judges the real tree's shard set (test_check.sh, test_shards.sh): any change
+# under its module's tests/ reaches its shard, as every change there did before per-shard scope (S3's review)
+SHARD_JUDGE = "check-scope: judges every shard's scripts"
+def shard_scripts(tests_dir, scripts):
+    """The shard's scripts and their delegates, followed through, each file visited once even through cycles: a
+    script that resolves its own folder (`dirname`) delegates to every tests/ file it names after a `/`, whatever
+    the spelling (`$(dirname "$0")/x.sh`, `"$D/x.py"`, `$B/../tests/x.py`), as tools/scope_replay.py's rule reads it"""
+    try: local = sorted(f for f in os.listdir(tests_dir) if os.path.isfile(os.path.join(tests_dir, f)))
+    except OSError: local = []
+    stems, files, seen = set(), [], set()
+    todo = [os.path.join(tests_dir, sc + ext) for sc in scripts for ext in (".sh", ".py", "")]
+    while todo:
+        p = todo.pop()
+        if p in seen or not os.path.isfile(p): continue
+        seen.add(p); files.append(p)
+        f = os.path.basename(p); stems.update((f, re.sub(r"\.(sh|py)$", "", f)))
+        try:
+            with open(p, "rb") as fh: text = fh.read().decode("utf-8", "replace")
+        except OSError: continue
+        if "dirname" in text:
+            todo.extend(os.path.join(tests_dir, x) for x in local if "/" + x in text)
+    return stems | set(scripts), files
+shard_cache = {}
+def shard_info(m):
+    """Per-shard scope inputs for a module whose tests/check.sh supports --list-shards, or None to fall back."""
+    if m in shard_cache: return shard_cache[m]
+    script = os.path.join(wt, "modules", m, "tests", "check.sh")
+    try:
+        if not os.path.isfile(script) or b"--list-shards)" not in open(script, "rb").read():
+            shard_cache[m] = None; return None
+        r = subprocess.run(["bash", script, "--list-shards"], cwd=wt, capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+        if r.returncode != 0: shard_cache[m] = None; return None
+        shards = {}
+        for line in r.stdout.splitlines():
+            if not line.strip(): continue
+            name, scripts = line.split("\t", 1)
+            shards[name] = [x.split(":", 1)[0] for x in scripts.split()]
+        if not shards: shard_cache[m] = None; return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        shard_cache[m] = None; return None
+    m_root = os.path.join(wt, "modules", m)
+    # The runner explicitly names peers resolved by common.tool(), shared by every shard.
+    shared_paths = [script]
+    for root, dirs, files in os.walk(m_root):
+        is_top = os.path.abspath(root) == os.path.abspath(m_root)
+        dirs[:] = [d for d in dirs if (not is_top or d != "tests") and (not d.startswith(".") or d == ".claude-plugin")]
+        for f in files:
+            if not f.endswith(".md"): shared_paths.append(os.path.join(root, f))
+    pat = peer_pattern(m)
+    shared_reach = declared_closure(m) | mentions_in(shared_paths, pat)
+    shared_reach.discard(m)
+    all_scripts = {sc for ss in shards.values() for sc in ss}
+    own_stems, shard_reach, judges = {}, {}, set()
+    tests_dir = os.path.join(m_root, "tests")
+    for name, scripts in shards.items():
+        own_stems[name], files = shard_scripts(tests_dir, scripts)
+        sr = shared_reach | mentions_in(files, pat)
+        sr.discard(m)
+        shard_reach[name] = sr
+        for f in files:
+            try:
+                if SHARD_JUDGE.encode() in open(f, "rb").read(): judges.add(name); break
+            except OSError: pass
+    shard_cache[m] = (own_stems, all_scripts, shard_reach, judges)
+    return shard_cache[m]
+def shard_why(m, sh):
+    info = shard_info(m)
+    if info is None or sh not in info[0]: return module_why(m)
+    own_stems, all_scripts, shard_reach, judges = info
+    if m in non_test_own: return "modules/%s changed" % m
+    if m in own:
+        prefix = "modules/%s/tests/" % m
+        for p in changed:
+            if not p.startswith(prefix): continue
+            if sh in judges: return "%s changed, and %s-%s judges every shard's scripts" % (p, m, sh)
+            rel = p[len(prefix):]
+            stem = re.sub(r"\.(sh|py)$", "", rel) if "/" not in rel else None
+            keys = {rel, stem}   # helm's --list-shards names some scripts with their extension
+            if stem is None or keys & own_stems[sh] or not keys & all_scripts:
+                return "%s changed" % p
+    hit = sorted(shard_reach[sh] & deep)
+    if hit: return "uses modules/%s, changed" % hit[0]
+    if m in universal and (own or deep): return "modules/%s checks every module" % m
+    if roots and not declared(m): return "a root Markdown file changed, which modules/%s checks" % m
+    return None
 out = []
 for i, c in enumerate(cmds):
-    s = suite_of(c)
-    if s is not None and s in run_why: out.append("RUN\t" + run_why[s])
+    sh = shard_of(c)
+    s = sh[0] if sh else suite_of(c)
+    why = shard_why(sh[0], sh[1]) if sh else (module_why(s) if s is not None else None)
+    if why is not None: out.append("RUN\t" + why)
     elif i in claimed: out.append("RUN\t%s changed, which %s gives it" % (claimed[i], mapsrc))
     elif i in cover: out.append("SKIP\tno change in what %s gives it since %s" % (mapsrc, base))
+    elif sh: out.append("SKIP\tno change in %s-%s's scripts or what it uses since %s" % (sh[0], sh[1], base))
     elif s is not None: out.append("SKIP\tno change under modules/%s or what it uses since %s" % (s, base))
     elif modrepo and not mapsrc and sidecar_cmd(c):
         out.append("RUN\t%s changed, which bro's sidecar check reads" % side if side
