@@ -8,11 +8,11 @@
 # The fixtures' trap shapes and markers are spelled through variables ($CQ, $SED, …), so this file holds
 # none the gate would read as a hit or a marker of its own.
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 QB="$B/quality"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3" ;; *) echo "  FAIL $3: [$2] not in output:"; printf '%s\n' "$1" | sed 's/^/      /'; fails=$((fails+1)) ;; esac; }
 hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in output"; fails=$((fails+1)) ;; *) echo "  ok   $3" ;; esac; }
 # git's identity in a file of the suite's own (a moved or bare runner has none; AGENTS.md's Traps)
@@ -706,7 +706,10 @@ from pathlib import Path
 lines = Path(sys.argv[1]).read_text().splitlines()
 start = next(i for i, line in enumerate(lines) if line.startswith('  check "$r" 0 "quality --whole --base auto:'))
 end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith('  # the call proved:'))
-check_fn = next(line for line in lines if line.startswith('check() { '))
+# check() is the core's own, or the shared suite library's it sources (code-quality S6)
+suite_lib = Path(sys.argv[1]).parent / "lib" / "suite.sh"
+check_src = lines + (suite_lib.read_text().splitlines() if suite_lib.is_file() else [])
+check_fn = next(line for line in check_src if line.startswith('check() { '))
 script = 'set -u\nfails=0\nout=$QUALITY_REPORT_OUTPUT\nr=$QUALITY_REPORT_STATUS\n' + check_fn + '\n'
 script += '\n'.join(lines[start:end]) + '\nexit "$fails"\n'
 with tempfile.TemporaryDirectory(prefix="quality-report-", dir=sys.argv[4]) as scratch:
@@ -1021,6 +1024,20 @@ R="$T/s28"; repo "$R"; mkdir -p "$R/modules/m/lib"
 printf 'x = 1\n\f\n\n\ndef f() -> None:\n    y = 1  # %s: F841 kept on purpose here  # RUFF_HIT\n' "$NQ" > "$R/modules/m/lib/ff.py"; commit "$R"
 out=$(q "$R" --base auto); check "$?" 0 "a form feed above a noqa leaves its line where it is"
 has "$out" "WAIVER modules/m/lib/ff.py:6" "  printed at its line"
+
+echo "== pasted-helper (S6): a FAIL metric, waived with a reason, and suite.sh itself exempt"
+R="$T/s6ph"; repo "$R"
+printf '#!/usr/bin/env bash\n%s() { echo ok; }\n' check > "$R/modules/m/tests/p.sh"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 1 "a new pasted helper in a suite fails (S6)"
+has "$out" "FAIL pasted-helper rose by 1" "  naming pasted-helper"
+has "$out" "modules/m/tests/p.sh (0 -> 1)" "  and the suite file"
+printf '#!/usr/bin/env bash\n%s() { echo ok; }  # %s: pasted-helper this variant prints differently\n' check "$CQ" > "$R/modules/m/tests/p.sh"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 0 "a pasted helper with a waiver passes"
+has "$out" "WAIVER modules/m/tests/p.sh:2 cq: pasted-helper this variant prints differently" "  printing the waiver"
+mkdir -p "$R/modules/regatta/tests/lib"
+printf '# shared lib\n%s() { echo ok; }\n%s() { echo ok; }\n' check has > "$R/modules/regatta/tests/lib/suite.sh"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 0 "modules/regatta/tests/lib/suite.sh itself is exempt from pasted-helper"
+hasnt "$out" "pasted-helper rose" "  counting no rise"
 
 echo "== --whole: every marker's form, every hit"
 R="$T/r15"; repo "$R"

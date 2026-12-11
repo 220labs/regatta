@@ -62,9 +62,10 @@ METRICS = {
     "git-wrapper": ("duplication", "a def git() or git() { } outside tests"),
 }
 # The staged sets (the design's "The gate"): what fails today, and what is reported until its step
-# (pasted-helper until S6, load-module until S5, an existing giant's growth until its split).
-FAIL_METRICS = ("broad-except", "broad-silent", "no-timeout", "long-function", "path-load", "git-wrapper")
-REPORT_METRICS = ("silent-handler", "pasted-helper", "giant", "unannotated", "load-module")
+# (pasted-helper since S6, load-module until S5, an existing giant's growth until its split).
+FAIL_METRICS = ("broad-except", "broad-silent", "no-timeout", "long-function", "path-load", "git-wrapper", "pasted-helper")
+REPORT_METRICS = ("silent-handler", "giant", "unannotated", "load-module")
+SUITE_LIB = "modules/regatta/tests/lib/suite.sh"
 WHOLE_FILE = {"giant", "new-giant", "unset-pair", "registry-fails-open"}
 # the texts load-module and path-load count, spelled in pieces so this file counts none of its own
 LOAD_MODULE = ".load_" "module("
@@ -330,7 +331,7 @@ def file_metrics(rel: str, text: str | None, as_kind: str | None = None) -> tupl
         py_metrics(text, w, c)
     if k == "sh":
         for name, ln in sh_functions(text):
-            if test and name in HELPERS and not marked(w, ("pasted-helper",), (ln,)):
+            if test and rel != SUITE_LIB and name in HELPERS and not marked(w, ("pasted-helper",), (ln,)):
                 c["pasted-helper"] += 1
             if not test and name == "git" and not marked(w, ("git-wrapper",), (ln,)):
                 c["git-wrapper"] += 1
