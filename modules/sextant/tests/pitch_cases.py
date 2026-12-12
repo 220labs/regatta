@@ -24,18 +24,21 @@ and spike/ (plan-first reviews: one with an admiral deck, one that costs hours a
 step that finds something out). One line per case, `ok` or `FAIL`; exit 1 on any failure.
 """
 import contextlib
+import html
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -1488,7 +1491,7 @@ def group_document(scratch):
 
     # --- the skills -------------------------------------------------------------------------------
     def skills_name_real_verbs():
-        verbs = {"check", "build", "memo", "review", "renders", "calibrate"}
+        verbs = {"check", "build", "memo", "review", "renders", "publish", "calibrate"}
         for skill in ("pitch", "captain"):
             text = (HERE.parent / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
             assert text.startswith(f"---\nname: {skill}\ndescription: "), skill
@@ -2674,6 +2677,679 @@ def group_commodore(scratch):
     case("calibrate render: the commodore's slides are laid out too", calibrate_both)
 
 
+def group_publish(scratch):
+    # Policy and publish-count readers must see only this suite's fixture home and registry.
+    fixture_home, config = scratch / "publisher-login", scratch / "publisher-config"
+    fixture_home.mkdir()
+    config.mkdir()
+    with mock.patch.dict(os.environ, {"HOME": str(fixture_home), "SHEEP_POLICY_HOME": str(fixture_home),
+                                     "REGATTA_CONFIG": str(config), "CLAUDE_REPOS_JSON": str(scratch / "publisher-repos.json"),
+                                     "REGATTA_SHEEP_DIR": str(scratch / "publisher-counts")}):
+        publish_cases(scratch)
+
+
+def publish_cases(scratch):
+    print("spacesheep — standalone pages, stable spaces, legacy records, dry runs and failed deploys")
+    work = scratch / "publish"
+    work.mkdir()
+    run("--help")                       # load the same CLI used by every other group
+
+    def fixture(name, source=PASSING):
+        repo = work / name
+        root = repo / "docs"
+        shutil.copytree(source, root)
+        (root / "pitch.json").write_text(json.dumps(pl.find_config(source).raw), encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        registry.write_text(json.dumps({"repos": {str(repo.resolve()): {}}, "scopes": {}}), encoding="utf-8")
+        stem = REVIEW_STEM if source == REVIEW else STEM
+        return repo, root / f"{stem}.md", root / f"{stem}.pitch.json"
+
+    registry = scratch / "publisher-repos.json"
+
+    def shape():
+        new = {"published": {k: {"provider": "spacesheep", "space": f"space-{k}",
+                                 "url": f"https://example.com/pages/{k}", "first_published": "2026-03-02"}
+                             for k in pl.SIDECAR_RENDERS}}
+        assert pl.sidecar_problems(new, "doc.md") == []
+        for value in (None, "", "https://example.com/space", "has space", 42):
+            bad = copy_of(new)
+            bad["published"]["memo"]["space"] = value
+            assert any("space" in m for m in pl.sidecar_problems(bad, "doc.md")), value
+        bad = copy_of(new)
+        del bad["published"]["memo"]["space"]
+        assert pl.sidecar_problems(bad, "doc.md") == ["published.memo lacks space"]
+        bad = copy_of(new)
+        bad["published"]["memo"]["space"] = bad["published"]["admiral_deck"]["space"]
+        assert any("a space per render" in m for m in pl.sidecar_problems(bad, "doc.md"))
+        for value in (None, "", "latest", "abcd", 42, "x" * 64):
+            bad = copy_of(new)
+            bad["published"]["memo"]["base_sha"] = value
+            assert any("base_sha" in m for m in pl.sidecar_problems(bad, "doc.md")), value
+        new["published"]["memo"]["base_sha"] = "a" * 64
+        assert pl.sidecar_problems(new, "doc.md") == []
+    case("spacesheep sidecars: all renders need a valid separate space, no type_url", shape)
+
+    def legacy():
+        _, doc, side = fixture("legacy")
+        before = side.read_bytes()
+        r = pitch("check", doc, "--json")
+        assert r.returncode == 0 and json.loads(r.stdout) == [], (r.stdout, r.stderr)
+        assert r.stderr.count("legacy Artifact URL kept; republish") == 2, r.stderr
+        assert side.read_bytes() == before
+    case("legacy check: republish notes on stderr, clean JSON, no rewrite", legacy)
+
+    real_run = subprocess.run
+
+    @contextlib.contextmanager
+    def deploys(doc, answer=None, env_check=None):
+        calls, books = [], []
+
+        def fake(cmd, **kw):
+            if cmd[0] != "spacesheep":
+                return real_run(cmd, **kw)
+            stage = Path(cmd[2])
+            assert kw["cwd"].resolve() == doc.parent.parent.resolve() and kw["stdin"] == subprocess.DEVNULL, kw
+            assert sorted(p.name for p in stage.iterdir()) == ["index.html"]
+            assert "--no-manifest" in cmd and "--title" in cmd and "--json" in cmd
+            if env_check:
+                env_check(kw["env"])
+            calls.append((list(cmd), (stage / "index.html").read_text(encoding="utf-8")))
+            space = cmd[cmd.index("--space") + 1] if "--space" in cmd else "new-" + stage.name
+            res = {"uuid": space, "url": f"https://example.com/pages/{stage.name}", "sha": "a" * 64}
+            return answer(cmd, res) if answer else subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+        with mock.patch.object(_CLI.subprocess, "run", side_effect=fake), \
+                mock.patch.object(_CLI, "publish_book", side_effect=lambda *a, **kw: books.append(kw)):
+            yield calls, books
+        assert all(not Path(cmd[2]).exists() for cmd, _ in calls), "temporary stages leaked"
+
+    def dry():
+        repo, doc, side = fixture("dry")
+        before = side.read_bytes()
+        with deploys(doc) as (calls, books):
+            r = run("publish", doc, "--dry-run")
+        assert r.returncode == 0 and not calls and not books, (r.stdout, r.stderr)
+        lines = [s for s in r.stdout.splitlines() if "spacesheep deploy" in s]
+        assert len(lines) == 2 and all(shlex.split(s)[:5] == ["cd", str(repo.resolve()), "&&", "spacesheep", "deploy"] for s in lines), lines
+        assert all("--new --visibility private" in s for s in lines)
+        assert side.read_bytes() == before
+        assert not side.with_name(side.name + ".lock").exists(), "a dry run creates no sidecar lock"
+        assert not (repo / ".git" / "pitch-locks").exists(), "a dry run creates no sidecar lock"
+    case("dry run: real fixture, doc checkout cwd, deploy lines, no CLI or sidecar write", dry)
+
+    def first_and_update():
+        _, doc, side = fixture("first")
+        old = json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]
+        with deploys(doc) as (calls, books):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and len(calls) == len(books) == 1, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        entry = data["published"]["memo"]
+        assert entry["space"] == "new-memo" and entry["previous_artifact"] == old and entry["base_sha"] == "a" * 64, entry
+        assert pl.sidecar_problems(data, doc.name) == []
+        # Move the complete document and its sidecar to another checkout: the id, not the path, wins.
+        _, moved, moved_side = fixture("moved")
+        moved_side.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(moved) as (calls, books):
+            r = run("publish", moved, "--render", "captain")
+        assert r.returncode == 0 and "--space" in calls[0][0] and "new-memo" in calls[0][0], (r.stdout, r.stderr)
+        assert calls[0][0][calls[0][0].index("--base") + 1] == entry["base_sha"]
+        again = json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]
+        assert again["first_published"] == entry["first_published"] and again["previous_artifact"] == old
+    case("publish: first space archives the Artifact; another checkout updates the same id and date", first_and_update)
+
+    def decks():
+        _, doc, side = fixture("decks", REVIEW)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+
+        def answer(cmd, res):
+            # The memo update keeps its URL so both checked decks still name it.
+            if Path(cmd[2]).name == "memo":
+                res["url"] = data["published"]["memo"]["url"]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+        with deploys(doc, answer) as (calls, books):
+            r = run("publish", doc)
+        assert r.returncode == 0 and len(books) == 3, (r.stdout, r.stderr)
+        assert [Path(cmd[2]).name for cmd, _ in calls] == ["memo", "commodore_deck", "admiral_deck"]
+        saved = json.loads(side.read_text(encoding="utf-8"))
+        assert pl.sidecar_problems(saved, doc.name) == []
+        for cmd, page in calls[1:]:
+            kind = Path(cmd[2]).name.replace("_deck", "")
+            project = doc.with_name(doc.stem + f"-{kind}-deck") / "project"
+            order = json.loads((project / "deck.json").read_text(encoding="utf-8"))["order"]
+            assert re.findall(r'<section id="([^"]+)"', page) == order
+            assert all((project / "slides" / f"{sid}.html").read_text(encoding="utf-8") in page for sid in order)
+            assert "Speaker notes" in page and "@media print" in page and "ArrowRight" in page
+            assert "aspect-ratio:1920/1080" in page and 'id="print"' in page
+            assert "<script src=" not in page and ".pptx" not in page
+    case("all renders: page first, separate deck spaces, exact slides/order, browser controls and notes", decks)
+
+    def failures():
+        _, doc, side = fixture("failed")
+        before = side.read_bytes()
+        for code, body in ((3, '{"error":"refused"}'), (0, "not JSON"), (0, "[]")):
+            with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, code, body, "")) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and len(calls) == 1 and side.read_bytes() == before, (r.stdout, r.stderr)
+        data = json.loads(before)
+        data["published"]["memo"].update(provider="spacesheep", space="pinned-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+        before = side.read_bytes()
+        with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, 0, json.dumps(dict(res, uuid="wrong")), "")):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "another space id" in r.stderr and side.read_bytes() == before
+    case("failed CLI, malformed answers and mismatched ids keep the sidecar; no automatic new space", failures)
+
+    def partial():
+        _, doc, side = fixture("partial")
+        before = json.loads(side.read_text(encoding="utf-8"))
+
+        def answer(cmd, res):
+            return subprocess.CompletedProcess(cmd, 0 if Path(cmd[2]).name == "memo" else 3, json.dumps(res), "")
+
+        with deploys(doc, answer) as (calls, _):
+            r = run("publish", doc)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        assert r.returncode == 2 and len(calls) == 2
+        assert data["published"]["memo"]["space"] == "new-memo"
+        assert data["published"]["admiral_deck"] == before["published"]["admiral_deck"]
+    case("a later deck failure preserves the page's recorded success and the old deck", partial)
+
+    def versioned_updates():
+        _, doc, side = fixture("versions")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-first"}), deploys(doc) as (first, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and "--base" not in first[0][0], (r.stdout, r.stderr)
+        page = doc.with_name(doc.stem + "-memo.html")
+        page.write_text(page.read_text(encoding="utf-8").replace("</body>", "<p>Later session.</p></body>"), encoding="utf-8")
+
+        def answer(expected, sha, merged=None):
+            def reply(cmd, res):
+                assert "--space" in cmd and cmd[cmd.index("--base") + 1] == expected, cmd
+                res["sha"] = sha
+                if merged is not None:
+                    res["merged"] = merged
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+            return reply
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-later"}), \
+                deploys(doc, answer("a" * 64, "b" * 64)) as (later, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and later[0][1] != first[0][1], (r.stdout, r.stderr)
+        assert later[0][0][2] != first[0][0][2], "a fresh stage must use the sidecar base"
+        assert json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "b" * 64
+
+        _, moved, moved_side = fixture("versions-moved")
+        moved_side.write_bytes(side.read_bytes())
+        moved_page = moved.with_name(moved.stem + "-memo.html")
+        moved_page.write_text(page.read_text(encoding="utf-8").replace("Later session.", "Another checkout."), encoding="utf-8")
+        # The server can merge against a different source base: preserve its reported base,
+        # never the merged result's SHA, because the local page lacks the server's additions.
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-moved"}), \
+                deploys(moved, answer("b" * 64, "d" * 64, {"base_sha": "c" * 64})) as (merged, _):
+            r = run("publish", moved, "--render", "captain")
+        assert r.returncode == 0 and merged[0][1] != later[0][1], (r.stdout, r.stderr)
+        assert json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "c" * 64
+        # Older merge responses omit base_sha; the explicitly supplied source base still holds.
+        for merge in (True, {}):
+            with deploys(moved, answer("c" * 64, "e" * 64, merge)):
+                r = run("publish", moved, "--render", "captain")
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            assert json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "c" * 64
+        with deploys(moved) as (calls, _):
+            r = run("publish", moved, "--render", "captain", "--dry-run")
+        assert r.returncode == 0 and not calls and "--base " + "c" * 64 in r.stdout, (r.stdout, r.stderr)
+    case("changed pages in later sessions and checkouts use saved source versions, preserving merge bases", versioned_updates)
+
+    def missing_versions():
+        _, doc, side = fixture("missing-versions")
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo")
+        side.write_text(json.dumps(data), encoding="utf-8")
+        before = side.read_bytes()
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "no saved source version" in r.stderr and not calls and side.read_bytes() == before
+        for i, extra in enumerate(({}, {"merged": True}, {"merged": {"base_sha": "latest"}})):
+            _, doc, side = fixture(f"response-no-version-{i}")
+
+            def no_version(cmd, res):
+                res.pop("sha")
+                res.update(extra)
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+            with deploys(doc, no_version) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and "no source version" in r.stderr and len(calls) == 1, (r.stdout, r.stderr)
+            entry = json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]
+            assert entry["space"] == "new-memo" and "base_sha" not in entry
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and not calls, "an uncertain version must never cause a duplicate first publication"
+    case("missing source versions refuse updates; successful links survive incomplete version responses", missing_versions)
+
+    def preflight():
+        _, doc, side = fixture("preflight", REVIEW)
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc)
+        assert r.returncode == 2 and "--render captain first" in r.stderr and not calls, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"]["previous_url"] = data["published"]["memo"]["url"]
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", url="https://example.com/new-page")
+        side.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc)
+        assert r.returncode == 2 and "last slide must link" in r.stderr and not calls, (r.stdout, r.stderr)
+        _, doc, _ = fixture("local-load")
+        page = doc.with_name(doc.stem + "-memo.html")
+        page.write_text(page.read_text(encoding="utf-8").replace("</body>", "<img src='local.png'></body>"), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "local file" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("preflight: migrate/link the page first; local resources refuse before any deployment", preflight)
+
+    def policy_refusals():
+        repo, doc, side = fixture("scope-policy")
+        before = side.read_bytes()
+        common = _CLI.publish_core()
+        # Register a fixture key beneath its own projects root. An absolute key under a session
+        # worktree folder folds to the enclosing checkout, not this nested repository.
+        cases = [
+            ("{", "registry does not read"),
+            ('{"repos":{},"scopes":{},"guarded":"closed"}', "guarded policy does not read"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name]}}}), "protected"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name],
+                              "sheep": {"publish": "pages", "team": "qz-team"}}}}), "cannot verify Team"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {}, "guarded": [repo.name]}), "protected"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name],
+                              "sheep": {"publish": "status", "team": "qz-team"}}}}), "protected"),
+        ]
+        for text, why in cases:
+            registry.write_text(text, encoding="utf-8")
+            with mock.patch.object(common, "PROJECTS", repo.parent), deploys(doc) as (calls, books):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and why in r.stderr and not calls and not books, (why, r.stdout, r.stderr)
+            assert side.read_bytes() == before
+        registry.write_text(json.dumps({"repos": {}, "scopes": {}}), encoding="utf-8")
+        with mock.patch.object(common, "tool", return_value=None), deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "privacy policy is unavailable" in r.stderr and not calls
+    case("shared policy: torn, confidential, guarded, status-only and unsupported Team destinations never deploy", policy_refusals)
+
+    def policy_changes():
+        _, doc, side = fixture("changing-policy")
+        common = _CLI.publish_core()
+        read = common.read_registry
+        n = 0
+
+        def changing():
+            nonlocal n
+            n += 1
+            if n == 2:
+                registry.write_text('{"repos":{},"scopes":{}}', encoding="utf-8")
+            return read()
+
+        with mock.patch.object(common, "read_registry", side_effect=changing), deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "registry changed" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("shared policy: a registry that changes between the gate and grant refuses", policy_changes)
+
+    def fonts():
+        _, doc, _ = fixture("index-fonts")
+        cfg = doc.parent / "pitch.json"
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        original_href = data["face"]["href"]
+        data["face"]["href"] = ""        # the index still declares the face used by the checked slides
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "admiral")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        tree = pl._Tree()
+        tree.feed(calls[0][1])
+        index = doc.with_name(doc.stem + "-admiral-deck") / "project" / "deck.json"
+        declaration = json.loads(index.read_text(encoding="utf-8"))["faces"]["body"]
+        assert declaration["href"] in [n.attrs.get("href") for n in tree.root.iter() if n.tag == "link"]
+        data["face"]["href"] = original_href
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        data = json.loads(index.read_text(encoding="utf-8"))
+        data["faces"] = {}
+        index.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "admiral")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        tree = pl._Tree()
+        tree.feed(calls[0][1])
+        assert original_href in [n.attrs.get("href") for n in tree.root.iter() if n.tag == "link"]
+        for src in ("/_blob/font-001", "project/ds/font.woff2"):
+            data = json.loads(index.read_text(encoding="utf-8"))
+            data["faces"]["body"] = {"family": declaration["family"], "src": src}
+            index.write_text(json.dumps(data), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "admiral")
+            assert r.returncode == 2 and "unsupported font resource" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("font resources: the index supplies the CSS when config has none; Slides-only font sources refuse", fonts)
+
+    def srcsets():
+        _, doc, _ = fixture("srcset")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original = page.read_text(encoding="utf-8")
+        for element in ('<img srcset="cover.webp 1x, cover-2.webp 2x">',
+                        '<picture><source srcset="cover.webp"><img alt="cover"></picture>',
+                        '<img srcset="https://example.com/remote.webp 1x, local.webp 2x">',
+                        '<source srcset="data:image/svg+xml,%3Csvg%2F%3E 1x, local.webp 2x">'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 2 and "local file" in r.stderr and not calls, (element, r.stdout, r.stderr)
+        for element in ('<img srcset="https://example.com/a,b.webp 1x, https://example.com/b.webp 2x">', '<img srcset><source srcset="">'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (r.stdout, r.stderr)
+    case("single-file resources: img/source srcset rejects local candidates, keeping URL commas distinct", srcsets)
+
+    def svg_resources():
+        _, doc, side = fixture("svg-resources")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for tag in ("image", "use", "feImage"):
+            opening, closing = ("<filter>", "</filter>") if tag == "feImage" else ("", "")
+            for attr in ("href", "xlink:href"):
+                for url in ("cover.png", "icons.svg#mark", "/icons.svg#mark"):
+                    element = f'<svg>{opening}<{tag} {attr}="{url}"/>{closing}</svg>'
+                    page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                    assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                    for flags in ((), ("--dry-run",)):
+                        with deploys(doc) as (calls, books):
+                            r = run("publish", doc, "--render", "captain", *flags)
+                        assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                        assert side.read_bytes() == before
+                for url in ("#mark", "https://example.com/icons.svg#mark"):
+                    element = f'<svg>{opening}<{tag} {attr}="{url}"/>{closing}</svg>'
+                    page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                    with deploys(doc) as (calls, _):
+                        r = run("publish", doc, "--render", "captain", "--dry-run")
+                    assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (element, r.stdout, r.stderr)
+    case("SVG image/use/feImage href and xlink:href refuse unstaged local resources, retaining fragments and HTTPS", svg_resources)
+
+    def stderr_cap():
+        _, doc, side = fixture("stderr-cap")
+        common = _CLI.publish_core()
+        message = "daily publish cap reached; retry in 4321s"
+        assert common.sheep_cap_refusal(message), "the fixture must match the shared classifier"
+        before = side.read_bytes()
+        for stdout in ("", "{}"):
+            with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, 1, stdout, message)) as (calls, books):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and message in r.stderr and side.read_bytes() == before, (r.stdout, r.stderr)
+            assert books == [{"ok": False, "err": message}], books
+            with mock.patch.object(common, "sheep_record") as record:
+                _CLI.publish_book(doc, **books[0])
+            assert record.call_args.kwargs["err"] == message and record.call_args.kwargs["ok"] is False
+    case("stderr-only cap refusals: retain the diagnostic, shared classifier and retry-hold bookkeeping", stderr_cap)
+
+    def project_auth():
+        repo, doc, side = fixture("project-auth")
+        dot = repo / ".env"
+        parent = dict(os.environ)
+
+        def authenticated(env, expected):
+            # A child process sees the key, without a stored login or a dotenv reader of its own.
+            result = real_run([sys.executable, "-I", "-c",
+                               'import os, sys; sys.exit(0 if os.environ.get("SPACESHEEP_KEY") == sys.argv[1] else 3)',
+                               expected], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            assert result.returncode == 0, "the CLI child did not receive the project key"
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SPACESHEEP_KEY", None)
+            for line in ('SPACESHEEP_KEY=qz-dot', 'export SPACESHEEP_KEY = "qz-dot" # project',
+                         "SPACESHEEP_KEY='qz-dot'"):
+                dot.write_text(line + "\n", encoding="utf-8")
+                with deploys(doc, env_check=lambda env: authenticated(env, "qz-dot")) as (calls, _):
+                    r = run("publish", doc, "--render", "captain")
+                assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+                assert "SPACESHEEP_KEY" not in os.environ and "qz-dot" not in r.stdout + r.stderr
+            dot.write_text("SPACESHEEP_KEY='qz-bad\n", encoding="utf-8")
+            before = side.read_bytes()
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and not calls and "qz-bad" not in r.stderr and side.read_bytes() == before
+            os.environ["SPACESHEEP_KEY"] = "qz-env"
+            with deploys(doc, env_check=lambda env: authenticated(env, "qz-env")) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1 and "qz-env" not in r.stdout + r.stderr
+            os.environ.pop("SPACESHEEP_KEY")
+            dot.unlink()
+            assert "SPACESHEEP_KEY" not in _CLI.publish_env(repo), "stored-login fallback must remain available"
+        assert dict(os.environ) == parent
+    case("project authentication: dotenv-only keys reach a real child; explicit environment wins without leaking", project_auth)
+
+    def extra_resources():
+        _, doc, side = fixture("extra-resources")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        elements = ['<object data="chart.svg"></object>', '<embed src="chart.svg">',
+                    '<video><track src="captions.vtt"></video>',
+                    '<input type="image" src="button.png">',
+                    '<input type="image" src="./button.png">',
+                    '<input type="image" src="/button.png">']
+        for function in ("image-set", "-webkit-image-set", "IMAGE-SET"):
+            for value in ('"cover.png" 1x', '"https://example.com/a.png" 1x, "cover.png" 2x',
+                          '"cover(2).png" 1x type("image/png")'):
+                elements.append(f"<div style='background-image:{function}({value})'></div>")
+        for element in elements:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+    case("single-file preflight: object, embed, track, image inputs and CSS image-set refuse unstaged local resources", extra_resources)
+
+    def iframe_contents():
+        _, doc, side = fixture("iframe-contents")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for contents in ('<img src="chart.svg">', '<svg><rect filter="url(filters.svg#blur)"/></svg>',
+                         '<p>A nested page without dependencies</p>'):
+            element = f'<iframe srcdoc="{html.escape(contents, quote=True)}"></iframe>'
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "srcdoc" in r.stderr and not calls and not books, (contents, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        for element in ('<iframe></iframe>', '<iframe srcdoc=""></iframe>', '<iframe srcdoc=" \n "></iframe>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (element, r.stdout, r.stderr)
+    case("iframe srcdoc: refuse nonempty embedded pages before live or dry-run publication; empty placeholders pass", iframe_contents)
+
+    def svg_presentation():
+        _, doc, side = fixture("svg-presentation")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for attr in ("filter", "clip-path", "mask", "fill", "stroke", "marker", "marker-start",
+                     "marker-mid", "marker-end", "cursor", "color-profile"):
+            for value in ('url(filters.svg#blur)', 'url("./filters.svg#blur")', 'url(/filters.svg#blur)'):
+                element = f'<svg><rect {attr}="{html.escape(value, quote=True)}"/></svg>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                for flags in ((), ("--dry-run",)):
+                    with deploys(doc) as (calls, books):
+                        r = run("publish", doc, "--render", "captain", *flags)
+                    assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (attr, value, r.stdout, r.stderr)
+                    assert side.read_bytes() == before
+            for value in ('url(#blur)', 'url("#blur")', 'none'):
+                element = f'<svg><rect {attr}="{html.escape(value, quote=True)}"/></svg>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                with deploys(doc) as (calls, _):
+                    r = run("publish", doc, "--render", "captain", "--dry-run")
+                assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (attr, value, r.stdout, r.stderr)
+    case("SVG presentation attributes: refuse local filter, clipping, mask, paint, marker, cursor and profile URLs; fragments pass", svg_presentation)
+
+    def browser_reads_first():
+        _, doc, side = fixture("browser-reads-first")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        # A browser keeps the first duplicate attribute; a check reading the last would pass these.
+        refusals = [('<iframe srcdoc="&lt;img src=chart.svg&gt;" srcdoc=""></iframe>', "duplicate attribute srcdoc"),
+                    ('<svg><rect filter="url(filters.svg#blur)" filter="url(#blur)"/></svg>', "duplicate attribute filter"),
+                    ('<svg><image href="chart.png" href="#mark"/></svg>', "duplicate attribute href"),
+                    # u, escape 72, l is url to a browser; escaped identifiers hide the load.
+                    ('<svg><rect filter="u\\72l(filters.svg#blur)"/></svg>', "CSS escape"),
+                    ('<svg><rect fill="\\75rl(paint.svg#p)"/></svg>', "CSS escape"),
+                    ('<div style="background:u\\72l(cover.png)"></div>', "CSS escape")]
+        for element, said in refusals:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and said in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        for element in ('<svg><rect filter="url(#blur)"/></svg>', '<div style=\'content:"\\2014"\'></div>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (element, r.stdout, r.stderr)
+    case("browser-read values: duplicate attributes and CSS escapes outside strings refuse before publication; escapes in strings pass", browser_reads_first)
+
+    def css_one_pass():
+        _, doc, side = fixture("css-one-pass")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        # Each one loads its file in Chrome: a comment or a string hides nothing a browser reads.
+        elements = ['<style>p::before{content:"/*"}p{background:url(b01.png)}p::after{content:"*/"}</style>',
+                    '<style>a{content:"\n}p{background:url(b02.png)}c{content:"x"}</style>',
+                    '<div style=\'content:"x\'></div><div style="background:url(b03.png)"></div><div style=\'content:"y\'></div>',
+                    '<div style="/*"></div><div style="background:url(b04.png)"></div><div style="*/"></div>',
+                    '<table background="b08.png"></table>',
+                    '<link rel="preload" as="image" imagesrcset="b09.png 1x">',
+                    '<div style="background:url(b14.png"></div>']
+        for element in elements:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        assert _CLI.css_scan('a{content:"/*"} b{background:url("#m")} /* url(x.png) */') == (["#m"], False)
+        assert _CLI.css_scan('@media (min-width: 1px) { a { background: URL(x.png) } }') == (["x.png"], False)
+    case("CSS preflight: one left-to-right pass per style text; an open url( and legacy background loads refuse", css_one_pass)
+
+    def css_comments():
+        _, doc, _ = fixture("css-comments")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original = page.read_text(encoding="utf-8")
+        comment = '/* old background:\n url(cover.png); image-set("cover.png" 1x) */'
+        for rendered in (original.replace("</style>", comment + "</style>", 1),
+                         original.replace("</body>", f'<div style=\'{comment}\'></div></body>')):
+            page.write_text(rendered, encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        urls = _CLI.css_resources('background: image-set("https://example.com/a.png" 1x type("image/png"), '
+                                  'url("https://example.com/b.png") 2x); content: "url(fake.png)"; ' + comment)
+        assert urls == ["https://example.com/a.png", "https://example.com/b.png"], urls
+    case("CSS preflight: comments and non-resource strings do not load files; image-set type() is metadata", css_comments)
+
+    def inline_modules():
+        _, doc, side = fixture("inline-modules")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for script in ('import "./chart.js";', 'import chart from "../chart.js";',
+                       'import {chart} from "/chart.js";', 'export {chart} from "./chart.js";',
+                       'export * from "./chart.js";', 'document.title = "A self-contained module";'):
+            for kind in ("module", "MODULE"):
+                element = f'<script type="{kind}">{script}</script>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                for flags in ((), ("--dry-run",)):
+                    with deploys(doc) as (calls, books):
+                        r = run("publish", doc, "--render", "captain", *flags)
+                    assert r.returncode == 2 and "inline module" in r.stderr and not calls and not books, (script, r.stdout, r.stderr)
+                    assert side.read_bytes() == before
+        for element in ('<script>document.title = "A bundled chart";</script>',
+                        '<script>const help = \'import "./chart.js";\';</script>',
+                        '<script type="module"> \n </script>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (element, r.stdout, r.stderr)
+    case("single-file modules: require classic inline bundles before live or dry-run publication", inline_modules)
+
+    def overlapping():
+        (work / "overlap-root").mkdir()
+        (work / "overlap-alias").symlink_to(work / "overlap-root", target_is_directory=True)
+        repo, doc, side = fixture("overlap-alias/overlapping")
+        assert side != side.resolve(), "the overlap case must retain its symlinked fixture path"
+        old = json.loads(side.read_text(encoding="utf-8"))
+        saves, nested = [], []
+        replace = Path.replace
+
+        def recording(path, destination):
+            if destination.resolve() == side.resolve():
+                saves.append(path)
+            return replace(path, destination)
+
+        def interleave(cmd, response):
+            # Reproduce a second render starting after the first publisher loaded the sidecar.
+            nested.append(run("publish", doc, "--render", "admiral"))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(response), "")
+
+        with mock.patch.object(Path, "replace", new=recording):
+            with deploys(doc, interleave) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+            assert len(nested) == 1 and nested[0].returncode == 2 and "another publish" in nested[0].stderr
+            captain = json.loads(side.read_text(encoding="utf-8"))
+            assert captain["published"]["admiral_deck"] == old["published"]["admiral_deck"]
+            lock = _CLI.sidecar_lock(side, repo)
+            inode = lock.stat().st_ino
+            assert not side.with_name(side.name + ".lock").exists(), "the lock stays out of the document's folder"
+            status = real_run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout
+            assert ".lock" not in status, f"a hook adding every file must not see the lock: {status}"
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "admiral")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        assert data["published"]["memo"] == captain["published"]["memo"]
+        assert data["published"]["admiral_deck"]["space"] == "new-admiral_deck"
+        assert lock.stat().st_ino == inode, "releasing the lock must retain its inode"
+        assert len(saves) == len(set(saves)) == 2, f"expected two distinct atomic saves, recorded {len(saves)}"
+        assert all(not path.exists() for path in saves), "an atomic save left its temporary file behind"
+        assert all(path.name != side.name + ".tmp" for path in saves)
+        with _CLI.publish_lock(lock):
+            contender = real_run([sys.executable, "-I", "-c",
+                                  'import fcntl, sys\nwith open(sys.argv[1], "a") as lock:\n'
+                                  ' try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+                                  ' except BlockingIOError: sys.exit(0)\n'
+                                  ' sys.exit(3)\n', str(lock)],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            assert contender.returncode == 0, "a separate process must also see the held sidecar lock"
+    case("overlapping publishers: refuse while locked, then reload and preserve both IDs with unique atomic saves", overlapping)
+
+    def aliased_checkout():
+        (work / "real-root").mkdir()
+        (work / "alias-root").symlink_to(work / "real-root", target_is_directory=True)
+        _, doc, _ = fixture("alias-root/repo")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+    case("a symlinked temporary root compares checkout identity by resolved path (macOS temp alias)", aliased_checkout)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: pitch_cases.py <failing-dir>")
@@ -2684,7 +3360,8 @@ def main():
         for group, args in ((group_renders, ()), (group_fixtures, (failing_dir,)), (group_controls, (cfg,)),
                             (group_cli, (failing_dir, Path(scratch))), (group_sidecar, (failing_dir, Path(scratch))),
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
-                            (group_commodore, (Path(scratch),)), (group_plan, (Path(scratch),))):
+                            (group_commodore, (Path(scratch),)), (group_plan, (Path(scratch),)),
+                            (group_publish, (Path(scratch),))):
             t = time.monotonic()
             group(*args)
             print(f"  ({time.monotonic() - t:.1f}s)")

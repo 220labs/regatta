@@ -9,7 +9,7 @@ commodore was added when sextant took the method in (renders S6, 2026-10-28). se
 `pitch.json`.*
 
 Sections: 1 why three renders · 2 the admiral render, and the commodore · 3 the captain render · 4 rules
-for every folder deck · 5 the checks, by rule id · 6 traps · 7 the Slides runtime · 8 sources · 9 not
+for every folder deck · 5 the checks, by rule id · 6 traps · 7 the deck format and publishing · 8 sources · 9 not
 verified.
 
 ---
@@ -140,17 +140,21 @@ paragraph's own text. The palette, contrast, the runtime's limits and the fit es
   right about.
 - **No type below 16 px**, including sizes written in `clamp()` (the first argument is the floor);
   a size in `em` or `rem` is refused, since it rests on a body size the check cannot see.
-- It loads scripts and styles only from the artifact runtime's allowlist (by default
+- It loads scripts and styles only from the project's resource allowlist (by default
   `cdnjs.cloudflare.com`, `fonts.googleapis.com`, `fonts.gstatic.com`) and calls no network API.
   Links a reader follows (`<a href>`) are fine.
 - No footer caption, and no caption whose only content is provenance.
 - It carries every phrase pinned for its document (section 5, `claims.must-appear`).
 - It is handed out with the talk, not only linked.
-- It keeps the artifact page contract: a `<title>`; colour tokens on `:root`; the dark set twice,
+- It keeps the portable page contract: a `<title>`; colour tokens on `:root`; the dark set twice,
   under `@media (prefers-color-scheme: dark)` guarded by `:root:not([data-theme="light"])` and again
   under `:root[data-theme="dark"]`; a `body` background; a script from the allowlist at an exact
   version; no CSS `url()` reaching outside the allowlist. A page missing one still renders, and reads
-  wrongly in one theme.
+  wrongly in one theme. These checks remain useful on spacesheep: a title names the browser tab,
+  tokens keep colours consistent, both dark selectors support OS preferences and explicit theme
+  controls, a background keeps text readable, exact script versions make a render reproducible,
+  and CSS loads obey the same resource policy as elements. No external script is required. The
+  allowlist and `publish.asset_host` are adopter policy, no longer an Artifact sandbox restriction.
 - On a plan-first review its colours hold 4.5:1 for text in both themes: ink, muted and accent on
   paper, and ink on a code block's raised ground (`captain.contrast`; WCAG 2.1 SC 1.4.3). An older
   review's page keeps the verdict it had.
@@ -372,7 +376,7 @@ rewritten without its content; the rest are from the code and from generalising 
 3. **A link that resolves only where it was written breaks for everyone else.** A check that
    resolves `/Users/…` against the local disk is green on the machine that wrote it. Inside the repo,
    a document's links are relative, and a pointer outside the repo is named, not linked. A render
-   published as an artifact has no repo around it, so there the opposite holds: a link a reader can
+   published to spacesheep has no repo around it, so there the opposite holds: a link a reader can
    follow is absolute, `https://`. `pitch memo` keeps an https or `mailto:` link and reduces any other
    to its text; a commodore's links are https and each is also in the document or its sidecar
    (`commodore.links`).
@@ -380,12 +384,13 @@ rewritten without its content; the rest are from the code and from generalising 
    to keep asserting a date the decision had removed, so fixing the content meant editing a test,
    which reads as weakening a check. When a decision retires a claim, retire its guard in the same
    commit and say so in the message.
-5. **Publishing a render from a different working copy mints a new artifact.** An artifact is keyed
-   by the file path it was published from, so the same memo published from two worktrees becomes
-   two artifacts with two URLs, and the link a reader already has stops updating. Republish with the
-   original artifact's URL whenever the path has changed; the sidecar `<stem>.pitch.json` beside the
-   document exists to carry those URLs ([config.md](config.md) section 12; `sidecar.shape` holds
-   its shape).
+5. **A republish without its space id creates another page.** The old Artifact road keyed a render
+   by its source path, so two worktrees minted two URLs. Spacesheep publishing now always passes
+   the sidecar's `published.<render>.space` as `--space`, independent of the checkout or stage path;
+   every render has a space of its own. `--no-manifest` disables the CLI's folder pin. Legacy
+   Artifact entries retain their URLs and print a note to republish; a check never migrates or
+   deletes one. An explicit publish archives the old entry as `previous_artifact` ([config.md](config.md)
+   section 12; `sidecar.shape` holds both shapes).
 6. **A phrase guard cannot hold a twenty-word deck, so a different check does.** A dense render can
    carry many pinned figures; an admiral slide cannot state them all and stay one. Forcing it is trap 4
    again. So the admiral render is held to its own short list (`admiral_must_appear`), and everything
@@ -447,10 +452,74 @@ Found while generalising it:
     the fence carried was still "pinned". Every compare reads the body with the fence cut out, and two
     fixtures fail if it is ever read whole.
 
-## 7. The Slides runtime, and where its guidance contradicts the method
+## 7. The deck format and spacesheep publishing
 
-The admiral deck is published as an artifact of the Slides type, whose instructions and reference
-pages (`format.md`, `layout.md`, `styles.md`, `craft.md`, served by every Slides artifact) fix:
+**The format limit:** spacesheep publishes web pages. Both decks are now standalone HTML pages,
+never claude.ai Artifacts. This loses the Slides type's native `.pptx` download; save the HTML or
+use the deck's Print / Save PDF button for a file. Editable PowerPoint requires a separate,
+explicitly requested conversion from the checked slide sources; it is no built-in export.
+
+`pitch publish <document.md> --render captain --dry-run` prints the deploy line without deploying
+or changing the sidecar. Omit `--dry-run` only when publication is authorized. It stages exactly one
+`index.html` and runs `spacesheep deploy <dir> --title … --json --no-manifest` with cwd set to the
+document's git checkout root. Pitch loads that checkout's `.env` `SPACESHEEP_KEY` into the child
+environment; an explicit environment variable wins, and no credential is printed. A first deploy adds `--new
+--visibility private`; later ones add `--space <id>`. The CLI must already be installed and signed
+in, or have the project's key available; the skill does not install it or change credentials.
+
+Updates also pass `--base <base_sha>` from the render's sidecar, so a fresh temporary stage in a
+later session or checkout still knows its source version. An ordinary deploy saves its returned
+`sha`; a server merge saves `merged.base_sha`, falling back to the base explicitly supplied, because
+the local render lacks what the server merged in. A space entry without a known base refuses
+updates until the version the files came from is recorded. A successful response lacking that
+version still saves the space link, then stops for recovery rather than risking a duplicate or a
+replacement of unseen changes.
+
+The publisher first asks keel's shared registry and guarded-document policy and checks it again
+before each deploy. A missing policy, unreadable or changing registry, or protected document
+refuses publication. An authorized Team grant still refuses: this publisher cannot verify Team
+publication, so confidential documents do not reach its CLI. A service failure retains its JSON
+diagnostic, falling back to stderr; the same message reaches the shared publish-cap retry hold.
+
+Publish the captain first and save its id and URL in `published.memo`. Put that URL in the deck
+fence's closing commodore slide, rebuild and check. Then publish the commodore and admiral to their
+own spaces with `--render commodore` and `--render admiral`. Once linked, the default publishes all
+existing renders in that order. A missing captain URL or closing link stops the commodore before
+any deploy. Each successful deploy is saved to the sidecar immediately and joins the shared daily
+publish count used by keel and helm; a failed later deck cannot erase the earlier success. A failed
+update never falls back to creating another space. Old Artifacts are never edited or deleted.
+Live publishes lock the sidecar before checking or reading it and hold that lock through deployment
+and each atomic save. An overlapping publisher refuses immediately, then reloads current IDs on a
+later retry. The reusable lock lives in the checkout's git dir, never beside the document (a hook
+that adds every file would commit it); never unlink it on release.
+Each save owns a unique temporary filename. Dry runs create no sidecar lock and save nothing.
+
+The HTML shell embeds the checked slides in `deck.json` order, the calibrator's reset CSS and
+inline navigation/scaling code. It keeps the checked canvas aspect ratio at smaller widths, has
+keyboard and button navigation, exposes speaker notes below each slide, and prints one slide per
+page. No Slides service is loaded. The configured webfont may still load from its HTTPS service;
+all slide content, styles and controls are in the HTML file. The deck index's `faces` supplies the
+Google Fonts stylesheets even when the config's `face.href` is empty; unsupported font `src`
+resources refuse before deployment. Memo resources must be inline SVG or on the project's
+permitted HTTPS hosts: local paths, including `input` `src`, `img` and `source` `srcset` candidates
+and SVG `image`/`use`/`feImage` `href` or `xlink:href` references, `object` data, `embed` and `track` sources, and
+CSS `image-set` string candidates, refuse (an inline `#fragment` passes). CSS comments name no
+loaded resource and are ignored;
+resource URLs in SVG presentation attributes (including filter, clip, mask, paint, marker, cursor
+and colour-profile values) undergo the same check. Internal `url(#id)` fragments still pass.
+Nonempty iframe `srcdoc` pages must first be inlined into the parent page; empty placeholders pass.
+A duplicate attribute, or a CSS escape outside a string, refuses: the browser keeps the first value
+and decodes escaped names, so the check would read another page than the reader gets.
+nonempty inline module scripts refuse until bundled into a classic inline script, since the
+publisher does not resolve or stage module dependency graphs (including static imports and
+re-exports). This requirement covers dependency-free modules too; empty placeholders still pass.
+Artifact `/_blob/` resources and checkout contents are never uploaded. Temporary stages are removed
+after a dry run or a deploy.
+
+The source folders retain the Slides type's format. Canvas and margins still hold the fit estimate;
+note and element caps remain source-complexity budgets. Its original instructions and reference pages
+(`format.md`, `layout.md`, `styles.md`, `craft.md`) established the numbers and grammar we still check.
+The shrink behavior below describes that former runtime; the HTML shell scales the entire canvas:
 
 - one `<section id>` per slide file and nothing around it, on a 1920 × 1080 canvas with 128 px
   margins, 1664 × 824 inside; inline styles from a closed subset (px lengths, hex colours, flex and
@@ -465,7 +534,8 @@ pages (`format.md`, `layout.md`, `styles.md`, `craft.md`, served by every Slides
   (renders S5, 2026-10-28), it shows underlined in its paragraph's colour, with no blue of its own, and
   opens in a new tab from Present.
 
-Three of its instructions contradict the method, each resolved on purpose:
+Three of that type's instructions contradicted the method, each resolved on purpose; these remain
+historical reasons for the source-format rules, never instructions to publish through it:
 
 1. **The footer band.** The type prescribes a pinned 24 px row for a page number, source or logo.
    The reader rejected exactly that. Resolved for the reader; the checks fail any folder deck that

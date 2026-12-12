@@ -2,11 +2,52 @@
 
 ## Unreleased
 
+- `pitch publish` refuses a page with a duplicate attribute (a browser keeps the first value, the
+  check read the last) or a CSS escape outside a string (an escaped `url(` name hid its load).
+  It reads each style text on its own in one pass, counts an unclosed `url(`, a table's
+  `background` and a link's `imagesrcset`, and keeps its sidecar lock in the git dir.
+
+- `pitch publish` refuses nonempty iframe `srcdoc` pages and checks SVG presentation attributes
+  for local resource URLs. Internal SVG fragments remain supported.
+
+- `pitch publish` refuses local `src` resources on image inputs and SVG `feImage` `href`/`xlink:href`
+  resources before deployment. Live and dry-run cases cover both forms.
+
+- `pitch publish` refuses nonempty inline module scripts before deploying its single-file page;
+  bundle module dependencies into a classic inline script first. The overlapping-publish case
+  compares resolved sidecar paths and exercises a symlinked checkout, covering macOS temp aliases.
+
+- `pitch publish` passes the checkout's `.env` key to the CLI while preserving explicit environment
+  precedence, and refuses local `object`, `embed`, `track` and CSS `image-set` dependencies. CSS
+  comments no longer block publication. A per-sidecar lock prevents overlapping publishes from
+  losing recorded IDs; each atomic save uses its own temporary filename.
+
+- Pitch's privacy-policy fixtures use their own projects root and relative registry keys, so the
+  authorized-Team refusal is exercised even when temporary directories sit under a worktree.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
+
+- `pitch publish` saves each render's source version and sends `--base` on updates across sessions
+  and checkouts. Server merges retain their source base; unknown bases refuse updates, and incomplete
+  version responses keep successful space links for recovery. SVG `image`/`use` references to local
+  files now refuse before deployment, including `xlink:href`; inline fragments still pass.
 
 - `sounder` and `/sounding` name the parent's prototype handover: deploy the folder to spacesheep where
   keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and share its link,
   never a claude.ai Artifact. The sounder still publishes nothing itself.
+
+- `pitch publish` applies the shared privacy policy before deployment and refuses protected
+  documents, including Team grants it cannot verify. Decks load the index's font stylesheets;
+  unsupported font assets and local `img`/`source` `srcset` resources refuse before deployment.
+  Stderr-only failures retain their diagnostics and shared publish-cap retry hold. Publish cases
+  compare canonical checkout paths, including macOS's temporary-directory alias.
+
+- `/pitch` publishes only to spacesheep: the captain page first, then each deck as a standalone
+  HTML page with navigation, speaker notes and print CSS. `pitch publish --dry-run` prints the
+  deploy commands; live publishes run from the document's checkout and record a separate space
+  id per render, so another worktree updates the same page. Old Artifact sidecars keep their URLs
+  with a republish note, and explicit migrations preserve the old entry. HTML or Print / Save PDF
+  replaces the Slides artifact's native PPTX download. Portable page-quality checks remain in place.
 
 - coding-scope S2: `libexec/sextant-host.c`, the Sparks launcher's source, copied byte-identical from the layer's `bin/`
   (off the allowlist, on `autofinish_exclude`), for S4's installer to build from.

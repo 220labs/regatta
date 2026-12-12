@@ -118,11 +118,11 @@ DEFAULTS = {
         "require_retired": False,   # opt-in (the owner, 2026-11-02): true makes an empty `retired` a finding
     },
     "builder": {"require_content_file": True, "extra_interpreters": []},
-    "publish": {                    # how the skill publishes; no check reads these bar asset_host
+    "publish": {                    # spacesheep publishing; asset_host also changes the page check
         "design_system": "",        # a Design System artifact's https URL; it wins over `brand`
         "brand": "",                # the brand doc, relative to the config
         "images": "none",           # the image route: one of IMAGE_ROUTES
-        "asset_host": "",           # a host a memo may also load from, when uploads come back absolute
+        "asset_host": "",           # optional HTTPS asset host; no Artifact upload is needed
     },
     "review": {                     # the captain review (renders-plan S1)
         # The cutover to the plan-first template: a review dated on or after it, or holding `## The plan`
@@ -1781,7 +1781,7 @@ def _load_hosts(cfg):
     """The prefixes a page may load from: the allowlist, the asset store when it returns absolute
     URLs, and each https host's protocol-relative `//host` spelling."""
     hosts = tuple(cfg.captain["allowed_load_hosts"])
-    if cfg.publish["asset_host"]:       # the artifact store's uploads, when it returns them absolute
+    if cfg.publish["asset_host"]:       # an adopter's optional HTTPS asset store
         hosts += (f"https://{cfg.publish['asset_host']}/",)
     return hosts + tuple(h[len("https:"):] for h in hosts if h.startswith("https://"))
 
@@ -2040,20 +2040,9 @@ def check_claims(root, cfg, only=None):
 # The sidecar: where each render was published
 # ------------------------------------------------------------------------------------------------
 #
-# An artifact is keyed by the file path it was published from, so the same render published from
-# another working copy becomes a second artifact with a second URL (the method, trap 5). The sidecar
-# `<stem>.pitch.json` beside the document carries each render's URL, so the next publish updates the
-# same artifact. Only its shape is checked here; whether a render it names still exists is
-# `sidecar.stale`'s question, not this one's. The shape (the config reference, "The sidecar"):
-#
-#     {"document": "<stem>.md",                                   optional
-#      "published": {"memo": {"url", "first_published"},           one entry or more
-#                    "admiral_deck": {"url", "first_published", "type_url"},
-#                    "commodore_deck": {"url", "first_published", "type_url"}},
-#      "assets": {"<file>": "<url>"},                             optional
-#      "images": [{"file", "route", "prompt"}]}                   optional
-#
-# Any other key, at the top or inside a render's entry, is a free-form note and passes.
+# Each render has its own spacesheep space, carried across checkouts by its sidecar. Old Artifact
+# entries still validate and retain their URLs; a note asks for an explicit republish, never a
+# migration during a check. Other keys remain free-form notes (config.md, section 12).
 
 # The keys each render's entry must carry, by its key under `published`.
 SIDECAR_RENDERS = {
@@ -2063,6 +2052,25 @@ SIDECAR_RENDERS = {
 }
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 BLOB = re.compile(r"/_blob/[A-Za-z0-9_-]+")
+SPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+SOURCE_SHA = re.compile(r"[0-9a-fA-F]{12,64}")
+
+
+def source_sha(value):
+    return isinstance(value, str) and bool(SOURCE_SHA.fullmatch(value))
+
+
+def spacesheep_entry(entry):
+    return isinstance(entry, dict) and (entry.get("provider") == "spacesheep" or "space" in entry)
+
+
+def legacy_publish_notes(data):
+    pub = data.get("published", {}) if isinstance(data, dict) else {}
+    if not isinstance(pub, dict):
+        return []
+    return [f"published.{key}: legacy Artifact URL kept; republish this render to spacesheep"
+            for key, entry in pub.items() if key in SIDECAR_RENDERS and isinstance(entry, dict)
+            and not spacesheep_entry(entry)]
 
 
 def _https(value):
@@ -2090,6 +2098,7 @@ def sidecar_problems(data, md_name):
     if not isinstance(pub, dict) or not pub:
         out.append("has no published entry: a sidecar exists to carry each render's URL")
         pub = {}
+    spaces = {}
     for key, entry in pub.items():
         if key not in SIDECAR_RENDERS:
             out.append(f"published.{key} is no render the sidecar records ({', '.join(SIDECAR_RENDERS)})")
@@ -2097,11 +2106,24 @@ def sidecar_problems(data, md_name):
         if not isinstance(entry, dict):
             out.append(f"published.{key} is not an object")
             continue
-        missing = [k for k in SIDECAR_RENDERS[key] if k not in entry]
+        required = ("url", "first_published", "space") if spacesheep_entry(entry) else SIDECAR_RENDERS[key]
+        missing = [k for k in required if k not in entry]
         if missing:
             out.append(f"published.{key} lacks {', '.join(missing)}")
         out += [f"published.{key}.{k} is {entry[k]!r}, not an https URL"
                 for k in ("url", "type_url") if k in entry and not _https(entry[k])]
+        if "provider" in entry and entry["provider"] != "spacesheep":
+            out.append(f"published.{key}.provider must be spacesheep")
+        if "base_sha" in entry and not source_sha(entry["base_sha"]):
+            out.append(f"published.{key}.base_sha is not a source version (12 to 64 hex characters)")
+        if "space" in entry:
+            space = entry["space"]
+            if not isinstance(space, str) or not SPACE.fullmatch(space):
+                out.append(f"published.{key}.space is not a space id")
+            elif space in spaces:
+                out.append(f"published.{key}.space also belongs to {spaces[space]}: a space per render")
+            else:
+                spaces[space] = key
         if "first_published" in entry and not _date(entry["first_published"]):
             out.append(f"published.{key}.first_published is {entry['first_published']!r}, not a YYYY-MM-DD date")
     assets = data.get("assets", {})
@@ -2136,6 +2158,8 @@ def check_sidecars(root, cfg, only=None):
             out.append(("sidecar.shape", f"{path.name}: not JSON ({e})"))
             continue
         out += [("sidecar.shape", f"{path.name}: {m}") for m in sidecar_problems(data, md.name)]
+        for note in legacy_publish_notes(data):
+            print(f"pitch: {path.name}: {note}", file=sys.stderr)
         out += [("sidecar.stale", f"{path.name}: {m}") for m in sidecar_stale(data, md, cfg)]
     if only is None:
         # A sidecar beside no document holds URLs nothing will update: the document was renamed
@@ -2758,19 +2782,20 @@ def sidecar_stale(data, md, cfg):
              "admiral_deck": md.with_name(md.stem + cfg.naming["admiral_suffix"]) / "project" / "deck.json",
              "commodore_deck": md.with_name(md.stem + cfg.naming["commodore_suffix"]) / "project" / "deck.json"}
     return [f"published.{key} names {where[key].relative_to(md.parent).parts[0]}, which is gone: "
-            "rebuild it, or drop the entry with the artifact"
+            "rebuild it; keep the published page and its record until its owner decides otherwise"
             for key in data["published"] if key in where and not where[key].exists()]
 
 
 # ------------------------------------------------------------------------------------------------
-# The page contract: what an artifact page must carry (the artifact runtime's own contract)
+# The page contract: portable page quality rules, also useful on spacesheep
 # ------------------------------------------------------------------------------------------------
 #
-# A memo published as an artifact is a page with its own theme: colour tokens on :root, the dark set
+# A memo is a page with its own theme: colour tokens on :root, the dark set
 # twice (the viewer's scheme, guarded by the light override, and the explicit dark override), a body
 # background, a title. A page missing one renders, then reads wrongly in one theme: nothing errors.
-# Scripts come from the runtime's CDNs at an exact version (an unpinned one changes under a published
-# page). The captain allowlist reads elements; a CSS url() loads too, and is read here.
+# The explicit theme selector remains for adopters' theme controls. Optional external scripts stay
+# pinned for reproducibility; no script is required. The load allowlist is the project's resource
+# policy now, not an Artifact sandbox. CSS url() loads too, and is read here.
 
 PINNED_VERSION = re.compile(r"[@/]v?\d+\.\d+\.\d+")
 
@@ -2825,7 +2850,7 @@ def contract_problems(path, cfg):
     css = re.sub(r"/\*.*?\*/", "", "\n".join(scan.css), flags=re.S)
     name, out = path.name, []
     if not scan.title.strip():
-        out.append(("captain.contract.title", f"{name}: no <title>, so the artifact has no name"))
+        out.append(("captain.contract.title", f"{name}: no <title>, so the browser tab has no name"))
     if not any("--" in b for b in _rule_bodies(css, r"(?<![\w-]):root")):
         out.append(("captain.contract.tokens", f"{name}: no colour tokens on :root"))
     if not any(re.search(r':root:not\(\[data-theme=["\']?light["\']?\]\)\s*\{[^}]*--', b)

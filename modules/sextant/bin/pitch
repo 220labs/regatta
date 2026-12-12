@@ -6,6 +6,7 @@
     pitch memo <document.md> [--config pitch.json] [--check] [--replace]
     pitch review <document.md> [--config pitch.json]
     pitch renders <document.md> [--config pitch.json] [--links]
+    pitch publish <document.md> [--render captain|admiral|commodore|all] [--dry-run] [--config pitch.json]
     pitch calibrate glyphs|render [<docs-root>] [--config pitch.json] [--shots DIR]
 
 `check` holds every render of every document under a root to the method: the admiral deck to its
@@ -36,6 +37,11 @@ there are renders. It needs no config; the nearest `pitch.json`, where there is 
 the plan-first template (`review.plan_from`). `renders` lists a document's renders and the URL its sidecar
 records for each; `--links` prints them as one Markdown line, exit 1 when one is unpublished.
 
+`publish` checks first, stages only each render's index.html, and deploys it to spacesheep from
+the document's git checkout, the page before the decks. Each deck is a standalone HTML page built
+from its checked slides. The sidecar keeps each render's space id for updates from any checkout.
+`--dry-run` prints the deploy commands without running the CLI or changing the sidecar.
+
 `calibrate` holds the fit estimate to headless Chrome, by hand: `glyphs` measures the config's face
 and writes its `face.glyphs` table, `render` lays every admiral slide under the root out and compares
 line counts with the estimate (exit 1 on a difference; `--shots` writes a PNG per slide). It needs
@@ -61,8 +67,17 @@ Why every check refuses to be vacuous: the first version of the pairing suite th
 mutation-tested and found to skip everything, green, the moment a deck was renamed.
 """
 import argparse
+import contextlib
+import datetime
+import fcntl
+import html
 import json
+import os
+import re
+import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True          # no __pycache__ beside the module's tools
@@ -242,6 +257,451 @@ def cmd_renders(a):
     return 0
 
 
+def deck_page(project, cfg, title):
+    """The checked slide files, in index order, with an inline browser shell and readable notes."""
+    index = json.loads((project / "deck.json").read_text(encoding="utf-8"))
+    order = index["order"]
+    frames = []
+    for sid in order:
+        section = (project / "slides" / f"{sid}.html").read_text(encoding="utf-8")
+        note = pl.Slide(section, f"{sid}.html").note
+        frames.append('<article><div class="pitch-frame"><div class="pitch-canvas">' + section + '</div></div>'
+                      + ('<details><summary>Speaker notes</summary><p>' + html.escape(note) + '</p></details>' if note else '')
+                      + '</article>')
+    face = deck_stylesheets(index, cfg.face_href)
+    css = pl.reset(cfg) + f"""
+body{{width:auto;background:#222;color:#fff;font:18px Arial,sans-serif}}
+nav{{position:sticky;top:0;z-index:1;padding:8px;background:#222;display:flex;gap:12px}}
+button{{font:inherit;padding:6px 12px;cursor:pointer}}article{{margin:0 auto 24px;max-width:{cfg.canvas_w}px}}
+.pitch-frame{{position:relative;overflow:hidden;aspect-ratio:{cfg.canvas_w}/{cfg.canvas_h}}}
+.pitch-canvas{{position:absolute;transform-origin:top left}}
+section a{{color:inherit}}details{{padding:16px}}details p{{white-space:pre-wrap;padding-top:12px}}
+@media print{{@page{{size:{cfg.canvas_w}px {cfg.canvas_h}px;margin:0}}
+nav,details{{display:none}}body{{background:white}}article{{margin:0;max-width:none;break-after:page}}
+.pitch-frame{{width:{cfg.canvas_w}px;height:{cfg.canvas_h}px}}.pitch-canvas{{transform:none!important}}}}
+"""
+    js = f"""
+const frames = [...document.querySelectorAll('.pitch-frame')];
+function fit() {{ for (const frame of frames) {{
+  frame.firstElementChild.style.transform = `scale(${{frame.clientWidth / {cfg.canvas_w}}})`;
+}} }}
+fit(); window.addEventListener('resize', fit);
+function move(step) {{
+  let current = frames.reduce((best, frame, i) =>
+    Math.abs(frame.getBoundingClientRect().top - 64) < Math.abs(frames[best].getBoundingClientRect().top - 64) ? i : best, 0);
+  frames[Math.max(0, Math.min(frames.length - 1, current + step))].scrollIntoView({{block:'start'}});
+  window.scrollBy(0, -64);
+}}
+document.getElementById('previous').onclick = () => move(-1);
+document.getElementById('next').onclick = () => move(1);
+document.getElementById('print').onclick = () => window.print();
+document.addEventListener('keydown', event => {{
+  if (event.target.closest('a,button,input,textarea,select') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (['ArrowLeft','ArrowRight','PageUp','PageDown'].includes(event.key)) {{
+    event.preventDefault(); move(['ArrowLeft','PageUp'].includes(event.key) ? -1 : 1);
+  }}
+}});
+"""
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{html.escape(title)}</title>{face}<style>{css}</style></head><body>'
+            '<nav><button id="previous">Previous</button><button id="next">Next</button>'
+            '<button id="print">Print / Save PDF</button></nav>' + "\n".join(frames)
+            + f'<script>{js}</script></body></html>\n')
+
+
+def deck_stylesheets(index, configured_href=""):
+    """Load the index's declared webfonts; a Slides-only asset cannot accompany index.html."""
+    faces = index.get("faces") or {}
+    if not isinstance(faces, dict):
+        raise CouldNotRun("pitch publish: deck.json faces must be an object")
+    hrefs = []
+    declarations = list(faces.items())
+    if configured_href:
+        declarations.append(("configured face", {"href": configured_href}))
+    for name, face in declarations:
+        if not isinstance(face, dict) or face.get("src"):
+            raise CouldNotRun(f"pitch publish: deck font {name!r} uses an unsupported font resource; use a Google Fonts css2 href")
+        href = face.get("href", "")
+        if not isinstance(href, str) or href and not href.startswith("https://fonts.googleapis.com/css2?"):
+            raise CouldNotRun(f"pitch publish: deck font {name!r} needs a Google Fonts css2 href")
+        if href and href not in hrefs:
+            hrefs.append(href)
+    return "".join(f'<link rel="stylesheet" href="{html.escape(href, quote=True)}">' for href in hrefs)
+
+
+def publish_core():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load the module's own core discovery helper
+    from find_core import hooks
+    sys.path.insert(0, hooks())  # cq: path-load core resolved through the standard find_core helper
+    import common
+    return common
+
+
+def publish_policy(md, cwd):
+    """Use the shared page policy. Team publication needs a lifecycle this publisher cannot verify."""
+    common = publish_core()
+    before, torn = common.read_registry()
+    if torn:
+        raise CouldNotRun("pitch publish: the registry does not read; nothing is deployed")
+    guarded = (before or {}).get("guarded")
+    if guarded is not None and not (isinstance(guarded, list) and all(isinstance(name, str) for name in guarded)):
+        raise CouldNotRun("pitch publish: the registry's guarded policy does not read; nothing is deployed")
+    peer = common.tool("keel")
+    if not peer:
+        raise CouldNotRun("pitch publish: keel's shared privacy policy is unavailable; nothing is deployed")
+    module = Path(peer).resolve().parent.parent
+    gate = common.load_source("pitch_sheep_gate", module / "hooks" / "sheep_gate.py")
+    policy = common.load_source("pitch_scope_publish", module / "lib" / "scope_publish.py")
+    if gate.PRIVATE_UNREAD or gate.confidential_roots() is None:
+        raise CouldNotRun("pitch publish: the shared privacy policy does not read; nothing is deployed")
+    repo, rel = common.repo_key(cwd), md.relative_to(cwd).as_posix()
+    layer = common.config_line("atlas/layer")
+    protected = gate.private_part(repo) or gate._path_reason(str(md)) or (repo == layer and rel.startswith("rules/"))
+    block = policy.scope_publish(common, gate, md, repo, rel, layer)
+    after, torn = common.read_registry()
+    if torn or before != after:
+        raise CouldNotRun("pitch publish: the registry changed during the policy check; nothing is deployed")
+    if block:
+        raise CouldNotRun(f"pitch publish: this document requires team {block['team']}; pitch cannot verify Team publication, so nothing is deployed")
+    if protected:
+        raise CouldNotRun("pitch publish: this document is protected and has no authorized Team destination; nothing is deployed")
+
+
+def srcset_urls(value):
+    """The srcset URL tokens, preserving commas inside data URLs and skipping descriptors."""
+    urls, i = [], 0
+    while i < len(value):
+        while i < len(value) and (value[i].isspace() or value[i] == ","):
+            i += 1
+        start = i
+        while i < len(value) and not value[i].isspace():
+            i += 1
+        token = value[start:i]
+        if token.rstrip(","):
+            urls.append(token.rstrip(","))
+        if token.endswith(","):
+            continue
+        depth = 0
+        while i < len(value):
+            char = value[i]
+            i += 1
+            if char == "," and not depth:
+                break
+            depth += int(char == "(") - int(char == ")" and depth > 0)
+    return urls
+
+
+def publish_book(md, ok=True, err=""):
+    """Join keel and helm's daily counter; bookkeeping never undoes a publication."""
+    try:
+        common = publish_core()
+        if ok or common.sheep_cap_refusal(err):
+            common.sheep_record("pitch", what=md.name, ok=ok, err=err)
+    except (Exception, SystemExit) as e:  # cq: broad-except a successful deploy stays recorded in its sidecar
+        print(f"pitch publish: daily publish count unavailable ({e})", file=sys.stderr)
+
+
+def publish_env(cwd):
+    """Give the CLI the project's key without changing this process or printing credentials."""
+    env = dict(os.environ)
+    if "SPACESHEEP_KEY" in env:
+        return env
+    try:
+        lines = (cwd / ".env").read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return env                     # the CLI may still use its stored login
+    except (OSError, UnicodeError):
+        raise CouldNotRun("pitch publish: cannot read the checkout's .env; nothing is deployed") from None
+    for line in lines:
+        match = re.match(r"^\s*(?:export\s+)?SPACESHEEP_KEY\s*=\s*(.*)$", line)
+        if not match:
+            continue
+        try:
+            words = shlex.split(match.group(1), comments=True)
+        except ValueError:
+            raise CouldNotRun("pitch publish: invalid SPACESHEEP_KEY in the checkout's .env") from None
+        if len(words) > 1:
+            raise CouldNotRun("pitch publish: invalid SPACESHEEP_KEY in the checkout's .env")
+        if words and words[0]:
+            env["SPACESHEEP_KEY"] = words[0]
+    return env
+
+
+# SVG presentation attributes whose values may hold a CSS url().
+SVG_PRESENTATION = ("filter", "clip-path", "mask", "fill", "stroke", "marker", "marker-start",
+                    "marker-mid", "marker-end", "cursor", "color-profile")
+
+
+IMAGE_SETS = ("image-set", "-webkit-image-set")
+CSS_FUNCTION = re.compile(r"([\w-]+)\(")
+
+
+def css_scan(css):
+    """One CSS text read left to right as CSS Syntax tokenizes it: a comment runs to `*/` or the
+    end, a string to its quote, an unescaped newline or the end, an unquoted url( to `)` or the
+    end. Returns the url() values and image-set() string candidates, and whether a backslash
+    escape stands outside a string or url. A browser decodes an escaped name (u, the escape 72,
+    then `l(` is `url(`) that this scan matches only literally, so an escape there is refused
+    rather than decoded; one inside a string cannot reach an allowed prefix, which still refuses.
+    Each style attribute and <style> body is its own text: one's stray quote never hides the next."""
+    urls, stack, escaped, i, n = [], [], False, 0, len(css)
+    while i < n:
+        c = css[i]
+        if css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        elif c in "\"'":
+            j = i + 1
+            while j < n and css[j] not in (c, "\n"):
+                j += 2 if css[j] == "\\" else 1
+            if stack and stack[-1][0] in IMAGE_SETS + ("url",):
+                urls.append(css[i + 1:min(j, n)])
+                if stack[-1][0] == "url":
+                    stack[-1] = ("url-quoted", stack[-1][1])
+            i = j + 1
+        elif c == "\\":
+            escaped, i = True, i + 2
+        elif c == "(":
+            stack.append(("", i + 1))
+            i += 1
+        elif c == ")":
+            if stack:
+                stack.pop()
+            i += 1
+        else:
+            m = CSS_FUNCTION.match(css, i)
+            if not m:
+                i += 1
+                continue
+            name = m.group(1).lower()
+            rest = css[m.end():].lstrip()
+            if name == "url" and not rest.startswith(("\"", "'")):
+                end = css.find(")", m.end())
+                urls.append(css[m.end():n if end < 0 else end].strip())
+                i = n if end < 0 else end + 1
+            else:
+                stack.append((name, m.end()))
+                i = m.end()
+    return urls, escaped
+
+
+def css_resources(css):
+    """URLs and image-set string candidates, excluding comments and type() annotations."""
+    return css_scan(css)[0]
+
+
+def css_escaped(css):
+    """Whether a backslash escape stands outside a CSS string or url (css_scan)."""
+    return css_scan(css)[1]
+
+
+def sidecar_lock(sidecar, cwd):
+    """The sidecar's lock file, in the checkout's own git dir: beside the document it would be
+    committed by a hook that adds every file. Per worktree, as the sidecar is."""
+    rel = os.path.relpath(os.path.realpath(sidecar), os.path.realpath(cwd))
+    name = "pitch-locks/" + rel.replace("%", "%25").replace(os.sep, "%2F") + ".lock"
+    out = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--git-path", name],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    if out.returncode:
+        raise CouldNotRun("pitch publish: cannot find the checkout's git dir for the sidecar lock")
+    lock = Path(cwd) / out.stdout.strip()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    return lock
+
+
+@contextlib.contextmanager
+def publish_lock(lock_file, dry=False):
+    """Keep the lock inode stable across atomic sidecar replacements and separate processes."""
+    if dry:
+        yield
+        return
+    with Path(lock_file).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CouldNotRun("pitch publish: another publish holds this sidecar; retry after it exits") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def save_sidecar(sidecar, data):
+    """Publish one success atomically; each attempt owns its temporary file."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=sidecar.parent,
+                                     prefix=sidecar.name + ".", suffix=".tmp", delete=False) as pending:
+        path = Path(pending.name)
+        try:
+            pending.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            pending.close()
+            path.replace(sidecar)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def deploy_page(cmd, cwd, md, space, published, key):
+    """One bounded CLI call; an uncertain result never triggers an automatic second deployment."""
+    try:
+        result = subprocess.run(cmd, cwd=cwd, env=publish_env(cwd), stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CouldNotRun(f"pitch publish: spacesheep deploy did not finish ({e}); inspect its spaces before retrying") from None
+    try:
+        res = json.loads(result.stdout)
+    except ValueError:
+        res = {}
+    res = res if isinstance(res, dict) else {}
+    new_space = res.get("uuid") or res.get("id") or res.get("space_id")
+    if result.returncode:
+        message = str(res.get("error") or res.get("message") or "").strip() or result.stderr.strip() or "deploy failed"
+        publish_book(md, ok=False, err=message)
+        raise CouldNotRun(f"pitch publish: spacesheep deploy failed (exit {result.returncode}): {message}; sidecar kept")
+    publish_book(md)
+    if not isinstance(new_space, str) or not pl.SPACE.fullmatch(new_space) or not pl._https(res.get("url")):
+        raise CouldNotRun("pitch publish: deploy returned no space id/https URL; inspect its spaces before retrying; sidecar kept")
+    if space and new_space != space:
+        raise CouldNotRun("pitch publish: deploy returned another space id; sidecar kept; inspect its spaces before retrying")
+    if any(k != key and isinstance(v, dict) and v.get("space") == new_space for k, v in published.items()):
+        raise CouldNotRun("pitch publish: deploy returned another render's space id; sidecar kept")
+    merged = res.get("merged")
+    if isinstance(merged, dict) or merged:
+        base = (merged.get("base_sha") if isinstance(merged, dict) else None) or published.get(key, {}).get("base_sha")
+    else:
+        base = res.get("sha")
+    return new_space, res["url"], base if pl.source_sha(base) else None
+
+
+def cmd_publish(a):
+    md = Path(a.doc).resolve()
+    if not md.is_file():
+        raise CouldNotRun(f"pitch publish: no such document: {a.doc}")
+    cfg = pl.find_config(md.parent, a.config)
+    checkout = subprocess.run(["git", "-C", str(md.parent), "rev-parse", "--show-toplevel"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    if checkout.returncode:
+        raise CouldNotRun("pitch publish: the document must be in a git checkout (pitch reads its .env and keeps the sidecar lock there)")
+    cwd = Path(checkout.stdout.strip())
+    publish_policy(md, cwd)
+    sidecar = md.with_name(md.stem + cfg.naming["sidecar_suffix"])
+    with publish_lock(None if a.dry_run else sidecar_lock(sidecar, cwd), a.dry_run):
+        return publish_renders(a, md, cfg, cwd, sidecar)
+
+
+def preflight(label, page):
+    """Refuse a page the single-file stage would publish broken."""
+    # A temporary single-file deployment has no repo beside it. Refuse local loads rather than
+    # upload the source checkout or silently leave an image/style broken on the published page.
+    tree, scan = pl._Tree(), pl._PageScan()
+    tree.feed(page)
+    scan.feed(page)
+    # A browser keeps the first of two duplicate attributes, these readers the last: refuse
+    # rather than check a value the browser never uses (srcdoc, an SVG href or filter).
+    duplicate = next((f for n in tree.root.iter() for f in n.faults if f.startswith("duplicate attribute ")), None)
+    if duplicate:
+        raise CouldNotRun(f"pitch publish: {label} has a {duplicate}; keep one value before publishing")
+    # A module's dependency graph is not part of the single-file stage. Require a bundled
+    # classic script rather than guessing at static imports, re-exports or computed imports.
+    if any(n.tag == "script" and (n.attrs.get("type") or "").strip().lower() == "module"
+           and not n.attrs.get("src") and n.text() for n in tree.root.iter()):
+        raise CouldNotRun(f"pitch publish: {label} has an inline module; bundle its dependencies into a classic inline script before publishing")
+    if any(n.tag == "iframe" and (n.attrs.get("srcdoc") or "").strip() for n in tree.root.iter()):
+        raise CouldNotRun(f"pitch publish: {label} has nonempty iframe srcdoc; inline its contents in the page before publishing")
+    loads = [n.attrs[k] for n in tree.root.iter()
+             if n.tag in ("script", "link", "img", "input", "iframe", "video", "audio", "source", "embed", "track")
+             for k in ("src", "href", "poster") if n.attrs.get(k)]
+    loads += [n.attrs["data"] for n in tree.root.iter() if n.tag == "object" and n.attrs.get("data")]
+    loads += [n.attrs["background"] for n in tree.root.iter()
+              if n.tag in ("body", "table", "thead", "tbody", "tfoot", "tr", "td", "th") and n.attrs.get("background")]
+    loads += [u for n in tree.root.iter() if n.tag == "link" for u in srcset_urls(n.attrs.get("imagesrcset") or "")]
+    loads += [u for n in tree.root.iter() if n.tag in ("img", "source")
+              for u in srcset_urls(n.attrs.get("srcset") or "")]
+    loads += [n.attrs[k] for n in tree.root.iter() if n.tag in ("image", "use", "feimage")
+              for k in ("href", "xlink:href") if n.attrs.get(k)]
+    svg_values = [n.attrs[k] for n in tree.root.iter() for k in SVG_PRESENTATION if n.attrs.get(k)]
+    for text in scan.css + svg_values:  # each style attribute and <style> body read on its own
+        urls, escaped = css_scan(text)
+        if escaped:
+            raise CouldNotRun(f"pitch publish: {label} has a CSS escape outside a string; write names plainly before publishing")
+        loads += urls
+    if any(not u.startswith(("https://", "//", "data:", "#")) for u in loads):
+        raise CouldNotRun(f"pitch publish: {label} loads a local file; use inline SVG or a configured HTTPS asset host")
+
+
+def publish_renders(a, md, cfg, cwd, sidecar):
+    """Load, check, deploy and record under the sidecar's publication lock."""
+    findings = pl.check_root(md.parent, cfg, md.stem)
+    if findings:
+        for rule, message in findings:
+            print(f"{rule:28} {message}", file=sys.stderr)
+        return 1
+    data = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {"document": md.name, "published": {}}
+    published = data["published"]
+    renders = {kind: path for _, path, kind in pl.renders(md.parent, cfg, md.stem)}
+    chosen = [k for k in ("memo", "commodore", "admiral") if k in renders] if a.render == "all" else [
+        {"captain": "memo"}.get(a.render, a.render)]
+    if not chosen or any(k not in renders for k in chosen):
+        raise CouldNotRun(f"pitch publish: build the requested renders of {md.name} first")
+    if "commodore" in chosen:
+        memo_entry = published.get("memo", {})
+        memo_url = memo_entry.get("url")
+        if not memo_url or not pl.spacesheep_entry(memo_entry):
+            raise CouldNotRun("pitch publish: publish --render captain first; put its URL in the commodore's last slide, then build/check")
+        project = renders["commodore"]
+        last = json.loads((project / "deck.json").read_text(encoding="utf-8"))["order"][-1]
+        slide = pl.Slide((project / "slides" / f"{last}.html").read_text(encoding="utf-8"), f"{last}.html")
+        if not any(n.tag == "a" and n.attrs.get("href") == memo_url for n in slide.nodes):
+            raise CouldNotRun("pitch publish: the commodore's last slide must link published.memo.url; fix its document fence and rebuild")
+    title_match = re.search(r"^#\s+(.+)$", pl.document_body(md, cfg), re.M)
+    title = title_match.group(1) if title_match else md.stem
+    # Match keel's conservative UTF-16 title bound, including the render label.
+    pages = []
+    for kind in chosen:
+        label, key = ("captain", "memo") if kind == "memo" else (kind, kind + "_deck")
+        old = published.get(key, {})
+        if pl.spacesheep_entry(old) and not pl.source_sha(old.get("base_sha")):
+            raise CouldNotRun(f"pitch publish: {key} has no saved source version; record the version these files were built on "
+                              "as base_sha in its sidecar before updating; never use the live version unless it matches these files")
+        page_title = f"{title} — {label}"
+        while len(page_title.encode("utf-16-le")) // 2 > 200:
+            page_title = page_title[:-1]
+        page = renders[kind].read_text(encoding="utf-8") if kind == "memo" else deck_page(renders[kind], cfg, page_title)
+        preflight(label, page)
+        pages.append((key, page_title, page))
+    # Prepare every page before the first deploy. Each directory contains exactly one index.html.
+    with tempfile.TemporaryDirectory(prefix="pitch-") as tmp:
+        for key, page_title, page in pages:
+            if key == "commodore_deck" and published["memo"]["url"] != memo_url:
+                raise CouldNotRun("pitch publish: the captain's URL changed; update the commodore's closing link and rebuild before publishing it")
+            out = Path(tmp) / key
+            out.mkdir()
+            (out / "index.html").write_text(page, encoding="utf-8")
+            old = published.get(key, {})
+            space = old.get("space") if pl.spacesheep_entry(old) else None
+            cmd = ["spacesheep", "deploy", str(out), "--title", page_title, "--json", "--no-manifest"]
+            cmd += ["--space", space, "--base", old["base_sha"]] if space else ["--new", "--visibility", "private"]
+            print(f"cd {shlex.quote(str(cwd))} && {shlex.join(cmd)}", flush=True)
+            if a.dry_run:
+                continue
+            publish_policy(md, cwd)       # recheck after preparation and between successive renders
+            new_space, url, base = deploy_page(cmd, cwd, md, space, published, key)
+            entry = dict(old) if space else {}
+            if old and not space:
+                entry["previous_artifact"] = old   # keep the original link; delete no published Artifact
+            entry.update(provider="spacesheep", space=new_space, url=url,
+                         first_published=old["first_published"] if space else datetime.date.today().isoformat())
+            entry.pop("base_sha", None)
+            if base:
+                entry["base_sha"] = base
+            published[key] = entry
+            save_sidecar(sidecar, data)  # record each success before another render can fail
+            print(f"{key}: {url}")
+            if not base:
+                raise CouldNotRun("pitch publish: deploy returned no source version; the space link is saved, but further updates "
+                                  "need the version these files were built on recorded as base_sha; inspect the deployment before retrying")
+    return 0
+
+
 def cmd_calibrate(a):
     # `glyphs` does not read the table it writes: it may not exist yet, or measure the old face.
     # `render` reads it, since the estimate it holds to Chrome is the one the check makes.
@@ -256,7 +716,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="pitch", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="\n".join(__doc__.split("\n")[2:8]))
-    sub = ap.add_subparsers(dest="verb", metavar="check|build|memo|review|renders|calibrate")
+    sub = ap.add_subparsers(dest="verb", metavar="check|build|memo|review|renders|publish|calibrate")
     sub.required = True
     c = sub.add_parser("check", help="hold a docs root, or one document, to the method; exit 1 on a finding")
     c.add_argument("target", metavar="root|doc")
@@ -280,6 +740,11 @@ def main(argv=None):
     n.add_argument("doc", metavar="doc")
     n.add_argument("--config")
     n.add_argument("--links", action="store_true", help="one Markdown line of links; exit 1 when one is missing")
+    p = sub.add_parser("publish", help="publish checked renders to spacesheep, the page first")
+    p.add_argument("doc", metavar="doc")
+    p.add_argument("--render", choices=["captain", "admiral", "commodore", "all"], default="all")
+    p.add_argument("--config")
+    p.add_argument("--dry-run", action="store_true", help="print deploy commands; no deploy or sidecar write")
     k = sub.add_parser("calibrate", help="hold the fit estimate to headless Chrome (by hand; never in a check)")
     k.add_argument("what", choices=["glyphs", "render"])
     k.add_argument("root", nargs="?", default=".", help="where the config is found; render's docs root")
@@ -287,10 +752,10 @@ def main(argv=None):
     k.add_argument("--shots", metavar="DIR", help="render: one PNG per slide into DIR")
     a = ap.parse_args(argv)
     try:
-        if a.verb in ("check", "calibrate", "review", "renders"):
+        if a.verb in ("check", "calibrate", "review", "renders", "publish"):
             try:
                 return {"check": cmd_check, "calibrate": cmd_calibrate, "review": cmd_review,
-                        "renders": cmd_renders}[a.verb](a)
+                        "renders": cmd_renders, "publish": cmd_publish}[a.verb](a)
             except SystemExit as e:     # their own refusals (no config, no such path, no Chrome): could not run
                 if isinstance(e.code, int):
                     raise
