@@ -15,7 +15,8 @@ A departure is a moves-log `depart` line whose action is `removed` or `replaced`
       put that replaced it pass; a removal at a run's end, on a failure or at a tombstone's expiry has no proof.
   N2  no departure leaves a live state (claimed, running, reserved, waiting, leased, transferring) but a cancel, a
       transfer, or a word that ended the lease and handed the key to a waiting --replace (ledger_replace: the settle,
-      a requeue, a refusal, a set back to queued, the putting session's cancel), or a scope's transferring reservation
+      a requeue, a refusal, a set back to queued, the putting session's cancel, a peer's expiry of an
+      unstarted reservation), or a scope's transferring reservation
       re-keyed by a set (local_fallback_put). N1 and N2 of an entry with no job are `legacy`: its writer wrote no
       proof, so they are listed and counted, never failed. That holds after the ledger began too: the switch reads off
       again on a lagging host or a failed read, and a relayed copy or a dead entry's re-put of a job-less entry stays
@@ -50,7 +51,7 @@ LIVE = ("claimed", "waiting", "reserved", "running", "leased", "transferring")
 RULES = ("N1", "N2", "N3", "N4", "N5", "cut")
 TEXT = ("id", "key", "job_id", "branch", "repo", "move", "action", "state", "op", "held", "dropped_replace", "next_id")
 # a word that ends the lease itself and may hand the key to a waiting --replace (dispatch-queue's ledger_replace)
-HANDS_ON = ("settle", "requeue", "refuse", "set", "cancel")
+HANDS_ON = ("settle", "requeue", "refuse", "set", "cancel", "expire-reservation")
 
 
 def legacy_proof(d: dict) -> tuple:

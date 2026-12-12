@@ -15229,6 +15229,19 @@ def _stop_lost_record(rec, why):
               session=rec.get("session"), why="%s: %s" % (type(x).__name__, x))
 
 
+def _record_ended(rec):
+    """REC's file read now says its run ended (an unreadable file is no end: the stale copy decides)."""
+    rf = rec.get("_record_file")
+    if not rf:
+        return False
+    try:
+        with open(rf) as f:
+            fresh = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(fresh, dict) and bool(fresh.get("ended"))
+
+
 def sweep_stop_retired_runs(h):
     """S5 (R10): a retired host waking up ends any live queued runs it still holds and saves their commits."""
     for rec in records():
@@ -15251,6 +15264,10 @@ def sweep_reconcile_lost_leases(s, entries, recs, h):
                 and (not isinstance(rec.get("queue_lease_n"), int)
                      or _whole(e.get("lease_n")) == _whole(rec.get("queue_lease_n")))):
             # a run a pre-S5 claim started names no lease (lease_mismatch's escape): its job, session and host stand
+            continue
+        # RECS was read before this store's flush and fetch: a run that ended since (its record's `ended` written
+        # before its end word settled the entry) is no lost lease. Read its record again before stopping it
+        if _record_ended(rec):
             continue
         why = ("entry gone" if not e else
                "entry is %s on %s (lease %s)" % (e.get("state"), e.get("running_on") or "-", e.get("lease_n")))
@@ -15632,6 +15649,15 @@ def _sweep(a, ctx, vendor_rescued=()):
                                 "why": "its run on %s (session %s) lost its claim before it started the step"
                                        % (h, e.get("session"))})
                     event("lost-claim-requeued", key=qid, host=h, session=e.get("session"))
+                elif (st == "running" and ledger(e) and e.get("kind") != FINISH and _whole(e.get("started"))
+                      and t - _whole(e.get("started")) >= START_SURE and not start_held()
+                      and not job_running(ctx.launchctl, e.get("job"))):
+                    # S5: the start fence made it running before the CLI spawned and its record was written; a
+                    # launcher killed in between (a power loss, a SIGKILL) left no record and no job. stall() reads
+                    # every record again under the start lock and hands it back queued, as an unstarted claim's
+                    stall(ctx, s, k, qid, e, h, t, cond,
+                          "its start on %s was fenced but its run never wrote a record, and its job is gone (the "
+                          "claimer's sweep)" % h, boot=True, why="started with no record")
                 elif st == "running":
                     # started, and no record read: one rewritten as the sweep read it (record() writes in
                     # place), or gone. Never requeued beside a run that may be live; a gone one is carded

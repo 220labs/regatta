@@ -751,6 +751,36 @@ def test_stop_lost_keeps_reason_and_host_silent_closer():
         ok(len(stopped) == 1, "  a record naming an older lease is stopped (%s)" % stopped)
         q.sweep_reconcile_lost_leases(sname, {"repo--a": dict(e, session="s2")}, [pre], "laptop")
         ok(len(stopped) == 2, "  and a pre-S5 run whose entry another session holds is stopped (%s)" % stopped)
+        # the landing review: RECS is read before the store's fetch; a run that ended since (its record file now
+        # says ended, its end word settled the entry) is no lost lease
+        rf = T / "s5-ended-record.json"
+        rf.write_text(json.dumps(dict(pre, queue_lease_n=3, ended=10500)))
+        q.sweep_reconcile_lost_leases(sname, {"repo--a": dict(e, state="parked")},
+                                      [dict(pre, queue_lease_n=3, _record_file=str(rf))], "laptop")
+        ok(len(stopped) == 2, "  a run whose record file says ended since the sweep's read is left alone (%s)" % stopped)
+        rf.write_text(json.dumps(dict(pre, queue_lease_n=3)))
+        q.sweep_reconcile_lost_leases(sname, {"repo--a": dict(e, state="parked")},
+                                      [dict(pre, queue_lease_n=3, _record_file=str(rf))], "laptop")
+        ok(len(stopped) == 3, "  and one still unended in its file is stopped (%s)" % stopped)
+        own(rf).unlink()
+
+
+def test_fenced_start_with_no_record():
+    print("S5 landing review: a start fenced running whose launcher died before its record goes back queued")
+    reset()
+    seed_hosts(10000)
+    own_ctx = ["--cap", "0", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(B / "dispatch")]
+    e = claim_one("fenced-dead", host="laptop", at=10000)
+    r = fleet().do([{"op": "start", "key": e["key"], "host": "laptop", "session": "s-fenced", "at": 10010,
+                     "job_id": e["job_id"], "n": e["lease_n"]}], "start", defer=False)[0]
+    assert r == "running", r
+    cli("sweep", *own_ctx, host="laptop", at=10010 + 60)
+    ok(entry("fenced-dead")["state"] == "running", "within START_SURE its own sweep leaves a fenced start running")
+    cli("sweep", *own_ctx, host="laptop", at=10010 + q.START_SURE + 60)
+    cur = entry("fenced-dead")
+    ok(cur["state"] == "queued" and not cur.get("running_on") and cur.get("job_id") == e["job_id"],
+       "past START_SURE, no record and no job: its own sweep hands it back queued, the same job (%s)"
+       % {f: cur.get(f) for f in ("state", "running_on", "job_id")})
 
 
 test_r7_and_takeover()
@@ -759,6 +789,7 @@ test_stale_info_start_retry_and_reserve_ttl()
 test_uncertain_silent_card_and_shadow()
 test_returning_host_stop_and_salvage()
 test_stop_lost_keeps_reason_and_host_silent_closer()
+test_fenced_start_with_no_record()
 reset()
 if fails:
     print("%d FAILED:\n  - %s" % (len(fails), "\n  - ".join(fails)))

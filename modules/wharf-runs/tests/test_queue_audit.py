@@ -240,6 +240,9 @@ for word in ("requeue", "refuse", "set", "cancel", "settle"):
     f, _ = NE.judge([mv("depart", id="h1", job_id="jh", action="replaced", op=word, state="running",
                         proof={"road": "superseded", "next_id": "h2", "next_job": "jh2"})])
     ok(f == [], "a %s that hands a live ledger job to a waiting --replace: no N2 (%s)" % (word, f))
+f, _ = NE.judge([mv("depart", id="h1", job_id="jh", action="replaced", op="expire-reservation", state="claimed",
+                    proof={"road": "superseded", "next_id": "h2", "next_job": "jh2"})])
+ok(f == [], "a peer's expiry of an unstarted claim that hands the key to a waiting --replace: no N2 (%s)" % f)
 f, _ = NE.judge([mv("depart", id="h1", job_id="jh", action="replaced", op="claim", state="running",
                     proof={"road": "superseded", "next_id": "h2", "next_job": "jh2"})])
 ok(rules(f) == ["N2"], "  a claim that took a running job's key: N2 (%s)" % f)
