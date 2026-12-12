@@ -35,12 +35,18 @@ make laid_by unattended, so the ship never merges by the sender's word (wharf's 
 
 The charter (docs/charterer-2026-11-01.md S5), the default: once the ship is laid and marked, the sender
 charters it (charterlib.after_send: the yard's `helm charter --join` over the same alias, and a record of the
-charter here), so the yard's charter pass hails it one update every 5 minutes, whichever Mac it is on. Never
+charter here), so the yard's charter pass hails it one update every 5 minutes, whichever Mac it is on — the
+send doc's "updates" section, revised: a push by hail (socket, mailbox, Talk, file), not a pull. Never
 the send's exit: a charter that does not go is one `not chartered:` line, and `helm charter PLAN` tries again.
 A plain shell is no session to hail, and an unattended caller does not charter (charterlib.unattended: every
 marker, not only the forced-detach two). --json's last line carries `charter`, the yard's verdict or null.
+The charter also carries the owner's questions: a `HAIL ask` per escalated question (the `charterer` rung), which
+the owner answers in the charterer's chat and the charterer writes back with `helm charter --answer PLAN DOC Dn
+"<the owner's words>"` (S6: refused for an unattended caller, for words that are not the owner's own message in
+that session, and for an item already answered — the first answer wins, whatever its channel).
 
-The listener (the design's road A, kept as `--listen`): a pull, never a push — the yard cannot reach a laptop. Run as the
+The listener (the design's road A, kept as `--listen`): a pull, never a push — the yard cannot reach a laptop. It
+carries the line only, never a question to answer. Run as the
 sender's background shell, it waits --every minutes (5), prints `helm skipper --line` from the yard,
 and exits, which wakes the session; the session re-runs it until the line says `ended`. It also ends
 when the session's claude does (HELM_LISTEN_PARENT, else the nearest `claude` above it), and on

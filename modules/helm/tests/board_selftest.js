@@ -211,7 +211,8 @@
     noScroll('Ships');
     click(phone ? $('#main .shiplist [data-goship="ship0"]') : $('#main .ship-row[data-k="sr-ship0"] a.ship'));
     read('a ship\'s link opens its page, Ships lit in the views', $('#main').dataset.view === 'ship' && /ship 0/.test(txt($('.vh h1'))) && !!$('.vw.on[data-view="ships"], .tab.on[data-view="ships"]'), $('#main').dataset.view);
-    read('a ship\'s page: six facts, due and ETA with its slip, the spend', $$('#main .facts .fact').length === 6 && /Projected ETA/.test(txt($('#main .facts'))) && /[+−]\d+\.\d d against due/.test(txt($('#main .facts'))) && /\$/.test(txt($('#main .facts'))), txt($('#main .facts')).slice(0, 200));
+    // six, the grid's row: the charterer design's S6 names the charterers on the skipper's fact
+    read('a ship\'s page: six facts, due and ETA with its slip, the spend, its charterers', $$('#main .facts .fact').length === 6 && /Chartered by/.test(txt($('#main .facts'))) && /Projected ETA/.test(txt($('#main .facts'))) && /[+−]\d+\.\d d against due/.test(txt($('#main .facts'))) && /\$/.test(txt($('#main .facts'))), txt($('#main .facts')).slice(0, 200));
     H.find('zzz-no-such-word'); var oc = $$('#main .sec .card[data-find]');
     read('a ship\'s page: find hides its For you cards that do not match', oc.length > 0 && oc.every(function (x) { return x.classList.contains('hid'); }), oc.filter(function (x) { return !x.classList.contains('hid'); }).length + ' of ' + oc.length + ' shown');
     H.find('');

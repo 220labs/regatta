@@ -1951,20 +1951,19 @@ try:
     last = json.loads(held_hail_log.read_text().splitlines()[-1])
     assert "--about" not in last and "docs/my plan.md#D1" in last[last.index("--text") + 1] and last[-1] == "sender=", last
     held_hail_log.write_text(held_hail_log.read_text().splitlines()[0] + "\n")
-    # two answers to one item in one drain into a held worktree: the newer is the pending row, the older superseded
-    # (the S4 narrow round's S3: the held road kept both, and ask apply wrote the older); a room `at` that will not read is 0
+    # The newest envelope in a new batch is chosen before intake; neither may replace an already accepted pending answer.
     h.append_local_action({"v": 1, "id": "ev-pend-unsigned", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A — alpha", "at": 1700000200}, root)
     h.append_local_action({"v": 1, "id": "ev-pend-older", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "C — older", "at": "soon"}, root)
     res_pend = h.act_drain(root=root)["receipts"]
-    assert res_pend["ev-pend-unsigned"]["state"] == "pending", res_pend["ev-pend-unsigned"]
+    assert res_pend["ev-pend-unsigned"]["state"] == "refused" and "answered already" in res_pend["ev-pend-unsigned"]["why"], res_pend["ev-pend-unsigned"]
     assert res_pend["ev-pend-older"]["state"] == "refused" and res_pend["ev-pend-older"]["why"].startswith("superseded"), res_pend["ev-pend-older"]
     pfile = h._ask_mod().pending_file(wt_held)
     prows = [json.loads(line) for line in pfile.read_text().splitlines() if line.strip()]
     assert any(r.get("item") == "D3" and "B — beta" in r.get("line", "") and asklib.relayed_by_owner(r.get("line", "")) is True for r in prows), prows
-    assert any(r.get("item") == "D3" and "A — alpha" in r.get("line", "") and asklib.relayed_by_owner(r.get("line", "")) is False for r in prows), prows
+    assert not any(r.get("item") == "D3" and "A — alpha" in r.get("line", "") for r in prows), prows
     assert not any("C — older" in r.get("line", "") for r in prows), prows
-    # D6's item 5: the pending row carries the answer's own time, never this drain's (ask apply ranks rows by it)
-    assert [r.get("t") for r in prows if "A — alpha" in r.get("line", "")] == [1700000200], prows
+    # Accepted pending answers carry their reservation through apply, independently of later envelope timestamps.
+    assert all(r.get("first") for r in prows if r.get("item") == "D3"), prows
     # this landing's review (pick A): a worktree a /finish is landing (its `finishing` marker) takes no feedback row, as
     # G4 read the intake already and the landing's ExitWorktree removes it; the Save waits undrained, with no receipt
     fin = k.tree_git_dir(wt_held) / "claude" / "finishing"

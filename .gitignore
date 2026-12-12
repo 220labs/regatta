@@ -4,6 +4,10 @@
 __pycache__/
 *.pyc
 .DS_Store
+# Generated local check output never belongs in a curated change.
+/.merge-check-*/
+/claude/autofinish.json
+/claude/build-review.json
 node_modules/
 
 .claude/settings.local.json

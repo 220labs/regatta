@@ -150,6 +150,8 @@
 #main .dq.focus { border-radius: 30px; border-top-color: transparent; background: var(--surface); box-shadow: inset 0 0 0 5px var(--wash), 0 0 0 2px var(--flag), var(--shadow-2); }
 #main .dq.folded { padding: 0; }
 #main .dq .dq-ctx { color: var(--graphite); max-width: 74ch; }
+.rungs { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: var(--r-chip); font: 500 12.5px/1 var(--sans); color: var(--graphite); background: var(--wait-wash); }
+.sl-card .charters { color: var(--graphite); }
 #main .dq-m .age { font: var(--t-mono); color: var(--graphite); min-width: 30px; text-align: right; }
 #main .dq-f { display: none; }
 #main .dq.focus .dq-f, #main .dq.answered .dq-f, #main .dq[data-step="1"] .dq-f, #main .dq[data-step="2"] .dq-f { display: flex; }

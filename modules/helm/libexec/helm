@@ -81,6 +81,11 @@
     helm charter --renew [--json]    # renew every charter of this session's here (bare: `--renew PLAN...` is the yard's half)
     helm charter --release [PLAN...] [--scope S] [--json]   # leave them (no PLAN: every one recorded here)
     helm charter --status [--json]   # this session's charters, as recorded here
+    helm charter --answer PLAN DOC DN "TEXT" [--scope S] [--json]   # the owner's answer from this session's chat (S6):
+                                     #   refused (6) under any unattended marker, or for words no message the owner typed in
+                                     #   this session holds (a hail is data); the yard refuses an answered item, naming who and
+                                     #   where, then commits it by the run's own road (`ask answer … --source "<owner>, chat"`)
+    helm charter --answer-here PLAN DOC DN "TEXT" --by SESSION [--from HOST] [--json]   # its yard's half, over ssh
     helm charter --join|--renew|--leave PLAN... [--by SESSION] [--from HOST] [--road ROAD] [--why W] [--json]
                                      # the yard's half of a charter (docs/charterer-2026-11-01.md S1): the session
                                      #   joins, renews or leaves each ship's charterers, whom the charter pass
@@ -1648,7 +1653,48 @@ def cmd_charter_side(a):
         return e.code
 
 
+def cmd_charter_answer(a):
+    """S6: `--answer PLAN DOC DN TEXT` (the charterer's side, bin/charterlib.py answer()) and `--answer-here`, the
+    yard's half over ssh (answer_here()). Exit 0 answered, 6 refused, 2 usage, 1 ssh or `ask answer` failed; --json
+    prints one row, {plan, verdict (answered, refused, error), cause, why}."""
+    form = "--answer" if a.answer else "--answer-here"
+    pid, doc, item, text = a.answer or a.answer_here
+    stray = [n for n, v in (("PLAN...", a.plans), ("--road", a.road), ("--why", a.why)) if v] + \
+        (["--scope"] if a.scope and a.answer_here else []) + (["--from"] if a.from_host and a.answer else [])
+    if stray:
+        why = "helm charter %s: %s does not go with it" % (form, ", ".join(stray))
+        if a.json:
+            print(json.dumps([charterlib.answer_row(pid, "error", "usage", why)]))
+        print(why, file=sys.stderr)
+        return 2
+    if a.answer:
+        try:
+            return charterlib.answer(pid, doc, item, text, a.scope, a.by, a.json)
+        except charterlib.Refused as e:
+            if a.json:
+                print(json.dumps([charterlib.answer_row(pid, "refused" if e.code == charterlib.REFUSED else "error",
+                                                        e.cause or "usage", "helm charter --answer: %s" % e)]))
+            print("helm charter --answer: %s" % e, file=sys.stderr)
+            return e.code
+    sid = a.by or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid or not SESSION_RE.fullmatch(sid) or (a.from_host is not None and not HOST_RE.fullmatch(a.from_host)):
+        code, row = 2, charterlib.answer_row(pid, "error", "usage", "helm charter --answer-here: %s" % (
+            "no charterer — pass --by <session id>" if not sid else "--by %r is no session id" % sid[:80]
+            if not SESSION_RE.fullmatch(sid) else "--from %r is no host name" % a.from_host[:80]))
+    else:
+        try:
+            code, row = charterlib.answer_here(pid, doc, item, text, sid)
+        except Exception as e:   # noqa: BLE001  # cq: broad-except a torn ship or doc: could not tell, said as a row
+            code, row = 1, charterlib.answer_row(pid, "error", "crash", "helm charter --answer-here: %s: %s" % (type(e).__name__, e))
+    print(row["why"], file=sys.stderr if code or a.json else sys.stdout, flush=True)
+    if a.json:
+        print(json.dumps([row], sort_keys=True))
+    return code
+
+
 def cmd_charter(a):
+    if a.answer or a.answer_here:
+        return cmd_charter_answer(a)
     if not (a.join or a.leave or a.renew):   # a bare --renew (an empty list) is the charterer's too
         return cmd_charter_side(a)
     if a.plans or a.release is not None or a.status or a.scope:
@@ -1899,6 +1945,11 @@ def main(argv=None):
     g.add_argument("--leave", nargs="+", metavar="PLAN")
     g.add_argument("--release", nargs="*", metavar="PLAN", help="the charterer's side: leave PLAN..., else every charter of this session's here")
     g.add_argument("--status", action="store_true", help="the charterer's side: this session's charters as recorded here")
+    # S6: the answer road — the owner's words from the charterer's chat, answered on the ship's yard
+    g.add_argument("--answer", nargs=4, metavar=("PLAN", "DOC", "DN", "TEXT"),
+                   help="the charterer's side: the owner's answer to DOC's DN on PLAN, as they wrote it in this session")
+    g.add_argument("--answer-here", dest="answer_here", nargs=4, metavar=("PLAN", "DOC", "DN", "TEXT"),
+                   help="the yard's half of --answer, over ssh: refuses an answered item, then runs `ask answer`")
     s.add_argument("plans", nargs="*", metavar="PLAN", help="the charterer's side: charter each ship")
     s.add_argument("--scope", help="the charterer's side: the scope whose yard holds a ship this Mac has no record of")
     s.add_argument("--by", help="the charterer's session id (default: CLAUDE_CODE_SESSION_ID)")

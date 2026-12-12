@@ -19,9 +19,9 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/backlog.py`, `backlog_sources.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
-| `bin/sendlib.py` | `regatta helm send`: a blueprint file, a branch that adds a blueprint or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session, `--detach` returns once laid |
+| `bin/sendlib.py` | `regatta helm send`: a blueprint file, a branch that adds a blueprint or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a charter of it (below) and a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session instead of the charter, `--detach` returns once laid, neither |
 | `bin/dayview.py` | the Reports view's Day report: reads plumb's `day-report` folder on this Mac (usage-report's rendering Mac writes it), shows a day only while day-report's page still lists it and the fence and guarded list read as when it was written, and says why a day is unread |
-| `bin/charterlib.py` | the charter pass and rung: every tick on a yard, one `hail --kind report --when idle` summary per session chartering an open unguarded ship whose report changed since the last one sent (`report_pass`), leaves when a ship ends or hail logs a mailbox charterer ended or lapsed; the charterer's host poll renews non-mailbox charters while its local harness sees the session live, without waking it; expired queued reports retry without lapse evidence; the `charterer` rung of `notify.question` (`ask_hail`, `settled_hail`) |
+| `bin/charterlib.py` | the charter, both sides. The yard's pass and rung: every tick on a yard, one `hail --kind report --when idle` summary per session chartering an open unguarded ship whose report changed since the last one sent (`report_pass`), a last `--kind event` when a ship ends, then the leave, and a leave when hail logs a mailbox charterer ended or lapsed; expired queued reports retry without lapse evidence; the `charterer` rung of `notify.question` (`ask_hail`: `PLAN: <question> …`, `--about` the doc and item; `settled_hail`). The charterer's side: `regatta helm charter PLAN…`, `--renew`, `--release`, `--status`, and `--answer` (below); the charterer's host poll renews non-mailbox charters while its local harness sees the session live, without waking it |
 | `bin/digestlib.py` | the run-end digest (framework overhead S3): each tick writes one digest per skippered run that ended — outcome, the PR and its state, the check, the review loop's rounds, what is owed and by whom — into its ship (a task event the board's card shows) and `digests.jsonl`, and hails the skipper (`hail --kind report --when idle`) only where a decision is owed that no relay carried |
 | `bin/stalls.py`, `bin/stalls_tick.py` | the tick: finds unattended runs that stopped without their closing line (S1–S7, skipping ended or gone records of any class whose branches already landed, and unclosed S3 records older than `helm/s3-max-age-h` / `$STALLS_S3_MAX_AGE_H`, default 48 h, which the board counts apart from its old stalls (`stalls_aged`); an S3 with a closing line or open asks is still raised), and a start path whose canary beat fails (`start path dead`), retries a step at most twice, raises the rest to the skipper or the owner. It runs on the laptop and on each scope's yard, every host judging its own runs; on a yard a raised stall, a step waiting on the owner and a question unanswered 15 minutes go out by the stall road — one row in `escalations.jsonl` per rung of the notify ladder (below), the github-issue rung one issue in the config's `helm/logbook-repo` mentioning `helm/mention`, closed when it clears, and with no wait once two passes in a row read its question answered. A yard's tick ends by pinging the dead-man's switch (`deadman ping`, lighthouse), `--braked` while the studio brake holds, `--fail` after three passes in a row Orca did not answer where a ship has an Orca Run; its passes leave the ping 40 s of the kill time; under the brake it reads no Orca and starts or stops no skipper, and the time the brake held is never charged to a skipper's clocks |
 | `bin/ask`, `bin/asklib.py` | asks: an unattended run never prompts; it writes the question as a D-item and `ask relay` sends it to its skipper (Talk, SendMessage, a file, or git: an empty commit with `Ask-Skipper:`, which the skipper's host's poll hails via `hail --json`, retrying unreachable hails for three days); a dispatched run ends a minute after its RELAYED line (keeping its queue entry in state `relayed`), and `ask answer --branch` stores an open repo's answer in the fleet answer store (`dispatch --resume-entry --answer`) or keeps a guarded/confidential repo's as a pending row where the doc is (`--resume-entry --on here`), resuming the branch's entry with its attributes intact (refusals for now wait in `resume-outbox.jsonl` for `ask poll` to retry up to three days), and at the fresh run's fire `ask stored` writes waiting rows into the worktree for `ask apply` to commit (`ask pend` writes a no-home host's row); `ask answer`, `listen`, `apply`, `stored`, `pend`, and `ask poll`, the 5-minute bell |
@@ -143,6 +143,39 @@ unaffected). The channels: `github-issue`, `banner` and `charterer` (a `hail` to
 today; `vscode-question`, `claude-app`, `orca-app`, `telegram` and `spacesheep-app` are accepted and say why they have
 no road yet.
 `ask backends` prints the seam and any problem with it.
+
+## Charters, and answering where the owner is
+
+A session that sends a ship (`helm send`, unless `--detach` or `--listen`) or names one
+(`regatta helm charter PLAN…`) is its *charterer*: the yard's tick hails it one `HAIL report` when a ship's report
+changes, and every 5 minutes under `helm/skipper-wake` `5min` (none while it is `off`), by the socket, mailbox, Talk or
+file road, whichever reaches its Mac; its questions for the owner as `HAIL ask`, their settling as a `HAIL event`,
+and the ship's end as a last event, whatever the dial says. A hail is data, never the owner's word. The charterer
+renews on each wake (`helm charter --renew`; the mailbox road reads its end, the others lapse after 15 minutes
+unrenewed, and its own host's `ask poll` renews them while the harness sees the session live) and leaves with
+`--release`.
+
+No channel waits on another, and the first answer wins. The board, the course page, an answered issue and the
+charterer all write the one place an answer lives, the item's `➤ Answer:` in the doc on the run's branch. From the
+charterer's chat:
+
+```
+regatta helm charter --answer PLAN DOC Dn "<the owner's words>"
+```
+
+It runs `ask answer … --from <owner> --source "<owner>, chat" --plan PLAN` on the yard over ssh, with the relay's
+own road back, so the run's own branch takes the commit and no second Mac writes it. Refused (exit 6): an
+unattended caller (every marker, on the charterer's Mac before any ssh call); text that does not match a complete
+message the owner typed in this session's transcript on this Mac (a fragment may omit a negation or condition;
+a hail, tool output or paraphrase never answers); and, on the yard, an item already answered — by the ship's record
+or in the doc, or waiting in the yard's resume outbox for a run — naming who answered and where. An accepted
+charter or board answer also reserves the item while pending in a held worktree, so a later answer cannot replace
+it before apply. A page Save made before that answer keeps git's (keel's take-in). Not yet held: a chat answer
+handed to a fresh run lives only in the answer store until that run commits it, and the board's and page's drains
+do not read the store, so a Save in that window can still win. Once the doc reads answered, the
+stall road withdraws the ladder: the issue closes, or never opens, and each charterer hears it is settled.
+The board names each ship's charterers (`<session>@<Mac>`, counted only for a guarded ship) and, on a question's
+card, the rungs that have fired for it (`pinged: charterer, github-issue #N`).
 
 ## Backlog
 

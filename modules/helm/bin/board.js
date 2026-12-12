@@ -568,7 +568,7 @@
     var waits = (c.step_waits || []).length ? '<span class="waits">' + esc(c.step_waits.join(', ')) + ' wait' + (c.step_waits.length === 1 ? 's' : '') + '</span>' : '';
     return '<section class="dq t-' + t.tier + (ans ? ' answered' : '') + (!inSk && st === 'taken' && !(kdc && kdc.isUnfolded(id)) ? ' folded' : '') + '" id="card-' + id + '" data-id="' + id + '" data-n="' + esc(n) + '" data-k="' + esc(c.key) + '" data-doc="' + esc(d.key) + '" data-item' +
       ' data-shape="' + (t.cls === 'pre-filled' ? 'old' : 'new') + '" data-tier="' + t.tier + '" data-cls="' + esc(t.cls) + '" data-rec="' + esc(t.rec) + '" data-step="' + stp + '">' +
-      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + esc(c.title) + '</h3><span class="dq-m">' + waits + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
+      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + esc(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
       (ctxLine(c) ? '<div class="dq-ctx">' + prose(ctxLine(c)).replace(/^<p>|<\/p>$/g, '') + '</div>' : '') + (stp >= 1 ? sectionHTML(c) : '') + (cond ? '<div class="dq-cond"><span class="flagmark">' + art('flag', 13) + '</span><span>' + cond + '</span></div>' : '') +
       '<div class="opts' + (grid ? ' grid' : '') + '" data-k="opts" role="group" title="Options for ' + esc(n) + '"' + (grid ? ' style="--cols:' + (opts.length === 4 ? 2 : Math.min(3, opts.length)) + '"' : '') + '>' + rows + '</div>' +
       '<div class="confirm ' + t.tier + '" data-k="confirm"></div><footer class="dq-f" data-k="f"><span class="chip">' + (ans ? (dirty(d) ? 'picked · not saved' : 'picked · saved') : 'open') + '</span>' +
@@ -1061,6 +1061,9 @@
     return ids.length ? ids : [''];
   }
   function barOf(c) { var r = c.plan_id && shipOf(c.plan_id); return r && c.task ? (r.bars || []).filter(function (b) { return b.id === c.task; })[0] || null : null; }
+  // S6 (the charterer design's "On the board"): the rungs that fired for a question, and who charters a ship
+  function rungsHTML(c) { return (c.rungs || []).length ? '<span class="rungs" title="the ladder\'s rungs that fired for it">pinged: ' + esc(c.rungs.join(', ')) + '</span>' : ''; }
+  function chartersT(r) { var n = +r.charterers || 0, names = r.charter_names || []; return n ? (names.length ? names.join(', ') : plural(n, 'session')) : ''; }
   function fc(cls, c, inner) { return '<div class="fc ' + cls + '" data-k="fc-' + esc(c.key || card_id(c)) + '"' + (c.plan_id ? ' data-hue="' + hueOf(c.plan_id) + '"' : '') + ' data-find>' + inner + '</div>'; }
   function fv(html) { return html ? '<div class="fv">' + html + '</div>' : ''; }
   function needCell(k, n) {
@@ -1086,7 +1089,7 @@
     return fc('people', c, '<div class="ft">' + esc(c.title) + '</div><div class="fm">' + esc(c.column || '') + (c.updated ? ' · ' + ago(c.updated) + ' ago' : '') + '</div>' + fv(links(c)));
   }
   function parkCell(c) {
-    if (c.kind === 'ask') return fc('relay', c, '<div class="ft">' + esc(c.title) + '</div><div class="fm">an ask relayed to its skipper' + (c.mode ? ' · mode ' + modeWord(c.mode === 'default' ? 'auto' : c.mode) : '') + '</div>' + fv(links(c)));
+    if (c.kind === 'ask') return fc('relay', c, '<div class="ft">' + esc(c.title) + '</div><div class="fm">an ask relayed to its skipper' + (c.mode ? ' · mode ' + modeWord(c.mode === 'default' ? 'auto' : c.mode) : '') + '</div>' + ((c.rungs || []).length ? '<div class="fm">' + rungsHTML(c) + '</div>' : '') + fv(links(c)));
     var m = [];
     if (c.parked && c.parked.length) m.push('<span class="t-park">parked: ' + esc(c.parked.join(', ')) + '</span>');
     if (c.open) m.push(esc(c.open) + ' open');
@@ -1268,7 +1271,8 @@
     return '<a class="sl-card" href="?view=ship&amp;ship=' + encodeURIComponent(r.id) + '" data-goship="' + esc(r.id) + '" data-hue="' + hueOf(r.id) + '" data-k="sc-' + esc(r.id) + '" data-find><div class="r1"><span class="ship">' + art('pennant', 13) + esc(shipName(r)) + '</span>' + spendEst(L.spent, L.est) + '</div>' +
       '<div class="mini"><div class="line" style="left:' + X(st) + ';right:calc(100% - ' + X(end) + ')"></div><div class="el" style="left:' + X(st) + ';width:calc(' + X(Math.min(now, end)) + ' - ' + X(st) + ')"></div>' + (due ? '<div class="duem" style="left:' + X(due) + '"></div>' : '') + (ts(L.eta) ? '<div class="etam" style="left:' + X(end) + '"></div>' : '') + '<div class="nowm" style="left:' + X(now) + '"></div></div>' +
       '<div class="r2"><span>' + (due ? 'due <b>' + dt(due).slice(4) + '</b>' : 'no due date') + '</span><span>' + (shp ? '<span class="shipped-line">' + art('burstMark', 14) + 'shipped <b>' + dt(shp, 1).slice(4) + '</b></span>' :
-        'ETA <b>' + (ts(L.eta) ? dt(ts(L.eta), 1).slice(4) : 'unknown') + '</b>' + (s != null ? ' <span class="' + slipTone(s, L.late) + '">' + slipT(s, 1) + '</span>' : '')) + '</span></div>' + milestoneList(r) + '</a>';
+        'ETA <b>' + (ts(L.eta) ? dt(ts(L.eta), 1).slice(4) : 'unknown') + '</b>' + (s != null ? ' <span class="' + slipTone(s, L.late) + '">' + slipT(s, 1) + '</span>' : '')) + '</span></div>' +
+      (+r.charterers ? '<div class="r2 charters" data-k="sc-ch"><span>chartered by ' + esc(chartersT(r)) + '</span></div>' : '') + milestoneList(r) + '</a>';
   }
   function shipsHTML() {
     var rows = ladderOrder(); if (!rows.length) return '<div class="empty-big" data-k="noships">' + art('quietNight', 120) + '<p>No ships with tasks.</p></div>';
@@ -1293,7 +1297,9 @@
         '<div class="fact"><div class="fl">Projected ETA</div><div class="fv">' + (eta ? dt(eta, 1).slice(4) : 'unknown') + '</div><div class="fs">' + (s != null ? '<span class="' + slipTone(s, L.late) + '">' + slipT(s, 1) + ' against due</span>' : eta ? 'no due date' : 'no estimate yet') + '</div></div>') +
       '<div class="fact"><div class="fl">Spend</div><div class="fv mono">' + spendEst(L.spent, L.est) + '</div><div class="fs">spent / estimate</div></div>' +
       '<div class="fact"><div class="fl">For you</div><div class="fv">' + plural(owed.length, 'card') + '</div><div class="fs">' + plural(owed.filter(function (c) { return c.kind === 'ask'; }).length, 'decision') + '</div></div>' +
-      '<div class="fact"><div class="fl">Skipper</div><div class="fv">' + (r.skipper ? 'on watch' : 'none') + '</div><div class="fs">mode ' + modeTag(r) + '</div></div>';
+      // the charterers ride the skipper's fact: the grid holds six facts a row (charterer S6)
+      '<div class="fact"><div class="fl">Skipper</div><div class="fv">' + (r.skipper ? 'on watch' : 'none') + '</div><div class="fs">mode ' + modeTag(r) +
+        '<br><span data-k="charterers">Chartered by ' + (!+r.charterers ? 'nobody' : (r.charter_names || []).length ? esc(chartersT(r)) : plural(+r.charterers, 'session') + ', counted, not named') + '</span></div></div>';
     // a doc ship (doc-ships, 2026-11-24) is a Course doc's plan with no plan.json: no mode to switch, its doc instead
     var h = '<section class="sec first" data-k="ship-facts"><div class="facts">' + facts + '</div>' + (r.doc ? '<div class="shipbar" data-k="shipbar"><span class="dim">A Course doc\'s plan: ' + esc(r.repo || '') + ' · </span>' +
       (r.github ? '<a href="' + esc(r.github) + '" target="_blank" rel="noopener">' + esc(r.doc) + '</a>' : '<span class="mono">' + esc(r.doc) + '</span>') + '<span class="dim2">its steps as the doc marks them; no skipper mode to set here</span></div></section>' :

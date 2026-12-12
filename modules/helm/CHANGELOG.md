@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The charter's answer road (docs/charterer-2026-11-01.md S6): `helm charter --answer PLAN DOC Dn "<words>"` takes the
+  owner's answer from the charterer's chat to the ship's yard (`--answer-here`, which runs `ask answer … --source
+  "<owner>, chat" --script` with the relay's road back). Refused (6): an unattended caller, words no whole message the
+  owner typed in that session holds (its transcript here: a hail, a tool's output or a paraphrase never answers), and
+  an item already answered (the ship's record, the doc or a pending answer), naming who, by the item's own Answer
+  history, and where. First answer wins across board and charter: an accepted answer reserves its item under the
+  intake lock, across batch rotation and failed applies, and a chat answer waiting in the yard's resume outbox
+  refuses the next charter answer (a board or page Save after a chat answer handed to a fresh run can still win: the
+  drains do not read the answer store yet). The doc is read from the run's worktree only while it is on the run's
+  branch, with origin's copy judged too when origin holds commits the worktree lacks, else from origin (a failed fetch
+  leaves it unread); a stale checkout uses the recorded remote
+  reply road or refuses before `ask`. Relay lookup prefers an exact document path. Scripts keep resume/outbox
+  delivery for dispatched workers; passive pending delivery is for typed holders. A `HAIL ask` leads with its ship's
+  id; the pass tells a ship's charterers it ended before it leaves them. The board names each ship's charterers and,
+  on a question's card, the rungs that fired for it, and drops closed predecessor issue numbers after a class change.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - helmlib's GitHub merged-PR read falls back to a 3000 s recheck, as landed.py's `GH_RECHECK` now says, not 600

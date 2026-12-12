@@ -2192,7 +2192,8 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             if delivered and via in surfaces.PHONE:
                 pushes += 1
             append_rung(row_of(ek, w, "rung", n["road"], n["issue"], n["said"], rung=r["at"], via=via,
-                               pushed=t if delivered else None, retried=True if tries[via] > 1 else None))
+                               pushed=t if delivered else None, retried=True if tries[via] > 1 else None,
+                               asking=ent.get("first")))   # which asking fired it: the board's names start again
             write_rungs(rungs)   # what fired is kept at once: a pass killed after this never pushes it again
             if delivered:
                 say(w, "pushed", " via %s: %s" % (via, n["road"] + (" #%s" % n["issue"] if n["issue"] else "")))

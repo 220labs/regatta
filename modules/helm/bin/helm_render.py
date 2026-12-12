@@ -994,8 +994,72 @@ def repo_name(path):
     return _repo_of_cwd(str(path or "").rstrip("/")) or ""
 
 
-def plan_cards(st):
+# The board's charterer and rung names (docs/charterer-2026-11-01.md S6, "On the board"): a ship's card names its
+# charterers, a question's card the ladder's rungs that have fired for it. Both are read on this host only — the
+# charterers from the private state before public() drops their sessions and Macs, the rungs from the stall road's
+# escalations.jsonl (stalls_tick.read_escalations) — and neither for a guarded ship (K6: its ref is public()'s
+# `guarded`, and its charterers are counted, never named).
+RUNG_NAMES_MAX = 6
+
+
+def fired_rungs(rows=None):
+    """{(plan, ref): [name]}: each question's rungs that fired, in log order — a rung row that pushed (its `via`),
+    and the issue machine's open rows (`github-issue #N`). Walked in order, so a withdrawn rung (its question
+    answered) drops only what fired before it, each issue-machine row replaces its active issue numbers, and a rung row
+    of a new asking (its `asking`) starts the rung names again: a question asked again names what fired for it since. Quiet ({}) on a host with no log (every host that is no yard)."""
+    if rows is None:
+        try:
+            import stalls_tick
+            rows = stalls_tick.read_escalations(rungs=True)
+        except Exception:   # noqa: BLE001  # cq: broad-except the road's reader costs the names, never the board
+            return {}
+    out, asking = {}, {}
+    for r in rows:
+        k = r.get("key")
+        if r.get("kind") != "ask" or r.get("guarded") or not isinstance(k, (list, tuple)) or len(k) < 3 \
+                or not isinstance(k[2], str) or not r.get("plan"):
+            continue
+        names, state = out.setdefault((r["plan"], k[2]), []), r.get("state")
+        if state == "withdrawn":
+            names[:] = [n for n in names if n != r.get("via")]
+        elif state in ("open", "class-changed", "unrouted", "closed"):
+            # Each issue-machine row is its current inventory, including failed predecessor closes.
+            # A later class-changed row drops was_open/also once those closes succeed.
+            issues = (r.get("close_failed_issues") or []) if state == "closed" and r.get("close_failed") else []
+            if state != "closed":
+                issues = ([r["issue"]] if r.get("issue") else []) + \
+                    ([r["was"]] if r.get("was_open") and r.get("was") else []) + list(r.get("also") or [])
+            names[:] = [n for n in names if not n.startswith("github-issue #")]
+            for issue in issues:
+                name = "github-issue #%s" % issue
+                if name not in names:
+                    names.append(name)
+        elif state == "rung" and r.get("pushed") and isinstance(r.get("via"), str) and r["via"]:
+            # a rung row names its asking (the stall road's `first`): a new one is the question asked again, and a
+            # channel that could not withdraw left no row to end the old names
+            mark = r.get("asking")
+            if mark is not None and asking.get((r["plan"], k[2]), mark) != mark:
+                names[:] = [n for n in names if n.startswith("github-issue #")]
+            if mark is not None:
+                asking[(r["plan"], k[2])] = mark
+            if r["via"] not in names:
+                names.append(r["via"])
+    return {k: v[:RUNG_NAMES_MAX] for k, v in out.items() if v}
+
+
+def charter_names(st):
+    """[`<session[:8]>@<Mac>`] of a ship's live charterers, from the private state; [] for a guarded one, whose
+    count the board shows alone (`charterers`)."""
+    import charterlib
+    live = st.get("charterers") or []
+    if not live or charterlib.fenced(st):
+        return []
+    return ["%s@%s" % (str(r.get("session") or "?")[:8], r.get("host") or "?") for r in live]
+
+
+def plan_cards(st, fired=None):
     cards = []
+    fired = {} if fired is None else fired
     plan = st.get("topic") or st["id"]
     owner_col = helmlib.columns()[0]
     for t in st["tasks"]:
@@ -1042,7 +1106,8 @@ def plan_cards(st):
                                    repo=repo, reversible=a.get("reversible"),
                                    recommended=a.get("recommended"), updated=a.get("opened"), guarded=t.get("guarded"),
                                    mode=a.get("mode"), held="held for %s (dnd)" % helmlib.display(helmlib.people()[0]) if a.get("mode") == "dnd" else None,
-                                   course=course, github=github, branch=t.get("branch"), hash=a.get("hash")))
+                                   course=course, github=github, branch=t.get("branch"), hash=a.get("hash"),
+                                   rungs=None if t.get("guarded") else fired.get((st["id"], a["ref"]))))
     return cards
 
 
@@ -2053,7 +2118,9 @@ def timeline(states, at=None):
                          "by": t.get("by"), "progress": t.get("progress"), "updated": t.get("updated"), "started": t.get("started")})
         rows.append({"plan": st.get("topic") or st["id"], "id": st["id"], "bars": bars, "milestones": st["milestones"],
                      "totals": st["totals"], "ladder": st.get("ladder") if "ladder" in st else helmlib.ladder(st, at),
-                     "repo": ship_repo(st), "mode": ship_mode(st), "skipper": skipper_on_watch(st, at)})
+                     "repo": ship_repo(st), "mode": ship_mode(st), "skipper": skipper_on_watch(st, at),
+                     # S6: who charters it — the names overview_state read from the private state, the count from the public copy
+                     "charterers": len(st.get("charterers") or []), "charter_names": st.get("charter_names") or []})
     return rows
 
 
@@ -2898,6 +2965,7 @@ def overview_state(scope_take=None):
     ship_docs = set()   # every listed plan's docs, a rolled-off one's too: none of them becomes a doc ship (doc-ships)
     ship_cards, private, raws = [], {}, {}
     at = time.time()   # one clock for every ship's ladder and the timeline's bars
+    fired = fired_rungs()   # S6: the stall road's log read once for every ship's question cards
     for pid in helmlib.list_plans():
         try:   # every step's doc, a guarded one's too (state() counts those nowhere, K6), and a torn ship's, read
             raw_plan = helmlib.load_plan(pid) or {}   # before state() may refuse it: this set only excludes, locally,
@@ -2922,11 +2990,20 @@ def overview_state(scope_take=None):
             continue
         for doc in st.get("docs") or []:   # state() excludes every guarded step's document
             documents.setdefault(doc, []).append(st["id"])
+        try:
+            names = charter_names(st)   # S6: before public() drops the charterers' sessions and Macs
+        except Exception:   # noqa: BLE001  # cq: broad-except the names cost themselves, never the board
+            names = []
         raw = st
         st = plan_view(st, at)
+        if names:
+            st["charter_names"] = names
         if scope_take is not None:
             raws[st["id"]] = raw
-        ship = (lambda st, raw=raw: _ship_private(plan_cards(st), raw, at, private)) if scope_take is not None else plan_cards
+        # S6's rung names ride on every ship's question cards (plan_cards' FIRED); _ship_private's private copy, read
+        # for the scope's own document, is built without them
+        ship = ((lambda st, raw=raw: _ship_private(plan_cards(st, fired), raw, at, private)) if scope_take is not None
+                else (lambda st: plan_cards(st, fired)))
         if st.get("standing_asks"):
             standing += ship(st)
             standing_ids.add(st["id"])
@@ -4279,6 +4356,7 @@ def board_sig(st, eng=None):
         # a skipper's run is in no ship (board-fixes): its report rides on its card, never a bar. Here only, not in
         # BOARD_SIG_KEYS, which card_hash reads: a snoozed card never wakes on a report
         keep["progress"] = c.get("progress")
+        keep["rungs"] = c.get("rungs")   # S6: a rung that fires is a new version; here only, as `progress`
         return keep
     cols = [{"name": col.get("name"), "cards": [card(c) for c in col.get("cards") or []]} if isinstance(col, dict) else col
             for col in st.get("columns") or []]
@@ -4287,6 +4365,7 @@ def board_sig(st, eng=None):
     # progress and the ladder's set dates (`helm ship --due` moves no card), never the ticking
     # expiry or what moves with spend and the clock (eta, slip, est): a new report redeploys, not every poll.
     ships = [{"id": r.get("id"), "mode": r.get("mode"), "skipper": r.get("skipper"),
+              "charterers": r.get("charterers"), "charter_names": r.get("charter_names"),   # S6: names, never a renewal's time
               "ladder": {k: (r.get("ladder") or {}).get(k) for k in ("due", "shipped")} if isinstance(r.get("ladder"), dict) else None,
               "bars": [{"id": b.get("id"), "progress": b.get("progress")}
                        for b in r.get("bars") or [] if isinstance(b, dict)]}
@@ -5571,7 +5650,10 @@ def _drain_held_worktree(wt, hinfo, doc_key, items, bstate, now):
                                        kind="feedback", branch=branch, hold_if=hold) is None:
                     continue
             else:
-                ask_mod.add_pending(Path(wt), rel, item_id, line, viewer, t=int(_at(env)) or None, event=eid)
+                ask_mod.add_pending(Path(wt), rel, item_id, line, viewer, t=int(_at(env)) or None, event=eid, first=True)
+        except ask_mod.PendingAnswered as e:
+            _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now, str(e))
+            continue
         except (Exception, SystemExit) as e:   # noqa: BLE001 — ask's git() exits on a worktree whose git dir will not read:
             # that id is refused, never an exit that ends the whole poll every pass (the D6 round's review, round 2); a
             # signal's exit (an int code: ask poll's _poll_term) goes through (round 3)

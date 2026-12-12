@@ -28,14 +28,14 @@ rc=0
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
 SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_doc_watch.py"
-SIDE="test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc vscode"
+SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
   case "$1" in
     ask-old) echo "test_ask:old" ;;
     ask-new) echo "test_ask:new" ;;
     ships) echo "test_helm:old test_helm:new" ;;
-    rest) echo "$SERIAL test_board test_engine test_charter test_digest test_scope_doc vscode" ;;
+    rest) echo "$SERIAL test_board test_engine test_charter test_answer test_digest test_scope_doc vscode" ;;
     *) return 2 ;;
   esac
 }
@@ -122,7 +122,7 @@ for p in $SERIAL; do
     *) bash "$D/$p" ;;
   esac || rc=1
 done
-# test_ask, test_helm, test_board, test_engine, test_charter, test_digest, test_scope_doc and the extension share nothing (each its own mktemp dir; the suites their own config dir
+# test_ask, test_helm, test_board, test_engine, test_charter, test_answer, test_digest, test_scope_doc and the extension share nothing (each its own mktemp dir; the suites their own config dir
 # and HOME, the extension npm's cache in the caller's HOME): side by side,
 # each printed whole in this order once it ends (suite-time, 2026-10-23)
 O=$(mktemp -d); pids=(); running=()   # pids: start order, for wait and print; running: the pool's

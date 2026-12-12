@@ -739,7 +739,8 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
                 serial = re.search(r'^SERIAL="([^"]+)"', source.read_text(), re.M)[1].split()
                 for name in serial:
                     (tests / name).write_text("pass\n" if name.endswith(".py") else "exit 0\n")
-                for name in ("test_ask", "test_helm", "test_board", "test_engine", "test_charter", "test_digest", "test_scope_doc"):
+                for name in ("test_ask", "test_helm", "test_board", "test_engine", "test_charter", "test_answer", "test_digest",
+                             "test_scope_doc"):
                     (tests / (name + ".sh")).write_text(shell)
                 # An unselected test_helm would fork internally. Refuse it so that cannot hide behind one slot.
                 (tests / "test_helm.sh").write_text('test -n "${HELM_NAMES:-}" || exit 64\n' + shell)

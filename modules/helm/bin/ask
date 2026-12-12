@@ -20,13 +20,15 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         tells the skipper to answer with --plan, so its answer is fenced too.
     ask answer <doc> <Dn> ["<text>"] [--pick <letter>] --from <name> [--source "yes item"] [--to SESSION] [--task T]
                [--to-account DIR] [--space PAGE] [--plan ID] [--no-commit] [--no-send] [--dry-run]
-               [--send-only] [--gen N] [--branch B --repo R] [--pick LETTER]
+               [--send-only] [--script] [--gen N] [--branch B --repo R] [--pick LETTER]
         the skipper's (or the owner's relayed) answer into the item's ➤ Answer: block, committed (R5),
         recorded under the run's task in the plan, and sent back only where the session listens (its
         page with a key — the relay gives --space only for a typed session's listener — or a live
         same-login SendMessage).
         A worktree the run holds gets the answer sent; with no road it waits as a pending answer
         the run applies at its next start. --send-only never reads the doc (it may be another Mac's).
+        --script excludes the model-only SendMessage road: a script needs a callable transport for remote
+        delivery; a local commit or pending row still keeps the answer when no transport is available.
         --source is who answered: only one of the owner's routes ("<owner>'s form", "<owner>'s
         GitHub", "<owner>, chat", "<owner>, Session tab (signed)", the name `regatta/owner`'s;
         asklib.owner_source) keeps it the owner's — anything else, the bare name too, is the
@@ -918,6 +920,8 @@ def answer_road(a):
         why.append("talk: " + w)
     else:
         why.append("talk: the run gave no page to answer on (no listener: background tasks off, or no doc page)")
+    if getattr(a, "script", False):
+        return None, "; ".join(why + ["sendmessage: a script cannot call the model's SendMessage tool"])
     ok, w = asklib.BACKENDS["sendmessage"].available(ctx)
     if ok:
         return "sendmessage", w
@@ -990,8 +994,15 @@ BATCH_PREFIX = "pending-answers.batch-"
 
 
 def pending_batches(p):
-    """The rotated batches beside the pending file P, oldest first."""
-    return sorted(p.parent.glob(BATCH_PREFIX + "*"), key=lambda path: (path.stat().st_mtime_ns, path.name))
+    """The rotated batches beside the pending file P, oldest first. A batch an apply unlinks between the glob and its
+    stat is gone, never an error: pending_answer reads these without the apply lock (dispatch-queue's reader alike)."""
+    found = []
+    for path in p.parent.glob(BATCH_PREFIX + "*"):
+        try:
+            found.append(((path.stat().st_mtime_ns, path.name), path))
+        except FileNotFoundError:
+            continue
+    return [path for _, path in sorted(found)]
 
 
 @contextmanager
@@ -1021,8 +1032,38 @@ def pending_has(top, rel, item, line):
 BOARD_ROW_RE = re.compile(r"^\s*Relayed from [^()]*\([^()]*, board, \d{4}-\d{2}-\d{2}\): ")   # the head only: an answer quoting a board row is no board row (finish review, round 1)
 
 
+class PendingAnswered(Exception):
+    """A charter or board answer already reserved this open item."""
+
+
+def pending_answer(top, rel, item, path=None):
+    """The first accepted owner answer still pending, including batches an apply is consuming.
+    The writer calls this under intake.lock; read-only callers use it as an advisory check."""
+    p = path if path is not None else pending_file(top)
+    target = (Path(top) / rel).resolve()
+    for batch in pending_batches(p) + [p]:
+        try:   # as apply reads it: a batch cut mid-character must not end every reader
+            lines = batch.read_bytes().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(r, dict) and r.get("kind") != "feedback" and r.get("item") == item
+                    and r.get("rel") and r.get("line") and pick_rank(r) == 1
+                    and (Path(top) / r["rel"]).resolve() == target):
+                return r
+    return None
+
+
+def pending_why(r, rel, item):
+    return "ask: %s is answered already by %s (pending in %s): the first answer stands" % (item, r.get("from") or "?", rel)
+
+
 def add_pending(top, rel, item, line, frm, t=None, event=None, unattended=False, k=None, kind=None, branch=None,
-                hold_if=None):
+                hold_if=None, first=False):
     """An answer for a worktree its run holds: the run writes it with `bin/ask apply` (dispatch's
     prompt runs it first; the prompt hook names it). The same answer twice in a row — the skipper's row
     and the run's listener hearing the ANSWER — is one row; the same answer again after another one for
@@ -1035,16 +1076,31 @@ def add_pending(top, rel, item, line, frm, t=None, event=None, unattended=False,
     `kind`: "feedback" for a board doc's Open feedback, deduplicated by its event; `branch`: the branch that owns a
     feedback row's intake. `hold_if`: a path (a landing's `finishing` marker) whose presence, judged under the intake
     lock, leaves the row unwritten and returns None, so a drain that checked the marker before a /finish touched it
-    never appends after the finish's step-6 read (the finish review's pick A)."""
+    never appends after the finish's step-6 read (the finish review's pick A). `first`: reserve an accepted charter
+    or board answer under the same intake lock; later answers raise PendingAnswered. Feedback is unaffected."""
     with pending_lock(top) as p:
         if hold_if is not None and Path(hold_if).exists():
             return None
+        if first and kind != "feedback":
+            prior = pending_answer(top, rel, item, path=p)
+            # the same board event drained again (its line dated another day) is this very answer, never a second
+            same_event = bool(prior and event and prior.get("event") == str(event))
+            if prior and not same_event and (prior.get("line"), prior.get("event")) != (line, event):
+                raise PendingAnswered(pending_why(prior, rel, item))
+            if not prior:
+                # Re-read under the lock: an apply can have committed and removed its batch since intake parsed.
+                it, m, text = item_of(Path(top) / rel, item)
+                if not item_open(m, top, rel, text, it):
+                    raise PendingAnswered("ask: %s is answered already in %s: the first answer stands" % (item, rel))
         last, last_stamped = None, False
         try:
             for x in p.read_text().splitlines():
                 r = json.loads(x)
                 if kind == "feedback" and isinstance(r, dict) and r.get("kind") == kind and r.get("event") == event:
                     return p
+                if first and event and isinstance(r, dict) and r.get("event") == str(event) \
+                        and (r.get("rel"), r.get("item")) == (rel, item):
+                    return p   # its replay: one row (a retry's copy in a batch still requeues here, as before)
                 if isinstance(r, dict) and (r.get("rel"), r.get("item")) == (rel, item):
                     last, last_stamped = r.get("line"), bool(r.get("unattended"))
         except (OSError, ValueError):
@@ -1056,6 +1112,8 @@ def add_pending(top, rel, item, line, frm, t=None, event=None, unattended=False,
         rec = {"t": int(time.time()) if t is None else t, "rel": rel, "item": item, "line": line, "from": frm}
         if event:
             rec["event"] = str(event)
+        if first and kind != "feedback":
+            rec["first"] = True
         if unattended:
             rec["unattended"] = True
         if k:
@@ -1558,6 +1616,10 @@ def cmd_answer(a):
             is_open = item_open(lm, ltop, lrel, ltext, it)
             if not is_open and not a.force:
                 raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, it["answer"][:80]))
+            if not a.force and asklib.owner_source(a.source):
+                prior = pending_answer(ltop, lrel, a.item)
+                if prior:
+                    raise SystemExit(pending_why(prior, lrel, a.item))
             np_no = (nopick_answer_refusal(a, it) if is_open else None) or relay_item_refusal(a, it)
             if np_no:
                 raise SystemExit(np_no)
@@ -1569,14 +1631,16 @@ def cmd_answer(a):
         busy = asker_at_work(a, ltop)
         # the finish review (2026-11-05): a typed session (no run record: a pickup tab, the owner's own) holding
         # the doc's worktree here, and no road to the asker — a fresh run would start beside it, and nothing
-        # queues behind a typed session; its pending row instead, which ask_guard shows it at its next prompt
-        typed_holder = bool(busy and not road and ltop and busy != a.to and busy == held_by_other(ltop)
+        # queues behind a typed session; its pending row instead, which ask_guard shows it at its next prompt.
+        # Only typed holders can wait for a later prompt. A dispatched worker needs resume/outbox delivery
+        # when a script has no callable transport, even while the worker still looks busy.
+        keep_pending = bool(busy and not road and ltop and busy == held_by_other(ltop)
                             and run_record(busy) is None)
         # the roads below while the asker still works and one reaches it; else a fresh run (round 2: a busy
         # asker no road reaches — another login — ends at its RELAYED line, and a pending row alone waited for
         # a run nothing queued). A guarded repo's only with its doc here (resume's guarded road: no text leaves
         # the Mac); --force overwrites an answer, which the fresh run's apply would drop (round 3).
-        if not a.force and not typed_holder and (ltop or not guarded) and not (busy and road):
+        if not a.force and not keep_pending and (ltop or not guarded) and not (busy and road):
             rc = resume(a, line, why if not road else "%s, but the run is on its closing line: it is ended within a minute" % road, ltop,
                         guarded=guarded, until=until)
             if rc is not None:
@@ -1623,6 +1687,10 @@ def cmd_answer(a):
     is_open = item_open(m, top, rel, doc_text, it)
     if not is_open and not a.force:
         raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, it["answer"][:80]))
+    if not a.force and asklib.owner_source(a.source):
+        prior = pending_answer(top, rel, a.item)
+        if prior:
+            raise SystemExit(pending_why(prior, rel, a.item))
     np_no = (nopick_answer_refusal(a, it) if is_open else None) or relay_item_refusal(a, it)
     if np_no:
         raise SystemExit(np_no)
@@ -1637,7 +1705,17 @@ def cmd_answer(a):
         # One writer per worktree: the run's lock is live, so the run writes it. The pending row is
         # kept whether or not a road exists — a wake can be missed (the listener ended, the run
         # restarted), and the row is what `bin/ask apply` at the next start reads (second review).
-        p = add_pending(top, rel, a.item, line, a.frm)
+        prior = pending_answer(top, rel, a.item) if a.force else None
+        if prior and prior.get("first"):   # an unreserved owner row is outranked by a newer one: apply's own rule
+            # apply's pick key ranks a reserved answer above every unreserved row, so a forced row would wait for
+            # nothing: refused, never accepted and dropped
+            raise SystemExit("ask: %s has a reserved answer by %s pending in %s: --force cannot outrank it; it applies "
+                             "at the run's next start (bin/ask apply), then answer again with --force"
+                             % (a.item, prior.get("from") or "?", rel))
+        try:
+            p = add_pending(top, rel, a.item, line, a.frm, first=asklib.owner_source(a.source) and not a.force)
+        except PendingAnswered as e:
+            raise SystemExit(str(e)) from None
         print("%s is held by session %s: the answer waits in %s — the run writes and commits it with "
               "bin/ask apply%s" % (top, other[:8], p, "" if road else " at its next start (nothing listens: %s)" % why))
         log_answer(a, rel, cwd=str(top) if top else None)   # the doc's checkout: a skipper's cwd is its scope's anchor
@@ -2928,27 +3006,29 @@ def apply_pending(a, top):
     # two rows that would both apply to one item (the owner's board answers drained into a held worktree over two
     # passes, a skipper's relay beside one): the owner's word wins. Rank: the owner's (an owner route, relayed_by_owner,
     # or a board room row, `<viewer>, board`, which the drainer writes only for a viewer it took as the owner's), then the
-    # rest; within a rank the newest by its `t`, the file's order breaking a tie, so the owner's newer room answer beats
+    # rest; accepted charter/board reservations win first by intake order. Unreserved rows keep the newest by `t`,
+    # the file's order breaking a tie, so the owner's newer room answer beats
     # their older signed one (the D6 round's review, round 2). A row that cannot apply (a room row on a no-pick hold) was
     # dropped above. The first one written would otherwise answer the item and drop the rest as "answered already"
     # (the S4 fix round's review, rounds 1 and 2).
     # A board row counts only with its event: the drainer writes `event` on every row it drains, and a row with the
     # board's wording but no event was typed by some other caller (`--source "<x>, board"`), so it ranks as the rest
     # (the landing review's round 2, its S3).
-    board_row, rank, row_t = pick_board_row, pick_rank, pick_t
+    board_row, row_t = pick_board_row, pick_t
 
     def said(r):
-        # rank()'s own test: a stamped row is never called the owner's (the landing's review, round 1)
+        # pick_rank()'s own test: a stamped row is never called the owner's (the landing's review, round 1)
         return "the owner's" if (asklib.relayed_by_owner(r["line"]) and not r.get("unattended")) else \
             "a board" if board_row(r) else "a newer"
     pick = {}
     for i, (_, rel, r) in enumerate(ok):
-        k_, key_ = (rel, r["item"]), (rank(r), row_t(r), i)
+        k_, key_ = (rel, r["item"]), pick_key(r, i)
         if k_ not in pick or key_ > pick[k_]:
             pick[k_] = key_
     for i, (doc, rel, r) in enumerate(ok):
-        if pick[(rel, r["item"])][2] != i:
-            print("%s %s: superseded by %s answer — dropped" % (rel, r["item"], said(ok[pick[(rel, r["item"])][2]][2])))
+        chosen = pick[(rel, r["item"])][-1]
+        if chosen != i:
+            print("%s %s: superseded by %s answer — dropped" % (rel, r["item"], said(ok[chosen][2])))
             continue
         if id(r) in same:
             print("%s %s: its Answer holds this line already — dropped" % (rel, r["item"]))
@@ -2977,7 +3057,7 @@ def apply_pending(a, top):
     for r in keep:
         add_pending(top, r["rel"], r["item"], r["line"], r.get("from"), t=int(row_t(r)) or None, event=r.get("event"),
                     unattended=bool(r.get("unattended")), k=r.get("k") if isinstance(r.get("k"), str) else None,
-                    kind=r.get("kind"), branch=r.get("branch"))
+                    kind=r.get("kind"), branch=r.get("branch"), first=bool(r.get("first")))
     for work in read_ok:   # requeue first: interruption can replay an event, but never lose retained intake; an
         work.unlink()      # unreadable batch stays for the next apply
     return 0
@@ -3169,6 +3249,12 @@ def pick_t(r):
     return v if v == v and abs(v) != float("inf") else 0.0
 
 
+def pick_key(r, i):
+    """An accepted reservation wins by intake order; unreserved rows keep the legacy rank/time rule."""
+    first = bool(r.get("first") and pick_rank(r) == 1)
+    return first, pick_rank(r), -i if first else pick_t(r), i
+
+
 def superseded(rows, is_answer):
     """The ids of ROWS (in the order `ask apply` would read them) that a row of the same doc and item whose line is that
     item's Answer already outranks by apply's own pick key, (rank, t, order): apply drops them as superseded, so they are
@@ -3177,10 +3263,10 @@ def superseded(rows, is_answer):
     best = {}
     for i, r in enumerate(rows):
         if is_answer(r):
-            k, key = (r["rel"], r["item"]), (pick_rank(r), pick_t(r), i)
+            k, key = (r["rel"], r["item"]), pick_key(r, i)
             best[k] = max(best.get(k, key), key)
     return {id(r) for i, r in enumerate(rows)
-            if (r["rel"], r["item"]) in best and (pick_rank(r), pick_t(r), i) < best[(r["rel"], r["item"])]}
+            if (r["rel"], r["item"]) in best and pick_key(r, i) < best[(r["rel"], r["item"])]}
 
 
 def origin_verdict(top, branch, r, cache, git_cache):
@@ -6959,6 +7045,7 @@ def main(argv=None):
     s.add_argument("--no-commit", action="store_true"); s.add_argument("--no-send", action="store_true")
     s.add_argument("--dry-run", action="store_true"); s.add_argument("--force", action="store_true")
     s.add_argument("--send-only", action="store_true"); s.add_argument("--gen", type=int)
+    s.add_argument("--script", action="store_true", help="use callable transports only; keep local commits or pending answers without a transport")
     s.add_argument("--branch"); s.add_argument("--repo")
     # the run's mode and needs from its road back, for the fresh run resume starts (round 6)
     s.add_argument("--mode", choices=("ask", "default", "dnd", "yolo")); s.add_argument("--needs")

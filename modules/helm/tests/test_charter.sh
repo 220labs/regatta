@@ -329,7 +329,7 @@ poll wiring: ordinary only, after the delivery jobs" "S4 delivery regressions: h
 }
 if [ "${1:-}" = --overhead-fixes ]; then
   overhead_fixes
-  [ "$fails" = 0 ]; exit $?
+  exit $(( fails > 0 ))
 fi
 "$HM" ship demo --id c1 --repo regatta > /dev/null; "$HM" task c1 work --branch claude/x/2026-11-04-demo > /dev/null
 "$HM" ship other --id c2 --repo regatta > /dev/null; "$HM" task c2 work --branch claude/x/2026-11-04-other > /dev/null
@@ -360,11 +360,18 @@ check "$(printf '%s\n' "$out" | grep -c 'would hail')" "2" "dry: sess-a and sess
 check "$(calls | wc -l | tr -d ' ')" "0" "  dry calls nothing"
 check "$(printf '%s\n' "$out" | grep -c 'would leave')" "1" "  the launched ship's charterer would leave"
 check "$(printf '%s\n' "$out" | grep -c 'guarded repo not hailed')" "1" "  a ship of a guarded repo is counted and never named"
+out=$(STALLS_DEADLINE=$(( $(date +%s) + 10 )) py pass act)
+check "$(printf '%s\n' "$out" | grep -c 'skipped telling sess-a@laptop c3 has ended')/$(calls | wc -l | tr -d ' ')/$(py live | grep -o "('c3', [^)]*)")" \
+  "1/0/('c3', ['sess-a'])" "a pass out of time tells no end and leaves no charter: the next pass tells, then leaves"
+rm -f "$HAIL_CALLS"
 out=$(py pass act)
-check "$(calls | wc -l | tr -d ' ')" "2" "one hail per charterer session, not per ship (the guarded and the ended ship: none)"
+check "$(calls | grep -c '"report"')" "2" "one report per charterer session, not per ship (the guarded and the ended ship: none)"
 check "$(calls | python3 -c 'import json, sys; print(sorted((d["ref"], d["host"], d["kind"], d["when"]) for d in map(json.loads, sys.stdin)))')" \
-  "[('sess-a', 'laptop', 'report', 'idle'), ('sess-b', 'here', 'report', 'idle')]" "  --kind report --when idle, --host the charterer's Mac (here for this one's)"
-check "$(calls | python3 -c 'import json, sys; d = [json.loads(l) for l in sys.stdin if "sess-a" in l][0]; print(d["text"].count("c1: 1 step — "), d["text"].count("c2: 1 step — "), "c3" in d["text"], "c4" in d["text"], len(d["text"]) <= 380)')" \
+  "[('sess-a', 'laptop', 'event', 'idle'), ('sess-a', 'laptop', 'report', 'idle'), ('sess-b', 'here', 'report', 'idle')]" "  --kind report --when idle, --host the charterer's Mac (here for this one's); the ended ship's charterer one event"
+check "$(calls | python3 -c 'import json, sys; print([d["text"][:26] for d in map(json.loads, sys.stdin) if d["kind"] == "event"])')" \
+  "['ended: c3 — every step end']" "  the ship's end is its charterer's last word (S6): one --kind event before the leave, stamped"
+check "$(printf '%s\n' "$out" | grep -c 'told sess-a@laptop c3 has ended: delivered')" "1" "  said in the pass's account"
+check "$(calls | python3 -c 'import json, sys; d = [json.loads(l) for l in sys.stdin if "sess-a" in l and "\"report\"" in l][0]; print(d["text"].count("c1: 1 step — "), d["text"].count("c2: 1 step — "), "c3" in d["text"], "c4" in d["text"], len(d["text"]) <= 380)')" \
   "1 1 False False True" "  sess-a's one line sums up both open ships by id, the ended and the guarded ship in none"
 check "$(py live)" "[('c1', ['sess-a', 'sess-b']), ('c2', ['sess-a']), ('c3', []), ('c4', ['sess-g'])]" \
   "the ended ship's charterer left (the leave only: no join or renewal from a tick), the guarded ship's charter untouched"
@@ -405,8 +412,8 @@ echo '{}' > "$HAIL_VERDICTS"
 echo "the rule and the fault lines"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; print(helmlib.CHARTER_SEES_END, helmlib.charter_lapses("mailbox"), helmlib.charter_lapses("socket"))' "$B")" \
   "('mailbox',) False True" "CHARTER_SEES_END names the mailbox only: the socket road and the rest still lapse"
-check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import charterlib as c; print([c.fault(l) for l in ("charters: hailed ab@x: refused", "charters: hailed ab@x: queued", "charters: left ab c3 (the ship has ended)", "charters: skipped — hail not installed (wharf-runs)", "charters: none this pass — the fence", "charters: a ship did not read (OSError)", "charters: 2 ship(s) of a guarded repo not hailed")])' "$B")" \
-  "[True, False, False, False, True, True, False]" "fault(): a hail that did not go, a pass or ship that did not read, a held pass: the launchd log; skipped and the rest are not"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import charterlib as c; print([c.fault(l) for l in ("charters: hailed ab@x: refused", "charters: hailed ab@x: queued", "charters: left ab c3 (the ship has ended)", "charters: skipped — hail not installed (wharf-runs)", "charters: none this pass — the fence", "charters: a ship did not read (OSError)", "charters: 2 ship(s) of a guarded repo not hailed", "charters: told ab@x c3 has ended: refused", "charters: told ab@x c3 has ended: queued")])' "$B")" \
+  "[True, False, False, False, True, True, False, True, False]" "fault(): a hail that did not go, a pass or ship that did not read, a held pass: the launchd log; skipped and the rest are not"
 
 echo "the charterer rung"
 join c1 c2 --by sess-c --from laptop --road mailbox   # sess-a has left them by now: a third session charters both
@@ -437,7 +444,7 @@ check "$(calls | python3 -c 'import json, sys; print(sorted((d["ref"], d["kind"]
   "[('sess-b', 'ask', 'regatta:claude/x/2026-11-04-demo:docs/x.md#D1'), ('sess-b', 'event', None), ('sess-c', 'ask', 'regatta:claude/x/2026-11-04-demo:docs/x.md#D1'), ('sess-c', 'event', None)]" \
   "  the question as --kind ask --about REPO:BRANCH:DOC#Dn, the settled word as an event with none"
 check "$(calls | python3 -c 'import json, sys; print([d["text"] for d in map(json.loads, sys.stdin)][0])')" \
-  "demo/work on testhost: docs/x.md#D1 for the owner — Reversible: yes — Recommended: A" "  the ask's text carries the title, Reversible and Recommended, never an answer"
+  "c1: demo/work on testhost: docs/x.md#D1 for the owner — Reversible: yes — Recommended: A" "  the ask's text leads with its ship's id (the --answer road's PLAN), then the title, Reversible and Recommended, never an answer"
 rm -f "$HAIL_CALLS"
 check "$(python3 - "$B" <<'PY'
 import sys
@@ -869,7 +876,7 @@ print(w_ask == w_blk == "told 1 of 1 charterers it is settled", charterlib.waiti
 print([(d["kind"], d["text"]) for d in sent[:4]])
 PY2
 )" "True set() ['charters: hailed sessmbx1@laptop: delivered']
-[('event', 'settled: docs/d.md#D1 — answered; nothing to answer'), ('event', \"settled: demo/work on testhost: waits on the owner (person's) — cleared; nothing waiting\"), ('report', 'sw1: 1 step — 1 planned; no lease; 1 question open'), ('ask', 'Q? — Reversible: unmarked — Recommended: none')]" \
+[('event', 'settled: docs/d.md#D1 — answered; nothing to answer'), ('event', \"settled: demo/work on testhost: waits on the owner (person's) — cleared; nothing waiting\"), ('report', 'sw1: 1 step — 1 planned; no lease; 1 question open'), ('ask', 'sw1: Q? — Reversible: unmarked — Recommended: none')]" \
   "settled_hail() sends --kind event (never suppressing report_pass), formats block titles cleanly, and malformed/missing keys never raise"
 check "$(python3 - "$B" "$LX/helm" "$T" <<'PY2'
 import json, os, subprocess, sys, time
