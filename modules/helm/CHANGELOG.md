@@ -59,6 +59,8 @@
   emits no digest row for requeued vendor attempts in `queued_runs` while the queue holds the branch; once its CI waits
   are spent and it parks, it raises and digests as before.
 
+- `tests/main_check_cases.py`: count `shakedown` among `.github/workflows/check.yml`'s nightly steps (test-env S2).
+
 - `digestlib.py`: a run whose review loop ended at its cap and whose fix round the queue holds (build-review park's
   `--next`, taken by the settle since wharf-runs' cap fix-round road) owes its next step to the queue, no decision
   hailed; dispatch's launch note for it, "a next step is queued", already reads to `stalls.py` as the queue's

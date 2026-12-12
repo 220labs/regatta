@@ -94,6 +94,11 @@
       "name": "imessage-rig",
       "source": "./modules/imessage-rig",
       "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac."
+    },
+    {
+      "name": "shakedown",
+      "source": "./modules/shakedown",
+      "description": "End-to-end verification of Regatta: one scenario set across a nightly guest from zero, live builders, and an isolated environment."
     }
   ]
 }
