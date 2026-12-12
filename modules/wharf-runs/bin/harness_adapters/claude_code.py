@@ -147,6 +147,44 @@ def _rc(ctx=None):
     return _RCS[key]
 
 
+# One pass over many sessions (stalls.facts: a status() per run record) shares one read of the registry, of the live
+# runs and of the logins' project folders. Unshared, each record cost a `ps` a live session, a load of every record and
+# a glob of 12,291 folders: 0.35 s a record and 762 records, so the board and the tick both ran past the ask poll's
+# limit (2026-12-12: the shared board was 15 days old).
+_KEEP = {"until": 0.0, "read": {}}
+
+
+def keep(seconds):
+    """For SECONDS, or until keep(0), status() answers from one read of each; a caller that waits on a change never asks
+    for it, so every other read is fresh."""
+    _KEEP.update(until=time.time() + seconds, read={})
+
+
+def _kept(name, read):
+    if time.time() >= _KEEP["until"]:
+        return read()
+    if name not in _KEEP["read"]:
+        _KEEP["read"][name] = read()
+    return _KEEP["read"][name]
+
+
+def _session_files():
+    """{session id: ([its transcripts], [its folders])} under every login's projects, in one scan."""
+    out = {}
+    for d in glob.glob(os.path.join(_home(), ".claude*", "projects", "*")):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            stem, ext = os.path.splitext(n)
+            if ext == ".jsonl":
+                out.setdefault(stem, ([], []))[0].append(os.path.join(d, n))
+            elif not ext:
+                out.setdefault(n, ([], []))[1].append(os.path.join(d, n))
+    return out
+
+
 def _runs_dir():
     return os.path.join(_home(), "Library", "Logs", "claude-weekly", "run-seed-runs")
 
@@ -220,7 +258,10 @@ def transcript(session_id, cwd=None):
         p = os.path.join(_home(), ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), "%s.jsonl" % session_id)
         if os.path.exists(p):
             return p
-    hits = glob.glob(os.path.join(_home(), ".claude*", "projects", "*", "%s.jsonl" % session_id))
+    if time.time() < _KEEP["until"]:
+        hits = _kept("files", _session_files).get(session_id, ([], []))[0]
+    else:
+        hits = glob.glob(os.path.join(_home(), ".claude*", "projects", "*", "%s.jsonl" % session_id))
     return hits[0] if hits else None
 
 
@@ -305,7 +346,10 @@ def _subagent_transcripts(session_id, path=None):
     pats = []
     if path and str(path).endswith(".jsonl"):
         pats.append(os.path.join(str(path)[:-6], "subagents", "*.jsonl"))
-    if session_id:
+    if session_id and time.time() < _KEEP["until"]:
+        pats += [os.path.join(glob.escape(d), "subagents", "*.jsonl")
+                 for d in _kept("files", _session_files).get(str(session_id), ([], []))[1]]
+    elif session_id:
         pats.append(os.path.join(_home(), ".claude*", "projects", "*", str(session_id), "subagents", "*.jsonl"))
     for pat in pats:
         for p in sorted(glob.glob(pat)):
@@ -630,7 +674,7 @@ def status(session_id, read_reply=True):
     (bin/session_status.py), never the adapter's. `process` says whether a live process holds it;
     `last_message` is the last reply (None for a guarded session: the caller passes read_reply=False
     and its text is never opened)."""
-    reg, live = _registry().get(session_id), _live_runs()
+    reg, live = _kept("registry", _registry).get(session_id), _kept("live", _live_runs)
     run = live.get(session_id)
     if run is None:
         run = next(((p, st) for p, st in reversed(_all_runs()) if st.get("session") == session_id), None)

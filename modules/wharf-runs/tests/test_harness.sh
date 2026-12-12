@@ -2815,6 +2815,9 @@ else
 fi
 fi   # the darwin part: the live fence
 
+echo "what a pass over every run record reads once (helm's stalls judge): tests/test_pass_reads.py"
+python3 "$(dirname "$0")/test_pass_reads.py" || fails=$((fails + 1))
+
 if [ -s "$T/bounds.log" ]; then   # a call the bound left: what it was doing (bounded.py)
   echo "  FAIL a harness call ran past its bound:"; sed 's/^/    /' "$T/bounds.log"; fails=$((fails + 1))
 fi

@@ -290,12 +290,41 @@ def on_main_once(repo, tip, fork, main):
     paths = changed(repo, fork, tip)
     if not paths:
         return None
-    want = entries(repo, tip, paths)
-    revs = _must(repo, "rev-list", "--first-parent", "--max-count=%d" % MAX_COMMITS, "%s..%s" % (fork, main), "--", *paths).split()
-    for c in revs:
-        if entries(repo, c, paths) == want:
+    want, at, touched = entries(repo, tip, paths), None, set(paths)
+    # One `git log` names what each commit changed, so the paths at a commit are those at the one after it with that
+    # one's changes undone. An ls-tree a commit cost a branch 300 forks: every landing touches CHANGELOG.md and TODO.md,
+    # and helm's board and tick, which judge each old branch a pass, never finished (2026-12-12)
+    for c, changes in _touching(repo, fork, main, paths):
+        if at is None:
+            at = entries(repo, c, paths)
+        if at == want and entries(repo, c, paths) == want:   # a proof rests on the commit's own tree, never on the walk
             return c
+        for path, before in changes:
+            if path not in touched:   # a changed path's name is a folder here or there: the walk cannot follow it
+                at = None
+                break
+            at.pop(path, None)
+            if before:
+                at[path] = before
     return None
+
+
+def _touching(repo, fork, main, paths):
+    """[(commit, [(path, its "mode sha" before that commit, None when it was absent)])] of MAIN's first-parent commits
+    after FORK that touched PATHS, newest first, MAX_COMMITS of them, or Unknown."""
+    out = _must(repo, "log", "-z", "--first-parent", "-m", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff",
+                "--format=%x02%H", "--max-count=%d" % MAX_COMMITS, "%s..%s" % (fork, main), "--", *paths)
+    got = []
+    for block in out.split("\x02")[1:]:
+        sha, _, rest = block.partition("\0")
+        fields, changes = rest.split("\0"), []
+        for meta, path in zip(fields[0::2], fields[1::2]):
+            m = re.match(r"\n?:(\d{6}) \d{6} ([0-9a-f]{40,64}) [0-9a-f]{40,64} [A-Z]$", meta)
+            if not m:
+                raise Unknown("git log --raw read as no change (%r)" % meta[:80])
+            changes.append((path, None if m.group(1) == "000000" else "%s %s" % m.groups()))
+        got.append((sha, changes))
+    return got
 
 
 def launched_record(repo, branch, tips, main):

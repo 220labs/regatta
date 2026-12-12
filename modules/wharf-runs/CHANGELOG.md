@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `landed.py`'s walk of main reads one `git log` a branch instead of a tree a commit (up to 300 processes a branch:
+  280 s to 17 s over 40 branches, the same answers), and a hit is still proved on the commit's own tree. The Claude
+  adapter's `keep(seconds)` lets one pass over many sessions share one read of the registry, the live runs and the
+  logins' project folders; nobody else's read is kept.
+
 - finish-spine-5k: dispatch's build prompt names each review agent's report path in its brief (the verifier's too);
   the agent writes the report and hands back one line, each path named per round and removed before its
   spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
