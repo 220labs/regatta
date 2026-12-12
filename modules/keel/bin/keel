@@ -4657,8 +4657,8 @@ def merge_driver(args):
             Path(ours).write_bytes(("<<<<<<< component\n" + texts[1] + "\n=======\n" + texts[2]
                                     + "\n>>>>>>> component\n").encode("utf-8"))
             return MERGE_CONFLICT
-    except Exception:  # noqa: BLE001 — a doc keel cannot read (a duplicate D id, not UTF-8) is plain text
-        pass           # to git: falling through keeps both sides; exiting 1 left ours alone, unmarked
+    except Exception:  # cq: broad-silent a doc keel cannot read (a duplicate D id, not UTF-8) is plain text to git
+        pass           # falling through keeps both sides; exiting 1 left ours alone, unmarked
     # Ordinary text merge, never union: a body conflict keeps both sides and its markers.
     r = merge_file(*merge_labels(state), *(["--marker-size=" + size] if size else []), ours, base, theirs)
     return 0 if r.returncode == 0 else MERGE_CONFLICT if 0 < r.returncode < 128 else 1
@@ -12461,7 +12461,7 @@ def sheep_key():
         v = sheep_tool().env_value("SPACESHEEP_KEY")
         if v:
             return v.strip().strip("'\"")
-    except Exception:  # bin/sheep's Refused (Drive offline, no Full Disk Access), or no bin/sheep
+    except Exception:  # cq: broad-silent bin/sheep is a peer: Drive offline, no Full Disk Access, or no bin/sheep
         pass
     cfg = Path(os.environ.get("SPACESHEEP_CONFIG_DIR") or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "spacesheep") / "config.json"
     try:
@@ -13981,7 +13981,7 @@ def sheep_cap_words(cli, err, cached=False):
         if c.sheep_cap_refusal(err):
             c.sheep_record("keel", ok=False, err=err)
             return c.sheep_cap_line(c.sheep_budget(c.sheep_plan(cli, None if cached else sheep_env(cli), cached_only=cached)))
-    except Exception:
+    except Exception:  # cq: broad-silent the core's cap words are extra: the plain error stands without them
         pass
     return ""
 
@@ -18021,7 +18021,7 @@ def record_stood(top, st, stood, still, sha):
         d.mkdir(parents=True, exist_ok=True)
         with open(d / "stood.jsonl", "a") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except Exception:
+    except Exception:  # cq: broad-silent a log row lost never fails the stand it records
         pass
 
 
@@ -19555,7 +19555,7 @@ def repo_tops(pinned):
     try:
         for r in _common().cloned_repos():
             out.setdefault(Path(r).name, Path(r))
-    except Exception:  # no core, no repos.json: the pins alone
+    except Exception:  # cq: broad-silent no core, no repos.json: the pins alone
         pass
     for key, pin in pinned.items():
         if pin.get("repo_path"):
@@ -20098,7 +20098,7 @@ def overlay_cmd(name):
         p = _common().tool(name)
         if p:
             return str(p)
-    except Exception:   # no core here: the bare name
+    except Exception:  # cq: broad-silent no core here: the bare name
         pass
     return name
 
@@ -20196,7 +20196,7 @@ def waiting_steps(text, items, repo=None, sets=None, slug=None, given=()):
     for where in ("entry",) + ((me,) if me != "entry" else ()):
         try:
             steps = keel_parse(docs[where].split("\n"))["steps"]
-        except Exception:
+        except Exception:  # cq: broad-silent a doc that will not parse holds no waiting step
             continue
         done_s = {st["id"] for st in steps if st["status"] in ("done", "superseded")}
 

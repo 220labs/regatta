@@ -221,7 +221,7 @@ def live_keys():
             bases += [b for _, b in _installed_roots()]
         except NameError:
             whole = False
-        except Exception:
+        except Exception:  # cq: broad-silent read at import: a root that will not read keeps the bases found so far
             pass
         for b in bases:
             try:
@@ -3390,7 +3390,7 @@ def host_name():
     try:
         name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True,
                               text=True, timeout=5).stdout.strip()
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         pass
     name = name or socket.gethostname().split(".")[0]
     _host = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-") or "host"
@@ -3691,7 +3691,7 @@ def token():
         r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None
 
@@ -5531,7 +5531,7 @@ def cost_ratio(provider="anthropic"):
         entry = _ratio_file()[provider]
         if float(entry["ratio"]) > 0:
             return float(entry["ratio"]), entry
-    except Exception:
+    except (LookupError, OverflowError, TypeError, ValueError):
         pass
     return (None, None) if provider == "anthropic" else (1.0, None)
 

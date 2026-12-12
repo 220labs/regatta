@@ -449,7 +449,7 @@ def claude_dirs():
             h = c.account_home(a, HOME) if isinstance(a, dict) and a.get("provider", "claude") == "claude" else None
             if h and (h / "settings.json").is_file():
                 add(h)
-    except Exception:   # no core, no registry, a torn file: sessionpipe's own list, as before
+    except Exception:  # cq: broad-silent no core, no registry, a torn file: sessionpipe's own list, as before
         pass
     return [d for i, d in enumerate(out) if i == 0 or d.exists()]
 
@@ -2201,7 +2201,7 @@ def receiver_status():
     try:
         with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as t:
             cli = t.extractfile("package/dist/cli.js").read().decode("utf-8", "replace")
-    except Exception:
+    except Exception:  # cq: broad-silent an npm tarball that will not read leaves cli.js unread: the row says so
         pass
     placeholder = "lands in a later milestone" in cli   # sessionpipe's own words, matched as it prints them
     out.append((bool(cli) and not placeholder, f"npm {RECEIVER_NPM} {meta['version']}: "

@@ -8005,6 +8005,76 @@ fi
 # ---- part 1: limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first w
 if part_on 1; then
 echo "limit-stop-requeue: dispatch-rc ends a usage-limit stop on the first watcher pass, writes the login's exhaustion, re-queues at the entry's priority, and account pick skips the exhausted login"
+cat > "$T/limit_tzif.py" <<'PYTZIF'
+import importlib.machinery as m, importlib.util as u, json, pathlib, struct, sys, zoneinfo
+loader = m.SourceFileLoader("tzif_rc", sys.argv[1])
+d = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(d)
+root = pathlib.Path(sys.argv[2]) / "limit-tzif"
+(root / "Fixture").mkdir(parents=True)
+def header(version):
+    return b"TZif" + version + b"\0" * 15 + struct.pack(">6l", 0, 0, 0, 0, 1, 4)
+body = struct.pack(">lbb", 0, 0, 0) + b"UTC\0"
+# Valid sits five hours west of UTC; the block runs under TZ=JST-9, so local time, UTC and Valid's zone give three resets.
+west = struct.pack(">lbb", -18000, 0, 0) + b"EST\0"
+resources = {
+    "Truncated": (header(b"\0"), struct.error),
+    "BadTail": ((header(b"2") + body) * 2 + b"X\nUTC0\n", AssertionError),
+    "Valid": (header(b"\0") + west, None),
+}
+for name, (data, error) in resources.items():
+    path = root / "Fixture" / name
+    path.write_bytes(data)
+    if error:
+        try:
+            with path.open("rb") as stream:
+                zoneinfo.ZoneInfo.from_file(stream)
+        except error:
+            pass
+        else:
+            raise AssertionError("fixture did not reproduce %s" % error.__name__)
+old_path = zoneinfo.TZPATH
+try:
+    zoneinfo.reset_tzpath([str(root)])
+    zoneinfo.ZoneInfo.clear_cache()
+    now = 1800000000
+    plain = "Weekly limit resets 3pm"
+    local_reset = d.limit_resets_at(plain, now_s=now)
+    utc_reset = d.limit_resets_at(plain + " (UTC)", now_s=now)
+    d.session_record = lambda st: {"status": "idle"}
+    d.RC.idle_hours = lambda rec: 1
+    d.idle_limit = lambda *args: 0
+    d.watcher_gone = lambda st: True
+    # Deep: a key past the import machinery's recursion limit raises RecursionError, a RuntimeError.
+    deep = "a/" * 300 + "b"
+    try:
+        zoneinfo.ZoneInfo(deep)
+    except RecursionError:
+        pass
+    else:
+        raise AssertionError("fixture did not reproduce RecursionError")
+    zoneinfo.ZoneInfo.clear_cache()
+    assert d.limit_resets_at(plain + " (Fixture/Valid)", now_s=now) not in (utc_reset, local_reset)
+    for name in ("Truncated", "BadTail", "Missing", "Deep", "Valid", "UTC"):
+        zone = {"UTC": "UTC", "Deep": deep}.get(name, "Fixture/" + name)
+        text = plain + " (" + zone + ")"
+        expected = {"UTC": utc_reset, "Valid": utc_reset + 18000}.get(name, local_reset)
+        assert d.limit_resets_at(text, now_s=now) == expected, name
+        home = root / name
+        st = {"config_dir": str(home), "session": name, "started": now, "probe": True}
+        d.limit_turn = lambda *args: {"text": text, "at": now}
+        requeued = []
+        d.requeue_limit = lambda *args: requeued.append(True) or True
+        assert d.reap_orphan(str(home / "run.json"), st), name
+        row = json.loads((home / "exhaustion.jsonl").read_text())
+        assert row["resets_at"] == expected and row["window"] == "seven_day", (name, row)
+        assert requeued == [True], name
+finally:
+    zoneinfo.reset_tzpath(old_path)
+    zoneinfo.ZoneInfo.clear_cache()
+print("6 timezone fallback and exhaustion/requeue cases passed")
+PYTZIF
+check "$(TZ=JST-9 python3 -B "$T/limit_tzif.py" "$B/dispatch-rc" "$T")" "6 timezone fallback and exhaustion/requeue cases passed" \
+  "malformed TZif data, a missing zone and a key too deep to import keep exhaustion recording and orphan requeue working; a valid western zone and UTC still parse"
 cat > "$T/limstop.py" <<'PYLIM'
 import atexit
 import threading

@@ -2850,7 +2850,7 @@ def record_account(data):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         if os.environ.get("SYNC_RECORD_WAIT"):  # tests read the file right after the hook
             p.wait(timeout=30)
-    except Exception:
+    except Exception:  # cq: broad-silent the account record is a side note: a session start never fails over it
         pass
 
 

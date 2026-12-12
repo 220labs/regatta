@@ -5917,7 +5917,7 @@ def detach(waiter, t, args, out_path):
         except BaseException as e:   # anything: a grandchild that exits unheard would read as a waiter made
             try:
                 os.write(w, (str(e.errno) if isinstance(e, OSError) and e.errno else type(e).__name__).encode())
-            except BaseException:
+            except BaseException:  # cq: broad-silent the detached child's last report to its parent: nothing raises past it
                 pass
             code = 3
         finally:
@@ -8613,7 +8613,7 @@ def yard_try(t, args, hold):
         held = sorted(labels & {common.HOLD["name"], LANDER_HOLD})
         try:
             st["automerge"] = automerge_at_end(t)
-        except Exception:  # noqa: BLE001 — an unread request is no key
+        except Exception:  # cq: broad-silent an unread automerge request is no key
             pass
         if held:
             return yard_stop(t, st, "held", "held (the PR keeps `%s`): readied by the yard, it lands by the tap" % held[0])

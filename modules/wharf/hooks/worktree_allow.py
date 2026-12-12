@@ -88,7 +88,7 @@ def main():
                 "hookEventName": "PermissionRequest",
                 "decision": {"behavior": "deny", "message": UNATTENDED_DENY},
             }}))
-    except Exception:
+    except Exception:  # cq: broad-silent the hook's boundary: no answer is the plain permission prompt
         pass
 
 

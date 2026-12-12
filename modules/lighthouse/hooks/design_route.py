@@ -121,7 +121,7 @@ def materialise():
     try:
         import ctypes
         ctypes.CDLL(None).setiopolicy_np(3, 0, 2)
-    except Exception:
+    except (ImportError, AttributeError, OSError):
         pass
 
 
@@ -145,7 +145,7 @@ def share_list():
             materialise()   # only the link can be a dataless Drive file
         try:
             doc = json.loads(f.read_text())
-        except Exception:
+        except (OSError, RuntimeError, ValueError):
             continue
         if isinstance(doc, dict):
             break

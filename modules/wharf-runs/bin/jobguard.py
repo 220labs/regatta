@@ -239,7 +239,7 @@ def ensure_loader(word, label, program, home=None, drop=()):
             ha, wa = [str(a) for a in have.get("ProgramArguments") or []], want["ProgramArguments"]
             if len(ha) > len(wa) and ha[len(ha) - len(wa):] == wa and dict(have, ProgramArguments=wa) == want:
                 return "same"   # the same program behind its launcher: kept, never rewritten bare
-        except Exception:
+        except Exception:  # cq: broad-silent a loader plist that will not read or compare is written again
             pass
         os.makedirs(la, exist_ok=True)
         # the new file is made outside LaunchAgents and moved in: only the finished plist ever appears there

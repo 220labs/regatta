@@ -117,6 +117,8 @@
   matched inside any text, the cases' record rows and Codex threads carry the suite's temp path, and five of them
   failed on a Linux runner whose temp path held "zz" (plumb-export-red). The fence is unchanged.
 - `asks`, `trim` and the benches load the gate, jev, keel and usage-report through the core's `common.load_source`; `lib/overhead.py` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- The bench's file reads (OSError) and JSON parses (RecursionError, ValueError) name their types; the hooks', the status line's and
+  knowledge-numbers' peer calls, and the bench's normaliser and parser calls, carry a `cq: broad-silent` reason (code-quality S11).
 - trim's builder join, the landing review's round 2: a checkpoint-joined session whose rows sit in another repo reads
   unmeasured, never a $0 landing; a skipper's hand is the manager of a run in this repo, so a session that skippers a
   run in another repo keeps its own build's spend; a run that renamed its branch to an alias head keeps its record;

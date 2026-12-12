@@ -404,7 +404,7 @@ def account_label():
         for a in common.account_rows(reg.get("accounts"), HOME):
             if (a.get("provider") or "claude") == "claude" and common.account_home(a, HOME) == here:
                 return a.get("label")
-    except Exception:
+    except Exception:  # cq: broad-silent the core's account rows are a peer's: no label, the report goes on
         pass
     return None
 
@@ -443,7 +443,7 @@ def report(cwd=None) -> str:
         # a core that loads but refuses its config says so itself; only a missing one is CORE_MISSING
         print(f"tier_check: {exc}" if "config incomplete" in str(exc) else f"tier_check: {CORE_MISSING} ({exc})",
               file=sys.stderr)
-    except Exception:  # the tier report goes out without it
+    except Exception:  # cq: broad-silent the cost line is the core's: the tier report goes out without it
         pass
     lines.append("Tier hint: before the first tool call, name the tier this task needs "
                  f"({tier_rules()}): the main session runs Opus `high` — say "

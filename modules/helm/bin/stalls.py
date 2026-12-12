@@ -403,12 +403,12 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
                 continue
             try:
                 text = (ad.last_reply(r["session_id"]) or {}).get("text") or ""
-            except Exception:
+            except Exception:  # cq: broad-silent the adapter's reply read is a peer's: an unread reply is no waiting session
                 continue
             if ends_waiting(text):
                 waiting.append({"session_id": r["session_id"], "cwd": r.get("cwd"), "branch": r.get("branch"),
                                 "since": r.get("updated_at")})
-    except Exception:
+    except Exception:  # cq: broad-silent the adapter's session list is a peer's: one that will not read keeps the rows read so far
         pass
     return {"records": out, "live": live, "waiting": waiting}
 

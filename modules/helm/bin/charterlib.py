@@ -672,7 +672,7 @@ def _cached_pr(repo, branch):
             if now - ct >= helmlib.PR_STALE:
                 continue
             prs = [x for x in (d.get("prs") or ()) if isinstance(x, dict)]
-        except Exception:   # noqa: BLE001
+        except (OSError, KeyError, OverflowError, RuntimeError, TypeError, ValueError):
             continue
         state, p = helmlib.pr_state(prs, branch)
         if p is not None and state in ("open", "merged", "closed"):

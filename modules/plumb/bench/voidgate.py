@@ -490,7 +490,7 @@ def lines_of(text, mod):
     if mod and hasattr(mod, "normalise"):
         try:
             text = mod.normalise(text)
-        except Exception:
+        except Exception:  # cq: broad-silent a design's own normaliser: one that fails leaves the text as it is
             pass
     return {l.strip() for l in text.split("\n") if len(l.strip()) >= SHORT}
 
@@ -517,7 +517,7 @@ def keyed_designs(run, key, picked, mod):
                     if mod is not None and callable(getattr(mod, "normalise", None)):
                         try:
                             text = mod.normalise(text)
-                        except Exception:
+                        except Exception:  # cq: broad-silent a design's own normaliser: one that fails leaves the text as it is
                             pass
                     lines |= {l.strip() for l in text.split("\n")}
             if lines:

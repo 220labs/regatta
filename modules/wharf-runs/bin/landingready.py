@@ -257,7 +257,7 @@ def keel_path():
         k = common.tool("keel")
         if k:
             return Path(k)
-    except Exception:  # noqa: BLE001 — no core: the monorepo's sibling
+    except Exception:  # cq: broad-silent no core: the monorepo's sibling
         pass
     return Path(__file__).resolve().parents[2] / "keel" / "bin" / "keel"
 

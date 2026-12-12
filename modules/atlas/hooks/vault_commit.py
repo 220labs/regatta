@@ -136,14 +136,14 @@ def post(note, why="a knowledge repo needs a hand"):
     try:
         subprocess.run([sys.executable, str(BULLETIN), "--post", why, note],
                        capture_output=True, text=True, timeout=10)
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
 
 def main() -> int:
     try:
         sys.stdin.read()  # the event payload; nothing in it changes what we do
-    except Exception:
+    except (AttributeError, OSError, TypeError, ValueError):
         pass
     if VAULT is None:
         print(atlaslib.missing("vault"), file=sys.stderr)

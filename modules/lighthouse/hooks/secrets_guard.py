@@ -2993,6 +2993,6 @@ def touches(tool: str, inp: dict, cwd: str, r: Rules, data: dict | None = None) 
 if __name__ == "__main__":
     try:
         main()
-    except Exception:   # fail open — see the docstring
+    except Exception:  # cq: broad-silent the hook's boundary: fail open, see the docstring
         pass
     sys.exit(0)

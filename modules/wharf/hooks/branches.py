@@ -782,8 +782,8 @@ def doc_reviews(repo, branch, tgt, late=lambda: False):
                     if st.get("review"):
                         found.append((rel, st["review"]["phrase"]))
                         continue
-                except Exception:
-                    pass  # no link yet, no GitHub origin: no verdict, the status still reads
+                except Exception:  # cq: broad-silent no link yet, no GitHub origin: no verdict, the status still reads
+                    pass
             rv = memo.review_status(Path(branch.worktree) if wt is not None else repo, branch.tips, rel, text,
                                     branch=branch.name, path=wt, primary=repo)
             if rv is None:
@@ -791,7 +791,7 @@ def doc_reviews(repo, branch, tgt, late=lambda: False):
             # without a worktree there is no blame to tell an architect's pre-filled pick from
             # the owner's answer: the phrase says it was read from the tip
             found.append((rel, memo.review_phrase(rv) + ("" if wt is not None else " (tip)")))
-        except Exception:
+        except Exception:  # cq: broad-silent memo is a peer: a doc that will not read gives no review phrase
             continue
     return found
 

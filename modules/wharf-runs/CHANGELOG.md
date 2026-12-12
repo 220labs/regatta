@@ -1466,6 +1466,10 @@
   such an anchor spawns `same-dir` with a `--settings` file naming its leaves in `permissions.additionalDirectories`,
   so a session may work in any cloned repo of its scope but an `"rc": false` one; `--check` FAILs a loaded host whose
   settings file is missing or changed, and a plain run or the reaper writes it back in place, no session ended.
+- The broad-and-silent handlers outside the vendor loop are triaged (code-quality S11): `dispatch-queue`'s two
+  stderr notes, `dispatch-rc`'s time zone (a malformed TZif's `struct.error` and `AssertionError` and a deep key's
+  `RecursionError` among them, with cases in test_dispatch.sh) and `orca-host`'s plist read name their types; the rest carry a
+  `cq: broad-silent` boundary reason. `agybuild.py`, `harness_adapters/agy.py` and `builder-host` are held (D3-A).
 - `tests/test_dispatch.sh`: the resume-entry section sets its fixture host explicitly, so guarded resumes
   keep the synthetic laptop pin on every machine and in the separate dispatch shard.
 - Harness run/resume requests carry model/login reasons through the Claude adapter; resumed queue copies

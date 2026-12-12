@@ -121,6 +121,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
+import xml.parsers.expat
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -806,7 +807,8 @@ def serve_agent():
         try:
             with open(path, "rb") as f:
                 pl = plistlib.load(f)
-        except Exception:
+        except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError,
+                xml.parsers.expat.ExpatError):
             continue
         args = " ".join(str(a) for a in pl.get("ProgramArguments") or [pl.get("Program") or ""])
         if "orca" in args.lower() and re.search(r"(^|\s)(--)?serve(\s|$)", args) and pl.get("Label"):

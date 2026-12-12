@@ -1598,7 +1598,7 @@ class Fleet:
                 root = None
             try:
                 sys.stderr.write("dispatch-queue: the moves log was not written (%s: %s); the write goes on\n" % (type(x).__name__, x))
-            except Exception:
+            except (AttributeError, OSError, ValueError):
                 pass
             event("log-unwritten", store=self.name, why="%s: %s" % (type(x).__name__, str(x)[:200]))
             return root
@@ -1655,7 +1655,7 @@ class Fleet:
         except Exception as x:
             try:
                 sys.stderr.write("dispatch-queue: this host's copy of the moves log was not kept (%s: %s)\n" % (type(x).__name__, x))
-            except Exception:
+            except (AttributeError, OSError, ValueError):
                 pass
 
     def push(self, commit, base, guard=None):
@@ -8461,7 +8461,7 @@ def audit_departures(store, departures, why, commit=None, prepared=False):
                 sys.stderr.write("dispatch-queue: the queue log would not write; %s %s %s (entry %s, %s, commit %s): %s\n"
                                  % ("preparing" if prepared else "done:", departure["action"], fields["key"],
                                     fields.get("id"), fields.get("state"), fields.get("commit") or "-", fields["why"]))
-            except Exception:
+            except Exception:  # cq: broad-silent never raises, as event(): a stderr that will not write must not hold the write
                 pass
 
 
@@ -9207,7 +9207,7 @@ def entry_provider(e):
             arm = coin_mod().arm_of(word)
             if arm:
                 return floor_provider(arm["agent"])
-        except Exception:   # an unreadable arm grants no different provider
+        except Exception:  # cq: broad-silent an unreadable arm grants no different provider
             pass
     # an arm's need without a readable word (the put's --arm-need) is the arm's CLI; a typed need is no vendor run:
     # dispatch's fire path runs Claude on it (vendor_pending reads only the harness and the arm word; the build review)
@@ -12906,7 +12906,7 @@ def _claim(ctx, out=None):
                         # run's slot) and the reason does not: it says every own run busy (own-cap's fix round)
                         try:
                             why = rc_mod().own_refusal(busy(ctx.launchctl, own_only=True), own_cap) or why
-                        except Exception:
+                        except Exception:  # cq: broad-silent dispatch-rc's own refusal is a peer's: the cap's reason stands without it
                             pass
                     ctx.no_room = why
                     full = n
@@ -13117,7 +13117,7 @@ def _claim(ctx, out=None):
             else:
                 build_full = total
                 ctx.no_room = peer_why(ctx.no_room, total) or cap_why(total, land_qid=landing_slot)
-        except Exception:
+        except Exception:  # cq: broad-silent launchd's count is a peer's: a failed count keeps the reason already said
             pass
     if no_room:
         kw = {"landing": landing_slot, "why": "last slot kept for %s; the next step waits for a run to end" % landing_slot} if landing_slot else {}
@@ -18744,7 +18744,7 @@ def cut_run(cp, st, h, when, why, out, record=None):
         if made and qf:
             try:
                 cp.save_queue(qf, [x for x in queued_prompts if x not in ours])   # another session's stay its own
-            except Exception:
+            except Exception:  # cq: broad-silent checkpoint's queue save is a peer's: the requeue stands without it
                 pass
         if made:
             wip = git_in(wt, "rev-parse", "--short", "HEAD")[1]
@@ -20488,7 +20488,7 @@ def job_load(ctx, plist):
         if p.exists() and plistlib.loads(p.read_bytes()) == plist and job_loaded(ctx, label) is not False \
                 and not loaded_elsewhere(ctx, label, p):
             return False
-    except Exception:
+    except Exception:  # cq: broad-silent an unreadable plist or launchctl answer reads as not loaded: the load goes on
         pass
     agents().mkdir(parents=True, exist_ok=True)
     logdir().mkdir(parents=True, exist_ok=True)
@@ -21678,7 +21678,7 @@ def migrate_local(h=None):
             try:
                 loc.do([{"op": "set", "key": k, "cond": {"id": e.get("id"), "state": e.get("state")},
                          "migration": e.get("id"), "fields": {"migrate_held": w, "migrate_parked": pk}}], "held %s here" % k)
-            except Exception:   # noqa: BLE001 — the note is a word, the hold stands without it
+            except Exception:  # cq: broad-silent the note is a word, the hold stands without it
                 pass
 
     try:
@@ -21724,7 +21724,7 @@ def migrate_local(h=None):
                             try:
                                 loc.do([{"op": "set", "key": k, "cond": {"id": e.get("id"), "state": "queued"},
                                          "fields": {"migrate_held": None, "migrate_parked": None}}], "unheld %s" % k)
-                            except Exception:   # noqa: BLE001 — a word only
+                            except Exception:  # cq: broad-silent the unhold note is a word only
                                 pass
                         continue   # no shared store for it here: it stays this host's, as `dispatch --queue` says
                     if e.get("fallback_pending"):
@@ -22155,7 +22155,7 @@ def claimable_here(rs, h=None, t=None, floor=None, said=None):
                 if not (isinstance(word, list) and len(word) == 2 and word[0] is None and _num(word[1])
                         and _num(word[1]) >= _num(e.get("put_at") or e.get("queued_at"))):
                     continue
-        except Exception:   # noqa: BLE001 — an entry is data any host may put: one that will not read counts none
+        except Exception:  # cq: broad-silent an entry is data any host may put: one that will not read counts none
             continue
         out.append(qid)
     return out

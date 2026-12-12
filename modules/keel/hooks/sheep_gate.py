@@ -567,7 +567,7 @@ def council_marker():
                 sys.path.insert(0, hooks)
             import common
             return getattr(common, "COUNCIL_MARKER", COUNCIL_MARKER)
-    except Exception:   # noqa: BLE001 — a core that does not import: the name it has always had
+    except Exception:  # cq: broad-silent a core that does not import: the name it has always had
         pass
     return COUNCIL_MARKER
 
@@ -901,6 +901,6 @@ def main(argv, data):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:], sys.stdin.buffer.read())
-    except BaseException:  # SystemExit included: this hook's only exit code is 0
+    except BaseException:  # cq: broad-silent SystemExit included: this hook's only exit code is 0
         pass
     os._exit(0)

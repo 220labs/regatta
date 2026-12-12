@@ -93,7 +93,7 @@ def repo_name(cwd: str) -> str:
                                 text=True, timeout=5).stdout.strip()
         if common:
             return Path(os.path.join(cwd, common)).resolve().parent.name
-    except Exception:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         pass
     return Path(cwd).name or "unknown"
 

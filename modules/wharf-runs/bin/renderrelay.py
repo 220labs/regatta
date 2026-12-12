@@ -836,7 +836,7 @@ class Broker:
                 res = {"rc": 2, "stdout": "", "stderr": "chrome-relay: refused: %s\n" % e}
             if res is not None and not self.stop.is_set():
                 self._answer(rid, res)
-        except Exception:   # noqa: BLE001 — a thread of the launcher: a render's failure never reaches the turn
+        except Exception:  # cq: broad-silent a thread of the launcher: a render's failure never reaches the turn
             pass
         finally:
             for leftover in (rid + ".taken", rid + ".beat") if self.stop.is_set() or self._gone(rid) else ():

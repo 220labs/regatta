@@ -209,6 +209,9 @@
 
 - The gate's table has a `tidy.todo` row (classify, Claude Sonnet 5.5, `when_off: skip`): `regatta tidy --apply`'s
   sort of TODO.md items into the backlog's candidates (tidy-pass S7).
+- `common.host_name()` and `token()` name a subprocess call's types and `cost_ratio()` a malformed entry's
+  (LookupError, OverflowError, TypeError, ValueError); `live_keys()`' import-time roots carry a `cq: broad-silent` reason
+  (code-quality S11).
 - overhead-roi S5: a project-shaped key's bare line (a value written while the key was plain, such as a live round cap)
   reads as `*:` everywhere: `limit_values.project_value`, `regatta limit`'s writer, drift and `get`, and the new
   `common.config_read_project`; a run of bare tokens (one line, or one word per line) is one `*:` value

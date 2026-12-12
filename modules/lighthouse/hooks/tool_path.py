@@ -48,7 +48,7 @@ def lines(dirs):
 def main():
     try:
         json.load(sys.stdin)   # the event; nothing in it is needed, but read it so the pipe closes cleanly
-    except Exception:
+    except (AttributeError, OSError, RecursionError, TypeError, ValueError):
         pass
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if not env_file:
@@ -63,6 +63,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception:  # cq: broad-silent the hook's boundary: a PATH hint never costs a session its start
         pass
     sys.exit(0)

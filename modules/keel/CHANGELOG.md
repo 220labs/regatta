@@ -265,6 +265,8 @@
   first JSON answer as before (an ask that raises, or answers what sheep cannot read, counts as one more miss); three
   misses from a running job stay down, the pid (or the unit) and the misses named, so a hung daemon still fails `check`. A job not running or not loaded is judged at once, as before. The 2 s client
   timeout is upstream's (sheep-slow-daemon, 2026-11-27).
+- keel's, sheep's and sheep_gate's eleven broad-and-silent handlers carry their boundary reason as a
+  `cq: broad-silent` marker (code-quality S11).
 - paste-paths' Stop hook refuses a paste pointed at with no block in the reply: on a reply that asks (its closing
   line 🛑, a WAITING FOR YOU line typed with ⏳ or ✅, or no closing line), the closing line or a line holding "your step"
   or "Do this now" (`PASTE_LINE`) that points at a paste elsewhere ("the same paste", "the earlier paste", "the

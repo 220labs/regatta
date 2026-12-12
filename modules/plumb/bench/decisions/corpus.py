@@ -451,7 +451,7 @@ def build(memo):
                 continue
             try:
                 _, its, _ = memo.parse(blob)
-            except Exception:
+            except Exception:  # cq: broad-silent memo's parser is a peer: a blob that will not parse is skipped
                 continue
             # D-ids repeat in every memo: across a rename, an item whose title differs is
             # another document's, and its earlier state is dropped rather than carried.

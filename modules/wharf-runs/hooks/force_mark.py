@@ -209,6 +209,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:  # noqa: BLE001
+    except Exception:  # cq: broad-silent the hook's boundary: a mark not written never fails the prompt
         pass
     sys.exit(0)

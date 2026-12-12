@@ -58,7 +58,7 @@ def _worktree_approvable(data):
             mod = u.module_from_spec(sp)
             sp.loader.exec_module(mod)
             return bool(mod.approvable(tool, data.get("tool_input"), data.get("cwd")))
-    except Exception:
+    except Exception:  # cq: broad-silent wharf's worktree_allow is a peer hook: its failure falls to the local rule below
         pass
     inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     return not (tool == "ExitWorktree" and inp.get("action") == "remove" and inp.get("discard_changes"))
@@ -155,6 +155,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        pass  # a log line lost beats a dialog blocked
+    except Exception:  # cq: broad-silent the hook's boundary: a log line lost beats a dialog blocked
+        pass
     sys.exit(0)

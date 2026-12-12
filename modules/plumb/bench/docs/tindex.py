@@ -80,7 +80,7 @@ for f in files:
             if name_re.search(line):
                 try:
                     o = json.loads(line)
-                except Exception:
+                except (RecursionError, ValueError):
                     continue
                 ts = o.get('timestamp')
                 c = o.get('message', {}).get('content')
@@ -106,7 +106,7 @@ for f in files:
             continue
         try:
             o = json.loads(line)
-        except Exception:
+        except (RecursionError, ValueError):
             continue
         if o.get('isSidechain'):
             continue

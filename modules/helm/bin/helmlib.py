@@ -264,7 +264,7 @@ def display(name):
         for n in (c.config_lines("helm/people") or []) + [c.OWNER_NAME]:
             if n and n.strip().lower() == (name or "").lower():
                 return n.strip()
-    except Exception:
+    except Exception:  # cq: broad-silent the core's config is a peer: an unread people list keeps the name given
         pass
     return name
 
@@ -435,7 +435,7 @@ def host():
         r = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5)
         if r.stdout.strip():
             return r.stdout.strip().lower()
-    except (OSError, Exception):
+    except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return socket.gethostname().split(".")[0].lower()
 
@@ -1128,7 +1128,7 @@ def guarded(repo, *, include_scopes=True):
     try:
         if _sheep_gate and include_scopes:
             return bool(_sheep_gate.private_part(str(repo)))
-    except Exception:
+    except Exception:  # cq: broad-silent the sheep gate is a peer hook: its failure falls to the guarded names below
         pass
     names = {g.casefold() for g in GUARDED}
     return any(part.casefold() in names for part in Path(os.path.expanduser(str(repo))).parts)
@@ -2584,7 +2584,7 @@ def doc_decisions(m, text, open_ids=()):
         if hasattr(m, "pick_letter"):
             try:
                 out[it["id"]]["rec"] = m.pick_letter(it)
-            except Exception:   # noqa: BLE001 — no letter: the page reads the recommendation's prose, as for a row before S11
+            except Exception:  # cq: broad-silent keel's pick_letter is a peer: no letter, the page reads the recommendation's prose
                 pass
         trade = _tradeoffs(m, it, lines, fence)
         if trade:

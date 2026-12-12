@@ -98,7 +98,7 @@ def origin(cwd: str, session_id: str) -> str:
                                 text=True, timeout=5).stdout.strip()
         if common:
             name = Path(os.path.join(cwd, common)).resolve().parent.name
-    except Exception:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         pass
     return f"{name}/{session_id[:8]}"
 

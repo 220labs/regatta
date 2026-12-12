@@ -2460,7 +2460,7 @@ def dry_run(name, repo):
     # never raises, so one odd worktree still cannot hide the rest
     try:
         tier_check()  # its env pop, before any thread copies os.environ (tier_check's comment)
-    except Exception:  # noqa: BLE001 — a verdict that needs it reports the error itself
+    except Exception:  # cq: broad-silent tier_check is a peer: a verdict that needs it reports the error itself
         pass
     pool = ThreadPoolExecutor(max_workers=JUDGE_THREADS)
     try:

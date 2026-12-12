@@ -175,6 +175,7 @@ import stat
 import tempfile
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -436,7 +437,7 @@ def registry_dirs(st=None):
     if common is not None:
         try:
             cands += [os.path.join(str(d), "sessions") for d in common.login_dirs(Path(HOME))]
-        except Exception:  # noqa: BLE001 — a broken registry costs only the extra dirs
+        except Exception:  # cq: broad-silent a broken registry costs only the extra dirs
             pass
     cands += sorted(glob.glob(os.path.join(HOME, "Library", "Application Support", "orca", "claude-profiles", "*", "home", "sessions")))
     out, seen = [], set()
@@ -914,7 +915,7 @@ def limit_resets_at(text, now_s=None):
             try:
                 import zoneinfo
                 tz = zoneinfo.ZoneInfo(tzname)
-            except Exception:  # noqa: BLE001
+            except (ImportError, LookupError, OSError, RuntimeError, ValueError, struct.error, AssertionError):
                 pass
     raw = raw.rstrip(".").strip()
     ts = None
@@ -4672,7 +4673,7 @@ def refresh_tidy():
     except FileNotFoundError:
         if not prev:
             return 0
-    except Exception:
+    except Exception:  # cq: broad-silent a tidier plist that will not read is written again
         pass   # unreadable (a truncated XML plist raises expat's ExpatError, not a ValueError): write it again
     if job_state(TIDIER_PREV if prev else TIDIER)[1]:
         return 0

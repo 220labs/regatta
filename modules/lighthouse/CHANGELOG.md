@@ -271,6 +271,8 @@
   stuck in the kernel holds up the exit is untested. A source that cannot be read, at the start or mid-copy, is named at each
   destination, never queued and never a destination down. Cases: tests/publish.sh, "streaming…", and
   tests/drive_limits.sh, the Drive share hung under the gate.
+- `design_route`'s I/O-policy call and share-list read and `tool_path`'s stdin read name their types; the hooks'
+  boundaries and `account`'s two registry reads carry a `cq: broad-silent` reason (code-quality S11).
 - `ops` (the issue loop's S7, docs/issue-loop-2026-11-21.md): the desk judges and closes. `classify` reads a
   filed bug's head (wharf's `todo-md file`) from the block before its first blank line; `place_of` judges the
   head's `Repo:` target and drops the yard rule, never naming a confidential scope; rung 1 narrows to the machine

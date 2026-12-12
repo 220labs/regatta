@@ -2100,7 +2100,7 @@ def doc_decision_counts(docs):
         try:
             text = Path(d).read_text()
             lines, items, _ = k.parse(text)
-        except Exception:   # noqa: BLE001 — a doc that will not read counts nothing; keel's Stop included
+        except Exception:  # cq: broad-silent keel's parser is a peer: a doc that will not read counts nothing
             continue
         read += 1
         total += len(items)
@@ -2161,7 +2161,7 @@ def plan_view(st, at=None, public=True):
                             _, its = helmlib.doc_decisions(k, Path(a["doc"]).read_text(encoding="utf-8", errors="replace"), {item})
                             if item in its and its[item].get("hash"):
                                 a["hash"] = its[item]["hash"]
-                    except Exception:   # noqa: BLE001
+                    except Exception:  # cq: broad-silent keel's decision read is a peer: no hash leaves the card as it was
                         pass
         # state() appends one blocker per open ask. Remove those occurrences from the end,
         # preserving dependency and waiting_for blockers (even one with the same wording).
@@ -2756,7 +2756,7 @@ def doc_ship_top(branch, repo, pid_only=None, repoless_ok=True):
                 if top is not None:
                     sid = plan.get("id") or pid   # a ship card's plan_id, as plan_cards writes it
                     return plan.get("topic") or sid, sid, top
-    except Exception:   # noqa: BLE001 — a torn plan costs the doc its ship, never the board
+    except Exception:  # cq: broad-silent a torn plan costs the doc its ship, never the board
         pass
     return None, None, None
 
@@ -3286,7 +3286,7 @@ def _tz_info():
         try:
             import zoneinfo
             return zoneinfo.ZoneInfo(z)
-        except Exception:   # noqa: BLE001
+        except (ImportError, LookupError, OSError, ValueError):
             pass
     # no zone name: None, naive local times, which follow the host's own clock changes (a fixed offset would shift the
     # 07:00 windows across one; S6's landing review)
@@ -4236,7 +4236,7 @@ def reports_view(prs, at, empty=False, covered=()):
     for pid in helmlib.list_plans():
         try:
             raw = helmlib.state(pid, at)
-        except Exception:   # noqa: BLE001
+        except Exception:  # cq: broad-silent a plan state that will not read: the plan is left off the view
             continue
         if raw.get("standing_asks") or raw.get("guarded") or (raw.get("repo") and _repo_fenced(repo_name(raw["repo"]), common, conf, raw["repo"], reg=reg)):
             continue
@@ -5366,7 +5366,7 @@ def _drain_top(k, tops, branch):
         for t in tops:
             try:
                 k.fetch(t, branch)
-            except Exception:   # noqa: BLE001 — that checkout's origin did not answer: the next is asked
+            except Exception:  # cq: broad-silent that checkout's origin did not answer: the next is asked
                 continue
             if has(t):
                 return t
@@ -6042,7 +6042,7 @@ def _drain_doc_saves(doc_key, items, bstate, now):
         # failed push never strands an answer on one host's branch nor leaves it diverged (the D6 round's review, round 2)
         try:
             k.fetch(top, branch)
-        except Exception:   # noqa: BLE001 — the network: origin's ref as it stands
+        except Exception:  # cq: broad-silent the network: origin's ref as it stands
             pass
         on_after = _board_events_on(top, branch, rel, complete=complete)
         history_read = on_after is not None

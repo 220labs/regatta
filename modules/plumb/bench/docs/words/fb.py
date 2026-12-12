@@ -13,7 +13,7 @@ for d, ds, fs in os.walk(root):
         p = os.path.join(d, f)
         try:
             lines = open(p, errors='replace').read().split('\n')
-        except Exception:
+        except OSError:
             continue
         for i, l in enumerate(lines):
             if hdr.match(l):

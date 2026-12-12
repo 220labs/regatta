@@ -2081,7 +2081,7 @@ def repo_keys_here():
         if getattr(c, "registry_unreadable", lambda: False)():
             return None   # a torn repos.json reads as no keys: the caller says it cannot judge (AGENTS.md, the fence trap)
         keys |= set(c.scope_registry()[0])
-    except Exception:
+    except Exception:  # cq: broad-silent the core's registry is a peer: no core adds no registry keys: the clone walk's stand
         pass
     return sorted(keys)
 
@@ -2904,7 +2904,7 @@ def known_key(key, reg):
         repos, scopes = c.scope_registry()
         if key in repos or any(key in c.scope_members(s, repos) for s in scopes.values()):
             return True
-    except Exception:
+    except Exception:  # cq: broad-silent the core's registry is a peer: no core: the tenants' routed and confine names below still count
         pass
     named = set()  # a tenant's entry is on every other row's `routed`; an open confine entry is on its row's `confine`
     for a in reg["accounts"]:

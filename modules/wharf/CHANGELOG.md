@@ -678,6 +678,8 @@
   overhead-s6-left, closed). `tests/test_floors.py`: every overhead dial at its loosest on a scratch config, each of the
   ten floors still refusing.
 
+- checkpoint's, branches', sync's and worktree_allow's broad-and-silent handlers carry their boundary reason as a
+  `cq: broad-silent` marker (code-quality S11).
 - checkpoint: a hand-over tagged `handover_by: dispatch` (dispatch's hand_lock, typed-send Do 4) survives the
   sending session's typed prompts for OWNER_TTL (2 h) from the hand-over, and its writes, so the run it handed the
   worktree to is not locked out; past that a typed prompt withdraws it, as an untagged mark; the run's

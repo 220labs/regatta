@@ -2697,7 +2697,7 @@ def cleared(prev, mem=None):
                 import skipperlib
                 if a and skipperlib.doc_answer(a):
                     return "answered in its doc"
-            except Exception:   # noqa: BLE001 — the plain phrase below
+            except Exception:  # cq: broad-silent a doc answer that will not read leaves the plain phrase below
                 pass
             return "no longer open"
         if t["status"] in helmlib.ENDED:

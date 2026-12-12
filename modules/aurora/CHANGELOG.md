@@ -51,6 +51,8 @@
 - The night's trim step runs `trim advise --night --write` after the verdict and logs its one owner line as
   `ADVISE <repo> <vertical> <day>: …`; embark-memo quotes those lines under "trim advises" (overhead-roi S9).
 - `evolve` and `scope-pass` load keel and the gate through the core's `common.load_source`, not load_module, which Python 3.15 removed (code-quality S4).
+- `evolve`'s gate-log and `scope-pass`'s host-name handlers carry their boundary reason as a `cq: broad-silent`
+  marker (code-quality S11).
 - The embark skill says a sitting's `sheep wait` subscribes it and stops at once where the lookout's watch
   reads the memo's page, the watch's hail then waking it (lookout-realtime S4).
 - `evolve reconcile` no longer parks a build because its target repo's contract lacks `physical: none`: the field

@@ -2119,7 +2119,7 @@ def _gate_log(gate_mod, rec):
     """One gate.jsonl row per critic call, through the gate's own writer, so the meters see the critic's spend."""
     try:
         gate_mod._log(rec)
-    except Exception:   # noqa: BLE001
+    except Exception:  # cq: broad-silent the gate's own log is a peer module's: a lost line never stops the pass
         pass
 
 

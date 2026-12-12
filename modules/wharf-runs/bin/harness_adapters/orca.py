@@ -427,7 +427,7 @@ def _account_tool(ctx):
         found = common.tool("account")
         if found:
             return str(found)
-    except Exception:   # noqa: BLE001 — no core: the path below, whose absence the caller reports
+    except Exception:  # cq: broad-silent no core: the path below, whose absence the caller reports
         pass
     if root:
         return os.path.join(str(root), "bin", "account")

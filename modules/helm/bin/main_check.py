@@ -66,7 +66,7 @@ def safe(repo):
 def fresh_guard():
     try:
         helmlib.guard_unread(fresh=True)
-    except Exception:
+    except Exception:  # cq: broad-silent a guard on helmlib's never-raises contract: the next read reads again
         pass
 
 

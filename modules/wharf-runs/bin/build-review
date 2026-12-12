@@ -756,7 +756,7 @@ def log_path():
         ur = common.tool("usage-report")
         if ur:
             return Path(_load_source("usage_report", str(ur)).data_dir()) / "build-review.jsonl"
-    except Exception:  # noqa: BLE001 — review-gate's own fallback: the core's log dir
+    except Exception:  # cq: broad-silent usage-report is a peer: review-gate's own fallback, the core's log dir
         pass
     return Path(common.LOG_DIR) / "build-review.jsonl"
 
@@ -3634,7 +3634,7 @@ def review_gate():
         t = common.tool("review-gate") if common else None
         if t:
             return Path(t)
-    except Exception:  # noqa: BLE001
+    except Exception:  # cq: broad-silent the core's tool lookup is a peer: the sibling path below
         pass
     return HERE.parent.parent / "wharf" / "bin" / "review-gate"
 
@@ -6590,7 +6590,7 @@ def park_mark(text):
         import handover  # noqa: PLC0415
         if handover.fix_round(text):
             return "#" + PARK_HEAD
-    except Exception:  # noqa: BLE001
+    except Exception:  # cq: broad-silent a handover that will not load reads as no fix round: the plain heading
         pass
     return PARK_HEAD
 

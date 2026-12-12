@@ -4059,7 +4059,7 @@ def sheep_pages(branch, docs):
         try:  # the mirror's address while one runs (memo's chat_page); the plain URL on any failure
             memo = _memo_module()
             shown = {d: memo.chat_page(u) for d, u in pages.items()}
-        except Exception:
+        except Exception:  # cq: broad-silent memo's mirror page is a peer's: the plain URL on any failure
             pass
     note = ("🐑 " + ", ".join(f"{d} → {u}" for d, u in shown.items())) if pages else None
     if failed:
@@ -4112,7 +4112,7 @@ def answer_link_block(branch, docs, data):
         path = Path(top) / rel
         try:
             probs = memo.line_findings(reply, path)
-        except Exception:
+        except Exception:  # cq: broad-silent memo's line findings are a peer's: a reply it cannot judge gets no block
             continue
         if probs:
             missing.append(f"{rel}: " + "; ".join(probs[:3])
@@ -4686,13 +4686,13 @@ def main():
             if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
                 try:  # a commit made earlier in this turn goes out now (the mid-turn section above)
                     midturn_push(session, (data.get("tool_input") or {}).get("command", ""))
-                except Exception:
-                    pass  # a push is never worth a tool call
+                except Exception:  # cq: broad-silent a push is never worth a tool call
+                    pass
             return
         if data.get("tool_name") in WRITE_TOOLS:
             try:  # a commit followed by a long stretch of edits goes out too (the mid-turn section)
                 midturn_push(session)
-            except Exception:
+            except Exception:  # cq: broad-silent a push is never worth a tool call
                 pass
             ti = data.get("tool_input") or {}
             wp = ti.get("file_path") or ti.get("notebook_path")
@@ -4784,8 +4784,8 @@ def main():
                 # more and, armed, started. SessionEnd cannot wait, hence the detached child.
                 try:
                     spawn_autofinish("--worktree", str(toplevel), "--after", str(AUTOFINISH_AFTER), "--log")
-                except Exception:
-                    pass  # the sweep is the other trigger; a session end never fails over this
+                except Exception:  # cq: broad-silent the sweep is the other trigger; a session end never fails over this
+                    pass
         return
 
     gitdir = state.parent

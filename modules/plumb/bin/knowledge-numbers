@@ -263,7 +263,7 @@ def claude_dirs():
                 h = common.account_home(a)
                 if h and h.is_dir():
                     dirs.append(h)
-    except Exception:  # a missing or malformed registry leaves the session's own dir, never a crash
+    except Exception:  # cq: broad-silent a missing or malformed registry leaves the session's own dir, never a crash
         pass
     seen, out = set(), []
     for d in dirs:

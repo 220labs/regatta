@@ -442,6 +442,9 @@
   on every host (3-day TTL, skipping a repo's remaining rows after one timeout and stopping the pass after two). `--mode` is
   accepted and ignored with a line, `--needs` is passed through to `--resume-entry` for one release, and `resume_extra`,
   `resumed_rows`, `record_resumed`, `RESUME_NOTE`, `GUARDED_NOTE`, `NOTE_MAX` and any `resumed.jsonl` in the cache are removed.
+- helm's broad-and-silent handlers outside the ask relay are triaged (code-quality S11): `charterlib`'s PR cache
+  read, `helmlib.host()` and the board's time zone name their types; the peer calls (keel, the adapters, the core,
+  the sheep gate) and helm's own plan and doc reads carry a `cq: broad-silent` boundary reason. `ask`, `asklib.py` and `talk_nudge.py` are held (D3-A).
 - One `trim` card in the owner's column carries trim's standing advice (plumb's `trim advise --standing --json`, a
   confidential scope's never), the first open repo's line and a count of the other open repos (a guarded repo never
   makes the card nor hides an open one's line); no card on a night with no line (overhead-roi S9).
