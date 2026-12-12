@@ -59,6 +59,41 @@
       "name": "helm",
       "source": "./modules/helm",
       "description": "Project management: a large idea broken into ships, blocks and tasks; the skippers and their tick, the asks an unattended run relays instead of asking, and the board."
+    },
+    {
+      "name": "whatsapp-rig",
+      "source": "./modules/whatsapp-rig",
+      "description": "Your WhatsApp from a session: read chats, send as yourself and file your own idea messages into Sparks, through WhatsApp Desktop on the Mac."
+    },
+    {
+      "name": "telegram-rig",
+      "source": "./modules/telegram-rig",
+      "description": "Your Telegram from a session: a bot of your own takes the ideas you type to it into Sparks and messages you back, over the Bot API with no dependency."
+    },
+    {
+      "name": "discord-rig",
+      "source": "./modules/discord-rig",
+      "description": "Your Discord from a session: a bot of your own over Discord's HTTP API, with no daemon and no dependency."
+    },
+    {
+      "name": "tailscale-rig",
+      "source": "./modules/tailscale-rig",
+      "description": "The fleet's tailnet from a session: check the CLI and credentials, read this host's node id and fleet drift without a secret, and list or manage devices through Tailscale's API."
+    },
+    {
+      "name": "comms",
+      "source": "./modules/comms",
+      "description": "One book of accounts and contacts for every comms rig, with the caller and send rules that decide what goes out, drafts or refuses."
+    },
+    {
+      "name": "gmail-rig",
+      "source": "./modules/gmail-rig",
+      "description": "Gmail sign-in and credential custody over Google's loopback OAuth2 flow with PKCE, one custodian per account on comms' shared book and rules."
+    },
+    {
+      "name": "imessage-rig",
+      "source": "./modules/imessage-rig",
+      "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac."
     }
   ]
 }

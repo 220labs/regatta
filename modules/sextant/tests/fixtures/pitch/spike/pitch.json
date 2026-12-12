@@ -1,0 +1,42 @@
+{
+ "palette": {
+  "allowed": [
+   "#1F2430",
+   "#5A6170",
+   "#2F6FDB",
+   "#FFFFFF",
+   "#F6F7F9",
+   "#C9CED8"
+  ]
+ },
+ "face": {
+  "family": "Source Sans 3",
+  "stack": "Arial, sans-serif",
+  "href": "https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700;800&display=swap",
+  "glyphs": ""
+ },
+ "layout": {
+  "ink": "#1F2430",
+  "muted": "#5A6170",
+  "accent": "#2F6FDB",
+  "paper": "#FFFFFF",
+  "raised": "#F6F7F9"
+ },
+ "claims": {
+  "must_appear": {
+   "own-tools-2026-04-06": [
+    "$300",
+    "24 April"
+   ]
+  },
+  "admiral_must_appear": {},
+  "commodore_must_appear": {},
+  "retired": []
+ },
+ "admiral": {
+  "extra_verbs": []
+ },
+ "review": {
+  "plan_from": "2026-03-02"
+ }
+}

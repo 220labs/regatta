@@ -43,10 +43,11 @@ puts its branch in "not on main", with the count and the proof its commits had.
 
 Launched is a fact about content; finished is another question (the owner, 2026-09-25: "a proposal
 was built and pushed on main but never implemented"). For every launched or probably-launched
-branch, evidence() reads the .md files it changed as they stand on origin/main and counts what
-the repo's own conventions mark as unfinished: unstruck list items under a heading matching
-open / still manual / not built / deferred / ideas not built, `➤ Answer:` lines with no
-`> **Done.**` (or Applied, Superseded, Revised, Checked) reply beneath, and TODO.md lines naming those files or the branch's topic. The
+branch, evidence() reads the .md files it changed and counts only the open-item markers the
+branch itself added (between its fork point and tip) that remain open on origin/main: unstruck
+list items under a heading matching open / still manual / not built / deferred / ideas not built
+(or `- [id]` items in TODO.md), unticked `- [ ]` checkboxes, and `➤ Answer:` lines with no
+`> **Done.**` (or Applied, Superseded, Revised, Checked) reply beneath. The
 result rides beside the proof — "open items: docs/x.md (3)" or "no open items found". Open items
 are not lost by archiving: they live in files already on main.
 
@@ -64,6 +65,9 @@ rest come back unchecked. Stdlib only; every git call has a timeout; any git fai
 timeout, an argv too long, a bad ref — is "not proved", never "nothing changed".
 """
 import calendar
+import difflib
+from collections import Counter
+import fcntl
 import json
 import os
 import re
@@ -105,6 +109,9 @@ LAUNCHED_NAME = "launched"
 # per repo (common git dir): `<carrier> <kind> <sha> <branch>` — the carries record of a worktree
 # sync.py removed, kept so the pointer outlives the worktree (sync.carries_open, 2026-09-29)
 CARRIED_NAME = "carried"
+# carried.py's stash folder beside it (its STASH_NAME, the same word; test_carried.sh holds them equal).
+# Until 2026-11-16 that stash was a folder named CARRIED_NAME, which free_carried() moves aside.
+CARRIED_STASH = "carried-stash"
 ARCHIVE_NAME = "archived"  # per repo (common git dir): `<date> <sha> <ref> <reason>[ · pruned <date>]`
 ARCHIVE_TTL_DAYS = 7  # the owner, 2026-09-26: "stick around as an archive for a week, then get pruned"
 # pickup archive --confirmed; agents are denied it. The person is the core's owner key (the same
@@ -129,7 +136,8 @@ ANSWER_RE = re.compile(r"➤\s*Answer:")
 CODE_SPAN_RE = re.compile(r"`[^`]*`")  # `➤ Answer:` in a code span is prose about the shape
 OPTION_RE = re.compile(r"^\*{0,2}([A-Z])\*{0,2}\s*[—–-]\s")  # a bulleted option, `- A — …`
 # A D-item line as agents write one (bin/keel's ITEM_RE, bold or list-led): its options follow it.
-D_ITEM_RE = re.compile(r"^\s*(?:(?:[-*]|\d+\.)\s+)?\*{0,2}D\d+\*{0,2}\s*[—–\-.:]")
+D_ITEM_RE = re.compile(r"^\s*(?:(?:[-*]|\d+\.)\s+)?\*{0,2}(D\d+)\*{0,2}\s*[—–\-.:]")
+ID_ITEM_RE = re.compile(r"^\[((?=[a-z0-9-]*[a-z])(?=[a-z0-9-]{2})[a-z0-9]+(?:-[a-z0-9]+)*)\]\s")
 REC_RE = re.compile(r"^\s*(?:(?:[-*]|\d+\.)\s+)?➤\s*Recommended:")
 
 
@@ -149,7 +157,7 @@ SEEDED_BY_RE = re.compile(r"^Seeded-By: (.+?)\s*$", re.M)  # "<repo>/<session id
 # names it — "<branch> <sha>"; the seed is then the commits after <sha>, and the branch carries <branch>
 SEEDED_FROM_RE = re.compile(r"^Seeded-From: (\S+) ([0-9a-f]{40})\s*$", re.M)
 HANDOFF_DIR = "docs/handoff"
-# A seed also carries the handoff as a one-block blueprint, docs/blueprints/<date>-<topic>.md, beside
+# A seed also carries the handoff as a one-step blueprint, docs/blueprints/<date>-<topic>.md, beside
 # its brief (wharf-on-orca S5, B9): a path there is still "nothing a session wrote" in a seed.
 BLUEPRINT_DIR = "docs/blueprints"
 # Reaping (docs/record/branch-reaping-2026-10-04.md): an empty branch, or one whose work code proves is
@@ -211,8 +219,10 @@ class Branch:
         self.remote = None  # sha on origin
         self.when = 0  # last commit, unix (the later of the two tips)
         self.worktree = None  # path of the worktree holding it, if any
+        self.worktree_gitdir = None  # cached by survey for removal eligibility
         self.live = False  # that worktree's lock is fresh
         self.proof = None  # why it counts as launched / probably launched, or None
+        self.probed = False  # True once survey() ran prove() and probably() against tgt
         self.checked = True  # False when the deadline cut it off
         self.uncommitted = None  # files its worktree holds that no commit has; None = no worktree read
         self.vetoed = None  # "on main: <proof>" / "probably on main: <hint>" that uncommitted work overruled
@@ -258,7 +268,8 @@ def worktrees(repo):
     by_path = {}
     for entry in (common_git / "worktrees").glob("*/gitdir"):
         try:
-            by_path[Path(entry.read_text().strip()).parent.resolve()] = entry.parent
+            p = Path(entry.read_text().strip())
+            by_path[(p if p.is_absolute() else entry.parent / p).parent.resolve()] = entry.parent
         except OSError:
             continue
     for block in text.split("\n\n"):
@@ -299,6 +310,41 @@ def lock_fresh(gitdir, now):
         return now - owner.get("seen", 0) < LOCK_TTL
     except (OSError, ValueError, AttributeError, TypeError):
         return False
+
+
+def free_carried(repo, common=None):
+    """Move a pre-2026-11-16 carried.py stash folder off the carries record's path, once: from
+    `<common>/claude/carried/` to `<common>/claude/carried-stash/legacy-<stamp>/`, whole, by one rename,
+    so the discarded edits it backs up stay as they were. Until then the record (CARRIED_NAME, a file)
+    cannot be written there: sync.py's keep_carries kept every merged worktree, and `pickup seed`
+    raised after its update-ref (TODO.md carried-old-folder, 2026-11-19). Returns the folder it made,
+    or None when there was nothing to move (no folder, a file, a link: a link is left as it is, and
+    its record stays unwritable). Raises OSError when the move fails while the folder is still there;
+    a parallel start that moved it first is None."""
+    claude = Path(common or common_dir(repo)) / "claude"
+    old = claude / CARRIED_NAME
+    if old.is_symlink() or not old.is_dir():
+        return None
+    stash = claude / CARRIED_STASH
+    stash.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest, n = stash / f"legacy-{stamp}", 1
+    while dest.exists() or dest.is_symlink():  # never onto anything, an empty folder included
+        dest, n = stash / f"legacy-{stamp}-{n}", n + 1
+    try:
+        # The trailing slash makes rename(2) move a folder only: where a parallel start moved the folder
+        # and wrote the record between the check above and here, the record is a file and the rename
+        # fails ENOTDIR, so the live record is never taken into the stash (POSIX; probed on macOS, which
+        # does follow a link with the slash: the is_symlink() check above keeps one out). A bare rename
+        # took the record and a put-back could strand its lines (build review, 2026-11-24).
+        os.rename(f"{old}/", dest)
+    except OSError:
+        # ENOTDIR (the record), ENOENT (moved), EISDIR/ENOTEMPTY (moved onto this very dest first):
+        # nothing left to move unless the folder is still there
+        if old.is_dir() and not old.is_symlink():
+            raise
+        return None
+    return dest
 
 
 def read_lines(path):
@@ -457,12 +503,14 @@ def changed_files(repo, branch, tgt):
     return len(paths) if paths is not None else None
 
 
-def open_items_in(text):
-    """(unstruck items under an open-ish heading or an unticked `- [ ]` anywhere, `➤ Answer:`
-    lines nobody replied to with `> **Done.**` or its kin, DONE_REPLY_RE) in one Markdown document — the repo's own
-    conventions for "not done"."""
+def open_item_keys(text: str, todo: bool = False, closed: Counter = None) -> Counter:
+    """Counter of open-item markers in one Markdown document — keyed so a branch's added open items
+    can be compared against main without counting pre-existing items it never touched. `closed`, when
+    given, gathers the keys of the asks someone answered (a `> **Done.**` reply or its kin)."""
     lines = text.splitlines()
-    in_open, items, answers = False, 0, 0
+    in_open, in_todo_id = False, False
+    heading = ""
+    counts = Counter()
     fence = common.fenced(lines)
     # The next option letter a D-item's run may take (None outside one), and the D-item's indent
     # and whether it is a list item: its options sit under it — deeper than a list-item D-item,
@@ -473,10 +521,15 @@ def open_items_in(text):
             continue  # an example D-item in a fence (agents/architect.md) asks nothing; nor do its headings or checkboxes
         if HEADING_RE.match(line) or BOLD_HEADING_RE.match(line):
             in_open = bool(OPEN_HEADING_RE.search(line))
-            option = None
+            if not line[:1].isspace():
+                heading = line.strip()  # an indented `**As written:**` inside a D-item is no section of its own
+            option, in_todo_id = None, False
             continue
         indent = len(line) - len(line.lstrip())
-        is_d = bool(D_ITEM_RE.match(line))
+        if indent == 0 and line.strip():
+            in_todo_id = False
+        dm = D_ITEM_RE.match(line)
+        is_d = bool(dm)
         if is_d:
             option, d_indent, d_list = "A", indent, bool(ITEM_RE.match(line))
         elif REC_RE.match(line) or asks_answer(line):
@@ -493,10 +546,17 @@ def open_items_in(text):
                 continue
             if option and not is_d and (option != "A" or not under):
                 option = None  # the run is over, or the list left the D-item
+            # TODO.md's `- [id]` items count by id, their sub-bullets with them; elsewhere such an
+            # item is a list item like any other, as open_items_in always read it.
+            im = ID_ITEM_RE.match(body) if todo and indent == 0 else None
             if body.startswith("[ ]"):
-                items += 1  # an unticked checkbox is open wherever it sits
-            elif in_open and not STRUCK_RE.match(body):
-                items += 1
+                counts[("checkbox", body[3:].strip())] += 1  # an unticked checkbox is open wherever it sits
+            elif (in_open or (todo and im)) and not STRUCK_RE.match(body):
+                if im:
+                    in_todo_id = True
+                    counts[("todo", im.group(1))] += 1
+                elif not in_todo_id:
+                    counts[("item", body)] += 1
         if asks_answer(line):
             answered = False
             for k in range(i + 1, len(lines)):  # the item's block: up to the next item, heading or answer
@@ -508,7 +568,157 @@ def open_items_in(text):
                 if DONE_REPLY_RE.match(nxt):
                     answered = True
                     break
-            answers += 0 if answered else 1
+            # Keyed by its section and its own lead (its D-number, else its wording): two asks are
+            # two keys, so settling an old one never hides a new one (review, 2026-12-08).
+            key = ("answer", f"{heading}{ASK_SEP}{ask_prompt(lines, fence, i)}")
+            if not answered:
+                counts[key] += 1
+            elif closed is not None:
+                closed[key] += 1
+    return counts
+
+
+ASK_SEP = "\n"  # between an answer key's heading and its prompt: no line holds one
+
+
+MARKER_RE = re.compile(r"^(?:\s*(?:[-*+>]|\d+[.)])\s+|\s*>)+")  # list and quote markers before a line's words
+REVERSIBLE_RE = re.compile(r"^\s*(?:[-*+]\s+)?\**Reversible:", re.I)
+
+
+QUOTE_RE = re.compile(r"^\s*((?:>\s?)*)")
+
+
+def _quote_depth(line):
+    return QUOTE_RE.match(line).group(1).count(">")
+
+
+def _ask_skip(line, depth=0):
+    """A line between an ask's words and its `➤ Answer:` that is no part of its wording: a blank, a
+    `➤ Recommended:` (or any other ➤ line), `Reversible:`, a reply (a `> **Done.**`, or any line quoted
+    deeper than the ask), a `- A — …` option. `depth` is the ask's own quote depth: an ask written in
+    a blockquote keeps its quoted wording (review, 2026-12-08)."""
+    if _quote_depth(line) > depth or DONE_REPLY_RE.match(line):
+        return True
+    rest = line[QUOTE_RE.match(line).end():]
+    s = rest.strip()
+    if not s or "➤" in s or REVERSIBLE_RE.match(rest):
+        return True
+    m = ITEM_RE.match(rest)
+    return bool(m and OPTION_RE.match(m.group(1).strip()) and not D_ITEM_RE.match(rest))
+
+
+HEADING_D_RE = re.compile(r"^#{1,6}\s+\*{0,2}(D\d+)\*{0,2}\s*[—–\-.:]")  # `### D1 — …` over its ask
+
+
+def _d_line(lines, fence, k, own=False):
+    """The `D<n>` that line k opens as a D-item, else None: a D_ITEM_RE line that leads a block (bold-
+    or list-led, or after a blank or a heading), never a wrapped line that only cites one (`D1-A of …`)."""
+    line = lines[k]
+    dm = D_ITEM_RE.match(line)
+    if not dm or (asks_answer(line) and not own):
+        return None  # a D-item with its own `➤ Answer:` on its line is its own ask, not the next one's
+    if re.match(r"^\s*(?:(?:[-*]|\d+\.)\s+)?\*\*", line) or ITEM_RE.match(line):
+        return dm.group(1)
+    prev = next((lines[j] for j in range(k - 1, -1, -1) if not fence[j]), "")
+    return dm.group(1) if not prev.strip() or HEADING_RE.match(prev) else None
+
+
+def _d_marker(line):
+    """A line only a D-item's body holds: an option, a ➤ line, `Reversible:`, a table row."""
+    m = ITEM_RE.match(line)
+    return bool("➤" in line or REVERSIBLE_RE.match(line) or line.lstrip().startswith("|")
+                or (m and OPTION_RE.match(m.group(1).strip())))
+
+
+# A decisions-taken entry (`- D1 — A, as recommended`, `**D1** — A.`, `D1-B: …`): its text after
+# the number is an answer letter, wrapped or not. A plain ask below one, with its own options, table or
+# `➤ Recommended:`, is never that entry's; a D-item titled with a question keeps its number, whatever
+# its line breaks (the landing review, 2026-12-08: a line-break rule missed wrapped entries and took a
+# list-led D-item with a column-0 body for one).
+TAKEN_ENTRY_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?\**D\d+(?:-[A-Z]\b|\**\s*[—–:.-]\s*\**[A-Z]\**"
+                            r"(?=[,.;:)]|\s*$|\s+[—–(]|\s+as\s))")
+
+
+def _d_lead(lines, fence, i):
+    """The `D<n>` whose block holds the `➤ Answer:` at line i: walked up past its options, a
+    trade-offs table, labels, replies, context and wrapped lines, stopping at an earlier ask, a
+    heading, a column-0 bold heading or a column-0 list item that is no option (architect.md's
+    shape, embark's quoted labels; review, 2026-12-08). A D-item reached across a paragraph of its
+    own is the ask's only when the walk passed an option, a table row, a ➤ or `Reversible:` line,
+    and never when it is a decisions-taken entry (`TAKEN_ENTRY_RE`) above a plain ask of its own.
+    None when no D-item holds it."""
+    crossed = marked = False
+    for k in range(i - 1, -1, -1):
+        if fence[k]:
+            continue
+        line = lines[k]
+        if asks_answer(line):
+            return None
+        d = _d_line(lines, fence, k)
+        if d:
+            if crossed and TAKEN_ENTRY_RE.match(line):
+                return None  # a decisions-taken entry above a plain ask of its own (the landing review)
+            return d if marked or not crossed else None
+        if HEADING_RE.match(line) or (BOLD_HEADING_RE.match(line) and not line[:1].isspace()):
+            return None
+        m = ITEM_RE.match(line)
+        if m and not line[:1].isspace() and not OPTION_RE.match(m.group(1).strip()):
+            return None
+        if _d_marker(line):
+            marked = True
+        elif line.strip() and not line[:1].isspace() and not line.lstrip().startswith(">") \
+                and (k == 0 or not lines[k - 1].strip()):
+            crossed = True  # a column-0 paragraph of its own between the D-item and the arrow
+    return None
+
+
+def ask_prompt(lines, fence, i):
+    """The lead of the ask whose `➤ Answer:` is line i, for its key: `D<n>` where it is a D-item,
+    else its own wording — the words before the arrow on its line, or the paragraph or list item
+    above it past its options, `➤ Recommended:`, `Reversible:` and replies — wrapped lines joined,
+    markers dropped, so a rewrap keeps the key (review, 2026-12-08)."""
+    masked = CODE_SPAN_RE.sub(lambda m: "x" * len(m.group(0)), lines[i])  # an arrow in a code span is prose
+    hit = ANSWER_RE.search(masked)
+    before = lines[i][:hit.start() if hit else len(lines[i])]
+    words = MARKER_RE.sub("", before).strip(" *_")
+    part, k = [], i
+    depth = _quote_depth(lines[i])
+    if words:
+        part = [before]
+    else:
+        d = _d_lead(lines, fence, i)
+        if d:
+            return d
+        k = i - 1
+        while k >= 0 and (fence[k] or _ask_skip(lines[k], depth)):
+            if not fence[k] and (asks_answer(lines[k]) or HEADING_RE.match(lines[k])):
+                return ""  # no words of its own between it and the ask before
+            k -= 1
+        if k >= 0 and HEADING_D_RE.match(lines[k]):
+            return HEADING_D_RE.match(lines[k]).group(1)
+        if k < 0 or HEADING_RE.match(lines[k]) or BOLD_HEADING_RE.match(lines[k]) and not lines[k][:1].isspace():
+            return ""
+        part = [lines[k]]
+    # back to its item's first line or its paragraph's, never past a blank, a heading or another item
+    while not (ITEM_RE.match(part[0]) or _d_line(lines, fence, k, k == i)) and k > 0:
+        up = lines[k - 1]
+        if fence[k - 1] or not up.strip() or HEADING_RE.match(up) or asks_answer(up) or _ask_skip(up, depth):
+            break
+        part.insert(0, up)
+        k -= 1
+    d = _d_line(lines, fence, k, k == i)
+    if d:
+        return d
+    return " ".join(" ".join(MARKER_RE.sub("", x, count=1).split()) for x in part).strip(" *_")
+
+
+def open_items_in(text):
+    """(unstruck items under an open-ish heading or an unticked `- [ ]` anywhere, `➤ Answer:`
+    lines nobody replied to with `> **Done.**` or its kin, DONE_REPLY_RE) in one Markdown document — the repo's own
+    conventions for "not done"."""
+    counts = open_item_keys(text)
+    answers = sum(v for (kind, _), v in counts.items() if kind == "answer")
+    items = sum(v for (kind, _), v in counts.items() if kind != "answer")
     return items, answers
 
 
@@ -526,10 +736,9 @@ def memo_tool():
     global _memo
     if _memo is None:
         try:
-            from importlib.machinery import SourceFileLoader
             if not MEMO_TOOL:
                 raise ImportError("keel not installed")
-            _memo = SourceFileLoader("memo_tool", str(MEMO_TOOL)).load_module()
+            _memo = common.load_source("memo_tool", str(MEMO_TOOL))
             _memo.GIT_TIMEOUT = GIT_TIMEOUT  # its git calls are bounded like this hook's own
         except Exception:
             _memo = False
@@ -587,17 +796,87 @@ def doc_reviews(repo, branch, tgt, late=lambda: False):
     return found
 
 
-def topic_of(name):
-    """`claude/laptop/2026-09-24-cloud-files` → "cloud-files"; too short to search for → ""."""
-    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", name.rsplit("/", 1)[-1])
-    return topic if len(topic) >= 4 else ""
+def close_text(a, b):
+    """Whether two open items' wordings are one item edited: a longer text kept whole inside the
+    other, kept as its start up to a word's end (`Use Y?` → `Use Y (or Z)?`, `S3` → `S3 (blocked)`, but
+    `S1` is no `S12 …`), or most of its characters in order. An empty text never pairs."""
+    if not a:
+        return False
+    stem = a.rstrip("?.:!; ")
+    return ((len(a) >= 12 and a in b)
+            or (bool(stem) and re.match(re.escape(stem) + r"(?!\w)", b) is not None)
+            or _close_ratio(a, b))
+
+
+def _close_ratio(a, b):
+    sm = difflib.SequenceMatcher(None, a, b)
+    return sm.real_quick_ratio() >= 0.75 and sm.quick_ratio() >= 0.75 and sm.ratio() >= 0.75
+
+
+SECTION_NO_RE = re.compile(r"^(#+\s*)\d+(?:\.\d+)*[.)]?\s+")
+
+
+def reworded(lost, fresh, late=lambda: False):
+    """How many of the branch's open items whose text main no longer holds (`lost`) main still
+    holds reworded: a plain item, a checkbox and a plain ask are keyed by their text, so an
+    annotation main added after the launch reads as the branch's item closed and another branch's
+    opened (review, 2026-12-08). Each lost one pairs with at most one `fresh` key (open on main, not
+    at the fork point) of its kind whose text is close to it, an ask only under its own heading; an
+    id, a D-item or an unrelated new item never pairs. Either text may be the longer: main may
+    annotate the branch's item or drop the branch's annotation. A heading's section number is no
+    part of it, and an ask worded the same pairs under any heading. None once `late()` says the
+    caller's time is up: the pairing is quadratic (review, 2026-12-08)."""
+    def parts(kind, text):
+        if kind != "answer":
+            return "", text
+        head, _, prompt = text.partition(ASK_SEP)
+        return head, prompt
+    def pairs(kind, head, words, h2, w2):
+        if kind == "answer" and re.fullmatch(r"D\d+", words):
+            return w2 == words  # a D-item keeps its number when its section is renamed
+        if kind == "answer" and not words:
+            return not w2 and (close_text(head, h2) or close_text(h2, head))  # the heading is its wording
+        if kind == "answer" and len(words) >= 12 and words == w2:
+            return True  # its section renamed, its wording kept
+        same = (kind != "answer" or SECTION_NO_RE.sub(r"\1", h2) == SECTION_NO_RE.sub(r"\1", head))
+        return same and (close_text(words, w2) or close_text(w2, words))
+    kinds = ("item", "checkbox", "answer")
+    pool = [(k, *parts(k, t)) for (k, t), v in fresh.items() if k in kinds for _ in range(v)]
+    n = 0
+    for (kind, text), v in lost.items():
+        head, words = parts(kind, text) if kind in kinds else ("", "")
+        for _ in range(v if words or kind == "answer" else 0):
+            if late():
+                return None
+            for i, (k2, h2, w2) in enumerate(pool):
+                if k2 == kind and pairs(kind, head, words, h2, w2):
+                    del pool[i]
+                    n += 1
+                    break
+    return n
+
+
+def own_open(base_text, tip_text, tgt_text, todo=False, late=lambda: False):
+    """How many open items of one document the branch added itself (in the tip, not at the fork
+    point) are still open on the target, one main reworded since included; None once `late()`."""
+    base_keys = open_item_keys(base_text, todo=todo)
+    added = open_item_keys(tip_text, todo=todo) - base_keys
+    if not added:
+        return 0
+    answered = Counter()
+    tgt_keys = open_item_keys(tgt_text, todo=todo, closed=answered)
+    still_open = added & tgt_keys
+    # an ask main answered is closed, never one reworded: it pairs with no sibling's new ask
+    moved = reworded(added - still_open - answered, tgt_keys - base_keys - still_open, late)
+    return None if moved is None else sum(still_open.values()) + moved
 
 
 def evidence(repo, branch, tgt, late=lambda: False):
-    """([(path, open items)], docs read) for the .md files the branch changed, read as they
-    stand on the target (a file gone from main is skipped), plus TODO.md lines naming those
-    files or the branch's topic. ([], n) = nothing found in n docs; (None, 0) = git could not
-    say, no fork point is known, or the deadline passed — reported as "not checked"."""
+    """([(path, open items)], docs read, total docs) for the .md files the branch changed,
+    counting only open items the branch itself added (between its fork point and tip) that
+    remain open on the target (a file gone from main is skipped). ([], n, total) = nothing
+    found in n docs; (None, 0, 0) = git could not say, no fork point is known, or the deadline
+    passed — reported as "not checked"."""
     tip = branch.local or branch.remote
     base = out(repo, "merge-base", tgt, tip)
     if base == tip and branch.local:
@@ -611,28 +890,48 @@ def evidence(repo, branch, tgt, late=lambda: False):
     paths = changed_paths(repo, base, tip) if base else None
     if paths is None:
         return None, 0, 0
-    found, read = [], 0
     all_docs = [p for p in paths if p.endswith(".md")]
-    docs = all_docs[:EVIDENCE_MAX_FILES]
+    # TODO.md first: past the cap behind `.claude/…` or `AGENTS.md` it would go unread (review, 2026-12-08).
+    docs = sorted(all_docs, key=lambda p: Path(p).name != "TODO.md")[:EVIDENCE_MAX_FILES]
+    if not docs:
+        return [], 0, 0
+    base_tree = tree_entries(repo, base, docs)
+    tip_tree = tree_entries(repo, tip, docs)
+    tgt_tree = tree_entries(repo, tgt, docs)
+    if base_tree is None or tip_tree is None or tgt_tree is None:
+        return None, 0, 0
+    found, read = [], 0
     for p in docs:
         if late():
             return None, 0, 0
-        r = git(repo, "show", f"{tgt}:{p}")
-        if r.returncode:
+        if p not in tgt_tree:
             continue
         read += 1
-        n = sum(open_items_in(r.stdout))
+        if p not in tip_tree or base_tree.get(p) == tgt_tree.get(p):
+            continue
+        is_todo = Path(p).name == "TODO.md"
+        tgt_r = git(repo, "show", f"{tgt}:{p}")
+        if tgt_r.returncode:
+            return None, 0, 0
+        if tip_tree.get(p) == tgt_tree.get(p):
+            tip_text = tgt_r.stdout
+        else:
+            tip_r = git(repo, "show", f"{tip}:{p}")
+            if tip_r.returncode:
+                return None, 0, 0
+            tip_text = tip_r.stdout
+        if p in base_tree:
+            base_r = git(repo, "show", f"{base}:{p}")
+            if base_r.returncode:
+                return None, 0, 0
+            base_text = base_r.stdout
+        else:
+            base_text = ""
+        n = own_open(base_text, tip_text, tgt_r.stdout, todo=is_todo, late=late)
+        if n is None:
+            return None, 0, 0
         if n:
             found.append((p, n))
-    todo = git(repo, "show", f"{tgt}:TODO.md")
-    if todo.returncode == 0:
-        # Whole words, four characters or more: "pa" would match "path" and "parity" (review).
-        keys = {k for k in ({Path(p).stem for p in docs} | {topic_of(branch.name)}) if len(k) >= 4}
-        keys |= {k.replace("-", " ") for k in keys}
-        pats = [re.compile(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", re.I) for k in keys]
-        n = sum(1 for line in todo.stdout.splitlines() if any(p.search(line) for p in pats))
-        if n:
-            found.append(("TODO.md", n))
     return found, read, len(all_docs)
 
 
@@ -657,6 +956,7 @@ def survey(repo, main=None, prs=None, now=None, deadline=None, idle_after=IDLE_A
     for path, name, gitdir in wts:
         if name in branches:
             branches[name].worktree = path
+            branches[name].worktree_gitdir = gitdir
             branches[name].live = bool(gitdir) and lock_fresh(gitdir, now)
             gitdirs[name] = gitdir
     # bin/pr's launched lines: proof was established when the line was written; it holds while the
@@ -706,6 +1006,7 @@ def survey(repo, main=None, prs=None, now=None, deadline=None, idle_after=IDLE_A
             else:
                 b.proof = probably(repo, b, tgt)
                 group = maybe if b.proof else pending
+            b.probed = True
         if group is done:
             b.carried = []  # the commits are proved: the pointer mattered only until now
         if group is not pending and b.worktree is not None and b.uncommitted != 0:
@@ -825,6 +1126,110 @@ def carried(repo, name, tip, tgt, late=lambda: False):
     except ValueError:
         return None
     return None
+
+
+def carried_hint(repo, name, b, tgt, known=None):
+    """carried() for EVERY tip, local and origin, like prove() and probably() — a commit the
+    other machine pushed must not ride along unchecked (review, 2026-10-01). Worded so a review
+    never calls content on another unlaunched branch "launched". `known` maps a tip already
+    checked by classify() to its carried() result, so the same tip is not read twice and a
+    second tip is skipped once the first returned None."""
+    known = known or {}
+    hints = []
+    for t in b.tips:
+        h = known[t] if t in known else carried(repo, name, t, tgt)
+        if not h:
+            return None
+        hints.append(h)
+    if not hints:
+        return None
+    h = next((h for h in hints if h != "every line it adds is on main"), hints[0])
+    return h.replace("carried by ", "not on main yet, but carried by ", 1)
+
+
+def removable_worktree(path, gitdir=None):
+    """Read Git's no-force removal restrictions; an empty, uninitialized gitlink is allowed."""
+    path = Path(path)
+    if gitdir is None:
+        where = out(path, "rev-parse", "--absolute-git-dir")
+        if not where:
+            return False
+        gitdir = Path(where)
+    else:
+        gitdir = Path(gitdir)
+    try:
+        (gitdir / "locked").lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    try:
+        registered = Path((gitdir / "gitdir").read_text().strip())
+        if not registered.is_absolute():
+            registered = gitdir / registered
+        if registered.resolve() != (path / ".git").resolve():
+            return False
+    except OSError:
+        return False
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        # Git removes the retained registration without inspecting checkout contents when
+        # the directory is gone. Only a matching registration establishes that case.
+        return True
+    except OSError:
+        return False
+    try:
+        dotgit = path / ".git"
+        if not dotgit.is_file() or dotgit.is_symlink():
+            return False
+        head = dotgit.read_text(errors="replace").splitlines()
+        if not head or not head[0].startswith("gitdir:"):
+            return False
+        linked = Path(head[0][7:].strip())
+        if not linked.is_absolute():
+            linked = path / linked
+        if linked.resolve() != gitdir.resolve() or (gitdir / "modules").is_dir():
+            return False
+        entries = git(path, "ls-files", "--stage", "-z")
+        if entries.returncode:
+            return False
+        for entry in entries.stdout.split("\0"):
+            meta, _, subpath = entry.partition("\t")
+            if not meta.startswith("160000 "):
+                continue
+            try:
+                (path / subpath / ".git").lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def archive_proof(repo, b, tgt, known=None, now=None):
+    """Why `pickup archive --confirmed` would take a non-seed branch — the same prove(),
+    probably() and carried_hint() chain cmd_archive runs, plus its worktree-removal guards,
+    reusing b.proof when survey() already probed the branch and `known` ({tip: carried()
+    result}) when classify() already ran carried()."""
+    if not tgt or b.live:
+        return None
+    if b.worktree is not None:
+        dirty = b.uncommitted if b.uncommitted is not None else uncommitted(b.worktree)
+        if ((b.worktree_gitdir and lock_fresh(b.worktree_gitdir, now or time.time()))
+                or dirty != 0 or not removable_worktree(b.worktree, b.worktree_gitdir)):
+            return None
+    elif not b.probed:
+        for path, wname, gitdir in worktrees(repo):
+            if wname == b.name:
+                if ((gitdir and lock_fresh(gitdir, now or time.time())) or uncommitted(path) != 0
+                        or not removable_worktree(path, gitdir)):
+                    return None
+    proof = b.proof if b.probed else (b.proof or prove(repo, b, tgt) or probably(repo, b, tgt))
+    return proof or carried_hint(repo, b.name, b, tgt, known=known)
 
 
 # ---- reaping: empty branches, and what code can prove superseded (docs/record/branch-reaping-2026-10-04.md)
@@ -1110,7 +1515,10 @@ def merge_adds(repo, tip, tgt):
     conflicting hunk is one main rewrote after taking the branch's patch (generalized-2, kids/
     start: production.yaml edited again since) — main's side is the newer word; a hunk main
     never touched merges cleanly and shows up here."""
-    r = git(repo, "merge-tree", "--write-tree", "--no-messages", "-X", "ours", tgt, tip)
+    # git hands -X to no external driver, so a `merge=keel` doc (regatta's docs/) conflicted here and C1/C2 went
+    # silent: the keel driver is swapped for merge-file's hunk-level --ours for this call (plan-header-merge review)
+    r = git(repo, "-c", "merge.keel.driver=git merge-file --ours %A %O %B",  # cq: git-floor an older git fails the call, read as no tree
+            "merge-tree", "--write-tree", "--no-messages", "-X", "ours", tgt, tip)
     tree = r.stdout.split("\n", 1)[0].strip() if r.returncode == 0 else ""
     if not re.fullmatch(r"[0-9a-f]{40,64}", tree):
         return None
@@ -1199,7 +1607,8 @@ def classify(repo, b, tgt, closed=None, now=None):
     `bin/pr carried` still has a PR to close, and one rule serves both reapers (review). `closed` maps
     branch → (number, closed date) of PRs closed unmerged (closed_prs()). Facts are what the
     weekly judge reads: patches on main, share of added lines on main, files missing on main,
-    idle days, PR, carries pointer, last asked. Reads only; archive() is the caller's."""
+    idle days, PR, carries pointer, last asked, and for C3–C6 whether `pickup archive --confirmed`
+    would take the branch (`archive` proof/hint, `archivable` bool). Reads only; archive() is the caller's."""
     now = now or time.time()
     tip = b.local or b.remote
     base = out(repo, "merge-base", tgt, tip) if tgt and tip else ""
@@ -1208,6 +1617,7 @@ def classify(repo, b, tgt, closed=None, now=None):
     if b.live or now - (b.touched or b.when) < REAP_AFTER:
         return "C7", facts
     if not base:
+        facts["archive"], facts["archivable"] = None, False
         return "C6", facts
     facts["base"] = base
     facts["cherry"] = cherry_counts(repo, base, tip, tgt)
@@ -1218,12 +1628,15 @@ def classify(repo, b, tgt, closed=None, now=None):
     added = added_lines(repo, base, tip)
     if pool is not None and added is not None:
         facts["share"] = share(added, pool[0])
-    if not b.carried and (b.superseded or superseded(repo, b, tgt)):
-        return "C1", facts
-    if not b.carried and superseded(repo, b, tgt, anywhere=True):
-        return "C2", facts
     all_patches = bool(facts["cherry"]) and facts["cherry"][0] == facts["cherry"][1] > 0
-    hint = carried(repo, b.name, tip, tgt) or ""
+    if not b.carried and (b.superseded or (all_patches and superseded(repo, b, tgt))):
+        return "C1", facts
+    if not b.carried and all_patches and superseded(repo, b, tgt, anywhere=True):
+        return "C2", facts
+    raw_hint = carried(repo, b.name, tip, tgt)
+    proof = archive_proof(repo, b, tgt, known={tip: raw_hint} if tip else None, now=now)
+    facts["archive"], facts["archivable"] = proof, bool(proof)
+    hint = raw_hint or ""
     if b.carried or hint.startswith("carried by ") or all_patches:
         facts["hint"] = hint if hint.startswith("carried by ") else (
             f"launched, then edited: {round(100 * (facts['share'] or 0))} % of its lines remain" if all_patches else "")
@@ -1264,6 +1677,9 @@ def classify_line(b, case, facts):
     if facts.get("asked"):
         asked = facts["asked"]
         parts.append(f"last asked \"{asked[:100] + '…' if len(asked) > 100 else asked}\"")
+    if case in ("C3", "C4", "C5", "C6"):
+        parts.append(f"archive would take it ({facts['archive']})" if facts.get("archive")
+                     else "set aside — archive would refuse")
     return f"{case} {CASES[case]} · {b.name} · " + ", ".join(parts)
 
 
@@ -1378,13 +1794,125 @@ def archive(repo, b, reason, now=None):
         if r.returncode:
             return True, f"{b.name} (its GitHub copy kept: {(r.stderr or 'push failed').strip().splitlines()[-1][:60]})"
         git(repo, "update-ref", "-d", f"refs/remotes/origin/{b.name}")  # gone from VS Code without a fetch
+    drop_intent(repo, b.name)
     return True, b.name
+
+
+INTENT_REFS = ("refs/build-intent/", "refs/build-intent-origin/")
+
+
+def drop_intent(repo, name):
+    """A prepared build's saved intent goes with its archived branch (wharf-runs' landingready, overhead-s7 D2-C): the
+    per-branch ref the preparation published to origin, deleted under a lease on what this clone knows of it (the
+    owner's standing D5, as for the branch's own copy, hence GIT_PUSH_OK), then this clone's copies. Only where this
+    clone published or adopted one, so archiving a branch that never prepared costs no network call. Best effort: a
+    lease another host's newer write broke keeps origin's copy, and the clone's copies go either way (nothing archives
+    the branch again to retry)."""
+    if not name.startswith("claude/"):
+        return
+    known = [(ns, out(repo, "rev-parse", "-q", "--verify", ns + name)) for ns in INTENT_REFS]
+    sha = next((v for _, v in known if v), "")
+    if not sha:
+        return
+    git(repo, "push", "-q", f"--force-with-lease=refs/build-intent/{name}:{sha}", "origin",
+        "--delete", f"refs/build-intent/{name}", env=dict(os.environ, GIT_PUSH_OK="1"), timeout=40)
+    for ns, v in known:
+        if v:
+            git(repo, "update-ref", "-d", ns + name, v)
+
+
+PINS_NAME = "pins"   # wharf-runs' landingready.PINS_NAME: `<date> <sha> <ref> <branch|->`, one line per pin and branch
+PIN_RE = re.compile(r"refs/(?:build-intent|claude-accepted)/[0-9a-f]{40}")   # never refs/build-intent/claude/…
+PIN_RECEIPTS = ("landing-ready.json", "strays-accepted.json")   # per git dir: landingready's receipt, pr's acceptance
+
+
+def prune_pins(repo, now=None):
+    """Drop each local source pin (wharf-runs' refs/build-intent/<sha>, pr's refs/claude-accepted/<tip>) ARCHIVE_TTL_DAYS
+    after its `claude/pins` line's date, once nothing live names it: no receipt in any of the repo's git dirs holds its
+    sha, and no line's branch is live here (refs/heads, origin's copy, or its archive, which this prune ages out).
+    A pin no line records (made before the record, or its line lost) is dated today: it goes a week later, never
+    stays for good (overhead-s7 D1-B, the owner's Save, 2026-11-17). A receipt that will not read keeps every pin.
+    Returns how many pins went."""
+    gd = common_dir(Path(repo))
+    now = now or time.time()
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    cutoff = time.strftime("%Y-%m-%d", time.localtime(now - ARCHIVE_TTL_DAYS * 86400))
+    # a listing that fails reads as no answer, never as no refs: every pin stays (out() would read it as nothing live)
+    pins = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/build-intent/", "refs/claude-accepted/")
+    refs = git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/", "refs/archive/")
+    if pins.returncode or refs.returncode:
+        return 0
+    present = {}
+    for line in pins.stdout.splitlines():
+        sha, _, ref = line.partition(" ")
+        if PIN_RE.fullmatch(ref):
+            present[ref] = sha
+    path = gd / "claude" / PINS_NAME
+    if not present and not path.exists():
+        return 0
+    path.parent.mkdir(exist_ok=True)
+    receipts = []
+    for d in [gd, *sorted((gd / "worktrees").glob("*"))]:
+        for name in PIN_RECEIPTS:
+            f = d / "claude" / name
+            try:
+                receipts.append(f.read_text())
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return 0
+    live = set()
+    for ref in refs.stdout.splitlines():
+        for ns in ("refs/heads/", "refs/remotes/origin/", "refs/archive/origin/", "refs/archive/"):
+            if ref.startswith(ns):
+                live.add(ref[len(ns):])
+                break
+    pruned = 0
+    with open(path, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        lines = [l for l in f.read().splitlines() if len(l.split()) == 4]
+        by_ref = {}
+        for l in lines:
+            by_ref.setdefault(l.split()[2], []).append(l)
+        for ref in present:
+            if ref not in by_ref:
+                by_ref[ref] = [f"{today} {ref.rsplit('/', 1)[-1]} {ref} -"]
+        kept = []
+        for ref, group in by_ref.items():
+            expired = all(l.split()[0] <= cutoff for l in group)
+            sha = ref.rsplit("/", 1)[-1]
+            named = (any(sha in r for r in receipts)
+                     or any(l.split()[3] != "-" and l.split()[3] in live for l in group))
+            if ref in present:
+                if expired and not named and not git(repo, "update-ref", "-d", ref, present[ref]).returncode:
+                    pruned += 1
+                    continue
+            elif expired:
+                continue   # gone already (deleted by hand): its line goes once it has aged out too
+            kept += group
+        if kept != lines:
+            f.seek(0)
+            f.truncate()
+            f.write("".join(f"{l}\n" for l in kept))
+    return pruned
 
 
 def prune_archive(repo, now=None):
     """Delete each archive ref ARCHIVE_TTL_DAYS after its record's date — only if it still
     points at the recorded commit — and mark the line ` · pruned <date>`, so the record keeps
-    answering "what happened to branch x" after the ref is gone. Returns how many."""
+    answering "what happened to branch x" after the ref is gone. Returns how many. The archive's
+    pass prunes the preparations' source pins after it (prune_pins), best effort."""
+    try:
+        return _prune_archive(repo, now)
+    finally:
+        try:
+            prune_pins(repo, now)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass   # the next sync's pass tries again
+
+
+def _prune_archive(repo, now=None):
     path = common_dir(Path(repo)) / "claude" / ARCHIVE_NAME
     lines = read_lines(path)
     if not lines:

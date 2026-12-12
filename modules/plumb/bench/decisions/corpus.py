@@ -27,11 +27,15 @@ diff misread as the recommendation). A new-shape item is labelled on "the block 
     accepted-answered   the owner answered and agreed: the recommended option's letter alone, the
                         recommendation's words, "= recommended" (the form's button), its bulk
                         form "= recommended (accept all)" (`bulk` = 1, docs/subagent-cache-2026-10-04.md
-                        D5) or a bare
+                        D5), "as recommended" / "take the recommendation"… or a bare
                         yes/ok/agree… (a yes to a negative pick reads as a no to it: overruled)
     accepted+note/+question, overruled   as above; with options, the letter decides (after
-                        any "yes,"), and free text with no letter overrules
-Any answer is `y_touched` here — the bench's `touched` asks whether the owner writes anything, and in
+                        any "yes," or "as recommended,"), and free text with no letter overrules
+    superseded          "superseded, no pick", a bare "superseded", or "superseded by …" naming no
+                        option and making no choice: neither overruled nor known for scoring
+    a relay or a take   `Relayed from <who> (…): <pick>`, `Taken unattended (…): <pick>`: the pick after the
+                        head, labelled as above (pick_body)
+Any answer but a superseded one is `y_touched` here — the bench's `touched` asks whether the owner writes anything, and in
 this shape answering is writing. The recommendation is the first committed non-empty Recommended
 line; the wait runs from the item's first commit to the first commit with a non-empty block. An
 answer block that runs into prose below the list (no heading or `---` after it) is skipped,
@@ -76,10 +80,51 @@ TAKE_RE = re.compile(r"^\s*=\s*recommended(?:\s*\(accept all\))?\s*$", re.I)
 BULK_RE = re.compile(r"^\s*=\s*recommended\s*\(accept all\)\s*$", re.I)
 AGREE_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup|ok|okay|agree|agreed|approved|sure|fine|lgtm|sounds good|all good)\b"
                       r"[\s.!—–\-:,]*", re.I)
+ITEM_LEAD_RE = re.compile(r"^\s*(?:Other\s*[—–:-]\s*)?(?:D\d+\s*[:.—–-]\s*)?", re.I)
+REC_AGREE_RE = re.compile(
+    r"^\s*(?:(?:yes|yeah|yep|yup|ok|okay|agree|agreed|approved|sure|fine)\b[\s.!—–\-:,]*)?"
+    r"(?:(?:=|as|per)\s*(?:the\s+|your\s+)?recommend(?:ed|ation)(?:\s+(?:one|option|pick))?"
+    r"|(?:(?:i|we)(?:['’]d|['’]ll|\s+would|\s+will)?\s+)?(?:go|agree|follow|take|stick|going)\s+(?:with\s+)?"
+    r"(?:the\s+|your\s+)?recommend(?:ed|ation)(?:\s+(?:one|option|pick))?"
+    r"|recommended(?=\s*(?:$|[.!—–\-:,;?(])))(?![\w'’])"
+    r"[\s.!—–\-:,]*",
+    re.I,
+)
+PAREN_LETTER_RE = re.compile(r"^(?:\(\s*(?:option\s+)?|option\s+)\**([A-Za-z])\**\s*\)?(?=\n|\s*(?:$|[—–\-:.,;?!(]))", re.I)
+CONTRADICT_RE = re.compile(r"^(?:(?:actually\s+|wait[\s,]+|(?:but|except|however)[\s,]+)?(?:no|not|never|instead|rather)"
+                           r"|(?:but|except|however)[\s,]+(?:scrap|drop|skip|cancel|wait|hold|change|switch))\b", re.I)
+# "Recommended: Monday" names its own answer: the bare word agrees only when nothing follows it
+BARE_REC_RE = re.compile(r"^\s*(?:(?:yes|yeah|yep|yup|ok|okay|agree|agreed|approved|sure|fine)\b[\s.!—–\-:,]*)?recommended\b", re.I)
+# an option letter standing alone in a note ("but B", "**C** instead"); "A" or "I" before a lowercase word is English
+STANDALONE_LETTER_RE = re.compile(r"(?<![\w'’])\**([A-Z])\**(?![\w'’])")
+# a choice inside a "superseded by …" answer: a pick, not a supersession
+CHOICE_RE = re.compile(r"\b(?:take|pick|picked|choose|chose|go\s+with|use|in\s+favou?r\s+of)\b", re.I)
+# letters an item without listed options may still name (the old shape keeps its options in prose)
+ANY_LETTERS = frozenset("ABCDEFGH")
+SUPERSEDED_RE = re.compile(
+    r"^\s*(?:"
+    r"superseded(?:\s*(?:[,;:—–/-]\s*|\(\s*)no\s+pick\b[^?]*"
+    r"|\s+(?:by|in)\s+[^?\n]+?(?:\s*(?:[,;:—–/-]\s*|\(\s*)no\s+pick\b[)]?)?"
+    r")?"
+    r"|no\s+pick\s*(?:[,;:—–/-]\s*|\(\s*)superseded\b[^?]*"
+    r")\s*[.!]*$",
+    re.I,
+)
 # a bare yes to a negative pick ("no, skip it") reads as a no to the pick; ok, agreed and the rest still agree
 YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup)\b", re.I)
 NEGATIVE_RE = re.compile(r"^\s*(?:no|not|don't|do not|never|skip)\b", re.I)
 DONE_RE = re.compile(r"^\s*>\s*\*\*(Done|Built|Designed|Applied|Fixed|Landed|Launched|Not built|Deferred|Shipped|Weekly)", re.I)
+# A relayed or taken answer (`Relayed from <who> (<source>, <date>): A — …`, `Taken unattended (…): …`) is the pick
+# after its head, judged as any answer: the head alone is free text with no letter, which read every relay as
+# overruled (16 in the 2026-11-09 memo's week; embark 2026-11-02 D3-A, landing-rest). keel's own head pattern where
+# keel has it, so the two read one shape; this copy of it otherwise.
+TAKEN_HEAD_RE = re.compile(r"^\s*(?:Taken (?:unattended|in chat) \([^)]*\)|Relayed from [^:\n]{0,80}):\s*")
+
+
+def pick_body(memo, final):
+    """`final` without a relay's or a take's head: the pick it carries."""
+    m = (getattr(memo, "PICK_TAKEN_RE", None) or TAKEN_HEAD_RE).match(final or "")
+    return final[m.end():] if m and final[m.end():].strip() else final   # a head with no pick stays as written
 
 
 def load_memo():
@@ -93,7 +138,97 @@ def load_memo():
 
 
 def sh(*args, cwd=None):
-    return subprocess.run(args, capture_output=True, text=True, cwd=cwd).stdout
+    # errors="replace": one non-UTF-8 byte in an old revision must not lose the whole channel
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", cwd=cwd).stdout
+
+
+def file_history(repo: str, rel: str) -> list:
+    """Oldest first, with the path each blob actually had. Lower similarity recovers edited moves.
+
+    A delete/add of decision documents could be a re-file Git could not follow. That first
+    snapshot, or a shallow boundary, cannot date an answer it holds; only earlier history can.
+    A copy (`C`, which `--follow` reports beside renames) is the document's introduction: its
+    source stays, so the source's history is another document's and is never read as this one's.
+    A followed rename starts fresh too when its source is not a decision document, is excluded,
+    or the whole commit pairs that source with another destination.
+    """
+    log = sh("git", "-C", repo, "log", "--follow", "-M20%", "--format=%H %ct",
+             "--name-status", "-z", "--", rel)
+    parts, commits = iter(log.split("\0")), []
+    sha, ts = None, None
+    for part in parts:
+        token = part.lstrip("\n")
+        if re.fullmatch(r"[0-9a-f]{40,64} \d+", token):
+            sha, ts = token.split()
+        elif token and sha:
+            old = next(parts, None)
+            path = next(parts, None) if token.startswith(("R", "C")) else old
+            if old is None or path is None:
+                break  # a log cut mid-entry (git killed): keep the whole entries read so far
+            commits.append((sha, int(ts), path, token, old))
+    for i, (sha, ts, path, status, source) in enumerate(commits):
+        if status.startswith("C") or (status.startswith("R") and not same_document_rename(repo, sha, source, path)):
+            # Newest first: everything older belongs to another document or a template.
+            commits = commits[:i] + [(sha, ts, path, "A", source)]
+            break
+    commits.reverse()
+    if not commits:
+        return []
+    first_sha, _, _, status, _ = commits[0]
+    header = sh("git", "-C", repo, "cat-file", "commit", first_sha).split("\n\n", 1)[0]
+    parents = [l.split()[1] for l in header.splitlines() if l.startswith("parent ")]
+    dated = status == "A" and bool(header)
+    if parents:
+        visible = sh("git", "-C", repo, "show", "-s", "--format=%P", first_sha).split()
+        dated = dated and len(parents) == 1 and visible == parents
+        if dated:
+            dated = sh("git", "-C", repo, "cat-file", "-t", parents[0]).strip() == "commit" and not refiled_from(
+                repo, parents[0], first_sha)
+    return [(sha, ts, path, i > 0 or dated, status.startswith(("R", "C")))
+            for i, (sha, ts, path, status, _) in enumerate(commits)]
+
+
+DATED_NAME = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+def same_document_rename(repo: str, sha: str, source: str, path: str) -> bool:
+    """Validate --follow's source against the whole commit and the parent's corpus scope.
+
+    Path-limited rename detection can steal a source actually filed elsewhere in the commit.
+    Keep the diff unrestricted so its stronger pairing wins, including non-Markdown destinations.
+    A dated memo renamed to another date is a new memo written from its sibling's template.
+    """
+    if any(x in "/" + source for x in EXCLUDE):
+        return False
+    was, now = (set(DATED_NAME.findall(os.path.basename(p))) for p in (source, path))
+    if was and now and not was & now:
+        return False
+    parts = iter(sh("git", "-C", repo, "diff-tree", "-r", "-M20%", "--diff-filter=R",
+                    "--name-status", "-z", sha + "^", sha).split("\0"))
+    for status in parts:
+        if status:
+            old, new = next(parts, None), next(parts, None)
+            if old is None or new is None:
+                return False  # a cut diff proves no pairing: start the document fresh
+            if (old == source) != (new == path):  # either end paired elsewhere: another document
+                return False
+    return "➤ Answer" in sh("git", "-C", repo, "show", "%s^:%s" % (sha, source))
+
+
+def refiled_from(repo: str, parent: str, sha: str) -> list:
+    """Decision documents `sha` deleted: the corpus would have read each (a `➤ Answer` line in
+    `parent`, no EXCLUDE part, unpaired by `-M20%`), so a document added beside one may be its
+    unfollowed re-file; a decision document moved elsewhere in the commit is no candidate.
+    Detect renames across the whole tree before filtering genuine deletions to Markdown sources.
+    An unrelated deletion (a README, a brief) proves nothing either way and leaves the add dated."""
+    gone = [p for p in sh("git", "-C", repo, "diff-tree", "-r", "-M20%", "--diff-filter=D",
+                          "--name-only", "-z", parent, sha).split("\0")
+            if p.endswith(".md") and not any(x in "/" + p for x in EXCLUDE)]
+    if not gone:
+        return []
+    held = sh("git", "-C", repo, "grep", "-l", "-z", "--fixed-strings", "\u27a4 Answer", parent, "--",
+              *(":(literal)" + p for p in gone))
+    return [p.split(":", 1)[1] if ":" in p else p for p in held.split("\0") if p]
 
 
 def norm(s):
@@ -102,13 +237,87 @@ def norm(s):
     return re.sub(r"\s+", " ", s).strip().rstrip(".").lower()
 
 
+def names_letter(tail: str, letters, but: str = "") -> bool:
+    """True when `tail` names one of `letters` (other than `but`) as a pick would: a capital standing
+    alone ("but B", "**C** instead"), bar an "A" or "I" opening a sentence before a lowercase word
+    ("A bit slower is fine"); or a lowercase letter after "option" (any), after but/take/pick, or ending
+    the note (never "a" or "i" there: the article and the pronoun)."""
+    tail = tail or ""
+    but = (but or "").upper()
+    for m in STANDALONE_LETTER_RE.finditer(tail):
+        x = m.group(1)
+        if x in ("A", "I") and re.match(r"\s+[a-z]", tail[m.end():]) \
+                and re.search(r"(?:^|[.!?]\s+)\**$", tail[:m.start()]):
+            continue
+        if x in letters and x != but:
+            return True
+    for m in LOWER_LETTER_RE.finditer(tail):
+        x = (m.group(1) or m.group(2) or m.group(3)).upper()
+        if not m.group(1) and x in ("A", "I"):
+            continue
+        if x in letters and x != but:
+            return True
+    return False
+
+
+# a lowercase option letter: after "option", after but/take/pick, or alone at the note's end
+LOWER_LETTER_RE = re.compile(r"\boption\s+\**([a-z])\**(?![\w'’])"
+                             r"|\b(?:but|take|pick)\s+\**([a-z])\**(?![\w'’])"
+                             r"|(?<![\w'’.])\**([a-z])\**\s*[.!]*$")
+
+
+def is_superseded(text: str, options: tuple = (), labels: tuple = ()) -> bool:
+    """True when `text` closes the item as superseded without picking a listed option: "superseded,
+    no pick" and a bare "superseded" always; "superseded by …" only while it names no option (a letter,
+    bold or lowercase at the end, a label) and makes no choice ("in favour of", "take")."""
+    b = ITEM_LEAD_RE.sub("", text or "", count=1).strip()
+    if "?" in b or not SUPERSEDED_RE.match(b):
+        return False
+    if re.search(r"\bno\s+pick\b", b, re.I):
+        return True
+    rest = re.sub(r"^superseded\b", "", b, count=1, flags=re.I)
+    if CHOICE_RE.search(rest):
+        return False
+    letters = {o[0].upper() for o in (options or ()) if o} or ANY_LETTERS
+    m = re.match(r"^\s*(?:by|in)\s+(?:option\s+)?\**([A-Za-z])\**\s*[.!]*$", rest, re.I)
+    if m and m.group(1).upper() in letters:
+        return False
+    if names_letter(rest, letters):
+        return False
+    for lab in labels or ():
+        lab = REC_LABEL_RE.sub("", lab).strip()
+        if len(lab) > 1 and re.search(r"(?<![\w'’])%s(?![\w'’])" % re.escape(lab), rest, re.I):
+            return False
+    return True
+
+
+REC_LABEL_RE = re.compile(r"\(\s*recommended\s*\)", re.I)
+
+
+def rec_agree(f: str):
+    """REC_AGREE_RE's match on `f`, or None for a bare "Recommended" with words after it."""
+    m = REC_AGREE_RE.match(f)
+    if m and BARE_REC_RE.match(f) and f[m.end():].strip():
+        return None
+    return m
+
+
 def kind_of(changed, done, rec, final):
     if not changed:
         return "accepted-done" if done else "accepted-silent"
+    if is_superseded(final or ""):
+        return "superseded"
     r, f = norm(rec), norm(final)
     if f.startswith(r):
         tail = f[len(r):].strip(" —-:,")
         return "accepted+question" if "?" in tail else "accepted+note"
+    raw = ITEM_LEAD_RE.sub("", (final or "").strip(), count=1).strip()
+    m = rec_agree(raw)
+    if m:
+        tail = raw[m.end():].strip()
+        pick = LETTER_RE.match(rec or "")
+        if not _rec_tail_refused(tail, rec, pick, ANY_LETTERS if pick else ()):
+            return note_or_question(tail) if tail else "accepted-answered"
     return "overruled"
 
 
@@ -116,19 +325,62 @@ def note_or_question(tail):
     return "accepted+question" if "?" in tail else "accepted+note"
 
 
+def _rec_tail_refused(tail: str, rec: str, pick: object, letters=()) -> bool:
+    """True when the note after "as recommended" takes it back: a contradiction, a "not <the pick>",
+    or another listed option named in it ("as recommended, but B")."""
+    if tail and CONTRADICT_RE.match(tail) and not norm(tail).startswith(norm(rec)):
+        return True
+    if pick and names_letter(tail, letters, but=pick.group(1)):
+        return True
+    return bool(pick and re.search(r"\b(?:not|never|instead of|rather than)\s+" + re.escape(pick.group(1)) + r"\b", tail))
+
+
+def ask_as_recommended(answer: str, labels: list, rec: set) -> bool:
+    """True when an AskUserQuestion free-text answer agrees with the recommended label(s)."""
+    f = ITEM_LEAD_RE.sub("", (answer or "").strip(), count=1).strip()
+    if not rec or "?" in f:
+        return False
+    m = rec_agree(f)
+    if not m:
+        return False
+    tail = f[m.end():].strip()
+    if not tail:
+        return True
+    if CONTRADICT_RE.match(tail):
+        return False
+    for lab in labels:
+        if lab in rec or not lab:
+            continue
+        # a label as a word of the note, never a substring ("B" in "brief", "No" in "now")
+        if len(lab) > 1 and re.search(r"(?<![\w'’])%s(?![\w'’])" % re.escape(lab), tail, re.I):
+            return False
+        lm = re.match(r"^(?:option\s+)?([A-Za-z])(?=$|[\s—–\-:.,;()])", lab, re.I)
+        if lm and re.match(r"^(?:\(\s*)?(?:option\s+)?\**%s\**\s*\)?(?=$|[\s—–\-:.,;)])" % re.escape(lm.group(1)), tail, re.I):
+            return False
+    # another option's letter anywhere in the note ("as recommended, but B"), as the memo channel reads it
+    others = {lm.group(1).upper() for lab in labels if lab and lab not in rec
+              for lm in [re.match(r"^(?:option\s+)?([A-Za-z])(?=$|[\s—–\-:.,;()])", lab, re.I)] if lm}
+    return not names_letter(tail, others)
+
+
 def kind_new(done, rec, final, options):
     """A D10 item's label: the Answer block is the owner's alone, so empty = not answered."""
     if not final.strip():
         return "accepted-done" if done else "accepted-silent"
-    f = final.strip()
+    f = ITEM_LEAD_RE.sub("", final.strip(), count=1).strip()
+    if not f:
+        return "overruled"
     if TAKE_RE.match(f):
         return "accepted-answered"
-    agree = AGREE_RE.match(f)
+    if is_superseded(f, options):
+        return "superseded"
+    rec_m = rec_agree(f)
+    agree = rec_m or AGREE_RE.match(f)
     pick = LETTER_RE.match(rec) if options else None
     if pick:
-        # "B", "Yes, B", "ok — A": the letter decides, after any word of agreement
+        # "B", "Yes, B", "ok — A", "As recommended, B": the letter decides, after any word of agreement
         body = f[agree.end():] if agree else f
-        mf = LETTER_RE.match(body)
+        mf = LETTER_RE.match(body) or PAREN_LETTER_RE.match(body)
         if mf:
             if mf.group(1).upper() != pick.group(1).upper():
                 return "overruled"
@@ -136,8 +388,11 @@ def kind_new(done, rec, final, options):
             return note_or_question(tail) if tail else "accepted-answered"
     if norm(f) == norm(rec):
         return "accepted-answered"
-    if agree and not (NEGATIVE_RE.match(rec) and YES_RE.match(f)):
+    if agree and (rec_m or not (NEGATIVE_RE.match(rec) and YES_RE.match(f))):
         tail = f[agree.end():].strip()
+        letters = {o[0].upper() for o in (options or ()) if o}
+        if rec_m and _rec_tail_refused(tail, rec, pick, letters):
+            return "overruled"
         return note_or_question(tail) if tail else "accepted-answered"
     if not pick:
         r, nf = norm(rec), norm(f)
@@ -149,7 +404,7 @@ def kind_new(done, rec, final, options):
 
 def row(it, repo, path, m, rec, final, kind, known, touched, wait, has_options):
     """One corpus row; a D10 row also carries `shape: new` (questions.py words its state by it)."""
-    rec_date = dt.datetime.utcfromtimestamp(rec[1]).strftime("%Y-%m-%d")
+    rec_date = dt.datetime.utcfromtimestamp(rec[1]).strftime("%Y-%m-%d") if rec[1] is not None else None
     out = {
         "key": "%s:%s:%s" % (os.path.basename(repo), os.path.basename(path), it["id"]),
         "repo": os.path.basename(repo), "file": os.path.relpath(path, ROOT),
@@ -157,8 +412,9 @@ def row(it, repo, path, m, rec, final, kind, known, touched, wait, has_options):
         "body": it["body"], "recommendation": rec[0], "final": final, "rec_date": rec_date,
         "kind": kind, "y_override": int(kind == "overruled"), "y_touched": int(touched),
         "known": int(known), "bulk": int(bool(BULK_RE.match(final or ""))),
-        "wait_hours": round((wait[0] - rec[1]) / 3600, 1) if wait else None,
+        "wait_hours": round((wait[0] - rec[1]) / 3600, 1) if wait and rec[1] is not None else None,
         "answered_ts": wait[0] if wait else None,  # bin/interruptions windows D-items on it
+        "answered_commit": wait[1] if wait else None,
         "has_options": has_options,
         "state_chars": len((it["title"] or "") + (it["body"] or "") + rec[0]),
     }
@@ -181,37 +437,64 @@ def build(memo):
             continue
         # both sides resolved: git names the toplevel by its real path, grep by the one it was given
         rel = os.path.relpath(os.path.realpath(path), os.path.realpath(repo))
-        log = sh("git", "-C", repo, "log", "--follow", "--format=%H %ct %an", "--reverse", "--", rel)
-        commits = [l.split(" ", 2) for l in log.split("\n") if l.strip()]
+        commits = file_history(repo, rel)
         if not commits:
             skipped["uncommitted"] += 1
             continue
         first, changed_at = {}, {}
         new_first, answered_at = {}, {}  # D10's shape: first Recommended line, first non-empty block
-        for sha, ts, author in commits:
-            blob = sh("git", "-C", repo, "show", "%s:%s" % (sha, rel))
+        answered_seen = set()
+        previous_answers, previous_titles = {}, {}
+        for sha, ts, historic_path, dated, moved in commits:
+            blob = sh("git", "-C", repo, "show", "%s:%s" % (sha, historic_path))
             if not blob:
                 continue
             try:
                 _, its, _ = memo.parse(blob)
             except Exception:
                 continue
+            # D-ids repeat in every memo: across a rename, an item whose title differs is
+            # another document's, and its earlier state is dropped rather than carried.
+            retitled = {it["id"] for it in its if moved and it["id"] in previous_titles
+                        and norm(it["title"]) != previous_titles[it["id"]]}
+            for key in retitled:
+                for state in (first, changed_at, new_first, answered_at, previous_answers):
+                    state.pop(key, None)
+                answered_seen.discard(key)
             for it in its:
+                proven = dated and it["id"] not in retitled  # a followed move dates what it first holds
                 if it.get("shape") == "new":
-                    if it["recommended"]:  # a pick filled in later counts from that commit
-                        new_first.setdefault(it["id"], (it["recommended"], int(ts), sha))
-                    if (it["answer"] or "").strip() and it["id"] not in answered_at:
-                        answered_at[it["id"]] = (int(ts), sha, author)
+                    if it["recommended"] and it["id"] not in new_first:
+                        if moved and it["id"] in first:  # converted at a move: asked when the old box was
+                            new_first[it["id"]] = (it["recommended"], first[it["id"]][1], first[it["id"]][2])
+                        else:  # a pick filled in later counts from that commit
+                            new_first[it["id"]] = (it["recommended"], ts if proven else None, sha)
+                    if (it["answer"] or "").strip() and it["id"] not in answered_seen:
+                        answered_seen.add(it["id"])
+                        if moved and it["id"] in first:
+                            # A conversion carries provenance only while its answer is unchanged.
+                            if norm(it["answer"]) != norm(previous_answers.get(it["id"])):
+                                if dated:
+                                    answered_at[it["id"]] = (ts, sha)
+                            elif it["id"] in changed_at:
+                                answered_at[it["id"]] = changed_at[it["id"]]
+                            elif first[it["id"]][1] is not None:  # the prefill stood: its own commit
+                                answered_at[it["id"]] = first[it["id"]][1:]
+                        elif proven:
+                            answered_at[it["id"]] = (ts, sha)
                     continue
                 a = it["answer"]
                 if a is None:
                     continue
                 if it["id"] not in first:
-                    first[it["id"]] = (a, int(ts), sha)
+                    first[it["id"]] = (a, ts if proven else None, sha)
                 elif it["id"] not in changed_at and norm(a) != norm(first[it["id"]][0]):
-                    changed_at[it["id"]] = (int(ts), sha, author)
+                    changed_at[it["id"]] = (ts, sha)
+            previous_answers = {it["id"]: it["answer"] for it in its}
+            previous_titles.update({it["id"]: norm(it["title"]) for it in its})  # the last title each id had
         try:
-            lines, its, _ = memo.parse(open(path, encoding="utf-8", errors="replace").read())
+            with open(path, encoding="utf-8", errors="replace") as source:
+                lines, its, _ = memo.parse(source.read())
         except Exception:
             skipped["parse-error-head"] += 1
             continue
@@ -233,8 +516,9 @@ def build(memo):
             done = any(DONE_RE.match(l) for l in tail)
             changed = norm(rec[0]) != norm(final)
             kind = kind_of(changed, done, rec[0], final)
-            items.append(row(it, repo, path, m, rec, final, kind, done or changed,
-                             kind in ("overruled", "accepted+note", "accepted+question"),
+            sup = kind == "superseded"
+            items.append(row(it, repo, path, m, rec, final, kind, (done or changed) and not sup,
+                             kind in ("overruled", "accepted-answered", "accepted+note", "accepted+question"),
                              changed_at.get(it["id"]), bool(OPTIONS_RE.search(it["body"] or ""))))
     return items, skipped
 
@@ -243,7 +527,8 @@ def new_item(memo, it, k, its, lines, new_first, answered_at, path, repo, m, ski
     """One D10-shape item as a corpus row, or None: uncommitted, describing the format, or an answer
     block that runs into prose below the D-list (memo's own guard; the agent's text there would
     read as the owner overruling). `touched` is the bench's question as written — the owner wrote anything —
-    which in this shape is any answer at all; `known` the same, or a reply that acted on it."""
+    which in this shape is any answer at all (bar a superseded item with no pick); `known` the same, or a
+    reply that acted on it."""
     rec = new_first.get(it["id"])
     if not rec:
         return None
@@ -260,8 +545,9 @@ def new_item(memo, it, k, its, lines, new_first, answered_at, path, repo, m, ski
     answered = bool(final.strip())
     nxt = its[k + 1]["start"] if k + 1 < len(its) else len(lines)
     done = any(DONE_RE.match(l) for l in lines[(it["answer_end"] or it["end"]):nxt])
-    kind = kind_new(done, rec[0], final, it.get("options"))
-    return row(it, repo, path, m, rec, final, kind, done or answered, answered,
+    kind = kind_new(done, rec[0], pick_body(memo, final), it.get("options"))
+    sup = kind == "superseded"
+    return row(it, repo, path, m, rec, final, kind, (done or answered) and not sup, answered and not sup,
                answered_at.get(it["id"]) if answered else None,
                bool(it.get("options")) or bool(OPTIONS_RE.search(it["body"] or "")))
 

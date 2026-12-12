@@ -1,0 +1,1959 @@
+#!/usr/bin/env python3
+"""discord-rig — your Discord from a session, over Discord's HTTP API v10.
+
+  discord-rig check                               eight readiness checks; exit 0 only with no owed and no FAIL
+  discord-rig bot set                             store the bot credential from an attended terminal without echo
+  discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
+  discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
+  discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
+  discord-rig install --schedule|--unschedule|--check|--dry-run  manage the 15-minute LaunchAgent/systemd job
+
+Exit codes: 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
+Stdlib only plus regatta core and comms (API == 1). No gateway, no UI automation, no retry loop.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import platform
+import plistlib
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import termios
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.parsers.expat as expat
+from pathlib import Path
+from typing import Any, Iterator
+
+_LIB_DIR = str(Path(__file__).resolve().parent.parent / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)  # cq: path-load discord-rig finds find_core beside itself
+if "common" not in sys.modules:
+    import find_core  # noqa: E402
+    sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common
+import common  # noqa: E402
+
+API_DEFAULT = "https://discord.com/api/v10"
+UA = "DiscordBot (https://github.com/220labs/regatta, 0.1.0)"
+MAX_UTF16 = 2000
+SNOWFLAKE_RE = re.compile(r"[0-9]{15,22}")
+FLAG_TEAM_PSEUDO = 1 << 10
+FLAG_MESSAGE_CONTENT = 1 << 19
+ALLOW_SEND_VERDICTS = ("send", "send on the owner's word")
+DEFAULT_LABEL = "dev.regatta.discord-rig.ideas"
+SCHEDULE_INTERVAL = 900
+SCHEDULE_WORKDIR = "/"
+REPORT_DAYS = 7
+FAILURE_TITLE = "Discord ideas intake failed"
+UNATTENDED_MARKS = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISCORD_RIG_SCHEDULED")
+LOGBOOK_REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
+RATE_HEADERS = (
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset-after",
+    "x-ratelimit-bucket",
+    "x-ratelimit-scope",
+    "retry-after",
+)
+
+
+class Refused(Exception):
+    """A plain refusal: printed as one line on stderr, exit 2."""
+
+
+class Unreached(Exception):
+    """No valid HTTP answer from Discord came back: a send may or may not have gone."""
+
+
+class Said(Exception):
+    """Discord answered with a non-2xx HTTP status."""
+
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        code: object = None,
+        retry_after: object = None,
+        limits: dict[str, str] | None = None,
+    ) -> None:
+        detail = "HTTP %d" % status
+        if isinstance(code, int) and code:
+            detail += ", code %d" % code
+        if message:
+            detail += ": %s" % message
+        super().__init__(detail)
+        self.status = status
+        self.message = message
+        self.code = code
+        self.retry_after = retry_after
+        self.limits = limits or {}
+
+    def wait_text(self) -> str:
+        val = self.retry_after
+        if val is None or val == "":
+            return "unknown"
+        return clean_line(val) or "unknown"
+
+
+# ---------------------------------------------------------------- paths and custody
+
+
+def config_root() -> Path:
+    return Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config/regatta").expanduser()
+
+
+def rig_dir() -> Path:
+    return config_root() / "discord-rig"
+
+
+def bot_file() -> Path:
+    return rig_dir() / "bot.json"
+
+
+def state_dir() -> Path:
+    root = Path(os.environ.get("REGATTA_STATE") or Path.home() / ".local/state/regatta").expanduser()
+    return root / "discord-rig"
+
+
+def sends_file() -> Path:
+    return state_dir() / "sends.jsonl"
+
+
+def auth_fail_file() -> Path:
+    return state_dir() / "auth-failed.json"
+
+
+def utc_now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_utc_iso(raw: object) -> dt.datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        when = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    return when.astimezone(dt.timezone.utc)
+
+
+def clean_line(text: object) -> str:
+    out: list[str] = []
+    for ch in str(text):
+        if ch in "\r\n\t":
+            out.append(" ")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            continue
+        else:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def seconds(name: str, default: str, positive: bool = False) -> float:
+    raw = os.environ.get(name, default)
+    try:
+        val = float(raw)
+    except ValueError:
+        val = -1.0
+    if not (0 < val if positive else 0 <= val) or not val < 1e6:
+        raise Refused("%s must be a number of seconds%s, not %r" % (name, " above 0" if positive else "", raw))
+    return val
+
+
+def terminal_only(verb: str) -> None:
+    marker = common.unattended_caller()
+    if marker:
+        raise Refused("%s is the owner's, on a terminal: refused under %s" % (verb, marker))
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED"):
+        raise Refused("%s runs in the owner's own terminal, not inside a session" % verb)
+    try:
+        tty = bool(sys.stdin and sys.stdin.isatty())
+    except (OSError, ValueError):
+        tty = False
+    if not tty:
+        raise Refused("%s requires an attended terminal" % verb)
+
+
+def secret_input(prompt: str) -> str:
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    new = list(old)
+    new[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSAFLUSH, new)
+    try:
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        sys.stderr.write("\n")
+    return line.strip()
+
+
+def dir_custody(d: Path) -> str:
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        return "unreadable (%s)" % (e.strerror or type(e).__name__)
+    if stat.S_ISLNK(st.st_mode):
+        return "is a link, not a directory"
+    if not stat.S_ISDIR(st.st_mode):
+        return "is not a directory"
+    return ""
+
+
+def file_custody(p: Path) -> str:
+    dwhy = dir_custody(p.parent)
+    if dwhy:
+        return "parent folder %s" % dwhy
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as e:
+        return "unreadable (%s)" % (e.strerror or type(e).__name__)
+    if stat.S_ISLNK(st.st_mode):
+        return "is a link: keep a regular file mode 600"
+    if not stat.S_ISREG(st.st_mode):
+        return "is not a regular file"
+    if st.st_nlink > 1:
+        return "has more than one hard link"
+    if st.st_mode & 0o077:
+        return "mode %03o, looser than 600" % stat.S_IMODE(st.st_mode)
+    return ""
+
+
+def valid_snowflake(val: object) -> bool:
+    return isinstance(val, str) and bool(SNOWFLAKE_RE.fullmatch(val))
+
+
+def valid_cred(val: object) -> bool:
+    return isinstance(val, str) and bool(val) and not any(c.isspace() or ord(c) < 32 for c in val)
+
+
+def load_bot() -> dict[str, Any]:
+    p = bot_file()
+    why = file_custody(p)
+    if why == "absent":
+        raise Refused("no bot credential here (%s): run `discord-rig bot set` in a terminal" % p)
+    if why:
+        raise Refused("bot.json %s" % why)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refused("bot.json does not read as valid JSON")
+    if not isinstance(doc, dict) or not valid_cred(doc.get("token")):
+        raise Refused("bot.json holds no valid bot credential")
+    for k in ("bot_id", "owner_id", "dm_id"):
+        if doc.get(k) is not None and not valid_snowflake(doc[k]):
+            raise Refused("bot.json holds an invalid %s" % k)
+    return doc
+
+
+def write_atomic_0600(p: Path, text: str) -> None:
+    dwhy = dir_custody(p.parent)
+    if dwhy:
+        raise Refused("%s parent folder %s" % (p.name, dwhy))
+    try:
+        ex = os.lstat(p)
+    except FileNotFoundError:
+        ex = None
+    except OSError as e:
+        raise Refused("%s is unreadable (%s)" % (p.name, e.strerror or type(e).__name__))
+    if ex is not None and (stat.S_ISLNK(ex.st_mode) or not stat.S_ISREG(ex.st_mode)):
+        raise Refused("%s is a link or not a regular file: refusing to overwrite" % p.name)
+    if not p.parent.exists():
+        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(p.parent, 0o700)
+    tmp = p.parent / (".%s.%d.%s.part" % (p.name, os.getpid(), secrets.token_hex(4)))
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def bot_stamp() -> tuple[int, int] | None:
+    try:
+        st = os.lstat(bot_file())
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    return st.st_mtime_ns, st.st_ino
+
+
+def is_auth_latched() -> bool:
+    stamp = bot_stamp()
+    p = auth_fail_file()
+    if stamp is None or file_custody(p) != "":
+        return False
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("bot_mtime_ns") == stamp[0] and doc.get("bot_ino") == stamp[1]
+
+
+def latch_auth_401() -> None:
+    stamp = bot_stamp()
+    if stamp is None:
+        return
+    try:
+        write_atomic_0600(
+            auth_fail_file(),
+            json.dumps({"ts": utc_now_iso(), "bot_mtime_ns": stamp[0], "bot_ino": stamp[1]}) + "\n",
+        )
+    except (OSError, Refused) as e:
+        print("discord-rig: could not record 401 stop (%s)" % e, file=sys.stderr)
+
+
+def clear_auth_latch() -> None:
+    p = auth_fail_file()
+    try:
+        if p.exists() or p.is_symlink():
+            p.unlink()
+    except OSError as e:
+        print("discord-rig: could not clear 401 stop (%s)" % (e.strerror or e), file=sys.stderr)
+
+
+# ---------------------------------------------------------------- send log
+
+
+def parse_sends_rows(p: Path) -> list[dict[str, Any]]:
+    why = file_custody(p)
+    if why == "absent":
+        return []
+    if why:
+        raise Refused("sends.jsonl %s" % why)
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refused("sends.jsonl does not read (%s)" % (getattr(e, "strerror", None) or type(e).__name__))
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            raise Refused("sends.jsonl is corrupt")
+        if (
+            not isinstance(obj, dict)
+            or not isinstance(obj.get("ts"), str)
+            or not isinstance(obj.get("verdict"), str)
+            or isinstance(obj.get("exit"), bool)
+            or not isinstance(obj.get("exit"), int)
+        ):
+            raise Refused("sends.jsonl holds a malformed row")
+        rows.append(obj)
+    return rows
+
+
+def sends_today(rows: list[dict[str, Any]]) -> int:
+    today = dt.datetime.now(dt.timezone.utc).date()
+    n = 0
+    for r in rows:
+        if r.get("verdict") not in ALLOW_SEND_VERDICTS or r.get("exit") not in (0, 3):
+            continue
+        # comms caps unattended sends only (comms_state's read_sends_today_for_dir):
+        # the owner's attended sends never spend a dispatched run's budget.
+        if r.get("attended") is True:
+            continue
+        when = parse_utc_iso(r.get("ts"))
+        if when is None:
+            raise Refused("sends.jsonl holds an unreadable or naive timestamp")
+        if when.date() == today:
+            n += 1
+    return n
+
+
+def last_send_exit(rows: list[dict[str, Any]], since: dt.datetime | None = None) -> int | None:
+    for r in reversed(rows):
+        if r.get("verdict") not in ALLOW_SEND_VERDICTS:
+            continue
+        if since is not None:
+            when = parse_utc_iso(r.get("ts"))
+            if when is None:
+                raise Refused("sends.jsonl holds an unreadable or naive timestamp")
+            if when < since:
+                continue
+        return int(r["exit"])
+    return None
+
+
+def ensure_sends_writable() -> None:
+    d = state_dir()
+    dwhy = dir_custody(d)
+    if dwhy:
+        raise Refused("state folder %s" % dwhy)
+    try:
+        if not d.exists():
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(d, 0o700)
+        fd = os.open(str(d / ".sends.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+    except OSError as e:
+        raise Refused("state folder is not writable (%s)" % (e.strerror or type(e).__name__))
+
+
+_SENDS_LOCK_HELD = False
+
+
+@contextlib.contextmanager
+def sends_lock() -> Iterator[None]:
+    """Hold `.sends.lock` exclusively. A send holds it from the cap count through the
+    call and the row, so two runs near the cap cannot both pass it (flock conflicts
+    between open files, so append_send skips its own while this is held)."""
+    global _SENDS_LOCK_HELD
+    ensure_sends_writable()
+    lock_fd = os.open(str(state_dir() / ".sends.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        _SENDS_LOCK_HELD = True
+        yield
+    finally:
+        _SENDS_LOCK_HELD = False
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+def _append_rows(row: dict[str, Any]) -> None:
+    rows = parse_sends_rows(sends_file())
+    rows.append(row)
+    body = "".join(json.dumps(r, ensure_ascii=True) + "\n" for r in rows)
+    write_atomic_0600(sends_file(), body)
+
+
+def append_send(row: dict[str, Any]) -> None:
+    if _SENDS_LOCK_HELD:
+        _append_rows(row)
+        return
+    with sends_lock():
+        _append_rows(row)
+
+
+def _settle_rows(before: dict[str, Any], after: dict[str, Any]) -> None:
+    rows = parse_sends_rows(sends_file())
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i] == before:
+            rows[i] = after
+            break
+    else:
+        rows.append(after)
+    body = "".join(json.dumps(r, ensure_ascii=True) + "\n" for r in rows)
+    write_atomic_0600(sends_file(), body)
+
+
+def log_send(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Settle the row written ahead of the call with its real exit. A log that will not
+    write now is warned about and never turns a delivered message into a refusal, which
+    a caller would retry; the row written ahead (exit 3) still counts toward the cap."""
+    if before == after:
+        return
+    try:
+        if _SENDS_LOCK_HELD:
+            _settle_rows(before, after)
+        else:
+            with sends_lock():
+                _settle_rows(before, after)
+    except (Refused, OSError) as e:
+        print("discord-rig: the send log was not written (%s)" % (getattr(e, "strerror", None) or e), file=sys.stderr)
+
+
+# ---------------------------------------------------------------- Discord HTTP API v10
+
+
+def api_base() -> tuple[str, bool]:
+    raw = (os.environ.get("DISCORD_RIG_API") or API_DEFAULT).strip()
+    clean = raw.rstrip("/")
+    if clean == API_DEFAULT and not any(c in raw for c in ("?", "#", "@")):
+        return API_DEFAULT, False
+    u = urllib.parse.urlsplit(clean)
+    host = u.hostname or ""
+    if (
+        u.scheme not in ("http", "https")
+        or u.username is not None
+        or u.password is not None
+        or "@" in u.netloc
+        or u.query
+        or u.fragment
+        or host not in ("127.0.0.1", "localhost", "::1")
+    ):
+        raise Refused("DISCORD_RIG_API must be %s or a loopback address" % API_DEFAULT)
+    try:
+        _ = u.port
+    except ValueError:
+        raise Refused("DISCORD_RIG_API has an invalid port") from None
+    return clean, True
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kw: object) -> None:
+        return None
+
+
+class Api:
+    def __init__(self, cred: str, hide: tuple[str, ...] = ()) -> None:
+        self.cred = cred
+        self.base, self.loop = api_base()
+        if self.base != API_DEFAULT and len(cred) >= 30:
+            raise Refused("DISCORD_RIG_API is a test seam: a real bot credential goes to %s only" % API_DEFAULT)
+        self.hide = tuple(h for h in (cred,) + tuple(hide) if isinstance(h, str) and h)
+        # Read at construction: a send writes its row after this and before the call,
+        # so a bad value must refuse before that row exists.
+        self.timeout = seconds("DISCORD_RIG_TIMEOUT", "20", positive=True)
+        handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
+        if self.loop:
+            handlers.append(urllib.request.ProxyHandler({}))
+        self.opener = urllib.request.build_opener(*handlers)
+
+    def scrub(self, text: object) -> str:
+        s = str(text)
+        for secret in self.hide:
+            s = s.replace(secret, "<redacted>")
+        return clean_line(s)
+
+    def _rate_headers(self, hdrs: Any) -> dict[str, str]:
+        if hdrs is None:
+            return {}
+        return {k.lower(): str(v) for k, v in hdrs.items() if k.lower() in RATE_HEADERS}
+
+    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[Any, dict[str, str]]:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        req.add_header("Authorization", "Bot " + self.cred)
+        req.add_header("User-Agent", UA)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with self.opener.open(req, timeout=self.timeout) as r:
+                status, raw, hdrs = r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            limits = self._rate_headers(e.headers)
+            doc = _json_or_none(raw)
+            msg = self.scrub(doc.get("message") if isinstance(doc, dict) and doc.get("message") else "")
+            code = doc.get("code") if isinstance(doc, dict) else None
+            raw_wait = doc.get("retry_after") if isinstance(doc, dict) else None
+            if isinstance(raw_wait, bool) or not isinstance(raw_wait, (int, float, str)) or raw_wait == "":
+                raw_wait = limits.get("retry-after") or limits.get("x-ratelimit-reset-after")
+            wait = self.scrub(raw_wait) if raw_wait not in (None, "") else None
+            raise Said(e.code, msg, code=code, retry_after=wait, limits=limits)
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            raise Unreached(self.scrub(getattr(e, "reason", None) or type(e).__name__))
+        limits = self._rate_headers(hdrs)
+        if status == 204 or not raw:
+            return None, limits
+        doc = _json_or_none(raw)
+        if doc is None:
+            raise Unreached("Discord answered non-JSON")
+        return doc, limits
+
+
+def _json_or_none(raw: bytes) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def call_or_refuse(
+    api: Api,
+    method: str,
+    path: str,
+    what: str,
+    body: dict[str, Any] | None = None,
+    *,
+    latch_401: bool = True,
+) -> Any:
+    try:
+        doc, _ = api.call(method, path, body)
+        return doc
+    except Unreached as e:
+        raise Refused("Discord could not be reached for %s (%s)" % (what, e))
+    except Said as e:
+        if e.status == 401:
+            if latch_401:
+                latch_auth_401()
+                raise Refused("Discord refused %s (401 Unauthorized): run `discord-rig bot set` in a terminal" % what)
+            raise Refused("Discord refused %s (401 Unauthorized)" % what)
+        if e.status == 429:
+            raise Refused("Discord rate limited %s (429): wait %ss — not retried" % (what, e.wait_text()))
+        if e.status == 403 and e.code == 50007:
+            raise Refused("Discord refused %s (403, code 50007): share a server with the bot and allow DMs" % what)
+        raise Refused("Discord refused %s (%s)" % (what, e))
+
+
+# ---------------------------------------------------------------- comms at API 1
+
+
+def load_comms() -> tuple[Any | None, str]:
+    base = common.module_path("comms")
+    if base is None:
+        return None, "comms module is absent"
+    path = Path(base) / "lib" / "commslib.py"
+    if not path.is_file():
+        return None, "commslib.py is absent"
+    try:
+        mod = common.load_source("commslib", path)
+    except (OSError, ImportError, SyntaxError, ValueError, RuntimeError) as e:
+        return None, "comms did not load (%s)" % type(e).__name__
+    if getattr(mod, "API", None) != 1:
+        return None, "comms API is %r, expected 1" % (getattr(mod, "API", None),)
+    return mod, ""
+
+
+def resolve_book(comms: Any) -> tuple[Any, dict[str, Any], dict[str, Any] | None, str, str]:
+    comms_refused = getattr(comms, "Refused", Refused)
+    try:
+        caller = comms.caller_scope()
+        book = comms.load_book(reg=caller.reg, torn_reg=(caller.kind == "torn"))
+    except comms_refused as e:
+        return None, {}, None, "fail", str(e)
+    if caller.kind == "torn" or book.get("torn_registry"):
+        return caller, book, None, "fail", "the registry does not read"
+    if book.get("shared_error"):
+        return caller, book, None, "fail", "comms/book.json does not read"
+    if book.get("scope_errors"):
+        return caller, book, None, "fail", "a confidential scope's book does not read"
+    vis = [a for a in book["accounts"] if a.get("rig") == "discord" and comms.sees(caller, a)]
+    if any(comms.is_conf(a) for a in vis):
+        return caller, book, None, "fail", "confidential discord accounts are not supported yet (per-scope custody not built)"
+    if not vis:
+        return caller, book, None, "owed", "not on the book (no discord account this caller sees)"
+    if len(vis) > 1:
+        return caller, book, None, "fail", "book holds %d discord accounts, expected 1" % len(vis)
+    return caller, book, vis[0], "ok", ""
+
+
+def listed_channels_count(comms: Any, book: dict[str, Any], caller: Any) -> int:
+    return sum(
+        1
+        for c in book.get("contacts", ())
+        if c.get("kind") == "group" and "discord" in (c.get("handles") or {}) and comms.sees(caller, c)
+    )
+
+
+# ---------------------------------------------------------------- verbs
+
+
+def _check_book_and_intake(
+    comms: Any | None, comms_err: str, caller: Any, book: dict[str, Any] | None,
+    acct: dict[str, Any] | None, b_state: str, b_why: str,
+) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    if comms is None:
+        lines.append(("owed", "not on the book (%s)" % comms_err))
+        lines.append(("owed", "intake: waits for the book account; schedule missing"))
+        return lines
+    if b_state == "fail":
+        lines.append(("FAIL", "comms: %s" % b_why))
+        lines.append(("owed", "intake: waits for readable book"))
+        return lines
+    if b_state == "owed" or acct is None:
+        lines.append(("owed", b_why))
+        lines.append(("owed", "intake: waits for the book account; schedule missing"))
+        return lines
+    lines.append(("ok", "comms: API 1, 1 discord account visible"))
+    watch = str(acct.get("watch") or "").strip().lower()
+    here = common.host_name().strip().lower()
+    if not watch:
+        lines.append(("FAIL", "intake: the account names no watch host"))
+    elif watch != here:
+        lines.append(("ok", "intake: watch runs on another host"))
+    else:
+        lines.append(_check_last_run_line())
+    return lines
+
+
+def _plist_kind_err(p: Path) -> str:
+    return "schedule plist is not a regular file (%s)" % p if (p.is_symlink() or (p.exists() and not p.is_file())) else ""
+
+
+def _plist_schedule_state() -> tuple[str, str]:
+    """Read the LaunchAgent plist cleanly: ('ok', ''), ('owed', why), or ('fail', why)."""
+    p = plist_path()
+    if _plist_kind_err(p):
+        return "fail", "schedule plist is not a regular file"
+    if not p.exists():
+        return "owed", "schedule missing"
+    cur = _read_plist(p)
+    if cur is None:
+        return "fail", "schedule plist is unreadable or damaged"
+    env = cur.get("EnvironmentVariables")
+    ok = (
+        cur.get("Label") == tool_label()
+        and cur.get("StartInterval") == SCHEDULE_INTERVAL
+        and cur.get("WorkingDirectory") == SCHEDULE_WORKDIR
+        and cur.get("ProgramArguments") == ["/usr/bin/python3", str(main_tool()), "ideas"]
+        and isinstance(env, dict)
+        and env.get("DISCORD_RIG_SCHEDULED") == "1"
+    )
+    return ("ok", "") if ok else ("owed", "schedule differs; run `discord-rig install --schedule`")
+
+
+def _check_last_run_line() -> tuple[str, str]:
+    """Line 8 on the watch host: schedule plist valid, and the last intake under 12 hours old and exited 0."""
+    sched_state, sched_msg = _plist_schedule_state()
+    try:
+        doc = read_last_run()
+    except Refused as e:
+        return "FAIL", "intake: %s" % e
+    if sched_state == "fail":
+        return "FAIL", "intake: %s" % sched_msg
+    if doc is None:
+        tail = "scheduled, no run here yet" if sched_state == "ok" else "no run here yet; %s" % sched_msg
+        return "owed", "intake: %s" % tail
+    age = dt.datetime.now(dt.timezone.utc) - parse_utc_iso(doc["at"])  # type: ignore[operator]
+    hours = max(age.total_seconds(), 0) / 3600
+    if doc["exit"] != 0:
+        return "FAIL", "intake: the last run exited %d (%.1f h ago)" % (doc["exit"], hours)
+    if hours >= STALE_HOURS:
+        return "FAIL", "intake: the last run was %.1f h ago, over %d h" % (hours, STALE_HOURS)
+    if sched_state == "ok":
+        return "ok", "intake: scheduled, last run exited 0, %.1f h ago" % hours
+    return "owed", "intake: the last run exited 0, %.1f h ago; %s" % (hours, sched_msg)
+
+
+def _check_discord_lines(
+    bot: dict[str, Any], listed: int,
+) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    if is_auth_latched():
+        lines.append(("FAIL", "credential: a prior call returned 401 — run `discord-rig bot set` in a terminal"))
+        lines.extend([("owed", "%s: skipped after 401" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    hide = tuple(str(bot[k]) for k in ("owner_id", "dm_id") if bot.get(k))
+    api = Api(bot["token"], hide=hide)
+    try:
+        me, _ = api.call("GET", "/users/@me")
+    except Said as e:
+        if e.status == 401:
+            latch_auth_401()
+            lines.append(("FAIL", "credential: Discord returned 401 — run `discord-rig bot set` in a terminal"))
+        elif e.status == 429:
+            lines.append(("FAIL", "credential: rate limited (429), wait %ss — not retried" % e.wait_text()))
+        else:
+            lines.append(("FAIL", "credential: Discord refused /users/@me (%s)" % e))
+        lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    except Unreached as e:
+        lines.append(("FAIL", "credential: Discord unreachable (%s)" % e))
+        lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    if not isinstance(me, dict) or me.get("bot") is not True or not valid_snowflake(me.get("id")):
+        lines.append(("FAIL", "credential: Discord did not vouch for a bot account"))
+        lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    if not valid_snowflake(bot.get("bot_id")):
+        lines.append(("FAIL", "credential: bot.json holds no bot_id — run `discord-rig bot set` in a terminal"))
+        lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    if me["id"] != bot["bot_id"]:
+        lines.append(("FAIL", "credential: bot id does not match bot.json"))
+        lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
+        return lines
+    lines.append(("ok", "credential: Discord vouched for a bot"))
+    lines.extend(_check_app_and_dm(api, bot, listed))
+    return lines
+
+
+def _check_app_and_dm(api: Api, bot: dict[str, Any], listed: int) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    try:
+        app, _ = api.call("GET", "/applications/@me")
+    except Said as e:
+        if e.status == 401:
+            latch_auth_401()
+        msg = "rate limited (429), wait %ss — not retried" % e.wait_text() if e.status == 429 else str(e)
+        lines.append(("FAIL", "bot_public: /applications/@me failed (%s)" % msg))
+        lines.extend([("owed", "%s: skipped after /applications/@me failure" % n) for n in ("message content", "pairing", "dm")])
+        return lines
+    except Unreached as e:
+        lines.append(("FAIL", "bot_public: Discord unreachable (%s)" % e))
+        lines.extend([("owed", "%s: skipped after /applications/@me failure" % n) for n in ("message content", "pairing", "dm")])
+        return lines
+    if not isinstance(app, dict):
+        lines.append(("FAIL", "bot_public: /applications/@me returned no object"))
+        lines.extend([("owed", "%s: skipped" % n) for n in ("message content", "pairing", "dm")])
+        return lines
+    pub = app.get("bot_public")
+    if pub is False:
+        lines.append(("ok", "bot_public: off"))
+    elif pub is True:
+        lines.append(("owed", "bot_public: on — turn Public Bot off"))
+    else:
+        lines.append(("FAIL", "bot_public: absent in /applications/@me"))
+    flags = app.get("flags") if isinstance(app.get("flags"), int) and not isinstance(app.get("flags"), bool) else 0
+    mc = bool(flags & FLAG_MESSAGE_CONTENT)
+    if listed > 0:
+        lines.append(("ok" if mc else "FAIL", "message content: %s (%d listed channel%s)" % ("on" if mc else "off", listed, "" if listed == 1 else "s")))
+    else:
+        lines.append(("owed" if mc else "ok", "message content: %s (no listed channel)" % ("on" if mc else "off")))
+    lines.append(_check_pairing_line(app, bot))
+    lines.append(_check_dm_line(api, bot))
+    return lines
+
+
+def _check_pairing_line(app: dict[str, Any], bot: dict[str, Any]) -> tuple[str, str]:
+    paired = bot.get("owner_id")
+    if not paired:
+        return "owed", "pairing: not paired yet — run `discord-rig bot pair` in a terminal"
+    owner = app.get("owner") if isinstance(app.get("owner"), dict) else None
+    team = app.get("team") if isinstance(app.get("team"), dict) else None
+    pseudo = bool(owner and isinstance(owner.get("flags"), int) and not isinstance(owner.get("flags"), bool) and (owner["flags"] & FLAG_TEAM_PSEUDO))
+    if team or pseudo:
+        if owner and paired == owner.get("id") and pseudo:
+            return "FAIL", "pairing: paired id is the team pseudo-user"
+        team_owner = team.get("owner_user_id") if team else None
+        if valid_snowflake(team_owner):
+            if paired == team_owner:
+                return "ok", "pairing: paired owner matches team owner"
+            return "FAIL", "pairing: paired owner does not match application team owner"
+        if bot.get("owner_explicit"):
+            return "ok", "pairing: explicit owner paired on team application"
+        return "FAIL", "pairing: application names no team owner"
+    if owner and paired == owner.get("id"):
+        return "ok", "pairing: paired owner matches application"
+    if not owner and bot.get("owner_explicit"):
+        return "ok", "pairing: explicit owner paired (application omits owner)"
+    return "FAIL", "pairing: paired owner no longer matches application"
+
+
+def _check_dm_line(api: Api, bot: dict[str, Any]) -> tuple[str, str]:
+    owner_id = bot.get("owner_id")
+    if not owner_id:
+        return "owed", "dm: waits for pairing"
+    if not valid_snowflake(bot.get("dm_id")):
+        return "FAIL", "dm: bot.json holds no dm_id — run `discord-rig bot pair --replace` in a terminal"
+    paired_at = parse_utc_iso(bot.get("paired_at"))
+    if paired_at is None:
+        return "FAIL", "dm: bot.json holds no valid paired_at — run `discord-rig bot pair --replace` in a terminal"
+    try:
+        dm, _ = api.call("POST", "/users/@me/channels", {"recipient_id": owner_id})
+    except Said as e:
+        if e.status == 401:
+            latch_auth_401()
+        if e.status == 429:
+            return "FAIL", "dm: rate limited (429), wait %ss — not retried" % e.wait_text()
+        return "FAIL", "dm: Create DM failed (%s)" % e
+    except Unreached as e:
+        return "FAIL", "dm: Discord unreachable (%s)" % e
+    if not isinstance(dm, dict) or dm.get("type") != 1 or not valid_snowflake(dm.get("id")):
+        return "FAIL", "dm: Create DM returned no DM channel"
+    if dm["id"] != bot["dm_id"]:
+        return "FAIL", "dm: opened channel does not match paired DM"
+    try:
+        rows = parse_sends_rows(sends_file())
+        ex = last_send_exit(rows, since=paired_at)
+    except Refused as e:
+        return "FAIL", "dm: opens, but %s" % e
+    if ex is None:
+        return "owed", "dm: opens, no send proved yet — run `discord-rig send --self`"
+    if ex == 0:
+        return "ok", "dm: opens and last send proved"
+    return "FAIL", "dm: opens, but last send exited %d" % ex
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    comms, comms_err = load_comms()
+    caller = book = acct = None
+    b_state, b_why, listed = "owed", comms_err, 0
+    if comms is not None:
+        caller, book, acct, b_state, b_why = resolve_book(comms)
+        if b_state == "ok":
+            listed = listed_channels_count(comms, book, caller)
+    lines: list[tuple[str, str]] = []
+    p = bot_file()
+    why = file_custody(p)
+    bot: dict[str, Any] | None = None
+    if why:
+        lines.append(("FAIL", "bot.json: %s" % why))
+    else:
+        try:
+            bot = load_bot()
+            lines.append(("ok", "bot.json: regular file, mode %03o" % stat.S_IMODE(os.lstat(p).st_mode)))
+        except Refused as e:
+            lines.append(("FAIL", str(e)))
+    if bot is None:
+        lines.extend([("owed", "%s: waits for bot.json" % n) for n in ("credential", "bot_public", "message content", "pairing", "dm")])
+    else:
+        lines.extend(_check_discord_lines(bot, listed))
+    lines.extend(_check_book_and_intake(comms, comms_err, caller, book, acct, b_state, b_why))
+    for level, msg in lines:
+        print("%-4s  %s" % (level, msg))
+    return 0 if all(level == "ok" for level, _ in lines) else 1
+
+
+def cmd_bot_set(a: argparse.Namespace) -> int:
+    terminal_only("bot set")
+    api_base()
+    cred = secret_input("Bot credential (not shown as you type): ")
+    if not valid_cred(cred):
+        raise Refused("no valid credential typed: nothing saved")
+    api = Api(cred)
+    me = call_or_refuse(api, "GET", "/users/@me", "the credential (nothing saved)", latch_401=False)
+    if not isinstance(me, dict) or me.get("bot") is not True or not valid_snowflake(me.get("id")):
+        raise Refused("credential is not a bot account: nothing saved")
+    old: dict[str, Any] = {}
+    if file_custody(bot_file()) == "":
+        try:
+            old = load_bot()
+        except Refused:
+            old = {}
+    doc: dict[str, Any] = {"token": cred, "bot_id": me["id"]}
+    kept = False
+    if old.get("bot_id") == me["id"] and valid_snowflake(old.get("owner_id")) and valid_snowflake(old.get("dm_id")):
+        for k in ("owner_id", "dm_id", "paired_at", "owner_explicit"):
+            if k in old:
+                doc[k] = old[k]
+        kept = True
+    write_atomic_0600(bot_file(), json.dumps(doc, indent=1) + "\n")
+    clear_auth_latch()
+    print("saved: bot credential in %s (mode 600); %s" % (bot_file(), "pairing kept" if kept else "pair next: discord-rig bot pair"))
+    return 0
+
+
+def _choose_pair_owner(a: argparse.Namespace, app: dict[str, Any], bot_id: str) -> tuple[str, bool]:
+    owner = app.get("owner") if isinstance(app.get("owner"), dict) else None
+    team = app.get("team") if isinstance(app.get("team"), dict) else None
+    pseudo = bool(owner and isinstance(owner.get("flags"), int) and not isinstance(owner.get("flags"), bool) and (owner["flags"] & FLAG_TEAM_PSEUDO))
+    team_owner = team.get("owner_user_id") if team and valid_snowflake(team.get("owner_user_id")) else None
+    if a.id is None:
+        if team or pseudo:
+            if team_owner:
+                raise Refused(
+                    "application belongs to a team (its owner is a team pseudo-user, never paired): "
+                    "run `discord-rig bot pair --id` to supply the owner's id, or `--id team-owner` "
+                    "to use the application's team.owner_user_id"
+                )
+            raise Refused(
+                "application belongs to a team (its owner is a team pseudo-user, never paired): "
+                "run `discord-rig bot pair --id` in a terminal to supply the owner's id"
+            )
+        if not owner or not valid_snowflake(owner.get("id")):
+            raise Refused("application returned no owner id: run `discord-rig bot pair --id` in a terminal")
+        chosen = str(owner["id"])
+        explicit = False
+    else:
+        if a.id == "__PROMPT__":
+            prompt = (
+                "Owner Discord user id (hidden; Enter for team.owner_user_id): "
+                if team_owner
+                else "Owner Discord user id (hidden): "
+            )
+            raw = secret_input(prompt)
+            chosen = team_owner if (not raw and team_owner) else raw
+        elif a.id == "team-owner":
+            if not team_owner:
+                raise Refused("application has no team.owner_user_id: run `discord-rig bot pair --id` to type the id")
+            chosen = team_owner
+        else:
+            chosen = str(a.id).strip()
+        explicit = True
+    if not valid_snowflake(chosen):
+        raise Refused("owner id must be a Discord snowflake (15-22 digits): nothing paired")
+    if chosen == bot_id:
+        raise Refused("cannot pair the bot with itself: nothing paired")
+    if pseudo and owner and chosen == owner.get("id"):
+        raise Refused("cannot pair with a team pseudo-user: supply a real user id")
+    if (team or pseudo) and team_owner and chosen != team_owner:
+        raise Refused("supplied id does not match the application's team.owner_user_id: nothing paired")
+    if not (team or pseudo) and owner and valid_snowflake(owner.get("id")) and chosen != owner["id"]:
+        raise Refused("supplied id does not match the application's owner: nothing paired")
+    return chosen, explicit
+
+
+def cmd_bot_pair(a: argparse.Namespace) -> int:
+    terminal_only("bot pair")
+    bot = load_bot()
+    if bot.get("owner_id") and not a.replace:
+        raise Refused("bot is already paired: pass --replace to pair again")
+    if is_auth_latched():
+        raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
+    orig_token = bot["token"]
+    init_hide = tuple(str(bot[k]) for k in ("owner_id", "dm_id") if bot.get(k))
+    if isinstance(a.id, str) and valid_snowflake(a.id.strip()):
+        init_hide += (a.id.strip(),)
+    api = Api(orig_token, hide=init_hide)
+    me = call_or_refuse(api, "GET", "/users/@me", "the bot")
+    if not isinstance(me, dict) or me.get("bot") is not True or not valid_snowflake(me.get("id")):
+        raise Refused("credential is not a bot account: nothing paired")
+    app = call_or_refuse(api, "GET", "/applications/@me", "the application")
+    if not isinstance(app, dict):
+        raise Refused("Discord returned no application object: nothing paired")
+    owner_id, explicit = _choose_pair_owner(a, app, me["id"])
+    api = Api(orig_token, hide=init_hide + (owner_id,))
+    dm = call_or_refuse(api, "POST", "/users/@me/channels", "Create DM", {"recipient_id": owner_id})
+    if not isinstance(dm, dict) or dm.get("type") != 1 or not valid_snowflake(dm.get("id")):
+        raise Refused("Discord did not return a DM channel: nothing paired")
+    bot = load_bot()
+    if bot.get("token") != orig_token:
+        raise Refused("bot.json changed during pairing: nothing saved")
+    bot.update(
+        bot_id=me["id"],
+        owner_id=owner_id,
+        dm_id=dm["id"],
+        paired_at=utc_now_iso(),
+        owner_explicit=explicit,
+    )
+    write_atomic_0600(bot_file(), json.dumps(bot, indent=1) + "\n")
+    clear_auth_latch()
+    print("paired: DM opened with the owner; saved in %s (mode 600)" % bot_file())
+    return 0
+
+
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def encodes_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
+def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int]:
+    comms, comms_err = load_comms()
+    if comms is None:
+        raise Refused("comms at API 1 is required for send (%s)" % comms_err)
+    caller, book, acct, b_state, b_why = resolve_book(comms)
+    if b_state != "ok" or acct is None:
+        raise Refused(b_why)
+    rows = parse_sends_rows(sends_file())
+    count = sends_today(rows)
+    verdict = comms.decide(book, caller, "send", acct["id"], "self", sends_today=count)
+    if str(verdict) not in ALLOW_SEND_VERDICTS:
+        raise Refused(str(verdict))
+    text = a.text
+    if not text or not text.strip():
+        raise Refused("nothing to send")
+    if not encodes_utf8(text):
+        raise Refused("the text is not valid UTF-8: nothing sent")
+    n = utf16_len(text)
+    if n > MAX_UTF16:
+        raise Refused("the text is %d UTF-16 units, over Discord's %d limit: shorten it (never split)" % (n, MAX_UTF16))
+    return caller, acct, str(verdict), n
+
+
+def cmd_send(a: argparse.Namespace) -> int:
+    if a.to is not None or not a.self:
+        raise Refused("send --to is not built yet (S11): use --self to message yourself")
+    caller, _, verdict, n = _send_gate(a)
+    bot = load_bot()
+    owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
+    if not (valid_snowflake(owner_id) and valid_snowflake(dm_id) and valid_snowflake(bot_id)):
+        raise Refused("the bot is not paired: run `discord-rig bot pair` in a terminal")
+    if is_auth_latched():
+        raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
+    if a.dry_run:
+        print("would send to yourself (%d characters; verdict: %s)" % (n, verdict))
+        return 0
+    with sends_lock():
+        # Count and decide again under the lock, so a run that sent meanwhile is counted.
+        caller, _, verdict, n = _send_gate(a)
+        return _send_locked(a, caller, verdict, n, bot)
+
+
+def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: dict[str, Any]) -> int:
+    owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
+    hide_extra = (str(owner_id), str(dm_id)) + ((a.text,) if len(a.text) >= 4 else ())
+    api = Api(bot["token"], hide=hide_extra)
+    payload = {
+        "content": a.text,
+        "nonce": secrets.token_hex(12),
+        "enforce_nonce": True,
+        "allowed_mentions": {"parse": []},
+    }
+    row = {
+        "ts": utc_now_iso(), "caller": caller.kind, "attended": bool(getattr(caller, "attended", False)),
+        "verdict": verdict, "length": n, "exit": 3,
+    }
+    # Write the row ahead of the call (exit 3, counted): a log that will not write
+    # refuses before anything is sent, so an unwritable log can never lift the cap.
+    try:
+        append_send(dict(row))
+    except (Refused, OSError) as e:
+        raise Refused("the send log will not write (%s): nothing sent" % (getattr(e, "strerror", None) or e))
+    ahead = dict(row)
+    try:
+        msg, _ = api.call("POST", "/channels/%s/messages" % dm_id, payload)
+    except Unreached as e:
+        print("not proved: Discord did not answer (%s) — the message may have gone" % e)
+        return 3
+    except Said as e:
+        if e.status >= 500:
+            print("not proved: Discord answered %s — the message may have gone" % e)
+            return 3
+        row["exit"] = 2
+        log_send(ahead, row)
+        if e.status == 401:
+            latch_auth_401()
+            raise Refused("Discord refused the credential (401): run `discord-rig bot set` in a terminal")
+        if e.status == 429:
+            raise Refused("Discord rate limited (429): wait %ss — not sent, not retried" % e.wait_text())
+        if e.status == 403 and e.code == 50007:
+            raise Refused("Discord refused the DM (403, code 50007): not sent")
+        raise Refused("Discord refused the message (%s): not sent" % e)
+    author = msg.get("author") if isinstance(msg, dict) else None
+    proved = (
+        isinstance(msg, dict)
+        and valid_snowflake(msg.get("id"))
+        and msg.get("content") == a.text
+        and msg.get("channel_id") == dm_id
+        and isinstance(author, dict)
+        and author.get("id") == bot_id
+        and author.get("bot") is True
+    )
+    row["exit"] = 0 if proved else 3
+    log_send(ahead, row)
+    if proved:
+        print("sent to yourself: proved by Discord's copy (message %s, %d characters)" % (msg["id"], n))
+        return 0
+    print("not proved: Discord's returned Message does not match text, DM and bot author")
+    return 3
+
+
+# ---------------------------------------------------------------- ideas: the DM into Sparks
+
+
+DISCORD_EPOCH_MS = 1420070400000
+PAGE = 100
+RETAIN_DAYS = 30
+STALE_HOURS = 12
+RECEIPT = urllib.parse.quote("\U0001F44D", safe="")
+# The spec's kinds, in the order a message is tested; the first that fits is the one counted.
+KINDS = ("bot's own", "not the owner", "system", "forward", "not text", "blank")
+
+
+def ideas_file() -> Path:
+    return state_dir() / "ideas.json"
+
+
+def last_run_file() -> Path:
+    return state_dir() / "last-run.json"
+
+
+def snowflake_at(when: dt.datetime) -> str:
+    ms = int(when.timestamp() * 1000) - DISCORD_EPOCH_MS
+    return str(max(ms, 0) << 22)
+
+
+def snowflake_time(mid: str) -> dt.datetime:
+    ms = (int(mid) >> 22) + DISCORD_EPOCH_MS
+    return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc)
+
+
+def message_time(m: dict[str, Any]) -> dt.datetime:
+    return parse_utc_iso(m.get("timestamp")) or snowflake_time(m["id"])
+
+
+def _stage(stage: str, mid: str) -> None:
+    """Called once each stage of an idea is done (note, state, cursor, reaction): the suite's cut point."""
+
+
+def classify(m: dict[str, Any], bot_id: str, owner_id: str) -> str:
+    """The first kind that fits, in the spec's order; "idea" when none does."""
+    author = m.get("author") if isinstance(m.get("author"), dict) else {}
+    if author.get("id") == bot_id:
+        return "bot's own"
+    if author.get("id") != owner_id:
+        return "not the owner"
+    if m.get("type") not in (0, 19) or isinstance(m.get("type"), bool):
+        return "system"
+    ref = m.get("message_reference")
+    if isinstance(ref, dict) and ref.get("type") == 1:
+        return "forward"
+    content = m.get("content")
+    if not isinstance(content, str) or not content or not encodes_utf8(content):
+        return "not text"
+    if not content.strip():
+        return "blank"
+    return "idea"
+
+
+def read_ideas_state() -> dict[str, Any]:
+    """{"cursor": id or None, "filed": {id: filing time}}. A state that does not read is never a fresh start:
+    its filed ids are what keep a re-read page from filing twice."""
+    p = ideas_file()
+    why = file_custody(p)
+    if why == "absent":
+        return {"cursor": None, "dm": None, "filed": {}}
+    if why:
+        raise Refused("ideas.json %s: nothing filed" % why)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise Refused("ideas.json does not read: nothing filed — fix it, or remove it to start again at the pairing")
+    filed = doc.get("filed") if isinstance(doc, dict) else None
+    cursor = doc.get("cursor") if isinstance(doc, dict) else None
+    tag = doc.get("dm") if isinstance(doc, dict) else None
+    if (
+        not isinstance(filed, dict)
+        or (tag is not None and not (isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{12}", tag)))
+        or not all(valid_snowflake(k) and parse_utc_iso(v) is not None for k, v in filed.items())
+        or (cursor is not None and not valid_snowflake(cursor))
+    ):
+        raise Refused("ideas.json holds a malformed cursor or filed list: nothing filed")
+    return {"cursor": cursor, "dm": tag, "filed": dict(filed)}
+
+
+def write_ideas_state(st: dict[str, Any]) -> None:
+    body = json.dumps({"v": 1, "cursor": st["cursor"], "dm": st["dm"], "filed": st["filed"]}, sort_keys=True) + "\n"
+    try:
+        write_atomic_0600(ideas_file(), body)
+    except OSError as e:
+        raise Refused("ideas.json does not write (%s): nothing more filed" % (e.strerror or type(e).__name__))
+
+
+def dm_tag(dm_id: str) -> str:
+    """12 hex of a hash of the DM's id: ties the cursor to its DM while the id itself stays in bot.json alone."""
+    return hashlib.sha256(dm_id.encode("ascii")).hexdigest()[:12]
+
+
+def prune_filed(st: dict[str, Any], now: dt.datetime) -> None:
+    keep = now - dt.timedelta(days=RETAIN_DAYS)
+    st["filed"] = {k: v for k, v in st["filed"].items() if (parse_utc_iso(v) or now) >= keep}
+
+
+def read_last_run() -> dict[str, Any] | None:
+    p = last_run_file()
+    why = file_custody(p)
+    if why == "absent":
+        return None
+    if why:
+        raise Refused("last-run.json %s" % why)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise Refused("last-run.json does not read")
+    ex = doc.get("exit") if isinstance(doc, dict) else None
+    if parse_utc_iso(doc.get("at") if isinstance(doc, dict) else None) is None or isinstance(ex, bool) or not isinstance(ex, int):
+        raise Refused("last-run.json holds no time or exit")
+    return doc
+
+
+def write_last_run(counts: dict[str, int], code: int) -> None:
+    body = json.dumps({"at": utc_now_iso(), "exit": code, "counts": counts}, sort_keys=True) + "\n"
+    try:
+        write_atomic_0600(last_run_file(), body)
+    except (OSError, Refused) as e:
+        print("discord-rig: last-run.json was not written (%s)" % (getattr(e, "strerror", None) or e), file=sys.stderr)
+
+
+def ensure_state_dir() -> None:
+    d = state_dir()
+    dwhy = dir_custody(d)
+    if dwhy:
+        raise Refused("state folder %s: nothing filed" % dwhy)
+    try:
+        if not d.exists():
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(d, 0o700)
+    except OSError as e:
+        raise Refused("state folder is not writable (%s): nothing filed" % (e.strerror or type(e).__name__))
+
+
+@contextlib.contextmanager
+def ideas_lock() -> Iterator[None]:
+    """One intake at a time on this host: the lock is the open file's, gone with the process."""
+    try:
+        fd = os.open(str(state_dir() / "ideas.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise Refused("state folder is not writable (%s): nothing filed" % (e.strerror or type(e).__name__))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("another `ideas` run is going on this host: nothing filed")
+        yield
+    finally:
+        os.close(fd)
+
+
+def ideas_inbox(acct: dict[str, Any]) -> Path:
+    cfg = acct.get("ideas") if isinstance(acct.get("ideas"), dict) else {}
+    raw = cfg.get("inbox")
+    if not isinstance(raw, str) or not raw.strip() or not os.path.isabs(raw):
+        raise Refused("the book's discord account names no absolute ideas.inbox: nothing filed")
+    inbox = Path(raw)
+    if not inbox.is_dir():
+        raise Refused("the account's ideas inbox is not a folder: nothing filed")
+    return inbox
+
+
+def probe_inbox(inbox: Path) -> None:
+    probe = inbox / (".discord-rig.%d.%s.probe" % (os.getpid(), secrets.token_hex(4)))
+    try:
+        fd = os.open(str(probe), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as e:
+        raise Refused("the account's ideas inbox is not writable (%s): nothing filed" % (e.strerror or type(e).__name__))
+
+
+def note_is_own(path: Path, body: bytes) -> bool:
+    """Whether a note of this name is this message's own, left by a run cut before its record."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise Refused("note %s does not read (%s): nothing more filed" % (path.name, e.strerror or type(e).__name__))
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused("note %s is not a regular file: nothing more filed" % path.name)
+    try:
+        held = path.read_bytes()
+    except OSError as e:
+        raise Refused("note %s does not read (%s): nothing more filed" % (path.name, e.strerror or type(e).__name__))
+    if held != body:
+        raise Refused("note %s holds other text (an edit after a cut run?): nothing more filed — "
+                      "move it aside and run again" % path.name)
+    return True
+
+
+def write_note(path: Path, body: bytes, when: dt.datetime) -> None:
+    tmp = path.parent / (".%s.%d.%s.part" % (path.name, os.getpid(), secrets.token_hex(4)))
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        stamp = when.timestamp()
+        os.utime(tmp, (stamp, stamp))  # Sparks dates a written note by its mtime: the message's own time
+        os.replace(tmp, path)  # a dot-file until whole: Sparks skips it meanwhile
+    except OSError as e:
+        raise Refused("note %s did not write (%s): nothing more filed" % (path.name, e.strerror or type(e).__name__))
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+class Intake:
+    def __init__(self, api: Api, bot: dict[str, Any], inbox: Path, st: dict[str, Any], dry: bool) -> None:
+        self.api, self.bot, self.inbox, self.st, self.dry = api, bot, inbox, st, dry
+        self.counts: dict[str, int] = {}
+        self.filed = self.again = 0
+
+    def bump(self, kind: str) -> None:
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+
+    def counts_out(self) -> dict[str, int]:
+        return dict(self.counts, **{"idea": self.filed, "filed before": self.again})
+
+    def summary(self) -> str:
+        left = ", ".join("%d %s" % (self.counts[k], k) for k in KINDS if self.counts.get(k))
+        if self.again:
+            left = "%d filed before" % self.again + (", " + left if left else "")
+        verb = "would file" if self.dry else "filed"
+        return "%d idea%s %s%s" % (self.filed, "" if self.filed == 1 else "s", verb, "; left: " + left if left else "")
+
+    def page(self, after: str) -> list[dict[str, Any]]:
+        path = "/channels/%s/messages?after=%s&limit=%d" % (self.bot["dm_id"], after, PAGE)
+        try:
+            doc, _ = self.api.call("GET", path)
+        except Unreached as e:
+            raise Refused("Discord could not be reached for the DM (%s): nothing more filed" % e)
+        except Said as e:
+            raise self.stop(e, "the DM's messages")
+        if not isinstance(doc, list) or not all(isinstance(m, dict) and valid_snowflake(m.get("id")) for m in doc):
+            raise Refused("Discord answered the DM's messages with no list of messages: nothing more filed")
+        return sorted(doc, key=lambda m: int(m["id"]))
+
+    def stop(self, e: Said, what: str) -> Refused:
+        if e.status == 401:
+            latch_auth_401()
+            return Refused("Discord refused %s (401 Unauthorized): run `discord-rig bot set` in a terminal" % what)
+        if e.status == 429:
+            return Refused("Discord rate limited %s (429): wait %ss — not retried; the cursor stays at the last whole idea"
+                           % (what, e.wait_text()))
+        return Refused("Discord refused %s (%s): nothing more filed" % (what, e))
+
+    def advance(self, mid: str) -> None:
+        if self.st["cursor"] is None or int(mid) > int(self.st["cursor"]):
+            self.st["cursor"] = mid
+            if not self.dry:
+                write_ideas_state(self.st)
+
+    def react(self, mid: str) -> None:
+        path = "/channels/%s/messages/%s/reactions/%s/@me" % (self.bot["dm_id"], mid, RECEIPT)
+        try:
+            self.api.call("PUT", path)
+        except Said as e:
+            if e.status in (401, 429):
+                raise self.stop(e, "the receipt on message %s" % mid)
+            print("discord-rig: the receipt on message %s did not set (%s); the note is filed" % (mid, e), file=sys.stderr)
+        except Unreached as e:
+            print("discord-rig: the receipt on message %s did not set (%s); the note is filed" % (mid, e), file=sys.stderr)
+
+    def one(self, m: dict[str, Any]) -> None:
+        mid = m["id"]
+        kind = classify(m, self.bot["bot_id"], self.bot["owner_id"])
+        if kind != "idea":
+            self.bump(kind)
+            return
+        name = "discord-%s.md" % mid
+        body = (m["content"] + "\n").encode("utf-8")
+        when = message_time(m)
+        if mid in self.st["filed"]:
+            self.again += 1  # a run cut before its cursor moved: the note may be in Sparks already
+            if not self.dry:
+                self.advance(mid)
+                self.react(mid)
+            return
+        if self.dry:
+            if note_is_own(self.inbox / name, body):
+                self.again += 1
+                print("would record %s (written before, by a run cut short)" % name)
+            else:
+                self.filed += 1
+                print("would file %s (%s, %d characters)" % (name, when.strftime("%Y-%m-%d %H:%M"), utf16_len(m["content"])))
+            return
+        if note_is_own(self.inbox / name, body):
+            self.again += 1
+        else:
+            write_note(self.inbox / name, body, when)
+            self.filed += 1
+            print("filed %s (%s, %d characters)" % (name, when.strftime("%Y-%m-%d %H:%M"), utf16_len(m["content"])))
+        _stage("note", mid)
+        self.st["filed"][mid] = utc_now_iso()
+        write_ideas_state(self.st)
+        _stage("state", mid)
+        self.advance(mid)
+        _stage("cursor", mid)
+        self.react(mid)
+        _stage("reaction", mid)
+
+    def run(self) -> None:
+        tag = dm_tag(self.bot["dm_id"])
+        if self.st["dm"] != tag:  # a cursor from another DM (a new bot or owner): start again at this pairing
+            self.st["cursor"], self.st["dm"] = None, tag
+        after = self.st["cursor"] or snowflake_at(parse_utc_iso(self.bot["paired_at"]))  # type: ignore[arg-type]
+        while True:
+            rows = self.page(after)
+            if rows and int(rows[0]["id"]) <= int(after):
+                raise Refused("Discord answered a page that does not move past the cursor: nothing more filed")
+            for m in rows:
+                self.one(m)
+            if rows:
+                after = rows[-1]["id"]
+                self.advance(after)  # a whole page read: its non-ideas are not counted again
+            if len(rows) < PAGE:
+                return
+
+
+def ideas_gate() -> tuple[dict[str, Any], Path]:
+    comms, comms_err = load_comms()
+    if comms is None:
+        raise Refused("comms at API 1 is required for ideas (%s)" % comms_err)
+    caller, book, acct, b_state, b_why = resolve_book(comms)
+    if b_state != "ok" or acct is None:
+        raise Refused(b_why)
+    for verb, want in (("ideas", "files ideas"), ("watch", "watches")):
+        verdict = str(comms.decide(book, caller, verb, acct["id"]))
+        if verdict != want:
+            raise Refused("%s: %s" % (verb, verdict))
+    return acct, ideas_inbox(acct)
+
+
+def _run_cmd(argv: list[str], env: dict[str, str] | None = None, cwd: str | None = None, timeout: int = 30) -> tuple[int, str, str]:
+    """Run a child with stdin closed and a hard timeout."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd, stdin=subprocess.DEVNULL, timeout=timeout)
+        return r.returncode, r.stdout or "", r.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def refuse_if_unattended(action: str) -> None:
+    """Refuse live schedule mutations under any unattended or scheduled marker."""
+    who = common.unattended_caller() or next((m for m in UNATTENDED_MARKS if os.environ.get(m)), "")
+    if who:
+        raise Refused("cannot %s from an unattended caller (%s): run from an owner terminal" % (action, who))
+
+
+def tool_label() -> str:
+    return os.environ.get("DISCORD_RIG_LABEL") or DEFAULT_LABEL
+
+
+def plist_path() -> Path:
+    raw = os.environ.get("DISCORD_RIG_LAUNCH_DIR")
+    return (Path(raw) if raw else Path.home() / "Library" / "LaunchAgents") / ("%s.plist" % tool_label())
+
+
+def main_tool() -> Path:
+    """Main checkout's discord-rig when resolved from a linked worktree, else this file."""
+    if os.environ.get("DISCORD_RIG_MAIN_TOOL"):
+        return Path(os.environ["DISCORD_RIG_MAIN_TOOL"])
+    here = Path(__file__).resolve()
+    rc, out, _ = _run_cmd(["git", "-C", str(here.parent), "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=15)
+    cdir = Path(out.strip()) if rc == 0 and out.strip() else None
+    cand = (cdir.parent / "modules" / "discord-rig" / "bin" / "discord-rig") if cdir and cdir.name == ".git" else None
+    return cand if cand is not None and cand.is_file() else here
+
+
+def launchd_domain() -> str:
+    return common.launchd_domain() if hasattr(common, "launchd_domain") else "gui/%d" % os.getuid()
+
+
+def launch_cmd() -> list[str] | None:
+    """Launcher command: DISCORD_RIG_LAUNCHCTL override, macOS launchctl, or wharf-runs systemd-launchctl."""
+    if os.environ.get("DISCORD_RIG_LAUNCHCTL"):
+        return [os.environ["DISCORD_RIG_LAUNCHCTL"]]
+    if (os.environ.get("DISCORD_RIG_OS") or platform.system()) == "Darwin":
+        return ["launchctl"] if shutil.which("launchctl") else None
+    sl = (common.tool("systemd-launchctl") if hasattr(common, "tool") else None) or str(
+        Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "systemd-launchctl")
+    return [str(sl)] if os.access(str(sl), os.X_OK) else None
+
+
+def jobguard_check(lc: list[str], p: Path) -> str | None:
+    """Ask wharf-runs' jobguard whether loading or unloading plist P through LC is safe."""
+    g = (common.tool("jobguard.py") if hasattr(common, "tool") else None) or str(
+        Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "jobguard.py")
+    if not Path(str(g)).is_file():
+        return None
+    rc, out, err = _run_cmd([sys.executable, str(g), "check", lc[0], str(p), "--timed"], timeout=20)
+    if rc == 0:
+        return None
+    lines = (err or out).strip().splitlines()
+    return lines[-1] if lines else "refused by jobguard (exit %d)" % rc
+
+
+def scheduled_env() -> dict[str, str]:
+    """Minimal deterministic environment saved into the scheduled job plist."""
+    default_path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s" % (Path.home() / ".local" / "bin")
+    return {
+        "PATH": os.environ.get("DISCORD_RIG_JOB_PATH") or default_path,
+        "HOME": str(Path.home()),
+        "DISCORD_RIG_SCHEDULED": "1",
+        "REGATTA_CONFIG": str(config_root().resolve()),
+        "REGATTA_STATE": str(state_dir().parent.resolve()),
+    }
+
+
+def _dry_run_env(job_env: dict[str, str]) -> dict[str, str]:
+    env = dict(job_env)
+    env.pop("DISCORD_RIG_SCHEDULED", None)
+    for k in ("DISCORD_RIG_API", "DISCORD_RIG_TIMEOUT", "TZ"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def wanted_plist(tool: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Build the LaunchAgent plist dictionary with a scope-free WorkingDirectory."""
+    log = str(state_dir().resolve() / "ideas-launchd.log")
+    p: dict[str, Any] = {
+        "Label": tool_label(),
+        "ProgramArguments": ["/usr/bin/python3", str(tool), "ideas"],
+        "StartInterval": SCHEDULE_INTERVAL,
+        "WorkingDirectory": SCHEDULE_WORKDIR,
+        "EnvironmentVariables": env,
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    }
+    if hasattr(common, "launchd_session_keys"):
+        p.update(common.launchd_session_keys(launchd_domain()))
+    return p
+
+
+def _read_plist(p: Path) -> dict[str, Any] | None:
+    try:
+        doc = plistlib.loads(p.read_bytes())
+        return doc if isinstance(doc, dict) else None
+    except (OSError, plistlib.InvalidFileException, expat.ExpatError, ValueError):
+        return None
+
+
+def _write_atomic_plist(p: Path, data: bytes) -> None:
+    err = _plist_kind_err(p)
+    if err:
+        raise Refused(err)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.parent.is_symlink():
+        raise Refused("LaunchAgents folder is a symlink (%s)" % p.parent)
+    tmp = p.parent / (".%s.tmp.%d" % (p.name, os.getpid()))
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(str(tmp), str(p))
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def logbook_repo() -> str:
+    """Read and validate helm/logbook-repo from REGATTA_CONFIG."""
+    p = config_root() / "helm" / "logbook-repo"
+    if p.is_symlink() or not p.is_file():
+        raise Refused("missing helm/logbook-repo under %s" % config_root())
+    repo = p.read_text(encoding="utf-8").strip()
+    if not LOGBOOK_REPO_RE.fullmatch(repo):
+        raise Refused("invalid helm/logbook-repo entry")
+    return repo
+
+
+def check_logbook(env: dict[str, str]) -> str:
+    """Validate gh auth, repo issue flag, and bug label under the saved job environment."""
+    repo = logbook_repo()
+    gh = shutil.which("gh", path=env.get("PATH"))
+    if not gh:
+        raise Refused("gh not found on the scheduled PATH")
+    checks = (
+        ([gh, "auth", "status"], None, "gh auth status failed under the scheduled job PATH"),
+        ([gh, "api", "repos/%s" % repo, "--jq", ".has_issues"], "true", "logbook repo %s is unreachable or has issues disabled" % repo),
+        ([gh, "api", "repos/%s/labels/bug" % repo, "--jq", ".name"], "*", "logbook repo %s lacks the bug label" % repo),
+    )
+    for argv, want, msg in checks:
+        rc, out, _ = _run_cmd(argv, env=env, timeout=20)
+        val = out.strip()
+        if rc != 0 or (want == "*" and not val) or (want not in (None, "*") and val != want):
+            raise Refused(msg)
+    return repo
+
+
+def _format_counts(counts: object) -> str:
+    if not isinstance(counts, dict):
+        return "none"
+    parts = ["%s=%d" % (k, v) for k, v in sorted(counts.items()) if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)]
+    return ", ".join(parts) if parts else "none"
+
+
+def report_intake_failure(exit_code: int) -> None:
+    """File one quiet bug issue on helm/logbook-repo when a scheduled ideas run exits non-zero."""
+    try:
+        repo = logbook_repo()
+    except (Refused, OSError) as e:
+        print("discord-rig: logbook report skipped (%s)" % e, file=sys.stderr)
+        return
+    gh = shutil.which("gh")
+    if not gh:
+        print("discord-rig: logbook report skipped (gh not found)", file=sys.stderr)
+        return
+    rc, out, _ = _run_cmd([gh, "issue", "list", "--repo", repo, "--state", "open",
+                           "--search", "%s in:title" % FAILURE_TITLE, "--json", "title", "--limit", "100"], timeout=20)
+    if rc != 0:
+        print("discord-rig: logbook report skipped (gh issue list exit %d)" % rc, file=sys.stderr)
+        return
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        print("discord-rig: logbook report skipped (invalid gh JSON)", file=sys.stderr)
+        return
+    if not isinstance(rows, list):
+        print("discord-rig: logbook report skipped (unexpected gh JSON)", file=sys.stderr)
+        return
+    if any(isinstance(r, dict) and r.get("title") == FAILURE_TITLE for r in rows):
+        return
+    body = "The scheduled Discord ideas intake failed (exit %d). Run `discord-rig check` on the watch host." % exit_code
+    try:
+        last = read_last_run()
+    except (Refused, OSError):
+        last = None
+    if last is not None and last.get("exit") != 0:
+        body += "\nLast run (%s): exit %d; counts: %s." % (last["at"], last["exit"], _format_counts(last.get("counts")))
+    rc, _, _ = _run_cmd([gh, "issue", "create", "--repo", repo, "--title", FAILURE_TITLE, "--label", "bug", "--body", body], timeout=20)
+    if rc != 0:
+        print("discord-rig: logbook issue create failed (exit %d)" % rc, file=sys.stderr)
+
+
+def _percentile(vals: list[float], pct: int) -> float:
+    s = sorted(vals)
+    return s[min(len(s) - 1, max(0, (len(s) * pct + 99) // 100 - 1))]
+
+
+def cmd_ideas_report() -> int:
+    """Print filing lag (p50/p90/max) and last-run counts strictly from ideas.json and last-run.json."""
+    st, last = read_ideas_state(), read_last_run()
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=REPORT_DAYS)
+    lags_7d: list[float] = []
+    lags_all: list[float] = []
+    for mid, raw_at in st["filed"].items():
+        filed_at = parse_utc_iso(raw_at)
+        if not valid_snowflake(mid) or filed_at is None:
+            continue
+        lag = max((filed_at - snowflake_time(mid)).total_seconds(), 0.0) / 60.0
+        lags_all.append(lag)
+        if filed_at >= cutoff:
+            lags_7d.append(lag)
+    if lags_7d:
+        print("7d (%d filed): p50 %.1f min, p90 %.1f min, max %.1f min (target <= 20 min)"
+              % (len(lags_7d), _percentile(lags_7d, 50), _percentile(lags_7d, 90), max(lags_7d)))
+    else:
+        print("7d (0 filed): no ideas filed in the last %d days" % REPORT_DAYS)
+    if len(lags_all) != len(lags_7d):
+        print("retained (%d filed): p50 %.1f min, p90 %.1f min, max %.1f min"
+              % (len(lags_all), _percentile(lags_all, 50), _percentile(lags_all, 90), max(lags_all)))
+    if last is None:
+        print("last run: none recorded")
+    else:
+        ran = parse_utc_iso(last["at"])
+        hours = max((now - ran).total_seconds(), 0.0) / 3600 if ran else 0.0
+        print("last run: %s (%.1f h ago), exit %d (%s)" % (last["at"], hours, last["exit"], _format_counts(last.get("counts"))))
+    return 0
+
+
+def _preflight_ideas(env: dict[str, str]) -> str:
+    rc, out, err = _run_cmd([sys.executable, str(Path(__file__).resolve()), "ideas", "--dry-run"],
+                            env=_dry_run_env(env), cwd=SCHEDULE_WORKDIR, timeout=60)
+    return "" if rc == 0 else ((err or out).strip() or "exit %d" % rc).splitlines()[-1]
+
+
+def _install_ready() -> tuple[list[str], str, dict[str, str]]:
+    lc = launch_cmd()
+    if lc is None:
+        raise Refused("no launcher on this host (launchctl or systemd-launchctl)")
+    env = scheduled_env()
+    repo = check_logbook(env)
+    why = _preflight_ideas(env)
+    if why:
+        raise Refused("ideas --dry-run failed before install: %s" % why)
+    return lc, repo, env
+
+
+def _install_check() -> int:
+    problems: list[str] = []
+    main, env, lc = main_tool(), scheduled_env(), launch_cmd()
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        problems.append("owed: main checkout discord-rig differs from this one")
+    if lc is None:
+        problems.append("FAIL: no launcher on this host (launchctl or systemd-launchctl)")
+    s_state, s_msg = _plist_schedule_state()
+    if s_state != "ok":
+        problems.append("%s: %s" % ("FAIL" if s_state == "fail" else "owed", s_msg))
+    elif _read_plist(plist_path()) != wanted_plist(main, env):
+        problems.append("owed: schedule plist differs from current configuration")
+    if lc is not None and _run_cmd(lc + ["print", "%s/%s" % (launchd_domain(), tool_label())], timeout=20)[0] != 0:
+        problems.append("owed: schedule job not loaded (%s)" % tool_label())
+    try:
+        check_logbook(env)
+    except Refused as e:
+        problems.append("owed: logbook: %s" % e)
+    why = _preflight_ideas(env)
+    if why:
+        problems.append("owed: ideas --dry-run failed: %s" % why)
+    for line in problems:
+        print(line)
+    if not problems:
+        print("ok: %s scheduled, loaded, logbook and ideas --dry-run ready" % tool_label())
+    return 1 if problems else 0
+
+
+def _install_dry_run() -> int:
+    lc, repo, _ = _install_ready()
+    main = main_tool()
+    print("would write %s (StartInterval %d s, WorkingDirectory %s, launcher %s, logbook %s, target %s)"
+          % (plist_path(), SCHEDULE_INTERVAL, SCHEDULE_WORKDIR, Path(lc[0]).name, repo, main))
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        print("note: main checkout discord-rig differs from this one — land before install --schedule")
+    return 0
+
+
+def _install_unschedule() -> int:
+    refuse_if_unattended("unschedule")
+    p = plist_path()
+    err_kind = _plist_kind_err(p)
+    if err_kind:
+        raise Refused(err_kind)
+    if not p.exists():
+        print("not scheduled: %s" % tool_label())
+        return 0
+    lc = launch_cmd()
+    if lc is None:
+        raise Refused("no launcher on this host (launchctl or systemd-launchctl)")
+    why = jobguard_check(lc, p)
+    if why:
+        raise Refused("launcher guard refused bootout: %s" % why)
+    rc, out, err = _run_cmd(lc + ["bootout", "%s/%s" % (launchd_domain(), tool_label())], timeout=30)
+    if rc not in (0, 3, 113):
+        raise Refused("%s bootout failed (exit %d): %s" % (lc[0], rc, (err or out).strip()))
+    p.unlink()
+    print("unscheduled: %s" % tool_label())
+    return 0
+
+
+def _install_schedule() -> int:
+    refuse_if_unattended("install schedule")
+    main = main_tool()
+    if not (main.is_file() and Path(__file__).resolve().read_bytes() == main.read_bytes()):
+        raise Refused("the main checkout's discord-rig differs from this one — land this branch first")
+    lc, _, env = _install_ready()
+    ensure_state_dir()
+    p = plist_path()
+    err_kind = _plist_kind_err(p)
+    if err_kind:
+        raise Refused(err_kind)
+    dom, target = launchd_domain(), "%s/%s" % (launchd_domain(), tool_label())
+    prc, pout, _ = _run_cmd(lc + ["print", target], timeout=20)
+    loaded = prc == 0
+    if loaded and (re.search(r"\bpid = \d+", pout) or "state = running" in pout):
+        raise Refused("scheduled job %s is currently running; try again shortly" % tool_label())
+    want, cur = wanted_plist(main, env), (_read_plist(p) if p.exists() else None)
+    if loaded and cur == want:
+        print("already scheduled: %s (%s)" % (tool_label(), p))
+        return 0
+    before = p.read_bytes() if p.exists() else None
+    _write_atomic_plist(p, plistlib.dumps(want))
+    why = jobguard_check(lc, p)
+    if not why and loaded:
+        brc, bout, berr = _run_cmd(lc + ["bootout", target], timeout=30)
+        if brc not in (0, 3, 113):
+            why = "%s bootout failed (exit %d): %s" % (lc[0], brc, (berr or bout).strip())
+    if not why:
+        rc, out, err = _run_cmd(lc + ["bootstrap", dom, str(p)], timeout=30)
+        if rc != 0:
+            time.sleep(float(os.environ.get("DISCORD_RIG_RETRY_SEC") or "1"))
+            rc, out, err = _run_cmd(lc + ["bootstrap", dom, str(p)], timeout=30)
+        if rc != 0:
+            why = "%s bootstrap failed (exit %d): %s" % (lc[0], rc, (err or out).strip())
+    if why:
+        _write_atomic_plist(p, before) if before is not None else p.unlink(missing_ok=True)
+        raise Refused(why)
+    print("scheduled: %s (%s, every %d min)" % (tool_label(), p, SCHEDULE_INTERVAL // 60))
+    return 0
+
+
+def cmd_install(a: argparse.Namespace) -> int:
+    if not (a.schedule or a.unschedule or a.check or a.dry_run):
+        raise Refused("pass --schedule, --unschedule, --check, or --dry-run")
+    if a.schedule and a.unschedule:
+        raise Refused("choose either --schedule or --unschedule")
+    if a.check and a.dry_run:
+        raise Refused("choose either --check or --dry-run")
+    if a.unschedule and (a.check or a.dry_run):
+        raise Refused("do not combine --unschedule with --check or --dry-run")
+    if a.check:
+        return _install_check()
+    if a.dry_run:
+        return _install_dry_run()
+    if a.unschedule:
+        return _install_unschedule()
+    return _install_schedule()
+
+
+def cmd_ideas(a: argparse.Namespace) -> int:
+    if a.report:
+        return cmd_ideas_report()
+    _, inbox = ideas_gate()
+    bot = load_bot()
+    if not all(valid_snowflake(bot.get(k)) for k in ("bot_id", "owner_id", "dm_id")):
+        raise Refused("the bot is not paired: run `discord-rig bot pair` in a terminal")
+    if parse_utc_iso(bot.get("paired_at")) is None:
+        raise Refused("bot.json holds no valid paired_at: run `discord-rig bot pair --replace` in a terminal")
+    if is_auth_latched():
+        raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
+    if a.dry_run:  # a dry run writes nothing, a lock file and its folder included
+        job = Intake(Api(bot["token"], hide=(bot["owner_id"], bot["dm_id"])), bot, inbox, read_ideas_state(), True)
+        job.run()
+        print(job.summary() + "; nothing written, no receipt")
+        return 0
+    ensure_state_dir()
+    with ideas_lock():
+        api = Api(bot["token"], hide=(bot["owner_id"], bot["dm_id"]))
+        job = Intake(api, bot, inbox, {"cursor": None, "dm": None, "filed": {}}, False)
+        try:  # every refusal from here on is this run's, recorded for check's line 8
+            st = read_ideas_state()
+            prune_filed(st, dt.datetime.now(dt.timezone.utc))
+            write_ideas_state(st)  # proves the state writable before any call: an unrecorded note would file again
+            probe_inbox(inbox)
+            job.st = st
+            job.run()
+        except (Refused, OSError):
+            write_last_run(job.counts_out(), 2)
+            print(job.summary())
+            raise
+        write_last_run(job.counts_out(), 0)
+    print(job.summary())
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="discord-rig", description=(__doc__ or "").split("\n", 1)[0])
+    vs = p.add_subparsers(dest="verb", required=True)
+    vs.add_parser("check").set_defaults(fn=cmd_check)
+    b = vs.add_parser("bot")
+    bs = b.add_subparsers(dest="bot_verb", required=True)
+    bs.add_parser("set").set_defaults(fn=cmd_bot_set)
+    bp = bs.add_parser("pair")
+    bp.add_argument("--id", nargs="?", const="__PROMPT__", default=None,
+                    help="explicit owner user id (no value: hidden prompt; team-owner: use team.owner_user_id)")
+    bp.add_argument("--replace", action="store_true", help="re-pair an already paired bot")
+    bp.set_defaults(fn=cmd_bot_pair)
+    s = vs.add_parser("send")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--self", action="store_true", help="send to the paired owner from the bot")
+    g.add_argument("--to", help="send to a listed channel (S11, not built yet)")
+    s.add_argument("text")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_send)
+    i = vs.add_parser("ideas")
+    ig = i.add_mutually_exclusive_group()
+    ig.add_argument("--dry-run", action="store_true", help="read and print what would file; write nothing, react to nothing")
+    ig.add_argument("--report", action="store_true", help="report filing lag and last-run counts from local state")
+    i.set_defaults(fn=cmd_ideas)
+    ins = vs.add_parser("install")
+    ins.add_argument("--schedule", action="store_true", help="install and load the 15-minute ideas job")
+    ins.add_argument("--unschedule", action="store_true", help="unload and remove the scheduled ideas job")
+    ins.add_argument("--check", action="store_true", help="check whether the scheduled job and logbook are ready")
+    ins.add_argument("--dry-run", action="store_true", help="verify readiness and print what --schedule would write")
+    ins.set_defaults(fn=cmd_install)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(errors="backslashreplace")
+            except ValueError:
+                return 2
+    a = build_parser().parse_args(argv)
+    code = 0
+    try:
+        code = int(a.fn(a))
+    except Refused as e:
+        print("discord-rig: %s" % e, file=sys.stderr)
+        code = 2
+    except OSError as e:
+        print("discord-rig: %s" % (e.strerror or type(e).__name__), file=sys.stderr)
+        code = 2
+    if code != 0 and a.verb == "ideas" and not a.dry_run and not a.report and os.environ.get("DISCORD_RIG_SCHEDULED") == "1":
+        report_intake_failure(code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

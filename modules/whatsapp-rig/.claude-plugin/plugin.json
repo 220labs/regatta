@@ -1,0 +1,12 @@
+{
+  "name": "whatsapp-rig",
+  "version": "0.1.0",
+  "description": "Your WhatsApp from a session: read chats, send as yourself and file your own idea messages into Sparks, through WhatsApp Desktop on the Mac.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta",
+    "comms"
+  ]
+}

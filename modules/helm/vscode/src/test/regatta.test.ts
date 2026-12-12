@@ -4,21 +4,29 @@ import {
   Board,
   boardCacheDir,
   boardFileCandidates,
+  BOARD_EMPTY,
+  boardEmptyNote,
   boardHeadline,
+  boardIsEmpty,
   boardLayout,
+  boardLinkRow,
   boardMessage,
+  boardNodes,
   cardLink,
+  cleanBoardUrl,
   columnTone,
   dItem,
   daysAgo,
   docDay,
   docName,
+  effectiveBoardUrl,
   helmNotes,
   launchArgs,
   meetingNudge,
   meetingWhen,
   nextCacheStep,
   parseBoard,
+  parseBoardUrl,
   parseMeetings,
   parseNextCache,
   parseNavStatus,
@@ -101,6 +109,7 @@ test('parseBoard reads the header, the columns and the ships', () => {
   const b = parseBoard(boardJson());
   assert.equal(b.owner, 'Ada');
   assert.equal(b.needsOwner, 5);
+  assert.equal(b.boardUrl, null);
   assert.equal(b.columns.length, 6);
   assert.equal(b.columns[0].cards[0].kind, 'ask');
   assert.equal(b.columns[0].cards[3].session, 'sess-stalled');
@@ -160,6 +169,20 @@ test('boardLayout: sections in the order they are acted on, one level of rows, n
   assert.equal(ship.description, '1/3 · 1 running · 2 asks');
   assert.deepEqual(ship.tooltip, ['✓ tokens', '▶ tree (overrun)', '○ docs', '', 'Cost so far (list price): $1.50']);
   assert.deepEqual(ship.link, { kind: 'ship', id: 'ship-1' });
+});
+
+test('a doc ship links its doc on GitHub, never helm open, which serves plan.json ships only', () => {
+  const timeline = [
+    { id: 'doc:app:docs/tide-2026-01-02.md', plan: 'Tide', doc: 'docs/tide-2026-01-02.md', github: 'https://github.com/example/app/blob/main/docs/tide-2026-01-02.md', bars: [{ id: 'S1', title: 'log', status: 'running' }] },
+    { id: 'doc:lib:docs/x-2026-01-02.md', plan: 'X', doc: 'docs/x-2026-01-02.md', github: null, bars: [{ id: 'S1', title: 'x', status: 'planned' }] },
+  ];
+  const b = parseBoard(boardJson({ timeline }));
+  assert.equal(b.ships[0].doc, 'docs/tide-2026-01-02.md');
+  const ships = boardLayout(b, { nowMs: NOW }).find((x) => x.rows.some((r) => r.id.startsWith('ship:doc:')));
+  assert.ok(ships, 'the doc ships have a section');
+  const byId = new Map(ships.rows.map((r) => [r.id, r.link]));
+  assert.deepEqual(byId.get('ship:doc:app:docs/tide-2026-01-02.md'), { kind: 'web', url: 'https://github.com/example/app/blob/main/docs/tide-2026-01-02.md' });
+  assert.equal(byId.get('ship:doc:lib:docs/x-2026-01-02.md'), null);
 });
 
 test('rows sort newest first inside a section', () => {
@@ -228,6 +251,66 @@ test('boardHeadline and boardMessage', () => {
   assert.equal(boardMessage(old, NOW, 'reading a fresh board…'), 'reading a fresh board… — week 40% used (pace 30%) — board from 3h ago: refresh reads a fresh one');
   assert.equal(boardMessage({ ...b, week: null, asOf: NOW_S - 30 * 3600 }, NOW), 'board from yesterday: refresh reads a fresh one', 'never "yesterday ago"');
   assert.equal(boardHeadline({ ...b, needsOwner: 0, stalled: 0, columns: [] }), null);
+});
+
+test('published board URL: state.json header, helm/board-url fallback, top row, hidden when unknown', () => {
+  const url = 'https://spacesheep.dev/@example/helm-board';
+  const cfgUrl = 'https://spacesheep.dev/@example/config-board';
+
+  assert.equal(cleanBoardUrl(`  ${url}\n`), url);
+  assert.equal(cleanBoardUrl('http://127.0.0.1:4321/board'), 'http://127.0.0.1:4321/board');
+  assert.equal(cleanBoardUrl(''), null);
+  assert.equal(cleanBoardUrl('javascript:alert(1)'), null);
+  assert.equal(cleanBoardUrl('https://spacesheep.dev/bad space'), null);
+  assert.equal(cleanBoardUrl('https://spacesheep.dev/"quote"'), null);
+
+  assert.equal(parseBoardUrl(`\uFEFF\n  \r\n  ${cfgUrl}  \nsecond\n`), cfgUrl, 'first non-blank line, BOM stripped');
+  assert.equal(parseBoardUrl('   \n\n'), null);
+  assert.equal(parseBoardUrl('# not a url\n' + cfgUrl), null, 'matches config_line: first non-blank line is judged');
+  assert.equal(parseBoardUrl(null), null);
+
+  const fromDeploy = parseBoard(boardJson({ header: { needs_owner: 5, owner: 'Ada', board_url: url } }));
+  assert.equal(fromDeploy.boardUrl, url);
+  assert.equal(effectiveBoardUrl(fromDeploy, `${cfgUrl}\n`), url, 'the deployed URL in state.json wins over the config fallback');
+
+  const noDeploy = parseBoard(boardJson());
+  assert.equal(noDeploy.boardUrl, null);
+  assert.equal(effectiveBoardUrl(noDeploy, `${cfgUrl}\n`), cfgUrl, 'a Mac with no deploy reads helm/board-url');
+  assert.equal(
+    effectiveBoardUrl(noDeploy, 'https://spacesheep.dev/@example/edited-board\n'),
+    'https://spacesheep.dev/@example/edited-board',
+    'editing helm/board-url updates the URL without re-running helm board',
+  );
+  assert.equal(effectiveBoardUrl(noDeploy, '   \n'), null, 'clearing helm/board-url hides the link');
+  assert.equal(effectiveBoardUrl(null, `${cfgUrl}\n`), cfgUrl, 'before state.json exists, the title-bar action still reads helm/board-url');
+  assert.equal(effectiveBoardUrl(noDeploy, null), null);
+  assert.equal(
+    parseBoard(boardJson({ header: { needs_owner: 0, owner: 'Ada', board_url: 'ftp://example.invalid' } })).boardUrl,
+    null,
+    'a non-http header.board_url is ignored, never a dead link',
+  );
+
+  const withLink = boardNodes(fromDeploy, { nowMs: NOW });
+  assert.equal(withLink[0].kind, 'row');
+  assert.deepEqual(withLink[0], boardLinkRow(url));
+  assert.equal(withLink[0].label, 'Board on spacesheep');
+  assert.deepEqual(withLink[0].link, { kind: 'web', url });
+  assert.equal(withLink[0].github, null);
+  assert.equal(withLink[1].kind, 'section');
+
+  const quiet = parseBoard(JSON.stringify({ columns: [{ name: 'Needs Ada', cards: [] }], timeline: [], header: { owner: 'Ada' } }));
+  assert.deepEqual(boardNodes(quiet, { nowMs: NOW }), [], 'quiet board with no URL: empty so the welcome shows, no dead link');
+  const quietLinked = boardNodes(quiet, { nowMs: NOW }, `${cfgUrl}\n`);
+  assert.equal(quietLinked.length, 1, 'quiet board with helm/board-url: the top row still shows');
+  assert.deepEqual(quietLinked[0], boardLinkRow(cfgUrl));
+  assert.ok(boardIsEmpty(quietLinked), 'the link row alone is still an empty board');
+  assert.equal(boardEmptyNote(quietLinked), BOARD_EMPTY, 'with the link row up, the message says the board is empty');
+  assert.equal(boardEmptyNote([]), null, 'an empty tree leaves it to the welcome');
+  assert.equal(boardIsEmpty(withLink), false);
+  assert.equal(boardEmptyNote(withLink), null);
+
+  assert.deepEqual(boardNodes(noDeploy, { nowMs: NOW }), boardLayout(noDeploy, { nowMs: NOW }), 'no URL known: no top row');
+  assert.deepEqual(boardNodes(null, { nowMs: NOW }, `${cfgUrl}\n`), [], 'loading or unread board: empty so viewsWelcome shows');
 });
 
 test('helmNotes: stalls and waits from the board, skippers from their status', () => {

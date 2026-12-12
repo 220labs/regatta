@@ -62,11 +62,14 @@ def paste(*words):
     return " ".join(shlex.quote(str(w)) for w in [Path(__file__).resolve()] + CONFIG_ARGS + list(words))
 
 
-def load_runner(config, n=[0]):
+_LOADS = [0]   # each load its own module name, counted for the whole process
+
+
+def load_runner(config):
     """sparks as a module, configured by `config` (it reads SPARKS_CONFIG at import)."""
-    n[0] += 1
+    _LOADS[0] += 1
     os.environ["SPARKS_CONFIG"] = str(config)
-    loader = SourceFileLoader(f"sparks{n[0]}", str(SPARKS))
+    loader = SourceFileLoader(f"sparks{_LOADS[0]}", str(SPARKS))
     mod = module_from_spec(spec_from_loader(loader.name, loader))
     loader.exec_module(mod)
     return mod

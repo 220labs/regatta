@@ -23,7 +23,9 @@ marks principal: everything from the "shared" marker down is the same text in bo
 
 **Before the first edit.**
 - Read the project's `AGENTS.md` (else `CLAUDE.md`): the session contract names its `check`,
-  its `live` systems, its `physical` limits and its traps. They bind you as they bind the parent.
+  its `live` systems, its limits and its traps. They bind you as they bind the parent.
+  Where the trap catalogue is split into path-scoped files (`.claude/rules/*.md`, an index of them in
+  `AGENTS.md`'s Traps), read every file whose `paths:` cover your slice, whether or not a read loaded it.
 - You work in a worktree the parent made for you. First action, unless the branch is already
   `claude/*`: `git branch -m claude/<host>/<yyyy-mm-dd>-<topic>` (host: `scutil --get
   LocalHostName`, lower-cased; topic from the brief). If the brief names a base branch,

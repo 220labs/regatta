@@ -103,6 +103,7 @@ commits unchecked dirt; for other scopes `<staging>` is `<anchor>`):
 3. When `<dream>` and `<draft>` apply (non-layer anchors), write `<dream>` and `<draft>` (`# Upstream — <date>`,
    generalised `U1…` lines with counts and kinds only; confidential scopes name no `<members>`, path,
    `<words>` entry or scope name, and run `<module>/bin/scope-pass check <scope> --judge` until `clean`).
+   In `<dream>`, each P- and Q-item ends with `➤ Recommended: <pick>` followed by an empty `➤ Answer:` line that only the owner fills.
 
 Run the blinded critic over the cold artefact (stripped of owner preferences and overrule history; on a
 confidential scope Anthropic-only inside the node, never an external challenger):

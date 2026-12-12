@@ -116,7 +116,7 @@ DEFAULTS = {
     "reads": ["~/.local/state/memo/reads.jsonl"],   # keel's heartbeat files (measured reading)
     "viewer": "",               # the `who` to charge; "" = every viewer, the distinct count printed
     "read_gap_minutes": 5,      # heartbeats this close are one run; reading only (prompts: gap_minutes)
-    "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**"],
+    "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**", ".claude/rules/**"],
     "machine_prompts": [],      # added to MACHINE
     "unattended_prompts": [],   # added to UNATTENDED
     "projects": {},
@@ -1132,7 +1132,7 @@ def render_html(chrome, text):
     try:
         f = Path(d) / "doc.html"
         f.write_text(text, encoding="utf-8")
-        r = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={d}/profile",
+        r = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain", f"--user-data-dir={d}/profile",
                             "--virtual-time-budget=5000", "--dump-dom", f.as_uri()],
                            capture_output=True, text=True, errors="replace", timeout=90)
     except (OSError, subprocess.SubprocessError):

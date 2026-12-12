@@ -110,7 +110,7 @@ archived by the session-start hook (coding-on-workflow D4–D6, 2026-09-26)>
 
 ## Branches
 <per repo, from `repos --branches`: launched — count and the proof each rests on; **launched but
-not finished** — its own list: each branch whose docs on main still hold open items (the
+not finished** — its own list: each branch whose own added open items are still open on main (the
 "open items: docs/x.md (N)" suffix), with the files, so the owner decides whether the work is done
 or only merged; probably launched — the hint each rests on, with its `pickup review` line: the owner's
 call, pick up or `pickup archive --confirmed`, which no agent runs; not on main — the count and

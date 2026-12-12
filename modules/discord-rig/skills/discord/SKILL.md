@@ -1,0 +1,24 @@
+---
+name: discord
+description: Check Discord readiness, send a self-message when the owner asks, inspect ideas intake or lag, and check the scheduled job. Nothing is sent without the owner's word.
+---
+
+# Discord (`discord-rig`)
+
+Run `"${CLAUDE_SKILL_DIR}/../../bin/discord-rig"` (or `discord-rig` on `PATH`).
+
+## Rules (hard)
+
+1. **Nothing is sent without the owner's word.** Every outbound message requires explicit instructions from the owner in the current exchange, and `send` asks `comms` (`API == 1`) before calling Discord.
+2. **"Message me on Discord"** (and direct equivalents) authorizes **one** `send --self` to the paired owner, nothing else and nowhere else. Never split long text: Discord caps a message at 2,000 UTF-16 units and `discord-rig` refuses longer text rather than splitting.
+3. **Never infer or invent proof.** Exit `0` means Discord returned the sent message; exit `3` (`not proved`) means Discord's copy could not be confirmed (never report it as sent and never retry in a loop). Exit `2` (`refused`) means refused (including 429 waits and 401 auth latches).
+4. **Records hold counts, lengths, times, and message ids only.** Never write or repeat the bot credential, user/server/channel names, owner or DM ids, or message text in logs, commits, or summaries beyond what the user already gave you.
+5. **No UI automation, no gateway, no user credential.** Every call goes to Discord HTTP API v10 with the paired bot credential (`bot set` and `bot pair` run in an owner terminal only).
+
+## Verbs
+
+- `discord-rig check` — eight readiness checks (`0` ready, `1` owed or failed).
+- `discord-rig send --self TEXT [--dry-run]` — check `comms` and send one message to the paired owner when authorized.
+- `discord-rig ideas [--dry-run]` — file DM ideas into the account's Sparks inbox on the watch host (`--dry-run` prints counts without writing or reacting).
+- `discord-rig ideas --report` — report 7-day / retained filing lag (p50/p90/max, G2 target <= 20 min) and last-run counts from `ideas.json` and `last-run.json`.
+- `discord-rig install --schedule --check` / `--dry-run` — check readiness of the 15-minute LaunchAgent (`dev.regatta.discord-rig.ideas`, or `systemd-launchctl` off macOS) and `helm/logbook-repo`. Live `--schedule` and `--unschedule` belong in an owner terminal, never an unattended run.

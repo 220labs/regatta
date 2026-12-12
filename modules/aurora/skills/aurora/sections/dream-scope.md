@@ -79,7 +79,8 @@ Then read:
 # Dream — <scope> — <date> (<N> sessions, <M> prompts)
 
 Numbering: P-items are proposed changes (P1…), Q-items questions (Q1…); each ends in a
-`➤ Answer:` line pre-filled with the recommendation. Every file named is a markdown link.
+`➤ Recommended: <pick>` line followed by an empty `➤ Answer:` line that only the owner fills.
+Every file named is a markdown link.
 
 ## Numbers
 <the scope's knowledge-numbers rows> · corrections repeated this week: <n>
@@ -90,7 +91,8 @@ P1. <title> — <destination file in the scope>
     ```diff
     <exact diff>
     ```
-    ➤ Answer: apply
+    ➤ Recommended: apply
+    ➤ Answer:
 
 ## Repeated corrections → mechanisms
 ## Memory clean-up
@@ -98,6 +100,10 @@ P1. <title> — <destination file in the scope>
 <the U-lines exactly as written to the inbox file, so the node keeps what it said>
 
 ## Q — questions
+Q1. <question>
+    ➤ Recommended: <pick>
+    ➤ Answer:
+
 ## Feedback from <owner>
 ```
 

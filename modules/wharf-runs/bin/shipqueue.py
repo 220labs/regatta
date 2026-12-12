@@ -1,0 +1,1903 @@
+#!/usr/bin/env python3
+"""shipqueue — a Course doc's whole ship on the fleet queue at once: `dispatch --ship` (ship-queue, 2026-11-24; the
+owner: "I want all steps of the ship to be queued when we start the build").
+
+    shipqueue.py queue DOC [--repo DIR] [--dry-run] [--json] [--dispatch PATH] [--pickup PATH]
+        Every step of DOC's Action plan, read as origin/<main> holds it, that is neither done nor superseded and has
+        no branch or queue entry already: a seed branch (`pickup seed`'s road) whose brief points at the doc's step,
+        put on the queue (`dispatch <branch>`) waiting on the branches of the steps its `after:` names that are not
+        done (the brief's `After:` line, which dispatch reads as --after: the claim waits until each has landed, and
+        the run merges origin/<main> first). A step's branch is also found by its own commits past origin/<main>
+        (`messages_naming`: `… (<slug> S<n>)`, `build(s) S<n> of <doc>`, backup copies folded to their owning branch);
+        a step whose `elsewhere` briefs or commits name more than one distinct branch is held naming them until
+        settled (ship-steps S1, 2026-12-07). A step whose seed branch exists with no queue entry is put again, so a
+        second run repairs a first one cut short and queues nothing twice. --dry-run prints the plan only: step,
+        branch, what it waits on. It fetches origin's main and claude/* refs, and landed.py may keep a proof, but it
+        seeds and queues nothing. Each put is `dispatch --queue-only`: a topic another branch's entry holds (two
+        hosts' runs seeding one step at once) is refused and its row held, never a one-shot. Each seed bases on origin/<main> as fetched (`pickup seed --base-origin`), whatever
+        local <main> lags, and writes no `Routed:` line in the doc (`--no-route`: keel's gate still runs), so two
+        steps' seeds never conflict over it.
+    shipqueue.py carry DOCFILE SN
+        The carry notes for step SN, one a line: each `carry:` sub-bullet under its entry in DOCFILE's Action plan,
+        then each file <doc's folder>/<stem>/carry/SN-from-S<m>.md (one file per writer, so two steps built side by
+        side never conflict over the doc).
+    shipqueue.py note WORKTREE BRIEFFILE [--vendor]
+        The paragraph a ship step's run is given (dispatch's prompt; --vendor: run-vendor's, without the re-run of
+        --ship a vendor's sandbox may not make); exit 3 when the brief has no `Ship:` line.
+    shipqueue.py step BRIEFFILE
+        `<doc> <Sn>` from a brief's `Ship:` line; exit 3 when it has none, 1 when the brief does not read.
+    shipqueue.py fired WORKTREE BRIEFFILE
+        The brief's text with its Tier: line taken from the step's session as WORKTREE's doc reads it at fire (dispatch's
+        tier_run reads it), so a later step whose tier an earlier one raised runs at it; exit 3 when it cannot (no Ship:
+        line, a doc or step that does not read): the brief as written decides.
+    shipqueue.py waits WORKTREE BRIEFFILE
+        At fire: exit 6, naming them, when a step of the same doc the step's after: names is stamped neither done nor
+        superseded in WORKTREE's doc (a predecessor whose branch landed part done), and dispatch refuses the run for
+        good; 0 when none is; 3 when it cannot read (no Ship: line, a doc or step that does not read); any other exit
+        could not tell, and the run starts.
+    shipqueue.py next-guard REPO REF TOPIC [--ship "DOC SN BRANCH"] [--started BLOB]
+        Exit 0 with the line dispatch --next prints when the branch is a ship's step (the run's own
+        DISPATCH_SHIP_DOC, counted only when its BRANCH is REF's, or the oldest `Ship:` line in a TOPIC brief at its
+        `-raw` backup, which preparation keeps, or at REF: the seed's) and its newest brief at REF is a brief for a later step (or none):
+        its later steps wait on the queue already, so --next schedules nothing. Exit 3 for any other branch, for a
+        fix round (build-review park's, or a stopped landing's), for the step's own seed brief (a restart:
+        `/pickup --fresh`), and for a continuation, a brief whose Steps: names this step alone that is not the one
+        the run started from (BLOB, the run's DISPATCH_BRIEF; with none, a brief with no Ship: line), all of which
+        --next dispatches as before; exit 4 when it cannot tell; exit 5 (dispatch refuses) for a continuation with no
+        Ship: line, whose fresh run would start with no ship context. The brief this run started from (BLOB, compared
+        with the newest brief's stored blob) read again is no restart: exit 0. A branch no ship marks (a plain chain)
+        exits 0 too, nothing scheduled, when its newest brief's Steps: names a step that a ship seed not landed builds
+        (here or on origin), whatever that seed's After: line waits on (ship-queue's fix round).
+
+Held, never queued: a step with a person's part (kind `human`, or a `| human (…)` beside its session: keel's
+step_human_part), any step that is not a session's (kind `project`, or no kind: keel's own reading), one in another
+project, a step whose queue entry names its topic but whose branch is no proved step of this doc, one whose `after:` names an unanswered D, a step of another doc that is
+not done, a token that does not read, a step not started whose status is neither (wip, blocked) and names no
+branch, and every step after a held one. A branch found for a step (its status names one, or a
+`claude/*/<date>-<slug>-s<n>` ref here or on origin whose brief names this doc's step) is that step's, the branch
+its topic's queue entry names first where that one names the step too (a second host's seed that lost the race is
+never put again): landed
+(landed.py) reads as done where its status is not started or blank (a wip, blocked or unreadable one is held), a queue entry of that branch as queued, a seed (here and on origin) with no entry is put again with its
+waits, and one with work of its own is live — its dependents wait on it.
+
+Python 3.9, stdlib; the core and keel through their files.
+"""
+import datetime
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # cq: path-load the sibling landed.py reader
+import landed  # noqa: E402
+
+git = landed._git   # its env drops a hook's GIT_DIR and GIT_INDEX_FILE, a timeout answers 124, and it decodes leniently
+
+KEEL = Path(os.environ.get("SHIP_KEEL") or HERE.parent.parent / "keel" / "bin" / "keel")
+TOPIC_MAX = 40   # pickup's TOPIC_RE: 3–40 characters of a-z, 0-9 and -
+STEM_RE = re.compile(r"^(?P<slug>.+?)-\d{4}-\d{2}-\d{2}$")
+STEP_LINE = re.compile(r"^(?P<ind>\s*)[-*]\s+\*\*S(?P<n>\d+)\s*[—–-]")
+CARRY_RE = re.compile(r"^(?P<ind>\s+)[-*]\s+(?:\*\*)?carry(?:\*\*)?\s*:\s*(?:\*\*)?\s*(?P<text>.*)$", re.I)
+BULLET_RE = re.compile(r"^(?P<ind>\s*)[-*]\s+")
+SHIP_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?Ship(?:\*\*)?:(?:\*\*)?\s*`?(?P<doc>[^\s`]+)`?\s+(?P<step>S\d+)\b", re.M)
+AFTER_RE = re.compile(r"^(?:(?P<doc>[\w-]+)\s+)?(?P<id>[SDG])(?P<n>\d+)$")   # keel_derive's after: reading
+PARK_HEAD = re.compile(r"^#{2,3} Build fix round\b")   # build-review park's section (### under a landing's fix round)
+HEAD3 = re.compile(r"^#{1,3} ")
+KEEL_STEP_CMD_RE = re.compile(r"\bkeel\s+step\s+`?(?P<doc>[^\s`<>]+\.md)`?\s+(?P<id>S\d+)\b")   # keel's, kept identical
+PLAN_HEAD = re.compile(r"^(?P<h>#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b", re.I)   # keel's action_plan()
+ANY_HEAD = re.compile(r"^(?P<h>#{1,6})\s")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# keel's step_human_part, as written there (test_ship.sh holds the two copies together)
+HUMAN_PART = re.compile(r"\|\s*human\b(?!\s*\(\s*(?:no|none|—|-|–)\s*\))")
+DONE = ("done", "superseded")
+# a backup copy of a branch, folded to its owning branch in brief and commit discovery (stacked suffixes stripped too):
+# `-raw` (finish's), `-raw2`, `-stale-<sha>` (autofinish-run's), `-local-pre-reset`, `-local-pre-reset-2`
+BACKUP_RE = re.compile(r"(?:-(?:raw\d*|stale-[0-9a-f]{6,40}|local-pre-reset(?:-\d+)?))+$")
+NEXT_SHIP, NEXT_NOT, NEXT_UNKNOWN, NEXT_REFUSE = 0, 3, 4, 5
+
+
+def _git_in(repo, text, *args, timeout=60):
+    """git with TEXT on stdin and landed's sanitized environment; timeout answers 124, OSError 125."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
+                                                                   "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
+        env.pop(k, None)
+    if not env.get("GIT_SSH_COMMAND"):
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    try:
+        return subprocess.run(["git", "-C", str(repo)] + list(args), input=text, capture_output=True, text=True,
+                              errors="replace", timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "timeout")
+    except OSError as x:
+        return subprocess.CompletedProcess(args, 125, "", str(x))
+
+
+class Stop(Exception):
+    pass
+
+
+def top_of(path):
+    """The main checkout of the repo holding PATH (a worktree's common dir's parent), or None."""
+    r = git(path if path.is_dir() else path.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else None
+
+
+def unattended():
+    """dispatch-queue's session_unattended: a run with no person behind it."""
+    return bool(os.environ.get("REGATTA_UNATTENDED") or os.environ.get("CLAUDE_UNATTENDED"))
+
+
+def slug_of(rel):
+    stem = Path(rel).stem
+    m = STEM_RE.match(stem)
+    return re.sub(r"[^a-z0-9-]+", "-", (m.group("slug") if m else stem).lower()).strip("-")
+
+
+def topic_of(slug, n):
+    tail = "-s%d" % n
+    return (slug[:TOPIC_MAX - len(tail)].rstrip("-") or "ship") + tail
+
+
+def host_name():
+    h = os.environ.get("PICKUP_HOST")   # pickup's own stand-in for this machine's name
+    if h:
+        return re.sub(r"[^a-z0-9-]", "-", h.lower()).strip("-") or "host"
+    c = landed.core()
+    return c.host_name() if c else re.sub(r"[^a-z0-9-]", "-", os.uname().nodename.split(".")[0].lower())
+
+
+def keel_parse(text, name):
+    """keel parse on TEXT, written under NAME in a scratch folder: {steps, items}."""
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / name
+        p.write_text(text, encoding="utf-8")
+        try:
+            r = subprocess.run([sys.executable, str(KEEL), "parse", str(p)], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:   # a slow or missing keel: a refusal, never a traceback
+            raise Stop("keel parse %s: %s" % (name, e))
+    if r.returncode:
+        raise Stop("keel parse %s failed: %s" % (name, (r.stderr or r.stdout).strip()[-200:]))
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise Stop("keel parse %s printed no JSON" % name)
+
+
+def tier_of(who):
+    m = re.match(r"\s*`([^`]+)`", who or "")
+    return m.group(1).strip() if m else ""
+
+
+def project_of(who):
+    """The project a who: names in a `| project X` column, as keel reads it, or "" (a word "project" in the tier's prose
+    is no project: the build review's round 1)."""
+    for col in (who or "").split("|")[1:]:
+        m = re.match(r"\s*project\s+`?([A-Za-z0-9._-]+)`?\s*$", col)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def doc_cands(doc):
+    """Where a Ship: line's DOC may be in a checkout: as written when relative; for an absolute (or ~) path, written
+    in another checkout, each of its suffixes, the longest first, as _doc_is admits it (the build review's round 1: a
+    join onto the worktree read the other checkout's copy)."""
+    d = os.path.expanduser(doc)
+    if not d.startswith("/"):
+        return [doc]
+    parts = [x for x in d.split("/") if x]
+    return ["/".join(parts[i:]) for i in range(len(parts))]
+
+
+def doc_in(wt, doc):
+    """DOC's repo-relative path that exists in the checkout WT (doc_cands' first), or None."""
+    return next((c for c in doc_cands(doc) if (Path(wt) / c).is_file()), None)
+
+
+def branch_refs(repo):
+    """{branch name: (unix time, where)} of every claude/* branch here and on origin (as last fetched)."""
+    r = git(repo, "for-each-ref", "--format=%(refname) %(committerdate:unix)", "refs/heads/claude", "refs/remotes/origin/claude")
+    found = {}
+    for line in r.stdout.splitlines():
+        ref, _, when = line.rpartition(" ")
+        name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref[len("refs/remotes/origin/"):]
+        try:
+            t = int(when)
+        except ValueError:
+            t = 0
+        if t >= found.get(name, (-1, ""))[0]:
+            found[name] = (t, "here" if ref.startswith("refs/heads/") else "origin")
+    return found
+
+
+def _doc_is(doc, rel):
+    """True when a brief's DOC names REL: as written, or an absolute (or ~) path ending in it (a brief written in
+    another checkout names its own path, as keel's brief_doc_rel resolves it)."""
+    doc = os.path.expanduser(doc)
+    return doc == rel or (doc.startswith("/") and doc.endswith("/" + rel))
+
+
+def _brief_steps(t, rel):
+    """Step ids of REL named by T's Ship: or Steps: lines, or a `keel step <doc> S<n>` it asks the build to run:
+    keel's brief_steps reads the last two, and Ship: is this module's own (the landing review: a step built under a brief that named it only by
+    `keel step` was planned as a fresh seed)."""
+    ids = set()
+    t = t or ""
+    ship = brief_ship(t)
+    if ship and _doc_is(ship[0], rel):
+        ids.add(ship[1])
+    for m in re.finditer(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", t, re.M):   # keel's brief_steps reads a fenced line too
+        if _doc_is(m.group("doc").rstrip(".,;:)`>"), rel):
+            ids.update(re.split(r"\s*,\s*", m.group("ids")))
+    # keel's own text filter: a quoted or indented line (a lookout's thread) names no step the run builds
+    own = "\n".join(l for l in t.split("The threads, as the lookout read them:", 1)[0].split("\n")
+                    if not re.match(r"^(?: {4}|\t|\s*>)", l))
+    for m in KEEL_STEP_CMD_RE.finditer(own):
+        head = own[own.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+(?:run\s+|call\s+)?[`'\"]?\s*(?:python3?\s+)?(?:[^\s`'\"]*/)?$",
+                     head, re.I):
+            continue   # "do not run `keel step …`", as keel reads it
+        if _doc_is(m.group("doc"), rel):
+            ids.add(m.group("id"))
+    return ids
+
+
+def _intent_refs(repo):
+    """Set of claude/* branch names that have a build-intent ref locally or fetched from origin."""
+    r = git(repo, "for-each-ref", "--format=%(refname)",
+            "refs/build-intent-origin/claude", "refs/build-intent/claude")
+    if r.returncode != 0:
+        return set()
+    out = set()
+    for ref in r.stdout.splitlines():
+        for pfx in ("refs/build-intent-origin/", "refs/build-intent/"):
+            if ref.startswith(pfx):
+                out.add(ref[len(pfx):])
+                break
+    return out
+
+
+def _intent_briefs(repo, name, topic):
+    """[text] of TOPIC briefs in NAME's live (intent.json) or retired (carried.json) build-intent ref."""
+    pat = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    for ref in ("refs/build-intent-origin/" + name, "refs/build-intent/" + name):
+        r = git(repo, "ls-tree", "--name-only", ref)
+        if r.returncode != 0:
+            continue
+        files = set(r.stdout.splitlines())
+        entries = []
+        if "intent.json" in files:
+            s = git(repo, "show", "%s:intent.json" % ref)
+            if s.returncode != 0:
+                continue
+            try:
+                rec = (json.loads(s.stdout) or {}).get("receipt") or {}
+            except (ValueError, AttributeError):
+                continue
+            if not isinstance(rec, dict) or (rec.get("branch") and rec.get("branch") != name):
+                continue
+            if isinstance(rec.get("brief_path"), str) and isinstance(rec.get("intent"), str):
+                entries.append((rec["brief_path"], rec["intent"]))
+            for key in ("older", "carried"):
+                for pair in rec.get(key) or []:
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
+                        entries.append((pair[0], pair[1]))
+        elif "carried.json" in files:
+            s = git(repo, "show", "%s:carried.json" % ref)
+            if s.returncode != 0:
+                continue
+            try:
+                data = json.loads(s.stdout) or {}
+            except ValueError:
+                continue
+            if not isinstance(data, dict) or (data.get("branch") and data.get("branch") != name):
+                continue
+            for pair in data.get("carried") or []:
+                if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
+                    entries.append((pair[0], pair[1]))
+        else:
+            continue
+        return [txt for p, txt in entries if pat.match(p)]
+    return []
+
+
+def _status_names_branch(repo, ref, rel, sid, name):
+    """True when REF's Action-plan status for SID in REL names NAME (not as an `after` dependency)."""
+    shown = git(repo, "show", "%s:%s" % (ref, rel))
+    if shown.returncode != 0:
+        return False
+    n = sid[1:] if sid[:1] in "Ss" else sid
+    for line in plan_lines(shown.stdout):
+        m = STEP_LINE.match(line)
+        if m and m.group("n") == n:
+            sm = re.search(r"\bstatus:\s*(.*)$", line)
+            if not sm:
+                return False
+            st = sm.group(1)
+            return any(tok.rstrip(".,;)") == name and not re.search(r"\bafter\s+" + re.escape(tok.rstrip(".,;)")), st)
+                       for tok in re.findall(r"claude/[A-Za-z0-9._/-]+", st))
+    return False
+
+
+def _docs_in_text(text):
+    """Set of `.md` doc paths explicitly named in TEXT as a build target (`Ship:`, `Steps:`, `keel step`, `build(s)`).
+    Revert commit subjects return an empty set; fenced and 4-space/tab-indented code blocks are ignored."""
+    t = text or ""
+    subj = t.strip().split("\n", 1)[0]
+    if re.match(r'^Revert\s+"', subj):
+        return set()
+    docs = set()
+    ship = brief_ship(t)
+    if ship:
+        doc = ship[0].rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    body = own_lines(t)
+    for m in re.finditer(r"^Steps:\s*S\d+(?:\s*,\s*S\d+)*\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", body, re.M):
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    own_t = "\n".join(l for l in body.split("The threads, as the lookout read them:", 1)[0].split("\n")
+                      if not re.match(r"^\s*>", l))
+    for m in KEEL_STEP_CMD_RE.finditer(own_t):
+        head = own_t[own_t.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+(?:run\s+|call\s+)?[`'\"]?\s*(?:python3?\s+)?(?:[^\s`'\"]*/)?$",
+                     head, re.I):
+            continue
+        docs.add(m.group("doc"))
+    for m in re.finditer(r"\bbuilds?\s+S\d+(?:\s*,\s*S\d+)*\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", body, re.I):
+        head = body[body.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+$", head, re.I):
+            continue
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    return docs
+
+
+def _msg_step_parts(msg, rel):
+    """(explicit_rel_ids, slug_only_ids) of REL named by commit message MSG.
+    Revert commits (`Revert "..."`) return empty sets. Explicit-rel matches (`Ship:`, `Steps:`, `keel step`,
+    `build(s) S<n> of/in <doc>` over own_lines) name REL directly; slug-only matches (`(<slug> S<n>)` at subject end)
+    name only the date-less slug and require cross-doc isolation checks before attributing a branch."""
+    text = msg or ""
+    subj = text.strip().split("\n", 1)[0]
+    if re.match(r'^Revert\s+"', subj):
+        return set(), set()
+    body = own_lines(text)
+    explicit = set(_brief_steps(body, rel))
+    for m in re.finditer(r"\bbuilds?\s+(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)",
+                         body, re.I):
+        head = body[body.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+$", head, re.I):
+            continue
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if _doc_is(doc, rel):
+            explicit.update(x.upper() for x in re.split(r"\s*,\s*", m.group("ids")))
+    slug_ids = set()
+    slug = slug_of(rel)
+    if slug:
+        m = re.search(r"\(%s\s+(?P<ids>S\d+(?:\s*,\s*S\d+)*)\)\s*$" % re.escape(slug), subj)
+        if m:
+            slug_ids.update(re.split(r"\s*,\s*", m.group("ids")))
+    return explicit, slug_ids - explicit
+
+
+def msg_steps(msg, rel):
+    """Step ids of REL a commit message names as its build: a Ship:/Steps: line, a `keel step` command,
+    `build(s) S<n>[, S<m>] of/in <doc>`, or the repo's subject form `… (<slug> S<n>[, S<m>])`."""
+    explicit, slug_ids = _msg_step_parts(msg, rel)
+    return explicit | slug_ids
+
+
+def _commit_has_rel(repo, sha, rel, strict=False):
+    """False when commit SHA's tree lacks REL but holds another doc of REL's slug (a date-less `(<slug> S<n>)` then
+    names that doc's step); True otherwise, a commit made before REL reached its branch included."""
+    d = os.path.dirname(rel)
+    r = git(repo, "ls-tree", "--name-only", sha, *(["--", d + "/"] if d else []), timeout=60)
+    if r.returncode:
+        if strict:
+            raise Stop("could not inspect tree of commit %s for %s (git ls-tree exit %d): %s"
+                       % (sha[:12], rel, r.returncode, r.stderr.strip()[:200]))
+        return False
+    files = [f.strip() for f in r.stdout.splitlines() if f.strip()]
+    if rel in files:
+        return True
+    return not any(f.endswith(".md") and slug_of(f) == slug_of(rel) for f in files)
+
+
+def _branch_names_other_doc(repo, own, rel, base, cand_refs, cache=None, strict=False):
+    """True when branch OWN (its own-topic briefs across CAND_REFS, build-intent refs, or commits in BASE..ref)
+    explicitly names another doc of REL's slug as its build target."""
+    if cache is not None and own in cache:
+        return cache[own]
+    own_topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1])
+    docs = set()
+    for ref in cand_refs:
+        texts = briefs_at(repo, ref, own_topic)
+        if texts is None:
+            if strict:
+                raise Stop("could not read briefs of %s for cross-doc check" % ref)
+            if cache is not None:
+                cache[own] = True
+            return True
+        for t in texts:
+            docs.update(_docs_in_text(t))
+    for t in _intent_briefs(repo, own, own_topic):
+        docs.update(_docs_in_text(t))
+    if base:
+        for ref in cand_refs:
+            r = git(repo, "log", "--format=%B%x00", "%s..%s" % (base, ref), timeout=120)
+            if r.returncode:
+                if strict:
+                    raise Stop("could not read commits of %s for cross-doc check (git log exit %d): %s"
+                               % (ref, r.returncode, r.stderr.strip()[:200]))
+                if cache is not None:
+                    cache[own] = True
+                return True
+            for msg in r.stdout.split("\0"):
+                if msg.strip():
+                    docs.update(_docs_in_text(msg))
+    # only another doc of REL's own slug makes a `(<slug> S<n>)` ambiguous; a branch that also builds a doc of
+    # another slug still says which of this slug's docs it builds
+    other = any(not _doc_is(d, rel) and slug_of(d) == slug_of(rel) for d in docs)
+    if cache is not None:
+        cache[own] = other
+    return other
+
+
+def _msg_names_step(repo, base, ref, rel, sid, own=None, cand_refs=None):
+    """True when a commit message in BASE..REF explicitly names SID of REL (or via date-less `(<slug> S<n>)` where
+    REL exists in that commit's tree and the branch does not explicitly name another doc)."""
+    r = git(repo, "log", "--format=%x00%H%x01%B", "%s..%s" % (base, ref))
+    if r.returncode != 0:
+        return False
+    other_cache = {}
+    branch = own or BACKUP_RE.sub("", _ref_branch(ref))
+    cands = cand_refs if cand_refs is not None else [ref]
+    for rec in r.stdout.split("\0"):
+        sha, sep, msg = rec.partition("\x01")
+        if not sep:
+            continue
+        sha = sha.strip()
+        if not sha or not msg.strip():
+            continue
+        explicit, slug_ids = _msg_step_parts(msg, rel)
+        if sid in explicit:
+            return True
+        if sid in slug_ids and _commit_has_rel(repo, sha, rel):
+            if not branch or not _branch_names_other_doc(repo, branch, rel, base, cands, cache=other_cache):
+                return True
+    return False
+
+
+def _step_branch_direct(repo, step, topic, refs, rel, main=None):
+    """The step's branch by its status line or its own `<slug>-s<n>` topic (never `elsewhere`)."""
+    for tok in re.findall(r"claude/[A-Za-z0-9._/-]+", step.get("status_text") or ""):
+        tok = tok.rstrip(".,;)")
+        own = re.match(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-(?P<t>[a-z0-9-]+)$", tok)
+        # a branch the status names counts only where its brief or commits name this doc's step: `after claude/… lands`
+        # names another step's branch, whose landing says nothing of this one
+        if tok in refs and own and names_step(repo, tok, own.group("t"), rel, step["id"], main=main, refs=refs):
+            return tok
+    pat = re.compile(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-%s$" % re.escape(topic))
+    for _, n in sorted(((t, n) for n, (t, _) in refs.items() if pat.match(n)), reverse=True):
+        if names_step(repo, n, topic, rel, step["id"], main=main, refs=refs):
+            return n
+    return None
+
+
+def step_branch(repo, step, topic, refs, rel, elsewhere=None, main=None):
+    """The step's branch: one its status names (not done), else the newest `claude/<host>/<date>-<topic>` ref whose
+    brief (at its tip, backup copies, build-intent ref, status/commit record, or history past origin/<main>) names this
+    doc's step — a hand-named branch of the same topic, or another doc's of the same slug, is not this step's — else the
+    newest branch of any topic whose brief or commits name it (ELSEWHERE, from briefs_naming: a step started by hand or
+    by an old --next chain, so it is never seeded twice)."""
+    direct = _step_branch_direct(repo, step, topic, refs, rel, main=main)
+    if direct:
+        return direct
+    hits = (elsewhere or {}).get(step["id"]) or []
+    return max(hits)[1] if hits else None
+
+
+def _ref_branch(ref):
+    if ref.startswith("refs/heads/"):
+        return ref[len("refs/heads/"):]
+    if ref.startswith("refs/remotes/origin/"):
+        return ref[len("refs/remotes/origin/"):]
+    return ""
+
+
+def _branch_candidate_refs(repo, name, refs=None):
+    """(own_refs, backup_refs) for branch NAME: when REFS (branch_refs) is given, NAME here and on origin and every
+    BACKUP_RE backup in REFS folding to NAME, both spellings (absent ones are the caller's to drop); otherwise reads local and origin refs matching NAME and its
+    BACKUP_RE backups."""
+    if refs is not None:
+        # both spellings, here and on origin, as main's names_step read them: the older copy may hold the brief a
+        # curated newer tip dropped (names_step's rev-parse filter drops the one that does not exist)
+        own_refs = ["refs/heads/" + name, "refs/remotes/origin/" + name] if name in refs else []
+        backup_refs = []
+        for bn in sorted(refs):
+            if bn != name and BACKUP_RE.sub("", bn) == name:
+                backup_refs += ["refs/heads/" + bn, "refs/remotes/origin/" + bn]
+        return own_refs, backup_refs
+    own_refs = ["refs/heads/" + name, "refs/remotes/origin/" + name]
+    backup_refs = []
+    r = git(repo, "for-each-ref", "--format=%(refname)",
+            "refs/heads/%s-*" % name, "refs/remotes/origin/%s-*" % name)
+    if r.returncode == 0:
+        for ref in r.stdout.splitlines():
+            ref = ref.strip()
+            bn = _ref_branch(ref)
+            if bn and bn != name and BACKUP_RE.sub("", bn) == name:
+                backup_refs.append(ref)
+    return own_refs, backup_refs
+
+
+def messages_naming(repo, refs, rel, main):
+    """{step id: [(time, branch)]} of every claude/* branch whose own commits (past origin/<main>) name a step of REL
+    as their build (msg_steps): a step started by hand under a brief with no Steps: line whose commits still say which
+    step they build (comms-rigs S5, 2026-12-05). Uses `git log --stdin` (no ARG_MAX cliff) and `for-each-ref --contains`
+    filtered against `names` so shared commits credit every containing active tip without stale-ref bleed. Date-less
+    `(<slug> S<n>)` subject matches require REL in that commit's tree and reject branches naming another doc. Backup
+    copies (BACKUP_RE) fold to their owning branch and drop when that branch is gone; git errors raise Stop."""
+    names = {}
+    by_own = {}
+    for n, (t, where) in refs.items():
+        own = BACKUP_RE.sub("", n)
+        if own not in refs:
+            continue
+        ref = "refs/heads/" + n if where == "here" else "refs/remotes/origin/" + n
+        names[ref] = (n, t)
+        by_own.setdefault(own, []).append(ref)
+    if not names:
+        return {}
+    base = "refs/remotes/origin/" + main
+    if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+        base = "refs/heads/" + main
+        if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+            raise Stop("could not resolve base branch %s for commit scan of %s" % (main, rel))
+    # `^<base>` is a revision every git takes on --stdin; `--not` there needs git 2.42 (the oldest runner Mac has 2.37)
+    stdin_refs = "\n".join(sorted(names) + ["^" + base]) + "\n"
+    slug = slug_of(rel)
+    grep_args = (["--grep", "(%s S" % slug] if slug else []) + ["--grep", rel]
+    r = _git_in(repo, stdin_refs, "log", "--stdin", "--format=%x00%H%x01%B", "-F", "-i", *grep_args, timeout=300)
+    if r.returncode:
+        raise Stop("could not read the claude/* commits naming %s (git log exit %d): %s"
+                   % (rel, r.returncode, r.stderr.strip()[:200]))
+    found, other_cache, own_cache = {}, {}, {}
+
+    def own_sids(own):
+        """REL's steps OWN's own-topic briefs (on its refs) and build-intent ref name; Stop when one does not read."""
+        if own not in own_cache:
+            topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1])
+            sids = set()
+            for ref in by_own.get(own) or []:
+                texts = briefs_at(repo, ref, topic)
+                if texts is None:
+                    raise Stop("could not read the briefs of %s naming %s" % (ref, rel))
+                for t in texts:
+                    sids.update(_brief_steps(t, rel))
+            for t in _intent_briefs(repo, own, topic):
+                sids.update(_brief_steps(t, rel))
+            own_cache[own] = sids
+        return own_cache[own]
+
+    for rec in r.stdout.split("\0"):
+        sha, sep, msg = rec.partition("\x01")
+        if not sep:
+            continue
+        sha = sha.strip()
+        if not sha:
+            continue
+        explicit, slug_ids = _msg_step_parts(msg, rel)
+        if slug_ids and not _commit_has_rel(repo, sha, rel, strict=True):
+            slug_ids = set()
+        if not explicit and not slug_ids:
+            continue
+        c = git(repo, "for-each-ref", "--contains", sha, "--format=%(refname)",
+                "refs/heads/claude", "refs/remotes/origin/claude", timeout=120)
+        if c.returncode:
+            raise Stop("could not map commit %s naming %s to its claude/* branches (git for-each-ref exit %d): %s"
+                       % (sha[:12], rel, c.returncode, c.stderr.strip()[:200]))
+        for ref in c.stdout.splitlines():
+            ref = ref.strip()
+            if ref not in names:
+                continue
+            n, _ = names[ref]
+            own = BACKUP_RE.sub("", n)
+            if own not in refs:
+                continue
+            t = refs[own][0]
+            sids = set(explicit)
+            if slug_ids and not _branch_names_other_doc(
+                    repo, own, rel, base, by_own.get(own) or [ref], cache=other_cache, strict=True):
+                sids.update(slug_ids)
+            # a branch stacked on the naming commit (a `pickup seed --beside` of the next step) carries it, but its
+            # own brief says which steps it builds: credit it only with those
+            mine = own_sids(own)
+            if mine:
+                sids &= mine
+            for sid in sids:
+                if (t, own) not in found.setdefault(sid, []):
+                    found[sid].append((t, own))
+    return found
+
+
+def several_named(elsewhere, sid):
+    """The words for a step whose `elsewhere` discovery (briefs or commits) names more than one distinct branch, backup
+    copies folded first; "" when 0 or 1 branch names it."""
+    names = sorted({n for _, n in (elsewhere or {}).get(sid) or []})
+    if len(names) < 2:
+        return ""
+    return "branches %s each name %s" % (", ".join(names), sid)
+
+
+def briefs_naming(repo, refs, rel, main=None):
+    """{step id: [(time, branch)]} of every claude/* branch (here or on origin, a backup copy or build-intent ref
+    read as its branch) whose brief names a step of REL, whatever its topic; with MAIN, also one whose own commits
+    name it as their build (messages_naming)."""
+    names = {}
+    for n, (t, where) in refs.items():
+        own = BACKUP_RE.sub("", n)
+        if own not in refs:
+            continue
+        names["refs/heads/" + n if where == "here" else "refs/remotes/origin/" + n] = (n, t)
+    if not names:
+        return {}
+    r = git(repo, "grep", "-l", "-F", rel, *sorted(names), "--", "docs/handoff", timeout=300)
+    if r.returncode not in (0, 1):   # 1 is no match; a ref pruned since for-each-ref (128) or a timeout (124) is no answer
+        raise Stop("could not read the claude/* briefs naming %s (git grep exit %d)" % (rel, r.returncode))
+    found = {}
+    for line in r.stdout.splitlines():
+        ref, _, path = line.partition(":")
+        m = re.match(r"^docs/handoff/\d{4}-\d{2}-\d{2}-(?P<t>[a-z0-9-]+)\.md$", path)
+        if ref not in names or not m:
+            continue
+        n, t = names[ref]
+        own = BACKUP_RE.sub("", n)
+        if own not in refs:
+            continue
+        # only the branch's own brief speaks for it: a brief of another topic its tree carries (a `pickup seed
+        # --beside` follow-up's, one left on main) is that topic's branch's, never this one's (the landing review)
+        if m.group("t") != re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1]):
+            continue
+        if own != n:
+            t = refs[own][0]
+        shown = git(repo, "show", "%s:%s" % (ref, path))
+        if shown.returncode:
+            continue
+        for sid in _brief_steps(shown.stdout, rel):
+            if (t, own) not in found.setdefault(sid, []):
+                found[sid].append((t, own))
+    if main:
+        for sid, hits in messages_naming(repo, refs, rel, main).items():
+            for hit in hits:
+                if hit not in found.setdefault(sid, []):
+                    found[sid].append(hit)
+    for own in sorted(_intent_refs(repo)):
+        if own not in refs:
+            continue
+        t = refs[own][0]
+        own_topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1])
+        for text in _intent_briefs(repo, own, own_topic):
+            for sid in _brief_steps(text, rel):
+                if (t, own) not in found.setdefault(sid, []):
+                    found[sid].append((t, own))
+    return found
+
+
+def briefs_at(repo, ref, topic):
+    """[text] of the TOPIC briefs at REF, oldest first; None when REF does not read."""
+    pat = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    r = git(repo, "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff")
+    if r.returncode:
+        return None
+    out = []
+    for n in sorted(x for x in r.stdout.splitlines() if pat.match(x)):
+        t = git(repo, "show", "%s:%s" % (ref, n))
+        if t.returncode:
+            return None
+        out.append(t.stdout)
+    return out
+
+
+def newest_blob(repo, ref, topic):
+    """The blob id of REF's newest TOPIC brief as git stores it ("" when none reads): the bytes, never text decoded
+    and hashed again, which a CRLF or a byte that is not UTF-8 changes (ship-queue's fourth landing review)."""
+    pat = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    r = git(repo, "ls-tree", "-r", ref, "--", "docs/handoff")
+    if r.returncode:
+        return ""
+    found = sorted((n, meta.split()[2]) for meta, _, n in (x.partition("\t") for x in r.stdout.splitlines())
+                   if pat.match(n) and len(meta.split()) == 3)
+    return found[-1][1] if found else ""
+
+
+def names_step(repo, name, topic, rel, sid, main=None, refs=None):
+    """True when NAME's brief (at its tip, BACKUP_RE backup copies, published/retired build-intent ref, its
+    status/commit record on tip or backups, or the newest commit touching its brief past origin/<main>) names REL's
+    step SID."""
+    own_refs, backup_refs = _branch_candidate_refs(repo, name, refs=refs)
+    all_refs = own_refs + backup_refs
+    for ref in all_refs:
+        for t in briefs_at(repo, ref, topic) or []:
+            if sid in _brief_steps(t, rel):
+                return True
+    for t in _intent_briefs(repo, name, topic):
+        if sid in _brief_steps(t, rel):
+            return True
+    if not main:
+        main = landed.main_name(repo)
+    base = "refs/remotes/origin/" + main
+    if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+        base = "refs/heads/" + main
+        if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+            base = None
+    pat = "docs/handoff/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-%s.md" % topic
+    existing_all = [r for r in all_refs if git(repo, "rev-parse", "--verify", "--quiet", r).returncode == 0]
+    existing_own = [r for r in own_refs if r in existing_all]
+    for ref in existing_own:
+        if _status_names_branch(repo, ref, rel, sid, name):
+            return True
+    if not base:
+        return False
+    for ref in existing_all:
+        if _msg_names_step(repo, base, ref, rel, sid, own=name, cand_refs=existing_all):
+            return True
+    for ref in existing_own:
+        r = git(repo, "log", "-1", "--format=%H", "%s..%s" % (base, ref), "--", pat)
+        sha = r.stdout.strip() if r.returncode == 0 else ""
+        if not sha:
+            continue
+        if any(sid in _brief_steps(t, rel) for t in (briefs_at(repo, sha, topic) or [])):
+            return True
+        if any(sid in _brief_steps(t, rel) for t in (briefs_at(repo, sha + "^", topic) or [])):
+            return True
+    return False
+
+
+def seed_only(repo, name, main):
+    """True when every tip of the branch (here and on origin) has only seed or brief commits past origin/<main>: a
+    local seed ref left on the seeding host says nothing of work a run pushed from another host."""
+    tips = []
+    for ref in ("refs/heads/" + name, "refs/remotes/origin/" + name):
+        r = git(repo, "rev-parse", "--verify", "--quiet", ref)
+        if r.returncode == 0:
+            tips.append(r.stdout.strip())
+    if not tips:
+        return False
+    for t in tips:
+        # --no-merges: dispatch's --after merge of origin/<main> is no work (round 2's verifier)
+        r = git(repo, "log", "--no-merges", "--format=%s", "refs/remotes/origin/%s..%s" % (main, t))
+        subs = [x for x in r.stdout.splitlines() if x.strip()]
+        if r.returncode or not subs or not all(x.startswith(("Seed: ", "Brief: ")) for x in subs):
+            return False
+    return True
+
+
+def queue_entries(dispatch, repo=None, topics=()):
+    """The fleet queue's entries, by `dispatch --queue --json` ([] where this host has no queue home). A listing that
+    fails, does not parse or says a store did not read is a Stop: dispatch counts an unreadable queue as an entry,
+    and a ship that read it as empty would put queued steps again."""
+    try:
+        r = subprocess.run([str(dispatch), "--queue", "--json"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Stop("could not list the queue: %s" % e)
+    if r.returncode:
+        raise Stop("could not list the queue (dispatch --queue --json exit %d: %s)"
+                   % (r.returncode, ((r.stderr or r.stdout).strip().splitlines() or ["it said nothing"])[-1]))
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        raise Stop("dispatch --queue --json printed no JSON")
+    if not isinstance(d, dict):
+        raise Stop("dispatch --queue --json printed no listing")
+    bad = [b for b in d.get("bad_stores") or [] if isinstance(b, dict) and b.get("store")]
+    if (d.get("unreadable") or d.get("bad_stores")) and stores_hold(repo, bad or [{"store": "*"}], topics):
+        raise Stop("the queue did not read (%s): a step queued there would be put again — run it again once it reads"
+                   % (d.get("why") or ", ".join(map(str, d.get("bad_stores") or [])) or "unreadable"))
+    return d.get("entries") or []
+
+
+def stores_hold(repo, bad, topics=()):
+    """Whether a store that did not read could hold one of REPO's steps: queue_holds' rule, which dispatch holds a
+    branch by (a store this repo never routes to holds nothing; the landing review, round 3), and any of this ship's
+    own step keys (TOPICS) among a store's cached keys, which the stand-in branch below never matches (the fourth
+    landing review: a torn local store holding S3's entry read as holding nothing). No repo, or no queue_holds here,
+    holds."""
+    if repo is None:
+        return True
+    try:
+        import queue_holds
+        mine = {queue_holds.key_of(repo, "claude/ship/0000-00-00-%s" % t) for t in topics}
+        if any(mine & set(b.get("keys") or []) for b in bad):
+            return True
+        # a step branch's name is not known yet: the key never matches, the store's routing of the repo decides
+        return queue_holds.Holds._store_holds(repo, "claude/ship/0000-00-00-ship", bad)
+    except Exception:  # noqa: BLE001  # cq: broad-except an unreadable rule holds, as queue_holds reads it
+        return True
+
+
+def set_doc(repo, main, rel, slug, cache):
+    """keel parse of the file SLUG names in REL's nested set on origin/<main> (`entry` the entry), or None when REL is
+    in no set or the set has no such file. keel's set_names rule, read from file names: a set shares one date, the
+    entry is `<topic>-<date>.md` and each component `<topic>-<slug>-<date>.md` (the landing review: `after: regatta D2`
+    in docs/goals-2026-10-24.md names docs/goals-regatta-2026-10-24.md, never a doc of its own)."""
+    key = ("set", rel, slug)
+    if key not in cache:
+        cache[key] = None
+        d, name = posixpath.split(rel)
+        m = STEM_RE.match(name[:-3]) if name.endswith(".md") else None
+        if m:
+            date = name[-len("2026-01-01.md"):-3]
+            r = git(repo, "ls-tree", "--name-only", "refs/remotes/origin/%s" % main, (d + "/") if d else ".")
+            names = {posixpath.basename(n) for n in r.stdout.splitlines()} if r.returncode == 0 else set()
+            topic = name[:-len("-" + date + ".md")]
+            # the entry, as keel's set_names takes it: the shortest prefix topic of REL's, a file of the same date, whose
+            # text links REL; else REL itself (round 5: an unrelated shorter same-date doc is no entry)
+            cands = [t for t in ["-".join(topic.split("-")[:i]) for i in range(1, len(topic.split("-")))]
+                     if "%s-%s.md" % (t, date) in names]
+            entry = topic if name in names else None
+            for t in cands:
+                e = git(repo, "show", "refs/remotes/origin/%s:%s" % (main, posixpath.join(d, "%s-%s.md" % (t, date))))
+                if e.returncode == 0 and name in {posixpath.basename(x.strip("<>").split("#")[0]) for x in
+                                                  re.findall(r"\]\((<[^>\n]+>|[^)\s]+)\)", e.stdout)}:
+                    entry = t
+                    break
+            want = None
+            if entry and slug == "entry":
+                want = "%s-%s.md" % (entry, date)
+            elif entry and "%s-%s-%s.md" % (entry, slug, date) in names:
+                want = "%s-%s-%s.md" % (entry, slug, date)
+            if want:
+                wrel = posixpath.join(d, want)
+                t = git(repo, "show", "refs/remotes/origin/%s:%s" % (main, wrel))
+                if t.returncode == 0:
+                    try:
+                        cache[key] = (wrel, keel_parse(t.stdout, want))
+                    except Stop:
+                        cache[key] = None
+    return cache[key]
+
+
+def other_doc(repo, main, slug, cache):
+    """keel parse of docs/<slug>-<date>.md on origin/<main> (the newest by date), or None."""
+    if slug not in cache:
+        # docs/ and docs/record/ (keel's homes: a built doc moves to the record), the newest by its date
+        r = git(repo, "ls-tree", "--name-only", "refs/remotes/origin/%s" % main, "docs/", "docs/record/")
+        names = sorted((n for n in r.stdout.splitlines()
+                        if re.match(r"^docs/(?:record/)?%s-\d{4}-\d{2}-\d{2}\.md$" % re.escape(slug), n)),
+                       key=lambda n: (n[-len("2026-01-01.md"):], n))
+        parsed = None
+        if names:
+            t = git(repo, "show", "refs/remotes/origin/%s:%s" % (main, names[-1]))
+            if t.returncode == 0:
+                try:
+                    parsed = (names[-1], keel_parse(t.stdout, Path(names[-1]).name))
+                except Stop:
+                    parsed = None
+        cache[slug] = parsed
+    return cache[slug]
+
+
+def _ledger(e):
+    return isinstance(e.get("job_id"), str) and bool(e["job_id"])
+
+
+def entry_done(e):
+    """True when queue entry E is over: a ledger job done (a cancel's included, state `done` or `ended` cancelled), or a
+    plain entry ended. It holds no step of its branch: a cancelled step is not queued (its doc says whether it is held),
+    and a re-run puts it again as dispatch's cancel line says (the build review's round 2)."""
+    st = e.get("state")
+    if _ledger(e):
+        return st == "done" or (st == "ended" and e.get("outcome") == "cancelled")
+    return st == "ended"
+
+
+def entry_holds(e):
+    """True when queue entry E holds its topic's key against another branch's put, as dispatch-queue's put reads it:
+    the key is free on a plain entry ended or relayed, a ledger job done (or ended cancelled), and a ledger finish's
+    tombstone; a relayed or parked ledger job holds it (`busy parked`). The build review's round 2: holds_no_step's
+    wider set let a re-run put the race loser's seed beside a parked winner, refused at every run."""
+    st = e.get("state")
+    if not _ledger(e):
+        return st not in ("ended", "relayed")
+    if entry_done(e):
+        return False
+    return not (st == "ended" and e.get("kind") == "finish")
+
+
+def branch_state(repo, s, b, rel, main, queued):
+    """The state and why of a step whose branch b was found (plan()'s branch road): done, held, queued, put or live."""
+    v = "unknown"
+    try:
+        v = landed.judge(str(repo), b, fetch=False)[0]
+    except Exception:   # cq: broad-except a crashed reader reads unknown
+        v = "unknown"
+    unstamped = s.get("status") == "not started" or not (s.get("status_text") or "").strip()
+    if v == "landed" and unstamped:
+        return "done", "landed, its status not stamped yet"
+    elif v == "landed":
+        # a wip (`part done`), blocked or unreadable status ("in progress", which keel reads as no status)
+        # whose first branch landed is no finished step: hold it, and its dependents with it, rather than read
+        # the landing as the step's end (the landing reviews' picks)
+        said = s.get("status") or "%r (a status keel does not read)" % (s.get("status_text") or "").split(" — ")[0][:40]
+        return "held", ("%s is %s and its branch landed: mark it done, or seed its rest and "
+                        "stamp the step with that branch (keel step %s %s wip --branch <new> "
+                        "--stamp), then run `dispatch --ship %s` again"
+                        % (s["id"], said, rel, s["id"], rel))
+    elif b in queued:
+        return "queued", ""
+    elif seed_only(repo, b, main):
+        if s.get("status") == "blocked":
+            # a blocked step is held, attended or not, as the no-branch and landed roads hold it
+            return "held", ("%s is blocked: unblock it in the doc, then run `dispatch --ship %s` "
+                            "again" % (s["id"], rel))
+        elif unattended():
+            # its entry is gone: a first run cut short, or the owner's cancel (which an unattended caller is
+            # refused) — no record tells them apart, so a run never undoes a person's word (the landing review)
+            return "held", "no queue entry: run `dispatch --ship %s` attended to put it again" % rel
+        else:
+            return "put", ""
+    else:
+        return "live", ""
+
+
+def plan(repo, rel, dispatch, fetch=True):
+    """The ship's plan: (header facts, [row per step]). Seeds and queues nothing (it fetches, and landed.py may keep
+    a proof)."""
+    main = landed.main_name(repo)
+    if fetch and git(repo, "remote", "get-url", "origin").returncode == 0:
+        # --prune drops only these refspecs' own refs: a step branch gone from origin is read gone, never as its seed
+        r = git(repo, "fetch", "-q", "--prune", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main),
+                "+refs/heads/claude/*:refs/remotes/origin/claude/*", timeout=300)
+        if r.returncode:
+            raise Stop("could not fetch origin/%s and its claude/* branches: %s" % (main, r.stderr.strip()[:200]))
+        r = git(repo, "fetch", "-q", "--prune", "--no-tags", "origin",
+                "+refs/build-intent/claude/*:refs/build-intent-origin/claude/*", timeout=120)
+        if r.returncode:
+            raise Stop("could not fetch origin's build-intent refs: %s" % r.stderr.strip()[:200])
+    shown = git(repo, "show", "refs/remotes/origin/%s:%s" % (main, rel))
+    if shown.returncode:
+        raise Stop("%s is not on origin/%s: each step's run reads its entry there, so land the doc first" % (rel, main))
+    base = git(repo, "rev-parse", "--short", "refs/remotes/origin/%s" % main).stdout.strip() or "?"
+    parsed = keel_parse(shown.stdout, Path(rel).name)
+    steps = parsed.get("steps") or []
+    if not steps:
+        raise Stop("%s has no step under an Action plan heading" % rel)
+    items = {i["id"]: i for i in parsed.get("items") or []}
+    slug, today, host = slug_of(rel), datetime.date.today().isoformat(), host_name()
+    refs = branch_refs(repo)
+    elsewhere = briefs_naming(repo, refs, rel, main=main)
+    else_topics = [re.sub(r"^\d{4}-\d{2}-\d{2}-", "", b.rsplit("/", 1)[-1])
+                   for hits in elsewhere.values() for _, b in hits]
+    entries = queue_entries(dispatch, repo, [topic_of(slug, s["n"]) for s in steps] + else_topics)
+    rname = repo.name
+    entries = [e for e in entries if not entry_done(e)]   # a done or cancelled job queues nothing (round 2's review)
+    queued = {e.get("branch") for e in entries if e.get("branch") and Path(str(e.get("repo") or "")).name == rname}
+    queued_topics = {e.get("topic") for e in entries if e.get("topic") and Path(str(e.get("repo") or "")).name == rname}
+    rows, by_id, holders = [], {}, {}
+    for s in steps:
+        topic = topic_of(slug, s["n"])
+        row = {"id": s["id"], "n": s["n"], "what": s["what"], "topic": topic, "tier": tier_of(s.get("who")),
+               "after": s.get("after") or [], "status": s.get("status"), "branch": None, "waits": [], "why": ""}
+        proj = project_of(s.get("who"))
+        direct = _step_branch_direct(repo, s, topic, refs, rel, main=main) if s.get("status") not in DONE else None
+        b = direct
+        if not b and s.get("status") not in DONE:
+            hits = elsewhere.get(s["id"]) or []
+            b = max(hits)[1] if hits else None
+        if b and b not in queued:
+            # the branch the queue's entry of this topic names, where it is this step's too, before a newer seed: a
+            # second host's --ship that lost the race (its put refused on the clash, the fix round) holds a newer
+            # seed of the step, which a re-run would put, and be refused, again and again
+            # (only an entry that holds the key as the queue's put reads it: entry_holds)
+            qb = next((e.get("branch") for e in entries if e.get("topic") == topic and e.get("branch") in refs
+                       and Path(str(e.get("repo") or "")).name == rname and entry_holds(e)), None)
+            if qb and qb != b and names_step(repo, qb, topic, rel, s["id"], main=main, refs=refs):
+                b = direct = qb
+        if s.get("status") in DONE:
+            row["state"] = "done"
+        elif s.get("kind") == "human" or HUMAN_PART.search("%s %s" % (s.get("kind"), s.get("who") or "")):
+            row["state"], row["why"] = "held", "a human step"
+        elif proj and proj not in (rname, "—", "-"):
+            row["state"], row["why"] = "held", "project %s, not %s" % (proj, rname)
+        elif s.get("kind") != "session":
+            # keel reads any step that is not a session's as no session's build (a `project` step, a kindless one)
+            row["state"], row["why"] = "held", ("project %s, not a session's build" % tier_of(s.get("who"))
+                                                if s.get("kind") == "project" else "no session names who builds it")
+        elif not direct and b and several_named(elsewhere, s["id"]):
+            # one step's `elsewhere` commits or briefs name more than one branch: never a guess at which builds it
+            row["state"], row["why"] = "held", ("%s: stamp the live branch in the doc (keel step %s %s wip --branch "
+                                                "<branch> --stamp) or drop the stale one"
+                                                % (several_named(elsewhere, s["id"]), rel, s["id"]))
+        elif b and b in holders:
+            # one branch whose brief names two steps (Steps: S2, S3) is the first row's: this row puts nothing (a put
+            # would wait on its own branch, which the queue refuses), and its dependents wait on that branch (round 5)
+            first = by_id[holders[b]]
+            row["branch"], row["why"] = b, "built on %s's branch" % first["id"]
+            row["state"] = {"put": "queued", "held": "held"}.get(first["state"], first["state"])
+        elif b:
+            row["branch"] = b
+            row["state"], row["why"] = branch_state(repo, s, b, rel, main, queued)
+        elif topic in queued_topics:
+            # an entry of this topic whose branch is no proved step of this doc (another doc of the same slug, or a
+            # branch never pushed): held and said, never read as this step's, so nothing waits on a branch unknown
+            row["state"], row["why"] = "held", "a queue entry names %s, but no branch here proves it this doc's %s" % (topic, s["id"])
+        elif s.get("status") == "not started":
+            row["state"], row["branch"] = "seed", "claude/%s/%s-%s" % (host, today, topic)
+        else:
+            row["state"], row["why"] = "held", "status %s names no branch" % (s.get("status") or "unread")
+        rows.append(row)
+        by_id[s["id"]] = row
+        if row["branch"] and row["branch"] not in holders:
+            holders[row["branch"]] = s["id"]
+    resolve_waits(repo, main, slug, rows, by_id, items, rel)
+    return {"repo": str(repo), "doc": rel, "main": main, "base": base, "slug": slug}, rows
+
+
+def resolve_waits(repo, main, slug, rows, by_id, items, rel=""):
+    """Each row's waits, in the doc's order of dependence: a held predecessor holds its dependents."""
+    docs = {}
+
+    def own_doc(m):
+        d = m.group("doc")
+        if not d:
+            return True
+        o = set_doc(repo, main, rel, d, docs) if rel else None
+        return o[0] == rel if o else d in (slug, "entry")
+
+    resolved, guard = set(), 0
+    while len(resolved) < len(rows) and guard <= len(rows):
+        guard += 1
+        for row in rows:
+            if row["id"] in resolved:
+                continue
+            refs_s = [AFTER_RE.match(t.strip()) for t in row["after"]]
+            # a same-doc qualified form (`<slug> S3`, an `entry` naming this doc) defers the row as a bare S3 does, as the
+            # loop below reads it (the fix round's build review: the dry run showed a step put that the pass held)
+            pend = [m.group("id") + m.group("n") for m in refs_s if m and m.group("id") == "S" and own_doc(m)]
+            if any(p in by_id and p not in resolved and p != row["id"] for p in pend):
+                continue
+            resolved.add(row["id"])
+            if row["state"] == "done":
+                continue
+            for t, m in zip(row["after"], refs_s):
+                if not m:
+                    hold(row, "after: %s does not read" % t)
+                    continue
+                tid = m.group("id") + m.group("n")
+                if m.group("id") == "G":
+                    continue   # a goal is no hold, as keel_derive reads it
+                o = set_doc(repo, main, rel, m.group("doc"), docs) if m.group("doc") and rel else None
+                if o and o[0] == rel:
+                    o = None   # `entry` naming this very doc: its own ids
+                if m.group("doc") and (o or (m.group("doc") not in (slug, "entry"))):
+                    o = o or other_doc(repo, main, m.group("doc"), docs)
+                    st = next((x.get("status") for x in (o[1].get("steps") or []) if x["id"] == tid), None) if o else None
+                    if m.group("id") == "D":
+                        it = next((x for x in (o[1].get("items") or []) if x["id"] == tid), None) if o else None
+                        if not (it and it.get("answered") and not it.get("reopened")):
+                            hold(row, "waits on %s, not answered" % t)
+                    elif st not in DONE:
+                        hold(row, "waits on %s (%s)" % (t, st or ("no such doc on origin/%s" % main if not o else "no such step")))
+                elif m.group("id") == "D":
+                    it = items.get(tid)
+                    if not (it and it.get("answered") and not it.get("reopened")):
+                        hold(row, "waits on %s, not answered" % tid)
+                else:
+                    p = by_id.get(tid)
+                    if p is None or tid == row["id"]:
+                        hold(row, "after: %s is no step of the doc" % tid)
+                    elif p["state"] == "held":
+                        hold(row, "waits on %s, held" % tid)
+                    elif p["state"] != "done":
+                        row["waits"].append((tid, p["branch"]))
+    for row in rows:
+        if row["id"] not in resolved:
+            hold(row, "a cycle in after:")
+
+
+def hold(row, why):
+    if row["state"] == "seed":
+        row["state"], row["why"], row["branch"] = "held", why, None   # no planned name: nothing may wait on it
+    elif row["state"] == "put":
+        row["state"], row["why"] = "held", why
+    elif not row["why"] and row["state"] != "done":
+        row["why"] = why   # queued or live already: said, never undone
+
+
+AFTER_LINE = re.compile(r"^[\s*-]*[Aa]fter\**:\**\s+(?P<names>.*)$")
+
+
+def ensure_pushed(top, row, failed):
+    """A step's branch is on origin before it is put: the fire fetches it from there, and its dependents wait on a
+    name other hosts must read. `pickup seed` exits 0 with "⚠ not pushed" when its push fails, and a seed made on an
+    earlier run may be local only, so a local tip origin lacks is pushed once here (never forced); True when origin
+    holds it (or the repo has no origin: nothing to push to), False (said in FAILED, the row held) when the push failed
+    — pickup's own warning sits mid-line in its seeded line, which the relay never printed (the
+    landing review of 2026-12-04, its pick A)."""
+    b = row["branch"]
+    if git(top, "remote", "get-url", "origin").returncode:
+        return True
+    loc, rem = "refs/heads/%s" % b, "refs/remotes/origin/%s" % b
+    if git(top, "rev-parse", "--verify", "--quiet", loc).returncode:
+        return True   # no local copy: whatever origin holds is the branch
+    if (git(top, "rev-parse", "--verify", "--quiet", rem).returncode == 0
+            and git(top, "merge-base", "--is-ancestor", loc, rem).returncode == 0):
+        return True
+    p = git(top, "push", "-q", "-u", "origin", "%s:%s" % (loc, loc), timeout=120)
+    if p.returncode:
+        said = (p.stderr or p.stdout).strip().splitlines()
+        failed.append("%s: %s is not on origin and could not be pushed — %s" % (row["id"], b, said[-1] if said else "git push said nothing"))
+        row["state"], row["why"] = "held", "its branch is not on origin"   # its dependents read it held and stay off
+        return False
+    print("%s pushed %s (it was on this machine only)" % (row["id"], b))
+    return True
+
+
+def refresh_after(top, row, pickup, failed):
+    """Before a seed made on an earlier run is put again, its brief's After: line made the plan's: dispatch merges that
+    line with the typed --after at every put and fire, so a predecessor seeded anew under another name (its old seed
+    archived) left the step waiting on a gone branch for good (round 5 of the landing review, its pick A). The newest
+    brief is rewritten through `pickup brief --no-route` (a Brief: commit, pushed); True when it already agrees or was
+    refreshed, False (said in FAILED) when it could not be."""
+    if row.get("fresh"):
+        return True
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", row["branch"].rsplit("/", 1)[-1])
+    # the newer tip: origin's where it holds the local one (another host refreshed it; plan() fetched only the
+    # remote-tracking refs), else the local one, which may be ahead (round 5's second review)
+    loc, rem = "refs/heads/%s" % row["branch"], "refs/remotes/origin/%s" % row["branch"]
+    have_loc = git(top, "rev-parse", "--verify", "--quiet", loc).returncode == 0
+    have_rem = git(top, "rev-parse", "--verify", "--quiet", rem).returncode == 0
+    if have_rem and (not have_loc or git(top, "merge-base", "--is-ancestor", loc, rem).returncode == 0):
+        order = (rem, loc)
+    else:
+        order = (loc, rem)
+    texts = None
+    for ref in order:
+        texts = briefs_at(top, ref, topic)
+        if texts is not None:
+            break
+    text = (texts or [""])[-1]
+    ship = brief_ship(text)
+    if not ship or ship[1] != row["id"]:
+        return True   # no ship brief of this step: a brief written another road is never rewritten here
+
+    want = [b for _, b in row["waits"]]
+    lines = text.splitlines()
+    at = [i for i, l in enumerate(lines) if AFTER_LINE.match(l)]
+    have = landed.brief_afters("\n".join(AFTER_LINE.match(lines[i]).group("names") for i in at), str(top)) if at else []
+    if sorted(set(have)) == sorted(set(want)):
+        return True
+    new = [l for i, l in enumerate(lines) if i not in at]
+    if want:
+        k = next((i + 1 for i, l in enumerate(new) if SHIP_RE.match(l)), len(new))
+        new.insert(k, "After: %s" % ", ".join(want))
+    try:
+        p = subprocess.run([str(pickup), "brief", row["branch"], "--text", "-", "--repo", str(top), "--no-route"],
+                           input="\n".join(new) + "\n", capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        failed.append("%s: its brief's After: line could not be refreshed — %s" % (row["id"], e))
+        return False
+    if p.returncode and "as written — nothing to brief" in (p.stderr + p.stdout):
+        return True   # origin holds this very brief already (another host refreshed it the same way)
+    if p.returncode:
+        said = (p.stderr or p.stdout).strip().splitlines()
+        failed.append("%s: its brief's After: line could not be refreshed — %s" % (row["id"], said[-1] if said else "pickup brief said nothing"))
+        return False
+    print("%s briefed %s: After: %s" % (row["id"], row["branch"], ", ".join(want) or "(none)"))
+    return True
+
+
+def brief_text(head, row):
+    rel, main = head["doc"], head["main"]
+    lines = [
+        "# %s %s — %s (a step of a queued ship)" % (head["slug"], row["id"], row["what"]),
+        "Task: build %s of %s (%s) as its entry in the doc's Action plan reads when this run starts." % (row["id"], rel, row["what"]),
+    ]
+    if row["tier"]:
+        lines.append("Tier: %s" % row["tier"])
+    lines += [
+        "Steps: %s of %s" % (row["id"], rel),
+        "Ship: %s %s (queued whole by dispatch --ship on %s: each later step not held then waits on the queue already)"
+        % (rel, row["id"], datetime.date.today().isoformat()),
+    ]
+    if row["waits"]:
+        lines.append("After: %s" % ", ".join(b for _, b in row["waits"]))
+    lines += [
+        "Start here: the step's entry under the doc's Action plan (`git show origin/%s:%s`): its sub-bullets, each "
+        "`carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the "
+        "doc is the step's text." % (main, rel),
+        "Done means: what the entry names is built, its cases pass, the project's check is green, and %s is marked "
+        "done in %s." % (row["id"], rel),
+        "Not this: another step of %s (each is its own entry, or held until `dispatch --ship` is run again); "
+        "`dispatch --next` for a later step." % rel,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def show(head, rows, dry):
+    out = ["ship %s in %s, as origin/%s reads it (%s): %d steps"
+           % (head["doc"], Path(head["repo"]).name, head["main"], head["base"], len(rows))]
+    word = {"seed": "seed+queue", "put": "queue", "queued": "queued", "live": "live", "done": "done", "held": "held"}
+    for r in rows:
+        waits = ", ".join("%s (%s)" % (b, i) for i, b in r["waits"]) or "—"
+        line = "  %-4s %-10s %s" % (r["id"], word[r["state"]], r["what"])
+        if r["branch"] and r["state"] != "done":
+            line += "\n         branch %s" % r["branch"]
+        if r["state"] in ("seed", "put", "queued", "live"):
+            line += "\n         waits on: %s" % waits
+        if r["why"]:
+            line += "\n         (%s)" % r["why"]
+        out.append(line)
+    n = {k: sum(1 for r in rows if r["state"] == k) for k in word}
+    out.append("%s %d, queue %d; %d queued or live already, %d done, %d held"
+               % ("would seed and queue" if dry else "seed and queue", n["seed"], n["put"], n["queued"] + n["live"],
+                  n["done"], n["held"]))
+    return "\n".join(out)
+
+
+def cmd_queue(a):
+    if a.json and not a.dry_run:
+        # the JSON is the plan alone: progress lines after it would leave stdout no JSON (the fourth landing review)
+        raise Stop("--json prints the plan only: give it with --dry-run")
+    dispatch = Path(a.dispatch or HERE / "dispatch")
+    pickup = Path(a.pickup or HERE / "pickup")
+    doc = Path(a.doc).expanduser()
+    if a.repo and not doc.is_absolute():   # a path in the repo, read on origin/<main> whatever this checkout holds
+        top, rel = top_of(Path(a.repo).expanduser().resolve()), doc.as_posix()
+    else:
+        doc = (doc if doc.is_absolute() else Path.cwd() / doc).resolve()
+        if not doc.parent.is_dir():
+            raise Stop("%s: no such folder" % a.doc)
+        wt = git(doc.parent, "rev-parse", "--show-toplevel").stdout.strip()
+        if not wt:
+            raise Stop("%s is in no git checkout: give --repo" % a.doc)
+        top, rel = top_of(doc), doc.relative_to(Path(wt).resolve()).as_posix()
+        if a.repo and top_of(Path(a.repo).expanduser().resolve()) != top:
+            raise Stop("%s is not in %s" % (a.doc, a.repo))
+    if top is None:
+        raise Stop("%s is no git checkout" % a.repo)
+    head, rows = plan(top, rel, dispatch, fetch=not a.no_fetch)
+    if a.json:
+        print(json.dumps({"head": head, "steps": rows}, indent=1))
+    else:
+        print(show(head, rows, a.dry_run))
+    if a.dry_run:
+        return 0
+    # seeds in the order of dependence (plan's rows hold the doc's order, and a wait names an earlier-resolved row)
+    order = topo(rows)
+    failed = []
+    # one pass in the order of dependence, each step seeded (where it must be) and put before any step after it, so
+    # a predecessor that ends held holds its dependents before they are seeded or put
+    for r in order:
+        if r["state"] not in ("seed", "put"):
+            continue
+        r["waits"] = [(i, by(rows, i)["branch"]) for i, _ in r["waits"]]   # a predecessor seeded above has its real name
+        # a branch a held row holds is held for every step it names (one brief's two steps: the build review's round 1)
+        held_b = {x["branch"]: x for x in rows if x["state"] == "held" and x.get("branch")}
+        bad = [(i, b) for i, b in r["waits"] if not b or by(rows, i)["state"] == "held" or b in held_b]
+        if bad:
+            # the predecessor named with its own reason (or its branch's holder's): a refused put keeps its branch, and
+            # is no failed seed
+            i, b = bad[0]
+            src = by(rows, i) if by(rows, i)["state"] == "held" or b not in held_b else held_b[b]
+            why = "waits on %s, held: %s" % (i, src.get("why") or "its seed failed")
+            if r["state"] == "put":   # its seed is there already: said, so the owner sees what stays off
+                failed.append("%s: not queued — %s" % (r["id"], why))
+            r["state"], r["why"], r["branch"] = "held", why, (r["branch"] if r["state"] == "put" else None)
+            continue
+        if r["state"] == "seed":
+            with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+                f.write(brief_text(head, r))
+                bf = f.name
+            try:
+                p = subprocess.run([str(pickup), "seed", r["topic"], "--file", bf, "--repo", str(top), "--no-start",
+                                    "--no-blueprint", "--no-route", "--base-origin"],
+                                   capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError) as e:
+                # held and said, the run going on: a traceback here left later rows unsaid (round 2's review)
+                p = subprocess.CompletedProcess([], 1, "", "it did not answer: %s" % e)
+            finally:
+                os.unlink(bf)
+            m = re.search(r"^seeded (claude/\S+)", p.stdout, re.M)
+            if p.returncode or not m:
+                r["state"], r["branch"] = "held", None
+                said = (p.stderr or p.stdout).strip().splitlines()
+                failed.append("%s: pickup seed failed — %s" % (r["id"], said[-1] if said else "it said nothing"))
+                continue
+            r["branch"], r["state"], r["fresh"] = m.group(1), "put", True
+            print("%s seeded %s" % (r["id"], r["branch"]))
+            for line in (x.strip() for x in p.stdout.splitlines() if x.strip().startswith("⚠")):
+                print("  " + line)
+        if r["state"] == "put" and not ensure_pushed(top, r, failed):
+            continue
+        if r["state"] == "put" and not refresh_after(top, r, pickup, failed):
+            r["state"], r["why"] = "held", "its brief's After: line could not be refreshed"
+            continue
+        put_row(top, r, dispatch, failed)
+    for f in failed:
+        print("⚠ " + f, file=sys.stderr)
+    if failed:
+        print("dispatch --ship %s again once that is settled: it seeds and queues only what is missing" % head["doc"],
+              file=sys.stderr)
+    print(closing(failed, head["doc"], rows))
+    return 1 if failed else 0
+
+
+def put_row(top, r, dispatch, failed):
+    """Row R's put: `dispatch <branch> --after …` for each wait, the plan's waits typed as well (a seed made another
+    road, with no After: line, waits as the plan says). --queue-only: a topic another branch's entry holds (a second
+    host's --ship seeding this step at once) is refused and the row held, never a one-shot that builds the step beside
+    that entry (ship-queue's fix round, logbook #1323). A refused put holds the row, its branch kept: its dependents
+    read it held and stay off the queue (the landing review)."""
+    cmd = [str(dispatch), r["branch"], "--repo", str(top)]
+    for _, b in r["waits"]:
+        cmd += ["--after", b]
+    cmd.append("--queue-only")
+    # each put is a plain fleet-queue entry: a typed session's id would take dispatch's typed-send road, which lays the
+    # step on the scope's yard or makes this session every step's skipper, both unsaid (the landing review after
+    # typed-send's rebase)
+    penv = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    try:
+        d = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=penv, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        # it may have put the entry: held and said, so the owner reads the queue before a re-run (round 2's review)
+        d = subprocess.CompletedProcess(cmd, 1, "", "it did not answer (%s): read dispatch --queue before running "
+                                        "--ship again" % e)
+    said = (d.stdout.strip().splitlines() or d.stderr.strip().splitlines() or ["(nothing said)"])[-1]
+    if d.returncode:
+        failed.append("%s: dispatch %s refused (exit %d) — %s" % (r["id"], r["branch"], d.returncode,
+                                                                     (d.stderr.strip().splitlines() or [said])[-1]))
+        r["state"], r["why"] = "held", "its put was refused"
+    else:
+        print("%s queued %s" % (r["id"], r["branch"]))
+
+
+def closing(failed, doc, rows=()):
+    """The run's last line, a closing line of its kind (the core's marks): the queue goes on without anyone (naming
+    what stays held), the owner settles what stopped it or what holds every step, or nothing is left."""
+    c = landed.core()
+    wait = c.marked("waiting", c.WAITING_PREFIX) if c else "🛑 THIS SESSION IS WAITING FOR YOU — "
+    if failed:
+        return "%sdispatch --ship %s stopped short: settle what it named, then run it again" % (wait, doc)
+    held = ["%s (%s)" % (r["id"], r["why"] or "held") for r in rows if r["state"] == "held"]
+    going = any(r["state"] in ("put", "queued", "live") for r in rows)
+    if held and not going:
+        return "%snothing of %s is queued, every open step is held: %s — then run dispatch --ship again" % (
+            wait, doc, "; ".join(held))
+    if not going:
+        idle = c.marked("idle", c.IDLE_PREFIX) if c else "✅ THIS SESSION IS WAITING FOR NOTHING — "
+        return "%severy step of %s is done or superseded: nothing to queue" % (idle, doc)
+    # a step held on an unanswered D-item or a human part waits on the owner's move: the owner's mark (the landing review)
+    owners = [h for r, h in zip([r for r in rows if r["state"] == "held"], held)
+              if "not answered" in (r["why"] or "") or r["why"] == "a human step"]
+    if owners:
+        return "%sthe ship %s is queued, but these wait on you: %s — then run dispatch --ship again" % (
+            wait, doc, "; ".join(owners))
+    pre = c.marked("pending", c.PENDING_PREFIX) if c else "⏳ THIS SESSION IS WAITING FOR SOMETHING — "
+    return "%sthe ship %s is queued; its steps start as their waits land (dispatch --ship)%s" % (
+        pre, doc, ("; held until their run of --ship: " + "; ".join(held)) if held else "")
+
+
+def by(rows, sid):
+    return next(r for r in rows if r["id"] == sid)
+
+
+def topo(rows):
+    done, out = set(), []
+    while len(out) < len(rows):
+        moved = False
+        for r in rows:
+            if r["id"] in done:
+                continue
+            if all(i in done or i not in {x["id"] for x in rows} for i, _ in r["waits"]):
+                done.add(r["id"])
+                out.append(r)
+                moved = True
+        if not moved:   # plan() holds a cycle; never loop on one
+            out += [r for r in rows if r["id"] not in done]
+            break
+    return out
+
+
+def plan_lines(text):
+    """The Action plan section's lines (keel's action_plan(): a heading that opens "Action plan", to the next heading
+    of its level or higher), fenced lines blanked."""
+    out, depth, fence = [], None, None
+    for line in text.splitlines():
+        f = FENCE.match(line)
+        if fence or f:
+            if not fence:
+                fence = f.group(1)
+            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+            if depth:
+                out.append("")
+            continue
+        h = ANY_HEAD.match(line)
+        if depth is None:
+            m = PLAN_HEAD.match(line)
+            if m:
+                depth = len(m.group("h"))
+            continue
+        if h and len(h.group("h")) <= depth:
+            break
+        out.append(line)
+    return out
+
+
+def carry_files(docfile, sid):
+    """[text] of <doc's folder>/<stem>/carry/SID-from-S<m>.md, by the writing step's number."""
+    d = Path(docfile).parent / Path(docfile).stem / "carry"
+    found = []
+    for f in d.glob("%s-from-S*.md" % sid.upper()):
+        m = re.match(r"^S\d+-from-S(\d+)\.md$", f.name)
+        if m:
+            try:
+                body = " ".join(x.strip() for x in f.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip())
+            except OSError:
+                continue
+            if body:
+                found.append((int(m.group(1)), "from S%s: %s" % (m.group(1), body) if not body.lower().startswith("from s") else body))
+    return [t for _, t in sorted(found)]
+
+
+def carry_notes(text, sid):
+    """The `carry:` sub-bullets under step SID's entry in the Action plan, each with its continuation lines folded in."""
+    n = sid[1:] if sid[:1] in "Ss" else sid
+    lines, notes, inside, cur, cind = plan_lines(text), [], False, None, 0
+    for line in lines:
+        m = STEP_LINE.match(line)
+        if m:
+            if inside:
+                break
+            inside = m.group("n") == n
+            continue
+        if not inside:
+            continue
+        if line.strip() and not line[:1].isspace():   # the entry ends at the next line that is not indented
+            break
+        c = CARRY_RE.match(line)
+        if c:
+            if cur is not None:
+                notes.append(cur)
+            cur, cind = c.group("text").strip(), len(c.group("ind"))
+            continue
+        b = BULLET_RE.match(line)
+        if cur is not None and line.strip() and len(line) - len(line.lstrip()) > cind and not (b and len(b.group("ind")) <= cind):
+            cur += " " + line.strip()
+            continue
+        if cur is not None and (b or not line.strip() or len(line) - len(line.lstrip()) <= cind):
+            notes.append(cur)
+            cur = None
+    if cur is not None:
+        notes.append(cur)
+    return [x for x in notes if x]
+
+
+def own_lines(text):
+    """TEXT with fenced lines and lines indented 4+ spaces (or a tab) blanked: a brief that quotes a Ship:, Steps: or
+    heading line in a code block names no step of its own (round 5 of the landing review)."""
+    out, fence = [], None
+    for line in (text or "").splitlines():
+        f = FENCE.match(line)
+        if fence or f:
+            if not fence:
+                fence = f.group(1)
+            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
+                fence = None
+            out.append("")
+            continue
+        out.append("" if re.match(r"^(?: {4}|\t)", line) else line)
+    return "\n".join(out)
+
+
+def brief_ship(text):
+    m = SHIP_RE.search(own_lines(text))
+    return (m.group("doc"), m.group("step")) if m else None
+
+
+def fix_round(text):
+    """True when the brief's last section is a fix round: build-review park's `## Build fix round` (`###` under a
+    landing's fix round), or a stopped landing's `## Fix round` as handover.fix_round reads it."""
+    heads = [l for l in own_lines(text).splitlines() if HEAD3.match(l)]
+    if heads and PARK_HEAD.match(heads[-1]):
+        return True
+    import handover  # noqa: PLC0415
+    return bool(handover.fix_round(text))
+
+
+def queued_after(repo, mine, newest):
+    """(doc, step, branch, waits) of a ship seed not landed whose brief builds a step NEWEST's Steps: names, or None:
+    the next step of a plain branch (a hand seed, an old --next chain) is queued already by `dispatch --ship`, whatever
+    that seed's After: line waits on (this branch, another, or nothing: a --next beside it builds the step twice under
+    another topic, ship-queue's fix round, logbook #1324). WAITS is the seed's After: names as written, "" for none.
+    A seed landed (landed.py) builds nothing more; one it cannot judge counts as queued. Reads each candidate seed's
+    newest brief at its tip, here or on origin as last fetched."""
+    named = {}
+    for m in re.finditer(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)",
+                         own_lines(newest), re.M):
+        for sid in re.split(r"\s*,\s*", m.group("ids")):
+            named.setdefault(m.group("doc"), set()).add(sid)
+    if not named:
+        return None
+    refs = branch_refs(repo)
+    for doc, sids in sorted(named.items()):
+        for sid in sorted(sids):
+            topic = topic_of(slug_of(doc), int(sid[1:]))
+            pat = re.compile(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-%s$" % re.escape(topic))
+            for n, (_, where) in sorted(refs.items()):
+                if n == mine or not pat.match(n):
+                    continue
+                texts = briefs_at(repo, ("refs/heads/" if where == "here" else "refs/remotes/origin/") + n, topic)
+                text = (texts or [""])[-1]
+                ship = brief_ship(text)
+                if not ship or ship[1] != sid or not (_doc_is(ship[0], doc) or _doc_is(doc, ship[0])):
+                    continue   # another doc of the same slug is no seed of this step (the fix round's build review)
+                try:
+                    v = landed.judge(str(repo), n, fetch=False)[0]
+                except Exception:   # cq: broad-except a crashed reader reads unknown, which counts as queued
+                    v = "unknown"
+                if v == "landed":
+                    continue
+                afters = [AFTER_LINE.match(l).group("names").strip() for l in own_lines(text).splitlines()
+                          if AFTER_LINE.match(l)]
+                return (doc, sid, n, " ".join(a for a in afters if a))
+    return None
+
+
+def cmd_next_guard(repo, ref, topic, ship="", started=""):
+    briefs = briefs_at(repo, ref, topic)
+    if briefs is None:
+        print("could not read %s's briefs" % ref, file=sys.stderr)
+        return NEXT_UNKNOWN
+    if briefs and fix_round(briefs[-1]):
+        return NEXT_NOT
+    found = None
+    mine = ref.rsplit("refs/heads/", 1)[-1]
+    words = (ship or "").split()
+    if len(words) == 3 and words[2] == mine:   # the run's own marker, for its own branch only
+        found = (words[0], words[1])
+    # with no marker, the branch's step is its oldest Ship: brief's (the seed's; the -raw backup, which preparation
+    # keeps, holds the older history): a next brief that carries a later step's Ship: line never reads as that step's
+    # own seed, a restart (the fix round's build review)
+    for r in (ref + "-raw", ref):
+        if found:
+            break
+        for t in briefs_at(repo, r, topic) or []:
+            found = brief_ship(t)
+            if found:
+                break
+    if found and not (len(words) == 3 and words[2] == mine):
+        # a seed's topic names its step (topic_of): a next brief written the seed's own day replaced the seed's file,
+        # so its later step's Ship: line is no restart of that step (the build review's round 2)
+        m = re.search(r"-s(\d+)$", topic)
+        if m and topic == topic_of(slug_of(found[0]), int(m.group(1))) and found[1] != "S%s" % m.group(1):
+            found = (found[0], "S%s" % m.group(1))
+    if not found:
+        held = queued_after(repo, mine, briefs[-1]) if briefs else None
+        if held:
+            # a plain branch --ship took over as a step: the step its next brief names is seeded and queued already,
+            # whatever it waits on, so a --next would build it twice (ship-queue's sixth landing review; its fix round)
+            print("%s was built outside the ship, but `dispatch --ship` queued %s (%s, %s): nothing scheduled. "
+                  "Remove the next brief this run committed and end as a last step does; leave what %s must know as a "
+                  "carry note in %s" % (mine, held[1], held[2],
+                                        "waiting on %s" % held[3] if held[3] else "waiting on nothing",
+                                        held[1], held[0]))
+            return NEXT_SHIP
+        return NEXT_NOT
+    newest = briefs[-1] if briefs else None
+    own = bool(started) and newest is not None and newest_blob(repo, ref, topic) == started
+    if newest is not None and brief_ship(newest) == found and continues(newest, found) and not own:
+        return NEXT_NOT   # the step's own seed brief: a (re)start of this step (`/pickup --fresh`), --next as before
+    if newest is not None and continues(newest, found) and (not own if started else not brief_ship(newest)):
+        if not brief_ship(newest):
+            # the rest of the same step, but its fresh run would read no Ship: line: no ship note, no carry notes, no
+            # marker, so its own end would --next a later step already waiting on the queue (round 2's verifier)
+            print("%s continues %s of %s but carries no `Ship: %s %s` line: its run would start with no ship context "
+                  "and could --next a later step already queued. Add that line to the brief, commit it, and run "
+                  "--next again" % (mine, found[1], found[0], found[0], found[1]))
+            return NEXT_REFUSE
+        return NEXT_NOT   # the rest of the same step, written by this run, in a fresh run: --next as before
+    print("%s is %s of %s, a ship queued whole (dispatch --ship): nothing scheduled. Its later steps wait on the queue "
+          "already, each on its after:; one held then (an unanswered D, a human step) is queued by `dispatch --ship %s` "
+          "run again. Leave what they must know as carry notes, remove the next brief this run committed (keel "
+          "landing reads its Steps:), and end as a last step does; only a brief whose Steps: names %s alone (the rest "
+          "of this same step) and carries its Ship: line is --next'ed"
+          % (mine, found[1], found[0], found[0], found[1]))
+    return NEXT_SHIP
+
+
+def ship_tier(text, read):
+    """The tier ("" for none) the step a Ship: brief names holds in its doc's who:, or None (no Ship: line, a doc READ
+    gives as None, no such step); keel parse failing raises Stop. READ(doc) is the doc's text: fired() reads the
+    worktree's, review-gate's principal_brief the doc at HEAD, so the tier a run is given at fire is the tier its
+    review is planned at, though the committed brief keeps the tier copied at ship time (the fifth landing review)."""
+    found = brief_ship(text)
+    if not found:
+        return None
+    doc, sid = found
+    body = None
+    for cand in doc_cands(doc):
+        body = read(cand)
+        if body is not None:
+            break
+    if body is None:
+        return None
+    parsed = keel_parse(body, posixpath.basename(doc))
+    step = next((x for x in parsed.get("steps") or [] if x.get("id") == sid), None)
+    return None if step is None else tier_of(step.get("who"))
+
+
+def fired(wt, brief):
+    """The brief's text with its Tier: line taken from the step's session as the doc in WT reads it now, or None
+    (no Ship: line, a doc or step that does not read): an earlier step that raised a later one's tier in the doc
+    reaches that step's run, which the tier copied at ship time never did (the fourth landing review)."""
+    try:
+        text = Path(brief).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    import blueprintlib  # noqa: PLC0415 — the sibling dispatch's tier_run reads the brief with
+    own = blueprintlib.brief_tier(text)
+    if own in blueprintlib.TIER_RUN or own == blueprintlib.TIER_UNCLEAR:
+        # the brief's own principal line is a floor, as review-gate's ship_principal reads it: the doc raises a tier,
+        # never lowers a principal one, so the run and its review keep one tier (the build review's round 1)
+        return text
+
+    def read(doc):
+        try:
+            return (Path(wt) / doc).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    try:
+        tier = ship_tier(text, read)
+    except Stop:
+        return None
+    if tier is None:
+        return None
+    line = blueprintlib.TIER_LINE_RE   # the line brief_tier reads, bullet, bold or any case, is the one rewritten
+    if line.search(text):
+        return line.sub(lambda _: ("Tier: %s" % tier) if tier else "", text, count=1)
+    if not tier:
+        return text
+    lines = text.split("\n")
+    at = next((i + 1 for i, l in enumerate(lines) if l.startswith("Task:")), 1 if lines and lines[0].startswith("#") else 0)
+    return "\n".join(lines[:at] + ["Tier: %s" % tier] + lines[at:])
+
+
+def unfinished(wt, brief):
+    """The steps of its own doc a Ship: brief's step waits on that the doc in WT stamps neither done nor superseded,
+    as "S<n> (<status>)" strings, or None (no Ship: line, a doc or step that does not read). The queue fires a step
+    once its after: branches land, but a step can land part done (a wip or blocked stamp, an idle branch's
+    autofinish): fire then refuses the dependent rather than build on an unfinished predecessor (the landing review
+    of 2026-12-04, its pick A). A landed step not stamped yet reads finished, as branch_state reads it; a step of
+    another doc stays plan()'s to judge at ship time."""
+    try:
+        found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    if not found:
+        return None
+    doc, sid = found
+    doc = doc_in(wt, doc)
+    if doc is None:
+        return None
+    try:
+        parsed = keel_parse((Path(wt) / doc).read_text(encoding="utf-8", errors="replace"), posixpath.basename(doc))
+    except (OSError, Stop):
+        return None
+    steps = {x.get("id"): x for x in parsed.get("steps") or []}
+    me = steps.get(sid)
+    if me is None:
+        return None
+    slug = slug_of(doc)
+    out = []
+    for t in me.get("after") or []:
+        m = AFTER_RE.match(t.strip())
+        if not m or m.group("id") != "S" or (m.group("doc") and m.group("doc") != slug):
+            continue   # `entry` names a set's entry doc in a component: plan()'s to judge, as another doc's step
+        p = steps.get("S" + m.group("n"))
+        if p is None or p.get("status") in DONE:
+            continue
+        if p.get("status") == "not started" or not (p.get("status_text") or "").strip():
+            continue   # not stamped: the queue proved the branches the brief's After: names landed; a step added to
+            # after: since the ship is no branch the queue waits on, so it passes here as it did before this check
+        out.append("%s (%s)" % (p["id"], p.get("status") or (p.get("status_text") or "").split(" — ")[0][:40]))
+    return out
+
+
+def own_finished(wt, brief):
+    """"S<n> (<status>)" when origin/<main>'s copy of the Ship: brief's doc stamps the brief's own step done or
+    superseded, else None (not stamped there, or nothing reads). The queue fires a step that another branch built or
+    the owner superseded since --ship queued it (the fix round's build review): main's copy is read, never the
+    worktree's, where the branch's own stamp (a fix round after a landing stopped) is no reason to refuse."""
+    try:
+        found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    if not found:
+        return None
+    doc, sid = found
+    doc = doc_in(wt, doc)
+    if doc is None:
+        return None
+    shown = git(wt, "show", "refs/remotes/origin/%s:%s" % (landed.main_name(wt), doc))
+    if shown.returncode != 0:
+        return None
+    try:
+        parsed = keel_parse(shown.stdout, posixpath.basename(doc))
+    except Stop:
+        return None
+    me = {x.get("id"): x for x in parsed.get("steps") or []}.get(sid)
+    if me is None or me.get("status") not in DONE:
+        return None
+    return "%s (%s)" % (sid, me["status"])
+
+
+def continues(text, found):
+    """True when the brief names the ship's own step of its doc and nothing else, read as keel reads a brief's steps
+    (every Ship: and Steps: line and each `keel step` it asks for: the landing review, round 3, a later step named
+    only by `keel step` or a second Steps: line read as this step's)."""
+    doc, sid = found
+    return _brief_steps(text, doc) == {sid}
+
+
+def note(wt, brief, vendor=False):
+    """The paragraph a ship step's run is given, or None for a brief with no Ship: line."""
+    try:
+        found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    if not found:
+        return None
+    doc, sid = found
+    placed = doc_in(wt, doc)
+    if placed is None and (os.path.expanduser(doc).startswith("/") or ".." in Path(doc).parts):
+        return None   # never another checkout's doc and carry folder (the fix round's build review), as fired() reads it
+    doc = placed or doc
+    docfile = Path(wt) / doc
+    try:
+        notes = carry_notes(docfile.read_text(encoding="utf-8", errors="replace"), sid)
+    except OSError:
+        notes = []
+    notes += carry_files(docfile, sid)
+    cdir = "%s/carry" % (Path(doc).parent / Path(doc).stem).as_posix()
+    if notes:
+        carried = ("Carry notes earlier steps left for %s, as this start read them:\n%s\nQuote each one in your record: "
+                   "your closing reply and the build's commit message." % (sid, "\n".join("- " + x for x in notes)))
+    else:
+        carried = "No carry note stands for %s at this start." % sid
+    text = ("This branch builds %s of %s, a step of a ship queued whole (dispatch --ship): each later step of the doc "
+            "that was not held then waits on the queue already, each on the steps its after: names, and starts once "
+            "they land. Build the step as its entry in %s reads in this worktree now (where it waits on another step, "
+            "dispatch merged origin's main in before this start), not from the brief, which only points there. %s "
+            "Write no brief for a later step and never run dispatch --next for one: this overrides any line here that "
+            "says a clean end writes the next step's brief (build-review park's fix round of this branch, and a brief "
+            "for the rest of %s itself, its Steps: naming %s alone and carrying this brief's Ship: line, are the --next a ship step makes%s). Before your wrap-up, carry what later steps must know: where this step changed "
+            "what a later step of %s will meet (one whose after: names %s, directly or through another), write it in "
+            "the file %s/<that step>-from-%s.md (one file per later step, a few lines: a step built beside yours writes "
+            "its own file, so neither conflicts over the doc), and edit that step's own text in %s only where the plan "
+            "itself changed, never its `status:`; commit it on this branch, so it lands with this step and the "
+            "dependent run reads it after its merge."
+            % (sid, doc, doc, carried, sid, sid,
+               # run-vendor keeps a rewritten brief only when the final answer names it (next_ready)
+               "; name such a brief in your final answer" if vendor else "", doc, sid, cdir, sid, doc))
+    if not vendor:
+        text += (" Last, before your closing line, run `dispatch --ship %s` once more from the worktree: it queues a "
+                 "later step that was held when the ship was queued and is free now (an answered D, a step done by "
+                 "hand), and nothing twice; its output's lines are no closing line." % doc)
+    else:
+        # run-vendor's closing prompt asks for the hand-over line only "when this is the last step": the doc's later
+        # steps wait on the queue, so a vendor must not read them as this branch's (the landing review, round 2)
+        text += (" %s is this branch's last step: the doc's later steps are other branches' on the queue, so once %s "
+                 "is built and nothing of it is open, end on the hand-over line." % (sid, sid))
+    return text
+
+
+NO_SHIP = 3   # `step` and `note`: the brief has no Ship: line; 1 (a crash) or anything else is could-not-tell
+WAITS_OPEN = 6   # `waits`: a predecessor is unfinished; never 1, which a crash exits with (AGENTS.md's refuse-exit trap)
+WAITS_SELF = 7   # `waits`: the step itself is stamped done or superseded on origin/<main>
+
+
+def main(argv):
+    import argparse
+    p = argparse.ArgumentParser(prog="shipqueue.py")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    q = sub.add_parser("queue")
+    q.add_argument("doc")
+    q.add_argument("--repo")
+    q.add_argument("--dry-run", action="store_true")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("--no-fetch", action="store_true")
+    q.add_argument("--dispatch")
+    q.add_argument("--pickup")
+    c = sub.add_parser("carry")
+    c.add_argument("docfile")
+    c.add_argument("step")
+    st = sub.add_parser("step")
+    st.add_argument("brief")
+    nt = sub.add_parser("note")
+    nt.add_argument("worktree")
+    nt.add_argument("brief")
+    nt.add_argument("--vendor", action="store_true")
+    fi = sub.add_parser("fired")
+    fi.add_argument("worktree")
+    fi.add_argument("brief")
+    wa = sub.add_parser("waits")
+    wa.add_argument("worktree")
+    wa.add_argument("brief")
+    g = sub.add_parser("next-guard")
+    g.add_argument("repo")
+    g.add_argument("ref")
+    g.add_argument("topic")
+    g.add_argument("--ship", default="")
+    g.add_argument("--started", default="")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "queue":
+            return cmd_queue(a)
+        if a.cmd == "carry":
+            try:
+                text = Path(a.docfile).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return 1
+            for n in carry_notes(text, a.step) + carry_files(a.docfile, a.step):
+                print(n)
+            return 0
+        if a.cmd == "note":
+            t = note(a.worktree, a.brief, a.vendor)
+            if not t:
+                return NO_SHIP
+            print(t)
+            return 0
+        if a.cmd == "fired":
+            t = fired(a.worktree, a.brief)
+            if t is None:
+                return NO_SHIP
+            sys.stdout.write(t)
+            return 0
+        if a.cmd == "waits":
+            # 0 every after: step of its doc finished, WAITS_OPEN one is not (named), WAITS_SELF the step itself is
+            # done or superseded on origin/<main> (named), NO_SHIP none to read; any other
+            # exit (a crash's 1 included) could not tell
+            mine = own_finished(a.worktree, a.brief)
+            if mine:
+                print(mine)
+                return WAITS_SELF
+            left = unfinished(a.worktree, a.brief)
+            if left is None:
+                return NO_SHIP
+            if left:
+                print(", ".join(left))
+                return WAITS_OPEN
+            return 0
+        if a.cmd == "step":
+            try:
+                found = brief_ship(Path(a.brief).read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                return 1
+            if not found:
+                return NO_SHIP
+            print("%s %s" % found)
+            return 0
+        try:
+            return cmd_next_guard(a.repo, a.ref, a.topic, a.ship, a.started)
+        except Exception as e:   # cq: broad-except a crashed guard reads could-not-tell
+            print("next-guard: %s" % e, file=sys.stderr)
+            return NEXT_UNKNOWN
+    except Stop as e:
+        print("dispatch --ship: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

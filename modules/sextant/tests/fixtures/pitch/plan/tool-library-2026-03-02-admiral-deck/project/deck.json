@@ -1,0 +1,19 @@
+{
+  "v": 4,
+  "title": "The tool library's loans — a booking page for the 140 most-borrowed tools (captain review, 2026-03-02)",
+  "order": [
+    "cover",
+    "steps",
+    "cost",
+    "need",
+    "test",
+    "whynot",
+    "close"
+  ],
+  "faces": {
+    "source-sans-3": {
+      "family": "Source Sans 3",
+      "href": "https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700;800&display=swap"
+    }
+  }
+}

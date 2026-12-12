@@ -124,6 +124,9 @@ export interface Ship {
   done: number;
   cost: number | null;
   openAsks: number;
+  /** A Course doc's plan (helm's doc ships): its path in the repo, and its GitHub page when the repo has one. */
+  doc?: string | null;
+  github?: string | null;
 }
 
 export interface Board {
@@ -134,12 +137,46 @@ export interface Board {
   needsOwner: number;
   stalled: number | null;
   week: string | null;
+  /** The published board's URL on spacesheep (`header.board_url`), when known. */
+  boardUrl: string | null;
   columns: Array<{ name: string; cards: Card[] }>;
   ships: Ship[];
 }
 
 const s = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+const BOARD_URL_RE = /^https?:\/\/[^\s<>"'`]+$/;
+
+/** A clean http(s) URL, or null: neither whitespace, quotes, tags nor another scheme. */
+export function cleanBoardUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const u = raw.trim();
+  return BOARD_URL_RE.test(u) ? u : null;
+}
+
+/**
+ * The URL in the regatta config dir's `helm/board-url` file (its first non-blank line, UTF-8 BOM
+ * stripped, as the core's `config_line` reads it), or null when missing, blank or no http(s) URL.
+ */
+export function parseBoardUrl(text: string | null): string | null {
+  if (!text) return null;
+  const first = text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l !== '');
+  return cleanBoardUrl(first ?? null);
+}
+
+/**
+ * The published board's URL: what `state.json`'s header carries (written from the host's deploy
+ * pin by `helm board --deploy`), else the config dir's `helm/board-url` read live (for a Mac
+ * that does not deploy the board itself).
+ */
+export function effectiveBoardUrl(b: Board | null, configFileText?: string | null): string | null {
+  return b?.boardUrl ?? parseBoardUrl(configFileText ?? null);
+}
 
 /** Statuses after which a task is over: helmlib's ENDED (done, landed, launched, failed) and the words around it. */
 const ENDED = new Set(['done', 'landed', 'launched', 'failed', 'merged', 'ended', 'cancelled', 'dropped', 'superseded']);
@@ -212,6 +249,8 @@ export function parseBoard(text: string): Board {
       done: bars.filter((b) => ENDED.has(b.status)).length,
       cost: n(totals.cost),
       openAsks: n(totals.open_asks) ?? 0,
+      doc: s(r.doc) ?? null,
+      github: s(r.github) ?? null,
     });
   }
   return {
@@ -221,6 +260,7 @@ export function parseBoard(text: string): Board {
     needsOwner: n(header.needs_owner) ?? (columns[0]?.cards.length ?? 0),
     stalled: n(header.stalled),
     week: s(header.week),
+    boardUrl: cleanBoardUrl(header.board_url),
     columns,
     ships,
   };
@@ -506,7 +546,8 @@ function shipRow(ship: Ship, o: BoardLayoutOptions): BoardRow {
     description: join(`${ship.done}/${ship.bars.length}`, running > 0 && `${running} running`, ship.openAsks > 0 && plural(ship.openAsks, 'ask', 'asks')),
     icon: ended ? (failed ? 'error' : 'pass') : running ? 'sync~spin' : 'milestone',
     warn: ship.bars.some((b) => b.overrun),
-    link: { kind: 'ship', id: ship.id },
+    // a doc ship has no plan.json, so `helm open` cannot serve it: its doc's GitHub page, else no link
+    link: ship.doc ? (ship.github ? { kind: 'web', url: ship.github } : null) : { kind: 'ship', id: ship.id },
     tooltip: [
       ...ship.bars.map((b) => `${mark(b.status)} ${b.title}${b.overrun ? ' (overrun)' : ''}`),
       '',
@@ -611,6 +652,52 @@ export function boardLayout(b: Board, o: BoardLayoutOptions): BoardSection[] {
     }
   }
   return kept;
+}
+
+/** The top row of the Board view when a published board URL is known. */
+export function boardLinkRow(url: string): BoardRow {
+  return {
+    kind: 'row',
+    id: 'board:spacesheep',
+    label: 'Board on spacesheep',
+    description: '',
+    icon: 'link-external',
+    warn: false,
+    link: { kind: 'web', url },
+    tooltip: [url],
+    session: null,
+    github: null,
+    newest: 0,
+  };
+}
+
+/**
+ * Top-level nodes of the Board view: "Board on spacesheep" first when its URL is known, then the
+ * non-empty sections `boardLayout` builds. Null board (loading or unread): empty, so the view's
+ * welcome says why while the title-bar action still follows `effectiveBoardUrl`.
+ */
+export function boardNodes(b: Board | null, o: BoardLayoutOptions, configFileText?: string | null): BoardNode[] {
+  if (!b) return [];
+  const url = effectiveBoardUrl(b, configFileText);
+  const sections = boardLayout(b, o);
+  return url ? [boardLinkRow(url), ...sections] : sections;
+}
+
+/** The board's empty wording, as package.json's `regatta.boardStatus == 'empty'` welcome says it. */
+export const BOARD_EMPTY = 'Nothing on the board: no question waits, nothing runs.';
+
+/**
+ * True when the Board view's nodes hold no section: the "Board on spacesheep" row alone is still an
+ * empty board. VS Code shows a welcome only for an empty tree, so with the link row up the view's
+ * message has to say it instead (`boardEmptyNote`).
+ */
+export function boardIsEmpty(nodes: readonly BoardNode[]): boolean {
+  return !nodes.some((x) => x.kind === 'section');
+}
+
+/** The empty wording for the view's message when the tree is not empty (the link row shows), else null. */
+export function boardEmptyNote(nodes: readonly BoardNode[]): string | null {
+  return nodes.length && boardIsEmpty(nodes) ? BOARD_EMPTY : null;
 }
 
 /** The view's description: `3 for Ada · 1 stalled`, or null for an empty board. */

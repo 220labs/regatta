@@ -1,0 +1,4 @@
+# Capabilities a Linux routing policy (.github/ci/linux-fast.json) may ask for, one per line.
+# Checked by .github/ci/linux-routing.py (ci-solid S3, R1/R19): an unlisted capability warns and
+# routes every suite by the bare share lane rather than failing PR planning.
+linux-heavy

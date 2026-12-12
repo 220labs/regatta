@@ -12,7 +12,7 @@ calls launchctl by name: its plist is opt-in on a Mac and never written on Linux
 
 Why a shim and not a second launcher in each script (dispatch-queue S7's Linux half, the
 linux-queue-node brief): every reader of "is the job defined" already reads the job's plist in
-the home folder's Library/LaunchAgents — the claim's reservations ask whether a job's plist is gone, `jobs` compares the
+the home folder's Library/LaunchAgents (a run's own job: jobguard.py's run jobs' folder, quiet-dispatch) — the claim's reservations ask whether a job's plist is gone, `jobs` compares the
 sweep's plist before reloading it, the fired dispatch removes its own plist at its end — and every writer
 already takes its launchctl as a word (DISPATCH_LAUNCHCTL, dispatch-queue's --launchctl). So the plist
 stays the job's definition on both systems, the folder included (a plain folder on Linux, read by nobody
@@ -20,7 +20,7 @@ else), and only the loader changes: on Darwin each script runs `launchctl` as be
 Linux its default is this file. A seam in each script would have been three copies of one mapping.
 
 The mapping, per plist:
-  - RunAtLoad and no timer key (a claimed start): a transient unit, `systemd-run --user --unit LABEL
+  - RunAtLoad and no timer key and no KeepAlive (a claimed start): a transient unit, `systemd-run --user --unit LABEL
     --collect`, gone once it exits, failed or not; no file is written. A reboot loses it where launchd's
     RunAtLoad job is re-run at login, which the fired job's `mine` check exists to judge; its plist stays
     until the branch's next clear_jobs, and the reservation reads it as spent once its lease is out.
@@ -41,11 +41,31 @@ The mapping, per plist:
     alone (autofinish-run's /finish outlives the run that started it) where systemd's default kills the
     whole cgroup when the main process ends; and XPC_SERVICE_NAME=LABEL, the variable launchd sets in
     each job, which dispatch-queue's job_load reads so a pass never reloads the job it runs in.
+  - KeepAlive (a standing job: keel's lookout watch, its plist in LaunchAgents): a unit file in the home folder's
+    .config/systemd/user, the service enabled (`WantedBy=default.target`), so the user manager starts it at boot as
+    launchd loads LaunchAgents at login, and started at once. `Restart=always` with `StartLimitIntervalSec=0`, never
+    given up, and `RestartSec=` launchd's ThrottleInterval (10 s when absent, launchd's own); a dict's SuccessfulExit
+    false alone is `Restart=on-failure`, true `on-success`, its Crashed true alone `on-abnormal` (enabled and started
+    at load only with RunAtLoad, as launchd starts such a job only on demand). A PathState path is
+    an `ExecCondition=/usr/bin/test -e PATH` (`! -e` for a false), which systemd runs on every start, an automatic
+    restart included, and whose failure ends Restart=always, so the job stays down once the path is gone, as launchd
+    keeps it alive only while the path holds (a `ConditionPathExists=` beside it skips the boot start quietly, but
+    systemd 255 never tests a Condition on an automatic restart: the S5 build review's probe). systemd never starts
+    it when the path appears, where launchd does: the job's own arm starts it (`kickstart`), as keel's `lookout --arm`
+    does. launchd ORs a dict's conditions and systemd would AND them, so a dict of more than one condition (two paths,
+    or a path beside another key) is refused, never mapped wrongly; Crashed false is refused too; NetworkState or
+    OtherJobEnabled alone reads as always. A dict with no condition in effect (`{}`, an empty PathState) keeps nothing
+    alive, as on launchd: jobguard's `keeps_alive`, the one predicate both files read. bootout disables the service
+    too.
   - bootout from inside the job itself (dispatch's cleanup, last, as on launchd where it SIGTERMs the
     script) stops without waiting: a blocking stop would wait on its own caller.
 
-What it does not do: launchd's KeepAlive, ProcessType, the `system/` domain — no caller here uses them.
+What it does not do: launchd's ProcessType, the `system/` domain — no caller here uses them.
 An unknown key is ignored, as launchd ignores one it does not know.
+
+A bootstrap while a command it runs for that plist is the real one refuses a plist outside the real user's Library/LaunchAgents
+and run jobs' folder, and a unit folder outside the real home's .config/systemd/user (bin/jobguard.py's rule, launchd-home-guard): a suite
+stubs each command by path (a bare name is judged real, whatever PATH finds), or its temp HOME's job is refused.
 
 The tests stand commands in: SYSTEMD_LAUNCHCTL_SYSTEMCTL (default `systemctl`), SYSTEMD_LAUNCHCTL_RUN
 (`systemd-run`), SYSTEMD_LAUNCHCTL_UNITS (the unit folder, default the home folder's .config/systemd/user). Stdlib only.
@@ -140,9 +160,51 @@ def calendar(c):
     return "*-%s-%s %s:%s:00" % (two("Month"), two("Day"), two("Hour"), two("Minute"))
 
 
+class Unmapped(Exception):
+    """A KeepAlive this shim will not map (the header's list): the bootstrap fails, never a wrong unit."""
+
+
+def keep_alive(p):
+    """The plist's KeepAlive as (Restart=, [(path, True|False)]), or None when it keeps nothing alive (jobguard's
+    `keeps_alive`, the one predicate); Unmapped for a dict launchd would OR (the header's mapping)."""
+    if not jobguard().keeps_alive(p):
+        return None
+    k = p["KeepAlive"]
+    if k is True:
+        return "always", []
+    ps = k.get("PathState") if isinstance(k.get("PathState"), dict) else {}
+    conds = sorted((str(path), bool(on)) for path, on in ps.items())
+    keys = [key for key in k if not (key == "PathState" and not ps)]
+    if len(conds) + len([key for key in keys if key != "PathState"]) > 1:
+        raise Unmapped("KeepAlive %r: launchd ORs its conditions, systemd would AND them" % (k,))
+    if keys == ["SuccessfulExit"]:
+        return ("on-success" if k["SuccessfulExit"] else "on-failure"), []
+    if keys == ["Crashed"]:
+        if not k["Crashed"]:
+            raise Unmapped("KeepAlive Crashed false has no Restart= of its own")
+        return "on-abnormal", []
+    return "always", conds
+
+
+def starts_at_load(p, keep):
+    """A standing job launchd starts at load, and so at each login: RunAtLoad, or any KeepAlive but Crashed alone
+    (launchd starts a Crashed-only job only on demand, and restarts it only after a crash)."""
+    return bool(p.get("RunAtLoad")) or keep[0] != "on-abnormal"
+
+
 def service_text(label, p):
-    out = ["[Unit]", "Description=%s (its launchd plist, loaded by systemd-launchctl)" % label, "",
-           "[Service]", "Type=exec", "KillMode=process", "ExecStart=" + " ".join(q(a) for a in argv_of(p))]
+    keep = keep_alive(p)
+    head = ["[Unit]", "Description=%s (its launchd plist, loaded by systemd-launchctl)" % label]
+    if keep:
+        head.append("StartLimitIntervalSec=0")   # restarts always: never given up after a burst, as launchd never does
+        # a path setting takes its text as written (no unquoting, specifiers apply): `%` doubled; it skips the boot
+        # start quietly, but systemd never tests it on an automatic restart: ExecCondition below holds the job down
+        head += ["ConditionPathExists=%s%s" % ("" if on else "!", path.replace("%", "%%")) for path, on in keep[1]]
+    out = head + ["", "[Service]", "Type=exec", "KillMode=process", "ExecStart=" + " ".join(q(a) for a in argv_of(p))]
+    if keep:
+        out += ["ExecCondition=" + " ".join(q(a) for a in ["/usr/bin/test"] + ([] if on else ["!"]) + ["-e", path])
+                for path, on in keep[1]]
+        out += ["Restart=" + keep[0], "RestartSec=%d" % int(p["ThrottleInterval"] if "ThrottleInterval" in p else 10)]
     for k, v in sorted(env_of(p, label).items()):
         out.append("Environment=" + q("%s=%s" % (k, v), dollar=False))
     # a path setting is not unquoted (systemd.exec(5): it takes the path as written), so a quoted one is no
@@ -153,6 +215,8 @@ def service_text(label, p):
         out.append("StandardOutput=append:%s" % str(p["StandardOutPath"]).replace("%", "%%"))
     if p.get("StandardErrorPath"):
         out.append("StandardError=append:%s" % str(p["StandardErrorPath"]).replace("%", "%%"))
+    if keep and starts_at_load(p, keep):   # enabled: the user manager starts it at boot, as launchd at login
+        out += ["", "[Install]", "WantedBy=default.target"]
     return "\n".join(out) + "\n"
 
 
@@ -174,7 +238,35 @@ def files(label):
     return UNITS / ("%s.service" % label), UNITS / ("%s.timer" % label)
 
 
+def jobguard():
+    """bin/jobguard.py beside this file: the real-launcher rule (launchd-home-guard)."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("jobguard", str(Path(__file__).resolve().parent / "jobguard.py"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("jobguard", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def guard(plist_path):
+    """None when this bootstrap may run, else the one line saying why not: while a command this shim runs for the plist
+    is the real one (jobguard's shim_real: systemctl always, systemd-run for a transient unit), the plist must sit in the real user's Library/LaunchAgents or run jobs' folder and the unit folder in
+    the real home's .config/systemd/user (jobguard's rule; the home from the password database, never $HOME), so a
+    suite's temp HOME never reaches the user manager. A guard that will not load refuses too."""
+    try:
+        jg = jobguard()
+        if not jg.shim_real(plist=plist_path):
+            return None
+        return jg.plist_refusal(plist_path) or jg.units_refusal(UNITS)
+    except Exception as x:
+        return "refused: the launcher guard (jobguard.py) could not judge %s: %s: %s" % (plist_path, type(x).__name__, x)
+
+
 def bootstrap(plist_path):
+    why = guard(plist_path)
+    if why:
+        print(why, file=sys.stderr)
+        return 5
     try:
         p = plistlib.loads(Path(plist_path).read_bytes())
     except Exception as x:   # an unreadable plist: launchctl's own "Bootstrap failed" kind
@@ -191,6 +283,13 @@ def bootstrap(plist_path):
         return 5
     ctl("reset-failed", "%s.service" % label, "%s.timer" % label, timeout=20)
     timed = bool(p.get("StartInterval") or p.get("StartCalendarInterval"))
+    try:
+        keep = keep_alive(p)
+    except Unmapped as x:
+        print("Bootstrap failed: 5: %s" % x, file=sys.stderr)
+        return 5
+    if keep:   # a standing job: its unit file, enabled and started now where launchd starts it at load
+        return write_units(label, p, start=starts_at_load(p, keep))
     if not timed:
         out = p.get("StandardOutPath")
         err = p.get("StandardErrorPath") or out
@@ -237,9 +336,23 @@ def write_units(label, p, start):
         if r.returncode:
             print("Bootstrap failed: 5: %s" % (r.stderr or "").strip()[:300], file=sys.stderr)
             return 5
+    keep = keep_alive(p)
+    if keep and starts_at_load(p, keep):
+        r = ctl("enable", "%s.service" % label, timeout=60)
+        if r.returncode:
+            print("Bootstrap failed: 5: %s" % (r.stderr or "").strip()[:300], file=sys.stderr)
+            return 5
     if start:
         ctl("start", "--no-block", "%s.service" % label, timeout=30)
     return 0
+
+
+def enabled_unit(svc):
+    """A standing job's service file (KeepAlive's, which carries an [Install] section): its bootout disables it."""
+    try:
+        return "\nWantedBy=" in svc.read_text()
+    except OSError:
+        return False
 
 
 def bootout(label):
@@ -251,6 +364,8 @@ def bootout(label):
     nb = ["--no-block"] if os.environ.get("XPC_SERVICE_NAME") == label else []
     if tmr.exists():
         ctl("disable", "%s.timer" % label, timeout=30)
+    if enabled_unit(svc):
+        ctl("disable", "%s.service" % label, timeout=30)
     if loaded(st):
         ctl("stop", *nb, "%s.timer" % label, "%s.service" % label)
     if tmr.exists():
@@ -276,6 +391,10 @@ def print_job(label):
         return NOT_FOUND
     s = st.get("%s.service" % label) or {}
     run = s.get("ActiveState") in RUNNING
+    if run and s.get("ActiveState") == "activating":
+        # a standing job waiting out RestartSec after it died is activating too: launchd's "spawn scheduled", not running
+        r = ctl("show", "%s.service" % label, "-p", "SubState", "--value", timeout=20)
+        run = (r.stdout or "").strip() not in ("auto-restart", "auto-restart-queued")
     print("gui/%d/%s = {" % (os.getuid(), label))
     print("\tstate = %s" % ("running" if run else "not running"))
     if run and (s.get("MainPID") or "0") != "0":
