@@ -987,9 +987,9 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   bash "$T/sc/.github/ci/share.sh" linux-cmds > "$T/lxc.out" 2>&1; check "$?" "0" "share.sh linux-cmds: exit 0"
   check "$(grep -c 'plugin validate' "$T/lxc.out")" "0" "…no \`plugin\` (no module's suite, left out as \`scope\` leaves it)"
   check "$(grep -cx 'bash modules/regatta/tests/check.sh' "$T/lxc.out")" "1" "…the core's suite, one command a line"
-  # every module whose script lists shards (wharf-runs, and keel's and helm's guarded commands since suite-cap-split):
+  # every module whose script lists shards (wharf-runs, wharf, and keel's and helm's guarded commands):
   # counted from the Linux list itself, apart from what share.sh derives, so a lost selector fails here
-  check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -cE '^(wharf-runs|keel|helm)-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
+  check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -cE '^(wharf-runs|wharf|keel|helm)-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
   echo "the Macs' PR job is scoped: share.sh macos --scoped (free-ci S3)"
   # A fixture repo: three module suites that each leave a `ran-<name>` file, a on the Linux list, c declaring
   # nothing, so the macOS share holds b and c. A pull request's checkout is a merge commit: HEAD^1 the base.

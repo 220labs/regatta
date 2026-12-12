@@ -54,6 +54,74 @@ class LinuxRouting(unittest.TestCase):
         encoded = json.dumps(base)
         return [{"id": i, "runs_on": encoded} for i in (self.ids if ids is None else ids)]
 
+    def test_wharf_shards_keep_full_coverage_and_failure_status(self):
+        script = ROOT / "modules/wharf/tests/check.sh"
+        listed = subprocess.run(["/bin/bash", str(script), "--list-shards"],
+                                capture_output=True, text=True, check=True, timeout=10).stdout
+        shards = [line.split("\t")[0] for line in listed.splitlines()]
+        self.assertEqual(shards, ["checkpoint", "review", "tools"])
+        members = [part for line in listed.splitlines() for part in line.split("\t")[1].split()]
+        self.assertEqual(len(members), len(set(members)))
+        for shard in shards:
+            self.assertIn("wharf-" + shard, self.ids)
+            self.assertIn("wharf-" + shard, self.committed_policy["suites"])
+        self.assertNotIn("wharf", self.ids)
+        routed = subprocess.run(["/bin/bash", str(CI / "share.sh"), "ids"],
+                                capture_output=True, text=True, check=True, timeout=30).stdout
+        for shard in shards:
+            self.assertIn("wharf-" + shard + "\tbash modules/wharf/tests/check.sh --shard " + shard,
+                          routed.splitlines())
+
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            module, commands, trace = t / "wharf", t / "commands", t / "trace"
+            (module / "tests").mkdir(parents=True)
+            (module / "bin").mkdir()
+            commands.mkdir()
+            shutil.copyfile(script, module / "tests/check.sh")
+            for source in script.parent.glob("*.sh"):
+                if source.name != "check.sh":
+                    (module / "tests" / source.name).touch()
+            (module / "bin/made-up-wharf-tool").touch()
+            stubs = {
+                "bash": '#!/bin/sh\nn=$(basename "$1")\nprintf "%s\\n" "$n" >> "$WHARF_TEST_TRACE"\n'
+                        '[ "${WHARF_TEST_FAIL:-}" != "$n" ]\n',
+                "claude": '#!/bin/sh\nprintf "plugin\\n" >> "$WHARF_TEST_TRACE"\n',
+                "python3": '#!/bin/sh\n[ "$1" != -B ] || shift\ncase "$1" in\n'
+                           '*/regatta/bin/regatta) printf "names\\n" >> "$WHARF_TEST_TRACE"; '
+                           'printf "%s/libexec/pr\\n" "$WHARF_TEST_MODULE" ;;\n'
+                           '*) basename "$1" >> "$WHARF_TEST_TRACE" ;;\nesac\n',
+            }
+            for name, text in stubs.items():
+                p = commands / name
+                p.write_text(text)
+                p.chmod(0o755)
+            env = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
+                       WHARF_TEST_TRACE=str(trace), WHARF_TEST_MODULE=str(module), WHARF_TEST_FAIL="")
+
+            def run(args=(), fail=""):
+                trace.write_text("")
+                result = subprocess.run(["/bin/bash", str(module / "tests/check.sh"), *args],
+                                        env=dict(env, WHARF_TEST_FAIL=fail), capture_output=True,
+                                        text=True, timeout=15)
+                return result.returncode, trace.read_text().splitlines()
+
+            rc, full = run()
+            self.assertEqual(rc, 0)
+            combined = []
+            for shard in shards:
+                rc, selected = run(["--shard", shard])
+                self.assertEqual(rc, 0)
+                if shard == "checkpoint":
+                    self.assertEqual(selected, ["test_checkpoint.sh"])
+                combined.extend(selected)
+            self.assertCountEqual(combined, full)
+            self.assertEqual(len(full), len(set(full)))
+            self.assertEqual(run(["--shard", "missing"]), (2, []))
+            rc, selected = run(["--shard", "tools"], fail="test_quality.sh")
+            self.assertEqual(rc, 1)
+            self.assertEqual(selected[-1], "test_sync_worktrees.py")
+
     def test_committed_policy_and_capabilities_vocabulary(self):
         self.assertIn(self.committed_policy.get("labels"), (["ARM64"], ["linux-heavy"]))
         self.assertIn(self.committed_policy.get("rest_labels", []), ([], ["X64"]))
@@ -93,17 +161,17 @@ class LinuxRouting(unittest.TestCase):
     def test_scoping_and_light_only_pr_emit_bare_lane_rows(self):
         self.policy["rest_labels"] = []
         self.assertEqual(
-            self.rows(ids=["wharf", "atlas"]),
-            [{"id": "wharf", "runs_on": json.dumps(BASE + self.policy["labels"])},
+            self.rows(ids=["wharf-tools", "atlas"]),
+            [{"id": "wharf-tools", "runs_on": json.dumps(BASE + self.policy["labels"])},
              {"id": "atlas", "runs_on": json.dumps(BASE)}],
         )
         self.assertEqual(self.rows(ids=["atlas"]), self.bare(["atlas"]))
         self.assertEqual(self.rows(ids=["helm-ask-old", "keel-dlist", "atlas"]),
                          self.bare(["helm-ask-old", "keel-dlist", "atlas"]))
         self.policy["rest_labels"] = ["X64"]
-        self.assertEqual([r["id"] for r in self.rows(ids=["wharf", "atlas"])], ["wharf", "atlas"])
+        self.assertEqual([r["id"] for r in self.rows(ids=["wharf-tools", "atlas"])], ["wharf-tools", "atlas"])
         self.assertEqual([r["id"] for r in self.rows(ids=["atlas"])], ["atlas"])
-        for ids in (["atlas"], ["wharf"], ["wharf", "atlas"]):
+        for ids in (["atlas"], ["wharf-tools"], ["wharf-tools", "atlas"]):
             self.assertEqual([r["id"] for r in self.rows(ids=ids)], ids)
 
     def test_rest_labels_and_switch_off_always_emit_every_id(self):
@@ -152,7 +220,7 @@ class LinuxRouting(unittest.TestCase):
     def test_bad_configuration_warns_and_falls_back_to_bare_lane(self):
         bad_cases = (
             ("enabled", "true"), ("suites", ["unknown"]), ("labels", []),
-            ("suites", ["wharf", "wharf"]), ("labels", ["ARM64", "arm64"]),
+            ("suites", ["wharf-tools", "wharf-tools"]), ("labels", ["ARM64", "arm64"]),
             ("labels", ["ARM64", "fast"]), ("labels", ["linux-share"]),
             ("labels", ["linux-light"]), ("labels", ["ARM64", "linux-heavy"]),
             ("rest_labels", [self.policy["labels"][0].swapcase()]), ("rest_labels", ["slow"]), ("rest_labels", "X64"),
@@ -174,11 +242,11 @@ class LinuxRouting(unittest.TestCase):
     def test_cli_broken_file_unknown_capability_and_light_only_all_exit_zero(self):
         env_base = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(BASE), CI_LINUX_ROUTING="")
         # Malformed CI_LINUX_RUNS_ON exits 0 with warning and id-only rows.
-        res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf", "atlas"])],
+        res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf-tools", "atlas"])],
                              env=dict(env_base, CI_LINUX_RUNS_ON="not-json"),
                              capture_output=True, text=True, timeout=10)
         self.assertEqual(res.returncode, 0)
-        self.assertEqual(json.loads(res.stdout), [{"id": "wharf"}, {"id": "atlas"}])
+        self.assertEqual(json.loads(res.stdout), [{"id": "wharf-tools"}, {"id": "atlas"}])
         self.assertIn("linux-routing: warning:", res.stderr)
 
         # Light-only PR exits 0 with the lane plus the committed rest_labels (bare where empty), no warning.
@@ -203,21 +271,21 @@ class LinuxRouting(unittest.TestCase):
                 if content is not None:
                     (pdir / "linux-fast.json").write_text(content, encoding="utf-8")
                 res = subprocess.run(
-                    ["python3", str(CI / "linux-routing.py"), json.dumps(["wharf", "atlas"]),
+                    ["python3", str(CI / "linux-routing.py"), json.dumps(["wharf-tools", "atlas"]),
                      "--policy-dir", str(pdir), "--head-ids", str(CI / "linux-ids")],
                     env=env_base, capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(res.returncode, 0)
-                self.assertEqual(json.loads(res.stdout), self.bare(["wharf", "atlas"]))
+                self.assertEqual(json.loads(res.stdout), self.bare(["wharf-tools", "atlas"]))
                 self.assertIn("linux-routing: warning:", res.stderr)
                 # CI_LINUX_ROUTING=off bypasses even a broken/missing policy cleanly with no warning.
                 res_off = subprocess.run(
-                    ["python3", str(CI / "linux-routing.py"), json.dumps(["wharf", "atlas"]),
+                    ["python3", str(CI / "linux-routing.py"), json.dumps(["wharf-tools", "atlas"]),
                      "--policy-dir", str(pdir), "--head-ids", str(CI / "linux-ids")],
                     env=dict(env_base, CI_LINUX_ROUTING="off"), capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(res_off.returncode, 0)
-                self.assertEqual(json.loads(res_off.stdout), self.bare(["wharf", "atlas"]))
+                self.assertEqual(json.loads(res_off.stdout), self.bare(["wharf-tools", "atlas"]))
                 self.assertEqual(res_off.stderr, "")
 
     def test_pr_step_reads_base_policy_keeps_new_head_shards_and_never_fails(self):
@@ -245,8 +313,8 @@ class LinuxRouting(unittest.TestCase):
             subprocess.run(git + ["update-ref", "refs/remotes/origin/main", base_sha], check=True, timeout=10)
 
             # PR head tampers with linux-fast.json, linux-capabilities, linux-routing.py, adds a new shard,
-            # and splits an existing heavy id (wharf -> wharf-1, wharf-2).
-            head_ids = [i for i in self.ids if i != "wharf"] + ["wharf-1", "wharf-2", "brand-new-shard"]
+            # and splits an existing heavy id (wharf-tools -> wharf-1, wharf-2).
+            head_ids = [i for i in self.ids if i != "wharf-tools"] + ["wharf-1", "wharf-2", "brand-new-shard"]
             (ci / "linux-ids").write_text("\n".join(head_ids) + "\n", encoding="utf-8")
             (ci / "linux-fast.json").write_text(json.dumps(dict(base_policy, enabled=False, labels=["tampered"])), encoding="utf-8")
             (ci / "linux-capabilities").write_text("tampered\n", encoding="utf-8")
@@ -322,17 +390,17 @@ class LinuxRouting(unittest.TestCase):
             shutil.copyfile(CI / "linux-ids", pdir / "linux-ids")
             (pdir / "linux-fast.json").write_text(json.dumps(heavy_pol), encoding="utf-8")
             # Missing linux-capabilities refuses linux-heavy and falls back to bare lane, exit 0.
-            res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf", "atlas"]),
+            res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf-tools", "atlas"]),
                                   "--policy-dir", str(pdir)], env=env_base, capture_output=True, text=True, timeout=10)
             self.assertEqual(res.returncode, 0)
-            self.assertEqual(json.loads(res.stdout), self.bare(["wharf", "atlas"]))
+            self.assertEqual(json.loads(res.stdout), self.bare(["wharf-tools", "atlas"]))
             self.assertIn("linux-routing: warning:", res.stderr)
             # Invalid entry in linux-capabilities (an automatic arch label) warns and falls back, exit 0.
             (pdir / "linux-capabilities").write_text("ARM64\n", encoding="utf-8")
-            res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf", "atlas"]),
+            res = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(["wharf-tools", "atlas"]),
                                   "--policy-dir", str(pdir)], env=env_base, capture_output=True, text=True, timeout=10)
             self.assertEqual(res.returncode, 0)
-            self.assertEqual(json.loads(res.stdout), self.bare(["wharf", "atlas"]))
+            self.assertEqual(json.loads(res.stdout), self.bare(["wharf-tools", "atlas"]))
             self.assertIn("linux-routing: warning:", res.stderr)
 
     def test_an_older_pr_head_without_the_helper_runs_on_the_lane(self):

@@ -105,6 +105,9 @@
   15 minutes; a query answering short writes a `pr-prefetch` event. An "unknown" merge state no longer clears a
   landing's `dirty_since`.
 
+- The Linux command-count regression includes Wharf's three new shards when counting expected
+  shard commands, matching the expanded Linux list instead of failing with 22 expected versus 25.
+
 - The claim's `--after` test asks GitHub of a predecessor through the sweep's stamp, about hourly per branch and clone,
   not on every claim: `after_holds` called `judge()` with GitHub always on, 56 predecessors a claim on every clone, and
   that was most of the machine account's 5,000 an hour once the sweep and helm were held (gh-quota-3, 2026-12-09,

@@ -9,6 +9,7 @@
 # judge a prepared host by stand-ins (mac-share-speed, 2026-11-06), and vendor and check-ci since ci-parallel (2026-11-22), with dispatch in four parts, dispatch-1 to dispatch-4 (dispatch-split, 2026-11-22).
 # keel and helm run as shards too (keel-dlist/side/rest, helm-ask-old/ask-new/ships/rest: suite-cap-split, 2026-12-03), their
 # guarded commands (`{ [ ! -f F ] || bash …/check.sh; }`) expanded by --list-shards as wharf-runs' plain one is.
+# Wharf's checkpoint/review/tools groups also expand that way after its sequential job exceeded 60 minutes.
 # Off this list: sextant and wharf-runs-macos, whose suites need macOS (wharf-runs-macos: only the darwin parts, mac-light). A wharf-runs shard joins with its suites on check.sh's LINUX_OK, in one change.
 plugin
 regatta
@@ -19,7 +20,9 @@ keel-dlist
 keel-side
 keel-rest
 lighthouse
-wharf
+wharf-checkpoint
+wharf-review
+wharf-tools
 aurora
 atlas
 whatsapp-rig

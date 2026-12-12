@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shard coverage regression expects `test_sync_worktrees.py` as the final tools test,
+  matching the runner order while verifying that an earlier failure preserves a failing exit.
 - ci-solid S13: a waiting Linux status records the creating trigger's run ID before the carry text. Gather
   reads and reruns that exact run, validating its head, workflow and PR, instead of selecting a newer label event.
   Cancelled CI triggers remain recoverable; a legacy wait without an ID uses the existing failure fallback.
@@ -106,6 +108,11 @@
   while a sibling name that is not UTF-8 and a linked `refs` folder read as git reads them. Only non-Git
   fixtures, empty `.git` fixtures and repositories without an origin fall back to local files.
 
+- Split Linux CI into `wharf-checkpoint`, `wharf-review` and `wharf-tools`: the sequential whole exceeded
+  the 60-minute step. `tests/check.sh --list-shards` exposes a checked partition; `--shard NAME` runs one
+  group, and a plain invocation keeps the full suite in its original order. Both CI matrices and heavy-lane
+  routing use the new ids. Offline regressions check full coverage, selectors and failure propagation;
+  the timeout and every existing suite remain unchanged.
 - ci-solid S5's confirmed landing findings: apply checks transition capacity against R6 and quota rows,
   counting old enabled pools at max and disabled pools' resident runners, and splits mixed label edits so
   replacement creates precede label removals. Drain refuses pending non-capacity changes before writing and

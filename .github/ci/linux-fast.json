@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "suites": ["wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "wharf"],
+  "suites": ["wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "wharf-checkpoint", "wharf-review", "wharf-tools"],
   "labels": ["ARM64"],
   "rest_labels": [],
   "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. rest_labels is empty again since 2026-12-09, when the burst VMs stopped at the owner's word: the light suites run on any share runner. Set it to [\"X64\"] only while the burst VMs are up, and empty it before they stop (with only the standing X64 runners the light suites queue on them, and with no X64 share runner online for 20 min the pick turns the Linux share off). Set enabled to false to undo both."
