@@ -722,6 +722,32 @@ def test_stop_lost_keeps_reason_and_host_silent_closer():
         if stub.poll() is None:
             stub.kill()
             stub.wait()
+    # landing review round 2: a live pid stop_lost could not prove (no recorded start time) is never signalled;
+    # its record stays open, lease_lost set, for the next sweep or lease check, never ended over a live run
+    stub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
+    try:
+        rec = own(T / "s5-stop-unproven.json")
+        rec.write_text(json.dumps({"repo": REPO, "topic": "stop-unproven", "branch": branch("stop-unproven"),
+                                   "session": "s-un", "pid": stub.pid, "started": 10010}))
+        r = subprocess.run([sys.executable, RC_BIN, "stop-lost", str(rec), "lease moved: stale"], capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, DISPATCH_RC_STOP_WAIT="0.5"))
+        got = json.loads(rec.read_text())
+        ok(r.returncode == 3 and not got.get("ended") and got.get("lease_lost") is True and stub.poll() is None,
+           "stop_lost leaves an unprovable live run's record open, exit 3, its process unsignalled (%s %s)"
+           % (r.returncode, got))
+        # a recorded start time the live pid does not carry proves another process: the record ends
+        rec.write_text(json.dumps(dict(json.loads(rec.read_text()), proc_start="Thu Jan  1 00:00:00 1970")))
+        r = subprocess.run([sys.executable, RC_BIN, "stop-lost", str(rec), "lease moved: stale"], capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, DISPATCH_RC_STOP_WAIT="0.5"))
+        got = json.loads(rec.read_text())
+        ok(r.returncode == 0 and got.get("ended") and stub.poll() is None,
+           "  and a pid provably another process's is left alone while the record ends (%s %s)" % (r.returncode, got))
+    finally:
+        if stub.poll() is None:
+            stub.kill()
+            stub.wait()
     # item 6: the closer reads a silent host's title and proves it by the host's own row or its retirement
     title = "Queue: host buildbox silent past %d hours (queue-host-silent)" % (q.RETIRE_FLOOR // 3600)
     ok(q.card_title(title) == ("host:buildbox", "queue-host-silent"), "the closer reads a silent host's title (%s)"

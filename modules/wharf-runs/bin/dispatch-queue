@@ -15221,8 +15221,8 @@ def _stop_lost_record(rec, why):
     if not rf:
         return
     try:
-        rc_mod().stop_lost(rf, why)
-        event("lease-lost-stopped", key=rec.get("queue"), host=host_name(),
+        rc = rc_mod().stop_lost(rf, why)
+        event("lease-lost-stopped" if rc == 0 else "lease-lost-stop-deferred", key=rec.get("queue"), host=host_name(),
               session=rec.get("session"), lease_n=rec.get("queue_lease_n"), why=why[:200])
     except Exception as x:   # noqa: BLE001  # cq: broad-except never stops a sweep
         event("lease-lost-stop-error", key=rec.get("queue"), host=host_name(),

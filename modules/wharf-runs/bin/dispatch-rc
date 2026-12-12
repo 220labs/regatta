@@ -3162,9 +3162,21 @@ def salvage_run(st, path=None, host=None, lease_n=None, timeout=60):
     return ref
 
 
+def _unproven_alive(st):
+    """ST's pid still lives and is not provably another process (no recorded start time, an empty read, or the
+    very start time recorded): end_session's refusal then left a run that may be ours running."""
+    pid = st.get("pid")
+    if not isinstance(pid, int) or not alive(pid):
+        return False
+    want = " ".join(str(st.get("proc_start") or "").split())
+    now = proc_start_settled(pid) if want else ""
+    return not (want and now and now != want)
+
+
 def stop_lost(path, reason="lease moved"):
     """S5 (R10): end a run whose queue lease moved or whose host was retired — SIGTERM then SIGKILL, salvage
-    commits to `refs/wip/<branch>--<host>-<n>`, mark `lease_lost`, and skip queue_claim."""
+    commits to `refs/wip/<branch>--<host>-<n>`, mark `lease_lost`, and skip queue_claim. 3, record left open,
+    when the run could not be signalled and its pid still lives (_unproven_alive)."""
     with record_lock(path):
         st = load(path)
         if st.get("ended") and st.get("lease_lost"):
@@ -3177,7 +3189,13 @@ def stop_lost(path, reason="lease moved"):
             reason = st.setdefault("ending", reason)
         save(path, st)
     close_window(st)
-    end_session(st, force=True)
+    if not end_session(st, force=True) and _unproven_alive(st):
+        # never signalled, and its pid still lives: ending the record would hide a live run from every cap, reap
+        # and later sweep (S5's landing review). Leave it open, `lease_lost` set: the next sweep or lease check
+        # tries again
+        say("lease-lost stop deferred: pid %s lives and is not provably this run's (session %s)"
+            % (st.get("pid"), st.get("session")))
+        return 3
     stop_session_checks(st)
     salvage_run(st, path=path)
     try:
@@ -4238,8 +4256,8 @@ def watch_loop(path, st, start, busy, started):
             ok, lwhy = check_lease(st)
             if not ok:
                 say("lease lost for %s (%s): stopping run and salvaging commits" % (st.get("queue"), lwhy))
-                stop_lost(path, "lease moved: %s" % lwhy)
-                return 0
+                if stop_lost(path, "lease moved: %s" % lwhy) == 0:
+                    return 0
         age = before + time.monotonic() - awake0
         if age >= cap:
             cut = cut_at_cap(st)
