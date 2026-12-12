@@ -14,4 +14,7 @@ Read `README.md` first: it is the chart. For an agent:
   renamed or added is one row in `skills/aurora/SKILL.md`, its place in `weekly-run`'s `ORDER`
   and its cadence in `due`.
 - `weekly-run`'s allowlist must hold every command the skills call (`tests/aurora.sh` checks).
+- Keep the reference `dream-scope.md` and active `evolve-scope.md` answer shapes aligned: a pass can copy
+  the reference. `tests/evolve-pass.sh` requires recommendations apart from empty owner answers;
+  `branches.md` deliberately keeps its pre-filled verdict ("leave it to accept").
 - check: `bash modules/aurora/tests/check.sh`.

@@ -3,6 +3,7 @@
 # Mac) and Linux's from a stand-in /proc. Scratch HOME and config dir; nothing outside them is written.
 #   bash modules/wharf-runs/tests/test_headroom.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset HEADROOM_SAMPLE HEADROOM_HOST HEADROOM_OS HEADROOM_PROC DISPATCH_HOST
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -10,7 +11,6 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 unset HEADROOM_SAMPLE   # the fixture's calm reading is for the other suites; these cases set their own
 export HOME="$T/home"; mkdir -p "$HOME"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if printf '%s' "$1" | grep -qF -- "$2"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1)); fi; }
 hr() { "$B/headroom" "$@" 2>&1; }
 

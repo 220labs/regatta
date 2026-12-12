@@ -1,0 +1,193 @@
+# Advisory nightly pyright check (code-quality S14, docs/code-quality-2026-11-09.md D5-B).
+#
+# Runs pyright in `basic` mode targeting Python 3.9 over every Python file under modules/ (by .py
+# suffix or python #! line, via qualitylib.kind() / cq_metrics' kind()) once a night and on manual
+# dispatch. Never runs on pull_request or push, never a required check, and outside check.yml's
+# nightly parts.
+#
+# Stays green whatever the type error count; fails only when pyright fails to run or to finish, returns
+# unreadable output, or analyzes fewer files than the explicit list. PYRIGHT_SKIP names the files left out
+# of the list, each a file pyright does not finish on: modules/helm/bin/stalls_tick.py ran past 540 s alone
+# while the other 377 files took 85 s (1.1.414, 2026-12-11, the S14 landing's review); the summary line
+# names each skipped file. Keeps the JSON report as an artifact for 35 days and writes a one-line summary
+# (errors, by rule, by module, skipped) to the job summary.
+name: types
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: types-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  types:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_FULL || '"ubuntu-latest"') }}
+    timeout-minutes: 60
+    steps:
+      - name: a private repo names its runner
+        if: runner.environment != 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          [ -n "$PRIVATE" ] || PRIVATE="$(gh api "repos/$GITHUB_REPOSITORY" --jq .private || true)"
+          if [ "$PRIVATE" != false ]; then
+            echo "::error title=CI_RUNS_ON_FULL unset::$GITHUB_REPOSITORY is private (or its visibility unreadable: '$PRIVATE') and names no CI_RUNS_ON_FULL runner, so this job would bill ubuntu-latest minutes. Set CI_RUNS_ON_FULL and run it again."
+            exit 1
+          fi
+      - name: this job's own HOME, TMPDIR and regatta config dir
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/regatta-config"
+          : > "$RUNNER_TEMP/gitconfig"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
+          echo "REGATTA_CONFIG=$RUNNER_TEMP/regatta-config" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: fetch pinned pyright
+        env:
+          PYRIGHT_VERSION: '1.1.414'
+          PYRIGHT_TARBALL: 'https://registry.npmjs.org/pyright/-/pyright-1.1.414.tgz'
+          PYRIGHT_INTEGRITY: 'sha512-FPZZb51jepDX4eP7TEYDeNFtmE3WgwkkEcJpvH3/QmUSsj0EAy3LXu+xB4T/FWDejtsXlCfFr/rbWFjwuwuXww=='
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pyright"
+          curl -fsSL --retry 2 --max-time 120 -o "$RUNNER_TEMP/pyright.tgz" "$PYRIGHT_TARBALL"
+          python3 - "$RUNNER_TEMP/pyright.tgz" "$PYRIGHT_INTEGRITY" "$RUNNER_TEMP/pyright" <<'PY'
+          import base64, hashlib, os, sys, tarfile
+
+          tgz, want, dest = sys.argv[1], sys.argv[2], sys.argv[3]
+          algo, _, b64 = want.partition("-")
+          if algo != "sha512" or not b64:
+              sys.exit("unsupported integrity format: %s" % want)
+          with open(tgz, "rb") as fh:
+              got = "sha512-" + base64.b64encode(hashlib.sha512(fh.read()).digest()).decode("ascii")
+          if got != want:
+              sys.exit("pyright integrity mismatch: got %s, expected %s" % (got, want))
+          real_dest = os.path.realpath(dest)
+          with tarfile.open(tgz) as tf:
+              for m in tf.getmembers():
+                  target = os.path.realpath(os.path.join(real_dest, m.name))
+                  if target != real_dest and not target.startswith(real_dest + os.sep):
+                      sys.exit("unsafe tar member: %s" % m.name)
+                  if m.issym() or m.islnk():
+                      sys.exit("unexpected link in tar: %s" % m.name)
+              tf.extractall(real_dest)
+          PY
+      - name: run pyright
+        env:
+          PYRIGHT_VERSION: '1.1.414'
+          PYRIGHT_SKIP: 'modules/helm/bin/stalls_tick.py'
+          PYRIGHT_TIMEOUT: '3300'
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pyright/package/index.js" "$RUNNER_TEMP/pyright.json" "$PYRIGHT_VERSION" <<'PY'
+          from collections import Counter
+          import json
+          import os
+          import subprocess
+          import sys
+
+          pyright_js, out_json, version = sys.argv[1], sys.argv[2], sys.argv[3]
+          root = os.getcwd()
+          sys.path.insert(0, os.path.join(root, "modules", "wharf", "lib"))
+          import qualitylib as Q
+
+          skip = set(os.environ.get("PYRIGHT_SKIP", "").split())
+          listed = [p for p in Q.tracked(root, ("modules/",)) if Q.kind(p, Q.read_tree(root, p)) == "py"]
+          py_files = [p for p in listed if p not in skip]
+          skipped = sorted(p for p in listed if p in skip)
+          limit = int(os.environ.get("PYRIGHT_TIMEOUT") or 3300)
+          if not py_files:
+              sys.exit("pyright: no Python files found under modules/")
+
+          cfg_path = os.path.join(root, "pyrightconfig.json")
+          cfg = {
+              "include": py_files,
+              "typeCheckingMode": "basic",
+              "pythonVersion": "3.9",
+          }
+          with open(cfg_path, "w", encoding="utf-8") as fh:
+              json.dump(cfg, fh, indent=2)
+              fh.write("\n")
+
+          try:
+              r = subprocess.run(
+                  ["node", pyright_js, "-p", cfg_path, "--outputjson"],
+                  cwd=root,
+                  stdin=subprocess.DEVNULL,
+                  capture_output=True,
+                  text=True,
+                  timeout=limit,
+              )
+          except subprocess.TimeoutExpired:
+              sys.exit("pyright did not finish within %d s (a file it stalls on belongs in PYRIGHT_SKIP)" % limit)
+          finally:
+              if os.path.isfile(cfg_path):
+                  os.remove(cfg_path)
+
+          if r.stderr.strip():
+              print(r.stderr.strip(), file=sys.stderr)
+          if r.returncode not in (0, 1):
+              sys.exit("pyright did not complete cleanly (exit %d)" % r.returncode)
+
+          try:
+              data = json.loads(r.stdout)
+          except ValueError as e:
+              sys.exit("pyright produced unreadable JSON: %s" % e)
+          if not isinstance(data, dict) or not isinstance(data.get("summary"), dict):
+              sys.exit("pyright JSON is missing summary")
+
+          with open(out_json, "w", encoding="utf-8") as fh:
+              fh.write(r.stdout)
+
+          summary = data["summary"]
+          analyzed = summary.get("filesAnalyzed")
+          if not isinstance(analyzed, int) or analyzed < len(py_files):
+              sys.exit("pyright analyzed %r files, expected at least %d" % (analyzed, len(py_files)))
+
+          diags = data.get("generalDiagnostics") or []
+          errors = [d for d in diags if isinstance(d, dict) and d.get("severity") == "error"]
+          warnings = [d for d in diags if isinstance(d, dict) and d.get("severity") == "warning"]
+          by_rule = Counter((d.get("rule") or "none") for d in errors)
+          by_mod = Counter()
+          abs_root = os.path.realpath(root)
+          for d in errors:
+              fpath = d.get("file") or ""
+              try:
+                  rel = os.path.relpath(os.path.realpath(fpath), abs_root).replace(os.sep, "/")
+              except ValueError:
+                  rel = fpath
+              parts = rel.split("/")
+              mod = parts[1] if len(parts) > 1 and parts[0] == "modules" else "other"
+              by_mod[mod] += 1
+
+          err_count = summary.get("errorCount", len(errors))
+          warn_count = summary.get("warningCount", len(warnings))
+          sec = summary.get("timeInSec")
+          rules_s = ", ".join("%s=%d" % kv for kv in by_rule.most_common()) or "none"
+          mods_s = ", ".join("%s=%d" % kv for kv in by_mod.most_common()) or "none"
+          line = "pyright basic (py3.9, %s): %d/%d files, %d errors (%d warnings) in %ss | by rule: %s | by module: %s | skipped: %s" % (
+              data.get("version") or version, analyzed, len(py_files), err_count, warn_count,
+              sec if sec is not None else "?", rules_s, mods_s, ", ".join(skipped) or "none"
+          )
+          print(line)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(line + "\n")
+          PY
+      - name: upload pyright JSON
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyright-report
+          path: ${{ runner.temp }}/pyright.json
+          retention-days: 35
+          if-no-files-found: ignore

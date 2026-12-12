@@ -8,17 +8,18 @@
 # "origin" is a bare repo in the scratch folder.
 #   bash modules/atlas/tests/atlas.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT   # physical: the core reports resolved paths
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(MEMO[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset XDG_DATA_HOME KNOWLEDGE_NO_PUSH WEEKLY_LOG_DIR
 RHOME=$HOME   # PyYAML may be a user-site install, found only under the real home folder
-export HOME="$T/u" REGATTA_CONFIG="$T/cfg"; mkdir -p "$HOME" "$REGATTA_CONFIG"
+export HOME="$T/u" REGATTA_CONFIG="$T/cfg"; mkdir -p "$HOME" "$(cfg_own)"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # The scratch checkout: the marketplace file, the core and this module, nothing else.
 S="$T/root"; mkdir -p "$S/.claude-plugin" "$S/modules"
@@ -31,20 +32,20 @@ echo "where the vault and the layer are (lib/atlaslib.py)"
 check "$(lib 'print(atlaslib.repo("vault"))')" "$T/u/.local/share/atlas" "no overlay, no key: the vault is a plain folder in the XDG data dir"
 check "$(lib 'print(atlaslib.repo("layer"))')" "None" "  the layer has no default"
 check "$(ATLAS_VAULT="$T/v" lib 'print(atlaslib.repo("vault"))')" "$T/v" "ATLAS_VAULT overrides the path"
-mkdir -p "$REGATTA_CONFIG/regatta"; echo "$T/overlay-checkout" > "$REGATTA_CONFIG/regatta/overlay"
+mkdir -p "$(cfg_own regatta)"; echo "$T/overlay-checkout" > "$(cfg_own regatta/overlay)"
 check "$(lib 'print(atlaslib.repo("vault"))')" "None" "the overlay installed (its regatta/overlay marker) and no key: None, never a guess"
 lib 'print(atlaslib.missing("vault"))' | grep -q "atlas/vault holds no name and path"; check $? 0 "  and the line says which key"
 # With the overlay installed the core loads only with its private values (B2b): neutral ones.
-mkdir -p "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/regatta"
-for k in owner guarded orca-deny; do echo x > "$REGATTA_CONFIG/regatta/$k"; done
-echo "$T/logs" > "$REGATTA_CONFIG/regatta/log-dir"; echo "$T/u/projects" > "$REGATTA_CONFIG/regatta/projects"
-printf 'myvault\n%s\n' "$T/vault" > "$REGATTA_CONFIG/atlas/vault"
-printf 'mylayer\n~/layer\n' > "$REGATTA_CONFIG/atlas/layer"
+mkdir -p "$(cfg_own atlas)" "$(cfg_own regatta)"
+for k in owner guarded orca-deny; do echo x > "$(cfg_own "regatta/$k")"; done
+echo "$T/logs" > "$(cfg_own regatta/log-dir)"; echo "$T/u/projects" > "$(cfg_own regatta/projects)"
+printf 'myvault\n%s\n' "$T/vault" > "$(cfg_own atlas/vault)"
+printf 'mylayer\n~/layer\n' > "$(cfg_own atlas/layer)"
 check "$(lib 'print(atlaslib.key("vault"))')" "('myvault', PosixPath('$T/vault'))" "a key: the name, then the path"
 check "$(lib 'print(atlaslib.repo("layer"))')" "$T/u/layer" "  a leading ~ is the home folder"
-printf 'x\nrelative/path\n' > "$T/rel"; cp "$T/rel" "$REGATTA_CONFIG/atlas/layer"
+printf 'x\nrelative/path\n' > "$T/rel"; cp "$T/rel" "$(cfg_own atlas/layer)"
 check "$(lib 'print(atlaslib.repo("layer"))')" "None" "  a relative path is no key"
-printf 'mylayer\n%s\nMY_LAYER_DIR\n' "$T/layer" > "$REGATTA_CONFIG/atlas/layer"
+printf 'mylayer\n%s\nMY_LAYER_DIR\n' "$T/layer" > "$(cfg_own atlas/layer)"
 check "$(MY_LAYER_DIR="$T/elsewhere" lib 'print(atlaslib.repo("layer"))')" "$T/elsewhere" "a key's third line names the installer's own override variable"
 check "$(lib 'print(atlaslib.missing("layer").rsplit(", or ", 1)[-1])')" "MY_LAYER_DIR for this shell)" "  and the refusal names it"
 check "$(lib 'print(atlaslib.core().regatta_root())')" "$S" "core(): the core of the checkout this module is in"
@@ -57,12 +58,12 @@ check "$(grep -c '· why: why · a learning$' "$T/vault/bulletin.md")" 1 "  one 
 out=$(echo '{"session_id":"s1"}' | $BU 2>"$T/s1.err"); check $? 0 "the hook: exit 0"
 echo "$out" | grep -q "a learning$"; check $? 0 "  shows the entry once"
 check "$(echo '{"session_id":"s1"}' | $BU | grep -c 'a learning')" 0 "  and not twice"
-mv "$REGATTA_CONFIG/atlas/vault" "$T/vault-key"
+mv "$(cfg_own atlas/vault)" "$T/vault-key"
 out=$(echo '{"session_id":"s2"}' | $BU 2>"$T/s2.err"); check $? 0 "no vault configured (overlay): the hook still exits 0"
 check "$(grep -c 'atlas/vault' "$T/s2.err")" 1 "  one line on stderr naming the key"
 $BU --post "why" "lost" >/dev/null 2>"$T/p.err"; check $? 1 "  a post is refused, never written to a guessed folder"
 grep -q "atlas/vault" "$T/p.err"; check $? 0 "  and says which key"
-mv "$T/vault-key" "$REGATTA_CONFIG/atlas/vault"
+mv "$T/vault-key" "$(cfg_own atlas/vault)"
 
 echo "the dream awaiting /embark: both item shapes counted, the embark memo's line named"
 mkdir -p "$T/vault/dreams"; DD="$T/vault/dreams/2026-10-18.md"
@@ -114,10 +115,10 @@ grep -q "usage: knowledge-commit <mylayer|myvault>" "$T/u.err"; check $? 0 "  th
 "$KC" ../mylayer -m x >/dev/null 2>&1; check $? 2 "  a path trick: refused"
 wt=$("$KC" mylayer --open probe 2>/dev/null); check "$wt" "$L/.claude/worktrees/probe" "--open by the configured name: the layer's worktree"
 check "$("$KC" layer --open probe 2>/dev/null)" "$wt" "  the role word reaches the same repo"
-mv "$REGATTA_CONFIG/atlas/layer" "$T/layer-key"
+mv "$(cfg_own atlas/layer)" "$T/layer-key"
 "$KC" mylayer -m x >/dev/null 2>"$T/m.err"; check $? 2 "no layer key (overlay): its old name is unknown"
 grep -q "atlas/layer holds no name and path" "$T/m.err"; check $? 0 "  and the refusal names the missing key"
-mv "$T/layer-key" "$REGATTA_CONFIG/atlas/layer"
+mv "$T/layer-key" "$(cfg_own atlas/layer)"
 
 echo "G20: knowledge-commit --in without wharf, then with it"
 git clone -q --bare "$L" "$T/origin.git"; git -C "$L" remote add origin "$T/origin.git"; git -C "$L" fetch -q origin
@@ -250,14 +251,125 @@ check "$rc" 1 "--in, a merge open in the worktree: refused"
 grep -q "a merge is in progress in $wt3" "$T/f6m.err"; check $? 0 "  and says merge"
 rm -f "$(git -C "$wt3" rev-parse --path-format=absolute --git-path MERGE_HEAD)"
 
+echo "a rebase that died before its first pick: refused while fresh, quit once 2 h old, its checkout's files put back (one Mac's vault, 2026-11-14 → 11-28)"
+# The state that vault was in: main one commit ahead of origin, a rebase-merge folder naming
+# origin's tip as onto and main's commit as orig-head, nothing done, HEAD still on main; onto's
+# version of m.md and its new.md written into the tree by the killed checkout. Origin then moved
+# on: m.md changed again and new.md deleted — what a commit of the stale copies would undo. The
+# checkout also removed memory/note.md, a record main's own commit added (onto lacks it), and wrote
+# onto's a[b].md beside ab.md, which holds an uncommitted edit a glob pathspec would wipe.
+KD="$T/kd"; git init -q -b main "$KD"; printf 'a\n' > "$KD/m.md"; echo 1 > "$KD/log.md"; echo x > "$KD/a[b].md"; echo ab > "$KD/ab.md"
+git -C "$KD" add -A; git -C "$KD" commit -qm base
+git clone -q --bare "$KD" "$T/kd-origin.git"; git -C "$KD" remote add origin "$T/kd-origin.git"; git -C "$KD" fetch -q origin
+git -C "$KD" branch -q -u origin/main main
+KO2="$T/kd-other"; git clone -q "$T/kd-origin.git" "$KO2"
+printf 'a\nb\n' > "$KO2/m.md"; echo n > "$KO2/new.md"; echo y > "$KO2/a[b].md"; git -C "$KO2" add -A; git -C "$KO2" commit -qm onto; git -C "$KO2" push -q origin main
+echo 2 > "$KD/log.md"; mkdir -p "$KD/memory"; echo note > "$KD/memory/note.md"; git -C "$KD" add -A; git -C "$KD" commit -qm local; git -C "$KD" fetch -q origin
+dg=$(git -C "$KD" rev-parse --path-format=absolute --git-path rebase-merge); donto=$(git -C "$KD" rev-parse origin/main); dhead=$(git -C "$KD" rev-parse HEAD)
+mkdir -p "$dg"; echo refs/heads/main > "$dg/head-name"; echo "$donto" > "$dg/onto"; echo "$dhead" > "$dg/orig-head"
+echo "pick $dhead # local" > "$dg/git-rebase-todo"; : > "$dg/interactive"
+git -C "$KD" show "$donto:m.md" > "$KD/m.md"; git -C "$KD" show "$donto:new.md" > "$KD/new.md"; git -C "$KD" show "$donto:a[b].md" > "$KD/a[b].md"
+rm -f "$KD/memory/note.md"; echo edit >> "$KD/ab.md"
+printf 'a\nb\nc\n' > "$KO2/m.md"; git -C "$KO2" rm -q new.md; git -C "$KO2" commit -qam later; git -C "$KO2" push -q origin main
+echo r > "$KD/record.md"
+ATLAS_VAULT="$KD" "$KC" myvault -m "record" >/dev/null 2>"$T/dr1.err"; rc=$?
+check "$rc|$(git -C "$KD" rev-parse HEAD)|$(test -d "$dg" && echo open)" "1|$dhead|open" "fresh (under 2 h): refused, main and the folder where they were"
+grep -q "a rebase is in progress in $KD" "$T/dr1.err"; check $? 0 "  and says so"
+touch -t 202601010000 "$dg" "$dg"/* "$KD/new.md" "$KD/a[b].md"
+echo w >> "$KD/m.md"
+ATLAS_VAULT="$KD" "$KC" myvault -m "record" >/dev/null 2>"$T/dr3.err"; rc=$?
+check "$rc|$(test -d "$dg" && echo open)" "1|open" "2 h old, but a kill-written file edited since: refused, the folder left"
+grep -q '^  m.md$' "$T/dr3.err"; check $? 0 "  and names the file"
+git -C "$KD" show "$donto:m.md" > "$KD/m.md"; touch -t 202601010000 "$dg" "$KD/m.md"
+ATLAS_VAULT="$KD" "$KC" myvault -m "record" >"$T/dr2.out" 2>"$T/dr2.err"; rc=$?
+check "$rc|$(test -d "$dg" && echo open)" "0|" "2 h old: quit, nothing refused"
+grep -q "quit a rebase in $KD that died before its first pick" "$T/dr2.out"; check $? 0 "  and says so, on stdout (sparks reports the last line: the push verdict stays last)"
+grep -q "put back 4 file(s)" "$T/dr2.out"; check $? 0 "  the four files the killed checkout wrote or removed put back"
+git -C "$T/kd-origin.git" log --format=%s main > "$T/dr.log"
+check "$(tr '\n' ' ' < "$T/dr.log")" "record local later onto base " "  committed, rebased on origin, pushed"
+check "$(git -C "$T/kd-origin.git" show main:m.md | tr '\n' ' ')|$(git -C "$T/kd-origin.git" cat-file -e main:new.md 2>/dev/null && echo back)" "a b c |" \
+  "  origin's later m.md kept, its deleted new.md not brought back"
+check "$(git -C "$T/kd-origin.git" show main:memory/note.md 2>&1)|$(git -C "$T/kd-origin.git" show 'main:a[b].md')|$(git -C "$T/kd-origin.git" show main:ab.md | tr '\n' ' ')" "note|y|ab edit " \
+  "  main's own record the checkout removed kept, origin's a[b].md kept, ab.md's edit kept"
+check "$(git -C "$KD" status --porcelain)|$(git -C "$KD" rev-parse HEAD)" "|$(git -C "$T/kd-origin.git" rev-parse main)" "  nothing dirty, main level with origin"
+
+# dead_rebase <dir> <onto's change, run in onto's clone>: the same dead state, on a fresh vault whose
+# base holds a.md, b.md, x.sh and Notes.md; prints the rebase folder. Its age is set by the caller.
+dead_rebase() {
+  local v=$1 o="$1-other" g
+  git init -q -b main "$v"; echo a > "$v/a.md"; echo b > "$v/b.md"; echo x > "$v/x.sh"; echo N > "$v/Notes.md"
+  git -C "$v" add -A; git -C "$v" commit -qm base
+  git clone -q --bare "$v" "$v-origin.git"; git -C "$v" remote add origin "$v-origin.git"; git -C "$v" fetch -q origin
+  git -C "$v" branch -q -u origin/main main
+  git clone -q "$v-origin.git" "$o"; ob=$(git -C "$o" rev-parse HEAD); (cd "$o" && eval "$2")
+  [ "$(git -C "$o" rev-parse HEAD)" != "$ob" ] || { git -C "$o" add -A; git -C "$o" commit -qm onto; }   # a change that committed itself (plumbing) stands
+  git -C "$o" push -q origin main
+  echo l > "$v/l.md"; git -C "$v" add -A; git -C "$v" commit -qm local; git -C "$v" fetch -q origin
+  g=$(git -C "$v" rev-parse --path-format=absolute --git-path rebase-merge); mkdir -p "$g"
+  echo refs/heads/main > "$g/head-name"; git -C "$v" rev-parse origin/main > "$g/onto"; git -C "$v" rev-parse HEAD > "$g/orig-head"
+  echo "pick $(git -C "$v" rev-parse HEAD) # local" > "$g/git-rebase-todo"; : > "$g/interactive"
+  echo "$g"
+}
+echo "a dead rebase's heal judges each file by onto's blob, its mode, its name's fold and a diff it could read"
+KE="$T/ke"; eg=$(dead_rebase "$KE" 'echo A > a.md; echo B > b.md')
+git -C "$KE" show origin/main:a.md > "$KE/a.md"; printf 'b\na session line\n' > "$KE/b.md"   # b.md: neither blob, inside the minute
+touch -t 202601010000 "$eg" "$eg"/* "$KE/a.md" "$KE/b.md"
+ATLAS_VAULT="$KE" "$KC" myvault -m "record" >/dev/null 2>"$T/de1.err"; rc=$?
+check "$rc|$(test -d "$eg" && echo open)|$(sed -n 2p "$KE/b.md")" "1|open|a session line" "a write inside the minute that is neither blob: refused, the folder and the edit left"
+grep -q '^  b.md$' "$T/de1.err"; check $? 0 "  and names the file"
+if [ "$(id -u)" != 0 ]; then
+  git -C "$KE" show origin/main:b.md > "$KE/b.md"; chmod 000 "$KE/b.md"; touch -t 202601010000 "$KE/b.md"
+  ATLAS_VAULT="$KE" "$KC" myvault -m "record" >/dev/null 2>"$T/de2.err"; rc=$?
+  chmod 644 "$KE/b.md"
+  check "$rc|$(test -d "$eg" && echo open)|$(cat "$KE/b.md")" "1|open|B" "an unreadable file: judged changed, never absent; refused, the file left"
+else echo "  skip running as root: an unreadable file reads"; fi
+: > "$KE/b.md"; touch -t 202601010000 "$KE/b.md"; echo r > "$KE/r.md"   # a write the kill cut short: empty, a prefix of onto's
+ATLAS_VAULT="$KE" "$KC" myvault -m "record" >"$T/de3.out" 2>"$T/de3.err"; rc=$?
+check "$rc|$(test -d "$eg" && echo open)" "0|" "onto's copy and a cut-short write of onto's: quit"
+grep -q "put back 2 file(s)" "$T/de3.out"; check $? 0 "  both put back"
+check "$(git -C "$KE-origin.git" show main:a.md)|$(git -C "$KE-origin.git" show main:b.md)|$(git -C "$KE-origin.git" log -1 --format=%s main)" "A|B|record" "  origin's copies kept, the record pushed"
+KM="$T/km"; mg=$(dead_rebase "$KM" 'chmod +x x.sh')
+chmod +x "$KM/x.sh"; touch -t 202601010000 "$mg" "$mg"/* "$KM/x.sh"
+ATLAS_VAULT="$KM" "$KC" myvault -m "record" >"$T/dm.out" 2>"$T/dm.err"; rc=$?
+check "$rc|$(grep -c 'put back 1 file(s)' "$T/dm.out")" "0|1" "a mode the kill set, the content HEAD's: put back"
+check "$(git -C "$KM-origin.git" show --format= --summary main | grep -c 'mode change')" "0" "  the record carries no mode change"
+KF="$T/kf"; fg=$(dead_rebase "$KF" 'git mv Notes.md tmp.md && git mv tmp.md notes.md')
+git -C "$KF" config core.ignorecase true; echo N > "$KF/notes.md"; touch -t 202601010000 "$fg" "$fg"/* "$KF/notes.md"
+ATLAS_VAULT="$KF" "$KC" myvault -m "record" >/dev/null 2>"$T/df.err"; rc=$?
+check "$rc|$(test -d "$fg" && echo open)|$(git -C "$KF" cat-file -e HEAD:Notes.md && echo kept)" "1|open|kept" \
+  "a case-only rename on origin, core.ignorecase on: refused, HEAD's Notes.md kept"
+grep -q '^  notes.md$' "$T/df.err"; check $? 0 "  and names the folded name"
+KH="$T/kh"; hg=$(dead_rebase "$KH" 'git update-index --add --cacheinfo "100644,$(echo x | git hash-object -w --stdin),notes.md" && git commit -qm onto')
+git -C "$KH" config core.ignorecase true; echo x > "$KH/notes.md"; touch -t 202601010000 "$hg" "$hg"/* "$KH/notes.md"
+ATLAS_VAULT="$KH" "$KC" myvault -m "record" >/dev/null 2>"$T/dh.err"; rc=$?
+check "$rc|$(test -d "$hg" && echo open)|$(git -C "$KH" cat-file -e HEAD:Notes.md && echo kept)" "1|open|kept" \
+  "a case twin origin added beside an unchanged Notes.md, core.ignorecase on: refused, HEAD's Notes.md kept"
+grep -q '^  notes.md$' "$T/dh.err"; check $? 0 "  and names the twin"
+KJ="$T/kj"; jg=$(dead_rebase "$KJ" 'echo A > a.md')
+git -C "$KJ" show origin/main:a.md > "$KJ/a.md"; touch -t 202601010000 "$jg" "$jg"/* "$KJ/a.md"
+cp_head=$(git -C "$KJ" rev-parse --path-format=absolute --git-path CHERRY_PICK_HEAD); git -C "$KJ" rev-parse HEAD > "$cp_head"
+ATLAS_VAULT="$KJ" "$KC" myvault -m "record" >/dev/null 2>/dev/null; rc=$?
+check "$rc|$(test -d "$jg" && echo open)|$(cat "$KJ/a.md")" "1|open|A" "a cherry-pick open beside the dead rebase: refused, nothing put back"
+rm -f "$cp_head"; git -C "$KJ" rm -q --cached b.md
+ATLAS_VAULT="$KJ" "$KC" myvault -m "record" >/dev/null 2>/dev/null; rc=$?
+check "$rc|$(test -d "$jg" && echo open)|$(cat "$KJ/a.md")|$(git -C "$KJ" status --porcelain --untracked-files=no -- b.md)" "1|open|A|D  b.md" \
+  "an index that differs from HEAD (someone's staged change): refused, the change kept"
+KG="$T/kg"; sg=$(dead_rebase "$KG" 'echo A > a.md')
+git -C "$KG" show origin/main:a.md > "$KG/a.md"; touch -t 202601010000 "$sg" "$sg"/* "$KG/a.md"
+gt=$(git -C "$KG" rev-parse 'origin/main^{tree}'); rm -f "$KG/.git/objects/${gt:0:2}/${gt:2}"
+if git -C "$KG" diff --quiet HEAD origin/main 2>/dev/null; [ $? -gt 1 ]; then
+  ATLAS_VAULT="$KG" "$KC" myvault -m "record" >/dev/null 2>"$T/dg.err"; rc=$?
+  check "$rc|$(test -d "$sg" && echo open)" "1|open" "a diff of onto that cannot be read: refused, never read as nothing to put back"
+else echo "  skip onto's tree is packed here: the diff still reads"; fi
+
 echo "the vault commit on the configured vault"
 V="$T/vault"; git -C "$V" init -q -b main 2>/dev/null; echo m > "$V/memo.md"
 echo '{}' | python3 "$A/hooks/vault_commit.py"; check $? 0 "vault_commit: exit 0"
 check "$(git -C "$V" log -1 --format=%s 2>/dev/null)" "Vault: bulletin.md, memo.md (2 files)" "  committed the vault's dirt"
-mv "$REGATTA_CONFIG/atlas/vault" "$T/vault-key"; echo n > "$V/n.md"
+mv "$(cfg_own atlas/vault)" "$T/vault-key"; echo n > "$V/n.md"
 echo '{}' | python3 "$A/hooks/vault_commit.py" 2>"$T/vc.err"; check $? 0 "no vault configured (overlay): exit 0"
 check "$(git -C "$V" status --porcelain | wc -l | tr -d ' ')|$(grep -c 'atlas/vault' "$T/vc.err")" "1|1" "  nothing committed, one line saying why"
-mv "$T/vault-key" "$REGATTA_CONFIG/atlas/vault"
+mv "$T/vault-key" "$(cfg_own atlas/vault)"
 
 echo "the vault's push when another Mac lands first (push_main)"
 # X is this Mac's vault, Y the other Mac's. X's pre-push lands Y's commit on origin and refuses, as
@@ -291,9 +403,90 @@ rm -f "$T/push-tries"
 check "$(PUSH_ALWAYS_REFUSE=1 pm)" "push-x: push of main refused — see the repo's pre-push" "refused with origin unmoved: one push, one note, no retry"
 check "$(wc -l < "$T/push-tries" | tr -d ' ')" 1 "  one push tried"
 
+echo "the transcript archive drops the per-request records (embark 2026-10-24 D12)"
+AR="$T/archive"; mkdir -p "$T/tp/abcdef12-0000/subagents" "$T/trepo" && git -C "$T/trepo" init -q -b main
+TS="$T/tp/abcdef12-0000.jsonl"
+cat > "$TS" <<'EOF'
+{"type":"user","message":{"content":"mentions \"api-request\" in passing"}}
+{"type":"api-request","params":{"system":"every always-loaded file"}}
+{"type":"api-request-blob","blob":"x"}
+{"type":"api-request-shape","shape":"y"}
+{"type":"assistant","message":{"content":"a reply"}}
+not json, and "api-request" in it
+EOF
+cp "$TS" "$T/tp/abcdef12-0000/subagents/agent-a1.jsonl"
+printf '{"agentType":"reviewer","api-request":1}' > "$T/tp/abcdef12-0000/subagents/agent-a1.meta.json"
+arch() { printf '{"transcript_path":"%s","session_id":"abcdef12-0000-1","cwd":"%s"}' "$TS" "$T/trepo" | CLAUDE_TRANSCRIPT_ARCHIVE="$AR" python3 "$A/hooks/archive_transcript.py"; }
+arch; check "$?" 0 "the hook exits 0"
+f=$(find "$AR/trepo" -maxdepth 1 -name '*-abcdef12.jsonl'); sub="${f%.jsonl}/subagents"
+check "$(grep -c . "$f")" 3 "the session copy keeps 3 of 6 lines: the user and assistant records and the unparseable line"
+grep -q '"type":"api-request' "$f"; check $? 1 "  no api-request, api-request-blob or api-request-shape record is left"
+check "$(grep -c . "$sub/agent-a1.jsonl")" 3 "  a subagent transcript drops them too"
+check "$(cat "$sub/agent-a1.meta.json")" '{"agentType":"reviewer","api-request":1}' "  its .meta.json is copied as it is"
+echo '{"type":"assistant","message":{"content":"later"}}' >> "$TS"; arch
+check "$(grep -c . "$f")" 4 "a grown transcript is archived again"
+cp "$TS" "$f"; echo '{"type":"api-request","params":{}}' >> "$f"; echo '{"type":"user","message":{"content":"continued"}}' >> "$TS"; arch
+check "$(grep -c . "$f")" 5 "  over a copy archived whole before the drop: the kept records decide, so a continued session still lands"
+printf '{"type":"user"}\n' > "$T/tp/short.jsonl"; cp "$f" "$T/before"
+printf '{"transcript_path":"%s","session_id":"abcdef12-0000-1","cwd":"%s"}' "$T/tp/short.jsonl" "$T/trepo" | CLAUDE_TRANSCRIPT_ARCHIVE="$AR" python3 "$A/hooks/archive_transcript.py"
+cmp -s "$f" "$T/before"; check $? 0 "  a shorter source never overwrites a fuller copy"
+check "$(find "$AR" -name '.*' -type f | wc -l | tr -d ' ')" 0 "  and leaves no temporary file behind"
+: > "$(dirname "$f")/.$(basename "$f").killed"; touch -t 202001010000 "$(dirname "$f")/.$(basename "$f").killed"
+: > "$(dirname "$f")/.$(basename "$f").live"
+echo '{"type":"user","message":{"content":"once more"}}' >> "$TS"; arch
+check "$(find "$AR" -name '.*' -type f | sed 's/.*\.//' | sort | tr '\n' ' ')" "live " "  a killed hook's old temporary copy is swept at the next archive; one being written now is left"
+rm -f "$(dirname "$f")/.$(basename "$f").live"
+printf '{"type":"user","message":{"content":"half"}}\n{"type":"api-request","params":{"system":"%s' "$(head -c 20000 /dev/zero | tr '\0' x)" > "$T/tp/half.jsonl"
+hp() { printf '{"transcript_path":"%s","session_id":"halfhalf-0000","cwd":"%s"}' "$T/tp/half.jsonl" "$T/trepo" | CLAUDE_TRANSCRIPT_ARCHIVE="$AR" python3 "$A/hooks/archive_transcript.py"; }
+hp; printf '"}}\n{"type":"assistant","message":{"content":"FINAL"}}\n' >> "$T/tp/half.jsonl"; hp
+hf=$(find "$AR/trepo" -maxdepth 1 -name '*-halfhalf.jsonl')
+check "$(grep -c FINAL "$hf")|$(grep -c '"type":"api-request' "$hf")" "1|0" "  a record half-written at one archive and dropped once complete: the next archive still lands the rest"
+
 echo "the skills' frontmatter"
 out=$(HOME="$RHOME" python3 "$A/bin/skill-frontmatter" "$A"/skills/*/SKILL.md 2>&1); rc=$?
 if [ $rc = 3 ]; then echo "  skip PyYAML is not installed for this python3 — nothing checked"
-else check "$rc|$out" "0|3/3 parse" "every skill of the module parses"; fi
+else check "$rc|$out" "0|4/4 parse" "every skill of the module parses"; fi
+
+echo "the workflows load as the Workflow tool loads them"
+out=$(python3 "$A/bin/workflow-check" "$A"/workflows/*.js 2>&1); rc=$?
+check "$rc|$(echo "$out" | tail -1)" "0|1/1 load" "every workflow's meta is a literal, its phases match, its body parses"
+W="$T/wf"; mkdir -p "$W"
+sed "s/phase('Across')/phase('Elsewhere')/" "$A/workflows/survey.js" > "$W/phases.js"
+sed 's/const live = /const live = = /' "$A/workflows/survey.js" > "$W/syntax.js"
+printf 'export const meta = { name: `x`, description: %s }\n' "'y'" > "$W/template.js"
+out=$(python3 "$A/bin/workflow-check" "$W/phases.js" "$W/syntax.js" "$W/template.js" 2>&1); rc=$?
+if command -v node >/dev/null; then parsed=1; else parsed=0; echo "  skip node is not installed — the syntax error case reads 0"; fi
+check "$rc|$(echo "$out" | grep -c 'phases differ')|$(echo "$out" | grep -c 'does not parse: SyntaxError')|$(echo "$out" | grep -c 'template literal')" "1|1|$parsed|1" "  a renamed phase, a syntax error and a template in meta are each refused, by name"
+printf '\n\nexport const meta = { name: %s, description: %s }\nreturn 1\n' "'x'" "'y'" > "$W/blank.js"
+out=$(python3 "$A/bin/workflow-check" "$W/blank.js" 2>&1); rc=$?
+check "$rc|$(echo "$out" | tail -1)" "0|1/1 load" "  a script that starts with blank lines loads"
+for v in "whenToUse: String(1)" "name: 'x' + 'z'" "...{ phases: [] }" "phases: PHASES" "x: true ? 1 : 2"; do
+  printf "export const meta = { name: 'x', description: 'y', %s }\nreturn 1\n" "$v" > "$W/nonlit.js"
+  out=$(python3 "$A/bin/workflow-check" "$W/nonlit.js" 2>&1); rc=$?
+  check "$rc|$(echo "$out" | grep -c 'the loader takes only plain literals')" "1|1" "  a meta holding $v is refused"
+done
+printf "export const meta = { name: 'x', description: 'y', title: 'Run', phases: [{ title: 'A' }] }\nconst log = []\nphase('A')\nreturn log\n" > "$W/shadow.js"
+out=$(python3 "$A/bin/workflow-check" "$W/shadow.js" 2>&1); rc=$?
+check "$rc|$(echo "$out" | tail -1)" "0|1/1 load" "  a top-level title and a body const named like a runtime global both load"
+printf "export const meta = { name: 'x', description: 'y', n: -1, phases: [{ title: 'Owner\\\\'s pass' }] }\nphase('Owner\\\\'s pass')\nreturn 1\n" > "$W/escaped.js"
+out=$(python3 "$A/bin/workflow-check" "$W/escaped.js" 2>&1); rc=$?
+check "$rc|$(echo "$out" | tail -1)" "0|1/1 load" "  a negative number and a title holding an escaped apostrophe load"
+printf "export const meta = { description: 'y', phases: [{ title: 'A', name: 'x' }] }\nphase('A')\nreturn 1\n" > "$W/nested.js"
+out=$(python3 "$A/bin/workflow-check" "$W/nested.js" 2>&1); rc=$?
+check "$rc|$(echo "$out" | grep -c 'meta has no name')" "1|1" "  a name inside a phase entry is no name for the meta"
+
+echo "knowledge-commit: a registration's hosts are names the base registry gives, berths included (scope-hosts-readers)"
+# the mechanical registry rule (a repo added by github-repo launches unreviewed), read out of the script as it runs it
+sed -n "/^  if \[ \"\${acts\[\*\]-}\" = repos.json \] && python3 - \"\$wt\" \"\$base\" \"\$name\" <<'PY'\$/,/^PY\$/p" "$A/bin/knowledge-commit" \
+  | sed '1d;$d' > "$T/kc-reg.py"
+check "$(grep -c 'known |=' "$T/kc-reg.py")" "1" "  the rule read out of knowledge-commit"
+R="$T/kc-reg"; git init -q -b main "$R"
+printf '{"repos": {"home": {"github": "o/home"}}, "scopes": {"open": {"repos": ["*"], "berths": ["studio"]}}}\n' > "$R/repos.json"
+git -C "$R" add repos.json; git -C "$R" -c user.name=t -c user.email=t@t commit -q -m base
+reg() { printf '{"repos": {"home": {"github": "o/home"}, "b": %s}, "scopes": {"open": {"repos": ["*"], "berths": ["studio"]}}}\n' "$1" > "$R/repos.json"
+        python3 "$T/kc-reg.py" "$R" main home; echo $?; }
+check "$(reg '{"github": "o/b"}')" "0" "  a new repo with no hosts (it inherits its open scope): mechanical"
+check "$(reg '{"github": "o/b", "hosts": ["studio"]}')" "0" "  hosts a scope's berths name, though no repo lists them any more: mechanical"
+check "$(reg '{"github": "o/b", "hosts": ["open"]}')" "1" "  a scope's name in hosts (a mis-merged register): reviewed"
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

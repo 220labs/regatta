@@ -8,12 +8,14 @@ set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"; K="$D/../keel"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(EVOLVE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(MEMO_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export REGATTA_CONFIG="$T/config" EVOLVE_STATE="$T/state" GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-mkdir -p "$REGATTA_CONFIG"
+mkdir -p "$(cfg_own)"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
@@ -33,7 +35,9 @@ mkdir -p "$T/oldkeel/bin"; cp -R "$K/lib" "$T/oldkeel/lib"
 python3 - "$K/bin/keel" "$T/oldkeel/bin/keel" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-s = s.replace("    s = LOCAL_LINK_RE.sub(local, s)\n", "").replace("def local_href(", "def _gone_local_href(")
+# keel's inline() substitutes local links by INLINE_LOCAL_RE since helm-ui S9 (LOCAL_LINK_RE before): drop either
+s = s.replace("    s = LOCAL_LINK_RE.sub(local, s)\n", "").replace("    s = INLINE_LOCAL_RE.sub(local, s)\n", "")
+s = s.replace("def local_href(", "def _gone_local_href(")
 open(sys.argv[2], "w").write(s)
 PY
 out=$(REGATTA_HOME="$(cd "$D/../.." && pwd -P)" EVOLVE_KEEL="$T/oldkeel/bin/keel" "$E" probes --json --no-record); rc=$?   # the copy finds the core by REGATTA_HOME
@@ -55,8 +59,8 @@ check "$(cmp -s "$T/d.before" "$T/r/docs/d.md" && echo same) $(ls "$T/r/docs" | 
 out=$("$E" probes --doc "$T/no-such.md" --json --no-record); check "$? $(echo "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["docs"][0]["stages"][0]["detail"])')" "1 no such file" "a doc that is not there: exit 1"
 
 echo "probes --doc — a confidential scope's doc is fenced (S2's landing review, finding 10)"
-mkdir -p "$T/p/sec/docs" "$REGATTA_CONFIG/regatta"; cp "$T/r/docs/d.md" "$T/p/sec/docs/secret-plan.md"
-printf '%s\n' "$T/p" > "$REGATTA_CONFIG/regatta/projects"
+mkdir -p "$T/p/sec/docs" "$(cfg_own regatta)"; cp "$T/r/docs/d.md" "$T/p/sec/docs/secret-plan.md"
+printf '%s\n' "$T/p" > "$(cfg_own regatta/projects)"
 printf '{"repos": {"sec": {}}, "scopes": {"s": {"repos": ["sec"], "confidential": true}}}\n' > "$T/repos.json"
 out=$(CLAUDE_REPOS_JSON="$T/repos.json" "$E" probes --doc "$T/p/sec/docs/secret-plan.md" --json); rc=$?
 check "$rc $(echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["docs"]), d["fenced"])')" "0 0 1" "  neither probed nor named: counted"
@@ -64,7 +68,24 @@ check "$(grep -c 'secret-plan' "$T/state/probes.jsonl")" 0 "  its name in no rec
 head -c 20 "$T/repos.json" > "$T/torn.json"
 out=$(CLAUDE_REPOS_JSON="$T/torn.json" "$E" probes --doc "$T/r/docs/d.md" --json --no-record)
 check "$(echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["docs"]), d["fenced"])')" "0 1" "  a torn registry fences every doc"
-rm -f "$REGATTA_CONFIG/regatta/projects"
+rm -f "$(cfg_own regatta/projects)"
+
+echo "probes --board — a branch_only Course row names a pin key, not a file (backlog S3's landing review)"
+cat > "$T/listkeel" <<'PY2'
+import json, os, sys
+if __name__ != "__main__":   # evolve's keel_mod loads its keel as a module: be the real one
+    import importlib.machinery, importlib.util
+    spec = importlib.util.spec_from_loader("real_keel", importlib.machinery.SourceFileLoader("real_keel", os.environ["REAL_KEEL"]))
+    real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real); globals().update(vars(real))
+elif sys.argv[1:2] == ["list"] and sys.argv[-2:] == ["--limit", "200"]:
+    print(json.dumps([{"path": "demo@claude/h/2026-12-02-backlog:docs/backlog/backlog.md", "open": 3,
+                       "branch_only": True}]))
+    sys.exit(0)
+else:
+    os.execv(sys.executable, [sys.executable, os.environ["REAL_KEEL"]] + sys.argv[1:])
+PY2
+out=$(REAL_KEEL="$K/bin/keel" EVOLVE_KEEL="$T/listkeel" "$E" probes --board --json --no-record); rc=$?
+check "$rc $(echo "$out" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["docs"]))')" "0 0" "  skipped, never a FAIL link: no such file"
 
 echo "probes — no keel"
 EVOLVE_KEEL="$T/no-keel" "$E" probes --no-record > /dev/null 2> "$T/err"; rc=$?

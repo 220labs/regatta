@@ -35,7 +35,8 @@ class _Refused(_Popen):
                     f.write(" ".join(argv) + "\n")
             blank = os.environ.get("PS_REFUSED_BLANK")
             if blank:   # `gone`: a ps that answers nothing and exits 1, as for no such process
-                return super().__init__(["false" if blank == "gone" else "true"], *a, **kw)
+                super().__init__(["false" if blank == "gone" else "true"], *a, **kw)
+                return
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), "ps")
         super().__init__(args, *a, **kw)
 

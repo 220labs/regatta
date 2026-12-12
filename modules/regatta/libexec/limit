@@ -3,12 +3,16 @@
 no build, no landing, no overlay run. Stdlib, Python 3.9.
 
     regatta limit list [--on H[,H…] | --all]          every limit, each host's value and where it came from
+    regatta limit list --group overhead             grouped limits, bounds, drift and trim's standing advice
     regatta limit get KEY [--on H[,H…] | --all]       one limit the same way
     regatta limit set KEY H:VALUE [H:VALUE…] --why TEXT          a host's value, written on that host
     regatta limit set KEY VALUE --all --why TEXT                 the same value on every host of the fleet
-    regatta limit set KEY LOGIN:VALUE (--on H… | --all) --why TEXT   a login's value (the week ceiling), on those hosts
+    regatta limit set KEY LOGIN:VALUE (--on H… | --all) --why TEXT   a login's value (an account limit), on those hosts
     regatta limit unset KEY H [H…] | --all --why TEXT            back to what the config says
     regatta limit unset KEY LOGIN (--on H… | --all) --why TEXT
+    regatta limit set KEY PROJECT:VALUE (--on H… | --all) --why TEXT
+    regatta limit get KEY --project PROJECT         own project line, then *:, then file default
+    regatta limit preset overhead lean|standard|thorough (--on H… | --all) --why TEXT [--project PROJECT]
     (set and unset take --over too: see History)
 
 History (limit-history, 2026-11-02). Every set and unset takes `--why TEXT`, one line, kept in its row with the value
@@ -28,11 +32,19 @@ leaves what the host reads as it was is never held. `get` and `list` end each li
 
 KEY is a key's whole name (`wharf-runs/run-cap`) or its last part (`run-cap`). The limits are what the
 modules declare in their `limits` file (wharf-runs': the run cap, the check slots, the memory headroom,
-the load rule; lighthouse's: the week ceiling), each with its shape and its trial read:
+the load rule; lighthouse's: the account week/window soft and hard pairs and their old aliases, plus reef), each with its shape and its trial read:
 
   host    a line `<host>:<value>` each host reads for itself (`run-cap`, `headroom`, `check-slots`)
   plain   one value the host reads whole (`load-max`: the rule berth on that host judges every candidate by)
-  login   lines `<login>:<value>`, `*:` for any login (`week-max`), the same on every host they are set on
+  login   lines `<login>:<value>`, `*:` for any login (`week-soft-max`, `week-hard-max`, `window-soft-max`, `window-hard-max`, …), the same on every host they are set on
+  provider  as login, with CLI aliases normalized (`agy` is `antigravity`), including on unset and in history
+  project   lines `<project>:<value>`, own line over `*:`, then the file default; probes use {project}
+  repository  a numeric Actions variable through ci-provider; --repo CHECKOUT (default .), never --on/--all
+
+Repository examples: `regatta limit get check-timeout --repo .`,
+`regatta limit set ci-share-jobs 3 --repo . --why TEXT`, `regatta limit unset check-timeout --repo . --why TEXT`.
+Unset deletes the repository variable and restores the workflow's default. History is keyed by GitHub repository,
+read from the fleet's limits.jsonl, with the same recent-change guard. No host's live layer is written.
 
 Where it writes (why: live-limits, 2026-11-01). Each host's own config dir, in its live layer:
 `<config>/live/<key>`, which the core's config_read reads in front of `<config>/<key>` (common.py's
@@ -45,7 +57,7 @@ its next fetch, but a read of a limit would then wait on the network, and a cap 
 
 Refusals. A value is tried before anything is written: the key's reader runs on a scratch config dir that
 holds only that value, for the host it is meant for, and must read back the value given (dispatch's `--cap`,
-check's `--slots`, headroom's `limits`, berth's `--load-key`, account's `week-max`). A value it reads as
+check's `--slots`, headroom's `limits`, berth's `--load-key`, account's `limit-read` and `week-max`). A value it reads as
 anything else — the default, a parse error — is refused, with what the reader said, and nothing is
 written anywhere (exit 2). `DISPATCH_MAX_RUNS` and `CHECK_SLOTS`, which override the files, are dropped
 for the trial; they still win on a host that sets them (`get` cannot see a host's environment: `dispatch
@@ -60,20 +72,23 @@ else those `wharf-runs/ssh` names. Whoever installs the modules writes it; until
 for the tests), reads and writes the config dir there (`REGATTA_CONFIG`, else the default), and needs nothing of
 regatta installed to be written: its readers honour the layer once its checkout has this change. After a write, and
 in `get` and `list`, each host's own reader is asked what it reads, a peer's over the same road through its config
-dir's `home` file. After a set, a host whose reader reads another value, refuses, or runs a checkout that predates the
+dir's `home` file, this host's through its own (else the running checkout, said on stderr; a set's trial keeps
+the running reader). After a set, a host whose reader reads another value, refuses, or runs a checkout that predates the
 layer is said with exit 3; a peer with no checkout is said and not failed. `get` and `list` show what each reader
 reads beside the file's value, and exit 3 only on a host they could not reach or a reader that refuses.
 Each change is a row in `limits.jsonl`, in `.local/state/regatta` under the home folder of the host that made it,
 and of the host it changed (since limit-history: a host whose fleet cannot reach the maker still holds its history).
 
-`set` and `unset` refuse an unattended caller (REGATTA_UNATTENDED or CLAUDE_UNATTENDED): a dispatched run
+`set`, `unset` and `preset` refuse an unattended caller (REGATTA_UNATTENDED or CLAUDE_UNATTENDED): a dispatched run
 refused at its host's cap must not raise the cap itself; the owner's word reaches a host through a session the
 owner runs. `list` and `get` read only. A set says each config line its value stands over, whole: a plain key's
 `log` word or a headroom line's other rules are not kept unless the value names them.
 
 Exit 0 done; 2 a usage error, a refused value or an unattended caller; 3 a host that could not be reached, one
 whose reader reads another value after the write or runs a checkout that predates the layer (the rest done), or, in
-`get` and `list`, a reader that refuses the config or could not tell. A reader refuses with exit 2; any other
+`get` and `list`, a reader that refuses the config or could not tell. A repository limit exits 3 where GitHub
+acknowledged the write but its read-back did not confirm it (the row and rollback recorded), or where the write's
+outcome is unknown; 2 only where nothing was written. A reader refuses with exit 2; any other
 non-zero exit is said as "could not tell", never as a refusal.
 LIMIT_HOST stands in for this host's name (the tests).
 """
@@ -83,6 +98,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -90,8 +106,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 import common  # noqa: E402
+import limit_values  # noqa: E402
+from limit_presets import PRESETS  # noqa: E402
 
-SHAPES = ("host", "plain", "login")
+SHAPES = ("host", "plain", "login", "provider", "project", "repository")
+WORD_SHAPES = ("login", "project")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$")
 TIMEOUT = 25
 # what overrides a file on the host itself, so a trial read must not inherit it
@@ -102,6 +121,104 @@ HOST_VARS = ("DISPATCH_HOST", "CHECK_HOST", "HEADROOM_HOST")
 
 class Usage(Exception):
     pass
+
+
+class Unknown(Exception):
+    """A write whose outcome could not be read: exit 3, never 2's "nothing written"."""
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Signalled(BaseException):
+    """SIGTERM, SIGHUP or SIGINT while a write's adapter runs in its own session: taken down the interrupt road, so the
+    adapter is stopped and an acknowledged or landed write still gets its row (the landing review, overhead-s9)."""
+
+
+# writes_held()'s state: `armed` while a write's adapter is awaited (a signal then takes the interrupt road);
+# otherwise a signal is held as `pending` and delivered once the write's row is written.
+_SIGS = {"armed": False, "pending": None, "held": False}
+
+
+def _silence(fds=(1, 2)):
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        for fd in fds:
+            os.dup2(null, fd)
+        if null not in fds:
+            os.close(null)
+    except OSError:
+        pass
+
+
+def say(msg):
+    """A stderr line reachable inside writes_held() (or on its way out): a closed pipe or a hung-up terminal with no
+    SIGHUP answers with EPIPE or EIO, which must never abort a landed write before its row."""
+    try:
+        print(msg, file=sys.stderr, flush=True)
+    except OSError:
+        # stderr alone is dead: stdout's result line still reaches a caller that reads it (the third landing review)
+        _silence(fds=(2,))
+
+
+def _taken(signum, _frame):
+    if signum == signal.SIGHUP:
+        # a hung-up terminal answers every later print with EIO, which would end the command before its row
+        # (round 5 of the landing review): what is said from here on goes nowhere
+        _silence()
+    if _SIGS["armed"]:
+        _SIGS["armed"] = False
+        raise Signalled(signum)
+    _SIGS["pending"] = _SIGS["pending"] or signum
+
+
+class writes_held:
+    """SIGTERM, SIGHUP and SIGINT from before a write's adapter starts until its row is written: a signal while the
+    adapter is awaited stops it and settles the write; any other is delivered after the row (SIGINT as Interrupted,
+    exit 130). An inherited ignore (nohup) is kept."""
+
+    def __enter__(self):
+        self.saved, self.owner = {}, not _SIGS["held"]
+        if self.owner:
+            _SIGS.update(held=True, pending=None, armed=False)
+            try:
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    if signal.getsignal(sig) is not signal.SIG_IGN:
+                        self.saved[sig] = signal.signal(sig, _taken)
+            except BaseException:
+                for sig, old in self.saved.items():
+                    signal.signal(sig, old)
+                _SIGS.update(held=False, pending=None, armed=False)
+                raise
+        return self
+
+    def __exit__(self, kind, *_):
+        if not self.owner:
+            return False
+        try:
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                if sig in self.saved:
+                    signal.signal(sig, self.saved[sig])
+        except KeyboardInterrupt:
+            if signal.SIGINT in self.saved:
+                signal.signal(signal.SIGINT, self.saved[signal.SIGINT])
+            _SIGS.update(held=False, pending=None, armed=False)
+            if kind is None:
+                raise Interrupted("interrupted") from None
+            return False
+        pending = _SIGS["pending"]
+        _SIGS.update(held=False, pending=None, armed=False)
+        if pending and kind is None:
+            if pending == signal.SIGINT:
+                raise Interrupted("interrupted")
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except OSError:
+                _silence()
+            os.kill(os.getpid(), pending)   # its own default now: the row is written
+        return False
 
 
 # ---------------------------------------------------------------------------- the table
@@ -122,9 +239,10 @@ def module_dirs():
 
 
 def table():
-    """{key: {shape, default, probe, star, module}} from each module's `limits` file:
+    """{key: {shape, default, probe, star, module, alias}} from each module's `limits` file:
     `<key> <shape>[*] <default|-> <probe…>`, the probe run from the module's folder, `{host}` and `{login}`
-    its placeholders. A line it cannot read is said on stderr and skipped."""
+    its placeholders. An `# alias: <what>` comment before a key names what `list` marks it an alias of.
+    A line it cannot read is said on stderr and skipped."""
     out = {}
     for name, m in module_dirs():
         f = m / "limits"
@@ -132,17 +250,29 @@ def table():
             lines = f.read_text(encoding="utf-8").splitlines()
         except OSError:
             continue
+        directives = {}
         for l in lines:
             l = l.strip()
-            if not l or l.startswith("#"):
+            if not l:
+                directives = {}
+                continue
+            if l.startswith("#"):
+                directive = re.match(r"^#\s*(alias|group|bounds):\s*(.+)$", l)
+                if directive:
+                    directives[directive.group(1)] = directive.group(2).strip()
                 continue
             parts = l.split(None, 3)
             if len(parts) < 4 or not KEY_RE.match(parts[0]) or parts[1].rstrip("*") not in SHAPES:
                 print("regatta limit: %s: a line it cannot read: %s" % (f, l), file=sys.stderr)
+                directives = {}
                 continue
             out[parts[0]] = {"shape": parts[1].rstrip("*"), "star": parts[1].endswith("*"),
                              "default": None if parts[2] == "-" else parts[2], "probe": parts[3], "module": m,
-                             "name": name}
+                             "name": name, "alias": directives.get("alias"),
+                             "group": directives.get("group"), "bounds": directives.get("bounds", "")}
+            directives = {}
+            if out[parts[0]]["shape"] == "provider":
+                out[parts[0]].update(shape="login", provider=True)
     return out
 
 
@@ -180,9 +310,18 @@ def fleet():
     return out
 
 
-def roadless(fl, key=None):
-    """The hosts lighthouse/hosts knows, and those this host's lines for KEY name, that have no road from here."""
+def roadless(fl, key=None, builders=False):
+    """The hosts lighthouse/hosts knows, and those this host's lines for KEY name, that have no road from here.
+
+    BUILDERS adds the features table's logins, for `--all`'s naming only: a builder login holds no history of
+    its own a write must read (its own `set --repo` is refused as unattended), so the repository guard and
+    fleet_rows' notes read lighthouse/hosts as main did (overhead ROI S4's landing review)."""
     named = [norm_host(x) for x in common.config_lines("lighthouse/hosts") or []]
+    if builders:
+        # Builder logins are independent hosts of limits. They may be absent from
+        # lighthouse/hosts even while the placing host's features table names them.
+        named += [norm_host(w) for w, _ in common.config_entries(common.config_lines("wharf-runs/features") or [])
+                  if w and w != "*"]
     if key:
         named += [norm_host(w) for w, _ in map(word_of, common.config_lines(key) or []) if w and w != "*"]
     out = []
@@ -194,8 +333,9 @@ def roadless(fl, key=None):
 
 def hosts_of(a, fl, key=None):
     if a.all:
-        missing = roadless(fl, key)
-        print("regatta limit: --all is %s%s" % (", ".join(fl), "; no road to %s (regatta/fleet-ssh names none)"
+        missing = roadless(fl, key, builders=True)
+        if not getattr(a, "quiet_all", False):
+            print("regatta limit: --all is %s%s" % (", ".join(fl), "; no road to %s (regatta/fleet-ssh names none)"
                                                  % ", ".join(missing) if missing else ""), file=sys.stderr)
         return list(fl)
     if a.on:
@@ -250,11 +390,12 @@ def read_host_keys(host, alias, keys):
     return got
 
 
-def run_ssh(alias, cmd, stdin=None):
+def run_ssh(alias, cmd, stdin=None, new_session=False):
     try:
         # no stdin of the caller's: `while read …; do regatta limit set …; done < f` would lose the rest of f to ssh
         r = subprocess.run(ssh_cmd() + ["--", alias, cmd], input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
-                           capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
+                           capture_output=True, text=True, errors="replace", timeout=TIMEOUT,
+                           start_new_session=new_session)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise OSError("ssh %s: %s" % (alias, type(e).__name__))
     if r.returncode != 0:
@@ -298,12 +439,13 @@ def log_file():
 
 def log_on(alias, row):
     """ROW appended to a peer's own limits.jsonl as well, so the host a change was made to holds it wherever it was
-    made from: a host whose fleet cannot reach the maker still sees it (round 1). A failure is said, never fatal."""
+    made from: a host whose fleet cannot reach the maker still sees it (round 1). Own session so a group signal
+    during record() never kills a copy in flight. A failure is said, never fatal."""
     try:
         run_ssh(alias, 'mkdir -p "$HOME/.local/state/regatta" && cat >> %s' % STATE,
-                stdin=json.dumps(row, sort_keys=True) + "\n")
+                stdin=json.dumps(row, sort_keys=True) + "\n", new_session=True)
     except OSError as e:
-        print("regatta limit: no log row on %s (%s): its own history lacks this change" % (alias, e), file=sys.stderr)
+        say("regatta limit: no log row on %s (%s): its own history lacks this change" % (alias, e))
 
 
 def log(row):
@@ -313,7 +455,7 @@ def log(row):
         with f.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
     except OSError as e:
-        print("regatta limit: no log row (%s)" % e, file=sys.stderr)
+        say("regatta limit: no log row (%s)" % e)
 
 
 # ---------------------------------------------------------------------------- a key's history
@@ -384,27 +526,27 @@ def fleet_rows(fl):
     return rows, notes, unread
 
 
-def same_target(r, key, h, w):
+def same_target(r, key, h, w, spec=None):
     """A row for KEY on host H, word W (ANY: any word of a login key)."""
     if r.get("key") != key or norm_host(r.get("host")) != h:
         return False
-    return w is ANY or (r.get("word") or None) == (w or None)
+    return w is ANY or target_word(spec, r.get("word") or None) == target_word(spec, w or None)
 
 
 ANY = object()
 
 
-def row_changes(rows, key, h, w):
+def row_changes(rows, key, h, w, spec=None):
     """[change] for the target, oldest first: {at, by, session, old, new, why, src}. A row from before this change
     holds no old or new: its new is its line's value (an unset's: the config's, unknown), its old the row before's new.
     A change that moved nothing (old equal to new: a value set again) is left out: as the last change it would hide
     the real one under it from the guard (round 1). ANY: each word its own series, their last changes (round 1)."""
     if w is ANY:
-        words = sorted({r.get("word") or "" for r in rows if same_target(r, key, h, ANY)})
-        lasts = [c for x in words for c in row_changes(rows, key, h, x or None)[-1:]]
+        words = sorted({target_word(spec, r.get("word") or "") for r in rows if same_target(r, key, h, ANY)})
+        lasts = [c for x in words for c in row_changes(rows, key, h, x or None, spec)[-1:]]
         return sorted(lasts, key=lambda c: c["at"])
     out, prev = [], None
-    for r in sorted((r for r in rows if same_target(r, key, h, w)), key=lambda r: when(r["at"])):
+    for r in sorted((r for r in rows if same_target(r, key, h, w, spec)), key=lambda r: when(r["at"])):
         line, word = r.get("line"), r.get("word")
         new = r["new"] if "new" in r else (None if line is None else (word_of(line)[1] if word else line))
         old = r["old"] if "old" in r else prev
@@ -418,14 +560,17 @@ def row_changes(rows, key, h, w):
 
 
 _OVERLAY = {}
+# coding-scope S2/S3: a row moving from bootstrap.sh into values must pair its `-` and `+` across both files
+# so S3 does not date every row anew; each current holder names its past holder(s).
+PAST_HOLDERS = {"values": ("bootstrap.sh",)}
 
 
 def overlay_commits(key):
     """(commits newest first, why not read): [(sha, at, subject, old tokens or None, new tokens or None)] for each
     overlay commit that changed KEY's row (`<key> <values…>`, as the overlay's config table holds it), read with
-    `git log -G` over the files that hold the row today (else every file that ever held it), each dated by when it
-    was committed (%cI: a rebased commit keeps an older author date). (None, why) when an overlay is named but cannot be read;
-    ([], None) when none is named. Cached per key."""
+    `git log -G` over the files that hold the row today and any named past holder in PAST_HOLDERS (else every file
+    that ever held it), each dated by when it was committed (%cI: a rebased commit keeps an older author date).
+    (None, why) when an overlay is named but cannot be read; ([], None) when none is named. Cached per key."""
     if key in _OVERLAY:
         return _OVERLAY[key]
     root = common.overlay_root()
@@ -456,7 +601,8 @@ def overlay_commits(key):
         if not files:
             _OVERLAY[key] = ([], None)
             return _OVERLAY[key]
-        r = subprocess.run(git + ["log", "-p", "--no-color", "--no-ext-diff", "-U0",
+        files = sorted(set(files) | {p for f in files for p in PAST_HOLDERS.get(f, ())})
+        r = subprocess.run(git + ["log", "-p", "--no-renames", "--no-color", "--no-ext-diff", "-U0",
                                   "--format=@@commit%x09%H%x09%cI%x09%s", "-G", pat] + revs + ["--"] + files,
                            capture_output=True, text=True, errors="replace", timeout=20, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
@@ -479,12 +625,12 @@ def overlay_commits(key):
 def row_value(spec, h, w, toks):
     """What a host reads from the overlay's row TOKENS (None: no row) for word W: its entry, a `*:` entry where the key
     takes one, else the default."""
-    ents = common.config_entries(toks or [])
+    ents = common.config_entries(target_lines(spec, toks) or [])
     if spec["shape"] == "plain":
         return " ".join(v for x, v in ents if x is None) or spec["default"] or "none"
     if w is ANY:
         return " ".join(toks or []) or "none"
-    for want in (w, "*") if (spec["star"] or spec["shape"] == "login") else (w,):
+    for want in (w, "*") if (spec["star"] or spec["shape"] in WORD_SHAPES) else (w,):
         for x, v in ents:
             if x == want:
                 return v
@@ -506,7 +652,7 @@ def overlay_change(key, spec, h, w):
 
 def last_change(key, spec, h, w, rows):
     """(the newest change for the target, from the fleet's rows or the overlay, or None; a note or None)."""
-    ch = row_changes(rows, key, h, w)
+    ch = row_changes(rows, key, h, w, spec)
     ov, note = overlay_change(key, spec, h, w)
     cands = ([ch[-1]] if ch else []) + ([ov] if ov else [])
     return (max(cands, key=lambda c: c["at"]) if cands else None), note
@@ -518,10 +664,10 @@ def judged(key, spec, h, w, rows, cur, base):
     session's under it (the finish review: two steps undid it without --over), and its own --over row ends the walk
     (that row answered what lay under it). A login whose host reads the `*:` line (no line of its own in the layer
     or the config) is moved by a `*:` change too, so that series counts for it."""
-    cands = list(row_changes(rows, key, h, w))
-    if spec["shape"] == "login" and w not in (None, "*"):
-        if not any(x == w for x, _ in common.config_entries(common.live_merge(cur, base) or [])):
-            cands += row_changes(rows, key, h, "*")
+    cands = list(row_changes(rows, key, h, w, spec))
+    if spec["shape"] in WORD_SHAPES and w not in (None, "*"):
+        if not any(x == w for x, _ in common.config_entries(target_merge(spec, cur, base) or [])):
+            cands += row_changes(rows, key, h, "*", spec)
     ov, note = overlay_change(key, spec, h, w)
     # newest first, a tie in whole seconds taken in the order the rows were written (sorted is stable; reverse=True
     # would keep the older of a tie first)
@@ -606,17 +752,60 @@ def another(c):
 
 # ---------------------------------------------------------------------------- what a host reads
 
-def word_of(line):
+def target_word(spec, word):
+    if spec and spec.get("shape") == "project" and not word:
+        # a row or line written while the key was plain names no word: it is the `*:` target (overhead-roi S5), so
+        # its history still guards a `*:` set and its value still serves every project
+        return "*"
+    return "antigravity" if spec and spec.get("provider") and word == "agy" else word
+
+
+def word_of(line, spec=None):
     m = re.match(r"^([^\s:#(]+):\s*(.*)$", line)
-    return (m.group(1).lower(), m.group(2).strip()) if m else (None, line)
+    return (target_word(spec, m.group(1).lower()), m.group(2).strip()) if m else (None, line)
+
+
+# the floor ranks, narrowest last: a provider key whose duplicates are all ranks keeps the narrowest, as its reader
+# (dispatch-queue's start_floors) does; any other value keeps the first
+PROVIDER_RANKS = ("low", "normal", "high", "force")
+
+
+def target_lines(spec, lines):
+    """Normalize provider labels before merging layers, without changing login or host labels: an alias is its
+    provider, a bare value is `*:` (the reader's), and a provider named twice in one layer reads as its reader
+    reads it (the build review: the history guard recorded old values no host read)."""
+    if spec and spec["shape"] == "project" and lines is not None:
+        # The overlay may split a word and value across lines, or put several
+        # entries on one line. Edits must preserve the other projects in either form.
+        # A bare value (the key's plain past) is `*:`, as project_value reads it (S5).
+        return ["%s:%s" % (w, v) for w, v in common.config_project_entries(lines)]
+    if not spec or not spec.get("provider") or lines is None:
+        return lines
+
+    def rank(v):
+        return PROVIDER_RANKS.index(v) if v in PROVIDER_RANKS else len(PROVIDER_RANKS)
+    out = {}
+    for word, value in common.config_entries(lines):
+        w = target_word(spec, word) if word else "*"
+        # a value that is no rank reads as the narrowest (the reader holds that provider at force), so it is kept:
+        # a rewrite of the layer never turns it back into a wider value (the build review)
+        if w in out and rank(value) <= rank(out[w]):
+            continue
+        out[w] = value
+    return ["%s:%s" % (w, v) for w, v in out.items()]
+
+
+def target_merge(spec, layer, base):
+    return common.live_merge(target_lines(spec, layer), target_lines(spec, base))
 
 
 def effective(spec, host, layer, base):
     """(value, where from) as the key's reader on host takes it."""
-    merged = common.live_merge(layer, base) or []
-    from_layer = set(layer or [])
-    if spec["shape"] == "login":
+    merged = target_merge(spec, layer, base) or []
+    if spec["shape"] in WORD_SHAPES:
         if not merged:
+            if spec.get("provider") or spec["shape"] == "project":
+                return spec["default"] or "none", "default"
             return "none", "default (the registry's)"
         return " ".join(merged), "live" if layer else "config"
     if spec["shape"] == "plain":
@@ -637,6 +826,15 @@ def effective(spec, host, layer, base):
 
 def canon(text):
     """Tokens compared as the readers print them: numbers as numbers, `k=v` with v a number, in any order."""
+    if any(p.partition("=")[0].strip() in limit_values.BANDS for p in (text or "").split(",")):
+        try:
+            expanded = limit_values.band_values(text)
+        except ValueError:
+            expanded = {}   # malformed stored config stays comparable and shown, never a crash of get/history
+        if expanded:
+            words = set(expanded.values())
+            # a banded value whose every band reads one word is that scalar (a scalar serves every band)
+            text = words.pop() if len(words) == 1 else ",".join("%s=%s" % pair for pair in expanded.items())
     out = []
     for t in re.split(r"[\s,]+", (text or "").strip()):
         if not t:
@@ -652,10 +850,16 @@ def canon(text):
 def trial(key, spec, host, line):
     """None when the key's reader, on a config dir holding only `line` in its live layer, reads it back;
     else why not."""
-    # A plain value may contain colons (the builder coin's five weights).
+    # Keep the running checkout's reader here: this trial judges the value this version would write.
+    # Read-back instead asks the home checkout what the host actually reads, even from a stale worktree.
+    # A plain value may contain colons (the builder coin's five or six weights).
     # Only host/login shapes strip a word before asking their reader.
     w, v = (None, line) if spec["shape"] == "plain" else word_of(line)
-    login = w if spec["shape"] == "login" else ""
+    login = w if spec["shape"] in WORD_SHAPES else ""
+    try:
+        limit_values.check_bounds(v, spec.get("bounds", ""))
+    except ValueError as e:
+        return str(e)
     with tempfile.TemporaryDirectory(prefix="regatta-limit-") as t:
         f = Path(t) / common.LIVE / key
         f.parent.mkdir(parents=True)
@@ -679,6 +883,10 @@ def trial(key, spec, host, line):
         return "its reader reads nothing"
     if canon(got) != canon(v):
         return "its reader reads %s, not %s%s" % (got or "nothing", v, " (" + said + ")" if said else "")
+    if said and got.strip() != v.strip() and limit_values.is_banded(v) and not limit_values.is_banded(got):
+        # canon() reads an all-equal banded value as its scalar; a reader that prints that scalar while it complains
+        # read the banded spelling as no value and fell back (the landing review: landing-road's `ge1000=finish`)
+        return "its reader does not read a banded value: it reads %s (%s)" % (got, said)
     if said and got.strip() != v.strip() and re.search(r"\bdefault\b", said):
         # the same number in another spelling (`03`, `3.0`) that the reader refused aloud and met with a default
         # equal to it: dispatch's cap_here says `is no cap … the default here` and reads 3 (the round-1 review of the
@@ -691,7 +899,8 @@ def trial(key, spec, host, line):
 # ---------------------------------------------------------------------------- the verbs
 
 def probe_cmd(spec, host, word=None):
-    return spec["probe"].replace("{host}", shlex.quote(host)).replace("{login}", shlex.quote(word or "*"))
+    return (spec["probe"].replace("{host}", shlex.quote(host)).replace("{login}", shlex.quote(word or "*"))
+            .replace("{project}", shlex.quote(word or "*")))
 
 
 def refusal(rc):
@@ -713,6 +922,23 @@ def answer(rc, out):
 def read_back(key, spec, host, word=None):
     """(value, why) the key's reader on this host reads now, from the real config dir (no scratch): the ground truth
     a file's text is not, an override in this environment included."""
+    # As on a peer, an older checkout may lack the live layer or this key's probe entirely.
+    # Its unsupported command must not be reported as a refusal of the current config.
+    limits = spec["module"] / "limits"
+    try:
+        if not limits.is_file():
+            return None, OLD
+        declared = [line.split(None, 3) for line in limits.read_text(encoding="utf-8").splitlines()
+                    if line.split()[:1] == [key]]
+        if not declared:
+            return None, NOKEY
+    except (OSError, UnicodeDecodeError) as e:
+        return None, "its checkout's limits file could not be read (%s)" % type(e).__name__
+    # Probe as that checkout declares the key: a probe line changed between it and the running checkout
+    # must not call its reader the wrong way. A line table() could not read keeps the running probe.
+    parts = declared[-1]
+    if len(parts) == 4 and parts[1].rstrip("*") in SHAPES:
+        spec = dict(spec, probe=parts[3])
     env = {k: x for k, x in os.environ.items() if k not in HOST_VARS}
     try:
         r = subprocess.run(["/bin/sh", "-c", probe_cmd(spec, host, word)], cwd=str(spec["module"]), env=env,
@@ -720,6 +946,22 @@ def read_back(key, spec, host, word=None):
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "its reader did not answer (%s)" % type(e).__name__
     return answer(r.returncode, r.stdout)
+
+
+def read_module(spec):
+    """The host's module through its home file, with a named fallback to the running checkout."""
+    homes, why = common.config_read("home")
+    reason = "home file is unreadable (%s)" % why if why else "home file is missing or empty"
+    if homes and not why:
+        try:
+            module = Path(homes[0]).expanduser() / "modules" / spec["name"]
+            if module.is_dir():
+                return module
+            reason = "home checkout has no %s module" % spec["name"]
+        except (OSError, RuntimeError, ValueError):
+            reason = "home checkout's module could not be found"
+    say("regatta limit: %s; using the running checkout's %s module for read-back" % (reason, spec["name"]))
+    return spec["module"]
 
 
 def peer_reads(alias, host, items):
@@ -732,12 +974,14 @@ def peer_reads(alias, host, items):
     for i, (key, spec, word) in enumerate(items):
         if not re.match(r"^[a-z0-9][a-z0-9-]*$", spec["name"]):
             continue
-        # a checkout without the module's `limits` file predates the live layer: its readers lack the verbs
-        # the probes call, so its exit would read as a refusal (round 2)
+        # a checkout without the module's `limits` file (or without this key in it) predates the live key: its readers
+        # lack the verb or key the probe calls, so its exit would read as a refusal (round 2)
         parts.append('echo @@q%d; if [ -z "$r" ] || [ ! -d "$r/modules/%s" ]; then echo @@none; '
-                     'elif [ ! -f "$r/modules/%s/limits" ]; then echo @@old; else (cd "$r/modules/%s" && %s) '
-                     '</dev/null 2>/dev/null; echo "@@rc$?"; fi'
-                     % (i, spec["name"], spec["name"], spec["name"], probe_cmd(spec, host, word)))
+                     'elif [ ! -f "$r/modules/%s/limits" ]; then echo @@old; '
+                     'elif ! grep -Eq %s "$r/modules/%s/limits"; then echo @@nokey; '
+                     'else (cd "$r/modules/%s" && %s) </dev/null 2>/dev/null; echo "@@rc$?"; fi'
+                     % (i, spec["name"], spec["name"], shlex.quote("^%s[[:space:]]" % key), spec["name"],
+                        spec["name"], probe_cmd(spec, host, word)))
     parts.append("echo @@end")
     out = run_ssh(alias, "; ".join(parts))
     if "@@end" not in out:
@@ -755,24 +999,35 @@ def peer_reads(alias, host, items):
         if part.startswith("@@old"):
             got[i] = (None, OLD)
             continue
+        if part.startswith("@@nokey"):
+            got[i] = (None, NOKEY)
+            continue
         m = re.search(r"@@rc(\d+)\s*$", part)
         got[i] = answer(int(m.group(1)), part[:m.start()]) if m else (None, "its reader did not answer")
     return got
 
 
 OLD = "its checkout predates the live layer and reads the config until it updates"
+# a checkout whose limits file lacks the key has no reader for it at all, in the config or the layer (the landing
+# review's round 3, 2026-11-07: OLD said it read the config, which a key newer than the checkout never does)
+NOKEY = "its checkout predates this key and reads no value for it until it updates"
 
 
 def reads(host, alias, items):
     """{i: (value, why)} of each item's reader on host, this one or a peer."""
     if alias is None:
-        return {i: read_back(k, sp, host, w) for i, (k, sp, w) in enumerate(items)}
+        modules, out = {}, {}
+        for i, (key, spec, word) in enumerate(items):
+            name = spec["name"]
+            if name not in modules:
+                modules[name] = read_module(spec)
+            out[i] = read_back(key, dict(spec, module=modules[name]), host, word)
+        return out
     return peer_reads(alias, host, items)
 
 
-def show(keys, tab, hosts, fl, rows):
+def show(keys, tab, hosts, fl, rows, project=None, targets=None):
     bad = 0
-    here = me()
     for h in hosts:
         try:
             got = read_host_keys(h, fl[h], keys)
@@ -783,10 +1038,11 @@ def show(keys, tab, hosts, fl, rows):
         # each host's reader's own answer, a peer's included (its checkout through its home file), so a line it
         # ignores (a cap of 0, a typo, a checkout that predates the layer) shows as what it does, and one it
         # refuses shows refused (the round-1 review)
-        asked = [k for k in keys if tab[k]["shape"] != "login"]
+        asked = [k for k in keys if tab[k]["shape"] not in WORD_SHAPES
+                 or (tab[k]["shape"] == "project" and project)]
         unasked = None
         try:
-            ans = reads(h, fl[h], [(k, tab[k], None) for k in asked])
+            ans = reads(h, fl[h], [(k, tab[k], project if tab[k]["shape"] == "project" else None) for k in asked])
         except OSError as e:
             ans, unasked = {}, "not read back (%s)" % e
         ans = {k: ans.get(i, (None, unasked)) for i, k in enumerate(asked)}
@@ -794,14 +1050,28 @@ def show(keys, tab, hosts, fl, rows):
             spec = tab[key]
             layer, base = got[key]
             v, where = effective(spec, h, layer, base)
+            if spec["shape"] == "project" and project:
+                v = value_for(spec, h, project, layer, base)
+                entries = common.config_entries(target_merge(spec, layer, base) or [])
+                selected = next((w for want in (project, "*") for w, _ in entries if w == want), None)
+                if targets is not None:
+                    targets[key, h] = selected or project
+                live_words = {w or "*" for w, _ in common.config_entries(layer or [])}   # a bare line is `*:` (S5)
+                where = "default" if selected is None else "live" if selected in live_words else "config"
+                if selected == "*":
+                    where += " (*:)"
+                where += " (project %s)" % project
             rb, why = ans.get(key, (None, None))
             if why == OLD:
                 # that host reads the config, not the layer: its value column is the config's (the landing review)
                 v, where = effective(spec, h, None, base)
+                if spec["shape"] == "project" and project:
+                    v = value_for(spec, h, project, None, base)   # the project's value, as the other rows show it
+                    where += " (project %s)" % project
             if rb is not None and canon(rb) != canon(v):
                 where += "; its reader reads %s" % rb
                 v = rb
-            elif why in (OLD, unasked) and why:
+            elif why in (OLD, NOKEY, unasked) and why:
                 where += "; " + why   # said, as a peer with no checkout is: the value is written, unread there
             elif why:
                 where += "; " + why
@@ -813,10 +1083,30 @@ def show(keys, tab, hosts, fl, rows):
 
 
 def cmd_list(a, tab, keys):
+    repo_keys = [k for k in keys if tab[k]["shape"] == "repository"]
+    keys = [k for k in keys if k not in repo_keys]
+    bad = 0
+    if not (a.on or a.all):
+        for key in repo_keys:
+            if a.verb == "list" and a.repo is None:
+                print("%s  repository  default %s; --repo CHECKOUT reads the live variable" % (key, tab[key]["default"]))
+            else:
+                try:
+                    bad |= cmd_repository(a, key, tab[key])
+                except Unknown as e:   # one key that could not tell never hides the next
+                    say("regatta limit: %s" % e)
+                    bad |= 3
+                except Usage as e:     # nor does one key a checkout refuses
+                    say("regatta limit: %s" % e)
+                    bad |= 2
+    elif a.verb == "get" and repo_keys:
+        raise Usage("a repository limit takes --repo CHECKOUT, never --on or --all")
+    if not keys:
+        return bad
     fl = fleet()
     hosts = hosts_of(a, fl)
-    rows, bad = [], 0
-    bad |= show(keys, tab, hosts, fl, rows)
+    rows, targets = [], {}
+    bad |= show(keys, tab, hosts, fl, rows, a.project, targets)
     # each value's last change beside it (limit-history): the fleet's rows read once, the overlay once per key
     hist, notes, _ = fleet_rows(fl)
     for n in notes:
@@ -825,7 +1115,8 @@ def cmd_list(a, tab, keys):
     lasts = []
     for k, h, _, _ in rows:
         sh = tab[k]["shape"]
-        c, note = last_change(k, tab[k], h, h if sh == "host" else ANY if sh == "login" else None, hist)
+        word = targets.get((k, h), ANY) if sh == "project" else h if sh == "host" else ANY if sh == "login" else None
+        c, note = last_change(k, tab[k], h, word, hist)
         if note and note not in said_notes:
             said_notes.add(note)
             print("regatta limit: %s" % note, file=sys.stderr)
@@ -834,8 +1125,60 @@ def cmd_list(a, tab, keys):
     wh = max([len(r[1]) for r in rows] + [4])
     wv = max([len(r[2]) for r in rows] + [5])
     for r, last in zip(rows, lasts):
-        print("%-*s  %-*s  %-*s  %s · %s" % (wk, r[0], wh, r[1], wv, r[2], r[3], last))
+        where = r[3]
+        if a.verb == "list" and tab[r[0]].get("alias"):
+            where = "%s; alias of %s" % (where, tab[r[0]]["alias"])
+        if a.verb == "list" and tab[r[0]].get("bounds"):
+            where += "; bounds: " + tab[r[0]]["bounds"]
+        print("%-*s  %-*s  %-*s  %s · %s" % (wk, r[0], wh, r[1], wv, r[2], where, last))
+    if a.verb == "list" and a.group:
+        drift = False
+        for key in keys:
+            values = [(h, v) for k, h, v, _ in rows if k == key and v != "?"]
+            if len({drift_value(tab[key], v, a.project) for _, v in values}) > 1:
+                drift = True
+                print("DRIFT  %s: %s" % (key, ", ".join("%s %s" % x for x in values)))
+        if not drift:
+            print("DRIFT  none among reached hosts")
+        if a.group == "overhead":     # trim advises on the overhead group alone
+            for line in standing_advice():
+                print("ADVICE  " + line)
     return 3 if bad else 0
+
+
+def standing_advice():
+    """trim's standing advice (overhead-roi S9: plumb's `trim advise --standing`, each tuned repo's newest night line,
+    a confidential scope's never), one line a repo; the core stores none. LIMIT_TRIM replaces the tool (the tests');
+    `none` is no trim. Bounded: a trim that hangs or fails is a line saying so, never the list's exit."""
+    path = os.environ.get("LIMIT_TRIM") or common.tool("trim")
+    if not path or path == "none":
+        return ["trim: plumb's trim is not installed here: no advice to show"]
+    try:
+        p = subprocess.Popen([sys.executable, str(path), "advise", "--standing"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, stdin=subprocess.DEVNULL)
+        try:
+            out, _ = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()     # and no wait: a read stuck on a hung share may never reap
+            return ["trim: its standing advice was not read (TimeoutExpired); `trim advise` prints it"]
+    except OSError as e:
+        return ["trim: its standing advice was not read (%s); `trim advise` prints it" % type(e).__name__]
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    if p.returncode != 0:
+        return ["trim: its standing advice was not read (exit %d); `trim advise` prints it" % p.returncode]
+    return lines or ["trim: none standing; the night's trim step files it (`trim advise --write`), `trim advise` prints it now"]
+
+
+def drift_value(spec: dict, value: str, project: str) -> tuple:
+    """Compare project maps by their band words, with the file default implicit."""
+    if spec["shape"] != "project" or project:
+        return tuple(canon(value))
+    entries = common.config_project_entries([value])
+    words = {"*": tuple(canon(spec["default"] or "none"))}
+    # First entry wins, as the consumer reads it.
+    for w, v in reversed(entries):
+        words[w] = tuple(canon(v))   # a bare line is `*:`, as the readers take it (S5)
+    return tuple(sorted((w, v) for w, v in words.items() if w == "*" or v != words["*"]))
 
 
 def plan_set(a, key, spec, fl):
@@ -845,21 +1188,21 @@ def plan_set(a, key, spec, fl):
     if a.all or a.on:
         hosts = hosts_of(a, fl, key if spec["shape"] == "host" else None)
         for item in a.values:
-            w, v = (None, item) if shape == "plain" else word_of(item)
-            if shape == "login":
+            w, v = (None, item) if shape == "plain" else word_of(item, spec)
+            if shape in WORD_SHAPES:
                 if not w:
-                    raise Usage("%s takes LOGIN:VALUE (`*:` for any login)" % key)
+                    raise Usage("%s takes %s:VALUE (`*:` for the rest)" % (key, shape.upper()))
                 out += [(h, w, "%s:%s" % (w, v)) for h in hosts]
             elif w:
                 raise Usage("with --all or --on, %s takes a bare VALUE: each host gets its own line" % key)
             else:
                 out += [(h, h if shape == "host" else None, "%s:%s" % (h, item) if shape == "host" else item)
                         for h in hosts]
-        if len(a.values) != 1 and shape != "login":
+        if len(a.values) != 1 and shape not in WORD_SHAPES:
             raise Usage("with --all or --on, one VALUE")
     else:
-        if shape == "login":
-            raise Usage("%s is a login's: name the hosts it is set on (--on H[,H…] or --all)" % key)
+        if shape in WORD_SHAPES:
+            raise Usage("%s is a %s's: name the hosts it is set on (--on H[,H…] or --all)" % (key, shape))
         for item in a.values:
             w, v = word_of(item)
             if not w or w == "*":
@@ -869,22 +1212,27 @@ def plan_set(a, key, spec, fl):
                 raise Usage("no road to %s: not this host, nor a peer regatta/fleet-ssh (else wharf-runs/ssh) names" % h)
             out.append((h, h if shape == "host" else None, "%s:%s" % (h, v) if shape == "host" else v))
     for _, w, line in out:
+        if shape == "project" and not limit_values.PROJECT.fullmatch(w):
+            raise Usage("%s: a project is a lower-case name or *" % key)
         _, v = word_of(line) if w else (None, line)
         if not v.strip() or "\n" in v:
             raise Usage("an empty value: `regatta limit unset` takes a value away")
+    if (spec.get("provider") or shape == "project") and len({(h, w) for h, w, _ in out}) != len(out):
+        label = "provider once, including its aliases" if spec.get("provider") else "project once"
+        raise Usage("%s: name each %s" % (key, label))
     return out
 
 
 def stands_over(spec, w, base):
     """What a value for word W stands over, whole: W's entry in the config, on whatever line; for a key a `*:` line
     serves, that entry where W has none; else the default (rounds 3 and 4 of the review)."""
-    ents = common.config_entries(base)
+    ents = common.config_entries(target_lines(spec, base))
     if not w:
         return ["the config's " + " ".join(v for x, v in ents if x is None)] if any(x is None for x, _ in ents) else []
     own = ["the config's %s:%s" % (x, v) for x, v in ents if x == w]
-    if own or spec is None or spec["shape"] != "host":
+    if own or spec is None or spec["shape"] not in ("host", "project"):
         return own[:1]
-    star = ["the config's *:%s" % v for x, v in ents if x == "*"][:1] if spec["star"] else []
+    star = ["the config's *:%s" % v for x, v in ents if x == "*"][:1] if spec["star"] or spec["shape"] == "project" else []
     return star or (["the default " + spec["default"]] if spec["default"] else [])
 
 
@@ -909,28 +1257,28 @@ def lock_here():
 def value_for(spec, h, w, layer, base):
     """What host H's reader takes for word W (None for a plain key) from LAYER over BASE: a login key's own line,
     else its `*:` line, else none; any other key as effective() reads it."""
-    if spec["shape"] != "login":
+    if spec["shape"] not in WORD_SHAPES:
         return effective(spec, h, layer, base)[0]
-    ents = common.config_entries(common.live_merge(layer, base) or [])
+    ents = common.config_entries(target_merge(spec, layer, base) or [])
     for want in (w, "*"):
         for x, v in ents:
             if x == want:
                 return v
-    return "none"
+    return (spec["default"] or "none") if spec.get("provider") or spec["shape"] == "project" else "none"
 
 
-def edit_layer(layer, items, key=None, h=None):
+def edit_layer(layer, items, key=None, h=None, spec=None):
     """LAYER with ITEMS [(word, line or None)] applied: a line replaces its word's (a plain key's, the whole layer),
     None takes it away. With KEY and H, an unset with nothing to take is said."""
-    new = list(layer or [])
+    new = list(target_lines(spec, layer) or [])
     for w, line in items:
-        if key and line is None and not any((word_of(l)[0] == w) if w else True for l in new):
+        if key and line is None and not any((word_of(l, spec)[0] == w) if w else True for l in new):
             print("regatta limit: %s on %s has no live line%s to unset" % (key, h, " for " + w if w else ""),
                   file=sys.stderr)
         if w is None:   # a plain key: the value is the whole layer
             new = [] if line is None else [line]
         else:
-            new = [l for l in new if word_of(l)[0] != w] + ([] if line is None else [line])
+            new = [l for l in new if word_of(l, spec)[0] != w] + ([] if line is None else [line])
     return new
 
 
@@ -966,11 +1314,11 @@ def guard(key, spec, fl, plan, verb, over):
             if note and note not in said_notes:
                 said_notes.add(note)
                 print("regatta limit: %s" % note, file=sys.stderr)
-            print("%s on %s%s: %s" % (key, h, " for " + w if spec["shape"] == "login" else "",
+            print("%s on %s%s: %s" % (key, h, " for " + w if spec["shape"] in WORD_SHAPES else "",
                                       "last changed " + said(c) if c else "no change on record"))
             if h in skip:
                 continue
-            nxt = edit_layer(cur, [(w, line)])
+            nxt = edit_layer(cur, [(w, line)], spec=spec)
             old, new = value_for(spec, h, w, cur, base), value_for(spec, h, w, nxt, base)
             j, _ = judged(key, spec, h, target, rows, cur, base)
             prev, cur = cur, nxt
@@ -992,7 +1340,7 @@ def guard(key, spec, fl, plan, verb, over):
     return 2, skip, False
 
 
-def apply(key, fl, plan, verb, spec, why, skip=None, overrode=False):
+def apply(key, fl, plan, verb, spec, why, skip=None, overrode=False, preset=None):
     """Each host's layer rewritten for its items; (done, unreached). Each item's row holds WHY, the values its layer
     and config give before and after (the history guard() reads), and `over` when --over carried it past a refusal.
     A host in SKIP (guard could not read it) is unreached, never written."""
@@ -1018,7 +1366,7 @@ def apply(key, fl, plan, verb, spec, why, skip=None, overrode=False):
                           file=sys.stderr)
             moves, cur = [], list(layer or [])
             for w, line in items:
-                nxt = edit_layer(cur, [(w, line)], key, h)
+                nxt = edit_layer(cur, [(w, line)], key, h, spec)
                 moves.append((value_for(spec, h, w, cur, base), value_for(spec, h, w, nxt, base)))
                 cur = nxt
             new = cur
@@ -1038,6 +1386,8 @@ def apply(key, fl, plan, verb, spec, why, skip=None, overrode=False):
                    "session": my_session()}
             if overrode:
                 row["over"] = True
+            if preset:
+                row["preset"] = preset
             log(row)
             if fl[h] is not None:
                 log_on(fl[h], row)   # the same row on the host changed, which a fleet read counts once
@@ -1056,7 +1406,7 @@ def verify(key, spec, plan, fl, done):
             by.setdefault(h, []).append((w, line))
     for h, items in by.items():
         try:
-            ans = reads(h, fl[h], [(key, spec, w if spec["shape"] == "login" else None) for w, _ in items])
+            ans = reads(h, fl[h], [(key, spec, w if spec["shape"] in WORD_SHAPES else None) for w, _ in items])
         except OSError as e:
             print("regatta limit: %s on %s: written, but its reader could not be asked (%s)" % (key, h, e),
                   file=sys.stderr)
@@ -1068,8 +1418,8 @@ def verify(key, spec, plan, fl, done):
             if rb is None and why is None:
                 print("regatta limit: %s on %s: written; no regatta checkout there to read it back" % (key, h),
                       file=sys.stderr)
-            elif why == OLD:
-                print("regatta limit: %s on %s: written, but %s" % (key, h, OLD), file=sys.stderr)
+            elif why in (OLD, NOKEY):
+                print("regatta limit: %s on %s: written, but %s" % (key, h, why), file=sys.stderr)
                 bad = 1
             elif rb is None or canon(rb) != canon(want):
                 print("regatta limit: %s on %s: written, but %s" % (key, h, "its reader reads %s, not %s (an override in "
@@ -1098,7 +1448,7 @@ def cmd_set(a, tab):
     if held:
         return held
     done, unreached = apply(key, fl, plan, "set", spec, a.why, skip, overrode)
-    if key == "lighthouse/week-max-finish":
+    if key in ("lighthouse/week-max-finish", "lighthouse/week-finish-hard-max"):
         print("regatta limit: the finish ceiling raises the week ceiling only for a launcher's finish pick; "
               "a login's own line wins over `*:`, a `*:` line serves only a login that sets no week ceiling of its "
               "own, and a lower value leaves the week ceiling", file=sys.stderr)
@@ -1106,15 +1456,24 @@ def cmd_set(a, tab):
         print("regatta limit: the overdraw ceiling caps lifted rows in `account pick --overdraw` in place of 100; "
               "a login's own line wins over `*:`, and an own live week-max or finish ceiling still holds",
               file=sys.stderr)
-    elif spec["shape"] == "login" and any(w == "*" for _, w, _ in plan):
-        print("regatta limit: a `*:` line serves only a login whose registry row sets no week ceiling of its own; "
-              "name the login to stand over one (LOGIN:VALUE)", file=sys.stderr)
-    if (key not in ("lighthouse/week-max-finish", "lighthouse/overdraw-max")
-            and spec["shape"] == "login" and any(w not in (None, "*") for _, w, _ in plan)):
+    elif spec["shape"] == "login" and not spec.get("provider") and any(w == "*" for _, w, _ in plan):
+        if key == "lighthouse/week-max":
+            print("regatta limit: a `*:` line serves only a login whose registry row sets no week ceiling of its own; "
+                  "name the login to stand over one (LOGIN:VALUE)", file=sys.stderr)
+        else:
+            print("regatta limit: a `*:` line serves only a login that sets no own rule for this limit in "
+                  "accounts.json or budgets.json; name the login to stand over one (LOGIN:VALUE)", file=sys.stderr)
+    if (key not in ("lighthouse/week-max-finish", "lighthouse/week-finish-hard-max", "lighthouse/overdraw-max")
+            and spec["shape"] == "login" and not spec.get("provider")
+            and any(w not in (None, "*") for _, w, _ in plan)):
         # a second home for a login's ceiling beside budgets.json (main, 2026-10-31): this line outranks it on these
         # hosts until unset, so say it at the set (the round-1 review of the laptop run)
-        print("regatta limit: a login's line stands over its registry row's and budgets.json's week ceiling on these "
-              "hosts until `regatta limit unset`", file=sys.stderr)
+        if key == "lighthouse/week-max":
+            print("regatta limit: a login's line stands over its registry row's and budgets.json's week ceiling on these "
+                  "hosts until `regatta limit unset`", file=sys.stderr)
+        else:
+            print("regatta limit: a login's line stands over its registry row and budgets.json on these hosts until "
+                  "`regatta limit unset`", file=sys.stderr)
     unread = verify(key, spec, plan, fl, done)
     return 3 if unreached or unread else 0
 
@@ -1124,11 +1483,15 @@ def cmd_unset(a, tab):
     spec = tab[key]
     fl = fleet()
     plan = []
-    if spec["shape"] == "login":
+    if spec["shape"] in WORD_SHAPES:
         if not (a.all or a.on) or not a.values:
             raise Usage("%s: unset LOGIN [LOGIN…] (--on H[,H…] or --all)" % key)
         hosts = hosts_of(a, fl)
-        plan = [(h, w.lower(), None) for h in hosts for w in a.values]
+        # the typed words first: target_word reads an empty word as `*` (a plain past's row), which a typed "" never is
+        # (the S5 build review)
+        if spec["shape"] == "project" and any(not limit_values.PROJECT.fullmatch(w.lower()) for w in a.values):
+            raise Usage("a project is a lower-case name or *")
+        plan = [(h, target_word(spec, w.lower()), None) for h in hosts for w in a.values]
     else:
         if a.all or a.on:
             if a.values:
@@ -1149,15 +1512,336 @@ def cmd_unset(a, tab):
     return 3 if unreached else 0
 
 
+def cmd_preset(a: argparse.Namespace, tab: dict) -> int:
+    """Preflight the entire recipe, then ordinary key writes under one reason.
+
+    No transaction is promised across hosts: unreachable targets are named (exit 3),
+    while a bad value or a guarded undo anywhere refuses before any key is written.
+    """
+    recipe = PRESETS.get(a.group, {}).get(a.name)
+    if recipe is None:
+        raise Usage("no preset %s/%s; available: %s" % (a.group, a.name, ", ".join(
+            "%s/%s" % (g, n) for g, names in PRESETS.items() for n in names)))
+    missing = [k for k in recipe if k not in tab or tab[k].get("group") != a.group]
+    if missing:
+        raise Usage("preset needs grouped keys not built here: %s; nothing written" % ", ".join(missing))
+    if a.repo is not None or not (a.on or a.all):
+        raise Usage("preset takes --on H[,H…] or --all, never --repo")
+    if a.project:
+        wide = [k for k in recipe if tab[k]["shape"] != "project"]
+        if wide:
+            raise Usage("preset --project %s: %s not project-shaped, so it would reach every project; nothing written"
+                        % (a.project, ", ".join(wide) + (" is" if len(wide) == 1 else " are")))
+    fl, plans = fleet(), []
+    for n, (key, value) in enumerate(recipe.items()):
+        spec = tab[key]
+        if spec["shape"] == "repository":
+            raise Usage("a preset cannot write repository variables")
+        arg = argparse.Namespace(**vars(a))
+        arg.values = ["%s:%s" % (a.project or "*", value) if spec["shape"] == "project" else value]
+        arg.quiet_all = n > 0   # `--all is …` once per preset, not once per key
+        plan = plan_set(arg, key, spec, fl)
+        for h, _, line in plan:
+            why = trial(key, spec, h, line)
+            if why:
+                raise Usage("preset %s: %s on %s: %s; nothing written" % (a.name, key, h, why))
+        # Keep only entries whose own source needs changing, before the history guard judges them: a kept entry
+        # is never written, so it never holds the preset (the landing review). No preset layer is left behind;
+        # changing a key normally after this always takes effect.
+        changed, unread = [], {}
+        for h, w, line in plan:
+            try:
+                layer, base = read_host(h, fl[h], key)
+            except OSError as e:
+                unread[h] = str(e)
+            else:
+                if spec["shape"] == "project" and a.project:
+                    # the project's own line, never the `*:` it inherits: a preset for a project pins it
+                    mine = a.project.lower()
+                    own = next((v for w2, v in common.config_entries(target_merge(spec, layer, base) or [])
+                                if w2 == mine), None)
+                    kept = own is not None and canon(own) == canon(value)
+                else:
+                    kept = canon(value_for(spec, h, w, layer, base)) == canon(value)
+                if kept:
+                    print("keep %s on %s: %s" % (key, h, value))
+                    continue
+            changed.append((h, w, line))
+        held, skip, overrode = guard(key, spec, fl, [c for c in changed if c[0] not in unread], "set", a.over)
+        if held:
+            return held
+        skip.update(unread)
+        plans.append((key, spec, changed, skip, overrode))
+    bad = 0
+    for key, spec, plan, skip, overrode in plans:
+        done, unreached = apply(key, fl, plan, "set", spec, a.why, skip, overrode,
+                                preset="%s/%s" % (a.group, a.name))
+        unread = verify(key, spec, plan, fl, done)
+        bad |= bool(unreached) or bool(unread)
+    return 3 if bad else 0
+
+
+def repository_call(a, spec, verb, value=None, expected=ANY):
+    """The declaring module's ci-provider probe, JSON in reply; no shell, no host layer."""
+    args = shlex.split(spec["probe"])
+    peer = common.tool(Path(args[0]).name)
+    if peer is None:
+        raise Usage("ci-provider is absent: repository limits need the wharf module")
+    cmd = [str(peer), *args[1:], a.repo or ".", "--limit", verb]
+    if value is not None:
+        cmd += ["--value", value]
+    if expected is not ANY:
+        cmd += ["--expected-raw", json.dumps(expected)]
+    with tempfile.TemporaryDirectory(prefix="regatta-limit-") as scratch:
+        receipt = Path(scratch) / "ack.json"
+        if verb in ("set", "unset"):
+            cmd += ["--receipt", str(receipt), "--no-read-back"]
+        # Its own process group, so a deadline or an interrupt stops the gh child too, and a request not yet sent never
+        # lands with no row (the landing review, overhead-s9); one already sent is settled by unfinished().
+        # A write runs inside cmd_repository's writes_held(): a signal before the adapter starts sends nothing.
+        if verb in ("set", "unset") and _SIGS["pending"]:
+            sig, _SIGS["pending"] = _SIGS["pending"], None
+            why = "interrupted" if sig == signal.SIGINT else "stopped by signal %s" % sig
+            raise Usage("%s before any write began; nothing written" % why)
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    start_new_session=True)
+        except OSError as e:
+            # a reader that could not run its adapter could not tell (3); a write sent nothing (2)
+            raise (Unknown if a.verb in ("get", "list") else Usage)("ci-provider could not answer: %s" % e)
+        why = None
+        try:
+            try:
+                if verb in ("set", "unset") and _SIGS["held"]:
+                    _SIGS["armed"] = True
+                    if _SIGS["pending"]:
+                        sig = _SIGS["pending"]
+                        _SIGS["pending"] = None
+                        raise Signalled(sig)
+                out, err = proc.communicate(timeout=TIMEOUT)
+            finally:
+                _SIGS["armed"] = False
+        except subprocess.TimeoutExpired:
+            why = "ci-provider timed out after %s seconds" % TIMEOUT
+        except KeyboardInterrupt:
+            why = "interrupted"
+        except Signalled as e:
+            why = "interrupted" if e.args[0] == signal.SIGINT else "stopped by signal %s" % e.args[0]
+        if why is not None:
+            stop_group(proc)
+            if verb not in ("set", "unset"):
+                # a get or list that could not tell: exit 3, as a host get's unreachable host; a write's own read
+                # that could not tell wrote nothing (2); an interrupt stops the command (130)
+                if why == "interrupted":
+                    raise Interrupted(why)
+                raise (Unknown if a.verb in ("get", "list") else Usage)(why)
+            return unfinished(a, spec, verb, receipt, why)
+        r = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        try:
+            result = json.loads(r.stdout)
+            if not isinstance(result, dict) or not isinstance(result.get("value"), str):
+                raise ValueError("no value")
+        except ValueError:
+            if verb in ("set", "unset") and receipt.exists():
+                # a write started and the adapter died before its answer: what happened is read, never assumed
+                if r.stderr.strip():
+                    say(r.stderr.strip())
+                return unfinished(a, spec, verb, receipt, "ci-provider gave no answer (exit %s)" % r.returncode)
+            # a reader refuses with 2; any other exit (3, a crash's 1, 127, a signal) could not tell
+            if r.returncode != 2 and a.verb in ("get", "list"):
+                raise Unknown(r.stderr.strip() or "ci-provider could not tell (exit %s)" % r.returncode)
+            raise Usage(r.stderr.strip() or "ci-provider gave no readable repository limit")
+    acknowledged = result.get("changed") is True and result.get("verified") is False
+    stale = result.get("changed") is False and result.get("stale") is True
+    if r.returncode and not (verb in ("set", "unset") and (acknowledged or stale)
+                             and isinstance(result.get("error"), str)):
+        raise Usage(r.stderr.strip() or "ci-provider could not answer")
+    if r.stderr.strip():
+        say(r.stderr.strip())
+    return result
+
+
+def stop_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=5)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def unfinished(a, spec, verb, receipt, why):
+    """A set/unset whose adapter gave no answer. Its receipt says how far it got: written before the mutating call
+    (`changed` null: an intent) and again once GitHub acknowledged it (`changed` true). An acknowledgement is
+    returned for the core to record; an intent is settled by a fresh read: the wanted value is recorded as done
+    unverified, the old one means nothing landed, anything else is said as unknown with its rollback."""
+    try:
+        ack = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ack = None
+    if not isinstance(ack, dict) or not isinstance(ack.get("undo"), str) or not isinstance(ack.get("value"), str):
+        raise Usage("%s before any write began; nothing written" % why)
+    if ack.get("changed") is True:
+        ack["verified"] = False
+        ack["error"] = "%s after GitHub acknowledged the write, before its read-back confirmed it" % why
+        say("regatta limit: mutation acknowledged; rollback: " + ack["undo"])
+        return ack
+    try:
+        now = repository_call(a, spec, "get")
+    except (Usage, Unknown, Interrupted) as e:
+        now = None
+        say("regatta limit: %s" % e)
+    # the old value read back proves nothing: a request already sent may still land after the read
+    if now is not None and now.get("raw") == ack.get("raw_new"):
+        ack.update(changed=True, verified=False,
+                   error="%s; a fresh read finds the value written, with no acknowledgement seen" % why)
+        say("regatta limit: the write landed; rollback: " + ack["undo"])
+        return ack
+    raise Unknown("%s during the write: its outcome is unknown. Read it with `regatta limit get %s --repo %s`; "
+                  "where it changed, the rollback is: %s" % (why, a.key, a.repo or ".", ack["undo"]))
+
+
+def cmd_repository(a, key, spec, attempt=0):
+    if a.on or a.all:
+        raise Usage("a repository limit takes --repo CHECKOUT, never --on or --all")
+    value = None
+    if a.verb == "set":
+        if len(a.values) != 1:
+            raise Usage("set %s takes one VALUE --repo CHECKOUT" % key)
+        value = a.values[0]
+        repository_call(a, spec, "trial", value)
+    elif a.verb == "unset" and a.values:
+        raise Usage("unset %s takes --repo CHECKOUT, no host or value" % key)
+    before = repository_call(a, spec, "get")
+    repo = before["repo"]
+    # Exact repository identity is retained as well as the display target: punctuation in two slugs must
+    # never collapse their histories through norm_host (host histories use normalized names).
+    target = norm_host("repository-" + repo)
+    fl = fleet()
+    hist, notes, unread = fleet_rows(fl)
+    for n in notes:
+        say("regatta limit: %s" % n)
+    hist = [r for r in hist if r.get("repository") == repo]
+    changes = row_changes(hist, key, target, None)
+    last = changes[-1] if changes else None
+    raw = before["raw"]
+    if raw is None:
+        source = "workflow default"
+    elif str(before["value"]) == raw or str(before["value"]).startswith("invalid ("):
+        source = "repository variable %s" % before["variable"]
+    else:   # a hand-set value the workflow reads as no count: the default runs, never credited to the variable
+        source = "workflow default (%s=%s is no count)" % (before["variable"], raw)
+    if a.verb in ("get", "list"):
+        print("%s  %s  %s  %s · %s" % (key, repo, before["value"], source, brief(last)))
+        # a hand-set value the workflow cannot read is a config the reader refuses: exit 3, never "fine"
+        return 3 if str(before["value"]).startswith("invalid (") else 0
+    if me() in unread:
+        raise Usage("its own limits.jsonl could not be read; nothing written")
+    print("%s in %s: %s" % (key, repo, "last changed " + said(last) if last else "no change on record"))
+    new = value if a.verb == "set" else before["default"]
+    judged_change = None
+    for c in reversed(changes):
+        if another(c):
+            judged_change = c
+            break
+        if c.get("over"):
+            break
+    held = bool(new != before["value"] and judged_change and recent(judged_change, dt.datetime.now(dt.timezone.utc))
+                and undoes(judged_change, new))
+    # A repository row has no target host to copy it to, so any host may hold the change this write would undo: an
+    # unread peer holds the write, as guard() holds an unread target (the landing review, overhead-s9).
+    # A host lighthouse/hosts names with no road from here is as blind as an unread one (round 2); a blind-only
+    # override records `blind` rather than `over`, so it never ends the guard's walk on a later write (round 3).
+    blind = sorted(set(h for h in unread if h != me()) | set(roadless(fl)))
+    reasons = []
+    if held:
+        reasons.append("would undo %s" % said(judged_change))
+    if blind:
+        reasons.append("limits.jsonl on %s could not be read, so a change made there is unseen" % ", ".join(blind))
+    if reasons and not a.over:
+        raise Usage("refused %s %s in %s: %s; nothing written. Pass --over with a --why that answers it"
+                    % (a.verb, key, repo, "; ".join(reasons)))
+    if held:
+        say("regatta limit: --over: would undo %s" % said(judged_change))
+    if blind:
+        say("regatta limit: --over: limits.jsonl on %s unread" % ", ".join(blind))
+    with writes_held():
+        result = repository_call(a, spec, a.verb, value, expected=before["raw"])
+        if not result.get("stale"):
+            record(a, key, repo, target, value, before, result, held, blind, fl, unread)
+    if result.get("stale"):
+        if attempt >= 2:
+            raise Usage("%s in %s kept changing while guarded; nothing written" % (key, repo))
+        say("regatta limit: %s in %s changed while guarded; refreshing its value and history" % (key, repo))
+        return cmd_repository(a, key, spec, attempt + 1)
+    return verified(a, key, repo, spec, result)
+
+
+def record(a, key, repo, target, value, before, result, held, blind, fl, unread):
+    """The write's row, here and on every reachable peer: written inside writes_held(), before any read-back."""
+    if result["changed"]:
+        row = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "by": me(), "host": target,
+               "repository": repo, "key": key, "verb": a.verb, "word": None, "line": value,
+               "why": a.why, "old": result["old"], "new": result["new"], "session": my_session(),
+               "undo": result["undo"], "raw_old": result.get("raw_old", before["raw"]),
+               "raw_new": result.get("raw_new", value), "verified": result.get("verified", True)}
+        # verified None: read back below, after the row is written; the command's exit says how that went
+        if result.get("error"):
+            row["verification_error"] = result["error"]
+        if held:
+            row["over"] = True
+        if blind:
+            row["blind"] = blind
+        log(row)
+        for h, alias in fl.items():
+            if alias is not None and h not in unread:
+                log_on(alias, row)   # every reachable peer holds it, so one host's absence hides nothing
+
+
+def verified(a, key, repo, spec, result):
+    if result["changed"] and result.get("verified") is None and not result.get("error"):
+        # The row is written at GitHub's acknowledgement, so no other session meets the new value with no row
+        # behind it; the read-back follows (the landing review, overhead-s9).
+        try:
+            now = repository_call(a, spec, "get")
+            back = now.get("raw")
+            err = None if back == result.get("raw_new") else "read back %r" % back
+        except (Usage, Unknown, Interrupted, KeyboardInterrupt) as e:
+            err = "interrupted" if isinstance(e, KeyboardInterrupt) else str(e)
+        if err:
+            result["error"] = "%s could not be verified (%s; wanted %r); rollback: %s" % (
+                key, err, result.get("raw_new"), result["undo"])
+    if result.get("error"):
+        say("regatta limit: %s; the acknowledged mutation was recorded in limits.jsonl" % result["error"])
+        return 3
+    try:
+        print("%s %s in %s: %s → %s (%s)" % (a.verb, key, repo, result["old"], result["new"],
+                                            "read back" if result["changed"] else "unchanged"), flush=True)
+    except OSError:
+        _silence()
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="regatta limit", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="verb", required=True)
-    for name in ("list", "get", "set", "unset"):
+    for name in ("list", "get", "set", "unset", "preset"):
         s = sub.add_parser(name)
-        if name != "list":
+        if name == "preset":
+            s.add_argument("group")
+            s.add_argument("name")
+        elif name != "list":
             s.add_argument("key")
-        if name in ("set", "unset"):
-            s.add_argument("values", nargs="*")
+        if name == "list":
+            s.add_argument("--group", help="only keys carrying this group directive; print drift")
+        if name in ("get", "list", "preset"):
+            s.add_argument("--project", help="read a project's own line over *:, or set it with a preset")
+        s.add_argument("--repo", metavar="CHECKOUT", help="repository limits: GitHub origin of this checkout (default .)")
+        if name in ("set", "unset", "preset"):
+            if name != "preset":
+                s.add_argument("values", nargs="*")
             s.add_argument("--why", help="one line: why this change (required; recorded in its row)")
             s.add_argument("--over", action="store_true",
                            help="write though it undoes another session's change of the last 24 h")
@@ -1165,13 +1849,13 @@ def main(argv=None):
         g.add_argument("--on", help="hosts, comma-separated")
         g.add_argument("--all", action="store_true", help="every host of the fleet")
     a = p.parse_args(argv)
-    if a.verb in ("set", "unset") and common.unattended_caller():
+    if a.verb in ("set", "unset", "preset") and common.unattended_caller():
         # an unattended caller never gets --over either: it is refused the whole verb, by the one rule that also
         # counts peer-start's AUTOFINISH_CALLER_UNATTENDED (the finish review)
         print("regatta limit: %s writes a host's live limits — refused under %s; the owner's session runs it"
               % (a.verb, common.unattended_caller()), file=sys.stderr)
         return 2
-    if a.verb in ("set", "unset"):
+    if a.verb in ("set", "unset", "preset"):
         a.why = (a.why or "").strip()
         if not a.why or "\n" in a.why or "\r" in a.why:
             print("regatta limit: %s takes --why TEXT, one line saying why: it is recorded with the change, and the "
@@ -1179,8 +1863,31 @@ def main(argv=None):
             return 2
     tab = table()
     try:
+        if getattr(a, "project", None) and not limit_values.PROJECT.fullmatch(a.project):
+            raise Usage("a project is a lower-case name or *")
+        if a.verb == "preset":
+            return cmd_preset(a, tab)
+        if a.repo is not None and (a.on or a.all):
+            raise Usage("--repo cannot be combined with --on or --all")
+        if a.verb != "list":
+            key = resolve_key(a.key, tab)
+            if tab[key]["shape"] == "repository":
+                return cmd_repository(a, key, tab[key])
+            if a.repo is not None:
+                raise Usage("--repo goes with a repository limit only")
+        elif a.repo is not None:
+            if a.group and not any(tab[k].get("group") == a.group for k in tab):
+                raise Usage("no limits group %r" % a.group)
+            keys = [k for k in sorted(tab) if tab[k]["shape"] == "repository"
+                    and (not a.group or tab[k].get("group") == a.group)]
+            if a.group and not keys:
+                raise Usage("group %r has no repository limits; drop --repo" % a.group)
+            return cmd_list(a, tab, keys)
         if a.verb == "list":
-            return cmd_list(a, tab, sorted(tab))
+            keys = [k for k in sorted(tab) if not a.group or tab[k].get("group") == a.group]
+            if a.group and not keys:
+                raise Usage("no limits group %r" % a.group)
+            return cmd_list(a, tab, keys)
         if a.verb == "get":
             return cmd_list(a, tab, [resolve_key(a.key, tab)])
         if a.verb == "set":
@@ -1189,8 +1896,14 @@ def main(argv=None):
             return cmd_set(a, tab)
         return cmd_unset(a, tab)
     except Usage as e:
-        print("regatta limit: %s" % e, file=sys.stderr)
+        say("regatta limit: %s" % e)
         return 2
+    except Unknown as e:
+        say("regatta limit: %s" % e)
+        return 3
+    except (Interrupted, KeyboardInterrupt) as e:
+        say("regatta limit: %s" % ("interrupted" if isinstance(e, KeyboardInterrupt) else e))
+        return 130
 
 
 if __name__ == "__main__":

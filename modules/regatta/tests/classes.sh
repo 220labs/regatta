@@ -6,10 +6,10 @@
 # config dir's `regatta/overlay` marker; writes nothing. check.sh runs it.
 #   bash modules/regatta/tests/classes.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 # `.claude/workflow.json`'s `autofinish_exclude` is hand-kept: a path a live hook or an overlay shim runs from
 # this checkout, missing from it, lands through autofinish unreviewed (the B4-fixes review, 2026-10-20: the core's
@@ -102,7 +102,7 @@ check "$(printf '%s\n' "$out" | sed -n 's/^RESULT //p')" none "no live path lies
 # It also prints G1's count: the landings of the last 7 days on HEAD that touched the list (a
 # session trailer is one landing, else one committer second), the number S2 and S7 move.
 echo "class 1: the judges and what they load are all on autofinish_exclude"
-out=$(python3 -I - "$ROOT" <<'PY'
+out=$(python3 -I -B - "$ROOT" <<'PY'
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -112,80 +112,22 @@ if not wf.is_file():
     print("RESULT none")
     sys.exit(0)
 exclude = tuple(json.loads(wf.read_text()).get("autofinish_exclude") or ())
-JUDGES = ("modules/wharf-runs/bin/autofinish", "modules/wharf-runs/bin/autofinish-run", "modules/wharf-runs/bin/dispatch",
-          "modules/wharf/libexec/pr", "modules/wharf/bin/review-gate", "modules/wharf-runs/bin/check",
-          "modules/wharf-runs/bin/wharf", "modules/keel/bin/keel", "modules/lighthouse/bin/account",
-          "modules/aurora/bin/weekly-run", "modules/helm/libexec/skipper-run")
-by_name, every = {}, set()
-for m in sorted((root / "modules").iterdir()):
-    for sub in ("bin", "hooks", "lib", "libexec"):
-        for f in sorted((m / sub).rglob("*")) if (m / sub).is_dir() else ():
-            if f.is_file() and "__pycache__" not in f.parts:
-                r = f.relative_to(root).as_posix()
-                by_name.setdefault(f.name, []).append(r)
-                every.add(r)
-REF = re.compile(r'(?:common\.tool|peer|tool)\("([^"]+)"|BIN / "([^"]+)"|HERE, "([^"]+)"|HERE / "([^"]+)"'
-                 r'|SourceFileLoader\("[^"]+",\s*(?:str\()?[^,)]*?"([^"]+)"|^\s*import ([A-Za-z_]+)\b'
-                 r'|^\s*from ([A-Za-z_]+) import', re.M)
-SH = re.compile(r'\$\{?[A-Za-z_]+\}?/((?:bin|libexec|hooks|lib)/[A-Za-z0-9_.-]+)')
-# a shell's own lookup, `$(tool x)` / `$(peer x)`: weekly-run runs tend this way (landing review, finding 2)
-SHTOOL = re.compile(r'\$\((?:tool|peer) ([A-Za-z0-9_.-]+)')
-# a path joined from the module's own parts: `HERE.parent / "libexec" / "helm"` (stalls_tick.py, ask)
-JOIN = re.compile(r'"(bin|libexec|hooks|lib)"\s*[/,]\s*"([A-Za-z0-9_.-]+)"')
-QUOTED = re.compile(r'"([A-Za-z_][A-Za-z0-9_.-]*)"')   # a sibling folder named in a string is loaded whole (harness's adapters)
-missing = [j for j in JUDGES if j not in every]
-def edges(p, imports=False):
-    """Every module file `p` imports or execs, by the patterns above (over-approximated); `imports`:
-    only what it imports or loads into its own process (`import`, `from … import`, SourceFileLoader)."""
-    text = (root / p).read_text(errors="replace")
-    here, mod = Path(p).parent, "/".join(p.split("/")[:2])
-    found = []
-    for m in REF.finditer(text):
-        if imports and not any(m.groups()[4:]):
-            continue
-        name = next(g for g in m.groups() if g)
-        n = name if "." in name or name in by_name else name + ".py"
-        sib = (here / n).as_posix()   # a sibling first, then any module's file of that name
-        found += [sib] if sib in every else by_name.get(n, [])
-    if imports:
-        return set(found) - {p}
-    for m in SH.finditer(text):   # a shell's path: this module's file first, then any module's
-        own = "%s/%s" % (mod, m.group(1))
-        found += [own] if own in every else [r for r in every if r.endswith("/" + m.group(1))]
-    for m in SHTOOL.finditer(text):
-        found += by_name.get(m.group(1), [])
-    for m in JOIN.finditer(text):
-        found += [r for r in ["%s/%s/%s" % (mod, m.group(1), m.group(2))] if r in every]
-    for name in set(QUOTED.findall(text)):
-        d = (here / name).as_posix() + "/"
-        found += [r for r in every if r.startswith(d)]
-    return set(found) - {p}
-seen, queue = set(), [j for j in JUDGES if j in every]
-while queue:
-    p = queue.pop(0)
-    if p not in seen:
-        seen.add(p)
-        queue += [c for c in edges(p) if c not in seen]
+sys.path.insert(0, str(root / "modules/regatta/hooks"))
+from path_classes import JUDGES, PathClasses, module_source
+every = {f.relative_to(root).as_posix() for f in (root / "modules").rglob("*")
+         if f.is_file() and module_source(f.relative_to(root).as_posix())}
+leaks = tuple(p for p in json.loads(wf.read_text()).get("autofinish_leaks") or () if isinstance(p, str) and p)
+classes = PathClasses(every, lambda p: (root / p).read_text(errors="replace"), leaks)
+seen, lseen, missing = classes.judges, classes.leaks, classes.missing
+edges = classes.edges
 off = sorted(p for p in seen if not p.startswith(exclude))
 # Class 2 (finding 3): the leak gates take their fence from the core and its loaders, so a file a leak gate
 # imports, off autofinish_leaks, lets a yes at the brief loosen the fence unattended. Walked from every file
-# on the key; an import off it is a finding, and is not followed further. A tool a gate only runs is printed,
+# on the key, and since S6 followed further through an import off it (the lane keeps such a file on the full
+# review until the list is repaired); each import off the key is a finding. A tool a gate only runs is printed,
 # not failed: most name a path in a message or count slots; one whose answer is the gate's verdict is listed
 # by hand (account_guard runs `account allowed`, so `account` is on the key).
-leaks = tuple(p for p in json.loads(wf.read_text()).get("autofinish_leaks") or () if isinstance(p, str) and p)
-lseen, lqueue, loff = set(), sorted(r for r in every if r.startswith(leaks)), set()
-if not leaks:
-    loff.add("no autofinish_leaks in .claude/workflow.json")
-while lqueue:
-    p = lqueue.pop(0)
-    if p in lseen:
-        continue
-    lseen.add(p)
-    for c in edges(p, imports=True):
-        if not c.startswith(leaks):
-            loff.add("%s (imported by %s)" % (c, p))
-        elif c not in lseen:
-            lqueue.append(c)
+loff = {p for p in lseen if not p.startswith(leaks)} if leaks else {"no autofinish_leaks in .claude/workflow.json"}
 ran = sorted({os.path.basename(c) for p in lseen for c in edges(p) - edges(p, imports=True) if not c.startswith(leaks)})
 print("%d files in class 2 from autofinish_leaks; run, not imported, off it: %s" % (len(lseen), " ".join(ran) or "none"))
 print("LEAKS " + ("; ".join(sorted(loff)) or "none"))
@@ -242,6 +184,21 @@ print("; ".join(sorted(miss)) or "none")
 PY
 )
 check "$out" none "every module table a leak gate reads (gate.module_table) lies on autofinish_exclude and autofinish_leaks"
+
+# The list shrinks to the gates (embark 2026-11-02 D3-A; landing-rest, 2026-11-11): an entry under a folder entry
+# holds nothing the folder does not, and only makes the list read longer than it is (three hooks under their
+# module's `hooks/` and trimlib.py under plumb's `lib/` until then). A name that merely starts like another
+# (`bin/autofinish-run` beside `bin/autofinish`) is kept: it names a judge on its own.
+echo "no entry of autofinish_exclude lies under one of its folder entries"
+out=$(python3 -I - "$ROOT" <<'PY'
+import json, os, sys
+wf = os.path.join(sys.argv[1], ".claude", "workflow.json")
+ex = json.load(open(wf)).get("autofinish_exclude") or () if os.path.isfile(wf) else ()
+dirs = [e for e in ex if e.endswith("/")]
+print("; ".join(sorted("%s (under %s)" % (e, d) for e in ex for d in dirs if e != d and e.startswith(d))) or "none")
+PY
+)
+check "$out" none "no entry of autofinish_exclude lies under one of its folder entries"
 
 [ "$fails" -eq 0 ] && echo "classes: all ok" || echo "classes: $fails failed"
 [ "$fails" -eq 0 ]

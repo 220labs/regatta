@@ -8,12 +8,14 @@ set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 A="$D/bin/asks"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ASKS[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json"
 export ASKS_STATE="$T/state" ASKS_FINDINGS="$T/findings" GATE_LOG="$T/gate.jsonl" JEV_LOG="$T/jev.jsonl"
-mkdir -p "$HOME" "$REGATTA_CONFIG"
+mkdir -p "$HOME" "$(cfg_own)"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
@@ -217,14 +219,14 @@ print([k for k in t if re.fullmatch("t[0-9a-f]{6}", k)], all((k, s) in held for 
 rm -rf "$ASKS_STATE"
 
 echo "a guarded repo: refused at the gate per repo, its prompts keep the sieve's labels, the rest go on"
-mkdir -p "$REGATTA_CONFIG/regatta"; echo sysrepo > "$REGATTA_CONFIG/regatta/guarded"; : > "$GATE_LOG"
+mkdir -p "$(cfg_own regatta)"; echo sysrepo > "$(cfg_own regatta/guarded)"; : > "$GATE_LOG"
 out=$("$A" run --digest "$T/digest.json" --no-overrules); check $? 0 "exit 0"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print(sorted({(x["project"], x["by"]) for x in r}))' "$ASKS_STATE/asks.jsonl")" \
   "[('regatta', 'model'), ('sysrepo', 'sieve')]" "  the guarded repo's rows by the sieve, the other's by the model"
 check "$(python3 -c 'import json,sys; print(sorted({json.loads(l)["source"] for l in open(sys.argv[1])}))' "$GATE_LOG")" "['regatta']" \
   "  the gate saw the open repo only, named as the source"
 check "$(echo "$out" | grep -c 'refused')" 1 "  the refusal named in the run's line"
-rm -f "$REGATTA_CONFIG/regatta/guarded"; rm -rf "$ASKS_STATE"; : > "$GATE_LOG"
+rm -f "$(cfg_own regatta/guarded)"; rm -rf "$ASKS_STATE"; : > "$GATE_LOG"
 
 echo "--dry-run writes nothing; numbers before any run says so"
 "$A" run --digest "$T/digest.json" --no-model --no-overrules --dry-run > /dev/null; check "$(ls "$ASKS_STATE" 2>/dev/null | wc -l | tr -d ' ')" 0 "dry run: no state"
@@ -326,6 +328,26 @@ PY
 rm -rf "$ASKS_STATE"
 
 echo "evolve S11: the theme ledger's merge pass (one evolve.theme call a month over the slugs)"
+check "$(python3 - "$D/bin/knowledge-numbers" "$T/step-plans" <<'PY'
+import json, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+kn = SourceFileLoader("kn_steps", sys.argv[1]).load_module()
+root = Path(sys.argv[2]); root.mkdir()
+for key in ("steps", "blocks"):
+    d = root / key; d.mkdir()
+    plan = {"tasks": {"work": {"ship": "demo"}},
+            "blueprints": {"demo": {key: {"work": "digest"}, "orca_run": "r"}}}
+    (d / "plan.json").write_text(json.dumps(plan))
+assert all(set(r["tasks"]) == {"work"} for r in kn.ship_records(root))
+d = root / "steps"
+plan = json.loads((d / "plan.json").read_text())
+plan["blueprints"]["demo"]["blocks"] = {"stale": "digest"}
+(d / "plan.json").write_text(json.dumps(plan))
+assert all(set(r["tasks"]) == {"work"} for r in kn.ship_records(root))
+print("steps and legacy blocks counted; steps wins")
+PY
+)" "steps and legacy blocks counted; steps wins" "knowledge-numbers reads both blueprint step schemas"
 cat > "$T/mkledger.py" <<'PY'
 import json, os, sys
 state, n_extra = sys.argv[1], int(sys.argv[2])

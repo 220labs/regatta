@@ -1,6 +1,6 @@
 ---
 name: pitch
-description: 'Render one Markdown document — a proposal, a strategy, a captain review — for the people it is for, from that one text: the captain page, read in full, generated from the document (`pitch memo`); the commodore deck, sent and read alone, and the admiral deck, spoken over, both built from the deck fence at the document''s end (`pitch build`); all held to the document by `pitch check` and published as private Artifacts, the page first, their links kept in a sidecar. Use for "make a memo of this", "turn this into a deck", "send them the deck", "pitch this to <reader>", or when a document changed and its renders must follow.'
+description: 'Render one Markdown document — a proposal, a strategy, a captain review — for the people it is for, from that one text: the captain page, read in full, generated from the document (`pitch memo`); the commodore deck, sent and read alone, and the admiral deck, spoken over, both built from the deck fence at the document''s end (`pitch build`); all held to the document by `pitch check` and published to spacesheep, the page first, a space per render kept in a sidecar. Use for "make a memo of this", "turn this into a deck", "send them the deck", "pitch this to <reader>", or when a document changed and its renders must follow.'
 argument-hint: <document.md> [captain|admiral|commodore|all]
 effort: high
 allowed-tools: Bash(pitch:*), Bash(*sextant/*bin/pitch *), Bash(realpath *)
@@ -19,8 +19,12 @@ own, type the printed path followed by `/bin/pitch`, bare: no `python3`, `~`, `.
 before it, since an allow rule names that one spelling. No `bin/pitch` there means the skill was
 copied, not linked: stop and say so. The method behind every rule
 is [method.md](method.md), beside this file; every key of the project's `pitch.json` is in
-[config.md](config.md). The renders reach a reader through the Artifact tool; this skill writes no
-PPTX or PDF of its own.
+[config.md](config.md). The renders reach a reader only through spacesheep, never as claude.ai
+Artifacts. **The format limit:** spacesheep serves pages, so both decks are published as standalone
+HTML with inline slides, styles and controls. The former Slides artifact's native `.pptx` download
+is lost. A reader needing a file keeps the HTML (Save Page) or prints it to PDF; an editable PowerPoint
+file needs a separate, explicitly requested conversion from the checked slide sources. This skill
+promises no PPTX export. A configured webfont still needs its HTTPS font service.
 
 **The one rule: one document, several renders, no prose typed twice.** The document is the truth;
 the renders are views of it. A correction goes into the document first, then every render is
@@ -50,13 +54,21 @@ The argument after the document picks the renders: `captain` the page, `admiral`
 
 | The occasion | The render | What the reader gets |
 | --- | --- | --- |
-| a reader alone, with time: sent, linked, handed over | **captain**: the page, read in full | the whole document, its tables and its figures |
-| a reader who asked for the deck, reading it alone | **commodore**: the sent deck, about fifty words a slide, with links | the deck, its last slide linking the captain page |
-| a room, someone speaking | **admiral**: the deck, about twenty words a slide | the deck on the screen and the captain page in every hand |
+| a reader alone: sent, linked, handed over | **captain**: the page, read in full | the whole document, the answer and the plan on its first screen |
+| a reader who asks for something short, or for the deck, reading it alone | **commodore**: the sent deck, re-cut to the plan, about fifty words a slide, with links | the plan slide by slide, its last slide linking the captain page |
+| a room that can read first | **captain**, read in silence at the start, then **admiral** | the page in every hand for the first minutes, then the talk |
+| a room, someone speaking | **admiral**: the deck, about twenty words a slide, walking the plan | the deck on the screen and the captain page in every hand |
 
-The admiral deck is never sent alone: without its speaker it says too little, and the page is what
-makes it honest (method.md, section 1). When a reader asks for "the deck" to read by themselves, send
-the commodore, and its link to the page.
+The captain page is the default: a reader alone gets it unless they ask for something shorter. Offer
+a room the silent read whenever the meeting allows a few minutes for it. The admiral deck is never
+sent alone: without its speaker it says too little, and the page is what makes it honest (method.md,
+section 1). When a reader asks for something short or for "the deck" to read by themselves, send the
+commodore, re-cut to the plan (renders-plan D2-C: its slides are the plan's parts, written by hand from
+the document, never a pitch of the options), and its link to the page. A deck of a document with a plan
+shows the plan's total, the first step's date, the date to answer by and the date we will know by on
+screen; `plan.carried` holds both decks to it. Formats accumulate (method.md, section 1, "Formats
+accumulate"): an older commodore deck still builds and checks, and is re-cut when its document gets a
+plan.
 
 ## 3. The brand
 
@@ -64,7 +76,7 @@ The renders take their look from the project's `pitch.json`, never from a page t
 deck's colours from `layout` and `palette`, its face from `face`; the page's light colours from
 `layout`, its dark ones from `memo.dark`. Where they come from, the first that exists:
 
-1. a Design System artifact named in `publish.design_system`: read its README and tokens, and put
+1. a design-system reference named in `publish.design_system` (an older Artifact URL may be a source): read its README and tokens, and put
    them into `pitch.json`;
 2. the brand doc in `publish.brand`, else the newest `docs/brand-<date>.md`: the tokens read from
    the project's live site (ink, paper, accent, muted, light and dark), the faces, the wordmark;
@@ -80,7 +92,8 @@ render` on the deck (method.md, section 5, "The calibrator").
   block it cannot place (raw HTML, an image, a diagram, indented code) is listed by line and nothing
   is written: rewrite that block in the document. A page someone wrote by hand is overwritten only
   with `--replace`, once its words are all in the document.
-- **The decks:** their words go into one ```` ```deck ```` fence at the document's end, a JSON list
+- **The decks:** their words go into one ```` ```deck ```` fence at the document's end (in a captain review after the decisions, behind a `---` rule and above
+  the open-feedback line, as `/captain`'s template has it), a JSON list
   with one object per slide (`id`, `headline` stating the message, at most three `statements`, the
   `note` the speaker says, optionally a `graphic`); the builder's comment in `bin/pitchlib.py` gives
   every key. `pitch build <document.md>` writes the admiral's slides, and on its first run the deck
@@ -97,7 +110,10 @@ render` on the deck (method.md, section 5, "The calibrator").
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
   spoken deck) and `claims.commodore_must_appear` (the document and the sent deck), keyed by the
-  document's stem.
+  document's stem. A deck the fence of a document with a plan builds needs no entry: the plan's four
+  anchors stand as its pins (`plan.carried`; for a document that is no captain review, only when all four
+  read); add one only for a claim beyond them. A deck built from
+  `slides.json` still owes its entry.
 - `pitch check <document.md>` green before anything is published, every time.
 
 ## 5. Publish, the page first
@@ -105,25 +121,52 @@ render` on the deck (method.md, section 5, "The calibrator").
 The page goes first because the commodore links to it: its URL exists only once the page is
 published.
 
-1. **Read the sidecar first**: `<stem>.pitch.json` beside the document (config.md, section 12). An
-   artifact is keyed by the file it was published from, so a render published again from another
-   working copy becomes a second artifact, and the link the reader has stops updating. Where the
-   sidecar records a render's URL, publish to that URL.
-2. **The captain page**: the Artifact tool, `file_path` the page; the first time with an `icon` and a
-   one-sentence `description`. Record `published.memo`: its `url`, `first_published` (today) and
-   `file`.
-3. **The commodore deck**, when it is wanted: put the page's URL from `published.memo.url` into the
-   last slide's `links` in the fence (it is in the sidecar, so `commodore.links` passes it), `pitch
-   build <document.md> --deck commodore`, `pitch check <document.md>`. Then the Slides artifact type:
-   find it with `Artifact` `list` `scope: "types"` (never a remembered link), create the deck once from
-   its `type_url` with the document's title, and follow the type's own instructions to publish the
-   deck's files (`project/deck.json` and `project/slides/<id>.html`, from the commodore's folder).
-   Record `published.commodore_deck`: `url`, `first_published`, `type_url`, `folder`.
-4. **The admiral deck**: the same type, the same way, from the admiral's folder; a deck of its own,
-   never the commodore's artifact. Record `published.admiral_deck`: `url`, `first_published`,
-   `type_url`, `folder`.
-5. **Assets** (the wordmark, an image): uploaded once with the Artifact tool's `asset: true` and
-   referenced exactly as the upload returned it; recorded in `assets` as `{"<file>": "<url>"}`.
+`pitch publish` first applies the registry and guarded-document policy shared with keel. An
+unreadable policy or missing keel peer refuses publication. Protected documents are refused,
+including a confidential scope with an authorized Team: this publisher cannot verify the Team
+publication lifecycle. Team publication is unavailable from `pitch publish`.
+
+1. **Read the sidecar first**: `<stem>.pitch.json` beside the document (config.md, section 12).
+   `published.<render>.space` is the stable spacesheep id; every republish passes it as `--space`,
+   including from another worktree. `base_sha` records the render's source version and is passed as
+   `--base` on updates, even in a new session. After a server merge it keeps `merged.base_sha`, not
+   the merged version containing changes absent from the local render. A space record without a
+   source version refuses updates until the version these files came from is recorded; never guess
+   the live version. Each render has a space of its own. An old Artifact entry keeps
+   its URL and gets a note to republish; never delete a published Artifact. An explicit publish to
+   spacesheep records its old entry as `previous_artifact`.
+2. **The captain page**: `pitch publish <document.md> --render captain --dry-run` first to inspect
+   the deploy command, then `pitch publish <document.md> --render captain` when publishing is part
+   of the task. It runs `spacesheep deploy <staging-dir> --title … --json --no-manifest` from the
+   document's checkout root. Pitch passes that checkout's `.env` `SPACESHEEP_KEY` to the child;
+   an explicit environment key takes precedence. Credentials never appear in the deploy command.
+   The directory contains only `index.html`, never the source checkout. First publishes add `--new
+   --visibility private`; updates add `--space <id>`. The sidecar is saved after each success with
+   `provider: "spacesheep"`, `space`, `url` and `first_published`. CLI failures stop the pass; a missing
+   space is never silently replaced. A response missing a source version saves the space link but
+   stops further publishing until its base is recovered. The deploy counts with keel's and helm's daily publish log.
+   A live publish locks the sidecar through checking, deployment and recording; an overlapping run
+   refuses until it exits. The reusable lock file lives in the checkout's git dir (`pitch-locks/`),
+   never beside the document, so a hook that adds every file never commits it.
+3. **The commodore deck**, when wanted: put `published.memo.url` in the last slide's `links` in the
+   fence, `pitch build <document.md> --deck commodore`, then `pitch check <document.md>`. Run
+   `pitch publish <document.md> --render commodore`. It wraps the checked slides, in `deck.json`
+   order, as one HTML page with navigation, readable speaker notes and print CSS, and saves
+   `published.commodore_deck`. Publish the captain separately first when its URL does not exist yet.
+4. **The admiral deck**: `pitch publish <document.md> --render admiral`, its own HTML page and
+   `published.admiral_deck`. Once the page's URL is linked, `pitch publish <document.md>` publishes
+   all existing renders in order: page, commodore, admiral. `--dry-run` never deploys or writes a
+   sidecar, and its temporary stages are removed on return. Font stylesheets come from the deck
+   index's validated Google Fonts declarations; Slides-only font asset paths are refused.
+5. **Assets** (the wordmark, an image): use inline SVG or HTTPS URLs from the project's asset host,
+   recorded in `assets` as `{"<file>": "<url>"}`. `publish.asset_host` permits that host in page checks;
+   local resource paths, including `input` `src`, `img` and `source` `srcset` candidates and SVG
+   `image`/`use`/`feImage` `href` or `xlink:href` values, plus `object`, `embed`, `track` and CSS `image-set` dependencies,
+   are refused before
+   deployment. SVG presentation attributes such as `filter` and `fill` join this check; internal
+   `url(#id)` fragments pass. Inline nonempty iframe `srcdoc` contents in the parent page first.
+   Nonempty inline module scripts must first be bundled into a classic inline script;
+   the single-file publisher cannot resolve their dependency graphs. No Artifact asset upload is a publish road.
 6. `pitch check <document.md>` again (it holds the sidecar's shape, and refuses one naming a render
    that is gone), then commit the document, its renders and its sidecar together.
 
@@ -140,15 +183,15 @@ and good structure is a fine deliverable. `publish.images` picks the route:
 | `flow` | an image model in a browser on the project's login, a person present |
 | `imagen` | an image API on the project's billing account: real money, per image |
 
-Whatever the route: the file is uploaded as an asset, its route and prompt are recorded in the
+Whatever the route: export its file for inline use or the project's HTTPS asset host; its route and prompt are recorded in the
 sidecar's `images`, and a generated image is never presented as a photograph of something real. A
 route that is not set up says so in one line; the render goes on without the image.
 
 ## 7. Hand over, and keep it held
 
 - `pitch renders <document.md> --links` prints the links as one line; it exits 1 when a render has
-  no URL yet. Say once beside them: "private until shared from the page's Share menu; the deck
-  downloads as PPTX or PDF from its page". Name what was not verified: a layout at phone width you did
+  no URL yet. Say once beside them: "New spaces are private until shared on spacesheep; save the HTML
+  or use Print / Save PDF for a file. There is no native PPTX download." Name what was not verified: a layout at phone width you did
   not look at, an image route that was skipped.
 - Wire the check where the project's own check runs, naming the module as config.md section 13 does,
   through `PITCH` with that section's home-folder default: in a shell check line, `"$PITCH" check
@@ -156,4 +199,4 @@ route that is not set up says so in one line; the render goes on without the ima
   section's template. Never one machine's absolute path, and never a bare `pitch`,
   which is on PATH only in a session's Bash.
 - When the document changes later: correct the document, `pitch memo`, the fence, `pitch build` (both
-  decks), `pitch check`, publish again to the sidecar's URLs, the page first, one commit.
+  decks), `pitch check`, publish again to the sidecar's space ids, the page first, one commit.

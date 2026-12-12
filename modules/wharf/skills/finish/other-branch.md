@@ -1,0 +1,22 @@
+# /finish <branch> — finish work another session left
+
+Part of the finish skill (`SKILL.md` beside this file). Read when `$ARGUMENTS` names a branch (`SKILL.md` says when it does) that this session is not on.
+
+**`/finish <branch> [--merge]` — finish work another session left** (D3,
+`docs/record/shipping-and-pickup-2026-09-25.md`). The owner's route from the phone for a branch a session
+paused on the other Mac: one message in any live session of that repo. When `$ARGUMENTS` names a branch this
+session is not on:
+
+1. `pickup open '<branch>' --here` — the branch's worktree
+   (from origin when that is the only copy), `.env` linked, a fast-forward, a stale lock
+   released, and the context bundle. It refuses a launched branch. When it prints a ⚠ — the
+   branch's session is still running, here or on the other machine; files there are not on
+   origin; a divergence — stop, report it with the end-session line it printed, and go no
+   further: finishing under a live writer rewrites its history.
+2. `EnterWorktree` with the path it printed, and read the bundle: it is the only record of
+   what the branch was for.
+3. Phase 1–3 of `SKILL.md`, with two differences. Gate 0 accepts a lock that is free, or expired and
+   held by a session step 1 did not report running — this session takes it at its first
+   write. And the commits of the session(s) that made the
+   branch are the work the owner asked to finish, not "commits from another session" to pause on
+   (step 10); a third session's commits still pause.

@@ -4,6 +4,7 @@
 # --on auto and --slots. A scratch registry and config dir; a stand-in ssh; no network, no model.
 #   bash modules/wharf-runs/tests/test_berth.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
@@ -12,7 +13,6 @@ unset DISPATCH_HOST CLAUDE_UNATTENDED REGATTA_UNATTENDED DISPATCH_LABEL DISPATCH
 # the running session's id would make each case a typed skipper, whose dispatch runs the real `helm page` (S1)
 unset CLAUDE_CODE_SESSION_ID
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # hosts are fixture names (h1 the Mac under test, h2 its peer): no real host in the suite (the design's S6b)
 cat > "$T/repos.json" <<'EOF'
 {"repos": {"pub": {"hosts": ["h1", "h2"]}, "solo": {"hosts": ["h1"]}, "free": {"hosts": ["h1", "h2"]}, "far": {"hosts": ["h2"]}},
@@ -43,7 +43,7 @@ check "$(CLAUDE_REPOS_JSON="$T/odd.json" python3 "$B/berth" pub --json --no-log 
   "an open scope whose repos is a string beside it: no crash, the berths as before"
 grep -q "no host may take far" "$T/out"; check "$?" "0" "  …saying why"
 check "$(python3 "$B/berth" free --json --no-log | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["candidates"], d["source"])')" \
-  "['h2', 'h1'] no berths: each peer, then this Mac" "a scope with no berths: dispatch's order before berth (each peer, then here)"
+  "['h2', 'h1'] no berths: every fleet host" "a scope with no berths: every fleet host, narrowed by explicit clone hosts"
 
 echo "log-only (neither key set): the first that answers, the load rule's pick beside it"
 check "$(PEER="20.0 10" BERTH_LOADAVG="1.0 10" BERTH_SLOTS="1 3" bj pub --no-log)" "h2 h1 False" "a loaded peer: still the pick, the load rule would take this Mac"
@@ -86,7 +86,7 @@ git init -q --bare "$T/origin.git"; git init -q -b main "$T/repo"
   && git checkout -q -b claude/h1/2026-10-21-demo && mkdir -p docs/handoff && echo "# b" > docs/handoff/2026-10-21-demo.md \
   && git add . && git commit -qm seed && git remote add origin "$T/origin.git" && git push -q origin claude/h1/2026-10-21-demo 2>/dev/null \
   && git checkout -q main) || cp -R "$T/repo/.git/." "$T/origin.git/"
-printf -- '- physical: none\n' > "$T/repo/AGENTS.md"
+printf -- '# Test repository\n' > "$T/repo/AGENTS.md"
 mkdir -p "$HOME/projects"; ln -s "$T/repo" "$HOME/projects/pub"; ln -s "$T/repo" "$HOME/projects/far"
 cat > "$T/launchctl" <<EOF
 #!/bin/sh

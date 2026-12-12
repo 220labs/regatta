@@ -3,13 +3,15 @@
 # The one thing it cannot stub is Apple's audio converter, so it makes a real recording with
 # `say` and lets afconvert do its job.        bash modules/sextant/tests/sparks.sh (macOS only)
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # A config dir of the suite's own, before any case moves HOME: the core is found from this
 # checkout (lib/find_core.py), and no private value of the Mac's leaks into a case — no overlay
 # marker, so it reads as a stranger's install: every sextant/ key absent, its default in force.
-export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$REGATTA_CONFIG"
-unset REGATTA_HOME CLAUDE_REPOS_JSON
+export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own)"
+unset REGATTA_HOME CLAUDE_REPOS_JSON SPARKS_INTAKE
 mkdir -p "$T/out" "$T/archive" "$T/bin"   # not "$T/in": the first case is a missing inbox
 # No config by default: the runner must be useless without one, and the env must still win.
 export SPARKS_CONFIG="$T/none.json"
@@ -26,7 +28,6 @@ HAIKU='{"kind": "generate", "provider": "claude", "model": "haiku"}'
 export GATE_TABLE="$T/models.json"; table "$HAIKU"
 for v in $(env | sed -n 's/^\(GATE_[A-Z0-9_]*\)=.*/\1/p'); do [ "$v" = GATE_TABLE ] || unset "$v"; done   # the caller's overrides
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 touch "$T/model.bin"
 cat > "$T/bin/whisper" <<'EOF'
@@ -106,6 +107,7 @@ grep -q 'PERSONAL PROMPT from the vault' "$T/claude-args.txt"; check $? 0 "  the
 grep -q -- '--model haiku' "$T/claude-args.txt"; check $? 0 "  the table picks the model"
 grep -q -- '--model sonnet' "$T/claude-args.txt"; check $? 1 "  and a model left in the config is ignored"
 grep -q '"-l" "ru"\|-l ru' "$T/whisper-args.txt"; check $? 0 "  the config picks the language"
+grep -q -- '-mc 0' "$T/whisper-args.txt"; check $? 0 "  whisper gets no earlier text as its prompt (-mc 0: the loop that lost Recording 70)"
 say -o "$T/in/override.aiff" "A memo on one run's model" 2>/dev/null
 GATE_SPARKS_SHAPE_MODEL=sonnet python3 "$B/sparks" >/dev/null
 grep -q -- '--model sonnet' "$T/claude-args.txt"; check $? 0 "GATE_SPARKS_SHAPE_MODEL overrides the table for a run"
@@ -891,11 +893,11 @@ echo "$out" | grep -q 'hospital'; check $? 0 "show in the owner's terminal print
 echo "$out" | grep -q 'We could build a tool'; check $? 0 "  with the sentence before it"
 out=$(reds list)
 echo "$out" | grep -q "$a.*2 pending.*health 1, secret 1"; check $? 0 "list: the recording, its pending notes, a count per category"
-cp "$note1" "$T/note1.bak"; sed -i '' 's/^Editors want a timeline\./Editors want a timeline, edited after filing./' "$note1"; rm -f "$T/shape-input.txt"
+cp "$note1" "$T/note1.bak"; sed -i '' 's/^Editors want a timeline\./Editors want a timeline, edited after filing./' "$note1"; rm -f "$T/shape-input.txt"  # cq: sed-i a Darwin-only suite, BSD sed by design
 out=$(reds release "$hid" 2>&1; echo "exit $?")
 echo "$out" | grep -q 'edited since filing'; check $? 0 "release refuses a note edited since filing"
 [ ! -f "$T/shape-input.txt" ]; check $? 0 "  without a re-shape"
-cp "$T/note1.bak" "$note1"; sed -i '' 's/^status: new$/status: kept/' "$note1"
+cp "$T/note1.bak" "$note1"; sed -i '' 's/^status: new$/status: kept/' "$note1"  # cq: sed-i a Darwin-only suite, BSD sed by design
 out=$(reds release "$hid")
 echo "$out" | grep -q 'released 1, 1 still hidden'; check $? 0 "release: one put back, one still hidden"
 grep -q 'My father was in the hospital last week.' "$T/shape-input.txt"; check $? 0 "  the sentence is back in the re-shape's input"
@@ -1210,19 +1212,19 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/notify.txt"\n' "$V" > "$T/bin/not
 
 echo "the private values, through the config dir (the design's C3)"
 say -o "$D/in/source.aiff" "a recording that waits for its source" 2>/dev/null
-redcfg '{}'; mkdir -p "$REGATTA_CONFIG/sextant"; printf 'owner-vault\n' > "$REGATTA_CONFIG/sextant/source"
+redcfg '{}'; mkdir -p "$(cfg_own sextant)"; printf 'owner-vault\n' > "$(cfg_own sextant/source)"
 out=$(red)
 echo "$out" | grep -q "refused: data from owner-vault goes to typesafe only with"; check $? 0 "sextant/source names the guarded source the refusal states"
-rm -f "$REGATTA_CONFIG/sextant/source"; mkdir -p "$REGATTA_CONFIG/regatta"; : > "$REGATTA_CONFIG/regatta/overlay"
-for k in owner guarded orca-deny log-dir projects; do mkdir -p "$REGATTA_CONFIG/regatta"; printf 'x\n' > "$REGATTA_CONFIG/regatta/$k"; done
-printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/log-dir"; printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/projects"
+rm -f "$(cfg_own sextant/source)"; mkdir -p "$(cfg_own regatta)"; : > "$(cfg_own regatta/overlay)"
+for k in owner guarded orca-deny log-dir projects; do mkdir -p "$(cfg_own regatta)"; printf 'x\n' > "$(cfg_own "regatta/$k")"; done
+printf '%s\n' "$T" > "$(cfg_own regatta/log-dir)"; printf '%s\n' "$T" > "$(cfg_own regatta/projects)"
 redcfg '{"typesafe": "test: the fake server only"}'
 out=$(red)
 echo "$out" | grep -q "sextant/source is missing"; check $? 0 "an overlay installed and sextant/source missing: redaction refuses, fail-closed"
-rm -rf "$REGATTA_CONFIG/regatta"
-printf '%s\n' "$T/where.log" > "$REGATTA_CONFIG/sextant/log"
+rm -rf "$(cfg_own regatta)"
+printf '%s\n' "$T/where.log" > "$(cfg_own sextant/log)"
 check "$(env -u SPARKS_LOG python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CFG['log'])")" "$T/where.log" "sextant/log moves the log; SPARKS_LOG still wins"
-rm -f "$REGATTA_CONFIG/sextant/log"
+rm -f "$(cfg_own sextant/log)"
 check "$(env -u SPARKS_LOG -u SPARKS_CONFIG python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CONFIG)")" "$REGATTA_CONFIG/sextant/sparks.json" "the default config is sextant/sparks.json in the config dir"
 check "$(env -u SPARKS_REPOS python3 -c "from importlib.machinery import SourceFileLoader as L; s = L('sparks', '$B/sparks').load_module(); print(s.CFG['repos'], s.candidates())")" "None {}" "no registry at all: no candidates, no stack trace"
 check "$(env -u SPARKS_REPOS CLAUDE_REPOS_JSON="$T/repos.json" python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CFG['repos'])")" "$T/repos.json" "  the registry through the core's repos_json()"
@@ -1288,7 +1290,7 @@ A="$T/acts"; mkdir -p "$A/ideas" "$A/projects/shop/docs/meetings" "$A/projects/l
 for r in shop lab pub vault; do git init -q -b main "$A/projects/$r"; done
 D0=$(date +%Y-%m-%d); D1=$(python3 -c "import datetime as d; print(d.date.today()-d.timedelta(days=40))")
 HERE=$(python3 -c "import sys; sys.path.insert(0, '$B/../../regatta/hooks'); import common; print(common.host_name())")
-mkdir -p "$REGATTA_CONFIG/regatta"; printf 'Robin\n' > "$REGATTA_CONFIG/regatta/owner"
+mkdir -p "$(cfg_own regatta)"; printf 'Robin\n' > "$(cfg_own regatta/owner)"
 printf -- '---\nby: sam\nstatus: new\n---\n\n# Tidy the kiln page\n\nPlease tidy the kiln page.\n' > "$A/ideas/$D0-tidy.md"
 printf -- '---\nstatus: dropped\n---\n\n# Dropped one\n\nNot this.\n' > "$A/ideas/$D0-dropped.md"
 printf -- '---\nstatus: new\n---\n\n# An old one\n\nToo old.\n' > "$A/ideas/$D1-old.md"
@@ -1329,11 +1331,11 @@ acts --days x >/dev/null 2>&1; check $? 2 "--days wants a number: usage, exit 2"
 echo '{"sparks": "off"}' > "$A/peers.json"
 check "$(acts | pyj 'print(sorted(set(x["kind"] for x in d)))')" "['promise']" "the sparks peer off: no ideas pool read, a meeting's promises still are"
 rm "$A/peers.json"
-: > "$REGATTA_CONFIG/regatta/overlay"; for k in guarded orca-deny; do printf 'x\n' > "$REGATTA_CONFIG/regatta/$k"; done
-printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/log-dir"; printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/projects"
+: > "$(cfg_own regatta/overlay)"; for k in guarded orca-deny; do printf 'x\n' > "$(cfg_own "regatta/$k")"; done
+printf '%s\n' "$T" > "$(cfg_own regatta/log-dir)"; printf '%s\n' "$T" > "$(cfg_own regatta/projects)"
 out=$(acts 2> "$A/src.err")
 check "$(echo "$out" | pyj 'print(sorted(set(x["kind"] for x in d)))') $(grep -c 'sextant/source is missing' "$A/src.err")" "['promise'] 1" "an overlay and no sextant/source: no pool note leaves under a source the gate does not guard; promises do"
-rm -f "$REGATTA_CONFIG/regatta/overlay" "$REGATTA_CONFIG/regatta/guarded" "$REGATTA_CONFIG/regatta/orca-deny" "$REGATTA_CONFIG/regatta/log-dir" "$REGATTA_CONFIG/regatta/projects"
+rm -f "$(cfg_own regatta/overlay)" "$(cfg_own regatta/guarded)" "$(cfg_own regatta/orca-deny)" "$(cfg_own regatta/log-dir)" "$(cfg_own regatta/projects)"
 printf '{ "notes": "%s/ideas", "split": "topics", "host": "nowhere" }\n' "$A" > "$A/ideas.json"
 acts > "$A/host.out" 2> "$A/host.err"; check "$? $(wc -c < "$A/host.out" | tr -d ' ') $(grep -c 'read on nowhere' "$A/host.err")" "3 0 1" "a Mac the pool's config does not name reads nothing: exit 3, one line (one host cards a note)"
 printf '{ "notes": "%s/ideas", "split": "topics", "host": "%s" }\n' "$A" "$HERE" > "$A/ideas.json"
@@ -1342,7 +1344,7 @@ printf '{ "notes": "%s/no-such-pool", "split": "topics", "host": "nowhere" }\n' 
 printf '{ "also": ["ideas.json"], "host": "%s" }\n' "$HERE" > "$A/root.json"
 acts > "$A/host.out" 2> "$A/host.err"; check "$? $(wc -c < "$A/host.out" | tr -d ' ')" "3 0" "  the pool's folder absent here: its config still names the Mac, never the root config's host (two Macs would card one note)"
 printf '{ "also": ["ideas.json"] }\n' > "$A/root.json"
-rm -f "$REGATTA_CONFIG/regatta/owner"
+rm -f "$(cfg_own regatta/owner)"
 grep -qE '/Users/|projects/_' "$B/sparks"; check $? 1 "acts names no owner's path"
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

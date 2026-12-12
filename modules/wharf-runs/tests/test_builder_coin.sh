@@ -6,24 +6,30 @@
 # launchd job, session or network is touched. Every name is synthetic. Portable: it runs on Linux too.
 #   bash modules/wharf-runs/tests/test_builder_coin.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
+# a row's own put onto the hosts ref (buildercoin's publish) is detached: never one left running past a case; the
+# hosts ref's cases put by hand
+export BUILDERCOIN_PUBLISH=off
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 hasnt() { if [ ! -f "$1" ]; then echo "  FAIL $3: no file $1 to read"; fails=$((fails+1)); elif grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
-export HOME="$T/home"; H="$HOME"; HL="$H/Library"; LA="$HL/LaunchAgents"; mkdir -p "$LA"   # H: one spelling of the scratch home
+export HOME="$T/home"; H="$HOME"; HL="$H/Library"; LA="$HL/LaunchAgents"; JD="$HOME"/.local/state/wharf-runs/jobs; mkdir -p "$LA"   # H: one spelling of the scratch home
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 export ACCOUNTS_FILE="$T/no-accounts.json"
 # a moved HOME drops the global git identity (AGENTS.md: a suite that moves HOME and commits)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
 ROWS="$HL/Logs/claude-weekly/builder-rotation.jsonl"; RUNS="$HL/Logs/claude-weekly/run-seed-runs"
-KEY="$REGATTA_CONFIG/wharf-runs/builder-rotation"
+KEY="$(cfg_own wharf-runs/builder-rotation)"
+# the old roads (the coin's Opus fallback, the 30-minute re-draw, the pre-flight fallback) run under the owner's override;
+# the cases that drop it below prove the default, where the draw stands (buildercoin's OVERRIDE_KEY)
+OVR="$(cfg_own wharf-runs/draw-override)"; mkdir -p "${OVR%/*}"; echo claude > "$OVR"
 UNTIL=$(python3 -c 'import datetime; print(datetime.date.today() + datetime.timedelta(days=20))')
 PAST=$(python3 -c 'import datetime; print(datetime.date.today() - datetime.timedelta(days=1))')
 # a fire time a few days out, in launchd's "YYYY-MM-DD HH:MM" (portable: no BSD date -v)
@@ -64,7 +70,7 @@ seed bullet-worker "- Tier: worker"
 seed bullet-prin "- Tier: principal-worker"
 seed plain "Tier: Opus 5.5 high, per the rules' tier table"
 seed xhigh "Tier: Opus 5.5 xhigh"
-printf -- '- physical: none\n' > "$R/AGENTS.md"   # the contract dispatch requires, untracked on main
+printf -- '# Test repository\n' > "$R/AGENTS.md"   # an ordinary contract, untracked on main
 
 cat > "$T/launchctl" <<EOF
 #!/bin/sh
@@ -82,14 +88,14 @@ exit 0
 EOF
 chmod +x "$T/launchctl" "$T/claude" "$T/ssh"
 export DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_CLAUDE="$T/claude" DISPATCH_SSH="$T/ssh" DISPATCH_DEFAULT_ON= DISPATCH_HOST=laptop
-pl() { ls "$LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null | head -1; }
+pl() { ls "$JD"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null | head -1; }
 armof() { sed -n 's/.*<key>DISPATCH_ARM<\/key><string>\([^<]*\)<\/string>.*/\1/p' "$1" 2>/dev/null; }
-clean() { rm_own "$LA"/*.plist "$T"/*.calls "$ROWS" "$RUNS" 2>/dev/null; return 0; }
+clean() { rm_own "$LA"/*.plist "$JD"/*.plist "$T"/*.calls "$ROWS" "$RUNS" 2>/dev/null; return 0; }
 sched() {   # TOPIC [env…] [-- flags…]: a one-shot of the topic's branch; prints the plist's DISPATCH_ARM
   local t=$1; shift; local e=() f=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do e+=("$1"); shift; done
   [ "${1:-}" = -- ] && shift; f=("$@")
-  rm_own "$LA"/org.example.claude.dispatch.repo."$t".*.plist 2>/dev/null
+  rm_own "$JD"/org.example.claude.dispatch.repo."$t".*.plist 2>/dev/null
   env ${e[@]+"${e[@]}"} "$B/dispatch" "claude/laptop/2026-11-02-$t" --repo "$R" --at "$FUT 04:10" ${f[@]+"${f[@]}"} > "$T/out" 2>&1
   armof "$(pl "$t")"
 }
@@ -130,16 +136,25 @@ echo "what the coin draws for (blueprintlib.brief_rotates)"
 r=""; for line in "Tier: worker" "Tier: Sonnet 5.5 high" "Tier: Opus 5.5 high" "Tier: Opus 5.5 \`high\`, per the rules' tier table" "Tier: claude-opus-5-5" "Tier: Opus 5.5 xhigh" "Tier: Opus 5.5 medium" "Tier: Opus 5.5 high (not Sonnet)" "Tier: sr-worker (Opus high)" "Tier: Opus 5.5 high, principal" "Tier: Opus 5.5 high (worker)" "Task: no tier" \
     "**Tier:** Opus 5.5 high, per rule engineering" "Tier: Opus 5.5 high, per the rules’ tier table" "tier: opus high" "Tier: Opus 5.5 x-high" \
     "Tier: Opus 5.5 high (hooks are gates; judgement is the work)" "Tier: Opus 5.5 high, per the rules' tier table (sr-worker: Ring 0)" \
-    "Tier: Opus 5.5 high (physical: the yard node)" "Tier: Gemini or Opus"; do
+    "Tier: Opus 5.5 high (extra notes)" "Tier: Gemini or Opus"; do
   r="$r$(printf '%s\n' "$line" | python3 "$B/buildercoin.py" rotates || echo -)."
 done
-check "$r" "specced.specced.plain.plain.plain.-.-.-.-.-.-.-.plain.plain.plain.-.-.-.-.-." "specced, then plain Opus (the rules' default line and nothing more, bold or lower-case); any other Opus line, a reason, a tier word or no Tier line draws nothing"
+check "$r" "gpt-mid.gpt-mid.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.-.gpt-mid.-.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big." \
+  "the size class (the odds read, 2026-11-14): a worker or Sonnet line is mid, sr-worker or any Opus line big, reasons and effort included; a principal tier, another tier word or no Tier line draws nothing"
+check "$(python3 "$B/buildercoin.py" odds --size gpt-big)" "opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1" "empty config: gpt-big prints the 2026-12-05 defaults"
+check "$(python3 "$B/buildercoin.py" odds --size gpt-mid)" "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0" "empty config: gpt-mid prints the 2026-12-05 defaults"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-w = c.read_odds()[0]; print(w, [sum(c.coin_of(r, w) == k for r in range(sum(w))) for k in range(5)])' "$B")" "(1, 2, 2, 1, 1) [1, 2, 2, 1, 1]" \
-  "the coin: no builder-odds reads 1:2:2:1:1, and of 7 rolls each of the five arms draws by its weight (the owner's D2, 2026-11-04; S8's two Sol arms)"
+w = c.read_odds()[0]; print(w, [sum(c.coin_of(r, w) == k for r in range(sum(w))) for k in range(11)])' "$B")" "(1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1) [1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1]" \
+  "the coin: no builder-odds reads the default (the owner, 2026-11-20: one odds on every host; Hydrogen in Argon's place, google-models D1-B, 2026-11-22; Neon 1 and Hydrogen xhigh appended at 1, 2026-11-23; Opus xhigh appended at 1, 2026-11-24), and of 10 rolls each arm but Argon draws once (Neon xhigh appended at 1, 2026-12-05)"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-print(c.road_weights((1, 2, 2, 1, 1), True), c.road_weights((1, 2, 2, 1, 1)))' "$B")|$(DISPATCH_COIN_ROADS=antigravity python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-print(c.road_weights((1, 2, 2, 1, 1), True), c.road_weights((1, 2, 2, 1, 1)))' "$B")" "(1, 2, 2, 1, 1) (1, 2, 2, 1, 1)|(1, 2, 2, 1, 1) (1, 2, 2, 1, 1)" \
+w = c.sized_weights(c.read_odds()[0], "gpt-mid"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(1, 2, 0, 1, 2, 0, 1, 1, 1, 0, 0) [0, 1, 3, 4, 6, 7, 8]" \
+  "  and no live value: a worker (gpt-mid) brief's draw lands on neon-high (coin 6) and hydrogen-high (coin 7), and hydrogen-xhigh (coin 8), never argon-high, opus-xhigh or neon-xhigh"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
+w = c.sized_weights(c.read_odds()[0], "gpt-big"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(3, 0, 0, 1, 1, 1, 2, 0, 0, 1, 1) [0, 3, 4, 5, 6, 9, 10]" \
+  "  an sr-worker (gpt-big) draws Neon High 2 and Neon xhigh 1, never Hydrogen (the owner, 2026-12-05)"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
+print(c.road_weights((1, 2, 0, 1, 1, 2), True), c.road_weights((1, 2, 0, 1, 1, 2)))' "$B")|$(DISPATCH_COIN_ROADS=antigravity python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
+print(c.road_weights((1, 2, 2, 1, 1, 2), True), c.road_weights((1, 2, 2, 1, 1, 2)))' "$B")" "(1, 2, 0, 1, 1, 2) (1, 2, 0, 1, 1, 2)|(1, 2, 2, 1, 1, 2) (1, 2, 2, 1, 1, 2)" \
   "  rolled: both vendor roads carry their weights at draw and fire"
 # a claude-code block's tier: worker key over a Tier: line that is not specced: dispatch reads the line, so wharf check warns
 cat > "$T/bp.md" <<'MD'
@@ -172,36 +187,81 @@ for line in ("Opus 5.5 high", "worker (Sonnet 5.5 high)"):
         print("ERR", e.problems)
 PY
 check "$(python3 "$T/bp.py" "$B" "$T/bp.md" 2>&1 | tr '\n' ' ')" "1 0 " "a claude-code block's tier: worker over an Opus Tier: line warns; over a worker line it does not"
-# a tier: sr-worker key over a plain-Opus line would put a pinned tier on the coin: a problem, not a warning
-sed 's/tier: worker/tier: sr-worker/; s/TIERLINE/Opus 5.5 high/' "$T/bp.md" > "$T/bp2.md"
+# a tier: sr-worker key over a mid line would put a pinned tier on Sonnet: a problem; over a big line, nothing
+sed 's/tier: worker/tier: sr-worker/; s/TIERLINE/Opus 5.5 high (worker)/' "$T/bp.md" > "$T/bp2.md"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import blueprintlib as b
 try: b.load(sys.argv[2]); print("loaded")
-except b.BlueprintError as e: print(len([p for p in e.problems if "tier: sr-worker" in p]))' "$B" "$T/bp2.md" 2>&1)" "1" "a claude-code block's tier: sr-worker over a plain-Opus Tier: line is refused (the coin would draw Sonnet for a pinned tier)"
+except b.BlueprintError as e: print(len([p for p in e.problems if "tier: sr-worker" in p and "Sonnet" in p]))' "$B" "$T/bp2.md" 2>&1)" "1" "a claude-code block's tier: sr-worker over a Tier: line that reads mid is refused (the coin would draw Sonnet for a pinned tier)"
 cat > "$T/bp2.py" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1]); import blueprintlib as b
 src = open(sys.argv[2]).read().replace("tier: worker", "tier: sr-worker").replace("TIERLINE", "Opus 5.5 high")
-print(b.load(sys.argv[2], text=src)["warnings"])
+print([w for w in b.load(sys.argv[2], text=src)["warnings"] if "tier:" in w])
 PY
-python3 "$T/bp2.py" "$B" "$T/bp.md" > "$T/bp2.out" 2>&1
-has "$T/bp2.out" "has tier: sr-worker, but its Tier: line reads as plain" "a tier: sr-worker key over a plain-Opus Tier: line warns: the coin would draw for it"
+check "$(python3 "$T/bp2.py" "$B" "$T/bp.md" 2>&1)" "[]" "a tier: sr-worker key over a plain-Opus Tier: line loads clean: both read big (sized-odds)"
+sed 's/tier: worker/tier: architect/; s/TIERLINE/Opus 5.5 high (design)/' "$T/bp.md" > "$T/bp3.md"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import blueprintlib as b
+try: b.load(sys.argv[2]); print("loaded")
+except b.BlueprintError as e: print(len([p for p in e.problems if "tier: architect" in p]))' "$B" "$T/bp3.md" 2>&1)" "1" "a tier: architect key over an Opus line the coin reads big is refused"
+
+# google-models D1-B moved Argon's default draw to Hydrogen, in builder-odds and in a worker brief's size weights. The cases
+# below that test an Argon road write the earlier default's Argon weights as live values (the suite's own config dir), so
+# they keep drawing Argon; a case of the default itself removes the live value it reads first and asserts the new one.
+argon_size() { echo "opus-high=1,sonnet-high=2,argon-high=1,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=0,hydrogen-high=0" > "$(cfg_own wharf-runs/builder-odds-worker)"; }
+argon_odds() { echo "opus-high=1,sonnet-high=1,argon-high=1,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=0,hydrogen-high=0" > "$(cfg_own wharf-runs/builder-odds)"; argon_size; }
 
 echo "the draw, on the one-shot road"
 echo "until $UNTIL" > "$KEY"
 check "$(sched worker DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "Tier: worker, a forced coin of 1: Sonnet, forced"
-has "$T/out" "builder rotation on until $UNTIL; odds opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1; coin 1: sonnet-high (forced)" "  the caller is told"
-check "$(sched worker DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "a forced coin of 0: Opus"
+has "$T/out" "builder rotation on until $UNTIL; odds opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1, gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0; coin 1: sonnet-high (forced)" "  the caller is told, the size's odds too"
+argon_odds   # from here Argon draws, until a case says otherwise
+check "$(sched plain DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "a plain-Opus brief, a forced coin of 0: Opus"
+check "$(sched worker DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  a worker brief draws Opus too, forced (the owner, 2026-11-16)"
 check "$(sched sonnet DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "Tier: Sonnet …: specced"
 check "$(sched block DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "a lower-case tier: worker line (a blueprint block's key carried into its brief): specced"
 check "$(sched worker)" "$(armof "$(pl worker)")" "an unforced draw is carried as drawn"
-case "$(armof "$(pl worker)")" in opus-high:0:$UNTIL:0|sonnet-high:1:$UNTIL:0|opus-high:[234]:$UNTIL:0) r=ok;; *) r="$(armof "$(pl worker)")";; esac
-check "$r" "ok" "  an unforced word: any arm, coin and arm agreeing (Argon's coin as its Opus fallback, no road yet), not forced"
-check "$(sched worker DISPATCH_COIN=1 -- --model claude-opus-5-5)" "" "a typed --model draws nothing"
-check "$(sched worker DISPATCH_COIN=1 -- --effort medium)" "" "a typed --effort draws nothing"
-check "$(sched sr DISPATCH_COIN=1)" "" "sr-worker draws nothing (Sonnet on its line or not)"
+case "$(armof "$(pl worker)")" in opus-high:0:$UNTIL:0|sonnet-high:1:$UNTIL:0|opus-high:[2345]:$UNTIL:0) r=ok;; *) r="$(armof "$(pl worker)")";; esac
+check "$r" "ok" "  an unforced word: any weighted arm, coin and arm agreeing (vendor coins as Opus fallback with no queue home), not forced"
+for flag in --model --effort; do
+  value=opus; [ "$flag" = --effort ] && value=high
+  "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" "$flag" "$value" --dry-run > "$T/out" 2>&1
+  check "$?" 2 "$flag without --model-why is refused before a run is scheduled"
+  has "$T/out" '--model-why TEXT' 'the refusal names the reason flag'
+done
+"$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --dry-run > "$T/out" 2>&1
+check "$?" 2 'a named login without --account-why is refused'
+# a confidential repo's own scope login is that scope's rule: clock's scheduled passes name it with no reason flag
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"]}, "ap": {"repos": ["repo", "*/repo"], "confidential": true, "login": "acct-x"}}}' > "$T/aplogin.json"
+sched worker CLAUDE_REPOS_JSON="$T/aplogin.json" -- --account acct-x > /dev/null
+hasnt "$T/out" 'pass --account-why' "a confidential repo's own scope login needs no typed reason (clock's passes predate the flag)…"
+has "$(pl worker)" '<string>--account-why</string><string>confidential scope: its pass runs on the scope' '  …and its job carries the machine reason'
+CLAUDE_REPOS_JSON="$T/aplogin.json" "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-y --dry-run > "$T/out" 2>&1
+check "$?" 2 '  another login on that repo still needs its reason'
+has "$T/out" 'pass --account-why TEXT' '    …said'
+echo '{"repos": {}, "scopes": {"open": ' > "$T/aplogin.json"
+CLAUDE_REPOS_JSON="$T/aplogin.json" "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --dry-run > "$T/out" 2>&1
+check "$?" 2 '  a torn registry proves no scope: the login is refused as any other'
+rm_own "$JD"/org.example.claude.dispatch.repo.worker.*.plist 2>/dev/null
+"$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why '   ' --dry-run > "$T/out" 2>&1
+check "$?" 2 'a blank model reason is refused'
+LONGWHY=$(python3 -c 'print("—" * 700, end="")')   # 700 characters, 2100 bytes
+LC_ALL=C LANG=C "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why "$LONGWHY" --dry-run > "$T/out" 2>&1
+check "$?" 0 'a reason is counted in characters under a C locale, as the queue counts it (700, never its 2100 bytes)'
+LONGWHY=$(python3 -c 'print("—" * 2001, end="")')
+LC_ALL=C LANG=C "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why "$LONGWHY" --dry-run > "$T/out" 2>&1
+check "$?" 2 '  …and 2001 characters are refused'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "test: deliberate builder pin" --model claude-opus-5-5)" "" "a typed --model draws nothing"
+has "$(pl worker)" '<string>--model-why</string><string>test: deliberate builder pin</string>' 'the scheduled job carries the model reason'
+WHY='reproduce <a> & compare'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "$WHY" --model claude-opus-5-5)" '' 'a model pin with XML characters still draws nothing'
+check "$(python3 -c 'import plistlib,sys; a=plistlib.load(open(sys.argv[1],"rb"))["ProgramArguments"]; print(a[a.index("--model-why")+1])' "$(pl worker)")" "$WHY" 'the scheduled job decodes the exact reason'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "test: deliberate builder pin" --effort medium)" "" "a typed --effort draws nothing"
+check "$(sched sr DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "sr-worker draws (Sonnet on its line or not), Opus forced"
+case "$(sched sr DISPATCH_COIN=1)" in sonnet-high:*) r=sonnet;; "") r=none;; *) r=ok;; esac
+check "$r" "ok" "  never Sonnet, the other size's Claude arm, even forced"
 check "$(sched prin DISPATCH_COIN=1)" "" "a principal tier draws nothing"
-check "$(sched plain DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "a plain-Opus brief (the rules' default written out) draws"
-check "$(sched xhigh DISPATCH_COIN=1)" "" "an Opus line at another effort draws nothing"
+check "$(sched plain DISPATCH_COIN=3 | cut -d: -f2)" "3" "a plain-Opus brief (the rules' default written out) draws, GPT big's coin forced"
+check "$(sched xhigh DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "an Opus line at another effort draws too (the size class reads it big)"
 cp "$T/conf.json" "$T/repos.json"
 check "$(sched worker DISPATCH_COIN=1)" "" "a confidential scope with rotation: false draws nothing (the opted-out shape)"
 has "$T/out" "builder rotation fenced: scope vault does not rotate (rotation: false)" "  said"
@@ -218,7 +278,7 @@ check "$(sched worker DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity)" "opus-hi
 has "$T/out" "a confidential scope never runs on antigravity" "  said"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
 c.ROADS = ("claude", "antigravity")
-c.read_odds = lambda: ((1, 2, 2), "odds")
+c.read_odds = lambda: ((1, 2, 2, 1, 1, 2), "odds")
 sys.exit(c.main(["arm", sys.argv[2], "--repo", sys.argv[3]]))' "$B" "argon-high:2:$UNTIL:0" "$R" | cut -d' ' -f1-3)" \
   "claude-opus-5-5 high opus-high:2:$UNTIL:0" "  at fire, a vendor word in a confidential scope runs as its Opus fallback, a road here or not"
 cp "$T/torn.json" "$T/repos.json"
@@ -226,8 +286,8 @@ check "$(sched worker DISPATCH_COIN=1)" "" "a torn registry draws nothing"
 echo '{"repos": {}, "scopes": {"other": {"repos": ["elsewhere"]}}}' > "$T/repos.json"
 check "$(sched worker DISPATCH_COIN=1)" "" "a repo in no scope draws nothing"
 cp "$T/open.json" "$T/repos.json"
-DISPATCH_ARM=bogus "$B/dispatch" claude/laptop/2026-11-02-xhigh --repo "$R" --at "$FUT 04:20" > "$T/out" 2>&1
-check "$(armof "$(pl xhigh)")" "" "a carried word that does not read is no arm"
+DISPATCH_ARM=bogus "$B/dispatch" claude/laptop/2026-11-02-prin --repo "$R" --at "$FUT 04:20" > "$T/out" 2>&1
+check "$(armof "$(pl prin)")" "" "a carried word that does not read is no arm"
 
 echo "the fire path: the arm runs, the record keeps it, one row"
 clean
@@ -236,13 +296,18 @@ has "$T/claude.calls" "--model claude-sonnet-5-5 --effort high --permission-mode
 has "$H/fire-worker.log" "== builder coin: sonnet-high:1:$UNTIL:0 — claude-sonnet-5-5 high" "  the log names the arm"
 check "$(recof worker)" "{\"agent\": \"claude\", \"coin\": 1, \"effort\": \"high\", \"forced\": false, \"model\": \"claude-sonnet-5-5\", \"name\": \"sonnet-high\", \"until\": \"$UNTIL\"} coin claude-sonnet-5-5 high" \
   "  the record's arm, arm_source coin, its model and effort"
-check "$(rowsof)" "1 ('worker', 'sonnet-high', 1, False, 'claude-sonnet-5-5', 'high', True)" "  one row, by session"
+check "$(rowsof)" "1 ('worker', 'sonnet-high', 1, False, 'claude-sonnet-5-5', 'high', True, 'gpt-mid')" "  one row, by session, its brief's size class"
 check "$(grep -c '^DISPATCH_ARM=' "$T/env.calls")" "0" "  the session never sees DISPATCH_ARM (its own --next draws afresh)"
 clean
-fire worker "opus-high:0:$UNTIL:1"
+fire plain "opus-high:0:$UNTIL:1"
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high --permission-mode auto" "the Opus arm fires at its full id, high"
-check "$(recof worker | awk '{print $(NF-2)}')" "pinned" "  a forced coin's record says pinned"
-check "$(rowsof)" "1 ('worker', 'opus-high', 0, True, 'claude-opus-5-5', 'high', True)" "  its row says forced"
+check "$(recof plain | awk '{print $(NF-2)}')" "pinned" "  a forced coin's record says pinned"
+check "$(rowsof)" "1 ('plain', 'opus-high', 0, True, 'claude-opus-5-5', 'high', True, 'gpt-big')" "  its row says forced"
+clean
+fire worker "opus-high:0:$UNTIL:0"
+hasnt "$H/fire-worker.log" "does not take" "an Opus word on a worker brief fires: a worker draws Opus too (the owner, 2026-11-16)"
+has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "  on Opus"
+check "$(rowsof | cut -d' ' -f1)" "1" "  one row"
 clean
 fire worker "sonnet-high:1:$UNTIL:0" --model claude-opus-5-5
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "a --model given at fire time wins"
@@ -251,8 +316,27 @@ check "$(rowsof)" "0" "  and no row"
 clean
 fire sr "sonnet-high:1:$UNTIL:0"
 has "$T/claude.calls" "--model opus --effort high" "a brief no longer specced at fire time: today's builder"
-has "$H/fire-sr.log" "dropped — the brief as it fires is not on the coin (tier sr-worker)" "  said"
+has "$H/fire-sr.log" "dropped — the brief as it fires is gpt-big, which sonnet-high does not take" "  said: a sr-worker never builds on Sonnet"
 check "$(rowsof)" "0" "  no row"
+# opus-xhigh (the owner, 2026-11-24): an sr-worker word fires Claude at Opus 5.5 xhigh, as a principal tier runs, never a
+# vendor road, and its record and row name opus-xhigh, never opus-high. The odds as no live value gives them (the default
+# weighs it 1; argon_odds' live line, written before it, weighs it 0), and SIZE_ODDS (argon_size's live worker line,
+# written before it, weighs it 0 too: the worker case below must be SIZE_ODDS' own 0)
+mv "$(cfg_own wharf-runs/builder-odds)" "$T/odds.keep"; mv "$(cfg_own wharf-runs/builder-odds-worker)" "$T/worker.keep"
+clean; : > "$H/fire-sr.log"; : > "$H/fire-worker.log"
+fire sr "opus-xhigh:9:$UNTIL:0"
+has "$T/claude.calls" "--model claude-opus-5-5 --effort xhigh --permission-mode auto" "the Opus xhigh arm fires Claude at its full id, xhigh"
+hasnt "$H/fire-sr.log" "dropped" "  an sr-worker brief keeps it"
+has "$H/fire-sr.log" "== builder coin: opus-xhigh:9:$UNTIL:0 — claude-opus-5-5 xhigh" "  the log names the arm"
+check "$(recof sr)" "{\"agent\": \"claude\", \"coin\": 9, \"effort\": \"xhigh\", \"forced\": false, \"model\": \"claude-opus-5-5\", \"name\": \"opus-xhigh\", \"until\": \"$UNTIL\"} coin claude-opus-5-5 xhigh" \
+  "  the record's arm is opus-xhigh, Claude, coin 9, at xhigh"
+check "$(rowsof)" "1 ('sr', 'opus-xhigh', 9, False, 'claude-opus-5-5', 'xhigh', True, 'gpt-big')" "  one row, recorded as opus-xhigh (never opus-high)"
+clean; : > "$H/fire-worker.log"
+fire worker "opus-xhigh:9:$UNTIL:0"
+has "$H/fire-worker.log" "dropped — the brief as it fires is gpt-mid, which opus-xhigh does not take" "a worker brief never builds on Opus xhigh: its word is dropped at fire, said"
+hasnt "$T/claude.calls" "--effort xhigh" "  and today's builder runs, not at xhigh"
+check "$(rowsof)" "0" "  no row"
+mv "$T/odds.keep" "$(cfg_own wharf-runs/builder-odds)"; mv "$T/worker.keep" "$(cfg_own wharf-runs/builder-odds-worker)"
 clean
 cp "$T/conf.json" "$T/repos.json"
 fire worker "sonnet-high:1:$UNTIL:0"
@@ -282,12 +366,16 @@ check "$(grep -c 'FAILED' "$H/fire-toprin.log")" "0" "  no FAILED line"
 cp "$T/conf.json" "$T/repos.json"
 clean
 cp "$T/open.json" "$T/repos.json"
-echo repo > "$REGATTA_CONFIG/wharf-runs/public-repos"
+echo repo > "$(cfg_own wharf-runs/public-repos)"
 fire worker "gpt-mid:4:$UNTIL:0"
 check "$?" "0" "a GPT coin arm on a public repo falls back before any vendor turn"
 has "$H/fire-worker.log" "vendor pre-flight fallback: a public repo: no vendor build" "  the vendor fence gives the fallback reason"
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "  Opus builds the public repo"
 check "$(recof worker | awk '{print $(NF-2)}')" "fallback" "  the record identifies the coin fallback"
+clean
+fire plain "gpt-mid:4:$UNTIL:0"
+hasnt "$H/fire-plain.log" "which opus-high does not take" "a vendor word of the other size whose Opus fallback fires (opus-high:4 on a big brief) is never size-dropped"
+check "$(recof plain | awk '{print $(NF-2)}')|$(rowsof | cut -d' ' -f1)" "fallback|1" "  its record keeps the fallback and its row"
 for flag in --harness --model; do
   clean
   value=codex; [ "$flag" = --model ] && value=gpt-6.1-sol
@@ -296,7 +384,7 @@ for flag in --harness --model; do
   has "$H/fire-worker.log" "refused for good: a public repo: no vendor build" "  the typed selection keeps the fence refusal"
   check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  no Claude fallback for the typed selection"
 done
-rm -f "$REGATTA_CONFIG/wharf-runs/public-repos"
+rm -f "$(cfg_own wharf-runs/public-repos)"
 clean
 cp "$T/odd.json" "$T/repos.json"
 fire worker "sonnet-high:1:$UNTIL:0"
@@ -305,7 +393,7 @@ clean
 cp "$T/ap.json" "$T/repos.json"
 fire worker "sonnet-high:1:$UNTIL:0"
 has "$T/claude.calls" "--model claude-sonnet-5-5 --effort high --permission-mode auto" "a confidential scope with no rotation key: the arm fires"
-check "$(rowsof)" "1 ('worker', 'sonnet-high', 1, False, 'claude-sonnet-5-5', 'high', True)" "  one row"
+check "$(rowsof)" "1 ('worker', 'sonnet-high', 1, False, 'claude-sonnet-5-5', 'high', True, 'gpt-mid')" "  one row"
 check "$(python3 -c 'import json, sys; r = json.loads(open(sys.argv[1]).readline()); print(r["scope"], r["confidential"])' "$ROWS")" "ap True" \
   "  the row carries its scope and confidential: true, so trim can tell"
 cp "$T/open.json" "$T/repos.json"
@@ -320,8 +408,14 @@ check "$(rowsof)" "0" "a torn registry at fire time: no row"
 cp "$T/open.json" "$T/repos.json"
 clean
 fire plain "sonnet-high:1:$UNTIL:0"
-has "$T/claude.calls" "--model claude-sonnet-5-5 --effort high --permission-mode auto" "a plain-Opus brief's Sonnet arm fires"
-check "$(rowsof)" "1 ('plain', 'sonnet-high', 1, False, 'claude-sonnet-5-5', 'high', True, 'plain')" "  its row says the brief was plain"
+has "$T/claude.calls" "--model opus --effort high" "a plain-Opus brief's Sonnet word (the old class rule's draw): today's builder"
+has "$H/fire-plain.log" "dropped — the brief as it fires is gpt-big, which sonnet-high does not take" "  said"
+clean; : > "$H/fire-worker.log"
+echo "gpt-big=0,gpt-mid=1" > "$(cfg_own wharf-runs/builder-odds-worker)"   # the worker size weighs GPT big 0 live
+fire worker "gpt-big:3:$UNTIL:0"
+hasnt "$H/fire-worker.log" "which gpt-big does not take" "a vendor word its size weighs 0 (a live size key changed after the draw) is never size-dropped: a dropped vendor arm under override none would requeue for good"
+has "$H/fire-worker.log" "== builder coin: gpt-big:3:$UNTIL:0 —" "  it fires as drawn"
+argon_size
 clean
 fire xhigh ""
 has "$T/claude.calls" "--model opus --effort high" "no word: today's builder, unchanged"
@@ -361,34 +455,38 @@ clean
 DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox > "$T/out" 2>&1
 has "$T/ssh.calls" "DISPATCH_ARM=sonnet-high:1:$UNTIL:1 DISPATCH_DEPTH=" "the peer's dispatch is handed the arm"
 clean
-DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox --model claude-opus-5-5 > "$T/out" 2>&1
+DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 has "$T/ssh.calls" "DISPATCH_ARM=- DISPATCH_DEPTH=" "  a typed --model hands none: the peer is told none was drawn"
 clean
 # the peer's side: a call carrying the word schedules its one-shot with it, and draws nothing of its own
 DISPATCH_ARM="opus-high:0:$UNTIL:0" DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --at "$FUT 04:30" > "$T/out" 2>&1
 check "$(armof "$(pl worker)")" "opus-high:0:$UNTIL:0" "a carried word rides into the one-shot as given, no second draw"
 DISPATCH_ARM=- DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --at "$FUT 04:40" > "$T/out" 2>&1
-check "$(armof "$(ls "$LA"/org.example.claude.dispatch.repo.worker.*0440.plist 2>/dev/null | head -1)")" "" "  a sender that drew none: the peer draws none of its own (the sender's key decides)"
+check "$(armof "$(ls "$JD"/org.example.claude.dispatch.repo.worker.*0440.plist 2>/dev/null | head -1)")" "" "  a sender that drew none: the peer draws none of its own (the sender's key decides)"
 
 echo "the queue road: the entry carries the word, the claimed job too"
 clean
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 DISPATCH_COIN=1 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" > "$T/out" 2>&1
 qent=$(git --git-dir="$T/queue.git" ls-tree -r --name-only refs/regatta/queue 2>/dev/null | grep '^queue/' | head -1)
 check "$(git --git-dir="$T/queue.git" show "refs/regatta/queue:$qent" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("env", {}).get("DISPATCH_ARM"))' 2>/dev/null)" \
   "sonnet-high:1:$UNTIL:1" "the queue's entry carries the arm drawn at enqueue"
-qp=$(ls "$LA"/org.example.claude.dispatch.repo.worker.q[0-9]*.plist 2>/dev/null | head -1)
+qp=$(ls "$JD"/org.example.claude.dispatch.repo.worker.q[0-9]*.plist 2>/dev/null | head -1)
 check "$([ -n "$qp" ] && python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("EnvironmentVariables", {}).get("DISPATCH_ARM"))' "$qp")" \
   "sonnet-high:1:${UNTIL}:1" "  the claimed job's environment carries it to the fire path"
 clean
 git --git-dir="$T/queue.git" update-ref -d refs/regatta/queue 2>/dev/null
 rm_own "$HL/Caches/run-seed/queue" 2>/dev/null
-DISPATCH_COIN=1 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model claude-opus-5-5 > "$T/out" 2>&1
+DISPATCH_COIN=1 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 qent=$(git --git-dir="$T/queue.git" ls-tree -r --name-only refs/regatta/queue 2>/dev/null | grep '^queue/' | head -1)
 check "$(git --git-dir="$T/queue.git" show "refs/regatta/queue:$qent" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("env", {}).get("DISPATCH_ARM"))' 2>/dev/null)" \
   "None" "  a typed --model: the entry carries none"
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repo"
+check "$(git --git-dir="$T/queue.git" show "refs/regatta/queue:$qent" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("model_why"))')" \
+  'test: deliberate builder pin' 'the queue entry carries the reason for the model pin'
+"$B/dispatch" --queue > "$T/out" 2>&1
+has "$T/out" 'model why: test: deliberate builder pin' 'the queue listing shows the model reason'
+rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 cat > "$T/bad.py" <<'PY'
 import importlib.machinery, sys
@@ -412,69 +510,162 @@ print(e["env"].get("DISPATCH_ARM"), "--model" in e["args"])
 print(q.run_flags(["--note", "x"], st, "sonnet-high:1:%s:0" % w), q.run_flags(["--note", "x"], st, None))
 st["model"] = "claude-opus-5-5"   # a run whose record ran another model than its arm: no arm to carry
 print(q.entry_of_record(st, "laptop", 0)["env"].get("DISPATCH_ARM"))
+print(q.run_flags(["--note", "x", "--model", "sonnet", "--effort", "high"], st))   # an entry put before the contract
+st["model_why"] = "test: preserve a measured model pin"
+print(q.run_flags([], st))
 PY
 out=$(python3 "$T/rq.py" "$B/dispatch-queue" "$UNTIL" "$R" 2>&1)
 check "$out" "sonnet-high:1:$UNTIL:0 False
-['--note', 'x'] ['--note', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high']
-None" "a record's arm rides as DISPATCH_ARM, its model untyped; an entry without it keeps the typed pair"
+['--note', 'x'] ['--note', 'x']
+None
+['--note', 'x', '--model', 'sonnet', '--effort', 'high', '--model-why', 'legacy typed pin: queued before model-pin-why']
+['--model', 'claude-opus-5-5', '--effort', 'high', '--model-why', 'test: preserve a measured model pin']" "a record's arm rides as DISPATCH_ARM; a default without a reason never becomes a typed pin; an entry queued before the contract keeps its typed pair"
 
-echo "the third arm: one grammar, held in every copy (S3 of docs/argon-builder-arm-2026-11-03.md)"
+echo "the vendor arms: one grammar, held in every copy (S3 of docs/argon-builder-arm-2026-11-03.md; carbon-arm)"
 G=$(python3 "$B/buildercoin.py" grammar)
-check "$G" "(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid):[0-4]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" "buildercoin's grammar names the five arms, its coin 0 to 4"
+check "$G" "(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" "buildercoin's grammar names the eleven arms, its coin 0 to 10 (Neon and Hydrogen appended, google-models S3; Hydrogen xhigh, hydrogen-xhigh; Opus xhigh, opus-xhigh)"
 HB="$(cd "$B/../../helm/bin" && pwd)"
 check "$(grep -c -F -- "[[ \"\$arm_word\" =~ ^$G\$ ]]" "$B/dispatch")" "2" "dispatch's two tests (a carried word, the draw's) are the grammar, word for word"
 check "$(grep -c -F -- "ARM_WORD = re.compile(r\"$G\")" "$B/dispatch-queue")" "1" "dispatch-queue's ARM_WORD is the grammar"
 check "$(grep -c -F -- "ARM_WORD = re.compile(r\"$G\")" "$HB/stalls_tick.py")" "1" "helm's stalls_tick ARM_WORD is the grammar"
 check "$(grep -c -F 'opus-high|sonnet-high)' "$B/dispatch" "$B/dispatch-queue" "$HB/stalls_tick.py" | awk -F: '{n+=$2} END {print n}')" "0" \
   "  and no copy still names two arms alone"
-# each copy reads an argon-high word, and refuses a coin past the arms or a name off its coin
+# each copy reads an argon-high and a carbon-high word, and refuses a coin past the arms or a name off its coin
 check "$(python3 "$B/buildercoin.py" arm "argon-high:2:$UNTIL:0" | cut -d' ' -f1-3)" "gemini-4-argon-high high argon-high:2:$UNTIL:0" \
-  "buildercoin reads argon-high: Gemini 4 Argon at high"
-check "$(python3 "$B/buildercoin.py" arm "argon-high:2:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; print(json.load(sys.stdin)["agent"])')" "antigravity" \
-  "  its agent: antigravity (agy-road's provider word)"
-check "$(python3 "$B/buildercoin.py" need "argon-high:2:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "opus-high:2:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "sonnet-high:1:$UNTIL:0")" "agy||" \
-  "  it needs a host with agy; Opus in its place, or Sonnet, needs none"
-r=""; for w in "opus-high:2:$UNTIL:0" "sonnet-high:2:$UNTIL:0" "argon-high:1:$UNTIL:0" "argon-high:3:$UNTIL:0" "argon-high:2:$UNTIL:2" "opus-high:1:$UNTIL:0"; do
+  "buildercoin reads argon-high: Gemini 4 Argon at high (coin 2 preserved)"
+check "$(python3 "$B/buildercoin.py" arm "carbon-high:5:$UNTIL:0" | cut -d' ' -f1-3)" "gemini-4-carbon-high high carbon-high:5:$UNTIL:0" \
+  "buildercoin reads carbon-high: Gemini 4 Carbon at high (coin 5 appended)"
+check "$(python3 "$B/buildercoin.py" arm "argon-high:2:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; print(json.load(sys.stdin)["agent"])')|$(python3 "$B/buildercoin.py" arm "carbon-high:5:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; print(json.load(sys.stdin)["agent"])')" "antigravity|antigravity" \
+  "  their agent: antigravity (agy-road's provider word)"
+check "$(python3 "$B/buildercoin.py" need "argon-high:2:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "carbon-high:5:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "opus-high:5:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "sonnet-high:1:$UNTIL:0")" "agy|agy||" \
+  "  both need a host with agy; Opus in their place, or Sonnet, needs none"
+check "$(python3 "$B/buildercoin.py" arm "neon-high:6:$UNTIL:0" | cut -d' ' -f1-3)|$(python3 "$B/buildercoin.py" arm "hydrogen-high:7:$UNTIL:0" | cut -d' ' -f1-3)" \
+  "gemini-4-neon-high high neon-high:6:$UNTIL:0|gemini-4-hydrogen-high high hydrogen-high:7:$UNTIL:0" "buildercoin reads neon-high (coin 6) and hydrogen-high (coin 7): Gemini 4 Neon and Hydrogen at high"
+check "$(python3 "$B/buildercoin.py" arm "neon-high:6:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; print(json.load(sys.stdin)["agent"])')|$(python3 "$B/buildercoin.py" need "neon-high:6:$UNTIL:0")|$(python3 "$B/buildercoin.py" need "hydrogen-high:7:$UNTIL:0")|$(python3 "$B/buildercoin.py" fallback "hydrogen-high:7:$UNTIL:0")" \
+  "antigravity|agy|agy|opus-high:7:$UNTIL:0" "  their agent antigravity, each needs a host with agy, and Opus in Hydrogen's place keeps coin 7"
+r=""; for w in "neon-high:7:$UNTIL:0" "hydrogen-high:6:$UNTIL:0" "neon-high:8:$UNTIL:0" "opus-high:6:$UNTIL:0" "opus-high:7:$UNTIL:0"; do
   python3 "$B/buildercoin.py" arm "$w" > /dev/null 2>&1; r="$r$?"
 done
-check "$r" "011111" "opus-high under Argon's coin reads (the fallback); Sonnet under it, Argon under Sonnet's, a coin past the arms, a forced 2 or Opus under Sonnet's do not"
+check "$r" "11100" "  Neon and Hydrogen on each other's coin, or on Hydrogen xhigh's, do not read; Opus under either's coin does (the fallback)"
+check "$(python3 "$B/buildercoin.py" arm "hydrogen-xhigh:8:$UNTIL:0" | cut -d' ' -f1-3)" "gemini-4-hydrogen-xhigh xhigh hydrogen-xhigh:8:$UNTIL:0" \
+  "buildercoin reads hydrogen-xhigh (coin 8): Gemini 4 Hydrogen at xhigh, its -xhigh id"
+check "$(python3 "$B/buildercoin.py" arm "hydrogen-xhigh:8:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; print(json.load(sys.stdin)["agent"])')|$(python3 "$B/buildercoin.py" need "hydrogen-xhigh:8:$UNTIL:0")|$(python3 "$B/buildercoin.py" fallback "hydrogen-xhigh:8:$UNTIL:0")" \
+  "antigravity|agy|opus-high:8:$UNTIL:0" "  its agent antigravity, it needs a host with agy, and Opus in its place keeps coin 8"
+r=""; for w in "hydrogen-xhigh:7:$UNTIL:0" "hydrogen-high:8:$UNTIL:0" "hydrogen-xhigh:9:$UNTIL:0" "opus-high:8:$UNTIL:0"; do
+  python3 "$B/buildercoin.py" arm "$w" > /dev/null 2>&1; r="$r$?"
+done
+check "$r" "1110" "  Hydrogen xhigh and High on each other's coin, or on Opus xhigh's, do not read; Opus under coin 8 does (the fallback)"
+# opus-xhigh (coin 9): Claude's own arm, Opus 5.5 at xhigh, never a vendor road
+check "$(python3 "$B/buildercoin.py" arm "opus-xhigh:9:$UNTIL:0" | cut -d' ' -f1-3)" "claude-opus-5-5 xhigh opus-xhigh:9:$UNTIL:0" \
+  "buildercoin reads opus-xhigh (coin 9): Opus 5.5 at xhigh, its full id"
+check "$(python3 "$B/buildercoin.py" arm "opus-xhigh:9:$UNTIL:0" | cut -d' ' -f4- | python3 -c 'import json, sys; a = json.load(sys.stdin); print(a["agent"], a["name"], "fallback" in a)')|$(python3 "$B/buildercoin.py" need "opus-xhigh:9:$UNTIL:0")|$(python3 "$B/buildercoin.py" fallback "opus-xhigh:9:$UNTIL:0")" \
+  "claude opus-xhigh False||opus-xhigh:9:$UNTIL:0" "  its agent claude, named opus-xhigh (never opus-high), it needs no host feature and has no Opus fallback: it is Claude"
+r=""; for w in "opus-xhigh:0:$UNTIL:0" "opus-high:9:$UNTIL:0" "sonnet-high:9:$UNTIL:0" "opus-xhigh:8:$UNTIL:0" "opus-xhigh:10:$UNTIL:0"; do
+  python3 "$B/buildercoin.py" arm "$w" > /dev/null 2>&1; r="$r$?"
+done
+check "$r" "11111" "  Opus xhigh on Opus High's or Hydrogen xhigh's coin, Opus High or Sonnet under its coin (a Claude arm has no fallback), or a coin past 9, do not read"
+r=""; for w in "opus-high:2:$UNTIL:0" "opus-high:5:$UNTIL:0" "sonnet-high:2:$UNTIL:0" "argon-high:5:$UNTIL:0" "carbon-high:2:$UNTIL:0" "argon-high:6:$UNTIL:0" "argon-high:2:$UNTIL:2" "opus-high:1:$UNTIL:0"; do
+  python3 "$B/buildercoin.py" arm "$w" > /dev/null 2>&1; r="$r$?"
+done
+check "$r" "00111111" "opus-high under Argon's or Carbon's coin reads (the fallback); Sonnet under it, Argon and Carbon on each other's coin, a coin past the arms, a forced 2 or Opus under Sonnet's do not"
 cat > "$T/copies.py" <<'PY'
 import importlib.machinery, sys
 q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
 sys.path.insert(0, sys.argv[2])
 import stalls_tick as k
 u = sys.argv[3]
-for w in ("argon-high:2:%s:0" % u, "opus-high:2:%s:1" % u, "argon-high:5:%s:0" % u):
+for w in ("argon-high:2:%s:0" % u, "carbon-high:5:%s:0" % u, "opus-high:5:%s:1" % u, "argon-high:11:%s:0" % u,
+          "neon-high:6:%s:0" % u, "hydrogen-high:7:%s:0" % u, "hydrogen-high:11:%s:0" % u, "hydrogen-xhigh:8:%s:0" % u,
+          "opus-xhigh:9:%s:0" % u, "neon-xhigh:10:%s:0" % u):
     print(q.bad_args({"args": [], "env": {"DISPATCH_ARM": w}}))
 arm = {"name": "argon-high", "model": "gemini-4-argon-high", "effort": "high", "coin": 2, "until": u, "forced": False, "agent": "antigravity"}
+carm = {"name": "carbon-high", "model": "gemini-4-carbon-high", "effort": "high", "coin": 5, "until": u, "forced": False, "agent": "antigravity"}
 print(k.arm_word({"model": "gemini-4-argon-high", "effort": "high", "arm": arm}))
-print(k.arm_word({"model": "claude-opus-5-5", "effort": "high", "arm": dict(arm, name="opus-high", model="claude-opus-5-5", fallback=True)}))
-print(q.arm_word({"model": "gemini-4-argon-high", "effort": "high", "arm": arm}))
+print(k.arm_word({"model": "gemini-4-carbon-high", "effort": "high", "arm": carm}))
+print(k.arm_word({"model": "claude-opus-5-5", "effort": "high", "arm": dict(carm, name="opus-high", model="claude-opus-5-5", fallback=True)}))
+print(q.arm_word({"model": "gemini-4-carbon-high", "effort": "high", "arm": carm}))
+harm = dict(carm, name="hydrogen-high", model="gemini-4-hydrogen-high", coin=7)
+print(k.arm_word({"model": "gemini-4-hydrogen-high", "effort": "high", "arm": harm}))
+print(q.arm_word({"model": "gemini-4-neon-high", "effort": "high", "arm": dict(harm, name="neon-high", model="gemini-4-neon-high", coin=6)}))
+xarm = dict(harm, name="hydrogen-xhigh", model="gemini-4-hydrogen-xhigh", effort="xhigh", coin=8)
+print(k.arm_word({"model": "gemini-4-hydrogen-xhigh", "effort": "xhigh", "arm": xarm}))
+print(q.arm_word({"model": "gemini-4-hydrogen-xhigh", "effort": "xhigh", "arm": xarm}))
+oarm = dict(harm, name="opus-xhigh", model="claude-opus-5-5", effort="xhigh", coin=9, agent="claude")
+print(k.arm_word({"model": "claude-opus-5-5", "effort": "xhigh", "arm": oarm}))
+print(q.arm_word({"model": "claude-opus-5-5", "effort": "xhigh", "arm": oarm}))
+narm = dict(xarm, name="neon-xhigh", model="gemini-4-neon-xhigh", coin=10)
+print(k.arm_word({"model": "gemini-4-neon-xhigh", "effort": "xhigh", "arm": narm}))
+print(q.arm_word({"model": "gemini-4-neon-xhigh", "effort": "xhigh", "arm": narm}))
 PY
 check "$(python3 "$T/copies.py" "$B/dispatch-queue" "$HB" "$UNTIL" 2>&1)" "None
 None
-env DISPATCH_ARM 'argon-high:5:$UNTIL:0' is no builder arm
-argon-high:2:$UNTIL:0
 None
-argon-high:2:$UNTIL:0" "the queue holds an argon-high word and a fallback one, refuses a coin past the arms; helm's and the queue's retry rebuild both words"
+env DISPATCH_ARM 'argon-high:11:$UNTIL:0' is no builder arm
+None
+None
+env DISPATCH_ARM 'hydrogen-high:11:$UNTIL:0' is no builder arm
+None
+None
+None
+argon-high:2:$UNTIL:0
+carbon-high:5:$UNTIL:0
+None
+carbon-high:5:$UNTIL:0
+hydrogen-high:7:$UNTIL:0
+neon-high:6:$UNTIL:0
+hydrogen-xhigh:8:$UNTIL:0
+hydrogen-xhigh:8:$UNTIL:0
+opus-xhigh:9:$UNTIL:0
+opus-xhigh:9:$UNTIL:0
+neon-xhigh:10:$UNTIL:0
+neon-xhigh:10:$UNTIL:0" "the queue holds argon-high, carbon-high, neon-high, hydrogen-high, hydrogen-xhigh, opus-xhigh, neon-xhigh and fallback words, refuses a coin past 10 (the grammar; buildercoin's arm refuses a name off its coin); helm's and the queue's retry rebuild each word"
 
 echo "the odds: a fleet limit, read at the draw"
-ODK="$REGATTA_CONFIG/wharf-runs/builder-odds"
+ODK="$(cfg_own wharf-runs/builder-odds)"
+cat > "$T/neon-odds.py" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import buildercoin as c
+key = Path(sys.argv[2])
+for text in ("1:1:0:1:1:1:1:1:1:1", c.named_text(dict(zip((a[0] for a in c.ARMS), c.ODDS_DEFAULT[:10])))):
+    key.write_text(text + "\n")
+    weights, _ = c.read_odds()
+    assert weights == c.ODDS_DEFAULT[:10] + (0,), weights
+    assert c.coin_of(sum(weights) - 1, weights) == 9
+key.unlink()
+for width in (10, 11, 12):
+    assert (c.odds_of(":".join(["1"] * width)) is not None) == (width <= 11)
+for word in ("neon-xhigh:11:2099-01-01:0", "neon-xhigh:010:2099-01-01:0", "neon-xhigh:9:2099-01-01:0"):
+    assert c.arm_of(word) is None, word
+arm = c.arm_of("neon-xhigh:10:2099-01-01:0")
+assert (arm["model"], arm["effort"], arm["agent"]) == ("gemini-4-neon-xhigh", "xhigh", "antigravity")
+assert c.need_of("neon-xhigh:10:2099-01-01:0") == "agy"
+assert c.fallback_word("neon-xhigh:10:2099-01-01:0") == "opus-high:10:2099-01-01:0"
+print("ok")
+PY
+check "$(python3 "$T/neon-odds.py" "$B" "$ODK")" "ok" "ten positional or named weights preserve every old arm and give Neon xhigh 0; eleven places and coin 10 read"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-print([c.odds_of(x) for x in ("1:2:2", "3/5", "1/5", " 2 : 3 : 0 ", "3/2", "1:2", "x")])' "$B")" "[(1, 2, 2), (2, 3, 0), (4, 1, 0), (2, 3, 0), None, None, None]" \
-  "a row's odds in both forms: o:s:a, and #459's n/d (n Sonnet in d, no Argon)"
+print([c.odds_of(x) for x in ("1:2:0:1:1:2", "0:0:0:1:1", "1:2:2", "3/5", "1/5", " 2 : 3 : 0 ", "3/2", "1:2", "1:2:0:1", "1:2:0:1:1:2:0:1:1:1:1:1", "x", "1:2:0:1:1:2:0:1", "1:2:0:1:1:2:1", "1:2:0:1:1:2:0:1:1", "1:2:0:1:1:2:0:1:1:1")])' "$B")" "[(1, 2, 0, 1, 1, 2), (0, 0, 0, 1, 1), (1, 2, 2), (2, 3, 0), (4, 1, 0), (2, 3, 0), None, None, None, None, None, (1, 2, 0, 1, 1, 2, 0, 1), (1, 2, 0, 1, 1, 2, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1, 1)]" \
+  "a row's odds in every form: 10-, 9-, 8-, 7-, 6-, 5- and 3-weight positional, and #459's n/d; twelve places read as none"
 echo "opus-high=0,sonnet-high=1,argon-high=0" > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "builder-odds with Sonnet's weight alone: an unforced draw is Sonnet"
-has "$T/out" "odds opus-high=0,sonnet-high=1,argon-high=0; coin 1: sonnet-high" "  the caller is told the odds it drew by"
+has "$T/out" "odds opus-high=0,sonnet-high=1,argon-high=0, gpt-mid draws 0:2:0:0:0:0:0:0:0:0:0; coin 1: sonnet-high" "  the caller is told the odds it drew by"
 printf 'sonnet-high=1\n' > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "  an arm left out weighs 0"
 echo "argon-high=1" > "$ODK"
 # a bare draw, no brief class: with both Claude weights 0 a worker brief would take gpt-mid alone (gpt_class, S8)
 check "$(DISPATCH_COIN=2 python3 "$B/buildercoin.py" draw "$R" 2> "$T/out")" "opus-high:2:$UNTIL:1" "builder-odds weighing only Argon with no fresh host: its pre-flight fallback"
 has "$T/out" "fallback to opus-high" "  said"
+rm -f "$OVR"
+check "$(DISPATCH_COIN=2 python3 "$B/buildercoin.py" draw "$R" 2> "$T/out")" "argon-high:2:$UNTIL:1" "the draw stands (no draw-override): Argon with no fresh host stays Argon, never Opus"
+has "$T/out" "the draw stands, no builder host fresh now" "  said"
+check "$(python3 "$B/buildercoin.py" override)" "none" "  override reads none with no key"
+echo claude > "$OVR"
+check "$(python3 "$B/buildercoin.py" override)" "claude" "  and claude once the owner sets it"
 printf 'opus-high=0, sonnet-high=1 # the owner, a note\nargon-high=1\n' > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "a note after # (on its line and the lines after it) is no text, spaces split arms"
-has "$T/out" "odds opus-high=0,sonnet-high=1; coin 1" "  read without it"
+has "$T/out" "odds opus-high=0,sonnet-high=1, gpt-mid draws 0:2:0:0:0:0:0:0:0:0:0; coin 1" "  read without it"
 echo "opus-high=0,sonnet-high=0,argon-high=0" > "$ODK"
 check "$(sched worker)" "" "every weight 0: no arm"
 has "$T/out" "gives every arm 0" "  said"
@@ -484,6 +675,7 @@ has "$T/out" "not \`opus-high=W,sonnet-high=W,argon-high=W\`" "  said"
 rm -f "$ODK"
 
 echo "the fallback: an Argon draw with no builder host, or no road for it"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1" > "$ODK"   # older 5-arm named line: Argon 2, omitted Carbon 0
 check "$(sched worker DISPATCH_COIN=2)" "opus-high:2:$UNTIL:1" "an Argon coin without a hosts ref: Opus under Argon's coin"
 has "$T/out" "coin 2: argon-high (forced) — fallback to opus-high: no queue home here" "  said"
 check "$(sched worker DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity)" "opus-high:2:$UNTIL:1" "  a road, and no queue home (no hosts ref): Opus too"
@@ -492,8 +684,8 @@ check "$(grep -c 'needs' "$(pl worker)")" "0" "  the fallback's one-shot needs n
 
 # a queue home, its hosts ref, and buildbox declared a builder host (agy) by this host's features line
 git init -q --bare "$T/q3.git"
-echo "$T/q3.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "$T/q3.git" > "$(cfg_own wharf-runs/queue-repo)"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
 NOW=$(date +%s)
 export DISPATCH_QUEUE_NOW="$NOW"
 hostrow() { printf '{"host": "buildbox", "at": %s, "load": null, "mem": null, "limits": {}, "headroom": {}, "slots": {}, "runs": []}\n' "$1" > "$T/row.json"
@@ -520,7 +712,7 @@ qreset
 DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" > "$T/out" 2>&1
 check "$(qentry)" "argon-high:2:$UNTIL:1 ['agy'] agy queued" "an Argon draw with a fresh builder host: the entry carries argon-high and --needs agy"
 has "$T/out" "coin 2: argon-high (forced) — builder host buildbox fresh" "  the caller is told"
-check "$(ls "$LA"/org.example.claude.dispatch.repo.worker.q[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  this host, with no agy, claims none of it"
+check "$(ls "$JD"/org.example.claude.dispatch.repo.worker.q[0-9]*.plist 2>/dev/null | wc -l | tr -d ' ')" "0" "  this host, with no agy, claims none of it"
 check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("arm_need"))')" "agy" \
   "  the entry names agy as the arm's need (the re-draw drops that one alone)"
 DISPATCH_QUEUE_NOW=$((NOW + 600)) "$B/dispatch" --sweep > "$T/sweep.out" 2>&1
@@ -530,29 +722,37 @@ check "$(qentry | cut -d' ' -f1-3)" "opus-high:2:$UNTIL:1 [] False" "  a sweep p
 has "$T/sweep.out" "re-drew fleet:repo--worker: argon-high:2:$UNTIL:1 unclaimed" "  said"
 has "$T/sweep.out" "— opus-high:2:$UNTIL:1, for any host" "  with the word it runs now"
 qreset
-echo "buildbox:agy,mac" > "$REGATTA_CONFIG/wharf-runs/features"   # a host that meets both, or enqueue refuses the run
+rm -f "$OVR"
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" > "$T/out" 2>&1
+DISPATCH_QUEUE_NOW=$((NOW + 1900)) "$B/dispatch" --sweep > "$T/sweep.out" 2>&1
+check "$(qentry)" "argon-high:2:$UNTIL:1 ['agy'] agy queued" "the draw stands (no draw-override): a sweep past REDRAW_AGE leaves the Argon entry to its builder host"
+echo claude > "$OVR"
+qreset
+echo "buildbox:agy,mac" > "$(cfg_own wharf-runs/features)"   # a host that meets both, or enqueue refuses the run
 DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --needs mac > "$T/out" 2>&1
 check "$(qentry)" "argon-high:2:$UNTIL:0 ['agy', 'mac'] agy,mac queued" "a carried argon-high word (a peer's, a retry's): --needs agy beside the typed ones"
 qreset
 DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --needs mac > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-4)" "argon-high:2:$UNTIL:1 ['agy', 'mac'] agy,mac" "an Argon draw for a run that needs mac: a builder host with agy and mac is fresh, so Argon"
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"; echo "laptop:mac" >> "$REGATTA_CONFIG/wharf-runs/features"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"; echo "laptop:mac" >> "$(cfg_own wharf-runs/features)"
 DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --needs mac > "$T/out" 2>&1; rc=$?
 check "$rc|$(qentry | cut -d' ' -f1-2)" "0|opus-high:2:$UNTIL:1 ['mac']" "  no builder host meets the run's own needs: Opus, never a run no host may take"
 has "$T/out" "fallback to opus-high: no host's features line names agy,mac" "  said"
 qreset
-DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --pin here > "$T/out" 2>&1
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --pin here --why "local key" > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-2)" "opus-high:2:$UNTIL:1 []" "  a run pinned to a host with no agy: Opus"
 has "$T/out" "fallback to opus-high: buildbox: pinned to laptop" "  said"
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
-DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model claude-opus-5-5 > "$T/out" 2>&1
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
+DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-2)" "None []" "a carried argon-high word with a typed --model: dropped, never holding the run for a builder host"
 has "$T/out" "builder coin argon-high:2:$UNTIL:0 dropped — a --model or --effort was given" "  said"
 qreset
 DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" > "$T/out" 2>&1
-check "$(qentry | cut -d' ' -f1-2)" "None []" "  and with a brief no longer on the coin (sr-worker)"
+# a sr-worker brief is on the class coin only while Claude weighs 0, and a builder host fires with no odds: its Argon
+# word is kept as a gpt-big word is (arm_keep_gpt, `keeps`); `arm --repo` still asks the word's own weight
+check "$(qentry | cut -d' ' -f1-2)" "argon-high:2:$UNTIL:0 ['agy']" "  and with a sr-worker brief, its GPT size's word: kept for an agy host"
 qreset
 cat > "$T/qstub" <<QS
 import os, sys
@@ -567,14 +767,25 @@ has "$T/out" "scheduling it as before, a one-shot" "  and scheduled"
 check "$(grep -c '<string>--needs</string>' "$(pl worker)")" "0" "  the one-shot needs nothing"
 qreset
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
-DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x > "$T/out" 2>&1; rc=$?
-check "$rc|$(qentry | cut -d' ' -f1-2)" "0|opus-high:2:$UNTIL:1 []" "an Argon draw the queue pins here by its login (no agy here): put again as its Opus fallback, never refused"
-has "$T/out" "the queue could not meet its agy, so its fallback opus-high:2:$UNTIL:1" "  said"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x > "$T/out" 2>&1; rc=$?
+check "$rc|$(qentry | cut -d' ' -f1-2)" "0|opus-high:2:$UNTIL:1 []" "an Argon coin with a Claude login and no host pin: its authorized Opus fallback, never an unclaimable entry"
+has "$T/out" "the queue could not meet its agy, so its fallback opus-high:2:$UNTIL:1" "  the incompatible vendor/login combination is refused before enqueue"
+check "$(git --git-dir="$T/q3.git" show refs/regatta/queue:queue/repo--worker.json | python3 -c 'import json,sys; e=json.load(sys.stdin); print(e["account"], repr(e["host"]))')" "acct-x ''" "  the fallback keeps the login without adding a host pin"
+qreset
+# a bound login is the primary on every host, no Claude constraint: the Argon draw stays (the landing review, 2026-11-15)
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account bound > "$T/out" 2>&1; rc=$?
+check "$rc|$(qentry | cut -d' ' -f2)" "0|['agy']" "an Argon coin with --account bound: the vendor arm stays, never its Opus fallback"
+qreset
+# a typed --needs agy keeps the Argon draw's need, so no Opus fallback: refused in its own words, never the cap's
+# waiting ones, which stalls read as queued (login-pin-independent's finish review, 2026-11-12)
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x --needs agy > "$T/out" 2>&1; rc=$?
+check "$rc:$(qentry):$(grep -c 'waits for a run to end' "$T/out")" "2::0" "a typed --needs agy with a Claude login and an Argon draw: refused, no entry, no waiting words"
+has "$T/out" "refused for good — a vendor build cannot carry --account acct-x" "  in its own words"
 qreset
 # a typed --harness codex: its codex need is the harness's (--arm-need), so a pre-flight fallback to Claude drops it and
 # a codex-only builder host never takes the Claude build alone; a caller's own --needs codex stays typed (S8's finish review)
-echo "buildbox:codex" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "buildbox:codex" > "$(cfg_own wharf-runs/features)"
 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --harness codex > "$T/out" 2>&1; rc=$?
 check "$rc|$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)" 2>/dev/null | python3 -c 'import json, sys; e = json.load(sys.stdin); print(e.get("needs"), e.get("arm_need"))')" "0|['codex'] codex" \
   "a typed --harness codex: queued needing codex, named the harness's own"
@@ -586,7 +797,7 @@ qreset
 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --harness codex --mode dnd > "$T/out" 2>&1; rc=$?
 check "$rc" "2" "  a typed --mode dnd with --harness codex is refused: a vendor build hands no landing"
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
 # a one-shot carries the word and the typed needs alone; its fire adds the arm's need again
 w=$(sched worker DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity)
 check "$w|$(grep -c '<string>--needs</string>' "$(pl worker)")" "argon-high:2:$UNTIL:1|0" "an Argon one-shot's plist: the word, and no --needs (the fire adds the arm's)"
@@ -602,19 +813,19 @@ check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/
   "  fired: agy is the run's own, never the arm's (no re-draw drops it)"
 qreset
 w=$(sched worker DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity)
-echo "laptop:mac" > "$REGATTA_CONFIG/wharf-runs/features"   # the builder host left the features file before the fire
+echo "laptop:mac" > "$(cfg_own wharf-runs/features)"   # the builder host left the features file before the fire
 fire worker "$w"
 check "$(qentry | cut -d' ' -f1-2)" "opus-high:2:$UNTIL:1 []" "an Argon one-shot fired when no host has agy: queued as its Opus fallback, never FAILED"
 has "$H/fire-worker.log" "the queue could not meet its agy, so its fallback opus-high:2:$UNTIL:1" "  said in its log"
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
 # a peer that has not fetched the branch: no brief read here, so the carried word stays for the fire-time read
 git -C "$R" push -q origin main:refs/heads/claude/laptop/2026-11-02-later 2>/dev/null
 DISPATCH_ARM="argon-high:2:$UNTIL:0" "$B/dispatch" claude/laptop/2026-11-02-later --repo "$R" --at "$FUT 05:10" > "$T/out" 2>&1
 check "$(armof "$(pl later)")|$(grep -c '<string>--needs</string>' "$(pl later)")" "argon-high:2:$UNTIL:0|0" \
   "a carried argon-high word for a branch not fetched here: kept for the fire-time read, and no --needs of the arm's in the plist"
 qreset
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repo"
+rm -f "$(cfg_own wharf-runs/queue-repo)" "$ODK"
 check "$(sched worker DISPATCH_ARM="argon-high:2:$UNTIL:0")" "" "a carried argon-high word with no queue home: dropped, never a one-shot here"
 has "$T/out" "its arm needs a host with agy, and with no queue home here no host claims by its features" "  said"
 
@@ -694,6 +905,7 @@ check "$(python3 "$T/refused.py" "$B/dispatch-queue" "$UNTIL" 2>&1)" "(True, 'qu
   "a vendor entry refused for now after its start ran nothing: started dropped, so the sweep may still re-draw it"
 
 echo "the fire path: the odds again, the fallback recorded"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1" > "$ODK"
 clean
 fire worker "argon-high:2:$UNTIL:0"
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high --permission-mode auto" "an argon-high word fired outside a builder home: Opus, its fallback"
@@ -702,12 +914,44 @@ check "$(recof worker)" "{\"agent\": \"claude\", \"coin\": 2, \"effort\": \"high
   "  the record's arm: Opus under Argon's coin, fallback"
 check "$(python3 -c 'import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
-print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 2, 'argon-high', 'claude', True, '1:2:2:1:1')" \
-  "  its row: drawn argon-high, run by claude, fallback, the odds as rolled, the pre-flight fallback excluded from samples"
+print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 2, 'argon-high', 'claude', True, '1:2:2:1:1:0:0:0:0:0:0')" \
+  "  its row: drawn argon-high, run by claude, fallback, the odds as rolled (omitted carbon-high 0), the pre-flight fallback excluded from samples"
+clean
+rm -f "$OVR"
+fire worker "argon-high:2:$UNTIL:0"
+check "$(cat "$T/claude.calls" 2>/dev/null | grep -c -- '--model claude-opus-5-5')" "0" "the draw stands (no draw-override): an argon-high word whose pre-flight fails runs no Claude"
+has "$H/fire-worker.log" "the draw stands" "  said in the log"
+echo claude > "$OVR"
 clean
 fire worker "opus-high:2:$UNTIL:0"
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "a fallback word (the draw's, or the sweep's) fires as Opus"
 check "$(python3 -c 'import json, sys; r = json.loads(open(sys.argv[1]).readline()); print(r["fallback"], r["drawn"])' "$ROWS" 2>&1)" "True argon-high" "  its row says fallback"
+rm -f "$ODK"
+clean
+fire worker "carbon-high:5:$UNTIL:0"
+has "$T/claude.calls" "--model claude-opus-5-5 --effort high --permission-mode auto" "a carbon-high word under default odds fires Opus fallback outside a builder home"
+check "$(python3 -c 'import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 5, 'carbon-high', 'claude', True, '1:1:0:1:1:1:1:1:1:1:1')" \
+  "  its row: drawn carbon-high, coin 5, default odds 1:1:0:1:1:1:1:1:1:1:1"
+clean
+: > "$H/fire-worker.log"
+fire worker "argon-high:2:$UNTIL:0"
+check "$(grep -c 'gives argon-high 0 now' "$H/fire-worker.log")" "0" \
+  "a host with no builder-odds (a builder row holds none): the default never drops a carried argon-high word"
+has "$T/claude.calls" "--model claude-opus-5-5 --effort high" "  it fires as Argon's word would (here its Opus fallback, no builder home)"
+clean; rm -f "$OVR"; : > "$H/fire-worker.log"
+fire worker "argon-high:2:$UNTIL:0"
+check "$(grep -c 'gives argon-high 0 now' "$H/fire-worker.log")|$(grep -c 'the draw stands' "$H/fire-worker.log")" "0|1" \
+  "  with draw-override none too: never dropped by the default, so no refuse-and-requeue loop on a builder row"
+echo claude > "$OVR"
+clean
+echo "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=2" > "$ODK"
+fire worker "argon-high:2:$UNTIL:0"
+has "$H/fire-worker.log" "dropped — wharf-runs/builder-odds opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=2 gives argon-high 0 now" \
+  "  a written argon-high=0 (the owner's word) still drops an argon-high word at fire"
+check "$(rowsof)" "0" "  no row for the dropped Argon word"
+rm -f "$ODK"
 clean
 echo "opus-high=1,sonnet-high=0,argon-high=2" > "$ODK"
 fire worker "sonnet-high:1:$UNTIL:0"
@@ -722,11 +966,11 @@ check "$(rowsof)" "0" "  no row"
 rm -f "$ODK"
 
 echo "Codex: both dispatch roads, both sizes, and zero means never"
-echo "$T/q3.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/q3.git" > "$(cfg_own wharf-runs/queue-repo)"
 qreset
-echo "buildbox:codex" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "buildbox:codex" > "$(cfg_own wharf-runs/features)"
 hostrow "$(date +%s)"
-DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" > "$T/out" 2>&1
+DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-2)" "gpt-big:3:$UNTIL:1 ['codex']" "a direct queue draw: GPT big needs codex"
 qreset
 w=$(sched worker DISPATCH_COIN=4)
@@ -734,10 +978,14 @@ check "$w" "gpt-mid:4:$UNTIL:1" "a one-shot draws GPT mid"
 fire worker "$w"
 check "$(qentry | cut -d' ' -f1-2)" "gpt-mid:4:$UNTIL:1 ['codex']" "  fired: queued with its codex need"
 qreset
-echo "0:0:0:1:1" > "$ODK"
+# the sr-worker size weights of 2026-11-23 pinned live: the owner's 2026-11-24 odds weigh an sr-worker's GPT mid 1, and
+# the cases below are about a size never drawing the GPT arm it weighs 0 (the next pin, below, replaces this one)
+echo "opus-high=4,gpt-big=2,carbon-high=1,hydrogen-high=1,hydrogen-xhigh=1" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
 for spec in worker:gpt-mid sr:gpt-big; do
   qreset
   t=${spec%%:*}; arm=${spec#*:}
+  # one GPT arm weighs per size, so the draw is that arm (a worker takes GPT big too since 2026-11-16)
+  if [ "$t" = worker ]; then echo "0:0:0:0:1" > "$ODK"; else echo "0:0:0:1:1" > "$ODK"; fi
   env -u DISPATCH_LABEL "$B/dispatch" "claude/laptop/2026-11-02-$t" --repo "$R" --if-room > "$T/out" 2>&1
   check "$?" "2" "a drawn $arm refuses --if-room before enqueue"
   has "$T/out" "$arm — builder host buildbox fresh" "  the coin drew GPT with a fresh Codex host"
@@ -753,29 +1001,129 @@ qreset
 # an unattended --next takes its session's login label before the draw (account which); a drawn GPT arm drops it after the
 # draw, or enqueue pins the entry to this codex-less host and it always falls back (the finish review, 2026-11-06). The
 # --next road needs a live run to reach, so its order is read from the source, as test_priority reads caller-prio's
-check "$(awk '/arm_word=\$\(DISPATCH_COIN=/ {d=NR} /if vendor_pending && \[ "\$account_typed" = 0 \]; then case "\$account" in .*login_free && account=""/ {l=NR} END {print (d && l > d) ? "after" : "missing"}' "$B/dispatch")" "after" \
+check "$(awk '/arm_out=\$\(DISPATCH_COIN=/ {d=NR} /if vendor_pending && \[ "\$account_typed" = 0 \]; then case "\$account" in .*login_free && account=""/ {l=NR} END {print (d && l > d) ? "after" : "missing"}' "$B/dispatch")" "after" \
   "a drawn GPT arm drops an inherited login label after the draw where the primary may run the repo (login_free), never a typed one"
-DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x > "$T/out" 2>&1
+DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x > "$T/out" 2>&1
 check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)" 2>/dev/null | python3 -c 'import json, sys; e = json.load(sys.stdin); a = e.get("args") or []; print(e.get("env", {}).get("DISPATCH_ARM", "").split(":")[0], "--account" in a and a[a.index("--account") + 1])')" "opus-high acct-x" \
-  "  a typed --account on a GPT draw rides as typed: pinned here (no codex), so its Opus fallback"
+  "  a typed --account on a GPT coin without a host pin takes its authorized Opus fallback"
 qreset
+for vendor in codex agy; do
+  env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x --harness "$vendor" > "$T/out" 2>&1
+  check "$?:$(qentry)" "2:" "a typed $vendor build with a Claude login is refused without an implicit fallback or an entry"
+done
 check "$(sched sr DISPATCH_COIN=3)" "gpt-big:3:$UNTIL:1" "Claude weights zero: a sr-worker/Opus brief draws GPT big"
 check "$(sched worker DISPATCH_COIN=4)" "gpt-mid:4:$UNTIL:1" "  a worker brief draws GPT mid"
 check "$(sched bullet-sr DISPATCH_COIN=4)" "gpt-big:3:$UNTIL:0" "  a bulleted sr-worker draws only GPT big, even with a forced mid coin"
-check "$(sched bullet-worker DISPATCH_COIN=3)" "gpt-mid:4:$UNTIL:0" "  a bulleted worker draws only GPT mid, even with a forced big coin"
+check "$(sched bullet-worker DISPATCH_COIN=3)" "gpt-big:3:$UNTIL:1" "  a bulleted worker takes a forced GPT big coin: workers draw GPT big too (the owner, 2026-11-16)"
 check "$(sched bullet-prin DISPATCH_COIN=3)" "" "  a bulleted principal tier stays Claude"
 check "$(sched prin DISPATCH_COIN=3)" "" "  a principal tier stays Claude"
 echo "0:0:0:0:1" > "$ODK"
 w=$(sched sr)
 check "$w" "" "all eligible big arms zero: today's Claude builder, never mid"
 check "$(sched worker DISPATCH_COIN=0)" "gpt-mid:4:$UNTIL:0" "even a forced zero-weight Claude arm is never drawn"
+# the size weights of 2026-11-16 pinned live: the defaults weigh sr-worker Argon and worker Carbon 0 since the owner's
+# 2026-11-17 "save Gemini tokens", and these cases are about how an Argon or Carbon word is drawn and kept for a size
+echo "opus-high=4,argon-high=1,gpt-big=2,carbon-high=2" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=2,carbon-high=1" > "$(cfg_own wharf-runs/builder-odds-worker)"
+echo "0:0:2:0:1" > "$ODK"
+check "$(sched sr)" "opus-high:2:$UNTIL:0" "Codex's big arm zero: a sr-worker draws Argon's coin, never mid (no agy host: its Opus fallback)"
+check "$(sched worker DISPATCH_COIN=4 | cut -d: -f1)" "gpt-mid" "  a worker whose GPT arm still weighs may draw it (beside Argon, by its size's weights)"
+echo "0:0:2:0:0" > "$ODK"
+check "$(sched worker DISPATCH_COIN=4)" "opus-high:2:$UNTIL:0" "both GPT arms zero: a worker draws Argon's coin, even with a forced mid coin"
+check "$(sched sr DISPATCH_COIN=0)" "opus-high:2:$UNTIL:0" "  a forced zero-weight Claude coin is never drawn: Argon's"
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
+hostrow "$(date +%s)"
+check "$(sched sr)" "argon-high:2:$UNTIL:0" "  with a fresh agy host: a sr-worker draws Argon itself"
+check "$(sched xhigh)" "argon-high:2:$UNTIL:0" "  so does an Opus xhigh brief, which only the GPT class puts on the coin"
+qreset
+env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" > "$T/out" 2>&1
+check "$(qentry | cut -d' ' -f1-2)" "argon-high:2:$UNTIL:0 ['agy']" "  a direct queue draw: Argon needs agy"
+qreset
+r=""; for w in argon-high:2:$UNTIL:0 carbon-high:5:$UNTIL:0 gpt-big:3:$UNTIL:0 opus-high:2:$UNTIL:0 opus-high:5:$UNTIL:0 gpt-mid:4:$UNTIL:0 sonnet-high:1:$UNTIL:0 opus-high:0:$UNTIL:0; do
+  python3 "$B/buildercoin.py" keeps "$w" gpt-big; r="$r$?"
+done
+check "$r" "00000110" "keeps: a big brief keeps Argon, Carbon, its own size's GPT and Opus arms and vendor fallbacks; never mid or Sonnet"
+r=""; for w in argon-high:2:$UNTIL:0 carbon-high:5:$UNTIL:0 gpt-big:3:$UNTIL:0 opus-high:2:$UNTIL:0 opus-high:5:$UNTIL:0 gpt-mid:4:$UNTIL:0 sonnet-high:1:$UNTIL:0 opus-high:0:$UNTIL:0; do
+  python3 "$B/buildercoin.py" keeps "$w" gpt-mid; r="$r$?"
+done
+check "$r" "00000000" "  a worker brief keeps every arm (the owner, 2026-11-16)"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1,carbon-high=2" > "$ODK"   # Claude weights above 0 at fire
+clean; : > "$H/fire-sr.log"
+fire sr "argon-high:2:$UNTIL:0"
+check "$(grep -c 'not on the coin' "$H/fire-sr.log" "$T/fire.out" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')" "0" \
+  "  an Argon word drawn for a sr-worker is kept where it fires with Claude weights above 0"
+check "$(qentry | cut -d' ' -f1-2)" "argon-high:2:$UNTIL:0 ['agy']" "  and queued for an agy host"
+qreset
+rm -f "$ODK"   # default 1:1:0:1:1:1:1:1:1:1: Carbon drawn for sr-worker kept at fire too
+clean; : > "$H/fire-sr.log"
+fire sr "carbon-high:5:$UNTIL:0"
+check "$(qentry | cut -d' ' -f1-2)" "carbon-high:5:$UNTIL:0 ['agy']" "  a Carbon word drawn for a sr-worker is kept under default odds and queued for an agy host"
+qreset
+rm -f "$(cfg_own wharf-runs/builder-odds-sr-worker)" "$(cfg_own wharf-runs/builder-odds-worker)"
+r=""; for w in argon-high:2:$UNTIL:0 carbon-high:5:$UNTIL:0; do python3 "$B/buildercoin.py" keeps "$w" gpt-big; r="$r$?"; done
+check "$r" "10" "  the default size weights (the owner, 2026-11-17): a big brief keeps Carbon, never Argon"
+r=""; for w in argon-high:2:$UNTIL:0 carbon-high:5:$UNTIL:0; do python3 "$B/buildercoin.py" keeps "$w" gpt-mid; r="$r$?"; done
+python3 "$B/buildercoin.py" keeps "hydrogen-high:7:$UNTIL:0" gpt-mid; r="$r$?"
+python3 "$B/buildercoin.py" keeps "neon-high:6:$UNTIL:0" gpt-mid; r="$r$?"
+python3 "$B/buildercoin.py" keeps "hydrogen-xhigh:8:$UNTIL:0" gpt-mid; r="$r$?"
+check "$r" "11000" "  a worker keeps both Hydrogens and Neon High, never Argon or Carbon (2026-12-05)"
+r=""; for w in hydrogen-high:7:$UNTIL:0 hydrogen-xhigh:8:$UNTIL:0 neon-high:6:$UNTIL:0; do python3 "$B/buildercoin.py" keeps "$w" gpt-big; r="$r$?"; done
+check "$r" "110" "  a big brief keeps Neon High, never either Hydrogen (2026-12-05)"
+r=""; for s in gpt-big gpt-mid; do python3 "$B/buildercoin.py" keeps "opus-xhigh:9:$UNTIL:0" "$s"; r="$r$?"; done
+check "$r" "01" "  and Opus xhigh a big brief alone, never a worker (the owner, 2026-11-24)"
+r=""; for size in gpt-big gpt-mid; do python3 "$B/buildercoin.py" keeps "neon-xhigh:10:$UNTIL:0" "$size"; r="$r$?"; done
+check "$r" "01" "  Neon xhigh takes an sr-worker brief alone, never a worker"
+echo "buildbox:codex" > "$(cfg_own wharf-runs/features)"
+hostrow "$(date +%s)"
+echo "0:0:2:0:0" > "$ODK"
 echo "1:0:0:1:1" > "$ODK"
-check "$(sched sr DISPATCH_COIN=3)" "" "a positive Claude weight restores the old class rule"
+check "$(sched sr DISPATCH_COIN=3)" "gpt-big:3:$UNTIL:1" "a positive Claude weight: a sr-worker still draws, GPT big at Codex's share"
+check "$(sched sr DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  and Opus at Claude's"
+check "$(sched worker DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  a worker draws Opus too, at 1 in its size's weights (the owner, 2026-11-16)"
+echo "1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:0:0:0:0" "equal odds: a big brief draws Opus 3, GPT big 1, GPT mid 1, Carbon 1 (the owner, 2026-11-24; the 6 places omit both Hydrogens and Opus xhigh, 0)"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:0:0:0:0:0" "  a worker brief Opus 1, Sonnet 2, Argon 0, GPT big 1, GPT mid 2 (the 6 places omit Neon and Hydrogen, 0)"
+echo "1:1:1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:0:0" "  8 places: a big brief draws Neon High, never Hydrogen; newer arms weigh 0"
+echo "1:1:1:1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0" "  9 places: a worker draws Neon High and both Hydrogens (2026-12-05)"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:0:0" "  a big brief draws Neon High; missing Opus xhigh and Neon xhigh weigh 0"
+echo "1:1:1:1:1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0" "  and with every place weighed, a worker brief never draws Opus xhigh (the owner, 2026-11-24)"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:0" "  ten places: a big brief draws Neon High 2, Opus xhigh 1, but omitted Neon xhigh 0"
+echo "1:1:1:1:1:1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:1" "eleven places: a big brief draws Neon xhigh 1 too"
+echo "opus-high=1,gpt-big=3" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 1:0:0:3:0:0" "  the size key replaces SIZE_ODDS live, no build (the owner, 2026-11-16)"
+r=""; for w in opus-high:0:$UNTIL:0 argon-high:2:$UNTIL:0 gpt-big:3:$UNTIL:0; do python3 "$B/buildercoin.py" keeps "$w" gpt-big; r="$r$?"; done
+check "$r" "010" "  and keeps reads it at fire: Argon at 0 no longer takes a sr-worker brief"
+echo "opus-high=x" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:1 (wharf-runs/builder-odds-sr-worker says" "  a value that does not read falls back to SIZE_ODDS, and says so"
+echo "sonnet-high=1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "a gpt-big brief draws 0 on every arm wharf-runs/builder-odds weighs (wharf-runs/builder-odds-sr-worker says" "  odds its size zeroes name the size key's own why, the unreadable value's included"
+echo "opus-high=0,sonnet-high=1" > "$(cfg_own wharf-runs/builder-odds-worker)"; echo "opus-high=1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
+has "$T/out" "a gpt-mid brief draws 0 on every arm wharf-runs/builder-odds weighs (wharf-runs/builder-odds-worker opus-high=0,sonnet-high=1)" "  and a live zero"
+echo "1:1:1:1:1:1" > "$ODK"
+rm -f "$(cfg_own wharf-runs/builder-odds-sr-worker)" "$(cfg_own wharf-runs/builder-odds-worker)"
 rm -f "$ODK"
 
-echo "Argon: inherited landing modes are dropped before either dispatch road writes them"
+echo "Argon and Carbon: inherited landing modes are dropped, sized 6-weight odds draw Carbon, and dry-run names each arm's model"
 qreset
-echo "buildbox:agy" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1,carbon-high=2" > "$ODK"
+argon_size   # a worker brief's size weights hold Argon 0 by default
+echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
 hostrow "$NOW"
 DISPATCH_MODE=dnd DISPATCH_COIN=2 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --next > "$T/out" 2>&1
 k=$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)
@@ -786,6 +1134,294 @@ w=$(sched worker DISPATCH_MODE=dnd DISPATCH_COIN=2 DISPATCH_LABEL=org.example.cl
 check "$w" "argon-high:2:$UNTIL:1" "the one-shot still draws Argon"
 check "$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["EnvironmentVariables"].get("DISPATCH_MODE"))' "$(pl worker)")" \
   "default" "the one-shot plist inherits no dnd either"
+rm -f "$ODK" "$(cfg_own wharf-runs/builder-odds-worker)"
+qreset
+DISPATCH_MODE=dnd DISPATCH_COIN=5 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --next > "$T/out" 2>&1
+k=$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)
+check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$k" | python3 -c 'import json,sys; e=json.load(sys.stdin); print(e["env"].get("DISPATCH_ARM"), e["env"].get("DISPATCH_MODE"), e.get("mode"), e.get("needs"))')" \
+  "carbon-high:5:$UNTIL:1 default default ['agy']" "under default odds, coin 5 queues carbon-high for a sr-worker, needing agy, and drops inherited dnd"
+qreset
+w=$(sched sr DISPATCH_MODE=dnd DISPATCH_COIN=5 DISPATCH_LABEL=org.example.claude.dispatch.repo.parent)
+check "$w|$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["EnvironmentVariables"].get("DISPATCH_MODE"))' "$(pl sr)")" \
+  "carbon-high:5:$UNTIL:1|default" "  one-shot draws carbon-high under default odds and drops inherited dnd"
+echo "0:0:0:0:0:2" > "$ODK"
+check "$(sched sr)|$(sched worker)" "carbon-high:5:$UNTIL:0|" \
+  "six positional weights (0:0:0:0:0:2): Claude and Codex off, a sr-worker draws Carbon, a worker nothing (its size weighs Carbon 0)"
+rm -f "$ODK"
+DISPATCH_ARM="carbon-high:5:$UNTIL:0" DISPATCH_LABEL=org.example.claude.dispatch.repo.worker.q1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --dry-run > "$T/dry-c" 2>&1
+has "$T/dry-c" "DRY RUN: would run_vendor carbon-high:5:$UNTIL:0" "dispatch --dry-run on carbon-high names the arm"
+has "$T/dry-c" "with gemini-4-carbon-high high, needs agy" "  and runs gemini-4-carbon-high with needs agy"
+echo "opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1,carbon-high=2" > "$ODK"
+DISPATCH_ARM="argon-high:2:$UNTIL:0" DISPATCH_LABEL=org.example.claude.dispatch.repo.worker.q1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --dry-run > "$T/dry-a" 2>&1
+has "$T/dry-a" "with gemini-4-argon-high high, needs agy" "  while argon-high still runs gemini-4-argon-high when weighted"
+rm -f "$ODK"
+# google-models S3: a Neon or Hydrogen word reaches the agy road (vendor_pending, vendor_kind=agy, its own id), never a
+# Claude run handed a Gemini id, which a word missed in one of dispatch's vendor case lists would be
+echo "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=2,neon-high=1,hydrogen-high=1" > "$ODK"
+for w in "neon-high:6:$UNTIL:0" "hydrogen-high:7:$UNTIL:0"; do
+  DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.worker.q1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --dry-run > "$T/dry-n" 2>&1
+  has "$T/dry-n" "DRY RUN: would run_vendor $w in " "dispatch --dry-run on ${w%%:*} names the arm: the vendor road"
+  has "$T/dry-n" "with gemini-4-${w%%-high:*}-high high, needs agy" "  and runs gemini-4-${w%%-high:*}-high with needs agy"
+  check "$(grep -c 'would fetch\|--model gemini' "$T/dry-n")" "0" "  never Claude's road with a Gemini id"
+done
+rm -f "$ODK"
+# hydrogen-xhigh: its word reaches the agy road too, at its -xhigh id and effort xhigh (the arm's pair), under the default
+# odds (no live value) and for the sr-worker brief the owner gave it, never a Claude run
+w="hydrogen-xhigh:8:$UNTIL:0"
+DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --dry-run > "$T/dry-x" 2>&1
+has "$T/dry-x" "DRY RUN: would run_vendor $w in " "dispatch --dry-run on hydrogen-xhigh names the arm: the vendor road"
+has "$T/dry-x" "with gemini-4-hydrogen-xhigh xhigh, needs agy" "  and runs gemini-4-hydrogen-xhigh at xhigh with needs agy"
+check "$(grep -c 'would fetch\|--model gemini\|hydrogen-high' "$T/dry-x")" "0" "  never Claude's road with a Gemini id, nor Hydrogen High's id"
+w="neon-xhigh:10:$UNTIL:0"
+DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --dry-run > "$T/dry-nx" 2>&1
+has "$T/dry-nx" "DRY RUN: would run_vendor $w in " "dispatch carries coin 10 onto the vendor road"
+has "$T/dry-nx" "with gemini-4-neon-xhigh xhigh, needs agy" "  Neon xhigh keeps its own id, effort and agy need"
+check "$(sched sr DISPATCH_COIN=10)" "neon-xhigh:10:$UNTIL:1" "a fresh sr-worker draw carries coin 10 through dispatch into its one-shot"
+# opus-xhigh: Claude's road at Opus xhigh, never run_vendor or an agy need, under the default odds
+w="opus-xhigh:9:$UNTIL:0"
+DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --dry-run > "$T/dry-o" 2>&1
+has "$T/dry-o" "--model claude-opus-5-5 --effort xhigh (builder coin $w)" "dispatch --dry-run on opus-xhigh runs Claude at claude-opus-5-5, xhigh"
+check "$(grep -c 'run_vendor\|needs agy\|--model gemini' "$T/dry-o")" "0" "  never the vendor road"
+DISPATCH_LABEL=org.example.claude.dispatch.repo.worker.q1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --harness agy --dry-run > "$T/dry-h" 2>&1
+has "$T/dry-h" "with gemini-4-neon-high high, needs agy" "  and --harness agy defaults to gemini-4-neon-high, Antigravity's own (google-models S3; was Carbon)"
+
+echo "coin-fixes: a row says whether its run started, and a step keeps its first started arm"
+# no queue home and the default odds, the key on and the registry open: each case below sets what it needs
+rm -f "$(cfg_own wharf-runs/queue-repo)" "$ODK"; echo "until $UNTIL" > "$KEY"; cp "$T/open.json" "$T/repos.json"; clean
+echo claude > "$OVR"   # the owner's override: a kept vendor arm with no builder host runs as its Opus fallback (case 9)
+SG=$(python3 "$B/buildercoin.py" step-grammar)
+check "$SG" "kept:[A-Za-z0-9-]{1,64}|new|redrawn:(odds0|confidential)" "the step's grammar: kept from a session, new, or redrawn and why"
+check "$(grep -c -F -- "[[ \"\$arm_step\" =~ ^($SG)\$ ]]" "$B/dispatch")" "2" "  dispatch's two tests (a carried step, the draw's) are the grammar, word for word"
+check "$(grep -c -F -- "ARM_STEP = re.compile(r\"$SG\")" "$B/dispatch-queue")" "1" "  dispatch-queue's ARM_STEP is the grammar"
+cat > "$T/step.py" <<'PY'
+import argparse, json, os, sys
+sys.path.insert(0, sys.argv[1]); import buildercoin as c
+R, U, ODK = os.path.realpath(sys.argv[2]), sys.argv[3], sys.argv[4]
+br = "claude/laptop/2026-11-02-worker"
+path = os.path.join(c.LOGS, c.ROTATION_LOG)
+def put(*rs):
+    os.makedirs(c.LOGS, exist_ok=True)
+    with open(path, "w") as f:
+        for r in rs:
+            f.write(json.dumps(r) + "\n")
+def row(ts, sid, arm="sonnet-high", coin=1, never=None, step=None, kept=None, fb=False, branch=br, primary=R):
+    return {"ts": "2026-11-20T10:00:%02dZ" % ts, "host": "laptop", "repo": "repo", "primary": primary, "branch": branch,
+            "session": sid, "arm": arm, "coin": coin, "forced": False, "until": U, "fallback": fb, "never_started": never,
+            "step": step, "kept_from": kept}
+os.environ["DISPATCH_COIN"] = "0"   # a fresh draw lands on opus-high, forced
+def d(**k):
+    w, s, why = c.draw(R, branch=br, **k)
+    return "%s %s" % (w, s)
+put(row(1, "s-first"))
+print("1", d())
+print("2", d(fresh=True))
+put(row(1, "s-first"), row(2, "s-dead", arm="opus-high", coin=0, never=True))
+print("3", d())
+put(row(1, "s-dead", never=True))
+print("4", d())
+put(row(1, "s-first"), row(2, "s-next", never=True, step="new"))
+print("5", d())
+put(row(1, "s-first"), row(2, "s-second", kept="s-first", step="kept"))
+print("6", d())
+put(row(1, "s-other", branch=br + "-x"), row(2, "s-there", primary="/elsewhere/repo2"))
+print("7", d())
+put(row(1, "s-first"))
+open(ODK, "w").write("opus-high=1,sonnet-high=0\n")
+print("8", d())
+os.remove(ODK)
+put(row(1, "s-gpt", arm="opus-high", coin=3, fb=True))   # a step whose run fell back keeps its vendor arm
+print("9", d())
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[5]   # a confidential scope that draws: never a kept vendor arm
+print("10", d())
+os.environ["CLAUDE_REPOS_JSON"] = sys.argv[6]
+put(row(1, "s-first"))
+def wr(sid, started="", step=""):
+    a = argparse.Namespace(repo=R, branch=br, topic="worker", session=sid, account="", queue="", brief="", started=started, step=step)
+    why = c.write_row(c.arm_of("sonnet-high:1:%s:0" % U), a)
+    r = c.read_jsonl(path)[-1]
+    return "%s %s %s %s %s" % (why, r["never_started"], r["kept_from"], r["step"], r["kept_why"])
+print("11", wr("s-retry"))
+print("12", wr("s-never", started="0"))
+print("13", wr("s-busy", started="1", step="kept:s-first"))
+print("14", wr("s-redrawn", started="1", step="redrawn:odds0"))
+print("15", wr("s-new", started="1", step="new"))
+PY
+python3 "$T/step.py" "$B" "$R" "$UNTIL" "$ODK" "$T/ap.json" "$T/repos.json" > "$T/step.out" 2>&1
+sl() { sed -n "s/^$1 //p" "$T/step.out"; }
+check "$(sl 1)" "sonnet-high:1:$UNTIL:0 kept:s-first" "a draw for a step that started on Sonnet keeps Sonnet, kept from its session, whatever the coin would say"
+check "$(sl 2)" "opus-high:0:$UNTIL:1 new" "  --fresh (a --next) draws its own coin: a new step"
+check "$(sl 3)" "sonnet-high:1:$UNTIL:0 kept:s-first" "  a newer draw that never started is passed over: the step keeps its started arm"
+check "$(sl 4)" "opus-high:0:$UNTIL:1 None" "  a step whose only draw never started draws afresh: a never-started draw does not stick"
+check "$(sl 5)" "opus-high:0:$UNTIL:1 None" "  a --next's draw that never started ends the walk: the new step has no arm yet, never the step before's"
+check "$(sl 6)" "sonnet-high:1:$UNTIL:0 kept:s-first" "  a run kept from the first keeps naming the first session"
+check "$(sl 7)" "opus-high:0:$UNTIL:1 None" "  another branch's or another repo's row is no step of this one"
+check "$(sl 8)" "opus-high:0:$UNTIL:1 redrawn:odds0" "  a kept arm the odds weigh 0 now: a fresh coin, said as redrawn"
+check "$(sl 9)" "opus-high:3:$UNTIL:0 kept:s-gpt" "  a step whose run fell back keeps its vendor arm's coin (no builder host: its Opus fallback again)"
+check "$(sl 10)" "opus-high:0:$UNTIL:1 redrawn:confidential" "  a confidential scope never keeps a vendor arm: a fresh coin, said"
+check "$(sl 11)" "None None s-first kept None" "a carried word with no step (helm's retry, a requeue op) is judged at its row: kept when the step's arm is its coin"
+check "$(sl 12)" "None True None None None" "a never-started row is marked so and keeps no step"
+check "$(sl 13)" "None False s-first kept None" "a started row with its step's word says kept and from whom"
+check "$(sl 14)" "None False None redrawn odds0" "  a redrawn one says why"
+check "$(sl 15)" "None False None new None" "  a --next's says new"
+grep -q Traceback "$T/step.out" && { echo "  FAIL the step cases crashed"; sed 's/^/         | /' "$T/step.out" | head -20; fails=$((fails+1)); }
+
+echo "the watcher writes a visible run's row once its start is known (dispatch-rc's coin_row)"
+check "$(awk '/^run_rc\(\)/ {r=1} r && /arm_row/ {n++} r && /^}/ {r=0} END {print n+0}' "$B/dispatch")" "0" "run_rc writes no coin row at the start"
+check "$(grep -cE '^ +coin_row\(path, st, ' "$B/dispatch-rc")" "4" "  the watcher writes it at busy, at claude's end before busy, at an --end before busy, and at the start wait's end"
+cat > "$T/coinrow.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, json, os, sys
+l = m.SourceFileLoader("d", sys.argv[1]); d = u.module_from_spec(u.spec_from_loader("d", l)); l.exec_module(d)
+d.say = lambda msg: print("said:", msg)
+T, R, U = sys.argv[2], sys.argv[3], sys.argv[4]
+rows = os.path.join(os.environ["HOME"], "Library", "Logs", "claude-weekly", "builder-rotation.jsonl")
+def rec(name, **kw):
+    p = os.path.join(T, name + ".run.json")
+    st = dict({"mode": "rc", "session": name + "-0000", "repo": R, "branch": "claude/laptop/2026-11-02-worker", "topic": "worker",
+               "arm": {"name": "sonnet-high", "model": "claude-sonnet-5-5", "effort": "high", "coin": 1, "until": U, "forced": False},
+               "arm_brief": "gpt-mid"}, **kw)
+    json.dump(st, open(p, "w"))
+    return p, st
+def last():
+    with open(rows) as f:
+        r = [json.loads(x) for x in f][-1]
+    return r
+p, st = rec("dead")
+d.coin_row(p, st, False)
+r = last()
+print("A", r["session"], r["never_started"], r["brief_class"], d.load(p)["coin_row"])
+d.coin_row(p, st, True)
+print("B", sum(1 for _ in open(rows)))
+p, st = rec("busy", arm_step="kept:s-first")
+d.coin_row(p, st, True)
+r = last()
+print("C", r["session"], r["never_started"], r["kept_from"], r["step"])
+p, st = rec("probe", probe=1)
+d.coin_row(p, st, True)
+p, st = rec("noarm"); st.pop("arm"); json.dump(st, open(p, "w"))
+d.coin_row(p, st, True)
+print("D", sum(1 for _ in open(rows)))
+PY
+rm_own "$ROWS" 2>/dev/null
+python3 "$T/coinrow.py" "$B/dispatch-rc" "$T" "$R" "$UNTIL" > "$T/coinrow.out" 2>&1
+cl() { sed -n "s/^$1 //p" "$T/coinrow.out"; }
+check "$(cl A)" "dead-0000 True gpt-mid never" "a run that never started: its row says never_started, keeps its brief's class, and the record says the row is written"
+check "$(cl B)" "1" "  once a run: a later call writes no second row"
+check "$(cl C)" "busy-0000 False s-first kept" "a run that turned busy: never_started false, its step's word from the record"
+check "$(cl D)" "2" "  a probe, or a run with no arm, writes none"
+grep -q "Traceback\|said:" "$T/coinrow.out" && { echo "  FAIL coin_row said or crashed"; sed 's/^/         | /' "$T/coinrow.out" | head -20; fails=$((fails+1)); }
+
+echo "a step's arm rides every road: the one-shot, the fire, the record and the row"
+clean
+printf '%s\n' "{\"ts\": \"2026-11-20T10:00:01Z\", \"host\": \"laptop\", \"repo\": \"repo\", \"primary\": \"$(cd "$R" && pwd -P)\", \"branch\": \"claude/laptop/2026-11-02-worker\", \"session\": \"s-first\", \"arm\": \"sonnet-high\", \"coin\": 1, \"forced\": false, \"until\": \"$UNTIL\", \"fallback\": false, \"never_started\": false}" > "$T/row1"
+mkdir -p "${ROWS%/*}"; cp "$T/row1" "$ROWS"
+check "$(sched worker DISPATCH_COIN=0)" "sonnet-high:1:$UNTIL:0" "a one-shot of a step that started on Sonnet carries Sonnet, whatever the coin"
+check "$(sed -n 's/.*<key>DISPATCH_ARM_STEP<\/key><string>\([^<]*\)<\/string>.*/\1/p' "$(pl worker)")" "kept:s-first" "  and the step's word beside it"
+has "$T/out" "the step's arm, kept: sonnet-high, first started in session s-first" "  said"
+check "$(sched worker DISPATCH_COIN=0 DISPATCH_ARM_STEP=new)" "opus-high:0:$UNTIL:1" "a plain dispatch told DISPATCH_ARM_STEP=new (helm's S2: the next step) draws its own coin"
+: > "$T/env.calls"
+env DISPATCH_LOG="$H/fire-step.log" DISPATCH_LABEL="org.example.claude.dispatch.repo.worker.000000000000" DISPATCH_ARM="sonnet-high:1:$UNTIL:0" DISPATCH_ARM_STEP=kept:s-first \
+  "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --headless > "$T/fire.out" 2>&1
+check "$(python3 -c 'import glob, json, sys
+d = [json.load(open(p)) for p in sorted(glob.glob(sys.argv[1] + "/*.worker.*.json"))][-1]
+print(d.get("arm_step"), d.get("arm_brief"))' "$RUNS" 2>&1)" "kept:s-first gpt-mid" "the fire's record keeps the step's word and the brief's class (the watcher's row reads them)"
+check "$(python3 -c 'import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])][-1]
+print(r["arm"], r["kept_from"], r["step"], r["never_started"])' "$ROWS" 2>&1)" "sonnet-high s-first kept None" "  a headless run's row, at its start: kept from the first session, its start not known"
+check "$(grep -c '^DISPATCH_ARM_STEP=' "$T/env.calls")" "0" "  the session never sees DISPATCH_ARM_STEP"
+
+echo "the queue carries the step's word, and a requeue goes on from the step's first started session"
+cat > "$T/rqs.py" <<'PY'
+import importlib.machinery, sys
+q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
+w, R = sys.argv[2], sys.argv[3]
+arm = {"name": "sonnet-high", "model": "claude-sonnet-5-5", "effort": "high", "coin": 1, "until": w, "forced": False}
+base = {"repo": R, "branch": "claude/laptop/2026-11-02-worker", "model": "claude-sonnet-5-5", "effort": "high", "arm": arm, "session": "s-cut"}
+for extra in ({"coin_row": "started"}, {"coin_row": "never"}, {"arm_step": "kept:s-first", "coin_row": "started"}, {"mode": "headless"}, {"arm_step": "new"}):
+    e = q.entry_of_record(dict(base, **extra), "laptop", 0)
+    print(e["env"].get("DISPATCH_ARM_STEP"))
+good = {"env": {"DISPATCH_ARM": "sonnet-high:1:%s:0" % w, "DISPATCH_ARM_STEP": "kept:s-first"}}
+print(q.ARM_STEP.fullmatch("kept:s-first") is not None, q.ARM_STEP.fullmatch("kept:a b") is None, q.ARM_STEP.fullmatch("redrawn:x") is None)
+PY
+check "$(python3 "$T/rqs.py" "$B/dispatch-queue" "$UNTIL" "$R" 2>&1 | tr '\n' ' ')" "kept:s-cut None kept:s-first kept:s-cut None True True True " \
+  "a requeued coin run: kept from its own session once it started (or headless), from the record's kept one, and none for a run that never started"
+check "$(grep -c 'if k == "DISPATCH_ARM_STEP" and not (ARM_STEP.fullmatch(str(v)) and (e.get("env") or {}).get("DISPATCH_ARM")):' "$B/dispatch-queue")" "1" \
+  "  an entry's step word is refused without its arm, or off the grammar (bad_args)"
+
+cat > "$T/rqv.py" <<'PY'
+import importlib.machinery, os, sys
+q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
+w, R = sys.argv[2], sys.argv[3]
+arm = {"name": "sonnet-high", "model": "claude-sonnet-5-5", "effort": "high", "coin": 1, "until": w, "forced": False}
+st = {"repo": R, "branch": "claude/laptop/2026-11-02-worker", "model": "claude-sonnet-5-5", "effort": "high", "arm": arm,
+      "session": "s-cut", "coin_row": "started", "mode": "agy", "harness": "agy"}
+e = q.entry_of_record(st, "laptop", 0)
+print(sorted(k for k in e["env"] if k.startswith("DISPATCH_ARM")), q.bad_args(e))
+f = q.vendor_fallback_fields({"env": {"DISPATCH_ARM": "opus-high:3:%s:0" % w, "DISPATCH_ARM_STEP": "kept:s-first"}, "args": []})
+print(sorted(k for k in (f.get("env") if isinstance(f, dict) else {}) if k.startswith("DISPATCH_ARM")))
+calls = []
+q.subprocess.Popen = lambda *a, **k: calls.append(a)
+q.home = lambda: "/nowhere.git"
+os.environ["BUILDERCOIN_PUBLISH"] = "off"
+q.rotation_tend()
+print(len(calls))
+PY
+check "$(python3 "$T/rqv.py" "$B/dispatch-queue" "$UNTIL" "$R" 2>&1 | tr '\n' ' ')" "[] None [] 0 " \
+  "an agy record's requeue and a Claude word's vendor fallback drop the step with the word (no entry bad_args refuses); the sweep's put honours BUILDERCOIN_PUBLISH=off"
+
+echo "the hosts ref carries each host's rows, fenced, for another host's draw"
+git init -q --bare "$T/q5.git"; echo "$T/q5.git" > "$(cfg_own wharf-runs/queue-repo)"
+PH="$T/peer"; PROWS="$PH/Library/Logs/claude-weekly/builder-rotation.jsonl"; mkdir -p "${PROWS%/*}"
+python3 - "$PROWS" "$(cd "$R" && pwd -P)" "$UNTIL" <<'PY'
+import json, sys
+rows, R, U = sys.argv[1:]
+base = {"host": "peer", "repo": "repo", "primary": R, "branch": "claude/laptop/2026-11-02-worker", "topic": "secret-topic",
+        "account": "acct-a", "queue": "q-1", "scope": "open", "arm": "sonnet-high", "coin": 1, "forced": False, "until": U,
+        "fallback": False, "never_started": False, "model": "claude-sonnet-5-5"}
+with open(rows, "w") as f:
+    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:00Z", session="s-old", arm="opus-high", coin=0)) + "\n")
+    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:01Z", session="s-peer")) + "\n")
+    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:02Z", session="s-conf", branch="claude/laptop/2026-11-02-hush", confidential=True)) + "\n")
+    f.write(json.dumps(dict(base, ts="2026-11-20T10:00:03Z", session="s-nowhere", primary="relative/path")) + "\n")
+PY
+env HOME="$PH" DISPATCH_HOST=peer python3 "$B/dispatch-queue" rotation put > "$T/rput.out" 2>&1
+check "$?|$(python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); print(d["result"], d["rows"])' "$T/rput.out" 2>&1)" "0|pushed 1" "rotation put: the peer's newest started row of the branch goes (an older one decides nothing), its confidential one and one with no path stay"
+git --git-dir="$T/q5.git" show refs/regatta/hosts:rotation/peer.json > "$T/peer.json" 2>&1
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["rows"][0]; print(sorted(r), d["kept_here"])' "$T/peer.json" 2>&1)" \
+  "['arm', 'branch', 'coin', 'fallback', 'forced', 'host', 'never_started', 'primary', 'repo', 'session', 'ts', 'until'] {'confidential': 1, 'unsafe': 1}" \
+  "  the copy holds what a step's lookup reads: never the topic, the login, the queue or the scope; the rest counted"
+hasnt "$T/peer.json" "hush" "  the confidential row's branch never leaves its host"
+hasnt "$T/peer.json" "$T" "  nor any path"
+env HOME="$PH" DISPATCH_HOST=peer python3 "$B/dispatch-queue" rotation put > "$T/rput2.out" 2>&1
+has "$T/rput2.out" '"result": "unchanged"' "  a second put with the same rows changes nothing"
+cat > "$T/retired.py" <<'PY'
+import importlib.machinery, sys
+q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
+q.retirement_view = lambda cached=False: {"peer": {}}
+class A:
+    host = ""; refresh = False
+try:
+    q._rotation_put(A(), q.home())
+    print("put")
+except q.Refused as x:
+    print("refused", "retired" in str(x))
+PY
+check "$(env HOME="$PH" DISPATCH_HOST=peer python3 "$T/retired.py" "$B/dispatch-queue" 2>&1 | tail -1)" "refused True" "  a retired host writes no copy, as hosts put refuses its row"
+cp "$T/torn.json" "$T/repos.json"
+env HOME="$PH" DISPATCH_HOST=peer python3 "$B/dispatch-queue" rotation put > "$T/rput3.out" 2>&1
+check "$?" "3" "  a registry that does not read sends nothing (exit 3)"
+cp "$T/open.json" "$T/repos.json"
+rm_own "$ROWS" 2>/dev/null
+check "$(DISPATCH_COIN=0 python3 "$B/buildercoin.py" draw "$R" --branch claude/laptop/2026-11-02-worker 2> "$T/out" | tr '\n' ' ')" "sonnet-high:1:$UNTIL:0 kept:s-peer " \
+  "a draw here keeps the arm the step started on at another host (the hosts ref's copy)"
+has "$T/out" "first started in session s-peer on peer" "  said, naming the host"
+check "$(DISPATCH_COIN=0 python3 "$B/buildercoin.py" draw "$R" --branch claude/laptop/2026-11-02-worker --fresh 2>/dev/null | tr '\n' ' ')" "opus-high:0:$UNTIL:1 new " "  --fresh draws its own"
+cp "$T/ap.json" "$T/repos.json"
+check "$(DISPATCH_COIN=0 python3 "$B/buildercoin.py" draw "$R" --branch claude/laptop/2026-11-02-worker 2>/dev/null | tr '\n' ' ')" "opus-high:0:$UNTIL:1 " \
+  "  a confidential scope reads its own host's rows alone: no peer's copy decides its step"
+cp "$T/open.json" "$T/repos.json"
+rm -f "$(cfg_own wharf-runs/queue-repo)"
+check "$(DISPATCH_COIN=0 python3 "$B/buildercoin.py" draw "$R" --branch claude/laptop/2026-11-02-worker 2> "$T/out" | tr '\n' ' ')" "opus-high:0:$UNTIL:1 " "  no queue home: this host's rows alone (none here), a fresh coin"
+has "$T/out" "the hosts ref, read in part (no queue home here" "  said"
 
 cat > "$T/fresh_timeout.py" <<'PY'
 import os, pathlib, subprocess, sys, tempfile, time
@@ -802,6 +1438,11 @@ with tempfile.TemporaryDirectory() as t:
 print("bounded")
 PY
 check "$(python3 "$T/fresh_timeout.py" "$B")" "bounded" "the draw's timeout kills the fetch process group, including a child holding its pipes"
+
+# account-drain S5: the steer (the desk's weight per vendor) where a run is drawn and where it fires
+python3 "$(dirname "$0")/steer_cases.py" "$B" "$T" > "$T/steer.out" 2>&1; rc=$?
+cat "$T/steer.out"
+check "$rc" "0" "the steer's cases (steer_cases.py)"
 echo
 [ "$fails" = 0 ] && echo "test_builder_coin: all passed" || echo "test_builder_coin: $fails failed"
 [ "$fails" = 0 ]

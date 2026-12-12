@@ -2,12 +2,12 @@
 # The selectors against stand-in suites: coverage, refusals, Linux proof runs and the Mac share.
 # No process inspection, network or real HOME; also exercise the portable fixture helpers.
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # check.sh's own modes, from whoever started this suite: the stand-in runs below set each where meant
 unset WHARF_RUNS_LINUX_PROOF WHARF_RUNS_SKIP_LINUX_OK WHARF_RUNS_CHECK_LANES
 D="$(cd "$(dirname "$0")" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 export HOME="$T/home"; mkdir -p "$HOME" "$T/config"
 . "$D/config_fixture.sh"
 printf 'caller must stay unchanged\n' > "$T/caller-gitconfig"
@@ -39,31 +39,43 @@ require_process_probe probe > "$T/probe" 2>&1
 check "$?" 0 "the process probe uses the arguments the real ps requires"
 TEST_PS=deny require_process_probe probe > "$T/probe" 2>&1
 check "$?" 2 "denied process inspection refuses a suite before its assertions"
-check "$(cat "$T/probe")" "probe: cannot read this test process with ps; process inspection is required" "the refusal names the missing capability"
+check "$(cat "$T/probe")" "  FAIL probe: cannot read this test process with ps; process inspection is required" "the refusal names the missing capability"
+# check.sh's failure summary keeps a line by this rule (its awk): a refusal that misses it reaches the summary as "exit 2" alone
+check "$(grep -cE '^[[:space:]]*(FAIL|ERROR)([[:space:]:]|$)' "$T/probe")" 1 "the process refusal reaches check.sh's failure summary"
 TEST_PS=empty require_process_probe probe > "$T/probe" 2>&1
 check "$?" 2 "an empty ps answer cannot pass process assertions"
 rm -f "$T/stub/ps"
-cp "$D/check.sh" "$T/tree/tests/check.sh"
+require_tool probe sh "why" > "$T/probe" 2>&1
+check "$?" 0 "a host tool on PATH passes"
+require_tool probe no-such-tool-here "its window cases read it" > "$T/probe" 2>&1
+check "$?" 2 "a missing host tool refuses a suite before its assertions"
+check "$(cat "$T/probe")" "  FAIL probe: no-such-tool-here is not on PATH; its window cases read it" "the refusal names the tool and why"
+check "$(grep -cE '^[[:space:]]*(FAIL|ERROR)([[:space:]:]|$)' "$T/probe")" 1 "the tool refusal reaches check.sh's failure summary"
+cp "$D/check.sh" "$T/tree/tests/check.sh"; cp "$D/suites" "$T/tree/tests/suites"
 runner="$T/tree/tests/check.sh"
 bash "$runner" --list-shards > "$T/shards"
 check "$?" 0 "listing shards needs no suite execution"
 all="$(cut -f2 "$T/shards" | tr ' ' '\n' | sort)"
 check "$(printf '%s\n' "$all" | uniq -d)" "" "shards have no overlapping suites"
+# test_dispatch runs in four parts (`test_dispatch:k/4`, TEST_DISPATCH_PART), a shard each; a run of it whole is one suite
+check "$(printf '%s\n' "$all" | grep '^test_dispatch:' | tr '\n' ' ')" "test_dispatch:1/4 test_dispatch:2/4 test_dispatch:3/4 test_dispatch:4/4 " "test_dispatch is four parts, one per shard"
+allbase="$(printf '%s\n' "$all" | sed 's/:.*//' | sort -u)"
 printf '#!/bin/sh\nprintf "%%s\\n" "$TEST_OS"\n' > "$T/stub/uname"; chmod +x "$T/stub/uname"
-for s in $all; do
-  printf '#!/bin/sh\necho "ran:%s"\n' "$s" > "$T/tree/tests/$s.sh"
+for s in $all; do   # a part's stand-in says which part ran
+  printf '#!/bin/sh\necho "ran:%s${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' "${s%%:*}" > "$T/tree/tests/${s%%:*}.sh"
 done
 export PATH="$T/stub:$PATH" TEST_OS=Linux
 run() { bash "$runner" "$@" > "$T/out" 2>&1; }
 ran() { sed -n 's/^ran://p' "$T/out" | sort; }
 for shard in $(cut -f1 "$T/shards"); do
-  [ "$shard" != macos ] || continue
+  case "$shard" in macos|macos-*) continue;; esac
   WHARF_RUNS_LINUX_PROOF=1 run --shard "$shard"; check "$?" 0 "Linux proof selector: $shard exits 0"
   want="$(awk -F'\t' -v s="$shard" '$1==s {print $2}' "$T/shards" | tr ' ' '\n' | sort)"
   check "$(ran)" "$want" "  runs exactly $shard's suites, including candidates"
 done
-run --shard queue; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_capable test_finish_queue test_lander test_priority test_queue test_rank)" "off macOS a plain selector runs the queue shard, proven there since mac-share-speed"
-run --shard dispatch; check "$(ran)" "test_dispatch" "off macOS a plain selector runs its proven suites"
+run --shard queue-1; check "$?:$(ran)" "0:test_queue" "off macOS a plain selector runs the queue shard's first half, proven there since mac-share-speed"
+run --shard queue-2; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_capable test_finish_queue test_lander test_priority test_rank test_ship)" "  and its second half the other seven (queue-halves, 2026-12-02)"
+run --shard dispatch-3; check "$(ran)" "test_dispatch:3/4" "off macOS a plain selector runs its proven suites, a part of dispatch for its shard"
 run --shard unknown; check "$?" 2 "an unknown shard is refused"
 run --shard; check "$?" 2 "a missing shard name is refused"
 run --list-shards extra; check "$?" 2 "extra arguments are refused"
@@ -71,13 +83,55 @@ run --shard macos; check "$(ran)" "" "the macOS shard names its OS requirements 
 run; check "$?" 0 "the default Linux mode still runs only proven suites"
 proven="$(ran)"
 check "$(printf '%s\n' "$proven" | grep -c '^test_dispatch$')" 1 "the unsharded Linux default runs dispatch, proven by #500's Linux run"
-check "$(printf '%s\n' "$proven" | grep -c '^test_vendor$')" 0 "the unsharded Linux default leaves the unproven macos shard to a Mac"
+check "$(printf '%s\n' "$proven" | grep -c '^test_check_ci$')" 1 "the unsharded Linux default runs check-ci, proven since ci-parallel"
+check "$(printf '%s\n' "$proven" | grep -c '^test_vendor$')" 1 "the unsharded Linux default runs vendor, proven since ci-parallel"
+check "$(printf '%s\n' "$proven" | grep -c '^test_vendor_mac$')" 0 "the unsharded Linux default leaves test_vendor's Mac cases to a Mac"
+check "$(printf '%s\n' "$proven" | grep -c '^test_harness$')" 1 "the unsharded Linux default runs test_harness's portable part, proven since harness-linux"
+check "$(printf '%s\n' "$proven" | grep -c '^test_harness_mac$')" 0 "the unsharded Linux default leaves the macos shard's darwin parts to a Mac"
 TEST_OS=Darwin WHARF_RUNS_SKIP_LINUX_OK=1 run
 mac="$(ran)"
-check "$(printf '%s\n' "$mac" | grep -c '^test_vendor$')" 1 "the unsharded Mac remainder still covers the macos shard"
-check "$(printf '%s\n' "$proven" "$mac" | sort)" "$all" "the unsharded Linux and Mac shares cover every suite exactly once"
+check "$(printf '%s\n' "$mac" | grep -c '^test_harness_mac$')" 1 "the unsharded Mac remainder still covers the macos shard"
+check "$(printf '%s\n' "$proven" "$mac" | sort)" "$allbase" "the unsharded Linux and Mac shares cover every suite exactly once"
 printf '#!/bin/sh\necho "helper: command not found" >&2\nexit 0\n' > "$T/tree/tests/test_dispatch.sh"
-run --shard dispatch; check "$?" 1 "a hidden shell error fails a Linux shard even when its suite exits 0"
+run --shard dispatch-1; check "$?" 1 "a hidden shell error fails a Linux shard even when its suite exits 0"
+
+# The vendor launcher gets only the last 30 lines of a failed check. Later passing suites must not hide
+# the assertion, a hidden shell error, or a failure before the lanes start.
+cat > "$T/tree/tests/test_shards.sh" <<'SH'
+#!/bin/sh
+echo ran:test_shards
+i=0
+while [ "$i" -lt 100 ]; do echo "  ok   later passing assertion $i"; i=$((i + 1)); done
+SH
+printf '#!/bin/sh\necho "  FAIL the early assertion: expected [a] got [b]"\nexit 3\n' > "$T/tree/tests/test_dispatch.sh"
+run; check "$?" 1 "an early failed suite keeps the whole check red after later passing output"
+tail -30 "$T/out" > "$T/tail"
+check "$(grep -cF '[test_dispatch]   FAIL the early assertion: expected [a] got [b]' "$T/tail")" 1 \
+  "the launcher-sized tail names the failing suite and its earlier assertion"
+check "$(grep -cE '\[test_dispatch\].*exit 3\)' "$T/tail")" 1 "the tail also keeps the failed suite's exit code"
+printf '#!/bin/sh\necho "helper: command not found" >&2\nexit 0\n' > "$T/tree/tests/test_dispatch.sh"
+run; check "$?" 1 "a hidden shell error keeps the whole check red after later passing output"
+tail -30 "$T/out" > "$T/tail"
+check "$(grep -cF '[test_dispatch] helper: command not found' "$T/tail")" 1 "the tail names the suite with a hidden shell error"
+printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
+touch "$T/tree/bin/sh"
+run --shard core; check "$?" 1 "a stock-PATH collision still fails before the lanes"
+check "$(tail -30 "$T/out" | grep -cF 'FAIL bin/sh is shadowed by')" 1 "the tail preserves a failure outside the lanes"
+rm -f "$T/tree/bin/sh"
+mkdir -p "$T/tree/lib" "$T/wharf/lib"
+printf 'one\n' > "$T/tree/lib/core_path.py"; printf 'two\n' > "$T/wharf/lib/core_path.py"
+run --shard core; check "$?" 1 "a core-finder mismatch still fails before the lanes"
+check "$(tail -30 "$T/out" | grep -cF "FAIL lib/core_path.py differs from wharf's")" 1 "the tail preserves the finder mismatch"
+rm -f "$T/tree/lib/core_path.py" "$T/wharf/lib/core_path.py"
+# a long lane list never pushes the check's own failure out of the summary (round 1's review of the summary)
+printf '#!/bin/sh\ni=0\nwhile [ "$i" -lt 30 ]; do echo "  FAIL lane assertion $i"; i=$((i + 1)); done\nexit 1\n' > "$T/tree/tests/test_dispatch.sh"
+touch "$T/tree/bin/sh"
+run; check "$?" 1 "a pre-lane failure and 30 lane failures fail the check"
+check "$(tail -30 "$T/out" | grep -cF '[check] FAIL bin/sh is shadowed by')" 1 "the summary keeps the pre-lane failure past 30 lane entries"
+check "$(tail -30 "$T/out" | grep -cF '[test_dispatch]   FAIL lane assertion 29')" 1 "…and the lanes' newest entry beside it"
+rm -f "$T/tree/bin/sh"
+printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
+printf '#!/bin/sh\necho ran:test_shards\n' > "$T/tree/tests/test_shards.sh"
 
 # share.sh derives shard ids from check.yml's line; both Actions matrices read this list. A copy of the
 # module without the repo around it (a plugin install) has no share.sh: said, as test_check.sh does.
@@ -104,6 +158,30 @@ check "$(grep -cx dispatched "$T/out")" 1 "the selected shard executes once"
 printf 'id: [wharf-runs-dispatch]\n' > "$T/share/.circleci/parts/check-linux.yml"
 bash "$T/share/.github/ci/share.sh" linux-ids > "$T/out" 2>&1
 check "$?" 2 "a missing shard in CircleCI's static matrix is refused"
+# A command guarded on a file (keel's and helm's: `{ [ ! -f F ] || bash <path>; }`) whose script lists shards is one id
+# per shard too, the guard kept on each; `whole` still runs it once, as the line names it (suite-cap-split, 2026-12-03)
+cat > "$T/share/.github/workflows/check.yml" <<'YAML'
+jobs:
+  check:
+    steps:
+      - name: check
+        run: |
+          { [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh; } && { [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh --x; }
+YAML
+mkdir -p "$T/share/modules/g/tests" "$T/share/modules/g/hooks"; : > "$T/share/modules/g/hooks/gate.py"
+printf '#!/bin/sh\ncase "$#:$1" in\n  1:--list-shards) printf "one\\ta b\\ntwo\\tc\\n" ;;\n  2:--shard) echo "shard:$2" ;;\n  0:) echo whole ;;\n  *) echo "other:$*" ;;\nesac\n' > "$T/share/modules/g/tests/check.sh"
+printf 'g-one\ng-two\n' > "$T/share/.github/ci/linux-ids"
+printf 'id: [g-one, g-two]\n' > "$T/share/.circleci/parts/check-linux.yml"
+check "$(bash "$T/share/.github/ci/share.sh" ids | cut -f1 | tr '\n' ' ')" "g-one g-two g " "a guarded command with shards is one id per shard; a guard around other words stays one id, the module's"
+check "$(bash "$T/share/.github/ci/share.sh" ids | sed -n 2p | cut -f2)" "{ [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh --shard two; }" "  the selector sits before the guard's close"
+bash "$T/share/.github/ci/share.sh" linux g-two > "$T/out" 2>&1
+check "$?:$(grep -c '^shard:two$' "$T/out")" "0:1" "  its Linux job runs that shard once"
+rm -f "$T/share/modules/g/hooks/gate.py"
+bash "$T/share/.github/ci/share.sh" linux g-two > "$T/out" 2>&1
+check "$?:$(grep -c '^shard:' "$T/out")" "0:0" "  and passes, running nothing, where the guarded file is absent (a twin without it)"
+: > "$T/share/modules/g/hooks/gate.py"
+CI_SHARE_JOBS=1 bash "$T/share/.github/ci/share.sh" whole > "$T/out" 2>&1
+check "$?:$(grep -c '^whole$' "$T/out"):$(grep -c '^shard:' "$T/out")" "0:1:0" "  whole runs the guarded script once, unsharded"
 
 # The real check lines name wharf-runs once (a Mac's lanes; an older branch's check.sh), and share.sh
 # expands it into one id per shard. Exercise the shares with the same stand-in suites, so CI wiring
@@ -134,15 +212,15 @@ linux = json.loads((t / "linux-ids").read_text())
 # `macos` needs a Mac; `queue` failed on Linux in #500's run (its finish-queue cases read the Mac's claim floors) until
 # they judged a prepared host by stand-ins (mac-share-speed, 2026-11-06); `pickup` failed on the self-hosted runners
 # while their image lacked lsof; the image has it (runner-lsof, 2026-11-06)
-candidates = ["wharf-runs-" + g for g in groups if g != "macos"]
+candidates = ["wharf-runs-" + g for g in groups if g != "macos" and not g.startswith("macos-")]
 assert [i for i in linux if i.startswith("wharf-runs")] == candidates, linux
-assert len(groups) == 10 and len(candidates) == 9
+assert len(groups) == 16 and len(candidates) == 15
 # a shard on the Linux list runs LINUX_OK's suites only off macOS: one of its suites off LINUX_OK would be a
 # green check-linux that ran nothing, so a suite joins LINUX_OK in the change that lists its shard
 import re
 linux_ok = set(re.search(r'^LINUX_OK="([^"]*)"', (repo / "modules/wharf-runs/tests/check.sh").read_text(), re.M).group(1).split())
 suites = dict(line.split("\t") for line in (t / "shards").read_text().splitlines())
-missing = [(i, s) for i in candidates for s in suites[i[len("wharf-runs-"):]].split() if s not in linux_ok]
+missing = [(i, s) for i in candidates for s in suites[i[len("wharf-runs-"):]].split() if s.split(":")[0] not in linux_ok]
 assert not missing, missing
 (t / "commands").write_text("\n".join(commands) + "\n")
 (t / "candidates").write_text("\n".join(candidates) + "\n")
@@ -152,15 +230,15 @@ share = t / "share"
 (share / ".github/ci/linux-ids").write_text("\n".join(candidates) + "\n")
 (share / ".circleci/parts/check-linux.yml").write_text("id: [" + ", ".join(candidates) + "]\n")
 PY
-check "$?" 0 "the workflow and any root contract name wharf-runs once; its ids are all ten groups, nine on Linux"
+check "$?" 0 "the workflow and any root contract name wharf-runs once; its ids are all sixteen groups, fifteen on Linux"
 # Restore the script used above to demonstrate hidden errors before replaying the whole partition.
-printf '#!/bin/sh\necho ran:test_dispatch\n' > "$T/tree/tests/test_dispatch.sh"
+printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
 cp -R "$T/tree/." "$T/share/modules/wharf-runs/"
 mkdir -p "$T/share/modules/extra/tests"
 printf '#!/bin/sh\necho ran:uncovered\n' > "$T/share/modules/extra/tests/check.sh"
 TEST_OS=Darwin bash "$T/share/.github/ci/share.sh" macos > "$T/out" 2>&1
 check "$?" 0 "the Mac share executes the wired remainder"
-check "$(ran)" "$(printf '%s\n' test_harness test_rc_hosts test_check_ci test_vendor test_handover uncovered | sort)" "the Mac share runs macos and an uncovered command, without Linux candidates"
+check "$(ran)" "$(printf '%s\n' test_harness_mac test_rc_hosts_mac test_vendor_mac uncovered | sort)" "the Mac share runs macos and an uncovered command, without Linux candidates"
 ran > "$T/covered"
 TEST_OS=Linux bash "$T/share/.github/ci/share.sh" rest > "$T/out" 2>&1
 check "$?" 0 "the twin's rest on Linux passes: macos leaves its suites to a Mac"
@@ -173,21 +251,45 @@ done < "$T/candidates"
 check "$(sort "$T/covered")" "$(printf '%s\n' "$all" uncovered | sort)" "the PR's two shares execute every script exactly once"
 (cd "$T/share" && TEST_OS=Darwin bash -c "$(cat "$T/whole-line")") > "$T/out" 2>&1
 check "$?" 0 "the Mac whole line runs wharf-runs once, in lanes"
-check "$(ran)" "$all" "the Mac whole line executes every script exactly once"
+check "$(ran)" "$allbase" "the Mac whole line executes every script exactly once, dispatch whole"
 TEST_OS=Darwin bash "$T/share/.github/ci/share.sh" whole > "$T/out" 2>&1
 check "$?" 0 "share.sh whole passes on a Mac"
 check "$(grep -c '^== lanes: [0-9]* at once' "$T/out")" 1 "  runs wharf-runs' check.sh once, not shard by shard"
 check "$(grep -c '^== lanes: 3 at once' "$T/out")" 1 "  in its three lanes"
-check "$(ran)" "$(printf '%s\n' "$all" uncovered | sort)" "  and executes every script exactly once"
-check "$(grep -c "(in wharf-runs-core's run)" "$T/out")" 9 "  its summary names each other shard as run in the first one's"
+check "$(ran)" "$(printf '%s\n' "$allbase" uncovered | sort)" "  and executes every script exactly once"
+check "$(grep -c "(in wharf-runs-core's run)" "$T/out")" 15 "  its summary names each other shard as run in the first one's"
 CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
   "$repo" origin/main modules/wharf-runs/tests/check.sh > "$T/scope"
 check "$?" 0 "the shared scope reader accepts every shard command"
-check "$(grep -c '^RUN' "$T/scope"):$(grep -c '^SKIP' "$T/scope")" "10:0" "a wharf-runs test change reaches all ten shards for check and share.sh"
-sedi 's/^SUITES="/SUITES="test_extra /' "$T/share/modules/wharf-runs/tests/check.sh"
+check "$(grep -c '^RUN' "$T/scope"):$(grep -c '^SKIP' "$T/scope")" "16:0" "a wharf-runs test change reaches all sixteen shards for check and share.sh"
+# check-scope: judges every shard's scripts (the cases here read the real tree's shards)
+CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
+  "$repo" origin/main modules/wharf-runs/tests/test_autofinish.sh > "$T/scope-one"
+check "$?" 0 "per-shard scope accepts one shard's script change"
+check "$(grep -c '^RUN' "$T/scope-one"):$(grep -c '^SKIP' "$T/scope-one")" "3:13" "a shard script change reaches its own shard and the two that judge every shard (core, tools)"
+CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
+  "$repo" origin/main modules/wharf-runs/tests/test_dispatch.sh > "$T/scope-parts"
+check "$(grep -c '^RUN' "$T/scope-parts"):$(grep -c '^SKIP' "$T/scope-parts")" "6:10" "a part-split suite change reaches its four shards and the two judging ones alone"
+printf 'test_extra\n' >> "$T/share/modules/wharf-runs/tests/suites"
 bash "$T/share/.github/ci/share.sh" ids > "$T/out" 2>&1
 check "$?" 2 "a broken shard partition refuses the ids"
 check "$(grep -c 'wharf-runs-FAIL' "$T/out"):$(grep -c 'FAIL shard partition: test_extra' "$T/out")" "0:1" "  naming check.sh's own line, never as ids"
+# the runner is held to its declared list (vouchable-stem D1-A): build-review vouches a stem tests/suites lists, so a
+# runner that ran another set, or ran with no list, would let a stem vouch that no check runs
+cp "$D/suites" "$T/share/modules/wharf-runs/tests/suites"
+bash "$T/share/modules/wharf-runs/tests/check.sh" --list-shards | cut -f2 | tr ' ' '\n' | sed 's/:.*//' | sort -u > "$T/listed"
+check "$(sed -e 's/#.*//' "$D/suites" | tr -s ' \t' '\n\n' | sed '/^$/d' | sort | diff - "$T/listed" >/dev/null && echo same)" "same" "check.sh's shards partition exactly the stems of tests/suites"
+grep -v '^test_queue$' "$D/suites" > "$T/share/modules/wharf-runs/tests/suites"
+bash "$T/share/modules/wharf-runs/tests/check.sh" --list-shards > "$T/out" 2>&1; rc=$?
+check "$rc:$(grep -c 'FAIL shard partition: test_queue occurs 0 times' "$T/out")" "2:1" "a stem the list drops while a shard still names it: the runner refuses, so the list is what runs"
+# a suite run in parts counts only with every part named: a copy whose pattern leaves dispatch-4 without suites
+cp "$D/suites" "$T/share/modules/wharf-runs/tests/suites"
+sed 's/dispatch-\[1-4\])/dispatch-[1-3])/' "$D/check.sh" > "$T/share/modules/wharf-runs/tests/check-parts.sh"
+bash "$T/share/modules/wharf-runs/tests/check-parts.sh" --list-shards > "$T/out" 2>&1; rc=$?
+check "$rc:$(grep -c "FAIL shard partition: test_dispatch's parts are \[1/4 2/4 3/4 \]" "$T/out")" "2:1" "a part no shard names: the runner refuses, so no part of a suite is lost silently"
+rm -f "$T/share/modules/wharf-runs/tests/check-parts.sh" "$T/share/modules/wharf-runs/tests/suites"
+bash "$T/share/modules/wharf-runs/tests/check.sh" --list-shards > "$T/out" 2>&1; rc=$?
+check "$rc:$(grep -c 'FAIL tests/suites is missing' "$T/out")" "2:1" "no tests/suites: the runner refuses, never runs an empty set"
 else
   echo "  --   skipped: no .github/ci/share.sh beside this module (a copy without the repo)"
 fi

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # helm-ui S10 (docs/helm-board-ux-2026-10-26.md): the shared foundation in keel's ui/ — the helm council's tokens,
 # drawings and fx layer — and the roads that serve it: `keel ui` (list, cat, write, sheet, check), the Course page
-# (layered under its own CSS) and helm's (keel loaded as a module). `keel ui check` reads every text pair's contrast,
+# (its own CSS built on the tokens since S9) and helm's (keel loaded as a module). `keel ui check` reads every text pair's contrast,
 # the drawings against art.js (node) and, where headless Chrome is, a frame per effect at 1440 and the still sheet at
 # 720 and a true 390, both themes and under reduced motion; without Chrome it says the frames were skipped. Scratch paths only.
 #   bash modules/keel/tests/ui.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"; U="$(cd "$B/../ui" && pwd)"
 export MEMO_STATE_DIR="$T/state" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0 MEMO_SHEEP_BIN="" MEMO_SHEEP_STATE="$T/sheep"
 unset KEEL_UI_DIR
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -12; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 
@@ -21,7 +21,7 @@ echo "keel ui check"
 # seen on macOS's Chrome alone, and a Linux runner's Chrome would judge them unseen (the S10 landing review).
 if [ "$(uname -s)" = Darwin ]; then "$B/keel" ui check > "$T/check.out" 2>&1
 else KEEL_CHROME="$T/no-chrome" "$B/keel" ui check > "$T/check.out" 2>&1; fi; check "$?" "0" "the foundation passes its check"
-has "$T/check.out" ", 0 failed (file 25, contrast 104" "every file, 104 contrast pairs"
+has "$T/check.out" ", 0 failed (file 26, contrast 156" "every file, 156 contrast pairs: light, dark and night"
 if command -v node >/dev/null 2>&1; then has "$T/check.out" "art 20" "…and the drawings against art.js"; else echo "  skip the drawings: no node"; fi
 if grep -q 'skipped the frames' "$T/check.out"; then echo "  skip the frames: no headless Chrome here (keel's chrome_path)"
 else has "$T/check.out" "frame " "a frame per effect read"
@@ -95,7 +95,7 @@ check "$("$B/keel" ui list | grep -c '^art/.*\.svg$')" "18" "…then the eightee
 "$B/keel" ui cat tokens.css > "$T/tokens.css"; check "$(cmp -s "$T/tokens.css" "$U/tokens.css" && echo same)" "same" "cat prints a file as it is"
 "$B/keel" ui cat ../bin/keel > /dev/null 2>"$T/cat.err"; check "$?" "1" "cat refuses a name off the list"
 has "$T/cat.err" "no foundation file ../bin/keel" "…and says so"
-"$B/keel" ui write "$T/out" > "$T/write.out"; has "$T/write.out" "25 foundation files written" "write hands every file over"
+"$B/keel" ui write "$T/out" > "$T/write.out"; has "$T/write.out" "26 foundation files written" "write hands every file over"
 n=0; for f in $("$B/keel" ui list); do cmp -s "$T/out/$f" "$U/$f" || n=$((n+1)); done; check "$n" "0" "…each the same as ui/'s"
 : > "$T/afile"; "$B/keel" ui write "$T/afile" > "$T/w2.out" 2>&1; check "$?" "1" "write into a file refuses"
 has "$T/w2.out" "keel ui write: cannot write to" "…in one line"; lacks "$T/w2.out" "Traceback" "…never a traceback"
@@ -122,7 +122,7 @@ EOF
   check "$(sed -n 2p "$T/smoke.out")" "handed to DC.on" "with decision.js loaded first, FX.on is DC's listener"
 else echo "  skip: no node"; fi
 
-echo "the Course page carries the foundation, layered under its own CSS"
+echo "the Course page carries the foundation, its own CSS built on the tokens (S9; layered under it before)"
 cat > "$T/memo.md" <<'EOF'
 # A memo (2026-11-02)
 
@@ -133,19 +133,28 @@ cat > "$T/memo.md" <<'EOF'
    ➤ Answer:
 EOF
 "$B/keel" build "$T/memo.md" -o "$T/page.html" > /dev/null 2>"$T/build.err"
-has "$T/page.html" "@layer foundation {" "the tokens and fx CSS in a layer"
+lacks "$T/page.html" "@layer foundation" "the page is built on the foundation (S9): its tokens unlayered, no longer under the page's old palette"
 python3 - "$T/page.html" > "$T/order.out" <<'EOF'
 import sys
 s = open(sys.argv[1]).read()
 at = lambda x: s.find(x)
-print(" ".join(str(int(0 <= a < b)) for a, b in [(at("@property --ra"), at("@layer foundation {")), (at("localStorage.getItem('helm-theme')"), at("@layer foundation {")),
-      (at("@layer foundation {"), at("--paper:#FAFAF7")), (at("window.ART"), at("window.MEMO"))]))
+print(" ".join(str(int(0 <= a < b)) for a, b in [(at("@property --ra"), at("--paper:var(--ground)")), (at("localStorage.getItem('helm-theme')"), at("--ground:")),
+      (at("--ground:"), at("--paper:var(--ground)")), (at("window.ART"), at("window.MEMO"))]))
 EOF
-check "$(cat "$T/order.out")" "1 1 1 1" "@property ahead of the layer, theme first, the page's own CSS after, ART and FX before the page's script"
+check "$(cat "$T/order.out")" "1 1 1 1" "the theme first, the tokens and fx (its @property), then the page's own CSS naming them, ART and FX before the page's script"
 check "$(grep -c 'window.claude' "$T/page.html")" "1" "the store is still reached through claude.use only"
 KEEL_UI_DIR="$T/ui" "$B/keel" build "$T/memo.md" -o "$T/page2.html" > /dev/null 2>"$T/build2.err"; check "$?" "0" "without tokens.css the page still builds"
 has "$T/build2.err" "the page goes without the foundation" "…and says so"
-lacks "$T/page2.html" "@layer foundation" "…carrying none of it"
+lacks "$T/page2.html" "@property --ra" "…carrying none of it"
+cat > "$T/undef.py" <<'EOF'
+import re, sys
+h = open(sys.argv[1]).read()
+css = "".join(re.findall(r"<style[^>]*>(.*?)</style>", h, re.S))
+bare = re.sub(r":root[.\[][^{]*\{[^}]*\}", "", css)   # none from :root.embed or :root[…]: a frame's reserves are no default
+print(sorted(set(re.findall(r"var\((--[\w-]+)", css)) - set(re.findall(r"(--[\w-]+)\s*:", bare))),
+      bool(re.search(r"\.sheet[^{]*\{display:none\}", css)))
+EOF
+check "$(python3 "$T/undef.py" "$T/page2.html")" "[] True" "…but every token its own CSS names, in a fallback palette of its own, light and dark, and the ? sheet hidden"
 
 echo "helm's road: keel loaded as a module"
 python3 - "$B/keel" > "$T/helm.out" <<'EOF'

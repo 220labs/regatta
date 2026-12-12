@@ -7,14 +7,24 @@ CLAUDE.md four commits stale, silently.
 
 Per repo, in its PRIMARY checkout only (a session in a worktree still moves the primary's
 main, never its own branch): fetch with prune; if HEAD is main and the tree is clean,
-fast-forward to origin/main; say what moved. Never rebases, resets or stashes — a main with
-commits origin lacks is reported, not touched. Also deletes local claude/* branches whose
+fast-forward to origin/main; say what moved. Never rebases, stashes or resets the tree — a main with
+commits origin lacks is reported, not touched (the one reset is ff_unsettle_in_place's, of an index entry its own
+settle staged). Beside carried.py's discard and git's own index refresh, the one
+index write is ff_settle_in_place's staging of an in_place record that already holds origin's bytes, given back
+when the merge does not go through. Also deletes local claude/* branches whose
 upstream is gone (merged on GitHub, auto-deleted there) and no worktree holds — the one
-deletion here, of a branch GitHub already removed.
+deletion here, of a branch GitHub already removed. A repo whose forge (common.forge) is `none`
+is passed over as one with no origin: nothing fetched, nothing said (github-optional S3).
 
 At every start, unthrottled, a repo that keeps its opt-in in the layer's repos.json rather than in git (a
 repo shared with people off this workflow: a shared repo) gets it written into its primary checkout
 as an untracked, git-excluded .claude/workflow.json (overlay_workflow), after the layer's fast-forward.
+
+Then lighthouse's `drive-limits ensure` runs detached (spawn_drive_limits): each confidential repo's
+folder that exists in the data share on Drive is limited to the drive's Managers once the registry names
+one this host has not verified (a missing one is made by its first publish, never here), and what it
+could not do is said once at a later start, naming no repo.
+REGATTA_DRIVE_LIMITS works as REGATTA_SCOPE_FILES does (off, or inline).
 
 Then every scope's VS Code workspace is written from the registry (spawn_scope_files): wharf's
 `bin/scopes write --from <the session's primary>` in a detached child — every open scope, a
@@ -33,8 +43,11 @@ under way (docs/record/shipping-and-pickup-2026-09-25.md, the owner's D4 and D5)
     through Bash, the owner by hand) is still at it. A push that fails or runs out of time leaves
     `sync-unpushed` in the worktree's state and is retried at the next start. A branch GitHub
     already merged and deleted is committed but never pushed: that would put it back, with a
-    WIP PR of commits main has. From then on the branch is complete on origin and /pickup
-    sees everything.
+    WIP PR of commits main has. D5 refuses a checkpoint whose staged change deletes most of the
+    tracked tree (more than half the tracked files), writing no commit and saying once per start
+    that the worktree lost its files. A push rejected non-fast-forward on a branch whose PR GitHub
+    closed or merged is said once with the PR and not retried. From then on the branch is complete
+    on origin and /pickup sees everything.
   - one that is CLEAN, whose branch GitHub deleted (`[gone]`: merged there) and whose tip is
     proved on main — hooks/branches.py's proof (an ancestor, or every changed file identical),
     else GitHub's merged PR whose head was exactly this tip — is removed with `git worktree
@@ -50,6 +63,17 @@ under way (docs/record/shipping-and-pickup-2026-09-25.md, the owner's D4 and D5)
     for UNPUSHED_GRACE (7 days: last commit, reflog entry or lock) — removed through the same
     guards (carries, ignored files), and the branch archived in the same pass (the owner's D3,
     2026-09-29; docs/record/landed-indicator-2026-09-29.md). Until then the indicator locks it.
+    If its commits cannot be proved on main (nor by GitHub's merged-PR lookup), the repo is on
+    the checkpoint workflow, the worktree is not moved, and it is idle past OWNER_TTL (2 h), it
+    gets one push through checkpoint.py's push path (and its WIP PR), leaving `sync-unpushed`
+    marked `rescue` on failure, which a start judges again in full once it is 2 h idle (a
+    rescued branch is a pushed one: autofinish may land it, through its gates). Only a tip that is
+    this branch's alone is pushed (_held_elsewhere): no other ref holds it and no launched line or
+    carries record names the branch; a local holder that will not push it either is said with a
+    ⚠ each start. "Never pushed" is read from absences, so the push also needs positive signs: a
+    reflog that shows the branch was made here and never names origin/<name> (_not_born_here),
+    and on GitHub an answer naming no PR from it (_pr_census). A D5 commit's missed push (no
+    rescue mark) is retried as on main.
   - one that is CLEAN and whose branch holds NOTHING (hooks/branches.py empty(): made and never
     committed to, commits that net to nothing, or a `Seed:` commit with nothing after it), idle
     UNPUSHED_GRACE by branches.last_touch — removed through the same guards, its branch archived
@@ -61,7 +85,10 @@ under way (docs/record/shipping-and-pickup-2026-09-25.md, the owner's D4 and D5)
     every start. Clean, it is removed like the rest, marker and all, once its tip proves on main —
     which a tip the target went on from rarely does; `move --from` (E3) is what retires it
     (teleport design E4 and R7, 2026-10-02).
-TEND_BUDGET seconds per repo, checked between steps; a fault costs only that repo's tending.
+TEND_BUDGET seconds per repo, checked between steps; a live pass keeps a cursor (the last
+worktree tended, `<common git dir>/claude/worktree-cursor`) and resumes after it on the next
+start, wrapping round so every worktree is reached across starts (`--worktrees` walks them all,
+bounded by TEND_DRY_BUDGET); a fault costs only that repo's tending.
 `git status` runs with --no-optional-locks here: it never refreshes another worktree's index.
 
 After the fetch, the same pass takes the repo's idle `claude/*` branches (hooks/branches.py):
@@ -73,7 +100,8 @@ branches (a seed nobody started after SEED_TTL, the owner's D1 = B) with each se
 and C1-superseded ones — every commit's patch, every added line and a three-way merge on main
 (docs/record/branch-reaping-2026-10-04.md E2, E8). Probably launched ones are listed with the `pickup
 review` line for the owner; not on main, as before. No paste reaches the owner. Bounded by REPORT_BUDGET seconds per
-repo; imported lazily, so a fault in it can never cost the fast-forward. The same note opens with
+repo, bar one read of dispatch's queue (QUEUE_HOLD_TIMEOUT), made only for an empty branch reap_guard would let go;
+imported lazily, so a fault in it can never cost the fast-forward. The same note opens with
 the autofinish runs that ended since the last start — launched as #N, stopped at a gate, died — each said
 once (autofinished_line; bin/autofinish's header has the file). Before it, a stopped landing whose PR
 merged after the stop gets its `launched` line there (settle_landed), so helm's stalls let it go.
@@ -95,6 +123,35 @@ merged after the stop gets its `launched` line there (settle_landed), so helm's 
                               check: bin/tend's call, for a repo no session opens (launchd cannot
                               read Drive's _secrets; aurora-sequence open feedback, 2026-10-05)
 
+At every start too, the quality gate's pinned binaries for this system (wharf's settings/tools.json, each tool's
+`sync` list: ruff on a Mac) are fetched into the config dir's tools/<name>-<version>/ when
+missing or of another version, by a detached child that checks each archive's sum (code-quality S3); what it
+could not fetch is said once at a later start, one line a tool. REGATTA_TOOLS_FETCH=inline runs it in place, any
+other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB (a suite keeps the hooks offline).
+
+At every start too, after the fast-forwards, `bin/repos --accept` runs in a detached, bounded child at most once
+an hour per host (stamped at `wharf/.invites-checked` in the config dir): wherever this host's GitHub token is
+`repos.json`'s `machine_account`, pending owner invitations for registered repos are accepted automatically
+(quiet no-op on other tokens, without a registry, or offline). REGATTA_ACCEPT_INVITES=inline runs it in place,
+any other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB.
+
+At every start too, after the fast-forwards, the overlay's `bootstrap.sh --config` where its checkout moved since the
+config dir's last --config (config-on-move, 2026-12-02: the owner's "config reaches every host with no new tool";
+nothing re-ran it after a pull, so values drifted from the table): the overlay is the `regatta/overlay` marker's
+checkout, only its primary on its main branch with no tracked edits (never a worktree's copy of the table, nor an
+unlanded one), and "moved" is its HEAD against
+`regatta/.config-at`, the `<overlay> <sha>` its last --config here ran at, so a move by any road counts (this pass,
+/finish's merge, health --ff-only) and a first start after this landed runs it once. A detached child runs it,
+bounded by REGATTA_CONFIG_BUDGET seconds (300; its process group killed past that, never waited on), one at a time
+(a lock beside the stamp), its output in `regatta/.config-run.log` (0600); the stamp is written whatever --config did,
+so a failing table is said once at a later attended start (never an unattended one), then waits for the next move. Never
+while `lighthouse/drive` dangles or its probe gives no answer within 10 s (Drive away: --config would drop every Drive
+link and exit 0): no run, no stamp, the next start tries again. Only under claude-host, the core's
+claude_host(): --config opens the config dir's Drive links, which an ungranted responsible process blocks on with a
+prompt nobody sees (the root AGENTS.md's Drive-link trap); off macOS it is never True, so a Linux node's sessions leave
+it to node-up's timer pass, which puts the node's own keys back around it. REGATTA_CONFIG_ON_MOVE works as
+REGATTA_TOOLS_FETCH does (off, or inline).
+
 Rate-limited to once per SYNC_EVERY per repo, since many sessions start in a day. Stdlib
 only; never blocks a session from starting; offline is a quiet no-op.
 
@@ -107,11 +164,13 @@ write, reaches the owner at the next start, once.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 import urllib.parse
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 SYNC_EVERY = 600
 # Seconds of git work per repo for the branch note; the rest is "unchecked". The hook keeps 6;
@@ -123,7 +182,15 @@ BUSY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVER
 # network. Claude Code gives a command hook 600 s (2.1.282), so a slow start, never a killed
 # one; what is left over waits for the next session start. The tests raise it.
 TEND_BUDGET = float(os.environ.get("CLAUDE_TEND_BUDGET") or 20)
-UNPUSHED = "sync-unpushed"  # per worktree: a D5 commit whose push failed or ran out of time
+# `--worktrees` walks every worktree, but under its own bound below bin/tend's 600 s per repo, so a
+# hanging GitHub ends it with an "out of time" line instead of tend killing it and losing every
+# line (the landing review, 2026-12-11)
+TEND_DRY_BUDGET = float(os.environ.get("CLAUDE_TEND_DRY_BUDGET") or 480)
+UNPUSHED = "sync-unpushed"  # per worktree: a D5 commit or never-pushed rescue whose push failed or ran out of time
+RESCUE_MARK = "rescue "  # UNPUSHED's prefix for a rescue's miss: only it is judged again before a retry; a D5 commit's
+#                          miss (a dead session's own work) is retried as on main (the finish review, 2026-12-09)
+PUSH_STOPPED = "sync-push-stopped"  # per worktree: non-fast-forward push on a branch whose PR GitHub closed or merged
+TEND_CURSOR = "worktree-cursor"  # per repo (common git dir): last worktree tended; next start resumes after it
 OWNER_TTL = 2 * 3600      # == common.OWNER_TTL, a copy: common is imported only lazily here — a lock idle this long has gone
 CORE_MISSING = ("regatta core not found — clone the regatta repo, then write the config dir "
                 "(the core's install.sh, or the overlay's bootstrap.sh --config)")
@@ -149,9 +216,15 @@ core_path.add()
 KNOWLEDGE = knowledge.paths()
 
 
-def git(repo, *args, timeout=30):
+def git(repo, *args, timeout=30, env=None, errors=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          timeout=timeout)
+                          timeout=timeout, env=env, errors=errors)
+
+
+def git_paths(repo, *args, **kw):
+    """git() for output that names paths: a byte that is not UTF-8 reads as a surrogate, never a
+    UnicodeDecodeError that ends the whole hook (the landing review's round 2), as health_ff's run() reads."""
+    return git(repo, *args, errors="surrogateescape", **kw)
 
 
 def primary(cwd):
@@ -322,6 +395,210 @@ def in_place_entries(repo):
     return [e.strip("/") for e in v if isinstance(e, str) and e.strip("/")] if isinstance(v, list) else []
 
 
+def ff_in_place_blockers(repo, ref, run=None, entries=None):
+    """The paths a fast-forward to `ref` would overwrite under a repo's in_place records: each path `ref` adds
+    that this checkout already holds (untracked or git-ignored) with other bytes, such as a scope's same-day
+    dream or evolve draft, git-ignored, while origin's main gained the landed copy. git's default overwrites an
+    ignored file in silence, so the caller refuses and names these, never merging over them (evolve-in-place-
+    followups, 2026-11-29: reproduced by 220labs' landing review). Only in_place paths, and only differing
+    bytes: an ignored file outside them (sync's own info/exclude'd overlay) or a byte-identical copy goes by
+    git's default as before (the landing review's pick A). [] for a repo without in_place; None when the added
+    paths cannot be read, where the caller keeps every ignored file (`--no-overwrite-ignore`)."""
+    run = run or git_paths
+    entries = in_place_entries(repo) if entries is None else entries
+    if not entries:
+        return []
+    added = run(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", ref, "--", *entries)
+    if added.returncode:
+        return None
+    out = []
+    for p in (added.stdout or "").split("\0"):
+        if not p or not any(p == e or p.startswith(e + "/") for e in entries):
+            continue
+        here = Path(repo) / p
+        if not os.path.lexists(here):
+            # a file or link standing where origin adds a folder above p is overwritten in silence too
+            parts = p.split("/")
+            above = ["/".join(parts[:i]) for i in range(1, len(parts))]
+            stand = next((a for a in above if os.path.lexists(Path(repo) / a)
+                          and (os.path.islink(Path(repo) / a) or not os.path.isdir(Path(repo) / a))), None)
+            if stand and stand not in out:
+                out.append(stand)
+            continue
+        if here.is_symlink():   # the same link origin adds changes nothing of it (the landing review's round 2)
+            mode = run(repo, "ls-tree", ref, "--", p)
+            blob = run(repo, "cat-file", "blob", f"{ref}:{p}")
+            try:
+                target = os.readlink(here)
+            except OSError:
+                target = None
+            if (not (mode.returncode or blob.returncode) and mode.stdout.startswith("120000 ")
+                    and target is not None and blob.stdout == target):
+                continue
+        elif here.is_file():
+            mine, theirs = run(repo, "hash-object", "--", p), run(repo, "rev-parse", "--verify", "-q", f"{ref}:{p}")
+            if not (mine.returncode or theirs.returncode) and mine.stdout.strip() == theirs.stdout.strip():
+                continue   # the same bytes: the merge changes nothing of it
+        out.append(p)
+    return out
+
+
+def ff_settle_journal(repo, run=None):
+    """The file that records what `ff_settle_in_place` staged, path to blob, under the checkout's git dir
+    (`claude/ff-settled.json`): written before each staging, so a pass killed or timed out between the staging and
+    the merge leaves the record, and the next pass gives its own leftover back rather than read it as the owner's
+    staged text (the landing review's fourth round). None where the git dir cannot be read."""
+    gd = (run or git_paths)(repo, "rev-parse", "--absolute-git-dir")
+    return None if gd.returncode or not (gd.stdout or "").strip() else Path(gd.stdout.strip()) / "claude" / "ff-settled.json"
+
+
+def ff_journal_read(path):
+    try:
+        v = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: b for k, b in v.items() if isinstance(k, str) and isinstance(b, str)} if isinstance(v, dict) else {}
+
+
+def ff_journal_write(path, rec):
+    """Write the settle's record whole (atomically), or remove it when empty. True once the record on disk says `rec`;
+    False where it could not be written (a read-only or full .git/claude), so a caller stages nothing unrecorded."""
+    if path is None:
+        return False
+    try:
+        if rec:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(rec, sort_keys=True))
+            os.replace(tmp, path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def ff_settle_forget(repo, run=None):
+    """After a merge that went through: the staged entries are HEAD's now, and the record of them is dropped."""
+    ff_journal_write(ff_settle_journal(repo, run), {})
+
+
+def ff_settle_in_place(repo, ref, run=None, entries=None):
+    """Stage each tracked in_place file this checkout holds modified with exactly `ref`'s entry, so a fast-forward to
+    `ref` finds its index already at those bytes and goes through rather than refusing with "Your local changes …
+    would be overwritten". A scope pass's same-day record rewrites its tracked receipt in place and lands that copy
+    through its records PR, so the primary then holds origin's very bytes as local dirt (evolve-in-place's landing
+    review, 2026-12-03: regatta's hooks checkout would stop fast-forwarding). Staged, never checked out (the review's
+    second round): the index takes exactly `ref`'s entry (`--cacheinfo`), so a write landing meanwhile stays working
+    dirt, never dropped. Only a regular file origin changed, whose index still holds HEAD's blob (a staged text stays
+    the owner's), whose working bytes and owner's executable bit equal `ref`'s entry; every path is literal, never a
+    glob. Any other change stays, and git refuses over it as before. A caller stages only once nothing else holds the
+    merge, and hands a refused merge's paths to `ff_unsettle_in_place` (the third round). The paths staged."""
+    run = run or git_paths
+    entries = in_place_entries(repo) if entries is None else entries
+    if not entries:
+        return []
+    journal = ff_settle_journal(repo, run)
+    if ff_journal_read(journal):   # an earlier pass's staging, never given back: give it back first
+        ff_unsettle_in_place(repo, ref, [], run=run)
+    lit = "--literal-pathspecs"
+    names = ("diff", "--name-only", "-z", "--no-renames")
+    work = run(repo, lit, *names, "--diff-filter=M", "HEAD", "--", *entries)
+    theirs = run(repo, lit, *names, "--diff-filter=M", "HEAD", ref, "--", *entries)
+    held = run(repo, lit, *names, "--cached", "HEAD", "--", *entries)
+    if work.returncode or theirs.returncode or held.returncode:
+        return []
+    changed = set((theirs.stdout or "").split("\0")) - {""}
+    staged = set((held.stdout or "").split("\0")) - {""}
+    same = []
+    for p in (work.stdout or "").split("\0"):
+        if not p or p not in changed or p in staged or not any(p == e or p.startswith(e + "/") for e in entries):
+            continue
+        here = Path(repo) / p
+        if here.is_symlink() or not here.is_file():
+            continue
+        tree = run(repo, lit, "ls-tree", "-z", ref, "--", p)
+        meta = (tree.stdout or "").split("\t", 1)[0].split()
+        if tree.returncode or len(meta) != 3 or meta[1] != "blob" or meta[0] not in ("100644", "100755"):
+            continue
+        if bool(here.stat().st_mode & 0o100) != (meta[0] == "100755"):   # git reads the owner's x bit alone
+            continue
+        mine = run(repo, lit, "hash-object", "--", p)
+        if not mine.returncode and mine.stdout.strip() == meta[2]:
+            same.append((p, meta[0], meta[2]))
+    put, rec = [], ff_journal_read(journal)
+    for p, mode, blob in same:
+        if journal is None:
+            break   # no record could be kept: stage nothing a killed pass could leave behind
+        rec[p] = blob
+        if not ff_journal_write(journal, rec):   # recorded before the staging, so a kill between them is given back
+            rec.pop(p, None)
+            break   # unrecorded (the finish review): a killed pass would leave a staging read as the owner's
+        if run(repo, lit, "update-index", "--cacheinfo", f"{mode},{blob},{p}").returncode == 0:
+            put.append(p)
+        else:
+            rec.pop(p, None)
+            ff_journal_write(journal, rec)
+    return put
+
+
+def ff_unsettle_in_place(repo, ref, paths, run=None):
+    """After a merge that did not go through, give each path `ff_settle_in_place` staged its HEAD entry back in the
+    index, where the index still holds the blob the settle staged (its record; `ref`'s for a path it lacks), so the
+    next pass judges it afresh rather than skipping it as the owner's staged text and holding main (the landing
+    review's third round). Every path the record holds is given back too, so a staging a killed or timed-out pass
+    left is not lost; a path whose entry has changed since is someone's newer word and leaves the record. A reset
+    that fails (a held index.lock) keeps its path in the record for the next pass (the fourth round). Working bytes
+    are never touched. The paths given back."""
+    run = run or git_paths
+    lit = "--literal-pathspecs"
+    journal = ff_settle_journal(repo, run)
+    rec = ff_journal_read(journal)
+    back = []
+    for p in dict.fromkeys([*paths, *rec]):
+        now = run(repo, lit, "rev-parse", "-q", "--verify", f":{p}")
+        if now.returncode not in (0, 1):   # unread (health's 124: a timeout, a failed fork): keep it for the next pass
+            continue
+        want = rec.get(p)
+        if want is None:
+            theirs = run(repo, lit, "rev-parse", "-q", "--verify", f"{ref}:{p}")
+            if theirs.returncode not in (0, 1):
+                continue
+            want = None if theirs.returncode else theirs.stdout.strip()
+        if now.returncode or not want or now.stdout.strip() != want:
+            rec.pop(p, None)
+            continue
+        if run(repo, lit, "reset", "-q", "HEAD", "--", p).returncode == 0:
+            back.append(p)
+            rec.pop(p, None)
+    ff_journal_write(journal, rec)
+    return back
+
+
+def ff_keep_ignored(blockers):
+    """The fast-forward's flag once `ff_in_place_blockers` has read none: `--no-overwrite-ignore` only where it
+    could not read (None), so no ignored file is overwritten unseen; [] otherwise, git's default."""
+    return ["--no-overwrite-ignore"] if blockers is None else []
+
+
+UNTRACKED_IN_THE_WAY = "untracked working tree files would be overwritten by merge"
+
+
+def ignored_in_the_way(stderr):
+    """The paths git names when a merge refuses to overwrite untracked or ignored files, from that message's
+    tab-indented list; [] for any other refusal, git's "Your local changes … would be overwritten" (tracked files
+    modified here) included, which keeps the plain note. The merge runs under LC_ALL=C, so the words are git's own."""
+    lines, out, on = (stderr or "").splitlines(), [], False
+    for ln in lines:
+        if UNTRACKED_IN_THE_WAY in ln:
+            on = True
+        elif on and ln.startswith("\t") and ln.strip():
+            out.append(ln.strip())
+        elif on:
+            on = False
+    return out
+
+
 def gated_dirt(repo):
     """Dirty paths of `repo` outside its in-place records — what keeps main from a fast-forward.
     Dirt under in_place does not (the owner's D3, 2026-09-29): git refuses a fast-forward that would
@@ -341,48 +618,242 @@ def recently_touched(path, rels, now, cap=500):
     for rel in rels:
         top = path / rel.rstrip("/")
         for p in ([top] + (list(top.rglob("*"))[:cap] if top.is_dir() and not top.is_symlink() else [])):
-            seen += 1
             try:
-                if now - p.lstat().st_mtime < OWNER_TTL:
-                    return True
+                mtime = p.lstat().st_mtime
             except OSError:
                 continue  # deleted: nothing to date it by
+            seen += 1
+            if now - mtime < OWNER_TTL:
+                return True
             if seen > cap:
                 return True  # too much to date cheaply: count it as someone's
     return False
 
 
+def non_fast_forward(note: Optional[str]) -> bool:
+    """True when checkpoint.publish()'s failure note is a non-fast-forward or fetch-first refusal."""
+    if not note or "push of " not in note or " failed: " not in note or "! [remote rejected]" in note:
+        return False
+    if "(non-fast-forward)" in note or "(fetch first)" in note:
+        return True
+    if "! [rejected]" not in note:
+        return False
+    # Long branch names can truncate the reason at publish()'s 160-char slice; reject another explicit `(...)` reason.
+    tail = note.split("! [rejected]", 1)[1]
+    return re.search(r"\(([^)]+)\)\s*$", tail) is None
+
+
+def closed_or_merged_pr(repo: Path, branch: str, main: Optional[str] = None) -> Optional[dict]:
+    """The merged or closed PR from `branch` on GitHub while no PR from it is open, else None.
+    On a non-fast-forward refusal this lets sync say so once with the PR instead of retrying."""
+    if os.environ.get("CLAUDE_HOOK_NO_GITHUB") or forge_of(repo, main) != "github":
+        return None
+    import common  # noqa: E402
+    slug = common.repo_slug(git(repo, "remote", "get-url", "origin").stdout.strip())
+    tok = common.token() if slug else None
+    if not tok:
+        return None
+    owner = slug.split("/")[0]
+    st, prs = common.api("GET", f"/repos/{slug}/pulls?state=all&per_page=10&head="
+                                f"{owner}:{urllib.parse.quote(branch, safe='')}", tok=tok, timeout=5)
+    if st != 200 or not isinstance(prs, list):
+        return None
+    prs = [p for p in prs if isinstance(p, dict) and (p.get("head") or {}).get("ref") == branch]
+    if any(p.get("state") == "open" for p in prs):
+        return None
+    reused_before = max(
+        (int(p["number"]) for p in prs
+         if p.get("merged_at") and p.get("number") and p.get("merge_commit_sha")
+         and git(repo, "merge-base", "--is-ancestor", p["merge_commit_sha"], "HEAD").returncode == 0),
+        default=0,
+    )
+    after = sorted(
+        (p for p in prs if p.get("number") and int(p["number"]) > reused_before),
+        key=lambda p: int(p["number"]),
+        reverse=True,
+    )
+    merged = next((p for p in after if p.get("merged_at")), None)
+    if merged:
+        return merged
+    return next((p for p in after if p.get("state") == "closed" and not p.get("merged_at")), None)
+
+
+def push_stopped(state: Path, branch: str, head: Optional[str] = None) -> Optional[dict]:
+    """Kept record of a non-fast-forward refusal whose PR GitHub closed or merged, valid while
+    branch matches and HEAD has not moved (when `head` is given)."""
+    rec = read_json(state / PUSH_STOPPED)
+    if not isinstance(rec, dict) or rec.get("branch") != branch or not rec.get("number"):
+        return None
+    if head is not None and rec.get("head") != head:
+        return None
+    return rec
+
+
+def write_push_stopped(state: Path, branch: str, head: str, number: int, how: str) -> bool:
+    """Record a settled non-fast-forward refusal so later starts neither retry nor repeat it."""
+    try:
+        write_atomic(state / PUSH_STOPPED, json.dumps({"branch": branch, "head": head,
+                                                       "number": number, "state": how}) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _tracked_entries(path: Path) -> Optional[list]:
+    """[(mode, rel)] for every tracked entry in HEAD of `path`, or None on error."""
+    r = git_paths(path, "ls-tree", "-r", "-z", "HEAD")
+    if r.returncode:
+        return None
+    out = []
+    for entry in r.stdout.split("\0"):
+        if not entry or "\t" not in entry:
+            continue
+        meta, rel = entry.split("\t", 1)
+        parts = meta.split()
+        if len(parts) == 3:
+            out.append((parts[0], rel))
+    return out
+
+
+def _candidate_deletions(path: Path, entries: list, status_z: Optional[str]) -> int:
+    """Upper bound on HEAD entries `git add -A` could delete (missing on disk, replaced by a
+    directory, or deleted in `git status`). Fast and strictly read-only."""
+    if status_z is None:
+        st = git_paths(path, "--no-optional-locks", "status", "--porcelain", "-z")
+        status_z = st.stdout if st.returncode == 0 else ""
+    status_del, skip = set(), False
+    for item in status_z.split("\0"):
+        if skip:
+            skip = False
+            continue
+        if len(item) > 3:
+            if item[0] == "D" or item[1] == "D":
+                status_del.add(item[3:])
+            skip = item[0] in "RC" or item[1] in "RC"
+    missing = 0
+    for mode, rel in entries:
+        full = path / rel
+        if mode == "160000":
+            absent = full.is_symlink() or not full.is_dir()
+        else:
+            absent = (not os.path.lexists(full)) or (full.is_dir() and not full.is_symlink())
+        if absent or rel in status_del:
+            missing += 1
+    return missing
+
+
+def _staged_deletions(path: Path, gitdir: Optional[Path], fallback: int) -> int:
+    """Count HEAD files deleted by `git add -A` in `path`, net of files it adds, using a scratch
+    index and scratch object dir (with the repo's objects as alternate): it writes no ref, index or
+    new object, though git still runs clean filters and freshens existing objects' mtimes. `-M`
+    pairs a move; past diff.renameLimit git stops pairing renamed-and-edited files, so the count is
+    deletions less added regular files: a large move still nets to nothing, and a wiped tree, or a
+    folder swapped for a link, still reads as lost (the finish review, 2026-12-08)."""
+    import tempfile
+    cdir = git_paths(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if cdir.returncode or not cdir.stdout.strip():
+        return fallback
+    real_objs = os.environ.get("GIT_OBJECT_DIRECTORY") or str(Path(cdir.stdout.strip()) / "objects")
+    if os.pathsep in real_objs or '"' in real_objs:
+        real_objs = '"' + real_objs.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    real_idx = Path(gitdir) / "index" if gitdir else None
+    if real_idx is None:
+        gd = git_paths(path, "rev-parse", "--path-format=absolute", "--git-dir")
+        real_idx = Path(gd.stdout.strip()) / "index" if gd.returncode == 0 and gd.stdout.strip() else None
+    try:
+        with tempfile.TemporaryDirectory(prefix="sync-idx-") as td:
+            td_path = Path(td)
+            objs = td_path / "objects"
+            objs.mkdir()
+            idx = td_path / "index"
+            if real_idx and real_idx.is_file():
+                shutil.copy2(real_idx, idx)
+            alts = real_objs
+            if os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+                alts += os.pathsep + os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+            env = dict(os.environ, GIT_INDEX_FILE=str(idx),
+                       GIT_OBJECT_DIRECTORY=str(objs), GIT_ALTERNATE_OBJECT_DIRECTORIES=alts)
+            if git_paths(path, "-c", "core.fsmonitor=false", "-c", "core.fsync=none", "add", "-A", env=env).returncode != 0:
+                return fallback
+            diff = git_paths(path, "diff", "--cached", "-M", "--no-ext-diff", "--no-textconv",
+                             "--ignore-submodules=none", "--raw", "-z", "--diff-filter=AD", "HEAD", env=env)
+            if diff.returncode != 0:
+                return fallback
+            # `:<old mode> <new mode> <old> <new> <status>` then the path; an added link or
+            # submodule offsets nothing (a folder swapped for a link to elsewhere is still lost).
+            heads = [w for w in diff.stdout.split("\0")[0::2] if w.startswith(":")]
+            gone = sum(1 for h in heads if h.split()[-1] == "D")
+            added = sum(1 for h in heads if h.split()[-1] == "A" and h.split()[1] in ("100644", "100755"))
+            return max(0, gone - added)
+    except (OSError, subprocess.SubprocessError):
+        return fallback
+
+
+def lost_files(path: Path, gitdir: Optional[Path] = None, status_z: Optional[str] = None) -> bool:
+    """True when D5 staging `path` (`git add -A`) would delete most of HEAD's tracked tree
+    (more than half the tracked files, including deleting every tracked file under the root)."""
+    entries = _tracked_entries(path)
+    if not entries:
+        return False
+    cand = _candidate_deletions(path, entries, status_z)
+    if cand * 2 <= len(entries):
+        return False
+    return _staged_deletions(path, gitdir, cand) * 2 > len(entries)
+
+
+def worktree_sid(state: Path, cp: object) -> str:
+    """Session id for a dead worktree's D5 commit or never-pushed rescue."""
+    owner = read_json(state / "owner.json") or {}
+    queue = cp.load_queue(state / "prompts.json")
+    return (owner.get("session")
+            or next((e["session"] for e in reversed(queue) if e.get("session")), None)
+            or "unknown")
+
+
 def push_left(cp, state, name, sid):
     """publish(), then whether origin has the branch's tip — or, for a branch that already landed
-    (publish refuses it, cp.landed), True with a one-line note: it is never retried. A miss leaves
+    (publish refuses it, cp.landed) or whose push was rejected non-fast-forward while its PR on
+    GitHub is closed or merged, True with a one-line note: it is never retried. A miss leaves
     the UNPUSHED marker, so the next session start tries again — the worktree is clean by then and
     nothing else would look at it (review, 2026-09-25)."""
+    state.mkdir(parents=True, exist_ok=True)
     # no wait for another push of the checkout (a dead run's detached verb): its ↷ leaves UNPUSHED, and the
     # pass keeps its TEND_BUDGET (run-push-midturn's round 5)
     pushed = cp.publish(state, name, sid, force=True, lock_wait=0, hold=lambda: cp.end_held(state))
     spent = cp.landed(state, name, ask=False)  # publish already asked GitHub and kept any yes
     if spent:
         (state / UNPUSHED).unlink(missing_ok=True)
+        (state / PUSH_STOPPED).unlink(missing_ok=True)
         return f"kept local: {name} already landed as #{spent['number']}, its worktree is spent", True
     ahead = git(cp.ROOT, "rev-list", "--count", "@{u}..HEAD")
     if ahead.returncode == 0 and ahead.stdout.strip() == "0":
         (state / UNPUSHED).unlink(missing_ok=True)
+        (state / PUSH_STOPPED).unlink(missing_ok=True)
         return pushed, True
+    if non_fast_forward(pushed):
+        pr = closed_or_merged_pr(Path(cp.ROOT), name, main=cp.MAIN)
+        if pr:
+            how = "merged" if pr.get("merged_at") else "closed"
+            head = git(cp.ROOT, "rev-parse", "HEAD").stdout.strip()
+            (state / UNPUSHED).unlink(missing_ok=True)
+            if head:
+                write_push_stopped(state, name, head, int(pr["number"]), how)
+            return f"kept local: push of {name} rejected non-fast-forward; PR #{pr['number']} is {how} — not retried", True
     (state / UNPUSHED).write_text(sid)
     return pushed, False
 
 
-def commit_left(repo, main, path, name, gitdir, deadline, merged=False):
+def commit_left(repo, main, path, name, gitdir, deadline, merged=False, status_z=None):
     """D5: checkpoint what a dead session left in `path`, through checkpoint.py's own path, and
     push it — unless its branch was merged and deleted on GitHub (`merged`): a push would put
     the branch back, with a WIP PR of commits main already has, so that commit stays local and
-    the note says so. Returns a note."""
+    the note says so. Refuses a checkpoint that deletes most of the tracked tree. Returns a note."""
+    if lost_files(path, gitdir, status_z):
+        return f"{repo.name}: {path.name} lost its files — not committed; restore it with git checkout or retire it"
     import checkpoint as cp  # noqa: E402 — lazily: only a dirty dead worktree pays for it
     state = gitdir / "claude"
-    owner = read_json(state / "owner.json") or {}
     queue = cp.load_queue(state / "prompts.json")
-    sid = owner.get("session") or next((e["session"] for e in reversed(queue) if e.get("session")), None) \
-        or "unknown"
+    sid = worktree_sid(state, cp)
     cp.ROOT, cp.MAIN = str(path), main
     held = cp.end_held(state)  # a run push --end held back: what it left is half-done too, kept local with it
     fallback = (f"wip: left by session {sid[:8]}, committed at session start "
@@ -401,9 +872,11 @@ def commit_left(repo, main, path, name, gitdir, deadline, merged=False):
     if merged:
         return said + f" — kept local: {name} was merged and deleted on GitHub; look before pushing"
     if held:
+        state.mkdir(parents=True, exist_ok=True)
         (state / cp.END_HELD).write_text(git(path, "rev-parse", "HEAD").stdout.strip() + "\n")
         return said + f" — kept local: {held}"
     if time.monotonic() > deadline:
+        state.mkdir(parents=True, exist_ok=True)
         (state / UNPUSHED).write_text(sid)
         return said + " — not pushed yet, out of time; the next session start pushes it"
     pushed, ok = push_left(cp, state, name, sid)
@@ -411,17 +884,39 @@ def commit_left(repo, main, path, name, gitdir, deadline, merged=False):
 
 
 def push_again(repo, main, path, name, gitdir):
-    """The retry for a D5 commit whose push missed (UNPUSHED). Returns a note."""
+    """The retry for a D5 commit or never-pushed rescue whose push missed (UNPUSHED). Returns a note."""
     import checkpoint as cp  # noqa: E402
     state = gitdir / "claude"
     cp.ROOT, cp.MAIN = str(path), main
-    sid = (state / UNPUSHED).read_text().strip() or "unknown"
+    sid = (state / UNPUSHED).read_text().strip()
+    sid = (sid[len(RESCUE_MARK):] if sid.startswith(RESCUE_MARK) else sid).strip() or "unknown"
     pushed, ok = push_left(cp, state, name, sid)
-    if cp.landed(state, name, ask=False):
+    head = git(path, "rev-parse", "HEAD").stdout.strip()
+    if cp.landed(state, name, ask=False) or push_stopped(state, name, head) or (pushed or "").startswith("kept local:"):
         return f"{repo.name}: what session {sid[:8]} left in {path.name} · {pushed}"
     if ok:
         return f"{repo.name}: pushed what session {sid[:8]} left in {path.name}" + (f" · {pushed}" if pushed else "")
     return f"⚠ {repo.name}: {path.name} ({name}) still not on origin" + (f" — {pushed}" if pushed else "")
+
+
+def push_unpushed(repo: Path, main: str, path: Path, name: str, gitdir: Path) -> Optional[str]:
+    """Push a clean never-pushed worktree whose commits cannot be proved on main, through
+    checkpoint.py's own push path (WIP PR, landed check, UNPUSHED on failure)."""
+    import checkpoint as cp  # noqa: E402
+    state = gitdir / "claude"
+    state.mkdir(parents=True, exist_ok=True)
+    sid = worktree_sid(state, cp)
+    cp.ROOT, cp.MAIN = str(path), main
+    pushed, ok = push_left(cp, state, name, sid)
+    head = git(path, "rev-parse", "HEAD").stdout.strip()
+    if cp.landed(state, name, ask=False) or push_stopped(state, name, head) or (pushed or "").startswith("kept local:"):
+        return f"{repo.name}: {path.name} ({name}) · {pushed}"
+    if ok:
+        return f"{repo.name}: pushed {path.name} ({name})" + (f" · {pushed}" if pushed else "")
+    if (state / UNPUSHED).exists():
+        (state / UNPUSHED).write_text(RESCUE_MARK + sid)  # a rescue's miss: judged again in full next start
+    return (f"⚠ {repo.name}: {path.name} ({name}) not on origin yet"
+            + (f" — {pushed}" if pushed else "") + "; retried next start")
 
 
 def keepers(path):
@@ -506,23 +1001,281 @@ def remove_merged(repo, main, path, name, gitdir, deadline, dry=False):
                 None if proof else f"gone on GitHub, but not proved on {main}", deadline)
 
 
-def remove_unpushed(repo, main, path, name, gitdir, now, dry=False, deadline=float("inf")):
-    """The owner's D3 of 2026-09-29 (docs/record/landed-indicator-2026-09-29.md): a clean worktree whose
-    branch never had an upstream can never read `[gone]`, so remove_merged never sees it —
-    branch-hygiene-2 sat four days with its tip on main. Removed once its commits are proved on
-    main and nothing touched it for UNPUSHED_GRACE: until then the indicator shows it as
-    probably launched. report() archives the branch in the same pass (kept 7 days more)."""
+def cached_spent(state: Path, branch: str) -> Optional[dict]:
+    """Read a cached landed-branch record in `state / spent.json` for a never-pushed branch
+    (remote ref absent), matching checkpoint.landed(..., ask=False)."""
+    held = read_json(state / "spent.json")
+    if isinstance(held, dict) and held.get("branch") == branch and held.get("number") and held.get("origin", "") == "":
+        return held
+    return None
+
+
+def landed_for_branch(repo: Path, main: str, path: Path, name: str, slug: str) -> Optional[dict]:
+    """Read-only check for `--worktrees` (dry): whether GitHub has a merged PR from `name` into
+    `main` (with no open PR) whose merge commit is not already an ancestor of `path`'s HEAD."""
+    import common  # noqa: E402
+    tok = common.token()
+    pr = common.landed_pr(slug, name, tok, base=main) if tok else None
+    if not pr or not pr.get("number"):
+        return None
+    merged = pr.get("merge_commit_sha")
+    if merged and git(path, "merge-base", "--is-ancestor", merged, "HEAD").returncode == 0:
+        return None
+    return pr
+
+
+def _refs_containing(repo: Path, tip: str, *patterns: str) -> List[str]:
+    """Refs under `patterns` whose history holds `tip`; [] when git cannot say."""
+    r = git(repo, "for-each-ref", "--format=%(refname)", "--contains", tip, *patterns)
+    if r.returncode != 0:
+        return []
+    return [ln for ln in r.stdout.splitlines() if ln and not ln.endswith("/HEAD")]
+
+
+def _held_elsewhere(repo: Path, name: str, tip: str) -> Optional[Tuple[str, bool]]:
+    """Why a never-pushed tip is not this branch's alone to rescue, as (reason, warn), or None.
+    The rescue pushes only a tip no other ref holds and no record names: any other holder means
+    the content is accounted for (or landing) elsewhere, and a push would at most open a
+    duplicate WIP PR (the finish review, 2026-12-08: each "pushes itself" exception round 1 tried
+    was wrong one way or the other, so the test is inverted). Read in this order: bin/pr's launched
+    lines (survey's rule: the tip is an ancestor of the sha recorded), a carries record of any
+    worktree or the common `carried` file naming the branch, an origin ref, then any other branch,
+    archived branch or tag (a curated parent's -raw, local main after `/finish --local`, a merged
+    parent kept in refs/archive). `warn` is set when the only holder is a local claude/* branch that
+    will not push it either (gone on GitHub, or ahead of its upstream): the work stays local, and
+    every start says so."""
     import branches  # noqa: E402
+    for line in branches.launched_lines(repo):
+        lname, sha, via = branches.parse_launched(line)
+        if lname == name and sha and branches.is_ancestor(repo, tip, sha):
+            return f"recorded launched {via}", False
+    state_dirs = [gd for _p, _n, gd in branches.worktrees(repo) if gd]
+    records = []
+    for gd in state_dirs:
+        records += [branches.parse_record(ln) for ln in branches.read_lines(gd / "claude" / branches.CARRIES_NAME)]
+    for line in branches.read_lines(branches.common_dir(repo) / "claude" / branches.CARRIED_NAME):
+        _carrier, _, rest = line.partition(" ")
+        if rest.strip():
+            records.append(branches.parse_record(rest))
+    for _kind, _sha, source in records:
+        if source == name:
+            return "carried by another branch (its carries record names it)", False
+    refs = [r for r in _refs_containing(repo, tip, "refs/heads", "refs/remotes", "refs/archive", "refs/tags")
+            if r != f"refs/heads/{name}"]
+    for r in refs:
+        if r.startswith("refs/remotes/origin/"):
+            return f"its commits are on origin as {r[len('refs/remotes/'):]}", False
+    for r in refs:
+        if not r.startswith("refs/heads/"):
+            return f"held by {r}", False
+        other = r[len("refs/heads/"):]
+        if not other.startswith("claude/"):
+            return f"held by {other}", False
+    # Every holder left is a local claude/* branch; all are judged before answering (the landing
+    # review, 2026-12-11: returning on the first let an empty copy hide the warning). A copy made at
+    # this tip that committed nothing holds nothing of its own; a curated parent's -raw backup, or a
+    # never-pushed branch strictly ahead with a worktree of its own (rescued from there, carrying
+    # this tip), lets this one defer quietly; any other holder will not push it either, and every
+    # start says so.
+    in_worktree = {n for _p, n, _gd in branches.worktrees(repo) if n}
+    warn_why = None
+    for r in refs:
+        other = r[len("refs/heads/"):]
+        other_tip = git(repo, "rev-parse", "--verify", "-q", r).stdout.strip()
+        if not git(repo, "config", "--get", f"branch.{other}.merge").stdout.strip():
+            if other.endswith("-raw"):
+                return f"held by {other}", False  # a curated parent's backup: its landing holds it
+            if other in in_worktree and other_tip == tip and branches.committed_nothing(repo, other, tip):
+                continue
+            if other in in_worktree and other_tip and other_tip != tip:
+                return f"held by {other}", False
+            warn_why = warn_why or f"held by {other}, which will not push it either — kept local with it"
+        elif not git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{other}").stdout.strip():
+            warn_why = warn_why or f"held by {other}, gone on GitHub — kept local with it"
+        else:
+            ahead = git(repo, "rev-list", "--count",
+                        f"refs/remotes/origin/{other}..refs/heads/{other}").stdout.strip()
+            warn_why = warn_why or f"held by {other}, {ahead or 'some'} ahead of origin — kept local with it"
+    return (warn_why, True) if warn_why else None
+
+
+def _not_born_here(repo: Path, name: str, gitdir: Optional[Path] = None) -> Optional[str]:
+    """Why `name` may not be a branch made on this machine, or None when its reflog shows it was.
+    "Never pushed" is read from absences (no upstream, no origin ref), which a `--no-track` copy of
+    a branch origin had and later deleted shares; so the rescue asks for a positive sign first: a
+    reflog that never names origin's same branch, as `origin/<name>` (created from, reset to,
+    including revision suffixes such as `^0`, `~1` or `@{0}`) or
+    `origin [+][refs/heads/]<name>` (a pull or fetch of it). No reflog at all is no sign either
+    (the finish review, 2026-12-09: four such worktrees on one host). Read as git_paths reads:
+    a commit subject that is not UTF-8 must not end the pass. The worktree's own HEAD log (its
+    `gitdir`'s logs/HEAD) is read for the tie too: a rebase onto origin's branch, or a reset that
+    left the ref where it was, writes the tie there alone (the landing review, 2026-12-11)."""
+    r = git_paths(repo, "reflog", "show", "--format=%gs", f"refs/heads/{name}")
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
+    if not lines:
+        return "no reflog shows it was made here"
+    head_lines: List[str] = []
+    if gitdir is not None:
+        try:
+            raw = (gitdir / "logs" / "HEAD").read_bytes().decode("utf-8", "surrogateescape")
+        except OSError:
+            raw = ""
+        head_lines = [ln.partition("\t")[2] for ln in raw.splitlines() if "\t" in ln]
+    tied = re.compile(r"(?:^|[\s:/])origin[/\s]+\+?(?:refs/heads/)?"
+                      + re.escape(name) + r"(?:$|[\s:~^]|@\{)")
+    if any(tied.search(ln) for ln in lines + head_lines):
+        return f"its reflog ties it to origin/{name}, which origin no longer has"
+    return None
+
+
+def _pr_census(repo: Path, name: str, main: str) -> Optional[Tuple[str, bool]]:
+    """Why a rescue may not push `name` by GitHub's word, or None when it may: on a github forge only
+    an answer of 200 naming no PR from the branch, in any state, lets it through; no token, an error,
+    or any PR (open, closed, merged) keeps the worktree. Off GitHub there is no one to ask: None.
+    Returns (reason, merged): `merged` when the newest PR from it merged."""
+    if forge_of(repo, main) != "github":
+        return None
+    if os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
+        return "GitHub not asked (CLAUDE_HOOK_NO_GITHUB) — not pushed", False
+    import common  # noqa: E402
+    slug = common.repo_slug(git(repo, "remote", "get-url", "origin").stdout.strip())
+    tok = common.token() if slug else None
+    if not tok:
+        return "GitHub could not be asked whether it had a PR — not pushed", False
+    owner = slug.split("/")[0]
+    st, prs = common.api("GET", f"/repos/{slug}/pulls?state=all&per_page=10&head="
+                                f"{owner}:{urllib.parse.quote(name, safe='')}", tok=tok, timeout=5)
+    if st != 200 or not isinstance(prs, list):
+        return "GitHub did not say whether it had a PR — not pushed", False
+    prs = [p for p in prs if isinstance(p, dict) and (p.get("head") or {}).get("ref") == name]
+    if prs:
+        p = max(prs, key=lambda q: int(q.get("number") or 0))
+        how = "merged" if p.get("merged_at") else p.get("state") or "known"
+        return f"GitHub has PR #{p.get('number')} from it ({how}) — not pushed", bool(p.get("merged_at"))
+    return None
+
+
+def _unpushed_not_on_main(repo: Path, main: str, path: Path, name: str, gitdir: Path, tip: str,
+                          last: float, now: float, dry: bool, deadline: float,
+                          commits: bool, went: Optional[dict],
+                          timed: Optional[list] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Decide a clean never-pushed worktree whose commits `branches.prove` cannot prove on main.
+    Returns `(proof, note)`: a non-None `proof` means GitHub's merged-PR lookup proved this exact
+    tip landed (caller applies UNPUSHED_GRACE / drop); else `note` is the dry line or action note."""
+    import branches  # noqa: E402
+    import common  # noqa: E402
+    if went:
+        return None, (f"  keep    {path.name} ({name}): {common.moved_line(went)}" if dry else None)
+    if not commits:
+        return None, (f"  keep    {path.name} ({name}): never pushed, not on {main}, "
+                      "but the repo is off the checkpoint workflow" if dry else None)
+    state = gitdir / "claude"
+    stopped = push_stopped(state, name, tip)
+    if stopped:
+        return None, (f"  keep    {path.name} ({name}): never pushed, PR #{stopped['number']} is "
+                      f"{stopped['state']} — not pushed" if dry else None)
+    spent = cached_spent(state, name)
+    if spent:
+        return None, (f"  keep    {path.name} ({name}): never pushed, already landed as "
+                      f"#{spent['number']}" if dry else None)
+    if not last or now - last < OWNER_TTL:
+        return None, (f"  keep    {path.name} ({name}): never pushed, not on {main}, "
+                      "touched within 2 h — someone may be at it" if dry else None)
+    held = _held_elsewhere(repo, name, tip)
+    if held:
+        why, warn = held
+        if dry:
+            return None, f"  keep    {path.name} ({name}): never pushed, {why}"
+        (state / UNPUSHED).unlink(missing_ok=True)  # a rescue push that failed earlier: not retried
+        return None, (f"⚠ {repo.name}: {path.name} ({name}) never pushed, {why}" if warn else None)
+    born = _not_born_here(repo, name, gitdir)
+    if born:
+        if not dry:
+            (state / UNPUSHED).unlink(missing_ok=True)
+        return None, (f"  keep    {path.name} ({name}): never pushed, {born}" if dry else None)
+    origin_url = git(repo, "remote", "get-url", "origin").stdout.strip()
+    forge = forge_of(repo, main) if origin_url else "none"
+    if not origin_url or forge == "none":
+        return None, (f"  keep    {path.name} ({name}): never pushed, not on {main}" if dry else None)
+    if not dry and time.monotonic() >= deadline:
+        if timed is not None:
+            timed.append(True)
+        return None, None
+    slug = None
+    if forge == "github" and time.monotonic() < deadline and not os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
+        slug = branches.common.repo_slug(origin_url)
+        pr = branches.common.merged_pr(slug, name, tip) if slug else None
+        if pr and (pr.get("head") or {}).get("ref", name) == name:
+            base_ref = (pr.get("base") or {}).get("ref")
+            if base_ref in (None, main):
+                return f"PR #{pr['number']} merged with this tip", None
+            return None, (f"  keep    {path.name} ({name}): never pushed, PR #{pr['number']} "
+                          f"merged into {base_ref}" if dry else None)
+    if dry:
+        if slug and time.monotonic() < deadline and not os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
+            lpr = landed_for_branch(repo, main, path, name, slug)
+            if lpr:
+                return None, f"  keep    {path.name} ({name}): never pushed, already landed as #{lpr['number']}"
+        census = _pr_census(repo, name, main)
+        if census:
+            return None, f"  keep    {path.name} ({name}): never pushed, {census[0]}"
+        return None, f"  push    {path.name} ({name}): never pushed, not on {main}"
+    if time.monotonic() >= deadline:
+        if timed is not None:
+            timed.append(True)
+        return None, None
+    census = _pr_census(repo, name, main)
+    if census:
+        (state / UNPUSHED).unlink(missing_ok=True)
+        if census[1]:
+            # merged: kept as checkpoint's landed record, as publish's own refusal keeps it, so the
+            # worktree reads spent and later starts ask GitHub no more
+            import checkpoint as cp  # noqa: E402
+            state.mkdir(parents=True, exist_ok=True)
+            cp.ROOT, cp.MAIN = str(path), main
+            spent = cp.landed(state, name, ask=True)
+            if spent:
+                return None, (f"{repo.name}: {path.name} ({name}) · kept local: {name} already landed as "
+                              f"#{spent['number']}, its worktree is spent")
+        return None, None
+    if time.monotonic() >= deadline:
+        if timed is not None:
+            timed.append(True)
+        return None, None
+    return None, push_unpushed(repo, main, path, name, gitdir)
+
+
+def remove_unpushed(repo, main, path, name, gitdir, now, dry=False, deadline=float("inf"),
+                    commits=None, went=None, timed=None):
+    """Handle a clean worktree whose branch never had an upstream (no upstream, no origin ref).
+    Proved on main (git proof, or GitHub merged PR with this tip) and idle UNPUSHED_GRACE: removed
+    (the owner's D3 of 2026-09-29). Not proved on main, on the checkpoint workflow, not moved,
+    idle past OWNER_TTL (2 h), and not merged on GitHub: pushed once through checkpoint.py's push
+    path (and its WIP PR), recording UNPUSHED on failure for the next start."""
+    import branches  # noqa: E402
+    import common  # noqa: E402
+    if commits is None:
+        commits = checkpointing(repo)
+    if went is None:
+        went = common.moved(gitdir / "claude")
     tip = git(path, "rev-parse", "HEAD").stdout.strip()
     tgt = branches.target(repo, main)
-    if not tip or not tgt or branches.committed_nothing(repo, name, tip):
+    if not tip or not tgt:
+        return f"  keep    {path.name} ({name}): never pushed, nothing committed yet" if dry else None
+    if branches.committed_nothing(repo, name, tip):
+        # Nothing committed here, as on main: a tip the branch was made at is its source's work (local
+        # main ahead of origin, a sibling, a dispatched run's --no-track copy of origin's branch), never
+        # this branch's to push (the finish review, 2026-12-08).
         return f"  keep    {path.name} ({name}): never pushed, nothing committed yet" if dry else None
     b = branches.Branch(name)
     b.local = tip
     proof = branches.prove(repo, b, tgt)
-    if not proof:
-        return f"  keep    {path.name} ({name}): never pushed, not on {main}" if dry else None
     last = branches.last_touch(repo, name, gitdir, [tip])  # the one idle clock (branch-reaping E1)
+    if not proof:
+        proof, note = _unpushed_not_on_main(repo, main, path, name, gitdir, tip, last, now,
+                                            dry, deadline, commits, went, timed)
+        if not proof:
+            return note
     if now - last < UNPUSHED_GRACE:
         left = int((UNPUSHED_GRACE - (now - last)) // 86400) + 1
         return (f"  keep    {path.name} ({name}): on {main}, never pushed — removed after "
@@ -594,6 +1347,7 @@ def keep_carries(repo, name, gitdir):
         return True
     record = branches.common_dir(repo) / "claude" / branches.CARRIED_NAME
     try:
+        branches.free_carried(repo, record.parent.parent)  # sync() moved it already; a caller of drop() may not have
         have = set(branches.read_lines(record))
         new = [f"{name} {l.strip()}" for l in lines if f"{name} {l.strip()}" not in have]
         record.parent.mkdir(parents=True, exist_ok=True)
@@ -604,13 +1358,154 @@ def keep_carries(repo, name, gitdir):
         return False
 
 
+def free_carried_note(repo, gitdir):
+    """branches.free_carried() for one repo's common dir, as the owner's line: the old stash folder
+    moved aside once (TODO.md carried-old-folder's fix, 2026-11-24), or the reason it could not be."""
+    import branches  # noqa: E402
+    try:
+        went = branches.free_carried(repo, gitdir)
+    except OSError as exc:
+        return [f"⚠ {repo.name}: .git/claude/{branches.CARRIED_NAME} is an old stash folder and could not be moved "
+                f"aside ({exc}) — merged worktrees stay until it is"]
+    if not went:
+        return []
+    return [f"{repo.name}: moved the old stash folder .git/claude/{branches.CARRIED_NAME} to "
+            f".git/claude/{went.relative_to(gitdir / 'claude')}, contents kept — the carries record writes there again"]
+
+
+def _wt_key(path: Path, gitdir: Optional[Path]) -> str:
+    """Stable sort/cursor key for a linked worktree."""
+    return gitdir.name if gitdir is not None else str(path)
+
+
+def _ordered_worktrees(repo: Path, wts: list, dry: bool) -> Tuple[list, Path]:
+    """Sort worktrees deterministically by `_wt_key`; in a live pass (`not dry`), rotate to start
+    after the last worktree tended in `<common git dir>/claude/worktree-cursor`, wrapping round.
+    `--worktrees` (dry) stays a whole walk from the beginning."""
+    import branches  # noqa: E402
+    ordered = sorted(wts, key=lambda item: _wt_key(item[0], item[2]))
+    cursor_path = branches.common_dir(repo) / "claude" / TEND_CURSOR
+    if dry or not ordered:
+        return ordered, cursor_path
+    try:
+        cur = cursor_path.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        cur = ""
+    if cur:
+        idx = next((i for i, item in enumerate(ordered) if _wt_key(item[0], item[2]) > cur), 0)
+        if idx:
+            ordered = ordered[idx:] + ordered[:idx]
+    return ordered, cursor_path
+
+
+def _save_cursor(cursor_path: Path, last: Optional[str], timed_out: bool, eligible: bool) -> bool:
+    """Persist the last worktree tended, or drop a stale cursor when no eligible worktrees remain."""
+    try:
+        if last is not None:
+            write_atomic(cursor_path, last + "\n")
+        elif not timed_out and not eligible:
+            cursor_path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _tend_one(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: float,
+              deadline: float, commits: bool, gone: set, dry: bool,
+              emptiness: object, asked: object, reaped: Optional[list],
+              timed: Optional[list] = None) -> Optional[str]:
+    """Tend one unattended claude/* worktree. Returns a note line or None."""
+    import branches  # noqa: E402
+    import common  # noqa: E402
+    status = git_paths(path, "--no-optional-locks", "status", "--porcelain", "-z")
+    if status.returncode:
+        return None
+    rels = dirty_paths(status.stdout)
+    files = len(rels)
+    went = common.moved(gitdir / "claude")
+
+    def say(verb: str, why: str) -> str:
+        return f"  {verb:<7} {path.name} ({name}): {why}"
+
+    # Empty (docs/record/branch-reaping-2026-10-04.md): only for a clean worktree the /move marker
+    # does not hand elsewhere — a moved branch may be growing on the other machine.
+    b, found = (None, None) if files or went else emptiness(path, name)
+    if went and (files or (gitdir / "claude" / UNPUSHED).exists()):
+        # The /move marker: the branch goes on elsewhere — never committed or pushed here (a
+        # commit would fork the branch from the one growing there). Files changed after the
+        # move are said at every start: nothing else would carry them. Clean, it goes the
+        # way any other does below — but only once its tip proves, and a tip the target
+        # rewrote rarely does (review, 2026-10-02: E3's return leg is the real cleanup).
+        if dry:
+            return say("keep", common.moved_line(went)
+                       + (f" — {files} uncommitted left behind" if files else ""))
+        if files:
+            return (f"⚠ {repo.name}: {path.name} ({name}) {common.moved_line(went)}, "
+                    f"but {files} file(s) changed here since — not committed; carry them over or drop them")
+        return None
+    if files and not commits:
+        return say("keep", f"{files} uncommitted, but the repo is off the checkpoint workflow") if dry else None
+    if files and recently_touched(path, rels, now):
+        return say("keep", f"{files} uncommitted, changed within 2 h — someone may be at it") if dry else None
+    if files:
+        if dry:
+            if lost_files(path, gitdir, status.stdout):
+                return say("keep", "lost its files — not committed; restore it with git checkout or retire it")
+            return say("commit", f"{files} uncommitted, nobody in it"
+                       + (" — kept local: merged on GitHub" if name in gone else ""))
+        return commit_left(repo, main, path, name, gitdir, deadline, merged=name in gone, status_z=status.stdout)
+    if commits and (gitdir / "claude" / UNPUSHED).exists() and name not in gone:
+        if branches.never_pushed(repo, name) and b and b.local:
+            tgt = branches.target(repo, main)
+            if tgt and branches.prove(repo, b, tgt):
+                # the mark stays until the worktree goes with it: unlinking it here moved the
+                # claude/ dir's mtime, the idle clock remove_unpushed reads, and restarted the 7-day
+                # grace (the landing review, 2026-12-11)
+                return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
+                                       commits=commits, went=went, timed=timed)
+            # A rescue push that missed: its holders, records and GitHub's answer may have changed
+            # since, so it is judged again in full, never retried blind (the finish review,
+            # 2026-12-08); a push it still owes writes the mark again. A D5 commit's miss (a dead
+            # session's own work, no rescue mark) is retried as on main (the review, 2026-12-09).
+            mark = (gitdir / "claude" / UNPUSHED).read_text(errors="replace").strip()
+            if mark.startswith(RESCUE_MARK):
+                # the mark stays for the judgement (removing it first would reset the idle clock it
+                # reads); a keep for a holder, a record or GitHub's word clears it, a push replaces it
+                return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
+                                       commits=commits, went=went, timed=timed)
+        if dry:
+            return say("push", "a commit made at an earlier session start is not on origin yet")
+        if time.monotonic() >= deadline:
+            if timed is not None:
+                timed.append(True)
+            return None
+        return push_again(repo, main, path, name, gitdir)
+    if name in gone and not (found and found[0].startswith("seed")):
+        return remove_merged(repo, main, path, name, gitdir, deadline, dry)
+    if found:
+        return remove_empty(repo, main, path, name, gitdir, b, found, now, asked, dry, deadline, reaped)
+    if branches.never_pushed(repo, name):
+        return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
+                               commits=commits, went=went, timed=timed)
+    if dry:
+        if went:
+            return say("keep", common.moved_line(went))
+        head = git(path, "rev-parse", "HEAD").stdout.strip()
+        stopped = push_stopped(gitdir / "claude", name, head) if head else None
+        if stopped:
+            return say("keep", f"push rejected non-fast-forward; PR #{stopped['number']} is "
+                       f"{stopped['state']} — not retried")
+        return say("keep", "clean, its branch is not gone on GitHub")
+    return None
+
+
 def tend_worktrees(repo, main, cwd, dry=False, reaped=None):
     """D5, then D4, for every claude/* worktree nobody is in. Returns notes. `dry`: act on
-    nothing and return one line per worktree saying what would happen and why. `reaped`
-    collects the empty branches archived here, for report()'s note."""
+    nothing and return one line per worktree saying what would happen and why (a whole walk,
+    ignoring and not updating the cursor). `reaped` collects empty branches archived here."""
     import branches  # noqa: E402
     import common  # noqa: E402 — the /move marker's reader
-    deadline = time.monotonic() + TEND_BUDGET
+    deadline = time.monotonic() + (TEND_DRY_BUDGET if dry else TEND_BUDGET)
     now, live, here = time.time(), live_sessions(), Path(cwd) if cwd else None
     commits = checkpointing(repo)
     tgt, prs = branches.target(repo, main), []
@@ -625,78 +1520,85 @@ def tend_worktrees(repo, main, cwd, dry=False, reaped=None):
         if not prs:
             prs.append(branches.open_prs(repo, strict=True) if time.monotonic() < deadline else None)
         return prs[0]
+
     tracks = git(repo, "for-each-ref", "--format=%(refname:short) %(upstream:track)", "refs/heads/claude/")
     gone = {l.partition(" ")[0] for l in tracks.stdout.splitlines() if l.partition(" ")[2].strip() == "[gone]"}
     notes = []
-    say = lambda verb, path, name, why: notes.append(f"  {verb:<7} {path.name} ({name}): {why}")  # noqa: E731
-    for path, name, gitdir in branches.worktrees(repo)[1:]:
-        if not name or not name.startswith("claude/") or name.endswith("-raw") or gitdir is None:
-            continue
-        why = ("missing on disk" if not path.is_dir() else "the session opens in it"
-               if here and inside(here, path) else attended(path, gitdir, live, now))
-        if why:
-            if dry:
-                went = common.moved(gitdir / "claude") if path.is_dir() else None
-                say("keep", path, name, why + (f" — {common.moved_line(went)}" if went else ""))
-            continue
-        if time.monotonic() > deadline:
-            notes.append(f"{repo.name}: worktree pass out of time at {path.name}; the rest next start")
-            break
-        status = git(path, "--no-optional-locks", "status", "--porcelain", "-z")
-        if status.returncode:
-            continue
-        rels = dirty_paths(status.stdout)
-        files = len(rels)
-        went = common.moved(gitdir / "claude")
-        # Empty (docs/record/branch-reaping-2026-10-04.md): only for a clean worktree the /move marker
-        # does not hand elsewhere — a moved branch may be growing on the other machine.
-        b, found = (None, None) if files or went else emptiness(path, name)
-        if went and (files or (gitdir / "claude" / UNPUSHED).exists()):
-            # The /move marker: the branch goes on elsewhere — never committed or pushed here (a
-            # commit would fork the branch from the one growing there). Files changed after the
-            # move are said at every start: nothing else would carry them. Clean, it goes the
-            # way any other does below — but only once its tip proves, and a tip the target
-            # rewrote rarely does (review, 2026-10-02: E3's return leg is the real cleanup).
-            if dry:
-                say("keep", path, name, common.moved_line(went)
-                    + (f" — {files} uncommitted left behind" if files else ""))
-            elif files:
-                notes.append(f"⚠ {repo.name}: {path.name} ({name}) {common.moved_line(went)}, "
-                             f"but {files} file(s) changed here since — not committed; carry them over or drop them")
-        elif files and not commits:
-            if dry:
-                say("keep", path, name, f"{files} uncommitted, but the repo is off the checkpoint workflow")
-        elif files and recently_touched(path, rels, now):
-            if dry:
-                say("keep", path, name, f"{files} uncommitted, changed within 2 h — someone may be at it")
-        elif files:
-            if dry:
-                say("commit", path, name, f"{files} uncommitted, nobody in it"
-                    + (" — kept local: merged on GitHub" if name in gone else ""))
-            else:
-                notes.append(commit_left(repo, main, path, name, gitdir, deadline, merged=name in gone))
-        elif commits and (gitdir / "claude" / UNPUSHED).exists() and name not in gone:
-            if dry:
-                say("push", path, name, "a commit made at an earlier session start is not on origin yet")
-            else:
-                notes.append(push_again(repo, main, path, name, gitdir))
-        elif name in gone and not (found and found[0].startswith("seed")):
-            notes.append(remove_merged(repo, main, path, name, gitdir, deadline, dry))
-        elif found:
-            notes.append(remove_empty(repo, main, path, name, gitdir, b, found, now,
-                                      asked, dry, deadline, reaped))
-        elif branches.never_pushed(repo, name):
-            notes.append(remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline))
-        elif dry:
-            say("keep", path, name, common.moved_line(went) if went else "clean, its branch is not gone on GitHub")
+    wts, cursor_path = _ordered_worktrees(repo, branches.worktrees(repo)[1:], dry)
+    last, timed_out, eligible = None, False, False
+    try:
+        for path, name, gitdir in wts:
+            if not name or not name.startswith("claude/") or name.endswith("-raw") or gitdir is None:
+                continue
+            eligible, key = True, _wt_key(path, gitdir)
+            why = ("missing on disk" if not path.is_dir() else "the session opens in it"
+                   if here and inside(here, path) else attended(path, gitdir, live, now))
+            if why:
+                if dry:
+                    went = common.moved(gitdir / "claude") if path.is_dir() else None
+                    notes.append(f"  {'keep':<7} {path.name} ({name}): "
+                                 + why + (f" — {common.moved_line(went)}" if went else ""))
+                else:
+                    last = key
+                continue
+            if time.monotonic() > deadline:
+                notes.append(f"{repo.name}: worktree pass out of time at {path.name}; "
+                             + ("the rest unchecked" if dry else "the rest next start"))
+                timed_out = True
+                break
+            timed = []
+            in_worktree = True
+            try:
+                notes.append(_tend_one(repo, main, path, name, gitdir, now, deadline, commits,
+                                       gone, dry, emptiness, asked, reaped, timed))
+                in_worktree = False
+            finally:
+                if in_worktree and not dry and last is None:
+                    last = key
+            if not dry and timed:
+                notes.append(f"{repo.name}: worktree pass out of time at {path.name}; the rest next start")
+                timed_out = True
+                if last is None:
+                    last = key
+                break
+            last = key
+    finally:
+        if not dry:
+            _save_cursor(cursor_path, last, timed_out, eligible)
     return [n for n in notes if n]
 
 
-def reap_candidates(branches, maybe, pending, now):
+QUEUE_HOLD_TIMEOUT = 15   # seconds for dispatch's queue, asked only once an empty branch is past its clock
+
+
+def queue_holder(repo):
+    """held(branch) -> why dispatch's queue holds BRANCH, or None: wharf-runs' queue_holds, one read per repo a
+    start tends, made only at its first question. A seed `dispatch --ship` (or a typed --after) queued waits there for days with
+    no worktree and no PR, and reaping it deleted the step the queue would fire (ship-queue's fifth landing review).
+    The readers' rule: a queue that gives no answer, or a reader that will not load, holds; no dispatch-queue at all
+    holds nothing, as before the queue. SYNC_DISPATCH_QUEUE is the tests' stand-in."""
+    if os.environ.get("CLAUDE_HOOK_NO_GITHUB") and not os.environ.get("SYNC_DISPATCH_QUEUE"):
+        # no GitHub, so no fleet queue to ask: reap_guard keeps every pushed branch then (open_prs is None), and a
+        # queued seed is pushed; only an unpushed branch, which no queue entry can hold, reaps as before the queue
+        return lambda name: None
+    try:
+        import common  # noqa: E402 — lazily, as everywhere here
+        dq = os.environ.get("SYNC_DISPATCH_QUEUE") or common.tool("dispatch-queue")
+        if not dq:
+            return lambda name: None
+        qh = common.load_source("queue_holds", str(common.tool("queue_holds.py")))
+        h = qh.Holds(dq, timeout=QUEUE_HOLD_TIMEOUT)
+        return lambda name: h.why(repo, name)
+    except Exception:  # noqa: BLE001  # cq: broad-except an unloadable reader holds every branch
+        return lambda name: "dispatch's queue reader did not load: a queued step counts as there"
+
+
+def reap_candidates(branches, maybe, pending, now, held=None):
     """(branch, reason, task, group) that report(act) may archive besides the launched ones
     (docs/record/branch-reaping-2026-10-04.md E2, E8): empty branches — a seed nobody started after
     SEED_TTL, the rest after REAP_AFTER idle — and C1-superseded ones after REAP_AFTER. Never one
-    a worktree holds (tend_worktrees has those), a fresh lock, or a carries pointer names."""
+    a worktree holds (tend_worktrees has those), a fresh lock, or a carries pointer names, nor an empty
+    one HELD (queue_holder's) names: its step waits in dispatch's queue."""
     found = []
     for group in (pending, maybe):
         for b in group:
@@ -705,7 +1607,7 @@ def reap_candidates(branches, maybe, pending, now):
                 continue
             if group is pending and b.empty:
                 reason, task, ttl, clock = branches.reap_reason(b)
-                if now - clock >= ttl:
+                if now - clock >= ttl and not (held and held(b.name)):
                     found.append((b, reason, task, group))
             elif group is maybe and b.superseded and now - b.touched >= branches.REAP_AFTER:
                 found.append((b, b.superseded, "", group))
@@ -722,7 +1624,7 @@ def settle_landed(repo, main):
     there is `stopped`, `died` or `never-started` and whose pull request into main merged after it:
     a stop that landed later by another road (a typed /finish, the other Mac) leaves the branch's
     head on the Mac it stopped on, and helm's stalls raised it for good (83 such on 2026-10-31, the
-    lines written by hand then; TODO.md [arm-yard]). Sync is the one writer, once: the line makes the
+    lines written by hand then; issue [arm-yard]). Sync is the one writer, once: the line makes the
     branch's last entry a launch. Only a branch whose GitHub copy the fetch pruned is asked (the
     repos delete a branch on merge), so an open stop costs no request. Returns the branch names."""
     import common  # noqa: E402
@@ -835,9 +1737,16 @@ def _report(repo, main, act, reaped):
                 (archived if ok else failed).append(phrase)
                 if ok:
                     done.remove(b)
+            held = None
             for b, reason, task, group in reap_candidates(branches, maybe, pending, time.time()):
                 if branches.reap_guard(b, prs):
                     continue  # offline, or a /finish in flight: the next start looks again, quietly
+                if group is pending:
+                    # the queue is asked only now, for an empty branch nothing else keeps (offline asks nothing: a
+                    # slow queue read never stalls a start whose GitHub did not answer; the build review's round 2)
+                    held = held or queue_holder(repo)
+                    if held(b.name):
+                        continue
                 why = reason if reason.startswith("superseded") else f"empty: {reason}"
                 ok, phrase = branches.archive(repo, b, why)
                 if not ok:
@@ -858,6 +1767,61 @@ def _report(repo, main, act, reaped):
         return f"⚠ branch report for {Path(repo).name} failed: {exc}", None
 
 
+def forge_of(repo, main=None):
+    """The repo's forge (common.forge): `none` keeps sync from fetching an origin the repo said it does
+    not use. A fault reads `github`, today's path (fetch as before)."""
+    try:
+        import common  # noqa: E402 — lazily, as everywhere here
+        return common.forge(repo, main or main_branch(repo))
+    except Exception:  # noqa: BLE001  # cq: broad-except a fault reads github
+        return "github"
+
+
+def ff_main(repo, main, name, behind):
+    """The primary's fast-forward to origin's main once nothing gated holds it: one tip read for every step, the
+    in_place blockers, the settle and its give-back (ff_settle_in_place). The notes it says."""
+    notes = []
+    # one tip for every step: a fetch landing meanwhile (health's, another worktree's) moves
+    # origin/<main>, and a give-back judged against a newer ref would skip what was staged (the
+    # landing review's fourth round)
+    tip = ((git(repo, "rev-parse", "-q", "--verify", f"origin/{main}^{{commit}}").stdout or "").strip()
+           or f"origin/{main}")
+    try:
+        blockers = ff_in_place_blockers(repo, tip)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        blockers = None   # could not judge: the merge keeps every ignored file
+    landed, moved = [], None
+    try:
+        if not blockers:   # staged only right before a merge that may go through
+            try:
+                landed = ff_settle_in_place(repo, tip)
+            except (subprocess.SubprocessError, OSError, ValueError):
+                landed = []   # its record keeps what it staged; the finally below gives it back
+            moved = git_paths(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
+                              *ff_keep_ignored(blockers), tip, env=dict(os.environ, LC_ALL="C"))
+    finally:
+        try:
+            if moved is not None and moved.returncode == 0:
+                ff_settle_forget(repo)
+            elif not blockers:
+                ff_unsettle_in_place(repo, tip, landed)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            pass   # the record stays, and the next pass gives the staging back
+    kept = blockers or (ignored_in_the_way(moved.stderr) if moved.returncode else [])
+    if moved is not None and moved.returncode == 0:
+        notes.append(f"{name}: main +{behind} from origin")
+        if landed:
+            notes.append(f"{name}: took in {', '.join(landed[:5])}{' …' if len(landed) > 5 else ''} — "
+                         "this checkout held origin's main's very bytes")
+    elif kept:
+        notes.append(f"{name}: main could not fast-forward to origin — origin's main tracks "
+                     f"{', '.join(kept[:5])}{' …' if len(kept) > 5 else ''}, which this checkout "
+                     f"holds untracked or git-ignored: move each aside (or land it), then it moves")
+    else:
+        notes.append(f"{name}: main could not fast-forward to origin")
+    return notes
+
+
 def sync(repo, cwd=None):
     """One repo. Returns (notes for the owner, notes for the model), each possibly empty. `cwd` is
     where the session opens: a worktree it is in is never tended."""
@@ -872,6 +1836,8 @@ def sync(repo, cwd=None):
     marker.touch()
     if any((gitdir / m).exists() for m in BUSY):
         return [], []
+    if forge_of(repo) == "none":
+        return [], []  # the repo says it has no remote to use (github-optional S3): as with no origin
     try:
         if git(repo, "fetch", "-q", "--prune", "origin", timeout=40).returncode:
             return [], []  # offline: nothing to report, try again in SYNC_EVERY
@@ -881,6 +1847,7 @@ def sync(repo, cwd=None):
     main = main_branch(repo)
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
+        notes += free_carried_note(repo, gitdir)  # before the pass: keep_carries writes the record
         notes += tend_worktrees(repo, main, cwd, reaped=reaped)
     except Exception as exc:  # the fast-forward below must still happen
         notes.append(f"⚠ {name}: the worktree pass failed: {exc}")
@@ -897,15 +1864,13 @@ def sync(repo, cwd=None):
                 settled = carried.settle(repo, f"origin/{main}", whole=True)
                 if settled:
                     notes.append(f"{name}: discarded the primary's copy of {', '.join(settled)} — "
-                                 "main carries it, line for line or recorded verbatim (copy in .git/claude/carried/)")
+                                 "main carries it, line for line or recorded verbatim (copy in .git/claude/carried-stash/)")
             except Exception as exc:
                 notes.append(f"⚠ {name}: the carried-answers check failed: {exc}")
             if gated_dirt(repo):
                 notes.append(f"{name}: main is {behind} behind origin, left alone — the tree is dirty")
-            elif git(repo, "merge", "-q", "--ff-only", f"origin/{main}").returncode == 0:
-                notes.append(f"{name}: main +{behind} from origin")
             else:
-                notes.append(f"{name}: main could not fast-forward to origin")
+                notes.extend(ff_main(repo, main, name, behind))
         elif ahead and not behind:
             notes.append(f"{name}: main has {ahead} commit{'s' if ahead != 1 else ''} origin lacks — push it")
         elif ahead and behind:
@@ -1139,6 +2104,53 @@ def scope_files_notes(repo):
     return [f"scope workspaces: {l}" for l in text.splitlines()]
 
 
+DRIVE_LIMITS_ENV = "REGATTA_DRIVE_LIMITS"   # unset or empty: detached; `inline` in place; anything else skips it
+
+
+def drive_limits_notes():
+    """lighthouse's `drive-limits note` (fast, offline): what the last `ensure` on this host could not
+    verify, said once per change. The note names no repo, so every session's start may carry it."""
+    if os.environ.get(DRIVE_LIMITS_ENV, "") not in ("", "inline"):
+        return []
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []   # said once per host: a dispatched run nobody reads would take it (its landing review)
+    try:
+        import common  # noqa: E402
+        tool = common.tool("drive-limits")
+    except Exception:
+        return []
+    if tool is None:
+        return []   # lighthouse not installed: nothing publishes, nothing to say
+    try:
+        r = subprocess.run([sys.executable, str(tool), "note"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return []
+    return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def spawn_drive_limits():
+    """lighthouse's `drive-limits ensure` in a detached child (the owner, 2026-11-20): each confidential
+    repo's folder in the data share on Drive is limited to the drive's Managers (none is made: its first
+    publish does) once the registry this start just fast-forwarded names one this host has not verified. Quiet and offline
+    when all is verified or the host publishes nothing to Drive; its note waits for the next start."""
+    mode = os.environ.get(DRIVE_LIMITS_ENV, "")
+    if mode not in ("", "inline"):
+        return
+    try:
+        import common  # noqa: E402
+        tool = common.tool("drive-limits")
+    except Exception:
+        return
+    if tool is None:
+        return
+    argv = [sys.executable, str(tool), "ensure"]
+    if mode == "inline":
+        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        return
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def secrets_notes(repo):
     """`secrets check --fix` for the session's repo (the core's bin/secrets): a key its
     .env.example names and Drive's file lacks becomes an empty `KEY=` there, and the lines worth
@@ -1194,10 +2206,34 @@ def user_settings_notes():
         return [f"⚠ settings: {exc}"], []
 
 
+def sitting_notes() -> list:
+    """A Mac that owes claude-host's sitting, at every session start until it is done (wharf-runs'
+    `rc-hosts --owed`): its jobs start claude bare, and macOS asks the privacy prompts again after
+    each Claude Code update. Every other reader stays quiet before a Mac's sitting by design, so a
+    laptop that never had one went a week unflagged (the owner, 2026-11-25: "make sure this is not
+    skipped in the next laptop config"). On a Mac only; one rc-hosts call (about 0.2 s), and anything
+    it cannot answer, or no wharf-runs, is no note."""
+    if sys.platform != "darwin":
+        return []
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []   # the sitting needs the owner at the screen: a dispatched run can neither sit it nor tell anyone
+    import common  # noqa: E402 — rc-hosts is wharf-runs': through common.tool(), absent → nothing (G8's way)
+    tool = common.tool("rc-hosts")
+    if not tool or not tool.exists():
+        return []
+    try:
+        r = subprocess.run([sys.executable, str(tool), "--owed"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):  # a note is never worth a session start
+        return []
+    line = r.stdout.strip() if r.returncode == 0 else ""
+    return [f"⚠ {line}"] if line else []
+
+
 def merge_driver_note(repos):
-    """Each tended repo's own `merge.union.driver` names wharf's list-merge (bin/list-merge's header: a TODO.md
+    """Each tended repo's own union and keel drivers name wharf's list-merge (bin/list-merge's header: a TODO.md
     or CHANGELOG.md merged by item, any other union file as union; per repo, never global, and never over a
-    driver the repo set itself). One `git config` read per repo when it is set; a repo without it merges those
+    driver the repo set itself). The keel driver delegates header derivation to keel, else text-merges.
+    Two `git config` reads per repo when set; a repo without it merges list
     files as plain union, so a failure here is one line, never a stop."""
     tool = Path(__file__).resolve().parent.parent / "bin" / "list-merge"
     if not tool.exists():
@@ -1222,23 +2258,42 @@ def sheep_notes():
     E1, R1): a `sessionpipe install` or `update` rewrites every entry ungated, and from then on
     a vault session reports like any other. One read of settings.json while sessionpipe is
     not installed; quiet while every entry is gated. On a Mac where the control daemon is paired,
-    also what `sheep control` would fix and a plist only `pair` repairs (session-listen B1)."""
+    also what `sheep control` would fix and a plist only `pair` repairs (session-listen B1); a new
+    repo, when it is the only thing to fix, is added to the daemon's folders here, one line saying so
+    (sheep's control_heal; control-autoadd, 2026-11-14). A login dir never hooked or an entry ungated is gated
+    here, and regatta's Codex entries trusted through Codex (sheep's hooks_heal; hooks-everywhere, 2026-11-28)."""
     if os.environ.get("CLAUDE_HOOK_NO_SHEEP"):  # the suites (the switch checkpoint.py and keel use for the page mirror too): this Mac's hooks and daemon are not theirs
         return []
     import common  # noqa: E402 — sheep is keel's: through common.tool(), absent → nothing
     tool = common.tool("sheep")
+    # a login dir never hooked has no "sessionpipe"; any hooked one lets the heal seed the dark ones (hooks-everywhere)
     lives = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / "settings.json",
-             Path("~/.claude/settings.json").expanduser()]  # a login dir never hooked has no "sessionpipe"
+             Path("~/.claude/settings.json").expanduser()]
+
+    def hooked(p):  # one login dir's file that will not read skips itself, never the heal for the rest
+        try:
+            return p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
     try:
-        if not tool or not tool.exists() or not any(p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
-                                        for p in lives):
+        lives += sorted(Path("~").expanduser().glob(".claude[-_.]*/settings.json"))
+        if not tool or not tool.exists() or not any(hooked(p) for p in lives):
             return []
-        from importlib.machinery import SourceFileLoader
-        mod = SourceFileLoader("sheep", str(tool)).load_module()
-        total, _, _, _, dark = mod.hook_totals()
+        mod = common.load_source("sheep", str(tool))
     except Exception as exc:  # never worth a session start
         return [f"⚠ sheep check: {exc}"]
     out = []
+    try:  # sheep's hooks_heal (hooks-everywhere, 2026-11-28): a login dir never hooked or an ungated entry is gated,
+        # and regatta's Codex entries trusted through Codex, where vendor-hooks' rule gates this host's sessions; the
+        # notes below then read what is left. A sheep from before it only notes, as before.
+        heal = getattr(mod, "hooks_heal", None)
+        out.extend(heal() if heal else [])
+    except Exception as exc:  # cq: broad-except a heal never blocks a session start
+        out.append(f"⚠ sessionpipe heal: {exc}")
+    try:
+        total, _, _, _, dark = mod.hook_totals()
+    except Exception as exc:  # cq: broad-except never worth a session start
+        return out + [f"⚠ sheep check: {exc}"]
     if total["ungated"]:
         out.append(f"⚠ sessionpipe: {total['ungated']} hook entr{'y' if total['ungated'] == 1 else 'ies'} "
                    f"without the vault's gate — run {tool} gate")
@@ -1246,13 +2301,369 @@ def sheep_notes():
         out.append(f"⚠ sessionpipe: {', '.join(str(p.parent) for p in dark)} never hooked — "
                    f"its sessions do not reach the page mirror; run {tool} gate")
     try:  # the control daemon on a paired Mac (session-listen B1): a repo it cannot reach, a stale plist
-        out.extend(mod.control_notes())
+        heal = getattr(mod, "control_heal", None)   # a sheep from before control-autoadd only notes
+        out.extend(heal() if heal else mod.control_notes())
     except Exception as exc:
         out.append(f"⚠ sheep control: {exc}")
     return out
 
 
+TOOLS_FETCH_ENV = "REGATTA_TOOLS_FETCH"   # unset or empty: detached; `inline`: in place (the suite); else off
+TOOLS_FAILED = "fetch-failed"             # in the tool dir: what the last fetch could not get, one line a tool
+TOOLS_STARTED = "fetch-started"           # in the tool dir: touched when a detached fetch starts
+TOOLS_EVERY = 3600                        # seconds between detached fetches: a failing or running one is not
+                                          # started again at every session start (offline, or ten starts at once)
+
+
+def fetch_due(d):
+    """True, and the start stamped, when no detached fetch started in the last TOOLS_EVERY seconds. A stamp
+    that will not read or write says no: a start never forks a download it cannot account for."""
+    stamp = Path(d) / TOOLS_STARTED
+    try:
+        age = time.time() - stamp.stat().st_mtime
+        if 0 <= age < TOOLS_EVERY:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+        os.utime(stamp)
+    except OSError:
+        return False
+    return True
+
+
+def tools_wanted():
+    """(qualitylib, its tools table, [names]) of the quality gate's binaries this system fetches at a session
+    start (each tool's `sync` list) and lacks at the pinned version."""
+    import qualitylib as Q
+    env = os.environ
+    tools = Q.load_tools(env)
+    d = Q.tool_dir(env)
+    want = [n for n, t in sorted(tools.items()) if Q.os_name(env) in t.get("sync", [])
+            and not Q.fetched(Q.pinned_path(d, n, t["version"]))]
+    return Q, tools, want
+
+
+def fetch_tools():
+    """Fetch what tools_wanted() names, drop each tool's other versions, and keep what failed for the next start."""
+    Q, tools, want = tools_wanted()
+    d = Path(Q.tool_dir(os.environ))
+    for old in d.glob(".fetch-*"):   # a killed fetch's work folder (its own cleanup never ran), once a day old
+        try:
+            if old.is_dir() and time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    bad = []
+    for n in want:
+        try:
+            Q.fetch_tool(n, str(d), os.environ, tools)
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            bad.append(f"✗ {n} {tools[n]['version']} not fetched: {exc}")
+            continue
+        for old in d.glob(n + "-*"):
+            if old.is_dir() and old.name != f"{n}-{tools[n]['version']}":
+                shutil.rmtree(old, ignore_errors=True)
+    record = d / TOOLS_FAILED
+    if bad or (want and record.exists()):   # emptied, never unlinked: a parallel start's tools_notes may be reading it
+        d.mkdir(parents=True, exist_ok=True)
+        write_atomic(record, "".join(b.replace("\n", " ") + "\n" for b in bad))
+
+
+def spawn_tools():
+    """fetch_tools() in a detached child, so the start never waits on a download; nothing when nothing is
+    missing, when the hooks are kept offline, or when REGATTA_TOOLS_FETCH says off."""
+    mode = os.environ.get(TOOLS_FETCH_ENV, "")
+    if mode not in ("", "inline") or os.environ.get("CLAUDE_HOOK_NO_GITHUB") or not tools_wanted()[2]:
+        return
+    if mode == "inline":
+        fetch_tools()
+        return
+    import qualitylib as Q
+    if not fetch_due(Q.tool_dir(os.environ)):
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--tools-run"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def tools_notes():
+    """What the last fetch could not get, once per distinct set of lines (scope_files_notes' way)."""
+    import qualitylib as Q
+    record = Path(Q.tool_dir(os.environ)) / TOOLS_FAILED
+    said = record.with_name(TOOLS_FAILED + ".said")
+    try:
+        text = record.read_text()
+    except FileNotFoundError:
+        text = ""
+    if text == (said.read_text() if said.exists() else ""):
+        return []
+    said.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(said, text)
+    return [f"quality tools: {l}" for l in text.splitlines()]
+
+
+CONFIG_ON_MOVE_ENV = "REGATTA_CONFIG_ON_MOVE"   # unset or empty: detached; `inline`: in place (the suite); else off
+CONFIG_AT = "regatta/.config-at"            # in the config dir: `<overlay> <sha>` of its last --config (node-up's too)
+CONFIG_LOG = "regatta/.config-run.log"      # the last run's output, whole up to 64 KB
+CONFIG_FAILED = "regatta/.config-run.failed"   # one line while the last run failed, said once (CONFIG_FAILED.said)
+
+
+def config_budget():
+    try:
+        return float(os.environ.get("REGATTA_CONFIG_BUDGET") or 300)
+    except ValueError:
+        return 300.0
+
+
+def config_stamp(root, sha):
+    return f"{Path(root).resolve()} {sha}"
+
+
+def config_due():
+    """(overlay checkout, its HEAD) where its bootstrap.sh --config is owed here (the header), else None."""
+    import common  # noqa: E402 — lazily, as everywhere here
+    if not common.claude_host():
+        return None
+    root = common.overlay_root()
+    if root is None or not (root / "bootstrap.sh").is_file():
+        return None
+    prim = primary(root)
+    if prim is None or prim != root.resolve():
+        return None   # a worktree's copy (or no checkout): only the primary's table is the one the owner landed
+    if git(prim, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main_branch(prim):
+        return None   # a detached (pinned) or other branch: its table is no landed one
+    sha = git(prim, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
+    if not sha:
+        return None
+    try:
+        if (common.CONFIG / CONFIG_AT).read_text().strip() == config_stamp(prim, sha):
+            return None
+    except OSError:
+        pass
+    # tracked edits on the primary: what --config would read is no landed table either. `.claude/` is left out: it
+    # holds the project's Claude Code settings, which Claude Code itself edits there and --config never reads
+    dirt = [l[3:] for l in git(prim, "--no-optional-locks", "status", "--porcelain", "-uno", "--", ".",
+                                 ":(exclude).claude").stdout.splitlines() if l.strip()]
+    if dirt:
+        # held, said once at an attended start (config_notes reads this record), never silently
+        held = (f"config on move held: {', '.join(dirt[:3])}{' …' if len(dirt) > 3 else ''} edited on "
+                f"{prim.name}'s primary; its --config waits until that is committed or reverted\n")
+        record = common.CONFIG / CONFIG_FAILED
+        try:
+            if not record.is_file() or record.read_text() != held:
+                record.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(record, held)
+        except OSError:
+            pass
+        return None
+    return prim, sha
+
+
+def drive_away(link, wait=10):
+    """True where the config dir's lighthouse/drive link dangles, or a stat through it gives no answer within WAIT
+    seconds (a wedged File Provider): probed in a child never waited on past that, so the lock is never held on a stat
+    that does not return. A plain file or no link: False (not a Drive host)."""
+    if not os.path.islink(link):
+        return False
+    try:
+        p = subprocess.Popen(["test", "-e", str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        return p.wait(timeout=wait) != 0
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return True
+
+
+def config_run(root, sha):
+    """The overlay's --config at SHA, once (the lock; a second child finds the stamp current), bounded, logged; the
+    stamp written whatever it did, and a failure kept for config_notes. Never raises past a lock it holds."""
+    import fcntl
+    import signal
+    import common  # noqa: E402
+    root = Path(root)
+    cfg = common.CONFIG
+    (cfg / "regatta").mkdir(parents=True, exist_ok=True)
+    with open(cfg / "regatta" / ".config-run.lock", "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return   # another start's child has it, and stamps it
+        try:
+            if (cfg / CONFIG_AT).read_text().strip() == config_stamp(root, sha):
+                return
+        except OSError:
+            pass
+        if git(root, "rev-parse", "-q", "--verify", "HEAD").stdout.strip() != sha:
+            return   # moved again since the start judged it: the next start runs the newer one
+        if drive_away(cfg / "lighthouse" / "drive"):
+            # Drive away (a start before it mounts): --config removes every link whose target is missing and exits 0,
+            # so a run now would drop lighthouse/drive, regatta/secrets and the rest until the next move. No run, no
+            # stamp: the next start tries again.
+            return
+        log = cfg / CONFIG_LOG
+        tmp = log.with_name(f".{log.name}.{os.getpid()}.tmp")
+        budget, why = config_budget(), None
+        # output to a file, never a pipe: a grandchild stuck in a Drive read would hold a pipe open past the kill
+        with open(tmp, "w") as out:
+            os.chmod(tmp, 0o600)
+            out.write(f"== {time.strftime('%Y-%m-%d %H:%M:%S')} {root}/bootstrap.sh --config at {sha[:12]}\n")
+            out.flush()
+            try:
+                # the overlay and the core config_due judged, whatever HOME says (a suite that moves HOME would
+                # otherwise have bootstrap.sh rewrite the marker to a projects folder under the moved home)
+                env = dict(os.environ, REGATTA_OVERLAY=str(root))
+                core = Path(common.__file__).resolve().parents[3]   # <checkout>/modules/regatta/hooks/common.py
+                if (core / "modules" / "regatta").is_dir():
+                    env["REGATTA_CHECKOUT"] = str(core)
+                p = subprocess.Popen(["bash", str(root / "bootstrap.sh"), "--config"], cwd=str(root), env=env,
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+                try:
+                    rc = p.wait(timeout=budget)
+                    why = None if rc == 0 else f"exit {rc}"
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)   # the whole group; never waited on after (a Drive read may not die)
+                    except OSError:
+                        pass
+                    why = f"no end within {budget:.0f} s"
+            except OSError as exc:
+                why = f"{type(exc).__name__}: {exc}"
+            out.write(f"== {why or 'ok'}\n")
+        try:
+            text = tmp.read_text(errors="replace")
+            if len(text) > 65536:
+                text = text[:2048] + "\n…\n" + text[-60000:]
+            write_atomic(log, text)
+            os.chmod(log, 0o600)
+        finally:
+            tmp.unlink(missing_ok=True)
+        write_atomic(cfg / CONFIG_AT, config_stamp(root, sha) + "\n")
+        failed = cfg / CONFIG_FAILED
+        if why:
+            last = [l.strip() for l in text.splitlines()[1:-1] if l.strip()][-1:] or [""]
+            write_atomic(failed, f"{root.name}'s bootstrap.sh --config at {sha[:8]}: {why}"
+                         + (f" — {last[0][:200]}" if last[0] else "") + f" (the log: {log})\n")
+        elif failed.exists():
+            write_atomic(failed, "")   # emptied, never unlinked: a parallel start's config_notes may be reading it
+
+
+def spawn_config():
+    """config_run() in a detached child where config_due() says one is owed; nothing under REGATTA_CONFIG_ON_MOVE=off."""
+    mode = os.environ.get(CONFIG_ON_MOVE_ENV, "")
+    if mode not in ("", "inline"):
+        return
+    due = config_due()
+    if not due:
+        return
+    if mode == "inline":
+        config_run(*due)
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--config-run", str(due[0]), due[1]],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def config_notes():
+    """The last --config's failure, once per distinct line (tools_notes' way). Never to an unattended start: a
+    dispatched run nobody reads would take the one telling (drive_limits_notes' and sitting_notes' rule)."""
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []
+    import common  # noqa: E402
+    record = common.CONFIG / CONFIG_FAILED
+    said = record.with_name(record.name + ".said")
+    try:
+        text = record.read_text()
+    except FileNotFoundError:
+        return []
+    if text == (said.read_text() if said.exists() else ""):
+        return []
+    write_atomic(said, text)
+    return [f"⚠ the overlay's config: {l}" for l in text.splitlines() if l.strip()]
+
+
+INVITES_ACCEPT_ENV = "REGATTA_ACCEPT_INVITES"   # unset or empty: detached; `inline`: in place (the suite); else off
+INVITES_STAMP = "wharf/.invites-checked"        # in the config dir: touched when an accept pass starts
+INVITES_EVERY = 3600                            # seconds between passes: at most once an hour per host
+INVITES_BUDGET = 60                             # seconds: bounded child wait for bin/repos --accept
+
+
+def invites_due(stamp):
+    """True, and STAMP touched, when no accept pass started in the last INVITES_EVERY seconds.
+    A nonblocking lock covers the check and touch across simultaneous session starts.
+    A stamp that will not read or write says no: a start never forks a network pass it cannot throttle."""
+    import fcntl
+    stamp = Path(stamp)
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                if time.time() - stamp.stat().st_mtime < INVITES_EVERY:
+                    return False
+            except FileNotFoundError:
+                pass
+            stamp.touch()
+            os.utime(stamp)
+    except OSError:
+        return False
+    return True
+
+
+def accept_invitations_run():
+    """Run `bin/repos --accept`, bounded: accepts pending owner invitations for listed repos when
+    this host's token is the machine account; quiet no-op otherwise."""
+    tool = Path(__file__).resolve().parent.parent / "bin" / "repos"
+    if not tool.is_file():
+        return
+    try:
+        subprocess.run([sys.executable, str(tool), "--accept"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=INVITES_BUDGET)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def spawn_accept_invitations():
+    """accept_invitations_run() in a detached child at most once an hour per host (after the layer's
+    fast-forward), so a repo github-repo created becomes cloneable on machine-account hosts without
+    running repos --clone by hand. Quiet no-op without a registry, offline, or under
+    REGATTA_ACCEPT_INVITES=off / CLAUDE_HOOK_NO_GITHUB."""
+    mode = os.environ.get(INVITES_ACCEPT_ENV, "")
+    if mode not in ("", "inline") or os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
+        return
+    try:
+        import common  # noqa: E402
+        if common.repos_json() is None:
+            return
+        stamp = common.CONFIG / INVITES_STAMP
+    except (ImportError, OSError):
+        return
+    if not invites_due(stamp):
+        return
+    if mode == "inline":
+        accept_invitations_run()
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--accept-invites-run"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def main():
+    if sys.argv[1:2] == ["--tools-run"]:  # spawn_tools' detached child
+        fetch_tools()
+        return
+    if sys.argv[1:2] == ["--accept-invites-run"]:  # spawn_accept_invitations' detached child
+        accept_invitations_run()
+        return
+    if sys.argv[1:2] == ["--config-run"] and len(sys.argv) == 4:  # spawn_config's detached child (common: core_path)
+        config_run(Path(sys.argv[2]), sys.argv[3])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--worktrees":
         repo = primary(Path(sys.argv[2] if len(sys.argv) > 2 else ".").expanduser())
         if repo is None:
@@ -1348,6 +2759,16 @@ def main():
         scopes = [f"⚠ scope workspaces: {exc}"]
     for_user.extend(scopes)
     for_model.extend(scopes)
+    try:  # after the fast-forward: the confidential set is the registry's current one; never costs the start
+        drive = drive_limits_notes()
+    except Exception as exc:
+        drive = [f"⚠ Drive limits: {exc}"]
+    try:  # its own try: a slow inline ensure must not drop the note just read (and marked said)
+        spawn_drive_limits()
+    except Exception as exc:
+        drive.append(f"⚠ Drive limits: {exc}")
+    for_user.extend(drive)
+    for_model.extend(drive)
     # The secrets lines are for both readers: the owner acts on a `!!`, the model must not
     # build on a key that is still `--` waiting.
     secrets = secrets_notes(primary(cwd))
@@ -1356,10 +2777,33 @@ def main():
     u, m = user_settings_notes()
     for_user.extend(u)
     for_model.extend(m)
+    tools = []   # the quality gate's binaries: a detached fetch, a failure said once at a later start (code-quality S3)
+    for step in (tools_notes, spawn_tools):   # apart: a spawn that raises never drops the notes already marked said
+        try:
+            tools += step() or []
+        except Exception as exc:  # cq: broad-except a fetch fault never costs the session start
+            tools.append(f"⚠ quality tools: {exc}")
+    for_user.extend(tools)
+    for_model.extend(tools)
+    config = []   # the overlay's --config where its checkout moved (config-on-move): after every fast-forward above
+    for step in (config_notes, spawn_config):   # apart, as the tools': a spawn that raises never drops a note said
+        try:
+            config += step() or []
+        except Exception as exc:  # cq: broad-except a config fault never costs the session start
+            config.append(f"⚠ the overlay's config: {exc}")
+    for_user.extend(config)
+    for_model.extend(config)
+    try:
+        spawn_accept_invitations()
+    except (OSError, subprocess.SubprocessError):
+        pass
     for_user.extend(merge_driver_note(repos))  # the owner's: set once per repo, said once
     sheep = sheep_notes()  # both readers: the model can run the fix, the owner sees the leak
     for_user.extend(sheep)
     for_model.extend(sheep)
+    sitting = sitting_notes()  # both readers, attended only: the owner sits it, the model can start it at the owner's screen
+    for_user.extend(sitting)
+    for_model.extend(sitting)
     emit(for_user, for_model)
 
 
@@ -1390,9 +2834,10 @@ def record_account(data):
         # stale SMB mount blocks is_dir/open for tens of seconds — session start must never wait on
         # it (review 2026-10-06). The child loads usage-report for data_dir() and this_host().
         script = (
-            "import json, sys, time\n"
-            "from importlib.machinery import SourceFileLoader\n"
-            "ur = SourceFileLoader('usage_report', sys.argv[1]).load_module()\n"
+            "import importlib.machinery, importlib.util, json, sys, time\n"
+            "ld = importlib.machinery.SourceFileLoader('usage_report', sys.argv[1])\n"
+            "ur = sys.modules['usage_report'] = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))\n"
+            "ld.exec_module(ur)\n"  # cq: path-load a fresh child with no core loads one peer
             "f = ur.data_dir() / ur.this_host() / 'accounts.jsonl'\n"
             "f.parent.mkdir(parents=True, exist_ok=True)\n"
             "with f.open('a') as fh:\n"

@@ -53,6 +53,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 def _core_hooks():
     """The folder `import common` reads. In regatta's plumb module, the core's hooks/ found by
@@ -97,6 +98,7 @@ ROOT = Path(os.environ.get("KNOWLEDGE_NUMBERS_ROOT") or (
 KNOWLEDGE = {n for n in (LAYER_NAME, VAULT_NAME) if n}
 WEEK = 7 * 24 * 3600
 CONFIDENTIAL = "(confidential)"   # a confidential scope's project, counted, never named (S4)
+UNREADABLE = "(registry unreadable)"   # memory links not judged: a torn registry names no confidential scope
 
 
 def git(repo, *args):
@@ -180,8 +182,8 @@ def course_goals(now, root=None, projects=None):
         if "course" not in data:
             out = []
             for r in listing():
-                if not r.get("keel"):
-                    continue
+                if not r.get("keel") or r.get("branch_only"):
+                    continue  # a branch-only Course row's path is a pin key, which `keel parse` cannot read
                 d = keel_json("parse", r["path"]) or {}
                 m = FIRST_ANSWER.search((d.get("keel") or {}).get("line") or "")
                 out.append((r, m and dt.datetime.strptime(m.group(1), "%Y-%m-%d").timestamp(),
@@ -293,9 +295,15 @@ def memory_homes():
     """{registry key: the memory/ folder that repo's memory links into} for each repo of a scope
     flagged confidential: its knowledge repo's, the scope's anchor (knowledge-layers D1). Every
     other repo's home is the vault's memory/. The same rule as atlas's knowledge-home, read by flag
-    through the core's scope readers; {} when the registry cannot be read. A confidential scope with
-    no anchor (a glob first) has no home: its repos map to None, unlinked wherever they link."""
-    repos, scopes = common.scope_registry()
+    through the core's scope readers; {} with no registry file, None when one is there and cannot be
+    read: a torn registry reads as no scopes, which would judge a confidential repo linked into the
+    vault as linked (AGENTS.md's trap: a fence that reads the registry through scope_registry()
+    fails open on a torn file). A confidential scope with no anchor (a glob first) has no home: its
+    repos map to None, unlinked wherever they link."""
+    reg, torn = common.read_registry()   # the registry and registry_unreadable()'s verdict, from one parse
+    if torn:
+        return None
+    repos, scopes = (reg or {}).get("repos") or {}, (reg or {}).get("scopes") or {}
     out = {}
     for s in scopes.values():
         if not (isinstance(s, dict) and s.get("confidential") is True):
@@ -315,7 +323,8 @@ def memory_unlinked(now, dirs=None, fence=None):
     project on two logins counts once, unlinked if any login's memory is. A slug no ~/projects dir
     (or one under a folder of repos) accounts for is listed as the slug. With `fence` (the core's
     gather_fence), a confidential scope's project is listed as `(confidential)`, once per project,
-    and one outside the scope asked for not at all."""
+    and one outside the scope asked for not at all. A registry that cannot be read lists
+    `(registry unreadable)` alone: which home a memory belongs in is unknown, so no link is judged."""
     if VAULT is None:  # no vault named (atlas/vault): nothing to link into, so nothing to count
         return []
     names = {}
@@ -324,6 +333,9 @@ def memory_unlinked(now, dirs=None, fence=None):
             names.setdefault(slug(top), str(top.relative_to(PROJECTS)))  # shallower path wins
     vault_memory = (VAULT / "memory").resolve()
     homes = memory_homes()
+    if homes is None:
+        print("knowledge-numbers: the registry cannot be read — memory links not judged", file=sys.stderr)
+        return [UNREADABLE]
     folders = {}  # (real projects dir, repo slug) -> any folder of it has a transcript this week
     for d in (dirs if dirs is not None else claude_dirs()):
         # Real path: a second login dir and Orca's profile link `projects` to ~/.claude's, so
@@ -378,6 +390,9 @@ G4_NEW = ("bin/wharf", "bin/plan")   # S1's file, and S5's shim: not in the base
 # text under the old names: count those instead, and bin/plan as a baseline file, not as the new shim.
 G4_BEFORE_S5 = {"bin/helm": "bin/plan", "bin/helmlib.py": "bin/planlib.py", "bin/helm_render.py": "bin/plan_render.py",
                 "bin/test_helm.sh": "bin/test_plan.sh", "bin/test_wharf.sh": None}
+# finish-diet (2026-12-09) moved most of skills/finish/SKILL.md's text into .md files beside it: the list follows
+# the text, so that entry counts the folder's .md files as one, and the file count stays comparable.
+G4_FOLDERS = ("skills/finish/SKILL.md",)
 # G5's interim read: the grep docs/wharf-rename-2026-10-16.md S8 names for bin/test_vocabulary.sh
 LAND_WORDS = "land|lands|landed|landing|landings|relands?|lander"
 LAND_PATHS = ("bin", "hooks", "skills", "rules", "agents", "AGENTS.md", "README.md", "DESIGN.md", "templates", "settings")
@@ -460,7 +475,7 @@ def this_host():
 
 def ship_records(plans):
     """[{plan, ship, bp, tasks, last, sessions, cancelled}] — every blueprint with an `orca_run`, in
-    every plan.json under `plans`. `tasks` are its blocks' plan tasks, `last` each task's newest status
+    every plan.json under `plans`. `tasks` are its steps' plan tasks, `last` each task's newest status
     event ({task: (status, t)}) from the plan's events.jsonl: plan.json holds no status."""
     out = []
     try:
@@ -488,14 +503,14 @@ def ship_records(plans):
         for ship, bp in (plan.get("blueprints") or {}).items():
             if not isinstance(bp, dict) or not bp.get("orca_run"):
                 continue
-            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("blocks") or {})}
+            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("steps", bp.get("blocks")) or {})}
             last = {}
             for ev in events:
                 if ev.get("task") in tasks and ev.get("status") and ev.get("t") is not None:
                     if ev["task"] not in last or ev["t"] >= last[ev["task"]][1]:
                         last[ev["task"]] = (ev["status"], ev["t"])
-            # a ship worker's session: one that reported on a build block. `helm report` stamps whoever ran
-            # it, so the skipper (`by`, or the plan's `manager` record) and a launch block's lander are left out (review, 2026-10-19)
+            # a ship worker's session: one that reported on a build step. `helm report` stamps whoever ran
+            # it, so the skipper (`by`, or the plan's `manager` record) and a launch step's lander are left out (review, 2026-10-19)
             skipper = {str(x)[:8] for x in (bp.get("by"), (plan.get("manager") or {}).get("session")) if x}
             sessions = {str(e["session"])[:8] for e in events
                         if e.get("task") in tasks and e.get("session") and not str(e["task"]).startswith("launch-")} - skipper
@@ -524,11 +539,11 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
         if ships is None:
             raise NotMeasured("no plans directory at %s" % plans)
         ships = [x for x in ships if not x["cancelled"]]
-        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every block ended in the
+        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every step ended in the
         # plan (done, landed or launched). Counted since the first ship, as the target is ("3 by 2026-10-31").
         built = [x for x in ships if x["bp"].get("ended")]
         week = sum(1 for x in built if x["bp"]["ended"] >= since)
-        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every block ended)" % (
+        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every step ended)" % (
             len(built), len(ships), week)
 
     def g2():
@@ -594,6 +609,9 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
                 missing.append(f)
                 continue
             n += len(text.splitlines())
+            if f in G4_FOLDERS:
+                n += sum(len(p.read_text(errors="replace").splitlines())
+                         for p in sorted((root / f).parent.glob("*.md")) if p.name != (root / f).name)
             if "source shim" in text[:400].lower():   # moved to a regatta module: its lines left with it
                 shims.append(f)
         return n, missing, shims
@@ -664,6 +682,54 @@ def fold_fenced(rows, fenced):
         if k != "project":
             one[k] = sum(r[k] for r in fenced)
     return rows + [one]
+
+
+def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, timeout: float = 900) -> dict:
+    """The tool's JSON summary, or a fixed diagnostic (never raw, possibly fenced stderr)."""
+    try:
+        r = subprocess.run([str(tool or Path(__file__).with_name("interruptions")), "--days", "7", "--json"]
+                           + (["--scope", scope] if scope else []),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": f"timed out after {timeout:g} s"}
+    except OSError as e:
+        return {"error": f"could not start ({type(e).__name__})"}
+    except ValueError:  # UnicodeDecodeError: output that is not UTF-8
+        return {"error": "printed undecodable output"}
+    if r.returncode:
+        return {"error": f"exited {r.returncode}"}
+    if not r.stdout.strip():
+        return {"error": "printed no rows (empty stdout)"}
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return {"error": "returned invalid JSON"}
+    if not isinstance(data, dict) or not isinstance(data.get("channels"), dict) or not data["channels"]:
+        return {"error": "returned JSON without channels (no rows reported)"}
+    try:
+        interruptions_text(data)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return {"error": "returned an incomplete JSON summary"}
+    return data
+
+
+def interruptions_text(data: dict) -> str:
+    """One table cell, from interruptions' summary; a measured zero is still a reading."""
+    if data.get("error"):
+        return "⚠ bin/interruptions " + data["error"]
+    ch = data["channels"]
+
+    def part(c):
+        return f"{c['n']} ({c['kinds'].get('recommended', 0)} took the pick)"
+
+    return (f"{data['total']} — questions: AskUserQuestion {part(ch['ask'])}, D-items {part(ch['memo'])}, "
+            f"{data['predictable_pct']}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
+            f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
+            + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
+               f"{'; unattended not in the total' if 'unattended' in ch['repeat']['kinds'] else ''}); "
+               if 'repeat' in ch else "")
+            + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
+            f"trust dialogs waiting {sum(len(v) for v in (data.get('trust_waiting') or {}).values())}")
 
 
 def asks_numbers(scope, tool=None):
@@ -824,14 +890,9 @@ def main():
         settings = {}
 
     # Number 6 (the owner, 2026-10-10): every question put to the owner, and how many the owner answered with the
-    # pick offered. About a minute: the D-item channel walks every doc's git history.
-    try:
-        r = subprocess.run([str(Path(__file__).with_name("interruptions")), "--days", "7", "--json"]
-                           + (["--scope", scope] if scope else []),
-                           capture_output=True, text=True, timeout=300)
-        interruptions = json.loads(r.stdout) if r.stdout.strip() else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        interruptions = {}
+    # pick offered. About 4 min warm on a loaded node, up to 6 cold (2026-12-11): the D-item channel walks every
+    # doc's git history, before its moves too; 900 s, as asks gives the same tool.
+    interruptions = interruptions_numbers(scope)
 
     asks = asks_numbers(scope)  # evolve S1: the owner's asks as the loop's miss signal
 
@@ -882,22 +943,8 @@ def main():
               + ("; ".join(f"{k} {v['sessions']} · {common.cost_text(v['usd'])}" for k, v in passes.items()) or "none")
               + " |")
     print(f"| always-loaded lines, user level (`~/.claude/CLAUDE.md` + imports + rules) | {user_always} |")
-    if interruptions.get("channels"):
-        ch = interruptions["channels"]
-        def part(c):
-            k = c["kinds"]
-            return f"{c['n']} ({k.get('recommended', 0)} took the pick)"
-        print(f"| interruptions, last 7 days (`bin/interruptions`; class: hooks/attention.py) | "
-              f"{interruptions.get('total')} — questions: AskUserQuestion {part(ch['ask'])}, D-items {part(ch['memo'])}, "
-              f"{interruptions.get('predictable_pct')}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
-              f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
-              + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
-                 f"{'; unattended not in the total' if 'unattended' in ch['repeat']['kinds'] else ''}); "
-                 if 'repeat' in ch else "")
-              + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
-              f"trust dialogs waiting {sum(len(v) for v in (interruptions.get('trust_waiting') or {}).values())} |")
-    else:
-        print("| interruptions, last 7 days (`bin/interruptions`) | ⚠ no output |")
+    print("| interruptions, last 7 days (`bin/interruptions`; class: hooks/attention.py) | "
+          + interruptions_text(interruptions) + " |")
     if asks.get("measured"):
         pc = lambda v: "–" if v is None else f"{v}%"   # a sieve-only week leaves a share unknown
         print(f"| the owner's asks, last {asks['window_days']} days (`bin/asks`) | {asks['asks']} in {asks['themes']} themes, "

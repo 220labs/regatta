@@ -6,23 +6,25 @@
 # every name made up (hosts `alpha` and `beta`, logins `acct-work` and `acct-spare`).
 #   bash modules/lighthouse/tests/hosts.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p; s/^\(HOSTS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset REGATTA_HOME REGATTA_UNATTENDED HEADROOM_HOST HEADROOM_OS HEADROOM_PROC CHECK_SLOTS CHECK_SLOT_DIR CHECK_HOST
+unset REGATTA_HOME REGATTA_UNATTENDED REGATTA_LAPTOP REGATTA_LAPTOPS HEADROOM_HOST HEADROOM_OS HEADROOM_PROC CHECK_SLOTS CHECK_SLOT_DIR CHECK_HOST
 C="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$C/../.." && pwd -P)"
 H="$C/bin/hosts"; Q="$R/modules/wharf-runs/bin/dispatch-queue"
 T=$(mktemp -d); trap 'kill $RUNS 2>/dev/null; rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 RUNS=""
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
-mkdir -p "$HOME" "$REGATTA_CONFIG/regatta" "$REGATTA_CONFIG/wharf-runs" "$T/projects"
-echo "$R" > "$REGATTA_CONFIG/home"
-echo "$T/projects" > "$REGATTA_CONFIG/regatta/projects"
-echo laptop > "$REGATTA_CONFIG/regatta/laptop"
-echo beta > "$REGATTA_CONFIG/wharf-runs/dispatch-host"
+unset MEMO_STATE_DIR   # keel's state: the scratch home's, never a caller's (the row's lookout field reads it)
+mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own wharf-runs)" "$T/projects"
+echo "$R" > "$(cfg_own home)"
+echo "$T/projects" > "$(cfg_own regatta/projects)"
+echo laptop > "$(cfg_own regatta/laptop)"
+echo beta > "$(cfg_own wharf-runs/dispatch-host)"
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
-git init -q --bare "$T/home.git"; echo "$T/home.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-export ACCOUNTS_FILE="$T/no-accounts.json" HEADROOM_SAMPLE="60 1.5 0" DISPATCH_HOST=alpha
+git init -q --bare "$T/home.git"; echo "$T/home.git" > "$(cfg_own wharf-runs/queue-repo)"
+export ACCOUNTS_FILE="$T/no-accounts.json" HEADROOM_SAMPLE="60 1.5 0" DISPATCH_HOST=alpha HOSTS_SHARE_WAIT=0.05
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] in [${1:0:300}]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
@@ -34,8 +36,12 @@ mkdir -p "$T/bin"
 printf '#!/bin/sh\ncase "$*" in --cap) echo 3;; --slots) echo "1 3";; *) echo "dispatch: unknown option $1" >&2; exit 2;; esac\n' > "$T/bin/dispatch"
 cat > "$T/bin/account" <<PY
 import json, sys
+if sys.argv[1:] == ["reread"]:   # the sweep's hourly re-read of the logins cooling down (reread_soon)
+    open("$T/reread-calls", "a").write("reread\\n")
+    print("account reread: no row here is cooling down")
+    sys.exit(0)
 if sys.argv[1:] != ["limits", "--all", "--parked", "--json", "--cached"]:
-    sys.exit("account: the stand-in takes limits --all --parked --json --cached only, not %s" % sys.argv[1:])
+    sys.exit("account: the stand-in takes limits --all --parked --json --cached or reread only, not %s" % sys.argv[1:])
 print(json.dumps([{"label": "acct-work", "home": "$T/logins/work", "eligible": True, "why": "week 10% < 90% (week ceiling)",
                    "limits": {"seven_day": 10, "five_hour": 3, "email": "someone@example.invalid"}},
                   {"label": "acct-spare", "home": "$T/logins/spare", "eligible": False, "why": "parked; same login as acct-work (someone@example.invalid)", "limits": {}}]))
@@ -94,11 +100,16 @@ cpid=$(sleep 600 > /dev/null 2>&1 & echo $!); RUNS="$RUNS $cpid"
 echo "$cpid" > "$CS/slot-1/pid"; echo 999999 > "$CS/slot-2/pid"; : > "$CS/queue/t.$cpid"; : > "$CS/queue/t.999998"
 mkdir -p "$CS/slot-3"; echo 0 > "$CS/slot-3/pid"; : > "$CS/queue/.t.$cpid"   # pid 0 (kill's process group) and a ticket being written
 export CHECK_SLOT_DIR="$CS"
-printf 'beta: 4\nalpha: 3\n*: 1\n' > "$REGATTA_CONFIG/wharf-runs/check-slots"
-printf 'alpha: macos, gpu\nbeta: linux\n' > "$REGATTA_CONFIG/wharf-runs/features"
+printf 'beta: 4\nalpha: 3\n*: 1\n' > "$(cfg_own wharf-runs/check-slots)"
+printf 'alpha: macos, gpu\nbeta: linux\n' > "$(cfg_own wharf-runs/features)"
 
 echo "hosts sample: the row"
 row=$(python3 "$H" sample); echo "$row" > "$T/row.json"
+# every key the sampler writes is one the schema names (drain-overlay: drain was missing); the schema is a private
+# doc, so the twin, which never receives it, skips the case
+if [ -f "$R/docs/fleet-page-2026-11-01/host-row.schema.json" ]; then
+  check "$(python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['properties']; print(sorted(set(json.load(open(sys.argv[2]))) - set(s)))" "$R/docs/fleet-page-2026-11-01/host-row.schema.json" "$T/row.json")" "[]" "every key of the sampled row is a property of host-row.schema.json"
+fi
 check "$(echo "$row" | j 'd["host"], d["limits"]["cap"], d["slots"]["busy"], d["mem"]["avail"], d["headroom"]["room"]')" "('alpha', 3, 1, 60.0, True)" "host, cap, slots, memory and headroom read"
 check "$(echo "$row" | j 'sorted(r["topic"] for r in d["runs"])')" "['addressed', 'nologin', 'picked', 'plain']" "the open repo's four runs are rows"
 check "$(echo "$row" | j 'd["fence"]')" "{'confined': 4, 'unreadable': False}" "a confidential run is a count, never a row (the umbrella scope listed first hides nothing); so is an open repo's worktree inside a confidential folder, a spawn out of a scope and a run from a node's queue"
@@ -114,6 +125,7 @@ printf '{"started": "%s", "topic": "w7", "session": "s-w7", "worktree": "%s"}\n'
 check "$(python3 "$H" sample | j 'd["records"]["stale"], d["records"]["oldest_days"]')" "(3, 3)" "an odd record reads (the .git that is no UTF-8 is no state: stale; the waiter alive whatever its start: kept), the row stands"
 rm -f "$RR/peer/p6.json" "$RR/peer/p7.json"
 check "$(echo "$row" | j 'd["features"]')" "['gpu', 'macos']" "features: this host's line, as the claim reads it"
+check "$(echo "$row" | j 'd["protocol"]')" "$(sed -n 's/^QUEUE_PROTOCOL = //p' "$Q")" "protocol: the queue protocol dispatch-queue speaks (queue-no-eat S1; 2 since S2, 3 since S3), from the same features call"
 check "$(DISPATCH_HOST=gamma python3 "$H" sample --host gamma | j 'd["features"], d["checks"]["cap"]')" "([], 1)" "a host with no feature line meets no need ([]); with no cap line, the * line's"
 check "$(CHECK_SLOT_DIR="$T/no-checks" CHECK_SLOTS=5 python3 "$H" sample | j 'd["checks"]')" "{'busy': 0, 'cap': 5, 'waiting': 0}" "no slot folder is no check yet: zeros, CHECK_SLOTS the cap"
 check "$(CHECK_HOST=beta python3 "$H" sample | j 'd["checks"]["cap"]')" "4" "CHECK_HOST, check's own name for this host, picks the cap line as check does"
@@ -121,6 +133,17 @@ check "$(CHECK_HOST=Beta python3 "$H" sample | j 'd["checks"]["cap"]')" "1" "  t
 check "$(CHECK_SLOTS=$'\xc2\xb2' python3 "$H" sample | j 'd["checks"]["cap"]')" "None" "a cap that is no ASCII number (a superscript two) reads null, never a crash"
 check "$(CHECK_SLOTS=03 python3 "$H" sample | j 'd["checks"]["cap"]')" "None" "a cap with a leading 0 reads null, as check refuses it (never room no check can use)"
 check "$(HOSTS_TOOL_DISPATCH_QUEUE="$T/none" python3 "$H" sample | j 'd["features"]')" "None" "no dispatch-queue to ask: features unknown (null), never none"
+check "$(HOSTS_TOOL_DISPATCH_QUEUE="$T/none" python3 "$H" sample | j '"protocol" in d')" "False" "  …and no protocol, never a guessed one"
+# lookout-dead-host: whether this host's keel lookout acts, the host rule's read (keel lookout armed)
+check "$(echo "$row" | j 'd["lookout"]')" "False" "lookout: keel's own answer on a host never armed (the scratch home): false"
+cat > "$T/bin/keel-live" <<'PY'
+import sys
+if sys.argv[1:] != ["lookout", "armed"]:
+    sys.exit("keel: the stand-in takes lookout armed only, not %s" % sys.argv[1:])
+print('{"armed": true, "live": true}')
+PY
+check "$(HOSTS_TOOL_KEEL="$T/bin/keel-live" python3 "$H" sample | j 'd["lookout"]')" "True" "  armed with a pass within the hour: true"
+check "$(HOSTS_TOOL_KEEL="$T/none" python3 "$H" sample | j 'd["lookout"]')" "None" "  no keel to ask: null, never false (keel's rule then keeps the old hand-over)"
 hasnt "$row" "$T" "the row names no path of this host"
 hasnt "$row" "session's own words" "the row carries no session text"
 hasnt "$row" "hidden" "the confidential run's topic is nowhere in the row"
@@ -133,32 +156,49 @@ check "$(HOSTS_TOOL_DISPATCH_RC="$T/none" python3 "$H" sample | j 'd["runs"], d[
 # a named node's row carries its scope's marker, never its name (hail's message discovery blocks a row whose marker
 # is no open scope there); a shared node's carries none; a key that does not read marks it unread (node-hail)
 check "$(echo "$row" | j '"scope" in d')" "False" "a host that is no named node puts no scope marker"
-mkdir -p "$REGATTA_CONFIG/wharf-runs/node"; echo vault > "$REGATTA_CONFIG/wharf-runs/node/scope"
+mkdir -p "$(cfg_own wharf-runs/node)"; echo vault > "$(cfg_own wharf-runs/node/scope)"
 mark=$(python3 "$H" sample | j 'd["scope"]')
 check "$mark" "$(python3 -c "import hashlib; print('confidential:' + hashlib.sha256(b'vault').hexdigest()[:8])")" "a named node's row carries its scope's marker"
 hasnt "$(python3 "$H" sample)" '"vault"' "  and never the scope's name"
-: > "$REGATTA_CONFIG/wharf-runs/node/scope"
+: > "$(cfg_own wharf-runs/node/scope)"
 check "$(python3 "$H" sample | j '"scope" in d')" "False" "a shared node (its scope empty) puts none"
-printf '\377\376' > "$REGATTA_CONFIG/wharf-runs/node/scope"
+printf '\377\376' > "$(cfg_own wharf-runs/node/scope)"
 check "$(python3 "$H" sample | j 'd["scope"]')" "confidential:unread" "a scope key that does not read marks the row unread"
-rm -f "$REGATTA_CONFIG/wharf-runs/node/scope"; ln -s "$T/moved-scope" "$REGATTA_CONFIG/wharf-runs/node/scope"
+rm -f "$(cfg_own wharf-runs/node/scope)"; ln -s "$T/moved-scope" "$(cfg_own wharf-runs/node/scope)"
 check "$(python3 "$H" sample | j 'd["scope"]')" "confidential:unread" "  and so does a scope key whose link's target moved (the core's node reader)"
-rm -f "$REGATTA_CONFIG/wharf-runs/node/scope"
+rm -f "$(cfg_own wharf-runs/node/scope)"
 # a named node rendered before the scope key: the core's verdict from its clones, as nodes_here gives it
-echo "secret main" > "$REGATTA_CONFIG/wharf-runs/node/clones"
+echo "secret main" > "$(cfg_own wharf-runs/node/clones)"
 check "$(DISPATCH_HOST=vault-agent python3 "$H" sample --host vault-agent | j 'd["scope"]')" "$mark" "a named node with clones only carries its scope's marker"
 check "$(DISPATCH_HOST=alpha python3 "$H" sample | j '"scope" in d')" "False" "  but not under another name (the core tells only <scope>-agent)"
-echo "open main" > "$REGATTA_CONFIG/wharf-runs/node/clones"
+echo "open main" > "$(cfg_own wharf-runs/node/clones)"
 check "$(DISPATCH_HOST=open-agent python3 "$H" sample --host open-agent | j '"scope" in d')" "False" "  a node cloning open repos only puts none"
-echo "secret main" > "$REGATTA_CONFIG/wharf-runs/node/clones"
+echo "secret main" > "$(cfg_own wharf-runs/node/clones)"
 head -c 20 "$T/repos.json" > "$T/repos-torn-reg.json"
 check "$(CLAUDE_REPOS_JSON="$T/repos-torn-reg.json" DISPATCH_HOST=vault-agent python3 "$H" sample --host vault-agent | j 'd["scope"]')" "confidential:unread" "  and a torn registry marks it unread"
-rm -rf "$REGATTA_CONFIG/wharf-runs/node"
-# a builder user's row (`wharf-runs/host`) is marked: hail's discovery never takes it as an ssh host
+rm -rf "$(cfg_own wharf-runs/node)"
+# a builder user's row (dispatch-rc's builder_state: builder-source present, or only + launchd-domain user/unreadable)
 check "$(python3 "$H" sample | j '"builder" in d')" "False" "a host that is no builder user puts no builder mark"
-echo alpha > "$REGATTA_CONFIG/wharf-runs/host"
-check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "a builder user's row is marked builder"
-rm -f "$REGATTA_CONFIG/wharf-runs/host"
+echo alpha-agent > "$(cfg_own wharf-runs/host)"
+check "$(python3 "$H" sample | j '"builder" in d')" "False" "a yard node's main user (wharf-runs/host alone) puts no builder mark"
+echo codex > "$(cfg_own wharf-runs/only)"
+check "$(python3 "$H" sample | j '"builder" in d')" "False" "a builder yard node's main user (wharf-runs/only without launchd-domain user) puts no builder mark"
+echo gui > "$(cfg_own wharf-runs/launchd-domain)"
+check "$(python3 "$H" sample | j '"builder" in d')" "False" "  nor with launchd-domain gui"
+echo user > "$(cfg_own wharf-runs/launchd-domain)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "an owed builder-source with only + launchd-domain user is marked builder"
+ln -sf "$T/missing-domain" "$(cfg_own wharf-runs/launchd-domain)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "  and a non-regular launchd-domain under only fails closed as builder"
+rm -f "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/launchd-domain)"
+printf '{"owner":"acct-a"}\n' > "$(cfg_own wharf-runs/builder-source)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "a builder user's row (wharf-runs/builder-source) is marked builder"
+: > "$(cfg_own wharf-runs/builder-source)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "  empty builder-source still marked builder"
+printf '\377\376' > "$(cfg_own wharf-runs/builder-source)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "  non-UTF-8 builder-source still marked builder"
+ln -sf "$T/missing-source" "$(cfg_own wharf-runs/builder-source)"
+check "$(python3 "$H" sample | j 'd.get("builder")')" "True" "  broken-symlink builder-source still marked builder"
+rm -f "$(cfg_own wharf-runs/host)" "$(cfg_own wharf-runs/builder-source)"
 
 echo "the fence: a torn registry drops every run"
 printf '{"repos": {"open": {}}, "scopes": {"vault": {"confidential": true, "repos": "secret"}}}\n' > "$T/repos-torn.json"
@@ -170,7 +210,30 @@ echo "dispatch-queue hosts put"
 out=$(python3 "$Q" hosts put --file "$T/row.json"); rc=$?
 check "$rc $(echo "$out" | j 'd["result"]')" "0 pushed" "a new row is pushed"
 check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts)" "hosts/alpha.json" "hosts/alpha.json on refs/regatta/hosts"
-check "$(git --git-dir="$T/home.git" rev-parse -q --verify refs/regatta/queue || echo none)" "none" "the queue's ref untouched"
+check "$(git --git-dir="$T/home.git" cat-file -t refs/regatta/queue)" "commit" "first host publication creates the queue ref for its shared lease"
+cat > "$T/hosts-publication.py" <<'PY'
+import importlib.machinery, json, sys
+q = importlib.machinery.SourceFileLoader("publication_queue", sys.argv[1]).load_module()
+store = q.Fleet(sys.argv[2])
+base = store.fetch()
+initial = store.read(base)
+initial_retirements = dict(store.retirements)
+assert base and initial == {} and initial_retirements == {}
+entries = {"publication": {"id": "publication", "state": "queued", "repo": "open",
+                           "branch": "claude/alpha/2026-11-12-publication", "priority": "normal"}}
+retired = {"gone": {"retired": True, "at": q.now(), "who": "acct-owner", "from": "alpha", "why": "reclaimed"}}
+store.retirements = retired
+seed = store.write(entries, "publication fixtures")
+assert store.push(seed, base)[0] == "ok"
+assert q.Hosts(sys.argv[2]).put("alpha", json.load(open(sys.argv[3])), refresh=True)[0] == "pushed"
+after = store.fetch()
+assert after != seed and store.read(after) == entries and store.retirements == retired
+store.retirements = initial_retirements
+assert store.push(store.write(initial, "restore publication fixtures"), after)[0] == "ok"
+print("publication preserves queue entries and retirement records")
+PY
+python3 "$T/hosts-publication.py" "$Q" "$T/home.git" "$T/row.json" > "$T/publication.out" 2>&1
+check "$?" "0" "host publication preserves the queue contents and retirement register"
 sha=$(git --git-dir="$T/home.git" rev-parse refs/regatta/hosts)
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['at'] += 60; d['history'].append([d['at'], 0, 0, 0]); json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-later.json"
 out=$(python3 "$Q" hosts put --file "$T/row-later.json"); rc=$?
@@ -188,14 +251,20 @@ PY2
 check "$(python3 "$Q" hosts put --file "$T/row-fine.json" | j 'd["result"]')" "unchanged" "fine gauges, headroom's words and a start time moved, nothing the page acts on: not pushed"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['checks'] = {'busy': 2, 'cap': 3, 'waiting': 4}; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-cks.json"
 check "$(python3 "$Q" hosts put --file "$T/row-cks.json" | j 'd["result"]')" "unchanged" "a check started or ended is a gauge too: not pushed alone"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dv=dict(d.get('drain') or {}, mode=(d.get('drain') or {}).get('mode', 'off')); dv.update(lifts=7, granted=3, granted_by={'acct-a': 3}, granted_last={'acct-a': d['at'] - 30}, starved=[d['at'] - 60]); d['drain'] = dv; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-dcount.json"
+check "$(python3 "$Q" hosts put --file "$T/row-dcount.json" | j 'd["result"]')" "unchanged" "drain's day counts moved alone (lifts, grants, starved): a gauge, not pushed (drain-overlay)"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['checks'] = None; d['features'] = None; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-null.json"
 python3 "$Q" hosts put --file "$T/row-null.json" > /dev/null 2>&1; check "$?" 0 "checks and features null (unread) are accepted"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['protocol'] = 'one'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-proto.json"
+python3 "$Q" hosts put --file "$T/row-proto.json" > /dev/null 2>&1; check "$?" 2 "a protocol that is no whole number is refused (queue-no-eat S1)"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['runs'][0]['state'] = 'waiting'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-changed.json"
 check "$(python3 "$Q" hosts put --file "$T/row-changed.json" | j 'd["result"]')" "pushed" "a changed row (a run now waiting) is pushed"
 check "$(DISPATCH_QUEUE_NOW=$(( $(date +%s) + 16 * 60 )) python3 "$Q" hosts put --file "$T/row-changed.json" | j 'd["result"]')" "pushed" "an unchanged row whose copy is a sweep old is put again (it never reads stale)"
 check "$(python3 "$Q" hosts put --refresh --file "$T/row-changed.json" | j 'd["result"]')" "pushed" "the sweep's put (--refresh) pushes an unchanged row at once: a claim's push between sweeps never makes the sweep skip"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['runs'][0]['session'] = 'ffff0000'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row-changed.json" "$T/row-session.json"
 check "$(python3 "$Q" hosts put --file "$T/row-session.json" | j 'd["result"]')" "pushed" "a run replaced by another of its topic (a new session) is a change"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dv=dict(d.get('drain') or {}); dv['mode'] = 'advise' if dv.get('mode') != 'advise' else 'on'; d['drain'] = dv; json.dump(d, open(sys.argv[2], 'w'))" "$T/row-session.json" "$T/row-dmode.json"
+check "$(python3 "$Q" hosts put --file "$T/row-dmode.json" | j 'd["result"]')" "pushed" "drain's mode changed: a change the desk acts on, pushed"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['host'] = 'beta'; d['load']['per_core_5m'] = 0.5; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-beta.json"
 DISPATCH_HOST=beta python3 "$Q" hosts put --file "$T/row-beta.json" > /dev/null
 check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts | tr '\n' ' ')" "hosts/alpha.json hosts/beta.json " "a second host's put keeps the first host's row"
@@ -221,9 +290,9 @@ python3 "$Q" hosts put --file "$T/row-ft.json" > /dev/null 2> "$T/err"; check "$
 has "$(cat "$T/err")" "features is a list of feature names" "  and says why"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['features'] = 'macos'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-ft2.json"
 python3 "$Q" hosts put --file "$T/row-ft2.json" > /dev/null 2>&1; check "$?" 2 "features as a string, not a list, is refused"
-echo off > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo off > "$(cfg_own wharf-runs/queue-repo)"
 check "$(python3 "$Q" hosts put --file "$T/row.json" >/dev/null 2>&1; echo $?)" 6 "no queue home: exit 6, nothing written"
-echo "$T/home.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/home.git" > "$(cfg_own wharf-runs/queue-repo)"
 
 echo "dispatch-queue hosts get, and a torn row"
 got=$(python3 "$Q" hosts get)
@@ -274,13 +343,13 @@ check "$(echo "$d" | j '[(l["label"], "home" in l, "email" in l["limits"]) for l
 hasnt "$d" "$T" "the page's state names no path of this host"
 hasnt "$d" "example.invalid" "  nor a login's address"
 hasnt "$d" "@" "  the page JSON holds no @ at all (a login's why quotes its address)"
-echo "$T/no-such-home.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/no-such-home.git" > "$(cfg_own wharf-runs/queue-repo)"
 d=$(python3 "$H" --json)
 check "$(echo "$d" | j 'd["ref"]["offline"]')" "the queue home did not answer; its last fetch shown" "a home that does not answer: fixed words"
 hasnt "$d" "no-such-home" "  never git's line, which quotes the home's address"
-echo off > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo off > "$(cfg_own wharf-runs/queue-repo)"
 check "$(python3 "$H" --json | j 'sorted(d["hosts"]), d["ref"]["unreadable"]')" "(['alpha'], 'no queue home here (wharf-runs/queue-repo)')" "no queue home: this host alone, and the ref said unreadable"
-echo "$T/home.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/home.git" > "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the queue as the page reads it"
 cat > "$T/drive.py" <<'PY'
@@ -290,7 +359,10 @@ m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts", ld)
 q = {"entries": [
     {"qid": "fleet:open--a", "key": "open--a", "topic": "a", "repo": "open", "state": "queued", "priority": "normal",
      "args": ["--note", "the session's words"], "env": {"DISPATCH_SKIPPER": "x"}, "by": "0123abcd-ffff-4444", "cwd": sys.argv[2],
-     "host": "alpha", "pin_kind": "typed",
+     "host": "alpha", "pin_kind": "typed", "pin_why": "live key in " + sys.argv[2] + " see https://example.invalid/x",
+     "start_hold": "held: below the start floor (high)", "start_hold_on": "alpha",
+     "finish_hold": "a finish below normal is held (priority low): no host claims a landing below normal; raise it with `autofinish-run <worktree> --priority high`",
+     "wip_hold": "held: open has 16 open PRs (limit 15)",
      "after": [{"branch": "claude/alpha/2026-11-01-b"}], "last_refusal": "no room in " + sys.argv[2]},
     {"qid": "fleet:open--c", "key": "open--c", "topic": "c", "repo": "open", "state": "queued", "confined": True},
     {"qid": "local=vault:secret--d", "key": "secret--d", "topic": "d", "repo": "secret", "state": "queued"},
@@ -302,34 +374,64 @@ q = {"entries": [
      "args": ["--account", "acct-hidden"],
      "pinned_why": "commits origin lacks in its worktree here (abc1234567)", "by": "someone@example.invalid"},
     {"qid": "fleet:open--i", "key": "open--i", "topic": "i", "repo": "open", "state": "queued", "host": "beta",
+     "args": ["--account", "acct-hidden", "--login-prefer"],
+     "wip_hold": "held: secret has 16 open PRs (limit 15)",
      "pinned_why": "uncommitted work in " + sys.argv[2] + "/wt on claude/alpha/2026-11-01-i", "pin_kind": "weird"},
     {"qid": "fleet:open--j", "key": "open--j", "topic": "j", "repo": "open", "state": "queued", "host": "beta",
      "pinned_why": "a reason no held_here writes yet"},
     {"qid": "fleet:open--l", "key": "open--l", "topic": "l", "repo": "open", "state": "queued", "kind": "finish", "host": "beta",
      "pin_kind": "typed", "pinned_why": "moved from this host's landing queue (finish-as-task)", "by": "4567cdef-0000-1111",
-     "finish": {"by": "sweep", "rule": "C", "merge": False, "hold": False, "from": "beta"}, "tip": "f" * 40}],
+     "pin_why": "the landing ladder holds it (money in the diff (docs/price.md: 4800/mo)), judged by this host's plans",
+     "finish": {"by": "sweep", "rule": "C", "merge": False, "hold": False, "from": "beta"}, "tip": "f" * 40},
+    {"qid": "fleet:open--r", "key": "open--r", "topic": "r", "repo": "open", "state": "relayed", "priority": "high", "running_on": None,
+     "session": "", "ran_on": "beta", "relayed_at": 1700000000, "args": ["--note", "the asker's words"], "env": {"DISPATCH_SKIPPER": "x"}},
+    {"qid": "fleet:open--p", "key": "open--p", "topic": "p", "repo": "open", "state": "parked", "ran_on": "beta",
+     "park": {"reason": "built; claude/alpha/2026-11-01-p in " + sys.argv[2], "cls": "person", "code": "land", "wake": "landed"}},
+    {"qid": "fleet:open--q", "key": "open--q", "topic": "q", "repo": "open", "state": "parked",
+     "park": {"reason": "its budget is spent", "cls": "budget", "code": "budget"}},
+    {"qid": "fleet:open--x", "key": "open--x", "topic": "x", "repo": "open", "state": "done"}],
     "unreadable": False}
 print(json.dumps(m.queue_view(q), sort_keys=True))
 PY
 v=$(python3 "$T/drive.py" "$H" "$T/projects/open")
-check "$(echo "$v" | j '[e["qid"] for e in d["entries"]][:2], d["dropped"]')" "(['fleet:open--a', 'fleet:open--f'], 5)" "the fleet store kept, a finish among it; a confined entry, a scope's, _spawn's, the old local=_land and a confidential repo's finish dropped"
+check "$(echo "$v" | j '[e["qid"] for e in d["entries"]][:2], d["dropped"]')" "(['fleet:open--a', 'fleet:open--f'], 6)" "the fleet store kept, a finish among it; a confined entry, a scope's, _spawn's, the old local=_land, a confidential repo's finish and a done job dropped"
 hasnt "$v" '"g"' "  the confidential finish's topic is nowhere"
 check "$(CLAUDE_REPOS_JSON="$T/repos-torn.json" python3 "$T/drive.py" "$H" "$T/projects/open" | j 'len(d["entries"]), d["fence_unreadable"]')" "(0, True)" "a registry that does not read drops every entry"
 check "$(echo "$v" | j 'd["entries"][0]["after"], sorted(set(d["entries"][0]) & {"args", "env", "cwd"})')" "(['b'], [])" "an entry passes its names and numbers: after by topic, no args, env or cwd"
 echo "the queue's S4 fields: the pin's kind, a held pin's why in fixed words, the waiting session"
 qe() { echo "$v" | python3 -c "import json,sys; e={x['qid']: x for x in json.load(sys.stdin)['entries']}[sys.argv[1]]; print(eval(sys.argv[2]))" "$1" "$2"; }
-check "$(qe fleet:open--a 'e["host"], e["pin_kind"], e["by"], e["pin_login"]')" "('alpha', 'typed', '0123abcd', False)" "a typed pin: its host, its kind, the session's first 8; its run names no login"
+check "$(qe fleet:open--a 'e["start_hold"], e["start_hold_on"]')" "('held: below the start floor (high)', 'alpha')" "the page keeps the floor hold and the host that judged it"
+check "$(qe fleet:open--a 'e["finish_hold"]')" "a finish below normal is held (priority low)" "the page keeps the landing floor's hold, its head only"
+check "$(qe fleet:open--a 'e["wip_hold"]')" "held: open has 16 open PRs (limit 15)" "the page keeps the per-repo open-PR hold"
+check "$(qe fleet:open--i 'e["wip_hold"]')" "held: open has 16 open PRs (limit 15)" "  a wip_hold under another name (a link's target) is named by the page's own repo word"
+check "$(qe fleet:open--a 'e["host"], e["pin_kind"], e["pin_why"], e["by"], e["pin_login"]')" "('alpha', 'typed', 'live key in <path> see <url>', '0123abcd', False)" "a typed pin: its host, its kind, its pin_why scrubbed of paths and URLs, the session's first 8; its run names no login"
 check "$(qe fleet:open--h 'e["pin_login"]')" "True" "a run that names a login: pin_login true (repin never moves it), the label never passed"
+check "$(qe fleet:open--i 'e["pin_login"]')" "False" "a login it only prefers (--login-prefer, account-drain S3): no login pin"
 hasnt "$v" "acct-hidden" "  the login's label is nowhere in the page's queue"
 check "$(qe fleet:open--h 'e["pin_kind"], e["pinned_why"], e["by"]')" "('', 'commits origin lacks in its worktree there', None)" "a held pin: no kind, its why in fixed words (no commit), and a by that is no id dropped"
 check "$(qe fleet:open--i 'e["pin_kind"], e["pinned_why"]')" "(None, 'uncommitted work in its worktree there')" "a kind the page does not know reads null; a why naming a path and a branch is the fixed words alone"
 check "$(qe fleet:open--j 'e["pinned_why"], "pin_kind" in e')" "('its worktree there holds what the step needs', False)" "a reason no list names: the general words; no pin_kind on the entry, none invented"
 check "$(qe fleet:open--l 'e["kind"], e["host"], e["pin_kind"], e["pinned_why"], e["by"], e["pin_login"]')" "('finish', 'beta', 'typed', 'its worktree there holds what the step needs', '4567cdef', False)" "a finish entry carries the page's queue fields as a build does: its pin, kind, why in fixed words, by cut to 8"
+check "$(qe fleet:open--l 'e["pin_why"]')" "None" "  a finish's pin_why (the ladder's hold text) never reaches the page (pin-why)"
 hasnt "$v" '"finish": {' "  a finish's rights stay off the page"
 hasnt "$v" "claude/alpha" "no branch text in the page's queue"
 hasnt "$v" "abc1234567" "  nor a commit"
 hasnt "$v" "@" "  nor an address"
 hasnt "$v" "$T" "an entry's refusal text is cut of its path"
+check "$(qe fleet:open--r 'e["state"], e["ran_on"], e["relayed_at"], e["priority"], sorted(set(e) & {"args", "env"})')" "('relayed', 'beta', 1700000000, 'high', [])" \
+  "ask-resume-road S1: a relayed entry is shown, labelled by its state, the host it ran on and when; no args or env"
+check "$(echo "$v" | j 'd["relayed"]')" "1" "  counted apart: no host claims it, so no held or waiting step"
+hasnt "$v" "the asker's words" "  its note never reaches the page"
+check "$(qe fleet:open--p 'e["state"], e["park"], e["ran_on"]')" "('parked', 'built: its landing takes it', 'beta')" \
+  "queue-no-eat S3: a parked ledger job is shown with its park in fixed words, never the reason's text"
+check "$(qe fleet:open--q 'e["park"]')" "its budget is spent" "  a budget park's fixed words"
+check "$(python3 -c 'import importlib.machinery as im, importlib.util as iu, json, sys
+l = im.SourceFileLoader("hosts", sys.argv[1]); m = iu.module_from_spec(iu.spec_from_loader("hosts", l)); l.exec_module(m)
+print([m.park_word(json.loads(x)) for x in sys.argv[2:]])' "$H" '{"code": "ask", "wake": "answer"}' '{"code": "ask", "cls": "person"}' '{"code": "ci", "cls": "person", "wake": "ci"}' '{"code": "vendor cap ask", "cls": "person", "wake": "answer"}')" \
+  "['waits for an answer', 'parked for a person', 'waits for its CI', 'waits for an answer']" \
+  "  park-prevention S2: an ask an answer wakes waits for it; a vendor ask with no wake is a person's; a ci park waits for its CI"
+check "$(echo "$v" | j 'd["parked"], "fleet:open--x" in [e["qid"] for e in d["entries"]]')" "(2, False)" \
+  "  parked counted apart; a done job (proved, cancelled or superseded) is dropped as an ended one is"
 
 echo "the history: one point a step, a missing reading kept null"
 cat > "$T/hist.py" <<'PY'
@@ -342,6 +444,112 @@ for t in (1000, 1030, 1060, 1600, 1630, 2200):
 print([p[0] for p in h], h[-1][2])
 PY
 check "$(python3 "$T/hist.py" "$H")" "[1000, 1600, 2200] None" "claims 30 s apart replace the provisional point: about 8 h in 48; no reading is null, never 0"
+
+echo "the load by process tree (reef-blame-fix): who used the CPU"
+cat > "$T/shares.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+ld = importlib.machinery.SourceFileLoader("hosts_shares", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_shares", ld)); ld.exec_module(m)
+me = os.getuid()
+other, builder = max(me, m.SYSTEM_UID) + 101, max(me, m.SYSTEM_UID) + 102   # two other logins, past the system accounts
+table = {
+    1: (0, 0, 0.3, "launchd"),                         # system
+    100: (1, me, 0.1, "claude --session-id x"),        # a run's claude: a root
+    101: (100, me, 2.0, "bash tests/check.sh"),        # its test, under it
+    102: (101, me, 0.4, "python3 case.py"),            # a grandchild
+    200: (1, other, 0.1, "/actions-runner/bin/Runner.Listener run"),
+    201: (200, other, 1.5, "/actions-runner/bin/Runner.Worker spawnclient"),
+    202: (201, other, 3.0, "bash check-line"),         # a CI job's suite: CI's, whoever's login
+    203: (201, me, 0.5, "claude -p job"),              # a run root under a runner: the nearest mark, the run's
+    204: (100, me, 0.2, "tail -f /x/_diag/Runner.Worker_1.log"),   # a run's child naming a runner as an argument: the run's
+    300: (1, builder, 1.0, "codex exec"),              # another login: a builder's run
+    400: (1, me, 0.4, "Code Helper"),                  # this login, outside its runs
+    500: (1, 89, 0.2, "mds_stores"),                   # a system account
+    600: (99999, me, 0.1, "an orphan"),                # a parent ps did not list
+    700: (701, me, 0.1, "a loop"), 701: (700, me, 0.1, "its pair"),   # a ppid cycle: bounded, never a hang
+}
+s = m.load_shares([100, 203, 424242, "x", True], table)
+print(s, m.runs_fraction(s), m.runs_fraction(None), m.runs_fraction(dict.fromkeys(m.SHARE_KEYS, 0.0)))
+PY
+check "$(python3 "$T/shares.py" "$H")" "{'runs': 3.2, 'ci': 4.6, 'logins': 1.0, 'mine': 0.7, 'system': 0.5} 0.32 None None" \
+  "each tree judged once, by its nearest mark: a run's (a run under a runner too, and a run's child naming a runner), CI's, another login's, this login's other work, the system's; the runs' part of the CPU 0.32"
+python3 - "$T/ps.json" "$cpid" <<'PY'
+import json, os, sys
+me, slot = os.getuid(), int(sys.argv[2])   # the live check slot's holder: a root of this login's runs
+json.dump([[1, 0, 0, 0.2, "launchd"], [slot, 1, me, 1.5, "check"], [slot + 1, slot, me, 0.5, "suite"],
+           [900, 1, max(me, 1000) + 101, 0.0, "Runner.Listener"], [901, 900, max(me, 1000) + 101, 6.0, "Runner.Worker"]], open(sys.argv[1], "w"))
+PY
+row=$(HOSTS_PS_FILE="$T/ps.json" python3 "$H" sample --no-history)
+check "$(echo "$row" | j 'd["load_by"], d["history"][-1][4]')" "({'ci': 6.0, 'logins': 0.0, 'mine': 0.0, 'runs': 2.0, 'system': 0.2}, 0.24)" \
+  "sample: a check slot's tree is the runs', the row says load_by, and its history point carries the runs' part as a fifth number"
+check "$(HOSTS_PS_FILE="$T/no-such.json" python3 "$H" sample --no-history | j '"load_by" in d, d["history"][-1][4]')" "(False, None)" \
+  "processes that do not read: no load_by, the point's fifth null (reef then judges the whole load)"
+cat > "$T/readings.py" <<'PY'
+import importlib.machinery, importlib.util, os, subprocess, sys, time
+ld = importlib.machinery.SourceFileLoader("hosts_readings", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_readings", ld)); ld.exec_module(m)
+out = []
+out.append([m.ps_seconds(v) for v in ("  0:00.05", "123:45.67", "1:02:03", "1-02:03:04")])
+# two readings a second apart: (ppid, uid, seconds, command, sums children)
+a = {1: (0, 0, 100.0, "init", True), 10: (1, 5, 50.0, "holder", True), 11: (10, 5, 7.0, "bash", True),
+     12: (11, 5, 30.0, "python", True), 20: (1, 5, 9.0, "lone", True), 30: (1, 5, 4.0, "nosum", False),
+     31: (30, 5, 6.0, "kid", True)}
+# 11 and 12 ended in the span (12's 30.4 s reaped into 11, 11's 7.1 + 30.4 into 10); 21 born; 31 ended, 30 sums none
+b = {1: (0, 0, 100.0, "init", True), 10: (1, 5, 50.0 + 0.1 + 7.1 + 30.4, "holder", True),
+     20: (1, 5, 9.5, "lone", True), 21: (20, 5, 0.3, "born", True), 30: (1, 5, 4.2, "nosum", False)}
+t = m.table_from(a, b, 1.0)
+out.append({p: round(v[2], 2) for p, v in sorted(t.items())})
+# either reading empty is no reading (a first one missing would charge every process its whole life)
+seq = iter([{}, b])
+m.proc_reading = m.ps_reading = lambda: next(seq)
+out.append(m.cpu_table(wait=0))
+print(out[0]); print(out[1]); print(out[2])
+PY
+r=$(python3 "$T/readings.py" "$H")
+check "$(echo "$r" | sed -n 1p)" "[0.05, 7425.67, 3723.0, 93784.0]" "ps_seconds reads BSD ps's mm:ss.hh, hh:mm:ss and dd-hh:mm:ss"
+check "$(echo "$r" | sed -n 2p)" "{1: 0.0, 10: 0.6, 20: 0.5, 21: 0.3, 30: 0.2}" \
+  "table_from: a child and its grandchild ending in the span take their earlier time off the live holder (0.6, not 37.6); one born in it counts whole; a parent that sums no children keeps its own growth"
+check "$(echo "$r" | sed -n 3p)" "None" "a first reading that came back empty: no table, never lifetimes as one second"
+cat > "$T/realroad.py" <<'PY'
+import importlib.machinery, importlib.util, os, subprocess, sys, time
+ld = importlib.machinery.SourceFileLoader("hosts_road", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_road", ld)); ld.exec_module(m)
+# a run whose work is short-lived children (a suite's shape): the real reading on this OS must see them
+loop = subprocess.Popen(["bash", "-c", "while :; do python3 -c 't=0\nfor i in range(400000): t+=i'; done"])
+try:
+    time.sleep(0.5)
+    best = max((m.load_shares([loop.pid], m.cpu_table(wait=1.0)) or {}).get("runs", 0.0) for _ in range(3))
+finally:
+    loop.kill()
+print("seen" if best >= 0.2 else "missed %.2f" % best)
+PY
+check "$(env -u HOSTS_PS_FILE python3 "$T/realroad.py" "$H")" "seen" "the real reading on this OS sees a loop of short-lived children as the run's (round 1 and 2 of the build review: they read 0 before)"
+cat > "$T/slots.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+ld = importlib.machinery.SourceFileLoader("hosts_slots", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_slots", ld)); ld.exec_module(m)
+d, pid = sys.argv[2], int(sys.argv[3])
+for n, start in (("slot-1", m.pstart(pid)), ("slot-2", "Thu Jan  1 00:00:00 1970"), ("slot-3", None)):
+    os.makedirs(os.path.join(d, n))
+    open(os.path.join(d, n, "pid"), "w").write("%d\n" % (pid if n != "slot-3" else 999999))
+    if start is not None:
+        open(os.path.join(d, n, "start"), "w").write(start + "\n")
+os.environ["CHECK_SLOT_DIR"] = d
+print(m.share_roots([{"pid": 7}]))
+PY
+check "$(python3 "$T/slots.py" "$H" "$T/slots-start" "$cpid" | python3 -c "import sys; r=eval(sys.stdin.read()); print(r.count($cpid), 7 in r, 999999 in r)")" "1 True False" \
+  "share_roots: a slot whose holder runs and started when it says is a root; one whose pid another process took (its start differs), or a dead one, is none"
+cat > "$T/lbput.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+ld = importlib.machinery.SourceFileLoader("dq_lb", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq_lb", ld)); ld.exec_module(m)
+row = json.load(open(sys.argv[2]))
+ok = m.row_refusal(dict(row, load_by={"runs": 2.0, "ci": 6.0}), row["host"])
+bad = [m.row_refusal(dict(row, load_by=v), row["host"]) for v in ({"runs": "2"}, {"Runs!": 1.0}, [1, 2], {"runs": True}, {"runs": -1})]
+same = m.row_sig(dict(row, load_by={"runs": 1.0})) == m.row_sig(dict(row, load_by={"runs": 7.0}))
+print(ok, all(b and "load_by" in b for b in bad), same)
+PY
+check "$(python3 "$T/lbput.py" "$Q" "$T/row.json")" "None True True" "dispatch-queue's put takes load_by as {class: cores}, refuses another shape, and a change of it alone is no push"
 
 echo "dispatch-queue's sample_soon: the sweep and the claim start the sampler"
 cat > "$T/soon.py" <<'PY'
@@ -378,9 +586,94 @@ has "$(python3 "$H" sample --put 2>&1)" "another sample is putting this host's r
 check "$(python3 "$H" sample --put --refresh | j 'd["result"]')" "pushed" "the sweep's waits for the lock, then puts"
 wait "$holder" 2>/dev/null
 check "$(python3 "$Q" hosts get | j 'd["rows"]["alpha"]["limits"]["cap"], d["rows"]["alpha"]["slots"]["busy"]')" "(3, 1)" "  its row reached the ref (the stand-in's slots, not the 99 put by hand)"
+
+echo "the sweep's sampler re-reads the logins cooling down, at most hourly (reread_soon; claude-lock-reread)"
+RS="$HL/Caches/lighthouse/account-reread.at"; RO="$HL/Caches/lighthouse/account-reread.out"
+calls() { local n; for _ in $(seq 1 100); do n=$(cat "$T/reread-calls" 2>/dev/null | wc -l | tr -d ' '); [ "$n" -ge "$1" ] && break; sleep 0.1; done; echo "$n"; }
+check "$(calls 1)" 1 "the sweep's two samples above started account reread once (the second within the hour)"
+check "$([ -s "$RS" ] && echo stamped):$(grep -c '^== .* account reread$' "$RO"):$(grep -c 'no row here is cooling down' "$RO")" "stamped:1:1" \
+  "  stamped, its lines in account-reread.out under a dated head"
+python3 "$H" sample --put > /dev/null
+python3 -c "import time,sys; open(sys.argv[1], 'w').write(str(time.time() - 3601))" "$RS"
+python3 "$H" sample --put > /dev/null
+check "$(calls 2)" 1 "a claim's sample (no --refresh) never starts it, the hour past or not (polled 10 s for a second)"
+python3 "$H" sample --put --refresh > /dev/null
+check "$(calls 2)" 2 "the sweep's sample past the hour starts it again"
+echo 99999999999 > "$RS"
+python3 "$H" sample --put --refresh > /dev/null
+check "$(calls 3)" 3 "a stamp later than now (a clock stepped back) is stale, never an hour that lasts until the clock catches up"
+python3 "$H" sample --put --refresh > /dev/null
+check "$(calls 4)" 3 "  and the next sweep within the hour starts none (polled 10 s for a fourth)"
 rm -f "$STAMP"
-echo off > "$REGATTA_CONFIG/wharf-runs/hosts-sample"
+echo off > "$(cfg_own wharf-runs/hosts-sample)"
 check "$(python3 "$T/soon.py" "$Q" "$T/home.git")" "none" "wharf-runs/hosts-sample off: no sampler"
-rm -f "$REGATTA_CONFIG/wharf-runs/hosts-sample"
+rm -f "$(cfg_own wharf-runs/hosts-sample)"
+
+cat > "$T/retired-read.py" <<'PY'
+import argparse, importlib.machinery, sys
+h = importlib.machinery.SourceFileLoader("retired_hosts", sys.argv[1]).load_module()
+h.host_here = lambda: "beta"
+h.login_rows = lambda: []
+h.peer_records = lambda: []
+retired = {"beta": {"at": 1, "who": "acct-owner", "from": "alpha", "why": "machine reclaimed"}}
+def run_json(name, *args, **kwargs):
+    if args == ("hosts", "get"):
+        # Even an old cached view still holding the raw row must not bring a retired host back.
+        return {"rows": {"alpha": {"host": "alpha"}, "beta": {"host": "beta"}}, "retired": retired}
+    if args == ("list", "--all", "--json"):
+        return {"entries": []}
+    raise AssertionError(args)
+h.run_json = run_json
+def sample(*a, **k):
+    raise AssertionError("a retired local host must not sample")
+h.sample = sample
+d = h.read()
+assert list(d["hosts"]) == ["alpha"] and d["retired"]["beta"]["why"] == "machine reclaimed"
+h.cmd_read(argparse.Namespace(json=False))
+
+for response in ({"rows": {}, "unreadable": "retirement register torn", "retired": None},
+                 {"rows": {}, "unreadable": "retirement register torn"}, None):
+    h.run_json = lambda name, *args, **kwargs: response if args == ("hosts", "get") else {"entries": []}
+    d = h.read()
+    assert "beta" not in d["hosts"] and d["retired"] is None and d["ref"]["unreadable"]
+    h.cmd_read(argparse.Namespace(json=False))
+print("unknown retirement status never samples the local host")
+
+sampled = []
+h.run_json = lambda name, *args, **kwargs: {"rows": {}, "retired": {}} if args == ("hosts", "get") else {"entries": []}
+h.sample = lambda *a, **k: sampled.append(True) or {"host": "beta"}
+d = h.read()
+assert sampled == [True] and d["hosts"]["beta"]["source"] == "here" and d["retired"] == {}
+print("a verified empty register permits local sampling")
+
+# no wharf-runs on this host: no queue and no register, and this host's own row still shows (the landing review)
+sampled.clear()
+h.run_json = lambda name, *args, **kwargs: None
+real_peer = h.peer
+h.peer = lambda name: None if name == "dispatch-queue" else real_peer(name)
+d = h.read()
+assert sampled == [True] and d["hosts"]["beta"]["source"] == "here" and d["retired"] == {}, d
+print("without dispatch-queue the local host still samples")
+PY
+python3 "$T/retired-read.py" "$H" > "$T/retired-read.out" 2>&1
+check "$?" "0" "retired host excluded from read(), including this host's own local sample"
+has "$(cat "$T/retired-read.out")" "retired · acct-owner · machine reclaimed" "hosts text says who retired it and why"
+has "$(cat "$T/retired-read.out")" "unknown retirement status never samples the local host" "torn and missing responses preserve retirement uncertainty"
+has "$(cat "$T/retired-read.out")" "a verified empty register permits local sampling" "an empty register still allows local sampling"
+has "$(cat "$T/retired-read.out")" "without dispatch-queue the local host still samples" "a lighthouse without wharf-runs still shows this host's row"
+
+# two laptops (docs/two-laptops-2026-11-19.md): every host regatta/laptops names reads as a laptop, not only this Mac's
+role_of() { python3 - "$H" "$1" <<'PY'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("hosts_under_test", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts_under_test", l)); l.exec_module(m)
+r = m.role(sys.argv[2])
+print(r if r in ("laptop", "dispatch host") else "other")
+PY
+}
+check "$(role_of otherbook | tail -1) $(role_of laptop | tail -1)" "other laptop" "role: one laptop key, another host is no laptop"
+printf 'laptop\notherbook\n' > "$(cfg_own regatta/laptops)"
+check "$(role_of otherbook | tail -1) $(role_of beta | tail -1)" "laptop dispatch host" "  …named in regatta/laptops: a laptop; the dispatch host as before"
+rm -f "$(cfg_own regatta/laptops)"
 
 [ "$fails" = 0 ] && echo "hosts: all passed" || { echo "hosts: $fails failed"; exit 1; }

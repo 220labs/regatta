@@ -1,0 +1,287 @@
+"""Run finish's actual report template and preflight through the real Stop hook, offline."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SKILL = ROOT / "modules/wharf/skills/finish/SKILL.md"
+PASTE = ROOT / "modules/keel/bin/paste-paths"
+LAUNCHER = ROOT / "modules/wharf-runs/bin/autofinish-run"
+SID = "finish-test"
+
+
+# keel is an optional peer: skip only where the module is absent (the twin without it); keel present
+# without the tool fails, never a quiet skip (AGENTS.md: a case guarded on a file's presence)
+@unittest.skipUnless((ROOT / "modules/keel").is_dir(), "finish's Stop preflight needs the optional keel peer")
+class FinishReport(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.worktree = self.root / "repo"
+        self.report = self.root / "report.md"
+        # where Claude Code keeps it: <config dir>/projects/<start cwd's slug>/<session id>.jsonl
+        self.claude_dir = self.root / "claude-login"
+        self.transcript = self.claude_dir / "projects" / "-repo" / (SID + ".jsonl")
+        self.transcript.parent.mkdir(parents=True)
+        account, config = self.root / "account", self.root / "config"
+        account.mkdir()
+        (config / "regatta").mkdir(parents=True)
+        (config / "regatta/owner").write_text("Sam\n")
+        (config / "home").write_text(str(ROOT) + "\n")
+        gitconfig = self.root / "gitconfig"
+        gitconfig.write_text("[init]\n defaultBranch = main\n")
+        # Never inherit a launcher's session, skipper, git discovery or live config.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA_", "GIT_", "ASK_", "MEMO_", "SPACESHEEP_"))}
+        self.env.update(HOME=str(account), REGATTA_CONFIG=str(config), GIT_CONFIG_GLOBAL=str(gitconfig),
+                        GIT_CONFIG_NOSYSTEM="1", GIT_TEMPLATE_DIR=str(self.root / "template"),
+                        REGATTA_LAPTOP="another-terminal", CLAUDE_UNATTENDED="autofinish",
+                        REGATTA_UNATTENDED="autofinish", CLAUDE_CODE_SESSION_ID=SID,
+                        CLAUDE_CONFIG_DIR=str(self.claude_dir), PYTHONDONTWRITEBYTECODE="1")
+        self.env.pop("BASH_ENV", None)
+        Path(self.env["GIT_TEMPLATE_DIR"]).mkdir()
+        self.run_command(["git", "init", "-q", str(self.worktree)], check=True)
+        state = self.worktree / ".git/claude"
+        state.mkdir()
+        (state / "autofinish.json").write_text(json.dumps(dict(session=SID, by="typed", started=1)))
+        self.entries = [
+            dict(type="user", origin=dict(kind="human"), message=dict(content="/finish --unattended")),
+            dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Bash", id="1",
+                 input=dict(command="touch .git/claude/finishing"))])),
+            dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="1", content="")]))]
+        self.write_transcript()
+        skill = SKILL.read_text()
+        self.template = textwrap.dedent(re.search(
+            r"<!-- finish-report-template -->\s*```markdown\n(.*?)\n\s*```", skill, re.S)[1])
+        self.preflight_text = textwrap.dedent(re.search(
+            r"<!-- finish-report-preflight -->\s*```bash\n(.*?)\n\s*```", skill, re.S)[1])
+
+    def run_command(self, args, **kwargs):
+        return subprocess.run(args, env=self.env, text=True, capture_output=True, timeout=30, **kwargs)
+
+    def write_transcript(self):
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in self.entries))
+
+    @property
+    def preflight(self):
+        """The skill's block as a finisher fills it: the bare tool name is the peer's path ("Where the
+        tools are"), `<draft>` the draft's absolute path."""
+        cmd = re.sub(r"^paste-paths ", str(PASTE) + " ", self.preflight_text, flags=re.M)
+        return cmd.replace("<draft>", str(self.report))
+
+    def render(self, shape):
+        done = "✅ SAM, IT'S FINE — THIS SESSION IS REALLY DONE. YOU HAVEN'T FORGOTTEN ANYTHING."
+        note = "✅ SAM, THIS SESSION IS DONE — BUT READ THE NOTE ABOVE BEFORE YOU CLOSE IT."
+        values = dict(DO_THIS_NOW_BLOCK="", OUTCOME="Merged the closing report.",
+                      repo="sample", N="42", summary="closing report", owner="example", SHIP_EMOJI="🛳️ ⛵ 🚢",
+                      **{"merged | readied, automerge running": "merged"},
+                      CHECK_RESULT="test: the module suite passed.", LEARNINGS="recorded in docs/review.md.",
+                      OPEN_ITEMS="None.", CLOSING_LINE=done)
+        if shape == "launched":
+            values.update(OUTCOME="Readied; automerge is still running. The branch is not on main yet.",
+                          CLOSING_LINE=note, **{"merged | readied, automerge running": "readied, automerge running"})
+        elif shape == "stopped":
+            values.update(OUTCOME="⚠ step 1 — review findings remain.",
+                          OPEN_ITEMS="- Review findings (docs/review.md, Findings). checked: review report → one remains.",
+                          CLOSING_LINE="⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3")
+        elif shape == "refused":
+            launcher = ROOT / "modules/wharf-runs/bin/autofinish-run"
+            values.update(DO_THIS_NOW_BLOCK=f"**Do this now**\n\n```bash\n{launcher} {self.worktree}\n```\n",
+                          OUTCOME="⚠ step 4 — deployment held; the machine road is unavailable. Retry after the answer is committed.",
+                          OPEN_ITEMS="- Deployment hold (docs/review.md, Owner action). not checked: needs the owner's decision — ask?",
+                          CLOSING_LINE="🛑 SAM, THIS SESSION IS WAITING FOR YOU — settle the recorded deployment hold.")
+        template = self.template
+        if shape in ("stopped", "refused"):  # nothing launched: the Shipped line is omitted
+            template = "\n".join(line for line in template.split("\n") if "**Shipped:**" not in line)
+        for name, value in values.items():
+            template = template.replace("<" + name + ">", value)
+        self.assertNotRegex(template, r"<[A-Za-z_][^<>\n]*>", "a template field the case never filled")
+        return template.strip() + "\n"
+
+    def preflight_reply(self, reply):
+        self.report.write_text(reply)
+        return self.run_command(["bash", "-c", self.preflight], cwd=self.worktree)
+
+    def stop(self, reply, active=False):
+        data = dict(last_assistant_message=reply, transcript_path=str(self.transcript),
+                    cwd=str(self.worktree), session_id=SID, stop_hook_active=active)
+        return self.run_command([sys.executable, str(PASTE), "--stop-hook"], input=json.dumps(data), cwd=self.worktree)
+
+    def assert_clean(self, reply):
+        preview = self.preflight_reply(reply)
+        self.assertEqual((preview.returncode, preview.stdout, preview.stderr), (0, "", ""))
+        hook = self.stop(reply)
+        self.assertEqual((hook.returncode, hook.stdout, hook.stderr), (0, "", ""))
+
+    def assert_blocked(self, reply, finding):
+        """The preflight exits 3 with the hook's own findings, worded for an unsent draft."""
+        preview = self.preflight_reply(reply)
+        self.assertEqual(preview.returncode, 3, preview.stderr)
+        hook = self.stop(reply)
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        self.assertEqual(preview.stderr + hook.stderr, "")
+        verdict, early = json.loads(hook.stdout), json.loads(preview.stdout)
+        self.assertEqual((verdict["decision"], early["decision"]), ("block", "block"))
+        self.assertIn(finding, verdict["reason"])
+        head = "Preflight of a draft (paste-paths --check-reply): "
+        self.assertTrue(early["reason"].startswith(head), early["reason"])
+        self.assertNotIn("resend", early["reason"].split(": ", 1)[0])
+        findings = early["reason"].split("fix the rest, then send it: ", 1)[1]
+        self.assertTrue(verdict["reason"].endswith(findings), (verdict["reason"], findings))
+
+    def test_unattended_merged_template_passes_first_stop(self):
+        self.assert_clean(self.render("merged"))
+
+    def test_launched_template_passes_first_stop(self):
+        self.assert_clean(self.render("launched"))
+
+    def test_stopped_template_passes_first_stop(self):
+        self.assert_clean(self.render("stopped"))
+
+    def test_refused_template_passes_first_stop(self):
+        self.assert_clean(self.render("refused"))
+
+    def test_current_payload_and_written_transcript_agree(self):
+        reply = self.render("merged")
+        self.entries.append(dict(type="assistant", message=dict(content=[dict(type="text", text=reply)])))
+        self.write_transcript()
+        before = self.transcript.read_bytes()
+        self.assert_clean(reply)
+        self.assertEqual(self.transcript.read_bytes(), before)
+
+    def test_post_exit_report_uses_current_checkout_and_transcript(self):
+        primary = self.root / "primary"
+        self.worktree.rename(primary)
+        self.worktree = primary
+        moved = self.claude_dir / "projects" / "-primary" / (SID + ".jsonl")
+        moved.parent.mkdir()
+        self.transcript.rename(moved)
+        self.transcript = moved
+        self.assert_clean(self.render("merged"))
+
+    def test_transcript_found_under_another_login(self):
+        """CLAUDE_CONFIG_DIR unset (the default login): found under a `.claude*` login folder in the home folder."""
+        moved = Path(self.env["HOME"]) / ".claude-x" / "projects" / "-repo" / (SID + ".jsonl")
+        moved.parent.mkdir(parents=True)
+        self.transcript.rename(moved)
+        self.transcript = moved
+        del self.env["CLAUDE_CONFIG_DIR"]
+        self.assert_clean(self.render("merged"))
+
+    def test_preflight_matches_the_landing_allow_rule(self):
+        """An unattended landing may run only what autofinish-run allows: one rule per FINISH_TOOLS entry,
+        `Bash(<root>/modules/<tool>*)`. A command through a variable (`python3 "$X" …`) matches none."""
+        import fnmatch
+        rules = re.findall(r'"([\w-]+/(?:bin|libexec|hooks)/[\w.-]+)[^"]*"', LAUNCHER.read_text().split("FINISH_TOOLS = (", 1)[1].split("\n\n", 1)[0])
+        self.assertIn("keel/bin/paste-paths", rules)
+        # the whole fenced block, as a finisher runs it: one line, no comment line before it, no variable
+        block = self.preflight.strip()
+        self.assertNotIn("\n", block)
+        self.assertNotIn("$", block)
+        self.assertTrue(fnmatch.fnmatchcase(block, f"{ROOT}/modules/keel/bin/paste-paths*"), block)
+
+    def test_every_observed_pr_shape_is_refused(self):
+        """The finish runs' first-Stop refusals, 2026-12-01 to 12-08: each shape, caught before sending."""
+        merged = self.render("merged")
+        for shape in ("Landed PR #1259.", "Landed regatta#1173.", "Filed #1720.",
+                      "Landed [regatta#1191](https://github.com/example/regatta/pull/1191)."):
+            with self.subTest(shape=shape):
+                self.assert_blocked(merged.replace("Check:", shape + "\n\nCheck:"), "PR")
+
+    def test_earlier_bare_pr_cannot_be_fixed_in_the_draft(self):
+        """The gate reads the whole turn: a bare PR in an earlier message refuses every draft, so the skill
+        puts the link rule on every message, and the preflight's wording says to send once the rest is fixed."""
+        self.entries.append(dict(type="assistant", message=dict(content=[dict(
+            type="text", text="Opened PR #1259; waiting for its CI.")])))
+        self.write_transcript()
+        self.assert_blocked(self.render("merged"), "PR #1259")
+        self.assertIn("in every message of this run", SKILL.read_text())
+
+    def test_a_crashed_check_is_no_findings(self):
+        """A crash exits 2, never 3 (findings) nor 1 (Python's own crash code): here, an overlay marker
+        without its keys makes the core's config raise at import."""
+        (Path(self.env["REGATTA_CONFIG"]) / "regatta/overlay").write_text("x\n")
+        result = self.preflight_reply(self.render("merged").replace("Check:", "Landed PR #1259.\n\nCheck:"))
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("check reply:", result.stderr)
+        gone = self.root / "gone"
+        gone.mkdir()
+        result = self.run_command(["bash", "-c", f"cd {gone} && rmdir {gone} && {self.preflight}"])
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_issue_link_with_summary_passes(self):
+        merged = self.render("merged")
+        issue = "Filed [sample-logbook#1720 (stale probe)](https://github.com/example/sample-logbook/issues/1720)."
+        self.assert_clean(merged.replace("Check:", issue + "\n\nCheck:"))
+
+    def test_each_owed_item_still_needs_its_check(self):
+        reply = self.render("stopped").replace("checked: review report → one remains.", "")
+        self.assert_blocked(reply, "owed item(s) without a check")
+        # Preflight always checks; the real hook keeps its original one-block limit.
+        self.assertEqual(self.stop(reply, active=True).stdout, "")
+
+    def test_earlier_turn_message_is_still_owed(self):
+        self.entries.append(dict(type="assistant", message=dict(content=[dict(
+            type="text", text="**Still owed by you:**\n- Earlier item.")])))
+        self.write_transcript()
+        self.assert_blocked(self.render("merged"), "owed item(s) without a check")
+
+    def test_launched_report_still_needs_its_fixed_ending(self):
+        self.assert_blocked(self.render("merged").rsplit("\n", 2)[0] + "\n", "ends with one of its closing lines")
+
+    def test_ending_must_still_be_last(self):
+        self.assert_blocked(self.render("merged") + "More prose.\n", "only links may follow it")
+
+    def test_owner_stop_still_needs_external_finish(self):
+        reply = self.render("refused").split("```\n", 1)[1]
+        self.assert_blocked(reply, "finishes it from outside")
+
+    def test_other_reply_rules_still_apply(self):
+        self.assert_blocked(self.render("merged").replace("Check:", "Merged #42.\n\nCheck:"), "bare PR number")
+
+    def test_missing_draft_or_transcript_is_no_pass(self):
+        self.report.write_text(self.render("merged"))
+        self.report.unlink()
+        result = self.run_command(["bash", "-c", self.preflight])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("check reply:", result.stderr)
+        self.report.write_text("A draft.")
+        self.transcript.unlink()
+        result = self.run_command(["bash", "-c", self.preflight])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("check reply:", result.stderr)
+
+    def test_empty_draft_is_no_pass(self):
+        result = self.preflight_reply("\n")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("draft reply is empty", result.stderr)
+
+    def test_unreadable_context_is_no_pass(self):
+        for text in ("", "not JSON\n", "[]\n"):
+            with self.subTest(transcript=text):
+                self.transcript.write_text(text)
+                result = self.preflight_reply(self.render("merged"))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("transcript has no readable entries", result.stderr)
+
+    def test_missing_session_or_transcript_is_no_pass(self):
+        self.report.write_text(self.render("merged"))
+        del self.env["CLAUDE_CODE_SESSION_ID"]
+        result = self.run_command([sys.executable, str(PASTE), "--check-reply", str(self.report)], cwd=self.worktree)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no session id", result.stderr)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "another-session"
+        result = self.run_command([sys.executable, str(PASTE), "--check-reply", str(self.report)], cwd=self.worktree)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no transcript for session another-session", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

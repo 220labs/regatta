@@ -13,13 +13,16 @@
 # Two roads, by whether the repo names a runner (free CI's S2, 2026-11-04):
 #   - CI_RUNS_ON or CI_RUNS_ON_FULL set (the private repo, on its own Macs): the `check` job below runs
 #     the whole line, scoped on a pull request, or its scoped macOS share (CI_LINUX_ELSEWHERE); the jobs
-#     after it are skipped.
+#     after it are skipped. A push that keeps the previous head's green (the `carry` job) skips it, and
+#     `carried` reports `check` on the automerge lane instead.
 #   - neither set (the public twin, a fork): the line in shares, so a run takes its slowest suite's
 #     time, about 7 minutes, not the line's 15. `plan` reads the Linux list (.github/ci/linux-ids,
 #     through share.sh), `suite` runs each of its commands as a job of its own on ubuntu-latest,
 #     the `check` job runs the rest of the line as `check (the rest)`, and `gather` reports the whole
 #     verdict as `check`, the name the twin's protection and helloworld's nightly (`twin-check`) read.
 #     A job skipped by its `if` reports its name's expression text, never `check` (the job's notes).
+#     The twin also runs the macOS share on `macos-latest`, as the advisory job `macos (advisory)` that `gather`
+#     never reads, on no pull request, its verdict in its notice (free CI's S4; the job's notes, below `gather`).
 name: check
 on:
   # A push to main runs the check unless the repository variable CI_SKIP_MAIN_PUSH is `true` (the job's
@@ -33,8 +36,24 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 9 * * *'   # 09:17 UTC daily, when a landing is seldom in flight
+    # 09:17 UTC, when a landing is seldom in flight. Where the Linux share is on (CI_LINUX_ELSEWHERE `true`),
+    # Monday to Saturday runs the Linux list on Linux runners (`nightly-linux`) and only the macOS share on a
+    # Mac; Sunday runs the whole line on the Macs, so every suite's Darwin branches are still run each week
+    # (mac-light, 2026-11-22; the owner: Macs are scarce and "generally shouldn't run things that the linux
+    # can"). The daily whole line held the Macs about 167 runner-minutes a night (run 45048133922's three parts).
+    # Without the share (and on the twin, which sets no runner variable) both crons run the line as before.
+    - cron: '17 9 * * 1-6'
+    - cron: '17 9 * * 0'
+  # A hand start is a night (night-dispatch, 2026-11-23: the owner, "why is hand-start different from the scheduled
+  # one?"): by default the weekday night's split, the Linux list on Linux and the macOS share on a Mac, so a doubt is
+  # settled without holding a Mac for the whole line; `whole` runs Sunday's whole line on the Macs instead, for a
+  # Darwin question. helm's main-check reader reads scheduled runs only, so a hand start never clears or raises a card.
   workflow_dispatch:
+    inputs:
+      whole:
+        description: the whole line on the Macs, Darwin branches and all (Sunday's night), not the Linux-first split
+        type: boolean
+        default: false
   # ready_for_review: a draft's pushes skip the job below, so leaving draft is what runs it.
   # closed: runs no job, but joins the concurrency group below and so cancels a run still going when
   # the PR closes (wharf's template since 2026-10-18; here since costs S1, 2026-10-24). `pr merge`
@@ -43,7 +62,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, closed]
 permissions:
   contents: read
-  checks: read   # the carry step reads the previous head's `check`
+  checks: read   # the carry job reads the previous head's `check`
 # A newer push to the same ref makes the older run moot; every run bills the account's minutes.
 concurrency:
   # per event too: a push run whose job is skipped (CI_SKIP_MAIN_PUSH) would otherwise cancel a nightly
@@ -61,6 +80,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
+    # The carry first (the `carry` job, after this one in the file): a carried head's `check` is the
+    # `carried` job's on the runner road. A head not carried waits for the carry's verdict (seconds on its
+    # lane), then runs here as before; with no carry judged (not a synchronize, a draft) the skipped carry
+    # holds nothing: `!cancelled()` in the `if` runs this job past a needed job that was skipped or failed.
+    needs: carry
     # Named for the draft too: the skipped draft run survives (the group above keeps it from cancelling
     # the ready run), GitHub reports a skipped job as a passed check, and branch protection requires
     # `check`, so a skipped run reporting under that name could let a merge through before the live
@@ -71,14 +95,20 @@ jobs:
     # skipped by its `if` is not evaluated, and reports this expression's text as its name; a live
     # run reports `check`. Either way a skipped run is never `check`.
     # On the shares' road (no runner variable) this job is the rest, and `gather` is `check`.
-    name: ${{ github.event.pull_request.draft && 'check (draft)' || !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check (the rest)' || 'check' }}
+    # A carried head on the runner road skips this job, and `carried` reports `check`: the name says
+    # `check (carried)` then, so even an evaluated skip is never `check` (as `carried`'s name, below).
+    name: ${{ github.event.pull_request.draft && 'check (draft)' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && format('check (nightly {0})', matrix.part) || !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check (the rest)' || needs.carry.outputs.carry == 'true' && 'check (carried)' || 'check' }}
     # Not on a draft: the checkpoint hook pushes one every ~10 min, and those runs were most
     # of the account's minutes (2026-10-17). GitHub reports a skipped job as a passed
     # check, so a merge waits for a run on this head that is not skipped.
+    # A carried head skips this job on the runner road (`carried` reports `check`), and runs it on the shares'
+    # road, where its rest step yields to the carry and `gather` reads it.
     if: >-
       (github.event_name != 'pull_request' ||
         (github.event.action != 'closed' && !github.event.pull_request.draft)) &&
-      (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true')
+      (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
+      !cancelled() &&
+      (needs.carry.outputs.carry != 'true' || (!vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL))
     # The runner comes from the repository variable CI_RUNS_ON (a JSON label list), ubuntu-latest
     # where it is unset: a repo that runs its check on its own machine sets it in its settings,
     # so this file, which the public twin publishes too, names no machine. A self-hosted runner
@@ -110,8 +140,27 @@ jobs:
     # (the step "check, the scoped whole line"): the whole line only where its change reaches every
     # suite, touches .github/ or check_scope.py, or cannot be read. The nightly run (suite by suite)
     # and a hand start still run it whole, and a push does where CI_SKIP_MAIN_PUSH is not `true`.
-    # A run over 120 is a suite gone slow, or the build Mac under more load than on 2026-11-03.
-    timeout-minutes: 120
+    # Default: 120 minutes; regatta limit changes CI_CHECK_TIMEOUT live for subsequent runs. A run over it is a
+    # suite gone slow, or the runner under more load than on 2026-11-03.
+    timeout-minutes: ${{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}
+    # The nightly in three parts at once (nightly-split, 2026-11-08). Run as steps of this one job, the whole
+    # line grew past the timeout: 45 min on 2026-10-30, 65 on 11-02, 77 on 11-04, 104 on 11-07, and cut at 120
+    # on 11-08 (run 42497749627: wharf-runs 52.5, keel 21.5, wharf 17.1, lighthouse 10.6; aurora, atlas and helm
+    # never ran). On a scheduled run of a repo with a runner variable the job is three, each on a runner of its
+    # own taking CI_RUNS_ON_FULL's labels, each running the `nightly <id>` steps its `suites` names: wharf-runs
+    # alone (42 to 53 min), keel with the core, aurora, atlas, helm, todo-md and quality (about 33), and wharf with
+    # lighthouse, helloworld, sextant and plumb (31 to 39). fail-fast off: a red part never cancels the others.
+    # Every other event, and the twin's night (no runner variable), is one job as before: `suites` empty, its
+    # name unchanged. helm's main-check reader judges a suite across the parts (a step skipped in one part and
+    # run in another is that run's verdict); helm's test_main_check holds every `nightly <id>` step to exactly
+    # one part. A new module's `nightly <id>` step joins a part here in the same change.
+    # With the Linux share on, a weekday night (the first cron) is one Mac job instead, `check (nightly the macOS
+    # share)`, whose one step `nightly macos-share` runs share.sh's macOS share unscoped (what no Linux runner can
+    # run), while `nightly-linux` (below) runs every Linux-list id, one job each, steps named `nightly <id>`; helm's
+    # reader judges them together. Sunday's cron keeps the three Mac parts: the whole line, Darwin branches and all.
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.schedule != '17 9 * * 0' && !inputs.whole && vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"the macOS share","suites":" macos-share "}]}' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"1/3","suites":" wharf-runs "},{"part":"2/3","suites":" marketplace regatta regatta-classes keel aurora atlas whatsapp-rig telegram-rig discord-rig tailscale-rig imessage-rig comms gmail-rig helm todo-md quality bro "},{"part":"3/3","suites":" helloworld plumb sextant lighthouse wharf "}]}' || '{"include":[{"part":"","suites":""}]}') }}
     # keel's step runs where its session gate is: without hooks/sheep_gate.py keel's sheep fails
     # closed and its suite with it (178 cases on the twin's files, 2026-10-22). helm's step needs that
     # gate too (talk_nudge's cases). sheep_gate.py is public since keel-held (2026-10-23); the guard
@@ -188,7 +237,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/claude-blocking/claude"
           echo "$RUNNER_TEMP/claude-blocking" >> "$GITHUB_PATH"
       # the last setup step: the nightly steps run only when it succeeded (steps.setup.outcome), so a
-      # failed checkout, HOME move or wrapper reads as a red setup, never as fourteen red suites
+      # failed checkout, HOME move or wrapper reads as a red setup, never as sixteen red suites
       - name: a git identity for the suites' scratch commits
         id: setup
         run: |
@@ -197,8 +246,9 @@ jobs:
           git config --global init.defaultBranch main
       # CI_LINUX_ELSEWHERE `true` (a repo whose Linux-proven suites run in check-linux, on GitHub Actions or CircleCI, which
       # main's protection then requires too): on a pull request this runner takes only the rest, the
-      # macOS share (.github/ci/share.sh). A push, the nightly run and a hand start run the whole line,
-      # so the suites' Darwin branches are still run on a Mac each day. Where no runner variable is set
+      # macOS share (.github/ci/share.sh). A push, Sunday's nightly run and a hand start with `whole` run the whole line,
+      # so the suites' Darwin branches are still run on a Mac each week (a weekday night: the macOS share here,
+      # the Linux list in `nightly-linux`). Where no runner variable is set
       # (the twin, forks), the Linux list runs in the `suite` jobs below and this job only the rest, on
       # every event. Exactly one of the four steps runs, none when the green is carried; on the nightly run of a repo with a runner variable
       # the `nightly <id>` steps stand in for the `check` step, one suite each, so a red suite never hides the
@@ -220,28 +270,188 @@ jobs:
       # suites: check-linux.yml posts green without running them. With the share on, check-linux.yml's
       # suite jobs cover those suites; without runner variables, this workflow's suite jobs cover them on
       # every event.
-      # The carry (wharf's `pr restack`, 2026-11-04): a push whose patch is the previous head's, list files
-      # (TODO.md, CHANGELOG.md) aside, keeps that head's green instead of the whole line: per file the same entry,
-      # or the same added and removed lines in order in a file a clean merge onto main's copy makes. It is what
-      # `pr restack` pushes when GitHub marks a ready PR DIRTY where git's plain merge conflicts in list files
-      # alone, and the 85-min re-run it would start tested nothing new: the PR's lines are the tested lines, and
-      # main's own commits between the two bases are what `strict: false` (main-protection.json) already lands
-      # untested. No suite reads this repo's lists bar
-      # `todo-md lint`, which runs here. `pr carry` judges it from git alone, and the judge is the base's copy (a
-      # worktree of origin/$BASE), never the PR's own: a push that broke carry_verdict would otherwise decide its
-      # own test (the build review). Any doubt (the newest `check` on the previous head not green, a commit not
-      # fetchable, a changed line, mode or type in a code path) runs the check as before (on a pull request, the scoped share below).
+      - name: check, the macOS share
+        if: needs.carry.outputs.carry != 'true' && vars.CI_LINUX_ELSEWHERE == 'true' && github.event_name == 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh macos --scoped
+      # Separate steps keep every suite running after a red and expose each verdict to
+      # helm's main-check reader. The ordinary check below stays the canonical line;
+      # helm's test_main_check suite checks that these steps cover it exactly.
+      - name: nightly marketplace
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' marketplace ') }}
+        run: |
+          claude plugin validate --strict .
+      - name: nightly regatta
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' regatta ') }}
+        run: |
+          bash modules/regatta/tests/check.sh
+      - name: nightly regatta-classes
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' regatta-classes ') }}
+        run: |
+          bash modules/regatta/tests/classes.sh
+      - name: nightly helloworld
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' helloworld ') }}
+        run: |
+          bash modules/helloworld/tests/check.sh
+      - name: nightly plumb
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' plumb ') }}
+        run: |
+          bash modules/plumb/tests/check.sh
+      - name: nightly keel
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' keel ') }}
+        run: |
+          { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; }
+      - name: nightly sextant
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' sextant ') }}
+        run: |
+          bash modules/sextant/tests/check.sh
+      - name: nightly wharf-runs
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' wharf-runs ') }}
+        run: |
+          bash modules/wharf-runs/tests/check.sh
+      - name: nightly lighthouse
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' lighthouse ') }}
+        run: |
+          bash modules/lighthouse/tests/check.sh
+      - name: nightly wharf
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' wharf ') }}
+        run: |
+          bash modules/wharf/tests/check.sh
+      - name: nightly aurora
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' aurora ') }}
+        run: |
+          bash modules/aurora/tests/check.sh
+      - name: nightly atlas
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' atlas ') }}
+        run: |
+          bash modules/atlas/tests/check.sh
+      - name: nightly whatsapp-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' whatsapp-rig ') }}
+        run: |
+          bash modules/whatsapp-rig/tests/check.sh
+      - name: nightly telegram-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' telegram-rig ') }}
+        run: |
+          bash modules/telegram-rig/tests/check.sh
+      - name: nightly discord-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' discord-rig ') }}
+        run: |
+          bash modules/discord-rig/tests/check.sh
+      - name: nightly tailscale-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' tailscale-rig ') }}
+        run: |
+          bash modules/tailscale-rig/tests/check.sh
+      - name: nightly imessage-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' imessage-rig ') }}
+        run: |
+          bash modules/imessage-rig/tests/check.sh
+      - name: nightly comms
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' comms ') }}
+        run: |
+          bash modules/comms/tests/check.sh
+      - name: nightly gmail-rig
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' gmail-rig ') }}
+        run: |
+          bash modules/gmail-rig/tests/check.sh
+      - name: nightly helm
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' helm ') }}
+        run: |
+          { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; }
+      - name: nightly todo-md
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' todo-md ') }}
+        run: |
+          { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; }
+      - name: nightly quality
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' quality ') }}
+        run: |
+          python3 modules/wharf/bin/quality . --base auto
+      # bro's sidecar (bro/README.md's checks, .github/ci/bro.sh), where bro/ is: never on the twin
+      - name: nightly bro
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' bro ') }}
+        run: |
+          { [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }
+      # A weekday night with the Linux share on (the matrix above): only what no Linux runner can run, unscoped,
+      # the same share a pull request's Mac takes. The Linux list's ids run in `nightly-linux`.
+      - name: nightly macos-share
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' macos-share ') }}
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh macos
+      - name: check, the rest
+        if: ${{ needs.carry.outputs.carry != 'true' && !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL }}
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh rest
+      # The twin's nightly (code-quality D4-A): shellcheck over every shell file, errors and SC2319 by file, reported
+      # and never failed (the log is the trend; a change is held by the ratchet). Both binaries fetched here at the
+      # versions modules/wharf/settings/tools.json pins, each checked by sum; the private repo's Macs carry no
+      # shellcheck, so it runs here only.
+      - name: shellcheck over the tree
+        if: ${{ github.event_name == 'schedule' && !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && runner.os == 'Linux' }}
+        run: |
+          [ -f modules/wharf/bin/quality ] || exit 0
+          PATH="$(python3 modules/wharf/bin/quality --fetch-tools "$RUNNER_TEMP/quality-tools" ruff shellcheck | paste -sd: -):$PATH"
+          LINUX_TOOLS=1 PATH="$PATH" python3 modules/wharf/bin/quality . --whole --shellcheck-all
+      - name: check, the scoped whole line
+        if: needs.carry.outputs.carry != 'true' && vars.CI_LINUX_ELSEWHERE != 'true' && github.event_name == 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh whole --scoped
+      - name: check
+        if: github.event_name == 'push' && needs.carry.outputs.carry != 'true' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+        run: |
+          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && bash modules/whatsapp-rig/tests/check.sh && bash modules/telegram-rig/tests/check.sh && bash modules/discord-rig/tests/check.sh && bash modules/tailscale-rig/tests/check.sh && bash modules/imessage-rig/tests/check.sh && bash modules/comms/tests/check.sh && bash modules/gmail-rig/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; } && python3 modules/wharf/bin/quality . --base auto && { [ ! -f .github/ci/bro.sh ] || bash .github/ci/bro.sh; }
+  # The carry (wharf's `pr restack`, 2026-11-04): a push whose patch is the previous head's, list files
+  # (TODO.md, CHANGELOG.md) aside, keeps that head's green instead of the whole line: per file the same entry,
+  # or the same added and removed lines in order in a file a clean merge onto main's copy makes. It is what
+  # `pr restack` pushes when GitHub marks a ready PR DIRTY where git's plain merge conflicts in list files
+  # alone, and the 85-min re-run it would start tested nothing new: the PR's lines are the tested lines, and
+  # main's own commits between the two bases are what `strict: false` (main-protection.json) already lands
+  # untested, unless they changed a module the patch's suites reach: then it runs (pr's base_overlap,
+  # regatta#1319: keel.sh's new case carried green over the keel change it failed on). No suite reads this repo's lists bar
+  # `todo-md lint`, which runs here. `pr carry` judges it from git alone, and the judge is the base's copy (a
+  # worktree of origin/$BASE), never the PR's own: a push that broke carry_verdict would otherwise decide its
+  # own test (the build review). Any doubt (the newest `check` on the previous head not green, a commit not
+  # fetchable, a changed line, mode or type in a code path) runs the check as before (on a pull request, the scoped share).
+  # After `check` in the file only because ci-provider reads the first runs-on as the check's (wharf's
+  # test_ci_provider holds `check` first); GitHub orders jobs by `needs`, never by the file.
+  # A job of its own on the automerge lane (carry-quick-lane, 2026-11-07), as check-linux.yml's `trigger`: as a
+  # step of `check` it waited for a whole-line Mac first, 23 min in the queue for a 6-s verdict (#494's landing,
+  # run 42300099626, 2026-11-04). `carried` and `check` need it; every verdict but CARRY leaves
+  # `check` to run as it did. A carry judge that fails (its runner gone mid-job) is no carry: `check` runs.
+  # Not on a private repo with no runner variable: there `check` fails at its first step, and this job would
+  # bill hosted minutes first. On the twin it runs on ubuntu-latest, free there, and `check (the rest)` reads it.
+  carry:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      !github.event.pull_request.draft &&
+      (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL || !github.event.repository.private)
+    # automerge.yml's lane: seconds, not a place in the hour-long queue (its comment says why)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    outputs:
+      carry: ${{ steps.carry.outputs.carry }}
+      verdict: ${{ steps.carry.outputs.verdict }}
+    steps:
+      # the pull request's merge commit, as `check` checks out; the step fetches what it judges
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: carry the previous head's green
         id: carry
-        if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
         env:
           GH_TOKEN: ${{ github.token }}
+          # the job's own git and regatta config, as `check`'s setup gives its steps: never the runner login's
+          REGATTA_CONFIG: ${{ runner.temp }}/carry-config
+          GIT_CONFIG_GLOBAL: /dev/null
           REPO: ${{ github.repository }}
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           [ -n "$BEFORE" ] || { echo "carry: nothing to carry from"; exit 0; }
+          mkdir -p "$REGATTA_CONFIG"
           # the newest run only (filter=latest): an earlier green attempt must not hide a red re-run
           green="$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
                      "https://api.github.com/repos/$REPO/commits/$BEFORE/check-runs?check_name=check&filter=latest" \
@@ -255,86 +465,33 @@ jobs:
             || { echo "carry: the base has no pr carry: the check runs"; exit 0; }
           verdict="$(python3 "$J/modules/wharf/libexec/pr" carry "$BEFORE" "$SHA" --base "origin/$BASE")" || { echo "carry: $verdict: the check runs"; exit 0; }
           { [ ! -f TODO.md ] || python3 "$J/modules/wharf/bin/todo-md" lint .; } || { echo "carry: todo-md lint fails: the check runs"; exit 0; }
-          echo "carry: $verdict, green on ${BEFORE:0:8}: not run again"
-          echo "carry=true" >> "$GITHUB_OUTPUT"
-      - name: check, the macOS share
-        if: steps.carry.outputs.carry != 'true' && vars.CI_LINUX_ELSEWHERE == 'true' && github.event_name == 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+          said="$verdict, green on ${BEFORE:0:8}: not run again"
+          echo "carry: $said"
+          { echo "carry=true"; echo "verdict=$(printf '%s' "$said" | tr '\n' ' ')"; } >> "$GITHUB_OUTPUT"
+  # A carried head's `check`, on the carry's lane: a live job, never a skipped one, since GitHub reports a
+  # skipped job as a passed check and branch protection reads it so (the notes on `check`'s name below). Only on
+  # the runner road: on the shares' road `check (the rest)` reads the carry and `gather` stays `check`.
+  # The road not taken (carry-quick-lane, 2026-11-07): `check` itself with `needs: carry` and a runs-on that
+  # takes this lane when carried; `needs` reaches runs-on (docs.github.com's contexts page, "Context
+  # availability": jobs.<job_id>.runs-on takes github, needs, strategy, matrix, vars, inputs; read 2026-11-07).
+  # But wharf's ci-provider knows this repo's check.yml as self-hosted by `check`'s runs-on alone, spelled
+  # exactly as its var_runs_on writes it (there is no .github/ci.json here): another spelling reads as hosted
+  # Actions, and its switches would rewrite the line. So `check` keeps its line, and this job reports for it.
+  carried:
+    needs: carry
+    # `check` only when this job runs (its `if`, below): a job skipped by its `if` was seen to report its name's
+    # text, never `check` (the notes on `check`'s name), but that was a job with no `needs`; one skipped after
+    # its `needs` ended is unobserved, so the name follows the `if` and is never `check` on a skip either way
+    name: ${{ needs.carry.outputs.carry == 'true' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && 'check' || 'check (not carried)' }}
+    if: needs.carry.outputs.carry == 'true' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: the previous head's green, carried
         env:
-          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
-        run: exec bash .github/ci/share.sh macos --scoped
-      # Separate steps keep every suite running after a red and expose each verdict to
-      # helm's main-check reader. The ordinary check below stays the canonical line;
-      # helm's test_main_check suite checks that these steps cover it exactly.
-      - name: nightly marketplace
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
+          VERDICT: ${{ needs.carry.outputs.verdict }}
         run: |
-          claude plugin validate --strict .
-      - name: nightly regatta
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/regatta/tests/check.sh
-      - name: nightly regatta-classes
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/regatta/tests/classes.sh
-      - name: nightly helloworld
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/helloworld/tests/check.sh
-      - name: nightly plumb
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/plumb/tests/check.sh
-      - name: nightly keel
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; }
-      - name: nightly sextant
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/sextant/tests/check.sh
-      - name: nightly wharf-runs
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/wharf-runs/tests/check.sh
-      - name: nightly lighthouse
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/lighthouse/tests/check.sh
-      - name: nightly wharf
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/wharf/tests/check.sh
-      - name: nightly aurora
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/aurora/tests/check.sh
-      - name: nightly atlas
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          bash modules/atlas/tests/check.sh
-      - name: nightly helm
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; }
-      - name: nightly todo-md
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) }}
-        run: |
-          { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; }
-      - name: check, the rest
-        if: ${{ steps.carry.outputs.carry != 'true' && !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL }}
-        env:
-          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
-        run: exec bash .github/ci/share.sh rest
-      - name: check, the scoped whole line
-        if: steps.carry.outputs.carry != 'true' && vars.CI_LINUX_ELSEWHERE != 'true' && github.event_name == 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
-        env:
-          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
-        run: exec bash .github/ci/share.sh whole --scoped
-      - name: check
-        if: github.event_name != 'schedule' && steps.carry.outputs.carry != 'true' && github.event_name != 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
-        run: |
-          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; }
+          echo "carry: $VERDICT"
   # The shares' road (the header's second): the jobs below run only where no runner variable is set,
   # and each condition starts with check's own, so a draft, a closed PR and a skipped main push skip
   # them too. They run on GitHub's ubuntu-latest, free on a public repo; `plan` refuses a private one
@@ -374,8 +531,10 @@ jobs:
     # one command of the Linux list; a failure fails this job, and `gather` reads every result
     needs: plan
     runs-on: ubuntu-latest
-    # keel's suite runs about 10 minutes, wharf-runs' Linux scripts about as long (check-linux.yml's 50)
-    timeout-minutes: 50
+    # hosted ubuntu-latest: keel's suite runs about 10 minutes, wharf-runs' Linux scripts about as long, so 50, its
+    # step 40; the self-hosted check-linux.yml and nightly-linux take 70, their step 60 (queue-halves); the queue
+    # halves take 120, their step 110, everywhere (rabbit-holes S8: the whole queue shard ran 86 min on Linux)
+    timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -388,11 +547,12 @@ jobs:
         run: bash .github/ci/linux-tools.sh
       - name: the suite
         # a step past its timeout fails (the job's own cancels), so `gather` reads it as a failure
-        timeout-minutes: 40
+        timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 110 || 40 }}
         env:
           ID: ${{ matrix.id }}
         run: |
-          export PATH="$(cat "$HOME/.linux-path")"
+          # LINUX_TOOLS=1: linux-tools.sh ran, so the quality gate fails on a missing ruff or shellcheck (code-quality S3)
+          export PATH="$(cat "$HOME/.linux-path")" LINUX_TOOLS=1
           bash .github/ci/share.sh linux "$ID"
   gather:
     # The verdict under `check`: green only when the list was read, every suite passed and the rest
@@ -417,3 +577,151 @@ jobs:
         run: |
           echo "the Linux list: $PLAN; its suites: $SUITE; the rest of the line: $REST"
           [ "$PLAN" = success ] && [ "$SUITE" = success ] && [ "$REST" = success ]
+  # The twin's macOS job (free CI's S4, 2026-11-26; the owner kept it on 2026-11-25: a public repo's macos-latest is
+  # free): the share `check (the rest)` runs on Linux, run on a Mac too, for the suites whose Darwin branches no
+  # Linux runner reaches (sextant, wharf-runs' darwin parts). ADVISORY: `gather` does not need it, so `check` never
+  # waits on it nor fails for it; and it runs on no pull request, since helloworld's nightly reads every check of the
+  # twin PR (`pr_checks`) and holds the night on one red or still queued: the twin main's push after each merge, its
+  # 09:17 schedule and a hand start time the same trees, and nothing waits on them. Its verdict is its notice and
+  # summary, not its colour: its setup and share steps continue on error, and the share's own timeout (22) ends it
+  # before the job's (30). Never where a runner variable is set (the private repo's Macs run this share themselves, and a
+  # macos-latest minute on a private repo bills ten times), and `needs: plan` carries plan's refusal of a private repo
+  # with no runner variable: no status function (`!cancelled()`, `always()`) in this `if`, so its implicit success()
+  # skips the job unless plan passed. Not scoped: the twin's run judges a publish, which may carry any number of the
+  # private repo's landings (as `plan`'s whole list).
+  # The verdict (S4): three heads timed, and the share "passes on macos-latest" once three heads' jobs read `counts
+  # toward S4: yes` (share success inside 20 minutes, the job's time from its first step). The last step writes
+  # `macos-share-minutes` to the log, a notice and the job summary, with the head it ran on. Find the runs with
+  #   gh run list -R <twin> -w check -b main -L 10 --json databaseId,headSha,event
+  # and read each one's `macos (advisory)` job, never the run's conclusion or span, which hold every job:
+  #   gh run view <id> -R <twin> --log | grep macos-share-minutes   (or the job's notice on the run's page)
+  macos:
+    name: macos (advisory)
+    needs: plan
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
+      !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      # the git identity in a file of the job's own, which a suite's moved HOME keeps (and ci-provider's host-write
+      # scan, which reads every job of check.yml as the runner Mac's, reads as guarded)
+      - name: the clock
+        run: |
+          echo "MACOS_SHARE_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # what the Linux jobs' linux-tools.sh gives theirs, as far as a Mac needs it: the pinned claude CLI (its pattern,
+      # which needs a digit, so this line's own text never matches), PyYAML for the python3 on PATH and for Apple's
+      # /usr/bin/python3, a git identity. The CLI's stdout flag: share.sh's pool writes each command to a file of its
+      # own and clears the step's flags before it prints (`unblock_out`).
+      - name: the runner's tools
+        id: setup
+        continue-on-error: true
+        run: |
+          cli="$(grep -Eo '@anthropic-ai/claude-code@[0-9]+(\.[0-9]+)*' .github/workflows/check.yml | head -1)"
+          [ -n "$cli" ] || { echo "::error::no claude CLI pin in check.yml"; exit 1; }
+          npm install -g "$cli"
+          python3 -m pip install --quiet --break-system-packages pyyaml 2>&1 || python3 -m pip install --quiet pyyaml
+          /usr/bin/python3 -m pip install --quiet --user pyyaml 2>&1 || echo "no PyYAML for /usr/bin/python3: its suites say so"
+          git config --global user.name "CI"
+          git config --global user.email ci@example.invalid
+          git config --global init.defaultBranch main
+          sw_vers; bash --version | head -1; node --version; claude --version
+          python3 -c 'import yaml; print("python3", yaml.__version__)'
+      - name: the macOS share
+        id: share
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 22
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh macos
+      # the verdict: a step's outcome is its result before continue-on-error, so a red share reads red here
+      - name: the minutes
+        if: ${{ always() && env.MACOS_SHARE_START != '' }}
+        env:
+          SETUP: ${{ steps.setup.outcome }}
+          SHARE: ${{ steps.share.outcome }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          mins=$(( ($(date +%s) - MACOS_SHARE_START + 59) / 60 ))
+          verdict=over; [ "$mins" -le 20 ] && verdict=inside
+          counts=no; [ "$SHARE" = success ] && [ "$verdict" = inside ] && counts=yes
+          line="$mins min ($verdict the 20-minute bar), setup $SETUP, share ${SHARE:-not run}, counts toward S4: $counts, head $HEAD_SHA"
+          echo "macos-share-minutes: $line"
+          echo "::notice title=macos-share-minutes::$line"
+          printf '### macOS share\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+  # The nightly's Linux half (mac-light, 2026-11-22): on a weekday night with the Linux share on, every id of the
+  # Linux list runs here, one job each on the Linux share's runners (CI_LINUX_RUNS_ON, as check-linux.yml's suites),
+  # unscoped, while `check` runs only the macOS share on a Mac. Each job's suite step is `nightly <id>`, the name
+  # helm's main-check reader reads a verdict from, beside `nightly macos-share`. Sunday, a repo without the share
+  # and the twin skip both jobs: there the `check` job's parts run the whole line, as before. So does a night whose
+  # Linux share is on CircleCI (CI_LINUX_TARGET not `actions`): these jobs run on Actions only, and on that night
+  # CI_LINUX_RUNS_ON may name no live runner, or none at all (hosted minutes); the finish review, 2026-11-22.
+  nightly-plan:
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.schedule != '17 9 * * 0' && !inputs.whole &&
+      vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions' &&
+      (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
+    # seconds: the automerge lane, as the carry
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+      routing: ${{ steps.ids.outputs.routing }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the Linux list
+        id: ids
+        env:
+          CI_LINUX_RUNS_ON: ${{ vars.CI_LINUX_RUNS_ON }}
+          CI_LINUX_ROUTING: ${{ vars.CI_LINUX_ROUTING }}
+        # the whole list: a night judges main, not a change; a refusal fails here, never as an empty matrix.
+        # Routing never fails planning (R19): linux-routing.py warns, routes every id onto the bare lane and exits 0.
+        run: |
+          ids="$(bash .github/ci/share.sh linux-ids)" || { echo "::error::share.sh gave no Linux list"; exit 1; }
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+          routes="$(python3 .github/ci/linux-routing.py "$ids")" || routes="[]"
+          [ -n "$routes" ] || routes="[]"
+          echo "routing=$routes" >> "$GITHUB_OUTPUT"
+  nightly-linux:
+    # The same temporary policy as PRs: main's heavy suites face the same runners and host load.
+    name: nightly-linux (${{ matrix.id }})
+    needs: nightly-plan
+    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    # check-linux.yml's suite job's: 70, its step 60 (queue-halves, 2026-12-02), the queue halves 120 and 110
+    timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 70 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.nightly-plan.outputs.ids) }}
+        include: ${{ fromJSON(needs.nightly-plan.outputs.routing || '[]') }}
+    steps:
+      - uses: actions/checkout@v4
+      # check-linux.yml's toolchain: Node 22, the pinned claude CLI, PyYAML, a git identity, and on a self-hosted
+      # runner the job's own HOME and TMPDIR under RUNNER_TEMP; its PATH in ~/.linux-path
+      - name: the runner's tools
+        run: bash .github/ci/linux-tools.sh
+      - name: nightly ${{ matrix.id }}
+        timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 110 || 60 }}
+        env:
+          ID: ${{ matrix.id }}
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+            jh="$RUNNER_TEMP/home"   # linux-tools.sh's job HOME, its git config inside
+            export HOME="$jh" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$jh/.gitconfig"
+          fi
+          export PATH="$(cat "$HOME/.linux-path")"
+          rc=0; bash .github/ci/share.sh linux "$ID" || rc=$?
+          # what this job downloaded at job time, by phase and by package manager (ci-cache): the night runs every
+          # suite, so its logs are the list of what the runner image still lacks; never this step's verdict
+          if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -f .github/ci/fetch-meter.sh ]; then
+            bash .github/ci/fetch-meter.sh mark suite || true
+            bash .github/ci/fetch-meter.sh report "$ID" || true
+          fi
+          exit "$rc"

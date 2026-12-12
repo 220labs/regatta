@@ -9,15 +9,17 @@ set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 TK="$D/hooks/tier_check.py"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA_UNATTENDED\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json"
 export CLAUDE_TIER_SETTINGS="$T/settings.json" CLAUDE_TIER_CLAUDE_JSON="$T/claude.json" \
        CLAUDE_TIER_APP_HISTORY="$T/none.json" CLAUDE_TIER_SEEN="$T/seen" CLAUDE_TIER_NOW=1790000000
-mkdir -p "$HOME" "$REGATTA_CONFIG"
+mkdir -p "$HOME" "$(cfg_own)"
 echo '{"model":"opus","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}}' > "$T/settings.json"
 echo '{"oauthAccount":{"emailAddress":"a@b","organizationType":"claude_max"}}' > "$T/claude.json"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
@@ -175,5 +177,24 @@ else
     "a seen mark it cannot write (a new session): no report, the warning still out, exit 0, the error to stderr"
 fi
 chmod 700 "$T/seen"
+
+echo "the week line is a reading only (the owner, 2026-11-18 and 2026-11-21: no budget warnings)"
+RESETS=$(python3 -c 'import datetime as d; print(d.datetime.fromtimestamp(1790000000 + 3 * 86400, d.timezone.utc).isoformat())')
+printf '{"oauthAccount":{"emailAddress":"a@b","organizationType":"claude_max"},"cachedUsageUtilization":{"fetchedAtMs":1789999000000,"utilization":{"limits":[{"kind":"weekly_all","percent":92,"resets_at":"%s"}]}}}' "$RESETS" > "$T/week-tight.json"
+printf '[{"label":"acct-here","provider":"claude","home":"%s/.claude","here":true,"eligible":false,"why":"week 92%%"},
+ {"label":"acct-room","provider":"claude","home":"%s/.claude-r","here":true,"eligible":true,"why":"week 18%%","limits":{"seven_day":18,"five_hour":0}},
+ {"label":"acct-codex","provider":"codex","home":"%s/.codex","here":true,"eligible":true,"why":"week 1%%"},
+ {"label":"acct-away","provider":"claude","home":"%s/.claude-a","here":false,"eligible":true}]' "$HOME" "$HOME" "$HOME" "$HOME" > "$T/fleet-room.json"
+printf '[{"label":"acct-here","provider":"claude","home":"%s/.claude","here":true,"eligible":false},
+ {"label":"acct-out","provider":"claude","home":"%s/.claude-o","here":true,"eligible":false,"why":"week 80%%","limits":{"seven_day":80,"five_hour":0}}]' "$HOME" "$HOME" > "$T/fleet-out.json"
+fleet() { printf '{"session_id":"%s","prompt":"x"}' "$1" | CLAUDE_TIER_CLAUDE_JSON="$T/week-tight.json" CLAUDE_TIER_ACCOUNTS_JSON="$2" python3 "$TK" 2>/dev/null | grep '^Week:'; }
+# no budget warning on the week line, whatever the fleet holds (the owner, 2026-11-21: "remove the budget warnings altogether")
+for f in room out no-such; do
+  out=$(fleet "fleet-$f" "$T/fleet-$f.json")
+  check "$(echo "$out" | grep -c '^Week: 92% used on day 5 of 7')|$(echo "$out" | grep -ciE 'tight|conservative|defer|past its pace|room')" "1|0" \
+    "a login past pace, fleet $f: the week's reading only, no warning and no advice"
+done
+check "$(CLAUDE_TIER_ACCOUNTS_JSON="$T/fleet-room.json" python3 -c "import sys; sys.path.insert(0, '$D/hooks'); import tier_check as t; print(t.room_elsewhere())")" \
+  "['acct-room']" "room_elsewhere, the reading review-gate shares: the other Claude logins here with room"
 
 [ "$fails" -eq 0 ] && echo "tier-check: all passed" || { echo "tier-check: $fails failed"; exit 1; }

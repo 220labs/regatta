@@ -19,7 +19,7 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      2026-10-18). An org repo is an employer's: it is cloned on the laptop only and the machine
      account is not invited (the rules on working with the owner "Hosts": each employer gets its own VM;
      only the owner's own and the ventures' repos stay on both Macs). Adding the other Mac to its hosts later makes
-     bin/repos --github --apply invite it, but the other Mac's repos --clone accepts only an invitation
+     bin/repos --github --apply invite it, but repos --accept / --clone accepts only an invitation
      from the slug's owner, so it would still not clone — that is for the VM design to settle.
      Its registration is reviewed, not mechanical (knowledge-commit). Hard limit: an org on
      GitHub Free refuses branch protection on a private repo (HTTP 403, an employer's org,
@@ -35,12 +35,24 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      needs: the `hold` label, main protected per .github/main-protection.json, and
      .github/repo-settings.json (allow_auto_merge) — common.ci_settings, as repos --github
      --apply sets them, with its refusals (no protection without check.yml).
+     Then, for every repo, CI or not, main's baseline protection (common.baseline_protection:
+     a PR required, no force-push, no deletion) where main is still unprotected — never over
+     protection that exists, so the required `check` above survives (2026-11-17).
   5. The pre-push guard from templates/code/git-hooks/pre-push, as bin/repos --hooks installs it.
-  5b. repos.json's machine_account (the other Mac's login) invited with push — not for --owner;
-     bin/repos --clone on the other Mac accepts it. Until then the other Mac cannot clone the repo.
+  5b. repos.json's machine_account (the other Mac's and nodes' login) invited with push — not for
+     --owner; accepted automatically by `bin/repos --accept` wherever that token lives (wharf's
+     sync.py at session start, at most once an hour per host, and node-up before cloning on a node;
+     `bin/repos --accept` or `bin/repos --clone` still runs it by hand).
   6. A line in the layer's repos.json, launched through knowledge-commit --open/--in like any
-     layer change, so both machines' bin/repos know it (hosts: both, the laptop only for
-     --owner; a Remote Control host on each by default, bin/rc-hosts).
+     layer change, so every host's bin/repos knows it: inside the `repos` block, beside its
+     siblings, wherever that block sits in the file, and in its scope's `repos` list. Its scope
+     is the one already taking the path by glob, else the one holding the repos nearest it by
+     folder. Hosts: none for a repo an open scope takes, which inherits its scope's berths or the
+     fleet (scope-hosts-readers); a confidential scope's the hosts most of its siblings carry, else
+     its berths; the laptop only for --owner; a path naming no scope gets wharf/hosts and a line
+     naming the hand step (placement(), 2026-11-30). A change that grows a scope's list waits for
+     knowledge-commit's review, whose refusal is printed whole. An org repo is placed only by a
+     scope that already takes it. A Remote Control host on each by default, bin/rc-hosts.
 
 --dry-run says what it would do and does nothing. Stdlib only; token and API from hooks/common.py.
 """
@@ -58,12 +70,13 @@ import common  # noqa: E402
 
 PROJECTS = common.PROJECTS  # the core's `projects` key, as cloned_repos() reads it
 MERGE_POLICY = common.MERGE_POLICY
-# The hosts a new repo clones on, each Mac's short name (the config dir's `wharf/hosts`, one per
-# line; the overlay writes both Macs'). Absent, this host alone, said once where an overlay should
-# have written it: a repo registered on fewer hosts than meant is only a later `hosts` edit.
+# The last fallback for the hosts a new repo clones on, each host's short name (the config dir's
+# `wharf/hosts`, one per line; the overlay writes the Macs'): placement() reads them from the registry's
+# own siblings first. Absent, this host alone, said once where an overlay should have written it: a repo
+# registered on fewer hosts than meant is only a later `hosts` edit.
 HOSTS = common.config_lines("wharf/hosts") or [common.host_name()]
 if not common.config_lines("wharf/hosts") and common.overlay_installed():
-    print(f"github-repo: no wharf/hosts in {common.CONFIG} — new repos register on {HOSTS[0]} only "
+    print(f"github-repo: no wharf/hosts in {common.CONFIG} — a new repo whose registry names no sibling hosts registers on {HOSTS[0]} only "
           "(the overlay's bootstrap.sh --config writes it)", file=sys.stderr)
 # The registry through the core's one reader (C3). Its home repo — the checkout the file really
 # sits in, whose owner creates and where a new line goes — is read from the link, never named.
@@ -84,6 +97,78 @@ def git(repo, *args, env=None):
 
 def say(msg):
     print(f"github-repo: {msg}")
+
+
+def main_reader(repo):
+    """read(path) -> the file's text on the clone's main, or None. Its `status` says which None:
+    404 for a path main lacks, 500 for one that is not UTF-8 text, which writes_main_in_place reads
+    as unknown (fails closed) rather than as absent, and which never raises mid-creation."""
+    def read(path):
+        r = subprocess.run(["git", "-C", str(repo), "show", f"main:{path}"], capture_output=True, timeout=120)
+        if r.returncode != 0:
+            read.status = 404
+            return None
+        try:
+            text = r.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            read.status = 500
+            return None
+        read.status = 200
+        return text
+
+    def tree(entry):
+        """The files main tracks at or under entry (writes_main_in_place's judge of a negated .gitignore), or None."""
+        r = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", "--name-only", "main", "--",
+                            entry.strip("/")], capture_output=True, timeout=120)
+        if r.returncode != 0:
+            return None
+        try:
+            return [n for n in r.stdout.decode("utf-8").split("\0") if n]
+        except UnicodeDecodeError:
+            return None
+    read.status = 404
+    read.tree = tree
+    return read
+
+
+def retry_helps(bad, text):
+    """Whether `repos --github --apply` could change a bad baseline line: never for a 403, which is
+    the account's plan refusing protection, nor for a branch GitHub does not have, nor for a
+    workflow.json that does not read, which that command refuses again until it is fixed."""
+    return bool(bad) and "HTTP 403" not in text and "not found on GitHub" not in text and "in_place unknown" not in text
+
+
+def dry_protection(repo, org):
+    """The dry run's protection phrase, from what the real run decides on: ci_settings protects main
+    per main-protection.json only where main has automerge.yml and check.yml; the baseline covers
+    the rest, never a main whose workflow.json lists in_place (or does not read)."""
+    on_main = main_reader(repo)
+    has = lambda path: git(repo, "cat-file", "-e", f"main:{path}").returncode == 0
+    org_note = " if the org's plan allows it" if org else ""
+    if has(common.AUTOMERGE_YML) and has(common.CHECK_YML):
+        phrase = ("set automerge's settings (hold label, protection per main-protection.json, or the "
+                  "baseline where that cannot apply, allow_auto_merge)" + org_note)
+    else:
+        writes = getattr(common, "writes_main_in_place", None)
+        in_place = writes(on_main) if writes else False
+        phrase = ("set automerge's settings (no check.yml: no protection or allow_auto_merge); "
+                  if has(common.AUTOMERGE_YML) else "")
+        phrase += ("leave main unprotected (its workflow.json lists in_place)" if in_place
+                   else "leave main unprotected (its workflow.json does not read)" if in_place is None
+                   else "protect main (baseline: PR required, no force-push/deletion)" + org_note)
+    return phrase + ", "
+
+
+def dry_place(data: dict, key: str, hosts: "list | None") -> str:
+    """The dry run's registration phrase, from the placement register() will read (HOSTS given: an org
+    repo, placed by a scope that already takes it, never by its folder)."""
+    try:
+        where = placement(data, key, infer=not hosts)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        return f"(placement unread: {e})"
+    scope = (f", scope {where['scope']}" + ("" if where["listed"] else " (added to its list: a reviewed change)")
+             if where["scope"] else ", in no scope (a hand step)")
+    return f"({hosts_said(hosts or where['hosts'])})" + scope
 
 
 def main():
@@ -122,8 +207,9 @@ def main():
         sys.exit(f"github-repo: '{name}' is not a GitHub repo name — pass --name")
 
     try:
-        reg = json.loads(REGISTRY.read_text())["repos"]
-    except (OSError, ValueError, KeyError) as e:
+        data = json.loads(REGISTRY.read_text())
+        reg = data["repos"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
         sys.exit(f"github-repo: the registry {REGISTRY} is unreadable ({type(e).__name__}) — fix it, then call this")
     if REGISTRY_REPO not in reg:
         sys.exit(f"github-repo: the registry {REGISTRY} does not sit in a checkout it lists ({REGISTRY_REPO}) — "
@@ -134,7 +220,8 @@ def main():
     if org and org.lower() == owner.lower():
         org = None  # --owner <the registry's owner> is the default, not an org
     where = org or owner
-    hosts = [common.LAPTOP] if org else HOSTS
+    key = str(repo.relative_to(PROJECTS)) if PROJECTS in repo.parents else None
+    hosts = [common.LAPTOP] if org else None  # None: register() reads them from placement()
     # GitHub logins are case-insensitive: compare them so
     if adopted and adopted.split("/")[0].lower() != where.lower():
         sys.exit(f"github-repo: {repo} already has an origin ({adopted}) — not {where}'s, nothing to do")
@@ -148,7 +235,6 @@ def main():
         again = " ".join([str(repo)] + (["--name", name] if name != repo.name else []) + (["--owner", org] if org else []))
         sys.exit(f"github-repo: this machine's GitHub token is {login or 'missing'}, not {owner} — a repo is "
                  f"created under whoever asks. Run on the laptop: {MOD}/bin/github-repo {again}")
-    key = str(repo.relative_to(PROJECTS)) if PROJECTS in repo.parents else None
     if key and key in reg:
         sys.exit(f"github-repo: repos.json already lists {key} — its GitHub repo should exist: bin/repos --clone")
     if adopted:
@@ -165,22 +251,21 @@ def main():
             sys.exit(f"github-repo: {adopted} has no main on GitHub — push main first, then run this again")
         if dry:
             say((f"would invite {machine} to {adopted} and " if not org else "would ")
-                + f"register {key} in repos.json (hosts: {', '.join(hosts)})")
+                + f"register {key} in repos.json " + dry_place(data, key, hosts))
             return
         if not org and not invite(adopted, tok):
             sys.exit(f"github-repo: {key} not registered — the other Macs could not clone it until {machine} is invited")
         # GitHub's spelling of the slug, not what was typed (logins compare case-insensitively)
-        return register(key, found.get("full_name") or adopted, name, hosts)
+        return register(key, found.get("full_name") or adopted, name, hosts, infer=not org)
 
     slug = f"{where}/{name}"
     st, found = common.api("GET", f"/repos/{slug}", tok=tok)
     if dry:
         say(f"would {'adopt the existing empty' if st == 200 else 'create private'} {slug}, set rebase-only, "
             f"push main ({git(repo, 'rev-list', '--count', 'main').stdout.strip()} commits), "
-            + ("set automerge's settings (hold label, protection, allow_auto_merge), "
-               if git(repo, "cat-file", "-e", f"main:{common.AUTOMERGE_YML}").returncode == 0 else "")
+            + dry_protection(repo, org)
             + "install pre-push" + ("" if org else f", invite {machine}")
-            + (f", register {key} in repos.json (hosts: {', '.join(hosts)})" if key else ""))
+            + (f", register {key} in repos.json " + dry_place(data, key, hosts) if key else ""))
         return
     if st == 200:
         if found.get("size", 0) or common.api("GET", f"/repos/{slug}/commits?per_page=1", tok=tok)[0] == 200:
@@ -210,12 +295,21 @@ def main():
     # names `check` before check.yml is there would hold every PR, so it comes after the push.
     # The same helper as bin/repos --github --apply, reading the main just pushed (it read back
     # as origin's above), with its refusals: nothing for a repo without automerge.yml.
-    def on_main(path):
-        r = git(repo, "show", f"main:{path}")
-        return r.stdout if r.returncode == 0 else None
+    on_main = main_reader(repo)
     bad, ci = common.ci_settings(slug, on_main, tok=tok, apply=True, repo=settled)
     if ci:
         say(("⚠ " if bad else "") + ci + (f" — then {MOD}/bin/repos --github --apply" if bad else ""))
+    # Every repo's main protected, with or without CI: the baseline (a PR required, no force-push,
+    # no deletion) where ci_settings left main unprotected; protection it just set is left alone.
+    # main is the branch just pushed and read back, whatever default `settled` read before the push.
+    if not hasattr(common, "baseline_protection"):  # an older core (installed plugins, unpinned) lacks it
+        say("⚠ main baseline protection skipped — an older regatta core lacks it; update the core, "
+            f"then {MOD}/bin/repos --github --apply")
+    else:
+        bad, base = common.baseline_protection(slug, "main", tok=tok, apply=True,
+                                               in_place=common.writes_main_in_place(on_main))
+        if base:
+            say(("⚠ " if bad else "") + base + (f" — then {MOD}/bin/repos --github --apply" if retry_helps(bad, base) else ""))
 
     hook = repo / ".git" / "hooks" / "pre-push"
     # A dangling link is no guard, and writing through it fails: a studio repo's .git came with
@@ -233,21 +327,220 @@ def main():
     if not key:
         say(f"{repo} is outside ~/projects — not registered in repos.json")
         return
-    register(key, (created or {}).get("full_name") or slug, name, hosts)
+    register(key, (created or {}).get("full_name") or slug, name, hosts, infer=not org)
+
+
+def hosts_said(hosts):
+    return "hosts: inherited from its scope" if hosts is None else f"hosts: {', '.join(hosts)}"
 
 
 def invite(slug, tok):
-    """The machine account a collaborator with push — invited here, accepted by bin/repos --clone
-    on the other Mac. Without it the other Mac's clone reads "Repository not found" (nine repos, 2026-10-07)."""
+    """The machine account a collaborator with push — invited here, accepted automatically by
+    bin/repos --accept where that token lives (wharf's sync.py at session start, hourly, and
+    node-up before cloning on a node; bin/repos --clone runs it too). Without it other hosts'
+    clones read "Repository not found" (nine repos, 2026-10-07)."""
     if not machine:
         return True
     st, _ = common.api("PUT", f"/repos/{slug}/collaborators/{machine}", {"permission": "push"}, tok=tok)
-    say(f"{machine} invited to {slug} with push" if st in (201, 204)
+    say(f"{machine} invited to {slug} with push (accepted automatically via sync.py hourly and node-up before cloning; or run bin/repos --accept)"
+        if st in (201, 204)
         else f"⚠ {machine} NOT invited to {slug} (HTTP {st}) — bin/repos --github --apply")
     return st in (201, 204)
 
 
-def register(key, slug, name, hosts=HOSTS):
+def _ws(text: str, j: int) -> int:
+    while j < len(text) and text[j] in " \t\r\n":
+        j += 1
+    return j
+
+
+def _members(text: str, i: int) -> list:
+    """[(key, key_at, value_at, value_end)] for the JSON object whose `{` is at text[i], positions into TEXT:
+    the hand-aligned file is edited in place, never re-dumped, so only the line added changes."""
+    dec, out = json.JSONDecoder(), []
+    if text[i] != "{":
+        raise ValueError(f"no object at {i}")
+    j = _ws(text, i + 1)
+    while text[j] != "}":
+        key, k_end = dec.raw_decode(text, j)
+        c = _ws(text, k_end)
+        if not isinstance(key, str) or text[c] != ":":
+            raise ValueError(f"no member at {j}")
+        v = _ws(text, c + 1)
+        _, v_end = dec.raw_decode(text, v)
+        out.append((key, j, v, v_end))
+        j = _ws(text, v_end)
+        if text[j] == ",":
+            j = _ws(text, j + 1)
+        elif text[j] != "}":
+            raise ValueError(f"no , or }} at {j}")
+    return out
+
+
+def _items(text: str, i: int) -> list:
+    """[(value, start, end)] for the JSON array whose `[` is at text[i]."""
+    dec, out = json.JSONDecoder(), []
+    if text[i] != "[":
+        raise ValueError(f"no array at {i}")
+    j = _ws(text, i + 1)
+    while text[j] != "]":
+        v, end = dec.raw_decode(text, j)
+        out.append((v, j, end))
+        j = _ws(text, end)
+        if text[j] == ",":
+            j = _ws(text, j + 1)
+        elif text[j] != "]":
+            raise ValueError(f"no , or ] at {j}")
+    return out
+
+
+def _near(a: str, b: str) -> int:
+    """How many leading folders repo keys A and B share (their own last part left out): `x/y/new` and
+    `x/z/old` share 1, a top-level key shares none with anything."""
+    n = 0
+    for p, q in zip(a.split("/")[:-1], b.split("/")[:-1]):
+        if p != q:
+            break
+        n += 1
+    return n
+
+
+def _usual(lists: list) -> "list | None":
+    """The hosts list most entries carry, the first seen on a tie; None for none, or where most entries carry
+    none (they inherit their scope's berths: an entry with no `hosts` is a vote for the berths, so one explicit
+    list never outvotes an inheriting majority)."""
+    from collections import Counter
+    ok = lambda h: isinstance(h, list) and h and all(isinstance(x, str) and x for x in h)
+    seen = Counter(tuple(h) if ok(h) else None for h in lists if h is None or ok(h))
+    top = seen.most_common(1)[0][0] if seen else None
+    return list(top) if top is not None else None
+
+
+def placement(data: dict, key: str, infer: bool = True) -> dict:
+    """Where a new registry KEY goes in DATA (a parsed repos.json), read from the file itself, never named
+    here: {scope, listed, siblings, hosts, how}. Its scope is the one whose `repos` already take KEY (by name
+    or glob, as the core's entry_takes reads an entry: `listed`; a confidential one first where two do), else,
+    with INFER, the one holding the repos nearest it by folder (`x/productions/new` beside `x/productions/old`);
+    None where the path names no single one (a top-level key, a tie between two scopes, a nearest neighbour in
+    no scope, an org repo whose folder alone would place it: INFER off, a registry the core reads as torn),
+    which register() says is a hand step. Membership is judged per scope, every scope walked (AGENTS.md: an
+    earlier umbrella scope never hides a confidential one's members). Its hosts: None in an open scope, so the line
+    carries no `hosts` and inherits the scope's berths or the fleet (the core's repo_host_policy; an explicit list
+    would narrow every new repo off the nodes the open scopes reach: scope-hosts-readers); in a confidential scope
+    the hosts most of its siblings carry, else its berths; with no scope, or nothing else, this config's
+    wharf/hosts: the narrow set, never the open fleet, for a repo whose scope a person has yet to name (every
+    confidential tenant's repos are top-level keys). A twin (twin_of) or an entry with hosts [] (GitHub only, by
+    choice) never sets them; siblings are the scope's real entries nearest by folder, hosts or none."""
+    repos = data.get("repos") if isinstance(data.get("repos"), dict) else {}
+    scopes = data.get("scopes") if isinstance(data.get("scopes"), dict) else {}
+    secret = lambda n: isinstance(scopes.get(n), dict) and scopes[n].get("confidential") is True
+    torn = (common.registry_malformed(data)  # a confidential scope's repos unreadable: its members unknown
+            or not isinstance(data.get("repos") or {}, dict) or not isinstance(data.get("scopes") or {}, dict))
+    if torn:  # the core's read_registry reads a non-object repos or scopes as torn too
+        return {"scope": None, "listed": False, "siblings": [], "hosts": list(HOSTS), "how": "from wharf/hosts (registry torn)"}
+    # a list only, as the core's scope_members reads one: a string's characters (a `*` among them) take nothing
+    entries = {n: [m for m in sc["repos"] if isinstance(m, str)]
+               if isinstance(sc, dict) and isinstance(sc.get("repos"), list) else [] for n, sc in scopes.items()}
+    taking = lambda k: [n for n, ms in entries.items() if any(common.entry_takes(m, k) for m in ms)]
+    first = lambda names: next((n for n in names if secret(n)), names[0] if names else None)
+    of = {k: taking(k) for k in repos if k != key}
+    scope = first(taking(key))
+    listed = scope is not None
+    if not listed and infer:
+        best = max((_near(key, k) for k in of), default=0)
+        names = {first(of[k]) for k in of if _near(key, k) == best} if best else set()
+        scope = names.pop() if len(names) == 1 else None  # a None among them (an unscoped neighbour) stays None
+    real = lambda k: isinstance(repos.get(k), dict) and not repos[k].get("twin_of")
+    siblings = []
+    if scope:
+        mates = [k for k in of if scope in of[k] and real(k)]
+        best = max((_near(key, k) for k in mates), default=0)
+        siblings = [k for k in mates if _near(key, k) == best]
+    if scope and not secret(scope):  # first() put a confidential scope ahead, so none takes KEY
+        return {"scope": scope, "listed": listed, "siblings": siblings, "hosts": None,
+                "how": f"inherited from {scope}"}
+    hosts = _usual([repos[k].get("hosts") for k in siblings])
+    how = f"as its siblings in {scope}"
+    if not hosts and scope and isinstance(scopes[scope].get("berths"), list):
+        # as the core's repo_host_policy reads berths: names only, and a present list narrows, [] included
+        hosts = [h for h in scopes[scope]["berths"] if isinstance(h, str) and h.strip()]
+        how = f"{scope}'s berths"
+    if hosts is None:
+        hosts, how = list(HOSTS), "from wharf/hosts"
+    return {"scope": scope, "listed": listed, "siblings": siblings, "hosts": hosts, "how": how}
+
+
+def add_entry(text: str, key: str, entry: dict, where: dict) -> str:
+    """TEXT with KEY: ENTRY added to its `repos` block (after the last of where['siblings'] in the file, else
+    at the block's end) and, where where['scope'] does not list KEY yet, to that scope's `repos` list (after its
+    nearest entry by folder). Every other byte stays as it was; a file whose parse comes back as anything but
+    the old one plus these two additions raises ValueError, so nothing half-placed is written. The old regex
+    matched the end of whichever block the file ends with: `windows` since 2026-11-18, so a production went
+    there (2026-11-30)."""
+    def once(pairs: list) -> dict:
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("a key twice")
+        return dict(pairs)
+    try:
+        data = json.loads(text, object_pairs_hook=once)
+    except ValueError as e:
+        raise ValueError(f"the registry already holds {e}" if str(e) == "a key twice" else str(e)) from None
+    nl = "\r\n" if "\r\n" in text else "\n"
+    top = _members(text, _ws(text, 0))
+    at = {k: (v, e) for k, _, v, e in top}
+    if "repos" not in at:
+        raise ValueError("no repos block")
+    entries = _members(text, at["repos"][0])
+    if not entries:
+        raise ValueError("an empty repos block")
+    if key in {k for k, *_ in entries}:
+        raise ValueError(f"repos already lists {key}")
+    sib = [m for m in entries if m[0] in where["siblings"]] or entries
+    _, k_at, _, v_end = sib[-1]
+    before = text[text.rfind("\n", 0, k_at) + 1:k_at]
+    indent = re.match(r"[ \t]*", before).group()
+    if indent != before:  # two entries on one line: copying the line's head would write its first key twice
+        raise ValueError(f"{sib[-1][0]} shares its line with the repos block's opening brace or another entry")
+    edits = [(v_end, f",{nl}{indent}{json.dumps(key)}: {json.dumps(entry)}")]
+    scope = where["scope"]
+    if scope and not where["listed"]:
+        sc = {k: v for k, _, v, _e in _members(text, at["scopes"][0])}[scope]
+        lst = {k: v for k, _, v, _e in _members(text, sc)}.get("repos")
+        if lst is None:
+            raise ValueError(f"scope {scope} has no repos list")
+        items = _items(text, lst)
+        named = [it for it in items if isinstance(it[0], str)]
+        if named:
+            best = max(_near(key, it[0]) for it in named)
+            edits.append(([it for it in named if _near(key, it[0]) == best][-1][2], f", {json.dumps(key)}"))
+        else:
+            edits.append((lst + 1, json.dumps(key) + (", " if items else "")))
+    new = text
+    for pos, ins in sorted(edits, reverse=True):
+        new = new[:pos] + ins + new[pos:]
+    try:
+        got = json.loads(new, object_pairs_hook=once)
+    except ValueError:
+        raise ValueError("the edit wrote a key twice") from None
+    if scope and not any(common.entry_takes(m, key) for m in got["scopes"][scope].get("repos") or []):
+        raise ValueError(f"scope {scope} does not take {key}")
+    if got["repos"].pop(key, None) != entry:
+        raise ValueError("the entry does not read back")
+    if scope and not where["listed"]:
+        got["scopes"][scope]["repos"].remove(key)
+    if got != data:
+        raise ValueError("the edit changed more than the entry and its scope")
+    return new
+
+
+def register(key: str, slug: str, name: str, hosts: "list | None" = None, infer: bool = True) -> None:
+    """Add KEY to the registry through a knowledge-commit worktree: its `repos` line, with HOSTS or, unset, the
+    hosts placement() reads from its siblings, and its scope's `repos` list. A key the file's paths place in no
+    scope is registered all the same, with one line naming the hand step (bin/scopes check fails it). INFER
+    off (an org repo): only a scope that already takes KEY places it, never its folder's neighbours.
+    knowledge-commit launches a change to `repos` alone by itself; one that also grows a scope's list waits for
+    a review (its gate, unchanged here), and its refusal is printed whole: it is the next step's text."""
     kc = common.tool("knowledge-commit")  # G6: atlas's, an optional peer
     if not kc:
         say(f"⚠ knowledge-commit not installed (atlas) — add {key} to {REGISTRY} by hand")
@@ -259,18 +552,46 @@ def register(key, slug, name, hosts=HOSTS):
         return
     path = Path(wt) / "repos.json"
     text = path.read_text()
-    line = f'    {json.dumps(key)}: {{"github": {json.dumps(slug)}, "hosts": {json.dumps(hosts)}}}'
-    new, n = re.subn(r"\n  \}\n\}\s*$", ",\n" + line + "\n  }\n}\n", text, count=1)
-    if not n:  # `repos` is not the file's last block: the fix is the repo-regatta branch's, unlaunched
-        say(f"⚠ repos.json in {wt} does not end with the repos block — add {key} to it by hand")
+    try:
+        pending = (json.loads(text).get("repos") or {}).get(key)
+    except (ValueError, AttributeError):
+        pending = None
+    if isinstance(pending, dict) and pending.get("github") == slug:  # an earlier run's line, its launch not seen here
+        # knowledge-commit alone judges the worktree against its own base: whether a review is owed, or it launched
+        say(f"⚠ {key} is written in {wt} already: run {kc} {REGISTRY_REPO} --in {wt} -m … — it says whether a "
+            f"review is needed, or that it launched")
         return
-    json.loads(new)  # the hand-aligned file stays valid JSON, or nothing is written
+    try:
+        where = placement(json.loads(text), key, infer)
+        chosen = list(hosts) if hosts else where["hosts"]
+        # no `hosts` where placement gives none: the repo inherits its open scope's berths (or the fleet)
+        entry = {"github": slug, **({} if chosen is None else {"hosts": chosen})}
+        new = add_entry(text, key, entry, where)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        say(f"⚠ could not place {key} in repos.json in {wt} ({e}) — add it to the repos block and its scope by hand")
+        return
     path.write_text(new)
-    launch = subprocess.run([str(kc), REGISTRY_REPO, "--in", wt, "-m", f"repos.json: {key} → {slug} (github-repo)"],
-                          capture_output=True, text=True)
-    say(f"registered {key} in repos.json: " + (launch.stdout.strip().splitlines() or ["?"])[-1]
-        if launch.returncode == 0 else f"⚠ repos.json line written in {wt} but NOT launched: {launch.stderr.strip()[-200:]}")
-
+    scope = where["scope"]
+    if not scope and where["how"].endswith("(registry torn)"):
+        say(f"⚠ {key} is in no scope: the registry reads as torn (a confidential scope's repos unreadable) — "
+            f"fix it ({MOD}/bin/scopes check names it), then add {key} to its scope's repos list by hand")
+    elif not scope and hosts:  # an org repo: its hosts were chosen (the laptop), only the scope is left
+        say(f"⚠ {key} is in no scope: an org repo is placed only by a scope that already takes it — add it to "
+            f"one scope's repos list in repos.json by hand, its hosts as given ({MOD}/bin/scopes check fails it until then)")
+    elif not scope:
+        say(f"⚠ {key} is in no scope: its path names none — add it to one scope's repos list in repos.json "
+            f"by hand, with its hosts as that scope's (none in an open scope: it inherits) ({MOD}/bin/scopes check fails it until then)")
+    msg = f"repos.json: {key} → {slug} (github-repo)" + (f", into scope {scope}" if scope and not where["listed"] else "")
+    launch = subprocess.run([str(kc), REGISTRY_REPO, "--in", wt, "-m", msg], capture_output=True, text=True)
+    said = (hosts_said(chosen) + ("" if hosts or chosen is None else f" ({where['how']})")
+            + (f", scope {scope}" if scope else ""))
+    if launch.returncode == 0:
+        say(f"registered {key} in repos.json, {said}: " + (launch.stdout.strip().splitlines() or ["?"])[-1])
+    else:
+        why = (" — growing scope " + scope + "'s list is a reviewed change"
+               if scope and not where["listed"] and "unreviewed" in launch.stderr else "")
+        say(f"⚠ repos.json line written in {wt}, {said}, but NOT launched{why}; knowledge-commit says:")
+        print(launch.stderr.rstrip())
 
 if __name__ == "__main__":
     main()
