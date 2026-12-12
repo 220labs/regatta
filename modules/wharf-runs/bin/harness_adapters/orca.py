@@ -372,7 +372,9 @@ def _codex_terminal(ctx, where, path, name, req):
     home = picked["home"] if picked else str(login_road.native_home("codex"))
     # the worker's own login, for the ledger: a hail to it is judged by this login (_hail_fence), never by a pick
     req["_codex_login"] = {"account": (picked or {}).get("account"), "home": home}
-    base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
+    # on a Mac under HOME's walk, never a temp root the fence denies whole (codex.scratch_parent)
+    base_dir = (os.environ.get("HARNESS_CODEX_SCRATCH") or cx.scratch_parent(path)
+                or ("/private/tmp" if os.path.isdir("/private/tmp") else None))
     with login_road.using("codex", home), \
             vendorbox.Box(vendorbox.Spec("codex", path, temp="codex-worker-", temp_parent=base_dir)) as box:
         mark = cx.caller_unattended()

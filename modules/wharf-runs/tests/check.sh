@@ -131,7 +131,8 @@ fi
 # `macos`'s 4,503 s (regatta#873's run); its Linux proof failed 138 cases, all VendorTests (codex's pre-flight reads the
 # host as Linux and wants a walled builder user). vendor-linux (2026-11-22) pinned VendorTests' builder wall to the
 # Mac's answer in the test, and all of test_vendor now runs in the Linux shard `vendor` (545 cases, 194 s in an 8 GB
-# container); test_vendor_mac.sh runs only RenderRelayTests' three Mac cases (sandbox-exec, real Chrome), in `macos`.
+# container); test_vendor_mac.sh runs RenderRelayTests' three Mac cases (sandbox-exec, real Chrome) and
+# ScratchParentTests' live Codex one, in `macos`.
 # Proven on GitHub's ubuntu by #500's check-linux (2026-11-05, run 41984282738): every shard but `queue`, whose
 # finish-queue cases read the Mac's claim and memory floors (4 failed). `queue` joined once those cases judged a
 # prepared host by stand-ins (config_fixture.sh's fixture_finish_ready; test_queue's systemctl for a systemd user

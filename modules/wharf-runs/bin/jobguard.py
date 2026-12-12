@@ -57,8 +57,10 @@ import sys
 
 REFUSED = 3   # never 1: python exits 1 on any crash (AGENTS.md: a probe's refuse exit)
 SHIM = "systemd-launchctl"
-# the folders a leaked job's plist sits in: a suite's mktemp under macOS's per-user temp folder or /tmp
+# the folders a leaked job's plist sits in: a suite's mktemp under macOS's per-user temp folder or /tmp, or, for a
+# suite run inside a Mac Codex run, under the real home's scratch folder (harness_adapters/codex.py's SCRATCH_HOME)
 TEMP_ROOTS = ("/var/folders", "/private/var/folders", "/tmp", "/private/tmp")
+SCRATCH_HOME = ".rcx"
 
 
 def real_home():
@@ -105,8 +107,9 @@ def under(path, root):
 
 
 def in_temp(path):
-    """PATH sits under a temp folder (TEMP_ROOTS), by its own spelling or its real one."""
-    return any(under(path, t) or str(path).startswith(t.rstrip("/") + "/") for t in TEMP_ROOTS)
+    """PATH sits under a temp folder (TEMP_ROOTS, the real home's SCRATCH_HOME), by its own spelling or its real one."""
+    roots = TEMP_ROOTS + (os.path.join(real_home(), SCRATCH_HOME),)
+    return any(under(path, t) or str(path).startswith(t.rstrip("/") + "/") for t in roots)
 
 
 def _system(word, name):

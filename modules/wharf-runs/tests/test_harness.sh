@@ -34,7 +34,8 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites 
 # entry in one argument (a Mac's $TMPDIR, 9,080 entries: 775 KB of a 1 MiB limit; the sixth review)
 # A sandbox may supply its own root, outside a linked worktree, as test_vendor.sh does.
 # an empty T would make the trap's rm the caller's cwd: a root that refuses the folder stops the suite here
-T=$(mktemp -d "${TEST_HARNESS_TMPDIR:-/tmp}/test-harness.XXXXXX") && T=$(cd "$T" && pwd -P) && [ -n "$T" ] || { echo "FAIL: no scratch folder under ${TEST_HARNESS_TMPDIR:-/tmp}" >&2; exit 2; }
+# inside a Codex run the fence refuses /tmp: the run's own TMPDIR then, a small folder; a named root never falls back
+T=$(mktemp -d "${TEST_HARNESS_TMPDIR:-/tmp}/test-harness.XXXXXX" 2>/dev/null || mktemp -d "${TEST_HARNESS_TMPDIR:-${TMPDIR:-/tmp}}/test-harness.XXXXXX") && T=$(cd "$T" && pwd -P) && [ -n "$T" ] || { echo "FAIL: no scratch folder under ${TEST_HARNESS_TMPDIR:-/tmp}" >&2; exit 2; }
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # F4's start probe reads every process of this user (finding 1): a stand-in names none (fence.sh has the live cases)
 : > "$T/holders-none"; export REGATTA_FENCE_HOLDERS="$T/holders-none"

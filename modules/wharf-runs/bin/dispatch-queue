@@ -20565,7 +20565,7 @@ def job_path(ctx, label):
 
 def drop_leaks(ctx):
     """Every job launchd holds under this host's prefixes (the current and the previous) whose plist sits in a temp
-    folder (jobguard's TEMP_ROOTS) booted out, a `job-leak-dropped` event each: a suite's job that reached the real
+    folder (jobguard's in_temp) booted out, a `job-leak-dropped` event each: a suite's job that reached the real
     launchd (launchd-home-guard, 2026-11-14: a temp HOME's queue-poll ran an unlanded worktree's poll against the live
     queue for hours). Only the bootout: the plist in the real LaunchAgents, if one is there, is this host's own job's,
     loaded again from it by the next tending of that label — the poll's in this same pass (poll_tend), the sweep's at

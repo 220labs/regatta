@@ -445,6 +445,10 @@ print(jg.real_word(shim, ctl, {"StartInterval": 600}), jg.real_word(shim, ctl, {
       jg.real_word(shim, ctl, T + "/no.plist"), jg.real_word(shim, ctl, T + "/no.plist", timed=True))
 print(jg.in_temp("/var/folders/ab/T/tmp.X/hl/LaunchAgents/a.plist"), jg.in_temp("/private/tmp/x/a.plist"),
       jg.in_temp("/tmp/a.plist"), jg.in_temp("/tmpfoo/a.plist"), jg.in_temp(RH + "/Library/LaunchAgents/a.plist"))
+sys.path.insert(0, sys.argv[1])
+from harness_adapters import codex
+print(jg.in_temp(RH + "/" + codex.SCRATCH_HOME + "/12345678/vendor-turn.x/tmp.X/hl/LaunchAgents/a.plist"),
+      jg.in_temp(RH + "/" + codex.SCRATCH_HOME + "foo/a.plist"))
 PY
 python3 "$T/jg.py" "$B" "$T" "$RH" "$HL" > "$T/jg.out" 2>&1
 check "$(sed -n 1p "$T/jg.out")" "True False False False" "  the bare word launchctl is the real one (a stand-in so named included); a path to another file is a stub"
@@ -453,6 +457,7 @@ check "$(sed -n 3p "$T/jg.out")" "True" "  a refusal: one line naming the plist 
 check "$(sed -n 4p "$T/jg.out")" "None None None" "  allowed: a plist in the real LaunchAgents (only its path is read), a stub word, the shim with both commands stubbed"
 check "$(sed -n 5p "$T/jg.out")" "False False True False True False" "  …judged by what its bootstrap of the plist runs: a timer's runs systemctl alone, a transient unit systemd-run too; a plist that will not read runs both unless --timed"
 check "$(sed -n 6p "$T/jg.out")" "True True True False False" "  a temp folder: /var/folders, /private/tmp, /tmp — never a name that only starts so, nor the real LaunchAgents"
+check "$(sed -n 7p "$T/jg.out")" "True False" "  …nor does a job leaked by a suite inside a Mac Codex run pass: its scratch under the real home is one too"
 python3 "$B/jobguard.py" check launchctl "$HL/LaunchAgents/org.example.x.plist" > "$T/jg.cli"; check "$?" 3 "  the command line: a refusal exits 3, never 1 (a crash's)"
 has "$T/jg.cli" "refused: launchctl bootstrap of $HL/LaunchAgents/org.example.x.plist" "  …its line on stdout"
 python3 "$B/jobguard.py" check "$T/lc" "$HL/LaunchAgents/org.example.x.plist" > "$T/jg.cli"; check "$?:$(wc -c < "$T/jg.cli" | tr -d ' ')" "0:0" "  …a stub word: exit 0, nothing said"

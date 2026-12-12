@@ -369,8 +369,10 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     # the turn's box (vendorbox): its own temp folder (vendor-turn.), the Codex scratch and TMPDIR, removed at its end;
     # for a writing turn, chrome-relay is staged in the scratch (Codex's fence keeps scratch open while denying
     # the regatta checkout on other repos) and the broker runs beside it (one-sandbox S5)
+    # its temp folder under HOME's walk, never a temp root the fence denies whole: there `mkdir -p` and git fail
+    # (codex.scratch_parent)
     with vendorbox.Box(vendorbox.Spec(
-        "codex", str(wt), review=review,
+        "codex", str(wt), review=review, temp_parent=codex.scratch_parent(str(wt)),
         broker=(lambda folder, roots: renderrelay.Broker(
             folder, roots, binary, client=renderrelay.stage_client(os.path.dirname(folder)))) if binary else None
     )) as box:

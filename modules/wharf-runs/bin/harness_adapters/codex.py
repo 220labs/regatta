@@ -28,7 +28,7 @@ The command, every time: `codex exec --json --approve-for-me -C <cwd> <the fence
 [--ephemeral] [-m M] [-c model_reasoning_effort="E"] [resume|fork <thread>] -`, the prompt on stdin (so no
 prompt is ever parsed as a flag). The fence (vendor-fence, 2026-10-29; F2, F3 of
 docs/codex-agy-gaps-2026-10-29.md) is Codex's own permissions profile, `regatta-fence`, extending
-`:workspace`: every entry of the home folder denied but the way down to the repo, the repo's checkout
+`:workspace`: every entry of the home folder denied but the way down to the repo and to the run's scratch, the repo's checkout
 readable (its git dir included: git runs), the worktree and a scratch dir of the run's writable, and
 the home folder's git config (`.gitconfig`, `.config/git`) and Codex's own install under it readable (fence_profile, _install_root). Not `~` denied whole, as principal-tier probe
 5 did for a copy under /private/tmp: a worktree lives under `~`, and with `~` denied git cannot stat the
@@ -98,6 +98,7 @@ command sent, read back from its argv; `effort` stays the request's)
 """
 from contextlib import contextmanager, nullcontext
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -857,10 +858,13 @@ def fence_profile(cwd, scratch, home=None):
     on an ancestor refuses its `stat`: git in a linked worktree fails (`Invalid path`), and so does Node's
     `realpathSync` (`EPERM lstat`; the round-5 review's probe, Codex 0.162.1). So HOME and a homes root that holds
     a needed path are walked instead (one that holds none is denied whole, unlisted), each entry beside a kept path denied, and so is a root that holds HOME, the checkout or CWD;
-    a walk keeps its limit. The scratch's root stays whole (the digest's D2-A), and what that costs a run on a
-    Mac: Node's `realpathSync` through TMPDIR fails (probed); a clang or Swift build whose module cache sits in
-    `DARWIN_USER_CACHE_DIR`, under the denied `/private/var/folders`, may fail (not probed); and a tool that writes
-    `/private/tmp` directly, which `:workspace` granted, is refused. A walk is read
+    a walk keeps its limit. The scratch's root stays whole (the digest's D2-A); on a Mac every start (a build's
+    turn, `_start`, Orca's terminal) makes the scratch outside the temp roots, under HOME's walk (scratch_parent, D2's C). A
+    scratch given in a temp root still fails Node's `realpathSync` through TMPDIR (probed), `mkdir -p`, `install
+    -d`, `/bin/realpath` and git's `init` (probed on 0.170.0). Wherever the scratch is, a tool that writes
+    `/private/tmp` directly, which `:workspace` granted, is refused (probed), and `DARWIN_USER_CACHE_DIR`, under the
+    denied `/private/var/folders`, is out of reach: a build that keeps its module cache there may fail (`clang
+    -fmodules` did not; Swift not probed). A walk is read
     once, at the start, and a repo at HOME itself has its own entries denied, so no run works there. `/` itself
     never is denied, the allowlist form: every command aborts, rc 134 (the same probe). So a walked link to HOME
     or above it, `/` included, gets no entry: Codex resolves a row to its target (probed, 0.162.1), so it would
@@ -1184,6 +1188,90 @@ def caller_unattended(env=None):
     if not env.get("CLAUDE_CODE_SESSION_ID") and not env.get("TERM_PROGRAM") and not _tty():
         return "launchd"
     return None
+
+
+SCRATCH_HOME = ".rcx"   # under HOME: the scratch roots scratch_parent makes, one per checkout. Short on purpose: a
+#                         command run outside the fence with this TMPDIR (an approved escalation) may bind a Unix
+#                         socket under it, and macOS holds its path to 103 bytes (inside the fence every bind is refused)
+SCRATCH_STALE_S = 7 * 86400   # a bounded run's leftover scratch, past any run's end but one a Mac slept through
+SCRATCH_SWEPT = ("vendor-turn.", "codex-run-")   # never codex-worker-: an Orca terminal has no bound
+
+
+def _own_folder(path):
+    """PATH made 0700 where missing, and True only for this user's own folder, no link, closed to everyone else."""
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
+def _sweep_scratch(base, now=None):
+    """The scratches a killed run left (SIGKILL, a reboot) in any checkout's folder under BASE, SCRATCH_STALE_S old: no
+    OS cleaner ages HOME, and each would cost a later profile a row. Aged by the later of mtime and ctime: a run's own
+    `cp -Rp` or `rsync -a` into its TMPDIR sets that folder's mtime back, never its ctime. rmtree follows no link;
+    what will not go is left, and nothing raises. The checkouts' folders stay, emptied too: another start may be about
+    to make its scratch in one."""
+    now = time.time() if now is None else now
+
+    def folders(path):
+        try:
+            with os.scandir(path) as it:
+                return [e for e in it if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+    for checkout in folders(base):
+        for e in folders(checkout.path):
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if e.name.startswith(SCRATCH_SWEPT) and now - max(st.st_mtime, st.st_ctime) > SCRATCH_STALE_S:
+                try:
+                    shutil.rmtree(e.path, ignore_errors=True)
+                except RecursionError:   # Python 3.9's rmtree on a very deep tree: it stays, no start is stopped
+                    continue
+
+
+def scratch_parent(cwd, home=None, platform=None):
+    """On a Mac, the folder a run's scratch (its TMPDIR) is made in: HOME/SCRATCH_HOME/<a digest of the checkout's real
+    path>, outside the temp roots fence_profile denies whole (the fence digest's D2, its option C,
+    docs/evolve-codex-fence-2026-11-01.md). A scratch inside a denied root stands for reads and writes, but the root's
+    row refuses its own `stat` (Codex on macOS, probed again on 0.170.0, 2026-12-12), and macOS's `mkdir -p`, `install
+    -d`, `realpath` and git's own leading-folder walk stat every ancestor: no suite could make `$T/a/b` or `git init`
+    its fixtures inside a build (queue-no-eat S11's validation). Here every ancestor is on HOME's walk, which keeps
+    the way to a kept path, and the temp roots stay denied whole.
+
+    What this trades, as D2 said of C: the walk is read once, at the start, so what is made after it is readable. A
+    folder per checkout closes the other checkouts' that are there at the walk; a running run can still read a later
+    scratch of its own checkout, and the folder of a checkout whose first run starts after it. Today that crosses no
+    login: every Codex run of one OS user is one login's, and a builder user holds open repos only. Before a second
+    Codex login shares a HOME, make the folders ahead of the runs or key them by login.
+
+    None (the caller's temp root, as before) off a Mac (Linux's Codex stats a denied root's ancestors, 0.166.0),
+    for HOME at `/`, for a checkout outside HOME (HOME is denied whole there, and a scratch in it would open the
+    walk), or where a level is not this user's own closed folder (_own_folder): that one is said on stderr, since
+    the run then meets the refused `stat` again."""
+    if (platform or sys.platform) != "darwin":
+        return None
+    home = os.path.realpath(home or _home())
+    if home == os.sep:
+        return None
+    top = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    root = os.path.realpath(top if top and os.path.basename(top) != ".git" else os.path.dirname(top)) if top else \
+        os.path.realpath(cwd)
+    if not root.startswith(home + os.sep):
+        return None
+    base = os.path.join(home, SCRATCH_HOME)
+    folder = os.path.join(base, hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:8])
+    for level in (base, folder):
+        if not _own_folder(level):
+            print("codex: %s could not be made or is not this user's own 0700 folder, so the run's scratch stays in the temp root, where "
+                  "mkdir -p and git init fail inside the fence" % level, file=sys.stderr)
+            return None
+    _sweep_scratch(base)
+    return folder
 
 
 def child_env(scratch=None, env=None):
@@ -1597,14 +1685,16 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
     base = os.path.join(_runs_dir(), "codex-%s-%s-%s" % (stamp, uuid.uuid4().hex[:6], re.sub(r"[^A-Za-z0-9.-]+", "-", name)))
     run_id = "codex-run-" + uuid.uuid4().hex[:12]
     path = base + ".json"
-    # the run's scratch dir, outside the home folder the fence denies: its TMPDIR, writable, removed at its end
+    # the run's scratch dir, on a Mac under HOME's walk (scratch_parent), else in /private/tmp: its TMPDIR, writable,
+    # removed at its end
     # research mode (ARGV given) brings its own: the box's scratch, the allowlisted ENV, the seatbelt-wrapped argv
     own = argv is None
     scratch, box = None, None
     try:
         if own:
             import vendorbox   # harness puts the core on sys.path; simple adapter reads need no core import
-            base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
+            base_dir = (os.environ.get("HARNESS_CODEX_SCRATCH") or scratch_parent(cwd)
+                        or ("/private/tmp" if os.path.isdir("/private/tmp") else None))
             box = vendorbox.Box(vendorbox.Spec("codex", cwd, temp=run_id + "-", temp_parent=base_dir))
             box.__enter__()
             scratch = box.temp

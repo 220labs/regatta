@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- codex-sandbox-tmp (2026-12-12): a Codex build's, harness run's or Orca worker's scratch (its TMPDIR) is made, on a
+  Mac, under the home folder's `.rcx/<checkout digest>` (`codex.scratch_parent`), on HOME's walk, instead of in
+  `/private/var/folders` or `/private/tmp`, which the fence denies whole. A denied root refuses its own `stat`, and
+  macOS `mkdir -p`, `install -d`, `realpath` and git's `init` stat every ancestor, so no suite could run inside a
+  Codex build (queue-no-eat S11 and S5). The temp roots stay denied whole; what a run can newly read is a scratch
+  made after its start, of its own checkout or of one whose first run starts later (the fence digest's D2, option C).
+  A killed run's leftover goes at the next Codex start once 7 days old, in any checkout's folder; an Orca worker's
+  stays (its terminal has no bound). Linux, and a checkout outside HOME, keep the temp root. jobguard counts the
+  folder as a temp one, so a suite's leaked job there is still swept. test_vendor.sh, test_harness.sh and node.sh take
+  the run's TMPDIR where /tmp is refused. Still refused inside a Codex run: binding a Unix socket and a
+  second seatbelt, which a few suites' cases need. A live `codex sandbox` case with a temp-root control runs in the Mac shard where codex is installed.
+
 - `landed.py`'s walk of main reads one `git log` a branch instead of a tree a commit (up to 300 processes a branch:
   280 s to 17 s over 40 branches, the same answers), and a hit is still proved on the commit's own tree. The Claude
   adapter's `keep(seconds)` lets one pass over many sessions share one read of the registry, the live runs and the

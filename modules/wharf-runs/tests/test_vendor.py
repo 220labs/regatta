@@ -5,6 +5,7 @@ import importlib.util
 import fcntl
 import contextlib
 import copy
+import errno
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1307,7 +1309,10 @@ class BuilderHookTests(unittest.TestCase):
         home = str(self.root / "seat-b" / ".codex")
         picked = {"account": "acct-b", "home": home, "owns": True}
         seen, commands = [], []
+        parent = self.root / "rcx"
+        parent.mkdir()
         cx = SimpleNamespace(caller_unattended=lambda: None, _bin=lambda: "/bin/true", APPS_OFF=(),
+                             scratch_parent=lambda cwd: str(parent) if cwd == str(self.root) else None,
                              use_argv=lambda column: [], off_argv=lambda column: [], FenceStalled=RuntimeError,
                              fence_bounded=lambda *a: seen.append(os.environ["CODEX_HOME"]) or [])
         ctx = SimpleNamespace(adapter=lambda name: cx, fail=lambda message, code: self.fail(message))
@@ -1319,8 +1324,10 @@ class BuilderHookTests(unittest.TestCase):
                 patch.object(v.common, "read_registry", return_value=({}, None)), \
                 patch.object(v.common, "fenced_scopes", return_value=["private"]), \
                 patch.object(orca, "_renderrelay", return_value=None), patch.object(orca, "_must", side_effect=terminal), \
-                patch.object(orca, "_own"), patch.object(v.vendorbox.Box, "disown"):
+                patch.object(orca, "_own"), patch.object(v.vendorbox.Box, "disown"), patch.dict(os.environ):
+            os.environ.pop("HARNESS_CODEX_SCRATCH", None)
             orca._codex_terminal(ctx, "workspace", str(self.root), "worker", {})
+            self.assertIn("TMPDIR=%s/codex-worker-" % parent, commands[0])
             self.assertEqual(seen, [home])
             self.assertIn("CODEX_HOME=" + home, commands[0])
         self.assertEqual(os.environ["CODEX_HOME"], before)
@@ -1697,6 +1704,207 @@ class ReviewReadOnlyTests(unittest.TestCase):
             self.assertNotIn('="write"', fs, name)
             self.assertIn('permissions.regatta-fence.extends=":read-only"', out, name)
             self.assertNotIn('permissions.regatta-fence.extends=":workspace"', out, name)
+
+
+class ScratchParentTests(unittest.TestCase):
+    """codex.scratch_parent: a Mac run's TMPDIR under HOME's walk, never in a temp root the fence denies whole, where
+    `mkdir -p` and git's leading-folder walk fail on the root's refused stat (queue-no-eat S11's validation, 2026-12-12)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=T)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.home = self.root / "hm"
+        self.home.mkdir()
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def git(self, *argv):
+        subprocess.run(["git"] + list(argv), check=True, capture_output=True, env=self.env)
+
+    def repo(self, name, under=None):
+        r = (under or self.home) / name
+        self.git("init", "-q", str(r))
+        self.git("-C", str(r), "-c", "user.name=t", "-c", "user.email=t" + AT, "commit", "-q", "--allow-empty", "-m", "a")
+        return r
+
+    def test_a_folder_per_checkout_under_home(self):
+        a, b = self.repo("ck-a"), self.repo("ck-b")
+        self.git("-C", str(a), "worktree", "add", "-q", str(self.home / "ck-a-wt"), "-b", "w")
+        pa = v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin")
+        self.assertEqual(Path(pa).parent, self.home / v.codex.SCRATCH_HOME)
+        self.assertEqual(stat.S_IMODE(os.stat(pa).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(pa)).st_mode), 0o700)
+        # a linked worktree shares its checkout's folder (it reads its siblings anyway); another checkout has its own
+        self.assertEqual(v.codex.scratch_parent(str(self.home / "ck-a-wt"), home=str(self.home), platform="darwin"), pa)
+        self.assertNotEqual(v.codex.scratch_parent(str(b), home=str(self.home), platform="darwin"), pa)
+        # not a checkout: the folder itself keys it
+        plain = self.home / "plain"
+        plain.mkdir()
+        pp = v.codex.scratch_parent(str(plain), home=str(self.home), platform="darwin")
+        self.assertEqual(Path(pp).parent, Path(pa).parent)
+        self.assertNotEqual(pp, pa)
+
+    def test_a_suites_socket_fits_under_the_scratch(self):
+        # macOS binds a Unix socket's path of 103 bytes at most. A build's TMPDIR is <parent>/vendor-turn.XXXXXXXX, a
+        # harness run's the longer codex-run-<12 hex>-XXXXXXXX, a suite's own T another `/tmp.XXXXXXXXXX`, and helm's
+        # hooks.sh binds $T/tn/sp/control.sock: the longest fits a login name of 16
+        pa = v.codex.scratch_parent(str(self.repo("ck-s")), home=str(self.home), platform="darwin")
+        for scratch in ("/vendor-turn.XXXXXXXX", "/codex-run-" + "0" * 12 + "-XXXXXXXX"):
+            tail = pa[len(str(self.home)):] + scratch + "/tmp.XXXXXXXXXX" + "/tn/sp/control.sock"
+            self.assertLessEqual(len("/Users/" + "u" * 16 + tail), 103, tail)
+
+    def test_each_start_asks_for_its_parent(self):
+        # the callers' half (Orca's is BuilderHookTests'): a start that stops asking is back in the denied temp root
+        asked, named = [], []
+
+        class Stop(Exception):
+            pass
+
+        def box(spec):
+            asked.append(spec.temp_parent)
+            named.append(spec.temp)
+            raise Stop()
+        with patch.object(v.codex, "scratch_parent", side_effect=lambda cwd: "parent of " + cwd), \
+                patch.object(v.vendorbox, "Box", side_effect=box), patch.object(v, "fence"), \
+                patch.object(v, "codex_guards", return_value=None), patch.object(v.renderrelay, "broker_chrome", return_value=None), \
+                patch.object(v.codex, "_runs_dir", return_value=str(self.root / "runs")), patch.dict(os.environ):
+            os.environ.pop("HARNESS_CODEX_SCRATCH", None)
+            with self.assertRaises(Stop):
+                v.turn("codex", self.root, "hello", model="fixture", review=True, home=str(self.root))
+            with self.assertRaises(Stop):
+                v.codex._start(SimpleNamespace(), {"prompt": "hello"}, str(self.root), None, "fixture")
+        self.assertEqual(asked, ["parent of " + str(self.root)] * 2)
+        self.assertRegex(named[1], "^codex-run-[0-9a-f]{12}-$")   # the length the socket case counts
+
+    def test_only_a_killed_runs_old_scratch_is_swept(self):
+        a, b = self.repo("ck-w"), self.repo("ck-w2")
+        pa = Path(v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin"))
+        old = time.time() - v.codex.SCRATCH_STALE_S - 60
+        kept = self.root / "kept"
+        kept.mkdir()
+        (kept / "f").write_text("x")
+        names = ["codex-run-x", "codex-worker-x", "other", "vendor-turn.x"]
+        for n in names:
+            (pa / n).mkdir()
+            (pa / n / "f").write_text("x")
+            (pa / n / "ln").symlink_to(kept)
+            os.utime(pa / n, (old, old))   # as a live run's `cp -Rp` or `rsync -a` into its TMPDIR leaves it
+        (pa / "vendor-turn.ln").symlink_to(kept)
+        (pa.parent / "ln").symlink_to(self.root)
+        (self.root / "vendor-turn.away").mkdir()
+        # a live run's, its mtime set back: kept, and so is all that is younger than the bound
+        self.assertEqual(v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin"), str(pa))
+        v.codex._sweep_scratch(str(pa.parent), now=time.time() + v.codex.SCRATCH_STALE_S - 60)
+        self.assertEqual(sorted(os.listdir(pa)), sorted(names + ["vendor-turn.ln"]))
+        # past the bound, from another checkout's start: gone, but an Orca worker's, another name and any link
+        later = time.time() + v.codex.SCRATCH_STALE_S + 60
+        with patch.object(v.codex.time, "time", return_value=later):
+            v.codex.scratch_parent(str(b), home=str(self.home), platform="darwin")
+        self.assertEqual(sorted(os.listdir(pa)), ["codex-worker-x", "other", "vendor-turn.ln"])
+        self.assertEqual((kept / "f").read_text(), "x")
+        self.assertTrue((self.root / "vendor-turn.away").is_dir())
+
+    def test_a_level_that_is_not_our_closed_folder_is_refused(self):
+        a = self.repo("ck-m")
+        pa = Path(v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin"))
+        for level in (pa, pa.parent):
+            level.chmod(0o755)
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                self.assertIsNone(v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin"), level)
+            self.assertIn(str(level) + " could not be made or is not this user's own", said.getvalue())
+            level.chmod(0o700)
+        pa.rmdir()
+        (self.root / "away").mkdir(mode=0o700)
+        pa.symlink_to(self.root / "away")
+        self.assertIsNone(v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin"))
+
+    def test_none_keeps_the_temp_root(self):
+        a = self.repo("ck-n")
+        self.assertIsNone(v.codex.scratch_parent(str(a), home=str(self.home), platform="linux"))
+        self.assertIsNone(v.codex.scratch_parent(str(a), home="/", platform="darwin"))
+        # a checkout outside HOME: HOME is denied whole there, and stays so
+        out = self.repo("ck-out", under=self.root)
+        self.assertIsNone(v.codex.scratch_parent(str(out), home=str(self.home), platform="darwin"))
+        self.assertFalse((self.home / v.codex.SCRATCH_HOME).exists())
+        ro = self.root / "ro"
+        ro.mkdir()
+        b = self.repo("ck-ro", under=ro)
+        ro.chmod(0o500)
+        self.addCleanup(ro.chmod, 0o700)
+        if os.access(str(ro), os.W_OK):   # root ignores the mode
+            self.skipTest("a folder this user cannot write")
+        self.assertIsNone(v.codex.scratch_parent(str(b), home=str(ro), platform="darwin"))
+
+    PATH0 = os.environ.get("PATH", "")   # before another class puts its stand-in codex first (the whole suite's run)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codex"), "Codex's seatbelt: a Mac with codex")
+    def test_live_mkdir_p_and_git_in_the_scratch(self):
+        if WALL_WHY:   # inside a Codex run: a seatbelt does not nest
+            self.skipTest(WALL_WHY)
+        path = patch.dict(os.environ, PATH=self.PATH0)
+        path.start()
+        self.addCleanup(path.stop)
+        self.env["PATH"] = self.PATH0
+        a = self.repo("ck-live")
+        cases = [("mkdir -p", 'mkdir -p "$TMPDIR/a/b"'), ("install -d", 'install -d "$TMPDIR/i/j"'),
+                 ("git init", 'git init -q "$TMPDIR/g" && git -C "$TMPDIR/g" rev-parse --show-toplevel')]
+
+        cxh = self.home / ".codex"   # codex refuses a CODEX_HOME that is not there
+        cxh.mkdir()
+
+        def run(scratch, line):
+            args = v.codex.fence_profile(str(a), scratch, home=str(self.home))
+            full = "the walk of T's crowded temp root outgrew the argument limit: TEST_VENDOR_TMPDIR"
+            try:
+                r = subprocess.run(["codex", "sandbox"] + args + ["--", "/bin/bash", "-c", line], cwd=str(a),
+                                      env=dict(self.env, TMPDIR=scratch, HOME=str(self.home), CODEX_HOME=str(cxh)),
+                                      capture_output=True, text=True, timeout=120)
+            except OSError as e:
+                if e.errno == errno.E2BIG:   # a crowded temp root holding T: a row per entry (traps-suites)
+                    self.skipTest(full)
+                raise
+            except subprocess.TimeoutExpired:   # codex took 97 s to refuse a 271 KB profile (0.170.0)
+                self.skipTest("codex sandbox did not answer in 120 s: " + full)
+            if "Argument list too long" in r.stderr:   # codex's own exec of sandbox-exec, a smaller limit than ours
+                self.skipTest(full)
+            return r
+        parent = v.codex.scratch_parent(str(a), home=str(self.home), platform="darwin")
+        good = tempfile.mkdtemp(prefix="cx-", dir=parent)
+        self.addCleanup(shutil.rmtree, good, True)
+        # what the walk closes: a scratch beside this one and another checkout's, both there at the start
+        other = v.codex.scratch_parent(str(self.repo("ck-other")), home=str(self.home), platform="darwin")
+        for d in (os.path.join(parent, "vendor-turn.beside"), os.path.join(other, "vendor-turn.other")):
+            os.mkdir(d)
+            Path(d, "f").write_text("SIBLING")
+            r = run(good, 'cat "%s/f"' % d)
+            self.assertNotEqual(r.returncode, 0, d)
+            self.assertNotIn("SIBLING", r.stdout)
+        if Path("/private/tmp") not in self.root.parents:   # `:workspace` grants /tmp's writes; no real HOME is there
+            r = run(good, 'touch "%s/planted"' % parent)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(parent, "planted")))
+        for name, line in cases:
+            r = run(good, line)
+            self.assertEqual(r.returncode, 0, "%s: %s" % (name, r.stdout + r.stderr))
+        # the control: a scratch in a temp root the profile denies whole fails as the builds did. Not the root holding
+        # this case's checkout or HOME (the suite's T may sit in either): fence_profile walks that one instead
+        try:   # Apple's python3 has no os.confstr name for it
+            user_tmp = os.path.realpath(subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True,
+                                                       text=True, timeout=10).stdout.strip()) or None
+        except (OSError, subprocess.TimeoutExpired):
+            user_tmp = None
+        # (the fence's root, a folder in it this user may write)
+        folders = next(r for r in v.codex.FENCE_ROOTS if r.endswith("/folders"))
+        roots = [("/private/tmp", "/private/tmp"), (folders, user_tmp)]
+        denied = [d for r, d in roots if d and os.path.isdir(d) and not str(self.root).startswith(r + "/")]
+        if not denied:
+            self.skipTest("every temp root holds this case's checkout")
+        bad = tempfile.mkdtemp(prefix="cx-ctl-", dir=denied[0])
+        self.addCleanup(shutil.rmtree, bad, True)
+        r = run(bad, cases[0][1])
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Operation not permitted", r.stdout + r.stderr)
 
 
 class TurnNameTests(unittest.TestCase):
