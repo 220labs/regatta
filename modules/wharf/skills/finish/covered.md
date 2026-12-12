@@ -1,6 +1,6 @@
 # A build's review covers the change
 
-Part of the finish skill (`SKILL.md` beside this file). Read at step 1 when `build-review covers` exits 0 (`covered: …`); its step 11.1 part applies after the rebase.
+Part of the finish skill (`SKILL.md` beside this file). Read when the review gate's `build-review covers` exits 0 (`covered: …`), after the road's rebase: its step 1 and step 11.1 parts then apply together.
 
 ## Step 1
 
@@ -13,8 +13,7 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 1 when `bui
   not (a capped, held or died loop, code changed since the last review read it, no build-phase review
   line, a principal build, no record): review as review.md says. docs/finish-second-review-2026-11-02.md's D1-B (the owner, 2026-11-02: on four
   build-reviewed landings this second review found no S1). A code fix this finish made (the check's)
-  changes the code hash, so `covers` then says no and the review runs. A skip here is asked again after
-  step 11.1's rebase.
+  changes the code hash, so `covers` then says no and the review runs.
 
 ## Step 11.1
 

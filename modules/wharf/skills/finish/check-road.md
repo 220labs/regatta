@@ -1,6 +1,6 @@
 # Step 1 — the check and the review gate
 
-Part of the finish skill (`SKILL.md` beside this file). Read at step 1, every run: the whole text of the step `SKILL.md` keeps in short — which road the check takes, when it and the review run, and how a long check is run and read. Step 11.2's check and review are these.
+Part of the finish skill (`SKILL.md` beside this file). Read when the check starts, every run (after the road's rebase: step 11.1's, or `local.md`'s without GitHub and for `--local`), never ahead: the whole text of the step `SKILL.md` keeps in short — which road the check takes, when it and the review run, and how a long check is run and read. Step 11.2's check and review are these.
 
 ## The order on every road
 
@@ -27,8 +27,9 @@ still asks coverage again and, when it says no, runs the review on that tip.
 
    A confidential repo, `/finish --local`, or a contract whose checks need deployed `live:`
    state uses `check <this worktree> --local` after preparation and after a changed rebase. A `live:`
-   deployment/drift command (live.md, below) stays local even when the code check uses CI. Unavailable CI
-   explains its local fallback in one line.
+   deployment/drift command (`live.md`, run before step 2) stays local even when the code check uses CI. Unavailable CI
+   explains its local fallback in one line. Without GitHub (`local.md`'s first road, not `/finish --local`),
+   `local.md`'s step 2 (`--verify`, else `--full`) is this check: start no other here.
    Local suites use the scoped line and pass memory under `CHECK_SLOTS`; `--full --fresh` reruns the whole
    line for changes outside what scope or memory can see.
    `SKIP` and `PASSED` count as passing.
@@ -46,21 +47,21 @@ still asks coverage again and, when it says no, runs the review on that tip.
    read `<this skill's base directory>/check.md` now, in full, and follow it before calling the check failed — never your own
    reading of main's red; a red main shares is its `--main-red` road (the finish-stops study's D2-B).
 
-   If the contract names a `live:` system: read `<this skill's base directory>/live.md` now, in full, and follow it.
+   A `live:` system's step 1 part (`live.md`) ran before step 2 (`SKILL.md`, step 1): never again here.
 
    Then **have the diff reviewed — the review gate** (docs/record/review-gate-2026-10-02.md, the owner's
    D1–D7, since 2026-10-02). Two reviews in parallel, then one merged list:
    - **Covered already?** Commit any fix this step made first (`covers` refuses a dirty tree), then
      `git fetch -q origin` and `build-review covers <this worktree> --base origin/<main>`. Exit 0
      (`covered: …`): read `<this skill's base directory>/covered.md` now, in full, and follow it — the review is skipped
-     here and asked again after step 11.1's rebase. Any other exit prints why not.
+     here (this is already after the rebase). Any other exit prints why not.
    - **Not covered** (or no `covers` answer): read `<this skill's base directory>/review.md` now, in full, and follow it — the plan, the
      named agents spawned in one message, the merge, every finding checked against the code before it is
      fixed (every real S1, S2 and `WRONG` now) and, unattended, the fix loop.
 
    Skip the review only when the diff changes no code or config (prose only), and say so —
    never in the vault: where `pr route` answers `route: vault` (an `in_place` path git tracks on the
-   base), or anything but a `route: pr` line (a traceback, no output), read `<this skill's base directory>/vault.md` now, in full, and follow it —
+   base), or anything but a `route: pr` line (a traceback, no output), `<this skill's base directory>/vault.md`, read before step 2 (`SKILL.md`, step 1) —
    its full review, its `in_place` check before step 5 and its launch in place of 11.1–11.4. A
    `route: pr` repo (a scope's knowledge home among them) takes the docs lane and the prose-only skip
    like any repo, and launches through 11.1–11.4.

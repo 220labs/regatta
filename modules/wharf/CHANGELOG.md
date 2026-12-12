@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- finish-read-late: `/finish`'s spine opens a step's file when the run reaches that step, never ahead, one Read per
+  file. It said "read it now" of each, and the first run on the spine opened eight of them by its sixth turn (four
+  twice, a `cat` of two being cut at the Bash output cap), so it loaded nearly as much text as before the split.
+  `check-road.md` and `review.md` are read when the check and the review start, after the road's rebase (11.1, or
+  `local.md`'s); `live.md`'s step 1 part and the vault's `pr route` come before step 2.
+
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.

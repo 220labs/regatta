@@ -1,7 +1,7 @@
 # The review gate
 
-Part of the finish skill (`SKILL.md` beside this file). Read at step 1 when `build-review covers` does
-not vouch for the change (and again at 11.1–11.2 when it no longer does after the rebase): two reviews in
+Part of the finish skill (`SKILL.md` beside this file). Read when the review starts, never ahead: `build-review covers` does
+not vouch for the change (step 1, or 11.1–11.2 when it no longer does after the rebase): two reviews in
 parallel, then one merged list.
 
 - **Plan.** `review-gate plan` (in the worktree) counts inserted lines

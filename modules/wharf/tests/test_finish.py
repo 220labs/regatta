@@ -289,8 +289,26 @@ class FinishSpine(unittest.TestCase):
     beside it that the spine names (finish-spine-5k, 2026-12-11)."""
 
     def test_spine_fits_the_reattached_part(self):
-        # 16,384 bytes of this prose is under 5,000 tokens; the split left it at 15,991
+        # 16,384 bytes of this prose is under 5,000 tokens; 16,376 since finish-read-late (the split left 15,991)
         self.assertLessEqual(len(SKILL.read_bytes()), 16384)
+
+    def test_step_files_are_read_at_their_step(self):
+        # "read it now" in the spine was taken as now: the first run on it opened eight step files by its
+        # sixth turn, four of them twice, a `cat` of two being cut at the Bash cap (finish-read-late, 2026-12-12)
+        spine = " ".join(SKILL.read_text().split())
+        self.assertIn("Open a step's file when the run reaches that step, never ahead", spine)
+        self.assertIn("one Read call per file", spine)
+        # live.md's step 1 part and the vault's route are no check: they keep their time before step 2, and the
+        # check's own time covers local.md's rebase (the landing review of finish-read-late)
+        self.assertIn("Before step 2: a `live:` system, `live.md`'s step 1 part; "
+                      "where `pr route` prints anything but a `route: pr` line, `vault.md`", spine)
+        self.assertIn("after the road's rebase: 11.1 or `local.md`'s", spine)
+        local = " ".join((SKILL.parent / "local.md").read_text().split())
+        self.assertIn("step 1's check and review", local)
+        self.assertIn("Beside it, step 1's review gate (`check-road.md`'s review part", local)
+        for name in ("check-road", "review", "wrap-up", "curate", "report", "launch", "stops"):
+            self.assertIn(f"`{name}.md`", spine)
+            self.assertNotRegex(spine, rf"`{name}\.md`(; read it)? now\b")
 
     def test_every_named_step_file_exists(self):
         folder = SKILL.parent

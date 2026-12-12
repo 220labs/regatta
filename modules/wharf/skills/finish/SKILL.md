@@ -8,9 +8,11 @@ Finish the current `claude/*` branch — rule: git-workflow. $ARGUMENTS
 
 This file is the spine: every step in run order, every gate, in short. Each step's whole text, and each branch,
 is a file beside it in this skill's base directory; a file named after its condition means: read it then, in full,
-and follow it. After a compaction this file is attached again, those files are not: before the next step, read
-again each one this run is following — the current step's, `unattended.md` under `--unattended`, `review.md` and
-`review-loop.md` partway through the review, `stops.md` before ending a stop, any other its road named.
+and follow it. **Open a step's file when the run reaches that step, never ahead** (a run that stops earlier never
+pays for it), once the gate before it passes, one Read call per file: a `cat` of two is cut. After a compaction
+this file is attached again, those files are not: before the next step, read again each one this run is following —
+the current step's, `unattended.md` under `--unattended`, `review.md` and `review-loop.md` partway through the
+review, `stops.md` before ending a stop, any other its road named.
 
 **Where the tools are.** A bare tool name in a command (`pr`, `check`, …) is the peer module's file in the
 regatta checkout, as `regatta which <name>` prints it (`regatta` is `<home>/modules/regatta/bin/regatta`, `<home>` the first
@@ -68,7 +70,7 @@ Never use the first line when the second applies — a manual step the owner sti
 a note, so it takes the second line. A ⚠ stop is not a finished session and gets neither.
 A ⚠ stop's reply, sent before step 10 too, is drafted and preflighted as step 10 says.
 A turn ending while its own work runs on (the reviewers, the check): `closing.md`.
-**A ⚠ stop** — any gate below that stops this run, attended or not: read `stops.md` now, in full, and follow it.
+**A ⚠ stop** — any gate below that stops this run, attended or not: when one does, read `stops.md` in full and follow it.
 **On a Remote Control host** (`$CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`): `rc-slot.md`, one line above the closing line.
 
 ## Phase 1 — Wrap up the session
@@ -94,23 +96,23 @@ Every `wip(no-summary)` / `wip: changes between turns` commit: `git show` it, th
 the summary. Commits whose `Claude-Session:` trailer isn't this session's are another
 session's work sharing the branch — note them; they're reported separately.
 
-1. **Check, then review, on the tip that will land.** Read `check-road.md` now, in full, and follow it: CI by
-   default, `check <this worktree> --local` on its local road, CI's run at step 11.2. It passes only with exit 0
-   and a summary ending `DONE <n>/<n>` (`SKIP`, `PASSED` pass). Step 4 can proceed with the check and the review
-   pending; step 11.3 cannot launch until the check passes and the review is clean. Unattended: `unattended.md`'s
+1. **Check, then review, on the tip that will land.** Before step 2: a `live:` system, `live.md`'s step 1 part;
+   where `pr route` prints anything but a `route: pr` line, `vault.md` (its review then; its check is knowledge-commit's). When the check starts (after the road's rebase: 11.1 or `local.md`'s),
+   read `check-road.md` in full and follow it: CI by default, `check <this worktree> --local` on its local road,
+   CI's run at step 11.2. It passes only with exit 0 and a summary ending `DONE <n>/<n>` (`SKIP`, `PASSED` pass).
+   Step 11.3 cannot launch until the check passes and the review is clean. Unattended: `unattended.md`'s
    step 1 part starts and polls it. Anything but plain passes (a red, `ABSENT`, `UNRUN`, `not run on this host`, a
    killed script, `no private word list`): read `check.md` now, in full, and follow it before calling the check
-   failed. A `live:` system: `live.md`.
+   failed.
 
    Then **the review gate** (docs/record/review-gate-2026-10-02.md): commit any fix first, `git fetch -q origin`,
-   `build-review covers <this worktree> --base origin/<main>`. Exit 0 (`covered: …`): `covered.md`. Otherwise read
-   `review.md` now, in full, and follow it — the named agents in one message,
+   `build-review covers <this worktree> --base origin/<main>`. Exit 0 (`covered: …`): `covered.md`. Otherwise,
+   when the review starts, read `review.md` in full and follow it — the named agents in one message,
    each writing its report to a file, the merge, every finding checked against the code, every real S1, S2 and
    `WRONG` fixed now and, unattended, the fix loop. Skip the review only when the diff changes no code or config
-   (prose only), and say so — never in the vault: where `pr route` answers anything but a `route: pr` line,
-   `vault.md`.
+   (prose only), and say so — never in the vault.
 
-Steps 2–5 in full: `wrap-up.md`; read it now.
+Steps 2–5 in full: `wrap-up.md`; read it as step 2 starts.
 
 2. **Does every new behaviour have a test case?** One with no case is an open item for step 4.
 
@@ -137,7 +139,7 @@ Steps 2–5 in full: `wrap-up.md`; read it now.
 
 ## Phase 2 — Curate history
 
-Steps 6–9 in full: `curate.md`; read it now.
+Steps 6–9 in full: `curate.md`; read it as step 6 starts, past step 4's gate.
 
 6. `touch "$(git rev-parse --git-dir)/claude/finishing"` — the checkpoint hook stands down. **If this `/finish`
    is abandoned from here on, `rm` that marker.** Then `keel landing` once more; any exit but 0: `open-steps.md`'s
@@ -173,7 +175,7 @@ Steps 6–9 in full: `curate.md`; read it now.
 
 ## Phase 3 — Report and merge
 
-10. Draft the complete final reply in a UTF-8 file in the session scratchpad, and read `report.md` now, in
+10. Draft the complete final reply in a UTF-8 file in the session scratchpad, and read `report.md` at this step (or as a ⚠ stop drafts), in
    full, and follow it — the closing line by what is still owed, each field, every line the report must include.
    Start from this template, every `<…>` field replaced, empty optional lines omitted; stops and refusals too:
 
@@ -205,8 +207,8 @@ Steps 6–9 in full: `curate.md`; read it now.
    message. Commits from another session are a reason to pause and ask before merging. Everything else is
    reporting, not a gate: go straight on to step 11 in the same turn. The vault launches by `vault.md`.
 
-11. **Launch it — automatic, no approval pause (on the other Mac, one merge question).** Read `launch.md` now, in
-    full, and follow it: steps 11.1–11.4 whole. Without GitHub (`pr status` says the forge is `none` or `git`) or
+11. **Launch it — automatic, no approval pause (on the other Mac, one merge question).** Read `launch.md` at this
+    step, in full, and follow it (11.1–11.4). Without GitHub (`pr status` says the forge is `none` or `git`) or
     for `/finish --local`: `local.md` in place of 11.1–11.4.
 
     1. `git fetch -q origin && git rebase origin/main`; resolve a conflict here on the branch, never on `main`,

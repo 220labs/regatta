@@ -81,7 +81,8 @@ which is itself worth an open item. `live:` what live system runs *deployed* sta
 **Why the spine is short** (finish-spine-5k, 2026-12-11). Claude Code attaches again only the first 5,000 tokens of
 an invoked skill after a compaction (code.claude.com/docs/en/context-window, "what survives compaction"), so a
 `SKILL.md` over that continued on a truncated spine; and a load stays in context for the rest of the session. So
-`SKILL.md` stays under 16,000 bytes (`wc -c`): every step in order with its gates and commands in short, each step's
+`SKILL.md` stays at most 16,384 bytes (`wc -c`; test_finish.py's bound, under 5,000 tokens): every step in order
+with its gates and commands in short, each step's
 whole text in `check-road.md`, `wrap-up.md`, `curate.md`, `report.md` and `launch.md`, each branch in its own file.
 
 **The three phases, as first written.** Three phases. Phase 1 stops early on a ⚠ gate if open items remain. If it doesn't stop —
