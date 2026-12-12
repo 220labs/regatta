@@ -2461,6 +2461,15 @@ def _tier(m, it, lines):
         return None
 
 
+def clip(text, n):
+    """`text` in at most `n` characters, cut at a word with an ellipsis: a title ending `(design, 202` reads as a fault."""
+    s = str(text or "")
+    if len(s) <= n:
+        return s
+    cut = s[:n - 2]
+    return (cut.rsplit(None, 1)[0] if " " in cut[n // 2:] else cut).rstrip(" ,;:(—-") + " …"
+
+
 def doc_decisions(m, text, open_ids=()):
     """(doc, {item id: fields}) for the open items of a doc, read with keel's parse (`m`). OPEN_IDS: items the
     caller already judged open (the poll's open_items, which reads git's no-pick holds this text cannot show),

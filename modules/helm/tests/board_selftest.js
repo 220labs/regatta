@@ -83,7 +83,7 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     read('cleared and saved, the strip goes', !$('#savebar').classList.contains('on') && !H.saved()[d0], $('#savebar').className + ' ' + JSON.stringify(H.saved()));
     // helm-course-links: one link a doc, its spacesheep page before GitHub's, and a sibling branch's page by its own word
-    var pages = clone(H.S()), was = clone(H.S()), pd = pages.queue.docs;
+    var pages = clone(H.S()), was = clone(H.S()), pd = pages.queue.docs, docCards0;
     pages.as_of += 1; was.as_of += 2; pd[0].course_from = 'claude/laptop/2026-10-30-older'; pd[1].course = null;
     H.apply(pages);
     var outs = [0, 1, 2].map(function (n) {
@@ -94,6 +94,12 @@
     read('a doc has one page link: its spacesheep page, GitHub only without one', all3 && /course\/d2$/.test(outs[2][0].href) && /^Course/.test(outs[2][0].textContent) &&
       !/course/.test(outs[1][0].href) && /^GitHub/.test(outs[1][0].textContent), outs.map(function (l) { return l.map(function (a) { return a.textContent + ' ' + a.href; }).join(','); }).join(' | '));
     read('a sibling branch\'s page says whose it is', all3 && /^Page/.test(outs[0][0].textContent) && /2026-10-30-older/.test(outs[0][0].title), all3 && outs[0][0].title);
+    pages.as_of += 1; was.as_of += 2; docCards0 = pages.columns[0].cards.filter(function (c) { return c.kind === 'ask'; })[0];
+    if (docCards0) { docCards0.title = 'Which `road` to take'; H.apply(pages); }
+    var tk = $$('#main .dq-t').filter(function (x) { return /Which road to take/.test(txt(x)); })[0];
+    read('a question\'s `code` is drawn as code', !!tk && !!tk.querySelector('code') && !/`/.test(txt(tk)), tk ? tk.innerHTML : 'no title');
+    var wl = $$('#main [data-whole="' + pd[0].key + '"]')[0];
+    read('the whole doc\'s link names the branch its page is from', !!wl && /2026-10-30-older/.test(wl.title) === !/^(127\.0\.0\.1|localhost)$/.test(location.hostname), wl ? wl.outerHTML.slice(0, 200) : 'no link');
     H.apply(was); docs = $$('#main article.doc');
     var folds = $$('#main [data-act="feedback"]');
     read('one feedback box per doc, including single-question docs, folded at rest', folds.length === S.queue.docs.length && !$('#main textarea[data-feedback]') && new Set(folds.map(function (b) { return b.dataset.doc; })).size === folds.length, folds.length);
@@ -178,6 +184,13 @@
     H.apply(lr); H.go('fleet');
     var lc = $$('#main .lanes .fc').filter(function (x) { return /LOOSERUN/.test(txt(x)); })[0];
     read('Fleet: a run in no ship reads its start and last report from its card', !!lc && /since (\d\d:\d\d|[A-Z][a-z]{2} \d+ [A-Z][a-z]{2})/.test(txt(lc)) && /LOOSEQUOTE/.test(txt(lc)), txt(lc));
+    // a task still marked running that has said nothing for a day is no run at work: the headline leaves it out, its card says so
+    var sr = clone(lr); sr.as_of += 5; sr.columns.forEach(function (c) { if (c.name === 'Running') c.cards.unshift({ column: 'Running', kind: 'task', status: 'running', title: 'SILENTRUN', by: 'worker', started: sr.as_of - 9 * 86400, eta: sr.as_of - 8 * 86400, overrun: true, updated: sr.as_of - 9 * 86400 }); });
+    var atWork = txt($('#main .vh h1')).split(' across ')[0];
+    H.apply(sr);
+    var run2 = $$('#main .lanes .fc.run'), sc = run2.filter(function (x) { return /SILENTRUN/.test(txt(x)); })[0], lc2 = run2.filter(function (x) { return /LOOSERUN/.test(txt(x)); })[0];
+    read('Fleet: a run silent for a day is counted apart, after the live ones', !!sc && /no word for/.test(txt(sc)) && !/ETA/.test(txt(sc)) && run2.indexOf(sc) > run2.indexOf(lc2) &&
+      txt($('#main .vh h1')).split(' across ')[0] === atWork && /1 marked running but silent/.test(txt($('#main .vh'))), txt($('#main .vh')) + ' | ' + (sc ? txt(sc) : 'no card'));
     H.go('ships'); H.apply(clean);
     if (!phone) {
       var lab = $$('#main .ladder .lr.axis .tl, #main .ladder .lr.axis .mo2').filter(function (l) { return !l.classList.contains('ax-hid'); }).map(function (l) { return [l.getBoundingClientRect(), l.className.indexOf('mo2') >= 0 ? 'mo2' : 'tl', txt(l)]; });

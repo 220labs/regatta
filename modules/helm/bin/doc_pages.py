@@ -11,13 +11,15 @@ of those links opened GitHub.
     Pages(pins, peers) one render's index; find(repo, branch, rel) answers {"url", "space", "branch", "here"} or None
                        (`here`: this host's pin): the doc's own branch first, this host's pin before a peer's, then the
                        page last deployed from another branch of the same doc, whose `branch` then differs from the one
-                       asked; a dated doc filed elsewhere since (docs/record/) is the same doc by its file's name
+                       asked; a dated doc filed under docs/record/ since is the doc it was under docs/
 
 A render reads the cache and never waits on ssh. Nothing here deploys, shares or deletes. The cache (ASK_CACHE_DIR's
-doc-pages.json, mode 600) holds page addresses alone; a card's guard masks them on the shared board as it masks this
+doc-pages.json, mode 600) holds each pin's key (repo, branch and path), its
+address, space and time, and no word of the doc; a card's guard masks them on the shared board as it masks this
 host's own.
 """
 from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -30,16 +32,23 @@ READ_TIMEOUT_S = 20
 URL_RE = re.compile(r"^https://[^\s\"'<>`\\]+$")
 
 # runs on the peer under its own python3, stdlib only: the pins' addresses, never their comments or Saves
+# keel writes `deployed` as the host's own clock with no offset, so each host turns its own into an epoch: two hosts'
+# texts do not compare. A pin whose page moved to another doc keeps its address; it names no page of its own any more
 PEER_READ = r"""
-import json, os
+import datetime, json, os
 from pathlib import Path
+def epoch(v):
+    try:
+        return datetime.datetime.fromisoformat(v).timestamp()
+    except (TypeError, ValueError):
+        return 0
 p = Path(os.environ.get("MEMO_SHEEP_STATE") or Path.home() / ".local/state/memo") / "sheep.json"
 try:
     d = json.loads(p.read_text())
 except FileNotFoundError:
     d = {}
-print(json.dumps({k: {f: v.get(f) for f in ("url", "space", "deployed")} for k, v in d.items()
-                  if isinstance(v, dict) and (v.get("url") or v.get("space"))}))
+print(json.dumps({k: {"url": v.get("url"), "space": v.get("space"), "deployed": epoch(v.get("deployed"))} for k, v in d.items()
+                  if isinstance(v, dict) and (v.get("url") or v.get("space")) and not v.get("moved_to")}))
 """
 
 
@@ -126,26 +135,36 @@ class Pages:
             url = _url(v) or urls.get(str(v.get("space") or ""))
             head, colon, rel = key.partition(":")
             repo, at, branch = head.partition("@")
-            if not (url and colon and at):
+            if not (url and colon and at) or v.get("moved_to"):
                 continue
             row = {"url": url, "space": v.get("space"), "branch": branch, "here": here,
-                   "deployed": str(v.get("deployed") or "")}
+                   "deployed": _epoch(v.get("deployed"))}
             self.exact.setdefault(key, row)   # rows run this host first
-            for name in {rel, _dated(rel)} - {None}:
-                self.docs.setdefault((repo, name), []).append(row)
+            self.docs.setdefault((repo, _filed(rel)), []).append(row)
 
     def find(self, repo, branch, rel):
         if not (repo and branch and rel):
             return None
         own = self.exact.get("%s@%s:%s" % (repo, branch, rel))
-        others = self.docs.get((repo, rel)) or self.docs.get((repo, _dated(rel)))
+        others = self.docs.get((repo, _filed(rel)))
         return own or (max(others, key=lambda r: r["deployed"]) if others else None)
 
 
-def _dated(rel):
-    """A dated file's own name, its folder dropped (`docs/record/x-2026-10-19.md`); None for an undated one."""
-    name = str(rel).rsplit("/", 1)[-1]
-    return name if re.search(r"\d{4}-\d\d-\d\d", name) else None
+def _filed(rel):
+    """A dated doc's path as it was before it was filed (`docs/record/x-2026-10-19.md` → `docs/x-2026-10-19.md`): the
+    one move a doc makes after its page is deployed. Any other folder is another doc, the same file name or not."""
+    m = re.match(r"docs/record/([^/]*\d{4}-\d\d-\d\d[^/]*)$", str(rel))
+    return "docs/" + m.group(1) if m else str(rel)
+
+
+def _epoch(v):
+    """A pin's deploy time: a peer's is an epoch already, this host's the text keel wrote on its own clock."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    try:
+        return dt.datetime.fromisoformat(v).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _url(v):

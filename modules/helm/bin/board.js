@@ -138,13 +138,16 @@
   function groupKeys(name) { var g = (queue().groups || []).filter(function (x) { return x[0] === name; })[0]; return g ? g[1] : []; }
   function ships() { return S.timeline || []; }
   function shipDone(r) { var b = r.bars || [], d = b.filter(function (x) { return /^(done|landed|launched)$/.test(x.status); }).length, run = b.filter(function (x) { return x.status === 'running'; }).length; return b.length ? (d + run * 0.5) / b.length : 0; }
+  // a task still marked running that has written nothing for a day: a record its session left behind, not a run at work
+  var SILENT_S = 86400;
+  function silent(c) { var u = ts(c.updated || c.started); return c.kind === 'task' && c.status === 'running' && !!u && nowMs() - u > SILENT_S * 1000; }
   function tally() {
     var h = S.header || {}, unstick = groupKeys('unstick').length, land = groupKeys('land').length, ds = daysList();
     var late = ships().filter(function (r) { return r.ladder ? !!r.ladder.late && !r.ladder.shipped : (r.bars || []).some(function (b) { return b.overrun; }); }).length;
     var dt = dtally(), cc = cardCats(), doneN = col('Done today').length;
     return { owed: dt.owed, taken: dt.taken, picked: dt.picked, need: dt.owed + cc.land.length + cc.stuck.length + cc.waiting.length + cc.people.length,
              cards: cc, docs: docs().filter(function (d) { return docCards(d).length; }).length, land: land, unstick: unstick, people: groupKeys('people').length,
-             memo: groupKeys('memo').length, later: (S.later || []).length, blocked: col('Blocked').length, running: col('Running').length,
+             memo: groupKeys('memo').length, later: (S.later || []).length, blocked: col('Blocked').length, running: col('Running').filter(function (x) { return !silent(x); }).length, silent: col('Running').filter(silent).length,
              parked: col('Parked / Relayed').length, done: doneN, intake: col('Intake').length, late: late, stalled: h.stalled == null ? null : h.stalled,
              trouble: skippersList().filter(function (k) { return k && k.health !== 'live'; }).length,
              landedToday: ds.length ? (ds[ds.length - 1].landed || []).length : doneN,
@@ -248,7 +251,7 @@
   function watchList() {
     var c = tally(), at = ts(S.as_of), h = S.header || {};
     var rows = [['flag', plural(c.need, 'card') + ' need you', 'decide'], ['run', c.running + ' running', 'fleet'], ['bad', c.blocked + ' blocked', 'fleet'],
-      ['bad', c.stalled == null ? 'stalls unknown: the judge did not read' : plural(c.stalled, 'stall'), 'decide'], ['bad', plural(c.late, 'ship') + (c.late === 1 ? ' will miss its due date' : ' will miss their due date'), 'ships'],
+      ['bad', c.stalled == null ? 'stalls unknown: the judge did not read' : plural(c.stalled, 'stall'), 'decide'], [c.late ? 'bad' : 'ok', plural(c.late, 'ship') + (c.late === 1 ? ' will miss its due date' : ' will miss their due date'), 'ships'],
       ['wait', plural(c.trouble, 'skipper') + (c.trouble === 1 ? ' needs a look' : ' need a look'), 'skippers'],
       ['ok', c.landedToday + ' landed today' + (h.today_cost ? ' · ' + money(h.today_cost) : ''), 'reports']].concat(engineWatch(c));
     return '<div class="ctx-h"><span class="lbl">On watch</span><span class="ctx-s">as of ' + (at ? hhmm(at) : '—') + (S.host ? ' on ' + esc(S.host) : '') + '</span></div><ul class="watch">' + rows.map(function (r) {
@@ -293,7 +296,7 @@
       var tasks = 0, blocked = 0, parked = 0; ships().forEach(function (r) { (r.bars || []).forEach(function (x) { tasks++; if (/^(blocked|failed)$/.test(x.status)) blocked++; if (/^(parked|relayed)$/.test(x.status)) parked++; }); });
       e = 'Fleet · as of ' + (at ? hhmm(at) : '—');
       h1 = plural(c.running, 'run') + ' at work across ' + plural(ships().length, 'ship') + '; ' + c.done + ' done today.';
-      sub = '<b>' + c.need + ' need you</b>, <span class="t-bad">' + plural(c.blocked, 'card') + ' blocked</span>' + (blocked ? ' (' + plural(blocked, 'step') + ')' : '') + ', ' + c.parked + ' parked or relayed. Hosts, the queue, logins, CI and budgets live in the Engine room.';
+      sub = '<b>' + c.need + ' need you</b>, <span class="t-bad">' + plural(c.blocked, 'card') + ' blocked</span>' + (blocked ? ' (' + plural(blocked, 'step') + ')' : '') + ', ' + c.parked + ' parked or relayed' + (c.silent ? ', <span class="t-wait">' + c.silent + ' marked running but silent for over a day</span>' : '') + '. Hosts, the queue, logins, CI and budgets live in the Engine room.';
     } else if (V.view === 'ships') {
       var spent = 0, est = 0, past = 0, home = 0, now = ts(S.as_of) || Date.now();
       ships().forEach(function (r) { var L = r.ladder || {}; spent += +L.spent || 0; est += +L.est || 0; if (L.shipped) home++; else if (L.due && L.due * 1000 < now) past++; });
@@ -520,6 +523,7 @@
   }
   function buoy(t, w) { return art('buoy', t, t, w || 18); }
   function tierHTML(t) { return '<span class="tier ' + t.tier + '" title="' + esc(TIER_SAYS[t.cls === 'unmarked' ? 'unmarked' : t.tier] + (t.cls ? ' (' + t.cls + ')' : '')) + '"><span class="tb">' + buoy(t.tier) + '</span>' + esc(t.tier + (t.cls ? ' · ' + t.cls : '')) + '</span>'; }
+  function tick(s) { return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>'); }   // a one-line text's `code`
   function prose(s) {   // a section's lines as the page shows them: paragraphs, `code`, **bold**; never markup from the doc
     return String(s || '').split(/\n{2,}/).map(function (p) {
       return '<p>' + esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') + '</p>';
@@ -554,7 +558,7 @@
     var plain = opts.map(function (o) { return String(o[1] || ''); }), grid = !inSk && !hasTr && opts.length >= 3 && Math.max.apply(null, plain.map(function (x) { return x.length; })) <= 44;
     var rows = opts.map(function (o) {
       return '<button type="button" class="opt' + (o[0] === t.rec ? ' rec' : '') + (o[0] === picked ? ' pick' : '') + '" data-letter="' + esc(o[0]) + '" data-k="o-' + esc(o[0]) + '"><span class="kcw"><span class="kc">' + esc(o[0]) + '</span>' +
-        (o[0] === t.rec ? '<span class="recflag" title="recommended">' + art('flag', 13) + '</span>' : '') + '</span><span class="ot">' + esc(o[1]) + '</span><span class="tick"></span>' + troHTML(tr[o[0]]) + '</button>';
+        (o[0] === t.rec ? '<span class="recflag" title="recommended">' + art('flag', 13) + '</span>' : '') + '</span><span class="ot">' + tick(o[1]) + '</span><span class="tick"></span>' + troHTML(tr[o[0]]) + '</button>';
     }).join('') + '<div class="opt free' + (mine.trim() ? ' pick' : '') + (opts.length ? '' : ' open') + '" data-k="free" role="button" tabindex="0" title="Your own words, instead of a letter"><span class="kcw"><span class="kc">✎</span></span>' +
       '<span class="ot" data-k="ot"><textarea id="free-' + id + '" data-k="w" rows="2" placeholder="' + (opts.length ? 'In your words — instead of a letter' : 'Your answer') + '" title="Your answer to ' + esc(n) + ', in your words">' + esc(mine) + '</textarea></span><span class="tick"></span></div>';
     var rec = String(c.recommended || '').trim(), cond = '';
@@ -565,7 +569,7 @@
     var waits = (c.step_waits || []).length ? '<span class="waits">' + esc(c.step_waits.join(', ')) + ' wait' + (c.step_waits.length === 1 ? 's' : '') + '</span>' : '';
     return '<section class="dq t-' + t.tier + (ans ? ' answered' : '') + (!inSk && st === 'taken' && !(kdc && kdc.isUnfolded(id)) ? ' folded' : '') + '" id="card-' + id + '" data-id="' + id + '" data-n="' + esc(n) + '" data-k="' + esc(c.key) + '" data-doc="' + esc(d.key) + '" data-item' +
       ' data-shape="' + (t.cls === 'pre-filled' ? 'old' : 'new') + '" data-tier="' + t.tier + '" data-cls="' + esc(t.cls) + '" data-rec="' + esc(t.rec) + '" data-step="' + stp + '">' +
-      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + esc(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
+      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + tick(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
       (ctxLine(c) ? '<div class="dq-ctx">' + prose(ctxLine(c)).replace(/^<p>|<\/p>$/g, '') + '</div>' : '') + (stp >= 1 ? sectionHTML(c) : '') + (cond ? '<div class="dq-cond"><span class="flagmark">' + art('flag', 13) + '</span><span>' + cond + '</span></div>' : '') +
       '<div class="opts' + (grid ? ' grid' : '') + '" data-k="opts" role="group" title="Options for ' + esc(n) + '"' + (grid ? ' style="--cols:' + (opts.length === 4 ? 2 : Math.min(3, opts.length)) + '"' : '') + '>' + rows + '</div>' +
       '<div class="confirm ' + t.tier + '" data-k="confirm"></div><footer class="dq-f" data-k="f"><span class="chip">' + (ans ? (dirty(d) ? 'picked · not saved' : 'picked · saved') : 'open') + '</span>' +
@@ -574,8 +578,8 @@
       vscodeBtn(d, c) +
       '<span class="hint"><span class="kc">↑</span><span class="kc">↓</span><span class="kc">←</span><span class="kc">→</span> move · <span class="kc">⏎</span> choose · <span class="kc">R</span> recommended</span></footer>' +
       inlineFrame(d, c.key) + '<textarea id="ans-' + id + '" data-k="ans" rows="2" hidden>' + esc(ans) + '</textarea>' +
-      '<button type="button" class="fold" data-act="unfold" title="Open it to answer it yourself"><span class="dq-n">' + esc(n) + '</span><span class="ft">' + esc(c.title) + '</span>' +
-      '<span class="takes"><span class="who ' + m + '">' + m + ' takes ' + esc(t.rec || 'the pick') + '</span><span class="what">' + esc(what) + '</span></span></button></section>';
+      '<button type="button" class="fold" data-act="unfold" title="Open it to answer it yourself"><span class="dq-n">' + esc(n) + '</span><span class="ft">' + tick(c.title) + '</span>' +
+      '<span class="takes"><span class="who ' + m + '">' + m + ' takes ' + esc(t.rec || 'the pick') + '</span><span class="what">' + tick(what) + '</span></span></button></section>';
   }
   function docMeta(d) {
     var cs = docCards(d), owed = cs.filter(function (c) { return stateOf(d, c) === 'owed'; }), tk = cs.filter(function (c) { return stateOf(d, c) === 'taken'; }).length, waits = [];
@@ -587,9 +591,12 @@
       (waits.length ? '<span class="waits">' + esc(waits.join(', ')) + '</span>' : '') + receiptHTML(d.key);
   }
   function dirty(d) { return !!unsaved(drafts(), saved())[d.key]; }
+  // the page opens another branch's copy of the doc: every link to it says so, since a Save there answers that branch's doc
+  function fromNote(d) { return d.course && d.course_from ? 'The page deployed from ' + d.course_from + ': read it there, answer here' : ''; }
+  function fromTitle(d) { var t = fromNote(d); return t ? ' title="' + esc(t) + '"' : ''; }
   function wholeLink(d, label, cls) {   // no address to open: no href at all, so no click road (a modified or middle one) opens the board itself
     var href = d.course || d.github;
-    return '<a class="' + cls + '"' + (href ? ' href="' + esc(href) + '" target="_blank" rel="noopener"' : ' role="button" tabindex="0"') + ' data-whole="' + esc(d.key) + '">' + label + '</a>';
+    return '<a class="' + cls + '"' + (href ? ' href="' + esc(href) + '" target="_blank" rel="noopener"' + (localServer() ? '' : fromTitle(d)) : ' role="button" tabindex="0"') + ' data-whole="' + esc(d.key) + '">' + label + '</a>';
   }
   function docActs(d) {
     var safe = docCards(d).filter(function (c) { var t = tierOf(c); return stateOf(d, c) === 'owed' && t.tier === 'safe' && t.rec; }).length;
@@ -641,7 +648,7 @@
     if (seen === sig) return '';
     var href = m.course || m.github || m.url || '';
     return '<section class="memo-row" id="g-memo" data-k="memo">' + art('memo', 30) + '<div class="mt"><b>' + esc(m.title) + '</b><span>' + esc([m.repo, m.open ? m.open + ' open' : '', m.keel || m.review || ''].filter(Boolean).join(' · ')) + '</span></div>' +
-      '<span class="acts">' + (href ? '<a class="btn sm" href="' + esc(href) + '" target="_blank" rel="noopener" data-act="memo-read" data-sig="' + esc(sig) + '" title="Opens the memo; read once, it leaves Decide">Read it ↗</a>' :
+      '<span class="acts">' + (href ? '<a class="btn sm" href="' + esc(href) + '" target="_blank" rel="noopener" data-act="memo-read" data-sig="' + esc(sig) + '" title="' + esc((fromNote(m) ? fromNote(m) + '. ' : '') + 'Opens the memo; read once, it leaves Decide') + '">Read it ↗</a>' :
         '<button type="button" class="btn sm" data-act="memo-read" data-sig="' + esc(sig) + '">Mark it read</button>') + '</span></section>';
   }
   function decideHTML() {
@@ -827,13 +834,13 @@
     if (ti !== 'Error response' || !/Error code: 404/.test(t)) return;
     var d = findDoc(frameDoc);
     f.contentDocument.body.innerHTML = '<p style="font:15px/22px sans-serif;padding:16px">This page\'s server predates the whole-doc view: run <code>helm board --open</code> again for a new one.' +
-      (d && (d.course || d.github) ? ' Meanwhile, <a target="_blank" rel="noopener" href="' + esc(d.course || d.github) + '">the doc\'s own page</a>.' : '') + '</p>';
+      (d && (d.course || d.github) ? ' Meanwhile, <a target="_blank" rel="noopener" href="' + esc(d.course || d.github) + '"' + fromTitle(d) + '>' + (d.course_from ? 'the page of ' + esc(d.course_from) : 'the doc\'s own page') + '</a>.' : '') + '</p>';
   }, true);
   function wideFrame() { return innerWidth >= 1300; }
   function frameHTML(d, inline) {
     var th = frameTh, atKey = frameAt ? (byKey()[frameAt] || null) : null;
     var url = '/doc?k=' + encodeURIComponent(d.key) + (th === 'dark' || th === 'light' || th === 'night' ? '&theme=' + th : '') + (frameAt ? '#card-' + frameAt.split('#').pop() : '');
-    var hd = '<div class="pane-h"><span class="pt">' + esc(d.title) + ' <span>· the whole doc</span></span>' + (d.course ? '<a class="btn sm ghost" href="' + esc(d.course) + '" target="_blank" rel="noopener">Open alone ↗</a>' : '') +
+    var hd = '<div class="pane-h"><span class="pt">' + esc(d.title) + ' <span>· the whole doc</span></span>' + (d.course ? '<a class="btn sm ghost" href="' + esc(d.course) + '" target="_blank" rel="noopener"' + fromTitle(d) + '>' + (d.course_from ? 'Page ↗' : 'Open alone ↗') + '</a>' : '') +
       vscodeBtn(d, atKey) + '<button type="button" class="iconbtn" data-act="closewhole" title="Close  esc">✕</button></div><iframe class="cframe" data-k="cframe" title="The whole doc" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" src="' + esc(url) + '"' + (inline && frameH ? ' style="height:' + frameH + 'px"' : '') + '></iframe>';
     return inline ? '<div class="inline-doc" data-k="frame-' + esc(d.key) + '">' + hd + '</div>' : hd;
   }
@@ -841,7 +848,7 @@
   function openWhole(d, s) {
     if (!d) return;
     if (!localServer()) {   // D4 C: the deployed board opens the Course page in its own tab, signed in there
-      var href = d.course || d.github; if (href) window.open(href, '_blank', 'noopener'); else toast('No page for this doc on any host');
+      var href = d.course || d.github; if (href) { window.open(href, '_blank', 'noopener'); if (fromNote(d)) toast(fromNote(d)); } else toast('No page for this doc on any host');
       return;
     }
     closeWhole(true);
@@ -953,6 +960,9 @@
     return '<span class="spend mono' + (e && +spent > e ? ' over' : '') + '">' + money(spent || 0) + (e ? '/' + money(e) : '') + '</span>';
   }
 
+  // a doc's plan records no cost: a dash, never a measured-looking zero
+  function shipSpend(r) { var L = lad(r); return r.doc && !+L.spent && !+L.est ? '<span class="spend mono" title="A doc\'s plan records no cost">—</span>' : spendEst(L.spent, L.est); }
+
   /* the skipper modes, as keel's decision component names them: helm's `default` is auto on the page */
   function localModes() { try { return JSON.parse(get('modes', '{}')) || {}; } catch (e) { return {}; } }
   function shipMode(r) { return r.mode === 'default' ? 'auto' : MODES.indexOf(r.mode) >= 0 ? r.mode : null; }
@@ -1042,8 +1052,8 @@
   // page deployed from another branch of the doc says so: a Save there answers that branch's doc, not this card
   function docLink(d) {
     var href = d.course || d.github;
-    return href ? '<a class="btn sm ghost" href="' + esc(href) + '" target="_blank" rel="noopener"' +
-      (d.course && d.course_from ? ' title="The page deployed from ' + esc(d.course_from) + ': read it there, answer here">Page ↗' : d.course ? '>Course ↗' : '>GitHub ↗') + '</a>' : '';
+    return href ? '<a class="btn sm ghost page" href="' + esc(href) + '" target="_blank" rel="noopener"' +
+      (fromNote(d) ? fromTitle(d) + '>Page ↗' : d.course ? '>Course ↗' : '>GitHub ↗') + '</a>' : '';
   }
   function links(c) {
     var isVs = /^vscode:/.test(c.url || '');
@@ -1076,7 +1086,7 @@
   function runCell(c) {
     var b = barOf(c), t0 = b && b.started ? ts(b.started) : ts(c.started) || 0, said = b ? b.progress : c.progress;   // a clock time for today's start alone: yesterday's 15:00 is a day
     var since = t0 ? 'since ' + (sameDay(t0, nowMs()) ? hhmm(t0) : dt(t0)) : c.updated ? ago(c.updated) + ' ago' : '';
-    return fc('run', c, '<div class="ft">' + esc(c.title) + '</div><div class="fm">' + [c.by ? esc(c.by) : '', since, c.eta ? '<span class="' + (c.overrun ? 't-wait' : '') + '">ETA ' + when(c.eta) + '</span>' : ''].filter(Boolean).join(' · ') + '</div>' +
+    return fc('run', c, '<div class="ft">' + esc(c.title) + '</div><div class="fm">' + [c.by ? esc(c.by) : '', since, silent(c) ? '<span class="t-wait">no word for ' + ago(c.updated || c.started) + '</span>' : c.eta ? '<span class="' + (c.overrun ? 't-wait' : '') + '">ETA ' + when(c.eta) + '</span>' : ''].filter(Boolean).join(' · ') + '</div>' +
       (c.cost != null ? '<div class="fm">' + spendEst(c.cost, c.est != null ? (+c.cost || 0) + (+c.est) : null) + '</div>' : '') +
       (said ? '<div class="fq">“' + esc(said) + '”</div>' : '') + fv(links(c)));
   }
@@ -1117,7 +1127,7 @@
     // another person's cards are listed, not counted: Decide reads the owner's column only (main's people group, round 2)
     (cols()[1] ? cols()[1].cards || [] : []).forEach(function (c) { if (!lk[c.key]) addCard(c, 0, peopleCell(c)); });
     col('Blocked').forEach(function (c) { addCard(c, 1, blockCell(c)); });
-    col('Running').forEach(function (c) { addCard(c, 2, runCell(c)); });
+    col('Running').filter(function (c) { return !silent(c); }).concat(col('Running').filter(silent)).forEach(function (c) { addCard(c, 2, runCell(c)); });
     col('Parked / Relayed').forEach(function (c) { addCard(c, 3, parkCell(c)); });
     col('Done today').forEach(function (c) { addCard(c, 4, doneCell(c)); });
     // a doc ship (doc-ships) carries no card's plan_id, so it takes a lane only when one rides it, never an empty row
@@ -1128,7 +1138,7 @@
     var rows = order.map(function (k) {
       var cells = lanes[k] || [[], [], [], [], []], r = V.group === 'ships' ? shipOf(k) : null;
       cells.forEach(function (x, j) { counts[j] += x.length; });
-      var L = lad(r), ln = r ? shipLink(r) + '<div class="lm">' + (r.repo ? esc(r.repo) + ' · ' : '') + modeTag(r) + '</div><div class="lm">' + spendEst(L.spent, L.est) + '</div>' :
+      var L = lad(r), ln = r ? shipLink(r) + '<div class="lm">' + (r.repo ? esc(r.repo) + ' · ' : '') + modeTag(r) + '</div><div class="lm">' + shipSpend(r) + '</div>' :
         k ? '<span class="' + (V.group === 'repos' ? 'mono lnm' : 'lnm') + '">' + esc(k) + '</span>' :
         '<span class="ship loose">loose</span><div class="lm">' + (V.group === 'ships' ? 'runs and cards with no ship' : V.group === 'repos' ? 'cards with no repo' : 'cards that name no one') + '</div>';
       return '<div class="row" data-k="lane-' + esc(V.group + ':' + k) + '"><div class="ln">' + ln + '</div>' + cells.map(function (x, j) {
@@ -1241,7 +1251,7 @@
       (shp ? '<div class="etar fin" style="left:' + X(shp) + '" title="shipped">' + art('burstMark', 22) + '</div><span class="etal fin flip" style="left:' + X(shp) + '">shipped ' + md(shp) + '</span>' :
         eta ? '<div class="etar ' + sc + '" style="left:' + X(eta) + '" title="projected ETA"></div><span class="etal' + (flip ? ' flip' : '') + '" style="left:' + X(eta) + '">' + md(eta) + (L.slip_days != null ? '<span class="slip ' + sc + '">' + slipT(L.slip_days) + '</span>' : '') + '</span>' :
         '<span class="etal flip" style="left:' + X(end) + '">no ETA yet</span>') +
-      '</div><div class="sp">' + spendEst(L.spent, L.est) + '</div></div>';
+      '</div><div class="sp">' + shipSpend(r) + '</div></div>';
     h += milestoneRows(r);
     if (!open) return h;
     var rows = '', ys = {}, ends = barEnds(r), spans = {}, paths = '';   // plan.json's order is its keys', not the dependencies'
@@ -1270,7 +1280,7 @@
   }
   function shipCard(r) {
     var L = lad(r), st = shipStart(r), end = shipEnd(r), due = ts(L.due), now = nowMs(), shp = shipped(r), s = L.slip_days;
-    return '<a class="sl-card" href="?view=ship&amp;ship=' + encodeURIComponent(r.id) + '" data-goship="' + esc(r.id) + '" data-hue="' + hueOf(r.id) + '" data-k="sc-' + esc(r.id) + '" data-find><div class="r1"><span class="ship">' + art('pennant', 13) + esc(shipName(r)) + '</span>' + spendEst(L.spent, L.est) + '</div>' +
+    return '<a class="sl-card" href="?view=ship&amp;ship=' + encodeURIComponent(r.id) + '" data-goship="' + esc(r.id) + '" data-hue="' + hueOf(r.id) + '" data-k="sc-' + esc(r.id) + '" data-find><div class="r1"><span class="ship">' + art('pennant', 13) + esc(shipName(r)) + '</span>' + shipSpend(r) + '</div>' +
       '<div class="mini"><div class="line" style="left:' + X(st) + ';right:calc(100% - ' + X(end) + ')"></div><div class="el" style="left:' + X(st) + ';width:calc(' + X(Math.min(now, end)) + ' - ' + X(st) + ')"></div>' + (due ? '<div class="duem" style="left:' + X(due) + '"></div>' : '') + (ts(L.eta) ? '<div class="etam" style="left:' + X(end) + '"></div>' : '') + '<div class="nowm" style="left:' + X(now) + '"></div></div>' +
       '<div class="r2"><span>' + (due ? 'due <b>' + dt(due).slice(4) + '</b>' : 'no due date') + '</span><span>' + (shp ? '<span class="shipped-line">' + art('burstMark', 14) + 'shipped <b>' + dt(shp, 1).slice(4) + '</b></span>' :
         'ETA <b>' + (ts(L.eta) ? dt(ts(L.eta), 1).slice(4) : 'unknown') + '</b>' + (s != null ? ' <span class="' + slipTone(s, L.late) + '">' + slipT(s, 1) + '</span>' : '')) + '</span></div>' +
@@ -1297,14 +1307,14 @@
       '<div class="fact"><div class="fl">Due</div><div class="fv">' + (due ? dt(due) : '—') + '</div><div class="fs">' + (!due ? 'no due date' : shp ? (shp <= due ? 'met' : '<span class="t-bad">missed</span>') : due < now ? '<span class="t-bad">past due</span>' : Math.round((due - now) / DAY * 10) / 10 + ' d left') + '</div></div>' +
       (shp ? '<div class="fact shipped"><div class="fl">Shipped</div><div class="fv"><span class="shipped-line">' + art('burstMark', 20) + dt(shp, 1).slice(4) + '</span></div><div class="fs">' + (s != null ? '<span class="' + slipTone(s, L.late) + '">' + (shp === due ? 'on time' : Math.abs(s).toFixed(1) + ' d ' + (shp > due ? 'after' : 'before') + ' due') + '</span> · ' : '') + '<button type="button" class="lnk" data-act="fireworks">fireworks again</button></div></div>' :
         '<div class="fact"><div class="fl">Projected ETA</div><div class="fv">' + (eta ? dt(eta, 1).slice(4) : 'unknown') + '</div><div class="fs">' + (s != null ? '<span class="' + slipTone(s, L.late) + '">' + slipT(s, 1) + ' against due</span>' : eta ? 'no due date' : 'no estimate yet') + '</div></div>') +
-      '<div class="fact"><div class="fl">Spend</div><div class="fv mono">' + spendEst(L.spent, L.est) + '</div><div class="fs">spent / estimate</div></div>' +
+      '<div class="fact"><div class="fl">Spend</div><div class="fv mono">' + shipSpend(r) + '</div><div class="fs">spent / estimate</div></div>' +
       '<div class="fact"><div class="fl">For you</div><div class="fv">' + plural(owed.length, 'card') + '</div><div class="fs">' + plural(owed.filter(function (c) { return c.kind === 'ask'; }).length, 'decision') + '</div></div>' +
       // the charterers ride the skipper's fact: the grid holds six facts a row (charterer S6)
       '<div class="fact"><div class="fl">Skipper</div><div class="fv">' + (r.skipper ? 'on watch' : 'none') + '</div><div class="fs">mode ' + modeTag(r) +
         '<br><span data-k="charterers">Chartered by ' + (!+r.charterers ? 'nobody' : (r.charter_names || []).length ? esc(chartersT(r)) : plural(+r.charterers, 'session') + ', counted, not named') + '</span></div></div>';
     // a doc ship (doc-ships, 2026-11-24) is a Course doc's plan with no plan.json: no mode to switch, its doc instead
     var h = '<section class="sec first" data-k="ship-facts"><div class="facts">' + facts + '</div>' + (r.doc ? '<div class="shipbar" data-k="shipbar"><span class="dim">A Course doc\'s plan: ' + esc(r.repo || '') + ' · </span>' +
-      (r.course || r.github ? '<a href="' + esc(r.course || r.github) + '" target="_blank" rel="noopener">' + esc(r.doc) + '</a>' : '<span class="mono">' + esc(r.doc) + '</span>') + '<span class="dim2">its steps as the doc marks them; no skipper mode to set here</span></div></section>' :
+      (r.course || r.github ? '<a href="' + esc(r.course || r.github) + '" target="_blank" rel="noopener"' + (r.course && r.course_from ? ' title="The page deployed from ' + esc(r.course_from) + '"' : '') + '>' + esc(r.doc) + '</a>' : '<span class="mono">' + esc(r.doc) + '</span>') + '<span class="dim2">its steps as the doc marks them; no skipper mode to set here</span></div></section>' :
       '<div class="shipbar" data-k="shipbar"><span class="dim">Skipper mode for this ship and every doc of it</span>' + modesHTML(r) +
       '<span class="dim2">' + (m ? esc(MODE_SAYS[m]) : '') + (lm ? ' · picked here, kept in this browser until the board\'s writer takes it' : '') + '</span></div></section>');
     var ends = barEnds(r);

@@ -3009,7 +3009,8 @@ try:
     ]
     sk_records = [
         {"id": "sk-typed", "topic": "Typed", "repo": None, "skipper_record": True, "manager": {"session": "s-typed"},
-         "tasks": [{"id": "t1", "title": "Loose task", "repo": "eps", "status": "running", "progress": "probing", "cost": 0.5, "updated": at - 30}]},
+         "tasks": [{"id": "t1", "title": "Loose task", "repo": "eps", "status": "running", "progress": "probing", "cost": 0.5, "updated": at - 30},
+                   {"id": "t2", "title": "Older word", "repo": "eps", "status": "running", "progress": "made later, said earlier", "updated": at - 2 * 86400}]},
         {"id": "sk-typed-2", "topic": "Typed 2", "repo": None, "skipper_record": True, "manager": {"session": "s-typed-2"},
          "tasks": [{"id": "t1", "title": "Second loose", "repo": "eps", "status": "running", "progress": "checking", "cost": 0.2, "updated": at - 20}]},
         {"id": "sk-typed-c", "topic": "Secret typed", "repo": None, "skipper_record": True, "manager": {"session": "s-typed-conf"},
@@ -3036,6 +3037,7 @@ try:
     assert [x["scope"] for x in sk_out] == ["alpha", "beta", "gamma", "delta", "eps", "typed-watch", "typed-watch"], [x["scope"] for x in sk_out]
     assert [x["id"] for x in sk_out[-2:]] == ["typed:s-typed", "typed:s-typed-2"], sk_out[-2:]
     assert [x["health"] for x in sk_out] == ["wontstart", "deaf", "context", "quiet", "live", "live", "live"], [x["health"] for x in sk_out]
+    assert [u[1].split(":")[0] for u in sk_out[-2]["updates"]] == ["Loose task", "Older word"] and re.match(r"[A-Z][a-z]{2} \d+$", sk_out[-2]["updates"][1][0]), sk_out[-2]["updates"]
     b_sk = sk_out[1]
     assert b_sk["login"] == "acct-a" and b_sk["lease"] == [8, 15] and b_sk["gen"] == 4 and b_sk["mode"] == "auto", b_sk
     by_ak = {a["key"]: a for a in b_sk["asks"]}
@@ -3159,10 +3161,14 @@ try:
         {"t": at_0710, "answered": "docs/ev.md#D9", "from": "skipper"},
         {"t": at_0710, "answered": "/srv/acct-a/My Repo/docs/x.md#D8", "from": "steer-beta"},
     ] if pid == "p-done" else []
-    helmlib.repo_tops = lambda: {"beta": [proj_root / "beta"], "gamma": [proj_root / "gamma"], "confrepo": [proj_root / "confrepo"], "acme": [proj_gl]}
+    helmlib.repo_tops = lambda: {"alpha": [proj_root / "alpha"], "beta": [proj_root / "beta"], "gamma": [proj_root / "gamma"], "confrepo": [proj_root / "confrepo"], "acme": [proj_gl]}
     fake_common.autofinished = lambda gitdir: [{"outcome": "launched", "ts": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
                                                 "branch": "claude/laptop/2026-11-02-loose", "detail": "launched branch"}]
-    prs_in = {
+    prs_in = {   # alpha: a clone of beta's repo read before it, whose name no ship knows
+        str(proj_root / "alpha"): [
+            {"number": 77, "state": "MERGED", "mergedAt": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
+             "headRefName": "claude/laptop/2026-11-02-d1", "title": "Ship it", "url": "https://example.invalid/pr/77"},
+        ],
         str(proj_root / "beta"): [
             {"number": 77, "state": "MERGED", "mergedAt": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
              "headRefName": "claude/laptop/2026-11-02-d1", "title": "Ship it", "url": "https://example.invalid/pr/77"},
@@ -3172,6 +3178,8 @@ try:
         str(proj_root / "gamma"): [
             {"number": 99, "state": "MERGED", "mergedAt": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
              "headRefName": "claude/laptop/2026-11-02-d1", "title": "Same branch in gamma", "url": "https://example.invalid/pr/99"},
+            {"number": 77, "state": "MERGED", "mergedAt": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
+             "headRefName": "claude/laptop/2026-11-02-d1", "title": "Ship it", "url": "https://example.invalid/pr/77"},   # a second clone of beta's repo
         ],
         str(proj_gl): [
             {"number": 105, "state": "MERGED", "mergedAt": dt.datetime.fromtimestamp(at_0710, dt.timezone.utc).isoformat(),
@@ -3186,6 +3194,10 @@ try:
     tdy = days_out[-1]
     assert sorted(x["what"] for x in tdy["landed"]) == ["#77", "#99", "loose"], tdy["landed"]
     assert next(x for x in tdy["landed"] if x["what"] == "#77")["ship"] == "p-done"
+    clipped = h.helmlib.clip("A long title of a design that says what it decides (design, 2026-12-03)", 64)
+    assert clipped.endswith(" …") and len(clipped) <= 64 and "202" not in clipped, clipped
+    assert h.helmlib.clip("short", 60) == "short" and h.helmlib.clip(None, 60) == "" and len(h.helmlib.clip("x" * 90, 60)) <= 60
+    assert h._stamp(at_0710, at_14, h._tz_info()) == h._hhmm(at_0710, h._tz_info()) and h._stamp(at_0710 - 86400, at_14, h._tz_info()) == "Nov 1"
     # Cross-repo PR #99 on the same branch name is NOT attributed to beta's p-done
     assert next(x for x in tdy["landed"] if x["what"] == "#99")["ship"] is None, tdy["landed"]
     assert tdy["ships_done"] == 1 and len(tdy["finished"]) == 1, tdy

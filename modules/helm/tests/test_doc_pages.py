@@ -40,7 +40,7 @@ while [ "$1" = -o ]; do shift 2; done
 alias="$1"; shift
 [ "$alias" = down ] && { echo "ssh: connect to host down: timed out" >&2; exit 255; }
 echo "welcome to $alias"
-MEMO_SHEEP_STATE="$(dirname "$0")/peer-$alias" exec sh -c "$*"
+MEMO_SHEEP_STATE="$(dirname "$0")/peer-$alias" TZ=UTC exec sh -c "$*"
 ''')
 (T / "ssh").chmod(0o755)
 sys.path.insert(0, str(MODULE / "bin"))
@@ -80,7 +80,7 @@ class Poll(Base):
     def test_reads_addresses_alone_and_only_when_due(self):
         self.far({DOC: pin("far"), "demo@main:docs/none.md": {"saves": []}})
         self.assertEqual(dp.poll(), [])
-        self.assertEqual(dp.peer_pins(), {"box": {DOC: {"url": url("far"), "space": "space-far", "deployed": "2026-12-01T00:00:00"}}})
+        self.assertEqual(dp.peer_pins(), {"box": {DOC: {"url": url("far"), "space": "space-far", "deployed": 1796083200.0}}})
         self.assertEqual(dp.cache_path().stat().st_mode & 0o777, 0o600)
         self.far({})
         dp.poll()
@@ -88,6 +88,21 @@ class Poll(Base):
         with patch.dict(os.environ, {"HELM_DOC_PAGES_EVERY": "0"}):
             dp.poll()
         self.assertEqual(dp.peer_pins(), {"box": {}})
+
+    def test_hosts_in_two_time_zones_compare_by_the_moment(self):
+        # the far clock reads UTC: its 18:00 is hours before the page deployed here at 15:00 Pacific
+        self.far({"demo@claude/a/0-x:docs/x.md": pin("far", "2026-12-01T18:00:00"), "demo@claude/a/0-y:docs/x.md": pin("gone", "2027-01-01T00:00:00", moved_to="demo@main:docs/q.md")})
+        dp.poll()
+        self.assertEqual(list(dp.peer_pins()["box"]), ["demo@claude/a/0-x:docs/x.md"], "a page that moved to another doc is not this one's")
+        was = os.environ.get("TZ")
+        os.environ["TZ"] = "America/Los_Angeles"
+        time.tzset()
+        try:
+            got = dp.Pages({"demo@main:docs/x.md": pin("here", "2026-12-01T15:00:00")}, dp.peer_pins()).find("demo", "claude/a/9-z", "docs/x.md")
+        finally:
+            os.environ.pop("TZ") if was is None else os.environ.update(TZ=was)
+            time.tzset()
+        self.assertEqual(got["url"], url("here"))
 
     def test_a_silent_host_keeps_its_rows_and_costs_the_others_nothing(self):
         self.far({DOC: pin("far")})
@@ -119,16 +134,20 @@ class Find(unittest.TestCase):
 
     def test_order(self):
         sib = "demo@claude/a/0-old:docs/x.md"
-        self.assertEqual(self.find({DOC: pin("here")}, {"box": {DOC: pin("far", "2027")}})["url"], url("here"))
+        self.assertEqual(self.find({DOC: pin("here")}, {"box": {DOC: pin("far", "2027-01-01T00:00:00")}})["url"], url("here"))
         self.assertEqual(self.find({sib: pin("old")}, {"box": {DOC: pin("far")}})["url"], url("far"))
-        got = self.find({sib: pin("old", "2026-11-01")}, {"box": {"demo@main:docs/x.md": pin("main", "2026-11-09")}})
+        got = self.find({sib: pin("old", "2026-11-01T00:00:00")}, {"box": {"demo@main:docs/x.md": pin("main", "2026-11-09T00:00:00")}})
         self.assertEqual((got["url"], got["branch"]), (url("main"), "main"))
         self.assertIsNone(self.find({"other@claude/a/1-x:docs/x.md": pin("o"), "demo@main:docs/y.md": pin("y")}))
+
+    def test_a_page_that_moved_to_another_doc_is_not_this_docs(self):
+        self.assertIsNone(self.find({DOC: pin("x", moved_to="demo@main:docs/x.md")}))
 
     def test_a_dated_doc_filed_elsewhere_keeps_its_page(self):
         pages = dp.Pages({"demo@claude/a/0-x:docs/x-2026-10-19.md": pin("x"), "demo@claude/a/0-x:docs/a/README.md": pin("a")})
         self.assertEqual(pages.find("demo", "main", "docs/record/x-2026-10-19.md")["url"], url("x"))
         self.assertIsNone(pages.find("demo", "main", "docs/b/README.md"), "an undated name says nothing")
+        self.assertIsNone(pages.find("demo", "main", "docs/other/x-2026-10-19.md"), "the same name in another folder is another doc")
         self.assertIsNone(pages.find("other", "main", "docs/record/x-2026-10-19.md"))
 
     def test_a_pin_with_a_space_alone_takes_its_twins_address(self):
@@ -166,6 +185,58 @@ class Cards(Base):
             after = h.lookout_cards()[0]
         self.assertEqual((before.get("course"), after.get("course")), (None, url("here")))
         self.assertEqual(h.card_hash(before), h.card_hash(after))
+
+    def test_a_found_page_never_wakes_an_ask_without_a_hash(self):
+        ship = {"id": "s1", "topic": "T", "tasks": [{"id": "t1", "title": "S1", "repo": "demo", "branch": "claude/a/1-x", "status": "waiting", "blockers": [],
+                "parked": None, "asks": [{"open": True, "ref": "docs/x.md#D1", "summary": "Which road?"}]}], "asks": []}
+        def card():
+            h._PINS[:] = []
+            return [c for c in h.plan_cards(dict(ship)) if c["kind"] == "ask"][0]
+        before = card()
+        self.far({"demo@claude/a/0-old:docs/x.md": pin("old")})
+        dp.poll()
+        after = card()
+        self.assertEqual((before.get("course"), after["course"], after["course_from"]), (None, url("old"), "claude/a/0-old"))
+        self.assertEqual(h.card_hash(before), h.card_hash(after))
+        for c in (before, after):   # the same ask in a skipper's own record
+            h.unship_standing([c], {"s1"}, frozenset({"s1"}))
+        self.assertEqual(h.card_hash(before), h.card_hash(after))
+
+    def test_a_memo_in_a_checkout_links_its_page(self):
+        doc = T / "demo/docs/x.md"
+        rows = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"path": str(doc), "repo": "demo", "open": 1, "title": "X"}]), stderr="")
+        self.pins = {DOC: pin("here")}
+        with patch.object(h.helmlib, "peer", lambda _: "keel"), patch.object(h.helmlib, "repo_tops", lambda: {"demo": [T / "demo"]}), \
+                patch.object(h, "_checkout_branch", lambda _: "main"), patch.object(h.subprocess, "run", return_value=rows):
+            card = h.memo_cards(set())[0]
+            self.pins, h._PINS[:] = {}, []
+            bare = h.memo_cards(set())[0]
+            tree = T / "demo" / ".claude" / "worktrees" / "t"
+            with patch.object(h, "_checkout_branch", lambda top: "claude/a/1-x" if Path(top) == tree else "main"):
+                self.assertEqual(h._memo_at(str(tree / "docs/x.md")), ("demo", "claude/a/1-x", "docs/x.md"))
+        self.assertEqual((card["course"], card["course_from"], bare.get("course")), (url("here"), "claude/a/1-x", None))
+        self.assertEqual(h.card_hash(card), h.card_hash(bare))
+
+    def test_a_memo_of_a_guarded_repo_a_folder_down_is_guarded(self):
+        rows = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"path": str(T / "grp/inner/docs/x.md"), "repo": "grp/inner", "open": 1, "title": "X"}]), stderr="")
+        with patch.object(h.helmlib, "peer", lambda _: "keel"), patch.object(h.helmlib, "guarded", lambda r: r == "grp/inner"), \
+                patch.object(h.helmlib, "repo_tops", dict), patch.object(h.subprocess, "run", return_value=rows):
+            self.assertTrue(h.memo_cards(set())[0]["guarded"])
+
+    def test_the_clone_that_can_land_a_pr_names_its_card(self):
+        pr = {"number": 1, "state": "OPEN", "title": "T", "headRefName": "claude/b", "url": "https://github.com/example/app/pull/1"}
+        with patch.object(h.helmlib, "repo_tops", lambda: {"app": ["/a"], "app-work": ["/b"]}), \
+                patch.object(h, "land_facts", lambda p, top, memo: {"pr": 1, **({"head": "f" * 40} if top == "/b" else {})}):
+            cards, _ = h.pr_cards({"/a": [pr], "/b": [pr]})
+        self.assertEqual([(c["repo"], c.get("head")) for c in cards], [("app-work", "f" * 40)])
+
+    def test_an_open_pr_of_two_clones_is_one_card(self):
+        def pr(n, draft=False):
+            return {"number": n, "state": "OPEN", "title": "T%d" % n, "isDraft": draft, "headRefName": "claude/b%d" % n, "url": "https://github.com/example/app/pull/%d" % n}
+        prs = {"/a": [pr(1), pr(2, True), pr(3, True)], "/b": [pr(1), pr(2, True), pr(3, True)]}
+        with patch.object(h.helmlib, "repo_tops", lambda: {"app": ["/a"], "app-work": ["/b"]}), patch.object(h, "land_facts", lambda *_: {}):
+            cards, idle = h.pr_cards(prs, {("app-work", "claude/b3")})
+        self.assertEqual(([c["title"] for c in cards], idle), (["#1 T1", "#3 T3"], 1))
 
     def test_the_scrub_drops_a_changed_link(self):
         fence = type("Fence", (), {"scrub": lambda _, v: v.replace("secret", "<scope>")})()

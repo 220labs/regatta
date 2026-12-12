@@ -11,6 +11,14 @@
   judge reads the registry, the runs and the logins' folders once a pass, the peers side by side and a worktree's git dir
   without a process; the board gets its kill time as `STALLS_DEADLINE`, reads the landed proofs the tick kept and keeps
   60 s of it for the deploy.
+- The board reads true (helm-course-links): Fleet's headline counts runs that said something in the last day (64 of 82
+  had been silent for longer) and names the rest apart; a PR two clones of one repo list counts once; a typed skipper's
+  updates go by their last word, with the day when it is not today's; a doc ship shows no cost where none is recorded; a
+  long title is cut at a word. On a phone a decision shows its page link and a long path no longer widens the page; a
+  question's and an option's `code` is drawn as code.
+  An open PR two clones list is one card too, and a landed one keeps its ship whichever clone the ship knows. Every link
+  to a sibling branch's page names that branch; a memo read from a checkout links its page; hosts' deploy times compare
+  as moments, not as each clock's text.
 
 - The charter's answer road (docs/charterer-2026-11-01.md S6): `helm charter --answer PLAN DOC Dn "<words>"` takes the
   owner's answer from the charterer's chat to the ship's yard (`--answer-here`, which runs `ask answer … --source

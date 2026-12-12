@@ -1135,6 +1135,7 @@ def plan_cards(st, fired=None):
                                    mode=a.get("mode"), held="held for %s (dnd)" % helmlib.display(helmlib.people()[0]) if a.get("mode") == "dnd" else None,
                                    course=course, github=github, branch=t.get("branch"), hash=a.get("hash"),
                                    course_from=ask_page_from(repo, t.get("branch"), a["ref"].rpartition("#")[0]),
+                                   _hash_ids={"course": ask_here(repo, t.get("branch"), a["ref"].rpartition("#")[0])},
                                    rungs=None if t.get("guarded") else fired.get((st["id"], a["ref"]))))
     return cards
 
@@ -1188,6 +1189,13 @@ def ask_page_from(repo, branch, rel):
     the link, since a Save there answers that branch's doc, not this one's."""
     page = _page(repo, branch, rel)
     return page["branch"] if page and page["branch"] != branch else None
+
+
+def ask_here(repo, branch, rel):
+    """The page this host pins for the doc's own branch, else None: what a card's hash reads (`_hash_ids`), so a peer's or
+    a sibling branch's page, found or lost with a read, never wakes a card done or snoozed."""
+    page = _page(repo, branch, rel)
+    return page.get("url") if page.get("here") and page.get("branch") == branch else None
 
 
 def ask_links(repo, branch, rel):
@@ -1267,6 +1275,7 @@ def poll_cards(states=None):
                          branch=a.get("branch"), reversible=a.get("reversible"), recommended=a.get("recommended"),
                          course=course, github=github, frame=ask_frame(a.get("repo"), a.get("branch"), a.get("rel")),
                          course_from=ask_page_from(a.get("repo"), a.get("branch"), a.get("rel")),
+                         _hash_ids={"course": ask_here(a.get("repo"), a.get("branch"), a.get("rel"))},
                          key=ask_key(a.get("repo"), a.get("branch"), a.get("rel"), a.get("item")), rel=a.get("rel"), item=a.get("item"),
                          # an epoch, as the page's ago() reads: when the poll first saw the item, else its branch tip's time
                          updated=next((x for x in (a.get("asked"), a.get("t")) if isinstance(x, (int, float))), None),
@@ -1274,6 +1283,21 @@ def poll_cards(states=None):
                          guarded=helmlib.guarded(a.get("repo")) or None,
                          **{f: a.get(f) for f in ASK_FIELDS if not (unread and f in helmlib.DOC_TEXT)}))
     return out
+
+
+def _memo_at(path):
+    """(repo, branch, rel) of a doc by its path in a checkout this Mac has, (None, None, None) elsewhere."""
+    for name, tops in helmlib.repo_tops().items():
+        for top in tops:
+            try:
+                rel = Path(path).relative_to(top).as_posix()
+            except ValueError:
+                continue
+            parts = rel.split("/")
+            if parts[:2] == [".claude", "worktrees"] and len(parts) > 3:   # a worktree's doc is its own branch's
+                top, rel = Path(top, *parts[:3]), "/".join(parts[3:])
+            return name, _checkout_branch(top), rel
+    return None, None, None
 
 
 def memo_cards(skip_docs):
@@ -1293,16 +1317,18 @@ def memo_cards(skip_docs):
         if not r.get("open") or Path(r["path"]).name in skip_docs:
             continue
         course = github = page_from = here = None
-        if r.get("branch") and r.get("rel"):
-            course, github = ask_links((r.get("repo") or "").split("@")[0], r["branch"], r["rel"])
-            page_from = ask_page_from((r.get("repo") or "").split("@")[0], r["branch"], r["rel"])
-            here = course if _page((r.get("repo") or "").split("@")[0], r["branch"], r["rel"]).get("here") and not page_from else None
+        label = (r.get("repo") or "").split("@")[0]
+        named = bool(r.get("branch") and r.get("rel"))   # keel names them for a branch's memo alone; a checkout's is read off its path
+        at = (label, r["branch"], r["rel"]) if named else _memo_at(r["path"])
+        if all(at):
+            course, github = ask_links(*at)
+            page_from, here = ask_page_from(*at), ask_here(*at) if named else None
         out.append(_card("memo", r.get("title") or Path(r["path"]).name, helmlib.columns()[0], repo=(r.get("repo") or "").split("@")[0],
                          doc=r["path"], open=r["open"], review=r.get("review"), keel=keel_text(r.get("keel"), r.get("files")),
                          course=r.get("course") or course, github=github, course_from=None if r.get("course") else page_from,
-                         # a page a peer pins, found or lost with a read, never wakes a memo done or snoozed here
-                         _hash_ids={"course": r.get("course") or here},
-                         guarded=helmlib.guarded((r.get("repo") or "").split("/")[0].split("@")[0])))
+                         _hash_ids={"course": r.get("course") or here, "github": github if named else None},
+                         # the whole label too: a guarded repo a folder down (`group/repo`) is not named by its first part
+                         guarded=any(helmlib.guarded(x) for x in {label, label.split("/")[0]})))
     return out
 
 
@@ -1346,6 +1372,7 @@ def embark_first(cards):
         course, github = ask_links(repo, branch, rel)
         if course:
             c["course"], c["course_from"] = course, ask_page_from(repo, branch, rel)
+            c["_hash_ids"] = dict(c.get("_hash_ids") or {}, course=ask_here(repo, branch, rel))
         if github:
             c["github"] = github
     if not str(c.get("title") or "").startswith("Embark"):
@@ -1864,7 +1891,7 @@ def pr_cards(states, live=()):
     board showed 10 of one repo's 102), from prefetch_prs()'s one read per repo. A ready PR waits on the
     owner; a WIP one (draft, or `WIP:`) is Running while a live session holds its `(repo, branch)`, and
     otherwise only counted: `idle`."""
-    out, idle, memo = [], 0, {}
+    out, idle, carded, memo = [], set(), {}, {}   # by address: two clones of one GitHub repo list the same PR
     live = set(live)
     for name, tops in sorted(helmlib.repo_tops().items()):
         if helmlib.guarded(name):
@@ -1873,21 +1900,27 @@ def pr_cards(states, live=()):
             for p in states.get(str(top)) or []:
                 if str(p.get("state") or "").upper() != "OPEN":
                     continue
-                wip = p.get("isDraft") or (p.get("title") or "").startswith("WIP:")
+                wip, pid = p.get("isDraft") or (p.get("title") or "").startswith("WIP:"), p.get("url") or (name, p.get("number"))
                 if wip and (name, p.get("headRefName")) not in live:
-                    idle += 1
+                    idle.add(pid)
+                    continue
+                facts = land_facts(p, top, memo)
+                if pid in carded:   # the clone whose worktree stands at the PR's head is the one that can land it
+                    if facts.get("head") and not carded[pid].get("head"):
+                        carded[pid].update(facts, repo=name)
                     continue
                 out.append(_card("pr", "#%s %s" % (p["number"], p.get("title")), "Running" if wip else helmlib.columns()[0],
                                  repo=name, url=p.get("url"), branch=p.get("headRefName"), updated=helmlib._iso_ts(p.get("updatedAt")),
-                                 **land_facts(p, top, memo)))
-    return out, idle
+                                 **facts))
+                carded[pid] = out[-1]
+    return out, len(idle - set(carded))
 
 
 def done_cards(states, root=None):
     """Done today (board-cleanup S1: the column was always empty): each PR merged today in a repo this
     Mac has cloned, and each `launched` line dated today in a repo's autofinished log whose PR is not
     carded already. A guarded repo's are left out, as held_cards leaves them."""
-    out, seen, still_open = [], set(), set()
+    out, seen, still_open, urls = [], set(), set(), set()   # urls: two clones of one GitHub repo list the same PR under two names
     for name, tops in sorted(helmlib.repo_tops().items()):
         if helmlib.guarded(name):
             continue
@@ -1898,6 +1931,9 @@ def done_cards(states, root=None):
                 t = helmlib._iso_ts(p.get("mergedAt")) if str(p.get("state") or "").upper() == "MERGED" else None
                 if t and _today(t):
                     seen.add((name, str(p["number"])))
+                    if p.get("url") in urls:
+                        continue
+                    urls.update({p.get("url")} - {None})
                     out.append(_card("done", "#%s %s" % (p["number"], p.get("title")), "Done today", repo=name,
                                      url=p.get("url"), branch=p.get("headRefName"), updated=t))
     root = Path(root or Path.home() / "projects")
@@ -2352,7 +2388,8 @@ def doc_ships(covered=(), at=None, fence=None):
                         k_urls = getattr(k, "urls", None)
                         gh = k_urls(slug, branch, rel)[0] if k_urls else "https://github.com/%s/blob/%s/%s" % (slug, branch, rel)
                     row.update(mode=None, skipper=False, repo=name, doc=rel, github=gh,
-                               course=_page(name, branch or _checkout_branch(top), rel).get("url"))
+                               course=_page(name, branch or _checkout_branch(top), rel).get("url"),
+                               course_from=ask_page_from(name, branch or _checkout_branch(top), rel))
                     rows.append(_doc_row_scrub(fence, row))
     names = {}
     for r in rows:
@@ -2371,7 +2408,7 @@ def doc_ships(covered=(), at=None, fence=None):
     return rows
 
 
-DOC_ROW_TEXT = ("plan", "id", "doc", "github", "course", "repo")   # a doc ship's free text; the rest is the board's vocabulary
+DOC_ROW_TEXT = ("plan", "id", "doc", "github", "course", "course_from", "repo")   # a doc ship's free text; the rest is the board's vocabulary
 DOC_BAR_TEXT = ("title", "progress")
 
 
@@ -2937,7 +2974,7 @@ def _ship_doc_fields(c):
     try:
         doc_info, items = helmlib.doc_decisions(k, text, {item})
         row = items.get(item)
-        return dict(row, doc_title=doc_info["title"][:160], summary=doc_info["summary"]) if row else {}
+        return dict(row, doc_title=helmlib.clip(doc_info["title"], 160), summary=doc_info["summary"]) if row else {}
     except Exception:   # noqa: BLE001
         return {}
 
@@ -2969,7 +3006,7 @@ def unship_standing(cards, standing_ids, keep_hash=frozenset()):
         if not standing_ids.intersection(ids):
             continue
         if keep_hash.intersection(ids):
-            c["_hash_ids"] = {k: c[k] for k in ("plan_id", "plan_ids") if k in c}
+            c["_hash_ids"] = dict(c.get("_hash_ids") or {}, **{k: c[k] for k in ("plan_id", "plan_ids") if k in c})
         real = [i for i in ids if i not in standing_ids]
         # the record's id was what told two guarded standing cards apart: keep the key it gave (key_cards
         # and strip_guarded salt from it), or a done on one would hide the other
@@ -3263,6 +3300,15 @@ def _hhmm(ts, tz):
         return "—"
 
 
+def _stamp(ts, at, tz):
+    """A list's time: the clock on `at`'s own day, the day (`Dec 10`) before it — a bare 17:18 over 23:13 reads as disorder."""
+    try:
+        t, n = dt.datetime.fromtimestamp(float(ts), tz), dt.datetime.fromtimestamp(float(at), tz)
+    except (OSError, OverflowError, TypeError, ValueError):
+        return "—"
+    return t.strftime("%H:%M") if t.date() == n.date() else "%s %d" % (t.strftime("%b"), t.day)
+
+
 def _fence_state():
     """(blind, common, reg, conf): blind is True when guarded() or confidential scopes cannot be trusted."""
     try:
@@ -3492,7 +3538,7 @@ def skippers_view(states, skippers, cards, polled, at):
                     "model": _fmt_model(skipperlib.MODEL), "mode": smode, "typed": False, "lease": lease_v, "gen": gen,
                     "health": health, "why": why, "ctx": ctx_v, "age": age_s, "age_h": age_h,
                     "session": sess if alive and sess else None, "ships": ships_out, "asks": asks_out,
-                    "updates": [[_hhmm(u_t, tz), scrub(_scalar(u_s))] for u_t, u_s in raw_upd[:10] if u_s]})
+                    "updates": [[_stamp(u_t, at, tz), scrub(_scalar(u_s))] for u_t, u_s in raw_upd[:10] if u_s]})
     for st in skippers:
         sid = (st.get("manager") or {}).get("session")
         if not sid or sid in seen_sess or st.get("guarded") or (st.get("repo") and _repo_fenced(repo_name(st["repo"]), common, conf, st["repo"], reg=reg)):
@@ -3510,12 +3556,13 @@ def skippers_view(states, skippers, cards, polled, at):
         idle_s = (at - float(reg_r.get("statusUpdatedAt") or reg_r.get("updatedAt") or 0) / 1000.0) if reg_r.get("status") == "idle" else 0
         health = "context" if (ctx_tok or 0) >= skipperlib.ROTATE_CONTEXT else "quiet" if idle_s >= skipperlib.QUIET_FOR else "live"
         why = ("%dk tokens" % ((ctx_tok or 0) // 1000)) if health == "context" else ("idle %dm" % int(idle_s // 60) if health == "quiet" else "")
-        upd = [[_hhmm(t.get("updated") or at, tz), scrub(_scalar("%s: %s" % (t.get("title") or t["id"], t.get("progress") or t.get("status"))))]
-               for t in st_tasks[-8:] if not t.get("guarded")]
+        # by each task's last word: the record keeps them in the order they were made
+        upd = [[_stamp(t.get("updated") or at, at, tz), scrub(_scalar("%s: %s" % (t.get("title") or t["id"], t.get("progress") or t.get("status"))))]
+               for t in sorted((t for t in st_tasks if not t.get("guarded")), key=lambda t: -float(t.get("updated") or 0))[:8]]
         out.append({"id": "typed:" + _scalar(sid), "scope": _scalar(reg_r.get("name") or st.get("topic") or sid[:8]), "host": here, "login": "—",
                     "model": _fmt_model(skipperlib.MODEL), "mode": "auto", "typed": True, "lease": None, "gen": 0,
                     "health": health, "why": why, "ctx": [int(round(ctx_tok / 1000.0)), rot_k] if ctx_tok is not None else None,
-                    "age": "—", "age_h": 0, "session": sid, "ships": [], "asks": [], "updates": list(reversed(upd))})
+                    "age": "—", "age_h": 0, "session": sid, "ships": [], "asks": [], "updates": upd})
     out.sort(key=lambda k: (SKIPPER_ORDER.get(k["health"], 9), k["scope"], k.get("id") or ""))
     return out
 
@@ -4336,7 +4383,7 @@ def reports_view(prs, at, empty=False, covered=()):
                 days[wi_u]["spend"][key] = round(days[wi_u]["spend"].get(key, 0.0) + cost, 4)
                 if key not in ("loose", SPEND_HIDDEN):
                     days[wi_u]["ship_names"][key] = sname or fence.scrub(u_repo)
-    seen_pr, still_open = set(), set()
+    seen_pr, still_open, by_url = set(), set(), {}   # by_url: two clones of one GitHub repo count a PR once
     for name, tops in sorted(rtops.items()):
         if any(_repo_fenced(name, common, conf, t, reg=reg) for t in (tops or [None])) or any(helmlib.guarded(str(t)) for t in tops):
             continue
@@ -4352,9 +4399,16 @@ def reports_view(prs, at, empty=False, covered=()):
             sname, sid, step = branch_map.get((name, br)) or (None, None, "")
             if sid:
                 days[wi_m]["ship_names"][sid] = sname
+            twin = by_url.get(p.get("url"))
+            if twin:   # the ship may know the repo by either clone's name
+                if sid and not twin["ship"]:
+                    twin.update(ship=sid, ship_name=sname, repo=_scalar(name), **({"step": scrub(_scalar(step))} if step else {}))
+                continue
             mt = helmlib._iso_ts(p.get("mergedAt"))
             days[wi_m]["landed"].append({"_t": float(mt), "ship": sid, "ship_name": sname, "repo": _scalar(name), "kind": "pr",
-                                         "what": "#%s" % num_s, "url": p.get("url"), "step": scrub(_scalar(step or (p.get("title") or "")[:60])), "t": _hhmm(mt, tz)})
+                                         "what": "#%s" % num_s, "url": p.get("url"), "step": scrub(_scalar(step or helmlib.clip(p.get("title"), 60))), "t": _hhmm(mt, tz)})
+            if p.get("url"):
+                by_url[p["url"]] = days[wi_m]["landed"][-1]
     proj_root = Path(os.environ.get("PLAN_PROJECTS_ROOT") or (Path(os.environ.get("HOME") or Path.home()) / "projects"))
     for f in (sorted(list(proj_root.glob("*/.git/claude/autofinished")) + list(proj_root.glob("*/*/.git/claude/autofinished"))) if common else ()):
         rel_name = str(f.parent.parent.parent.relative_to(proj_root))
@@ -4382,7 +4436,7 @@ def reports_view(prs, at, empty=False, covered=()):
                 "_t": float(ts_a), "ship": sid, "ship_name": sname, "repo": _scalar(short), "kind": "pr" if pr_m else "branch",
                 "what": ("#%s" % pr_m.group(1)) if pr_m else _scalar(session_topic({"branch": br})),
                 "url": ("https://github.com/%s/pull/%s" % (slug, pr_m.group(1))) if (pr_m and slug) else None,
-                "step": scrub(_scalar(step or common.autofinished_phrase(e)[:60])), "t": _hhmm(ts_a, tz),
+                "step": scrub(_scalar(step or helmlib.clip(common.autofinished_phrase(e), 60))), "t": _hhmm(ts_a, tz),
             })
     for d in days:
         for k_list in ("landed", "finished", "events"):
@@ -4427,7 +4481,7 @@ def board_sig(st, eng=None):
     # S12's ship facts and task reports can change with no card moving. Hash the sampled lease verdict,
     # progress and the ladder's set dates (`helm ship --due` moves no card), never the ticking
     # expiry or what moves with spend and the clock (eta, slip, est): a new report redeploys, not every poll.
-    ships = [{"id": r.get("id"), "mode": r.get("mode"), "skipper": r.get("skipper"),
+    ships = [{"id": r.get("id"), "mode": r.get("mode"), "skipper": r.get("skipper"), "course": r.get("course"),
               "charterers": r.get("charterers"), "charter_names": r.get("charter_names"),   # S6: names, never a renewal's time
               "ladder": {k: (r.get("ladder") or {}).get(k) for k in ("due", "shipped")} if isinstance(r.get("ladder"), dict) else None,
               "bars": [{"id": b.get("id"), "progress": b.get("progress")}
@@ -5097,7 +5151,7 @@ function card(c,i){var m=[];if(c.plan)m.push(esc(c.plan));if(c.repo)m.push(esc(c
  if(c.open)x.push(c.open+' open');if(c.keel)x.push(esc(c.keel));if(c.review)x.push(esc(c.review));if(c.evidence)x.push(esc(c.evidence));
  if(c.rule)x.push(esc(c.rule)+(c.action?' → '+esc(c.action):''));
  if(c.held)x.push(esc(c.held));
- var link=(c.course?' <a href="'+esc(c.course)+'">course</a>':'')+(c.github&&!c.course?' <a href="'+esc(c.github)+'">github</a>':'')+(c.url?' <a href="'+esc(c.url)+'">open</a>':'');
+ var link=(c.course?' <a href="'+esc(c.course)+'"'+(c.course_from?' title="deployed from '+esc(c.course_from)+'">page':'>course')+'</a>':'')+(c.github&&!c.course?' <a href="'+esc(c.github)+'">github</a>':'')+(c.url?' <a href="'+esc(c.url)+'">open</a>':'');
  return '<div class="card c'+i+'"><div class="t">'+esc(c.kind==='ask'?'? ':c.kind==='human'?'◯ ':c.kind==='pr'?'⇡ ':c.kind==='permission'?'! ':c.kind==='stall'?'⚠ ':c.kind==='waiting'?'… ':c.kind==='held'?'⏸ ':c.kind==='done'?'✓ ':'')+esc(c.title)+link+'</div><div class="m">'+m.join(' · ')+'</div>'+(x.length?'<div class="m">'+x.join(' · ')+'</div>':'')+'</div>'}
 // the owner's column groups by kind (board-cleanup S1: 130 cards in one list), five each, "+N more" to open
 var KINDS=[['asks',['ask']],['stalls',['stall','road']],['sessions waiting',['waiting','permission','task']],['PRs',['pr','held']],['memos',['memo','lookout']]],SHOW=5,more={};
