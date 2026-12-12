@@ -88,10 +88,11 @@
   review's wall). A forced landing runs in paid overage as its forced build did: start_env drops the unattended
   markers, so dispatch's refusal of an unattended `--force` past overage does not fire on this road. Not yet carried:
   a landing a chain (`autofinish-run --by chain`), the lander or the drain road's rebuilt finish starts again picks
-  its own login, as before. A forced landing is judged against this host's logins only (a host reads only its own):
-  the put refuses where no candidate host meets the login by this host's word, but a landing settled from its build
-  (`ledger_to_finish`), or put where only peers could take it, stays queued where no host has the login, and the sweeps
-  card it `queue-unclaimed`, as any entry no host may claim.
+  its own login, as before (issue [relaunch-forced-pin]). A forced landing is judged against this host's logins only
+  (a host reads only its own): the put refuses where no candidate host meets the login by this host's word, but a
+  landing settled from its build (`ledger_to_finish`), or put where only peers could take it, stays queued where no
+  host has the login, and the sweeps card it `queue-unclaimed`, as any entry no host may claim
+  (issue [forced-landing-unclaimed]).
 - built-park-landing: `build-review restore-brief`, where the receipt road answers 3, restores the brief from the
   branch's history when HEAD keeps exactly one `.review` of the topic, its brief is the newest of the topic HEAD's
   history held, and that brief's last version before its removal hashes to the review's `sha256`: committed as those
