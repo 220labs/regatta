@@ -651,9 +651,9 @@ def _run_live(
 
     def _stop_guest(reason: str) -> tuple[bool, str]:
         del reason
-        # R19 stops the run's own guest: a sample taken before this run launched (or --reuse'd) one would stop a
-        # guest an earlier --keep run left, whose launch precheck blocks this run anyway
-        if not node.owns_guest(run):
+        # R19 stops the run's own guest: a sample taken before this run's launch began (its precheck read no guest
+        # of that name) or a --reuse would stop a guest an earlier --keep run left, whose precheck blocks this run
+        if not (node.owns_guest(run) or node.launch_begun):
             return False, "not stopped: %s is not this run's guest" % node_name
         return stop_ephemeral_guest(hv, node_name, ssh_bin=ssh_bin)
 

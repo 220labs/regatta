@@ -190,7 +190,7 @@ def discover_tree_hooks(tree_root: Path, ref: str | None = None) -> list[str]:
             try:
                 manifest_text = manifest.read_text(encoding="utf-8")
             except OSError as e:
-                raise Transport("could not read %s: %s" % (manifest, e)) from None
+                raise Blocked("could not read the tree under test on the controller: %s: %s" % (manifest, e)) from None
             hooks.update(_hooks_from_manifest_text(mod_dir.name, manifest_text))
         else:
             hooks.update(_hooks_from_dir(mod_dir.name, hooks_dir))
@@ -226,14 +226,14 @@ def _discover_tree_hooks_at_ref(tree_root: Path, ref: str) -> list[str]:
             timeout=GIT_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
-        raise Transport("git ls-tree %s timed out" % ref) from None
+        raise Blocked("could not read the tree under test on the controller: git ls-tree %s timed out" % ref) from None
     except OSError as e:
-        raise Transport("git ls-tree %s failed: %s" % (ref, e)) from None
+        raise Blocked("could not read the tree under test on the controller: git ls-tree %s failed: %s" % (ref, e)) from None
     if r.returncode != 0:
         # An unreadable tree is no empty hook set: an empty set would read as nothing to check. The read is the
-        # controller's own, as `_git_blob_text(strict=True)`'s is: no verdict on the tree under test (blocked)
+        # controller's own: no verdict on the tree under test (blocked), and no lost node either
         detail = (r.stderr or r.stdout).strip() or ("exit %d" % r.returncode)
-        raise Transport("git ls-tree %s failed: %s" % (ref, detail))
+        raise Blocked("could not read the tree under test on the controller: git ls-tree %s failed: %s" % (ref, detail))
     by_mod: dict[str, list[str]] = {}
     for rel in r.stdout.splitlines():
         parts = rel.split("/")
@@ -243,12 +243,20 @@ def _discover_tree_hooks_at_ref(tree_root: Path, ref: str) -> list[str]:
     for mod_name, rels in sorted(by_mod.items()):
         manifest_rel = "modules/%s/hooks/hooks.json" % mod_name
         if manifest_rel in rels:
-            hooks.update(_hooks_from_manifest_text(mod_name, _git_blob_text(tree_root, ref, manifest_rel, strict=True)))
+            hooks.update(_hooks_from_manifest_text(mod_name, _tree_blob_text(tree_root, ref, manifest_rel)))
             continue
         for rel in sorted(rels):
-            if _is_claude_hook_candidate(mod_name, rel, _git_blob_text(tree_root, ref, rel, strict=True)):
+            if _is_claude_hook_candidate(mod_name, rel, _tree_blob_text(tree_root, ref, rel)):
                 hooks.add(rel)
     return sorted(hooks)
+
+
+def _tree_blob_text(tree_root: Path, ref: str, rel: str) -> str:
+    """A file of the tree under test, read on the controller: a failed read is blocked, never a lost node."""
+    try:
+        return _git_blob_text(tree_root, ref, rel, strict=True)
+    except Transport as e:
+        raise Blocked("could not read the tree under test on the controller: %s" % e) from None
 
 
 def _git_blob_text(
@@ -752,6 +760,9 @@ class LiveNode:
         # exits non-zero by itself made none (S1's contract, carry/S1-from-S2.md): its refusal of an
         # existing (kept) guest must never drop that guest.
         self.guest_launched: bool = False
+        # True once the launch precheck read no guest of that name and the launch began: a guest standing from
+        # then on is this run's, so R19 may stop it mid-launch (never a drop: that stays guest_launched's)
+        self.launch_begun: bool = False
         self._wall_budget_fn: Callable[[], float | None] | None = None
         # R19: once memory tripped, no further command reaches the node but cleanup (a drop, a queue cancel)
         self._abort_check: Callable[[], None] | None = None
@@ -804,6 +815,7 @@ class LiveNode:
                     "a guest named %s already stands (%s): drop it (shakedown drop) or run with --reuse"
                     % (self.node_name, standing)
                 )
+            self.launch_begun = True
         if is_up:
             self.last_up_stdout = ""
             self.up_completed = False

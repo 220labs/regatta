@@ -1834,7 +1834,7 @@ class ShakedownTests(unittest.TestCase):
         self.assertFalse(ln2.up_completed)
 
     def test_bad_tree_ref_is_refused_before_any_guest_and_ls_tree_failure_raises(self) -> None:
-        with self.assertRaisesRegex(R.Transport, "ls-tree"):
+        with self.assertRaisesRegex(R.Blocked, "on the controller: git ls-tree"):
             R.discover_tree_hooks(MOD.parents[1], ref="no-such-ref-xyz")
 
         (self.cfg / "shakedown").mkdir(parents=True)
@@ -2378,6 +2378,54 @@ class ShakedownTests(unittest.TestCase):
         self.assertIn("Stop: failed (not stopped: shakedown-1 is not this run's guest).", out.getvalue())
         self.assertEqual(seen_term, [signal.SIG_IGN])
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_live_run_stops_its_own_guest_mid_launch_once_the_precheck_read_none(self) -> None:
+        log = self.case_dir / "launch.log"
+        count = self.case_dir / "memcount"
+        count.write_text("0", encoding="utf-8")
+        ssh = self.case_dir / "ssh-stub"
+        ssh.write_text(
+            "#!/bin/sh\nprintf 'ssh %s\\n' \"$*\" >> " + json.dumps(str(log)) + "\n"
+            'last=""; for a in "$@"; do last="$a"; done\n'
+            'case "$last" in\n'
+            "  *MemAvailable*) n=$(cat " + json.dumps(str(count)) + "); n=$((n+1)); echo $n > " + json.dumps(str(count))
+            + "; if [ $n -le 1 ]; then echo 4096; else echo 1000; fi ;;\n"
+            "  *'incus config get'*) echo true ;;\n"
+            "  *'incus list'*) echo '[]' ;;\n"
+            "esac\nexit 0\n",
+            encoding="utf-8",
+        )
+        ssh.chmod(0o755)
+        yard = self.case_dir / "yard-stub"
+        yard.write_text(
+            "#!/bin/sh\nprintf 'yard-node %s\\n' \"$*\" >> " + json.dumps(str(log)) + "\n"
+            'case "$1" in launch) sleep 2; echo launch-end >> ' + json.dumps(str(log)) + " ;; esac\nexit 0\n",
+            encoding="utf-8",
+        )
+        yard.chmod(0o755)
+        (self.cfg / "shakedown").mkdir(parents=True)
+        (self.cfg / "shakedown" / "hypervisor").write_text("hv-stub\n", encoding="utf-8")
+        rows = CLI.resolve_scenarios(MOD / "scenarios", "provision")
+        args = types.SimpleNamespace(tree="HEAD", node=None, reuse=False, keep=True, wall_min=None, night_max=None,
+                                     mem_floor_mib=None, out=None)
+        env = {"REGATTA_CONFIG": str(self.cfg), "REGATTA_STATE": str(self.state), "SHAKEDOWN_SSH": str(ssh),
+               "SHAKEDOWN_YARD_NODE": str(yard), "SHAKEDOWN_POLL_SECONDS": "0.5"}
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = CLI._run_live(args, [(n, m) for n, _, m in rows], self.state / "sd")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        calls = log.read_text(encoding="utf-8").splitlines()
+        stop = next(i for i, ln in enumerate(calls) if "incus stop --force shakedown-1" in ln)
+        self.assertLess(stop, calls.index("launch-end"))
+        self.assertEqual(rc, 3)
+        self.assertNotIn("Stop: failed", out.getvalue())
 
     def test_an_interrupt_after_a_failed_memory_stop_still_drops_under_keep(self) -> None:
         samples = [4096, 1000]
