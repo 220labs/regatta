@@ -287,6 +287,25 @@ has "$T/err" "is not there (not mounted, or not running)" "…put's own down mis
 lacks "$T/err" "is not the one verified limited" "…never the id check's hold, on a folder not there to read"
 mv "$T/share_d.aside" "$T/drive/share_d"
 check "$("$B/publish" --retry > "$T/out" 2> "$T/err"; echo $?)" "0" "the mount back: the retry delivers"
+# the Drive share's stat never returns: the gate's look and put's share one probe, so the call waits once
+cat > "$T/hung.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, pathlib, sys, threading, time
+loader = importlib.machinery.SourceFileLoader("publish", sys.argv[1])
+pub = importlib.util.module_from_spec(importlib.util.spec_from_loader("publish", loader))
+sys.dont_write_bytecode = True   # no __pycache__ beside the tool (a Linux python writes one there)
+loader.exec_module(pub)
+# Leave healthy probes room to answer on a loaded runner too.
+pub.PROBE_TIMEOUT = 2.0
+hung, real, never, waits = pathlib.Path(sys.argv[2]), pathlib.Path.is_dir, threading.Event(), []
+pathlib.Path.is_dir = lambda self: (waits.append(self), never.wait()) if self == hung else real(self)
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    rc = pub.main(["--data", sys.argv[3]])
+err = err.getvalue()
+print("rc", rc, "waits", len(waits), "drive", err.count(f"→ drive queued: {hung} did not answer in 2 s"))
+PY
+check "$(python3 "$T/hung.py" "$B/publish" "$T/drive/share_d" "$P/sec-a/docs/x.md" 2>&1)" "rc 1 waits 1 drive 1" "a confidential repo's file, the Drive share hung: queued after one wait, the gate's and put's"
+check "$("$B/publish" --retry > "$T/out" 2> "$T/err"; echo $?)" "0" "…and the retry delivers once it answers"
 check "$(pub --data "$P/sec-a/docs/x.md")" "0" "a verified confidential repo's file"
 check "$(cat "$T/drive/share_d/sec-a/docs/x.md")" "s" "…reaches Drive"
 check "$(yes_if -e "$T/nas/share_d/sec-a")" "no" "…never the NAS"

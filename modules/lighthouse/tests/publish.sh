@@ -203,6 +203,422 @@ check "$(pub --retry --dest drive)" "2" "--retry takes no --dest"
 check "$(pub --data --delete --dest drive "$P/repo/docs/b.md")" "2" "--delete with --dest: refused, a move keeps two copies"
 check "$(cat "$P/repo/docs/b.md")" "changed" "…and the source stays"
 
+echo "streaming, an unreadable source, and a destination whose stat never returns (the module, patched)"
+"$B/publish" --retry > /dev/null 2>&1
+head -c 1000 /dev/urandom > "$P/repo/docs/big.bin"; : > "$P/repo/docs/empty.bin"
+echo "hung" > "$P/repo/docs/h1.md"; echo "hung" > "$P/repo/docs/h2.md"; echo "locked" > "$P/repo/docs/locked.md"
+cat > "$T/harness.py" <<'PY'
+import contextlib, hashlib, importlib.machinery, importlib.util, io, os, pathlib, sys, threading
+loader = importlib.machinery.SourceFileLoader("publish", sys.argv[1])
+pub = importlib.util.module_from_spec(importlib.util.spec_from_loader("publish", loader))
+sys.dont_write_bytecode = True   # no __pycache__ beside the tool (a Linux python writes one there)
+loader.exec_module(pub)
+P, N, D, Q = (pathlib.Path(os.environ[k]) for k in ("PUBLISH_PROJECTS", "PUBLISH_NAS", "PUBLISH_DRIVE", "PUBLISH_STATE"))
+share = pub.SHARES["data"]
+
+
+def call(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = pub.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def waiting():
+    return len(list((Q / "queue").glob("*.json"))) if (Q / "queue").is_dir() else 0
+
+
+# 1000 bytes in 7-byte chunks: 142 full reads and a short last one, copy and read-back
+pub.CHUNK = 7
+updates = []
+
+
+class Sha:
+    def __init__(self):
+        self.h = hashlib.sha256()
+
+    def update(self, b):
+        updates.append(len(b))
+        self.h.update(b)
+
+    def digest(self):
+        return self.h.digest()
+
+
+class Hashlib:
+    sha256 = Sha
+    sha1 = hashlib.sha1
+
+
+pub.hashlib = Hashlib
+rc, out, err = call("--data", str(P / "repo/docs/big.bin"), str(P / "repo/docs/empty.bin"))
+pub.hashlib = hashlib
+print("chunked rc", rc)
+print("chunks", len(updates), max(updates))
+for root in (N, D):
+    print("chunked same", root.name, sha(root / share / "repo/docs/big.bin") == sha(P / "repo/docs/big.bin"))
+    print("empty same", root.name, (root / share / "repo/docs/empty.bin").read_bytes() == b"")
+    print("no temp", root.name, not [n for n in os.listdir(root / share / "repo/docs") if n.endswith(".tmp")])
+
+# a read-back that differs is a miss at each destination, queued, and neither counts as down
+real_digest = pub.digest
+pub.digest = lambda path: (b"x" * 32, 3)
+rc, out, err = call("--data", str(P / "repo/docs/big.bin"), str(P / "repo/docs/empty.bin"))
+pub.digest = real_digest
+print("mismatch rc", rc)
+print("mismatch line", "read-back differs from the source (3 of 1000 bytes)" in err, err.count("queued: read-back"))
+print("mismatch queued", waiting())
+call("--retry")
+print("mismatch retried", waiting())
+
+# a source that cannot be read: said at each destination, never queued, no destination down
+real_open = open
+
+
+def locked_open(path, *a, **k):
+    if str(path).endswith("locked.md"):
+        raise PermissionError(13, "Permission denied", str(path))
+    return real_open(path, *a, **k)
+
+
+pub.open = locked_open
+rc, out, err = call("--data", str(P / "repo/docs/locked.md"), str(P / "repo/docs/h1.md"))
+del pub.open
+print("unreadable rc", rc)
+print("unreadable line", err.count("locked.md → nas source unreadable: Permission denied"),
+      err.count("locked.md → drive source unreadable: Permission denied"), "queued: source" in err)
+print("unreadable queued", waiting(), "published share_d/repo/docs/h1.md → nas, drive" in out)
+
+# a read that fails mid-stream is the source's too: the temp file goes, nothing queued
+class Flaky:
+    def __init__(self, f):
+        self.f = f
+
+    def read(self, n):
+        raise OSError(5, "Input/output error")
+
+    def close(self):
+        self.f.close()
+
+    def fileno(self):
+        return self.f.fileno()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+
+def flaky_open(path, *a, **k):
+    f = real_open(path, *a, **k)
+    return Flaky(f) if str(path).endswith("locked.md") and "w" not in (a[0] if a else k.get("mode", "r")) else f
+
+
+pub.open = flaky_open
+rc, out, err = call("--data", str(P / "repo/docs/locked.md"))
+del pub.open
+print("midread rc", rc, err.count("source unreadable: Input/output error"), waiting())
+print("midread no temp", not [n for r in (N, D) for n in os.listdir(r / share / "repo/docs") if n.endswith(".tmp")])
+
+# Source descriptor metadata failures belong to the source, before and after streaming.
+real_fstat = os.fstat
+fstat_source = P / "repo/docs/fstat-fails.md"
+fstat_good = P / "repo/docs/fstat-good.md"
+bad_rel, good_rel = "repo/docs/fstat-fails.md", "repo/docs/fstat-good.md"
+fstat_source.write_text("bad metadata")
+bad_identity = fstat_source.stat()
+for at in (1, 2):
+    for existing in (False, True):
+        if existing:
+            pub.enqueue("data", "nas", bad_rel, fstat_source, "previous miss")
+        entry = pub.qfile("data", "nas", bad_rel)
+        before = entry.read_bytes() if entry.exists() else None
+        calls = 0
+
+        def failing_fstat(fd):
+            global calls
+            st = real_fstat(fd)
+            if (st.st_dev, st.st_ino) == (bad_identity.st_dev, bad_identity.st_ino):
+                calls += 1
+                if calls == at:
+                    raise OSError(5, "Input/output error")
+            return st
+
+        run = pub.Run()
+        pub.os.fstat = failing_fstat
+        leaked = False
+        try:
+            result = run.copy("data", fstat_source, bad_rel)
+        except OSError:
+            leaked, result = True, {}
+        finally:
+            pub.os.fstat = real_fstat
+        after = entry.read_bytes() if entry.exists() else None
+        expected = {d: pub.SOURCE + "Input/output error" for d in ("nas", "drive")}
+        no_temp = not [n for r in (N, D) for n in os.listdir(r / share / "repo/docs") if n.endswith(".tmp")]
+        print("fstat source", at, existing, not leaked, result == expected, before == after,
+              waiting() == int(existing), not run.down, no_temp)
+        fstat_good.write_text(f"healthy-{at}-{existing}")
+        healthy = run.copy("data", fstat_good, good_rel)
+        after = entry.read_bytes() if entry.exists() else None
+        print("fstat healthy", at, existing, healthy == dict(nas=None, drive=None),
+              all((r / share / good_rel).read_bytes() == fstat_good.read_bytes() for r in (N, D)),
+              before == after, waiting() == int(existing))
+        for rel in (bad_rel, good_rel):
+            for dest in ("nas", "drive"):
+                pub.dequeue("data", dest, rel)
+fstat_source.unlink()
+fstat_good.unlink()
+
+# A down NAS must not queue a source that later fails at Drive or at the final identity check.
+# Existing retry entries are intentional: retain their exact bytes on a failed fresh copy.
+original_put = pub.put
+queued_source = P / "repo/docs/queued-locked.md"
+queued_rel = "repo/docs/queued-locked.md"
+
+
+def replace_queued_source():
+    replacement = queued_source.with_suffix(".new")
+    replacement.write_text("version-two")
+    replacement.replace(queued_source)
+
+
+for failure in ("read", "replace", "final"):
+    for existing in (False, True):
+        queued_source.write_text("version-one")
+        if existing:
+            pub.enqueue("data", "nas", queued_rel, queued_source, "previous miss")
+        entry = pub.qfile("data", "nas", queued_rel)
+        before = entry.read_bytes() if entry.exists() else None
+
+        def fail_after_nas(src, root, rel, dest_name, keep=None):
+            if dest_name == "nas":
+                if failure == "replace":
+                    replace_queued_source()
+                raise pub.Miss("NAS is down", down=True)
+            copied = original_put(src, root, rel, dest_name, keep)
+            if failure == "final":
+                replace_queued_source()
+            return copied
+
+        pub.put = fail_after_nas
+        if failure == "read":
+            pub.open = flaky_open
+        run = pub.Run()
+        result = run.copy("data", queued_source, queued_rel)
+        pub.put = original_put
+        if failure == "read":
+            del pub.open
+        after = entry.read_bytes() if entry.exists() else None
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = pub.report("data", queued_rel, result)
+        print("failed source queue", failure, existing, before == after, waiting(),
+              all(r and r.startswith((pub.SOURCE, pub.CHANGED)) for r in result.values()),
+              "queued:" not in err.getvalue(), not got, queued_source.exists())
+        # With the source readable again and both destinations up, only an older entry may retry.
+        rc, out, err = call("--retry")
+        print("failed source retry", failure, existing, rc, waiting(), "published " in out)
+queued_source.unlink()
+
+# a share root that vanishes mid-call (unmounted after the first file): seen gone, never made again
+pub.CHUNK = 8 << 20
+real_put = pub.put
+gone = N / share
+
+
+def put_then_unmount(src, root, rel, dest_name, keep=None):
+    copied = real_put(src, root, rel, dest_name, keep)
+    if root == gone and gone.is_dir():
+        gone.rename(N / "share_d.off")
+    return copied
+
+
+pub.put = put_then_unmount
+rc, out, err = call("--data", str(P / "repo/docs/h1.md"), str(P / "repo/docs/h2.md"))
+pub.put = real_put
+print("vanish", rc, gone.exists(), err.count("h2.md → nas queued:"), "is not there" in err)
+(N / "share_d.off").rename(gone)
+call("--retry")
+
+# Replacing a source after NAS copied it must not delete the replacement or report two good copies.
+source = P / "repo/docs/replaced.md"
+source.write_text("version-one")
+
+
+def replace_after_nas(src, root, rel, dest_name, keep=None):
+    copied = real_put(src, root, rel, dest_name, keep)
+    if src == source and dest_name == "nas":
+        replacement = source.with_suffix(".new")
+        replacement.write_text("version-two")
+        replacement.replace(source)
+    return copied
+
+
+pub.put = replace_after_nas
+rc, out, err = call("--data", "--strict", "--delete", str(source))
+pub.put = real_put
+print("replaced", rc, source.read_text(), (N / share / "repo/docs/replaced.md").read_text(),
+      "source changed" in err, "deleted " in out, waiting())
+print("replace-words", "source unreadable" in err, "publish it again" in err,
+      "it changed while publishing" in err, "not every destination" in err)
+
+# A change during the second copy, including an in-place rewrite, is detected too.
+for replace in (True, False):
+    source.write_text("version-one")
+
+    def change_drive(src, root, rel, dest_name, keep=None):
+        if src == source and dest_name == "drive":
+            if replace:
+                replacement = source.with_suffix(".new")
+                replacement.write_text("version-two")
+                replacement.replace(source)
+            else:
+                source.write_text("version-two")
+        return real_put(src, root, rel, dest_name, keep)
+
+    pub.put = change_drive
+    rc, out, err = call("--data", "--strict", "--delete", str(source))
+    print("second-copy change", replace, rc, source.read_text(), "source changed" in err)
+pub.put = real_put
+
+# A filesystem with coarse timestamps can miss an equal-size rewrite: compare streamed digests too.
+source.write_text("version-one")
+real_stat_identity = pub.stat_identity
+stable = pub.source_identity(source)
+pub.stat_identity = lambda st: stable
+pub.put = change_drive
+rc, out, err = call("--data", "--strict", "--delete", str(source))
+pub.put = real_put
+pub.stat_identity = real_stat_identity
+print("second-copy digest", rc, source.read_text(), "source changed between copies" in err)
+
+# Recheck identity and digest after report, immediately before the source would be deleted.
+real_report = pub.report
+source.write_text("version-one")
+
+
+def change_after_report(*args):
+    got = real_report(*args)
+    replacement = source.with_suffix(".new")
+    replacement.write_text("version-two")
+    replacement.replace(source)
+    return got
+
+
+pub.report = change_after_report
+rc, out, err = call("--data", "--strict", "--delete", str(source))
+pub.report = real_report
+print("before-delete change", rc, source.read_text(), "kept " in err, "deleted " in out)
+
+source.write_text("version-one")
+stable = pub.source_identity(source)
+pub.stat_identity = lambda st: stable
+
+
+def change_bytes_after_report(*args):
+    got = real_report(*args)
+    source.write_text("version-two")
+    return got
+
+
+pub.report = change_bytes_after_report
+rc, out, err = call("--data", "--strict", "--delete", str(source))
+pub.report = real_report
+pub.stat_identity = real_stat_identity
+print("before-delete digest", rc, source.read_text(), "source changed after the copies" in err)
+source.unlink()
+
+# the NAS root's stat never returns: Drive still gets both files, the NAS is waited on once
+# Leave healthy probes room to answer on a loaded runner too.
+pub.PROBE_TIMEOUT = 2.0
+hung = N / share
+real_is_dir = pathlib.Path.is_dir
+never = threading.Event()
+waits = []
+
+
+def is_dir(self):
+    if self == hung:
+        waits.append(self)
+        never.wait()
+    return real_is_dir(self)
+
+
+pathlib.Path.is_dir = is_dir
+rc, out, err = call("--data", str(P / "repo/docs/h1.md"), str(P / "repo/docs/h2.md"))
+print("hung rc", rc)
+print("hung drive", (D / share / "repo/docs/h1.md").read_text().strip(), (D / share / "repo/docs/h2.md").read_text().strip())
+print("hung once", len(waits))
+print("hung line", err.count("→ nas queued:"), "did not answer in 2 s" in err)
+rc, out, err = call("--status")
+print("hung status", rc, f"data  nas   DOWN    {hung} did not answer" in out, "data  drive ok" in out, len(waits))
+
+# A verified confidential folder's gate and put share the same timeout, without a Drive API fixture.
+gate = pub.Gate.__new__(pub.Gate)
+gate.key_of = lambda rel: ("repo", "scope", True)
+gate.limited = lambda *args: None
+gate.folder = lambda rel: "repo"
+hung = D / share
+before = len(waits)
+pub.PROBED.clear()
+run = pub.Run()
+run.gates["data"] = gate
+result = run.copy("data", P / "repo/docs/h1.md", "repo/docs/h1.md", dests=("drive",))
+print("hung gate", "did not answer" in result["drive"], hung in run.down, len(waits) - before)
+PY
+python3 "$T/harness.py" "$B/publish" > "$T/py" 2>&1
+check "$(grep '^chunked rc' "$T/py")" "chunked rc 0" "a chunked copy (7-byte chunks): exit 0"
+check "$(grep -c '^chunked same .* True$' "$T/py")" "2" "…the same bytes at both destinations"
+check "$(grep '^chunks' "$T/py")" "chunks 572 7" "…in 143 chunks of at most 7 bytes, copy and read-back, per destination"
+check "$(grep -c '^empty same .* True$' "$T/py")" "2" "…an empty file too"
+check "$(grep -c '^no temp .* True$' "$T/py")" "2" "…and no temp file left"
+check "$(grep '^mismatch rc' "$T/py")" "mismatch rc 1" "a read-back that differs: no destination took it"
+check "$(grep '^mismatch line' "$T/py")" "mismatch line True 4" "…one line per file and destination, sizes named"
+check "$(grep '^mismatch queued' "$T/py") $(grep '^mismatch retried' "$T/py")" "mismatch queued 4 mismatch retried 0" "…queued at both, and the retry delivers"
+check "$(grep '^unreadable rc' "$T/py")" "unreadable rc 1" "an unreadable source beside a good one: exit 1, it reached no destination"
+check "$(grep '^unreadable line' "$T/py")" "unreadable line 1 1 False" "…named at each destination, not as queued"
+check "$(grep '^unreadable queued' "$T/py")" "unreadable queued 0 True" "…nothing queued, and no destination counted down"
+check "$(grep '^midread' "$T/py" | tr '\n' ' ')" "midread rc 1 2 0 midread no temp True " "a read that fails mid-copy: the source's fault, no temp file, nothing queued"
+for at in 1 2; do
+  for existing in False True; do
+    check "$(grep "^fstat source $at $existing " "$T/py")" "fstat source $at $existing True True True True True True" "source fstat $at failure (existing queue: $existing): source error, queue unchanged, no root down or temp file"
+    check "$(grep "^fstat healthy $at $existing " "$T/py")" "fstat healthy $at $existing True True True True" "…the next healthy file reaches both destinations without changing the queue"
+  done
+done
+for failure in read replace final; do
+  check "$(grep "^failed source queue $failure False " "$T/py")" "failed source queue $failure False True 0 True True True True" "NAS down then source $failure failure: no new queue entry or queued report, source retained"
+  check "$(grep "^failed source queue $failure True " "$T/py")" "failed source queue $failure True True 1 True True True True" "…a pre-existing NAS entry is preserved without changing its contents"
+  check "$(grep "^failed source retry $failure False " "$T/py")" "failed source retry $failure False 0 0 False" "…retry has no new source path to publish"
+  check "$(grep "^failed source retry $failure True " "$T/py")" "failed source retry $failure True 0 0 True" "…an older entry still retries intentionally once the source is readable"
+done
+check "$(grep '^hung rc' "$T/py")" "hung rc 0" "the NAS stat never returns: exit 0"
+check "$(grep '^hung drive' "$T/py")" "hung drive hung hung" "…Drive still took both files"
+check "$(grep '^vanish' "$T/py")" "vanish 0 False 1 True" "a share root unmounted after the first file: the next queued, the root never made again"
+check "$(grep '^replaced ' "$T/py")" "replaced 1 version-two version-one True False 0" "replacement between copies: fail, retain the new source, never queue or delete it"
+check "$(grep '^replace-words ' "$T/py")" "replace-words False True True False" "…said as a changed source to publish again, never unreadable, never a destination short"
+check "$(grep '^second-copy change True' "$T/py")" "second-copy change True 1 version-two True" "replacement inside the second copy is detected by identity"
+check "$(grep '^second-copy change False' "$T/py")" "second-copy change False 1 version-two True" "an in-place source rewrite between copies also fails and retains it"
+check "$(grep '^second-copy digest ' "$T/py")" "second-copy digest 1 version-two True" "equal metadata cannot excuse different streamed source digests"
+check "$(grep '^before-delete change ' "$T/py")" "before-delete change 1 version-two True False" "replacement before deletion: recheck the source and retain it"
+check "$(grep '^before-delete digest ' "$T/py")" "before-delete digest 1 version-two True" "rehash before deletion even when file identity and timestamps match"
+check "$(grep '^hung once' "$T/py")" "hung once 1" "…after one wait, not one per file"
+check "$(grep '^hung line' "$T/py")" "hung line 2 True" "…each NAS copy queued, saying why"
+check "$(grep '^hung status' "$T/py")" "hung status 1 True True 2" "--status names the hung root DOWN, the other ok, in one more wait"
+check "$(grep '^hung gate' "$T/py")" "hung gate True True 1" "a confidential folder's gate and put share one wait and queue the down root"
+grep -q Traceback "$T/py" && { echo "  FAIL the harness raised:"; cat "$T/py"; fails=$((fails+1)); }
+"$B/publish" --retry > /dev/null 2>&1
+check "$(qcount)" "0" "…and the retry delivers them once it answers"
+for v in soon inf nan -1 0; do
+  check "$(PUBLISH_PROBE_TIMEOUT=$v "$B/publish" --status 2>&1; echo "rc=$?")" "$("$B/publish" --status 2>&1; echo "rc=$?")" "PUBLISH_PROBE_TIMEOUT=$v: the default, no crash, no root down"
+done
+rm -f "$P/repo/docs/big.bin" "$P/repo/docs/empty.bin" "$P/repo/docs/h1.md" "$P/repo/docs/h2.md" "$P/repo/docs/locked.md"
+
 echo "never lists a destination"
 lacks "$B/publish" "listdir" "no os.listdir"
 lacks "$B/publish" "iterdir" "no iterdir"
@@ -213,6 +629,80 @@ mkdir -p "$T/a nas/share_d" "$T/a share root/share_d"
 echo "$T/a nas" > "$(cfg_own lighthouse/nas)"; ln -s "$T/a share root" "$(cfg_own lighthouse/drive)"
 env -u PUBLISH_NAS -u PUBLISH_DRIVE "$B/publish" --data "$P/repo/docs/a.md" > /dev/null 2>&1
 check "$(cat "$T/a nas/share_d/repo/docs/a.md" "$T/a share root/share_d/repo/docs/a.md" 2>&1 | tr '\n' ' ')" "$(cat "$P/repo/docs/a.md") $(cat "$P/repo/docs/a.md") " "both reached through the keys"
+
+echo "a destination symlink to a path-value file"
+rm "$(cfg_own lighthouse/nas)"
+echo "$T/a nas" > "$T/nas-path"
+ln -s "../../nas-path" "$(cfg_own lighthouse/nas)"
+env -u PUBLISH_NAS -u PUBLISH_DRIVE "$B/publish" --data --strict "$P/repo/docs/b.md" > "$T/out" 2> "$T/err"
+check "$?" "0" "a linked path-value file and a linked folder both work"
+check "$(cat "$T/a nas/share_d/repo/docs/b.md")" "$(cat "$P/repo/docs/b.md")" "the file-valued NAS link uses the file's value"
+check "$(cat "$T/a share root/share_d/repo/docs/b.md")" "$(cat "$P/repo/docs/b.md")" "the folder-valued Drive link uses the folder"
+
+echo "a configured link into a hung mount: startup reaches the bounded probe"
+rm "$(cfg_own lighthouse/nas)"
+ln -s "../../a nas" "$(cfg_own lighthouse/nas)"
+cat > "$T/linked.py" <<'PY'
+import os, pathlib, runpy, sys, threading
+key = pathlib.Path(os.environ["REGATTA_CONFIG"]) / "lighthouse/nas"
+hung = pathlib.Path(os.environ["PUBLISH_LINK_HUNG"])
+real_is_dir, real_resolve = pathlib.Path.is_dir, pathlib.Path.resolve
+never = threading.Event()
+
+
+def is_dir(self):
+    if self == hung:
+        print("probe", self, flush=True)
+        never.wait()
+    return real_is_dir(self)
+
+
+def resolve(self, *args, **kwargs):
+    if self == key:
+        raise AssertionError("a destination link must not be resolved before its bounded probe")
+    return real_resolve(self, *args, **kwargs)
+
+
+pathlib.Path.is_dir, pathlib.Path.resolve = is_dir, resolve
+tool = sys.argv.pop(1)
+runpy.run_path(tool, run_name="__main__")
+PY
+cat > "$T/linked-run.py" <<'PY'
+import os, subprocess, sys
+# This bound covers the healthy Drive lookups as well as the hung NAS probe.
+env = dict(os.environ, PUBLISH_PROBE_TIMEOUT="2")
+env.pop("PUBLISH_NAS", None)
+env.pop("PUBLISH_DRIVE", None)
+try:
+    p = subprocess.run([sys.executable, *sys.argv[1:]], env=env, capture_output=True, text=True, timeout=15)
+except subprocess.TimeoutExpired:
+    print("FAIL startup or exit waited on the hung mount")
+    sys.exit(1)
+print(p.stdout, end="")
+print(p.stderr, end="")
+print("rc", p.returncode)
+PY
+# Keep the relative link's spelling: resolving it, including its target, would make the same unbounded stat.
+PUBLISH_LINK_HUNG="$(cfg_own lighthouse)/../../a nas/share_d" python3 "$T/linked-run.py" "$T/linked.py" "$B/publish" --data "$P/repo/docs/a.md" "$P/repo/docs/b.md" > "$T/linked" 2>&1
+check "$?" "0" "the command and its daemon exit within the outer bound"
+has "$T/linked" "rc 0" "the healthy Drive destination still takes both files"
+check "$(grep -c '^probe ' "$T/linked")" "1" "the linked NAS is probed only once for both files"
+has "$T/linked" "did not answer in 2 s" "the root timeout queues the NAS copies"
+has "$T/linked" "published share_d/repo/docs/b.md → drive" "the next file reaches Drive too"
+PUBLISH_LINK_HUNG="$(cfg_own lighthouse)/../../a nas/share_d" python3 "$T/linked-run.py" "$T/linked.py" "$B/publish" --status > "$T/linked" 2>&1
+check "$?" "0" "status and its daemon exit within the outer bound"
+has "$T/linked" "data  nas   DOWN" "status names the linked hung root DOWN"
+has "$T/linked" "data  drive ok" "status still reports Drive"
+env -u PUBLISH_NAS -u PUBLISH_DRIVE "$B/publish" --retry > /dev/null 2>&1
+check "$(qcount)" "0" "the linked copies deliver once the root answers"
+check "$(cat "$T/a nas/share_d/repo/docs/b.md")" "$(cat "$P/repo/docs/b.md")" "the retry uses the configured linked NAS"
+# Target classification itself can stall before a share probe; it is bounded and not retried.
+PUBLISH_LINK_HUNG="$(cfg_own lighthouse)/../../a nas" python3 "$T/linked-run.py" "$T/linked.py" "$B/publish" --data "$P/repo/docs/a.md" "$P/repo/docs/b.md" > "$T/linked" 2>&1
+check "$?" "0" "a hung link-target inspection exits within the outer bound"
+has "$T/linked" "rc 0" "the other destination still takes both files when target inspection stalls"
+check "$(grep -c '^probe ' "$T/linked")" "1" "an unanswered configuration inspection is waited on only once"
+has "$T/linked" "did not answer in 2 s" "the configuration timeout is reported as down"
+env -u PUBLISH_NAS -u PUBLISH_DRIVE "$B/publish" --retry > /dev/null 2>&1
 rm "$(cfg_own lighthouse/nas)" "$(cfg_own lighthouse/drive)"
 
 echo "one destination configured: --delete and --strict refused, a queued copy to the other kept (B9 review)"

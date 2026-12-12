@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `publish` and `drive-limits` stalled-probe regressions allow healthy lookups 2 seconds to answer
+  on a loaded runner; the linked-config case retains its 15-second outer timeout.
 - `quiet-account --self [--check]` disables eleven per-user Apple indexing and knowledge agents
   without sudo or logging out. `--fleet [--check]` sends the script over ssh to the overlay's
   `lighthouse/quiet-logins`, including Macs with no checkout; unreachable aliases do not stop
@@ -16,9 +18,25 @@
 
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
 
+- `publish` classifies failures reading source descriptor metadata as source errors, both before
+  and after streaming. Fault-injection regressions verify no new queue entries, unchanged older
+  entries, temporary-file cleanup and delivery of subsequent healthy files to both destinations.
+
+- `publish` defers queue changes until destination attempts finish and the source passes its
+  final check. A late source-read failure or replacement creates no retry entry and leaves older
+  entries unchanged; source failures are reported for both destinations. Regressions combine
+  NAS downtime with read failure, replacement and final identity failure, with and without an
+  existing retry entry.
+
 - `account pick` accepts `week_lend_finish_hard_max` in registry rules and budgets.json: a receipted finish uses
   that lend bar, including overdraw and held room, while builds and limits keep the plain bar. Invalid values
   fall back to the plain lend bar; finish ceilings and routing fences still apply.
+
+- `publish` retains the source and fails if its identity or streamed digest changes between destination
+  copies; a move verifies its identity and digest again before deletion. Destination configuration bounds
+  target inspection while accepting both folder symlinks and symlinks to files containing paths. An unanswered
+  lookup counts as down without a second wait. Regression cases cover replacements, in-place rewrites,
+  equal metadata with different digests, both link forms, and stalled target inspection.
 
 - `account vscode` makes a token login's profile too (vscode-token-profiles): its panel starts through the new
   `bin/vscode-claude` (the extension's `claudeCode.claudeProcessWrapper`), which reads the login's `.oauth-token` at
@@ -232,6 +250,19 @@
   Antigravity reading's buckets, provider, primary, `same_as` and `rolled`: `account limits --cached --json` keeps,
   as `rolled_from`, the figure and reset of each window its roll read as 0, so a week ends on its last real reading.
   G4's open login counts a lend row while its week is under its bar. Cases: tests/drain.sh, tests/ops.sh, tests/account.sh.
+- `publish` streams (publish-stream-port): a copy goes to the temp name in 8 MB chunks, hashed as the bytes pass,
+  and the read-back is a chunked sha256. A 1 GiB publish to two local scratch destinations peaked at 56.25 MiB RSS
+  in 25.43 s (Linux, 2026-12-10, child `getrusage`; GNU time unavailable), below the 100 MB target even with both
+  copies verified. A destination's root has `PUBLISH_PROBE_TIMEOUT`
+  seconds (30) to answer a stat, in a thread: a root that does not answer, as a hung autofs mount, counts as down
+  and is waited on once per call (the gate's look, put and `--status` share the verdict), so the other destination
+  still takes its copies, and `--status` prints it `DOWN`; a root that answered is asked again at each use, so one
+  unmounted mid-call is never made again. Configured destination links are inspected at startup in a thread bounded by
+  `PUBLISH_PROBE_TIMEOUT`, relative links included; a lookup that does not answer counts as down for the call,
+  with no second wait. Whether a thread
+  stuck in the kernel holds up the exit is untested. A source that cannot be read, at the start or mid-copy, is named at each
+  destination, never queued and never a destination down. Cases: tests/publish.sh, "streaming…", and
+  tests/drive_limits.sh, the Drive share hung under the gate.
 - `ops` (the issue loop's S7, docs/issue-loop-2026-11-21.md): the desk judges and closes. `classify` reads a
   filed bug's head (wharf's `todo-md file`) from the block before its first blank line; `place_of` judges the
   head's `Repo:` target and drops the yard rule, never naming a confidential scope; rung 1 narrows to the machine

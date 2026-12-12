@@ -32,9 +32,15 @@ relative to F's own folder; blank lines and `#` lines are skipped. A pattern tha
 nothing is reported, never skipped silently. A folder, a file outside the projects folder, or an `.env`
 file stops the call before anything is copied.
 
-Each destination is tried on its own. A write goes to a hidden temp name, is renamed into
-place, and is read back and compared with the source, so a reader never sees half a file and
-"copied" means the bytes are there. A destination that fails goes into the queue
+Each destination is tried on its own. A write streams to a hidden temp name in chunks, is
+renamed into place, and is read back and compared with the source (a sha256 of each, computed as
+the bytes pass), so a reader never sees half a file, "copied" means the bytes are there, and a
+file larger than the machine's memory goes too. Before
+any write, the destination's root has PUBLISH_PROBE_TIMEOUT seconds (30) to answer a stat; one
+that does not, as a hung autofs mount (the always-on Mac, 2026-10-11), counts as down for the
+rest of the call, so the other destination still gets its copy (the stat is left behind in a
+thread; whether one stuck in the kernel holds up the process's exit was never tested). A source that cannot be read is
+reported and never queued: it is no fault of a destination. A destination that fails goes into the queue
 (.local/state/publish/queue in the home folder, one file per waiting copy). Every call and `--retry` try the
 queue again and copy the source as it is at that moment. An entry whose source is gone is
 dropped, with a line saying so.
@@ -74,7 +80,8 @@ in the queue (each retry asks the gate again); a NAS copy is refused outright, n
 read, or a core that will not load, refuses the whole --data call: unreadable reads as open. --vault is
 never gated.
 
-Environment (the tests use it): PUBLISH_PROJECTS, PUBLISH_NAS, PUBLISH_DRIVE, PUBLISH_STATE.
+Environment (the tests use it): PUBLISH_PROJECTS, PUBLISH_NAS, PUBLISH_DRIVE, PUBLISH_STATE,
+PUBLISH_PROBE_TIMEOUT.
 Stdlib only, Python 3.9.
 """
 import argparse
@@ -88,10 +95,19 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 HOME = Path.home()
 CONFIG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
+# Both destination configuration and the later share probe must bound mount access.
+try:
+    PROBE_TIMEOUT = float(os.environ.get("PUBLISH_PROBE_TIMEOUT") or 30)
+except ValueError:
+    PROBE_TIMEOUT = 30.0
+if not (0 < PROBE_TIMEOUT <= threading.TIMEOUT_MAX):
+    PROBE_TIMEOUT = 30.0
+CONFIG_DOWN = {}
 
 
 def config_lines(name):
@@ -102,16 +118,40 @@ def config_lines(name):
         return []
 
 
-def config_path(name):
+def config_path(name, *, folder_link=False):
     """A path key: a link to the folder itself (a path with spaces, as Drive's is), else a file whose
     first line is the path; None when there is neither. A link counts while it dangles (Drive not
-    running): the destination stays configured and its copies queue, never silently dropped (B9 review)."""
+    running): the destination stays configured and its copies queue, never silently dropped (B9 review).
+    FOLDER_LINK: inspect a destination link in a bounded thread. Its target can be a folder or a
+    file containing the path. An unanswered lookup stays configured but down for this process."""
     p = CONFIG / name
+    if not folder_link:
+        return read_config_path(name, p)
+    box = {}
+
+    def read():
+        box["path"] = read_config_path(name, p, folder_link=True)
+
+    t = threading.Thread(target=read, name=f"publish config {name}", daemon=True)
+    t.start()
+    t.join(PROBE_TIMEOUT)
+    if t.is_alive():
+        CONFIG_DOWN[p] = f"{p} did not answer in {PROBE_TIMEOUT:g} s (a hung mount?)"
+        return p
+    return box["path"]
+
+
+def read_config_path(name, p, *, folder_link=False):
+    """Read a path key; destination target inspection runs only on config_path's bounded thread."""
     try:
+        if folder_link and p.is_symlink():
+            target = p.parent / os.readlink(p)
+            if target.is_dir() or not target.is_file():
+                return target
         if p.is_dir() or (p.is_symlink() and not p.is_file()):
             return p.resolve()
     except OSError:   # privacy controls refusing the stat: still the configured folder
-        return Path(os.path.realpath(p))
+        return p if folder_link else Path(os.path.realpath(p))
     v = (config_lines(name) or [""])[0]
     return Path(v).expanduser() if v else None
 
@@ -121,8 +161,8 @@ PROJECTS = Path(os.environ.get("PUBLISH_PROJECTS") or config_path("regatta/proje
 SHARES = {"data": "data", "vault": "vault", **dict(l.split(":", 1) for l in config_lines("lighthouse/shares") if ":" in l)}
 # The NAS: an autofs mount point, the same on both Macs. The Drive: its folder of shared drives,
 # which names the signed-in account, so it is configured, never globbed.
-DESTS = {k: v for k, v in (("nas", Path(os.environ["PUBLISH_NAS"]) if os.environ.get("PUBLISH_NAS") else config_path("lighthouse/nas")),
-                           ("drive", Path(os.environ["PUBLISH_DRIVE"]) if os.environ.get("PUBLISH_DRIVE") else config_path("lighthouse/drive")))
+DESTS = {k: v for k, v in (("nas", Path(os.environ["PUBLISH_NAS"]) if os.environ.get("PUBLISH_NAS") else config_path("lighthouse/nas", folder_link=True)),
+                           ("drive", Path(os.environ["PUBLISH_DRIVE"]) if os.environ.get("PUBLISH_DRIVE") else config_path("lighthouse/drive", folder_link=True)))
          if v}
 STATE = Path(os.environ.get("PUBLISH_STATE") or HOME / ".local" / "state" / "publish")
 QUEUE = STATE / "queue"
@@ -131,6 +171,9 @@ GLOB_CHARS = set("*?[")
 # call skips that destination: a soft NFS mount takes ~30 s to time out, once is enough.
 DOWN = {errno.ETIMEDOUT, errno.EIO, errno.ENOTCONN, errno.EHOSTDOWN, errno.EHOSTUNREACH,
         errno.ESTALE, errno.ENETDOWN, errno.ENETUNREACH}
+# A copy streams in chunks of this size and the read-back is hashed the same way, so memory stays
+# flat whatever the file's size; reading it whole twice needed ~23 GB for an 11.7 GB master.
+CHUNK = 8 << 20
 
 
 class Miss(Exception):
@@ -138,6 +181,38 @@ class Miss(Exception):
     def __init__(self, reason, down=False):
         super().__init__(reason)
         self.down = down
+
+
+class SourceError(Exception):
+    """The local source could not be read: no fault of the destination, so never down and never queued."""
+
+
+class SourceChanged(SourceError):
+    """The source no longer matches the version being published; retain it and fail the call."""
+
+
+def stat_identity(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def source_identity(src):
+    try:
+        return stat_identity(src.stat())
+    except OSError as e:
+        raise SourceError(e.strerror or str(e))
+
+
+def opened_identity(source):
+    """Source descriptor failures must not be classified as destination failures."""
+    try:
+        return stat_identity(os.fstat(source.fileno()))
+    except OSError as e:
+        raise SourceError(e.strerror or str(e))
+
+
+def unchanged(src, expected):
+    if source_identity(src) != expected:
+        raise SourceChanged("source changed while publishing; publish it again")
 
 
 def now():
@@ -216,6 +291,13 @@ def dest_rel(src):
 # ----------------------------------------------------------------------------- the confidential gate
 
 REFUSED = "refused: "
+SOURCE = "source unreadable: "   # a local read failed: reported, never queued, never a destination down
+CHANGED = "source changed "      # SourceChanged's own words: nothing queued, so the fix is the same publish again
+
+
+def source_reason(err):
+    """A changed source keeps its own words (it was readable; --retry has nothing to do), any other read SOURCE."""
+    return str(err) if isinstance(err, SourceChanged) else SOURCE + str(err)
 
 
 class Gate:
@@ -345,7 +427,10 @@ class Gate:
         # (just made through the API and not synced down, or moved or deleted since) would be made here by put
         # as a second folder of that name, open to every member. Held until the mount shows the limited one.
         try:
-            mounted = root is not None and root.is_dir()
+            try:
+                mounted = root is not None and present(root)
+            except Miss:
+                mounted = False   # a root that did not answer: put's own down Miss queues the copy
             seen = mounted and (root / key).is_dir()
             shown = not mounted or seen   # no mount: put's own down Miss queues the copy, judged there
         except OSError:
@@ -399,57 +484,129 @@ def root_of(scope, dest):
     return DESTS[dest] / SHARES[scope]
 
 
-def put(data, root, rel, dest_name, keep=None):
-    """Write `data` to root/rel by exact path, then read it back. Raises Miss. KEEP: a folder under ROOT that
-    must be there already (a confidential repo's limited folder): only folders below it are made, so a
-    folder that vanished after the gate looked is never made again as an open one."""
-    try:
-        present = root.is_dir()
-    except OSError as e:
-        raise Miss(f"{root}: {e.strerror or e}", down=True)
-    if not present:
-        raise Miss(f"{root} is not there (not mounted, or not running)", down=True)
-    dest = root / rel
-    tmp = dest.with_name(f".{dest.name}.publish-{os.getpid()}.tmp")
-    existed = False
-    try:
-        if keep is None:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            cur = keep
-            if not cur.is_dir():
-                raise Miss(f"{keep} is not in this host's Drive mount: held until Drive for Desktop shows it")
-            for part in dest.parent.relative_to(keep).parts:
-                cur = cur / part
-                try:
-                    os.mkdir(cur)   # one level at a time: a missing KEEP fails here, never made
-                except FileExistsError:
-                    pass
-        existed = dest.exists()
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, dest)
-        back = dest.read_bytes()
-    except OSError as e:
+# root -> the Miss its probe raised: a root that never answered is waited on once per call (main() clears
+# it), whichever of the gate, put and --status asks first. An answer is never kept: a root that answered
+# is asked again at each use, so one that vanished mid-call is seen gone, never made again by a mkdir.
+PROBED = {}
+
+
+def present(root):
+    """root.is_dir(), given PROBE_TIMEOUT seconds. A stat that does not return in time, or fails,
+    raises Miss(down=True). The stat runs in a daemon thread, left behind if it never returns (whether
+    a thread stuck in the kernel holds up the process's exit was never tested on a hung mount)."""
+    for base, reason in CONFIG_DOWN.items():
+        if any(root == base / share for share in SHARES.values()):
+            raise Miss(reason, down=True)
+    if root in PROBED:
+        raise Miss(str(PROBED[root]), down=True)
+    box = {}
+
+    def look():
         try:
-            tmp.unlink()
-        except OSError:
-            pass
-        detail = f"{e.strerror or e}" + (f" ({e.filename})" if getattr(e, "filename", None) else "")
-        if isinstance(e, PermissionError) and dest_name == "drive" and existed:
-            # Drive for Desktop refuses a launchd job's rewrite of a file another process created,
-            # a shared drive's files included (the always-on Mac, 2026-09-23; drive-share.md).
-            raise Miss(f"Drive refused rewriting {rel}, which another process created; delete it in Drive "
-                       "and the retry recreates it")
-        if isinstance(e, PermissionError) and dest_name == "nas":
-            # macOS keeps a launchd-run python3 off network volumes until it has been granted
-            # Network Volumes access by hand. Every write fails the same way, so the NAS counts as down.
-            raise Miss(f"{detail}: under launchd, python3 needs macOS's Network Volumes access", down=True)
-        raise Miss(detail, down=e.errno in DOWN)
-    if hashlib.sha256(back).digest() != hashlib.sha256(data).digest():
-        raise Miss(f"read-back differs from the source ({len(back)} of {len(data)} bytes)")
+            box["ok"] = root.is_dir()
+        except OSError as e:
+            box["err"] = e
+    t = threading.Thread(target=look, name=f"publish probe {root}", daemon=True)
+    t.start()
+    t.join(PROBE_TIMEOUT)
+    if t.is_alive():
+        PROBED[root] = Miss(f"{root} did not answer in {PROBE_TIMEOUT:g} s (a hung mount?)", down=True)
+    elif "err" in box:
+        PROBED[root] = Miss(f"{root}: {box['err'].strerror or box['err']}", down=True)
+    else:
+        return box["ok"]
+    raise PROBED[root]
+
+
+def digest(path):
+    """(sha256, size) of a file, read in CHUNK pieces."""
+    h, size = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(CHUNK)
+            if not chunk:
+                return h.digest(), size
+            h.update(chunk)
+            size += len(chunk)
+
+
+def drop(path):
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def put(src, root, rel, dest_name, keep=None):
+    """Stream the file SRC to root/rel by exact path, then read it back. Raises Miss, or SourceError when
+    SRC cannot be read. KEEP: a folder under ROOT that must be there already (a confidential repo's limited
+    folder): only folders below it are made, so a folder that vanished after the gate looked is never made
+    again as an open one."""
+    try:
+        source = open(src, "rb")
+    except OSError as e:
+        raise SourceError(e.strerror or str(e))
+    with source:
+        version = source_identity(src)
+        if opened_identity(source) != version:
+            raise SourceChanged("source changed while opening it; publish it again")
+        if not present(root):
+            raise Miss(f"{root} is not there (not mounted, or not running)", down=True)
+        dest = root / rel
+        tmp = dest.with_name(f".{dest.name}.publish-{os.getpid()}.tmp")
+        existed = False
+        h, size = hashlib.sha256(), 0
+        try:
+            if keep is None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                cur = keep
+                if not cur.is_dir():
+                    raise Miss(f"{keep} is not in this host's Drive mount: held until Drive for Desktop shows it")
+                for part in dest.parent.relative_to(keep).parts:
+                    cur = cur / part
+                    try:
+                        os.mkdir(cur)   # one level at a time: a missing KEEP fails here, never made
+                    except FileExistsError:
+                        pass
+            existed = dest.exists()
+            with open(tmp, "wb") as f:
+                while True:
+                    try:
+                        chunk = source.read(CHUNK)
+                    except OSError as e:
+                        raise SourceError(e.strerror or str(e))
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    size += len(chunk)
+                    f.write(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            unchanged(src, version)
+            if opened_identity(source) != version:
+                raise SourceChanged("source changed during the copy; publish it again")
+            os.replace(tmp, dest)
+            back, back_size = digest(dest)
+        except SourceError:
+            drop(tmp)
+            raise
+        except OSError as e:
+            drop(tmp)
+            detail = f"{e.strerror or e}" + (f" ({e.filename})" if getattr(e, "filename", None) else "")
+            if isinstance(e, PermissionError) and dest_name == "drive" and existed:
+                # Drive for Desktop refuses a launchd job's rewrite of a file another process created,
+                # a shared drive's files included (the always-on Mac, 2026-09-23; drive-share.md).
+                raise Miss(f"Drive refused rewriting {rel}, which another process created; delete it in Drive "
+                           "and the retry recreates it")
+            if isinstance(e, PermissionError) and dest_name == "nas":
+                # macOS keeps a launchd-run python3 off network volumes until it has been granted
+                # Network Volumes access by hand. Every write fails the same way, so the NAS counts as down.
+                raise Miss(f"{detail}: under launchd, python3 needs macOS's Network Volumes access", down=True)
+            raise Miss(detail, down=e.errno in DOWN)
+    if back != h.digest():
+        raise Miss(f"read-back differs from the source ({back_size} of {size} bytes)")
+    return version, h.digest(), size
 
 
 # ----------------------------------------------------------------------------- queue
@@ -499,6 +656,19 @@ class Run:
     def __init__(self):
         self.down = {}
         self.gates = {}
+        self.sources = {}
+
+    def verify_source(self, src):
+        """Before deletion, check the source's identity and bytes against the verified copies."""
+        version, hashed, size = self.sources[src]
+        unchanged(src, version)
+        try:
+            current = digest(src)
+        except OSError as e:
+            raise SourceError(e.strerror or str(e))
+        unchanged(src, version)
+        if current != (hashed, size):
+            raise SourceChanged("source changed after the copies; publish it again")
 
     def gate(self, scope):
         if scope not in self.gates:
@@ -507,11 +677,12 @@ class Run:
 
     def copy(self, scope, src, rel, dests=tuple(DESTS)):
         """Copy one file to the destinations of its scope (both, unless --dest named one). Returns
-        {dest: None | reason}; a reason starting REFUSED is not queued."""
+        {dest: None | reason}; a reason starting REFUSED, or an unreadable source's, is not queued."""
         try:
-            data = src.read_bytes()
-        except OSError as e:
-            return {d: f"source unreadable: {e.strerror or e}" for d in dests}
+            version = source_identity(src)
+            open(src, "rb").close()   # unreadable: said once per destination, never queued, the gate not asked
+        except (OSError, SourceError) as e:
+            return {d: SOURCE + (getattr(e, "strerror", None) or str(e)) for d in dests}
         gate = self.gate(scope)
         result = {}
         for dest in dests:
@@ -520,19 +691,31 @@ class Run:
             keep = gate.folder(rel) if gate and dest == "drive" else None
             keep = root / keep if keep else None
             if reason and reason.startswith(REFUSED):
-                dequeue(scope, dest, rel)
                 result[dest] = reason
                 continue
             reason = reason or self.down.get(root)
             if reason is None:
                 try:
-                    put(data, root, rel, dest, keep=keep)
+                    unchanged(src, version)
+                    copied = put(src, root, rel, dest, keep=keep)
+                    if copied[0] != version or copied != self.sources.get(src, copied):
+                        raise SourceChanged("source changed between copies; publish it again")
+                    self.sources[src] = copied
                 except Miss as m:
                     reason = str(m)
                     if m.down:
                         self.down[root] = reason
+                except SourceError as err:
+                    return {d: source_reason(err) for d in dests}
             result[dest] = reason
-            if reason is None:
+        try:
+            unchanged(src, version)
+        except SourceError as err:
+            return {d: source_reason(err) for d in dests}
+        # A later destination may expose a bad source. Commit queue changes only once the
+        # source is validated, leaving pre-existing retry entries untouched on any source error.
+        for dest, reason in result.items():
+            if reason is None or reason.startswith(REFUSED):
                 dequeue(scope, dest, rel)
             else:
                 enqueue(scope, dest, rel, src, reason)
@@ -543,7 +726,7 @@ def report(scope, rel, result):
     got = [d for d, r in result.items() if r is None]
     for d, r in result.items():
         if r is not None:
-            word = "" if r.startswith(REFUSED) else "queued: "
+            word = "" if r.startswith((REFUSED, SOURCE, CHANGED)) else "queued: "
             print(f"publish: {SHARES[scope]}/{rel} → {d} {word}{r}", file=sys.stderr)
     if got:
         print(f"published {SHARES[scope]}/{rel} → {', '.join(got)}")
@@ -584,13 +767,15 @@ def retry(run, skip=()):
         reason = reason or run.down.get(root)
         if reason is None:
             try:
-                put(src.read_bytes(), root, e["rel"], e["dest"], keep=keep)
+                put(src, root, e["rel"], e["dest"], keep=keep)
             except Miss as m:
                 reason = str(m)
                 if m.down:
                     run.down[root] = reason
-            except OSError as err:
-                reason = f"source unreadable: {err.strerror or err}"
+            except SourceChanged:
+                reason = "source changed while publishing; the next retry copies it again"   # kept queued
+            except SourceError as err:
+                reason = SOURCE + str(err)   # kept queued: the entry was there before this read
         if reason is None:
             f.unlink(missing_ok=True)
             done += 1
@@ -639,16 +824,25 @@ def cmd_publish(a):
             if d not in dests and qfile(scope, d, rel).exists():
                 dequeue(scope, d, rel)
                 print(f"publish: dropped the queued {SHARES[scope]}/{rel} → {d}: --dest {a.dest}", file=sys.stderr)
-        got = report(scope, rel, run.copy(scope, src, rel, dests))
+        run_result = run.copy(scope, src, rel, dests)
+        got = report(scope, rel, run_result)
         if not got or (a.strict and len(got) < len(dests)):
             rc = 1
         if a.delete:
             if len(got) == len(dests):
+                try:
+                    run.verify_source(src)
+                except SourceError as err:
+                    print(f"publish: kept {src}: {err}", file=sys.stderr)
+                    rc = 1
+                    continue
                 src.unlink()
                 print(f"deleted {src}")
             elif gate and any((gate.refuse(rel, d, make=False, src=src) or "").startswith(REFUSED) for d in dests):
                 print(f"publish: kept {src}: a confidential repo's file never goes to every destination, "
                       "and a move needs them all", file=sys.stderr)
+            elif any(r and r.startswith(CHANGED) for r in run_result.values()):
+                print(f"publish: kept {src}: it changed while publishing", file=sys.stderr)
             else:
                 print(f"publish: kept {src}: not every destination holds it yet", file=sys.stderr)
     return rc
@@ -659,10 +853,11 @@ def cmd_status():
         for dest in DESTS:
             root = root_of(scope, dest)
             try:
-                ok = root.is_dir()
-            except OSError:
-                ok = False
-            print(f"{scope:5} {dest:5} {'ok     ' if ok else 'MISSING'} {root}")
+                state = "ok     " if present(root) else "MISSING"
+            except Miss as m:
+                print(f"{scope:5} {dest:5} DOWN    {m}")
+                continue
+            print(f"{scope:5} {dest:5} {state} {root}")
     entries = queued()
     if not entries:
         print("nothing waiting")
@@ -689,6 +884,7 @@ def main(argv=None):
     ap.add_argument("--dest", choices=tuple(DESTS),
                     help="only this destination (default: both, the home repo's D15/D17); drops this call's files' queued copies to the other")
     a = ap.parse_args(argv)
+    PROBED.clear()   # one probe per root per call, never one an earlier call in this process made
     if not DESTS:
         print("publish: no destination — set lighthouse/nas or lighthouse/drive in the regatta config dir", file=sys.stderr)
         return 2
