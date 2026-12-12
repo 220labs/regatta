@@ -82,6 +82,19 @@
     H.draft(d0, 'D1', '');   // a saved answer cleared is a change to save: the strip stays until a Save takes it
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     read('cleared and saved, the strip goes', !$('#savebar').classList.contains('on') && !H.saved()[d0], $('#savebar').className + ' ' + JSON.stringify(H.saved()));
+    // helm-course-links: one link a doc, its spacesheep page before GitHub's, and a sibling branch's page by its own word
+    var pages = clone(H.S()), was = clone(H.S()), pd = pages.queue.docs;
+    pages.as_of += 1; was.as_of += 2; pd[0].course_from = 'claude/laptop/2026-10-30-older'; pd[1].course = null;
+    H.apply(pages);
+    var outs = [0, 1, 2].map(function (n) {
+      var art = $$('#main article.doc').filter(function (a) { return a.querySelector('[data-whole="' + pd[n].key + '"]'); })[0];
+      return art ? Array.prototype.slice.call(art.querySelectorAll('a.btn.ghost[target="_blank"]')) : [];
+    });
+    var all3 = outs.every(function (l) { return l.length === 1; });
+    read('a doc has one page link: its spacesheep page, GitHub only without one', all3 && /course\/d2$/.test(outs[2][0].href) && /^Course/.test(outs[2][0].textContent) &&
+      !/course/.test(outs[1][0].href) && /^GitHub/.test(outs[1][0].textContent), outs.map(function (l) { return l.map(function (a) { return a.textContent + ' ' + a.href; }).join(','); }).join(' | '));
+    read('a sibling branch\'s page says whose it is', all3 && /^Page/.test(outs[0][0].textContent) && /2026-10-30-older/.test(outs[0][0].title), all3 && outs[0][0].title);
+    H.apply(was); docs = $$('#main article.doc');
     var folds = $$('#main [data-act="feedback"]');
     read('one feedback box per doc, including single-question docs, folded at rest', folds.length === S.queue.docs.length && !$('#main textarea[data-feedback]') && new Set(folds.map(function (b) { return b.dataset.doc; })).size === folds.length, folds.length);
     folds[0].click();

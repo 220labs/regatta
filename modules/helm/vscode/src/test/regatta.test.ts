@@ -171,10 +171,11 @@ test('boardLayout: sections in the order they are acted on, one level of rows, n
   assert.deepEqual(ship.link, { kind: 'ship', id: 'ship-1' });
 });
 
-test('a doc ship links its doc on GitHub, never helm open, which serves plan.json ships only', () => {
+test('a doc ship links the page of its doc, else GitHub, never helm open, which serves plan.json ships only', () => {
   const timeline = [
     { id: 'doc:app:docs/tide-2026-01-02.md', plan: 'Tide', doc: 'docs/tide-2026-01-02.md', github: 'https://github.com/example/app/blob/main/docs/tide-2026-01-02.md', bars: [{ id: 'S1', title: 'log', status: 'running' }] },
     { id: 'doc:lib:docs/x-2026-01-02.md', plan: 'X', doc: 'docs/x-2026-01-02.md', github: null, bars: [{ id: 'S1', title: 'x', status: 'planned' }] },
+    { id: 'doc:app:docs/ebb-2026-01-02.md', plan: 'Ebb', doc: 'docs/ebb-2026-01-02.md', github: 'https://github.com/example/app/blob/main/docs/ebb-2026-01-02.md', course: 'https://spacesheep.dev/@ada/ebb', course_from: 'claude/mac-a/2026-01-01-ebb', bars: [{ id: 'S1', title: 'log', status: 'running' }] },
   ];
   const b = parseBoard(boardJson({ timeline }));
   assert.equal(b.ships[0].doc, 'docs/tide-2026-01-02.md');
@@ -183,6 +184,8 @@ test('a doc ship links its doc on GitHub, never helm open, which serves plan.jso
   const byId = new Map(ships.rows.map((r) => [r.id, r.link]));
   assert.deepEqual(byId.get('ship:doc:app:docs/tide-2026-01-02.md'), { kind: 'web', url: 'https://github.com/example/app/blob/main/docs/tide-2026-01-02.md' });
   assert.equal(byId.get('ship:doc:lib:docs/x-2026-01-02.md'), null);
+  assert.deepEqual(byId.get('ship:doc:app:docs/ebb-2026-01-02.md'), { kind: 'web', url: 'https://spacesheep.dev/@ada/ebb' });
+  assert.ok(ships.rows.find((r) => r.id === 'ship:doc:app:docs/ebb-2026-01-02.md')?.tooltip.includes('Its page was deployed from claude/mac-a/2026-01-01-ebb'));
 });
 
 test('rows sort newest first inside a section', () => {

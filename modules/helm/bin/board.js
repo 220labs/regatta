@@ -383,12 +383,9 @@
     if (c.open) t2.push('<span>' + esc(c.open) + ' open</span>');
     ['ref', 'keel', 'review', 'evidence', 'digest', 'held', 'rule'].forEach(function (f) { if (c[f]) t2.push('<span class="dim">' + esc(c[f]) + (f === 'rule' && c.action ? ' → ' + esc(c.action) : '') + '</span>'); });
     if (c.updated) t2.push('<span>' + ago(c.updated) + ' ago</span>');
-    var isVs = /^vscode:/.test(c.url || '');
-    var links = [['course', 'Course ↗'], ['github', 'GitHub ↗'], ['url', isVs ? 'Open in VS Code' : 'Open ↗']].filter(function (x) { return c[x[0]]; }).map(function (x) {
-      return '<a class="btn sm ghost" href="' + esc(c[x[0]]) + '"' + (x[0] === 'url' && isVs ? '' : ' target="_blank" rel="noopener"') + '>' + x[1] + '</a>';
-    }).join('');
+    var lks = links(c);
     var acts = c.kind === 'later' && c.raw_key ? '<button type="button" class="btn sm" data-act="bringback" data-card="' + esc(c.raw_key) + '">Bring back</button>' : verbs ? verbsHTML(c) : '';
-    return '<div class="card" data-k="' + esc(c.key || card_id(c)) + '" data-find><span class="st ' + k[0] + '">' + esc(k[1]) + '</span><div class="tt"><div class="t1">' + esc(c.title) + '</div><div class="t2">' + t2.join('') + '</div></div><div class="verbs">' + acts + links + '</div></div>';
+    return '<div class="card" data-k="' + esc(c.key || card_id(c)) + '" data-find><span class="st ' + k[0] + '">' + esc(k[1]) + '</span><div class="tt"><div class="t1">' + esc(c.title) + '</div><div class="t2">' + t2.join('') + '</div></div><div class="verbs">' + acts + lks + '</div></div>';
   }
   function card_id(c) { return [c.kind, c.repo, c.ref || c.url || c.session || c.title].join('|'); }
   function cards(list, empty, verbs) { return '<div class="cards">' + (list.length ? list.map(function (c) { return card(c, verbs); }).join('') : '<div class="card empty">' + art('quietNight', 34) + '<span>' + (empty || 'Nothing here.') + '</span></div>') + '</div>'; }
@@ -598,8 +595,7 @@
     var safe = docCards(d).filter(function (c) { var t = tierOf(c); return stateOf(d, c) === 'owed' && t.tier === 'safe' && t.rec; }).length;
     return (dirty(d) ? '<button type="button" class="btn sm primary" data-act="savedoc" data-doc="' + esc(d.key) + '">Save this doc</button>' : '') +
       (safe ? '<button type="button" class="btn sm" data-take="' + esc(d.key) + '" title="Take the recommended pick on every safe decision in this doc, once">Take ' + safe + ' safe</button>' : '') +
-      vscodeBtn(d, null) +
-      (d.course || d.github ? '<a class="btn sm ghost" href="' + esc(d.course || d.github) + '" target="_blank" rel="noopener">' + (d.course ? 'Course ↗' : 'GitHub ↗') + '</a>' : '');
+      vscodeBtn(d, null) + docLink(d);
   }
   function docBlock(d) {
     var sub = (String(d.summary || '').replace(/\s+/g, ' ').match(/^.*?[.!?](?=\s|$)/) || [String(d.summary || '')])[0];
@@ -702,7 +698,7 @@
         var dk = a.doc || String(a.key).split('#')[0];
         if (!map[dk]) {
           map[dk] = { key: dk, repo: a.repo || k.scope, branch: a.branch || '', rel: a.rel || '', title: a.doc_title || a.title || dk,
-                      ship: a.ship || null, ship_id: a.ship_id || null, mode: 'ask', course: a.course, github: a.github, worktree: a.worktree, items: [] };
+                      ship: a.ship || null, ship_id: a.ship_id || null, mode: 'ask', course: a.course, course_from: a.course_from, github: a.github, worktree: a.worktree, items: [] };
           out.push(map[dk]);
         }
         if (map[dk].items.indexOf(a.key) < 0) map[dk].items.push(a.key);
@@ -845,7 +841,7 @@
   function openWhole(d, s) {
     if (!d) return;
     if (!localServer()) {   // D4 C: the deployed board opens the Course page in its own tab, signed in there
-      var href = d.course || d.github; if (href) window.open(href, '_blank', 'noopener'); else toast('No Course page for this doc on this host');
+      var href = d.course || d.github; if (href) window.open(href, '_blank', 'noopener'); else toast('No page for this doc on any host');
       return;
     }
     closeWhole(true);
@@ -1042,10 +1038,16 @@
       '<div class="acts"><button type="button" class="btn" data-act="close">Cancel <span class="k">esc</span></button><button type="button" class="btn primary" data-act="yolo-ok" data-ship="' + esc(r.id) + '">Switch to yolo <span class="k">⏎</span></button></div>';
     openSheet();
   }
+  // a doc's page: its spacesheep page wherever one is, GitHub's only where no host deployed one (helm-course-links). A
+  // page deployed from another branch of the doc says so: a Save there answers that branch's doc, not this card
+  function docLink(d) {
+    var href = d.course || d.github;
+    return href ? '<a class="btn sm ghost" href="' + esc(href) + '" target="_blank" rel="noopener"' +
+      (d.course && d.course_from ? ' title="The page deployed from ' + esc(d.course_from) + ': read it there, answer here">Page ↗' : d.course ? '>Course ↗' : '>GitHub ↗') + '</a>' : '';
+  }
   function links(c) {
-    return [['course', 'Course ↗'], ['github', 'GitHub ↗'], ['url', 'Open ↗']].filter(function (x) { return c[x[0]]; }).map(function (x) {
-      return '<a class="btn sm ghost" href="' + esc(c[x[0]]) + '" target="_blank" rel="noopener">' + x[1] + '</a>';
-    }).join('');
+    var isVs = /^vscode:/.test(c.url || '');
+    return docLink(c) + (c.url ? '<a class="btn sm ghost" href="' + esc(c.url) + '"' + (isVs ? '>Open in VS Code' : ' target="_blank" rel="noopener">Open ↗') + '</a>' : '');
   }
 
   /* ── Fleet: the ships board — a lane per ship (or repo, or whom), a column per status, every other row striped;
@@ -1302,7 +1304,7 @@
         '<br><span data-k="charterers">Chartered by ' + (!+r.charterers ? 'nobody' : (r.charter_names || []).length ? esc(chartersT(r)) : plural(+r.charterers, 'session') + ', counted, not named') + '</span></div></div>';
     // a doc ship (doc-ships, 2026-11-24) is a Course doc's plan with no plan.json: no mode to switch, its doc instead
     var h = '<section class="sec first" data-k="ship-facts"><div class="facts">' + facts + '</div>' + (r.doc ? '<div class="shipbar" data-k="shipbar"><span class="dim">A Course doc\'s plan: ' + esc(r.repo || '') + ' · </span>' +
-      (r.github ? '<a href="' + esc(r.github) + '" target="_blank" rel="noopener">' + esc(r.doc) + '</a>' : '<span class="mono">' + esc(r.doc) + '</span>') + '<span class="dim2">its steps as the doc marks them; no skipper mode to set here</span></div></section>' :
+      (r.course || r.github ? '<a href="' + esc(r.course || r.github) + '" target="_blank" rel="noopener">' + esc(r.doc) + '</a>' : '<span class="mono">' + esc(r.doc) + '</span>') + '<span class="dim2">its steps as the doc marks them; no skipper mode to set here</span></div></section>' :
       '<div class="shipbar" data-k="shipbar"><span class="dim">Skipper mode for this ship and every doc of it</span>' + modesHTML(r) +
       '<span class="dim2">' + (m ? esc(MODE_SAYS[m]) : '') + (lm ? ' · picked here, kept in this browser until the board\'s writer takes it' : '') + '</span></div></section>');
     var ends = barEnds(r);
@@ -1377,7 +1379,7 @@
         var stLbl = a.opened && a.status === 'relayed' ? 'relayed · ' + ago(a.opened) : (a.status || 'open');
         if (!canAnswerAsk(a)) {
           var meta = [a.recommended ? 'Recommended: ' + esc(a.recommended) : '', a.reversible ? 'Reversible: ' + esc(a.reversible) : ''].filter(Boolean).join(' · ');
-          var lks = (a.course ? '<a class="btn sm ghost" href="' + esc(a.course) + '" target="_blank" rel="noopener">Course ↗</a>' : '') + (a.github ? '<a class="btn sm ghost" href="' + esc(a.github) + '" target="_blank" rel="noopener">GitHub ↗</a>' : '');
+          var lks = docLink(a);
           return '<div class="ask" data-k="skask-' + esc(a.key) + '"><div class="ask-h">' + rshipLink(a.ship_id || a.ship, a.ship) + (a.task ? '<span class="mono">' + esc(a.task) + '</span>' : '') + '<span class="st ' + (/escalated/.test(stLbl) ? 'bad' : 'run') + '">' + esc(stLbl) + '</span>' + lks + '</div><div class="tt"><div class="t1">' + esc((a.item ? a.item + ' · ' : '') + (a.title || a.key)) + '</div>' + (meta ? '<div class="t2"><span>' + meta + '</span></div>' : '') + '</div></div>';
         }
         return '<div class="ask" data-k="skask-' + esc(a.key) + '"><div class="ask-h">' + rshipLink(a.ship_id || a.ship, a.ship) + (a.task ? '<span class="mono">' + esc(a.task) + '</span>' : '') + '<span class="st ' + (/escalated/.test(stLbl) ? 'bad' : 'run') + '">' + esc(stLbl) + '</span>' + receiptHTML(dk) + (dirty(d) ? '<button type="button" class="btn sm primary" data-act="savedoc" data-doc="' + esc(dk) + '">Save</button>' : '') + '</div>' + dqHTML(d, a, true) + '</div>';

@@ -91,6 +91,8 @@ export interface Card {
   url: string | null;
   /** The doc's page on spacesheep, where its D-items are answered. */
   course: string | null;
+  /** The sibling branch whose page `course` is, when the doc's own branch has none. */
+  courseFrom?: string | null;
   github: string | null;
   /** `docs/x-2026-10-24.md#D2` for an ask; a branch for a lookout. */
   ref: string | null;
@@ -124,8 +126,10 @@ export interface Ship {
   done: number;
   cost: number | null;
   openAsks: number;
-  /** A Course doc's plan (helm's doc ships): its path in the repo, and its GitHub page when the repo has one. */
+  /** A Course doc's plan (helm's doc ships): its path in the repo, its spacesheep page, and its GitHub page when the repo has one. */
   doc?: string | null;
+  course?: string | null;
+  courseFrom?: string | null;   // the sibling branch whose page `course` is, when the doc's own branch has none
   github?: string | null;
 }
 
@@ -191,6 +195,7 @@ function card(raw: Record<string, unknown>, column: string): Card {
     branch: s(raw.branch),
     url: s(raw.url),
     course: s(raw.course),
+    courseFrom: s(raw.course_from),
     github: s(raw.github),
     ref: s(raw.ref),
     recommended: s(raw.recommended),
@@ -251,6 +256,8 @@ export function parseBoard(text: string): Board {
       openAsks: n(totals.open_asks) ?? 0,
       doc: s(r.doc) ?? null,
       github: s(r.github) ?? null,
+      course: s(r.course) ?? null,
+      courseFrom: s(r.course_from) ?? null,
     });
   }
   return {
@@ -393,6 +400,10 @@ function taskIcon(status: string | null): string {
   }
 }
 
+const fromLine = (c: { course?: string | null; courseFrom?: string | null }): string[] =>
+  c.course && c.courseFrom ? [`Its page was deployed from ${c.courseFrom}`] : [];
+const webLink = (url: string | null | undefined): Link | null => (url ? { kind: 'web', url } : null);
+
 export function cardLink(c: Card): Link | null {
   if (c.guarded) return null;
   switch (c.kind) {
@@ -442,6 +453,7 @@ const KIND_ICON: Partial<Record<CardKind, string>> = {
 function cardRow(c: Card, key: string, o: BoardLayoutOptions): BoardRow {
   const newest = c.updated ?? 0;
   const when = ago(newest, o.nowMs);
+  const link = cardLink(c);
   let label = c.title;
   let description = join(c.repo, when);
   const tooltip: string[] = [];
@@ -464,6 +476,7 @@ function cardRow(c: Card, key: string, o: BoardLayoutOptions): BoardRow {
       break;
   }
   if (c.repo) tooltip.push(`Repo: ${c.repo}${c.branch ? ` (${c.branch})` : ''}`);
+  if (link?.kind === 'web' && link.url === c.course) tooltip.push(...fromLine(c));
   if (c.guarded) {
     label = 'guarded — open it';
     description = c.repo ?? '';
@@ -477,7 +490,7 @@ function cardRow(c: Card, key: string, o: BoardLayoutOptions): BoardRow {
     description,
     icon: c.kind === 'task' ? taskIcon(c.status) : (KIND_ICON[c.kind] ?? 'circle-small'),
     warn: c.kind === 'stall',
-    link: cardLink(c),
+    link,
     tooltip,
     session: c.guarded ? null : c.session,
     github: c.guarded ? null : c.github,
@@ -518,7 +531,7 @@ function docRows(cards: Card[], key: string, o: BoardLayoutOptions): BoardRow[] 
       icon: 'question',
       warn: hard > 0,
       link,
-      tooltip: first.guarded ? [] : [`${first.repo ? `${first.repo}/` : ''}${ref.split('#')[0]}`, '', ...items],
+      tooltip: first.guarded ? [] : [`${first.repo ? `${first.repo}/` : ''}${ref.split('#')[0]}`, ...fromLine(cs.find((c) => c.course) ?? first), '', ...items],
       session: null,
       github: first.guarded ? null : (cs.find((c) => c.github)?.github ?? null),
       newest,
@@ -546,11 +559,12 @@ function shipRow(ship: Ship, o: BoardLayoutOptions): BoardRow {
     description: join(`${ship.done}/${ship.bars.length}`, running > 0 && `${running} running`, ship.openAsks > 0 && plural(ship.openAsks, 'ask', 'asks')),
     icon: ended ? (failed ? 'error' : 'pass') : running ? 'sync~spin' : 'milestone',
     warn: ship.bars.some((b) => b.overrun),
-    // a doc ship has no plan.json, so `helm open` cannot serve it: its doc's GitHub page, else no link
-    link: ship.doc ? (ship.github ? { kind: 'web', url: ship.github } : null) : { kind: 'ship', id: ship.id },
+    // a doc ship has no plan.json, so `helm open` cannot serve it: its doc's spacesheep page, else GitHub's, else no link
+    link: ship.doc ? webLink(ship.course ?? ship.github) : { kind: 'ship', id: ship.id },
     tooltip: [
       ...ship.bars.map((b) => `${mark(b.status)} ${b.title}${b.overrun ? ' (overrun)' : ''}`),
       '',
+      ...fromLine(ship),
       ...(ship.cost ? [`Cost so far (list price): $${ship.cost.toFixed(2)}`] : []),
     ],
     session: null,

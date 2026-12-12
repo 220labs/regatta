@@ -1134,6 +1134,7 @@ def plan_cards(st, fired=None):
                                    recommended=a.get("recommended"), updated=a.get("opened"), guarded=t.get("guarded"),
                                    mode=a.get("mode"), held="held for %s (dnd)" % helmlib.display(helmlib.people()[0]) if a.get("mode") == "dnd" else None,
                                    course=course, github=github, branch=t.get("branch"), hash=a.get("hash"),
+                                   course_from=ask_page_from(repo, t.get("branch"), a["ref"].rpartition("#")[0]),
                                    rungs=None if t.get("guarded") else fired.get((st["id"], a["ref"]))))
     return cards
 
@@ -1164,21 +1165,29 @@ def _github_slug(repo):
     return r.get("github") if isinstance(r, dict) else None
 
 
-_PINS = []   # [(read at, keel's pins)]: one read per render — sheep.json is megabytes (S2's review: ~0.3 s a read)
+_PINS = []   # [(read at, doc_pages.Pages)]: one read per render — sheep.json is megabytes (S2's review: ~0.3 s a read)
 
 
-def _pin(repo, branch, rel):
-    k = _keel()
-    if k is None:
-        return {}
+def _page(repo, branch, rel):
+    """The doc's spacesheep page ({"url", "space", "branch"}; doc_pages.Pages.find), from this host's keel pins and
+    the peers' as the poll last read them; {} when no host deployed one. Its `branch` is another than BRANCH when only
+    a sibling branch's page exists."""
     if not _PINS or time.time() - _PINS[0][0] > 60:
+        import doc_pages
+        k = _keel()
         try:
-            pins = k.pins()
-        except Exception:
+            pins = k.pins() if k is not None else {}
+        except Exception:   # cq: broad-except pins that will not read leave the peers' pages
             pins = {}
-        _PINS[:] = [(time.time(), pins if isinstance(pins, dict) else {})]
-    pin = _PINS[0][1].get("%s@%s:%s" % (repo, branch, rel))
-    return pin if isinstance(pin, dict) else {}
+        _PINS[:] = [(time.time(), doc_pages.Pages(pins, doc_pages.peer_pins()))]
+    return _PINS[0][1].find(repo, branch, rel) or {}
+
+
+def ask_page_from(repo, branch, rel):
+    """The branch whose page a doc's course link opens when its own branch has none, else None: the board says so on
+    the link, since a Save there answers that branch's doc, not this one's."""
+    page = _page(repo, branch, rel)
+    return page["branch"] if page and page["branch"] != branch else None
 
 
 def ask_links(repo, branch, rel):
@@ -1186,9 +1195,8 @@ def ask_links(repo, branch, rel):
     if not (repo and branch and rel):
         return None, None
     k = _keel()
-    course = github = None
+    course, github = _page(repo, branch, rel).get("url"), None
     if k is not None:
-        course = _pin(repo, branch, rel).get("url")
         slug = _github_slug(repo)
         if slug:
             try:
@@ -1199,8 +1207,8 @@ def ask_links(repo, branch, rel):
 
 
 # The whole doc in place (helm-board-ux S2, `queue`): the Course page from its content origin,
-# `https://<space>.spacesheep.app/`, the space read from keel's pin on the host that deployed it; a host
-# without the pin carries none, and the card's GitHub link (keel's urls()) stands for the doc there.
+# `https://<space>.spacesheep.app/`, the space read from keel's pin, this host's or a peer's (doc_pages.py); a doc
+# no host deployed carries none, and the card's GitHub link (keel's urls()) stands for the doc there.
 # The frame case, read 2026-11-02 against a pinned Course page: anonymous, with the CLI's key as a Bearer
 # header and as a cookie, the content origin answers 200 with no content-security-policy and no
 # x-frame-options — a 4,354-byte shell, the same three ways, so no frame header refuses a frame. The shell
@@ -1217,8 +1225,10 @@ CONTENT_ORIGIN = "https://%s.spacesheep.app/"
 
 
 def ask_frame(repo, branch, rel):
-    """The content-origin URL of a doc's Course page from this host's keel pin, or None."""
-    space = _pin(repo, branch, rel).get("space") if repo and branch and rel else None
+    """The content-origin URL of the page the doc's own branch has, or None: the frame stands for this doc whole, so a
+    sibling branch's page, whose text may differ, is a link alone."""
+    page = _page(repo, branch, rel)
+    space = page.get("space") if page.get("branch") == branch else None
     return CONTENT_ORIGIN % space if space and re.match(r"^[0-9a-f-]{8,64}$", str(space)) else None
 
 
@@ -1256,6 +1266,7 @@ def poll_cards(states=None):
                          label=None if unread else ask_label(a.get("title")),
                          branch=a.get("branch"), reversible=a.get("reversible"), recommended=a.get("recommended"),
                          course=course, github=github, frame=ask_frame(a.get("repo"), a.get("branch"), a.get("rel")),
+                         course_from=ask_page_from(a.get("repo"), a.get("branch"), a.get("rel")),
                          key=ask_key(a.get("repo"), a.get("branch"), a.get("rel"), a.get("item")), rel=a.get("rel"), item=a.get("item"),
                          # an epoch, as the page's ago() reads: when the poll first saw the item, else its branch tip's time
                          updated=next((x for x in (a.get("asked"), a.get("t")) if isinstance(x, (int, float))), None),
@@ -1281,12 +1292,16 @@ def memo_cards(skip_docs):
     for r in memo_rows(rows):
         if not r.get("open") or Path(r["path"]).name in skip_docs:
             continue
-        course = github = None
+        course = github = page_from = here = None
         if r.get("branch") and r.get("rel"):
             course, github = ask_links((r.get("repo") or "").split("@")[0], r["branch"], r["rel"])
+            page_from = ask_page_from((r.get("repo") or "").split("@")[0], r["branch"], r["rel"])
+            here = course if _page((r.get("repo") or "").split("@")[0], r["branch"], r["rel"]).get("here") and not page_from else None
         out.append(_card("memo", r.get("title") or Path(r["path"]).name, helmlib.columns()[0], repo=(r.get("repo") or "").split("@")[0],
                          doc=r["path"], open=r["open"], review=r.get("review"), keel=keel_text(r.get("keel"), r.get("files")),
-                         course=r.get("course") or course, github=github,
+                         course=r.get("course") or course, github=github, course_from=None if r.get("course") else page_from,
+                         # a page a peer pins, found or lost with a read, never wakes a memo done or snoozed here
+                         _hash_ids={"course": r.get("course") or here},
                          guarded=helmlib.guarded((r.get("repo") or "").split("/")[0].split("@")[0])))
     return out
 
@@ -1330,7 +1345,7 @@ def embark_first(cards):
                 pass
         course, github = ask_links(repo, branch, rel)
         if course:
-            c["course"] = course
+            c["course"], c["course_from"] = course, ask_page_from(repo, branch, rel)
         if github:
             c["github"] = github
     if not str(c.get("title") or "").startswith("Embark"):
@@ -1436,11 +1451,15 @@ def lookout_cards(states=None):
         if rest and helmlib.branch_ended(states or {}, Path(repo).name, branch, *tip):
             continue
         items = r.get("items") if isinstance(r.get("items"), list) else []
+        course, github = ask_links(Path(repo).name, branch, rel)
         # the guard fails closed: a doc not in repo@branch:path form is judged by its whole string
         # by: the owner, lower-case, as the human cards' doer field and lane (helmlib D3-A)
         out.append(_card("lookout", " ".join([rel or doc or "?"] + [str(i) for i in items]),
                          helmlib.columns()[0], repo=repo if rest else None, by=helmlib.people()[0], ref=branch, doc=r.get("doc"),
                          evidence=("%s: " % h if h else "") + str(r["card"]), updated=r.get("ts"), host=h,
+                         course=course, github=github, course_from=ask_page_from(Path(repo).name, branch, rel),
+                         # its links are no news: a done or a snooze taken before a page was found still holds it
+                         _hash_ids={"course": None, "github": None},
                          # its key names the doc and its items, so it stays one card's whatever else is listed (S2)
                          key="lookout:%s#%s" % (doc or "?", ",".join(str(i) for i in items) or r.get("id") or ""),
                          guarded=helmlib.guarded(repo if rest else doc)))
@@ -2332,7 +2351,8 @@ def doc_ships(covered=(), at=None, fence=None):
                     if slug:
                         k_urls = getattr(k, "urls", None)
                         gh = k_urls(slug, branch, rel)[0] if k_urls else "https://github.com/%s/blob/%s/%s" % (slug, branch, rel)
-                    row.update(mode=None, skipper=False, repo=name, doc=rel, github=gh)
+                    row.update(mode=None, skipper=False, repo=name, doc=rel, github=gh,
+                               course=_page(name, branch or _checkout_branch(top), rel).get("url"))
                     rows.append(_doc_row_scrub(fence, row))
     names = {}
     for r in rows:
@@ -2351,7 +2371,7 @@ def doc_ships(covered=(), at=None, fence=None):
     return rows
 
 
-DOC_ROW_TEXT = ("plan", "id", "doc", "github", "repo")   # a doc ship's free text; the rest is the board's vocabulary
+DOC_ROW_TEXT = ("plan", "id", "doc", "github", "course", "repo")   # a doc ship's free text; the rest is the board's vocabulary
 DOC_BAR_TEXT = ("title", "progress")
 
 
@@ -2365,8 +2385,9 @@ def _doc_row_scrub(fence, row):
     out = dict(row, **{k: scrub(row[k]) for k in DOC_ROW_TEXT if k in row})
     out["bars"] = [dict(b, **{k: scrub(b[k]) for k in DOC_BAR_TEXT if k in b}) if isinstance(b, dict) else b
                    for b in row.get("bars") or []]
-    if out.get("github") != row.get("github"):
-        out["github"] = None
+    for k in ("github", "course"):
+        if out.get(k) != row.get(k):
+            out[k] = None
     return out
 
 
@@ -2486,7 +2507,7 @@ QUEUE_GROUPS = {"pr": "land", "held": "land", "stall": "unstick", "waiting": "un
                 "road": "unstick", "lookout": "unstick", "run": "unstick", "memo": "memo", "trim": "memo",
                 "main-red": "unstick"}
 GUARDED_DROP = ("title", "recommended", "blockers", "by", "owner", "doc", "ref", "url", "evidence", "rule", "session", "run",
-                "next_action", "orca_dispatch", "host", "course", "github", "branch", "frame", "rel", "item") + ASK_FIELDS
+                "next_action", "orca_dispatch", "host", "course", "course_from", "github", "branch", "frame", "rel", "item") + ASK_FIELDS
 
 
 def card_key(c):
@@ -2772,12 +2793,15 @@ def decide_queue(cards, later_rows=()):
                 docs[dk] = {"key": dk, "repo": c.get("repo"), "branch": c.get("branch"), "rel": c.get("rel"),
                             "title": c.get("doc_title") or c.get("rel"), "summary": c.get("summary"),
                             "ship": ship, "ship_id": sid, "mode": doc_mode(c.get("branch"), c.get("repo"), first=top),
-                            "course": c.get("course"), "github": c.get("github"), "frame": c.get("frame"),
+                            "course": c.get("course"), "course_from": c.get("course_from"),
+                            "github": c.get("github"), "frame": c.get("frame"),
                             "worktree": c.get("worktree"), "items": [], "open": 0, "waits": [], "oneway": 0, "oldest": None}
             elif c.get("plan_id") and not docs[dk].get("ship_id"):
                 ship, sid, top = _doc_ship(c, True)
                 docs[dk].update(ship=ship, ship_id=sid, mode=doc_mode(c.get("branch"), c.get("repo"), first=top))
             g = docs[dk]
+            if c.get("course") and not g.get("course"):
+                g["course_from"] = c.get("course_from")
             for mf in ("summary", "course", "github", "frame", "worktree"):
                 if c.get(mf) and not g.get(mf):
                     g[mf] = c[mf]
@@ -2845,6 +2869,8 @@ def absorb_polled(cards, polled):
         took.add(id(row))
         c.update({f: row[f] for f in ASK_FIELDS + ("frame", "repo", "branch", "course", "github", "key")
                   if row.get(f) not in (None, "", [])})
+        if row.get("course"):   # with its link, whose page it is: the poll's row may have its own where the task's had none
+            c["course_from"] = row.get("course_from")
         if c.get("updated") is None:   # a ship's ask keeps when it was opened; the poll's is the branch tip's time
             c["updated"] = row.get("updated")
         c["guarded"] = c.get("guarded") or row.get("guarded")
@@ -3296,7 +3322,7 @@ def _jsonl(p):
 
 SKIPPER_ORDER = {"wontstart": 0, "deaf": 1, "context": 2, "quiet": 3, "live": 4}
 SKIPPER_ASK_COPY = ("options", "tradeoffs", "recommended", "reversible", "tier", "rec", "section",
-                    "hash", "updated", "course", "github", "worktree", "line")
+                    "hash", "updated", "course", "course_from", "github", "worktree", "line")
 
 
 def skippers_view(states, skippers, cards, polled, at):
@@ -4368,13 +4394,13 @@ def reports_view(prs, at, empty=False, covered=()):
 
 # an age in a card's title ("gone 40h", "12 min"): it moves every poll, so the deploy check leaves it out
 AGE_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:s|m|min|h|d|w)\b")   # `m`: stalls' _ago ("gone 37m")
-BOARD_SIG_KEYS = ("column", "kind", "repo", "ref", "url", "doc", "session", "run", "course", "github", "guarded",
+BOARD_SIG_KEYS = ("column", "kind", "repo", "ref", "url", "doc", "session", "run", "course", "course_from", "github", "guarded",
                   "hash", "recommended", "reversible", "reopened", "plan_id", "plan_ids",   # S2: a new version; a ship gains or loses a polled decision
                   "tier", "rec")   # S11: keel's tier moves without the hash (a no-pick answer git holds open)
 # card_hash's own keys: BOARD_SIG_KEYS before S11 widened it. A missing key still hashes as null, so S11's tier and rec in
 # card_hash would move the digest of every card without its own hash (a stall, a PR, a memo) and bring every Later row
 # stored before back at once (S11's fix round, the landing review)
-CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec"))
+CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec", "course_from"))
 
 
 def board_sig(st, eng=None):
@@ -4463,6 +4489,9 @@ def backlog_last(d):
         return backlog_empty("a required backlog input is unreadable")
 
 
+DEPLOY_LEFT = 60   # seconds of the poll's kill time kept for the board's deploy
+
+
 def backlog_fresh():
     """A fresh backlog within HELM_BACKLOG_DEADLINE seconds (90), else None: the last one stays.
 
@@ -4485,6 +4514,15 @@ def backlog_fresh():
         deadline = 90.0
     if not (0 <= deadline < 3600):   # nan, inf and a negative read as the default (join raises on inf and nan)
         deadline = 90.0
+    try:   # the poll's kill time: the deploy after this read keeps DEPLOY_LEFT of it, so a slow backlog never costs the page
+        kill = float(os.environ.get("STALLS_DEADLINE") or 0)
+    except ValueError:
+        kill = 0.0
+    if kill:
+        deadline = min(deadline, kill - time.time() - DEPLOY_LEFT)
+        if deadline <= 0:
+            print("helm: no time left for the backlog; the last one stays", file=sys.stderr)
+            return None
     got = {}
 
     def run():
@@ -5059,7 +5097,7 @@ function card(c,i){var m=[];if(c.plan)m.push(esc(c.plan));if(c.repo)m.push(esc(c
  if(c.open)x.push(c.open+' open');if(c.keel)x.push(esc(c.keel));if(c.review)x.push(esc(c.review));if(c.evidence)x.push(esc(c.evidence));
  if(c.rule)x.push(esc(c.rule)+(c.action?' → '+esc(c.action):''));
  if(c.held)x.push(esc(c.held));
- var link=(c.course?' <a href="'+esc(c.course)+'">course</a>':'')+(c.github?' <a href="'+esc(c.github)+'">github</a>':'')+(c.url?' <a href="'+esc(c.url)+'">open</a>':'');
+ var link=(c.course?' <a href="'+esc(c.course)+'">course</a>':'')+(c.github&&!c.course?' <a href="'+esc(c.github)+'">github</a>':'')+(c.url?' <a href="'+esc(c.url)+'">open</a>':'');
  return '<div class="card c'+i+'"><div class="t">'+esc(c.kind==='ask'?'? ':c.kind==='human'?'◯ ':c.kind==='pr'?'⇡ ':c.kind==='permission'?'! ':c.kind==='stall'?'⚠ ':c.kind==='waiting'?'… ':c.kind==='held'?'⏸ ':c.kind==='done'?'✓ ':'')+esc(c.title)+link+'</div><div class="m">'+m.join(' · ')+'</div>'+(x.length?'<div class="m">'+x.join(' · ')+'</div>':'')+'</div>'}
 // the owner's column groups by kind (board-cleanup S1: 130 cards in one list), five each, "+N more" to open
 var KINDS=[['asks',['ask']],['stalls',['stall','road']],['sessions waiting',['waiting','permission','task']],['PRs',['pr','held']],['memos',['memo','lookout']]],SHOW=5,more={};

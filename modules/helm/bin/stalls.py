@@ -68,6 +68,7 @@ and the HOME the tests move are the knobs.
 """
 # cq: new-giant the peer probe ships this file's functions by their source text; a split is a change of its own
 import argparse
+import functools
 import glob
 import hashlib
 import inspect
@@ -78,6 +79,7 @@ import shlex
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -222,8 +224,13 @@ def merge_run(st):
     return isinstance(st, dict) and bool(st.get("merge_for"))
 
 
+@functools.lru_cache(maxsize=4096)
+def _path_name(path):
+    return Path(path).name
+
+
 def repo_name(path):
-    return Path(str(path or "")).name
+    return _path_name(str(path or ""))   # judge_runs asks it of every record for every record
 
 
 # ---------------------------------------------------------------------------- facts, here or there
@@ -337,6 +344,9 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
             return None
 
     out = {}
+    keep = getattr(ad, "keep", None)   # one registry read for the pass, not one a record (a stand-in has none)
+    if keep:
+        keep(120)
     for name, st in records:
         f = {"alive": False, "watcher": False, "branch": None, "status": None, "owner": None}
         try:
@@ -376,6 +386,8 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
             f["review"] = review(st.get("wt"), st.get("session"))
             f["tip"] = tip(st.get("wt") or st.get("repo"), st.get("branch"))
         out[name] = f
+    if keep:
+        keep(0)
     # skipper-modes S5: every live session's state, cwd and branch (a peer's permission prompts are
     # carded from these), and the sessions no run owns whose last reply ends on the WAITING line —
     # read for that line only, never kept: the card is the repo, "waiting on <owner>" and a link (K6)
@@ -413,7 +425,7 @@ for path in sorted(glob.glob(os.path.join(RUNS, "*.json"))):
         continue
     if isinstance(st, dict):
         recs.append((os.path.basename(path), st))
-ad = types.SimpleNamespace(status=status, list=list, last_reply=last_reply)
+ad = types.SimpleNamespace(status=status, list=list, last_reply=last_reply, keep=keep)
 res = facts(recs, ad, same_lite, watcher_gone, tuple(json.loads(sys.argv[1])), json.loads(sys.argv[2]) if len(sys.argv) > 2 else None)
 res["raw"] = dict(recs)
 res["home"] = os.environ.get("HOME")
@@ -528,13 +540,14 @@ def asleep(host, queued, now):
     return "asleep (it may sleep; %s)" % ("its queue entries unseen %d min" % ((now - last) // 60) if last else "no queue word of its own")
 
 
-def read_peer(host, alias, rc):
-    """(facts, note): a peer's records and facts over one ssh, or (None, "<host>: unreachable …")."""
+def read_peer(host, alias, source):
+    """(facts, note): a peer's records and facts over one ssh (SOURCE: probe_source's script), or (None, "<host>:
+    unreachable …")."""
     ssh = os.environ.get("STALLS_SSH") or "ssh"
     cmd = [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % SSH_TIMEOUT, alias,
            "python3 - %s %s" % (shlex.quote(json.dumps(list(GUARDED))), shlex.quote(json.dumps(waiting_prefix())))]
     try:
-        r = subprocess.run(cmd, input=probe_source(rc), capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        r = subprocess.run(cmd, input=source, capture_output=True, text=True, timeout=PROBE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "%s: unreachable (%s)" % (host, e.__class__.__name__)
     if r.returncode != 0:
@@ -1455,13 +1468,28 @@ def diverging_ask(wt):
     return None
 
 
+def _git_dir(wt):
+    """WT's own git dir, read from its `.git` (a worktree's is a file naming it): a pass asks once a worktree, hundreds
+    of them, and a git process each was a fifth of it. Anything else, a folder below the top included, is git's to say."""
+    dot = Path(wt) / ".git"
+    try:
+        if dot.is_dir():
+            return str(dot)
+        word, _, where = dot.read_text().strip().partition(": ")
+        if word == "gitdir" and os.path.isabs(where):
+            return where
+    except (OSError, ValueError):
+        pass
+    return (_git(wt, "rev-parse", "--absolute-git-dir") or "").strip() or None
+
+
 def _run_record(wt, name="autofinish.json"):
     """The worktree's autofinish.json (autofinish-run's record of its last run), or another record beside it, or None."""
-    gd = _git(wt, "rev-parse", "--absolute-git-dir")
+    gd = _git_dir(wt)
     if not gd:
         return None
     try:
-        d = json.loads((Path(gd.strip()) / "claude" / name).read_text())
+        d = json.loads((Path(gd) / "claude" / name).read_text())
     except (OSError, ValueError):
         return None
     return d if isinstance(d, dict) else None
@@ -2855,8 +2883,11 @@ def judge(peer=True, live_call=True, orca_held=None):
                 "orca_dead": orca_dead(["orca: no reader"]) if orca_on() else None}
     views, notes = {me: local_view(rc, ad)}, []
     if peer:
-        for h, alias in sorted(peers().items()):
-            v, note = read_peer(h, alias, rc)
+        far = sorted(peers().items())
+        source = probe_source(rc) if far else ""
+        with ThreadPoolExecutor(max_workers=8) as pool:   # one ssh each, side by side: a slow host holds up no other
+            answers = list(pool.map(lambda p: read_peer(p[0], p[1], source), far))
+        for (h, _), (v, note) in zip(far, answers):
             notes.append(note)
             if v:
                 for n, st in list((v.get("raw") or {}).items()):

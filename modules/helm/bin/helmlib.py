@@ -2275,7 +2275,9 @@ def stall_branch_landed(memo: dict, state: list, load: object, *args: object, **
         dl = float(os.environ.get("STALLS_DEADLINE") or 0)
     except ValueError:
         dl = 0.0
-    if dl and dl - time.time() < 120 and not kw.get("cheap"):   # near the deadline: only the kept proofs
+    # near the deadline, or the board's pass at the poll's end (HELM_BOARD_POLL), right after the tick that proves and
+    # keeps: only the kept proofs. The board writes none, so one it made would be made again every poll
+    if (os.environ.get("HELM_BOARD_POLL") or dl and dl - time.time() < 120) and not kw.get("cheap"):
         return stall_branch_landed(memo, state, load, *args, **dict(kw, cheap=True))
     try:
         if not state:

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A doc's link on the board opens its spacesheep page wherever one is, GitHub only where none is (helm-course-links): the
+  board read this host's keel pins alone, so a doc handed over on another Mac or a node opened on GitHub. `bin/doc_pages.py`
+  reads the peers' pins in the board host's poll; a doc ship (the board, the VS Code view) and a lookout card link the
+  page too, and a doc shows one link, never Course and GitHub side by side. A page found changes no card's done or snooze.
+- The shared board deploys again: `helm board --deploy` ran past the ask poll's 240 s on a host with hundreds of run
+  records, so the page stood still from 2026-11-27 to 2026-12-12 (and the tick, the same judge, timed out beside it). The
+  judge reads the registry, the runs and the logins' folders once a pass, the peers side by side and a worktree's git dir
+  without a process; the board gets its kill time as `STALLS_DEADLINE`, reads the landed proofs the tick kept and keeps
+  60 s of it for the deploy.
+
 - The charter's answer road (docs/charterer-2026-11-01.md S6): `helm charter --answer PLAN DOC Dn "<words>"` takes the
   owner's answer from the charterer's chat to the ship's yard (`--answer-here`, which runs `ask answer … --source
   "<owner>, chat" --script` with the relay's road back). Refused (6): an unattended caller, words no whole message the

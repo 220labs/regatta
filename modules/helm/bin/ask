@@ -6030,6 +6030,7 @@ def poll_locked(a):
         poll_main_check(repos, sdl)
     if not (a.dry_run or a.repos):
         poll_doc_watch(sdl)   # the board host reads the peers' caches too
+        poll_doc_pages(sdl)
     helmlib.prefetch_prs(repos)   # every repo's PRs read in parallel: each scan below then reads the cache
     for repo in repos:
         try:
@@ -6651,6 +6652,19 @@ def poll_doc_watch(deadline=None):
         print("ask poll: doc watch unread (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
 
 
+def poll_doc_pages(deadline=None):
+    """helm-course-links: where each peer's docs have their spacesheep pages (bin/doc_pages.py), on the board host alone,
+    so a card's link opens the page whichever host deployed it."""
+    try:
+        import doc_pages
+        import doc_watch
+        if doc_watch.board_host():
+            for line in doc_pages.poll(deadline):
+                print("ask poll: " + line, file=sys.stderr)
+    except Exception as e:  # cq: broad-except one reader must never cost the asks, tick or board their pass
+        print("ask poll: doc pages unread (%s: %s)" % (type(e).__name__, str(e)[:160]), file=sys.stderr)
+
+
 def poll_actions(deadline=None):
     """helm-board-ux S4: drain board actions on every host before scanning repos, so an answer from the
     board is committed and pushed before scan_repo and the lookout read the branches."""
@@ -6682,9 +6696,13 @@ def poll_board(deadline=None):
         return
     cmd = shlex.split(os.environ.get("ASK_BOARD_CMD") or "") or [sys.executable, str(HERE.parent / "libexec" / "helm"), "board", "--deploy"]
     try:
-        # HELM_BOARD_POLL: the poll's log says a redeploy pause once, at its crossing (a hand-run, every time)
-        r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, HELM_BOARD_POLL="1"),
-                           timeout=min(float(os.environ.get("ASK_BOARD_TIMEOUT") or 240), left if left is not None else float("inf")))
+        # HELM_BOARD_POLL: the poll's log says a redeploy pause once, at its crossing (a hand-run, every time).
+        # STALLS_DEADLINE, its kill time, as the tick gets: near it the stall judge reads the proofs the tick kept, so the
+        # page deploys; without it the judge proved each old branch again until the kill, and the shared board stood
+        # still for 15 days (2026-12-12)
+        limit = min(float(os.environ.get("ASK_BOARD_TIMEOUT") or 240), left if left is not None else float("inf"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit,
+                           env=dict(os.environ, HELM_BOARD_POLL="1", STALLS_DEADLINE=str(int(time.time() + limit))))
         if r.returncode:
             raise RuntimeError("exit %d: %s" % (r.returncode, ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:120]))
         print("ask poll: board — %s" % " · ".join(x.strip() for x in r.stdout.splitlines() if x.strip())[:300])

@@ -1262,6 +1262,18 @@ PY
   check "$pb" "ask poll: board — overview: /x/index.html — 3 need Sam" "ask poll renders and deploys the board (its 5-minute job)"
   pb=$(ASK_BOARD_CMD="false" python3 -c 'import sys; from importlib.machinery import SourceFileLoader; SourceFileLoader("ask_mod", sys.argv[1]).load_module().poll_board()' "$B/ask" 2>&1); check "$?" "0" "  a board that fails is one line, never the poll's"
   has "$pb" "ask poll: board failed" "  …which says so"
+  printf '#!/bin/sh\necho "left $((STALLS_DEADLINE - $(date +%%s))) poll $HELM_BOARD_POLL"\n' > "$T/boardstub"; chmod +x "$T/boardstub"
+  pb=$(ASK_BOARD_CMD="$T/boardstub" ASK_BOARD_TIMEOUT=100 python3 -c 'import sys; from importlib.machinery import SourceFileLoader; SourceFileLoader("ask_mod", sys.argv[1]).load_module().poll_board()' "$B/ask" 2>&1)
+  check "$(echo "$pb" | sed 's/left \(9[0-9]\|100\) /left ok /')" "ask poll: board — left ok poll 1" "  it is handed its kill time (the shared board stood still for 15 days without)"
+  ck=$(cd "$B" && HELM_BOARD_POLL=1 python3 -c '
+import helmlib as h
+seen = []
+h.run_branch_landed = lambda *a, **k: seen.append(k["cheap"]) or ""
+h.stall_branch_landed({}, [False], None, "/r", "r", "claude/h/b", "h", cheap=False)
+del h.os.environ["HELM_BOARD_POLL"]
+h.stall_branch_landed({}, [False], None, "/r", "r", "claude/h/b", "h", cheap=False)
+print(seen)')
+  check "$ck" "[True, False]" "  its pass reads the landed proofs the tick kept; every other pass proves"
   echo "finding 15: the week's line from tier_check.weekly(parsed .claude.json)"
   echo "{\"cachedUsageUtilization\": {\"fetchedAtMs\": $(( $(date +%s) * 1000 )), \"utilization\": {\"limits\": [{\"kind\": \"weekly_all\", \"percent\": 41, \"resets_at\": \"2030-01-06T12:00:00+00:00\"}]}}}" > "$T/cj.json"
   wk=$(CLAUDE_TIER_CLAUDE_JSON="$T/cj.json" CLAUDE_TIER_APP_HISTORY="$T/none.json" "$HM" $BOARD --json | python3 -c "import json,sys; print(json.load(sys.stdin)['header']['week'])")
