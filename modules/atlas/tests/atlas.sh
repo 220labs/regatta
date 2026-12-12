@@ -351,8 +351,17 @@ CLAUDE_BULLETIN="$T/da-bulletin.md" ATLAS_VAULT="$KA" "$KC" myvault -m "record" 
 check "$rc|$(test -d "$ag" && echo open)|$(git -C "$KA" stash list | grep -c autostash)|$(git -C "$KA" stash show -p | grep -c '^+l2$')" "0||1|1" \
   "a dead rebase holding an autostash: quit, the entry in the stash"
 grep -q "its autostash is in the stash as ${au:0:12} (git stash show -p" "$T/da.out"; check $? 0 "  and the line names it as the only copy"
-check "$(grep -c "why: a vault record is parked in its stash · ka: a rebase that died was quit; its autostash is in the stash as ${au:0:12}" "$T/da-bulletin.md")" 1 \
+check "$(grep -c "why: a vault record is parked in its stash · ka on [^ ]*: a rebase that died was quit; its autostash is in the stash as ${au:0:12}" "$T/da-bulletin.md")" 1 \
   "  on the bulletin too, as the last line an unattended caller keeps is the commit's"
+# The vault's own bulletin.md is tracked: a line posted before the push would be the dirt that blocks the
+# healed run's own rebase, so it is posted as the script ends (the landing review, 2026-12-12).
+KP="$T/kp"; pg=$(dead_rebase "$KP" 'echo A > a.md')   # b.md, tracked since the base, stands in for bulletin.md
+echo l2 > "$KP/l.md"; ap=$(git -C "$KP" stash create); git -C "$KP" checkout -q HEAD -- l.md; echo "$ap" > "$pg/autostash"
+git -C "$KP" show origin/main:a.md > "$KP/a.md"; touch -t 202601010000 "$pg" "$pg"/* "$KP/a.md"; echo r > "$KP/r.md"
+CLAUDE_BULLETIN="$KP/b.md" ATLAS_VAULT="$KP" "$KC" myvault -m "record" r.md >"$T/dp.out" 2>"$T/dp.err"; rc=$?
+check "$rc|$(tail -1 "$T/dp.out")|$(git -C "$KP-origin.git" log -1 --format=%s main)" "0|kp: pushed main|record" \
+  "a heal that posts to the vault's tracked bulletin, the caller naming its path: its record is still pushed"
+check "$(grep -c "stash as ${ap:0:12}" "$KP/b.md")" 1 "  and the line is on the bulletin once the run ends"
 # A folder holding the autostash alone (a kill before git wrote head-name): quit as well, the entry stored.
 KO="$T/ko"; og=$(dead_rebase "$KO" 'echo A > a.md'); rm -f "$og"/*
 echo l3 > "$KO/l.md"; ao=$(git -C "$KO" stash create); git -C "$KO" checkout -q HEAD -- l.md; echo "$ao" > "$og/autostash"
@@ -674,7 +683,7 @@ rm -f "$X/.git/refs/stash.lock"; git -C "$X" reset -q --hard origin/main
 check "$(python3 - "$A/hooks" "$X" <<'PY'
 import sys, pathlib
 sys.path.insert(0, sys.argv[1]); import vault_commit
-def stand_in(repo, st):
+def stand_in(repo, st, flush=None):
     vault_commit.unstored("push-x", "error: cannot store 0123456789abcdef0123", st, len(st))
     return None
 vault_commit._push_main = stand_in
@@ -836,7 +845,7 @@ check "$(git -C "$Z" stash list | grep -c autostash)|$(ls "$Z/.git" | grep -c '^
 # The abort of a conflicting rebase meets an index lock held throughout (a parallel git): retried,
 # then named in a line of its own (STUCK_WHY), never the day's push line, which once a day may hold.
 KO="$T/stuck-origin.git"; git init -q --bare -b main "$KO"; K="$T/stuck-k"; KW="$T/stuck-w"
-git clone -q "$KO" "$K" 2>/dev/null; echo a > "$K/a.md"; git -C "$K" add -A; git -C "$K" commit -q -m base; git -C "$K" push -q origin main
+git clone -q "$KO" "$K" 2>/dev/null; echo a > "$K/a.md"; echo r0 > "$K/rec.md"; git -C "$K" add -A; git -C "$K" commit -q -m base; git -C "$K" push -q origin main
 git clone -q "$KO" "$KW"; echo wa > "$KW/a.md"; git -C "$KW" commit -qam wa; git -C "$KW" push -q origin main
 echo ka > "$K/a.md"; git -C "$K" commit -qam ka; git -C "$K" fetch -q origin
 check "$(python3 - "$A/hooks" "$K" <<'PY'
@@ -861,10 +870,102 @@ check "$(python3 - "$A/hooks" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1]); import vault_commit
 p = []
-vault_commit.push_main.__globals__["_push_main"] = lambda repo, st: (st.append(vault_commit.Stuck("k: stuck")), "k: diverged")[1]
+vault_commit.push_main.__globals__["_push_main"] = lambda repo, st, flush=None: (st.append(vault_commit.Stuck("k: stuck")), "k: diverged")[1]
 print(vault_commit.push_main(type("R", (), {"name": "k"})(), p), "|", p)
 PY
 )" "k: diverged | [('the vault is left mid-rebase', 'k: stuck')]" "  push_main parks a Stuck note under STUCK_WHY, never UNSTORED_WHY"
+
+# The same vault at the next SessionEnd: usable() skips it, so the hook itself names the open rebase, once
+# a day, once its folder has sat STUCK_AGE (a hook killed mid-rebase posted nothing; the landing review, 2026-12-12).
+rm -f "$K/.git/index.lock"; echo deadbeefdeadbeef > "$K/.git/rebase-merge/autostash"; BK="$T/stuck-bulletin.md"
+se() { echo '{}' | CLAUDE_BULLETIN="$BK" ATLAS_VAULT="$1" python3 "$A/hooks/vault_commit.py"; }
+se "$K"; check "$(cat "$BK" 2>/dev/null | wc -l | tr -d ' ')" 0 "an open rebase touched moments ago: no line, its session may be at work"
+touch -t 202601010000 "$K/.git/rebase-merge" "$K/.git/rebase-merge"/*; se "$K"; se "$K"
+check "$(grep -c 'why: the vault is left mid-rebase · stuck-k on [^ ]*: a rebase was left open; .*its autostash, .* is commit deadbeefdead ' "$BK")|$(wc -l < "$BK" | tr -d ' ')" "1|1" \
+  "  one left untouched: named with its autostash and this host, once over two SessionEnds"
+rm -f "$K/.git/rebase-merge/autostash"; git -C "$K" rebase --abort 2>/dev/null; git -C "$K" reset -q --hard
+# A rebase cut by its timeout, and an abort refused once while a parallel session writes: LATE is what happens.
+cat > "$T/late.py" <<'PY'
+import os, subprocess, sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git; how = os.environ["LATE"]; seen = []
+def git(r, *args, **kw):
+    if how == "cut" and args[:3] == ("rebase", "-q", "--autostash"):
+        real(r, *args, **kw)
+        raise subprocess.TimeoutExpired("git", 60)
+    if how == "abort" and args[:2] == ("rebase", "--abort") and not seen:
+        seen.append(1)
+        with open(repo / "rec.md", "a") as f:
+            f.write("parallel record\n")
+        return subprocess.CompletedProcess(args, 128, "", "fatal: index.lock\n")
+    return real(r, *args, **kw)
+vault_commit.git = git
+parked = []
+note = vault_commit.push_main(repo, parked)
+blob = next((w.split("rec.md=")[1][:12] for _, w in parked if "rec.md=" in w), "")
+print(note, "|", [w for w, _ in parked], "|", "ran out of time" in str(parked), "|", "a.md=" in str(parked),
+      "|", "parallel record" in real(repo, "cat-file", "-p", blob).stdout if blob else "no blob")
+PY
+check "$(LATE=abort python3 "$T/late.py" "$A/hooks" "$K")|$(cat "$K/rec.md")|$(ls "$K/.git" | grep -c '^rebase-')" \
+  "stuck-k: main diverged from origin and the rebase conflicts — resolve by hand | ['a vault record is in no stash entry'] | False | False | True|r0|0" \
+  "an abort refused once, a record written in the wait: the retry's reset copy is a named blob, the conflicted file's own markers are not"
+check "$(LATE=cut python3 "$T/late.py" "$A/hooks" "$K")|$(ls "$K/.git" | grep -c '^rebase-')" \
+  "None | ['the vault is left mid-rebase'] | True | False | no blob|1" "a rebase cut by its timeout and left open: named, never silent"
+git -C "$K" rebase --abort
+
+# Late writes to six files origin changed too: main's own road, through the bulletin. RESET is what happens
+# while the conflicted paths go back to HEAD.
+NO="$T/many-origin.git"; git init -q --bare -b main "$NO"; N="$T/many-n"; NW="$T/many-w"; git clone -q "$NO" "$N" 2>/dev/null
+for i in 0 1 2 3 4 5; do echo b > "$N/m$i.md"; done; echo s > "$N/side.md"
+git -C "$N" add -A; git -C "$N" commit -qm base; git -C "$N" push -q origin main; git clone -q "$NO" "$NW"
+git -C "$N" worktree add -q "$T/many-wt" -b side
+many() {
+  git -C "$NW" pull -q --rebase origin main
+  for i in 0 1 2 3 4 5; do echo "w$1" > "$NW/m$i.md"; done; git -C "$NW" commit -qam "w$1"; git -C "$NW" push -q origin main
+  echo "$1" > "$N/own$1.md"; BN="$T/many$1.md"; rm -f "$BN"
+  CLAUDE_BULLETIN="$BN" ATLAS_VAULT="$N" RESET="$1" python3 "$T/many.py" "$A/hooks" "$T/many-wt" </dev/null >"$T/many.out"
+}
+cat > "$T/many.py" <<'PY'
+import os, subprocess, sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = vault_commit.VAULT; real, rebase = vault_commit.git, vault_commit.rebase; how = os.environ["RESET"]; seen = []
+bulletin = pathlib.Path(os.environ["CLAUDE_BULLETIN"])
+def late(r, name, st):   # the writes land after the last sweep: they reach the autostash
+    for i in range(6):
+        (repo / f"m{i}.md").write_text("late\n")
+    return rebase(r, name, st)
+def git(r, *args, **kw):
+    refused = subprocess.CompletedProcess(args, 128, "", "fatal: index.lock\n")
+    if args[:2] == ("--literal-pathspecs", "checkout"):
+        if how == "unmerged" and args[-1] == "m5.md":
+            return refused
+        if how == "wait" and args[-1] == "m5.md" and not seen:   # a record lands in the wait on the index lock
+            seen.append(1)
+            (repo / "m5.md").write_text("written in the wait\n")
+            return refused
+        if how == "stash" and not seen:   # another session of this repo stashes meanwhile
+            seen.append(1)
+            (pathlib.Path(sys.argv[2]) / "side.md").write_text("x\n")
+            real(sys.argv[2], "stash", "push", "-q", "-m", "x")
+    if args[:1] == ("push",):
+        print("named before the push:", "parked in its stash" in (bulletin.read_text() if bulletin.exists() else ""))
+    return real(r, *args, **kw)
+vault_commit.git, vault_commit.rebase = git, late
+vault_commit.main()
+PY
+many wait; check "$(cat "$T/many.out")" "named before the push: True" "a parked record is on the bulletin before the push, which may be killed"
+check "$(grep -c ' · many-n on [^ ]*: uncommitted changes to .*m0.md=.*m1.md=.*m2.md=.*m3.md=.*m4.md=.*m5.md=.*m5.md=' "$BN")" 1 \
+  "  its line names this host and every blob, past the fourth, the one written in the wait beside the first"
+b5=$(grep -o 'm5.md=[0-9a-f]*' "$BN" | tail -1); check "$(git -C "$N" cat-file -p "${b5#m5.md=}")" "written in the wait" "  and that last blob holds the record"
+git -C "$N" stash drop -q
+many stash; check "$(cat "$T/many.out")" "named before the push: True" "another session stashing during the resets: the parked entry is still named"
+check "$(grep -c "its stash as $(git -C "$N" rev-parse --short=12 'stash@{1}') " "$BN")" 1 "  by its own sha, not the newer entry's"
+git -C "$N" stash drop -q; git -C "$N" stash drop -q
+many unmerged; check "$(cat "$T/many.out")" "" "a path whose reset never takes: nothing pushed"
+check "$(grep -c 'why: the vault holds unmerged paths · many-n on [^ ]*: m5.md left unmerged' "$BN")|$(grep -c 'a knowledge repo needs a hand' "$BN")" "1|0" \
+  "  said under a why of its own, outside the day's push line"
+CLAUDE_BULLETIN="$BN" ATLAS_VAULT="$N" python3 "$A/hooks/vault_commit.py" </dev/null
+check "$(grep -c 'why: the vault holds unmerged paths' "$BN")" 1 "  and once a day"
 
 pc() { python3 - "$A/hooks" "$X" "$1" <<'PY'
 import sys, pathlib

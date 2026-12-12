@@ -28,6 +28,8 @@ Only on the default branch, never while a merge or rebase is in progress. Sessio
 take turns (hold()); one that waits out LOCK_WAIT commits nothing and leaves its dirt to the
 holder's next sweep, if it has one left, else to the next SessionEnd on this Mac. A push note goes to the bulletin once per
 repo per day (embark 2026-11-02 D5: eight sessions posted the same refusal on 10-26/27).
+A record the rebase moved, unmerged paths and a rebase left open each get a line under a why of
+their own, naming this host, posted as soon as they are known (Lines).
 Stdlib only. Never blocks a session from ending; offline is a quiet no-op.
 """
 import errno
@@ -35,6 +37,7 @@ import fcntl
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -56,10 +59,16 @@ PUSH_WHY = "a knowledge repo needs a hand"
 PARKED_WHY = "a vault record is parked in its stash"   # its own why: never the day's push line, never held by it
 UNSTORED_WHY = "a vault record is in no stash entry"   # git could not store an autostash: the change is a bare commit
 STUCK_WHY = "the vault is left mid-rebase"   # an abort that failed: every later SessionEnd skips the vault until a hand clears it
+UNMERGED_WHY = "the vault holds unmerged paths"   # nothing is committed until a hand settles them: never held by the push line
+STUCK_AGE = 600   # seconds a detached rebase sits untouched before a SessionEnd names it (left_open())
 
 
 class Stuck(str):
     """A whole note in `stashed` posted under STUCK_WHY, never UNSTORED_WHY's words (push_main)."""
+
+
+class Unmerged(str):
+    """A note that main holds unmerged paths: posted under UNMERGED_WHY (push_main)."""
 
 
 GIT_ENV = {**os.environ, "LC_ALL": "C"}   # git's words in English: its refusals are read below
@@ -230,30 +239,44 @@ def push_main(repo, parked=None):
     second push would fail the same way; only an origin that moved again is retried, at most TRIES
     pushes in all. A rebase that conflicts is aborted (only a rebase this call started) and named —
     a hook never resolves a conflict. A record an autostash parks in the stash is named in the note,
-    or, given `parked` (a list; main() does), in a line of its own appended there as (why, line): the
-    day's one push line must never hide where a record went."""
+    or, given `parked` (anything with append; main() does), in a line of its own appended there as
+    (why, line): the day's one push line must never hide where a record went. Those lines are appended
+    as soon as the rebase ends, before the push: a hook killed in the push has named them already."""
     if os.environ.get("CLAUDE_HOOK_NO_PUSH"):
         return None
-    stashed = []   # (paths, stash sha, how, saved) an autostash git stored, or a whole note naming one: on every exit
-    note = _push_main(repo, stashed)
-    entries = [e for e in stashed if not isinstance(e, str)]
-    whole = [e for e in stashed if isinstance(e, str)]
-    if not entries and not whole:
-        return note
-    part = parked_text(entries) if entries else ""
-    if parked is not None:
+    stashed, moved = [], []   # (paths, stash sha, how, saved) an autostash git stored, or a whole note naming one
+
+    def flush():
+        """Move what `stashed` holds to `parked`, each under its why."""
+        if parked is None:
+            return
+        whole = [e for e in stashed if isinstance(e, str)]
+        entries = [e for e in stashed if not isinstance(e, str)]
+        stashed.clear()
+        moved.extend(whole)
         # In no stash entry: never PARKED_WHY's words; a rebase left open has words of its own.
-        parked.extend((STUCK_WHY if isinstance(w, Stuck) else UNSTORED_WHY, w) for w in whole)
-        if part:
-            parked.append((PARKED_WHY, f"{repo.name}: {part}"))
+        for w in whole:
+            parked.append((STUCK_WHY if isinstance(w, Stuck) else UNSTORED_WHY, w))
+        if entries:
+            parked.append((PARKED_WHY, f"{repo.name}: {parked_text(entries)}"))
+
+    note = _push_main(repo, stashed, flush)
+    flush()
+    if parked is not None:
+        if isinstance(note, Unmerged):
+            parked.append((UNMERGED_WHY, note))
+            return None
         # A whole note moved to `parked` is that line alone: returned too, it would post twice (the
         # narrow round's review, 2026-12-08).
-        return None if note in whole else note
+        return None if note in moved else note
+    entries = [e for e in stashed if not isinstance(e, str)]
+    whole = [e for e in stashed if isinstance(e, str)]
+    part = parked_text(entries) if entries else ""
     # Without `parked`, every whole note rides in the text returned, beside the entries' words: none dropped.
     said = [x for x in (note, *(w for w in whole if w != note)) if x]
     if part:
         said.append(part if said else f"{repo.name}: {part}")
-    return "; also ".join(said)
+    return "; also ".join(said) or None
 
 
 APPLY, BACK, GONE, KEPT = "apply", "back", "gone", "kept"   # how an autostash entry was left (stored(), parked_text())
@@ -285,13 +308,13 @@ def parked_text(stashed):
                     f"as {shas} — git stash show -p <sha>, apply it, then drop that entry")
             saved = [s for e in group for s in e[3]]
             if saved:
-                text += ("; the tree's copies at the reset are blobs " + ", ".join(saved[:4])
-                         + (f" +{len(saved) - 4}" if len(saved) > 4 else "") + " (git cat-file -p <blob>)")
+                # All of them, never `+N`: a blob no line names is unreachable and gets pruned.
+                text += "; the tree's copies at the reset are blobs " + ", ".join(saved) + " (git cat-file -p <blob>)"
             parts.append(text)
     return "; ".join(parts)
 
 
-def _push_main(repo, stashed):
+def _push_main(repo, stashed, flush=lambda: None):
     name = repo.name
     cause = None
     try:
@@ -299,7 +322,7 @@ def _push_main(repo, stashed):
             return None   # a rebase, a merge or a pick open: its session owns the repo, unmerged paths too
         unm = unmerged(repo)
         if unm:   # left by a run before this one: never pushed past, never committed
-            return f"{name}: {', '.join(unm[:4])} unmerged on main — resolve by hand"
+            return Unmerged(f"{name}: {', '.join(unm[:4])} unmerged on main — resolve by hand")
         for attempt in range(TRIES):
             # Rechecked per attempt: a parallel session may have started a rebase or a merge while
             # the push before ran; that session owns the repo until it ends.
@@ -333,6 +356,7 @@ def _push_main(repo, stashed):
                     # the commits made here stay on this main until then.
                     return None
                 note = rebase(repo, name, stashed)
+                flush()   # before the push: a kill there must not leave a parked record unnamed
                 if note is OTHERS:
                     return None
                 if note:
@@ -382,20 +406,35 @@ def unstored(name, out, stashed, had):
                        f"its change is commit {sha} (git stash store -m autostash {sha}, then apply it)")
 
 
+def keep_blob(repo, p, saved):
+    """Write the tree's copy of `p` as a blob and add `p=blob` to `saved` unless it is there already.
+    False only when a file that stands could not be written: the caller then leaves it as it is."""
+    if not os.path.lexists(repo / p):
+        return True
+    blob = git(repo, "hash-object", "-w", "--", p).stdout.strip()
+    if not blob:
+        return False
+    said = f"{p}={blob[:12]}"
+    if said not in saved:
+        saved.append(said)
+    return True
+
+
 def reset_conflicted(repo, paths):
     """The autostash would not re-apply: git keeps the whole change in the stash and leaves these
     paths unmerged, markers in them, with no MERGE_HEAD for usable() to see. Each goes back to
     HEAD, or out of the tree where HEAD has none (origin deleted it), one by one: a checkout of
-    them all fails as a whole on the first path HEAD lacks. The tree's copy is written as a blob
-    first, named in the note: a parallel session's write since git's apply is in no stash entry.
+    them all fails as a whole on the first path HEAD lacks. The tree's copy is written as a blob right
+    before each try, named in the note: a parallel session's write since git's apply, or in a wait on
+    the index lock, is in no stash entry. One that cannot be written is left unmerged, never reset.
     Returns those blobs as `path=blob` (rebase())."""
     saved = []
     for p in paths:
-        blob = git(repo, "hash-object", "-w", "--", p).stdout.strip()
-        if blob:
-            saved.append(f"{p}={blob[:12]}")
+        done = False
         in_head = not git(repo, "cat-file", "-e", f"HEAD:{p}").returncode
         for wait in RESET_WAITS:   # a parallel `git add` or status holds the index lock for moments
+            if not keep_blob(repo, p, saved):
+                break
             if in_head:   # literal names: a path starting `:` would be pathspec magic
                 done = not git(repo, "--literal-pathspecs", "checkout", "HEAD", "--", p).returncode
             else:
@@ -403,7 +442,7 @@ def reset_conflicted(repo, paths):
             if done:
                 break
             time.sleep(wait)
-        if not in_head:
+        if done and not in_head and keep_blob(repo, p, saved):
             try:
                 (repo / p).unlink()
             except OSError:
@@ -413,8 +452,12 @@ def reset_conflicted(repo, paths):
 
 def abort_ours(repo, name, stashed):
     """Abort the conflicting rebase rebase() started, retried on a held index lock; returns its note.
-    Adds to `stashed` what the abort stored, or a Stuck note where the rebase stays open."""
+    Adds to `stashed` what the abort stored, the blobs of what a retried abort reset, or a Stuck note
+    where the rebase stays open."""
     top, had = stash_top(repo), len(stashed)
+    at_stop, saved = [], []
+    for p in unmerged(repo):   # the conflicted files as the rebase left them: only a write since is worth naming
+        keep_blob(repo, p, at_stop)
     a = git(repo, "rebase", "--abort")
     out = a.stdout + a.stderr
     # A held index lock fails the abort ("could not move back"): the rebase stays open, HEAD
@@ -425,13 +468,22 @@ def abort_ours(repo, name, stashed):
         if not rebase_dirs(repo):
             break
         time.sleep(wait)
+        # Each tracked file that differs from the index, as a blob: the abort resets them all, and a
+        # parallel session may have written one in the wait. One that cannot be written ends the retries.
+        if not all([keep_blob(repo, p, saved) for p in names(git(repo, "diff", "--name-only", "-z").stdout)]):
+            break
         a = git(repo, "rebase", "--abort")
         out += a.stdout + a.stderr
-    # The abort resets the tree to the old HEAD (a write made during the stop is lost, as on main)
+    # The abort resets the tree to the old HEAD (a write made before the first try is lost, as on main)
     # and re-applies the autostash, or, where it will not apply, stores it instead: named, in
     # words of its own, as main is back where it was, never on origin's.
     stored(repo, top, [], stashed, how=BACK)
     unstored(name, out, stashed, had)
+    late = [b for b in saved if b not in at_stop]
+    if late and not rebase_dirs(repo):
+        stashed.append(f"{name}: aborting the conflicting rebase onto origin took more than one try and reset "
+                       f"tracked files written meanwhile; their copies are blobs {', '.join(late)} "
+                       f"(git cat-file -p <blob>)")
     if rebase_dirs(repo):
         # The remedy resets no file: a hand `rebase --abort` would drop every tracked record sessions
         # wrote since the stop, and `rebase --continue` refuses over them (the landing review's round 2,
@@ -455,6 +507,42 @@ def rebase(repo, name, stashed):
         return OTHERS
     before = stash_top(repo)
     head = git(repo, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
+    try:
+        return _rebase(repo, name, stashed, before, head)
+    except subprocess.TimeoutExpired:
+        if rebase_dirs(repo):   # ours: none stood a moment ago. A kill of this hook itself is left_open()'s
+            stashed.append(Stuck(f"{name}: the rebase onto origin ran out of time and was cut; {open_words(repo)}"))
+        raise
+
+
+def open_words(repo):
+    """What a rebase left open means, where its autostash is, and the first step: no file is reset."""
+    try:
+        made = (repo / ".git" / "rebase-merge" / "autostash").read_text().strip()
+    except OSError:
+        made = ""
+    return ("main is left mid-rebase and every SessionEnd skips the vault until a hand settles it"
+            + (f"; its autostash, changes the tree no longer holds, is commit {made[:12]} "
+               f"(git show {made[:12]})" if made else "")
+            + f" — read `git -C {repo} status` first; a `rebase --abort` resets every tracked record written since")
+
+
+def left_open(repo):
+    """A note for a rebase some run left open, HEAD detached, its folder untouched for STUCK_AGE (a hook
+    killed mid-rebase names nothing itself, and usable() skips the vault from then on), or None."""
+    d = repo / ".git" / "rebase-merge"
+    try:
+        if not d.is_dir() or not git(repo, "symbolic-ref", "-q", "HEAD").returncode:
+            return None
+        if time.time() - max(f.stat().st_mtime for f in (d, *d.iterdir())) < STUCK_AGE:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Stuck(f"{repo.name}: a rebase was left open; {open_words(repo)}")
+
+
+def _rebase(repo, name, stashed, before, head):
+    """rebase()'s work, from a repo with nothing open; `before` and `head` are the stash top and HEAD read then."""
     r = git(repo, "rebase", "-q", "--autostash", "origin/main", timeout=60)
     if r.returncode:
         # Ours when this call's rebase left the state: none existed a moment ago (checked above).
@@ -496,7 +584,6 @@ def rebase(repo, name, stashed):
         unstored(name, r.stdout + r.stderr, stashed, had)
         return f"{name}: the rebase onto origin could not start — {one_line(r.stderr or r.stdout, 120) or 'git gave no reason'}"
     paths = unmerged(repo)   # read whatever git said (its wording, its language): the index decides
-    saved = []
     if paths:
         # The reset below drops the tree's change, so it runs only once git stored the autostash: a
         # `stash store` that failed (a parallel store's refs/stash.lock) exits 0 too, the change then
@@ -509,15 +596,19 @@ def rebase(repo, name, stashed):
                     + " — resolve by hand, nothing pushed")
             stashed.append(note)   # names where the change went: its own line, never held by the day's push line
             return note
-        saved = reset_conflicted(repo, paths)
-    # git stored its autostash rather than re-applying it: on a conflict (paths above), or when the
-    # tree changed under the rebase and git would not apply over it (no unmerged path).
+        # `top` as just checked, never read again after the resets: another session may stash meanwhile.
+        entry = (paths, top, APPLY, [])
+        stashed.append(entry)
+        entry[3].extend(reset_conflicted(repo, paths))
+        left = unmerged(repo)
+        if left:
+            return Unmerged(f"{name}: {', '.join(left[:4])} left unmerged after the autostash — resolve by hand, nothing pushed")
+        return None
+    # git stored its autostash rather than re-applying it with no path unmerged: the tree changed under
+    # the rebase and git would not apply over it.
     had = len(stashed)
-    stored(repo, before, paths, stashed, saved=saved)
+    stored(repo, before, paths, stashed)
     unstored(name, r.stdout + r.stderr, stashed, had)
-    left = unmerged(repo)
-    if left:
-        return f"{name}: {', '.join(left[:4])} left unmerged after the autostash — resolve by hand, nothing pushed"
     return None
 
 
@@ -530,6 +621,30 @@ def post(note, why=PUSH_WHY, once=None):
                        capture_output=True, text=True, timeout=10)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
+
+
+def host():
+    """This Mac's name as the core gives it, else the socket's short one."""
+    c = atlaslib.core()
+    try:
+        return (c.host_name() if c else "") or socket.gethostname().split(".")[0].lower()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return socket.gethostname().split(".")[0].lower()
+
+
+class Lines:
+    """main()'s `parked`: each (why, line) is posted as it is appended, its repo's name followed by
+    this Mac's. The line names a stash entry, a commit or a state no other Mac has, and the bulletin
+    reaches them all (the landing review, 2026-12-12). `daily`: at most one a day under that why."""
+
+    def __init__(self, repo):
+        self.name, self.at = repo.name, f"{repo.name} on {host()}: "
+
+    def append(self, item, daily=False):
+        why, line = item
+        head = f"{self.name}: "
+        line = self.at + (line[len(head):] if line.startswith(head) else line)
+        post(line, why=why, once=self.at if daily or why == UNMERGED_WHY else None)
 
 
 def hold(repo, wait=LOCK_WAIT):
@@ -568,14 +683,15 @@ def main() -> int:
     lock = hold(VAULT)
     if lock is None:
         return 0   # another SessionEnd here holds the vault: its next sweep, if any, else the next SessionEnd, takes our dirt
+    lines = Lines(VAULT)   # each names where a change went: never held by the day's push line
+    stuck = left_open(VAULT)
+    if stuck:
+        lines.append((STUCK_WHY, stuck), daily=True)
     sweep(VAULT)
     for repo in (VAULT,):  # the layer launches through its PRs; its main is never pushed from here
-        parked = []
-        note = push_main(repo, parked)
+        note = push_main(repo, lines)
         if note:
             post(note, once=f"{repo.name}: ")
-        for why, line in parked:   # each names where its change went: never held by the day's push line
-            post(line, why=why)
     return 0
 
 

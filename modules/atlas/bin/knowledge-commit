@@ -315,11 +315,20 @@ autostash_in_tree() {
 }
 # autostash_post <dir> <words>: the same words on the bulletin, under vault_commit's whys: the line on stdout
 # sits ahead of the commit's own, and an unattended caller (sparks) keeps only the last line (the vault-push
-# build review, 2026-12-09). A failed post changes nothing here.
+# build review, 2026-12-09). Posted as the script ends: the bulletin is a tracked file of the vault, and a
+# line in it before the push would read as the dirt that blocks this run's own rebase (the landing review,
+# 2026-12-12). It names this Mac, as the entry is in no other's stash. A failed post changes nothing here.
+heal_why=""; heal_line=""; bf=""
 autostash_post() {
-  local why="a vault record is parked in its stash"
-  case "$2" in *"could not be stored"*) why="a vault record is in no stash entry" ;; esac
-  python3 "$here/hooks/bulletin.py" --post "$why" "$(basename "$1"): a rebase that died was quit; $2" >/dev/null 2>&1 || true
+  heal_why="a vault record is parked in its stash"
+  case "$2" in *"could not be stored"*) heal_why="a vault record is in no stash entry" ;; esac
+  local host; host=$(atlas 'c = atlaslib.core(); print(c.host_name() if c else "")' 2>/dev/null || true)
+  heal_line="$(basename "$1") on ${host:-$(hostname -s)}: a rebase that died was quit; $2"
+  trap at_exit EXIT
+}
+at_exit() {
+  [ -z "$bf" ] || rm -f "$bf"
+  [ -z "$heal_line" ] || python3 "$here/hooks/bulletin.py" --post "$heal_why" "$heal_line" >/dev/null 2>&1 || true
 }
 # quit_autostash_only <dir> <rebase folder>: a `rebase --autostash` killed between making its autostash and
 # writing head-name leaves the folder holding `autostash` alone, which neither `rebase --abort` nor the heal
@@ -621,7 +630,7 @@ PY
       || { echo "$(basename "$repo"): NOT launched — push of $b refused; rerun the same line (the review still counts)" >&2; exit 1; }
     body=()
     if [ -n "$review" ]; then  # the commits, then the review: the PR says it was read before it merged
-      bf=$(mktemp); trap 'rm -f "$bf"' EXIT
+      bf=$(mktemp); trap at_exit EXIT
       { git -C "$wt" log --reverse --format='%s%n%n%b' "$base..HEAD"; printf '\n## Review before launching\n\n'; cat "$review"; } > "$bf"
       body=(--body-file "$bf")
     fi

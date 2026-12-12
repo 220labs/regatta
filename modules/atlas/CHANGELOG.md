@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `vault_commit` names every record its rebase moves, at once and by host: a parked autostash is posted before the
+  push (a hook killed in the push has named it), by the sha read before the resets; every blob of a reset path is
+  listed, one taken again before each retry; a retried abort first writes the tracked files it will reset as blobs
+  and names those written since the stop. A rebase cut by its timeout is named, and one a killed hook left open,
+  HEAD detached, is named by a later SessionEnd once it has sat 10 minutes, once a day. Unmerged paths have a why
+  of their own ("the vault holds unmerged paths"), once a day, never held by the push line. Lines naming a stash
+  entry, a commit or an open rebase say on which host.
+- `knowledge-commit` posts a healed rebase's autostash as it exits, so the line in the vault's tracked bulletin no
+  longer blocks the push of the run that healed, and names the host.
 - `vault_commit` retries a conflicting rebase's abort that a held index lock refuses; a rebase still open
   after the retries is named in a bulletin line of its own ("the vault is left mid-rebase", never held by the
   day's push line), with a remedy that resets no file: resolve, commit, then wharf's `finish-stuck-rebase`.
