@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `vault_commit` retries a conflicting rebase's abort that a held index lock refuses; a rebase still open
+  after the retries is named in a bulletin line of its own ("the vault is left mid-rebase", never held by the
+  day's push line), with a remedy that resets no file: resolve, commit, then wharf's `finish-stuck-rebase`.
 - `vault_commit`'s push of the vault's main survives the SessionEnd race (embark 2026-11-02 D5): each of up to
   three attempts commits what is in the tree first, then fetches and rebases with `--autostash` (`pull --rebase
   --autostash`, split so offline stays quiet), then pushes; a parallel session's dirt now rides in the commit

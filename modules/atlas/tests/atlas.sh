@@ -833,6 +833,39 @@ PY
   "an abort that stores the autostash itself: its paths and entry named, main where it was, never 'over origin's'"
 check "$(git -C "$Z" stash list | grep -c autostash)|$(ls "$Z/.git" | grep -c '^rebase-')" "1|0" "  the entry in the stash, no rebase left open"
 
+# The abort of a conflicting rebase meets an index lock held throughout (a parallel git): retried,
+# then named in a line of its own (STUCK_WHY), never the day's push line, which once a day may hold.
+KO="$T/stuck-origin.git"; git init -q --bare -b main "$KO"; K="$T/stuck-k"; KW="$T/stuck-w"
+git clone -q "$KO" "$K" 2>/dev/null; echo a > "$K/a.md"; git -C "$K" add -A; git -C "$K" commit -q -m base; git -C "$K" push -q origin main
+git clone -q "$KO" "$KW"; echo wa > "$KW/a.md"; git -C "$KW" commit -qam wa; git -C "$KW" push -q origin main
+echo ka > "$K/a.md"; git -C "$K" commit -qam ka; git -C "$K" fetch -q origin
+check "$(python3 - "$A/hooks" "$K" <<'PY'
+import sys, pathlib
+sys.path.insert(0, sys.argv[1]); import vault_commit
+repo = pathlib.Path(sys.argv[2]); real = vault_commit.git; aborts = []
+def git(r, *args, **kw):
+    if args[:2] == ("rebase", "--abort"):
+        aborts.append(1); (repo / ".git" / "index.lock").write_text("")
+    return real(r, *args, **kw)
+vault_commit.git = git
+st = []
+note = vault_commit.rebase(repo, "stuck-k", st)
+stuck = [w for w in st if isinstance(w, vault_commit.Stuck)]
+print(note, "|", len(aborts), "|", len(stuck), "|", all(("finish-stuck-rebase" in w) == vault_commit.FINISH_STUCK.exists() and "commit --no-edit" in w
+                                       and "resets every tracked record" in w for w in stuck))
+PY
+)" "stuck-k: main diverged from origin and the rebase conflicts — resolve by hand | 6 | 1 | True" \
+  "an abort the index lock refuses throughout: retried, then a Stuck note of its own"
+check "$(ls "$K/.git" | grep -c '^rebase-')" "1" "  the rebase is left open, as the note says"
+check "$(python3 - "$A/hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1]); import vault_commit
+p = []
+vault_commit.push_main.__globals__["_push_main"] = lambda repo, st: (st.append(vault_commit.Stuck("k: stuck")), "k: diverged")[1]
+print(vault_commit.push_main(type("R", (), {"name": "k"})(), p), "|", p)
+PY
+)" "k: diverged | [('the vault is left mid-rebase', 'k: stuck')]" "  push_main parks a Stuck note under STUCK_WHY, never UNSTORED_WHY"
+
 pc() { python3 - "$A/hooks" "$X" "$1" <<'PY'
 import sys, pathlib
 sys.path.insert(0, sys.argv[1]); import vault_commit

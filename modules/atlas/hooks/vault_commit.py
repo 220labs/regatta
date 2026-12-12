@@ -46,12 +46,20 @@ import atlaslib  # noqa: E402
 VAULT = atlaslib.repo("vault")   # None: the overlay wrote none — main() says so and does nothing
 BULLETIN = Path(__file__).resolve().parent / "bulletin.py"
 KNOWLEDGE_COMMIT = Path(__file__).resolve().parent.parent / "bin" / "knowledge-commit"
+# wharf's tool for a rebase stuck on a primary that sessions keep writing: it resets no file. Named in a
+# Stuck note only where it is installed beside atlas (atlas may run without wharf).
+FINISH_STUCK = Path(__file__).resolve().parents[2] / "wharf" / "bin" / "finish-stuck-rebase"
 BUSY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD")
 TRIES = 3   # pushes per SessionEnd: each from a fresh commit and fetch (the brief's bound)
 SETTLE = (0.2, 0.4, 0)   # waits between the sweeps right before a rebase, while the tree is still dirty (push_main)
 PUSH_WHY = "a knowledge repo needs a hand"
 PARKED_WHY = "a vault record is parked in its stash"   # its own why: never the day's push line, never held by it
 UNSTORED_WHY = "a vault record is in no stash entry"   # git could not store an autostash: the change is a bare commit
+STUCK_WHY = "the vault is left mid-rebase"   # an abort that failed: every later SessionEnd skips the vault until a hand clears it
+
+
+class Stuck(str):
+    """A whole note in `stashed` posted under STUCK_WHY, never UNSTORED_WHY's words (push_main)."""
 
 
 GIT_ENV = {**os.environ, "LC_ALL": "C"}   # git's words in English: its refusals are read below
@@ -234,7 +242,8 @@ def push_main(repo, parked=None):
         return note
     part = parked_text(entries) if entries else ""
     if parked is not None:
-        parked.extend((UNSTORED_WHY, w) for w in whole)   # in no stash entry: never PARKED_WHY's words
+        # In no stash entry: never PARKED_WHY's words; a rebase left open has words of its own.
+        parked.extend((STUCK_WHY if isinstance(w, Stuck) else UNSTORED_WHY, w) for w in whole)
         if part:
             parked.append((PARKED_WHY, f"{repo.name}: {part}"))
         # A whole note moved to `parked` is that line alone: returned too, it would post twice (the
@@ -402,6 +411,42 @@ def reset_conflicted(repo, paths):
     return saved
 
 
+def abort_ours(repo, name, stashed):
+    """Abort the conflicting rebase rebase() started, retried on a held index lock; returns its note.
+    Adds to `stashed` what the abort stored, or a Stuck note where the rebase stays open."""
+    top, had = stash_top(repo), len(stashed)
+    a = git(repo, "rebase", "--abort")
+    out = a.stdout + a.stderr
+    # A held index lock fails the abort ("could not move back"): the rebase stays open, HEAD
+    # detached, usable() then skips the vault on every SessionEnd and no heal takes a stopped
+    # rebase. Retried as reset_conflicted retries, then named in a line of its own (STUCK_WHY,
+    # never held by the day's push line), the one notice there will be (the landing review, 2026-12-11).
+    for wait in RESET_WAITS:
+        if not rebase_dirs(repo):
+            break
+        time.sleep(wait)
+        a = git(repo, "rebase", "--abort")
+        out += a.stdout + a.stderr
+    # The abort resets the tree to the old HEAD (a write made during the stop is lost, as on main)
+    # and re-applies the autostash, or, where it will not apply, stores it instead: named, in
+    # words of its own, as main is back where it was, never on origin's.
+    stored(repo, top, [], stashed, how=BACK)
+    unstored(name, out, stashed, had)
+    if rebase_dirs(repo):
+        # The remedy resets no file: a hand `rebase --abort` would drop every tracked record sessions
+        # wrote since the stop, and `rebase --continue` refuses over them (the landing review's round 2,
+        # probed on git 2.54); finish-stuck-rebase replays the rest and keeps them as dirt.
+        tail = (f"then {FINISH_STUCK} {repo}, which resets no file" if FINISH_STUCK.exists()
+                else "then replay the rest of the rebase without resetting the tree")
+        stashed.append(Stuck(
+            f"{name}: the conflicting rebase onto origin could not be aborted — "
+            f"{one_line(a.stderr or a.stdout, 120) or 'git gave no reason'}; main is left mid-rebase, "
+            f"HEAD detached, and every SessionEnd skips the vault until a hand settles it: resolve what "
+            f"`git -C {repo} diff --name-only --diff-filter=U` lists, add it, `git -C {repo} commit --no-edit`, "
+            f"{tail}. A `rebase --abort` instead resets every tracked record written since the stop"))
+    return f"{name}: main diverged from origin and the rebase conflicts — resolve by hand"
+
+
 def rebase(repo, name, stashed):
     """Rebase main onto origin/main with --autostash. Returns a note when it stops, OTHERS when a
     parallel session's rebase or merge holds the repo, else None; adds to `stashed` (paths, sha, how, saved)
@@ -444,14 +489,7 @@ def rebase(repo, name, stashed):
                 unstored(name, q.stdout + q.stderr, stashed, had)
             return f"{name}: the rebase onto origin could not start — {one_line(r.stderr or r.stdout, 120) or 'git gave no reason'}"
         if rebase_dirs(repo):
-            top, had = stash_top(repo), len(stashed)
-            a = git(repo, "rebase", "--abort")
-            # The abort resets the tree to the old HEAD (a write made during the stop is lost, as on main)
-            # and re-applies the autostash, or, where it will not apply, stores it instead: named, in
-            # words of its own, as main is back where it was, never on origin's.
-            stored(repo, top, [], stashed, how=BACK)
-            unstored(name, a.stdout + a.stderr, stashed, had)
-            return f"{name}: main diverged from origin and the rebase conflicts — resolve by hand"
+            return abort_ours(repo, name, stashed)
         # git may have made, and stored rather than re-applied, its autostash before it gave up.
         had = len(stashed)
         stored(repo, before, [], stashed, how=BACK)
