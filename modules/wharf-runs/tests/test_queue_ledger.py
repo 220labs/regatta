@@ -690,32 +690,43 @@ print("  `mine`: a ledger entry's start names its job (R7)")
 qid = "fleet:" + k
 s = fleet()
 s.do([{"op": "claim", "key": k, "host": "laptop", "at": now, "job": "lab.g1b", "cond": {"id": "g1-put1"}}], "claim g1 again")
+g1_lease = s.view()[0][k]["lease_n"]
 rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX)
 ok(rc == 3 and "its job is job-g1" in out and "not unnamed" in out, "no job named: not this job's claim (%d %s)" % (rc, out.strip()))
 rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-other", *CTX)
 ok(rc == 3, "  another job's id: refused")
 rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX, env={"DISPATCH_QUEUE_JOB": "fleet:repo--elsewhere job-g1"})
 ok(rc == 3, "  the claim's word for another queue id is never borrowed")
+rc, out, err = cli("mine", qid, *CTX, env={"DISPATCH_QUEUE_JOB": "%s job-g1" % qid})
+ok(rc == 3 and "lease" in out, "S5 (R7): job_id without lease_n or the claim's label is refused (%d %s)" % (rc, out.strip()))
 rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX, env={"DISPATCH_QUEUE_JOB": "%s job-g1" % qid})
-ok(rc == 0 and out.strip() == "mine", "the claim's own word for this queue id: mine (%d %s %s)" % (rc, out.strip(), err.strip()[-200:]))
-rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-g1", *CTX)
-ok(rc == 0, "  --job-id says it too")
+ok(rc == 0 and out.strip() == "mine",
+   "  a pre-S5 claim's word (job id and the claim's own label, no lease) is mine (%d %s)" % (rc, out.strip()))
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-g1", "--lease-n", "99", *CTX)
+ok(rc == 3 and "lease" in out, "  wrong lease_n is refused (%d %s)" % (rc, out.strip()))
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX, env={"DISPATCH_QUEUE_JOB": "%s job-g1" % qid,
+                                                                 "DISPATCH_QUEUE_LEASE": "%s %d" % (qid, g1_lease)})
+ok(rc == 0 and out.strip() == "mine", "the claim's own word and lease for this queue id: mine (%d %s %s)" % (rc, out.strip(), err.strip()[-200:]))
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-g1", "--lease-n", str(g1_lease), *CTX)
+ok(rc == 0, "  --job-id and --lease-n say it too")
 seen = []
 real_refusal, real_program = q.launch_refusal, q.program
 q.launch_refusal = lambda lc, p, plist: seen.append(plist["EnvironmentVariables"]) or "a stand-in: no launchd"
 q.program = lambda ctx, args: ["dispatch"] + list(args)
 try:
-    for e_ in (job("pj", env={"DISPATCH_QUEUE_JOB": "fleet:repo--pj job-forged"}),
-               {f: v for f, v in job("pk", env={"DISPATCH_QUEUE_JOB": "fleet:repo--pk job-forged"}).items() if f != "job_id"}):
+    for e_ in (job("pj", lease_n=1, env={"DISPATCH_QUEUE_JOB": "fleet:repo--pj job-forged", "DISPATCH_QUEUE_LEASE": "fleet:repo--pj 99"}),
+               {f: v for f, v in job("pk", env={"DISPATCH_QUEUE_JOB": "fleet:repo--pk job-forged", "DISPATCH_QUEUE_LEASE": "fleet:repo--pk 99"}).items() if f != "job_id"}):
         try:
             q.start_job(type("C", (), {"launchctl": "launchctl"})(), type("S", (), {"name": "fleet"})(), e_["key"], e_, "lab.pj")
         except q.Refused:
             pass
 finally:
     q.launch_refusal, q.program = real_refusal, real_program
-ok(len(seen) == 2 and seen[0].get("DISPATCH_QUEUE_JOB") == "fleet:repo--pj job-pj" and "DISPATCH_QUEUE_JOB" not in seen[1],
-   "  the job id rides the claim's plist (start_job), never an entry's env: a ledger job's own, none for today's entry (%s)"
-   % [x.get("DISPATCH_QUEUE_JOB") for x in seen])
+ok(len(seen) == 2 and seen[0].get("DISPATCH_QUEUE_JOB") == "fleet:repo--pj job-pj"
+   and seen[0].get("DISPATCH_QUEUE_LEASE") == "fleet:repo--pj 1"
+   and "DISPATCH_QUEUE_JOB" not in seen[1] and "DISPATCH_QUEUE_LEASE" not in seen[1],
+   "  the job id and lease_n ride the claim's plist (start_job), never an entry's env: a ledger job's own, none for today's entry (%s)"
+   % [(x.get("DISPATCH_QUEUE_JOB"), x.get("DISPATCH_QUEUE_LEASE")) for x in seen])
 
 print("  enqueue: --person refuses an unattended caller; a refused put over a parked job is said busy, exit 3")
 reset()

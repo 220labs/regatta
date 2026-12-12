@@ -1531,7 +1531,7 @@ check "$(python3 -c 'import pathlib, sys
 lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
 sites = [s for s in lines if "env -u DISPATCH_LABEL" in s]
 emits = [s for s in lines if s.lstrip().startswith("echo ") and "unset " in s and "DISPATCH_SPAWN_HELD" in s]
-names = ("DISPATCH_SPAWN_HELD", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_SPAWN")
+names = ("DISPATCH_SPAWN_HELD", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_LEASE", "DISPATCH_QUEUE_SPAWN")
 print(bool(sites) and bool(emits) and all("-u " + n in s for s in sites for n in names)
       and all(n in s for s in emits for n in names))' "$B/dispatch")" "True" \
   "seventh review: every shell launch, including a finish spec, drops spawn and claim variables"
@@ -5270,11 +5270,11 @@ has "$QLOG" "== Claude in Chrome's intro: done already in $CJ" "  a second run f
 qreset
 rm -f "$CJ" "$T/cj.at-start" "$T/cj.before"
 rm -f "$(cfg_own wharf-runs/features)"
-echo "  S14: a build whose claim moved between its last mine and its record ends its run (a sweep handed it back)"
+echo "  S5 (R8): a build whose claim moved between its mine and pre-spawn start CAS spawns no CLI"
 mkdir -p "$T/sc"
 cat > "$T/sc/sitecustomize.py" <<'PY'
-# a stand-in: in the job's own `dispatch-queue started` call alone, the claim moves to another host first, as a
-# sweep's hand-back and another host's claim would between the job's last `mine` and its record
+# a stand-in: in the job's own `dispatch-queue started` call alone, a peer hand-back/claim moves the entry
+# between `mine` and `started` (S5 R8's pre-spawn CAS race)
 import sys
 if len(sys.argv) > 2 and sys.argv[0].endswith("/dispatch-queue") and sys.argv[1] == "started" and sys.argv[2].startswith("fleet:"):
     import importlib.machinery
@@ -5284,29 +5284,30 @@ if len(sys.argv) > 2 and sys.argv[0].endswith("/dispatch-queue") and sys.argv[1]
 PY
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $BR --repo "$T/repo" --on here --headless > "$T/out" 2>&1
 QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG)
+BEFORE_RUNS=$(ls "$RUNS"/*.json 2>/dev/null | wc -l | tr -d ' ')
 PYTHONPATH="$T/sc" DISPATCH_MAX_RUNS=5 qfire "$QP" > /dev/null 2>&1
-has "$QLOG" "FAILED: the queue entry fleet:repo--demo is no longer this run's claim (queue fleet:repo--demo: moved): ending its run" \
-  "S14: its started word reads moved: the run ends, never beside the claim another host holds"
+AFTER_RUNS=$(ls "$RUNS"/*.json 2>/dev/null | wc -l | tr -d ' ')
+has "$QLOG" "FAILED: the queue did not authorize fleet:repo--demo under the start lock (queue fleet:repo--demo: moved); not starting" \
+  "S5 (R8): pre-spawn started CAS reads moved: refuses before spawning any CLI"
+check "$AFTER_RUNS" "$BEFORE_RUNS" "  no run record written and no CLI spawned"
 check "$(qget repo--demo claimed_by)" "buildbox" "  the entry stays the other host's claim"
-LOST=$(ls -t "$RUNS"/*.json | head -1)
 cat > "$T/reclaim.py" <<'PY'
-import importlib.machinery, json, sys
+import importlib.machinery, json, sys, time
 q = importlib.machinery.SourceFileLoader("dq_reclaim", sys.argv[1]).load_module()
-st = json.load(open(sys.argv[2]))
-assert "queue" not in st and st["lost_queue"] == "fleet:repo--demo", st
+st = {"lost_queue": "fleet:repo--demo", "started": int(time.time()), "ended": int(time.time())}
 s, k = q.split_qid(st["lost_queue"])
-# A new claim on this host within the same second must not inherit the killed run's record.
+# A new claim on this host within the same second must not inherit a lost run's record.
 e = {"state": "claimed", "claimed_by": "laptop", "running_on": "laptop", "job": "reclaim",
      "claimed_at": st["started"]}
 s.do([{"op": "set", "key": k, "fields": e}], "test: claimed here again", defer=False)
 print(q.run_of(st["lost_queue"], e, [st]) is None)
 PY
-check "$(python3 "$T/reclaim.py" "$QB" "$LOST")" "True" "  the sweep cannot join the ended run to a new claim on the same host"
+check "$(python3 "$T/reclaim.py" "$QB")" "True" "  the sweep cannot join a lost-queue run to a new claim on the same host"
 check "$(python3 "$QB" mine fleet:repo--demo --label reclaim "${QC[@]}")" "mine" \
   "  mine grants the new claim permission despite the old run's timestamp"
 rm_own "$T/sc"
 qreset
-echo "  a claimed finish (--start --queued) whose started word landed but read as down: no end word (finish-claim-lost-end)"
+echo "  a claimed finish (--start --queued) whose pre-spawn started CAS landed but read as down: handed back queued, no CLI spawned"
 mkdir -p "$T/sc"
 cat > "$T/sc/sitecustomize.py" <<'PY'
 # a stand-in: the job's own `dispatch-queue started` call writes its word, as a push that landed, then reads as down
@@ -5339,14 +5340,14 @@ PY
 check "$(qget repo--demo kind state claimed_by)" "finish claimed laptop" "  the finish entry is claimed here"
 check "$(python3 "$QB" mine fleet:repo--demo --label "$JF" "${QC[@]}")" "mine" "  and mine grants its job"
 rm -f "$T/fin-lost.log"; printf 'laptop:-finish-queue\n' > "$(cfg_own wharf-runs/features)"
+BEFORE_FIN=$(ls "$RUNS"/*.json 2>/dev/null | wc -l | tr -d ' ')
 PYTHONPATH="$T/sc" DISPATCH_MAX_RUNS=5 DISPATCH_LOG="$T/fin-lost.log" "$B/dispatch" --start "/finish $BR --unattended" "$WTF" "finish · demo" \
   --queued fleet:repo--demo --job "$JF" --headless > "$T/out" 2>&1
-has "$T/fin-lost.log" "FAILED: the queued finish fleet:repo--demo is no longer this run's claim (queue fleet:repo--demo: unconfirmed" \
-  "  its started word read as down: the claim is lost, the run ends"
-has "$T/fin-lost.log" "== its queue claim was lost: no end word for a finish it never ran" "  saying it sends no end word"
+AFTER_FIN=$(ls "$RUNS"/*.json 2>/dev/null | wc -l | tr -d ' ')
+check "$AFTER_FIN" "$BEFORE_FIN" "  its pre-spawn started CAS read as down: no CLI spawned, no record written"
 check "$(qget repo--demo state outcome claimed_by)" "queued None None" \
-  "  its job hands the claim back, queued again, no tombstone (claim_back, queue-claim-dead; finish_ended's claim_lost guard)"
-has "$T/fin-lost.log" "the queue did not confirm the start of fleet:repo--demo" "  saying so, in the cap's words"
+  "  its job hands the claim back, queued again, no tombstone (claim_back, S5 R8)"
+has "$T/fin-lost.log" "the queue did not authorize fleet:repo--demo under the start lock" "  saying so, in the cap's words"
 has "$T/fin-lost.log" "is queued again, claimable at this Mac's next claim" "  …and that it is queued again"
 rm -f "$(cfg_own wharf-runs/features)"; rm_own "$T/sc"
 qreset
@@ -5453,6 +5454,8 @@ sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$
 cat >> "$T/stopped.sh" <<'SH'
 state=$1; start=0; probe=0; sid=s-stop; fromq=fleet:repo--demo; repo=/r; branch=b; qctx=(); Q=/dev/null
 requeued_end() { return 1; }
+lease_lost_end() { return 1; }
+_stale_salvage() { :; }
 _classify_build_end() { printf 'stopped\x1f\x1f\x1f0\x1f%s\n' "$STOP_WHY"; }
 python3() { if [ "$1" = /dev/null ]; then echo "word: ${*:2}"; else command python3 "$@"; fi; }
 queue_ended 0
@@ -5475,6 +5478,8 @@ sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$
 cat >> "$T/stale.sh" <<'SH'
 state=$1; start=0; probe=0; sid=s-stale; fromq=; repo=/r; branch=b; qctx=(); Q=/dev/null; mode=yolo; yolo=1; handed=0
 requeued_end() { return 1; }
+lease_lost_end() { return 1; }
+_stale_salvage() { :; }
 queue_on() { return 0; }
 _classify_build_end() { printf 'clean\x1f\x1f\x1f0\x1f\n'; }
 yolo_judge() { [ -z "${2:-}" ] || printf '{"tip": "%s"}' "$(printf 'a%.0s' $(seq 40))" > "$2"; ho_judged=1; return 0; }
@@ -5693,9 +5698,8 @@ check "$(grep -c '(outbox)' "$T/out")" "0" "  …nothing waits in its outbox"
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 check "$(qget repo--lease state claimed_by)" "claimed buildbox" "  the ref says claimed, 25 min ago"
 python3 "$QB" sweep "${QC[@]}" > "$T/out" 2>&1
-check "$(qget repo--lease state claimed_by)" "claimed buildbox" "  another host's sweep past the 15-min lease never re-claims it…"
-has "$T/out" "card queue-silent: fleet:repo--lease" "  …it cards it (queue-silent)"
-has "$HA/Library/Logs/claude-weekly/queue.jsonl" '"card": "queue-silent"' "  the card in queue.jsonl"
+check "$(qget repo--lease state claimed_by)" "claimed buildbox" "  another host's sweep past the 15-min lease never re-claims a legacy non-ledger claim…"
+check "$(grep -c 'card queue-silent:' "$T/out")" "0" "  …S5: no per-claim queue-silent card at 25 min (one queue-host-silent issue at RETIRE_FLOOR)"
 HOME="$HB" python3 "$QB" sweep --host buildbox "${QC[@]}" >/dev/null 2>&1
 check "$(qget repo--lease state session)" "running sess-l" "  the claimer's own sweep reads its live run record: running"
 kill "$LP" 2>/dev/null; wait "$LP" 2>/dev/null
@@ -7011,7 +7015,7 @@ transcript.parent.mkdir(parents=True, exist_ok=True)
 defs = "\n".join(source[source.index(name + "() {"):source.index("\n}\n", source.index(name + "() {")) + 3]
                  for name in ("_classify_build_end", "queue_ended", "queue_declined"))
 setup = 'start=0; probe=0; sid=end-sid; fromq=fleet:repo--demo; repo=repo; branch=claude/laptop/demo; qctx=(--host h); qback=\n'
-setup += 'requeued_end() { return 1; }; queue_on() { return 0; }\n'
+setup += 'requeued_end() { return 1; }; lease_lost_end() { return 1; }; _stale_salvage() { :; }; queue_on() { return 0; }\n'
 setup += 'Q=%s; state=%s\n' % (shlex.quote(str(spy)), shlex.quote(str(state)))
 setup += 'wt=%s; core=; here=; p_review=; p_keel=; dforge=; yolo=0; mode=default; handed=0; ho_declined=0\n' % shlex.quote(str(root))
 setup += 'yolo_judge() { queue_declined "landing switch is off" no-handover; return 1; }\n'
@@ -9334,7 +9338,9 @@ QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
 check "$(s4get repo--s4q state kind)" "queued finish" "S4 handover-before-ended: built settles directly into queued FINISH"
 check "$(python3 -c 'import glob, json, sys; fs = glob.glob(sys.argv[1]); print(json.load(open(fs[0])).get("launch") if fs else "")' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" "started: queued finish (ledger settle)" "  recording ledger-settle finish launch in the run record"
 hasnt "$T/s4.env" "DISPATCH_QUEUE_JOB=" "  DISPATCH_QUEUE_JOB dropped from launched child env"
+hasnt "$T/s4.env" "DISPATCH_QUEUE_LEASE=" "  DISPATCH_QUEUE_LEASE dropped from launched child env"
 hasnt "$T/s4.env" "DISPATCH_QUEUE_SPAWN=" "  DISPATCH_QUEUE_SPAWN dropped from launched child env"
+check "$(python3 -c 'import glob, json, sys; fs = glob.glob(sys.argv[1]); d = json.load(open(fs[0])) if fs else {}; print(bool(d.get("queue_job_id")), d.get("queue_lease_n"))' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" "True 1" "  S5 (R7, R10): run record stores queue_job_id and queue_lease_n"
 check "$(s4get repo--s4q history.-1.outcome finish.by ended_at)" "built yolo -" "  no separate ended tombstone before FINISH"
 
 for S4PROOF in dirty unpushed no-reply open-step; do
@@ -9383,29 +9389,29 @@ s4reset
 git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
 S4F='{"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": true, "hold": false, "merge": false}'
 python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
-FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id); FLEASE=$(s4get repo--s4q lease_n)
 rm -f $(qplists "$HA")
 DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a HEADROOM_SAMPLE="3 15 200" DISPATCH_LOG="$HA/s4-land-host.log" \
-  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" DISPATCH_QUEUE_LEASE="fleet:repo--s4q $FLEASE" \
   "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
 check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued wait headroom -" "S4 --start --queued: headroom settles wait, this host's refusal with no fleet backoff (fix round, item 8)"
 
 s4reset
 git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
 python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
-FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id); FLEASE=$(s4get repo--s4q lease_n)
 rm -f $(qplists "$HA")
 DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout DISPATCH_LOG="$HA/s4-land-arm.log" \
-  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" DISPATCH_QUEUE_LEASE="fleet:repo--s4q $FLEASE" \
   "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
 check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued arm no-login -" "S4 --start --queued: no-login settles as class arm, no fleet backoff"
 
 s4reset
 python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
-FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id); FLEASE=$(s4get repo--s4q lease_n)
 rm -f $(qplists "$HA")
 DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_LOG="$HA/s4-land-wt.log" \
-  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" DISPATCH_QUEUE_LEASE="fleet:repo--s4q $FLEASE" \
   "$B/dispatch" --start "go" "$T/no-such-s4-wt" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
 check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host worktree" "S4 --start --queued: missing worktree settles as class host"
 
@@ -9414,7 +9420,7 @@ check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host wor
 s4reset
 git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
 python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
-FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id); FLEASE=$(s4get repo--s4q lease_n)
 rm -f $(qplists "$HA")
 S4COOL=$(python3 -c 'import datetime, json
 d = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).strftime("%a")
@@ -9422,7 +9428,7 @@ rows = [["acct-%s" % x, "cooling down until %s 12:00 (a window locked, past its 
 rows.append(["acct-f", "cooling down until %s 11:00 (a window locked, past its own ceiling for the week)" % d(1)])
 print(json.dumps({"account": None, "skipped": rows}))')
 DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=cool STUB_COOL="$S4COOL" DISPATCH_LOG="$HA/s4-land-cool.log" \
-  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" DISPATCH_QUEUE_LEASE="fleet:repo--s4q $FLEASE" \
   "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
 S4CU=$(s4get repo--s4q refused_until.laptop)
 check "$(s4get repo--s4q state) $(python3 -c 'import sys, time; u = sys.argv[1]; print("soon" if u.isdigit() and int(u) <= time.time() + 35 * 3600 + 120 else "late:" + u)' "$S4CU")" \

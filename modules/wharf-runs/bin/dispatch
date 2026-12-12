@@ -3969,26 +3969,36 @@ queue_unreserve() {
   [ -n "${DISPATCH_LABEL:-}" ] && python3 "$Q" unreserve "$fromq" --label "$DISPATCH_LABEL" "${qctx[@]}" >/dev/null 2>&1
   return 0
 }
-# Under the same start lock the sweep uses for cancellation: a delayed launcher must recheck its own job before
-# any CLI starts. A moved claim or an unanswered permission check starts nothing, even after a successful old mine.
-# Its mine retries a confirmed lost lease once, never a timeout, a busy clone or a 502 (--no-retry-down: a second
-# slow round would hold the lock past its waiters' 150 s). An unanswered one (mine's 4: its write lost the swap twice, or the home did not read) hands the claim back
-# (claim_back), never leaves it `claimed` with no run (queue-claim-dead); a moved one (3) is not this job's to move.
+# Under the same start lock the sweep uses for cancellation: a delayed launcher must atomically flip its own claim
+# (`claimed`/`waiting` -> `running`) BEFORE any CLI is spawned (queue-no-eat S5, R7, R8), in every start road
+# (`--from-queue` builds and `--start --queued` finishes). Its `started` retries a confirmed lost lease once, never a
+# timeout, a busy clone or a 502 (--no-retry-down: a second slow round would hold the lock past its waiters' 150 s).
+# An unanswered one (exit 4: its write lost the swap twice, or the home did not read) hands the claim back queued
+# (claim_back), never ends the entry; a moved/stale one (exit 3) is not this job's to move and starts nothing.
+qstarted=0; qstarted_word=""
 queue_start_fence() {
   local fq="${fromq:-}" fl="${DISPATCH_LABEL:-}" fw frc=0
   [ -z "${landq:-}" ] || { fq="$landq"; fl="$qlabel"; }
   [ -n "$fq" ] || return 0
-  fw=$(python3 "$Q" mine "$fq" --label "$fl" --no-retry-down "${qctx[@]}" 2>&1) || frc=$?
-  if [ "$frc" != 0 ]; then
-    # q_done first, before drop_lock too: a signal from here on must not reach cleanup's `failed`, which would drop
-    # the entry while the hand-back never landed (the landing reviews, 2026-11-26); a failed hand-back ends FAILED.
-    q_done
-    drop_lock
-    [ "$frc" = 4 ] && claim_back "the queue did not authorize $fq under the start lock (${fw:-exit 4})" && exit 1
-    set_fail_class wait claim-moved
-    echo "FAILED: the queue did not authorize $fq under the start lock (${fw:-exit $frc}); not starting"
+  fw=$(python3 "$Q" started "$fq" --label "$fl" --session "$sid" --no-retry-down "${qctx[@]}" 2>&1) || frc=$?
+  if [ "$frc" = 0 ]; then
+    qstarted=1; qstarted_word="$fw"
+    [ -n "$fromq" ] && qnoclaim="started"
+    return 0
+  fi
+  # q_done first, before drop_lock too: a signal from here on must not reach cleanup's `failed`, which would drop
+  # the entry while the hand-back never landed (the landing reviews, 2026-11-26); a failed hand-back ends FAILED.
+  q_done
+  drop_lock
+  if [ "$frc" = 4 ]; then
+    claim_back "the queue did not authorize $fq under the start lock (${fw:-exit 4})" && exit 1
+    echo "FAILED: the queue did not authorize $fq under the start lock (${fw:-exit 4}); not starting"
     exit 1
   fi
+  [ -n "$fromq" ] && queue_unreserve
+  set_fail_class wait claim-moved
+  echo "FAILED: the queue did not authorize $fq under the start lock (${fw:-exit $frc}); not starting"
+  exit 1
 }
 # claim_back WHY: a start whose queue word went unanswered after its retry (mine's or started's exit 4: the queue
 # ref's swap lost twice, a start permission the home did not take) gives its claim back, queued again by its own
@@ -4040,24 +4050,30 @@ t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.rep
 # to refuse, and the sweep's run_of reads the moved record as no run of the claim.
 queue_unstart() {
   [ -n "${fromq:-}" ] && [ -n "${state:-}" ] || return 0
+  qstarted=0; qstarted_word=""
   lose_queue_join "$state"
   python3 "$Q" unstart "$fromq" --label "${DISPATCH_LABEL:-}" --session "$sid" "${qctx[@]}" 2>&1 || :
   return 0
 }
-# The record exists: a claimed entry is running; a run not from the queue marks a queued entry of its
-# branch as live here (one branch, one host).
+# The record exists: a claimed entry is already running (queue_start_fence made the pre-spawn CAS before any CLI
+# started; a legacy caller with qstarted=0 still runs started defensively); a run not from the queue marks a queued
+# entry of its branch as live here (one branch, one host).
 queue_started() {
   # a claimed finish (--start --queued): its record holds the slot now, and its entry runs under this session
   if [ -n "$landq" ]; then
-    local sw swrc=0; sw=$(python3 "$Q" started "$landq" --label "$qlabel" --session "$sid" "${qctx[@]}" 2>&1) || swrc=$?; q_done
-    # cancelled or handed back between its last `mine` and this record (cancel boots out only the claim's job, never
-    # this setsid'd start): the run it just started is no claim's, and ends now, before its first turn lands anything
-    case "$swrc:$sw" in 0:*": moved"*|0:*": gone"*|[1-9]*:*)
-      set_fail_class wait claim-moved
-      echo "FAILED: the queued finish $landq is no longer this run's claim ($sw): ending its run (pid ${cpid:-?})"
-      queue_claim_lost
-      # unconfirmed (4): the claim may still be this job's, with no run now: back to the queue (queue-claim-dead)
-      [ "$swrc" != 4 ] || claim_back "the queue did not confirm the start of $landq ($sw)" || :;; esac
+    if [ "${qstarted:-0}" = 1 ]; then
+      q_done
+    else
+      local sw swrc=0; sw=$(python3 "$Q" started "$landq" --label "$qlabel" --session "$sid" "${qctx[@]}" 2>&1) || swrc=$?; q_done
+      # cancelled or handed back between its last `mine` and this record (cancel boots out only the claim's job, never
+      # this setsid'd start): the run it just started is no claim's, and ends now, before its first turn lands anything
+      case "$swrc:$sw" in 0:*": moved"*|0:*": gone"*|[1-9]*:*)
+        set_fail_class wait claim-moved
+        echo "FAILED: the queued finish $landq is no longer this run's claim ($sw): ending its run (pid ${cpid:-?})"
+        queue_claim_lost
+        # unconfirmed (4): the claim may still be this job's, with no run now: back to the queue (queue-claim-dead)
+        [ "$swrc" != 4 ] || claim_back "the queue did not confirm the start of $landq ($sw)" || :;; esac
+    fi
   fi
   [ "$start$probe" = 00 ] || return 0
   echo "== started: $branch, session $sid"   # past every refusal: what run_shown hands its caller off on
@@ -4065,17 +4081,22 @@ queue_started() {
   # before the word's q_done (the round 1 review's verified item 3: that exit said `failed` and claimed)
   if [ -n "$fromq" ]; then
     qnoclaim="started"; trap - TERM HUP INT
-    local bw bwrc=0; bw=$(python3 "$Q" started "$fromq" --label "${DISPATCH_LABEL:-}" --session "$sid" "${qctx[@]}" 2>&1) || bwrc=$?; q_done
-    printf '%s\n' "$bw"
-    # S14: its owner may hand a stalled claim back after acknowledging cancellation: a job past its
-    # last `mine` then finds the entry no longer its claim only here, and its run would go on beside the claim another
-    # host now holds. It ends now, before its first turn lands anything, as a claimed finish's does above
-    case "$bwrc:$bw" in 0:*": moved"*|0:*": gone"*|[1-9]*:*)
-      queue_claim_lost
-      # unconfirmed (4): the claim may still be this job's, with no run now: back to the queue, said as `queued
-      # again` (claim_back), never FAILED, which helm's follow-up reads as a step to start again (queue-claim-dead)
-      if [ "$bwrc" = 4 ] && claim_back "the queue did not confirm the start of $fromq ($bw): its run (pid ${cpid:-?}) ended"; then :
-      else set_fail_class wait claim-moved; echo "FAILED: the queue entry $fromq is no longer this run's claim ($bw): ending its run (pid ${cpid:-?})"; fi;; esac
+    if [ "${qstarted:-0}" = 1 ]; then
+      q_done
+      [ -z "$qstarted_word" ] || printf '%s\n' "$qstarted_word"
+    else
+      local bw bwrc=0; bw=$(python3 "$Q" started "$fromq" --label "${DISPATCH_LABEL:-}" --session "$sid" "${qctx[@]}" 2>&1) || bwrc=$?; q_done
+      printf '%s\n' "$bw"
+      # S14: its owner may hand a stalled claim back after acknowledging cancellation: a job past its
+      # last `mine` then finds the entry no longer its claim only here, and its run would go on beside the claim another
+      # host now holds. It ends now, before its first turn lands anything, as a claimed finish's does above
+      case "$bwrc:$bw" in 0:*": moved"*|0:*": gone"*|[1-9]*:*)
+        queue_claim_lost
+        # unconfirmed (4): the claim may still be this job's, with no run now: back to the queue, said as `queued
+        # again` (claim_back), never FAILED, which helm's follow-up reads as a step to start again (queue-claim-dead)
+        if [ "$bwrc" = 4 ] && claim_back "the queue did not confirm the start of $fromq ($bw): its run (pid ${cpid:-?}) ended"; then :
+        else set_fail_class wait claim-moved; echo "FAILED: the queue entry $fromq is no longer this run's claim ($bw): ending its run (pid ${cpid:-?})"; fi;; esac
+    fi
   elif queue_on; then python3 "$Q" started --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"; fi
 }
 # The run's end: its entry goes, by CAS, only while its session is this run's — a --next that
@@ -4098,6 +4119,20 @@ st = json.load(open(sys.argv[1]))
 rs = [str(st.get(k) or "") for k in ("ending", "end_reason")]
 sys.exit(0 if any(r.startswith("requeued") and not r.endswith(("(limit)", "(login)")) for r in rs) else 1)' "$state" 2>/dev/null
 }
+# S5 (R10): dispatch-rc's watcher or a returning host's sweep stopped this run because its lease moved or its host was
+# retired (record's `lease_lost` true): its commits were salvaged to refs/wip/<branch>--<host>-<n>; no end word, no
+# landing, and no claim follows.
+lease_lost_end() {
+  [ -n "${state:-}" ] && [ -f "$state" ] || return 1
+  python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("lease_lost") else 1)' "$state" 2>/dev/null
+}
+# S5 (R10): a late settle refused as stale on a queued ledger run salvages its unpushed commits to refs/wip/<branch>--<host>-<n>.
+_stale_salvage() {   # EOUT
+  [ -n "${DISPATCH_QUEUE_JOB:-}" ] && [ -n "${state:-}" ] && [ -f "${state:-}" ] || return 0
+  case "$1" in *"settled: stale"*) ;; *) return 0;; esac
+  case "$(printf '%s\n' "$1" | grep -vx 'settled: stale')" in *"settled:"*) return 0;; esac
+  python3 "$here/bin/dispatch-rc" salvage "$state" 2>&1 || true
+}
 # a claimed finish's end (--start --queued): its entry becomes its tombstone, the outcome autofinish-run's to add
 finish_ended() {
   [ -n "$landq" ] && [ -n "${sid:-}" ] && [ -f "${state:-}" ] || return 0
@@ -4105,7 +4140,12 @@ finish_ended() {
   # session (a `started` push that landed but read as down); claim_back hands it back at once (queue-claim-dead), the sweep
   # where that write did not take, as queue_ended's (finish-claim-lost-end)
   [ "${claim_lost:-0}" = 1 ] && { echo "== its queue claim was lost: no end word for a finish it never ran"; return 0; }
-  python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"
+  lease_lost_end && { echo "== its queue lease moved: no end word for a finish stopped as stale"; return 0; }
+  local eout="" erc=0
+  eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"); erc=$?
+  [ -z "$eout" ] || printf '%s\n' "$eout"
+  _stale_salvage "$eout"
+  return "$erc"
 }
 # [rc]: the screen road passes the record's `closing` (the kind of the run's last reply, which dispatch-rc's
 # watcher or reaper read before claude ended): `relayed` keeps a build's entry for its skipper's answer
@@ -4311,6 +4351,7 @@ queue_ended() {   # [rc|vendor]
   # that write did not take (the S14 landing review)
   [ "${claim_lost:-0}" = 1 ] && { echo "== its queue claim was lost: no end word for a step it never ran"; return 0; }
   requeued_end && { echo "== requeued: its entry is the requeue's (dispatch --requeue), not this end's"; return 0; }
+  lease_lost_end && { echo "== its queue lease moved: no end word for a run stopped as stale"; return 0; }
   [ -n "$fromq" ] || queue_on || return 0
   if [ "${1:-}" = vendor ]; then
     local cl=(--vendor-record "$state") vout="" vend_args=() specf="$state.spec.json" eout="" erc=0
@@ -4341,6 +4382,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     fi
     eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${cl[@]}" ${vend_args[@]+"${vend_args[@]}"} "${qctx[@]}"); erc=$?
     [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
     if [ -f "$specf" ]; then
       rm -f "$specf"
       if [ "$erc" = 0 ]; then
@@ -4367,15 +4409,20 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     return "$erc"
   fi
   if [ -z "${state:-}" ] || [ ! -f "${state:-}" ] || ! declare -F _classify_build_end >/dev/null 2>&1; then
-    python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"
-    return $?
+    local eout="" erc=0
+    eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"); erc=$?
+    [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
+    return "$erc"
   fi
   local line="" ekind="" ecls="" ecode="" epark="" ewhy="" eout="" erc=0
   line=$(_classify_build_end "${1:-}")
   IFS=$'\x1f' read -r ekind ecls ecode epark ewhy <<<"$line"
   if [ "$ekind" = relayed ]; then
-    python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" --closing relayed "${qctx[@]}"
-    return $?
+    eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" --closing relayed "${qctx[@]}"); erc=$?
+    [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
+    return "$erc"
   fi
   if [ "$ekind" = stopped ]; then
     # a person's `dispatch --end`: the bare word is S3's ended settle (parked for a person), and no landing starts.
@@ -4385,8 +4432,10 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       *) note_launch "no launch — ${ewhy:-it was stopped}; to land: run /finish on this branch";;
     esac
     ho_judged=1
-    python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"
-    return $?
+    eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" "${qctx[@]}"); erc=$?
+    [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
+    return "$erc"
   fi
   if [ "$ekind" = failed ]; then
     if [ "$ecode" = waiting ]; then
@@ -4406,6 +4455,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       --outcome failed --cls "${ecls:-unknown}" --code "${ecode:-failed}" --why "$ewhy" \
       $([ "$epark" = 1 ] && echo --park) ${cpark:+--cap-park "$cpark"} "${qctx[@]}"); erc=$?
     [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
     if [ "$erc" = 0 ] && [ -n "$cpark" ]; then
       # the queue took park's fix round as the job's next step: the record says so in the words helm's stalls read as
       # a queued next step (LAUNCH_OWN_RULES), never the cap's refusal, which raised S6 while the round waited (#1277).
@@ -4432,6 +4482,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
       --outcome built --tip-on-origin --finish-spec "$specf" "${qctx[@]}"); erc=$?
     [ -z "$eout" ] || printf '%s\n' "$eout"
+    _stale_salvage "$eout"
     rm -f "$specf"
     # `settled: stale` is another entry of the branch, as on the no-spec road below: a stale-only answer outside a
     # queue job defers to yolo_launch as main did (round 2's review)
@@ -4475,6 +4526,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       --outcome failed --cls unfinished --code unproved --park --why "its build completion could not be proved" "${qctx[@]}"); erc=$?
   fi
   [ -z "$eout" ] || printf '%s\n' "$eout"
+  _stale_salvage "$eout"
   if [ "$erc" != 0 ]; then
     local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
     [ "${ho_declined:-0}" = 1 ] || declined "its build settle did not confirm a landing"
@@ -4597,7 +4649,7 @@ Your skipper answered $item of $rel after the run that relayed it ended; \`$p_as
 # or that a requeue ended, wrote no end of its entry: the entry runs on elsewhere, so this end files no notice either
 stored_end() {
   stored_ready || return 0
-  if [ "${claim_lost:-0}" = 1 ] || requeued_end; then
+  if [ "${claim_lost:-0}" = 1 ] || requeued_end || lease_lost_end; then
     "$p_ask" stored --repo "$repo" --branch "$branch" --worktree "$wt" --end < /dev/null > /dev/null
     return 0
   fi
@@ -4615,6 +4667,7 @@ queue_claim() {   # [exit EPOCH] — exit: cleanup's, once the `failed` word fre
   # (cleanup). Claiming here too claimed twice for one slot, the second past the mark (the landing review's item 4)
   [ -z "${1:-}" ] && [ -n "$fromq" ] && [ "$qdone" = 0 ] && [ "$dry" = 0 ] && return 0
   requeued_hold_claim && return 0
+  lease_lost_end && return 0
   queue_on || return 0
   refresh_cap   # a run's end, maybe hours after its start: the claim judges at the cap of now (live-limits)
   # an exit claim's slot freed at the `failed` word, not at the newest run end _claim would read (G3's claim_s)
@@ -5578,6 +5631,21 @@ chain_record() {
   # though autofinish-run's start_env drops its job's DISPATCH_LABEL; a run neither fired nor claimed has none
   case "${DISPATCH_PUT_AT:-}" in ''|*[!0-9]*) ;; *) { [ -n "${DISPATCH_LABEL:-}" ] || [ -n "$landq" ]; } && crec+=(put_at="$DISPATCH_PUT_AT");; esac
   [ -n "$landq" ] && crec+=(queue="$landq" queue_job="$qlabel")   # a claimed finish's claim is spent by this record
+  # S5 (R7, R10): record the claimed job_id and lease_n on the run record so the watcher and sweep can check our lease
+  local qid_env="${fromq:-${landq:-}}"
+  if [ -n "$qid_env" ]; then
+    local qj_id="" ql_n="" _jr=""
+    case "${DISPATCH_QUEUE_JOB:-}" in
+      "$qid_env "*)
+        _jr="${DISPATCH_QUEUE_JOB#* }"; qj_id="${_jr%% *}"
+        [ "$_jr" != "$qj_id" ] && ql_n="${_jr#* }";;
+    esac
+    case "${DISPATCH_QUEUE_LEASE:-}" in
+      "$qid_env "*) ql_n="${DISPATCH_QUEUE_LEASE#* }";;
+    esac
+    [ -n "$qj_id" ] && crec+=(queue_job_id="$qj_id")
+    case "$ql_n" in ''|*[!0-9]*) ;; *) crec+=(queue_lease_n="$ql_n");; esac
+  fi
   [ -n "${origin_scope:-}" ] && crec+=(origin="$origin_scope")
   [ -n "${origin_marker:-}" ] && crec+=(origin_mark="$origin_marker")   # a name given records its marker too
   for a in ${chain[@]+"${chain[@]}"}; do
@@ -5612,7 +5680,7 @@ chain_record() {
 # dispatch-rc's typed() still reads those). INTS is dispatch-rc's list: change both together.
 record() { python3 -c '
 import json, sys
-INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at")
+INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at", "queue_lease_n")
 st = dict(a.split("=", 1) for a in sys.argv[2:])
 st.update((k, int(v)) for k, v in list(st.items()) if k in INTS and v.isdecimal())
 if "why" in st:   # the reason for the run, a JSON object (chain_record, bin/runwhy.py): one that will not parse is left out
@@ -5628,13 +5696,13 @@ if "arm" in st:   # the builder rotation arm, a JSON object (chain_record)
 json.dump(st, open(sys.argv[1], "w"), indent=1)' "$state" "$@"; }
 
 run_headless() {   # $prompt in $wt — with the start lock held; drops it once the run is recorded
-  queue_start_fence
   new_state; run_env headless
+  queue_start_fence
   # the plist's variables must not reach the session: its own dispatch calls would delete this job.
   # CLAUDE_UNATTENDED reaches its hooks: checkpoint.py keeps the run read-only on live systems.
   local hpf="$state.claude-pid" hw; rm -f "$hpf" "$state.cut"; hw=($(hpf_env "$hpf"))
   base_took   # a session starts on the base merge: from here only a road that ends it before a turn takes it back
-  (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) &
+  (cd "$wt" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${SKIPPER_UNSET[@]}" -u DISPATCH_REPO "${renv[@]}" "${chain[@]}" ${hw[@]+"${hw[@]}"} "${CL[@]}" -p "$prompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text) &
   kpid=$!; cpid=$(pid_of_claude "$kpid" "$hpf"); chain_record
   record mode=headless background="$bgeff" branch="$branch" repo="$repo" topic="$topic" session="$sid" ${lresume:+resumed_from="$lresume"} pid="$cpid" proc_start="$(pstart "$cpid")" started="$(date +%s)" log="$log" wt="$wt" \
     watcher="$$" watcher_start="$(pstart $$)" "${crec[@]}" ${acct_label:+login="$acct_label"}
@@ -5789,8 +5857,8 @@ run_vendor() {
   start_floor_gate "$vendor_kind"   # the CLI's own floor, under the start lock (its held road drops it)
   skipper_chain; resolve_mode
   chain+=(DISPATCH_BRIEF="$(git -C "$wt" rev-parse "HEAD:$rel" 2>/dev/null)")   # the brief's blob, as the other roads' records have it
-  queue_start_fence
   new_state; chain_record
+  queue_start_fence
   # Reserve the slot with this live launcher before dropping the start lock.
   # run-vendor replaces this pid with its own after its second pre-flight;
   # during that pre-flight another topic must still count this run as busy.
@@ -5812,7 +5880,7 @@ run_vendor() {
   # the chain, as the agy road hands it, for a --next inside it to inherit; a torn read passes no mode
   [ "$mode_torn" = 1 ] || menv=(DISPATCH_MODE="${mode_own:-$mode}")
   base_took
-  env -u DISPATCH_MODE -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN "${chain[@]}" ${menv[@]+"${menv[@]}"} \
+  env -u DISPATCH_MODE -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN "${chain[@]}" ${menv[@]+"${menv[@]}"} \
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" \
     --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "$brief" --timeout "$max_s"; vrc=$?
   # run-vendor's own refusal before any turn, a race its pre-flight's probe missed (a launcher or owner that came
@@ -5841,7 +5909,7 @@ run_vendor() {
   queue_ended vendor
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --record "$state" \
     --origin "${origin_marker:-${origin_held:-}}" --report-end
-  python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --record "$state" --handover
+  lease_lost_end || python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --record "$state" --handover
   queue_claim
   echo "== exit $vrc at $(date)"
   exit "$vrc"
@@ -5885,7 +5953,7 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   echo '#!/bin/bash'
   printf 'echo $$ $PPID > %q\n' "$4"   # claude (exec'd below) and its SCREEN master
   echo 'for v in $(env | sed -n "s/^\(CLAUDE[A-Z_]*\)=.*/\1/p"); do case $v in CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v";; esac; done'
-  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
+  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_LEASE DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
   # a vendor build's merge run (run-vendor's merge_run): its checkpoint pushes nothing, whatever the run does, so only
   # the launcher, once it proved the merge, decides what reaches origin (merge-hold-heal round 3)
   [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && echo 'export CLAUDE_HOOK_NO_PUSH=1'
@@ -5904,8 +5972,19 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   echo
 }
 
+rc_screen_fail() {   # WHY — screen failed to start after queue_start_fence; hand back a claimed finish or build cleanly
+  drop_lock
+  set_fail_class host screen
+  if [ -n "$landq" ] && [ "${qstarted:-0}" = 1 ]; then
+    lock_why="$1"
+    lock_back || echo "FAILED: $1"
+  else
+    host_fail "$1" screen
+  fi
+  return 1
+}
+
 run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it once the run is recorded
-  queue_start_fence
   local scr="$3" name sname title
   S="${DISPATCH_SCREEN:-/usr/bin/screen}"; export SCREENDIR="$cache/screen"
   mkdir -p "$SCREENDIR"; chmod 700 "$SCREENDIR"   # screen refuses a socket directory others can read
@@ -5920,6 +5999,7 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   fi
   machine
   new_state; run_env rc
+  queue_start_fence
   # Screen, runner, pid file, .command and title name the repo too: two repos may run one topic.
   # The pid file is per run: two runs of a topic must never read each other's.
   name="${scr#run-$rname-}"; [ "$start" = 1 ] && name="$lname"
@@ -5931,10 +6011,10 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
   runner="$cache/$scr.sh"; pidf="$cache/$scr.$sid.pid"
   rm -f "$pidf.claude"   # claude-host's answer of an earlier run must not be read as this one's
   runner_text "$1" "$2" "$sname" "$pidf" > "$runner"
-  TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { drop_lock; host_fail "screen did not start" screen; return 1; }
+  TERM=xterm-256color LANG="${LANG:-en_US.UTF-8}" "$S" -U -dmS "$scr" /bin/bash "$runner" || { rc_screen_fail "screen did not start"; return 1; }
   base_took
   for _ in $(seq 1 20); do [ -s "$pidf" ] && break; sleep 0.5; done
-  [ -s "$pidf" ] || { drop_lock; base_back; "$S" -S "$scr" -X quit >/dev/null 2>&1; host_fail "the run's screen started no claude ($runner); its screen quit" screen; return 1; }
+  [ -s "$pidf" ] || { base_back; "$S" -S "$scr" -X quit >/dev/null 2>&1; rc_screen_fail "the run's screen started no claude ($runner); its screen quit"; return 1; }
   read -r cpid spid < "$pidf"
   cpid=$(pid_of_claude "$cpid" "$pidf.claude")   # the runner exec'd claude-host, whose child is claude
   # A run with a caller of its own (--start: bin/autofinish-run's /finish) ends as soon as it is
@@ -6333,6 +6413,7 @@ no_handover() {   # RC — a default or ask run with no hand-over: its record sa
   # nothing after it; helm's stalls card the note on a done reply alone, and judge every other ending as before.
   [ "$1" = 0 ] || return 0
   requeued_end && return 0
+  lease_lost_end && return 0
   [ -e "$state.next" ] && return 0
   [ -n "$(jobs | grep -v "/${DISPATCH_LABEL:-/}\.plist\$" | head -1)" ] && return 0
   if [ "$mode" = ask ]; then
@@ -6354,6 +6435,7 @@ yolo_judge() {   # RC [SPEC_OUT] — 0 approved (spec written if SPEC_OUT set), 
   fi
   local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
   if requeued_end; then declined "it was requeued (dispatch --requeue): the session that continues it lands it"; ho_judged=1; return 1; fi
+  if lease_lost_end; then declined "its queue lease moved (S5): stopped and salvaged to refs/wip"; ho_judged=1; return 1; fi
   if [ "$1" != 0 ]; then declined "the build run ended with $1"; ho_judged=1; return 1; fi
   # gate-asks S1: autofinish landing reads the config and state gates (mode re-read, scheduled/queued/.next
   # step, arm/landings switches, week_tight's account pick, origin/<base>, open D-items, rule L's deploy); this function
@@ -6560,7 +6642,7 @@ PY
     # the owed text stays on disk: an unconfirmed settle defers to yolo_launch, which reads it there (S4's landing
     # review); the next launch's judge clears it (yolo_judge's first rm)
     [ "$m" = handed ] && owed=$(cat "$state.owed" 2>/dev/null)
-    HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
+    HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
       AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" --finish-spec > "$spec_out" 2>"$afspec"
     arc=$?
     aout=$(cat "$afspec" 2>/dev/null)
@@ -6613,7 +6695,7 @@ yolo_launch() {   # RC — the build run's exit
   [ "$m" = handed ] && owed=$(cat "$state.owed" 2>/dev/null)
   rm -f "$state.owed"
   while :; do
-    HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
+    HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
       AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" > "$afout" 2>&1
     arc=$?
     aout=$(cat "$afout" 2>/dev/null)
@@ -6895,7 +6977,7 @@ if [ "$start" = 1 ] && [ "$dry" = 1 ]; then
   untrusted && echo "# not trusted: $repo — the run would trust it and answer its external-imports dialog first (bin/trust-projects)"
   if [ "$headless" = 1 ]; then
     run_env headless >&2
-    printf 'cd %q && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' "$ldir"
+    printf 'cd %q && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' "$ldir"
     printf ' %q' "${renv[@]}" "${chain[@]}" "${CL[@]}" -p "$lprompt" "${sargs[@]}" ${chrome[@]+"${chrome[@]}"} --model "$model" --effort "$effort" \
       --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text
     echo
@@ -7016,7 +7098,7 @@ fi
     ensure_trusted || exit 1
     if [ "$headless" = 1 ]; then
       run_env headless
-      (cd "$repo" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${renv[@]}" "${CL[@]}" -p "$probe_prompt" ${chrome[@]+"${chrome[@]}"} --model "$model" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text)
+      (cd "$repo" && exec env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS "${renv[@]}" "${CL[@]}" -p "$probe_prompt" ${chrome[@]+"${chrome[@]}"} --model "$model" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text)
       echo "== probe exit $? at $(date)"; exit 0
     fi
     # the visible path, as a run takes it: no worktree, its own screen; no run cap, no after()

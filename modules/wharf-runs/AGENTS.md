@@ -139,6 +139,19 @@ Read `README.md` first: it is the chart. For an agent:
 - A synthetic dispatcher start waits for the current call's claim receipt before appending its header.
   A fixed delay can publish before `size0` is sampled, making that start look like old log output.
   prose: whether preflight outlasts the fixture's delay depends on the host's load.
+- `_claim` reads an entry before `s.do([{"op": "claim", ...}])` mints the new `lease_n`, so passing the pre-claim
+  entry straight to `start_job` writes a stale `DISPATCH_QUEUE_LEASE` and causes every fired job's `mine`/`started`
+  check to refuse as stale; read back the post-claim `lease_n` before `start_job`.
+  prose: whether the claim minted `lease_n` from 0 or a prior lease depends on the store state at the swap.
+- A ledger end word that follows a settle meets its entry parked, not running: `ended --launch-reason` arrives after
+  the build parked `land`, still carrying its claim's DISPATCH_QUEUE_JOB and _LEASE, so a stale guard keyed on
+  `state != running` drops it; cmd_branch_word hands the reason to `launch_declined_op`, which fences itself, first.
+  A test harness that extracts `queue_ended` stubs every function it calls (`lease_lost_end`, `_stale_salvage`).
+  prose: which state an entry holds when a later word arrives is the order of two processes' writes.
+- `records()` must attach `_record_file` in both strict and lenient reads: returning-host sweep handlers
+  (`sweep_stop_retired_runs`, `sweep_reconcile_lost_leases`) pass that path to `dispatch-rc stop-lost`, so
+  omitting `_record_file` when `strict=False` silently disables lost-lease self-stop and salvage.
+  prose: the record path is only known while scanning the runs directory.
 - Routing permission must retain the authorized login identity through the builder's home selection and
   pre-prompt identity check. Nested review homes restore the previous active login, rather than clearing it.
   prose: a cached verdict and an outer conversation can outlive a later pick or a nested context.

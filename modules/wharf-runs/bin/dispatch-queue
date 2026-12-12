@@ -404,7 +404,7 @@ words name no tenant, and an account that does not answer is no verdict.
 """
 import argparse
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import datetime as dt
 import fcntl
 import hashlib
@@ -457,7 +457,7 @@ SKIP = 3600              # a host that refused an entry at fire time skips it th
 HOST_FAIL_CAP = 3
 # the cards that end an entry with nothing run: each reaches the logbook too (helm/logbook-repo), not only this
 # host's queue.jsonl, which only this host's own stall pass reads
-LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged")   # S3: R15's, R18's; work held for reconciliation
+LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged", "queue-host-silent")   # S3/S5: R15's, R18's; work held for reconciliation
 # S12 (pins only where required): an entry that only *prefers* a host (`--on HOST|here`, a live run's --next) is
 # that host's alone for this long after its put, unless that host says it cannot take it (prefer_off: its claim
 # found no room; or its fire-time refusal, refused_by); then, or after it, any eligible host with room claims it.
@@ -4805,6 +4805,12 @@ PROOF_ROADS = ("landed", "cancelled", "superseded")
 STEP_ATTEMPTS = 5        # counted attempts of one step before it parks
 STEP_UNFINISHED = 2      # of them, cut unfinished: a third lifetime is a step that does not fit
 STEP_HARD = 10           # failed attempts of the step of any counted class, a breaker's struck ones included; no arm fault
+STEP_EXPIRIES = 3        # S5 (R8): reservations of one step that expired before a start before parking
+RESERVE_TTL_KEY = "wharf-runs/reserve-ttl"
+RESERVE_TTL_DEFAULT = 30   # S5 (R8, R16): minutes a claim with no start stays reserved (three sweeps)
+RESERVE_TTL_MIN = 1
+RESERVE_TTL_MAX = 240
+SHADOW_MINS = (30, 45, 60, 90)   # S5: D2-B shadow thresholds (minutes unseen)
 STEP_BACKOFF = 600       # an arm or unknown end's first wait, doubled per failure of the step
 STEP_BACKOFF_MAX = 2 * 3600
 STEP_SKIP_MAX = 8 * 3600   # a host-ish end skips its host SKIP, doubled per such end there
@@ -4814,7 +4820,7 @@ DIRTY_WAIT = 2 * SWEEP   # two sweeps: a conflicted landing gives `pr restack` i
 LAND_PARK_BOUND = 3600    # R18: how long a `land` park waits without its landing's put before _sweep files a card
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
-                 "not_before", "continue", "head", "heads", "pr", "launched_at", "done_at")
+                 "not_before", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries")
 CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
 
 
@@ -4958,6 +4964,7 @@ def ledger_restart(cur, person):
         cur.pop(f, None)
     if person:
         cur["step_since"] = next_i(cur)
+        cur.pop("expiries", None)
         for f in ("vendor_pending_retries", "vendor_pending_at"):
             cur.pop(f, None)
 
@@ -4967,7 +4974,7 @@ def step_fresh(cur):
     hand-backs and sign-out re-puts say nothing of it (the sweep's queue-stuck card reads attempts)."""
     cur["attempts"] = 0
     for f in ("last_refusal", "login_requeues", "handed_back_at", "prefer_off", "prefer_why", "requeued_from",
-              "requeued_at", "retired_back_at", "recovery_ack"):
+              "requeued_at", "retired_back_at", "recovery_ack", "expiries"):
         cur.pop(f, None)
 
 
@@ -4987,12 +4994,12 @@ def ledger_carry(new, cur, op, fresh=False):
     its waits too, unless it is a person's word (R6: no put clears a park, restarts a budget or lowers a lease number).
     FRESH, a put of another kind or another tip (apply_op's fresh_tip): the old step's waits say nothing of it, so its
     backoff, its cut run's continue and its host skips stay behind, as today's queued road drops refused_by for it."""
-    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace"):
+    for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries"):
         if f in ("replace", "next") and (op.get("replace") or op.get("person")):
             # a person's newer put is the newer word: an older waiting --replace, or an earlier holder's recorded --next,
             # never rides on into it (that --next would run as the person's step 2)
             continue
-        if fresh and f in ("not_before", "continue"):
+        if fresh and f in ("not_before", "continue", "expiries"):
             continue
         if f in cur:
             new[f] = cur[f]   # a recorded next step or a person's waiting --replace rides on with the job (ledger.py)
@@ -5282,6 +5289,8 @@ def _attempt(cur, op, outcome, cls, code, t):
     a = {"i": next_i(cur), "n": _whole(cur.get("lease_n")), "host": _low(cur.get("running_on") or cur.get("claimed_by")) or "-",
          "at": _whole(cur.get("claimed_at")), "end": t, "outcome": outcome, "cls": cls, "code": str(code or "")[:120],
          "step": _whole(cur.get("step")) or 1, "session": cur.get("session") or ""}
+    if op.get("by"):
+        a["by"] = str(op["by"])[:60]
     arm = (cur.get("env") or {}).get("DISPATCH_ARM") if isinstance(cur.get("env"), dict) else None
     if arm:
         a["arm"] = str(arm)[:40]
@@ -5296,6 +5305,60 @@ def _attempt(cur, op, outcome, cls, code, t):
         h = sorted(must + rest, key=lambda x: _whole(x.get("i")))
     cur["history"] = h
     return a
+
+
+def ledger_start_op(cur, op):
+    """S5 (R7, R8): the one compare-and-swap turning a reservation (claimed/waiting) into running, before CLI spawn."""
+    if ledger(cur):
+        if not ledger_mine(cur, op, states=("claimed", "waiting")):
+            return False, "stale"
+        if op.get("cond") and not _match(cur, op["cond"]):
+            return False, "moved"
+    elif cur.get("state") not in ("claimed", "waiting") or not _match(cur, op.get("cond")):
+        return False, "moved"
+    t = _whole(op.get("at")) or now()
+    cur.update(state="running", session=op.get("session") or "", started=t, seen_at=t)
+    return True, "running"
+
+
+def ledger_expire_reservation(entries, k, cur, op):
+    """S5 (R8): any host hands back an unstarted ledger claim past reserve-ttl; races atomically with start."""
+    if not ledger(cur):
+        return False, "not a ledger entry"
+    if cur.get("state") != "claimed" or (op.get("cond") and not _match(cur, op["cond"])):
+        return False, "not expired"
+    if op.get("job_id") and op.get("job_id") != cur.get("job_id"):
+        return False, "stale"
+    if op.get("n") is not None and _whole(op.get("n")) != _whole(cur.get("lease_n")):
+        return False, "stale"
+    t = _whole(op.get("at")) or now()
+    ttl = _whole(op.get("ttl") or op.get("ttl_s")) or reserve_ttl_s()
+    claimed_at = _whole(cur.get("claimed_at"))
+    if not claimed_at or t - claimed_at < ttl:
+        return False, "not expired"
+    a = _attempt(cur, dict(op, by=op.get("by") or "-"), "lost", "lost", "reservation expired", t)
+    cur["expiries"] = _whole(cur.get("expiries")) + 1
+    ledger_free(cur)
+    if isinstance(cur.get("replace"), dict):
+        return ledger_replace(entries, k, cur, t=t, ran_on=a["host"])
+    unf = len([x for x in step_counted(cur) if x.get("cls") == "unfinished"])
+    if len(step_counted(cur)) >= STEP_ATTEMPTS or unf > STEP_UNFINISHED or len(step_failed(cur)) >= STEP_HARD:
+        return park_budget(cur, op, t, unf, "reservation expired", a["host"])
+    if _whole(cur.get("expiries")) >= STEP_EXPIRIES:
+        ledger_park(cur, t, "its claims keep expiring before a start", "host", "reservation expired", a["host"])
+        return True, PARKED
+    cur["state"] = "queued"
+    k_fail = max(1, len(step_failed(cur)) + len([x for x in step_attempts(cur) if x.get("cls") == "arm"]))
+    if cur.get("host"):
+        cur["not_before"] = max(_whole(cur.get("not_before")), t + min(STEP_BACKOFF * 2 ** (k_fail - 1), STEP_BACKOFF_MAX))
+    elif a["host"] != "-":
+        here = len([x for x in step_failed(cur) if x.get("host") == a["host"] and x.get("cls") in HOSTISH])
+        rb = dict(_as_dict(cur.get("refused_by")))
+        ru = dict(_as_dict(cur.get("refused_until")))
+        rb[a["host"]] = t
+        ru[a["host"]] = t + min(SKIP * 2 ** (here - 1), STEP_SKIP_MAX)
+        cur.update(refused_by=rb, refused_until=ru, last_refusal="lost: reservation expired")
+    return True, "queued"
 
 
 def ledger_mine(cur, op, states=LIVE):
@@ -6549,6 +6612,12 @@ def apply_op(entries, op):
         if op.get("job"):
             cur["job"] = op["job"]
         return True, "claimed"
+    if kind == "start":
+        return ledger_start_op(cur, op)
+    if kind == "expire-reservation":
+        return ledger_expire_reservation(entries, k, cur, op)
+    if kind == "takeover":
+        return False, "refused: a running lease is released on evidence only"
     if kind == "settle":
         if op.get("cond") and not _match(cur, op["cond"]):
             return False, "moved"   # S3: a road's end belongs to its own entry and claim, as its old op's cond said
@@ -6762,12 +6831,22 @@ def op_moves(op, before, after, action):
         line.update(move="start" if after.get("state") == "running" else "word", was=(before or {}).get("state"))
         if after.get("state") == "running":
             line["session"] = after.get("session")
+            if ledger(after):
+                line.update(job_id=after["job_id"], lease=after.get("lease_n"))
     else:
         fields = sorted(f for f in set(before or {}) | set(after) if (before or {}).get(f) != after.get(f)
                         and f not in HEARTBEAT and not f.startswith("inelig_"))
         if not fields:
             return out
         line.update(move="set", fields=fields)
+    if kind == "expire-reservation":
+        ended = (before or {}).get("job_id")
+        line.update(word="expire-reservation", job_id=after.get("job_id") or ended,
+                    ended_job=ended if ended and ended != after.get("job_id") else None,
+                    of=(before or {}).get("claimed_by") or (before or {}).get("running_on"),
+                    by=op.get("by"), lease=(before or {}).get("lease_n"),
+                    cls="lost", code="reservation expired",
+                    park=(after.get("park") or {}).get("reason") if after.get("state") == PARKED else None)
     if kind == "finish-result" and history_of(after):
         a = history_of(after)[-1]
         op = dict(op, cls=a.get("cls"), code=a.get("code"), outcome=a.get("outcome"))
@@ -6909,10 +6988,12 @@ def retirement_ops(entries, h, record):
             continue
         if on != h or st not in LIVE + ("queued",):
             continue
-        cond = {f: e.get(f) for f in ("id", "state", "running_on", "claimed_by", "session", "claimed_at", "job", "seen_at", "started")}
+        cond = {f: e.get(f) for f in ("id", "state", "running_on", "claimed_by", "session", "claimed_at", "job", "seen_at", "started", "job_id", "lease_n")}
         why = "host %s retired: %s" % (h, record["why"])
         if st == "running":
             op = end_op(k, e, cond, outcome="died", why=why, at=record["at"])
+            if op.get("op") == "settle":
+                op["by"] = "retire"
             if e.get("kind") == FINISH:
                 # Late finished words from the gone run must not overwrite this died tombstone.
                 op["fields"].update(retired_host=h, session="")
@@ -6933,13 +7014,22 @@ def retirement_ops(entries, h, record):
     return ops, freed
 
 
+def _attempt_seen(e, h, t):
+    """True when host H itself settled an attempt on E within RETIRE_FLOOR (its settle is a sighting: R9/fixture)."""
+    return any(_low(a.get("host")) == h and a.get("cls") != "lost"
+               and (not a.get("by") or _low(a.get("by")) == h)
+               and t - _num(a.get("end")) < RETIRE_FLOOR
+               for a in history_of(e))
+
+
 def queue_seen(entries, h, t=None):
-    """True when an entry of ENTRIES says host H was seen within RETIRE_FLOOR: a live claim or run of it, or a queued
-    entry it holds, beaten or claimed that recently (retire's rule; protocol_ready's too, S2)."""
+    """True when an entry of ENTRIES says host H was seen within RETIRE_FLOOR: a live claim or run of it, a queued
+    entry it holds, or a recent settle it wrote itself (retire's rule; protocol_ready's too, S2/S5)."""
     t = now() if t is None else t
-    return any(_low(e.get("running_on") or e.get("claimed_by")) == h
-               and (e.get("state") in LIVE or (e.get("state") == "queued" and e.get("running_on")))
-               and t - max(_num(e.get("seen_at")), _num(e.get("claimed_at"))) < RETIRE_FLOOR
+    return any((_low(e.get("running_on") or e.get("claimed_by")) == h
+                and (e.get("state") in LIVE or (e.get("state") == "queued" and e.get("running_on")))
+                and t - max(_num(e.get("seen_at")), _num(e.get("claimed_at"))) < RETIRE_FLOOR)
+               or _attempt_seen(e, h, t)
                for e in (entries or {}).values() if isinstance(e, dict))
 
 
@@ -10558,6 +10648,53 @@ CLAIM_FLOOR_MALFORMED = "malformed"   # it reads, and its text is no floor: no t
 _CLAIM_FLOOR_WARNED = []
 
 
+_RESERVE_TTL_WARNED = []
+
+
+def reserve_ttl_read():
+    """(minutes, why) for wharf-runs/reserve-ttl (S5, R8, R16): whole minutes 1..240, default 30."""
+    val = None
+    for path in (common.CONFIG / RESERVE_TTL_KEY, common.CONFIG / common.LIVE / RESERVE_TTL_KEY):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as x:
+            return None, "%s: %s" % (path.name, x.strerror or x)
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError) as x:
+            return None, "%s does not read (%s)" % (RESERVE_TTL_KEY, x.__class__.__name__)
+        clean = []
+        for raw in lines:
+            s = re.sub(r"[#(].*", "", raw).strip()
+            if s:
+                clean.append(s)
+        if not clean:
+            return None, "%s holds no value" % RESERVE_TTL_KEY
+        if len(clean) > 1:
+            return None, "%s holds several lines (one value)" % RESERVE_TTL_KEY
+        tok = clean[0]
+        if not re.fullmatch(r"[1-9][0-9]*", tok):
+            return None, "%s must be whole minutes from %d to %d (got %r)" % (RESERVE_TTL_KEY, RESERVE_TTL_MIN, RESERVE_TTL_MAX, tok)
+        n = int(tok)
+        if n < RESERVE_TTL_MIN or n > RESERVE_TTL_MAX:
+            return None, "%s must be between %d and %d minutes (got %d)" % (RESERVE_TTL_KEY, RESERVE_TTL_MIN, RESERVE_TTL_MAX, n)
+        val = n
+    return (RESERVE_TTL_DEFAULT if val is None else val), None
+
+
+def reserve_ttl_s():
+    """wharf-runs/reserve-ttl in seconds, falling back to default on a malformed file."""
+    mins, why = reserve_ttl_read()
+    if why:
+        if not _RESERVE_TTL_WARNED:
+            print("dispatch-queue: %s; using %d min default" % (why, RESERVE_TTL_DEFAULT), file=sys.stderr)
+            _RESERVE_TTL_WARNED.append(why)
+        return RESERVE_TTL_DEFAULT * 60
+    return mins * 60
+
+
 def claim_floor_read(h=None):
     """(floor, why): this host's claim floor (a RANKS key), or (CLAIM_FLOOR_UNREAD or CLAIM_FLOOR_MALFORMED, why). No
     file, or no line for H nor `*`: low. Once both layers read, the live layer's line for a word stands over the config's,
@@ -11440,10 +11577,12 @@ def start_job(ctx, store, key, e, label):
     env.pop("DISPATCH_QUEUE_SPAWN", None)
     if isinstance(store, Scope) and e.get("spawn"):
         env["DISPATCH_QUEUE_SPAWN"] = "1"
-    # S2: a ledger entry's job, which `mine` requires (mine_job); the claim's word, never an entry's env
+    # S2/S5: a ledger entry's job and lease number, which `mine`, `started` and `settle` name (R7)
     env.pop("DISPATCH_QUEUE_JOB", None)
+    env.pop("DISPATCH_QUEUE_LEASE", None)
     if ledger(e):
         env["DISPATCH_QUEUE_JOB"] = "%s %s" % (qid, e["job_id"])
+        env["DISPATCH_QUEUE_LEASE"] = "%s %d" % (qid, _whole(e.get("lease_n")))
     # the put's word that it forced the build's login attended (cmd_enqueue's force_attended): the claim's, never an
     # entry's env, read by dispatch's forced_pin under this queue job alone
     env.pop("DISPATCH_FORCE_ATTENDED", None)
@@ -12209,7 +12348,18 @@ def _claim(ctx, out=None):
         try:
             if why:
                 raise Refused("confidential-reach S6: %s" % why, 2)
-            label, log = start_job(ctx, s, k, dict(e, event_at=ev), label)
+            job_e = dict(e, event_at=ev)
+            if ledger(e):
+                # S5 (R7): e was read before the claim op minted the new lease_n; pass the post-claim lease_n
+                try:
+                    cur_e = s.view()[0].get(k) or {}
+                    if cur_e.get("job_id") == e.get("job_id") and _whole(cur_e.get("lease_n")) > _whole(e.get("lease_n")):
+                        job_e["lease_n"] = _whole(cur_e.get("lease_n"))
+                    else:
+                        job_e["lease_n"] = _whole(e.get("lease_n")) + 1
+                except (Unreachable, Torn):
+                    job_e["lease_n"] = _whole(e.get("lease_n")) + 1
+            label, log = start_job(ctx, s, k, job_e, label)
         except (Refused, OSError, subprocess.SubprocessError) as x:
             unreserve(qid, tag)
             s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": str(x), "cond": {"claimed_by": h, "claimed_at": t},
@@ -14037,7 +14187,7 @@ def records(strict=False, since=None):
             rec = json.loads(p.read_text())
             if not isinstance(rec, dict):
                 raise ValueError("not an object")
-            out.append(dict(rec, _record_file=str(p)) if strict else rec)
+            out.append(dict(rec, _record_file=str(p)))
         except (OSError, ValueError) as x:
             if strict and not _older(p, since):
                 raise Torn("a run record could not be read") from x
@@ -14191,6 +14341,71 @@ def helm_ask():
     return mod, None
 
 
+def _logbook_card_copy(kind, qid, e, why, h, shut):
+    """Build (title, body, note) for a logbook card, redacting guarded or scoped entries when SHUT."""
+    if shut:
+        if kind == "queue-diverged":
+            title = "Queue: branch reconciliation needed on %s (%s)" % (h, kind)
+            body = ("A local worktree and origin diverged on %s. Its commits are preserved, and no run may start "
+                    "on this held copy. The branch, both tips and local-only commits are in that host's queue.jsonl." % h)
+        elif kind == "queue-host-silent":
+            target = _low(e.get("running_on") or qid.partition(":")[2]) or "?"
+            title = "Queue: host %s silent past %d hours (%s)" % (target, RETIRE_FLOOR // 3600, kind)
+            body = ("Host %s has been silent past %d hours (reported by %s). Entry names stay in that host's "
+                    "queue.jsonl.\n\nIf %s is gone for good, retire it: `dispatch-queue retire %s --why TEXT`."
+                    % (target, RETIRE_FLOOR // 3600, h, target, target))
+        else:
+            title = "Queue: an entry ended on %s (%s)" % (h, kind)
+            body = ("A queue entry ended on %s with nothing run (%s). It is a node-local entry or its repo is guarded, or this host's guard list did "
+                    "not read, so its name stays in that host's queue.jsonl." % (h, kind))
+        return title, body, "Again on %s (%s)." % (h, kind)
+    if qid.startswith("answers:"):
+        title = "Answers: %s removed from the answer store" % (e.get("branch") or qid)
+        body = ("The answer store's sweep on %s removed what no run of %s read back as answered: %s\n\nThe skipper's "
+                "answer never reached a run; answer the item again on the doc's branch, or dispatch it with the answer "
+                "in its brief." % (h, e.get("branch") or "?", why))
+        return title, body, "Again on %s: %s" % (h, why)
+    if kind == "queue-kept":
+        title = "Queue: %s kept in an outbox (%s)" % (qid, kind)
+        body = ("An outbox op of %s (%s) ended on %s, kept: it could not be sent, read or replayed: %s\n\nNothing was "
+                "deleted. Judge it there: replay it by hand once its cause is fixed, or delete the kept file if its "
+                "branch moved on." % (qid, e.get("branch") or "?", h, why))
+        return title, body, "Again on %s: %s" % (h, why)
+    if kind == "queue-host-silent":
+        target = _low(e.get("running_on") or qid.partition(":")[2]) or "?"
+        title = "Queue: host %s silent past %d hours (%s)" % (target, RETIRE_FLOOR // 3600, kind)
+        body = ("Host %s has been silent past %d hours (reported by %s): %s\n\n"
+                "If %s is gone for good, retire it: `dispatch-queue retire %s --why TEXT`."
+                % (target, RETIRE_FLOOR // 3600, h, why, target, target))
+        return title, body, "Still silent on %s: %s" % (h, why)
+    if kind == "queue-parked":
+        title = "Queue: %s parked (%s)" % (qid, kind)
+        b = e.get("branch") or "<branch>"
+        road = ("`dispatch %s --cancel`, then /finish, lands it again" % b if e.get("kind") == FINISH else
+                # a built park: `--person` would build it again (built-park-landing), so its landing is the road
+                built_park_road(e)[0].upper() + built_park_road(e)[1:]
+                if built_park(e) else
+                "`dispatch %s --person` (typed by a person) queues it again, or `dispatch %s --cancel` ends it" % (b, b))
+        body = ("The queue's job %s (%s) ended on %s, parked: %s\n\nNothing was removed. %s."
+                % (qid, e.get("branch") or "?", h, why, road))
+        return title, body, "Again on %s: %s" % (h, why)
+    if kind == "queue-diverged":
+        title = "Queue: %s needs branch reconciliation (%s)" % (qid, kind)
+        body = ("The worktree on %s and origin diverged: %s\n\nThe local commits are preserved. No run may start "
+                "on this held copy. Compare both tips and reconcile the named commits before retrying." % (h, why))
+        return title, body, "Again on %s: %s" % (h, why)
+    if kind == "queue-not-queued":
+        title = "Queue: %s not queued (%s)" % (qid, kind)
+        body = ("A dispatch of %s from %s was not queued: %s\n\nNothing was scheduled in its place. `dispatch %s` puts it "
+                "in the queue once the home takes %s's writes again." % (e.get("branch") or "?", h, why, e.get("branch") or "<branch>", h))
+        return title, body, "Again on %s: %s" % (h, why)
+    title = "Queue: %s ended (%s)" % (qid, kind)
+    body = ("The queue entry %s (%s) ended on %s with nothing run: %s\n\nIt is off the queue: `dispatch %s` puts "
+            "it back once the cause is fixed (`dispatch --queue` lists what waits)."
+            % (qid, e.get("branch") or "?", h, why, e.get("branch") or "<branch>"))
+    return title, body, "Again on %s: %s" % (h, why)
+
+
 def logbook_card(kind, qid, e, why):
     """KIND's card for QID, an entry that ended with nothing run, filed in the logbook (helm/logbook-repo) through helm's
     ask: one issue per entry while it is open, a comment each time after (issue_note), so the owner hears of it
@@ -14207,75 +14422,14 @@ def logbook_card(kind, qid, e, why):
             return
         h = host_name()
         hl = getattr(mod, "helmlib", None)
-        # a node-local entry is a confidential scope's whatever guarded() says of its repo: an unregistered glob member
-        # and a spawn into an open repo from inside the scope both route there (route()), and guarded() knows registered
-        # keys alone; its id names the scope, which never leaves this host (prefer_release's LOCAL_QID_RE rule)
         shut = (qid.startswith(("local=", "scope=")) or bool(LOCAL_QID_RE.search(str(why or ""))) or hl is None
-                or hl.guard_unread() or hl.guarded(e.get("repo") or ""))
-        if shut:
-            if kind == "queue-diverged":
-                title = "Queue: branch reconciliation needed on %s (%s)" % (h, kind)
-                body = ("A local worktree and origin diverged on %s. Its commits are preserved, and no run may start "
-                        "on this held copy. The branch, both tips and local-only commits are in that host's queue.jsonl."
-                        % h)
-            else:
-                title = "Queue: an entry ended on %s (%s)" % (h, kind)
-                body = ("A queue entry ended on %s with nothing run (%s). It is a node-local entry or its repo is guarded, or this host's guard list did "
-                        "not read, so its name stays in that host's queue.jsonl." % (h, kind))
-            note = "Again on %s (%s)." % (h, kind)
-        elif qid.startswith("answers:"):
-            # ask-resume-road S2: the store's sweep removed answers no run read back as answered (a row past its TTL, a
-            # branch gone from origin, a torn file): never an entry, so never "ended with nothing run"
-            title = "Answers: %s removed from the answer store" % (e.get("branch") or qid)
-            body = ("The answer store's sweep on %s removed what no run of %s read back as answered: %s\n\nThe skipper's "
-                    "answer never reached a run; answer the item again on the doc's branch, or dispatch it with the answer "
-                    "in its brief." % (h, e.get("branch") or "?", why))
-            note = "Again on %s: %s" % (h, why)
-        elif kind == "queue-kept":
-            # queue-no-eat S3 (R15): an op this host's outbox could not send, read or replay, kept on that host
-            title = "Queue: %s kept in an outbox (%s)" % (qid, kind)
-            body = ("An outbox op of %s (%s) ended on %s, kept: it could not be sent, read or replayed: %s\n\nNothing was "
-                    "deleted. Judge it there: replay it by hand once its cause is fixed, or delete the kept file if its "
-                    "branch moved on." % (qid, e.get("branch") or "?", h, why))
-            note = "Again on %s: %s" % (h, why)
-        elif kind == "queue-parked":
-            # queue-no-eat S3 (R18): a job the queue parked holds its key until a person's word or its wake
-            title = "Queue: %s parked (%s)" % (qid, kind)
-            b = e.get("branch") or "<branch>"
-            road = ("`dispatch %s --cancel`, then /finish, lands it again" % b if e.get("kind") == FINISH else
-                    # a built park: `--person` would build it again (built-park-landing), so its landing is the road
-                    built_park_road(e)[0].upper() + built_park_road(e)[1:]
-                    if built_park(e) else
-                    "`dispatch %s --person` (typed by a person) queues it again, or `dispatch %s --cancel` ends it" % (b, b))
-            body = ("The queue's job %s (%s) ended on %s, parked: %s\n\nNothing was removed. %s."
-                    % (qid, e.get("branch") or "?", h, why, road))
-            note = "Again on %s: %s" % (h, why)
-        elif kind == "queue-diverged":
-            title = "Queue: %s needs branch reconciliation (%s)" % (qid, kind)
-            body = ("The worktree on %s and origin diverged: %s\n\nThe local commits are preserved. No run may start "
-                    "on this held copy. Compare both tips and reconcile the named commits before retrying."
-                    % (h, why))
-            note = "Again on %s: %s" % (h, why)
-        elif kind == "queue-not-queued":
-            # S14: a put the home refused, never an entry that ended: nothing is on the queue to find
-            title = "Queue: %s not queued (%s)" % (qid, kind)
-            body = ("A dispatch of %s from %s was not queued: %s\n\nNothing was scheduled in its place. `dispatch %s` puts it "
-                    "in the queue once the home takes %s's writes again." % (e.get("branch") or "?", h, why, e.get("branch") or "<branch>", h))
-            note = "Again on %s: %s" % (h, why)
-        else:
-            title = "Queue: %s ended (%s)" % (qid, kind)
-            body = ("The queue entry %s (%s) ended on %s with nothing run: %s\n\nIt is off the queue: `dispatch %s` puts "
-                    "it back once the cause is fixed (`dispatch --queue` lists what waits)."
-                    % (qid, e.get("branch") or "?", h, why, e.get("branch") or "<branch>"))
-            note = "Again on %s: %s" % (h, why)
+                or hl.guard_unread() or hl.guarded(e.get("repo") or "") or bool(e.get("scoped"))
+                or any(hl.guarded(r) for r in (e.get("repos") or ())))
+        title, body, note = _logbook_card_copy(kind, qid, e, why, h, shut)
         if not shut and e.get("reputs"):
-            # S12 of the issue loop: the one re-put died too: never put a third time, said on the card that stays open
             note += "\n\n%s" % REPUT_SPENT
             body += "\n\n%s" % REPUT_SPENT
         if not shut:
-            # one card per entry whatever its kind (a death after the re-put may end by another road): its open card,
-            # found by the key's queue id in the title and its branch in the body, gets the comment, and no new issue is
-            # filed; another branch's card of the key (a key drops the date and host) is never this one's
             n, err, other = card_issue(mod, qid, e.get("branch"))
             if other and not n:
                 n, err = mod.issue_open(title, body, labels=("stall",))
@@ -14308,6 +14462,33 @@ REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox) \((queue-[a-z-]+)\)$")
+# S5 (R18): a silent host's one issue is the closer's too, judged by the host's own row on the hosts ref (S5 review)
+HOST_SILENT_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) silent past \d+ hours \((queue-host-silent)\)$")
+
+
+def card_title(title):
+    """(queue id, kind) of a card title the closer judges, else None: a queue entry's card, or a silent host's
+    (`host:<name>`, the id host_silent_cards files it under)."""
+    m = CARD_TITLE.match(title or "")
+    if m:
+        return m.group(1), m.group(2)
+    m = HOST_SILENT_TITLE.match(title or "")
+    return ("host:%s" % m.group(1), m.group(2)) if m else None
+
+
+def host_silent_proof(it, host, store, rows=None):
+    """(proof, None, "") when the silent host of issue IT is back (its hosts-ref row written after the issue opened)
+    or retired, else (None, why, ""). A row that does not read is no word: the issue stays open."""
+    opened = _gh_time(it.get("created_at"))
+    if opened is None:
+        return None, "its opening time does not read", ""
+    if host in active_retirements(getattr(store, "retirements", None) or {}):
+        return "%s is retired" % host, None, ""
+    rows = fleet_rows() if rows is None else rows
+    at = _num((rows.get(row_name(host)) or {}).get("at"))
+    if at > opened:
+        return "%s wrote its hosts row again" % host, None, ""
+    return None, "%s has written no hosts row since the issue opened" % host, ""
 
 
 def card_issue(mod, qid, branch=None):
@@ -14490,7 +14671,7 @@ def card_branch(it):
     return br if isinstance(br, str) and BRANCH_OK.fullmatch(br) else None
 
 
-def card_proof(it, entries, removals, since=None):
+def card_proof(it, entries, removals, since=None, store=None):
     """(proof, None, repo word) when the queue's own sensors say issue IT's dead entry is remedied, else (None, why,
     repo word). The card's own branch (card_branch) is read first, and only an entry or a departure of that branch
     counts: another branch of the same topic shares the key. The entry claimed again and its run started since the
@@ -14499,6 +14680,9 @@ def card_proof(it, entries, removals, since=None):
     (ran_on), or a build's removal from `running`, each a run that started since (a run already going at the death
     proves nothing of it); or its branch landed on main (landed.judge). No finish is a start proof — running, tombstoned (its
     end leaves its row `running`) or ended: only a landing closes a card its finish proves."""
+    hm = HOST_SILENT_TITLE.match(it.get("title") or "")
+    if hm:
+        return host_silent_proof(it, hm.group(1), store)
     m = CARD_TITLE.match(it.get("title") or "")
     if not m:
         return None, "no queue id in its title", None
@@ -14635,11 +14819,11 @@ def close_cards(dry=False, force=False):
                                                                   if n in listed and t - int(at or 0) < ENDED_TTL}))
     out, h, repo = [], host_name(), mod.logbook()[0]
     for it in issues:
-        if not CARD_TITLE.match(it["title"]):
+        if not card_title(it["title"]):
             continue
-        qid = CARD_TITLE.match(it["title"]).group(1)
+        qid = card_title(it["title"])[0]
         try:
-            proof, why, word = card_proof(it, entries, s.removals)
+            proof, why, word = card_proof(it, entries, s.removals, store=s)
             said, closed_said = [], False
             if proof:
                 # the newest death on the card: a run before it proves nothing of that death (round 1's finding)
@@ -14649,7 +14833,7 @@ def close_cards(dry=False, force=False):
                 else:
                     last = max([_gh_time(c.get("created_at")) or 0 for c in said
                                 if str(c.get("body") or "").startswith("Again on ")] or [0])
-                    proof, why, word = card_proof(it, entries, s.removals, since=last)
+                    proof, why, word = card_proof(it, entries, s.removals, since=last, store=s)
                     # a close said after that death: this host's own close whose state change failed is finished with
                     # the state alone; any other means a person reopened the card the queue closed, which stays open
                     closed_said = any(str(c.get("body") or "").startswith(CLOSED_SAY)
@@ -14899,6 +15083,180 @@ def reconcile_reservations(ctx, s, entries):
         start_unlock(lock)
 
 
+def _shadow_path():
+    return qdir() / "shadow.json"
+
+
+def _shadow_load():
+    try:
+        d = json.loads(_shadow_path().read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _shadow_save(state):
+    with suppress(OSError):
+        qdir().mkdir(parents=True, exist_ok=True)
+        p = _shadow_path()
+        tmp = p.with_name(".shadow.%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(state, sort_keys=True))
+        os.replace(tmp, p)
+
+
+def _holder_settled(rec, e):
+    """True when the holder of shadow REC itself settled the lease on E (not retired or lost)."""
+    on = rec.get("host")
+    if not on:
+        return False
+    if e is None:
+        return True
+    ln = _whole(rec.get("lease_n"))
+    if any(_low(a.get("host")) == on and (not ln or _whole(a.get("n")) == ln)
+           and a.get("cls") != "lost" and (not a.get("by") or _low(a.get("by")) == on)
+           for a in history_of(e)):
+        return True
+    if e.get("state") in ("ended", RELAYED, PARKED, LANDING, DONE):
+        actor = _low(e.get("ran_on") or _as_dict(e.get("park")).get("by"))
+        return actor == on
+    return False
+
+
+def shadow_sweep(s, entries, h, t, retired):
+    """S5: D2-B shadow lines (`would-take` and `came-back` at 30, 45, 60 and 90 min) in queue.jsonl, zero pushes."""
+    state = _shadow_load()
+    changed = False
+    active = set()
+    for k, e in entries.items():
+        if e.get("state") != "running":
+            continue
+        on = _low(e.get("running_on") or e.get("claimed_by"))
+        if not on or on == h:
+            continue
+        last = max(_whole(e.get("seen_at")), _whole(e.get("started")), _whole(e.get("claimed_at")))
+        if last <= 0:
+            continue
+        qid = "%s:%s" % (s.name, k)
+        skey = "%s|%s|%d|%d" % (qid, e.get("job_id") or e.get("id") or "", _whole(e.get("lease_n")), _whole(e.get("claimed_at")))
+        active.add(skey)
+        rec = state.get(skey)
+        if rec and last > _whole(rec.get("last")):
+            for m in list(rec.get("crossed") or []):
+                if m not in (rec.get("returned") or []):
+                    event("came-back", key=qid, host=h, of=on, branch=e.get("branch"),
+                          job_id=e.get("job_id"), lease_n=_whole(e.get("lease_n")),
+                          threshold_min=m, silent_s=max(0, last - _whole(rec.get("last"))), how="beat")
+            rec.update(last=last, crossed=[], returned=[])
+            changed = True
+        elif not rec:
+            rec = {"store": s.name, "key": k, "qid": qid, "host": on, "branch": e.get("branch"),
+                   "job_id": e.get("job_id"), "lease_n": _whole(e.get("lease_n")),
+                   "last": last, "crossed": [], "returned": []}
+            state[skey] = rec
+            changed = True
+        unseen_s = t - _whole(rec.get("last"))
+        for m in SHADOW_MINS:
+            if unseen_s >= m * 60 and m not in rec["crossed"]:
+                rec["crossed"].append(m)
+                event("would-take", key=qid, host=h, of=on, branch=e.get("branch"),
+                      job_id=e.get("job_id"), lease_n=_whole(e.get("lease_n")),
+                      threshold_min=m, unseen_s=unseen_s, last_seen=rec["last"])
+                changed = True
+    for skey in [x for x in list(state) if state[x].get("store") == s.name and x not in active]:
+        rec = state.pop(skey)
+        changed = True
+        if rec.get("crossed") and rec.get("host") not in retired:
+            e = entries.get(rec.get("key"))
+            if _holder_settled(rec, e):
+                for m in rec["crossed"]:
+                    if m not in (rec.get("returned") or []):
+                        event("came-back", key=rec.get("qid"), host=h, of=rec.get("host"),
+                              branch=rec.get("branch"), job_id=rec.get("job_id"),
+                              lease_n=_whole(rec.get("lease_n")), threshold_min=m,
+                              silent_s=max(0, t - _whole(rec.get("last"))), how="settled")
+    if changed:
+        _shadow_save(state)
+
+
+def host_silent_cards(s, by_host, entries, t, host_rows, retired):
+    """S5 (R18): one logbook issue per host silent past RETIRE_FLOOR, replacing per-claim queue-silent cards."""
+    if not by_host:
+        return
+    if host_rows is None:
+        host_rows = fleet_rows()
+    open_s = isinstance(s, Fleet) and open_fleet(s)
+    for on, items in sorted(by_host.items()):
+        if not on or on in retired:
+            continue
+        row_at = _num((host_rows.get(row_name(on)) or {}).get("at"))
+        if not (row_at > 0 and t - row_at >= RETIRE_FLOOR):
+            continue
+        if queue_seen(entries, on, t):
+            continue
+        silent_items = [(qid, e, last) for qid, e, last in items if t - last >= RETIRE_FLOOR]
+        if not silent_items:
+            continue
+        if open_s:
+            named = ", ".join("%s (%s)" % (e.get("branch") or qid, e.get("state")) for qid, e, _ in silent_items[:5])
+            if len(silent_items) > 5:
+                named += " (+%d more)" % (len(silent_items) - 5)
+            wip = ", ".join("refs/wip/%s" % e["branch"] for _, e, _ in silent_items[:3] if e.get("branch"))
+            detail = "holding %d entr%s (%s)" % (len(silent_items), "y" if len(silent_items) == 1 else "ies", named)
+            extra = ("; before re-dispatch, fetch %s from origin where it exists" % wip) if wip else ""
+        else:
+            detail = "holding %d scoped entr%s" % (len(silent_items), "y" if len(silent_items) == 1 else "ies")
+            extra = ""
+        why = ("%s unseen for %d min, %s; if the host is gone for good, the owner can run "
+               "dispatch-queue retire %s --why TEXT%s"
+               % (on, (t - int(row_at)) // 60, detail, on, extra))
+        repos = sorted({e.get("repo") or "" for _, e, _ in silent_items if e.get("repo")})
+        card("queue-host-silent", "host:%s" % on,
+             {"running_on": on, "repo": "", "repos": repos, "branch": "", "scoped": not open_s},
+             why, mark=str(int(row_at)))
+
+
+def _stop_lost_record(rec, why):
+    """S5 (R10): end a local live run whose lease moved or whose host was retired, and salvage to refs/wip."""
+    rf = rec.get("_record_file")
+    if not rf:
+        return
+    try:
+        rc_mod().stop_lost(rf, why)
+        event("lease-lost-stopped", key=rec.get("queue"), host=host_name(),
+              session=rec.get("session"), lease_n=rec.get("queue_lease_n"), why=why[:200])
+    except Exception as x:   # noqa: BLE001  # cq: broad-except never stops a sweep
+        event("lease-lost-stop-error", key=rec.get("queue"), host=host_name(),
+              session=rec.get("session"), why="%s: %s" % (type(x).__name__, x))
+
+
+def sweep_stop_retired_runs(h):
+    """S5 (R10): a retired host waking up ends any live queued runs it still holds and saves their commits."""
+    for rec in records():
+        if rec.get("queue") and not rec.get("ended") and rec_alive(rec):
+            _stop_lost_record(rec, "host %s is retired" % h)
+
+
+def sweep_reconcile_lost_leases(s, entries, recs, h):
+    """S5 (R10): stop any live ledger run on this host whose lease moved in store S."""
+    prefix = s.name + ":"
+    for rec in recs:
+        qid = rec.get("queue") or ""
+        if not qid.startswith(prefix) or rec.get("ended") or not rec_alive(rec) or not rec.get("queue_job_id"):
+            continue
+        k = qid[len(prefix):]
+        e = entries.get(k)
+        if (isinstance(e, dict) and e.get("state") == "running" and _low(e.get("running_on")) == h
+                and e.get("session") == rec.get("session")
+                and e.get("job_id") == rec.get("queue_job_id")
+                and (not isinstance(rec.get("queue_lease_n"), int)
+                     or _whole(e.get("lease_n")) == _whole(rec.get("queue_lease_n")))):
+            # a run a pre-S5 claim started names no lease (lease_mismatch's escape): its job, session and host stand
+            continue
+        why = ("entry gone" if not e else
+               "entry is %s on %s (lease %s)" % (e.get("state"), e.get("running_on") or "-", e.get("lease_n")))
+        _stop_lost_record(rec, "lease moved (%s)" % why)
+
+
 def silent_word(e, t, last, host_rows):
     on = _low(e.get("running_on") or e.get("claimed_by"))
     row_at = _num((host_rows.get(row_name(on)) or {}).get("at"))
@@ -14992,6 +15350,7 @@ def _sweep(a, ctx, vendor_rescued=()):
     if retirement_fresh and retirement_error is None:
         reconcile_retired_scopes(retired)
     if h in retired:
+        sweep_stop_retired_runs(h)
         print("queue sweep on %s: retired; the owner must unretire it" % h)
         if ctx is not None:   # a retired host claims nothing: no pending poll each minute (poll-always's review)
             poll_tend(ctx, closed=True)
@@ -15051,9 +15410,12 @@ def _sweep(a, ctx, vendor_rescued=()):
             event("sweep-unreachable", store=s.name, why=str(x))
             continue
         reconcile_reservations(ctx, s, entries)
+        sweep_reconcile_lost_leases(s, entries, recs, h)
         prefetch_prs(entries)   # gh-quota-5: one GraphQL query per repo for the landing reads below
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
+        silent_by_host = {}
         t = now()
+        rttl = reserve_ttl_s()
         owed = s.ob_ops() if isinstance(s, Fleet) else []
         for k, e in entries.items():
             qid = "%s:%s" % (s.name, k)
@@ -15308,20 +15670,23 @@ def _sweep(a, ctx, vendor_rescued=()):
                     event("requeue-by-tip", key=qid, host=h, of=e.get("running_on"), tip=word[:12])
                     print("requeued %s: running on %s, unseen %d min, its tip says the host handed it back (%s)"
                           % (qid, e.get("running_on"), (t - last) // 60, word[:10]))
+                elif st == "claimed" and ledger(e) and _whole(e.get("claimed_at")) and t - _whole(e.get("claimed_at")) >= rttl:
+                    # S5 (R8): any peer hands back a ledger claim unstarted past wharf-runs/reserve-ttl; races atomically with start
+                    ops.append({"op": "expire-reservation", "key": k, "by": h, "at": t, "ttl": rttl,
+                                "cond": {"id": e.get("id"), "state": "claimed", "claimed_by": e.get("claimed_by"),
+                                         "running_on": e.get("running_on"), "claimed_at": e.get("claimed_at"),
+                                         "job": e.get("job"), "job_id": e.get("job_id"), "lease_n": e.get("lease_n")},
+                                "why": "reservation expired on %s after %d min" % (e.get("claimed_by") or "?", (t - _whole(e.get("claimed_at"))) // 60)})
                 elif st == "claimed" and stalled_claim(e, t, foreign=True):
-                    # A live-only sample cannot distinguish never started, completed, and unreadable. Ask the owner
-                    # by full claim identity; only its fenced cancellation acknowledgement makes this claim queued.
+                    # Legacy non-ledger claim: ask the owner by full claim identity.
                     request_recovery(s, k, qid, e, t)
-                    if host_rows is None:
-                        host_rows = fleet_rows()
-                    if t - last > 2 * SWEEP:
-                        why, mark = silent_word(e, t, last, host_rows)
-                        card("queue-silent", qid, e, why, mark=mark)
-                elif t - last > 2 * SWEEP:
-                    if host_rows is None:
-                        host_rows = fleet_rows()
-                    why, mark = silent_word(e, t, last, host_rows)
-                    card("queue-silent", qid, e, why, mark=mark)
+                    on_h = _low(e.get("running_on") or e.get("claimed_by"))
+                    if on_h:
+                        silent_by_host.setdefault(on_h, []).append((qid, e, last))
+                else:
+                    on_h = _low(e.get("running_on") or e.get("claimed_by"))
+                    if on_h:
+                        silent_by_host.setdefault(on_h, []).append((qid, e, last))
             turned = False   # a held vendor entry turned to Claude in this pass: no inelig_ word judged on it until it lands
             # a typed pin's diverged hold too (a scoped put's --pin here): judged again, only its pinned_why cleared, the
             # person's host kept, so a reconciled branch is claimable again (the landing review)
@@ -15431,11 +15796,16 @@ def _sweep(a, ctx, vendor_rescued=()):
             res = s.do(ops, "sweep by %s" % h)
             post = None
             for o, r in zip(ops, res or []):
-                if not getattr(s, "offline", None) and ((o.get("op") == "settle" and r == PARKED and o.get("outcome") != "ended")
+                if o.get("op") == "expire-reservation" and r in ("queued", PARKED, "replaced") and not getattr(s, "offline", None):
+                    pe = entries.get(o["key"]) or {}
+                    event("reservation-expired", key="%s:%s" % (s.name, o["key"]), host=h,
+                          of=pe.get("claimed_by"), lease_n=pe.get("lease_n"), result=r)
+                    print("expired reservation %s:%s (%s)" % (s.name, o["key"], r))
+                if not getattr(s, "offline", None) and ((o.get("op") in ("settle", "expire-reservation") and r == PARKED and o.get("outcome") != "ended")
                                                         or (o.get("op") in ("unland", "branch-gone", "prove") and r == PARKED)
                                                         or (o.get("op") == "set" and r == "set"
                                                             and o["fields"].get("state") == PARKED)):
-                    # S3: a park the sweep made (a dead run's budget spent, a relayed job past its time) files its one
+                    # S3/S5: a park the sweep made (a dead run's budget spent, a relayed job past its time) files its one
                     # logbook card, as R18 says; a host end queued again says nothing
                     # S8's landing review, round 2: the card judges the park the op made, never the entry before it
                     # (a branch-gone over a `land` park filed nothing), and says that park's own reason
@@ -15469,6 +15839,11 @@ def _sweep(a, ctx, vendor_rescued=()):
             if landed:
                 ck, ce, chost, ctext, cat, ccode = cargs
                 park_card(s, ck, ce, chost, ctext, cat, code=ccode)
+        if silent_by_host:
+            if host_rows is None:
+                host_rows = fleet_rows()
+            host_silent_cards(s, silent_by_host, entries, t, host_rows, retired)
+        shadow_sweep(s, entries, h, t, retired)
         if isinstance(s, Fleet) and s.name == "fleet":
             # S12 of the issue loop: this host's dead entries, each put again once (reput_dead); never stops the pass
             try:
@@ -16285,22 +16660,41 @@ def store_notes(rs):
     return out
 
 
+def is_uncertain(e, t=None):
+    """S5: (True, unseen_s) when E is a running entry unseen past two sweeps (t - last > 2 * SWEEP)."""
+    if e.get("state") != "running":
+        return False, 0
+    t = now() if t is None else t
+    last = max(int(_num(e.get("seen_at"))), int(_num(e.get("started"))), int(_num(e.get("claimed_at"))))
+    if not last:
+        return False, 0
+    age = t - last
+    return age > 2 * SWEEP, max(0, age)
+
+
+def _list_json_row(s, k, e, floor, notes, t_now):
+    """Build one JSON row for `dispatch-queue list --json`, including S5's `uncertain` flag."""
+    unc, uage = is_uncertain(e, t_now)
+    row = dict(e, qid="%s:%s" % (s.name, k),
+               start_hold=listed_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
+               store_note=store_note_of(s, e, notes),
+               start_hold_on=host_name(),
+               finish_hold=floor_refusal(e) if e.get("state") == "queued" else None,
+               # the repo's open-PR hold (wip-limit), the stored one where the count does not read
+               wip_hold=listed_wip_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
+               uncertain=unc)
+    if unc:
+        row["unseen_s"] = uage
+    return row
+
+
 def _list_json(rs, bad, bad_stores, floor, notes):
     """`list --json`: every entry with this host's holds beside it (cmd_list's, under _wip_list_quiet)."""
     # bad_stores: which store did not read (queue_holds.py holds only the branches that route there); a
     # failure no store names ("*") holds every branch
-    print(json.dumps({"entries": [dict(e, qid="%s:%s" % (s.name, k),
-                                     # this host's verdict, only where this host could claim it otherwise
-                                     start_hold=listed_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None,
-                                     # scope-queue: a node-local entry's word that only this host claims it, and why
-                                     store_note=store_note_of(s, e, notes),
-                                     start_hold_on=host_name(),
-                                     # the landing floor, every host's rule alike: its own words beside the start floor's
-                                     finish_hold=floor_refusal(e) if e.get("state") == "queued" else None,
-                                     # the repo's open-PR hold (wip-limit), the stored one where the count does not read
-                                     wip_hold=listed_wip_hold(e, floor, open_fleet(s), scope_of_store(s)) if e.get("state") == "queued" else None)
-                                for s, k, e in rs], "unreadable": bool(bad), "why": bad,
-                      "bad_stores": bad_stores}, sort_keys=True))
+    t_now = now()
+    print(json.dumps({"entries": [_list_json_row(s, k, e, floor, notes, t_now) for s, k, e in rs],
+                      "unreadable": bool(bad), "why": bad, "bad_stores": bad_stores}, sort_keys=True))
 
 
 def cmd_list(a, ctx):
@@ -16373,6 +16767,9 @@ def cmd_list(a, ctx):
                     bits.append("a person's --replace waits for its run to settle")
             if e.get("running_on"):
                 bits.append("on " + e["running_on"])
+            unc, uage = is_uncertain(e)
+            if unc:
+                bits.append("uncertain (unseen %d min)" % (uage // 60))
             if e.get("host"):
                 why_p = e.get("pinned_why") or (e.get("pin_why") if e.get("pin_kind") == "typed" else "")
                 bits.append("pinned " + e["host"] + (" (%s)" % str(why_p)[:60] if why_p else ""))
@@ -17788,16 +18185,62 @@ def cmd_requeue(a, ctx):
     return LIMIT_STOP_CLEARED if cleared else 0
 
 
-def mine_job(a):
-    """The job id `mine` was given: --job-id, else the claim's own DISPATCH_QUEUE_JOB ("QID JOB_ID", start_job's)
-    where it names this very QID (a run's child asking of another entry never borrows it)."""
+def mine_job(a, qid=None):
+    """The job id a holder named: --job-id, else the claim's DISPATCH_QUEUE_JOB ("QID JOB_ID [LEASE_N]") for QID."""
     if getattr(a, "job_id", ""):
         return a.job_id
-    qid, _, job = (os.environ.get("DISPATCH_QUEUE_JOB") or "").partition(" ")
-    return job.strip() if qid == a.qid else ""
+    target = qid if qid is not None else getattr(a, "qid", None)
+    parts = (os.environ.get("DISPATCH_QUEUE_JOB") or "").split()
+    return parts[1] if len(parts) >= 2 and (target is None or parts[0] == target) else ""
 
 
-def _mine_replace_settle(a, ctx, s, k, e, h, retry):
+def mine_lease(a, qid=None):
+    """The lease number a holder named (S5, R7): --lease-n, else DISPATCH_QUEUE_LEASE ("QID N") or 3rd token of DISPATCH_QUEUE_JOB."""
+    ln = getattr(a, "lease_n", None)
+    if ln is not None:
+        return ln
+    target = qid if qid is not None else getattr(a, "qid", None)
+    lparts = (os.environ.get("DISPATCH_QUEUE_LEASE") or "").split()
+    if len(lparts) >= 2 and (target is None or lparts[0] == target) and lparts[1].isdigit():
+        return int(lparts[1])
+    jparts = (os.environ.get("DISPATCH_QUEUE_JOB") or "").split()
+    if len(jparts) >= 3 and (target is None or jparts[0] == target) and jparts[2].isdigit():
+        return int(jparts[2])
+    return None
+
+
+def lease_mismatch(a, e, qid=None, require=True):
+    """Why A's job id or lease number does not match ledger entry E (R7), or None."""
+    if not ledger(e):
+        return None
+    jid = mine_job(a, qid)
+    if (require or jid) and jid != e["job_id"]:
+        return "its job is %s, not %s" % (e["job_id"][:12], (jid or "unnamed")[:12])
+    ln = mine_lease(a, qid)
+    want_n = _whole(e.get("lease_n"))
+    if ln is None and jid and getattr(a, "label", None) and e.get("job") == a.label:
+        # a claim made before S5 (its job's DISPATCH_QUEUE_JOB is "QID JOB_ID", no lease): the job id it named and the
+        # claim's own job label stand for the lease the claim minted, so a host that moved to S5 mid-claim still starts it
+        return None
+    if (require or ln is not None) and ln != want_n:
+        return "its lease is %d, not %s" % (want_n, "unnamed" if ln is None else str(ln))
+    return None
+
+
+def apply_lease_identity(a, e, op, qid=None):
+    """Stamp the caller's job_id and lease_n (R7) onto a settle op when named so the reducer rejects stale words."""
+    if not ledger(e) or not isinstance(op, dict) or op.get("op") != "settle":
+        return op
+    jid = mine_job(a, qid)
+    ln = mine_lease(a, qid)
+    if jid:
+        op["job_id"] = jid
+    if ln is not None:
+        op["n"] = ln
+    return op
+
+
+def _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="mine"):
     """Settle a claimed/waiting job holding a waiting --replace before start (S4 replace-before-start)."""
     t = now()
     cond = {f: e.get(f) for f in ("id", "state", "claimed_by", "running_on", "claimed_at", "job",
@@ -17807,9 +18250,11 @@ def _mine_replace_settle(a, ctx, s, k, e, h, retry):
     if branch_live_here(k, records()):
         op["keep_on"] = h
     try:
-        res = s.do([op], "replace %s at mine by %s" % (k, h), defer=False)[0]
+        res = s.do([op], "replace %s at %s by %s" % (k, caller, h), defer=False)[0]
     except Unreachable as x:
-        if retry and start_retry(s, x, "mine", a.qid, down=not getattr(a, "no_retry_down", False)):
+        if retry and start_retry(s, x, caller, a.qid, down=not getattr(a, "no_retry_down", False)):
+            if caller == "started":
+                return -1
             return cmd_mine(a, ctx, retry=False)
         print("unreadable: %s%s" % (start_why(x), "" if retry else " (asked twice)"))
         return 4
@@ -17860,10 +18305,9 @@ def cmd_mine(a, ctx, retry=True):
         why = "claimed by %s" % e.get("claimed_by")
     elif a.label and e.get("job") != a.label:
         why = "claimed for job %s" % e.get("job")
-    elif ledger(e) and mine_job(a) != e["job_id"]:
-        # S2 (R7): a ledger entry's start names its job, so a job fired for an older job of the key never starts
-        # the newer one, whatever the label says
-        why = "its job is %s, not %s" % (e["job_id"][:12], (mine_job(a) or "unnamed")[:12])
+    elif ledger(e) and lease_mismatch(a, e, require=True):
+        # S2/S5 (R7): a ledger entry's word names its job and lease number
+        why = lease_mismatch(a, e, require=True)
     elif e.get("recovery_cancel"):
         why = "this claim is being cancelled by its owner"
     elif any(r.get("queue") == a.qid and int(r.get("started") or 0) >= int(e.get("claimed_at") or 0) for r in records()):
@@ -17994,21 +18438,80 @@ def host_fail_capped(s, qid, k, h):
     return None
 
 
-def fire_started(s, k, cond, a, h):
-    """The `started` word's write for cmd_fire: the entry's result ("set", "moved", …), or None, said, when the start
-    permission could not be published (cmd_fire's exit 4). A write that loses the swap is said once more from a fresh
-    read (start_retry): the first may have landed and read as down, and then the entry reads running under this
-    session, which the retry sets again (queue-claim-dead, 2026-11-25)."""
+def _started_scope_fence(s, a, h, retry):
+    """Verify fleet retirement for a scoped start permission; returns (ok_str, retry_needed)."""
+    hs = None
+    try:
+        if not home():
+            print("queue %s: unconfirmed — no fleet queue home; retirement status is unknown" % a.qid)
+            return None, False
+        hs = Hosts(home())
+        result, reason = hs.start_permission(h)
+    except Unreachable as x:
+        if retry and start_retry(hs, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
+            return "retry", True
+        print("queue %s: unconfirmed — start permission was not published (%s)" % (a.qid, start_why(x)))
+        return None, False
+    except Torn:
+        print("queue %s: unconfirmed — start permission was not published" % a.qid)
+        return None, False
+    if result == "retired":
+        print(reason)
+        return "retired", False
+    return "ok", False
+
+
+def fire_started(s, k, cond, a, h, ctx=None):
+    """S5 (R7, R8): the one pre-spawn compare-and-swap (`claimed`/`waiting` -> `running`), verifying retirement,
+    ownership, job_id, lease_n and any waiting --replace. Returns 'running', a refusal word ('stale'/'moved'/
+    'gone'/'retired'/'replaced'), or None on unconfirmed/unreachable (exit 4)."""
     for retry in (True, False):
         try:
-            e = s.view()[0].get(k) or {}
-            if e.get("state") not in ("claimed", "waiting") and not (e.get("state") == "running" and e.get("session") == a.session):
+            if isinstance(s, Fleet):
+                _FRESH.pop(s.url, None)
+                flush(s)
+            entries, off = s.view()
+            if off:
+                raise Unreachable(off)
+            if isinstance(s, Fleet) and h in active_retirements(s.retirements):
+                print("host %s is retired; the owner must unretire it" % h)
+                return "retired"
+            e = entries.get(k)
+            if not e:
+                return "gone"
+            if (e.get("state") == "running" and a.session and e.get("session") == a.session
+                    and _low(e.get("running_on")) == h and (not a.label or e.get("job") == a.label)
+                    and not lease_mismatch(a, e, require=True)):
+                return "running"   # a previous push landed then read as down: idempotent retry
+            if e.get("recovery_cancel"):
                 return "moved"
-            return s.do([{"op": "set", "key": k, "cond": dict(claim_condition(e), **cond),
-                          "fields": {"state": "running", "session": a.session or "", "started": now(), "seen_at": now()}}],
-                        "running %s on %s" % (k, h), defer=False)[0]
+            if (e.get("state") not in ("claimed", "waiting")
+                    or _low(e.get("claimed_by")) != h or _low(e.get("running_on")) != h
+                    or (a.label and e.get("job") != a.label)):
+                return "stale" if ledger(e) else "moved"
+            why_l = lease_mismatch(a, e, require=True)
+            if why_l:
+                print(why_l)
+                return "stale"
+            if ledger(e) and isinstance(e.get("replace"), dict):
+                rc = _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="started")
+                if rc == -1:
+                    continue
+                return None if rc == 4 else "replaced"
+            if isinstance(s, Scope):
+                sf, again = _started_scope_fence(s, a, h, retry)
+                if again:
+                    continue
+                if sf != "ok":
+                    return sf
+            op = {"op": "start", "key": k, "host": h, "session": a.session or "", "at": now(),
+                  "cond": dict(claim_condition(e), **cond)}
+            if ledger(e):
+                op.update(job_id=e["job_id"], n=_whole(e.get("lease_n")))
+                op["cond"].update(job_id=e["job_id"], lease_n=_whole(e.get("lease_n")))
+            return s.do([op], "running %s on %s" % (k, h), defer=False)[0]
         except Unreachable as x:
-            if retry and start_retry(s, x, "started", a.qid):
+            if retry and start_retry(s, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
                 continue
             print("queue %s: unconfirmed — start permission was not published (%s)" % (a.qid, start_why(x)))
             return None
@@ -18016,6 +18519,51 @@ def fire_started(s, k, cond, a, h):
             print("queue %s: unconfirmed — start permission was not published" % a.qid)
             return None
     return None
+
+
+def cmd_lease_check(a, ctx):
+    """S5 (R10): read-only check for a running host's watcher — exit 0 still mine, 3 confirmed stale/retired, 4 unreadable."""
+    s, k = split_qid(a.qid)
+    h = host_name()
+    try:
+        if isinstance(s, Fleet):
+            _FRESH.pop(s.url, None)
+        entries, off = s.view()
+        if off:
+            print("unreadable: %s" % off)
+            return 4
+        if isinstance(s, Fleet) and h in active_retirements(s.retirements):
+            print("stale: host %s is retired" % h)
+            return 3
+        if isinstance(s, Scope):
+            if h in retirement_view():
+                print("stale: host %s is retired" % h)
+                return 3
+    except (Unreachable, Torn) as x:
+        print("unreadable: %s" % x)
+        return 4
+    e = entries.get(k)
+    if not e:
+        print("stale: entry gone")
+        return 3
+    if not ledger(e) and e.get("state") in ("queued", "waiting") and _low(e.get("running_on")) == h:
+        print("mine")
+        return 0
+    if e.get("state") != "running":
+        print("stale: entry is %s" % e.get("state"))
+        return 3
+    if _low(e.get("running_on")) != h:
+        print("stale: running on %s" % (e.get("running_on") or "-"))
+        return 3
+    if a.session and e.get("session") != a.session:
+        print("stale: session moved")
+        return 3
+    why_l = lease_mismatch(a, e, require=False)
+    if why_l:
+        print("stale: %s" % why_l)
+        return 3
+    print("mine")
+    return 0
 
 
 def end_claim(a, s, k, cond, h):
@@ -18065,6 +18613,7 @@ def end_claim(a, s, k, cond, h):
             # The claim ended, but an earlier run still owns the branch. Preserve its host
             # through the wait or a held replacement, as the refused road does.
             op["keep_on"] = h
+    apply_lease_identity(a, e, op)
     parked = False
     was_parked = False
     r = s.do([op], "%s %s on %s" % (a.verb, k, h))[0]
@@ -18160,7 +18709,24 @@ def _refused_settle_op(a, k, e, h, cond):
     op = settle_op(k, e, cond, "failed", cls, code, why_text, at=t, until=until, fields=fields)
     if keep_on:
         op["keep_on"] = keep_on
+    apply_lease_identity(a, e, op)
     return op, why_text
+
+
+def _fire_started_cmd(a, s, k, cond, h, ctx):
+    """Handle `dispatch-queue started` in cmd_fire: exit 0 running, 3 refused/stale, 4 unconfirmed."""
+    r = fire_started(s, k, cond, a, h, ctx)
+    if r is None:
+        return 4
+    if r == "running":
+        ev = os.environ.get("DISPATCH_EVENT_AT") or ""
+        event("started", key=a.qid, host=h, session=a.session, loaded_at=os.environ.get("DISPATCH_LOADED_AT"),
+              event_at=int(ev) if ev.isdigit() else None, wait_s=now() - int(ev) if ev.isdigit() else None)
+        unreserve(a.qid, label=a.label)
+        print("queue %s: %s" % (a.qid, r))
+        return 0
+    print("queue %s: %s" % (a.qid, r))
+    return 3
 
 
 def cmd_fire(a, ctx):
@@ -18176,6 +18742,11 @@ def cmd_fire(a, ctx):
     cond = {"running_on": h, "claimed_by": h, "recovery_cancel": None}
     if a.label:
         cond["job"] = a.label
+    lcond = dict(cond)
+    if mine_job(a):
+        lcond["job_id"] = mine_job(a)
+    if mine_lease(a) is not None:
+        lcond["lease_n"] = mine_lease(a)
     if a.verb == "waiting":
         # the reservation stays, marked waiting: held() counts it once the earlier run's own slot is free, so
         # that run's end cannot claim the slot this step needs (the third review's item 4)
@@ -18186,22 +18757,15 @@ def cmd_fire(a, ctx):
                                                        "repo": str(repo_path(e["repo"])), "topic": topic_of(e["branch"])})
             except (KeyError, Torn, Unreachable, OSError):
                 pass
-        r = s.do([{"op": "set", "key": k, "fields": {"state": "waiting", "seen_at": now()}, "cond": cond}], "waiting %s" % k)[0]
+        r = s.do([{"op": "set", "key": k, "fields": {"state": "waiting", "seen_at": now()}, "cond": lcond}], "waiting %s" % k)[0]
     elif a.verb == "started":
-        r = fire_started(s, k, cond, a, h)
-        if r is None:
-            return 4
-        ev = os.environ.get("DISPATCH_EVENT_AT") or ""
-        # G3 in one line: the seconds from what made the entry startable to its run's record (S7 reads it)
-        if r == "set":
-            event("started", key=a.qid, host=h, session=a.session, loaded_at=os.environ.get("DISPATCH_LOADED_AT"),
-                  event_at=int(ev) if ev.isdigit() else None, wait_s=now() - int(ev) if ev.isdigit() else None)
+        return _fire_started_cmd(a, s, k, cond, h, ctx)
     elif a.verb == "unstart":
         # the rc road's first try never started (dispatch-rc NEVER_STARTED): its `started` word made the entry
         # running under that dead session; it goes back to claimed under no session for the retry's fence, by this
         # job's claim and that session alone (the S14 landing review's item 1)
         try:
-            r = s.do([{"op": "set", "key": k, "cond": dict(cond, state="running", session=a.session or "-"),
+            r = s.do([{"op": "set", "key": k, "cond": dict(lcond, state="running", session=a.session or "-"),
                        "fields": {"state": "claimed", "session": "", "started": None, "seen_at": now()}}],
                      "unstarted %s on %s" % (k, h), defer=False)[0]
         except (Unreachable, Torn):
@@ -18212,7 +18776,7 @@ def cmd_fire(a, ctx):
         return 0 if r == "set" else 3
     elif a.verb == "vendor-fallback":
         e = s.view()[0].get(k) or {}
-        r = s.do([vendor_fallback_op(k, e, cond, a.why)], "vendor pre-flight fallback %s" % k)[0]
+        r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
         event("vendor-fallback", key=a.qid, host=h, why=a.why)
     elif a.verb == "refused":
         capped = host_fail_capped(s, a.qid, k, h) if a.host_failure else None
@@ -18226,6 +18790,7 @@ def cmd_fire(a, ctx):
                 # it parks at the budget, and only then says so (R12, R18)
                 # S4: reaching the old cap never erases the fire path's fault identity.
                 op.update(cls=getattr(a, "cls", None) or "host", code=getattr(a, "code", None) or "host-failure cap")
+                apply_lease_identity(a, e, op)
             r = s.do([op], "failed %s on %s (host-failure cap)" % (k, h))[0]
             parked = op["op"] == "settle" and (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended"))
             # a ledger job queued again by its host end is no removal: dispatch reads exit 3 as off the queue (S3's review)
@@ -18291,6 +18856,7 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
                             fields={"vendor_end_session": a.session, "vendor_next": vendor_next})
     if not op:
         return vendor_next, False
+    apply_lease_identity(a, e, op, qid="%s:%s" % (s.name, k))
     result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
     if op["op"] == "settle" and result == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
             and not s.offline and not sweep_waked(op):
@@ -18321,7 +18887,36 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
             print("settled: %s" % ("next-taken" if isinstance(e.get("next"), dict) else "finish-queued"))
         else:
             print("settled: %s" % result)
+    elif op.get("op") == "settle" and result == "stale" and not s.offline and not off:
+        print("settled: stale")
     return vendor_next, True
+
+
+def _launch_declined_word(a, s, k, e, h, off):
+    """cmd_branch_word's `ended --launch-reason`: reclass this session's `land` park, and card an owner's question."""
+    op = launch_declined_op(k, e, a.session, a.launch_reason, a.launch_code,
+                            fixable=bool(getattr(a, "launch_fixable", False)))
+    if op:
+        r = s.do([op], "landing declined %s on %s" % (k, h))[0]
+        if r == "set" and a.launch_code == "ask" and not off and not s.offline:
+            # an owner's question is a person's matter at once (R18); a refused landing waits LAND_PARK_BOUND
+            park = _as_dict(op["fields"].get("park"))
+            park_card(s, k, dict(e, park=park), h, a.launch_reason, _num(park.get("at")) or now())
+
+
+def _branch_word_moved(a, e, qid, h):
+    """True when a ledger entry's end word comes from a run whose lease moved (S5, R7): its job named, the entry no
+    longer running here under its session; or a landing word (a finish spec, a built end) for an entry not this
+    session's running build. A queued entry this host's run marked live goes on to the free road (round 2)."""
+    if not ledger(e) or (e.get("state") == "queued" and _low(e.get("running_on")) == _low(h)):
+        return False
+    if (a.verb == "ended" and (mine_job(a, qid) or mine_lease(a, qid) is not None)
+            and e.get("vendor_end_session") != a.session
+            and (e.get("state") != "running" or _low(e.get("running_on")) != _low(h)
+                 or (a.session and e.get("session") != a.session))):
+        return True
+    return bool((getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built")
+                and (e.get("session") != a.session or e.get("state") != "running" or e.get("kind") == FINISH))
 
 
 def cmd_branch_word(a, ctx):
@@ -18343,22 +18938,19 @@ def cmd_branch_word(a, ctx):
         raise Refused("vendor end record does not match this run")
     vendor_next = vendor_default_next(rec)
     for s, k, e, off in find(repo, a.branch, torn, scopes_word=True):
-        if (getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built") and ledger(e) and (
-                e.get("session") != a.session or e.get("state") != "running" or e.get("kind") == FINISH) and not (
-                e.get("state") == "queued" and _low(e.get("running_on")) == _low(h)):
-            # a queued entry this host's run marked live goes on to the free road below, as main's bare `ended` (round 2)
+        qid_bw = "%s:%s" % (s.name, k)
+        if a.verb == "ended" and ledger(e) and lease_mismatch(a, e, qid=qid_bw, require=False):
+            print("settled: stale")
+            continue
+        # a declined landing (`ended --launch-reason`) comes after its build settled `land`, so the entry is parked, not
+        # running: launch_declined_op fences on the park, its session and its lease itself (S5 review, round 1)
+        if getattr(a, "launch_reason", None):
+            _launch_declined_word(a, s, k, e, h, off)
+            continue
+        if _branch_word_moved(a, e, qid_bw, h):
             print("settled: stale")
             continue   # the supervisor must never launch a separate landing over a moved lease
-        if getattr(a, "launch_reason", None):
-            op = launch_declined_op(k, e, a.session, a.launch_reason, a.launch_code,
-                                    fixable=bool(getattr(a, "launch_fixable", False)))
-            if op:
-                r = s.do([op], "landing declined %s on %s" % (k, h))[0]
-                if r == "set" and a.launch_code == "ask" and not off and not s.offline:
-                    # an owner's question is a person's matter at once (R18); a refused landing waits LAND_PARK_BOUND
-                    park = _as_dict(op["fields"].get("park"))
-                    park_card(s, k, dict(e, park=park), h, a.launch_reason, _num(park.get("at")) or now())
-            continue
+
         if rec:
             if e.get("vendor_end_session") == a.session:
                 if not off and not s.offline:
@@ -18367,8 +18959,9 @@ def cmd_branch_word(a, ctx):
             if e.get("session") == a.session and getattr(a, "closing", None) == RELAYED:
                 # ask-resume-road S7 (S6's widening of S1): a builder whose last reply was its RELAYED line keeps its
                 # entry `relayed` for the skipper's answer, as the screen road's end does; the store holds the answer
-                r = s.do([relayed_end(k, e, {"session": a.session}, RELAYED, repo, h, "%s:%s" % (s.name, k))],
-                         "ended %s on %s" % (k, h))[0]
+                op_rel = relayed_end(k, e, {"session": a.session}, RELAYED, repo, h, "%s:%s" % (s.name, k))
+                apply_lease_identity(a, e, op_rel, qid=qid_bw)
+                r = s.do([op_rel], "ended %s on %s" % (k, h))[0]
                 event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=r, closing=RELAYED, vendor=True)
                 if r == "replaced" and not off and not s.offline:
                     vendor_next = "a person's waiting --replace took the branch's job"
@@ -18396,6 +18989,7 @@ def cmd_branch_word(a, ctx):
                 op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k), now())
             else:
                 op = relayed_end(k, e, {"session": a.session}, getattr(a, "closing", None), repo, h, "%s:%s" % (s.name, k))
+            apply_lease_identity(a, e, op, qid=qid_bw)
             r = s.do([op], "ended %s on %s" % (k, h))[0]
             if op["op"] == "settle" and r == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
                     and not s.offline and not sweep_waked(op):
@@ -18412,6 +19006,8 @@ def cmd_branch_word(a, ctx):
                     print("settled: %s" % ("next-taken" if isinstance(e.get("next"), dict) else "finish-queued"))
                 else:
                     print("settled: %s" % r)
+            elif op.get("op") == "settle" and r == "stale" and not s.offline and not off:
+                print("settled: stale")
         elif e.get("state") == "queued" and (e.get("running_on") or "").lower() == h:
             f = free_fields(e, repo, h, now(), "%s:%s" % (s.name, k))
             s.do([{"op": "set", "key": k, "fields": f, "cond": {"id": e.get("id"), "state": "queued"}}], "freed %s" % k)
@@ -20800,6 +21396,8 @@ def main(argv=None):
             sp.add_argument("--tip", default=None)
             sp.add_argument("--tip-on-origin", action="store_true")
             sp.add_argument("--finish-spec", default=None)
+            sp.add_argument("--job-id", default="")
+            sp.add_argument("--lease-n", type=int, default=None)
     for v in ("waiting", "started", "unstart", "refused", "failed", "landed", "vendor-fallback"):
         sp = sub.add_parser(v)
         ctxargs(sp)
@@ -20809,6 +21407,9 @@ def main(argv=None):
         sp.add_argument("--session")
         sp.add_argument("--why")
         sp.add_argument("--label", default="")
+        sp.add_argument("--job-id", default="")
+        sp.add_argument("--lease-n", type=int, default=None)
+        sp.add_argument("--no-retry-down", action="store_true")
         sp.add_argument("--cls", choices=SETTLE_CLASSES, default=None)
         sp.add_argument("--code", default=None)
         sp.add_argument("--wait-s", type=int, default=0)
@@ -20818,6 +21419,13 @@ def main(argv=None):
         sp.add_argument("--start-held", action="store_true")
         if v == "landed":
             sp.add_argument("--tip", default="")
+    lc = sub.add_parser("lease-check")
+    ctxargs(lc)
+    lc.add_argument("qid")
+    lc.add_argument("--session", default="")
+    lc.add_argument("--label", default="")
+    lc.add_argument("--job-id", default="")
+    lc.add_argument("--lease-n", type=int, default=None)
     r = sub.add_parser("reserved")
     ctxargs(r)
     r.add_argument("--except", dest="except_")
@@ -20828,6 +21436,7 @@ def main(argv=None):
     ctxargs(sub.add_parser("force-ok"))
     sub.add_parser("floor")
     sub.add_parser("claim-floor")
+    sub.add_parser("reserve-ttl")
     sf = sub.add_parser("start-floor")
     sf.add_argument("--check", action="store_true")
     sf.add_argument("--provider", default="claude", choices=FLOOR_PROVIDERS + ("agy", "*"))
@@ -20867,6 +21476,7 @@ def main(argv=None):
     m.add_argument("qid")
     m.add_argument("--label", default="")
     m.add_argument("--job-id", default="")   # S2: a ledger entry's job; else the claim's DISPATCH_QUEUE_JOB names it
+    m.add_argument("--lease-n", type=int, default=None)   # S5 (R7): a ledger entry's lease number; else DISPATCH_QUEUE_LEASE
     m.add_argument("--json", action="store_true")
     m.add_argument("--no-retry-down", action="store_true",
                    help="retry a confirmed lost lease only, never a timeout, a busy clone or a 502 (a caller holding a lock)")
@@ -21017,6 +21627,15 @@ def main(argv=None):
                 return 2
             print(floor)
             return 0
+        if a.verb == "reserve-ttl":
+            mins, why = reserve_ttl_read()
+            if why:
+                print("dispatch-queue reserve-ttl: %s" % why, file=sys.stderr)
+                return 2
+            print(mins)
+            return 0
+        if a.verb == "lease-check":
+            return cmd_lease_check(a, a)
         if a.verb == "start-floor":
             if not a.check:
                 print(start_floor(a.provider))

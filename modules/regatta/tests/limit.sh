@@ -93,6 +93,15 @@ for v in 045 241 soon -1; do
 done
 "$L" limit unset --why t finish-linger host-a > /dev/null 2>&1
 check "$("$W/bin/check" --linger)" 30 "unset finish-linger: check --linger reads the default 30"
+# reserve-ttl (queue-no-eat S5): dispatch-queue reserve-ttl is its trial reader, whole minutes 1..240, default 30
+"$L" limit set --why t wharf-runs/reserve-ttl host-a:45 > /dev/null 2>&1
+check "$?:$(python3 "$W/bin/dispatch-queue" reserve-ttl)" "0:45" "set reserve-ttl 45, including its trial read: dispatch-queue reserve-ttl reads it"
+for v in 0 045 241 soon -1; do
+  "$L" limit set --why t reserve-ttl "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "reserve-ttl refuses $v"
+done
+"$L" limit unset --why t reserve-ttl host-a > /dev/null 2>&1
+check "$(python3 "$W/bin/dispatch-queue" reserve-ttl)" 30 "unset reserve-ttl: dispatch-queue reserve-ttl reads the default 30"
 check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" none "own-cap absent: no own ceiling"
 "$L" limit set --why t wharf-runs/own-cap 4 --on host-a > "$T/own-cap.out" 2>&1
 check "$?" 0 "set own-cap 4 --on host-a, including its trial read"

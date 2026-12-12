@@ -785,7 +785,9 @@ for reason, expected in (("max lifetime 8.0 h", "unfinished"), ("exit 4", "unfin
     s = fleet()
     s.do([{"op": "set", "key": "repo--sweep-cut", "cond": {"id": e["id"]},
            "fields": {"job_id": "sweep-cut-job", "lease_n": 1, "step": 1, "step_since": 0, "history": []}}], "prepare cut fixture")
-    cli("started", "fleet:repo--sweep-cut", "--label", e["job"], "--session", "sweep-cut-session", *CTX)
+    # S5 (R7): a start names the job and lease it holds, or the compare-and-swap reads it stale
+    cli("started", "fleet:repo--sweep-cut", "--label", e["job"], "--session", "sweep-cut-session",
+        "--job-id", "sweep-cut-job", "--lease-n", "1", *CTX)
     at = q.now()
     folder = own(q.logdir() / "run-seed-runs")
     folder.mkdir(parents=True, exist_ok=True)
@@ -1497,7 +1499,7 @@ def s4_claim(topic, *extra, host="laptop", at=10000, **env):
 def s4_start(topic, *extra, host="laptop", at=10000, sid="s-s4"):
     e = s4_claim(topic, *extra, host=host, at=at)
     rc, out, err = cli("started", "fleet:repo--" + topic, "--label", e["job"], "--session", sid,
-                     *CTX, host=host, at=at + 10)
+                       "--job-id", e["job_id"], "--lease-n", str(e["lease_n"]), *CTX, host=host, at=at + 10)
     assert rc == 0, (rc, out, err)
     return entry(topic), e["job"]
 
@@ -1766,7 +1768,7 @@ e = s4_claim("s4rep", "--by", "s-old", host="laptop", at=10000)
 rc_r, _, err_r = enqueue("s4rep", "--by", "s-new", "--replace", "--arg=--note", "--arg=replaced step", host="laptop", at=10020,
                         REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
 ok(rc_r == 0 and bool((entry("s4rep") or {}).get("replace")), "S3 leftover: --replace on claimed entry stores replace dict")
-rc_m, out_m, err_m = cli("mine", "fleet:repo--s4rep", "--label", e["job"], "--job-id", e["job_id"], *CTX, host="laptop", at=10030)
+rc_m, out_m, err_m = cli("mine", "fleet:repo--s4rep", "--label", e["job"], "--job-id", e["job_id"], "--lease-n", str(e["lease_n"]), *CTX, host="laptop", at=10030)
 rep_e = entry("s4rep")
 ok(rc_m == 3 and rep_e["state"] == "queued" and rep_e.get("by") == "s-new" and "replace" not in rep_e,
    "S3 leftover cmd_mine: refuses replaced claim (exit 3), settles wait/replaced and promotes replacement (%s)" % (rep_e,))
@@ -1789,7 +1791,7 @@ for waiting in (False, True):
     rc, _, err = enqueue(topic, "--replace", "--by", "replacement", at=10020,
                          REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
     assert rc == 0, err
-    rc, _, err = cli("mine", "fleet:" + e["key"], "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+    rc, _, err = cli("mine", "fleet:" + e["key"], "--label", e["job"], "--job-id", e["job_id"], "--lease-n", str(e["lease_n"]), *CTX, at=10030)
     held = entry(topic)
     ok(rc == 3 and held["state"] == "queued" and held.get("running_on") == "laptop"
        and held.get("by") == "replacement" and not q.step_counted(held),
@@ -1899,6 +1901,25 @@ ok(qd.returncode == 0 and len(qd_lines) == 5
    "dispatch's queue_declined: --launch-fixable for the review gate's word alone, said or held for the settle (%s %s)"
    % (qd_lines, qd.stderr))
 
+# S5's build review: the fire road's declined landing carries its claim's DISPATCH_QUEUE_JOB and _LEASE; the entry is
+# parked `land` by then, never running, and the word still reclasses it (the stale guards let a launch reason through)
+br = "claude/laptop/2026-11-14-s4lrenv"
+subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+e, _ = s4_start("s4lrenv", host="laptop", at=31000, sid="s-lrenv")
+qenv = {"DISPATCH_QUEUE_JOB": "fleet:%s %s %d" % (e["key"], e["job_id"], e["lease_n"]),
+        "DISPATCH_QUEUE_LEASE": "fleet:%s %d" % (e["key"], e["lease_n"])}
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrenv",
+    "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=31050, **qenv)
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrenv",
+                   "--launch-reason", "open for the owner: D1", "--launch-code", "ask", *CTX, host="laptop", at=31060,
+                   **qenv)
+env_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(rc == 0 and "settled: stale" not in out and entry("s4lrenv").get("park", {}).get("code") == "ask"
+   and len(env_cards) == 1,
+   "a declined landing's word with its claim's env reclasses the land park to ask and files one card (%s %s %s)"
+   % (out.strip(), err.strip(), env_cards))
+subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
 # dead claimed entry whose run record read ended -> host or unknown in _sweep, never ended->built (land)
 e = s4_claim("s4deadrec", host="laptop", at=10000)
 record_of(e, ended=10040, end_reason="screen vanished")
@@ -1952,6 +1973,8 @@ ok(all(q.stale(w) for w in ("stale", "no run", "no proof", "another job", "not a
    "S3 leftover stale(): matches every ledger refusal message")
 
 # branch_elsewhere & cmd_branch_word ignore DONE ledger jobs
+reset()
+s4_ledger_hosts(10000)
 e, _ = s4_start("s4done", host="buildbox", at=10000, sid="s-done")
 cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-done",
     "--outcome", "cancelled", "--why", "done test", *CTX, host="buildbox", at=10050)
@@ -1984,6 +2007,8 @@ qctx=(--cap 3 --launchctl "$here/../tests/nonexistent-launcher" --prefix org.exa
 mode=yolo; yolo=1; handed=0; rc=0; ho_judged=0; ho_spec_defer=0
 ho_m=; ho_rule=; ho_by=; launched=0; fix_round=0
 requeued_end() { return 1; }
+lease_lost_end() { return 1; }
+_stale_salvage() { :; }
 queue_on() { return 0; }
 _classify_build_end() { printf 'clean\037\037\0370\037\n'; }
 _head_origin_tip() { printf '%s 1\n' "$proof_tip"; }
@@ -2002,7 +2027,8 @@ def deferred_end(e, queue_bin=QB):
     session = e.get("session") or "s-done"
     state.write_text(json.dumps({"session": session}))
     env = dict(os.environ, DISPATCH_HOST="laptop", S4_FALLBACK_CALLS=str(calls),
-               DISPATCH_QUEUE_NOW="10080", DISPATCH_QUEUE_JOB="fleet:%s %s" % (e["key"], e["job_id"]))
+               DISPATCH_QUEUE_NOW="10080", DISPATCH_QUEUE_JOB="fleet:%s %s" % (e["key"], e["job_id"]),
+               DISPATCH_QUEUE_LEASE="fleet:%s %d" % (e["key"], e.get("lease_n") or 0))
     p = subprocess.run(["bash", "-u", "-c", deferred_script, "deferred-end", session, REPO,
                         e["branch"], str(state), queue_bin, str(B.parent), "fleet:" + e["key"],
                         str(deferred_launcher), SHA3], capture_output=True, text=True, env=env)
@@ -2121,7 +2147,7 @@ reset()
 s4_ledger_hosts()
 e = s4_claim("s4answer")
 enqueue("s4answer", "--resume", "--by", "s-answer", at=10020, host="buildbox")
-rc, out, err = cli("mine", "fleet:repo--s4answer", "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+rc, out, err = cli("mine", "fleet:repo--s4answer", "--label", e["job"], "--job-id", e["job_id"], "--lease-n", str(e["lease_n"]), *CTX, at=10030)
 answer = entry("s4answer")
 ok(rc == 3 and answer["state"] == "queued" and answer["id"] != e["id"]
    and answer["history"][-1]["cls"] == "wait",

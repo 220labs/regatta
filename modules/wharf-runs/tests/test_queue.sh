@@ -3912,8 +3912,8 @@ for state in ("queued", "running", "claimed", "waiting"):
          patch.object(q, "eligibility", return_value=None), patch.object(q, "tip_word", return_value=None) as tips, \
          patch.object(q, "card") as cards:
         q._sweep(ctx, ctx)
-    ok(any(c.args[0] == "queue-silent" and "dispatch-queue retire buildbox --why TEXT" in c.args[3]
-           for c in cards.call_args_list), state + " peer entry receives its retirement recovery notice")
+    ok(any(c.args[0] == "queue-host-silent" and "dispatch-queue retire buildbox --why TEXT" in c.args[3]
+           for c in cards.call_args_list), state + " peer entry receives its host-level retirement recovery notice")
     ok(tips.called == (state == "running"), state + " peer entry keeps running-only tip recovery")
 
 # The queue response must distinguish unknown retirement status from a known empty register.
@@ -4572,6 +4572,11 @@ echo "queue-no-eat S2, the reducer: settle, parked, landing and done, the step b
 python3 "$(dirname "$0")/test_queue_ledger.py" "$QB" "$T" > "$T/ledger.out" 2>&1
 check "$?" "0" "S2's cases (tests/test_queue_ledger.py)"
 cat "$T/ledger.out"
+qreset
+echo "queue-no-eat S5, the reservation and the returning host: R7-R10, fixture races, reserve-ttl, uncertain, shadow, salvage"
+python3 "$(dirname "$0")/test_queue_s5.py" "$QB" "$T" > "$T/s5.out" 2>&1
+check "$?" "0" "S5's cases (tests/test_queue_s5.py)"
+cat "$T/s5.out"
 qreset
 echo "queue-no-eat S6, the audit: audit --no-eat's rules, the sweep's hourly verdict and card, the transfer's proof"
 python3 "$(dirname "$0")/test_queue_audit.py" "$QB" "$T" > "$T/audit.out" 2>&1

@@ -504,6 +504,24 @@
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
   fresh topic's dry run now takes about 6 s there; a taken topic still refuses.
+- queue-no-eat S5 (docs/queue-no-eat-2026-11-16.md): the reservation and the returning host (R7–R10, R16, R18).
+  - `mine`, `started` and `settle` name `(job_id, lease_n)` (`DISPATCH_QUEUE_LEASE`, `--lease-n`), and the reducer
+    refuses stale or mismatched ones; `takeover` is explicitly refused (D2-A).
+  - `dispatch`'s start fence makes one pre-spawn compare-and-swap (`claimed`/`waiting` -> `running`) before any CLI is
+    spawned on every start road (`--from-queue` builds across headless/rc/vendor, and `--start --queued` finishes); a
+    stale-info rejection retries once, else hands the claim back `queued` with no CLI spawned and no tombstone.
+  - Added live limit `wharf-runs/reserve-ttl` (1–240 min, default 30; reader `dispatch-queue reserve-ttl`): any peer
+    sweep expires an unstarted ledger claim past that TTL (`expire-reservation`, parking at 3 expiries) while leaving
+    running leases to their holder, their host's own sweep, or owner `retire`.
+  - Returning host self-stop and salvage (R10): `dispatch-queue lease-check`, `dispatch-rc watch`'s periodic lease
+    check, a retired or moved-lease host's sweep, and a late `settled: stale` end stop the local run (`SIGTERM` then
+    `SIGKILL`) and push unpushed commits to `refs/wip/<branch>--<host>-<n>` without touching `refs/wip/<branch>`.
+    A requeue's or `dispatch --end`'s own end reason stays the record's (`lease_lost_why` says the lost lease), and a
+    claim made before S5 (its job's env naming no lease) still starts by its job id and its own claim label.
+  - `dispatch-queue list` (text and `--json`) marks running entries unseen past two sweeps as `uncertain`; one
+    `queue-host-silent` logbook issue per silent host at `RETIRE_FLOOR` replaces per-claim `queue-silent` cards, and the
+    card closer shuts it once that host writes its hosts row again or is retired; shadow
+    `would-take` / `came-back` lines log at 30, 45, 60 and 90 min in `queue.jsonl` for D2-B's measurement.
 - finish-over-park: a person's attended typed `/finish` now lands a branch whose build sits parked in the fleet queue
   (vendor cap, held, budget, or any non-finish park) with no hand step: `dispatch-queue`'s `parked_put` lets a person's
   finish put (`--person`, refused to unattended callers and `SKIPPER_SCOPE`, keeping the `queued_op_at` replay guard)

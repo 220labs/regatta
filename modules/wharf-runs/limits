@@ -10,6 +10,10 @@ wharf-runs/start-floor  provider  low            bin/dispatch-queue start-floor 
 # claimed whatever its priority, and a value that does not read leaves the host claiming pins only (bin/dispatch-queue's
 # claim_floor_read). force: the host takes forced and pinned work alone.
 wharf-runs/claim-floor  host*  low               DISPATCH_HOST={host} bin/dispatch-queue claim-floor
+# reserve-ttl: the minutes a claimed ledger entry with no start may stay reserved before any peer's sweep hands it back
+# queued (docs/queue-no-eat-2026-11-16.md R8, S5). Whole minutes, 1 to 240; default 30 (three of the claimer's sweeps).
+# bounds: 1-240
+wharf-runs/reserve-ttl  plain  30                bin/dispatch-queue reserve-ttl
 wharf-runs/check-slots  host*  2                 CHECK_HOST={host} bin/check --slots
 # finish-linger: the minutes an unattended finish's check waits for its head's CI before its summary ends PENDING (exit
 # 4: local inputs passed, the verdict owed) and the session hands the head on (docs/finish-two-phase-2026-12-01.md R1,

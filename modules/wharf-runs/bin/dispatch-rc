@@ -380,7 +380,7 @@ def yabai(*args):
 # were. A dict in, the same dict out: bin/helm_render reads records itself, and a record read over
 # ssh is JSON text, not a path load() takes (chain-manager launch review, E0).
 # bin/dispatch's record() keeps the same list: change both together.
-INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at")
+INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at", "queue_lease_n")
 
 
 def typed(st):
@@ -3067,10 +3067,11 @@ def window(path):
     return 0
 
 
-def end_session(st):
+def end_session(st, force=False, wait_s=None):
     """SIGTERM this run's claude — only when `ps` shows the pid with the recorded start time, both
     non-empty: same()'s benefit of the doubt (an empty `ps`) never reaches a signal. A record from
-    before proc_start was recorded is never signalled. False when not signalled."""
+    before proc_start was recorded is never signalled. With force=True (S5 lost-lease stop), escalates
+    to SIGKILL if the process ignores SIGTERM past the wait window. False when not signalled."""
     pid, want = st.get("pid"), " ".join(str(st.get("proc_start") or "").split())
     # an empty read is no evidence: read again while the pid lives (proc_start_settled)
     now = proc_start_settled(pid) if isinstance(pid, int) and want else ""
@@ -3081,10 +3082,134 @@ def end_session(st):
         os.kill(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         return False
-    deadline = time.time() + 20
+    if wait_s is None:
+        try:
+            wait_s = float(os.environ.get("DISPATCH_RC_STOP_WAIT") or 20)
+        except ValueError:
+            wait_s = 20.0
+    deadline = time.time() + max(0.0, wait_s)
     while time.time() < deadline and alive(pid):
-        time.sleep(0.5)
+        time.sleep(0.2 if wait_s < 5 else 0.5)
+    if force and alive(pid) and proc_start_settled(pid) == want:
+        say("pid %s ignored SIGTERM; sending SIGKILL (session %s)" % (pid, st.get("session")))
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+        kdead = time.time() + 5
+        while time.time() < kdead and alive(pid):
+            time.sleep(0.1)
     return True
+
+
+def _lease_n_of(st, lease_n=None):
+    """Lease number for salvage ref naming: explicit, record's queue_lease_n, DISPATCH_QUEUE_LEASE, else 0."""
+    if lease_n is not None:
+        try:
+            return max(0, int(lease_n))
+        except (TypeError, ValueError):
+            return 0
+    if isinstance(st.get("queue_lease_n"), int):
+        return max(0, st["queue_lease_n"])
+    qid = st.get("queue") or ""
+    parts = (os.environ.get("DISPATCH_QUEUE_LEASE") or "").split()
+    if qid and len(parts) == 2 and parts[0] == qid and parts[1].isdigit():
+        return int(parts[1])
+    return 0
+
+
+def salvage_run(st, path=None, host=None, lease_n=None, timeout=60):
+    """S5 (R10): push unpushed commits of a stopped/stale run to `refs/wip/<branch>--<host>-<n>` so a returning
+    host never overwrites `refs/wip/<branch>` or discards its work. Returns the pushed ref name or None."""
+    wt, branch = st.get("wt"), st.get("branch") or ""
+    if st.get("no_push") or not wt or not branch or not os.path.isdir(wt):
+        return None
+    with contextlib.suppress(OSError, ValueError):
+        wf = json.loads(open(os.path.join(wt, ".claude", "workflow.json")).read())
+        if isinstance(wf, dict) and wf.get("forge") == "none":
+            return None
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        url = subprocess.run(["git", "-C", wt, "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True, env=env, timeout=15, stdin=subprocess.DEVNULL)
+        if url.returncode != 0 or not url.stdout.strip():
+            return None
+        tip = subprocess.run(["git", "-C", wt, "rev-parse", "--verify", "HEAD^{commit}"],
+                             capture_output=True, text=True, env=env, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if tip.returncode != 0 or len(tip.stdout.strip()) != 40:
+        return None
+    raw_h = host or os.environ.get("DISPATCH_HOST") or (common.host_name() if common else "host")
+    h = re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw_h).lower()).strip("-") or "host"
+    n = _lease_n_of(st, lease_n)
+    ref = "refs/wip/%s--%s-%d" % (branch, h, n)
+    try:
+        r = subprocess.run(["git", "-C", wt, "push", "origin", "HEAD:%s" % ref],
+                           capture_output=True, text=True, env=env, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say("salvage of %s to %s failed: %s" % (branch, ref, exc))
+        return None
+    if r.returncode != 0:
+        err = ((r.stderr or r.stdout or "").strip().splitlines() or ["exit %d" % r.returncode])[-1]
+        say("salvage of %s to %s failed: %s" % (branch, ref, err[:200]))
+        return None
+    st["salvage_ref"] = ref
+    if path:
+        with record_lock(path), contextlib.suppress(OSError, ValueError):
+            cur = load(path)
+            cur["salvage_ref"] = ref
+            save(path, cur)
+    say("salvaged %s to %s" % (branch, ref))
+    return ref
+
+
+def stop_lost(path, reason="lease moved"):
+    """S5 (R10): end a run whose queue lease moved or whose host was retired — SIGTERM then SIGKILL, salvage
+    commits to `refs/wip/<branch>--<host>-<n>`, mark `lease_lost`, and skip queue_claim."""
+    with record_lock(path):
+        st = load(path)
+        if st.get("ended") and st.get("lease_lost"):
+            return 0
+        st["lease_lost"] = True
+        if not st.get("ended"):
+            # a requeue's or `dispatch --end`'s own reason, written before its wait, stays the record's (S5 review):
+            # the lost lease rides on `lease_lost` and `lease_lost_why`
+            st["lease_lost_why"] = reason
+            reason = st.setdefault("ending", reason)
+        save(path, st)
+    close_window(st)
+    end_session(st, force=True)
+    stop_session_checks(st)
+    salvage_run(st, path=path)
+    try:
+        cur = load(path)
+    except (OSError, ValueError):
+        cur = st
+    finish(path, cur, reason)
+    return 0
+
+
+def check_lease(st):
+    """S5 (R10): ask dispatch-queue whether ST's running lease is still ours. Returns (True, '') on still-mine or
+    unreadable/timeout (offline never kills a live run), and (False, why) only on confirmed exit 3 (stale/retired)."""
+    qid = st.get("queue") or ""
+    if not qid:
+        return True, ""
+    qbin = os.environ.get("DISPATCH_QUEUE_BIN") or os.path.join(HERE, "dispatch-queue")
+    argv = [sys.executable, qbin, "lease-check", qid, "--session", st.get("session") or ""]
+    if st.get("queue_job"):
+        argv += ["--label", st["queue_job"]]
+    if st.get("queue_job_id"):
+        argv += ["--job-id", str(st["queue_job_id"])]
+    if isinstance(st.get("queue_lease_n"), int):
+        argv += ["--lease-n", str(st["queue_lease_n"])]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return True, ""
+    if r.returncode == 3:
+        why = ((r.stdout or r.stderr or "").strip().splitlines() or ["lease moved"])[-1]
+        return False, why[:200]
+    return True, ""
 
 
 def checkpoint_hook():
@@ -3287,7 +3412,7 @@ def queue_home_set():
 
 # a fired job's own words, which a claim from inside its run must not carry: dispatch reads DISPATCH_LABEL
 # as "I am a launchd job", and the rest name that job's log, year and queue claim
-JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_PUT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PIN_WHY", "DISPATCH_HOST_PREFER", "DISPATCH_QUEUE_HERE", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_SPAWN")
+JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_PUT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PIN_WHY", "DISPATCH_HOST_PREFER", "DISPATCH_QUEUE_HERE", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_LEASE", "DISPATCH_QUEUE_SPAWN")
 
 
 # False in the queue's own process (dispatch-queue's rc_mod()): a run its claim or sweep ends there is ended
@@ -3358,15 +3483,20 @@ def finish(path, st, reason, closing=None):
     # no fire path behind a run whose watcher is gone (an orphan a reap, tidy or after() ended): its slot is
     # free and nothing else claims it (S2). A watched run's fire path claims at its end, after its launch
     # a requeued run (S10) hands its slot to nobody here: its Mac is about to sleep, or its owner said so by hand
-    if watcher_gone(st) and not st.get("probe") and not str(reason).startswith("requeued"):
+    if watcher_gone(st) and not st.get("probe") and not str(reason).startswith("requeued") and not st.get("lease_lost"):
         queue_claim("its run ended with no watcher (%s)" % reason, st["ended"])
 
 
 def _finish_once(path, st, reason, closing):
     """Cleanup and the end record, under finish's per-record lock; False when already ended."""
     try:
-        if load(path).get("ended"):
+        cur = load(path)
+        if cur.get("ended"):
             return False
+        if cur.get("lease_lost"):
+            st["lease_lost"] = True
+        if cur.get("salvage_ref") and not st.get("salvage_ref"):
+            st["salvage_ref"] = cur["salvage_ref"]
     except (OSError, ValueError):
         pass
     if st.get("screen"):
@@ -4083,6 +4213,11 @@ def watch_loop(path, st, start, busy, started):
     spared = False    # said once: past its cap (run_max_s), kept for its check (CHECK_GRACE)
     cap, key = run_max_s(st), cap_key(st)
     last_check = None  # (checks, when last seen) while spared: CHECK_READ runs from there
+    try:
+        lease_every = max(0.0, float(os.environ.get("DISPATCH_RC_LEASE_CHECK") or 600))
+    except ValueError:
+        lease_every = 600.0
+    next_lease = time.monotonic() + lease_every
     while True:
         if not same(st):
             if not busy and seen["lines"]:
@@ -4098,6 +4233,13 @@ def watch_loop(path, st, start, busy, started):
                 probe_verdict(st, api_error_turn(st["session"], st))
             # `dispatch --end` marks the record `ending` before its SIGTERM: its reason, not ours
             return finish(path, st, load(path).get("ending") or "claude exited by itself") or 0
+        if st.get("queue") and not st.get("probe") and time.monotonic() >= next_lease:
+            next_lease = time.monotonic() + max(1.0, lease_every)
+            ok, lwhy = check_lease(st)
+            if not ok:
+                say("lease lost for %s (%s): stopping run and salvaging commits" % (st.get("queue"), lwhy))
+                stop_lost(path, "lease moved: %s" % lwhy)
+                return 0
         age = before + time.monotonic() - awake0
         if age >= cap:
             cut = cut_at_cap(st)
@@ -5081,6 +5223,10 @@ if __name__ == "__main__":
         sys.exit(0)
     if verb == "push" and len(sys.argv) == 3:   # the headless watchdog's push before its end (push_run)
         sys.exit(0 if push_run(load(sys.argv[2])) else 3)   # 3: not pushed; 1 stays a crash's
+    if verb == "salvage" and len(sys.argv) == 3:   # S5 (R10): save commits of a stale run to refs/wip/<branch>--<host>-<n>
+        sys.exit(0 if salvage_run(load(sys.argv[2]), path=sys.argv[2]) else 3)
+    if verb == "stop-lost" and len(sys.argv) in (3, 4):   # S5 (R10): stop a run whose lease moved and salvage commits
+        sys.exit(stop_lost(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "lease moved"))
     if verb == "kick-listen" and len(sys.argv) in (3, 5) and sys.argv[2] in ("install", "remove", "status") \
             and (len(sys.argv) == 3 or sys.argv[3] == "--shared"):
         sys.exit(kick_listen(sys.argv[2], sys.argv[4] if len(sys.argv) == 5 else None))
