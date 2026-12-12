@@ -190,7 +190,7 @@ def discover_tree_hooks(tree_root: Path, ref: str | None = None) -> list[str]:
             try:
                 manifest_text = manifest.read_text(encoding="utf-8")
             except OSError as e:
-                raise RuntimeError("could not read %s: %s" % (manifest, e)) from None
+                raise Transport("could not read %s: %s" % (manifest, e)) from None
             hooks.update(_hooks_from_manifest_text(mod_dir.name, manifest_text))
         else:
             hooks.update(_hooks_from_dir(mod_dir.name, hooks_dir))
@@ -230,9 +230,10 @@ def _discover_tree_hooks_at_ref(tree_root: Path, ref: str) -> list[str]:
     except OSError as e:
         raise Transport("git ls-tree %s failed: %s" % (ref, e)) from None
     if r.returncode != 0:
-        # An unreadable tree is no empty hook set: an empty set would read as nothing to check.
+        # An unreadable tree is no empty hook set: an empty set would read as nothing to check. The read is the
+        # controller's own, as `_git_blob_text(strict=True)`'s is: no verdict on the tree under test (blocked)
         detail = (r.stderr or r.stdout).strip() or ("exit %d" % r.returncode)
-        raise RuntimeError("git ls-tree %s failed: %s" % (ref, detail))
+        raise Transport("git ls-tree %s failed: %s" % (ref, detail))
     by_mod: dict[str, list[str]] = {}
     for rel in r.stdout.splitlines():
         parts = rel.split("/")
@@ -1227,7 +1228,7 @@ def _check_limits(
 def _eval_expect_rows(mod: Any, truth: Any, run: dict[str, Any]) -> list[dict[str, Any]]:
     raw_rows = mod.expect(truth, run)
     if not raw_rows:
-        raise RuntimeError("expect returned no rows")
+        raise ScenarioError("expect returned no rows")
     return [{"what": str(w), "got": g, "want": x, "ok": g == x} for w, g, x in raw_rows]
 
 
@@ -1380,7 +1381,10 @@ def _poll_expect(
             if aborted:
                 return _abort_result(out, aborted[0], aborted[1], minutes=mins())
             return dict(out, verdict="blocked", minutes=mins(), why="transport: %s" % e, transport=True), None
-        except Exception as e:  # cq: broad-except scenario expect failure is a red verdict
+        except RuntimeError as e:
+            # a failed read of the node or of the tree under test (a node command's exit, an invalid hooks.json) is
+            # red; any other exception is shakedown's or a scenario's own bug and reaches run_scenarios' own-error
+            # road (exit 4), never a red to file
             aborted = _check_abort_override(ctx, truth, run, memory)
             if aborted:
                 return _abort_result(out, aborted[0], aborted[1], minutes=mins())

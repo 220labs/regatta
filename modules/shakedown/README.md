@@ -34,8 +34,8 @@ The first three smokes (no model):
 Three verdicts and no fourth:
 
 - `green`: every row in `expect` held before `TIMEOUT_MIN`
-- `red`: `drive` raised an execution error, or an `expect` row still failed at `TIMEOUT_MIN`
-- `blocked`: an unmet `NEEDS` prerequisite, a `Blocked` condition (e.g. a login out of its week or a silent vendor), a `Transport` error (lost node or hypervisor), host available memory below the 2 GiB floor (guest stopped; a guest whose stop fails twice is dropped, even under `--keep`), or a breached wall limit or `shakedown/night-max` cost ceiling (guest dropped), a guest of the node's name already standing when `provision` launches (read from the hypervisor before the launch; an earlier `--keep` run's: `shakedown drop` it or run with `--reuse`), or a run stopped by Ctrl-C or SIGTERM (the scenarios left are blocked, the queue smoke cancels its probe, the guest is dropped unless `--keep`, and the report is written; a SIGTERM once the scenarios end waits for the drop). Blocked scenarios file nothing. The report's Minutes column counts each scenario from its start, `drive` included.
+- `red`: `drive` raised an execution error, an `expect` row still failed at `TIMEOUT_MIN`, or `expect` could not read the node or the tree under test (a node command's exit, an invalid `hooks.json`); any other exception in `expect` is shakedown's own (exit 4)
+- `blocked`: an unmet `NEEDS` prerequisite, a `Blocked` condition (e.g. a login out of its week or a silent vendor), a `Transport` error (lost node or hypervisor), host available memory below the 2 GiB floor (the run's own guest stopped, never one an earlier `--keep` run left; a guest whose stop fails twice is dropped, even under `--keep`), or a breached wall limit or `shakedown/night-max` cost ceiling (guest dropped), a guest of the node's name already standing when `provision` launches (read from the hypervisor before the launch; an earlier `--keep` run's: `shakedown drop` it or run with `--reuse`), or a run stopped by Ctrl-C or SIGTERM (the scenarios left are blocked, the queue smoke cancels its probe, the guest is dropped unless `--keep`, and the report is written; a SIGTERM once the scenarios end waits for the drop). Blocked scenarios file nothing. The report's Minutes column counts each scenario from its start, `drive` included.
 
 ## Exit codes
 
@@ -43,7 +43,7 @@ Three verdicts and no fourth:
 - `1`: at least one scenario finished `red`
 - `2`: refused (e.g. unattended caller, invalid arguments or config)
 - `3`: no scenario `red`, at least one `blocked`
-- `4`: could not tell: shakedown itself failed (its traceback on stderr; mid-run, the scenarios left are blocked, the guest is dropped and the report is written first) or was interrupted outside a run; never `1`, which would read as a red
+- `4`: could not tell: shakedown itself failed (its traceback on stderr; mid-run, the scenarios left are blocked, the guest is dropped and the report is written first) or was interrupted outside a run (Ctrl-C before a guest or while the report is written; a SIGTERM there waits for the report); never `1`, which would read as a red
 
 ## Safety and config
 

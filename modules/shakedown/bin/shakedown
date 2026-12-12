@@ -36,6 +36,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -650,6 +651,10 @@ def _run_live(
 
     def _stop_guest(reason: str) -> tuple[bool, str]:
         del reason
+        # R19 stops the run's own guest: a sample taken before this run launched (or --reuse'd) one would stop a
+        # guest an earlier --keep run left, whose launch precheck blocks this run anyway
+        if not node.owns_guest(run):
+            return False, "not stopped: %s is not this run's guest" % node_name
         return stop_ephemeral_guest(hv, node_name, ssh_bin=ssh_bin)
 
     def _drop_guest(reason: str) -> tuple[bool, str]:
@@ -657,7 +662,31 @@ def _run_live(
         return drop_live_guest(node, node_name, ssh_dir, trial_cfg)
 
     monitor = R.MemoryMonitor(mem_sampler.sample, floor_mib=mem_floor, stop_guest=_stop_guest)
-    # SIGTERM (a job's timeout) becomes an exception the runner catches: the guest is dropped and the report written
+    # SIGTERM (a job's timeout) becomes an exception the runner catches: the guest is dropped and the report written.
+    # Ignored around the run, so the runner's handler hands back SIG_IGN and a TERM while the report is written waits
+    prev_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        return _run_live_scenarios(args, selected, sdir, node, truth, run, monitor, _drop_guest, created_dirs,
+                                   poll_s=poll_s, wall_min=wall_min, night_max=night_max)
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+
+
+def _run_live_scenarios(
+    args: argparse.Namespace,
+    selected: list[tuple[str, Any]],
+    sdir: Path,
+    node: Any,
+    truth: Any,
+    run: dict[str, Any],
+    monitor: Any,
+    drop_guest: Any,
+    created_dirs: list[Path],
+    *,
+    poll_s: float,
+    wall_min: int,
+    night_max: float | None,
+) -> int:
     results = R.run_scenarios_under_term(
         selected,
         node,
@@ -667,14 +696,14 @@ def _run_live(
         poll_seconds=poll_s,
         wall_min=wall_min,
         night_max=night_max,
-        drop_guest=_drop_guest,
+        drop_guest=drop_guest,
         keep_node=args.keep,
     )
     if not node.owns_guest(run):
         for d in created_dirs:
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
-    run_dest = sdir / "runs" / run_id
+    run_dest = sdir / "runs" / run["id"]
     md = R.write_report(run_dest, run, results)
     if args.out:
         R.write_report(Path(args.out).expanduser(), run, results)
@@ -774,7 +803,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("shakedown: %s\n" % e)
         return EXIT_REFUSED
     except (KeyboardInterrupt, R.Interrupted):
-        # stopped outside the run's own handling (before a guest, or while its report is written): could not tell
+        # stopped outside the run's own handling (before a guest, or by Ctrl-C while its report is written; a
+        # live run's SIGTERM waits for its report): could not tell
         sys.stderr.write("shakedown: interrupted (exit %d)\n" % EXIT_ERROR)
         return EXIT_ERROR
     except Exception:  # cq: broad-except an internal error exits could-not-tell, never red

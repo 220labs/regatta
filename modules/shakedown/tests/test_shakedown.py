@@ -1834,7 +1834,7 @@ class ShakedownTests(unittest.TestCase):
         self.assertFalse(ln2.up_completed)
 
     def test_bad_tree_ref_is_refused_before_any_guest_and_ls_tree_failure_raises(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "ls-tree"):
+        with self.assertRaisesRegex(R.Transport, "ls-tree"):
             R.discover_tree_hooks(MOD.parents[1], ref="no-such-ref-xyz")
 
         (self.cfg / "shakedown").mkdir(parents=True)
@@ -2298,6 +2298,86 @@ class ShakedownTests(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(CLI._run_exit(run, results), 4)
         self.assertIn("could not tell", err.getvalue())
+
+    def test_expect_exceptions_red_only_for_a_failed_read_else_shakedowns_own(self) -> None:
+        def bad_read(t: Any, r: Any) -> list[tuple[str, Any, Any]]:
+            raise RuntimeError("node command failed (exit 1): regatta check")
+
+        def bug(t: Any, r: Any) -> list[tuple[str, Any, Any]]:
+            return [("sum", None + 1, 1)]  # type: ignore[operator]
+
+        red = types.SimpleNamespace(NEEDS=[], TIMEOUT_MIN=1, SPENDS=[], TARGETS=["node"], drive=lambda n, r: None, expect=bad_read)
+        run: dict[str, Any] = {"id": "sd-20261212", "tree": "main", "sha": "abc", "file_max": 2}
+        results = R.run_scenarios([("install", red)], R.FixtureNode({}), R.FixtureTruth({}), run, drop_guest=lambda reason: (True, ""))
+        self.assertEqual([(r["verdict"], r["why"]) for r in results], [("red", "expect: node command failed (exit 1): regatta check")])
+        self.assertNotIn("error", run)
+
+        own = types.SimpleNamespace(NEEDS=[], TIMEOUT_MIN=1, SPENDS=[], TARGETS=["node"], drive=lambda n, r: None, expect=bug)
+        empty = types.SimpleNamespace(NEEDS=[], TIMEOUT_MIN=1, SPENDS=[], TARGETS=["node"], drive=lambda n, r: None, expect=lambda t, r: [])
+        for mod, word in ((own, "TypeError"), (empty, "ScenarioError")):
+            dropped: list[str] = []
+            run2: dict[str, Any] = {"id": "sd-20261212", "tree": "main", "sha": "abc", "file_max": 2}
+            results = R.run_scenarios([("install", mod)], R.FixtureNode({}), R.FixtureTruth({}), run2,
+                                      drop_guest=lambda reason: (dropped.append(reason) or (True, "")))
+            self.assertEqual([r["verdict"] for r in results], ["blocked"], word)
+            self.assertIn(word, run2["error"])
+            self.assertEqual(dropped, ["shakedown's own error"])
+            self.assertNotIn("To file: `", R.report_md(run2, results))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(CLI._run_exit(run2, results), 4)
+
+    def test_live_run_never_stops_a_guest_it_did_not_launch_and_holds_term_through_its_report(self) -> None:
+        log = self.case_dir / "live.log"
+        ssh = self.case_dir / "ssh-stub"
+        ssh.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + json.dumps(str(log)) + "\n"
+            'last=""; for a in "$@"; do last="$a"; done\n'
+            'case "$last" in\n'
+            "  *MemAvailable*) echo 1800 ;;\n"
+            "  *'incus config get'*) echo true ;;\n"
+            "  *'incus list'*) echo '[{\"name\":\"shakedown-1\",\"status\":\"Running\"}]' ;;\n"
+            "esac\nexit 0\n",
+            encoding="utf-8",
+        )
+        ssh.chmod(0o755)
+        yard = self.case_dir / "yard-stub"
+        yard.write_text("#!/bin/sh\nprintf 'yard-node %s\\n' \"$*\" >> " + json.dumps(str(log)) + "\nexit 0\n", encoding="utf-8")
+        yard.chmod(0o755)
+        (self.cfg / "shakedown").mkdir(parents=True)
+        (self.cfg / "shakedown" / "hypervisor").write_text("hv-stub\n", encoding="utf-8")
+        rows = CLI.resolve_scenarios(MOD / "scenarios", "provision")
+        args = types.SimpleNamespace(tree="HEAD", node=None, reuse=False, keep=False, wall_min=None, night_max=None,
+                                     mem_floor_mib=None, out=None)
+        seen_term: list[Any] = []
+        real_write = R.write_report
+
+        def write_report(dest: Path, run: dict[str, Any], results: list[dict[str, Any]]) -> str:
+            seen_term.append(signal.getsignal(signal.SIGTERM))
+            return real_write(dest, run, results)
+
+        env = {"REGATTA_CONFIG": str(self.cfg), "REGATTA_STATE": str(self.state), "SHAKEDOWN_SSH": str(ssh),
+               "SHAKEDOWN_YARD_NODE": str(yard), "SHAKEDOWN_POLL_SECONDS": "60"}
+        before = signal.getsignal(signal.SIGTERM)
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        R.write_report = write_report
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = CLI._run_live(args, [(n, m) for n, _, m in rows], self.state / "sd")
+        finally:
+            R.write_report = real_write
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        calls = log.read_text(encoding="utf-8")
+        self.assertNotIn("incus stop", calls)
+        self.assertNotIn("yard-node", calls)
+        self.assertEqual(rc, 3)
+        self.assertIn("Stop: failed (not stopped: shakedown-1 is not this run's guest).", out.getvalue())
+        self.assertEqual(seen_term, [signal.SIG_IGN])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
 
     def test_an_interrupt_after_a_failed_memory_stop_still_drops_under_keep(self) -> None:
         samples = [4096, 1000]
