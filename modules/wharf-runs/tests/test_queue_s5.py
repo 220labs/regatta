@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -781,6 +782,29 @@ def test_fenced_start_with_no_record():
     ok(cur["state"] == "queued" and not cur.get("running_on") and cur.get("job_id") == e["job_id"],
        "past START_SURE, no record and no job: its own sweep hands it back queued, the same job (%s)"
        % {f: cur.get(f) for f in ("state", "running_on", "job_id")})
+    # round 2: a finish's start is fenced the same way, so the same death hands it back, while no outcome is folded
+    fin_spec = json.dumps({"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True})
+    rc, out, err = cli("enqueue", "--kind", "finish", "--repo", REPO, "--branch", branch("fenced-fin"),
+                       "--tip", "c" * 40, "--finish", fin_spec, *CTX, host="laptop", at=20000)
+    assert rc == 0, (rc, out, err)
+    f0 = entry("fenced-fin")
+    fleet().do([{"op": "claim", "key": f0["key"], "host": "laptop", "at": 20005,
+                 "job": "org.example.claude.finish.fenced-fin", "cond": {"id": f0["id"]}}], "claim fin", defer=False)
+    f1 = entry("fenced-fin")
+    r = fleet().do([{"op": "start", "key": f1["key"], "host": "laptop", "session": "s-fenced-fin", "at": 20010,
+                     "job_id": f1["job_id"], "n": f1["lease_n"]}], "start fin", defer=False)[0]
+    assert r == "running", r
+    cli("sweep", *own_ctx, host="laptop", at=20010 + q.START_SURE + 60)
+    cur = entry("fenced-fin")
+    ok(cur["state"] == "queued" and not cur.get("running_on"),
+       "  and a fenced finish with no record and no job goes back queued too (%s)"
+       % {f: cur.get(f) for f in ("state", "running_on")})
+    # round 2: a finish whose waiter's outcome folded before dispatch's own `ended` is no moved lease (no salvage)
+    fin = {"job_id": "j-fin", "lease_n": 2, "kind": q.FINISH, "state": "ended", "ended_at": 30000,
+           "finish_result_session": "s-fin", "running_on": ""}
+    a_end = types.SimpleNamespace(verb="ended", session="s-fin", finish_spec=None, outcome=None)
+    ok(q._branch_word_moved(a_end, fin, "fleet:repo--fin", "laptop") is False,
+       "a finish's late `ended` after its own folded outcome is not judged a moved lease")
 
 
 test_r7_and_takeover()

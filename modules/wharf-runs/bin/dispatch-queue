@@ -15649,12 +15649,15 @@ def _sweep(a, ctx, vendor_rescued=()):
                                 "why": "its run on %s (session %s) lost its claim before it started the step"
                                        % (h, e.get("session"))})
                     event("lost-claim-requeued", key=qid, host=h, session=e.get("session"))
-                elif (st == "running" and ledger(e) and e.get("kind") != FINISH and _whole(e.get("started"))
+                elif (st == "running" and ledger(e) and _whole(e.get("started"))
+                      and (e.get("kind") != FINISH
+                           or not (e.get("ended_at") or e.get("finish_result_session") or e.get("outcome")))
                       and t - _whole(e.get("started")) >= START_SURE and not start_held()
                       and not job_running(ctx.launchctl, e.get("job"))):
-                    # S5: the start fence made it running before the CLI spawned and its record was written; a
-                    # launcher killed in between (a power loss, a SIGKILL) left no record and no job. stall() reads
-                    # every record again under the start lock and hands it back queued, as an unstarted claim's
+                    # S5: the start fence made it running before the CLI spawned and its record was written (a
+                    # finish's too, while no outcome is folded on it); a launcher killed in between (a power loss,
+                    # a SIGKILL) left no record and no job. stall() reads every record again under the start lock
+                    # and hands it back queued, as an unstarted claim's
                     stall(ctx, s, k, qid, e, h, t, cond,
                           "its start on %s was fenced but its run never wrote a record, and its job is gone (the "
                           "claimer's sweep)" % h, boot=True, why="started with no record")
@@ -18936,6 +18939,8 @@ def _branch_word_moved(a, e, qid, h):
     session's running build. A queued entry this host's run marked live goes on to the free road (round 2)."""
     if not ledger(e) or (e.get("state") == "queued" and _low(e.get("running_on")) == _low(h)):
         return False
+    if e.get("kind") == FINISH and a.session and e.get("finish_result_session") == a.session:
+        return False   # its waiter's outcome folded first (finish_result takes the two in either order): no moved lease
     if (a.verb == "ended" and (mine_job(a, qid) or mine_lease(a, qid) is not None)
             and e.get("vendor_end_session") != a.session
             and (e.get("state") != "running" or _low(e.get("running_on")) != _low(h)
