@@ -56,6 +56,12 @@ new writes use the step names.
 Edits through legacy aliases are reconciled on save. `helm send` asks the yard's helm whether it
 reads `steps:` (`send --status --step`) and, when it is older, asks for a regatta pull there before seeding.
 
+Mail accounts with waiting drafts or contact proposals show one card in the owner's column,
+with the account id, rig and both counts. Comms supplies `card.json` summaries; the board reads
+no mail or thread refs and sends nothing. Two refreshed zero counts remove the card. Confidential accounts on this host's
+berths use the board's guarded placeholder and salted identity, with no account name or scope
+in shared JSON or HTML. Without comms, the board names the skipped source on stderr.
+
 The lander pass reads completed build loops even when no finish ever wrote an `autofinished` line. With the
 relaunch gate and tick armed, it starts `autofinish-run --by lander --road done` for a full loop on the current
 tip, with no open findings and either a transient held end or no end after its run died. Queue claims must be
@@ -422,6 +428,7 @@ trace (`tests/peers.sh` runs helm with none):
 | keel (`keel`, `sheep`, `hooks/sheep_gate.py`) | reading and writing a doc's D-items; the spacesheep key; the guarded-repo list; the lookout's pass and cards (`lookout --if-due`, `lookout --status --json`) | `ask relay` refuses in one line; the board has no doc or lookout cards; the poll skips the lookout in one line; the guarded list is helmlib's fallback copy |
 | wharf-runs (`dispatch`, `dispatch-rc`, `harness` and its adapters, `autofinish`, `autofinish-run`, `wharf`, `blueprintlib.py`, `hail`) | the runs the tick judges and retries; a ship's steps; the poll's `hail subs --fulfil` and `hail mail --pull`; the charter pass and `charterer` rung | stalls judges nothing and says so; the tick applies no ship; `--done-when` refuses; the poll skips the fulfil and the pull in one line; the charter pass skips in one line and the `charterer` rung has no road |
 | plumb (`usage-report`, `tier_check.py`, `attention.py`) | a session's cost, the week line, the relay row | no cost, no week line, the row written by hand (G26) |
+| comms (`comms`, `lib/commslib.py`) | local waiting-draft summaries, without token or send state | no draft cards; one stderr line names the skipped source |
 | wharf (`session_status.py`) | the Stop hook's reading of a closing line | an unread line counts as no line |
 | the core's `gate` | the tick's classifier for an unsure stall | no label; the stall carries the load error |
 

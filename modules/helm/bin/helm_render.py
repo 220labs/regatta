@@ -1864,6 +1864,30 @@ def trim_cards():
                   label="advice", guarded=helmlib.guard_unread() or helmlib.guarded(d["repo"]))]
 
 
+def draft_cards():
+    """One count-only card per mail account; confidential identities go through strip_guarded."""
+    src = helmlib.peer("comms")
+    if src is None:
+        print("helm: comms not installed; draft cards skipped", file=sys.stderr)
+        return []
+    try:
+        comms = _load_source("commslib", Path(src).parent.parent / "lib/commslib.py")
+        if comms.API != 1:
+            raise ValueError("unsupported comms API")
+        rows = comms.card_summaries(comms.load_book(include_state=False))
+        blind = helmlib.guard_unread()
+        return [_card("drafts", "%s / %s: %d draft%s, %d proposal%s waiting" % (
+            r["rig"], r["account"], r["waiting"], "" if r["waiting"] == 1 else "s",
+            r["waiting_proposals"], "" if r["waiting_proposals"] == 1 else "s"),
+            helmlib.columns()[0], key="drafts:%s/%s" % (r["scope"] or "", r["account"]),
+            updated=helmlib._iso_ts(r["updated_at"]), guarded=blind or r["scope"] is not None,
+            _cwd=r["anchor"])
+            for r in rows]
+    except (Exception, SystemExit):  # cq: broad-except private input failures carry no exception text onto the board
+        print("helm: draft cards unreadable; skipped", file=sys.stderr)
+        return []
+
+
 def todo_cards():
     out = []
     tag = tag_re()
@@ -2542,7 +2566,7 @@ def intake_cards(doc=_READ):
 # the owner's column (a card is written once, in its column; `queue` and `later` name it by `key`).
 QUEUE_GROUPS = {"pr": "land", "held": "land", "stall": "unstick", "waiting": "unstick", "permission": "unstick",
                 "road": "unstick", "lookout": "unstick", "run": "unstick", "memo": "memo", "trim": "memo",
-                "main-red": "unstick"}
+                "main-red": "unstick", "drafts": "other"}
 GUARDED_DROP = ("title", "recommended", "blockers", "by", "owner", "doc", "ref", "url", "evidence", "rule", "session", "run",
                 "next_action", "orca_dispatch", "host", "course", "course_from", "github", "branch", "frame", "rel", "item") + ASK_FIELDS
 
@@ -3143,6 +3167,7 @@ def overview_state(scope_take=None):
     cards += main_cards
     cards += doc_watch_cards()
     cards += todo_cards()
+    cards += draft_cards()
     held = held_cards(prs=prs)
     cards += held
     # a held PR's card names its class; the plain PR card for the same link would only repeat it

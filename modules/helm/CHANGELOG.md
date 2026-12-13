@@ -6,6 +6,9 @@
   board read this host's keel pins alone, so a doc handed over on another Mac or a node opened on GitHub. `bin/doc_pages.py`
   reads the peers' pins in the board host's poll; a doc ship (the board, the VS Code view) and a lookout card link the
   page too, and a doc shows one link, never Course and GitHub side by side. A page found changes no card's done or snooze.
+- S9 review fix: account cards show both waiting draft and contact-proposal counts; proposal-only accounts remain visible and confidential proposals use the same guarded shared placeholder and private scope board.
+- S9 review fix: confidential draft cards carry comms' validated scope anchor as `_cwd`, so the owning scope's board includes them. The shared overview still removes the path and exports a guarded placeholder; a regression exercises `scope_doc.build()` and the placeholder's shared key.
+- S9: shows one count-only card per mail account with waiting drafts, using comms summaries without reading mail, draft ledgers or thread refs. Zero counts withdraw cards; confidential accounts use the existing guarded placeholder and salted key. Missing comms or unreadable summaries report a fixed stderr line.
 - The shared board deploys again: `helm board --deploy` ran past the ask poll's 240 s on a host with hundreds of run
   records, so the page stood still from 2026-11-27 to 2026-12-12 (and the tick, the same judge, timed out beside it). The
   judge reads the registry, the runs and the logins' folders once a pass, the peers side by side and a worktree's git dir

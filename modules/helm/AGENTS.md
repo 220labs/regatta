@@ -154,6 +154,10 @@ Read `README.md` first. For an agent:
   branch, HEAD and exact original/proposed blobs. Retry accepts only that transaction's exact write and unchanged
   document index; later edits stay pending. Feedback replay reads the complete branch event history, across document
   renames; an unread history keeps the event for retry. prose: index state and process death span commands.
+- Draft cards read `commslib.card_summaries(load_book(include_state=False))`: loading the default book also
+  reads token permissions and send logs. Keep scope/account identity in the card's private key until
+  `strip_guarded` salts it; carry the validated anchor as `_cwd` for `scope_doc.membership`, which
+  does not read card keys. The shared pass removes `_cwd`; counts never come from a rig's thread `refs.json`.
 - **`vscode/`, the VS Code extension `220labs.regatta`** (moved from Sheepfold 0.8.0, 2026-11-02). TypeScript,
   no runtime dependencies: it shells out to the `regatta` CLI and uses only the VS Code API and Node's standard
   library. Two cost rules: never `regatta helm board` on a timer (it reads every repo's pull requests: the view

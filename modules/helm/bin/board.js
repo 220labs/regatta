@@ -335,7 +335,7 @@
   /* ── cards: one row each, the title on its own line and its facts under it ── */
   var KIND = { ask: ['flag', 'ask'], memo: ['run', 'memo'], lookout: ['run', 'comment'], pr: ['ok', 'PR'], held: ['held', 'held'], stall: ['bad', 'stall'], road: ['bad', 'refused'],
     waiting: ['wait', 'waiting'], permission: ['wait', 'permission'], task: ['run', 'task'], human: ['park', 'a person'], done: ['ok', 'done'], intake: ['bad', 'intake'],
-    'main-red': ['bad', 'main red'], trim: ['park', 'trim'] };
+    'main-red': ['bad', 'main red'], trim: ['park', 'trim'], drafts: ['wait', 'drafts'] };
   // S4: each owner card's safe verbs, the prototype's VERBS less S6's new window; Later is a snooze until 07:00 tomorrow
   // or until the card changes, Done holds it until it changes, Hail sends its run a pointer (a card that names one).
   // S5: Land, on a ready PR's card served by the local board only, signs the PR's head with the owner's passkey (landSheet);

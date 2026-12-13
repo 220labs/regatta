@@ -47,6 +47,8 @@ check "$(py 'import asklib; asklib._MESSAGE_PEERS[:] = [object()]; print(asklib.
 mkdir -p "$T/home/.claude/projects/p"; printf '{"type":"assistant","message":{"model":"m","usage":{"output_tokens":5}}}\n' > "$T/home/.claude/projects/p/s1.jsonl"
 check "$(py 'import helmlib; print(helmlib.session_cost("s1"))')" "None" "G26: no usage-report (plumb) — no cost, no crash"
 check "$(py 'import helm_render; print(helm_render.week_line())')" "None" "G26: no tier_check (plumb) — no week line"
+out=$(py 'import helm_render; print(helm_render.draft_cards())')
+has "$out" "comms not installed; draft cards skipped" "no comms: draft cards name the missing peer"
 check "$(py 'import helm_render as h; d = h.day_reports(False); print(d["state"], d["days"])')" \
       "off []" "no plumb: the board's day report is off, not unread (issue loop S16)"
 mkdir -p "$T/empty"
