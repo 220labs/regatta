@@ -64,6 +64,29 @@ Typed dispatches schedule directly or put their builds on the fleet queue withou
 its asks unless `--skipper` names the typing session. Explicit `helm send` of a blueprint remains available,
 and wharf's `start_sent` still starts the steps of ships already laid.
 
+`dispatch --ship DOC` accepts owner picks. `--step S2=BRANCH` pins an existing `claude/*` branch
+accepted by dispatch and its dependency reader; `--skip S2,S3` adds held steps, and
+`--only S1,S4` replaces the included selection. Picks persist
+on origin's `refs/ship-picks/<path-stem>-<sha256-of-full-path>` as an orphan commit with `picks.json`;
+later runs read them back. `--clear-picks` alone replaces that commit with empty picks, after
+checking whether a previous pin's branch still has an active queue entry. Writes use the object read
+while planning as an exact lease, under the store's own git identity. A stale lease stops before seeding; an unreadable store requires
+`--clear-picks`. If the local pre-push hook rejects the store, refresh it with `repos --hooks`.
+
+An older store with only a sanitized path has ambiguous document identity: normal reads refuse
+it. Explicit `--clear-picks` creates this document's separate empty store, checking every pin the
+old payload still names (even where the rest of it is invalid) for active work, and leaves the legacy ref untouched. Reapply reviewed
+picks in a later call.
+
+Typed picks require an attended caller; `--dry-run` previews them from any caller without writing
+picks or queue entries. A pin conflicting with another branch's queue entry names that entry and
+its waiting dependents to cancel first; the branch the step's status line or discovery would give it counts
+too, even where that branch's brief has moved on to another step. A clear conflicts only where a step would leave the branch that
+is running it. A pin decides its step until it is replaced, whatever the step's status line names: once its
+branch has landed part done or is gone the step is held, and `--step` pins the branch of the rest. `--clear-picks` then ships every step no
+longer held, so preview it with `--dry-run`. Until picks are judged per branch, `--skip` and `--only` judge
+each step alone: do not split two steps that one queued-to-be branch builds.
+
 A caller that needs cancellation completed sets `DISPATCH_CANCEL_CONFIRM=1` on `dispatch BRANCH --cancel`.
 It requires exit zero and the line `dispatch: cancellation confirmed`. The queue and each peer must
 confirm completion; an unread queue, pending outbox, live entry, remaining job or unconfirmed peer returns 4.

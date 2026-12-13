@@ -3,6 +3,9 @@
 owner: "I want all steps of the ship to be queued when we start the build").
 
     shipqueue.py queue DOC [--repo DIR] [--dry-run] [--json] [--dispatch PATH] [--pickup PATH]
+        Owner picks: --step SN=BRANCH, --skip SN[,SN], --only SN[,SN], or --clear-picks alone.
+        Typed picks require attendance except in --dry-run. Kept picks live on refs/ship-picks/*;
+        their fetched object is the exact lease for an orphan replacement commit, including an empty clear.
         Every step of DOC's Action plan, read as origin/<main> holds it, that is neither done nor superseded and has
         no branch or queue entry already: a seed branch (`pickup seed`'s road) whose brief points at the doc's step,
         put on the queue (`dispatch <branch>`) waiting on the branches of the steps its `after:` names that are not
@@ -63,6 +66,7 @@ waits, and one with work of its own is live — its dependents wait on it.
 Python 3.9, stdlib; the core and keel through their files.
 """
 import datetime
+import hashlib
 import json
 import os
 import posixpath
@@ -95,18 +99,24 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 # keel's step_human_part, as written there (test_ship.sh holds the two copies together)
 HUMAN_PART = re.compile(r"\|\s*human\b(?!\s*\(\s*(?:no|none|—|-|–)\s*\))")
 DONE = ("done", "superseded")
+CLEAR_HINT = ("--clear-picks, which resets every pick and at once queues each step they held (preview it with --dry-run; "
+              "mark a step that must wait `blocked` in the doc first)")
 # a backup copy of a branch, folded to its owning branch in brief and commit discovery (stacked suffixes stripped too):
 # `-raw` (finish's), `-raw2`, `-stale-<sha>` (autofinish-run's), `-local-pre-reset`, `-local-pre-reset-2`
 BACKUP_RE = re.compile(r"(?:-(?:raw\d*|stale-[0-9a-f]{6,40}|local-pre-reset(?:-\d+)?))+$")
 NEXT_SHIP, NEXT_NOT, NEXT_UNKNOWN, NEXT_REFUSE = 0, 3, 4, 5
+PICKS_IDENTITY = {"GIT_AUTHOR_NAME": "regatta ship picks", "GIT_AUTHOR_EMAIL": "picks@regatta.invalid",
+                  "GIT_COMMITTER_NAME": "regatta ship picks", "GIT_COMMITTER_EMAIL": "picks@regatta.invalid"}
 
 
-def _git_in(repo, text, *args, timeout=60):
-    """git with TEXT on stdin and landed's sanitized environment; timeout answers 124, OSError 125."""
+def _git_in(repo, text, *args, timeout=60, extra=None):
+    """git with TEXT on stdin and landed's sanitized environment (EXTRA set after it); timeout answers 124, OSError
+    125."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
     for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
                                                                    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
         env.pop(k, None)
+    env.update(extra or {})
     if not env.get("GIT_SSH_COMMAND"):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
     try:
@@ -131,6 +141,221 @@ def top_of(path):
 def unattended():
     """dispatch-queue's session_unattended: a run with no person behind it."""
     return bool(os.environ.get("REGATTA_UNATTENDED") or os.environ.get("CLAUDE_UNATTENDED"))
+
+
+def picks_refused():
+    return unattended() or bool(os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+                                or os.environ.get("AUTOFINISH_CALLER_UNATTENDED"))
+
+
+def legacy_picks_name(rel):
+    return re.sub(r"[^A-Za-z0-9_-]", "-", rel)
+
+
+def picks_name(rel):
+    return legacy_picks_name(rel)[:96] + "-" + hashlib.sha256(rel.encode("utf-8")).hexdigest()
+
+
+def empty_picks():
+    return {"step": {}, "skip": [], "only": None}
+
+
+def dispatch_branch(branch):
+    """The queue and predecessor readers accept bare claude/* branches with the same grammar."""
+    return isinstance(branch, str) and landed.after_word(branch) == ("", branch)
+
+
+def pick_branch_exists(repo, branch):
+    # Git's branch rules reject raw refs beginning with a dash before dispatch receives them as arguments.
+    if not dispatch_branch(branch) or git(repo, "check-ref-format", "--branch", branch).returncode:
+        return False
+    return any(git(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}").returncode == 0
+               for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch))
+
+
+def picks_tip(repo, ref):
+    r = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+    if r.returncode or "ignoring broken ref" in r.stderr:
+        raise Stop("could not read %s: %s" % (ref, r.stderr.strip()))
+    return next((line.split()[1] for line in r.stdout.splitlines() if line.split()[0] == ref), "")
+
+
+def valid_picks(picks):
+    """True when a store's payload is one this module writes: every pin dispatchable, skip and only lists of ids."""
+    if not isinstance(picks, dict) or set(picks) != {"step", "skip", "only"} or not isinstance(picks["step"], dict):
+        return False
+    only = picks["only"]
+    return (all(dispatch_branch(v) for v in picks["step"].values())
+            and isinstance(picks["skip"], list) and all(isinstance(x, str) for x in picks["skip"])
+            and (only is None or (isinstance(only, list) and bool(only) and all(isinstance(x, str) for x in only))))
+
+
+def readable_pins(picks):
+    """The step pins a payload still names, whatever else in it fails validation: one unsupported pin or a bad skip
+    list never hides that another step's pinned branch may be running (clear's conflict check reads these)."""
+    step = picks.get("step") if isinstance(picks, dict) else None
+    return {k: v for k, v in step.items() if isinstance(v, str) and v} if isinstance(step, dict) else {}
+
+
+def read_picks(repo, rel, clear=False):
+    """Keep readable previous pins even on clear; lease only this document's destination, never a legacy ref."""
+    remote = git(repo, "remote", "get-url", "origin").returncode == 0
+    prefix = "refs/ship-picks%s/" % ("-origin" if remote else "")
+    ref = prefix + picks_name(rel)
+    sha = picks_tip(repo, ref)
+    source = sha
+    if not sha:
+        legacy = prefix + legacy_picks_name(rel)
+        source = picks_tip(repo, legacy)
+        if source and not clear:
+            raise Stop("%s has ambiguous legacy document identity: give this document its own empty store with %s. "
+                       "The legacy ref is left untouched" % (legacy, CLEAR_HINT))
+    if not source:
+        return empty_picks(), sha, remote
+    kind = git(repo, "cat-file", "-t", source)
+    data = git(repo, "show", "%s:picks.json" % source)
+    try:
+        picks = json.loads(data.stdout) if data.returncode == 0 else None
+    except ValueError:
+        picks = None
+    if kind.returncode or kind.stdout.strip() != "commit" or not valid_picks(picks):
+        if not clear:
+            raise Stop("%s is unreadable or not a picks commit: replace it with %s" % (ref, CLEAR_HINT))
+        picks = dict(empty_picks(), step=readable_pins(picks))
+    return picks, sha, remote
+
+
+def merge_picks(kept, steps, pins=(), skip=(), only=None):
+    """Typed pins replace individual pins, skip adds ids, and a typed only replaces the kept selection."""
+    picks = {"step": dict(kept["step"]), "skip": list(kept["skip"]), "only": kept["only"]}
+    for pin in pins:
+        sid, sep, branch = pin.partition("=")
+        if not sep or not branch:
+            raise Stop("--step takes SN=BRANCH")
+        picks["step"][sid] = branch
+    picks["skip"] = sorted(set(picks["skip"]) | {sid for value in skip for sid in value.split(",")})
+    if only is not None:
+        picks["only"] = sorted({sid for value in only for sid in value.split(",")})
+    ids = set(picks["step"]) | set(picks["skip"]) | set(picks["only"] or [])
+    bad = ids - {s["id"] for s in steps}
+    typed = {pin.partition("=")[0] for pin in pins} | {sid for value in [*skip, *(only or [])] for sid in value.split(",")}
+    if bad & typed or picks["only"] == []:
+        raise Stop("unknown step ids or empty --only: %s" % ", ".join(sorted(bad & typed)))
+    if bad:
+        raise Stop("the stored picks name %s, which the doc no longer has: use %s" % (", ".join(sorted(bad)), CLEAR_HINT))
+    return picks
+
+
+def write_picks(repo, rel, picks, sha, remote):
+    """An orphan commit and an exact lease; normal hooks judge every origin write."""
+    if not all(dispatch_branch(branch) for branch in picks["step"].values()):
+        raise Stop("pins must use the dispatch/dependency claude/* branch grammar")
+    def checked(result, push=False):
+        if result.returncode:
+            err = result.stderr.strip()
+            why = ("origin's picks moved since this plan read them: plan again" if "stale info" in err else
+                   "refresh stale hooks with repos --hooks, then plan again" if push else "nothing was pushed")
+            raise Stop("could not write ship picks: %s; %s" % (err[-400:], why))
+        return result.stdout.strip()
+
+    blob = checked(_git_in(repo, json.dumps(picks) + "\n", "hash-object", "-w", "--stdin"))
+    tree = checked(_git_in(repo, "100644 blob %s\tpicks.json\n" % blob, "mktree"))
+    # the store's own identity, as the fleet queue's commits carry: a host whose identity is only in GIT_AUTHOR_*
+    # (which _git_in drops) still writes its picks
+    commit = checked(_git_in(repo, "Ship picks for %s\n" % rel, "commit-tree", tree, extra=PICKS_IDENTITY))
+    ref = "refs/ship-picks/" + picks_name(rel)
+    if remote:
+        checked(git(repo, "push", "--force-with-lease=%s:%s" % (ref, sha), "origin", "%s:%s" % (commit, ref),
+                    timeout=120), push=True)
+    else:
+        checked(git(repo, "update-ref", ref, commit, sha or "0" * len(commit)))
+
+
+def apply_picks(rows, picks):
+    """Picks hold unstarted rows; queued and live work keeps running. Shared-branch grouping follows in S4."""
+    for row in rows:
+        sid = row["id"]
+        why = "--skip %s" % sid if sid in picks["skip"] else (
+            "--only excludes %s" % sid if picks["only"] is not None and sid not in picks["only"] else "")
+        if why:
+            hold(row, why)
+
+
+def queue_branch(repo, branch):
+    """A queue repo word and branch as a resolved checkout/branch pair, as predecessor reads resolve them."""
+    if not repo or not branch:
+        return None
+    path = Path(repo)
+    path = landed.after_here(path) if path.is_absolute() else landed._projects() / path
+    return path.resolve(), branch
+
+
+def entry_builds(repo, e, sid, topic, rel, main, refs):
+    """True when queue entry E builds SID of REL: its branch's own briefs or commits say so, or it holds the step's
+    topic and its branch names no other doc of the slug (a redesign under a new date shares the topic)."""
+    branch = e["branch"]
+    if names_step(repo, branch, e.get("topic") or topic, rel, sid, main=main, refs=refs, own_only=True):
+        return True
+    if e.get("topic") != topic:
+        return False
+    own, backups = _branch_candidate_refs(repo, branch, refs=refs)
+    here = [r for r in own + backups if git(repo, "rev-parse", "--verify", "--quiet", r).returncode == 0]
+    return not _branch_names_other_doc(repo, branch, rel, "refs/remotes/origin/" + main, here, strict=True)
+
+
+def pin_conflicts(repo, entries, sid, pin, topic, rel, main, refs, previous=None):
+    """Name every conflicting entry and its transitive waiting dependents before any write. PREVIOUS is a branch (or a
+    set of them) known to build SID already: a kept pin, or the branch discovery gives the step without the pin."""
+    known = set(previous) if isinstance(previous, (set, frozenset, list, tuple)) else {previous}
+    known.discard(None)
+    conflicts = []
+    for e in entries:
+        pair = queue_branch(e.get("repo"), e.get("branch"))
+        if pair is None or pair[0] != repo.resolve() or e.get("branch") == pin or not entry_holds(e):
+            continue
+        if e.get("branch") not in known and not (pin and entry_builds(repo, e, sid, topic, rel, main, refs)):
+            continue
+        waiting = {pair}
+        while True:
+            more = {queue_branch(x.get("repo"), x.get("branch")) for x in entries if any(
+                queue_branch(w.get("repo") or x.get("repo"), w.get("branch")) in waiting
+                for w in x.get("after") or [] if isinstance(w, dict))}
+            more.discard(None)
+            if more <= waiting:
+                break
+            waiting.update(more)
+        dependents = sorted({x["branch"] if queue_branch(x.get("repo"), x["branch"])[0] == pair[0]
+                             else "%s:%s" % (x["repo"], x["branch"]) for x in entries
+                             if x is not e and queue_branch(x.get("repo"), x.get("branch")) in waiting})
+        selection = "--step %s=%s" % (sid, pin) if pin else "--clear-picks (%s)" % sid
+        conflicts.append("%s conflicts with the queue entry of %s; cancel that entry and dependents %s first "
+                         "(dispatch BRANCH --cancel)" % (selection, e["branch"], ", ".join(dependents) or "(none)"))
+    return conflicts
+
+
+def picks_conflicts(repo, entries, rows, pins, typed, kept, clear, elsewhere, rel, main, refs, unpinned=None):
+    """Every conflict the picks meet (pin_conflicts' lines). PINS are the picks' pins, TYPED the ids typed in this
+    call, ROWS the plan with its waits resolved, UNPINNED the branch discovery gives a typed pin's step without it
+    (its running entry conflicts too). A finished step has none, nor does a kept pin whose row starts nothing (held,
+    or landed). A clear has one only where the step leaves its previous pin's branch: none where discovery finds that branch again, or holds
+    the step naming it among several. A cleared pin of a step the doc dropped counts unless another step has its branch."""
+    found = []
+    for row in rows:
+        sid, pin, previous = row["id"], pins.get(row["id"]), kept["step"].get(row["id"])
+        if row["status"] in DONE or (pin and sid not in typed and row["state"] in ("done", "held")):
+            continue
+        if not pin:
+            among = previous in {b for _, b in elsewhere.get(sid) or []}
+            if not clear or not previous or row["branch"] == previous or (row["state"] == "held" and among):
+                continue
+        known = {previous, (unpinned or {}).get(sid)} if pin and sid in typed else previous
+        found.extend(pin_conflicts(repo, entries, sid, pin, row["topic"], rel, main, refs, previous=known))
+    if clear:
+        ids, resolved = {r["id"] for r in rows}, {r["branch"] for r in rows}
+        for sid, previous in kept["step"].items():
+            if sid not in ids and previous not in resolved:
+                found.extend(pin_conflicts(repo, entries, sid, None, "", rel, main, refs, previous=previous))
+    return found
 
 
 def slug_of(rel):
@@ -720,18 +945,25 @@ def newest_blob(repo, ref, topic):
     return found[-1][1] if found else ""
 
 
-def names_step(repo, name, topic, rel, sid, main=None, refs=None):
+def names_step(repo, name, topic, rel, sid, main=None, refs=None, own_only=False):
     """True when NAME's brief (at its tip, BACKUP_RE backup copies, published/retired build-intent ref, its
     status/commit record on tip or backups, or the newest commit touching its brief past origin/<main>) names REL's
-    step SID."""
+    step SID. OWN_ONLY: a branch whose own brief names other steps of REL is not judged by its commits, which it may
+    have inherited (messages_naming's rule). The status and own-topic roads never ask for it: a branch that built the
+    step before its brief moved on to the next one is still that step's."""
     own_refs, backup_refs = _branch_candidate_refs(repo, name, refs=refs)
     all_refs = own_refs + backup_refs
+    own_sids = set()
     for ref in all_refs:
         for t in briefs_at(repo, ref, topic) or []:
-            if sid in _brief_steps(t, rel):
+            ids = _brief_steps(t, rel)
+            own_sids.update(ids)
+            if sid in ids:
                 return True
     for t in _intent_briefs(repo, name, topic):
-        if sid in _brief_steps(t, rel):
+        ids = _brief_steps(t, rel)
+        own_sids.update(ids)
+        if sid in ids:
             return True
     if not main:
         main = landed.main_name(repo)
@@ -749,7 +981,7 @@ def names_step(repo, name, topic, rel, sid, main=None, refs=None):
     if not base:
         return False
     for ref in existing_all:
-        if _msg_names_step(repo, base, ref, rel, sid, own=name, cand_refs=existing_all):
+        if not (own_only and own_sids) and _msg_names_step(repo, base, ref, rel, sid, own=name, cand_refs=existing_all):
             return True
     for ref in existing_own:
         r = git(repo, "log", "-1", "--format=%H", "%s..%s" % (base, ref), "--", pat)
@@ -914,13 +1146,39 @@ def entry_holds(e):
     return not (st == "ended" and e.get("kind") == "finish")
 
 
-def branch_state(repo, s, b, rel, main, queued):
-    """The state and why of a step whose branch b was found (plan()'s branch road): done, held, queued, put or live."""
-    v = "unknown"
+def landed_verdict(repo, b):
     try:
-        v = landed.judge(str(repo), b, fetch=False)[0]
+        return landed.judge(str(repo), b, fetch=False)[0]
     except Exception:   # cq: broad-except a crashed reader reads unknown
-        v = "unknown"
+        return "unknown"
+
+
+def typed_pins(repo, picks, pins):
+    """The ids pinned in this call, each on a branch that exists (a kept pin's may be gone: its step is held)."""
+    typed = {p.partition("=")[0] for p in pins}
+    for sid in typed:
+        if not pick_branch_exists(repo, picks["step"][sid]):
+            raise Stop("--step %s=%s: branch does not exist or is not a supported claude/* branch"
+                       % (sid, picks["step"][sid]))
+    return typed
+
+
+def pin_rest(rel, sid):
+    """What to do once a pin's branch landed part done: the pin decides its step until it is replaced, whatever the
+    status line names."""
+    return "mark it done, or seed its rest and pin that branch (`dispatch --ship %s --step %s=<new>`)" % (rel, sid)
+
+
+def gone_pin(repo, sid, pin, rel):
+    """Why a kept pin whose branch no longer exists holds its step: a proved landing is said, never read as a loss."""
+    if landed_verdict(repo, pin) == "landed":
+        return "kept --step %s=%s: its branch landed and is gone: %s" % (sid, pin, pin_rest(rel, sid))
+    return "kept --step %s=%s: branch is gone here and on origin; pin another, or %s" % (sid, pin, CLEAR_HINT)
+
+
+def branch_state(repo, s, b, rel, main, queued, pinned=False):
+    """The state and why of a step whose branch b was found (plan()'s branch road): done, held, queued, put or live."""
+    v = landed_verdict(repo, b)
     unstamped = s.get("status") == "not started" or not (s.get("status_text") or "").strip()
     if v == "landed" and unstamped:
         return "done", "landed, its status not stamped yet"
@@ -928,6 +1186,8 @@ def branch_state(repo, s, b, rel, main, queued):
         # a wip (`part done`), blocked or unreadable status ("in progress", which keel reads as no status)
         # whose first branch landed is no finished step: hold it, and its dependents with it, rather than read
         # the landing as the step's end (the landing reviews' picks)
+        if pinned:
+            return "held", "kept --step %s=%s: its branch landed: %s" % (s["id"], b, pin_rest(rel, s["id"]))
         said = s.get("status") or "%r (a status keel does not read)" % (s.get("status_text") or "").split(" — ")[0][:40]
         return "held", ("%s is %s and its branch landed: mark it done, or seed its rest and "
                         "stamp the step with that branch (keel step %s %s wip --branch <new> "
@@ -950,11 +1210,9 @@ def branch_state(repo, s, b, rel, main, queued):
         return "live", ""
 
 
-def plan(repo, rel, dispatch, fetch=True):
-    """The ship's plan: (header facts, [row per step]). Seeds and queues nothing (it fetches, and landed.py may keep
-    a proof)."""
-    main = landed.main_name(repo)
-    if fetch and git(repo, "remote", "get-url", "origin").returncode == 0:
+def fetch_ship_refs(repo, main):
+    """Refresh the ship's branch, intent and picks snapshots, pruning only their own namespaces."""
+    if git(repo, "remote", "get-url", "origin").returncode == 0:
         # --prune drops only these refspecs' own refs: a step branch gone from origin is read gone, never as its seed
         r = git(repo, "fetch", "-q", "--prune", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main),
                 "+refs/heads/claude/*:refs/remotes/origin/claude/*", timeout=300)
@@ -964,6 +1222,37 @@ def plan(repo, rel, dispatch, fetch=True):
                 "+refs/build-intent/claude/*:refs/build-intent-origin/claude/*", timeout=120)
         if r.returncode:
             raise Stop("could not fetch origin's build-intent refs: %s" % r.stderr.strip()[:200])
+        r = git(repo, "fetch", "-q", "--prune", "--no-tags", "origin",
+                "+refs/ship-picks/*:refs/ship-picks-origin/*", timeout=120)
+        if r.returncode:
+            raise Stop("could not fetch origin's ship-picks refs: %s" % r.stderr.strip()[:200])
+
+
+def discover(repo, s, topic, refs, rel, main, elsewhere, queued, entries):
+    """(direct, branch) discovery gives step S with no pin: its status line or own topic, else `elsewhere`; a branch
+    no queue entry names yields to the queue's entry of the topic where that is this step's too."""
+    direct = b = _step_branch_direct(repo, s, topic, refs, rel, main=main)
+    if not b:
+        hits = elsewhere.get(s["id"]) or []
+        b = max(hits)[1] if hits else None
+    if b and b not in queued:
+        # the branch the queue's entry of this topic names, where it is this step's too, before a newer seed: a
+        # second host's --ship that lost the race (its put refused on the clash, the fix round) holds a newer
+        # seed of the step, which a re-run would put, and be refused, again and again
+        # (only an entry that holds the key as the queue's put reads it: entry_holds)
+        qb = next((e.get("branch") for e in entries if e.get("topic") == topic and e.get("branch") in refs
+                   and Path(str(e.get("repo") or "")).name == repo.name and entry_holds(e)), None)
+        if qb and qb != b and names_step(repo, qb, topic, rel, s["id"], main=main, refs=refs):
+            b = direct = qb
+    return direct, b
+
+
+def plan(repo, rel, dispatch, fetch=True, pins=(), skip=(), only=None, clear=False):
+    """The ship's plan: (header facts, [row per step]). Seeds and queues nothing (it fetches, and landed.py may keep
+    a proof)."""
+    main = landed.main_name(repo)
+    if fetch:
+        fetch_ship_refs(repo, main)
     shown = git(repo, "show", "refs/remotes/origin/%s:%s" % (main, rel))
     if shown.returncode:
         raise Stop("%s is not on origin/%s: each step's run reads its entry there, so land the doc first" % (rel, main))
@@ -972,39 +1261,43 @@ def plan(repo, rel, dispatch, fetch=True):
     steps = parsed.get("steps") or []
     if not steps:
         raise Stop("%s has no step under an Action plan heading" % rel)
+    kept, picks_sha, picks_remote = read_picks(repo, rel, clear)
+    picks = merge_picks(empty_picks() if clear else kept, steps, pins, skip, only)
     items = {i["id"]: i for i in parsed.get("items") or []}
     slug, today, host = slug_of(rel), datetime.date.today().isoformat(), host_name()
     refs = branch_refs(repo)
+    typed = typed_pins(repo, picks, pins)
     elsewhere = briefs_naming(repo, refs, rel, main=main)
     else_topics = [re.sub(r"^\d{4}-\d{2}-\d{2}-", "", b.rsplit("/", 1)[-1])
-                   for hits in elsewhere.values() for _, b in hits]
+                   for b in [*kept["step"].values(), *picks["step"].values(),
+                             *(b for hits in elsewhere.values() for _, b in hits)]]
     entries = queue_entries(dispatch, repo, [topic_of(slug, s["n"]) for s in steps] + else_topics)
     rname = repo.name
     entries = [e for e in entries if not entry_done(e)]   # a done or cancelled job queues nothing (round 2's review)
     queued = {e.get("branch") for e in entries if e.get("branch") and Path(str(e.get("repo") or "")).name == rname}
     queued_topics = {e.get("topic") for e in entries if e.get("topic") and Path(str(e.get("repo") or "")).name == rname}
-    rows, by_id, holders = [], {}, {}
+    rows, by_id, holders, unpinned = [], {}, {}, {}
     for s in steps:
         topic = topic_of(slug, s["n"])
         row = {"id": s["id"], "n": s["n"], "what": s["what"], "topic": topic, "tier": tier_of(s.get("who")),
                "after": s.get("after") or [], "status": s.get("status"), "branch": None, "waits": [], "why": ""}
         proj = project_of(s.get("who"))
-        direct = _step_branch_direct(repo, s, topic, refs, rel, main=main) if s.get("status") not in DONE else None
-        b = direct
-        if not b and s.get("status") not in DONE:
-            hits = elsewhere.get(s["id"]) or []
-            b = max(hits)[1] if hits else None
-        if b and b not in queued:
-            # the branch the queue's entry of this topic names, where it is this step's too, before a newer seed: a
-            # second host's --ship that lost the race (its put refused on the clash, the fix round) holds a newer
-            # seed of the step, which a re-run would put, and be refused, again and again
-            # (only an entry that holds the key as the queue's put reads it: entry_holds)
-            qb = next((e.get("branch") for e in entries if e.get("topic") == topic and e.get("branch") in refs
-                       and Path(str(e.get("repo") or "")).name == rname and entry_holds(e)), None)
-            if qb and qb != b and names_step(repo, qb, topic, rel, s["id"], main=main, refs=refs):
-                b = direct = qb
+        pin = picks["step"].get(s["id"])
+        pin_exists = bool(pin and pick_branch_exists(repo, pin))
+        found = (discover(repo, s, topic, refs, rel, main, elsewhere, queued, entries)
+                 if s.get("status") not in DONE and (not pin or s["id"] in typed) else (None, None))
+        if pin:
+            # the pin decides the step; the branch discovery would have used is the typed pin's conflict evidence
+            # (a branch the status line names may be running the step under a brief that names another one)
+            direct = b = pin if pin_exists else None
+            if found[1] and found[1] != pin:
+                unpinned[s["id"]] = found[1]
+        else:
+            direct, b = found
         if s.get("status") in DONE:
             row["state"] = "done"
+        elif pin and not pin_exists:
+            row["state"], row["why"] = "held", gone_pin(repo, s["id"], pin, rel)
         elif s.get("kind") == "human" or HUMAN_PART.search("%s %s" % (s.get("kind"), s.get("who") or "")):
             row["state"], row["why"] = "held", "a human step"
         elif proj and proj not in (rname, "—", "-"):
@@ -1016,8 +1309,8 @@ def plan(repo, rel, dispatch, fetch=True):
         elif not direct and b and several_named(elsewhere, s["id"]):
             # one step's `elsewhere` commits or briefs name more than one branch: never a guess at which builds it
             row["state"], row["why"] = "held", ("%s: stamp the live branch in the doc (keel step %s %s wip --branch "
-                                                "<branch> --stamp) or drop the stale one"
-                                                % (several_named(elsewhere, s["id"]), rel, s["id"]))
+                                                "<branch> --stamp), use --step %s=BRANCH, or drop the stale one"
+                                                % (several_named(elsewhere, s["id"]), rel, s["id"], s["id"]))
         elif b and b in holders:
             # one branch whose brief names two steps (Steps: S2, S3) is the first row's: this row puts nothing (a put
             # would wait on its own branch, which the queue refuses), and its dependents wait on that branch (round 5)
@@ -1026,7 +1319,7 @@ def plan(repo, rel, dispatch, fetch=True):
             row["state"] = {"put": "queued", "held": "held"}.get(first["state"], first["state"])
         elif b:
             row["branch"] = b
-            row["state"], row["why"] = branch_state(repo, s, b, rel, main, queued)
+            row["state"], row["why"] = branch_state(repo, s, b, rel, main, queued, pinned=bool(pin))
         elif topic in queued_topics:
             # an entry of this topic whose branch is no proved step of this doc (another doc of the same slug, or a
             # branch never pushed): held and said, never read as this step's, so nothing waits on a branch unknown
@@ -1039,8 +1332,12 @@ def plan(repo, rel, dispatch, fetch=True):
         by_id[s["id"]] = row
         if row["branch"] and row["branch"] not in holders:
             holders[row["branch"]] = s["id"]
+    apply_picks(rows, picks)
     resolve_waits(repo, main, slug, rows, by_id, items, rel)
-    return {"repo": str(repo), "doc": rel, "main": main, "base": base, "slug": slug}, rows
+    conflicts = picks_conflicts(repo, entries, rows, picks["step"], typed, kept, clear, elsewhere, rel, main, refs,
+                                unpinned=unpinned)
+    return {"repo": str(repo), "doc": rel, "main": main, "base": base, "slug": slug,
+            "picks": picks, "picks_sha": picks_sha, "picks_remote": picks_remote, "conflicts": conflicts}, rows
 
 
 def resolve_waits(repo, main, slug, rows, by_id, items, rel=""):
@@ -1246,9 +1543,14 @@ def show(head, rows, dry):
 
 
 def cmd_queue(a):
+    if a.clear_picks and (a.step or a.skip or a.only is not None):
+        raise Stop("give --clear-picks alone; set new picks in a subsequent call")
     if a.json and not a.dry_run:
         # the JSON is the plan alone: progress lines after it would leave stdout no JSON (the fourth landing review)
         raise Stop("--json prints the plan only: give it with --dry-run")
+    typed = bool(a.step or a.skip or a.only is not None or a.clear_picks)
+    if typed and not a.dry_run and picks_refused():
+        raise Stop("typed picks require an attended caller; use --dry-run to preview")
     dispatch = Path(a.dispatch or HERE / "dispatch")
     pickup = Path(a.pickup or HERE / "pickup")
     doc = Path(a.doc).expanduser()
@@ -1266,13 +1568,21 @@ def cmd_queue(a):
             raise Stop("%s is not in %s" % (a.doc, a.repo))
     if top is None:
         raise Stop("%s is no git checkout" % a.repo)
-    head, rows = plan(top, rel, dispatch, fetch=not a.no_fetch)
+    head, rows = plan(top, rel, dispatch, fetch=not a.no_fetch, pins=a.step, skip=a.skip,
+                      only=a.only, clear=a.clear_picks)
+    if head["conflicts"]:
+        if not a.dry_run:
+            raise Stop("; ".join(head["conflicts"]))
+        for conflict in head["conflicts"]:
+            print("warning: " + conflict, file=sys.stderr)
     if a.json:
         print(json.dumps({"head": head, "steps": rows}, indent=1))
     else:
         print(show(head, rows, a.dry_run))
     if a.dry_run:
         return 0
+    if typed:
+        write_picks(top, rel, head["picks"], head["picks_sha"], head["picks_remote"])
     # seeds in the order of dependence (plan's rows hold the doc's order, and a wait names an earlier-resolved row)
     order = topo(rows)
     failed = []
@@ -1820,6 +2130,10 @@ def main(argv):
     q.add_argument("--no-fetch", action="store_true")
     q.add_argument("--dispatch")
     q.add_argument("--pickup")
+    q.add_argument("--step", action="append", default=[])
+    q.add_argument("--skip", action="append", default=[])
+    q.add_argument("--only", action="append")
+    q.add_argument("--clear-picks", action="store_true")
     c = sub.add_parser("carry")
     c.add_argument("docfile")
     c.add_argument("step")

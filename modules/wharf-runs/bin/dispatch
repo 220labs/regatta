@@ -8,7 +8,7 @@
 #                 [--background allow|deny] [--yolo] [--mode default|ask|dnd|yolo] [--priority low|normal|high|force]
 #                 [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person] [--after BRANCH2]...
 # dispatch BRANCH --resume-entry [--repo DIR] [--answer JSON] [--on here] [--needs a,b]
-# dispatch --ship DOC [--repo DIR] [--dry-run]
+# dispatch --ship DOC [--repo DIR] [--dry-run] [--step SN=BRANCH] [--skip SN[,SN]] [--only SN[,SN]] [--clear-picks]
 # dispatch --watch QID [--for MIN]
 # dispatch --status
 # dispatch --slots
@@ -184,6 +184,9 @@
 #               that step alone). Seeds route no page and base on origin/<main>. One step alone still goes as before: pickup seed, then dispatch BRANCH (or --next).
 #               Each put passes --queue-only: a topic another branch's entry holds (two hosts' --ship seeding one step at
 #               once) is refused and its row held, never a one-shot that builds the step twice (ship-queue's fix round).
+#               Owner picks: --step SN=BRANCH pins an existing branch; --skip SN[,SN] adds holds;
+#               --only SN[,SN] replaces the included selection. Kept on refs/ship-picks/* with an exact lease.
+#               --clear-picks alone writes empty picks. Typed picks require attendance except with --dry-run.
 #   --queue-only  a run now (no --at) goes on the queue or not at all: where the queue cannot take it (a clash with
 #               another branch's entry of its topic, any refusal of the queue's own) or this host has no queue home, it
 #               is refused, exit 2, its reason the last line, rather than scheduled as a one-shot (--ship's puts pass it).
@@ -1098,11 +1101,16 @@ kids="$HOME/.sheepfold/children"   # Sheepfold's child links (header, The child 
 # is named `host` (a branch is claude/*)
 if [ "${1:-}" = host ]; then shift; exec python3 "$QG" switch "$@" --host "$self_host"; fi   # a gate: never the stand-in
 ship=""   # ship-queue: --ship DOC, a Course doc's whole plan on the queue (bin/shipqueue.py)
+ship_picks=()   # owner picks: forwarded intact, validated before any store or queue write
 qonly=0; q_refused=""   # --queue-only: no one-shot where the queue cannot take a run now (--ship's puts; its fix round)
 while [ $# -gt 0 ]; do
   case "$1" in
     --queue-only) qonly=1; shift;;
     --ship) ship="${2:-}"; [ -n "$ship" ] || { echo "dispatch: --ship takes a Course doc" >&2; exit 2; }; shift 2;;
+    --step|--skip|--only)
+              [ $# -ge 2 ] || { echo "dispatch: $1 takes a value" >&2; exit 2; }
+              ship_picks+=("$1" "$2"); shift 2;;
+    --clear-picks) ship_picks+=("$1"); shift;;
     --start|--launch) [ $# -ge 4 ] || { echo "dispatch: --start PROMPT DIR NAME" >&2; exit 2; }
               start=1; lprompt="$2"; ldir="$3"; lname="$4"; shift 4;;
     --session-id) lsid="$2"; shift 2;;
@@ -1247,6 +1255,9 @@ if [ -z "$fromq${DISPATCH_LABEL:-}" ]; then
 fi
 # ship-queue (2026-11-24): every open step of the doc's Action plan seeded and queued at once, each waiting on the
 # branches of the steps its after: names (header, --ship); nothing else rides with it
+if [ -z "$ship" ] && [ "${#ship_picks[@]}" -gt 0 ]; then
+  echo "dispatch: --step, --skip, --only and --clear-picks require --ship" >&2; exit 2
+fi
 if [ -n "$ship" ]; then
   # every flag by what its parse sets, a cleared value too (`--on here`, `--harness claude`): none rides silently
   if [ -n "$branch$life$at$on$note$mode$origin$account$fallback$bg$harness$needs$qverb$end$fromq$waitwhy$kick${afters[*]+x}" ] \
@@ -1254,14 +1265,14 @@ if [ -n "$ship" ]; then
      || [ "$on_seen$on_here$on_auto$harness_seen$replace$resume_entry$requeue$why_seen$lfork$finishq$kstream" != 00000000000 ] \
      || [ "$cancel$next$probe$yolo$ifroom$hardpin$start$headless$force$sweep$resumed" != 00000000000 ] \
      || [ "$model_given$effort_given$prio_given$be_skipper$person" != 00000 ] || [ -n "${WEEKLY_RUN:-}" ]; then
-    echo "dispatch: --ship takes a Course doc, --repo DIR and --dry-run alone (one step: pickup seed, then dispatch BRANCH)" >&2; exit 2
+    echo "dispatch: --ship takes a Course doc, --repo DIR and --dry-run alone, plus --step, --skip, --only and --clear-picks (one step: pickup seed, then dispatch BRANCH)" >&2; exit 2
   fi
   # every put is --queue-only, which a host with no queue home refuses: refused here, before a seed is pushed to origin
   # with no entry to build it (the fix round's build review); a dry run still prints the plan
   if [ "$dry" = 0 ] && ! queue_on; then
     echo "dispatch: --ship is refused, nothing seeded — this host has no queue home (wharf-runs/queue-repo), and each step's put is --queue-only: run it on a host with one" >&2; exit 2
   fi
-  exec python3 "$here/bin/shipqueue.py" queue "$ship" ${repo_given:+--repo "$repo"} $([ "$dry" = 1 ] && echo --dry-run) --dispatch "$here/bin/dispatch"
+  exec python3 "$here/bin/shipqueue.py" queue "$ship" ${repo_given:+--repo "$repo"} $([ "$dry" = 1 ] && echo --dry-run) ${ship_picks[@]+"${ship_picks[@]}"} --dispatch "$here/bin/dispatch"
 fi
 # a preference and a pin at once: the later flag would win silently over a pin the caller typed
 [ "$on_seen$hardpin" != 11 ] || { echo "dispatch: give one of --on and --pin" >&2; exit 2; }

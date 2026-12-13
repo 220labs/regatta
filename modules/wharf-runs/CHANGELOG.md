@@ -11,6 +11,16 @@
   the agent writes the report and hands back one line, each path named per round and removed before its
   spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 
+- `dispatch --ship` keeps owner picks (ship-steps S3): `--step SN=BRANCH`, `--skip`, `--only` and
+  `--clear-picks`, stored on origin's `refs/ship-picks/<doc path>-<sha256>` as an orphan commit under the store's
+  own git identity, pushed through the normal pre-push hook with an exact lease (a moved store says to plan again,
+  a hook decline names `repos --hooks`); a clear writes empty picks, never a deletion. Everything is checked before
+  any write, and a run stops only where a step would start twice: a typed pin meets the running entry of its own
+  step's branch, the branch the step's status line or discovery would give it included, and a clear checks every
+  readable pin of the old payload (a legacy or invalid store too) and the pins of steps the doc dropped. A pin
+  decides its step until it is replaced: one whose branch landed part done or is gone holds the step. Dry runs
+  preview unattended picks; typed picks need an attended caller.
+
 - ci-solid S13: a failed CI check rechecks the PR head after downloading failure logs and immediately before
   clearing `ci-asked`. A moved or unreadable head keeps the label and the original red verdict, so an older
   check cannot make a newer held head's Linux share skip. Regression covers an unchanged head and both races.

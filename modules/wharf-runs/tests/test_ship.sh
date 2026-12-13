@@ -1479,5 +1479,511 @@ has "$T/cancel.out" "dispatch: $PBR is step S1 of the ship docs/pd-2026-11-20.md
 check "$(grep -c 'of the ship' "$T/cancel.out")" "0" "  an unrelated branch carrying the stray brief: no notice"
 check "$(grep -c 'S9' "$T/cancel.out")" "0" "  (the stray brief's step is named nowhere)"
 
+echo "owner picks: flags, origin persistence, exact leases and recovery"
+for flag in --step --skip --only --clear-picks; do
+  "$B/dispatch" "$flag" S1 --repo "$R" --dry-run > "$T/out" 2>&1
+  check "$?" "2" "$flag outside --ship is refused"
+  has "$T/out" "require --ship" "  names the required mode"
+done
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --only S999 --dry-run > "$T/out" 2>&1
+check "$?" "2" "--ship forwards owner picks for validation"
+has "$T/out" "unknown step ids" "  unknown id refused"
+python3 - "$B" "$T" <<'PY'
+import json, os, subprocess, sys
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import shipqueue as q
+
+root = Path(sys.argv[2]) / "picks"
+root.mkdir()
+repo, origin = root / "shop", root / "origin.git"
+def g(where, *args, text=None):
+    r = subprocess.run(["git", "-C", str(where), *args], input=text, text=True, capture_output=True)
+    assert r.returncode == 0, (args, r.stderr)
+    return r.stdout.strip()
+g(root, "init", "-q", "--bare", str(origin))
+g(root, "clone", "-q", str(origin), str(repo))
+rel = "docs/picks-2026-12-01.md"
+(repo / "docs").mkdir()
+(repo / rel).write_text('''# Picks
+## Action plan
+- **S1 — first** — a · session `worker` | project `shop` | — · after: — · status: not started
+- **S2 — second** — b · session `worker` | project `shop` | — · after: S1 · status: not started
+- **S3 — done** — c · session `worker` | project `shop` | — · after: — · status: done
+''')
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "init")
+g(repo, "push", "-q", "origin", "main")
+dispatch = root / "dispatch"
+dispatch.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"entries": []}\'\n')
+dispatch.chmod(0o755)
+ref = "refs/ship-picks/" + q.picks_name(rel)
+tracked = ref.replace("ship-picks/", "ship-picks-origin/")
+def plan(**kw):
+    return q.plan(repo, rel, dispatch, **kw)
+def cli(*flags):
+    return q.main(["queue", rel, "--repo", str(repo), "--dispatch", str(dispatch), *flags])
+def stop(fn, word):
+    try:
+        fn()
+    except q.Stop as e:
+        assert word in str(e), str(e)
+    else:
+        raise AssertionError("expected refusal: " + word)
+def row(rows, sid):
+    return q.by(rows, sid)
+
+assert q.picks_name("docs/a/b.lock.md").startswith("docs-a-b-lock-md-")
+assert q.picks_name("docs/a/b.md") != q.picks_name("docs/b.md")
+# Legacy names collide; migration explicitly creates separate stores and never changes the legacy ref.
+collisions = ("docs/a-b-2026-12-01.md", "docs/a/b-2026-12-01.md")
+assert q.legacy_picks_name(collisions[0]) == q.legacy_picks_name(collisions[1])
+assert q.picks_name(collisions[0]) != q.picks_name(collisions[1])
+legacy = {"step": {}, "skip": ["S1"], "only": None}
+legacy_ref = "refs/ship-picks/" + q.legacy_picks_name(collisions[0])
+blob = g(repo, "hash-object", "-w", "--stdin", text=json.dumps(legacy))
+tree = g(repo, "mktree", text="100644 blob %s\tpicks.json\n" % blob)
+legacy_tip = g(repo, "commit-tree", tree, text="legacy picks")
+g(repo, "push", "-q", "origin", "%s:%s" % (legacy_tip, legacy_ref))
+def fetch_picks():
+    g(repo, "fetch", "-q", "--prune", "--no-tags", "origin", "+refs/ship-picks/*:refs/ship-picks-origin/*")
+fetch_picks()
+for doc in collisions:
+    stop(lambda: q.read_picks(repo, doc), "ambiguous legacy")
+    previous, lease, remote = q.read_picks(repo, doc, clear=True)
+    assert previous == legacy and lease == "" and remote
+    q.write_picks(repo, doc, q.empty_picks(), lease, remote)
+    assert g(origin, "rev-parse", legacy_ref) == legacy_tip
+fetch_picks()
+selections = ({"step": {}, "skip": ["S2"], "only": None}, {"step": {}, "skip": [], "only": ["S3"]})
+for doc, selection in zip(collisions, selections):
+    previous, lease, remote = q.read_picks(repo, doc)
+    assert previous == q.empty_picks() and lease
+    q.write_picks(repo, doc, selection, lease, remote)
+fetch_picks()
+assert [q.read_picks(repo, doc)[0] for doc in collisions] == list(selections)
+other_ref = "refs/ship-picks/" + q.picks_name(collisions[1])
+other_tip = g(origin, "rev-parse", other_ref)
+previous, lease, remote = q.read_picks(repo, collisions[0], clear=True)
+assert previous == selections[0]
+q.write_picks(repo, collisions[0], q.empty_picks(), lease, remote)
+assert json.loads(g(origin, "show", "refs/ship-picks/%s:picks.json" % q.picks_name(collisions[0]))) == q.empty_picks()
+assert g(origin, "rev-parse", other_ref) == other_tip
+assert g(origin, "rev-parse", legacy_ref) == legacy_tip
+g(repo, "update-ref", "refs/heads/--sweep", "main")
+unsupported = ("main", "claude/h/at@mark", "claude/" + "a" * 201)
+for branch in unsupported[1:]:
+    g(repo, "branch", branch)
+for branch in unsupported:
+    assert not q.pick_branch_exists(repo, branch)
+    assert cli("--dry-run", "--step", "S1=" + branch) == 2
+    with patch.object(q, "write_picks") as write, patch.object(q, "put_row") as put:
+        assert cli("--step", "S1=" + branch) == 2
+        write.assert_not_called()
+        put.assert_not_called()
+    with patch.object(q, "_git_in") as objects:
+        stop(lambda: q.write_picks(repo, rel, {"step": {"S1": branch}, "skip": [], "only": None}, "", True), "grammar")
+        objects.assert_not_called()
+for flags in (("--only", ""), ("--skip", "S99"), ("--step", "bad"), ("--step", "S1=missing"), ("--step", "S1=--sweep")):
+    assert cli("--dry-run", *flags) == 2
+assert not g(repo, "for-each-ref", "--format=%(refname)", ref)
+assert cli("--dry-run", "--skip", "S1,S2") == 0
+assert not g(repo, "for-each-ref", "--format=%(refname)", ref)
+# The real pre-push template must accept the store with the agent guard active.
+hook = repo / ".git/hooks/pre-push"
+hook.write_bytes((Path(sys.argv[1]).parents[1] / "wharf/templates/code/git-hooks/pre-push").read_bytes())
+hook.chmod(0o755)
+assert cli("--skip", "S1,S2") == 0
+sha = g(origin, "rev-parse", ref)
+assert g(origin, "rev-list", "--parents", "-1", sha) == sha
+assert json.loads(g(origin, "show", ref + ":picks.json"))["skip"] == ["S1", "S2"]
+head, rows = plan()
+assert head["picks_sha"] == sha and row(rows, "S1")["state"] == "held"
+# A remote read always wins over an unrelated local ref.
+g(repo, "update-ref", ref, "main")
+assert q.read_picks(repo, rel)[0]["skip"] == ["S1", "S2"]
+assert cli("--dry-run", "--clear-picks", "--only", "S3") == 2
+head, _ = plan(clear=True)
+with patch.object(q, "plan", return_value=(head, [])):
+    assert cli("--clear-picks") == 0
+assert json.loads(g(origin, "show", ref + ":picks.json")) == q.empty_picks()
+assert cli("--only", "S3") == 0
+assert plan()[0]["picks"] == {"step": {}, "skip": [], "only": ["S3"]}
+# Clearing itself writes the specified empty orphan, with no seed side effect in this unit call.
+head, _ = plan(clear=True)
+q.write_picks(repo, rel, q.empty_picks(), head["picks_sha"], True)
+assert json.loads(g(origin, "show", ref + ":picks.json")) == q.empty_picks()
+assert len(g(origin, "rev-list", "--parents", "-1", ref).split()) == 1
+# Another writer moves origin after planning: the exact lease refuses, never clobbers.
+head, _ = plan()
+q.write_picks(repo, rel, {"step": {}, "skip": ["S2"], "only": None}, head["picks_sha"], True)
+new_sha = g(origin, "rev-parse", ref)
+stop(lambda: q.write_picks(repo, rel, q.empty_picks(), head["picks_sha"], True), "picks moved since this plan")
+assert g(origin, "rev-parse", ref) == new_sha
+# A host whose git identity is only in the environment (which _git_in drops) writes picks under the store's own.
+ident = {k: "env-only" for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")}
+ident.update(GIT_AUTHOR_EMAIL="env@example.invalid", GIT_COMMITTER_EMAIL="env@example.invalid",
+             GIT_CONFIG_GLOBAL=os.devnull, EMAIL="")
+with patch.dict(os.environ, ident):
+    q.write_picks(repo, rel, {"step": {}, "skip": ["S1"], "only": None}, new_sha, True)
+assert g(origin, "log", "-1", "--format=%an <%ae>", ref) == "%s <%s>" % (q.PICKS_IDENTITY["GIT_AUTHOR_NAME"],
+                                                                     q.PICKS_IDENTITY["GIT_AUTHOR_EMAIL"])
+new_sha = g(origin, "rev-parse", ref)
+# Invalid JSON, a non-commit object and a commit without picks.json all need explicit recovery.
+bad_commits = []
+for payload in ("{", json.dumps({"step": {"S1": ""}, "skip": [], "only": None}),
+                json.dumps({"step": {"S1": "main"}, "skip": [], "only": None})):
+    blob = g(repo, "hash-object", "-w", "--stdin", text=payload)
+    tree = g(repo, "mktree", text="100644 blob %s\tpicks.json\n" % blob)
+    bad_commits.append(g(repo, "commit-tree", tree, text="bad picks"))
+for obj in (g(repo, "hash-object", "-w", "--stdin", text="bad"), g(repo, "rev-parse", "main"), *bad_commits):
+    g(repo, "push", "-q", "origin", "+%s:%s" % (obj, ref))
+    stop(plan, "--clear-picks")
+    head, _ = plan(clear=True)
+    assert head["picks_sha"] == obj
+    q.write_picks(repo, rel, q.empty_picks(), obj, True)
+    assert plan()[0]["picks"] == q.empty_picks()
+# An installed older hook refuses: no bypass, no seed call, actionable hint.
+hook.write_text('#!/bin/sh\nexit 1\n')
+before = g(origin, "rev-parse", ref)
+assert cli("--skip", "S1,S2") == 2
+assert g(origin, "rev-parse", ref) == before
+hook.unlink()
+# A pin settles discovery; a kept pin that disappears holds instead of seeding.
+pin = "claude/h/2026-12-01-picked"
+g(repo, "checkout", "-qb", pin)
+(repo / "work").write_text("work")
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "work")
+g(repo, "push", "-q", "origin", pin)
+g(repo, "checkout", "-q", "main")
+head, rows = plan(pins=["S1=" + pin], skip=["S2"])
+assert row(rows, "S1")["branch"] == pin
+q.write_picks(repo, rel, head["picks"], head["picks_sha"], True)
+g(repo, "branch", "-D", pin)
+g(origin, "update-ref", "-d", "refs/heads/" + pin)
+head, rows = plan()
+assert row(rows, "S1")["state"] == "held" and "branch is gone" in row(rows, "S1")["why"]
+stop(lambda: plan(pins=["S1=" + pin]), "branch does not exist")
+# Queue conflicts name the entry and dependents, and stop before the picks push.
+g(repo, "branch", pin)
+other, namesake = root / "other", root / "nested/shop"
+g(root, "init", "-q", str(other))
+namesake.parent.mkdir()
+g(root, "init", "-q", str(namesake))
+alias = root / "shop-link"
+alias.symlink_to(repo, target_is_directory=True)
+HEX = "%032x"   # an entry's id as dispatch-queue writes it: no cancel takes it, so no line may print it
+entries = [{"repo": str(repo), "branch": "claude/h/other", "topic": "picks-s1", "id": HEX % 1, "state": "queued"},
+           {"repo": str(repo), "branch": "claude/h/later", "topic": "picks-s2", "id": HEX % 2, "state": "queued",
+            "after": [{"branch": "claude/h/other"}]},
+           {"repo": str(repo), "branch": "claude/h/last", "topic": "another", "id": HEX % 3, "state": "queued",
+            "after": [{"branch": "claude/h/later"}]},
+           {"repo": "other", "branch": "claude/h/cross", "topic": "cross", "id": HEX % 4, "state": "queued",
+            "after": [{"repo": "shop", "branch": "claude/h/other"}]},
+           {"repo": str(other), "branch": "claude/h/alias", "topic": "alias", "id": HEX % 5, "state": "queued",
+            "after": [{"repo": str(alias), "branch": "claude/h/other"}]},
+           {"repo": str(repo), "branch": "claude/h/cross-end", "topic": "end", "id": HEX % 6, "state": "queued",
+            "after": [{"repo": "other", "branch": "claude/h/cross"}]},
+           {"repo": str(repo), "branch": "claude/h/unrelated", "topic": "unrelated", "id": HEX % 7, "state": "queued",
+            "after": [{"repo": "other", "branch": "claude/h/other"}]},
+           {"repo": str(other), "branch": "claude/h/other", "topic": "picks-s1", "id": HEX % 8, "state": "queued"},
+           {"repo": str(namesake), "branch": "claude/h/same-name", "topic": "picks-s1", "id": HEX % 9, "state": "queued"}]
+with patch.object(q, "queue_entries", return_value=entries), patch.object(q.landed, "_projects", return_value=root):
+    with patch.object(sys, "stderr", StringIO()) as err:
+        assert cli("--dry-run", "--step", "S1=" + pin) == 0
+    warning = err.getvalue()
+    before = g(origin, "rev-parse", ref)
+    head, _ = plan(pins=["S1=" + pin])
+    assert len(head["conflicts"]) == 1
+    for text in (warning, head["conflicts"][0]):
+        assert "entry of claude/h/other; cancel that entry and dependents " in text, text
+        named = text.split("dependents ", 1)[1].split(" first ", 1)[0].split(", ")
+        assert named == sorted([str(other) + ":claude/h/alias", "claude/h/cross-end", "claude/h/last", "claude/h/later",
+                                "other:claude/h/cross"]), named
+        assert "0" * 20 not in text, text
+    assert cli("--step", "S1=" + pin) == 2
+    assert g(origin, "rev-parse", ref) == before
+# Queue repo words are paths, independent of the narrower --after grammar.
+with patch.object(q.landed, "_projects", return_value=root):
+    for word in ("my shop", "my@shop", "my-shop"):
+        target = root / word
+        g(root, "init", "-q", str(target))
+        old = "claude/h/old"
+        jobs = [{"repo": word, "branch": old, "topic": "manual", "id": "word-active", "state": "running"},
+                {"repo": "other", "branch": "claude/h/consumer", "id": "word-consumer", "state": "queued",
+                 "after": [{"repo": word, "branch": old}]},
+                {"repo": word, "branch": "claude/h/unrelated", "id": "word-unrelated", "state": "queued",
+                 "after": [{"repo": "other", "branch": old}]}]
+        conflicts = q.pin_conflicts(target, jobs, "S1", pin, "picks-s1", rel, "main", {}, previous=old)
+        assert len(conflicts) == 1 and "entry of %s;" % old in conflicts[0], conflicts
+        assert "dependents other:claude/h/consumer first" in conflicts[0], conflicts
+# A stored pin is the association even when its active branch has no naming brief or commit.
+g(repo, "checkout", "-q", pin)
+(repo / "docs/handoff").mkdir()
+(repo / "docs/handoff/2026-12-01-picked.md").write_text("# picked\nSteps: S1 of %s\n" % rel)
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "Seed: picked")
+g(repo, "checkout", "-q", "main")
+manual = "claude/h/2026-12-01-manual"
+g(repo, "checkout", "-qb", manual, "main")
+(repo / "manual.txt").write_text("work")
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "manual work")
+g(repo, "checkout", "-q", "main")
+assert not q.names_step(repo, manual, "manual", rel, "S1")
+head, _ = plan(pins=["S1=" + manual])
+q.write_picks(repo, rel, head["picks"], head["picks_sha"], True)
+entries = [{"repo": str(repo), "branch": manual, "topic": "manual", "id": "manual-active", "state": "running"}]
+with patch.object(q, "queue_entries", return_value=entries):
+    head, rows = plan()
+    assert row(rows, "S1")["state"] == "queued" and row(rows, "S1")["branch"] == manual
+    picked_tip = g(repo, "rev-parse", pin)
+    g(repo, "branch", "-D", pin)
+    head, rows = plan(clear=True)
+    assert row(rows, "S1")["state"] == "seed" and "entry of %s;" % manual in head["conflicts"][0]
+    assert head["picks"] == q.empty_picks()
+    with patch.object(sys, "stderr", StringIO()) as err:
+        assert cli("--dry-run", "--clear-picks") == 0
+    assert "--clear-picks" in err.getvalue() and "entry of %s;" % manual in err.getvalue()
+    before = g(origin, "rev-parse", ref)
+    with patch.object(q, "write_picks") as write, patch.object(q, "put_row") as put:
+        assert cli("--clear-picks") == 2
+        write.assert_not_called()
+        put.assert_not_called()
+    assert g(origin, "rev-parse", ref) == before
+    g(repo, "branch", pin, picked_tip)
+    head, rows = plan(pins=["S1=" + pin])
+    assert row(rows, "S1")["state"] == "put" and "entry of %s;" % manual in head["conflicts"][0]
+    with patch.object(sys, "stderr", StringIO()) as err:
+        assert cli("--dry-run", "--step", "S1=" + pin) == 0
+    assert "entry of %s;" % manual in err.getvalue()
+    before = g(origin, "rev-parse", ref)
+    with patch.object(q, "write_picks") as write, patch.object(q, "put_row") as put:
+        assert cli("--step", "S1=" + pin) == 2
+        write.assert_not_called()
+        put.assert_not_called()
+    assert g(origin, "rev-parse", ref) == before
+    entries[0]["state"] = "ended"
+    assert plan(pins=["S1=" + pin])[0]["conflicts"] == []
+    assert plan(clear=True)[0]["conflicts"] == []
+    # A payload that fails validation still names the pins it holds: clear checks each before it seeds, whether the
+    # store is this document's own or a legacy one, and an ended entry releases it.
+    own_tip, legacy_own = g(origin, "rev-parse", ref), "refs/ship-picks/" + q.legacy_picks_name(rel)
+    mixed = ({"step": {"S1": manual, "S2": "main"}, "skip": [], "only": None},
+             {"step": {"S1": manual, "S2": None}, "skip": [], "only": None},
+             {"step": {"S1": manual}, "skip": "S2", "only": []},
+             {"step": {"S1": manual}})
+    for where in (legacy_own, ref):
+        if where == legacy_own:
+            g(origin, "update-ref", "-d", ref)
+        for payload in mixed:
+            blob = g(repo, "hash-object", "-w", "--stdin", text=json.dumps(payload))
+            tree = g(repo, "mktree", text="100644 blob %s\tpicks.json\n" % blob)
+            g(repo, "push", "-q", "origin", "+%s:%s" % (g(repo, "commit-tree", tree, text="mixed picks"), where))
+            stop(plan, "--clear-picks")
+            entries[0]["state"] = "running"
+            head, rows = plan(clear=True)
+            assert row(rows, "S1")["state"] in ("seed", "put") and len(head["conflicts"]) == 1, (where, payload, head)
+            assert "entry of %s;" % manual in head["conflicts"][0] and head["picks"] == q.empty_picks()
+            with patch.object(q, "write_picks") as write, patch.object(q, "put_row") as put:
+                assert cli("--clear-picks") == 2
+                write.assert_not_called()
+                put.assert_not_called()
+            entries[0]["state"] = "ended"
+            assert plan(clear=True)[0]["conflicts"] == []
+        g(origin, "update-ref", "-d", where)
+    g(repo, "push", "-q", "origin", "%s:%s" % (own_tip, ref))
+    assert plan()[0]["picks"]["step"] == {"S1": manual}
+# An S2 branch stacked on S1's naming commit owns only the steps its own brief names.
+left, right = "claude/h/2026-12-01-left", "claude/h/2026-12-01-right"
+g(repo, "checkout", "-qb", left, "main")
+(repo / "docs/handoff").mkdir()
+(repo / "docs/handoff/2026-12-01-left.md").write_text("# left\nSteps: S1 of %s\n" % rel)
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "Build S1 of %s" % rel)
+g(repo, "checkout", "-qb", right)
+(repo / "docs/handoff/2026-12-01-right.md").write_text("# right\nSteps: S2 of %s\n" % rel)
+g(repo, "add", ".")
+g(repo, "commit", "-qm", "Seed: right")
+g(repo, "checkout", "-q", "main")
+assert q.names_step(repo, left, "left", rel, "S1")
+assert not q.names_step(repo, right, "right", rel, "S1", own_only=True)
+found = q.messages_naming(repo, q.branch_refs(repo), rel, "main")
+assert {b for _, b in found["S1"]} == {left}
+entries = [{"repo": str(repo), "branch": right, "topic": "right", "id": "right-queued", "state": "queued"}]
+with patch.object(q, "queue_entries", return_value=entries):
+    head, rows = plan(pins=["S1=" + left])
+    assert head["conflicts"] == [] and row(rows, "S2")["state"] == "queued"
+    with patch.object(sys, "stderr", StringIO()) as err:
+        assert cli("--dry-run", "--step", "S1=" + left) == 0
+    assert not err.getvalue()
+    assert cli("--step", "S1=" + left) == 0
+    head, _ = plan()
+    assert head["picks"]["step"]["S1"] == left and head["conflicts"] == []
+    with patch.object(q, "write_picks") as write:
+        assert cli() == 0
+        write.assert_not_called()
+print("  ok   previous markerless pins, own-step commit attribution and repository-qualified dependents")
+for marker in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "AUTOFINISH_CALLER_UNATTENDED"):
+    with patch.dict(os.environ, {marker: "1"}):
+        assert cli("--clear-picks") == 2
+        assert cli("--dry-run", "--clear-picks") == 0
+# The build review's fixtures (fix round 1): each in a repo of its own, the doc on main and stores by the real push.
+def shop(name, status):
+    """(repo, origin) with a doc of S1..Sn, STATUS a list of status texts; each step from S2 waits on none."""
+    far, r = root / (name + ".git"), root / name
+    g(root, "init", "-q", "--bare", str(far))
+    g(root, "clone", "-q", str(far), str(r))
+    (r / "docs/handoff").mkdir(parents=True)
+    stamp(r, status)
+    return r, far
+def stamp(r, status, ids=None):
+    g(r, "checkout", "-q", "-B", "main")
+    (r / rel).write_text("# Picks\n## Action plan\n" + "".join(
+        "- **%s — step** — a · session `worker` | project `%s` | — · after: — · status: %s\n" % (i, r.name, st)
+        for i, st in zip(ids or ["S%d" % n for n in range(1, 9)], status)))
+    g(r, "add", ".")
+    g(r, "commit", "-qm", "doc")
+    g(r, "push", "-q", "origin", "main")
+def branch(r, topic, brief, *msgs, day="2026-12-01"):
+    """A pushed branch from main: a Seed commit holding BRIEF (None: none), then one work commit per message."""
+    name = "claude/h/%s-%s" % (day, topic)
+    g(r, "checkout", "-q", "-b", name, "main")
+    if brief:
+        (r / "docs/handoff").mkdir(exist_ok=True)
+        (r / ("docs/handoff/%s-%s.md" % (day, topic))).write_text("# %s\n%s\n" % (topic, brief))
+        g(r, "add", ".")
+        g(r, "commit", "-qm", "Seed: " + topic)
+    for i, msg in enumerate(msgs):
+        (r / ("%s-%d.txt" % (topic, i))).write_text(msg)
+        g(r, "add", ".")
+        g(r, "commit", "-qm", msg)
+    g(r, "push", "-q", "origin", name)
+    g(r, "checkout", "-q", "main")
+    return name
+def keep(r, **picks):
+    _, tip, remote = q.read_picks(r, rel, clear=True)
+    q.write_picks(r, rel, dict(q.empty_picks(), **picks), tip, remote)
+def job(r, b, name="run-1", **more):
+    return dict({"repo": str(r), "branch": b, "topic": b.split("-", 3)[3], "id": name, "state": "running"}, **more)
+def look(r, jobs=(), **kw):
+    with patch.object(q, "queue_entries", return_value=list(jobs)):
+        head, rows = q.plan(r, rel, dispatch, **kw)
+    return head["conflicts"], {x["id"]: (x["state"], x["branch"]) for x in rows}
+steps_of = "Steps: %s of " + rel
+
+# A branch that built a step before its brief moved on is still that step's, on the status and own-topic roads.
+r, _ = shop("multi", ["not started", "not started"])
+multi = branch(r, "multi", steps_of % "S1", "Build S1 of " + rel, "Build S2 of " + rel)
+own = branch(r, "picks-s1", steps_of % "S2", "work (picks S1)")
+stamp(r, ["not started", "wip " + multi])
+_, rows = look(r)
+assert rows["S1"] == ("live", own) and rows["S2"] == ("live", multi), rows
+# A typed pin elsewhere meets that branch's running entry, though its brief has moved on: discovery's branch is the
+# pin's conflict evidence (the build review's round 1).
+other = branch(r, "other", None, "work")
+found, rows = look(r, [job(r, multi)], pins=["S2=" + other])
+assert rows["S2"][1] == other and len(found) == 1 and "--step S2=%s" % other in found[0], (found, rows)
+assert "entry of %s;" % multi in found[0], found
+assert look(r, [job(r, multi, state="ended")], pins=["S2=" + other])[0] == []
+assert look(r, [job(r, multi)], pins=["S2=" + multi])[0] == []
+
+# Another doc of the slug shares the topic, not the step; a branch that says nothing still conflicts.
+r, _ = shop("slug", ["not started"])
+manual = branch(r, "manual", None, "work")
+foreign = branch(r, "picks-s1", "Steps: S1 of docs/picks-2026-11-01.md", "Build S1 of docs/picks-2026-11-01.md", day="2026-11-01")
+silent = branch(r, "picks-s1", None, "work", day="2026-11-02")
+assert look(r, [job(r, foreign)], pins=["S1=" + manual])[0] == []
+assert len(look(r, [job(r, silent)], pins=["S1=" + manual])[0]) == 1
+
+# A clear leaves a running step alone where discovery finds its branch again, or holds it naming that branch.
+r, _ = shop("clear", ["not started", "not started", "not started"])
+own = branch(r, "picks-s1", steps_of % "S1", "work")
+one, two = (branch(r, t, steps_of % "S3", "work") for t in ("one", "two"))
+keep(r, step={"S1": own, "S3": one}, skip=["S2"])
+found, rows = look(r, [job(r, own), job(r, one, "run-3")], clear=True)
+assert found == [] and rows["S1"] == ("queued", own) and rows["S2"][0] == "seed" and rows["S3"][0] == "held", (found, rows)
+
+# A done step's kept pin stops no later run; a pin of a step the doc dropped is named, and checked by the clear.
+r, _ = shop("ended", ["done", "not started"])
+manual, fix = branch(r, "manual", None, "work"), branch(r, "followup", steps_of % "S1", "work")
+keep(r, step={"S1": manual})
+found, rows = look(r, [job(r, fix)])
+assert found == [] and rows["S1"][0] == "done" and rows["S2"][0] == "seed", (found, rows)
+stamp(r, ["not started", "not started"], ids=["S2", "S3"])
+stop(lambda: look(r), "no longer has: use --clear-picks, which resets every pick and at once queues")
+stop(lambda: look(r, skip=["S9"]), "unknown step ids or empty --only: S9")
+found, rows = look(r, [job(r, manual)], clear=True)
+assert len(found) == 1 and "entry of %s;" % manual in found[0] and rows["S3"][0] == "seed", (found, rows)
+
+# A queue store that did not read stops the run where it may hold a pinned branch discovery never names.
+torn = root / "torn"
+torn.write_text("#!/bin/sh\nprintf '%%s\\n' '%s'\n" % json.dumps(
+    {"entries": [], "bad_stores": [{"store": "local", "keys": ["ended--manual"]}]}))
+torn.chmod(0o755)
+stop(lambda: q.plan(r, rel, torn, clear=True), "the queue did not read")
+
+# A kept pin held only by its predecessor starts nothing, so it stops no other step; typed, it is still refused.
+r, _ = shop("waits", ["blocked", "not started", "not started"])
+(r / rel).write_text((r / rel).read_text().replace("**S2 — step** — a · session `worker` | project `waits` | — · after: —",
+                                                  "**S2 — step** — a · session `worker` | project `waits` | — · after: S1"))
+g(r, "commit", "-qam", "S2 after S1")
+g(r, "push", "-q", "origin", "main")
+mine, rival = branch(r, "mine", steps_of % "S2"), branch(r, "rival", steps_of % "S2", "work")
+keep(r, step={"S2": mine})
+with patch.object(q, "unattended", return_value=False):
+    found, rows = look(r, [job(r, rival)])
+    assert found == [] and rows["S2"] == ("held", mine) and rows["S3"][0] == "seed", (found, rows)
+    assert len(look(r, [job(r, rival)], pins=["S2=" + mine])[0]) == 1
+
+# A pin decides its step until it is replaced: once its branch landed or is gone the step is held, never sent back to
+# the branch an older status line names, and the line says how to go on.
+r, far = shop("rest", ["not started", "not started"])
+old = branch(r, "old", steps_of % "S1")
+first = branch(r, "first", steps_of % "S1", "work")
+stamp(r, ["wip " + old, "not started"])
+keep(r, step={"S1": first})
+def why(jobs=()):
+    with patch.object(q, "queue_entries", return_value=list(jobs)), patch.object(q, "unattended", return_value=False):
+        head, rows = q.plan(r, rel, dispatch)
+    return head["conflicts"], row(rows, "S1")["state"], row(rows, "S1")["why"], row(rows, "S2")["state"]
+assert look(r)[1]["S1"] == ("live", first)
+g(r, "merge", "-q", "--squash", first)
+g(r, "commit", "-qm", "land first")
+g(r, "push", "-q", "origin", "main")
+q.landed.reset()   # its heads are kept for a process, and each real run is one
+rest = branch(r, "rest", steps_of % "S1", "more work")
+found, state, said, after = why([job(r, rest)])
+assert (found, state, after) == ([], "held", "seed") and "its branch landed: mark it done" in said, (found, state, said, after)
+assert "--step S1=<new>" in said and "clear-picks" not in said
+assert look(r, [job(r, rest)], pins=["S1=" + rest])[1]["S1"] == ("queued", rest)
+g(r, "branch", "-D", first)
+g(far, "update-ref", "-d", "refs/heads/" + first)
+with patch.object(q, "landed_verdict", side_effect=lambda repo, b: "landed" if b == first else "unknown"):
+    _, state, said, _ = why()
+assert state == "held" and "landed and is gone: mark it done" in said and "clear-picks" not in said, said
+with patch.object(q, "landed_verdict", return_value="unknown"):
+    _, state, said, _ = why()
+assert state == "held" and "branch is gone here and on origin" in said and "at once queues" in said, said
+print("  ok   built steps found, conflicts only where a step would start twice, landed and gone pins")
+# Prune a removed origin pick even when a local ref still exists.
+g(origin, "update-ref", "-d", ref)
+assert plan()[0]["picks"] == q.empty_picks()
+assert not g(repo, "for-each-ref", "--format=%(refname)", tracked)
+# No origin: local compare-and-swap uses the same empty-store format.
+g(repo, "remote", "remove", "origin")
+head, _, remote = q.read_picks(repo, rel, clear=True)
+assert not remote
+sha = g(repo, "rev-parse", ref)
+q.write_picks(repo, rel, head, sha, False)
+assert q.read_picks(repo, rel)[0] == q.empty_picks()
+stop(lambda: q.write_picks(repo, rel, head, sha, False), "could not write")
+print("  ok   owner picks persistence, recovery, leases, pins and conflicts")
+PY
+check "$?" "0" "owner picks regression cases"
+
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 [ "$fails" -eq 0 ]
