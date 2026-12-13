@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `redactions` enforces the weekly sextant job's list-only rule after parsing, including when `--config`
+  precedes the verb. Portable regressions cover every other verb and release commits beside an unrelated staged secret.
 - keel-answer-shapes S6: added the settled `Pick one, or pick any` authoring rule to `agents/sounder.md` (kept
   byte-identical to wharf's shared architect body) and updated `skills/sounding/SKILL.md` for `Pick: any` in the brief,
   `--light` (two or three options, `multiSelect: true`, `"None of these"` chip, whole-label transcript reads,
@@ -40,6 +42,10 @@
   version responses keep successful space links for recovery. SVG `image`/`use` references to local
   files now refuse before deployment, including `xlink:href`; inline fragments still pass.
 
+- `redactions release` restores the caller's release flag after committing, including on failure. A release whose
+  vault commit did not land exits 1 and says so (the notes repo's pre-commit would refuse any other commit carrying
+  the note), and a re-run of the same id retries that commit while each note holds the bytes the release wrote (front matter and `## Your notes` included). The sidecar's `release_sha` lists the commits still owed: a later release or a `done` first settles one still owed, a landed commit clears its notes, a note whose release bytes are at the notes repo's HEAD (or whose tree bytes are, or gone from both) owes nothing, and a sidecar from before the record compares its notes with HEAD and refuses those that differ. A note edited since the release is refused with the way out that works (set the edit aside, undo it, re-run, put it back); `--force` commits it in its own commit without the exemption, so the hook judges every line it adds over HEAD. The exemption never covers a note adding a phone-, e-mail- or key-shaped line no released sentence accounts for (the owner's own, under `## Your notes`): that note commits without it. Inside a session `redactions list` names a recording by its key, never the audio's name. `sparks`' `commit_publish` reports whether knowledge-commit ran and committed (no atlas, no repo or its usage exit 2 is no failure).
+  Portable tests cover the release scope, dry releases and trial dry-run privacy without audio or model calls.
 - `sounder` and `/sounding` name the parent's prototype handover: deploy the folder to spacesheep where
   keel would mirror the doc (a confidential scope's to its Team, a vault's kept local) and share its link,
   never a claude.ai Artifact. The sounder still publishes nothing itself.
@@ -105,6 +111,12 @@
 - `sparks`' shaping and routing calls (`sparks.shape`, `sparks.route`) start `claude -p` in `gate.claude_env()`, so on a
   token login they carry its token (token-children).
 - `sparks`, `sextant-run` and the redaction bench load through the core's `common.load_source` (sparks falling back to the loader's own steps on a core without it); `soundings` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- idea-redaction S2–S4, ported from the overlay (2026-11-28): `sparks`' redaction definition (and the bench's) no longer
+  reads as sensitive a kind of credential named without its value, the speakers' family without private facts, or how
+  a company works in general, the speaker's employer included (not their NDA duties or unannounced plans); the bench
+  gains t12 (en) and t13 (ru); `redactions release` commits under `REDACTIONS_RELEASE=1`, which wharf's notes-repo
+  pre-commit reads; `redactions trial --dry-run` prints the key, never the audio name (a place); /sextant's step 2b
+  carries markers verbatim, never opens a sidecar, and counts pending recordings with `redactions list`.
 - `/sounding`'s Go on and the sounder's step rule name `dispatch --ship <doc>` for a Course doc's build, and the
   carry note a step's run leaves for a later step (ship-queue, 2026-11-24).
 - `sparks`' memo launch merges its PR at the commit it pushed (`merge_pr_waiting`'s `head`), so a push onto that branch meanwhile is GitHub's 409, never merged (queue-no-eat R11).

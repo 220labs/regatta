@@ -50,7 +50,10 @@ DEFINITION = (
     "and AI tools read. A sentence is SENSITIVE if it reveals any of: "
     + "; ".join(f"{k} ({v})" for k, v in CATS.items())
     + ". NOT sensitive: the idea itself, product prices, market sizes, generic business plans, "
-      "public figures, children mentioned only as a market. The speakers are the note's owner and his "
+      "public figures, children mentioned only as a market, a kind of credential named without its "
+      "value (\"we'd need an API key\"), the speakers' family mentioned without private facts "
+      "(no names with ages, schools, health or conflict), how a company works in general, the "
+      "speaker's employer included, as anyone working there may say in public (but not the speaker's own duties under an NDA or plans the employer has not announced). The speakers are the note's owner and his "
       "co-founder Max; everyone else is a third party. Judge each sentence with its neighbours as context.")
 SENS_Q = {"type": "noul", "instructions": DEFINITION + " Is `sentence` sensitive?",
           "criteria": {"true": "the sentence reveals something in one of the listed categories",

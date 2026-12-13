@@ -717,7 +717,10 @@ def definition():
             "other services and AI tools read. A sentence is SENSITIVE if it reveals any of: "
             + "; ".join(f"{k} ({v})" for k, v in CATS.items())
             + ". NOT sensitive: the idea itself, product prices, market sizes, generic business plans, "
-              "public figures, children mentioned only as a market. "
+              "public figures, children mentioned only as a market, a kind of credential named without its "
+              "value (\"we'd need an API key\"), the speakers' family mentioned without private facts "
+              "(no names with ages, schools, health or conflict), how a company works in general, the "
+              "speaker's employer included, as anyone working there may say in public (but not the speaker's own duties under an NDA or plans the employer has not announced). "
             + (f"The speakers ({people}) are not third parties; everyone else is. " if people else "")
             + "Judge each sentence with its neighbours as context.")
 
@@ -2677,10 +2680,16 @@ def main():
     return 0
 
 
-def commit_publish(files, message):
+def commit_publish(files, message, status=None):
     """The vault commit and the publish step for files this process wrote; one line each.
-    bin/redactions calls it too, for a release or a `done`."""
+    bin/redactions calls it too, for a release or a `done`. `status`, a dict when given, gets
+    `committed`: True when knowledge-commit exited 0, False when it ran and did not, None when no
+    commit was made (no files, `commit` off, atlas not installed, the notes in no git repo, or
+    knowledge-commit's exit 2, a usage or workflow refusal: each says so in its own line, and a re-run
+    would change nothing)."""
     out = []
+    if status is not None:
+        status["committed"] = None
     if files and CFG["commit"]:
         kc, vault = KNOWLEDGE_COMMIT or common.tool("knowledge-commit"), vault_name(files[0])
         if not kc:   # G34: atlas is an optional peer
@@ -2691,6 +2700,10 @@ def commit_publish(files, message):
             r = run([str(kc), vault, "-m", message, *[str(w) for w in files]], timeout=180)
             tail = (r.stdout + r.stderr).strip().splitlines()
             out.append(f"  vault commit: {tail[-1] if tail else 'exit ' + str(r.returncode)}")
+            if status is not None:
+                # exit 2 is knowledge-commit's usage or workflow refusal (a repo that is neither the layer nor
+                # the vault, a workflow repo): no re-run changes it, so it is no commit owed (review, 2026-12-13)
+                status["committed"] = None if r.returncode == 2 else r.returncode == 0
     if files and CFG["publish"] in ("vault", "data") and not PUBLISH:   # G21: lighthouse is optional
         out.append(f"  publish --{CFG['publish']}: lighthouse not installed (no publish) — the notes are filed, not copied")
     elif files and CFG["publish"] in ("vault", "data"):

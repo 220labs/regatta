@@ -683,6 +683,10 @@ branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)   # again: a 
 if [ "${1:-}" = "-m" ]; then msgargs=(-m "$2"); shift 2
 elif [ -f "${1:-}" ]; then msgargs=(-F "$1"); shift
 else echo "knowledge-commit: need -m <msg> or a message file" >&2; exit 2; fi
+if [ "${REDACTIONS_RELEASE:-}" = 1 ] && [ $# -eq 0 ]; then
+  echo "knowledge-commit: a redaction release requires explicit note paths — nothing committed" >&2
+  exit 2
+fi
 if [ ${#inplace[@]} -gt 0 ]; then
   # On the workflow: records only. A path may come absolute (bin/sparks passes them so).
   real=$(cd "$repo" && pwd -P); paths=(); gated=()
@@ -721,10 +725,19 @@ if [ ${#inplace[@]} -gt 0 ]; then
     done
   fi
 elif [ $# -gt 0 ]; then git -C "$repo" add -- "$@"; else git -C "$repo" add -A; fi
-if git -C "$repo" diff --cached --quiet; then
+# a release commits only its notes (--only, below), so it judges only them: an unrelated staged change
+# beside notes that match HEAD would otherwise reach a commit with nothing to take
+if { [ "${REDACTIONS_RELEASE:-}" = 1 ] && git -C "$repo" --literal-pathspecs diff --quiet HEAD -- "$@"; } ||
+   git -C "$repo" diff --cached --quiet; then
   echo "knowledge-commit: nothing to commit in $repo"
 else
-  git -C "$repo" commit -q "${msgargs[@]}"
+  if [ "${REDACTIONS_RELEASE:-}" = 1 ]; then
+    # The hook's release exemption belongs only to these notes. --only gives the hook and
+    # commit their selected paths while preserving unrelated changes in the caller's index.
+    git -C "$repo" --literal-pathspecs commit -q --only "${msgargs[@]}" -- "$@"
+  else
+    git -C "$repo" commit -q "${msgargs[@]}"
+  fi
   git -C "$repo" log -1 --format='%h %s' | sed "s|^|$(basename "$repo") |"
 fi
 [ -n "${KNOWLEDGE_NO_PUSH:-}" ] && exit 0

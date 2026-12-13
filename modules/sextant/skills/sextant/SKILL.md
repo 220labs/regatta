@@ -134,9 +134,20 @@ ordinary sessions: `status:` is `new`, `kept` or `dropped`. This step is the bac
   files in the entry and leave them for <owner>. No `publish`: proposals live in git only — a launchd
   run cannot rewrite a cloud-drive file another process made, so the drive holds the notes as filed,
   not the proposals.
+- **Redactions** (docs/sextant/idea-redaction-2026-10-04.md E5). A note may show `[redacted: health ·
+  r7f3ak]` where Sparks' redaction step hid a sentence. Carry each marker verbatim into a proposal or
+  `triage.md` line that quotes the passage; never guess, paraphrase or reconstruct what it hides. Never
+  open a `*.redactions.json` sidecar or an archive `.txt` (the verbatim transcript) — not with Read,
+  `cat`, Grep or any script; `redactions show` is <owner>'s alone, in a terminal (D2). Count what waits
+  for review with `<regatta> redactions list` (no model call, never prints an original): count only its
+  `<recorded>  <key>  N note(s), M pending — …` lines (in a session it names a recording by its key's head, never the audio's name); "no recording has pending notes", "no config
+  with redact_approved" and a `waiting in` line count 0; a non-zero exit or a `redactions:` error line
+  is no count: write `redactions: unknown`, never 0. No other `redactions` verb: each prints an
+  original, writes or calls a model, and the job denies them.
 - The entry gets **one** line under For <owner>: counts (kept, new, waiting more than a week,
-  proposals touched) and the folder's name. Never a title or a word of an idea: the layer holds
-  nothing personal.
+  proposals touched, recordings with pending redactions) and the folder's name. Never a title or a
+  word of an idea, nor a redaction's category: the layer holds nothing personal. With any pending, the
+  line ends with `redactions list` in a terminal, then `show`, then `release` or `done` per recording.
 
 ## 2c. Soundings — the queue <owner> filled
 

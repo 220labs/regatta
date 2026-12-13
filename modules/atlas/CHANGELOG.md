@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `knowledge-commit` commits only the explicit note paths during a redaction release, preserving unrelated
+  staged changes so they cannot inherit the release's secret-check exemption. Releases without paths are refused, and one
+  whose notes already match HEAD says nothing to commit, whatever else is staged.
 - `layer-check` (coding-scope S1's landing review): the `s10-carry` exemption by CLI or env exits 2 for an unattended
   caller, and the freeze's FAIL line no longer names the trailer. Where neither `origin/main` nor `main` resolves, the
   trunk is a ref whose own workflow.json names it as `"main"` and that is not HEAD's tip (a branch naming itself or an

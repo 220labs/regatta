@@ -601,6 +601,9 @@ check "$(grep -E 'soundings (add|\*)|soundings:' "$T/sx-allow")" "" "  never sou
 grep -qF 'sextant portfolio:*)' "$T/sx-allow"; check $? 0 "  allowed: sextant portfolio (Evolve S6)"
 check "$(grep -E 'sextant (north-star|\*)|sextant:' "$T/sx-allow")" "" "  never sextant north-star init, nor sextant:*"
 grep -qF 'keel lint:*)' "$T/sx-allow"; check $? 0 "  allowed: keel lint"
+grep -qF 'redactions list:*)' "$T/sx-allow"; check $? 0 "  allowed: redactions list (step 2b's pending count, idea-redaction E5)"
+check "$(grep 'redactions' "$T/sx-allow" | grep -vE 'redactions list:\*\)$')" "" "  and no other redactions verb, nor redactions:*"
+check "$(grep -c 'redactions' "$T/au-allow")" 0 "  aurora's run gets none"
 check "$(grep -cE 'dispatch|soundings|pickup seed|keel lint|sextant portfolio' "$T/au-allow")" 0 "aurora's run gets none of them"
 check "$(grep -c 'dispatch' "$T/au-deny")" 0 "  nor the sextant's deny lines"
 
@@ -649,6 +652,10 @@ check "$(perm "$RG sextant portfolio --candidates /tmp/c.json --out /tmp/p.json"
 check "$(perm "$L/bin/sextant portfolio --candidates /tmp/c.json --out /tmp/p.json")" allow "  and in the layer's form"
 check "$(perm "$RG sextant north-star init --force")" ask "  sextant north-star init not pre-approved"
 check "$(perm "$RG soundings add x")" deny "  never soundings add (the owner's pick)"
+check "$(perm "$RG redactions list")" allow "  redactions list allowed (step 2b)"
+for v in show release done audit trial; do
+  check "$(perm "$RG redactions $v x")" deny "  redactions $v denied (it prints an original, writes or calls a model: the owner's)"
+done
 SK="$R/modules/sextant/skills/sextant/SKILL.md"
 if [ -f "$SK" ]; then
   SXM=$(python3 "$RG" has sextant)

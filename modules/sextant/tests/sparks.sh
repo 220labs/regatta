@@ -11,7 +11,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 # checkout (lib/find_core.py), and no private value of the Mac's leaks into a case — no overlay
 # marker, so it reads as a stranger's install: every sextant/ key absent, its default in force.
 export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own)"
-unset REGATTA_HOME CLAUDE_REPOS_JSON SPARKS_INTAKE
+unset REGATTA_HOME CLAUDE_REPOS_JSON SPARKS_INTAKE REDACTIONS_RELEASE WEEKLY_RUN
 mkdir -p "$T/out" "$T/archive" "$T/bin"   # not "$T/in": the first case is a missing inbox
 # No config by default: the runner must be useless without one, and the env must still win.
 export SPARKS_CONFIG="$T/none.json"
@@ -459,7 +459,7 @@ echo "$@" > "$TMPDIR_CAPTURE/claude-args.txt"
 printf '# Dinner talk about two things\n\n## Summary\nTwo ideas.\n\n## Topics\n### A tool for film editors\nTags: Product, film\nEditors want a faster cut.\n\n### Birthday party in a barn\nTags: party\nA barn, forty people.\n'
 EOF2
 printf '#!/bin/sh\necho " Verbatim words of the conversation."\n' > "$T/bin/whisper"
-printf '#!/bin/sh\necho "$@" > "$TMPDIR_CAPTURE/publish-args.txt"\n' > "$T/bin/publish"
+printf '#!/bin/sh\necho "$@" > "$TMPDIR_CAPTURE/publish-args.txt"\necho "${REDACTIONS_RELEASE:-unset}" > "$TMPDIR_CAPTURE/publish-release.txt"\n' > "$T/bin/publish"
 chmod +x "$T/bin/claude" "$T/bin/whisper" "$T/bin/publish"
 cat > "$I/ideas.json" <<EOF2
 { "inbox": "$I/in", "notes": "$I/notes", "archive": "$I/archive", "state": "$I/state.json",
@@ -855,9 +855,11 @@ red() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPAR
 reds() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE PUBLISH_BIN="$T/bin/publish" \
   python3 "$B/redactions" --config "$D/red.json" "$@"; }
 say -o "$D/in/Home Street 12.aiff" "a recording about a tool" 2>/dev/null
+rm -f "$T/publish-release.txt"   # a stale value from an earlier filing would pass the case below
 out=$(red)
 check "$(echo "$out" | grep -c '^✓')" "1" "a redacting config files the recording"
 grep -q 'hospital' "$T/shape-input.txt"; check $? 1 "  a flagged sentence never reaches the shaping call"
+check "$(cat "$T/publish-release.txt")" unset "  a filing's publish runs without REDACTIONS_RELEASE"
 grep -q '0123456789' "$T/shape-input.txt"; check $? 1 "  nor a 10-digit number Jev did not flag (the regex layer)"
 grep -q 'We could build a tool for editors.' "$T/shape-input.txt"; check $? 0 "  the rest of the transcript does"
 grep -q 'keep its marker verbatim' "$T/shape-input.txt"; check $? 0 "  and the prompt carries the marker rule"
@@ -898,8 +900,10 @@ out=$(reds release "$hid" 2>&1; echo "exit $?")
 echo "$out" | grep -q 'edited since filing'; check $? 0 "release refuses a note edited since filing"
 [ ! -f "$T/shape-input.txt" ]; check $? 0 "  without a re-shape"
 cp "$T/note1.bak" "$note1"; sed -i '' 's/^status: new$/status: kept/' "$note1"  # cq: sed-i a Darwin-only suite, BSD sed by design
+rm -f "$T/publish-release.txt"
 out=$(reds release "$hid")
 echo "$out" | grep -q 'released 1, 1 still hidden'; check $? 0 "release: one put back, one still hidden"
+check "$(cat "$T/publish-release.txt")" 1 "  its commit and publish run under REDACTIONS_RELEASE=1 (the notes repo's pre-commit reads it)"
 grep -q 'My father was in the hospital last week.' "$T/shape-input.txt"; check $? 0 "  the sentence is back in the re-shape's input"
 grep -q '0123456789' "$T/shape-input.txt"; check $? 1 "  the one not released stays out"
 [ -f "$note1" ]; check $? 0 "  the note keeps its file name"
@@ -1035,6 +1039,9 @@ out=$(env -u CLAUDECODE -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_S
 echo "$out" | grep -q 'Her mother is in hospital again.' && echo "$out" | grep -q 'An old talk.'; check $? 0 "  show reads the trial, with context"
 out=$(reds trial "$D/archive/old talk.m4a.txt" 2>&1)
 echo "$out" | grep -q 'exists — --force'; check $? 0 "  a second trial does not overwrite a sidecar"
+out=$(reds trial --force --dry-run "$D/archive/old talk.m4a.txt" 2>&1)
+echo "$out" | grep -Eq '^would classify [0-9a-f]{8}: 3 sentence\(s\), 0 regex hit\(s\)$'; check $? 0 "  trial --dry-run: the counts under the key"
+echo "$out" | grep -q 'old talk'; check $? 1 "  never the audio name (a place)"
 
 echo "review fixes (2026-10-05)"
 tid=$(python3 -c 'import json, sys; print(next(iter(json.load(open(sys.argv[1]))["ids"])))' "$D/archive/old talk.m4a.redactions.json")

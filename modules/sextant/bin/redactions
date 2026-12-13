@@ -32,11 +32,14 @@ The mechanism is sparks's (split, markers, sidecar, gate calls): this file loads
 config, so what a release re-shapes with is exactly what filing shaped with. Stdlib, Python 3.9.
 """
 import datetime as dt
+import difflib
+import hashlib
 import json
 import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -166,6 +169,11 @@ def _alarm(signum, frame):
     raise TimeoutError("listing took over 10 s")
 
 
+def in_session():
+    """A Claude Code session (or the weekly job) reads this output back: no original, no place."""
+    return bool(os.environ.get("CLAUDECODE") or os.environ.get("WEEKLY_RUN"))
+
+
 def cmd_list(mods, recs):
     shown = 0
     for r in recs:
@@ -176,7 +184,10 @@ def cmd_list(mods, recs):
         if not pend and not orphan:
             continue
         shown += 1
-        print(f"{r.data.get('recorded') or '?'}  {r.audio}  {len(r.data.get('notes', {}))} note(s), "
+        # inside a session (the weekly sextant job runs `list`) the audio's name never prints: an audited
+        # sidecar's is the inbox name, which may be a place; the key's head names it instead (review, 2026-12-13)
+        name = (str(r.data.get("key") or "")[:8] or "audited") if in_session() else r.audio
+        print(f"{r.data.get('recorded') or '?'}  {name}  {len(r.data.get('notes', {}))} note(s), "
               f"{len(pend)} pending — {counts(r.hidden()) or 'nothing hidden'}")
     if not shown:
         print("no recording has pending notes")
@@ -196,7 +207,7 @@ def cmd_list(mods, recs):
 
 
 def cmd_show(recs, arg):
-    if os.environ.get("CLAUDECODE"):
+    if in_session():
         print("redactions show prints the hidden sentences, and a Claude Code session's transcript is "
               "re-read by later sessions — so it runs only in your own terminal (D2). Paste this there:\n\n"
               f"    {paste('show', arg)}")
@@ -368,13 +379,25 @@ def cmd_release(recs, ids, force, dry):
         if hit[0].data.get("trial"):
             raise Refused(f"{i} is from a trial ({hit[0].audio}): nothing was filed, nothing to release")
         by_rec.setdefault(id(hit[0]), (hit[0], []))[1].append(i)
+    failed = False
     for r, mine in by_rec.values():
         already = [i for i in mine if i in r.data.get("released", [])]
         mine = [i for i in mine if i not in already]
         if already:
             print(f"{r.audio}: already released — {', '.join(already)}")
         if not mine:
+            if already and not dry and not retry_commit(r, force):
+                failed = True
             continue
+        # an earlier release's commit still owed is settled first, so this release's commit owes only its
+        # own notes and a landed commit can clear the record whole
+        if not dry and owed(r) and not retry_commit(r, force):
+            print(f"{r.audio}: an earlier release's commit is still owed — nothing released this time",
+                  file=sys.stderr)
+            failed = True
+            continue
+        # read before the first note is written: no git call may fail between the writes and r.save()
+        prior = owed(r) if not dry else {}
         check_unchanged(r, force)
         audited = [i for i in mine if r.data["ids"][i].get("by") == "audit"]
         shaped = [i for i in mine if i not in audited]
@@ -394,20 +417,204 @@ def cmd_release(recs, ids, force, dry):
                 if r.mod.front(p.read_text())[0].get("redactions") == "pending":
                     p.write_text(r.mod.set_front(p.read_text(), {"redactions": "reviewed"}))
         r.data["released_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        # The commits still owed: the whole file of each note this release wrote, front matter and `## Your
+        # notes` included (body_hash leaves both out). A retry commits a note under the exemption only while it
+        # holds these bytes; release_commit clears an entry once its commit lands (fix round, 2026-12-13: an
+        # overwrite here lost an earlier failed release's notes, and an entry never cleared refused later edits).
+        r.data["release_sha"] = {**prior, **{p.name: file_sha(p) for p in dict.fromkeys(files)}}
         r.save()
         print(f"✓ {r.audio}: released {len(mine)}, {len(r.hidden())} still hidden; "
               f"{len(files)} note(s) rewritten")
-        for l in r.mod.commit_publish(list(dict.fromkeys(files)),
-                                      f"{r.mod.CFG['label']}: released {len(mine)} redaction(s) in {r.audio}"):
-            print(l)
-    return 0
+        if not release_commit(r, list(dict.fromkeys(files)),
+                              f"{r.mod.CFG['label']}: released {len(mine)} redaction(s) in {r.audio}"):
+            failed = True
+    return 1 if failed else 0
+
+
+def sha_of(data):
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def file_sha(p):
+    return sha_of(p.read_bytes())
+
+
+def head_copy(p):
+    """(in a repo, the note's bytes at its repo's HEAD or None where HEAD has none). Out of any git repo:
+    (False, None), and nothing a commit could change."""
+    inside = subprocess.run(["git", "-C", str(p.parent), "rev-parse", "--is-inside-work-tree"],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    if inside.returncode or inside.stdout.strip() != "true":
+        return False, None
+    # `HEAD:./<name>` is read against -C's folder; a revision, not a pathspec
+    head = subprocess.run(["git", "-C", str(p.parent), "cat-file", "blob", f"HEAD:./{p.name}"],
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    return True, (head.stdout if head.returncode == 0 else None)
+
+
+def at_head(p):
+    """True when the note's bytes are its repo's HEAD copy, False when they differ (or it is untracked),
+    None when no git repo holds it."""
+    repo, head = head_copy(p)
+    if not repo:
+        return None
+    return head is not None and p.exists() and head == p.read_bytes()
+
+
+def owed(r):
+    """The release commits still owed, {note: sha}. Settled, and left out: a note whose release bytes are at
+    HEAD (the commit landed, by this tool or another, whatever the tree holds since), one whose tree bytes
+    are HEAD's, and one gone from both. A sidecar written before the record has none: {}."""
+    out = {}
+    for n, s in (r.data.get("release_sha") or {}).items():
+        p = r.note_path(n)
+        repo, head = head_copy(p)
+        if repo and head is not None and (sha_of(head) == s or (p.exists() and head == p.read_bytes())):
+            continue
+        if repo and head is None and not p.exists():
+            continue
+        out[n] = s
+    return out
+
+
+def retry_commit(r, force):
+    """An already-released id again, or a later release or `done` of the recording: an earlier release
+    whose commit never landed leaves its notes uncommitted, and the notes repo's pre-commit then refuses
+    every ordinary commit carrying them. Commit the notes still owed, each under the release's exemption
+    only while it holds the bytes the release wrote. A note edited since is refused; with --force it is
+    committed in its own commit WITHOUT the exemption (release_commit), and one deleted since is let go."""
+    if "release_sha" not in r.data:
+        # a sidecar from before the record: nothing says which bytes the release wrote, so a note that
+        # differs from HEAD cannot be told from the owner's edit; refuse rather than commit it unseen
+        differ = [n for n in r.data.get("notes", {}) if at_head(r.note_path(n)) is False]
+        if differ and not force:
+            raise Refused(f"{r.audio}: {', '.join(differ)} differ from the notes repo's HEAD, and this sidecar "
+                          "predates the record of what a release wrote — check them and commit them yourself "
+                          "(or --force: committed as they stand, the notes repo's hook judging them)")
+        files = [p for p in map(r.note_path, differ) if p.exists()]
+        if not files:   # nothing owed: from here on the sidecar keeps the record
+            r.data["release_sha"] = {}
+            r.save()
+            return True
+        # no bytes are recorded for these, so a failed commit leaves the key absent and the next retry refuses
+        # again; a landed one writes the empty record (release_commit)
+        return release_commit(r, files, f"{r.mod.CFG['label']}: released redaction(s) in {r.audio}",
+                              plain={p.name for p in files})
+    shas = owed(r)
+    notes = [r.note_path(n) for n in shas]
+    changed = [p.name for p in notes if not p.exists() or file_sha(p) != shas[p.name]]
+    if changed and not force:
+        raise Refused(
+            f"{r.audio}: {', '.join(changed)} changed since the release wrote it, and that release's commit "
+            "never landed. To land it: copy your edit aside, undo it so the note holds the release's text "
+            "again, re-run this line, then put your edit back and commit it through the notes repo's hook. "
+            "--force commits an edited note as it stands, in its own commit without the release's exemption: "
+            "the hook then judges every line it adds over HEAD, the released sentence included, and refuses "
+            "one shaped like a phone number, an e-mail or a key")
+    gone = {p.name for p in notes if not p.exists()}
+    if gone:   # --force: a note deleted since owes no commit this tool could make
+        r.data["release_sha"] = {n: s for n, s in r.data["release_sha"].items() if n not in gone}
+        r.save()
+    files = [p for p in notes if p.exists()]
+    if not files:
+        r.data["release_sha"] = {}
+        r.save()
+        return True
+    return release_commit(r, files, f"{r.mod.CFG['label']}: released redaction(s) in {r.audio}",
+                          plain=set(changed))
+
+
+def unreleased_shape(r, p):
+    """True when the note adds over its HEAD copy a line the regex layer flags (a phone, an e-mail, a key)
+    that no released sentence accounts for: the owner's own line, under `## Your notes` or in the front
+    matter, which the release's exemption must not carry past the hook (review, 2026-12-13)."""
+    _, head = head_copy(p)
+    old = head.decode("utf-8", "replace").splitlines() if head is not None else []
+    new = p.read_text().splitlines()
+    keep = set()
+    for i in r.data.get("released", []):
+        t = (r.data.get("ids", {}).get(i) or {}).get("text") or ""
+        if t:   # what reshape keeps unwrapped: the sentence and every regex hit inside it
+            keep |= {t} | {t[a:b] for a, b in r.mod.secret_spans(t)}
+    keep = sorted(keep, key=len, reverse=True)
+    for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag not in ("replace", "insert"):
+            continue
+        for line in new[j1:j2]:
+            for k in keep:
+                line = line.replace(k, " ")
+            for m in HOOK_MASKS:
+                line = m.sub(" ", line)
+            # the hook judges sparks' first three patterns only, after its masks (its shape())
+            if any(not r.mod.NOT_SECRET.fullmatch(m.group()) for rx in r.mod.SECRET_RES[:3]
+                   for m in rx.finditer(line)):
+                return True
+    return False
+
+
+# pre-commit-knowledge's MASKS, copied: a marker, a filing time and an archived audio's name are no secret
+HOOK_MASKS = (
+    re.compile(r"\[redacted:[^\]]*\]"),
+    re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?"),
+    re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}-[0-9a-f]{8}(?:-\d+)?"),
+)
+
+
+def release_commit(r, files, message, plain=()):
+    """A release's vault commit; False when a commit was asked and did not land. The exemption
+    (REDACTIONS_RELEASE=1) covers only notes whose added lines the release accounts for: a note named in
+    `plain` (edited since the release, --force) or adding a line `unreleased_shape` flags goes in a commit of
+    its own without it, so the hook judges it. A commit that landed, or one no re-run could make (commit
+    off, no repo), clears its notes from the commits still owed."""
+    plain = [p for p in files if p.name in plain or unreleased_shape(r, p)]
+    exempt = [p for p in files if p not in plain]
+    ok = True
+    for group, ex in ((exempt, True), (plain, False)):
+        if group and not _commit(r, group, message, ex):
+            ok = False
+    return ok
+
+
+def _commit(r, files, message, exempt):
+    # the notes repo's pre-commit (wharf's templates/code/git-hooks/pre-commit-knowledge) refuses an
+    # added line shaped like a phone or an e-mail; a released sentence may be exactly that, on purpose.
+    previous_release = os.environ.get("REDACTIONS_RELEASE")
+    if exempt:
+        os.environ["REDACTIONS_RELEASE"] = "1"
+    else:
+        os.environ.pop("REDACTIONS_RELEASE", None)
+    status = {}
+    try:
+        lines = r.mod.commit_publish(files, message, status)
+    finally:
+        if previous_release is None:
+            os.environ.pop("REDACTIONS_RELEASE", None)
+        else:
+            os.environ["REDACTIONS_RELEASE"] = previous_release
+    for l in lines:
+        print(l)
+    if status.get("committed") is False:
+        print(f"{r.audio}: the release's commit did not land, so the notes repo's pre-commit refuses any other "
+              f"commit carrying these notes; re-run `{paste('release')} <the same id>` to commit it", file=sys.stderr)
+        return False
+    done = {p.name for p in files}
+    r.data["release_sha"] = {n: s for n, s in (r.data.get("release_sha") or {}).items() if n not in done}
+    r.save()
+    return True
 
 
 def cmd_done(recs, args, dry):
     if not args:
         raise Refused("done with which recording? `redactions list` names them")
+    failed = False
     for a in args:
         r = find(recs, a)
+        # a release's commit still owed lands first: the stamp below would otherwise read as the owner's edit
+        # to every retry, and its own commit would carry the released sentence without the exemption
+        if not dry and owed(r) and not retry_commit(r, False):
+            print(f"{r.audio}: an earlier release's commit is still owed — nothing stamped", file=sys.stderr)
+            failed = True
+            continue
         files = []
         for n in r.pending():
             p = r.note_path(n)
@@ -420,9 +627,14 @@ def cmd_done(recs, args, dry):
         r.data["reviewed"] = dt.datetime.now().isoformat(timespec="seconds")
         r.save()
         print(f"✓ {r.audio}: {len(files)} note(s) reviewed, {len(r.hidden())} sentence(s) stay hidden")
-        for l in r.mod.commit_publish(files, f"{r.mod.CFG['label']}: redactions reviewed in {r.audio}"):
+        status = {}
+        for l in r.mod.commit_publish(files, f"{r.mod.CFG['label']}: redactions reviewed in {r.audio}", status):
             print(l)
-    return 0
+        if status.get("committed") is False:
+            print(f"{r.audio}: the stamp's commit did not land — the notes are stamped, uncommitted",
+                  file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
 
 
 def cmd_audit(mods, notes, dry):
@@ -527,12 +739,13 @@ def cmd_trial(mods, txts, force, dry):
                 raise Refused(f"{side.name} exists — --force replaces it")
         text = " ".join(p.read_text().split())
         n = len(m.split_sentences(text))
+        sha = m.hashlib.sha256(text.encode()).hexdigest()[:16]
         if dry:
-            print(f"would classify {audio}: {n} sentence(s), "
+            # the key here too: the dry run printed the audio name, a place, into a session (S2, 2026-10-05)
+            print(f"would classify {sha[:8]}: {n} sentence(s), "
                   f"{sum(1 for s in m.split_sentences(text) if m.secret_spans(s))} regex hit(s)")
             continue
         red = m.redact(text)
-        sha = m.hashlib.sha256(text.encode()).hexdigest()[:16]
         # the key, not the audio name, goes on screen: Voice Memos names a file after the place
         data = {"audio": audio, "original_name": audio, "recorded": None, "key": sha,
                 "config": str(m.CONFIG), "sentences": red["sentences"], "trial": True,
@@ -560,6 +773,9 @@ def main(argv=None):
         print(__doc__.split("\n\n")[0] + "\n\n" + __doc__.split("\n\n")[1])
         return 2
     cmd, rest = args[0], args[1:]
+    if os.environ.get("WEEKLY_RUN") == "sextant" and cmd != "list":
+        print("redactions: the weekly sextant job may only list redactions", file=sys.stderr)
+        return 1
     try:
         mods = runners(configs)
         if not mods:

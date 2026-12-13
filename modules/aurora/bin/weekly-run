@@ -399,11 +399,13 @@ if [ "$job" = sextant ]; then
   for r in "${regs[@]}"; do
     for v in next list brief mark refresh admit; do tools+=("Bash($r soundings $v:*)"); done
     tools+=("Bash($r sextant portfolio:*)" "Bash($r pickup seed * --no-start)" "Bash($r keel lint:*)")
+    tools+=("Bash($r redactions list:*)")  # step 2b's pending count: the one verb that writes nothing and calls no model
     tools+=("Bash($r dispatch * --at reset --if-room)" "Bash($r dispatch * --at reset+30 --if-room)"
             "Bash($r dispatch * --at reset+60 --if-room)")  # soundings' SLOTS, each written out (the greps)
   done
   for v in next list brief mark refresh admit; do [ -n "$q" ] && tools+=("Bash($q $v:*)"); done
   [ -n "$sxbin" ] && tools+=("Bash($sxbin portfolio:*)")
+  rd=$(tool redactions); [ -n "$rd" ] && tools+=("Bash($rd list:*)")
   for base in ${bases[@]+"${bases[@]}"}; do
     tools+=("Bash($base/bin/soundings next:*)" "Bash($base/bin/soundings list:*)" "Bash($base/bin/soundings brief:*)"
             "Bash($base/bin/soundings mark:*)" "Bash($base/bin/soundings refresh:*)" "Bash($base/bin/soundings admit:*)"
@@ -427,7 +429,9 @@ denied=("Bash(git push:*)" "Bash(gh:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Ba
 [ "$job" = sextant ] && denied+=("Bash(*soundings add*)" "Bash(*dispatch*--yolo*)" "Bash(*dispatch*--start*)"
   "Bash(*dispatch*--launch*)" "Bash(*dispatch*--allow*)" "Bash(*dispatch*--undeny*)" "Bash(*dispatch*--force*)"
   "Bash(*dispatch*--account*)" "Bash(*dispatch*--note*)" "Bash(*dispatch*--background*)" "Bash(*dispatch*--end*)"
-  "Bash(*pickup*--start*)" "Bash(*pickup*--launch*)" "Bash(*pickup*--force*)")
+  "Bash(*pickup*--start*)" "Bash(*pickup*--launch*)" "Bash(*pickup*--force*)"
+  "Bash(*redactions show*)" "Bash(*redactions release*)" "Bash(*redactions done*)" "Bash(*redactions audit*)"
+  "Bash(*redactions trial*)")  # step 2b may count, never review: each of these is the owner's (idea-redaction D2)
 cd "$cwd" || exit 1
 
 # The repos the trim section tunes: the aurora/trim-repos key, one path a line, read as the core reads every

@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""pre-commit-knowledge — the notes repo's idea notes reach git only redacted (E4 of
+docs/sextant/idea-redaction-2026-10-04.md, built 2026-10-05 in S3, ported into wharf 2026-11-28).
+
+Installed by the overlay's `bootstrap.sh --hooks` as a SYMLINK, `<notes repo>/.git/hooks/pre-commit`
+→ this file in regatta's main checkout, not copied like pre-push-knowledge: this check follows
+sextant's `sparks` regex layer and must change when it does, and a branch that changes it goes live
+when it lands (the main checkout fast-forwards), not when someone re-runs the installer. A link git
+cannot follow, or a target that is not executable, is a hook git skips without a word, so the
+installer refuses to link a template that is not 100755 and its `--check` reports a dangling link.
+
+For each staged path under `ideas/` (added, copied, modified or renamed; a deletion passes):
+
+  * a `*.redactions.json` is refused — the sidecar holds the hidden sentences, and git
+    never sees it;
+  * once redaction is live (below), a line the commit adds to an idea note (below) that has a
+    raw original's shape is refused: a run of 7+ digits,
+    an e-mail address, a prefixed key token (`sk-`, `ghp_`, …). The patterns are sparks'
+    first three SECRET_RES and its NOT_SECRET exemptions, copied; wharf's
+    tests/test_pre_commit_knowledge.sh fails when the two drift. sparks' generic 32+ hex and
+    base64 shapes are left out: a commit hash or a long path in a proposal hits them, and sparks
+    already wraps them in every note it writes. Masked first: `[redacted: …]` markers, an ISO
+    date with a time (the `recorded:` line) and the archived audio name `<yyyy-mm-dd-HHMM>-<key8>`
+    (`audio:`), which sparks itself writes and which read as a 7+ digit run. Only ADDED lines
+    count, so an edit to a note filed before redaction (a status change) never trips on what was
+    already there;
+  * an idea note (`ideas/<yyyy-mm-dd>-<name>.md`, the names sparks files; README.md, the
+    triage files, research/ and proposals/ quote dates, note names and numbers sparks never wrapped) whose staged version drops a `redactions:`
+    line HEAD had is refused;
+  * once redaction is live, an idea note ADDED without a `redactions:` line (pending, reviewed or
+    none) is refused. A note already in git without the line — those filed before redaction,
+    until S6's audit stamps them — may still be edited: that keeps the nightly and the inbox
+    pass's status changes working.
+
+Redaction is live once some note at HEAD under `ideas/` carries a `redactions:` line, which sparks
+writes only for a config with `redact_approved`. Before that sparks wraps nothing, and its own
+`audio:` line (the inbox name: a Voice Memos `vm-<digits>`, a dated written note) reads as a digit
+run, so the two live-only rules judge nothing and only the sidecar and removed-stamp rules stand:
+linking this hook ahead of the configs' approval (E6) leaves sparks' commits working. The rules arm
+with E6's first stamped note, for the whole folder: E6 approves every config that files into it in
+one change.
+
+`REDACTIONS_RELEASE=1` (sextant's `redactions` sets it for a release's commit only) skips the
+added-line check: a release puts a hidden sentence back on the owner's word, which is the point.
+The other checks stay.
+
+Silent unless it refuses; a refusal names the file, the line and the reason, never the matched
+text (it may be the secret). Python 3.9, stdlib only. Any error in here lets the commit through
+(exit 0): a crash must not stop every commit of the notes repo, the nightly's included.
+Tests: modules/wharf/tests/test_pre_commit_knowledge.sh.
+"""
+import difflib
+import os
+import re
+import subprocess
+import sys
+from typing import Optional
+
+TIMEOUT = 30   # a local git read; past it the commit goes through (fail open, below)
+
+# sparks' SECRET_RES[:3] and NOT_SECRET, verbatim (test_pre_commit_knowledge.sh compares them).
+SECRET_RES = (
+    (re.compile(r"(?<![\d])\+?\d(?:[ \-./()]{0,2}\d){6,}(?![\d])"), "a run of 7+ digits"),
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "an e-mail address"),
+    (re.compile(r"\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-)[A-Za-z0-9_\-]{8,}"), "a key-shaped token"),
+)
+NOT_SECRET = re.compile(r"\d{1,3}(?:[ \u00a0.]\d{3}){0,2}[ \u00a0.]000|\d{4}-\d{2}-\d{2}")
+MASKS = (
+    re.compile(r"\[redacted:[^\]]*\]"),
+    re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?"),
+    re.compile(r"\d{4}-\d{2}-\d{2}-\d{4}-[0-9a-f]{8}(?:-\d+)?"),
+)
+STAMP = re.compile(r"^redactions:\s*(pending|reviewed|none)\s*$")
+
+
+def git(*args: str) -> bytes:  # cq: git-wrapper a standalone hook in another repo imports nothing of regatta's
+    return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TIMEOUT).stdout
+
+
+def blob(spec: str) -> Optional[str]:
+    """A blob's text, or None if it is not there or is binary."""
+    r = subprocess.run(["git", "cat-file", "blob", spec], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       timeout=TIMEOUT)
+    if r.returncode or b"\0" in r.stdout:
+        return None
+    return r.stdout.decode("utf-8", "replace")
+
+
+def staged() -> "list[tuple[str, str, str]]":
+    """[(status letter, old path, new path)] under ideas/."""
+    out = git("diff", "--cached", "--name-status", "-z", "--find-renames", "--diff-filter=ACMR",
+              "--", "ideas/").decode("utf-8", "replace").split("\0")
+    items, i = [], 0
+    while i < len(out) and out[i]:
+        st = out[i][0]
+        if st in "RC":
+            items.append((st, out[i + 1], out[i + 2]))
+            i += 3
+        else:
+            items.append((st, out[i + 1], out[i + 1]))
+            i += 2
+    return items
+
+
+def front_lines(text: Optional[str]) -> "list[str]":
+    """The front matter's lines, or [] when the text has none."""
+    lines = (text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return []
+    out = []
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return out
+        out.append(line)
+    return []
+
+
+def stamped(text: Optional[str]) -> bool:
+    return any(STAMP.match(line) for line in front_lines(text))
+
+
+def has_stamp_line(text: Optional[str]) -> bool:
+    return any(line.startswith("redactions:") for line in front_lines(text))
+
+
+def is_note(path: str) -> bool:
+    # sparks' slug() starts every note's name with its date: README.md, triage.md and a session's
+    # triage-<date>.md are no notes sparks filed
+    return re.fullmatch(r"ideas/\d{4}-\d{2}-\d{2}-[^/]+\.md", path) is not None
+
+
+def redaction_live() -> bool:
+    """True once some note at HEAD under ideas/ carries a `redactions:` line (sparks stamps a
+    note only for a config with redact_approved)."""
+    # one grep for the candidates (none before E6), then each read for a front-matter line;
+    # --no-color: color.ui=always colours the HEAD: prefix even into a pipe, and nothing would match
+    names = git("grep", "--no-color", "-z", "-l", "-e", "^redactions:", "HEAD", "--", "ideas/").decode("utf-8", "replace").split("\0")
+    for name in names:
+        path = name.split(":", 1)[1] if name.startswith("HEAD:") else name
+        if path and is_note(path) and has_stamp_line(blob(f"HEAD:{path}")):
+            return True
+    return False
+
+
+def added_lines(old: Optional[str], new: str) -> "list[tuple[int, str]]":
+    """(line number, text) of each line `new` adds over `old`."""
+    a, b = (old or "").splitlines(), new.splitlines()
+    out = []
+    for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag in ("replace", "insert"):
+            out.extend((j + 1, b[j]) for j in range(j1, j2))
+    return out
+
+
+def shape(line: str) -> Optional[str]:
+    for m in MASKS:
+        line = m.sub(" ", line)
+    for rx, what in SECRET_RES:
+        if any(not NOT_SECRET.fullmatch(m.group()) for m in rx.finditer(line)):
+            return what
+    return None
+
+
+def main() -> int:
+    has_head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=TIMEOUT).returncode == 0
+    release = os.environ.get("REDACTIONS_RELEASE") == "1"
+    live = None   # asked once, and only when a path under ideas/ needs it
+    refused = []
+    for st, old_path, path in staged():
+        if re.search(r"\.redactions\.json(\.tmp)?$", path):   # .tmp: a sidecar write a crash left
+            refused.append(f"  {path}: a redaction sidecar — it holds the hidden originals and never goes in git")
+            continue
+        new = blob(f":{path}")
+        if new is None:
+            continue
+        old = blob(f"HEAD:{old_path}") if has_head and st in "MR" else None
+        if is_note(path):
+            if st in "AC" and not stamped(new):
+                if live is None:
+                    live = has_head and redaction_live()
+                if live:
+                    refused.append(f"  {path}: a new idea note without `redactions: pending|reviewed|none` — "
+                                   "sparks' redaction step stamps every note it files")
+            elif has_stamp_line(old) and not has_stamp_line(new):
+                refused.append(f"  {path}: its `redactions:` line was removed")
+        if release or not is_note(path):
+            continue
+        if live is None:
+            live = has_head and redaction_live()
+        if not live:
+            continue
+        for n, line in added_lines(old, new):
+            what = shape(line)
+            if what:
+                refused.append(f"  {path}:{n}: {what}")
+    if not refused:
+        return 0
+    sys.stderr.write("refusing this commit (ideas/: notes reach git only redacted — "
+                     "docs/sextant/idea-redaction-2026-10-04.md E4):\n" + "\n".join(refused) + "\n\n"
+                     "Take the text out or wrap it as a `[redacted: secret · <id>]` marker; a sentence comes "
+                     "back only through sextant's `redactions release`. The matched text is not shown here.\n")
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        rc = main()
+    except Exception:   # cq: broad-except fail open by design, see the docstring
+        rc = 0
+    sys.exit(rc)

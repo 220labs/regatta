@@ -787,6 +787,13 @@
   NAS root".
 - checkpoint's, branches', sync's and worktree_allow's broad-and-silent handlers carry their boundary reason as a
   `cq: broad-silent` marker (code-quality S11).
+- `templates/code/git-hooks/pre-commit-knowledge` (idea-redaction S3, ported from the overlay, 2026-11-28): the notes
+  repo's pre-commit, linked by the overlay's `bootstrap.sh --hooks`, refuses under `ideas/` a redaction sidecar and a note
+  that drops its `redactions:` line, and, once some note carries one (redaction is live), an idea note's added line
+  shaped like a phone, an e-mail or a key token (sparks' regex layer, a drift case keeps them equal) and a new note
+  without the line. A note is a dated name sparks files (`ideas/<yyyy-mm-dd>-….md`), so README.md, the triage files,
+  research/ and proposals/, which quote dates and numbers, are never judged; a crash-left `*.redactions.json.tmp` is
+  refused as a sidecar; its git grep runs `--no-color`, so `color.ui=always` cannot turn the live rules off. Tests in `test_pre_commit_knowledge.sh`.
 - checkpoint: a hand-over tagged `handover_by: dispatch` (dispatch's hand_lock, typed-send Do 4) survives the
   sending session's typed prompts for OWNER_TTL (2 h) from the hand-over, and its writes, so the run it handed the
   worktree to is not locked out; past that a typed prompt withdraws it, as an untagged mark; the run's

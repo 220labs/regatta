@@ -53,6 +53,8 @@
 - `evolve` and `scope-pass` load keel and the gate through the core's `common.load_source`, not load_module, which Python 3.15 removed (code-quality S4).
 - `evolve`'s gate-log and `scope-pass`'s host-name handlers carry their boundary reason as a `cq: broad-silent`
   marker (code-quality S11).
+- weekly-run's sextant job may run `redactions list`, the verb only, and denies `show`, `release`, `done`, `audit` and `trial`: /sextant's step 2b counts pending redactions
+  with it (idea-redaction E5, ported 2026-11-28).
 - The embark skill says a sitting's `sheep wait` subscribes it and stops at once where the lookout's watch
   reads the memo's page, the watch's hail then waking it (lookout-realtime S4).
 - `evolve reconcile` no longer parks a build because its target repo's contract lacks `physical: none`: the field
