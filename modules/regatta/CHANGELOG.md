@@ -24,6 +24,8 @@
   confidential scope's repo, or any when the registry is torn, is never cached. Off: the config key `regatta/gh-etag`
   reading `off`, or `REGATTA_GH_ETAG=0`.
 
+- `hooks/path_classes.py` (coding-scope S1): added `modules/atlas/bin/layer-check` to `JUDGES` so `classes.sh` and
+  `review-gate`'s small lane keep the knowledge layer's closed-set gate on `autofinish_exclude`.
 - coding-scope S2: `common.launcher_bin()` reads `wharf-runs/launcher-bin` (else the overlay's `bin/`), and
   `common.launcher_repo()` parses the launcher repo's folder name from wharf-runs' `claude-host.c` (`projects/<name>/bin`
   in C string literals only), never from `launcher-bin` or the overlay marker. `libexec/limit` reads a row's overlay

@@ -41,10 +41,10 @@
 # commits and pushes the primary's in_place dirt by the straight form (a main ahead of origin by
 # its own records cannot fast-forward to the merge, gap review item 3), then commits what is
 # dirty in the worktree, folds a branch of checkpoint commits under the given message (refusing one
-# that mixes them with commits of its own, G21), rebases on origin/main, runs the check (the layer: only bootstrap.sh
-# --check when every changed path is prose, its hooks suite and bootstrap.sh --check otherwise; the vault:
-# <the vault's variable>=<worktree> bootstrap.sh --check of the live layer, so the vault's budgets are the
-# branch's), pushes the branch, readies and merges its PR with wharf's `pr`, and fast-forwards
+# that mixes them with commits of its own, G21), rebases on origin/main, runs the check (the layer: bootstrap.sh
+# --check and layer-check, plus hooks/test_hooks.sh where present when non-prose; the vault:
+# <the vault's variable>=<worktree> bootstrap.sh --check of the live layer and layer-check --vault, so the vault's
+# budgets are the branch's), pushes the branch, readies and merges its PR with wharf's `pr`, and fast-forwards
 # the primary checkout — live from then on. No token, no origin, CLAUDE_HOOK_NO_GITHUB, or no
 # wharf module (G20: `pr` and `carried.py` are its, found through the core): it fast-forwards
 # the primary locally instead and says main is ahead of origin. A failing check launches nothing;
@@ -605,16 +605,21 @@ PY
     echo "  $0 $which --in $wt --review <report> -m …" >&2
     exit 1
   fi
-  # The checks are the layer's own: its bootstrap.sh and its hooks suite (the owner's overlay layout).
-  # The checkpoint hook's suite is wharf's now (its tests/check.sh, which regatta's own `check:` line and CI run):
-  # the layer deletes its copy with its shims (B14b), so naming it here failed every code launch.
-  if [ "$role" = vault ]; then  # the live layer's check, graded on the branch's vault files
+  # The checks are atlas's layer-check beside the layer's bootstrap.sh and (where present) hooks/test_hooks.sh
+  # (coding-scope S1: S6 deletes hooks/test_hooks.sh, so it runs only where the file exists).
+  lc="$here/bin/layer-check"
+  if [ "$role" = vault ]; then  # the live layer's check and layer-check --vault, graded on the branch's vault files
     layer=$(atlas 'print(atlaslib.repo("layer") or "")')
     [ -n "$layer" ] || { echo "$(basename "$repo"): NOT launched — the vault's check is the layer's, and no layer is configured" >&2; exit 1; }
     venv=$(atlas 'print(atlaslib.env_name("vault"))')   # the variable the layer's check reads the vault from
     checks=("$venv=\"$wt\" \"$layer/bootstrap.sh\" --check")
-  elif [ $prose = 1 ]; then checks=("./bootstrap.sh --check"); else
-    checks=("bash hooks/test_hooks.sh" "./bootstrap.sh --check"); fi
+    lc_args=(--vault .)
+  else
+    checks=()
+    if [ $prose = 0 ] && [ -f "$wt/hooks/test_hooks.sh" ]; then checks+=("bash hooks/test_hooks.sh"); fi
+    checks+=("./bootstrap.sh --check")
+    lc_args=(--base "$base" .)
+  fi
   log=$(mktemp)
   for c in "${checks[@]}"; do
     if ! (cd "$wt" && eval "$c") >"$log" 2>&1; then
@@ -622,6 +627,10 @@ PY
       tail -15 "$log" >&2; rm -f "$log"; exit 1
     fi
   done
+  if ! (cd "$wt" && python3 "$lc" "${lc_args[@]}") >"$log" 2>&1; then
+    echo "$(basename "$repo"): NOT launched — the check failed: layer-check ${lc_args[*]}" >&2
+    tail -15 "$log" >&2; rm -f "$log"; exit 1
+  fi
   rm -f "$log"
   # The rebase moved the branch; the check above ran on exactly what launches.
   pre=$(git -C "$wt" rev-parse "$base")

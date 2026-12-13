@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `layer-check` (coding-scope S1's landing review): the `s10-carry` exemption by CLI or env exits 2 for an unattended
+  caller, and the freeze's FAIL line no longer names the trailer. Where neither `origin/main` nor `main` resolves, the
+  trunk is a ref whose own workflow.json names it as `"main"` and that is not HEAD's tip (a branch naming itself or an
+  older branch lifts nothing), and with none `--config-frozen` answers from HEAD's committed policy instead of
+  refusing. Git's mount-point form of "not a git repository" counts as a confirmed non-repository; a dangling
+  gitlink's "not a git repository: <gitdir>" stays a discovery failure.
 - `vault_commit` names every record its rebase moves, at once and by host: a parked autostash is posted before the
   push (a hook killed in the push has named it), by the sha read before the resets; every blob of a reset path is
   listed, one taken again before each retry; a retried abort first writes the tracked files it will reset as blobs
@@ -9,6 +15,19 @@
   HEAD detached, is named by a later SessionEnd once it has sat 10 minutes, once a day. Unmerged paths have a why
   of their own ("the vault holds unmerged paths"), once a day, never held by the push line. Lines naming a stash
   entry, a commit or an open rebase say on which host.
+- `layer-check` preserves Git discovery failures instead of reading a mutable local freeze policy;
+  overlay mode requires comparison history even when no freeze flag is passed. Regression cases cover
+  discovery errors, confirmed non-repositories, missing history and detached checkouts.
+- `layer-check` rejects linked budget directories and bare config-directory entries under a freeze;
+  `--config-frozen` refuses a trunk with no merge-base, with regression cases for all three.
+- `layer-check` refuses missing or incomplete comparison history instead of skipping the ratchet or an active
+  config freeze; a broken `origin/main` comparison cannot fall back to a local `main` ref.
+- `bin/layer-check` (coding-scope S1): the knowledge layer's closed-set, ratchet, `docs/` freeze, config freeze (with
+  the named `s10-carry` exemption via CLI, env, or commit trailer), `--overlay` mode, `--vault` mode (`me/` ≤ 100 lines
+  alone), `--no-transitional` (post-S11), `--config-frozen` probe, and `rules/` ≤ 250 lines budget, reached directly or
+  as `regatta layer-check <checkout>`; registered on `autofinish_exclude` and `path_classes.JUDGES`, with
+  `tests/layer-check.sh`. `knowledge-commit` now runs `layer-check` beside `bootstrap.sh --check` (and `--vault` for
+  vault launches) and guards `bash hooks/test_hooks.sh` on the file's presence so S6 can delete it.
 - `knowledge-commit` posts a healed rebase's autostash as it exits, so the line in the vault's tracked bulletin no
   longer blocks the push of the run that healed, and names the host.
 - `vault_commit` retries a conflicting rebase's abort that a held index lock refuses; a rebase still open

@@ -15,6 +15,7 @@ loop that consolidates all three, is a module of its own and builds on this one.
 | `bin/knowledge-commit` | the one door from any session into the two knowledge repos: records in place, everything else through a reviewed branch |
 | `bin/docs-index` | the docs map: charts say what is, records say why (`check`, `banner`, `move`, `relink`, `due`, `reads`) |
 | `bin/knowledge-home` | where a repo's auto-memory lives by the registry: a confidential scope's in its knowledge repo, the rest in the vault (`where`, `adopt`, `init`, `check`) |
+| `bin/layer-check` | the knowledge layer's closed-set, ratchet, `docs/` and config freezes, and line budgets (`rules/` ≤ 250; `--vault`: `me/` ≤ 100; `--overlay`: config freeze alone) |
 | `bin/routine` + `skills/routine` (`/routine`) | a scheduled cloud routine's prompt kept in git, in step with the live routine |
 | `bin/skill-frontmatter` | does each skill's and agent's frontmatter parse |
 | `workflows/survey.js` + `skills/survey` (`/survey`) | a wiki that documents code in other repositories, built or refreshed by a multi-agent workflow: readers per area write evidence dossiers, checkers correct them, writers own disjoint pages, fact-checkers re-derive the claims, fixers apply what holds; configured by a `survey.json` beside the wiki |
@@ -40,6 +41,11 @@ line, the primary checkout on the second. `knowledge-commit` also takes the role
 and `vault`. `ATLAS_LAYER` and `ATLAS_VAULT` override the paths for a test suite or one shell, and so does the variable a key names on an optional third line (an installer whose scripts already use one).
 Where an overlay is installed (its `regatta/overlay` marker in the config dir), a missing key is refused,
 never guessed; without one, the vault defaults to `atlas` in the XDG data folder.
+
+`layer-check` compares a branch with `origin/main` (or local `main` without that ref; with neither, a ref whose own
+`.claude/workflow.json` names it as `"main"`, never HEAD's tip), and a PR's
+merge commit with its first parent. CI must supply that history: a missing comparison base fails
+with exit 2. `--base REF` selects an explicit comparison; `--vault` only checks the worktree's `me/` budget.
 
 ## A scope's knowledge repo
 

@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 JUDGES = ("modules/wharf-runs/bin/autofinish", "modules/wharf-runs/bin/autofinish-run", "modules/wharf-runs/bin/dispatch",
           "modules/wharf/libexec/pr", "modules/wharf/bin/review-gate", "modules/wharf-runs/bin/check",
           "modules/wharf-runs/bin/wharf", "modules/keel/bin/keel", "modules/lighthouse/bin/account",
-          "modules/aurora/bin/weekly-run", "modules/helm/libexec/skipper-run")
+          "modules/aurora/bin/weekly-run", "modules/helm/libexec/skipper-run", "modules/atlas/bin/layer-check")
 # The overlay's own gates, in the repo bin/autofinish calls its launcher (the overlay checkout's folder):
 # hooks/, which every session runs, and the launcher, which must not widen itself unwatched (bin/autofinish's
 # header says why each is here). bin/autofinish lands by them; review-gate's lane keeps them on the full review.

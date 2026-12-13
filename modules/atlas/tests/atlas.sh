@@ -1119,4 +1119,45 @@ check "$(reg '{"github": "o/b"}')" "0" "  a new repo with no hosts (it inherits 
 check "$(reg '{"github": "o/b", "hosts": ["studio"]}')" "0" "  hosts a scope's berths name, though no repo lists them any more: mechanical"
 check "$(reg '{"github": "o/b", "hosts": ["open"]}')" "1" "  a scope's name in hosts (a mis-merged register): reviewed"
 
+echo "knowledge-commit: layer-check runs beside bootstrap.sh --check, and hooks/test_hooks.sh runs only where present (coding-scope S1)"
+# A layer branch adding a path outside the closed set (even with a review) is refused by layer-check.
+wt_lc1=$("$KC" mylayer --open lc-bad 2>/dev/null)
+echo bad > "$wt_lc1/random.txt"
+"$KC" mylayer --in "$wt_lc1" -m "Add random" >/dev/null 2>"$T/lc1.err"   # writes review.diff
+echo "NO_FINDINGS" > "$T/lc1.rev"
+out=$("$KC" mylayer --in "$wt_lc1" --review "$T/lc1.rev" -m "Add random" 2>&1); rc=$?
+check "$rc" 1 "layer branch adding random.txt: refused by layer-check even with --review"
+echo "$out" | grep -q "FAIL ratchet: random.txt"; check $? 0 "  layer-check failure shown"
+
+# Non-prose layer branch when hooks/test_hooks.sh has been deleted (S6): succeeds without calling hooks/test_hooks.sh
+L2="$T/layer-nohooks"; mkdir -p "$L2/.claude" "$L2/rules"
+printf '#!/usr/bin/env bash\necho bootstrap >> %s\n' "$RAN" > "$L2/bootstrap.sh"; chmod +x "$L2/bootstrap.sh"
+printf '.claude/worktrees/\n' > "$L2/.gitignore"
+printf '# rule\n' > "$L2/rules/engineering.md"
+printf '{"checkpoint": true, "main": "main", "merge": "auto", "records": ["docs/"]}\n' > "$L2/.claude/workflow.json"
+git -C "$L2" init -q -b main && git -C "$L2" add -A && git -C "$L2" commit -qm base
+wt_nh=$(ATLAS_LAYER="$L2" "$KC" mylayer --open nh 2>/dev/null)
+printf 'echo ok\n' >> "$wt_nh/bootstrap.sh"
+ATLAS_LAYER="$L2" "$KC" mylayer --in "$wt_nh" -m "Edit bootstrap" >/dev/null 2>&1   # writes review.diff
+echo "NO_FINDINGS" > "$T/nh.rev"; : > "$RAN"
+out=$(ATLAS_LAYER="$L2" "$KC" mylayer --in "$wt_nh" --review "$T/nh.rev" -m "Edit bootstrap" 2>&1); rc=$?
+check "$rc" 0 "non-prose layer launch with hooks/test_hooks.sh absent: passes (S6 ready)"
+grep -qx bootstrap "$RAN"; check $? 0 "  ran bootstrap.sh --check without failing on missing hooks/test_hooks.sh"
+
+# Vault --in launch runs layer-check --vault on the worktree's own me/ budget
+VL="$T/vault-budget"; mkdir -p "$VL/.claude" "$VL/me"
+printf '.claude/worktrees/\n' > "$VL/.gitignore"
+printf '{"checkpoint": true, "main": "main", "merge": "auto", "in_place": ["memory/"], "records": []}\n' > "$VL/.claude/workflow.json"
+printf 'ok\n' > "$VL/me/core.md"
+git -C "$VL" init -q -b main && git -C "$VL" add -A && git -C "$VL" commit -qm base
+wt_vb=$(ATLAS_VAULT="$VL" "$KC" myvault --open meover 2>/dev/null)
+python3 - "$wt_vb/me/core.md" <<'PY'
+import sys; open(sys.argv[1], "w").write("line\n" * 101)
+PY
+ATLAS_VAULT="$VL" "$KC" myvault --in "$wt_vb" -m "Over me budget" >/dev/null 2>&1   # writes review.diff
+echo "NO_FINDINGS" > "$T/vb.rev"
+out=$(ATLAS_VAULT="$VL" ATLAS_LAYER="$L2" "$KC" myvault --in "$wt_vb" --review "$T/vb.rev" -m "Over me budget" 2>&1); rc=$?
+check "$rc" 1 "vault --in with me/ at 101 lines: refused by layer-check --vault"
+echo "$out" | grep -q "FAIL me/ budget: 101/100"; check $? 0 "  names the me/ budget failure"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

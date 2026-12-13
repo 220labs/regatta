@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+"""layer-check — the knowledge layer's closed-set, ratchet, freeze and budget gate.
+
+    layer-check [CHECKOUT] [--base REF] [--freeze-docs] [--freeze-config]
+                [--config-freeze-exempt NAME] [--no-transitional]
+    layer-check --overlay [CHECKOUT] [--base REF] [--freeze-config]
+                [--config-freeze-exempt NAME]
+    layer-check --vault [CHECKOUT]
+    layer-check --config-frozen [CHECKOUT] [--base REF]
+
+Reached directly (`python3 <regatta>/modules/atlas/bin/layer-check .`) or through the core's
+front door (`regatta layer-check <checkout>`). Stdlib only, Python 3.9+.
+
+Rules (docs/coding-scope-2026-12-05.md R1-R4, G4):
+  closed set    the tracked tree of the knowledge layer holds only coding memory (`rules/`,
+                `lessons/`, `sextant/`, `skills/voice/`, `DESIGN.md`, `log.md`), the repo's
+                contract files (`AGENTS.md`, `CLAUDE.md`, `README.md`, `TODO.md`, `.gitignore`,
+                `.gitattributes`, `.claude/`, `.github/`), the seven pinned launcher shims and
+                `bootstrap.sh`, and a seed's brief paths (`docs/handoff/`, `docs/blueprints/`).
+  ratchet       while transitional paths remain in the lists below, any path outside the closed
+                set and outside the unfrozen transitional paths that the merge-base lacks fails,
+                even beside a deletion. Once the transitional lists are empty (or --no-transitional
+                is passed), every tracked path outside the closed set fails.
+  docs freeze   when DOCS_FROZEN is True, --freeze-docs is passed, or the base's
+                `.claude/workflow.json` sets `"docs_freeze": true`, adding or modifying a path
+                under `docs/` outside the seed paths fails; deleting one (or the whole folder)
+                passes.
+  config freeze when CONFIG_FROZEN is True, --freeze-config is passed, or the base's
+                `.claude/workflow.json` sets `"config_freeze": true`, adding or modifying a
+                transitional config path (`values`, `links`, `board-keys`, `repos.json`,
+                `settings/`, `organizations/`, `.env.example`) fails in both the layer and
+                --overlay modes; deleting one passes. The named exemption `s10-carry` (via
+                `--config-freeze-exempt s10-carry`, `REGATTA_CONFIG_FREEZE_EXEMPT=s10-carry`,
+                or `Config-Freeze-Exempt: s10-carry` on every non-merge commit touching those
+                paths when clean) prints a WAIVER and lets S10's carry land.
+  budgets       the branch's own `rules/` Markdown files total at most 250 lines; in --vault
+                mode, the vault worktree's own `me/` Markdown files total at most 100 lines,
+                and the layer's closed set is never judged.
+
+Exit codes:
+  0  pass (or --config-frozen: not frozen)
+  1  check failed (a finding)
+  2  usage error, missing checkout, or unreadable git/workflow state
+  3  --config-frozen: config freeze is active
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+GIT_TIMEOUT = 60
+RULES_BUDGET = 250
+ME_BUDGET = 100
+
+# Closed set (R1): paths the knowledge layer keeps forever.
+CLOSED_DIRS: tuple[str, ...] = (
+    "rules/",
+    "lessons/",
+    "sextant/",
+    "skills/voice/",
+    ".claude/",
+    ".github/",
+    "docs/handoff/",
+    "docs/blueprints/",
+)
+CLOSED_FILES: frozenset[str] = frozenset((
+    "DESIGN.md",
+    "log.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "TODO.md",
+    ".gitignore",
+    ".gitattributes",
+    "bootstrap.sh",
+    "bin/autofinish",
+    "bin/dispatch",
+    "bin/dispatch-rc",
+    "bin/rc-hosts",
+    "bin/sparks",
+    "bin/usage-report",
+    "bin/weekly-run",
+))
+
+# Transitional paths (R3): not judged by the ratchet until their freeze or S11 removes them.
+TRANSITIONAL_CONFIG_FILES: frozenset[str] = frozenset((
+    "values",
+    "links",
+    "board-keys",
+    "repos.json",
+    ".env.example",
+))
+TRANSITIONAL_CONFIG_DIRS: tuple[str, ...] = (
+    "settings/",
+    "organizations/",
+)
+TRANSITIONAL_DOCS_DIRS: tuple[str, ...] = (
+    "docs/",
+)
+
+# Freeze switches held in regatta (R2): S7 flips DOCS_FROZEN to True; S11 empties the transitional lists.
+DOCS_FROZEN = False
+CONFIG_FROZEN = False
+CONFIG_FREEZE_EXEMPTION = "s10-carry"
+CONFIG_FREEZE_TRAILER = "Config-Freeze-Exempt"
+
+
+class CheckError(Exception):
+    """Unreadable git state, missing checkout, or malformed workflow configuration."""
+
+
+def run_git(repo: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[bytes]:
+    """Run git in repo without inheriting stdin, returning the raw bytes result."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=GIT_TIMEOUT,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CheckError(f"git {' '.join(args)} failed: {exc}") from exc
+    if r.returncode not in ok:
+        err = r.stderr.decode("utf-8", "replace").strip()
+        raise CheckError(f"git {' '.join(args)} exited {r.returncode}: {err}")
+    return r
+
+
+NOT_A_REPO = b"fatal: not a git repository (or any "  # never "…repository: <gitdir>", a broken gitlink
+
+
+def not_a_repository(stderr: bytes) -> bool:
+    """True for git's confirmed non-repository diagnostic, in either form: "(or any of the parent
+    directories)" or, where discovery stops at a filesystem boundary, "(or any parent up to mount point …)"
+    followed by its "Stopping at filesystem boundary" line. Any other failure stays a discovery error."""
+    lines = stderr.strip().splitlines()
+    return bool(lines) and lines[0].startswith(NOT_A_REPO)
+
+
+def is_git_checkout(path: Path) -> bool:
+    """True inside a worktree; False only for Git's confirmed non-repository diagnostic."""
+    r = run_git(path, "rev-parse", "--is-inside-work-tree", ok=(0, 128))
+    if r.returncode == 0 and r.stdout.strip() == b"true":
+        return True
+    if r.returncode == 128 and not_a_repository(r.stderr):
+        return False
+    detail = r.stderr.decode("utf-8", "replace").strip() or repr(r.stdout)
+    raise CheckError(f"git worktree discovery failed (exit {r.returncode}): {detail}")
+
+
+def git_toplevel(path: Path) -> Path:
+    """Return the resolved git toplevel for path, or raise CheckError."""
+    r = run_git(path, "rev-parse", "--show-toplevel")
+    top = r.stdout.decode("utf-8", "surrogateescape").strip()
+    if not top:
+        raise CheckError(f"{path} is not a git checkout")
+    return Path(top)
+
+
+def in_closed_set(rel: str) -> bool:
+    """True when rel is in R1's permanent closed set (including seed brief paths)."""
+    return rel in CLOSED_FILES or rel.startswith(CLOSED_DIRS)
+
+
+def in_transitional_config(rel: str, transitional: bool = True) -> bool:
+    """True when rel is one of R3's transitional configuration paths."""
+    if not transitional:
+        return False
+    return (rel in TRANSITIONAL_CONFIG_FILES or rel.startswith(TRANSITIONAL_CONFIG_DIRS)
+            or any(rel == prefix.rstrip("/") for prefix in TRANSITIONAL_CONFIG_DIRS))
+
+
+def in_transitional_docs(rel: str, transitional: bool = True) -> bool:
+    """True when rel is under transitional docs/ (outside closed-set seed paths)."""
+    if not transitional or in_closed_set(rel):
+        return False
+    return rel.startswith(TRANSITIONAL_DOCS_DIRS)
+
+
+def has_transitional(transitional: bool = True) -> bool:
+    """True while any transitional entry remains active."""
+    if not transitional:
+        return False
+    return bool(TRANSITIONAL_CONFIG_FILES or TRANSITIONAL_CONFIG_DIRS or TRANSITIONAL_DOCS_DIRS)
+
+
+def trunk_name(repo: Path, ref: str = "HEAD") -> str:
+    """The trunk REF's committed .claude/workflow.json names (git-workflow: `main`, or the file's "main"),
+    else "main". An unreadable or odd file falls back to "main"; read_workflow_flags judges it."""
+    exists = run_git(repo, "ls-tree", "-z", "--name-only", ref, "--", ".claude/workflow.json", ok=(0, 128))
+    if exists.returncode != 0 or not exists.stdout:
+        return "main"
+    raw = run_git(repo, "show", f"{ref}:.claude/workflow.json", ok=(0, 128))
+    try:
+        data = json.loads(raw.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return "main"
+    name = data.get("main") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and name and not name.startswith("-") else "main"
+
+
+def trunk_candidates(repo: Path, head: str) -> list[str]:
+    """origin/main and main first, whatever the branch says. Where neither resolves, a trunk is a ref whose own
+    committed workflow.json names it (`"main": "<its name>"`) and which is not HEAD's own tip; HEAD's key only
+    orders them. A branch cannot point its base at itself or an older branch and so lift the freeze it is
+    judged by (the landing review's second round)."""
+    fixed = ["origin/main", "main"]
+    if any(run_git(repo, "rev-parse", "-q", "--verify", f"{c}^{{commit}}", ok=(0, 1, 128)).returncode == 0
+           for c in fixed):
+        return fixed
+    refs = run_git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin", "refs/heads")
+    out: list[str] = []
+    for line in refs.stdout.decode("utf-8", "surrogateescape").splitlines():
+        sha, _, full = line.partition(" ")
+        if sha == head or full.endswith("/HEAD"):
+            continue
+        short = full[len("refs/remotes/"):] if full.startswith("refs/remotes/") else full[len("refs/heads/"):]
+        name = short[len("origin/"):] if short.startswith("origin/") else short
+        if trunk_name(repo, full) == name and name != "main":
+            out.append(short)
+    named = trunk_name(repo, "HEAD")
+    out.sort(key=lambda c: (c.split("/", 1)[-1] != named, not c.startswith("origin/"), c))
+    return out
+
+
+def resolve_base(repo: Path, base_arg: str, environ: dict[str, str] | None = None) -> tuple[str | None, str | None, str]:
+    """Return (merge_base_sha, base_ref_sha, label).
+
+    merge_base_sha is used for diffing what the branch changed; base_ref_sha is the base tip
+    itself (HEAD^1 on a PR merge commit, else origin/main, else main, else explicit --base),
+    used to read current policy flags (.claude/workflow.json) so a freeze turned on or lifted
+    on main governs already-open branches immediately.
+    """
+    env = os.environ if environ is None else environ
+    head_r = run_git(repo, "rev-parse", "-q", "--verify", "HEAD^{commit}", ok=(0, 1, 128))
+    if head_r.returncode != 0:
+        raise CheckError(f"{repo}: HEAD does not name a commit")
+    head = head_r.stdout.decode("ascii").strip()
+
+    if base_arg != "auto":
+        ref_r = run_git(repo, "rev-parse", "-q", "--verify", f"{base_arg}^{{commit}}", ok=(0, 1, 128))
+        if ref_r.returncode != 0:
+            raise CheckError(f"base ref {base_arg!r} cannot be resolved")
+        mb_r = run_git(repo, "merge-base", base_arg, "HEAD", ok=(0, 1))
+        if mb_r.returncode != 0 or not mb_r.stdout.strip():
+            raise CheckError(f"no merge-base between {base_arg!r} and HEAD")
+        return mb_r.stdout.decode("ascii").strip(), ref_r.stdout.decode("ascii").strip(), base_arg
+
+    if env.get("GITHUB_EVENT_NAME") == "pull_request":
+        p2 = run_git(repo, "rev-parse", "-q", "--verify", "HEAD^2^{commit}", ok=(0, 1, 128))
+        gh_sha = (env.get("GITHUB_SHA") or "").strip()
+        if p2.returncode == 0 and (not gh_sha or gh_sha == head):
+            p1 = run_git(repo, "rev-parse", "-q", "--verify", "HEAD^1^{commit}")
+            sha = p1.stdout.decode("ascii").strip()
+            return sha, sha, "HEAD^1"
+
+    for candidate in trunk_candidates(repo, head):
+        c_r = run_git(repo, "rev-parse", "-q", "--verify", f"{candidate}^{{commit}}", ok=(0, 1, 128))
+        if c_r.returncode == 0:
+            mb_r = run_git(repo, "merge-base", candidate, "HEAD", ok=(0, 1))
+            if mb_r.returncode == 0 and mb_r.stdout.strip():
+                return mb_r.stdout.decode("ascii").strip(), c_r.stdout.decode("ascii").strip(), candidate
+            raise CheckError(f"no merge-base between {candidate!r} and HEAD; supply complete base history")
+    return None, None, "none"
+
+
+def read_workflow_flags(repo: Path, base_ref: str | None) -> tuple[bool, bool]:
+    """Read (docs_freeze, config_freeze) from base_ref's .claude/workflow.json (never a branch's edit).
+
+    Fails closed (raises CheckError) if the file exists at base_ref and is unreadable or malformed.
+    """
+    ref = base_ref or "HEAD"
+    exists = run_git(repo, "ls-tree", "-z", "--name-only", ref, "--", ".claude/workflow.json")
+    if not exists.stdout:
+        return False, False
+    raw = run_git(repo, "show", f"{ref}:.claude/workflow.json").stdout
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise CheckError(f"{ref}:.claude/workflow.json does not parse ({exc})") from exc
+    if not isinstance(data, dict):
+        raise CheckError(f"{ref}:.claude/workflow.json is not a JSON object")
+    out: list[bool] = []
+    for key in ("docs_freeze", "config_freeze"):
+        val = data.get(key)
+        if val is not None and not isinstance(val, bool):
+            raise CheckError(f"{ref}:.claude/workflow.json: {key} must be true or false, got {val!r}")
+        out.append(bool(val))
+    return out[0], out[1]
+
+
+def read_local_workflow_config_freeze(folder: Path) -> bool:
+    """Fallback for a non-git directory: check folder/.claude/workflow.json's config_freeze."""
+    wf = folder / ".claude" / "workflow.json"
+    if not wf.exists() and not wf.is_symlink():
+        return False
+    try:
+        data = json.loads(wf.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise CheckError(f"{wf} does not read ({exc})") from exc
+    if not isinstance(data, dict):
+        raise CheckError(f"{wf} is not a JSON object")
+    val = data.get("config_freeze")
+    if val is not None and not isinstance(val, bool):
+        raise CheckError(f"{wf}: config_freeze must be true or false, got {val!r}")
+    return bool(val)
+
+
+def _split_nul(data: bytes) -> list[str]:
+    return [item.decode("utf-8", "surrogateescape") for item in data.split(b"\0") if item]
+
+
+def tracked_files(repo: Path) -> list[str]:
+    """Every path currently tracked in the index (matching inventory.py's git ls-files)."""
+    return _split_nul(run_git(repo, "-c", "core.quotePath=false", "ls-files", "-z").stdout)
+
+
+def untracked_files(repo: Path) -> list[str]:
+    """Untracked non-ignored files in the working tree."""
+    return _split_nul(
+        run_git(repo, "-c", "core.quotePath=false", "ls-files", "-z", "--others", "--exclude-standard").stdout
+    )
+
+
+def tree_files_at(repo: Path, ref: str) -> set[str]:
+    """Every path in git tree at ref."""
+    return set(_split_nul(run_git(repo, "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", ref).stdout))
+
+
+def diff_changes(repo: Path, ref: str) -> list[tuple[str, str]]:
+    """[(status, path), ...] from ref to the working tree (committed + staged + unstaged), no renames."""
+    raw = run_git(repo, "-c", "core.quotePath=false", "diff", "-z", "--name-status", "--no-renames", ref).stdout
+    parts = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+    if len(parts) % 2 != 0:
+        raise CheckError("unexpected git diff -z --name-status output")
+    return [(parts[i], parts[i + 1]) for i in range(0, len(parts), 2)]
+
+
+def uncommitted_non_deletions(repo: Path) -> set[str]:
+    """Paths added or modified in the index/working tree since HEAD (including untracked non-ignored)."""
+    out = {p for st, p in diff_changes(repo, "HEAD") if not st.startswith("D")}
+    out.update(untracked_files(repo))
+    return out
+
+
+def commits_have_config_exempt(repo: Path, base_sha: str, paths: list[str]) -> bool:
+    """True when clean for paths and every non-merge commit in base..HEAD touching them carries the named trailer."""
+    if not paths:
+        return False
+    if uncommitted_non_deletions(repo).intersection(paths):
+        return False
+    r = run_git(
+        repo,
+        "log",
+        "--no-merges",
+        f"--format=%H%x00%(trailers:key={CONFIG_FREEZE_TRAILER},valueonly,separator=%x1f)%x00",
+        f"{base_sha}..HEAD",
+        "--",
+        *paths,
+    )
+    chunks = r.stdout.decode("utf-8", "surrogateescape").split("\0")
+    records = [(chunks[i].strip(), chunks[i + 1]) for i in range(0, len(chunks) - 1, 2) if chunks[i].strip()]
+    if not records:
+        return False
+    for _sha, vals in records:
+        tokens = [v.strip() for v in vals.split("\x1f") if v.strip()]
+        if CONFIG_FREEZE_EXEMPTION not in tokens:
+            return False
+    return True
+
+
+def budget_files(root: Path, subdir: str) -> list[Path]:
+    """Markdown files under root/subdir on disk, skipping gitignored paths when root is a git checkout."""
+    folder = root / subdir
+    if not folder.exists() and not folder.is_symlink():
+        return []
+    if folder.is_symlink():
+        raise CheckError(f"{subdir}/ is a symlink; budget directories must belong to the worktree")
+    if not folder.is_dir():
+        raise CheckError(f"{subdir} is not a directory")
+    if is_git_checkout(root) and git_toplevel(root).resolve() == root.resolve():
+        raw = run_git(
+            root,
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            subdir,
+        ).stdout
+        rels = sorted(set(_split_nul(raw)))
+        out: list[Path] = []
+        for rel in rels:
+            if not rel.endswith(".md"):
+                continue
+            p = root / rel
+            if p.exists() or p.is_symlink():
+                out.append(p)
+        return out
+    return sorted(p for p in folder.rglob("*.md") if p.is_file() or p.is_symlink())
+
+
+def check_budget(root: Path, subdir: str, limit: int) -> tuple[bool, str]:
+    """Check the line budget of root/subdir's Markdown files on disk."""
+    files = budget_files(root, subdir)
+    total = 0
+    for p in files:
+        if p.is_symlink() and not p.exists():
+            return False, f"FAIL {subdir}/ budget: broken symlink {p.relative_to(root)}"
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return False, f"FAIL {subdir}/ budget: {p.relative_to(root)} does not read ({exc})"
+        total += len(text.splitlines())
+    if total > limit:
+        return False, f"FAIL {subdir}/ budget: {total}/{limit} lines (over by {total - limit})"
+    return True, f"ok   {subdir}/ budget: {total}/{limit} lines"
+
+
+UNATTENDED_NAMES = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")
+
+
+def unattended_caller(env) -> str | None:
+    """`NAME=value` of the marker that makes the caller unattended, or None: the core's unattended_caller's
+    names, copied because this tool is stdlib-only."""
+    return next((f"{n}={env[n]}" for n in UNATTENDED_NAMES if env.get(n)), None)
+
+
+def resolve_exemption(cli_exempt: str | None, environ: dict[str, str] | None = None) -> str | None:
+    """Validate explicit CLI or env exemption name; return CONFIG_FREEZE_EXEMPTION or None."""
+    env = os.environ if environ is None else environ
+    wanted = cli_exempt is not None or bool(env.get("REGATTA_CONFIG_FREEZE_EXEMPT"))
+    who = unattended_caller(env)
+    if wanted and who:
+        # The exemption stands for the owner's yes (traps-guards): scopes refuses it to an unattended run, so does this.
+        raise CheckError(f"the {CONFIG_FREEZE_EXEMPTION} exemption is an attended caller's, never an unattended run's ({who})")
+    if cli_exempt is not None:
+        if cli_exempt != CONFIG_FREEZE_EXEMPTION:
+            raise CheckError(f"unknown config-freeze exemption {cli_exempt!r} (expected {CONFIG_FREEZE_EXEMPTION!r})")
+        return cli_exempt
+    raw = env.get("REGATTA_CONFIG_FREEZE_EXEMPT")
+    if not raw:
+        return None
+    if raw != CONFIG_FREEZE_EXEMPTION:
+        raise CheckError(f"unknown config-freeze exemption {raw!r} (expected {CONFIG_FREEZE_EXEMPTION!r})")
+    return raw
+
+
+def check_config_freeze(
+    repo: Path,
+    base_sha: str | None,
+    changes: list[tuple[str, str]],
+    untracked: list[str],
+    transitional: bool,
+    explicit_exempt: str | None,
+) -> tuple[list[str], list[str]]:
+    """Judge frozen config paths. Returns (fail_lines, note_lines)."""
+    cfg_touched: list[str] = []
+    for st, rel in changes:
+        if not st.startswith("D") and in_transitional_config(rel, transitional):
+            cfg_touched.append(rel)
+    for rel in untracked:
+        if in_transitional_config(rel, transitional) and rel not in cfg_touched:
+            cfg_touched.append(rel)
+    cfg_touched = sorted(set(cfg_touched))
+    if not cfg_touched:
+        return [], []
+    if explicit_exempt == CONFIG_FREEZE_EXEMPTION:
+        return [], [f"WAIVER config-freeze ({CONFIG_FREEZE_EXEMPTION}): {', '.join(cfg_touched)}"]
+    if base_sha is not None and commits_have_config_exempt(repo, base_sha, cfg_touched):
+        return [], [f"WAIVER config-freeze ({CONFIG_FREEZE_EXEMPTION} trailer): {', '.join(cfg_touched)}"]
+    fails = [
+        f"FAIL config-freeze: {rel} modified or added while config freeze is active"
+        f" (the S10 carry is exempted by an attended caller only)"
+        for rel in cfg_touched
+    ]
+    return fails, []
+
+
+def check_layer_tree(
+    repo: Path,
+    base_sha: str | None,
+    base_label: str,
+    docs_frozen: bool,
+    config_frozen: bool,
+    transitional: bool,
+    explicit_exempt: str | None,
+) -> tuple[list[str], list[str]]:
+    """Judge closed set, ratchet, docs freeze and config freeze in layer mode. Returns (fails, lines)."""
+    fails: list[str] = []
+    lines: list[str] = []
+    tracked = tracked_files(repo)
+    untracked = untracked_files(repo)
+    outside = sorted(p for p in tracked if not in_closed_set(p))
+    trans_outside = [p for p in outside if in_transitional_config(p, transitional) or in_transitional_docs(p, transitional)]
+    rem_outside = [p for p in outside if p not in trans_outside]
+    if outside:
+        lines.append(
+            f"outside closed set: {len(outside)} ({len(trans_outside)} transitional, {len(rem_outside)} remaining)"
+        )
+    else:
+        lines.append("outside closed set: 0")
+
+    if not has_transitional(transitional):
+        for rel in sorted(set(outside) | {p for p in untracked if not in_closed_set(p)}):
+            fails.append(f"FAIL closed-set: {rel} is outside the layer's closed set")
+        return fails, lines
+
+    if base_sha is None:
+        raise CheckError("no comparison base for ratchet; supply --base REF or origin/main history")
+
+    base_files = tree_files_at(repo, base_sha)
+    changes = diff_changes(repo, base_sha)
+    if config_frozen:
+        cfails, cnotes = check_config_freeze(repo, base_sha, changes, untracked, transitional, explicit_exempt)
+        fails.extend(cfails)
+        lines.extend(cnotes)
+
+    non_del = [(st, p) for st, p in changes if not st.startswith("D")]
+    seen_add = {p for _st, p in non_del}
+    for p in untracked:
+        if p not in seen_add:
+            non_del.append(("A", p))
+
+    for _st, rel in sorted(set(non_del)):
+        if in_closed_set(rel):
+            continue
+        if in_transitional_config(rel, transitional):
+            continue
+        if in_transitional_docs(rel, transitional):
+            if docs_frozen:
+                fails.append(f"FAIL docs-freeze: {rel} added or modified while docs/ freeze is active (deletions pass)")
+            continue
+        if rel not in base_files:
+            fails.append(f"FAIL ratchet: {rel} is outside the closed set and absent from {base_label}")
+    return fails, lines
+
+
+def cmd_config_frozen(checkout: Path, base_arg: str) -> int:
+    """Probe whether config freeze is active for checkout. Exit 3 frozen, 0 not frozen, 2 error."""
+    if not checkout.exists():
+        print(f"layer-check: {checkout} does not exist", file=sys.stderr)
+        return 2
+    if CONFIG_FROZEN:
+        print("layer-check: CONFIG_FROZEN is enabled in regatta")
+        return 3
+    if is_git_checkout(checkout):
+        repo = git_toplevel(checkout)
+        _mb, base_ref, base_label = resolve_base(repo, base_arg)
+        # No trunk to read (a registry repo whose only branch is HEAD's): the policy is HEAD's committed
+        # file, never a refusal; the ratchet and overlay modes keep refusing missing history.
+        _df, cf = read_workflow_flags(repo, base_ref)
+        if cf:
+            print(f"layer-check: config_freeze is true in {base_label if base_ref else 'HEAD'}:.claude/workflow.json")
+            return 3
+        return 0
+    if read_local_workflow_config_freeze(checkout):
+        print(f"layer-check: config_freeze is true in {checkout / '.claude' / 'workflow.json'}")
+        return 3
+    return 0
+
+
+def cmd_overlay(checkout: Path, base_arg: str, freeze_config: bool, explicit_exempt: str | None) -> int:
+    """Overlay-repo mode: enforce config freeze only (never the layer's closed set or rules/ budget)."""
+    repo = git_toplevel(checkout)
+    base_sha, base_ref, base_label = resolve_base(repo, base_arg)
+    if base_sha is None or base_ref is None:
+        raise CheckError("no comparison base for config freeze; supply --base REF or origin/main history")
+    _wf_docs, wf_cfg = read_workflow_flags(repo, base_ref)
+    active = CONFIG_FROZEN or freeze_config or wf_cfg
+    if not active:
+        print("ok   overlay config freeze: off")
+        return 0
+    changes = diff_changes(repo, base_sha)
+    untracked = untracked_files(repo)
+    fails, notes = check_config_freeze(repo, base_sha, changes, untracked, True, explicit_exempt)
+    for line in notes:
+        print(line)
+    for line in fails:
+        print(line)
+    if fails:
+        return 1
+    print(f"ok   overlay config freeze: clean against {base_label}")
+    return 0
+
+
+def cmd_layer(checkout: Path, args: argparse.Namespace, explicit_exempt: str | None) -> int:
+    """Default layer mode: closed set, ratchet, freezes, and rules/ budget."""
+    repo = git_toplevel(checkout)
+    base_sha, base_ref, base_label = resolve_base(repo, args.base)
+    wf_docs, wf_cfg = read_workflow_flags(repo, base_ref)
+    transitional = not args.no_transitional
+    docs_frozen = DOCS_FROZEN or args.freeze_docs or wf_docs
+    config_frozen = CONFIG_FROZEN or args.freeze_config or wf_cfg
+
+    fails, lines = check_layer_tree(repo, base_sha, base_label, docs_frozen, config_frozen, transitional, explicit_exempt)
+    budget_ok, budget_line = check_budget(repo, "rules", RULES_BUDGET)
+    lines.append(budget_line)
+    if not budget_ok:
+        fails.append(budget_line)
+
+    for line in lines:
+        print(line)
+    for line in fails:
+        if line != budget_line:
+            print(line)
+    if fails:
+        return 1
+    print("ok   layer-check: clean")
+    return 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="layer-check", description="Knowledge layer closed-set, ratchet, freeze and budget gate.")
+    p.add_argument("checkout", nargs="?", default=".", help="Checkout path to check (default: .)")
+    p.add_argument("--base", default="auto", help="Base ref for ratchet and freeze diffs (default: auto)")
+    p.add_argument("--vault", action="store_true", help="Vault mode: check me/ budget (<= 100 lines) alone")
+    p.add_argument("--overlay", action="store_true", help="Overlay mode: enforce config freeze alone")
+    p.add_argument("--config-frozen", action="store_true", help="Probe whether config freeze is active (exit 3 if frozen)")
+    p.add_argument("--freeze-docs", action="store_true", help="Enable docs/ freeze (added/modified docs/ fails; deletions pass)")
+    p.add_argument("--freeze-config", action="store_true", help="Enable transitional config freeze")
+    p.add_argument("--config-freeze-exempt", default=None, help=f"Named exemption for config freeze ({CONFIG_FREEZE_EXEMPTION})")
+    p.add_argument("--no-transitional", action="store_true", help="Treat transitional lists as empty (post-S11 closed set)")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    modes = sum(bool(x) for x in (args.vault, args.overlay, args.config_frozen))
+    if modes > 1:
+        print("layer-check: --vault, --overlay and --config-frozen are mutually exclusive", file=sys.stderr)
+        return 2
+    checkout = Path(args.checkout).expanduser()
+    if not checkout.is_dir():
+        print(f"layer-check: {checkout} is not a directory", file=sys.stderr)
+        return 2
+    try:
+        if args.config_frozen:
+            return cmd_config_frozen(checkout, args.base)
+        if args.vault:
+            ok, line = check_budget(checkout, "me", ME_BUDGET)
+            print(line)
+            return 0 if ok else 1
+        exempt = resolve_exemption(args.config_freeze_exempt)
+        if args.overlay:
+            return cmd_overlay(checkout, args.base, args.freeze_config, exempt)
+        return cmd_layer(checkout, args, exempt)
+    except CheckError as exc:
+        print(f"layer-check: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

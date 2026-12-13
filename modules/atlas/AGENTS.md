@@ -11,4 +11,8 @@ Read `README.md` first: it is the chart. For an agent:
   README's table names, and a case for each side in `tests/atlas.sh`.
 - A skill reaches its tools as `../../bin/<tool>` or `../../hooks/<hook>` from its base
   directory, as one path: a skill linked in by hand resolves through the link, `cd` would not.
+- `layer-check` needs comparison history for its ratchet and freezes. CI must provide a readable
+  base and its merge-base with HEAD; absent history is an error, never a passing skipped check.
+  Git discovery failures are errors too; only Git's confirmed non-repository diagnostic selects local policy.
+  Its regression cases live in `tests/layer-check.sh`.
 - check: `bash modules/atlas/tests/check.sh`.
