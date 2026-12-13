@@ -22,6 +22,14 @@ Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or 
 
 No verb takes or prints an e-mail address or a phone number on stdout, stderr or `--json` (the single exception is `comms contact accept` on the owner's terminal before confirmation). Rigs load `modules/comms/lib/commslib.py` in process through the core (`common.module_path("comms")` and `common.load_source`), check `commslib.API == 1`, and receive resolved handles on `Decision.handles`.
 
+Helm reads waiting-draft counts through `commslib.card_summaries(book)`, with
+`load_book(include_state=False)` to omit tokens and send logs. This local board input reads
+`card.json` without refreshing it, creating state or opening draft ledgers or thread refs.
+It validates managed custody parents without changing them and returns only account identity,
+rig, scope, the validated scope anchor, draft and contact-proposal counts and update time;
+Helm uses the anchor for private scope membership and removes it before shared export.
+Missing summaries or two zero counts add no card; malformed summaries refuse.
+
 ## Moving existing messenger configs
 
 `comms migrate --check` writes nothing and reports `ok`, `owed` or `FAIL` per rig (inside a confidential scope, `skip` for the shared

@@ -1012,6 +1012,72 @@ def _refresh_card_locked(cdir: Path, acct: Mapping[str, Any], *, cur: dt.datetim
     return card
 
 
+def _read_card_summary(acct: Mapping[str, Any], book: Mapping[str, Any]) -> dict[str, Any] | None:
+    _hm, _cfg, state, _pj = resolve_roots(book=book)
+    # The salt is under this managed parent too: validate it before account_paths reads it.
+    ok_root, root_err = is_dir_0700(state / "comms")
+    if not ok_root:
+        if root_err is None:
+            return None
+        raise Refused("refused: draft card directory custody")
+    paths = account_paths(acct, book=book, create=False)
+    cdir = paths["comms_state_dir"]
+    if cdir is None:
+        return None
+    anchor = paths["anchor"]
+    parents = [anchor / ".regatta", anchor / COMMS_STATE_REL, cdir.parent] if anchor is not None else []
+    for parent in [*parents, cdir]:
+        ok_dir, dir_err = is_dir_0700(parent)
+        if not ok_dir:
+            if dir_err is None:
+                return None
+            raise Refused("refused: draft card directory custody")
+    path = cdir / "card.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refused("refused: draft card does not read")
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o077 or st.st_size > 16384:
+                raise Refused("refused: draft card custody")
+            data = json.loads(fh.read(16385))
+    except (OSError, UnicodeError, ValueError):
+        raise Refused("refused: draft card does not read")
+    if (not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1
+            or data.get("account") != acct["id"] or type(data.get("waiting_drafts")) is not int
+            or data["waiting_drafts"] < 0 or type(data.get("waiting_proposals")) is not int
+            or data["waiting_proposals"] < 0 or parse_iso_utc(data.get("updated_at")) is None):
+        raise Refused("refused: draft card shape")
+    # Project only checked fields: a future producer's text, addresses or provider refs never ride along.
+    return {"account": str(acct["id"]), "rig": str(acct["rig"]), "scope": acct.get("_file"),
+            "anchor": str(paths["anchor"]) if paths["anchor"] is not None else None,
+            "waiting": data["waiting_drafts"], "waiting_proposals": data["waiting_proposals"],
+            "updated_at": format_iso_utc(parse_iso_utc(data["updated_at"]))}
+
+
+def card_summaries(book: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Local board input, including confidential identities that Helm must guard before export.
+
+    Reads card.json only, never refreshes it or reads drafts, proposals, refs or tokens. No files are created.
+    """
+    if book.get("torn_registry") or book.get("shared_error") or book.get("scope_errors"):
+        raise Refused("refused: draft card book does not read")
+    rows = []
+    for acct in book["accounts"]:
+        if acct["rig"] not in ("gmail", "outlook") or not on_berth(acct, book.get("raw_reg")):
+            continue
+        if acct.get("_file") in (book.get("scope_custody") or {}):
+            raise Refused("refused: draft card book custody")
+        row = _read_card_summary(acct, book)
+        if row and (row["waiting"] or row["waiting_proposals"]):
+            rows.append(row)
+    return rows
+
+
 def refresh_card(
     acct: Mapping[str, Any],
     *,

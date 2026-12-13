@@ -57,6 +57,7 @@ from comms_state import (  # noqa: E402
     account_paths,
     add_contact,
     anchor_checkout,
+    card_summaries,
     config_root,
     drafts_summary,
     ensure_salt,
@@ -1074,8 +1075,9 @@ def load_book(
     projects_dir: str | Path | None = None,
     home: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    include_state: bool = True,
 ) -> dict[str, Any]:
-    """Read both book files and per-account host state against one registry snapshot."""
+    """Read both books against one registry snapshot; count-only readers can omit send/token state."""
     e = os.environ if env is None else env
     hm = _home_of(home, e)
     cfg = config_root(config_dir, env=e, home=hm)
@@ -1117,7 +1119,8 @@ def load_book(
         shared_anchors=shared_anchors,
         _paths={"home": hm, "config": cfg, "state": st_dir, "projects": pj},
     )
-    out["state"] = comms_state.load_disk_state(out, cfg=cfg, st_dir=st_dir, pj=pj, hm=hm, reg=reg)
+    if include_state:
+        out["state"] = comms_state.load_disk_state(out, cfg=cfg, st_dir=st_dir, pj=pj, hm=hm, reg=reg)
     return out
 
 

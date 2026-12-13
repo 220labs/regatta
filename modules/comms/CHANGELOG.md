@@ -4,6 +4,9 @@
 
 - Discord rig S8: `admin_yes`, an optional `YYYY-MM-DD` on a `group` contact (the day a server's admin said yes). A value present that does not read closes the entry; on a person it is dropped with a note. `API` stays 1.
 
+- S9 review fixes: card summaries validate and retain pending contact-proposal counts, including accounts with proposals alone, and refuse linked or loosely permissioned managed custody parents without repairing them.
+- S9 review fix: local card summaries carry the scope anchor already resolved by the custody reader, allowing Helm to determine private scope membership without using account keys or thread refs. The anchor is runtime metadata and is never written into `card.json`.
+- S9: adds read-only `card_summaries` for Helm, projecting validated waiting-draft counts and timestamps from `card.json`. `load_book(include_state=False)` skips token permissions and send logs; confidential summaries stay on their berths and retain identity only for Helm's guarded-card scrub.
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).
