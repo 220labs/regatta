@@ -927,6 +927,33 @@ def run_suite(T: Path) -> None:
           "a group whose handle is no `group:` id")
     check("unknown contact kind is closed",
           str(commslib.decide(extra, open_caller, "shape", "", "Bad Kind")), "an unknown kind")
+    # admin_yes on a group (discord-rig S8): a date reads; a value present that does not read closes the
+    # entry; on a person it is dropped with a note.
+    yes_book = commslib.compile_book(reg_data, {"v": 1, "accounts": [], "contacts": [
+        {"name": "Yes Chan", "kind": "group", "scopes": ["public"], "admin_yes": "2026-12-10",
+         "handles": {"discord": "group:0123456789ab"}},
+        {"name": "Words Yes", "kind": "group", "scopes": ["public"], "admin_yes": "last tuesday",
+         "handles": {"discord": "group:0123456789ac"}},
+        {"name": "Feb Yes", "kind": "group", "scopes": ["public"], "admin_yes": "2026-02-30",
+         "handles": {"discord": "group:0123456789ad"}},
+        {"name": "Num Yes", "kind": "group", "scopes": ["public"], "admin_yes": 20261210,
+         "handles": {"discord": "group:0123456789ae"}},
+        {"name": "Empty Yes", "kind": "group", "scopes": ["public"], "admin_yes": "",
+         "handles": {"discord": "group:0123456789af"}},
+        {"name": "Person Yes", "scopes": ["public"], "admin_yes": "2026-12-10",
+         "handles": {"discord": "Person Yes"}},
+    ]}, [], home=hm, projects=projects)
+    check("admin_yes: a date keeps the group, any other value closes it",
+          [str(commslib.decide(yes_book, open_caller, "shape", "", n))
+           for n in ("Yes Chan", "Words Yes", "Feb Yes", "Num Yes", "Empty Yes")],
+          ["ok"] + ["an admin_yes that is no date"] * 4)
+    check("admin_yes: only the dated group stays live, with its date",
+          [(c["name"], c.get("admin_yes")) for c in yes_book["contacts"] if c.get("kind") == "group"],
+          [("Yes Chan", "2026-12-10")])
+    person_yes = next(c for c in yes_book["contacts"] if c["name"] == "Person Yes")
+    check("admin_yes on a person is dropped with a note",
+          (str(commslib.decide(yes_book, open_caller, "shape", "", "Person Yes")), "admin_yes" in person_yes),
+          ("admin_yes on a person: dropped", False))
     check("unknown channel dropped while valid channel stays",
           (str(commslib.decide(extra, open_caller, "shape", "", "Drop Chan")),
            extra["contacts"][0]["handles"]),

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discord rig S8: `admin_yes`, an optional `YYYY-MM-DD` on a `group` contact (the day a server's admin said yes). A value present that does not read closes the entry; on a person it is dropped with a note. `API` stays 1.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).

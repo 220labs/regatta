@@ -79,7 +79,10 @@ def run_cli(
     tool: Path = TOOL,
     cwd: Path | None = None,
     stdin_text: str = "",
+    texts: tuple[str, ...] = (),
 ) -> tuple[int, str, str]:
+    """`texts`: the message words a `read` hands over by design, cut from what G4's grep sees (G4: every
+    verb's output but `read`'s text)."""
     r = subprocess.run(
         [sys.executable, str(tool)] + args,
         input=stdin_text,
@@ -89,7 +92,10 @@ def run_cli(
         cwd=str(cwd) if cwd else str(ROOT),
         timeout=30,
     )
-    all_outputs.append(r.stdout + "\n" + r.stderr)
+    seen = r.stdout + "\n" + r.stderr
+    for t in texts:
+        seen = seen.replace(t, "")
+    all_outputs.append(seen)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -1553,6 +1559,314 @@ def _test_failure_logbook_and_report(T: Path, srv: stub.StubServer) -> None:
     check("ideas --report tolerates missing or non-dict counts", (rc_badc, "exit 0 (none)" in out_badc), (0, True))
 
 
+# ---------------------------------------------------------------- listed channels (S8)
+
+AUTHOR_ID = "900000000000000301"
+WEBHOOK_ID = "900000000000000302"
+CHAN_TEXTS = ("plain-words-one", "reply-line-a", "reply-line-b", "bidiword", "copied-words-one",
+              "their-words-one", "sealed-words-one", "later-words-one", "chan-forward-words", "filler-words",
+              "tagged-words")
+CHAN_HIDDEN = ("chan-author-name", "source-server-name", "system-chan-words", "dm-idea-words", "fwd-no-text-name")
+FWD_TEXT = "forward-words-one"
+
+
+def chan_msg(cid: str, seq: int, content: str, *, mtype: int = 0, copy: bool = False, minute: int = 0,
+             **extra: Any) -> dict[str, Any]:
+    iso = "2026-12-05T02:%02d:00Z" % minute
+    author = ({"id": WEBHOOK_ID, "username": "source-server-name #news", "bot": True} if copy
+              else {"id": AUTHOR_ID, "username": "chan-author-name", "flags": 0})
+    row: dict[str, Any] = {"id": snowflake(iso, seq), "type": mtype, "channel_id": cid, "author": author,
+                           "content": content, "timestamp": iso.replace("Z", ".000000+00:00"),
+                           "edited_timestamp": None, "attachments": [], "embeds": [], "flags": 0}
+    if copy:
+        row.update(webhook_id=WEBHOOK_ID, flags=1 << 1)
+    row.update(extra)
+    return row
+
+
+def forward(seq: int, text: str, minute: int, **snap: Any) -> dict[str, Any]:
+    m = msg(seq, "", minute=minute, ref={"type": 1, "channel_id": stub.CH_OTHER, "message_id": "900000000000000888"})
+    m["message_snapshots"] = [{"message": dict({"type": 0, "content": text, "timestamp": "2026-12-04T22:10:00.000000+00:00",
+                                                "attachments": [], "embeds": []}, **snap)}]
+    return m
+
+
+def listed_fixture(T: Path, srv: stub.StubServer) -> tuple[Path, dict[str, str], Path]:
+    import hashlib
+    hdl = lambda cid: "group:" + hashlib.sha256(cid.encode()).hexdigest()[:12]  # noqa: E731
+    c = T / "c_list"
+    proj = c / "projects"
+    conf_repo = proj / "sealrepo"
+    make_git_repo(conf_repo)
+    reg = {"repos": {"sealrepo": {}}, "scopes": {"qz-sealed": {"confidential": True, "repos": ["sealrepo"]}}}
+    reg_p = c / "config/wharf/repos.json"
+    reg_p.parent.mkdir(parents=True, exist_ok=True)
+    reg_p.write_text(json.dumps(reg) + "\n", encoding="utf-8")
+    (c / "config/regatta").mkdir(parents=True, exist_ok=True)
+    (c / "config/regatta/projects").write_text(str(proj) + "\n", encoding="utf-8")
+    write_host(c, "watchbox")
+    write_bot(c, paired_bot_doc())
+    inbox = c / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    grp = lambda name, cid: {"name": name, "kind": "group", "scopes": ["public"], "handles": {"discord": hdl(cid)}}  # noqa: E731
+    write_book(c, [{"id": "discord", "rig": "discord", "scopes": ["public"], "watch": "watchbox",
+                    "ideas": {"inbox": str(inbox)}}], [
+        grp("Plain Chan", stub.CH_TEXT), grp("Copies Chan", stub.CH_COPIES), grp("Hidden Chan", stub.CH_HIDDEN),
+        grp("Voice Chan", stub.CH_VOICE), grp("Their News", stub.CH_OTHER), grp("Nowhere Chan", "900000000000000999"),
+        grp("History Chan", stub.CH_NOHIST),
+        {"name": "Some Person", "scopes": ["public"], "handles": {"discord": "Some Person"}},
+    ])
+    (conf_repo / ".git/info/exclude").write_text(".regatta/\n", encoding="utf-8")
+    sc_dir = conf_repo / ".regatta"
+    sc_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(sc_dir, 0o700)
+    sealed = lambda name, cid, **kw: dict({"name": name, "kind": "group", "scopes": ["qz-sealed"],  # noqa: E731
+                                           "handles": {"discord": hdl(cid)}}, **kw)
+    sc_book = sc_dir / "comms.json"
+    sc_book.write_text(json.dumps({"v": 1, "scope": "qz-sealed", "accounts": [], "contacts": [
+        sealed("Sealed Yes", stub.CH_ROLE, admin_yes="2026-12-10"),
+        sealed("Sealed No", "900000000000000998"),
+        sealed("Sealed Bad", "900000000000000997", admin_yes="soon"),
+    ]}) + "\n", encoding="utf-8")
+    os.chmod(sc_book, 0o600)
+    srv.state.reset()
+    srv.state.mc_toggle = True
+    srv.state.chan_messages[stub.CH_TEXT] = [
+        chan_msg(stub.CH_TEXT, 1, CHAN_TEXTS[0], minute=1),
+        chan_msg(stub.CH_TEXT, 2, CHAN_HIDDEN[2], mtype=7, minute=2),
+        chan_msg(stub.CH_TEXT, 3, "", minute=3, attachments=[{"id": "900000000000000778", "filename": "a.png"}]),
+        chan_msg(stub.CH_TEXT, 4, "%s\n%s" % CHAN_TEXTS[1:3], mtype=19, minute=4),
+        chan_msg(stub.CH_TEXT, 5, "bidi\u202eword", minute=5),
+    ]
+    srv.state.chan_messages[stub.CH_COPIES] = [
+        chan_msg(stub.CH_COPIES, 1, CHAN_TEXTS[4], copy=True, minute=1),
+        chan_msg(stub.CH_COPIES, 2, "", minute=2, message_reference={"type": 1, "message_id": "900000000000000889"},
+                 message_snapshots=[{"message": {"type": 0, "content": CHAN_TEXTS[8], "attachments": []}}]),
+        chan_msg(stub.CH_COPIES, 3, CHAN_TEXTS[10] + "\U000E0049\U000E0067\u200b\ufeff\U000E0101\U000E0102\u3164"
+                 " \u2764\ufe0f\ufe0f\ufe0f", minute=3),
+    ]
+    # 100 older messages and one newest: a first read takes the newest page and says the older ones stay unread
+    srv.state.chan_messages[stub.CH_OTHER] = [chan_msg(stub.CH_OTHER, n, CHAN_TEXTS[9], minute=0) for n in range(1, 101)] + [
+        chan_msg(stub.CH_OTHER, 1, CHAN_TEXTS[5], minute=1)]
+    srv.state.chan_messages[stub.CH_ROLE] = [chan_msg(stub.CH_ROLE, 1, CHAN_TEXTS[6], minute=1)]
+    srv.state.messages = [
+        msg(30, "dm-idea-words", minute=30),
+        forward(31, FWD_TEXT, 31),
+        forward(32, "", 32, attachments=[{"id": "900000000000000779", "filename": "fwd-no-text-name.png"}]),
+    ]
+    env = base_env(c, srv.base, {"CLAUDE_REPOS_JSON": str(reg_p)})
+    return c, env, conf_repo
+
+
+def calls_to(srv: stub.StubServer, part: str) -> int:
+    return sum(1 for x in srv.state.calls if part in x["path"])
+
+
+def test_listed_channels(T: Path, srv: stub.StubServer) -> None:
+    import hashlib
+    c, env, conf_repo = listed_fixture(T, srv)
+
+    rc_h, out_h, _ = run_cli(["handle", stub.CH_TEXT], env)
+    check("handle prints group: and 12 hex of the id's SHA-256",
+          (rc_h, out_h.strip()), (0, "group:" + hashlib.sha256(stub.CH_TEXT.encode()).hexdigest()[:12]))
+    rc_hb, _, _ = run_cli(["handle", "general"], env)
+    check("handle refuses what is no channel id", rc_hb, 2)
+
+    rc, out, _ = run_cli(["chats"], env)
+    rows = out.strip().splitlines()
+    by = {r[7:].split(" — ")[0]: r for r in rows}  # "%-5s  " then the label
+    check("chats exits 0 with one line a listed channel this caller sees", (rc, sorted(by)),
+          (0, ["Copies Chan", "Hidden Chan", "History Chan", "Nowhere Chan", "Plain Chan", "Their News", "Voice Chan"]))
+    has("chats: the owner's server reads", by["Plain Chan"], "reads  Plain Chan — the bot, in your server")
+    has("chats: another's server reads, read only", by["Their News"], "reads  Their News — the bot, by invite: another's server, read only")
+    has("chats: a channel hidden from the bot is left out of its server's list: owed, no road", by["Hidden Chan"],
+        "owed   Hidden Chan — no road")
+    has("chats: no road names View Channel", by["Hidden Chan"], "or give it View Channel on it")
+    has("chats: View Channel without the history is owed", by["History Chan"],
+        "owed   History Chan — the bot, in your server: the bot cannot read it")
+    has("chats: a voice channel is owed", by["Voice Chan"], "not a text or announcement channel")
+    has("chats: a handle on no road names the roads that would open it", by["Nowhere Chan"], "no road: no server the bot is in shows it")
+    has("chats: a Follow is one of them", by["Nowhere Chan"], "Follow it into a channel of yours")
+    check("chats reads its route list once, nothing more", (calls_to(srv, "/users/@me/guilds"), calls_to(srv, "/messages")), (1, 0))
+
+    rc_ck, out_ck, _ = run_cli(["check"], env)
+    ch_lines = out_ck.strip().splitlines()[8:]
+    levels = {ln.split("channel ", 1)[1].split(":")[0]: ln.split()[0] for ln in ch_lines}
+    check("check adds one line a listed channel, after the eight", (rc_ck, len(ch_lines)), (1, 7))
+    check("check: reads ok, an owner's step owed, a fault FAIL", levels,
+          {"Plain Chan": "ok", "Copies Chan": "ok", "Hidden Chan": "owed", "History Chan": "FAIL", "Voice Chan": "FAIL",
+           "Their News": "ok", "Nowhere Chan": "owed"})
+
+    srv.state.calls.clear()
+    rc_r, out_r, _ = run_cli(["read", "Plain Chan"], env, texts=CHAN_TEXTS)
+    tag = hashlib.sha256(AUTHOR_ID.encode()).hexdigest()[:6]
+    check("read exits 0 with a header naming the label and the road", (rc_r, out_r.splitlines()[0]),
+          (0, "== Plain Chan: 5 messages (the bot, in your server; times UTC)"))
+    has("read prints the time, the author's tag and the text", out_r, "2026-12-05 02:01  %s  %s" % (tag, CHAN_TEXTS[0]))
+    has("read indents a message's later lines", out_r, "%s\n%s%s" % (CHAN_TEXTS[1], " " * 26, CHAN_TEXTS[2]))
+    check("read drops direction controls from others' text", ("bidiword" in out_r, "\u202e" in out_r), (True, False))
+    has("read counts what it leaves", out_r, "left: 1 system, 1 without text")
+    check("read reads one page after no cursor: the newest 100", calls_to(srv, "messages?limit=100"), 1)
+    cur = c / "state/discord-rig/channels.json"
+    cur_text = cur.read_text(encoding="utf-8")
+    check("the cursor is 0600 and holds no channel id", (stat.S_IMODE(cur.stat().st_mode), stub.CH_TEXT in cur_text), (0o600, False))
+    rc_r2, out_r2, _ = run_cli(["read", "Plain Chan"], env, texts=CHAN_TEXTS)
+    check("a second read shows nothing new", (rc_r2, out_r2.splitlines()[0]), (0, "== Plain Chan: 0 messages (the bot, in your server; times UTC)"))
+    srv.state.chan_messages[stub.CH_TEXT].append(chan_msg(stub.CH_TEXT, 6, CHAN_TEXTS[7], minute=6))
+    _, out_r3, _ = run_cli(["read", "Plain Chan"], env, texts=CHAN_TEXTS)
+    check("a later message reads after the cursor, alone", (out_r3.count(tag), CHAN_TEXTS[7] in out_r3, CHAN_TEXTS[0] in out_r3), (1, True, False))
+    before = cur.read_text(encoding="utf-8")
+    _, out_l, _ = run_cli(["read", "Plain Chan", "--last", "2"], env, texts=CHAN_TEXTS)
+    check("--last 2 shows the newest two and leaves the cursor", (out_l.count(tag), cur.read_text(encoding="utf-8") == before), (2, True))
+
+    _, out_cp, _ = run_cli(["read", "Copies Chan"], env, texts=CHAN_TEXTS)
+    has("a followed copy reads marked a copy", out_cp, "(copy) %s" % CHAN_TEXTS[4])
+    has("a forward in a listed channel reads its snapshot, marked", out_cp, "(forward) %s" % CHAN_TEXTS[8])
+    check("read drops hidden format characters (tag characters, zero-width, BOM)",
+          (CHAN_TEXTS[10] in out_cp, any(ch in out_cp for ch in "\U000E0049\U000E0067\u200b\ufeff")), (True, False))
+    check("read drops blank letters and selector runs, keeping one selector after an emoji",
+          (any(ch in out_cp for ch in "\U000E0101\U000E0102\u3164"), "\u2764\ufe0f" in out_cp, "\ufe0f\ufe0f" in out_cp),
+          (False, True, False))
+    rc_th, out_th, _ = run_cli(["read", "Their News"], env, texts=CHAN_TEXTS)
+    check("another's server reads, read only", (rc_th, CHAN_TEXTS[5] in out_th, "another's server, read only" in out_th), (0, True, True))
+    check("a first full read takes the newest 100, says the older stay unread, promises nothing more",
+          (out_th.splitlines()[0].startswith("== Their News: 100 messages"), "first read: the newest 100; older ones stay unread" in out_th,
+           "more waiting" in out_th), (True, True, False))
+    _, out_th2, _ = run_cli(["read", "Their News"], env, texts=CHAN_TEXTS)
+    check("the read after it starts at the newest, as it said", ("Their News: 0 messages" in out_th2, "more waiting" in out_th2), (True, False))
+
+    # The cursors' read-modify-write waits on the lock, and a read that fetched earlier never moves a cursor back:
+    # while one read waits, another session's later cursor is written; the waiting read keeps it
+    import fcntl
+    srv.state.chan_messages[stub.CH_TEXT].append(chan_msg(stub.CH_TEXT, 7, CHAN_TEXTS[7], minute=7))
+    plain_key = hashlib.sha256(stub.CH_TEXT.encode()).hexdigest()[:12]
+    held = json.loads(cur.read_text(encoding="utf-8"))
+    lock_fd = os.open(str(c / "state/discord-rig/.channels.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    srv.state.calls.clear()
+    waiter = subprocess.Popen([sys.executable, str(TOOL), "read", "Plain Chan"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, env=env, cwd=str(ROOT))
+    deadline = time.time() + 60
+    while time.time() < deadline and waiter.poll() is None and not calls_to(srv, "/channels/%s/messages" % stub.CH_TEXT):
+        time.sleep(0.05)
+    time.sleep(0.5)  # from the waiter's message fetch: its next step is the lock
+    still = waiter.poll() is None
+    unmoved = json.loads(cur.read_text(encoding="utf-8")) == held
+    later = chan_msg(stub.CH_TEXT, 9, "", minute=9)["id"]
+    held["cursors"][plain_key] = later
+    cur.write_text(json.dumps(held), encoding="utf-8")
+    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    os.close(lock_fd)
+    w_out, w_err = waiter.communicate(timeout=30)
+    all_outputs.append((w_out + "\n" + w_err).replace(CHAN_TEXTS[7], ""))
+    keys = json.loads(cur.read_text(encoding="utf-8"))["cursors"]
+    check("a read waits for the cursors' lock after its fetch, writing nothing meanwhile",
+          (still, unmoved, waiter.returncode, CHAN_TEXTS[7] in w_out), (True, True, 0, True))
+    check("a read that fetched earlier never moves a later cursor back, and keeps the others",
+          (keys.get(plain_key) == later, len(keys) >= 3), (True, True))
+    for label, why in (("Hidden Chan", "no road"), ("History Chan", "cannot read it"), ("Voice Chan", "not a text"),
+                       ("Nowhere Chan", "no road")):
+        rc_x, _, err_x = run_cli(["read", label], env)
+        check("read refuses %s (%s)" % (label, why), (rc_x, why in err_x), (2, True))
+    srv.state.calls.clear()
+    rc_un, _, err_un = run_cli(["read", "Unlisted Thing"], env)
+    check("read refuses a channel not listed, with no call", (rc_un, "no listed channel" in err_un, len(srv.state.calls)), (2, True, 0))
+    rc_pe, _, err_pe = run_cli(["read", "Some Person"], env)
+    check("a person contact is no listed channel", (rc_pe, "no listed channel" in err_pe), (2, True))
+    for bad in (["read"], ["read", "Plain Chan", "--forwarded"], ["read", "Plain Chan", "--last", "0"]):
+        check("read refuses %s" % (" ".join(bad[1:]) or "nothing named"), run_cli(bad, env)[0], 2)
+
+    # A confidential scope's entry: with a yes it reads, with none it is owed and never looked for, unreadable closed
+    _, out_cf, _ = run_cli(["chats"], env, cwd=conf_repo)
+    has("chats inside the scope: a yes reads (a role overwrite opens it)", out_cf, "reads  Sealed Yes — the bot, in your server")
+    has("chats inside the scope: no yes is owed", out_cf, "owed   Sealed No — a confidential scope's entry reads only with admin_yes")
+    check("chats inside the scope: an unreadable yes closes the entry", "Sealed Bad" in out_cf, False)
+    _, out_open, _ = run_cli(["chats"], env)
+    check("chats outside the scope lists none of its entries", "Sealed" in out_open, False)
+    rc_sy, out_sy, _ = run_cli(["read", "Sealed Yes"], env, cwd=conf_repo, texts=CHAN_TEXTS)
+    check("read inside the scope with a yes", (rc_sy, CHAN_TEXTS[6] in out_sy), (0, True))
+    _, out_sy2, _ = run_cli(["read", "Sealed Yes"], env, cwd=conf_repo, texts=CHAN_TEXTS)
+    sealed_key = hashlib.sha256(stub.CH_ROLE.encode()).hexdigest()[:12]
+    check("a sealed channel keeps no cursor in shared state: each read is the newest page",
+          (CHAN_TEXTS[6] in out_sy2, sealed_key in cur.read_text(encoding="utf-8")), (True, False))
+    srv.state.calls.clear()
+    rc_sn, _, err_sn = run_cli(["read", "Sealed No"], env, cwd=conf_repo)
+    check("read with no yes refuses before any call", (rc_sn, "admin_yes" in err_sn, len(srv.state.calls)), (2, True, 0))
+    rc_sb, _, err_sb = run_cli(["read", "Sealed Bad"], env, cwd=conf_repo)
+    check("read of an unreadable yes names the book's closure", (rc_sb, "an admin_yes that is no date" in err_sb), (2, True))
+    rc_so, _, _ = run_cli(["read", "Sealed Yes"], env)
+    check("read of the scope's entry from outside it refuses", rc_so, 2)
+
+    # The forward road: the owner's forwards, with and without text; ideas still leaves them
+    _, out_f, _ = run_cli(["read", "--forwarded"], env, texts=(FWD_TEXT,))
+    has("read --forwarded prints a forward's snapshot text, written when", out_f, "forward (written 2026-12-04 22:10)  %s" % FWD_TEXT)
+    has("read --forwarded counts a forward with no text", out_f, "== forwarded into the bot's DM: 2 forwards")
+    has("read --forwarded leaves the one with no text", out_f, "left: 1 without text")
+    _, out_f2, _ = run_cli(["read", "--forwarded"], env, texts=(FWD_TEXT,))
+    has("read --forwarded again shows none: its own cursor", out_f2, ": 0 forwards")
+    rc_i, out_i, _ = run_cli(["ideas"], env)
+    check("ideas files the owner's idea and leaves both forwards", (rc_i, sorted(p.name for p in (c / "inbox").iterdir())),
+          (0, ["discord-%s.md" % srv.state.messages[0]["id"]]))
+    has("ideas counts the forwards it left", out_i, "2 forward")
+
+    # The bot not in their server: owed, the road named
+    srv.state.bot_guilds = [stub.G_OWN]
+    _, out_gone, _ = run_cli(["chats"], env)
+    has("the bot gone from another's server: no road", out_gone, "owed   Their News — no road")
+    _, out_gc, _ = run_cli(["check"], env)
+    has("check: the bot gone is owed", out_gc, "owed  channel Their News: no road")
+    srv.state.bot_guilds = [stub.G_OWN, stub.G_OTHER]
+
+    # The toggle off: chats owes it, check fails it, read refuses before any message call
+    srv.state.mc_toggle = False
+    _, out_t, _ = run_cli(["chats"], env)
+    has("toggle off: chats owes it", out_t, "owed   Plain Chan — the bot, in your server: the Message Content toggle is off")
+    _, out_tc, _ = run_cli(["check"], env)
+    has("toggle off: check fails each channel that would read", out_tc, "FAIL  channel Plain Chan: the bot, in your server: the Message Content toggle is off")
+    srv.state.calls.clear()
+    rc_t, _, err_t = run_cli(["read", "Plain Chan"], env)
+    check("toggle off: read refuses with no message call", (rc_t, "toggle is off" in err_t, calls_to(srv, "/messages")), (2, True, 0))
+    srv.state.mc_toggle = True
+
+    # A 401 at check's DM line ends the run's calls: the channel lines skip, no server walk
+    srv.state.fail_routes = {"/users/@me/channels": (0, 401)}
+    srv.state.route_calls.clear()
+    srv.state.calls.clear()
+    _, out_dm401, _ = run_cli(["check"], env)
+    check("check after a 401 at the DM line walks no server",
+          ("owed  channel Plain Chan: skipped after 401" in out_dm401, calls_to(srv, "/users/@me/guilds")), (True, 0))
+    write_bot(c, paired_bot_doc())
+    # the same where the latch cannot be written (its path a folder): the run itself remembers the 401
+    latch = c / "state/discord-rig/auth-failed.json"
+    latch.unlink()
+    latch.mkdir()
+    srv.state.calls.clear()
+    _, out_nl, err_nl = run_cli(["check"], env)
+    check("a 401 at the DM line with no latch written still walks no server",
+          ("could not record 401 stop" in err_nl, "skipped after 401" in out_nl, calls_to(srv, "/users/@me/guilds")), (True, True, 0))
+    latch.rmdir()
+    srv.state.fail_routes = {}
+    write_bot(c, paired_bot_doc())
+
+    # A 429: the wait printed, not retried; a 401: the run ends, latched until bot set
+    srv.state.calls.clear()
+    srv.state.route_calls.clear()
+    srv.state.fail_routes = {"/users/@me/guilds": (0, 429)}
+    rc_429, _, err_429 = run_cli(["chats"], env)
+    check("429: chats exits 2, the wait printed, one call", (rc_429, "wait 1.5s" in err_429, calls_to(srv, "/users/@me/guilds")), (2, True, 1))
+    _, out_c429, _ = run_cli(["check"], env)
+    has("429: check fails the channel lines", out_c429, "FAIL  channel Plain Chan: Discord rate limited the bot's servers (429)")
+    srv.state.fail_routes = {"/guilds/{id}/channels": (0, 401)}
+    srv.state.route_calls.clear()
+    rc_401, _, err_401 = run_cli(["read", "Plain Chan"], env)
+    check("401: read ends, says bot set", (rc_401, "bot set" in err_401), (2, True))
+    srv.state.fail_routes = {}
+    srv.state.calls.clear()
+    rc_l401, _, _ = run_cli(["chats"], env)
+    check("401: the latch holds, chats calls nothing", (rc_l401, len(srv.state.calls)), (2, 0))
+    write_bot(c, paired_bot_doc())
+
+
 def test_g4_no_leaks(T: Path) -> None:
     forbidden = [
         stub.BOT_CRED, stub.USR_CRED, BAD_CRED,
@@ -1562,6 +1876,9 @@ def test_g4_no_leaks(T: Path) -> None:
         *IDEA_TEXTS, *LEFT_TEXTS, "before-pairing-words", "page-idea-", "full-idea-", "rate-idea-", "cut-idea-",
         "own-note-words", "clash-", "receipt-less-words", "kettle-idea-edited", "pre-pair-words", "post-pair-words",
         "last-fail-words", "s5-idea-note", "s5-sysd-idea", "s5-logbook-idea",
+        *stub.GUILD_NAMES, *stub.CHANNEL_NAMES, "rigbot-role", *CHAN_TEXTS, *CHAN_HIDDEN, FWD_TEXT,
+        stub.G_OWN, stub.G_OTHER, stub.CH_TEXT, stub.CH_COPIES, stub.CH_HIDDEN, stub.CH_ROLE, stub.CH_VOICE, stub.CH_NOHIST,
+        stub.CH_OTHER, AUTHOR_ID, WEBHOOK_ID,
     ]
     joined = "\n".join(all_outputs)
     for word in forbidden:
@@ -1570,7 +1887,7 @@ def test_g4_no_leaks(T: Path) -> None:
     state_blob = ""
     for p in T.rglob("*"):
         if p.is_file() and not p.is_symlink() and (
-            p.name in ("sends.jsonl", "auth-failed.json", "ideas.json", "last-run.json", "gh.issues")
+            p.name in ("sends.jsonl", "auth-failed.json", "ideas.json", "last-run.json", "gh.issues", "channels.json")
             or p.suffix in (".plist", ".service", ".timer")
         ):
             state_blob += "\n" + p.read_text(encoding="utf-8", errors="replace")
@@ -1599,6 +1916,7 @@ def main() -> int:
         _test_install_and_scope(T, srv)
         _test_systemd_launchctl(T, srv)
         _test_failure_logbook_and_report(T, srv)
+        test_listed_channels(T, srv)
         test_g4_no_leaks(T)
     print("\ndiscord-rig: %d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- S8, listed channels: `chats`, `read <label>` (`--last N`), `read --forwarded` and `handle <channel id>`; `check` adds one line a listed channel. A channel is a book `group` contact whose handle hashes its id; the bot's road resolves it among its servers, judges whose server from Discord's `owner_id` and whether it reads from the roles and overwrites; a confidential scope's entry reads only with `admin_yes`. Others' words appear in `read`'s output alone; `channels.json` holds a cursor a channel. The stand-in grows two servers, followed copies and forwards.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - code-quality S6: `lib/find_core.py` is `modules/regatta/templates/find_core.py` byte-for-byte (the core's parity case).

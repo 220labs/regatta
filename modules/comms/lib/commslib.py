@@ -14,6 +14,7 @@ Stdlib only, Python 3.9+.
 """
 from __future__ import annotations
 
+import datetime
 import email.utils
 import fnmatch
 import json
@@ -696,6 +697,18 @@ def _numberish_whole(s: str) -> bool:
     return bool(t and any(c.isdigit() for c in t) and NUMBERISH.fullmatch(t))
 
 
+def _reads_as_date(raw: object) -> bool:
+    """`admin_yes`: the day a server's admin said yes, as YYYY-MM-DD. A present value that does not read
+    closes the entry: a confidential scope's channel reads only with a yes the owner wrote down."""
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        return False
+    try:
+        datetime.date.fromisoformat(raw)
+    except ValueError:
+        return False
+    return True
+
+
 def contact_problems(
     c: dict[str, Any],
     file_scope: str | None,
@@ -713,6 +726,12 @@ def contact_problems(
     if not isinstance(kind, str) or kind not in ("person", "group"):
         return "an unknown kind", []
     c["kind"] = kind
+    if "admin_yes" in c:
+        if kind != "group":
+            notes.append("admin_yes on a person: dropped")
+            del c["admin_yes"]
+        elif not _reads_as_date(c["admin_yes"]):
+            return "an admin_yes that is no date", []
     raw_handles = c.get("handles")
     if not (isinstance(raw_handles, dict) and raw_handles):
         return "no handle", []

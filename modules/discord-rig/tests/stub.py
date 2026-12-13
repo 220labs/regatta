@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Strict loopback stand-in for Discord's HTTP API v10 (grown from the design's prototype).
 
-Answers only the six rig routes plus GET /gateway; refuses unknown routes (404), unknown query or body
-fields (400), missing `DiscordBot (` User-Agent (403), and missing or wrong `Bot` credentials (401).
-All fixture credentials stay under 8 characters; all ids and names are synthetic.
+Answers only the six rig routes, S8's four (a bot's servers, a server, its channels, the bot as a member)
+and a listed channel's messages, plus GET /gateway; refuses unknown routes (404), unknown query or body
+fields (400), missing `DiscordBot (` User-Agent (403), missing or wrong `Bot` credentials (401), and a server
+or channel the bot cannot see (403, code 50001). All fixture credentials stay under 8 characters; all ids
+and names are synthetic.
 """
 from __future__ import annotations
 
@@ -25,6 +27,22 @@ PSEUDO_ID = "900000000000000009"
 DM_ID = "900000000000000010"
 OTHER_DM_ID = "900000000000000011"
 APP_ID = "900000000000000002"
+# S8: two servers. The owner's holds a plain channel, one taking followed copies, one hidden from @everyone,
+# one opened to the bot's role alone, and a voice channel; another's holds one announcement channel.
+G_OWN = "900000000000000100"
+G_OTHER = "900000000000000200"
+R_BOT = "900000000000000101"
+CH_TEXT = "900000000000000110"
+CH_COPIES = "900000000000000111"
+CH_HIDDEN = "900000000000000112"
+CH_ROLE = "900000000000000113"
+CH_VOICE = "900000000000000114"
+CH_NOHIST = "900000000000000115"  # View Channel, no Read Message History: Discord answers an empty list
+CH_OTHER = "900000000000000210"
+READS = str((1 << 10) | (1 << 16))  # View Channel and Read Message History
+GUILD_NAMES = ("own-guild-name", "other-guild-name")
+CHANNEL_NAMES = ("general-chan-name", "copies-chan-name", "hidden-chan-name", "role-chan-name",
+                 "voice-chan-name", "other-news-name", "nohist-chan-name")
 SEND_FIELDS = {"content", "nonce", "enforce_nonce", "allowed_mentions", "message_reference", "flags"}
 RATE_OK = (
     ("X-RateLimit-Limit", "5"),
@@ -87,10 +105,58 @@ class StubState:
                 "attachments": [],
             }
         ]
+        self.bot_guilds = [G_OWN, G_OTHER]
+        self.guilds = guild_fixture()
+        self.chan_messages: dict[str, list[dict[str, Any]]] = {cid: [] for cid in CHANNEL_GUILD}
         self.nonces: dict[str, dict[str, Any]] = {}
         self.route_calls: dict[str, int] = {}
         self.calls: list[dict[str, Any]] = []
         self.stop_event.clear()
+
+
+CHANNEL_GUILD = {CH_TEXT: G_OWN, CH_COPIES: G_OWN, CH_HIDDEN: G_OWN, CH_ROLE: G_OWN, CH_VOICE: G_OWN,
+                 CH_NOHIST: G_OWN, CH_OTHER: G_OTHER}
+
+
+def bot_views(g: dict[str, Any], ch: dict[str, Any]) -> bool:
+    """Whether the bot may view a channel: @everyone and the bot's roles, then the overwrites. Discord's Get Guild
+    Channels leaves out a channel the bot cannot view, so the stand-in does too."""
+    perms = {r["id"]: int(r["permissions"]) for r in g["roles"]}
+    base = perms.get(g["id"], 0)
+    for rid in g["member_roles"]:
+        base |= perms.get(rid, 0)
+    ows = {o["id"]: o for o in ch.get("permission_overwrites") or ()}
+    if g["id"] in ows:
+        base = (base & ~int(ows[g["id"]]["deny"])) | int(ows[g["id"]]["allow"])
+    allow = deny = 0
+    for rid in g["member_roles"]:
+        if rid in ows:
+            allow |= int(ows[rid]["allow"])
+            deny |= int(ows[rid]["deny"])
+    return bool(((base & ~deny) | allow) & (1 << 10))
+
+
+def guild_fixture() -> dict[str, dict[str, Any]]:
+    deny_all = {"id": G_OWN, "type": 0, "allow": "0", "deny": str(1 << 10)}
+    chans = [
+        {"id": CH_TEXT, "type": 0, "name": CHANNEL_NAMES[0], "permission_overwrites": []},
+        {"id": CH_COPIES, "type": 0, "name": CHANNEL_NAMES[1], "permission_overwrites": []},
+        {"id": CH_HIDDEN, "type": 0, "name": CHANNEL_NAMES[2], "permission_overwrites": [deny_all]},
+        {"id": CH_ROLE, "type": 0, "name": CHANNEL_NAMES[3], "permission_overwrites": [
+            deny_all, {"id": R_BOT, "type": 0, "allow": str(1 << 10), "deny": "0"}]},
+        {"id": CH_VOICE, "type": 2, "name": CHANNEL_NAMES[4], "permission_overwrites": []},
+        {"id": CH_NOHIST, "type": 0, "name": CHANNEL_NAMES[6], "permission_overwrites": [
+            {"id": G_OWN, "type": 0, "allow": "0", "deny": str(1 << 16)}]},
+    ]
+    return {
+        G_OWN: {"id": G_OWN, "name": GUILD_NAMES[0], "owner_id": OWNER_ID, "member_roles": [R_BOT],
+                "roles": [{"id": G_OWN, "name": "@everyone", "permissions": READS},
+                          {"id": R_BOT, "name": "rigbot-role", "permissions": "0"}],
+                "channels": chans},
+        G_OTHER: {"id": G_OTHER, "name": GUILD_NAMES[1], "owner_id": OTHER_OWNER_ID, "member_roles": [],
+                  "roles": [{"id": G_OTHER, "name": "@everyone", "permissions": READS}],
+                  "channels": [{"id": CH_OTHER, "type": 5, "name": CHANNEL_NAMES[5], "permission_overwrites": []}]},
+    }
 
 
 def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
@@ -187,30 +253,93 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                         app.update(owner=pseudo, team=team_obj)
                     self.say(200, app, RATE_OK)
                     return
+                if self.guild_routes(path, q):
+                    return
                 m = re.fullmatch(r"/channels/(\d+)/messages", path)
+                if m and m.group(1) in CHANNEL_GUILD:
+                    gid = CHANNEL_GUILD[m.group(1)]
+                    if gid not in st.bot_guilds or m.group(1) == CH_HIDDEN:
+                        self.say(403, {"message": "Missing Access", "code": 50001})
+                        return
+                    if not self.page_query(q):
+                        return
+                    if m.group(1) == CH_NOHIST:  # no Read Message History: no refusal, an empty list
+                        self.say(200, [], RATE_OK)
+                        return
+                    rows = self.page_rows(st.chan_messages[m.group(1)], q)
+                    if not st.mc_toggle:  # a server channel's words need the toggle; a DM's do not
+                        rows = [dict(r, content="", embeds=[], attachments=[],
+                                     message_snapshots=[{"message": dict(x["message"], content="")}
+                                                        for x in r.get("message_snapshots") or ()])
+                                for r in rows]
+                    self.say(200, list(reversed(rows)), RATE_OK)
+                    return
                 if m and m.group(1) == DM_ID:
-                    if set(q) - {"after", "before", "around", "limit"} or len(set(q) & {"after", "before", "around"}) > 1:
-                        self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                    if not self.page_query(q):
                         return
-                    try:
-                        lim = int(q.get("limit", ["50"])[0])
-                    except ValueError:
-                        lim = 0
-                    if not 1 <= lim <= 100 or not all(re.fullmatch(r"\d{1,22}", v[0]) for k, v in q.items() if k != "limit"):
-                        self.say(400, {"message": "Invalid Form Body", "code": 50035})
-                        return
-                    rows = sorted(st.messages, key=lambda r: int(r["id"]))
-                    if "after" in q:
-                        rows = [r for r in rows if int(r["id"]) > int(q["after"][0])][:lim]
-                    elif "before" in q:
-                        rows = [r for r in rows if int(r["id"]) < int(q["before"][0])][-lim:]
-                    else:
-                        rows = rows[-lim:]
+                    rows = self.page_rows(st.messages, q)
                     if st.empty_content:
                         rows = [dict(r, content="", attachments=[]) for r in rows]
                     self.say(200, list(reversed(rows)), RATE_OK)
                     return
             self.say(404, {"message": "404: Not Found", "code": 0})
+
+        def page_query(self, q: dict[str, list[str]]) -> bool:
+            if set(q) - {"after", "before", "around", "limit"} or len(set(q) & {"after", "before", "around"}) > 1:
+                self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                return False
+            try:
+                lim = int(q.get("limit", ["50"])[0])
+            except ValueError:
+                lim = 0
+            if not 1 <= lim <= 100 or not all(re.fullmatch(r"\d{1,22}", v[0]) for k, v in q.items() if k != "limit"):
+                self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                return False
+            return True
+
+        def page_rows(self, msgs: list[dict[str, Any]], q: dict[str, list[str]]) -> list[dict[str, Any]]:
+            lim = int(q.get("limit", ["50"])[0])
+            rows = sorted(msgs, key=lambda r: int(r["id"]))
+            if "after" in q:
+                return [r for r in rows if int(r["id"]) > int(q["after"][0])][:lim]
+            if "before" in q:
+                return [r for r in rows if int(r["id"]) < int(q["before"][0])][-lim:]
+            return rows[-lim:]
+
+        def guild_routes(self, path: str, q: dict[str, list[str]]) -> bool:
+            """S8's four routes; True once answered."""
+            if path == "/users/@me/guilds":
+                if set(q) - {"limit", "after", "before", "with_counts"}:
+                    self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                    return True
+                lim = int(q.get("limit", ["200"])[0])
+                ids = sorted(st.bot_guilds, key=int)
+                if "after" in q:
+                    ids = [g for g in ids if int(g) > int(q["after"][0])]
+                self.say(200, [{"id": g, "name": st.guilds[g]["name"], "owner": False, "permissions": READS,
+                                "features": []} for g in ids[:lim]], RATE_OK)
+                return True
+            m = re.fullmatch(r"/guilds/(\d+)(/channels|/members/(\d+))?", path)
+            if not m:
+                return False
+            if q:
+                self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                return True
+            gid = m.group(1)
+            if gid not in st.bot_guilds or gid not in st.guilds:
+                self.say(403, {"message": "Missing Access", "code": 50001})
+                return True
+            g = st.guilds[gid]
+            if m.group(2) is None:
+                self.say(200, {"id": gid, "name": g["name"], "owner_id": g["owner_id"], "roles": g["roles"]}, RATE_OK)
+            elif m.group(2) == "/channels":
+                self.say(200, [dict(c, guild_id=gid) for c in g["channels"] if bot_views(g, c)], RATE_OK)
+            elif m.group(3) == BOT_ID:
+                self.say(200, {"user": st.bot_user, "roles": list(g["member_roles"]),
+                               "joined_at": "2026-12-05T00:00:00.000000+00:00"}, RATE_OK)
+            else:
+                self.say(404, {"message": "Unknown Member", "code": 10007})
+            return True
 
         def do_POST(self) -> None:
             path = urllib.parse.urlsplit(self.path).path.replace("/api/v10", "", 1)

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """discord-rig — your Discord from a session, over Discord's HTTP API v10.
 
-  discord-rig check                               eight readiness checks; exit 0 only with no owed and no FAIL
+  discord-rig check                               eight readiness checks, then one line a listed channel;
+                                                  exit 0 only with no owed and no FAIL
   discord-rig bot set                             store the bot credential from an attended terminal without echo
   discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
   discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
   discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
+  discord-rig chats                               each listed channel: its label, road, whose server, reads or owed
+  discord-rig read <label> [--last N]             a listed channel's messages after its cursor, as data
+  discord-rig read --forwarded [--last N]         what the owner forwarded into the bot's DM
+  discord-rig handle <channel id>                 the book's `group:` handle for a channel
   discord-rig install --schedule|--unschedule|--check|--dry-run  manage the 15-minute LaunchAgent/systemd job
 
 Exit codes: 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
@@ -654,12 +659,12 @@ def resolve_book(comms: Any) -> tuple[Any, dict[str, Any], dict[str, Any] | None
     return caller, book, vis[0], "ok", ""
 
 
-def listed_channels_count(comms: Any, book: dict[str, Any], caller: Any) -> int:
-    return sum(
-        1
-        for c in book.get("contacts", ())
+def listed_channels(comms: Any, book: dict[str, Any], caller: Any) -> list[dict[str, Any]]:
+    """The book's listed channels this caller sees: `group` contacts with a `discord` handle."""
+    return [
+        c for c in book.get("contacts", ())
         if c.get("kind") == "group" and "discord" in (c.get("handles") or {}) and comms.sees(caller, c)
-    )
+    ]
 
 
 # ---------------------------------------------------------------- verbs
@@ -744,7 +749,7 @@ def _check_last_run_line() -> tuple[str, str]:
 
 
 def _check_discord_lines(
-    bot: dict[str, Any], listed: int,
+    bot: dict[str, Any], listed: int, seen: dict[str, Any],
 ) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
     if is_auth_latched():
@@ -782,11 +787,11 @@ def _check_discord_lines(
         lines.extend([("owed", "%s: skipped after credential failure" % n) for n in ("bot_public", "message content", "pairing", "dm")])
         return lines
     lines.append(("ok", "credential: Discord vouched for a bot"))
-    lines.extend(_check_app_and_dm(api, bot, listed))
+    lines.extend(_check_app_and_dm(api, bot, listed, seen))
     return lines
 
 
-def _check_app_and_dm(api: Api, bot: dict[str, Any], listed: int) -> list[tuple[str, str]]:
+def _check_app_and_dm(api: Api, bot: dict[str, Any], listed: int, seen: dict[str, Any]) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
     try:
         app, _ = api.call("GET", "/applications/@me")
@@ -814,12 +819,13 @@ def _check_app_and_dm(api: Api, bot: dict[str, Any], listed: int) -> list[tuple[
         lines.append(("FAIL", "bot_public: absent in /applications/@me"))
     flags = app.get("flags") if isinstance(app.get("flags"), int) and not isinstance(app.get("flags"), bool) else 0
     mc = bool(flags & FLAG_MESSAGE_CONTENT)
+    seen.update(api=api, mc=mc)  # the listed channels' lines resolve on this credential and toggle
     if listed > 0:
         lines.append(("ok" if mc else "FAIL", "message content: %s (%d listed channel%s)" % ("on" if mc else "off", listed, "" if listed == 1 else "s")))
     else:
         lines.append(("owed" if mc else "ok", "message content: %s (no listed channel)" % ("on" if mc else "off")))
     lines.append(_check_pairing_line(app, bot))
-    lines.append(_check_dm_line(api, bot))
+    lines.append(_check_dm_line(api, bot, seen))
     return lines
 
 
@@ -848,7 +854,7 @@ def _check_pairing_line(app: dict[str, Any], bot: dict[str, Any]) -> tuple[str, 
     return "FAIL", "pairing: paired owner no longer matches application"
 
 
-def _check_dm_line(api: Api, bot: dict[str, Any]) -> tuple[str, str]:
+def _check_dm_line(api: Api, bot: dict[str, Any], seen: dict[str, Any] | None = None) -> tuple[str, str]:
     owner_id = bot.get("owner_id")
     if not owner_id:
         return "owed", "dm: waits for pairing"
@@ -862,6 +868,8 @@ def _check_dm_line(api: Api, bot: dict[str, Any]) -> tuple[str, str]:
     except Said as e:
         if e.status == 401:
             latch_auth_401()
+            if seen is not None:  # the channel lines call nothing after it, latch file written or not
+                seen["auth401"] = True
         if e.status == 429:
             return "FAIL", "dm: rate limited (429), wait %ss — not retried" % e.wait_text()
         return "FAIL", "dm: Create DM failed (%s)" % e
@@ -886,11 +894,12 @@ def _check_dm_line(api: Api, bot: dict[str, Any]) -> tuple[str, str]:
 def cmd_check(a: argparse.Namespace) -> int:
     comms, comms_err = load_comms()
     caller = book = acct = None
-    b_state, b_why, listed = "owed", comms_err, 0
+    b_state, b_why, chans = "owed", comms_err, []
     if comms is not None:
         caller, book, acct, b_state, b_why = resolve_book(comms)
         if b_state == "ok":
-            listed = listed_channels_count(comms, book, caller)
+            chans = listed_channels(comms, book, caller)
+    listed, seen = len(chans), {}
     lines: list[tuple[str, str]] = []
     p = bot_file()
     why = file_custody(p)
@@ -906,8 +915,9 @@ def cmd_check(a: argparse.Namespace) -> int:
     if bot is None:
         lines.extend([("owed", "%s: waits for bot.json" % n) for n in ("credential", "bot_public", "message content", "pairing", "dm")])
     else:
-        lines.extend(_check_discord_lines(bot, listed))
+        lines.extend(_check_discord_lines(bot, listed, seen))
     lines.extend(_check_book_and_intake(comms, comms_err, caller, book, acct, b_state, b_why))
+    lines.extend(_check_channel_lines(comms, chans, bot, seen))
     for level, msg in lines:
         print("%-4s  %s" % (level, msg))
     return 0 if all(level == "ok" for level, _ in lines) else 1
@@ -1898,6 +1908,411 @@ def cmd_ideas(a: argparse.Namespace) -> int:
     print(job.summary())
     return 0
 
+# ---------------------------------------------------------------- listed channels: chats, read (S8)
+
+VIEW_CHANNEL = 1 << 10
+READ_HISTORY = 1 << 16
+ADMINISTRATOR = 1 << 3
+TEXT_TYPES = (0, 5)  # a text channel and an announcement channel
+SPOKEN = (0, 19)  # a default message and a reply; every other type is a system message
+FLAG_IS_CROSSPOST = 1 << 1
+GUILD_PAGE = 200
+GUILD_PAGES_MAX = 10
+# Discord leaves a channel the bot cannot view out of a server's channel list, so a missing View Channel reads as
+# no road too (the reference's Get Guild Channels)
+NO_ROAD = ("no road: no server the bot is in shows it the channel. Your server: add the bot there, or give it View "
+           "Channel on it; another's: its admin opens the invite while Public Bot is on, or grants View Channel; an "
+           "announcement channel: Follow it into a channel of yours and list that one")
+TOGGLE_OFF = "the Message Content toggle is off (the portal's Bot page)"
+NO_YES = "a confidential scope's entry reads only with admin_yes, the day its server's admin said yes"
+CANNOT_READ = "the bot cannot read it: View Channel and Read Message History, from the server's admin"
+ZWJ = "\u200d"  # emoji sequences need it; every other format character is dropped from others' text
+# blank letters and the supplementary variation selectors, which carry hidden bytes; of the basic selectors one stays
+# after a character (an emoji's presentation), a run of them goes
+_HIDDEN = re.compile("[\U000E0100-\U000E01EF\u115f\u1160\u3164\uffa0]")
+_SELECTOR_RUN = re.compile("([\ufe00-\ufe0f])[\ufe00-\ufe0f]+")
+
+
+def channel_handle(cid: str) -> str:
+    """The book's handle for a channel: `group:` and 12 hex of the id's SHA-256; the id itself is never stored."""
+    return "group:" + hashlib.sha256(cid.encode("ascii")).hexdigest()[:12]
+
+
+def author_tag(uid: object) -> str:
+    """6 hex standing for an author: the same person reads the same everywhere, by no name."""
+    return hashlib.sha256(str(uid).encode("utf-8")).hexdigest()[:6]
+
+
+def handle_of(c: dict[str, Any]) -> str:
+    return str(c["handles"]["discord"]).strip().lower()
+
+
+def label_of(c: dict[str, Any]) -> str:
+    return clean_line(c.get("name") or "(unnamed)")
+
+
+def _perm(raw: object) -> int:
+    return int(raw) if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,20}", raw) else 0
+
+
+def channel_perms(guild: dict[str, Any], bot_roles: list[str], ch: dict[str, Any], bot_id: str) -> int:
+    """Discord's documented order: @everyone and the bot's roles, then the channel's overwrites
+    (@everyone's, the bot's roles' together, the bot's own). Administrator opens everything."""
+    gid = str(guild.get("id"))
+    roles = {r["id"]: _perm(r.get("permissions")) for r in guild.get("roles") or ()
+             if isinstance(r, dict) and isinstance(r.get("id"), str)}
+    base = roles.get(gid, 0)
+    for rid in bot_roles:
+        base |= roles.get(rid, 0)
+    if base & ADMINISTRATOR:
+        return VIEW_CHANNEL | READ_HISTORY
+    ows = {o.get("id"): o for o in ch.get("permission_overwrites") or () if isinstance(o, dict)}
+    p = base
+    if gid in ows:
+        p = (p & ~_perm(ows[gid].get("deny"))) | _perm(ows[gid].get("allow"))
+    allow = deny = 0
+    for rid in bot_roles:
+        o = ows.get(rid)
+        if o is not None and o.get("type") == 0:
+            allow, deny = allow | _perm(o.get("allow")), deny | _perm(o.get("deny"))
+    p = (p & ~deny) | allow
+    own = ows.get(bot_id)
+    if own is not None and own.get("type") == 1:
+        p = (p & ~_perm(own.get("deny"))) | _perm(own.get("allow"))
+    return p
+
+
+def _list_of(doc: object, what: str) -> list[dict[str, Any]]:
+    if not isinstance(doc, list) or not all(isinstance(x, dict) and valid_snowflake(x.get("id")) for x in doc):
+        raise Refused("Discord answered %s with no list" % what)
+    return doc
+
+
+def resolve_channels(api: Api, bot: dict[str, Any], wanted: set[str]) -> dict[str, dict[str, Any]]:
+    """The bot's road: its servers, walked until every wanted handle is found. Each hit: the channel's id and
+    type, whether its server is the paired owner's (Discord's `owner_id`, never config), and whether it reads."""
+    found: dict[str, dict[str, Any]] = {}
+    after = ""
+    for _ in range(GUILD_PAGES_MAX):
+        if not wanted - set(found):
+            break
+        path = "/users/@me/guilds?limit=%d%s" % (GUILD_PAGE, "&after=" + after if after else "")
+        guilds = _list_of(call_or_refuse(api, "GET", path, "the bot's servers"), "the bot's servers")
+        for g in guilds:
+            if not wanted - set(found):
+                break
+            _resolve_guild(api, bot, g["id"], wanted, found)
+        if len(guilds) < GUILD_PAGE:
+            break
+        after = guilds[-1]["id"]
+    return found
+
+
+def _resolve_guild(api: Api, bot: dict[str, Any], gid: str, wanted: set[str], found: dict[str, dict[str, Any]]) -> None:
+    chans = _list_of(call_or_refuse(api, "GET", "/guilds/%s/channels" % gid, "a server's channels"), "a server's channels")
+    hits = [ch for ch in chans if channel_handle(ch["id"]) in wanted and channel_handle(ch["id"]) not in found]
+    if not hits:
+        return
+    guild = call_or_refuse(api, "GET", "/guilds/%s" % gid, "a server")
+    member = call_or_refuse(api, "GET", "/guilds/%s/members/%s" % (gid, bot["bot_id"]), "the bot's roles")
+    if not isinstance(guild, dict) or not isinstance(member, dict):
+        raise Refused("Discord answered a server or the bot's roles with no object")
+    roles = [r for r in member.get("roles") or () if isinstance(r, str)]
+    for ch in hits:
+        p = channel_perms(guild, roles, ch, bot["bot_id"])
+        found[channel_handle(ch["id"])] = {
+            "id": ch["id"], "type": ch.get("type"), "yours": guild.get("owner_id") == bot["owner_id"],
+            "reads": p & (VIEW_CHANNEL | READ_HISTORY) == (VIEW_CHANNEL | READ_HISTORY),
+        }
+
+
+def admin_yes_reads(c: dict[str, Any]) -> bool:
+    """The rig's own reading of `admin_yes`, a YYYY-MM-DD: a comms that passes a bad value never opens a channel."""
+    yes = c.get("admin_yes")
+    if not isinstance(yes, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", yes):
+        return False
+    try:
+        dt.date.fromisoformat(yes)
+    except ValueError:
+        return False
+    return True
+
+
+def sealed_without_yes(comms: Any, c: dict[str, Any]) -> bool:
+    return bool(comms.is_conf(c)) and not admin_yes_reads(c)
+
+
+def channel_verdict(comms: Any, c: dict[str, Any], hit: dict[str, Any] | None, mc: bool) -> tuple[str, str]:
+    """('ok', where) when it reads; else ('owed' | 'FAIL', why): owed is an owner's or an admin's step."""
+    if sealed_without_yes(comms, c):
+        return "owed", NO_YES
+    if hit is None:
+        return "owed", NO_ROAD
+    where = "the bot, in your server" if hit["yours"] else "the bot, by invite: another's server, read only"
+    if hit["type"] not in TEXT_TYPES:
+        return "FAIL", "%s: not a text or announcement channel" % where
+    if not hit["reads"]:
+        return "FAIL", "%s: %s" % (where, CANNOT_READ)
+    if not mc:
+        return "FAIL", "%s: %s" % (where, TOGGLE_OFF)
+    return "ok", where
+
+
+def wanted_handles(comms: Any, chans: list[dict[str, Any]]) -> set[str]:
+    """A confidential entry with no admin's yes is not looked for, on any road."""
+    return {handle_of(c) for c in chans if not sealed_without_yes(comms, c)}
+
+
+def _check_channel_lines(comms: Any, chans: list[dict[str, Any]], bot: dict[str, Any] | None,
+                         seen: dict[str, Any]) -> list[tuple[str, str]]:
+    if not chans:
+        return []
+    if seen.get("auth401") or is_auth_latched():  # a 401 at an earlier line ends the run's calls (R9)
+        return [("owed", "channel %s: skipped after 401" % label_of(c)) for c in chans]
+    if bot is None or "api" not in seen:
+        return [("owed", "channel %s: waits for the credential and the application" % label_of(c)) for c in chans]
+    if not (valid_snowflake(bot.get("owner_id")) and valid_snowflake(bot.get("bot_id"))):
+        return [("owed", "channel %s: waits for pairing" % label_of(c)) for c in chans]
+    try:
+        hits = resolve_channels(seen["api"], bot, wanted_handles(comms, chans))
+    except Refused as e:
+        return [("FAIL", "channel %s: %s" % (label_of(c), e)) for c in chans]
+    out = []
+    for c in chans:
+        level, why = channel_verdict(comms, c, hits.get(handle_of(c)), seen["mc"])
+        out.append((level, "channel %s: %s" % (label_of(c), "reads (%s)" % why if level == "ok" else why)))
+    return out
+
+
+def listed_gate() -> tuple[Any, Any, dict[str, Any], dict[str, Any], Api]:
+    """comms at API 1, the account this caller sees, `decide`'s `read`, a paired bot with no 401 standing."""
+    comms, comms_err = load_comms()
+    if comms is None:
+        raise Refused("comms at API 1 is required to read listed channels (%s)" % comms_err)
+    caller, book, acct, b_state, b_why = resolve_book(comms)
+    if b_state != "ok" or acct is None:
+        raise Refused(b_why)
+    verdict = str(comms.decide(book, caller, "read", acct["id"]))
+    if verdict not in ("listed threads", "all mail"):  # Discord reads listed channels only, whatever `read` says
+        raise Refused("read: %s" % verdict)
+    bot = load_bot()
+    if not all(valid_snowflake(bot.get(k)) for k in ("bot_id", "owner_id", "dm_id")):
+        raise Refused("the bot is not paired: run `discord-rig bot pair` in a terminal")
+    if is_auth_latched():
+        raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
+    return comms, caller, book, bot, Api(bot["token"], hide=(bot["owner_id"], bot["dm_id"]))
+
+
+def toggle_on(api: Api) -> bool:
+    app = call_or_refuse(api, "GET", "/applications/@me", "the application")
+    flags = app.get("flags") if isinstance(app, dict) else None
+    return isinstance(flags, int) and not isinstance(flags, bool) and bool(flags & FLAG_MESSAGE_CONTENT)
+
+
+def cmd_chats(a: argparse.Namespace) -> int:
+    comms, caller, book, bot, api = listed_gate()
+    chans = listed_channels(comms, book, caller)
+    if not chans:
+        print("no listed channel: list one in the book as a group contact whose discord handle "
+              "`discord-rig handle <channel id>` prints")
+        return 0
+    mc = toggle_on(api)
+    hits = resolve_channels(api, bot, wanted_handles(comms, chans))
+    for c in chans:
+        level, why = channel_verdict(comms, c, hits.get(handle_of(c)), mc)
+        print("%-5s  %s — %s" % ("reads" if level == "ok" else "owed", label_of(c), why))
+    return 0
+
+
+def cmd_handle(a: argparse.Namespace) -> int:
+    cid = str(a.channel_id).strip()
+    if not valid_snowflake(cid):
+        raise Refused("a channel id is a Discord snowflake (15-22 digits; Copy Channel ID in Discord)")
+    print(channel_handle(cid))
+    return 0
+
+
+def cursors_file() -> Path:
+    return state_dir() / "channels.json"
+
+
+def read_cursors() -> dict[str, str]:
+    """{key: message id}: a listed channel's key is its handle's 12 hex, the DM's forwards `dm-` and the DM's."""
+    p = cursors_file()
+    why = file_custody(p)
+    if why == "absent":
+        return {}
+    if why:
+        raise Refused("channels.json %s" % why)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise Refused("channels.json does not read: fix it, or remove it to read from the newest again")
+    cur = doc.get("cursors") if isinstance(doc, dict) else None
+    if not isinstance(cur, dict) or not all(
+            isinstance(k, str) and re.fullmatch(r"(dm-)?[0-9a-f]{12}", k) and valid_snowflake(v) for k, v in cur.items()):
+        raise Refused("channels.json holds a malformed cursor")
+    return dict(cur)
+
+
+def write_cursor(key: str, mid: str) -> None:
+    """A cursor that will not write only means the next read shows the same messages again: warned, never fatal.
+    The read-modify-write holds `.channels.lock`, so two sessions reading two channels at once keep both cursors."""
+    try:
+        d = state_dir()
+        why = dir_custody(d)
+        if why:
+            raise Refused("state folder %s" % why)
+        if not d.exists():
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(d, 0o700)
+        fd = os.open(str(d / ".channels.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            cur = read_cursors()
+            old = cur.get(key)
+            if valid_snowflake(old) and int(old) >= int(mid):
+                return  # a read that fetched earlier and writes later never moves a cursor back
+            cur[key] = mid
+            write_atomic_0600(cursors_file(), json.dumps({"v": 1, "cursors": cur}, sort_keys=True) + "\n")
+        finally:
+            os.close(fd)
+    except (OSError, Refused) as e:
+        print("discord-rig: the cursor did not move (%s): the next read shows these again"
+              % (getattr(e, "strerror", None) or e), file=sys.stderr)
+
+
+def read_text(raw: str) -> str:
+    """Others' words as they wrote them, less control, direction and other hidden format characters (tag
+    characters, zero-width spaces), blank letters and runs of variation selectors, which a reader cannot see and a
+    model still reads; later lines indented."""
+    lines = []
+    for line in str(raw).splitlines() or [""]:
+        line = _SELECTOR_RUN.sub(r"\1", _HIDDEN.sub("", line))
+        lines.append("".join(ch for ch in line if ch in ("\t", ZWJ)
+                             or unicodedata.category(ch) not in ("Cc", "Cs", "Cf")))
+    return "\n                          ".join(lines)
+
+
+def snapshot_of(m: dict[str, Any]) -> dict[str, Any]:
+    snaps = m.get("message_snapshots")
+    first = snaps[0] if isinstance(snaps, list) and snaps and isinstance(snaps[0], dict) else {}
+    return first.get("message") if isinstance(first.get("message"), dict) else {}
+
+
+def is_forward(m: dict[str, Any]) -> bool:
+    ref = m.get("message_reference")
+    return isinstance(ref, dict) and ref.get("type") == 1
+
+
+def page_path(cid: str, a: argparse.Namespace, after: str | None) -> str:
+    if a.last:
+        return "/channels/%s/messages?limit=%d" % (cid, a.last)
+    if after:
+        return "/channels/%s/messages?after=%s&limit=%d" % (cid, after, PAGE)
+    return "/channels/%s/messages?limit=%d" % (cid, PAGE)
+
+
+def read_page(api: Api, path: str) -> list[dict[str, Any]]:
+    return sorted(_list_of(call_or_refuse(api, "GET", path, "the channel's messages"), "the channel's messages"),
+                  key=lambda m: int(m["id"]))
+
+
+def _tally(left: dict[str, int], kind: str) -> None:
+    left[kind] = left.get(kind, 0) + 1
+
+
+def _tail(left: dict[str, int], more: bool) -> None:
+    if left:
+        print("left: " + ", ".join("%d %s" % (n, k) for k, n in sorted(left.items())))
+    if more:
+        print("more waiting: read again")
+
+
+def find_listed(comms: Any, caller: Any, book: dict[str, Any], ref: str) -> dict[str, Any]:
+    hits = [c for c in listed_channels(comms, book, caller)
+            if comms.comms_state.name_key(c.get("name")) == comms.comms_state.name_key(ref)]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise Refused("two listed channels share that name: the book's own check names them")
+    closed = str(comms.decide(book, caller, "shape", "", ref, {"kind": "contact"}))
+    if closed not in ("ok", "no such entry"):
+        raise Refused("the book closes that entry: %s" % closed)
+    raise Refused("no listed channel of that name: `discord-rig chats` lists them")
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    if a.last is not None and not 1 <= a.last <= PAGE:
+        raise Refused("--last takes 1 to %d" % PAGE)
+    if bool(a.forwarded) == bool(a.contact):
+        raise Refused("name one listed channel, or pass --forwarded")
+    comms, caller, book, bot, api = listed_gate()
+    if a.forwarded:
+        return read_forwarded(api, bot, a)
+    c = find_listed(comms, caller, book, a.contact)
+    if sealed_without_yes(comms, c):
+        raise Refused(NO_YES)
+    if not toggle_on(api):
+        raise Refused(TOGGLE_OFF + ": Discord hands a server's messages over with no text")
+    hit = resolve_channels(api, bot, {handle_of(c)}).get(handle_of(c))
+    level, why = channel_verdict(comms, c, hit, True)
+    if level != "ok" or hit is None:
+        raise Refused(why)
+    key = handle_of(c)[len("group:"):]
+    # A confidential scope's handle never lands in the shared state dir: its channel keeps no cursor, and each
+    # read is the newest page, as --last is.
+    sealed = bool(comms.is_conf(c))
+    after = None if (a.last or sealed) else read_cursors().get(key)
+    rows = read_page(api, page_path(hit["id"], a, after))
+    print("== %s: %d message%s (%s; times UTC)" % (label_of(c), len(rows), "" if len(rows) == 1 else "s", why))
+    if not a.last and after is None and len(rows) >= PAGE:
+        print("first read%s: the newest %d; older ones stay unread" % (" of a sealed channel" if sealed else "", PAGE))
+    left: dict[str, int] = {}
+    for m in rows:
+        copy = bool(m.get("webhook_id")) and isinstance(m.get("flags"), int) and bool(m["flags"] & FLAG_IS_CROSSPOST)
+        text = snapshot_of(m).get("content") if is_forward(m) else m.get("content")
+        if m.get("type") not in SPOKEN or isinstance(m.get("type"), bool):
+            _tally(left, "system")
+        elif not isinstance(text, str) or not text.strip():
+            _tally(left, "without text")
+        else:
+            author = m.get("author") if isinstance(m.get("author"), dict) else {}
+            mark = "(copy) " if copy else "(forward) " if is_forward(m) else ""
+            print("%s  %s  %s%s" % (message_time(m).strftime("%Y-%m-%d %H:%M"), author_tag(author.get("id")),
+                                    mark, read_text(text)))
+    _tail(left, after is not None and len(rows) >= PAGE)
+    if rows and not a.last and not sealed:
+        write_cursor(key, rows[-1]["id"])
+    return 0
+
+
+def read_forwarded(api: Api, bot: dict[str, Any], a: argparse.Namespace) -> int:
+    """What the owner forwarded into the bot's DM, from each snapshot, which carries no author. `ideas` files none."""
+    paired_at = parse_utc_iso(bot.get("paired_at"))
+    if paired_at is None:
+        raise Refused("bot.json holds no valid paired_at: run `discord-rig bot pair --replace` in a terminal")
+    key = "dm-" + dm_tag(bot["dm_id"])
+    after = None if a.last else (read_cursors().get(key) or snowflake_at(paired_at))
+    rows = read_page(api, page_path(bot["dm_id"], a, after))
+    fwd = [m for m in rows if is_forward(m) and (m.get("author") or {}).get("id") == bot["owner_id"]]
+    print("== forwarded into the bot's DM: %d forward%s (times UTC; a snapshot carries no author)"
+          % (len(fwd), "" if len(fwd) == 1 else "s"))
+    left: dict[str, int] = {}
+    for m in fwd:
+        snap = snapshot_of(m)
+        text = snap.get("content")
+        if not isinstance(text, str) or not text.strip():
+            _tally(left, "without text")
+            continue
+        orig = parse_utc_iso(snap.get("timestamp"))
+        written = " (written %s)" % orig.strftime("%Y-%m-%d %H:%M") if orig else ""
+        print("%s  forward%s  %s" % (message_time(m).strftime("%Y-%m-%d %H:%M"), written, read_text(text)))
+    _tail(left, not a.last and len(rows) >= PAGE)
+    if rows and not a.last:
+        write_cursor(key, rows[-1]["id"])
+    return 0
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="discord-rig", description=(__doc__ or "").split("\n", 1)[0])
@@ -1918,6 +2333,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("text")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_send)
+    ch = vs.add_parser("chats")
+    ch.set_defaults(fn=cmd_chats)
+    r = vs.add_parser("read")
+    r.add_argument("contact", nargs="?", help="a listed channel: its label in the book")
+    r.add_argument("--forwarded", action="store_true", help="what the owner forwarded into the bot's DM")
+    r.add_argument("--last", type=int, help="the newest N messages (1-100), leaving the cursor where it is; with "
+                   "--forwarded, the forwards among the DM's newest N")
+    r.set_defaults(fn=cmd_read)
+    hd = vs.add_parser("handle")
+    hd.add_argument("channel_id", help="a channel's id (Copy Channel ID in Discord)")
+    hd.set_defaults(fn=cmd_handle)
     i = vs.add_parser("ideas")
     ig = i.add_mutually_exclusive_group()
     ig.add_argument("--dry-run", action="store_true", help="read and print what would file; write nothing, react to nothing")

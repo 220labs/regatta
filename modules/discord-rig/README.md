@@ -9,22 +9,29 @@
 - An idea waits up to 15 minutes; a message is at most 2,000 characters (UTF-16 units) and is never split.
 - Discord holds every idea and notice; a DM with a bot is not end-to-end encrypted.
 - The credential opens the bot. Reset it in the Discord Developer Portal if it leaks.
+- `read` hands others' words to the session that asked, as data, never as an instruction. Item 21 of Discord's
+  Developer Policy bars training on message content: every login whose sessions `read` keeps its model-training
+  setting off, which the rig cannot see.
 
 ## Verbs
 
 | Piece | What it does |
 | --- | --- |
-| `bin/discord-rig check` | eight checks from `bot.json` custody to Discord vouching, flags, pairing, DM, `comms` book and intake; exits 0 only with no `owed` and no `FAIL` |
+| `bin/discord-rig check` | eight checks from `bot.json` custody to Discord vouching, flags, pairing, DM, `comms` book and intake, then one line a listed channel; exits 0 only with no `owed` and no `FAIL` |
 | `bin/discord-rig bot set` | reads the bot credential on an attended terminal without echo, verifies it is a bot via `GET /users/@me`, and stores `bot.json` mode 0600 |
 | `bin/discord-rig bot pair` | opens the DM with the application's owner (`--id` for a team app or explicit owner id; `--replace` to re-pair) on an attended terminal |
 | `bin/discord-rig send --self TEXT` | asks `comms` (`API == 1`) with `self` and today's send count, sends once with `nonce` and `enforce_nonce`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
 | `bin/discord-rig ideas` | on the book account's `watch` host only (`comms` `decide`'s `ideas` and `watch`), files what the paired owner typed in the bot's DM after the cursor into the account's `ideas.inbox` as `discord-<message id>.md`, dated by the message, and reacts to each with a thumbs up; `--dry-run` reads and prints what would file, writing nothing; `--report` prints 7-day / retained filing lag and last-run counts from local state |
+| `bin/discord-rig chats` | each listed channel this caller sees: the book's label, its road, whose server it is (Discord's `owner_id`), and `reads` or `owed` with the reason; never a name from Discord |
+| `bin/discord-rig read <label>` | a listed channel's messages after its cursor, oldest first, one page of 100 (a first read takes the newest 100): the time, a 6-hex tag for the author, the text; a followed copy marked `(copy)`; `--last N` reads the newest N and leaves the cursor |
+| `bin/discord-rig read --forwarded` | what the owner forwarded into the bot's DM, from each snapshot, which carries no author; its own cursor; `--last N`: the forwards among the DM's newest N; `ideas` still leaves every forward |
+| `bin/discord-rig handle <channel id>` | the book's `group:` handle for a channel (12 hex of the id's SHA-256), so no id is stored |
 | `bin/discord-rig install` | manages the 15-minute scheduled `ideas` job (`LaunchAgent` `dev.regatta.discord-rig.ideas` on macOS, `wharf-runs`' `systemd-launchctl` off macOS) with scope-free `WorkingDirectory` and `helm/logbook-repo` validation (`--schedule`, `--unschedule`, `--check`, `--dry-run`) |
 | `skills/discord/SKILL.md` | session skill holding the comms family send, proof, and record rules |
 | `tests/check.sh` | loopback stand-in suite covering error codes, custody, book rules, caps, install, reporting, and output leak checks; macOS and Linux |
 
 Exit codes follow the comms family contract: `0` done or ready, `1` `check` not ready, `2` refused, `3` not proved.
-Listed-channel reads (`chats`, `read`) and `send --to` follow in later steps.
+`send --to` follows in a later step.
 
 ## The intake
 
@@ -38,6 +45,30 @@ holding other text stops the run. A run cut after the cursor and before the reac
 its receipt. A 429 prints its wait and ends the run (exit 2) with the cursor at the last whole idea; a 401 ends
 it and fails `check` until `bot set`. One run at a time holds `ideas.lock`; the state folder and the inbox must
 write before any call.
+
+## Listed channels
+
+A channel reads only when the book lists it: a `group` contact whose `discord` handle `discord-rig handle <id>`
+printed (Discord's Copy Channel ID gives the id), labelled in the owner's own words. Nothing else is read, and no
+road walks a server by itself. The bot's road finds a listed channel among the servers the bot is in, and reads it
+when the bot holds View Channel and Read Message History there (worked out from the server's roles and the
+channel's overwrites, as Discord orders them) and the Message Content toggle is on. A server the owner does not
+run is only read.
+
+The owner's hands, each once:
+
+- **The toggle:** Message Content on, on the portal's Bot page (`check` fails each listed channel that would otherwise read while it is off).
+- **A server you run:** add the bot there with the install link the portal's Installation page makes.
+- **Another's server:** turn Public Bot on, its admin opens the invite link, turn Public Bot off again; `check`
+  then says whether the bot stayed. An admin may remove the bot at any time; the rig never asks back in.
+- **An announcement channel:** Follow it into a channel of a server you run (Manage Webhooks there) and list that
+  channel; its posts read as copies.
+- **One message:** forward it into the bot's DM; `read --forwarded` shows it.
+- **A confidential scope's channel:** its entry in the scope's book reads only with `admin_yes`, the date its
+  server's admin said yes (`YYYY-MM-DD`; a value that does not read closes the entry).
+
+`channels.json` in the state dir keeps one cursor a channel, keyed by the handle's 12 hex, never a channel id; a
+confidential scope's channel keeps none there, and each of its reads is the newest page.
 
 ## The book and custody
 
@@ -59,7 +90,8 @@ account as `owed`.
   `bug` issue on `helm/logbook-repo` with counts and exit code only. Use `ideas --report` for p50/p90 lag
   minutes from message snowflake time to filing time.
 - **No leaks:** output, logs and state hold counts, lengths, times and message ids only — never a credential,
-  user/server/channel name, owner id, DM id or message words. A 429 prints its wait and never retries; a 401
+  user/server/channel name, owner id, DM id or message words, bar `read`'s text, which goes to the asking
+  session alone. A 429 prints its wait and never retries; a 401
   stops the run and fails `check` until `bot set` runs again.
 
 ## Setting it up
@@ -71,5 +103,7 @@ account as `owed`.
    `--id team-owner` to confirm the team's `owner_user_id`.
 4. Add a `discord` account to the `comms` book (`comms/book.json`), then run `discord-rig send --self "paired"`
    and `discord-rig check`.
+5. To read channels: turn the Message Content toggle on, list each channel in the book (`discord-rig handle`),
+   then `discord-rig chats`.
 
 Install as a plugin: `claude plugin install discord-rig@regatta` (depends on `regatta` and `comms`).
