@@ -967,7 +967,56 @@
     read('no script error in S6 cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
   }
 
-  try { if (label === 'reconcile') reconcile(); else if (/^decide/.test(label)) decide(); else if (/^s6/.test(label)) s6(); else if (label === 'g8') g8(); else if (label === 'r2') r2(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
+  function sets() {
+    var K = window.KDC, snap = clone(H.S()), d = snap.queue.docs[0], c = snap.columns[0].cards.filter(function (x) { return x.key === d.items[0]; })[0];
+    d.mode = 'ask'; d.ship_id = null; d.ship = null; d.items = [c.key]; snap.queue.docs = [d];
+    c.options = [['A', 'Alerts'], ['B', 'Notes'], ['C', 'Reports']]; c.pick_mode = 'any'; c.rec = 'A + C';
+    c.recommended = 'A + C'; c.reversible = 'yes'; c.tier = ['safe', '']; c.hash = '1111111111111111';
+    snap.columns.forEach(function (col, i) { col.cards = i ? [] : [c]; });
+    H.apply(snap); H.go('decide');
+    function card() { return $('#main .dq[data-item]'); }
+    function box() { return document.getElementById('ans-' + card().dataset.id); }
+    function click(l) { card().querySelector(l === 'none' ? '[data-none]' : '[data-letter="' + l + '"] .ot').click(); }
+    function poll() { var next = clone(H.S()); next.as_of += 1; H.apply(next); }
+    read('pick-any uses keel controller and boxes, with both recommendations flagged', !!K && card().dataset.pick === 'any' && $$('#main button.opt.chk').length === 4 && $$('#main button.rec').length === 2);
+    click('C'); click('A');
+    read('row taps write a set in listed order, with ticked words', box().value === 'A + C' && $$('#main .box[title="Ticked"] .sr').length === 2, box().value);
+    poll();
+    read('poll retains the draft set and its ticks', box().value === 'A + C' && $$('#main button.opt.pick').length === 2, box().value);
+    click('A'); click('C');
+    read('unticking every letter leaves an empty box', box().value === '', box().value);
+    click('none'); poll();
+    read('None is an explicit set through a poll', box().value === 'none' && card().querySelector('[data-none]').classList.contains('pick'), box().value);
+    click('B');
+    read('a letter clears None', box().value === 'B' && !card().querySelector('[data-none]').classList.contains('pick'), box().value);
+    card().querySelector('[data-act="rec"]').click();
+    read('Take uses the recommended set', box().value === '= recommended' && $$('#main button.opt.pick').length === 2, box().value);
+    H.draft(d.key, c.item || c.key.split('#').pop(), ''); poll();
+    var one = clone(H.S()); one.as_of += 1; one.columns[0].cards[0].tier = ['irreversible', '']; H.apply(one);
+    click('none'); poll();
+    read('a changed tier asks for confirmation even at the same hash; None survives a poll', !!K.pending && !!card().querySelector('.confirm [data-act="confirm"]'));
+    card().querySelector('[data-act="confirm"]').click(); poll(); click('C'); poll(); click('A');
+    read('one-way confirms once across polls, then toggles freely', !K.pending && box().value === 'A + C', box().value);
+    H.draft(d.key, c.item || c.key.split('#').pop(), ''); poll();
+    var bulk = clone(H.S()), safe = clone(bulk.columns[0].cards[0]); bulk.as_of += 1;
+    bulk.columns[0].cards[0].hash = '5555555555555555';
+    safe.key = d.key + '#D99'; safe.item = 'D99'; safe.tier = ['safe', '']; safe.rec = safe.recommended = 'B'; delete safe.pick_mode;
+    bulk.columns[0].cards.push(safe); bulk.queue.docs[0].items.push(safe.key); H.apply(bulk);
+    $('#main [data-take]').click(); $('#main [data-takeirr]').click(); poll();
+    var accepted = box().value === '= recommended' && card().dataset.confirmed === '1';
+    click('B'); poll();
+    read('bulk irreversible acceptance confirms subsequent checkbox toggles across polls', accepted && !K.pending && box().value === 'A + B + C', box().value);
+    var newer = clone(H.S()); newer.as_of += 1; newer.columns[0].cards[0].hash = '3333333333333333'; H.apply(newer); click('B');
+    read('an edited item asks for its own confirmation', !!K.pending); K.cancel();
+    read('checkbox cards fit the frame', document.documentElement.scrollWidth <= innerWidth + 1, document.documentElement.scrollWidth);
+    var forbidden = [].some.call(card().querySelectorAll('*'), function (el) {
+      return [].some.call(el.attributes, function (attr) { return attr.name.indexOf('ar' + 'ia-') === 0; });
+    });
+    read('checkboxes ship no forbidden attributes', !forbidden);
+    read('no script error in pick-any cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+
+  try { if (/^sets/.test(label)) sets(); else if (label === 'reconcile') reconcile(); else if (/^decide/.test(label)) decide(); else if (/^s6/.test(label)) s6(); else if (label === 'g8') g8(); else if (label === 'r2') r2(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
   // the theme's observer runs after this task: read it, then post
   setTimeout(function () {
     try { if (label === 'reconcile') after(); } catch (e) { read('the case ran (after)', false, e && (e.stack || e.message) || e); }

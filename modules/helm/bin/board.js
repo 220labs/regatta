@@ -408,7 +408,7 @@
   var MODE_SAYS = (window.KDC && window.KDC.MODE_SAYS) || { ask: 'nothing answers but you', auto: 'takes the safe picks (helm\'s default mode)',
     dnd: 'takes safe and irreversible picks; holds money, deletion, publish, a third party', yolo: 'takes every plain pick, unmarked ones too; while one is reopened, conditional or has no pick, takes nothing' };
   var TAKES = { ask: [], auto: ['safe'], dnd: ['safe', 'irreversible'], yolo: ['safe', 'irreversible', 'held'] };
-  var YOLO_STOPS = ['reopened', 'conditional', 'no pick', 'no tier'];   // keel's three, and a row the board could not tier
+  var YOLO_STOPS = ['reopened', 'conditional', 'no pick', 'no set', 'no tier'];   // keel's stops, and a row the board could not tier
   var TIER_SAYS = { safe: 'Reversible: yes — auto, dnd and yolo would take it', irreversible: 'Reversible: no — dnd and yolo would take it; your pick asks for its confirm',
                     held: 'held — only yolo would take it; your pick asks for its confirm', yours: 'yours — no mode takes it', unmarked: 'yours — dnd holds it; plain yolo takes it' };   // keel's DECISION_TIER_SAYS
   var REC_RE = /^[*_]*([A-Z])[*_]*(?:$|\s*[—–:,.;-])/;   // keel's REC_LETTER_RE, for a row the poll read before S11
@@ -429,8 +429,11 @@
     // S11 did (the landing review)
     // the poll drops an empty value, so keel's '' never arrives: a question keel made yours (conditional, no pick) reads no
     // letter from its prose (round 2's review)
-    var rec = keel && ('rec' in c || kt[0] === 'yours') ? String(c.rec || '') : ((REC_RE.exec(String(c.recommended || '').trim()) || [])[1] || '');
-    if (opts.indexOf(rec) < 0) rec = '';
+    var rec = c.pick_mode === 'any' || keel && ('rec' in c || kt[0] === 'yours') ? String(c.rec || '') : ((REC_RE.exec(String(c.recommended || '').trim()) || [])[1] || '');
+    if (c.pick_mode === 'any') {
+      var rs = rec.split(' + ');
+      if (!(opts.length && (rec === 'none' || rs.every(function (l, i) { return opts.indexOf(l) >= 0 && rs.indexOf(l) === i; })))) rec = '';
+    } else if (opts.indexOf(rec) < 0) rec = '';
     if (keel) return { tier: kt[0], cls: String(kt[1] || ''), rec: rec };
     return !String(c.recommended || '').trim() ? { tier: 'yours', cls: 'no pick', rec: '' } : { tier: 'yours', cls: 'no tier', rec: rec };
   }
@@ -542,7 +545,7 @@
     // a folded table's lines too (helm-tradeoffs, 2026-11-24: the trade-offs table read as one line of raw pipes): its rows sit in the
     // options; a table that did not fold (no outcome column, options written only as a table, a poll before the field) stays, as on main
     var tr = c.tradeoffs || {}, folded = (c.options || []).some(function (o) { return (tr[o[0]] || []).length; });
-    var p = ls.filter(function (l) { return l && !/^[-*]\s+\**[A-Z]\**\s*[—–:.-]/.test(l) && !/^(Reversible:|➤)/.test(l) && !(folded && /^\|/.test(l)); }).join(' ');
+    var p = ls.filter(function (l) { return l && !/^[-*]\s+\**[A-Z]\**\s*[—–:.-]/.test(l) && !/^(Pick:|Reversible:|➤)/.test(l) && !(folded && /^\|/.test(l)); }).join(' ');
     return p.length > 240 ? p.slice(0, 240).replace(/\s+\S*$/, '') + ' …' : p;
   }
   function troHTML(cells) {   // a trade-offs row inside its option, as keel's Course page draws it (decision.css's .tro): label over value
@@ -553,13 +556,38 @@
   }
   function dqHTML(d, c, inSk) {
     var t = tierOf(c), id = qidOf(c), n = itemOf(c), ans = draftOf(d, c), st = stateOf(d, c), m = docMode(d), stp = V.step[c.key] || 0;
-    var opts = c.options || [], picked = ans === '= recommended' ? t.rec : /^[A-Z]$/.test(ans.trim()) ? ans.trim() : '', mine = picked || /^=\s*recommended/i.test(ans) ? '' : ans;
+    var opts = c.options || [], multi = c.pick_mode === 'any' && opts.length > 0, rs = multi && t.rec && t.rec !== 'none' ? t.rec.split(' + ') : [];
+    var optLetters = opts.map(function (o) { return o[0]; }), picked = '', pickedSet = null, mine = '';
+    if (multi) {
+      var trimmed = ans.trim();
+      if (/^=\s*recommended(?:\s*\(accept all\))?$/i.test(trimmed)) pickedSet = t.rec === 'none' ? [] : t.rec ? rs : null;
+      else if (trimmed === 'none') pickedSet = [];
+      else if (trimmed) {
+        var parts = trimmed.split(' + ');
+        if (parts.every(function (l, i) { return optLetters.indexOf(l) >= 0 && parts.indexOf(l) === i; })) pickedSet = parts;
+      }
+      mine = pickedSet !== null || /^=\s*recommended/i.test(trimmed) ? '' : ans;
+    } else {
+      picked = ans === '= recommended' ? t.rec : /^[A-Z]$/.test(ans.trim()) ? ans.trim() : '';
+      mine = picked || /^=\s*recommended/i.test(ans) ? '' : ans;
+    }
+    // Keel owns the set grammar and ticks (sync runs after reconciliation). Retain its one-way confirmation
+    // only while this same item version remains on screen.
+    var prior = multi && document.getElementById('card-' + id), h = String(c.hash || '');
+    var confirmed = prior && prior.dataset.confirmed && !!h && prior.dataset.hash === h &&
+      prior.dataset.tier === t.tier && prior.dataset.cls === t.cls;
+    function marked(l) { return multi ? rs.indexOf(l) >= 0 : l === t.rec; }
+    function markBox(on) { var lbl = on ? 'Ticked' : 'Not ticked'; return '<span class="box" role="img" title="' + lbl + '"><span class="sr">' + lbl + '</span></span>'; }
     var tr = c.tradeoffs || {}, hasTr = opts.some(function (o) { return (tr[o[0]] || []).length; });
     var plain = opts.map(function (o) { return String(o[1] || ''); }), grid = !inSk && !hasTr && opts.length >= 3 && Math.max.apply(null, plain.map(function (x) { return x.length; })) <= 44;
+    var noneOn = !!pickedSet && !pickedSet.length;
     var rows = opts.map(function (o) {
-      return '<button type="button" class="opt' + (o[0] === t.rec ? ' rec' : '') + (o[0] === picked ? ' pick' : '') + '" data-letter="' + esc(o[0]) + '" data-k="o-' + esc(o[0]) + '"><span class="kcw"><span class="kc">' + esc(o[0]) + '</span>' +
-        (o[0] === t.rec ? '<span class="recflag" title="recommended">' + art('flag', 13) + '</span>' : '') + '</span><span class="ot">' + tick(o[1]) + '</span><span class="tick"></span>' + troHTML(tr[o[0]]) + '</button>';
-    }).join('') + '<div class="opt free' + (mine.trim() ? ' pick' : '') + (opts.length ? '' : ' open') + '" data-k="free" role="button" tabindex="0" title="Your own words, instead of a letter"><span class="kcw"><span class="kc">✎</span></span>' +
+      var on = multi ? (!!pickedSet && pickedSet.indexOf(o[0]) >= 0) : o[0] === picked;
+      return '<button type="button" class="opt' + (multi ? ' chk' : '') + (marked(o[0]) ? ' rec' : '') + (on ? ' pick' : '') + '" data-letter="' + esc(o[0]) + '" data-k="o-' + esc(o[0]) + '"><span class="kcw"><span class="kc">' + esc(o[0]) + '</span>' +
+        (marked(o[0]) ? '<span class="recflag" title="recommended">' + art('flag', 13) + '</span>' : '') + '</span><span class="ot">' + tick(o[1]) + '</span>' + (multi ? markBox(on) : '<span class="tick"></span>') + troHTML(tr[o[0]]) + '</button>';
+    }).join('') + (multi ? '<button type="button" class="opt chk none' + (t.rec === 'none' ? ' rec' : '') + (noneOn ? ' pick' : '') + '" data-none="1" data-k="none" title="Take none of them"><span class="kcw"><span class="kc">∅</span>' +
+      (t.rec === 'none' ? '<span class="recflag" title="recommended">' + art('flag', 13) + '</span>' : '') + '</span><span class="ot">None of these</span>' + markBox(noneOn) + '</button>' : '') +
+      '<div class="opt free' + (mine.trim() ? ' pick' : '') + (opts.length ? '' : ' open') + '" data-k="free" role="button" tabindex="0" title="Your own words, instead of a letter"><span class="kcw"><span class="kc">✎</span></span>' +
       '<span class="ot" data-k="ot"><textarea id="free-' + id + '" data-k="w" rows="2" placeholder="' + (opts.length ? 'In your words — instead of a letter' : 'Your answer') + '" title="Your answer to ' + esc(n) + ', in your words">' + esc(mine) + '</textarea></span><span class="tick"></span></div>';
     var rec = String(c.recommended || '').trim(), cond = '';
     if (t.cls === 'conditional') cond = 'Recommended: ' + esc(rec) + ' <em>— conditional, so no mode takes it</em>';
@@ -568,15 +596,16 @@
     var what = t.rec ? (opts.filter(function (o) { return o[0] === t.rec; })[0] || ['', rec])[1] : rec;
     var waits = (c.step_waits || []).length ? '<span class="waits">' + esc(c.step_waits.join(', ')) + ' wait' + (c.step_waits.length === 1 ? 's' : '') + '</span>' : '';
     return '<section class="dq t-' + t.tier + (ans ? ' answered' : '') + (!inSk && st === 'taken' && !(kdc && kdc.isUnfolded(id)) ? ' folded' : '') + '" id="card-' + id + '" data-id="' + id + '" data-n="' + esc(n) + '" data-k="' + esc(c.key) + '" data-doc="' + esc(d.key) + '" data-item' +
-      ' data-shape="' + (t.cls === 'pre-filled' ? 'old' : 'new') + '" data-tier="' + t.tier + '" data-cls="' + esc(t.cls) + '" data-rec="' + esc(t.rec) + '" data-step="' + stp + '">' +
-      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + tick(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
+      ' data-shape="' + (t.cls === 'pre-filled' ? 'old' : 'new') + '" data-tier="' + t.tier + '" data-cls="' + esc(t.cls) + '" data-rec="' + esc(t.rec) + '" data-step="' + stp + '"' +
+      (multi ? ' data-pick="any" data-hash="' + esc(c.hash || '') + '"' + (confirmed ? ' data-confirmed="1"' : '') : '') + '>' +
+      '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + tick(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + (multi ? '<span class="pickany" title="Tick any of the options, or none">pick any</span>' : '') + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
       (ctxLine(c) ? '<div class="dq-ctx">' + prose(ctxLine(c)).replace(/^<p>|<\/p>$/g, '') + '</div>' : '') + (stp >= 1 ? sectionHTML(c) : '') + (cond ? '<div class="dq-cond"><span class="flagmark">' + art('flag', 13) + '</span><span>' + cond + '</span></div>' : '') +
-      '<div class="opts' + (grid ? ' grid' : '') + '" data-k="opts" role="group" title="Options for ' + esc(n) + '"' + (grid ? ' style="--cols:' + (opts.length === 4 ? 2 : Math.min(3, opts.length)) + '"' : '') + '>' + rows + '</div>' +
+      '<div class="opts' + (grid ? ' grid' : '') + '" data-k="opts" role="group" title="Options for ' + esc(n) + (multi ? ': tick any' : '') + '"' + (grid ? ' style="--cols:' + (opts.length === 4 ? 2 : Math.min(3, opts.length)) + '"' : '') + '>' + rows + '</div>' +
       '<div class="confirm ' + t.tier + '" data-k="confirm"></div><footer class="dq-f" data-k="f"><span class="chip">' + (ans ? (dirty(d) ? 'picked · not saved' : 'picked · saved') : 'open') + '</span>' +
       (t.tier === 'yours' || !t.rec ? '' : '<button type="button" class="btn ghost sm" data-act="rec" title="Take the recommendation (R)">Take the recommendation <span class="k">R</span></button>') +
       '<button type="button" class="btn ghost sm" data-act="more" title="More: its section, then the whole doc (space; less: shift-space)">' + (stp >= 1 ? 'The whole doc' : 'More') + ' <span class="k">␣</span></button>' +
       vscodeBtn(d, c) +
-      '<span class="hint"><span class="kc">↑</span><span class="kc">↓</span><span class="kc">←</span><span class="kc">→</span> move · <span class="kc">⏎</span> choose · <span class="kc">R</span> recommended</span></footer>' +
+      '<span class="hint"><span class="kc">↑</span><span class="kc">↓</span><span class="kc">←</span><span class="kc">→</span> move · <span class="kc">⏎</span> ' + (multi ? 'tick' : 'choose') + ' · <span class="kc">R</span> recommended</span></footer>' +
       inlineFrame(d, c.key) + '<textarea id="ans-' + id + '" data-k="ans" rows="2" hidden>' + esc(ans) + '</textarea>' +
       '<button type="button" class="fold" data-act="unfold" title="Open it to answer it yourself"><span class="dq-n">' + esc(n) + '</span><span class="ft">' + tick(c.title) + '</span>' +
       '<span class="takes"><span class="who ' + m + '">' + m + ' takes ' + esc(t.rec || 'the pick') + '</span><span class="what">' + tick(what) + '</span></span></button></section>';
@@ -735,7 +764,13 @@
     var keelPick = kdc.pick;
     kdc.pick = function (s, l, how) {
       var r = keelPick.apply(kdc, arguments);
-      if (r === 'confirm' && kdc.pending && kdc.pending.h === undefined) { var c = cardOf(s); kdc.pending.h = c && c.hash != null ? String(c.hash) : null; }
+      if (r === 'confirm' && kdc.pending && kdc.pending.h === undefined) {
+        var c = cardOf(s);
+        kdc.pending.h = c && c.hash != null ? String(c.hash) : null;
+        kdc.pending.t = s.dataset.tier;
+        kdc.pending.cls = s.dataset.cls;
+        kdc.pending.pick = s.dataset.pick || '';
+      }
       return r;
     };
   }   // keel reads KDC.YOLO_STOPS at every call: the board's list is the one both use
@@ -786,9 +821,12 @@
       // letter it named ends the pending pick: nothing is written unasked, and the question is synced (round 3's review)
       // R on a prose recommendation names no letter: its pending null and the question's data-rec '' are the same pick
       // (the Mac render round's review: '' === null cancelled the confirm at the next poll)
-      var pc = cardOf(ps), moved = ks.p.rec && ks.p.h != null && !!pc && pc.hash != null && String(pc.hash) !== ks.p.h;
-      var again = !moved && kdc.oneWay && kdc.oneWay(ps) && (ks.p.rec ? (ps.dataset.rec || null) === (ks.p.letter || null) : !!ps.querySelector('button.opt[data-letter="' + ks.p.letter + '"]'));
-      if (again) { kdc.pending = null; kdc.pick(ps, ks.p.letter, { rec: ks.p.rec }); if (kdc.pending) kdc.pending.h = ks.p.h; } else kdc.cancel();
+      var pc = cardOf(ps), curH = pc && pc.hash != null ? String(pc.hash) : '';
+      var moved = (ks.p.pick || '') !== (ps.dataset.pick || '') ||
+        (ks.p.h != null ? curH !== ks.p.h : !!curH) ||
+        (ks.p.t !== undefined && (ps.dataset.tier !== ks.p.t || ps.dataset.cls !== ks.p.cls));
+      var again = !moved && kdc.oneWay && kdc.oneWay(ps) && (ks.p.rec ? (ps.dataset.rec || null) === (ks.p.letter || null) : !!ps.querySelector(ks.p.letter === 'none' ? 'button.opt[data-none]' : 'button.opt[data-letter="' + ks.p.letter + '"]'));
+      if (again) { kdc.pending = null; kdc.pick(ps, ks.p.letter, { rec: ks.p.rec }); if (kdc.pending) { kdc.pending.h = ks.p.h; kdc.pending.t = ks.p.t; kdc.pending.cls = ks.p.cls; kdc.pending.pick = ks.p.pick; } } else kdc.cancel();
     }
     else if (ks.p && !ps) kdc.pending = null;
   }
@@ -884,7 +922,17 @@
   function takeIrr(key) {
     var d = docs().filter(function (x) { return x.key === key; })[0]; if (!d) return;
     var q = V.irr[key], keys = q ? q.keys : []; delete V.irr[key];
-    docCards(d).forEach(function (c) { var t = tierOf(c); if (keys.indexOf(c.key) >= 0 && stateOf(d, c) === 'owed' && t.tier === 'irreversible' && t.rec) B.draft(d.key, itemOf(c), '= recommended'); });
+    // keel's confirmed pick drops any pending one-way confirm: one on a question this bulk take leaves alone is kept,
+    // so render's restore draws it again (round 1's verified finding; main's B.draft never touched it)
+    var held = kdc && kdc.pending, taken = [];
+    docCards(d).forEach(function (c) {
+      var t = tierOf(c);
+      if (keys.indexOf(c.key) < 0 || stateOf(d, c) !== 'owed' || t.tier !== 'irreversible' || !t.rec) return;
+      var s = document.getElementById('card-' + qidOf(c));
+      if (kdc && s) { taken.push(s.dataset.id); kdc.pick(s, t.rec, { rec: true, confirmed: true }); }
+      else B.draft(d.key, itemOf(c), '= recommended');
+    });
+    if (held && taken.indexOf(held.id) < 0) kdc.pending = held;
     refresh();
   }
   function setDocMode(key, m) {
@@ -1029,7 +1077,7 @@
     // Keel's own tier, judged on the whole item by the poll (`tier`: [tier, class]), wins over this card's cut fields:
     // the poll keeps 80 characters of a pick, and only keel's text reads the held classes (money, deletion, ...)
     // keel's plain yolo stops on these; `pre-filled` is its tier for an item with no `➤ Recommended:` line (an open one)
-    var STOPS = /^(reopened|no pick|conditional|pre-filled)$/;
+    var STOPS = /^(reopened|no pick|no set|conditional|pre-filled)$/;
     function tier(c) { return Array.isArray(c.tier) ? c.tier : /^(safe|irreversible|held|yours)$/.test(c.tier || '') ? [c.tier, String(c.cls || '')] : null; }
     // a Decide doc's question with no keel tier stops yolo there as Decide's own YOLO_STOPS does (round 2's verifier, item 8)
     function stopWhy(c) { var t = tier(c); if (!t && ofDocs[c.key]) { var dt = tierOf(c); if (dt.tier === 'yours' && YOLO_STOPS.indexOf(dt.cls) >= 0) return dt.cls; } return t ? (t[0] === 'yours' && STOPS.test(t[1]) ? t[1] : '') : c.reopened ? 'reopened' : !rec(c) ? 'no pick' : conditional(rec(c)) ? 'conditional' : ''; }
@@ -1042,7 +1090,7 @@
     $('#sheet').innerHTML = '<button type="button" class="iconbtn x" data-act="close" title="Close  esc">✕</button><h2>Switch ' + esc(shipName(r)) + ' to yolo?</h2>' +
       '<p class="dim">yolo ' + esc(MODE_SAYS.yolo) + ', on every doc of this ship.' + (held.length ? ' Beyond the safe picks, it would take ' + (held.length === 1 ? 'this one' : 'these ' + held.length) + ' as written:' : ' No held, one-way or unmarked pick is open on this ship' + (guarded.length ? ' that the board can read.' : '.')) + '</p>' +
       (held.length ? '<ul class="yolo-list">' + held.map(function (c) { return '<li><span class="st ' + why(c)[0] + '">' + why(c)[1] + '</span><div><b>' + esc(c.title) + '</b>' + (c.recommended ? ' → ' + esc(c.recommended) : '') + '</div></li>'; }).join('') + '</ul>' : '') +
-      (stops.length ? '<p class="dim yolo-stops">It takes nothing on the docs containing these asks: ' + stops.map(function (c) { var w = stopWhy(c); return esc(c.title) + (w === 'reopened' ? ' (reopened)' : w === 'conditional' ? ' (conditional pick)' : w === 'no tier' ? ' (its tier did not read)' : ' (no recommended pick)'); }).join('; ') + '.</p>' : '') +
+      (stops.length ? '<p class="dim yolo-stops">It takes nothing on the docs containing these asks: ' + stops.map(function (c) { var w = stopWhy(c); return esc(c.title) + (w === 'reopened' ? ' (reopened)' : w === 'conditional' ? ' (conditional pick)' : w === 'no tier' ? ' (its tier did not read)' : w === 'no set' ? ' (no recommended set)' : ' (no recommended pick)'); }).join('; ') + '.</p>' : '') +
       (guarded.length ? '<p class="dim yolo-guarded">' + (guarded.length === 1 ? 'One guarded ask is' : guarded.length + ' guarded asks are') + ' not judged here: yolo may take ' + (guarded.length === 1 ? 'its pick' : 'their picks') + '; open ' + (guarded.length === 1 ? 'it' : 'them') + ' on this Mac to see.</p>' : '') +
       '<p class="dim">Kept in this browser; the board\'s writer takes it to the ship once it is built.</p>' +
       '<div class="acts"><button type="button" class="btn" data-act="close">Cancel <span class="k">esc</span></button><button type="button" class="btn primary" data-act="yolo-ok" data-ship="' + esc(r.id) + '">Switch to yolo <span class="k">⏎</span></button></div>';
@@ -2405,7 +2453,7 @@
     if (V.view === 'backlog' && BV() && BV().click(e)) return;
     // only the triggers: #main and <body> carry data-view as state, so a bare [data-view] matched every click
     // (a card's links never opened, a click in a sheet closed it); a modified click opens its new tab as a link does
-    var a = e.target.closest('a[data-view], [data-act], [data-jump], [data-goship], [data-toggle], [data-group], [data-esec], [data-verb], [data-cat], [data-mode], [data-take], [data-takeirr], [data-whole], [data-day], [data-seg], [data-rtab], [data-rf], [data-hail], .dq button.opt[data-letter]'); if (!a) return;
+    var a = e.target.closest('a[data-view], [data-act], [data-jump], [data-goship], [data-toggle], [data-group], [data-esec], [data-verb], [data-cat], [data-mode], [data-take], [data-takeirr], [data-whole], [data-day], [data-seg], [data-rtab], [data-rf], [data-hail], .dq button.opt[data-letter], .dq button.opt[data-none]'); if (!a) return;
     var mod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button, s = a.closest('.dq[data-item]');
     if (a.dataset.esec) { V.esec = a.dataset.esec; V.econfirm = null; render(); url(); return; }
     if (a.dataset.verb && a.dataset.verb.slice(0, 2) === 'e:' && EV()) { var ep = a.dataset.verb.split(':'); EV().verb(ep[1], ep[2], ep.slice(3).join(':')); return; }
@@ -2440,14 +2488,14 @@
     if (a.dataset.takeirr) { takeIrr(a.dataset.takeirr); return; }
     // a doc with no Course page and no GitHub address has no href: here always, so a deployed board toasts rather than open itself
     if (a.dataset.whole) { if (a.hasAttribute('href') && (mod || !localServer())) return; e.preventDefault(); openWhole(docs().filter(function (d) { return d.key === a.dataset.whole; })[0], null); return; }   // on spacesheep the link opens the Course page's own tab
-    if (a.dataset.letter) { if (kdc) kdc.click(a); return; }
+    if (a.dataset.letter || a.dataset.none) { if (kdc) kdc.click(a); return; }
     var act = a.dataset.act;
     if (act !== 'memo-read' && a.tagName === 'A' && a.target === '_blank') return;
     if (act === 'theme') theme(); else if (act === 'help') help(); else if (act === 'close') closeSheets();
     else if (act === 'contents') openContents();
     else if (act === 'save') doSave(); else if (act === 'copy') doCopy();
     else if (act === 'savedoc') doSave(a.dataset.doc);
-    else if (act === 'rec' && s && kdc) { kdc.K.focus(s, s.dataset.rec || null, false); if (kdc.takeRec(s) === 'picked') kdc.K.advance(s); }
+    else if (act === 'rec' && s && kdc) { var r = s.dataset.rec || null; kdc.K.focus(s, s.dataset.pick === 'any' && r && r !== 'none' ? r.split(' + ')[0] : r, false); if (kdc.takeRec(s) === 'picked') kdc.K.advance(s); }
     else if (act === 'more' && s) { if (kdc) kdc.K.focus(s, null, false); step(s, 1); }
     else if (act === 'closewhole') closeWhole();
     else if (act === 'notnow') { delete V.irr[a.dataset.doc]; render(); }

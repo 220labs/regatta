@@ -18,9 +18,9 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         (skipper-resilience S4): a ship laid with `wharf apply --yard` is held at a generation, and a
         relay --plan from a caller at another one is refused (exit 4). A relay for a leased ship
         tells the skipper to answer with --plan, so its answer is fenced too.
-    ask answer <doc> <Dn> ["<text>"] [--pick <letter>] --from <name> [--source "yes item"] [--to SESSION] [--task T]
+    ask answer <doc> <Dn> ["<text>"] [--pick <letter|A+C|none>] --from <name> [--source "yes item"] [--to SESSION] [--task T]
                [--to-account DIR] [--space PAGE] [--plan ID] [--no-commit] [--no-send] [--dry-run]
-               [--send-only] [--script] [--gen N] [--branch B --repo R] [--pick LETTER]
+               [--send-only] [--script] [--gen N] [--branch B --repo R]
         the skipper's (or the owner's relayed) answer into the item's ➤ Answer: block, committed (R5),
         recorded under the run's task in the plan, and sent back only where the session listens (its
         page with a key — the relay gives --space only for a typed session's listener — or a live
@@ -40,7 +40,10 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         reads as B, so intake never reopens it for the owner. Without it a letter followed by words reads as no
         listed option picked. Refused, where the doc is read, with one of the owner's routes (their words go in
         as they are), for a letter the item does not list, on an item with no options, no ➤ Recommended: line or
-        no `Reversible: yes` mark, and with a ':' in --from or --source. A `Reversible: no` item is the owner's
+        no `Reversible: yes` mark, and with a ':' in --from or --source. On a `Pick: any` item --pick takes a set
+        (keel-answer-shapes S8): letters joined by + or `none`, written `A + C — session <id>` in listed order, and
+        written only where keel reads it back as that set; a set on an unmarked item, an unlisted or repeated letter
+        are refused. A `Reversible: no` item is the owner's
         alone: a non-owner answer to one is refused here and on the branch's git, and `apply` drops one.
         --branch B --repo R (a dispatched run's reply carries both since 2026-10-31): the run ends a minute
         after its RELAYED line, so the answer goes to a fresh run of B instead (resume: `dispatch B --repo T
@@ -428,6 +431,10 @@ def branch_nopick_refusal(a, until=None):
             if bit and (bit.get("answer") or "").strip() and item_open(bm, rtop, rrel, shown.stdout, bit, ref=ref):
                 return nopick_answer_refusal(a, bit)
             if bit:   # relay-letter: the Reversible: no and --pick rules on the item git holds, once every ref is walked
+                # the item was judged: relayed_no_refusal's words say whose (S11, round 2; the landing review: a dry
+                # run or a failed fetch reads the local ref, never origin's)
+                a.branch_read = ("origin's item" if fetched and ref == "refs/remotes/origin/" + a.branch
+                                 else "the local branch's item (origin not fetched)")
                 rule = rule or relay_item_refusal(a, bit)
         return rule
     except (Exception, SystemExit):
@@ -554,6 +561,10 @@ def cmd_relay(a):
     task = a.task or os.environ.get("DISPATCH_TASK") or branch.rsplit("-", 1)[-1] or "run"
     rev = it.get("reversible") or "unmarked"
     rec = " ".join((it.get("recommended") or "").split()) or "none"
+    # the contract's one field (keel-answer-shapes S9): `any` where keel parsed a `Pick: any` mark, else `one`, an
+    # explicit `Pick: one` included. It words the line and its reply hint and decides no write: keel judges a set where
+    # the doc is (relay_item_refusal). An unmarked relay's line is main's, byte for byte.
+    pick_mode = "any" if it.get("pick_mode") == "any" else "one"
     # a guard list that did not read fails closed on what leaves the Mac (helmlib.guard_unread): the title (the
     # message's and the plan event's summary), the message's Recommended, the git road (round 4: the title was
     # chosen before the widening)
@@ -597,10 +608,12 @@ def cmd_relay(a):
     reply_flags = "%s%s%s%s" % ((" --branch %s --repo %s%s" % (shlex.quote(branch), shlex.quote(repo), needs_flag)) if resumable else "",
                                 (" --to-account " + shlex.quote(ctx["account"])) if ctx.get("account") else "",
                                 (" --space " + space) if listens else "", " --send-only" if remote else "")
-    # relay-letter: --pick where a skipper may take a listed option (keel reads it as the letter), the text elsewhere
-    hint = reply_hint(rev, it.get("recommended") is not None, it.get("options"))
-    text = "ASK %s %s — %s — Reversible: %s — Recommended: %s%s — doc: %s:%s#L%d — from: %s%s — reply: bin/ask answer %s %s %s --from <name> --to %s --task %s%s%s" % (
-        repo, a.item, title, rev, rec if not guarded else "—",
+    # relay-letter: --pick where a skipper may take a listed option (keel reads it as the letter, or on a marked item
+    # as that set), the text elsewhere
+    hint = reply_hint(rev, it.get("recommended") is not None, it.get("options"), pick_mode)
+    # the mark rides a guarded line too: it is the item's shape, not its words, and the hint names it anyway
+    text = "ASK %s %s — %s — Reversible: %s — Recommended: %s%s%s — doc: %s:%s#L%d — from: %s%s — reply: bin/ask answer %s %s %s --from <name> --to %s --task %s%s%s" % (
+        repo, a.item, title, rev, rec if not guarded else "—", " — Pick: any" if pick_mode == "any" else "",
         (" — mode: ask (nobody answers but the owner: card it)" if mode == "ask" else " — mode: %s" % mode) if mode else "",
         repo, rel, it["start"] + 1,
         (ctx.get("session") or "?"), (" page " + space) if space else "",
@@ -646,7 +659,8 @@ def cmd_relay(a):
                "manager": ctx.get("manager"), "session": ctx.get("session"), "space": space, "task": task,
                # where the skipper runs: a deaf typed skipper's move to a yard's (typed-send D1-B) is judged there
                "manager_host": ctx.get("manager_host") or None,
-               "listen": "talk" if listens else None, "answered": None, "mode": kept, "record_plan": record_plan}
+               "listen": "talk" if listens else None, "answered": None, "mode": kept, "record_plan": record_plan,
+               "pick_mode": pick_mode}
     data = read_asks(top)
     data["asks"] = [x for x in data.get("asks", []) if not (x.get("rel") == rel and x.get("item") == a.item)] + [rec_row]
     data["session"] = ctx.get("session")
@@ -671,7 +685,7 @@ def cmd_relay(a):
               # and who it went to — the scope skipper's re-hail and deaf rule read both
               "doc": str(doc), "to": ctx.get("manager") if verdict not in ("none", "unreachable") else None,
               "to_host": ctx.get("manager_host") or None, "reply_flags": reply_flags,
-              "ask_head": git(top, "rev-parse", "HEAD")}
+              "ask_head": git(top, "rev-parse", "HEAD"), "pick_mode": pick_mode}
         if unadopted:
             pass
         elif not record_task:
@@ -902,6 +916,60 @@ def relayed_event(plan, doc, item):
         if did == item and rel and e.get("task") and (str(doc) == rel or str(doc).endswith("/" + rel)):
             return e
     return None
+
+
+def relay_events(plan, doc, item):
+    """The relay events for this doc's item in PLAN, newest first: an event with `to`, or one fit() cut to its
+    essential keys (`truncated`), as helmlib.state() reads them; an escalation's event and other events naming the
+    ask are passed over (keel-answer-shapes S11)."""
+    if not plan:
+        return []
+    try:
+        if not helmlib.load_plan(plan):
+            return []
+        evs = helmlib.events(plan)
+    except (OSError, ValueError, TypeError, KeyError):   # a plan that will not read records nothing here
+        return []
+    out = []
+    for e in reversed(evs):
+        if not isinstance(e.get("ask"), str) or not ("to" in e or e.get("truncated")):
+            continue
+        rel, _, did = e["ask"].rpartition("#")
+        if did == item and rel and e.get("task") and (str(doc) == rel or str(doc).endswith("/" + rel)):
+            out.append(e)
+    return out
+
+
+def relayed_reversible(plan, doc, item, row):
+    """The item's Reversible as its record says it: the newest event naming the ask that carries one, of any kind (a
+    relay, a REPORT over Talk, `helm report --reversible`), as helmlib.state() reads it; a newer naming event that
+    carries none (a fit()-cut relay, ESSENTIAL dropping `reversible`; an escalation's) defers to the asks.json row
+    before any older event, and is passed over only where no row says (round 2). No event says: the row. (The
+    landing review: reading relay events first let an older relay's yes outrank a newer no.)"""
+    evs = []
+    if plan:
+        try:
+            evs = helmlib.events(plan) if helmlib.load_plan(plan) else []
+        except (OSError, ValueError, TypeError, KeyError):   # a plan that will not read records nothing here
+            evs = []
+    for e in reversed(evs):
+        if not isinstance(e.get("ask"), str):
+            continue
+        rel, _, did = e["ask"].rpartition("#")
+        if not (did == item and rel and e.get("task") and (str(doc) == rel or str(doc).endswith("/" + rel))):
+            continue
+        if e.get("reversible"):
+            return e["reversible"]
+        if row.get("reversible"):   # a newer event that says nothing (cut, an escalation's): the row, as main read it
+            return row["reversible"]
+    return row.get("reversible")
+
+
+def relayed_pick_mode(plan, doc, item):
+    """The pick_mode (`any` or `one`) of the newest relay event for this doc's item in PLAN, or None."""
+    evs = relay_events(plan, doc, item)
+    pm = evs[0].get("pick_mode") if evs else None
+    return pm if pm in ("any", "one") else None
 
 
 def answer_road(a):
@@ -1328,16 +1396,15 @@ def relayed_row(doc, item):
 
 def relayed_body(a):
     """The answer's text after RELAYED_ANSWER's head: the words as given, or with --pick the closed shape keel reads
-    as that letter (RELAYED_PICK alone: its reason goes to the ask log, logged_body, never the box, where keel would
+    as that letter, or, on a Pick: any item, that set (RELAYED_PICK alone: its reason goes to the ask log, logged_body, never the box, where keel would
     read words the owner adds on the same line as the skipper's; the landing review). --pick is a skipper's own take, never the owner's words
     carried: those are judged as they stand (keel's pick_of), so an owner's route with --pick is refused."""
     pick = getattr(a, "pick", None)
     if not pick:
         if not (a.text or "").strip():
-            raise SystemExit("ask answer: give the answer's text, or --pick <letter> for a skipper's own take")
+            raise SystemExit("ask answer: give the answer's text, or --pick <letter> (A+C or none on a Pick: any item) for a skipper's own take")
         return a.text   # as given, its lines kept (build review, round 1)
-    if not re.fullmatch(r"[A-Z]", a.pick):
-        raise SystemExit("ask answer: --pick takes one listed option's capital letter, not %r" % a.pick)
+    value = pick_value(a.pick)
     if asklib.owner_source(a.source):
         raise SystemExit("ask answer: --pick is a skipper's own take; the owner's words (--source %r) go in as they "
                          "are, the letter alone where it is a letter" % a.source)
@@ -1349,20 +1416,43 @@ def relayed_body(a):
                          "characters, keel reads 80)" % len(head))
     # the session that took the pick: its own id, never ASK_SESSION, which names the asker on a stalls-tick relay
     sid = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID") or "")[:64] or "unknown"
-    return RELAYED_PICK % (a.pick, sid)
+    return RELAYED_PICK % (value, sid)
 
 
-def reply_hint(reversible, recommended, options=True):
+PICK_SET_RE = re.compile(r"[A-Z](?:[ \t]*\+[ \t]*[A-Z])*|none")
+TYPED_SET_RE = re.compile(r"\s*[A-Z](?:[ \t]*[+,][ \t]*[A-Z])+\s*")   # a set typed as an answer's text, `A + C` or `A, C` (S11)
+
+
+def pick_value(pick: str) -> str:
+    """--pick as the box writes it: one capital letter as given, or on a `Pick: any` item a set of capitals joined by
+    a plus, written `A + C` in listed order (keel's options run from A, so listed order is the alphabet), or `none`.
+    A repeated letter is refused: keel reads `A + A` as no pick (keel-answer-shapes S8). Whether the item lists the
+    letters and takes a set is relay_item_refusal's, where the doc is read."""
+    if not PICK_SET_RE.fullmatch(pick or ""):
+        raise SystemExit("ask answer: --pick takes one listed option's capital letter, or on a Pick: any item "
+                         "letters joined by + (A+C) or none, not %r" % pick)
+    if pick == "none":
+        return pick
+    named = re.findall(r"[A-Z]", pick)
+    if len(set(named)) != len(named):
+        raise SystemExit("ask answer: --pick %s names a letter twice — each listed option once" % pick)
+    return " + ".join(sorted(named))
+
+
+def reply_hint(reversible, recommended, options=True, pick_mode=None):
     """The answer's words in a reply template: `--pick <letter> "<why>"` where a skipper may take a listed option
     (relay_item_refusal: options, a ➤ Recommended: line, `Reversible: yes`; `options` True where the caller cannot read
-    them), else `"<text>"` (relay-letter's build review, round 3: every template offered --pick)."""
-    return "--pick <letter> \"<why>\"" if options and reversible == "yes" and recommended else "\"<text>\""
+    them), `--pick <A+C|none> "<why>"` there on a `Pick: any` item (PICK_MODE `any`: keel-answer-shapes S9), else
+    `"<text>"` (relay-letter's build review, round 3: every template offered --pick). ASK_REPLY_RE reads all three."""
+    if not (options and reversible == "yes" and recommended):
+        return "\"<text>\""
+    return "--pick <A+C|none> \"<why>\"" if pick_mode == "any" else "--pick <letter> \"<why>\""
 
 
 def relay_item_refusal(a, it):
     """Why this answer may not go into IT, read where the doc is, or None: a non-owner answer to a `Reversible: no`
     item (the owner's alone: a skipper answers `yes` items and escalates the rest; keel reads any answer in the box as
-    settled, so helm's write roads are the only wall), or a --pick keel would not read as its letter."""
+    settled, so helm's write roads are the only wall), or a --pick keel would not read as its letter or set."""
     owners = asklib.owner_source(a.source) and not unattended_caller()
     if not owners and it.get("reversible") == "no":
         if asklib.owner_source(a.source):   # the owner's route from an unattended caller: no yes it may carry
@@ -1376,31 +1466,81 @@ def relay_item_refusal(a, it):
     letters = [o[0] for o in it.get("options") or []]
     if not letters:
         return "ask: %s lists no options — answer it in words, without --pick" % a.item
-    if pick not in letters:
-        return "ask: --pick %s is none of %s's listed options (%s)" % (pick, a.item, ", ".join(letters))
+    value = pick_value(pick)
+    named = [] if value == "none" else value.split(" + ")
+    marked = it.get("pick_mode") == "any"
+    if not marked and len(named) != 1:   # keel reads a set only on a marked item (S8)
+        return ("ask: --pick %s is a set, and %s takes one listed option — a set needs `Pick: any` on the item"
+                % (pick, a.item))
+    missing = [x for x in named if x not in letters]
+    if missing:
+        return "ask: --pick %s is none of %s's listed options (%s)" % (
+            pick if len(named) == 1 else ", ".join(missing), a.item, ", ".join(letters))
     if it.get("reversible") != "yes":   # unmarked: keel's dnd_held holds it too, and the skipper answers yes items
         return "ask: --pick is a skipper's take on a Reversible: yes item; %s is unmarked — escalate it" % a.item
     if it.get("recommended") is None:   # an old-shape item: keel reads no --pick there (pick_of's shape)
         return "ask: %s has no ➤ Recommended: line, where keel reads no --pick — answer with the letter alone" % a.item
+    if marked:   # keel reads the finished line as the set asked, or it is never written (S8)
+        line = RELAYED_ANSWER % (a.frm, a.source, dt.date.today().isoformat(), relayed_body(a))
+        read = tuple(memo().pick_of(line, it.get("options") or [], it.get("shape"), "any"))
+        if read != ("set", value):
+            return ("ask: keel would read --pick %s on %s as %s, not that set — leave %s for the owner (escalate it)"
+                    % (pick, a.item, read[1] if read[0] == "set" else "no pick", a.item))
     return None
 
 
-def relayed_no_refusal(a):
+def relayed_no_refusal(a, road=None):
     """--send-only reads no doc: the relay's own record of the item (its plan event, else the doc's asks.json row here)
     says whether it is `Reversible: no`, which a non-owner answers never (relay-letter's build review, round 3: the
-    plan read the ask answered while the run's apply dropped the line)."""
-    if asklib.owner_source(a.source) and not unattended_caller():
+    plan read the ask answered while the run's apply dropped the line).
+
+    keel-answer-shapes S11, a set (`--pick A+C` or `none`) by the reply road's contract: the record's `pick_mode`
+    decides. `one` refuses it (keel would reopen a set on an unmarked item); `any` lets it go, keel judging it where
+    the doc is; with no record (an older relay's, the doc moved away, an empty store) it goes only on a road that
+    leaves a pending row the run's `ask apply` writes through keel's intake (Talk's kept line), and is refused on
+    SendMessage, which carries the answer as text alone. Every leg fails closed: a set nobody could check reopens
+    the item for the owner at the run's write."""
+    pick = getattr(a, "pick", None)
+    is_set = bool(pick) and len(pick_value(pick)) != 1
+    owners = asklib.owner_source(a.source) and not unattended_caller()
+    if owners and not is_set:
         return None
     plan = plan_of(a)
-    try:
-        ev = relayed_event(plan, a.doc, a.item) if plan and helmlib.load_plan(plan) else None
-    except (OSError, ValueError, TypeError, KeyError):   # a plan that will not read records nothing here
-        ev = None
-    rev = (ev or {}).get("reversible") or relayed_row(a.doc, a.item).get("reversible")
-    if rev != "no":
+    row = relayed_row(a.doc, a.item)
+    rev = relayed_reversible(plan, a.doc, a.item, row)
+    if rev == "no" and not owners:
+        return ("ask: %s is Reversible: no (its relay's record) — %s's alone: escalate it (helm skipper --escalate <ship> %s) "
+                "or leave it carded, never answer it" % (a.item, asklib.owner(), a.item))
+    if not is_set:
         return None
-    return ("ask: %s is Reversible: no (its relay's record) — %s's alone: escalate it (helm skipper --escalate <ship> %s) "
-            "or leave it carded, never answer it" % (a.item, asklib.owner(), a.item))
+    # the newest relay event speaks, as state() reads it: an escalation's event (no `to`) is no relay and is passed
+    # over, and a relay event with no pick_mode (fit() cut it, or a relay before S9) defers to the asks.json row the
+    # same relay wrote (round 1's verified finding: an escalation after a `one` relay let a set through on Talk)
+    # the landing review: a row newer than the newest relay event speaks first, since cmd_relay writes the row on every
+    # relay but skips the event on some roads (unadopted, no standing record, an append that failed)
+    mode = relayed_pick_mode(plan, a.doc, a.item)
+    evs = relay_events(plan, a.doc, a.item)
+    ev_t, row_t = (evs[0].get("t") if evs else None), row.get("t")
+    if (row.get("pick_mode") in ("any", "one") and isinstance(row_t, (int, float))
+            and (not isinstance(ev_t, (int, float)) or row_t > ev_t)):
+        mode = row["pick_mode"]
+    mode = mode or row.get("pick_mode")
+    value = pick_value(pick)
+    # S9's carried finding: under --branch, the item was read already (branch_nopick_refusal), yet no fresh run
+    # took the answer, so it leaves from here by the run's own road; the refusal says so rather than "reads no item"
+    read_what = getattr(a, "branch_read", False)
+    after = (" (--branch read %s, but no fresh run of the branch took the answer: its asker is still at work, or the "
+             "repo is guarded with the doc elsewhere)" % (read_what if isinstance(read_what, str) else "origin's item")
+             if read_what else "")
+    if mode == "one":
+        return ("ask: --pick %s is a set, and %s's relay recorded one pick (no `Pick: any` on the item), where keel "
+                "would reopen a set for the owner%s — send one listed letter, or leave %s for the owner (escalate it)"
+                % (value, a.item, after, a.item))
+    if mode == "any" or road != "sendmessage":
+        return None
+    return ("ask: --pick %s is a set, no record of %s's relay here says it takes one, and SendMessage carries the "
+            "answer as text alone, which nothing checks before the run writes it%s — answer where the doc is%s"
+            % (value, a.item, after, "" if a.branch else ", or with --branch B --repo R, which reads origin's item"))
 
 
 def ask_mode_refusal(a, ref_doc):
@@ -1480,6 +1620,32 @@ def nopick_lead(m, text, letters):
     return c.group(1) if c and c.group(1) in letters else None
 
 
+def typed_set_refusal(a, read, letters=None, it=None):
+    """keel-answer-shapes S11: the refusal of a set typed as words (`A + C`, `A, C`) that keel reads as no pick here (an
+    unmarked item, or the doc not read; on a marked item read here keel takes it as the set and this is never asked),
+    naming the flag rather than one letter of them, each letter once as --pick takes them; None for any other text."""
+    if not TYPED_SET_RE.fullmatch(a.text or ""):
+        return None
+    named = re.findall(r"[A-Z]", a.text)
+    unlisted = sorted(set(named) - set(letters or named))
+    if it is not None and it.get("pick_mode") != "any":   # read here, unmarked: no set to offer (round 2)
+        fix = ("if one listed letter is your pick, send it alone (%s takes no set: no `Pick: any` on the item); if the "
+               "take weighs %s, leave %s for the owner (escalate it), never a letter it did not settle on"
+               % (a.item, " and ".join(sorted(set(named))), a.item))
+    elif unlisted and not read:   # the stand-in letters are no item's options: say unchecked, offer no --pick
+        fix = ("a set goes as `--pick` with %s's listed letters only (this host does not read %s, so whether it "
+               "lists %s is unchecked)" % (a.item, a.item, ", ".join(unlisted)))
+    elif unlisted:   # never a --pick the next check refuses (round 2's verified finding)
+        fix = "a set goes as `--pick` with listed options only (%s is none of %s's: %s)" % (
+            ", ".join(unlisted), a.item, ", ".join(letters or ()))
+    elif len(set(named)) != len(named):
+        fix = "a set goes as `--pick` with each listed option once, joined by a plus"
+    else:
+        fix = "a set goes as `--pick %s \"<why>\"` (a `Pick: any` item's; on any other item, one letter you settled on alone, else leave it for the owner (escalate it))" % "+".join(sorted(named))
+    return ("ask answer: keel reads %r as no listed option picked, and intake would reopen %s for the owner%s — %s"
+            % (a.text[:80], a.item, "" if read else " (judged by listed letters alone: the doc is not read here)", fix))
+
+
 def nopick_line_refusal(a, line):
     """A skipper's answer keel would read as no pick, refused before it is written anywhere. keel judges a relay's
     body by the owner's shapes, so `A — <reason>` reads none (a session's words after a letter are words, keel's
@@ -1535,11 +1701,16 @@ def nopick_line_refusal(a, line):
                 "header stays under 80 characters, or any text after it reads as no pick and intake reopens %s for "
                 "the owner" % (line[:100], a.item))
     try:
-        cls = pick(line, opts, it.get("shape") if it else "old")[0]   # intake reads by the item's shape
+        # intake reads by the item's shape, and a marked item by its set's roads (S8: `A + C` typed is a set there)
+        marked = bool(it) and it.get("pick_mode") == "any"
+        cls = (pick(line, opts, it.get("shape"), "any") if marked else pick(line, opts, it.get("shape") if it else "old"))[0]
     except Exception:  # cq: broad-except a keel pick_of fault never blocks an answer main wrote
         return None
     if cls != "none":
         return None
+    typed = typed_set_refusal(a, read, [o[0] for o in opts], it)
+    if typed:
+        return typed
     letters = [o[0] for o in opts]
     try:
         others = getattr(m, "_refs", lambda *x, **k: [])(a.text or "", letters, skip=letter, joined=False)
@@ -1658,11 +1829,12 @@ def cmd_answer(a):
                              "--send-only" % (a.doc, a.branch))
     if a.send_only:
         # finding 2: the doc may be another Mac's path — never read it; the relay's own path is the
-        # run's, so the ANSWER carries it as given
-        no = relayed_no_refusal(a)
+        # run's, so the ANSWER carries it as given. A set goes by the reply road's contract (keel-answer-shapes S11):
+        # its shape checked and sorted (pick_value), the relay's record and the road judging it (relayed_no_refusal)
+        road, why = answer_road(a)
+        no = relayed_no_refusal(a, road)
         if no:
             raise SystemExit(no)
-        road, why = answer_road(a)
         guarded = helmlib._guarded_repo(a.doc)
         if a.dry_run:
             print("would send to %s: %s — %s" % (a.to or "?", road or "nobody (%s)" % why, line))
@@ -3711,8 +3883,9 @@ NO_SESSION = ("", "<session>", "?")
 ASK_DOC_RE = re.compile(r".* — doc: [^:\s]+:(\S+?)(?:#L\d+)? — ", re.S)
 ASK_FROM_RE = re.compile(r".* — from: (\S+)", re.S)
 # relay's `bin/ask answer …`, a re-hail's `<tool path> answer …` (skipperlib.rehail_line), `regatta ask answer`
-# relay-letter: `--pick <letter> "<why>"` since 2026-11-24, `"<text>"` before (a line still in flight reads too)
-ASK_REPLY_RE = re.compile(r".* — reply: .*?ask answer (.+?) (D\d+) (?:--pick <letter> \"<why>\"|\"<text>\")(.*)$", re.S)
+# relay-letter: `--pick <letter> "<why>"` since 2026-11-24, `"<text>"` before (a line still in flight reads too), and
+# `--pick <A+C|none> "<why>"` on a Pick: any item since keel-answer-shapes S9
+ASK_REPLY_RE = re.compile(r".* — reply: .*?ask answer (.+?) (D\d+) (?:--pick <(?:letter|A\+C\|none)> \"<why>\"|\"<text>\")(.*)$", re.S)
 # skipperlib.rehail_line puts `— re-hailed to …` between `— from:` and the final `— reply:` (never in a title)
 REHAIL_RE = re.compile(r" — from: \S+(?: page \S+)? — re-hailed to (?:(?! — (?:from|reply): ).)* — reply: (?:(?! — reply: ).)*$", re.S)
 HEARD_DAYS = 30
@@ -6417,16 +6590,21 @@ def poll_hail_text(f, has_about=None):
     so every one is quoted; the item id is matched whole by open_items."""
     if has_about is None:
         has_about = poll_hail_about(f) is not None
-    hint = reply_hint(f.get("reversible"), f.get("recommended"), f.get("options", True))
+    # keel-answer-shapes S11: origin's doc read through doc_decisions gives `pick_mode` (`any` on a marked item): it
+    # words the mark and the set's hint, and decides no write (keel judges the set where the doc is). short_cmd keeps
+    # the hint without the mark; the pointer forms after it carry no hint, as before
+    pick_mode = f.get("pick_mode")
+    hint = reply_hint(f.get("reversible"), f.get("recommended"), f.get("options", True), pick_mode)
     rel_q, br_q, repo_q = shlex.quote(f["rel"]), shlex.quote(f["branch"]), shlex.quote(f["repo"])
     cmd = "answer with: bin/ask answer %s %s %s --from <you> --send-only --branch %s --repo %s" % (
         rel_q, f["item"], hint, br_q, repo_q)
+    mark = " — Pick: any" if pick_mode == "any" else ""
     prose = (" — an ask a run on another host relayed by git (read the doc on origin's branch);"
              " a fresh run of the branch takes the answer")
-    if len(cmd + prose) <= HAIL_TEXT_MAX:
-        return cmd + prose
-    if len(cmd) <= HAIL_TEXT_MAX:
-        return cmd
+    if len(cmd + mark + prose) <= HAIL_TEXT_MAX:
+        return cmd + mark + prose
+    if len(cmd + mark) <= HAIL_TEXT_MAX:
+        return cmd + mark
     short_cmd = "bin/ask answer %s %s %s --from <you> --send-only --branch %s --repo %s" % (
         rel_q, f["item"], hint, br_q, repo_q)
     if len(short_cmd) <= HAIL_TEXT_MAX:
@@ -7057,7 +7235,7 @@ def main(argv=None):
     s.add_argument("--plan"); s.add_argument("--gen", type=int)
     s.add_argument("--dry-run", action="store_true"); s.add_argument("--print-curl", action="store_true")
     s = sp.add_parser("answer"); s.add_argument("doc"); s.add_argument("item"); s.add_argument("text", nargs="?", default="")
-    s.add_argument("--pick", help="a skipper's own take on a Reversible: yes item: the listed letter, the text its reason")
+    s.add_argument("--pick", help="a skipper's own take on a Reversible: yes item: the listed letter, or A+C / none on a Pick: any item; the text its reason")
     s.add_argument("--from", dest="frm", required=True); s.add_argument("--source", default="skipper")
     s.add_argument("--to"); s.add_argument("--space"); s.add_argument("--to-account"); s.add_argument("--plan"); s.add_argument("--task")
     s.add_argument("--no-commit", action="store_true"); s.add_argument("--no-send", action="store_true")

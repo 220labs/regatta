@@ -602,7 +602,7 @@ BRIEF = """You are {holder}, the skipper of scope {scope} on {host}: you hold th
 
 1. Run `{helm} skipper --hold --scope {scope} --once` (it takes every ship of the scope the yard holds), then `{helm} skipper --ships {scope}`.
 2. Start two background shells: `{helm} skipper --hold --scope {scope}` (the sidecar: it renews your leases every 5 minutes for as long as you run; start it once and never again — if it exits 4 a newer holder has a ship, so run `{helm} skipper --stand-down`) and `{ask} listen` (your ear: re-arm it after every wake).
-3. On an ASK line: a `Reversible: yes` item you answer yourself with `{ask} answer <doc> <Dn> --pick <letter> "<why>" --from {screen} --source "yes item"` where its reply line names --pick (else `"<text>"`), and the rest of the reply line it carries (keep its --plan): the letter goes in --pick, your reason in the text, so keel reads the pick and the item is not reopened for the owner. An ASK in `mode: ask` is the owner's alone: leave it carded. Anything else goes into one batched D-list for the owner; for each item of a ship run `{helm} skipper --escalate <ship> <Dn>` (it refuses a question the ship has not open, and lists the open ones); an ask moved to you from a run that is no ship has nothing to escalate: it goes into the D-list as it is; commit the D-list, run `{ask} relay <its doc> <Dn>` for it (a skipper's own relay goes to no skipper) and end that turn on the WAITING line it prints.
+3. On an ASK line: a `Reversible: yes` item you answer yourself with `{ask} answer <doc> <Dn> --pick <letter> "<why>" --from {screen} --source "yes item"` where its reply line names --pick (else `"<text>"`), and the rest of the reply line it carries (keep its --plan): the letter goes in --pick, your reason in the text, so keel reads the pick and the item is not reopened for the owner. An ASK marked `Pick: any` takes a set beside the letter, its reply line naming `--pick <A+C|none>`: the listed letters you take joined by + (`--pick A+C`), or `--pick none` for none of them. An ASK in `mode: ask` is the owner's alone: leave it carded. Anything else goes into one batched D-list for the owner; for each item of a ship run `{helm} skipper --escalate <ship> <Dn>` (it refuses a question the ship has not open, and lists the open ones); an ask moved to you from a run that is no ship has nothing to escalate: it goes into the D-list as it is; commit the D-list, run `{ask} relay <its doc> <Dn>` for it (a skipper's own relay goes to no skipper) and end that turn on the WAITING line it prints.
 4. Never land or merge a branch, never run /talk, never edit a file outside docs/.
 5. After each wake read `{helm} skipper --ships {scope}` (it lists the asks moved to you from runs that are no ships too: each comes as an ASK line like any). When it says nothing needs you on two reads 5 minutes apart, run `{helm} skipper --stand-down`."""
 
@@ -1523,14 +1523,18 @@ def rehail_line(pid, lease, t, a, ev):
     # leaves carded, and the deaf rule would fire (the fifth finish review)
     m = ask_mode(pid, t, a)
     mode = " — mode: %s" % m if (a.get("mode") or m != "default") else ""
-    return ("ASK %s %s — %s — Reversible: %s — Recommended: %s%s — doc: %s:%s — from: %s — re-hailed to %s at gen %d "
+    # keel-answer-shapes S11: the mark and the hint from state's pick_mode, as bin/ask relay words them (the mark rides
+    # a guarded line too: it is the item's shape, not its words). A recommended `none` still offers the text: `none`
+    # is the empty set there, and the relay's `none` also stands for no recommendation at all
+    pick_any = a.get("pick_mode") == "any"
+    return ("ASK %s %s — %s — Reversible: %s — Recommended: %s%s%s — doc: %s:%s — from: %s — re-hailed to %s at gen %d "
             "after a hand-over (asked of an earlier holder, while the yard held the ship, or with no road) — reply: "
             "%s answer %s %s %s --from %s --to %s --task %s%s --plan %s" % (
-                repo, item, title, a.get("reversible") or "unmarked", rec, mode, repo, rel, asker, holder(lease.get("scope")),
-                lease["gen"], tool_cmd("ask"), doc, item,
+                repo, item, title, a.get("reversible") or "unmarked", rec, " — Pick: any" if pick_any else "", mode, repo, rel,
+                asker, holder(lease.get("scope")), lease["gen"], tool_cmd("ask"), doc, item,
                 # relay-letter: --pick for a yes item, the text for the rest (escalated, never answered by a skipper)
-                "--pick <letter> \"<why>\"" if a.get("reversible") == "yes" and a.get("recommended") not in (None, "", "none")
-                else "\"<text>\"",
+                ("--pick <A+C|none> \"<why>\"" if pick_any else "--pick <letter> \"<why>\"")
+                if a.get("reversible") == "yes" and a.get("recommended") not in (None, "", "none") else "\"<text>\"",
                 screen_name(lease.get("scope")), asker, t["id"], flags, pid))
 
 

@@ -230,7 +230,8 @@ if [ -f "$B/../../plumb/bin/day-report" ]; then python3 "$TD/day_view_cases.py" 
 else echo "  SKIP the day report cases: plumb's day-report is not in this tree"; fi
 
 echo "Decide identity and regrouping, without a browser or socket"
-node - "$B/board.js" <<'JS' || fails=$((fails+1))
+KDC_JS=$(python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import helmlib; p=helmlib.peer("keel"); print(Path(p).parent.parent / "ui/decision.js" if p else "")' "$B")
+node - "$B/board.js" "$KDC_JS" <<'JS' || fails=$((fails+1))
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 function board() {
@@ -241,7 +242,8 @@ function board() {
     activeElement: null,
     getElementById(id) { return id === 'snapshot' ? { textContent: JSON.stringify(state) } : fields[id]; },
     querySelector() { return sheet; },
-    querySelectorAll() { return rows; }
+    querySelectorAll() { return rows; },
+    addEventListener() {}
   };
   function add(rel, ship) {
     const key = 'demo@claude/test:docs/' + rel + '.md';
@@ -252,7 +254,7 @@ function board() {
   add('ab', 'alpha'); add('bA', 'beta'); add('mate', 'alpha');
   const window = {};
   vm.runInNewContext(source.replace('  var kdc =',
-    '  refresh = function () {}; B.test = { qidOf, dqHTML, docBlock, batchBlock, feedbackHTML, writeDrafts, modeOf: docMode, putMode, yoloSheet: docYoloSheet, docGroups, docMeta }; return; var kdc ='),
+    '  refresh = function () {}; B.test = { V, takeIrr, tierOf, docActs, setController(k) { kdc = k; }, qidOf, dqHTML, docBlock, batchBlock, feedbackHTML, writeDrafts, modeOf: docMode, putMode, yoloSheet: docYoloSheet, docGroups, docMeta }; return; var kdc ='),
     { window, document, URLSearchParams, location: { search: '' }, localStorage: {
       getItem(k) { return store[k]; }, setItem(k, v) { store[k] = v; }
     } });
@@ -260,10 +262,172 @@ function board() {
   // Work on the snapshot the production code parsed, as a poll and the controller do.
   const snap = H.S();
   H.draft = (doc, item, text) => writes.push([doc, item, text]);
-  return { t, store, fields, writes, rows, sheet, docs: snap.queue.docs, cards: snap.columns[0].cards };
+  return { t, store, fields, writes, rows, sheet, window, document, docs: snap.queue.docs, cards: snap.columns[0].cards };
 }
 let failed = 0;
 function test(name, f) { try { f(); console.log('  ok   ' + name); } catch (e) { failed++; console.error('  FAIL ' + name + ': ' + e.message); } }
+test('bulk irreversible checkbox acceptance uses keel and retains confirmation only for the same hash, tier and class', () => {
+  if (!process.argv[3]) { console.log('  SKIP no keel controller'); return; }
+  const b = board(), { t, fields, rows, writes } = b, d = b.docs[0], c = b.cards[0], id = t.qidOf(c);
+  Object.assign(c, { pick_mode: 'any', rec: 'A + C', recommended: 'A + C', tier: ['irreversible', ''], hash: '1111111111111111',
+    options: [['A', 'alerts'], ['B', 'notes'], ['C', 'reports']] });
+  const classes = new Set(), section = { dataset: { id, doc: d.key, k: c.key, pick: 'any', shape: 'new',
+    rec: c.rec, tier: 'irreversible', cls: '', hash: c.hash }, classList: {
+      contains(v) { return classes.has(v); }, toggle(v, on) { if (on) classes.add(v); else classes.delete(v); }
+    } };
+  const confirm = { innerHTML: '' }, buttons = ['A', 'B', 'C', 'none'].map(letter => {
+    const selected = new Set(), text = { textContent: '' }, mark = { title: '', querySelector() { return text; } };
+    return { dataset: letter === 'none' ? { none: '1' } : { letter }, classList: {
+      contains(v) { return selected.has(v); }, toggle(v, on) { if (on) selected.add(v); else selected.delete(v); }
+    }, querySelector(sel) { return sel === '.box' ? mark : null; } };
+  });
+  section.querySelectorAll = sel => sel === 'button.opt.chk' ? buttons : sel === 'button.opt[data-letter]' ? buttons.slice(0, 3) : [];
+  section.querySelector = sel => sel === '.confirm' ? confirm : sel === 'button.opt[data-none]' ? buttons[3] : sel.endsWith(' .ot') ? { textContent: 'an option' } : null;
+  rows.push(section); fields['card-' + id] = section; fields['ans-' + id] = { value: '', defaultValue: '' };
+  vm.runInNewContext(fs.readFileSync(process.argv[3], 'utf8'), {
+    window: b.window, document: b.document, localStorage: { getItem() { return null; } }, setTimeout() {}
+  });
+  const k = b.window.KDC;
+  t.setController(k); k.init({ changed: t.writeDrafts });
+  // a one-way confirm pending on a question the bulk take leaves alone stays pending (round 1's verified finding)
+  k.pending = { id: 'q-other', letter: 'B', rec: false };
+  t.V.irr[d.key] = { keys: [c.key] }; t.takeIrr(d.key);
+  assert.equal(k.pending && k.pending.id, 'q-other');
+  assert.equal(fields['ans-' + id].value, '= recommended'); assert.equal(section.dataset.confirmed, '1');
+  assert.deepEqual(writes[0], [d.key, 'D1', '= recommended']);
+  assert.match(t.dqHTML(d, c), /data-confirmed="1"/);
+  assert.equal(k.pick(section, 'B'), 'ticked'); assert.equal(k.pending, null);
+  assert.equal(fields['ans-' + id].value, 'A + B + C');
+  for (const change of [{ hash: '2222222222222222' }, { hash: '' }, { tier: ['held', 'money'] }, { tier: ['irreversible', 'changed'] }]) {
+    assert.doesNotMatch(t.dqHTML(d, { ...c, ...change }), /data-confirmed=/);
+  }
+  section.dataset.hash = '';
+  assert.doesNotMatch(t.dqHTML(d, { ...c, hash: '' }), /data-confirmed=/);
+});
+test('pick-any dqHTML marks set and none drafts on options without leaking into the free textarea', () => {
+  const { t, docs, cards, store } = board(), d = docs[0], c = cards[0];
+  Object.assign(c, { pick_mode: 'any', options: [['A', 'alerts'], ['B', 'notes'], ['C', 'reports']],
+    tier: ['safe', ''], rec: 'A + C', recommended: 'A + C', hash: '1111111111111111' });
+  const render = (text, rec) => {
+    if (rec !== undefined) c.rec = c.recommended = rec;
+    store['helm-drafts'] = JSON.stringify({ [d.key]: { D1: { text } } });
+    return t.dqHTML(d, c);
+  };
+  for (const [text, rec, wantOpts, wantNone] of [
+    ['A + C', 'A + C', 2, false],
+    ['none', 'A + C', 0, true],
+    ['= recommended', 'A + C', 2, false],
+    ['= recommended', 'none', 0, true],
+  ]) {
+    const html = render(text, rec);
+    assert.doesNotMatch(html, /class="opt free pick"/, text);
+    assert.match(html, /<textarea id="free-[^"]+"[^>]*><\/textarea>/, text);
+    const letterPicks = (html.match(/<button type="button" class="opt chk(?: rec)? pick" data-letter=/g) || []).length;
+    assert.equal(letterPicks, wantOpts, text);
+    assert.equal(/class="opt chk none(?: rec)? pick" data-none="1"/.test(html), wantNone, text);
+    assert.equal((html.match(/title="Ticked"/g) || []).length, wantOpts + (wantNone ? 1 : 0), text);
+  }
+  const freeHtml = render('neither fits', 'A + C');
+  assert.match(freeHtml, /class="opt free pick"/);
+  assert.match(freeHtml, /<textarea id="free-[^"]+"[^>]*>neither fits<\/textarea>/);
+  assert.doesNotMatch(freeHtml, /<button type="button" class="opt chk[^"]*pick"/);
+});
+test('pending one-way confirmation cancels when pick_mode, hash, tier or class moves across a poll', () => {
+  if (!process.argv[3]) { console.log('  SKIP no keel controller'); return; }
+  function runCase(initialCard, nextCard, pickArg, pickHow) {
+    const cards = [Object.assign({ key: 'demo@claude/test:docs/a.md#D1', item: 'D1', title: 'a',
+      options: [['A', 'alerts'], ['B', 'notes'], ['C', 'reports']], recommended: 'A', rec: 'A' }, initialCard)];
+    const docs = [{ key: 'demo@claude/test:docs/a.md', title: 'a', mode: 'ask', rank: 0, items: [cards[0].key] }];
+    const state = { columns: [{ name: 'Owner', cards }], queue: { docs } };
+    const fields = {}, cl = { remove() {}, add() {}, toggle() {} }, store = {};
+    const makeSection = (c, id) => {
+      const classes = new Set(), tier = Array.isArray(c.tier) ? c.tier[0] : c.tier, cls = Array.isArray(c.tier) ? c.tier[1] : (c.cls || '');
+      const confirm = { innerHTML: '', querySelector() { return null; } };
+      const ds = { id, doc: docs[0].key, k: c.key, shape: 'new', rec: c.rec || '', tier, cls };
+      if (c.pick_mode === 'any') ds.pick = 'any';
+      const sec = {
+        id: 'card-' + id, dataset: ds,
+        classList: { contains(v) { return classes.has(v); }, toggle(v, on) { if (on) classes.add(v); else classes.delete(v); }, add(v) { classes.add(v); }, remove(v) { classes.delete(v); } },
+        querySelector(sel) {
+          if (sel === '.confirm') return confirm;
+          if (sel === '.confirm .btns') return null;
+          if (sel === 'button.opt[data-none]') return c.pick_mode === 'any' ? { classList: cl } : null;
+          if (/^button\.opt\[data-letter="[A-C]"\]/.test(sel)) return { textContent: 'opt', classList: cl };
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === 'button.opt[data-letter]') return ['A', 'B', 'C'].map(letter => ({ dataset: { letter }, classList: cl }));
+          return [];
+        },
+        getClientRects() { return [{}]; }
+      };
+      return sec;
+    };
+    let curSec = null;
+    const document = {
+      body: { dataset: {}, classList: cl }, documentElement: { dataset: {} }, activeElement: null,
+      getElementById(id) { return id === 'snapshot' ? { textContent: JSON.stringify(state) } : fields[id] || null; },
+      querySelector() { return { classList: cl, innerHTML: '', addEventListener() {} }; },
+      querySelectorAll(sel) { return sel === '#main .dq[data-item]' || sel === '.dq[data-item]' ? (curSec ? [curSec] : []) : []; },
+      addEventListener() {}
+    };
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(process.argv[3], 'utf8'), {
+      window, document, localStorage: { getItem() { return null; } }, setTimeout() {}
+    });
+    const patched = source
+      .replace('  function render() {', '  function render() { return; }\n  function _origRender() {')
+      .replace("  addEventListener('resize', function () {", "  B.test = { qidOf, kstate, afterRender, S: function () { return S; } }; savebar = function () {}; return; addEventListener('resize', function () {");
+    vm.runInNewContext(patched, {
+      window, document, innerWidth: 1440, URLSearchParams, location: { search: '' }, history: { replaceState() {} }, scrollTo() {}, Date, setTimeout() {}, clearTimeout() {},
+      localStorage: { getItem(k) { return store[k]; }, setItem(k, v) { store[k] = v; } }
+    });
+    const H = window.HELM, k = window.KDC, id = H.test.qidOf(cards[0]);
+    curSec = makeSection(cards[0], id);
+    fields['card-' + id] = curSec;
+    fields['ans-' + id] = { value: '', defaultValue: '' };
+    assert.equal(k.pick(curSec, pickArg, pickHow), 'confirm');
+    const ks = H.test.kstate();
+    Object.assign(H.S().columns[0].cards[0], nextCard);
+    if ('hash' in nextCard && nextCard.hash === undefined) delete H.S().columns[0].cards[0].hash;
+    if ('pick_mode' in nextCard && nextCard.pick_mode === undefined) delete H.S().columns[0].cards[0].pick_mode;
+    curSec = makeSection(H.S().columns[0].cards[0], id);
+    fields['card-' + id] = curSec;
+    H.test.afterRender(ks);
+    return k.pending;
+  }
+  // Same pick_mode, hash, tier and class keeps pending confirmation alive
+  assert.ok(runCase({ pick_mode: 'any', hash: '1111111111111111', tier: ['irreversible', ''] }, {}, 'A'));
+  // Removing pick_mode: 'any' cancels even when tier/hash also move
+  assert.equal(runCase({ pick_mode: 'any', hash: '1111111111111111', tier: ['irreversible', ''] }, { pick_mode: undefined, hash: '2222222222222222', tier: ['held', 'money'] }, 'A'), null);
+  // Dropping hash on Pick: any cancels
+  assert.equal(runCase({ pick_mode: 'any', hash: '1111111111111111', tier: ['irreversible', ''] }, { hash: undefined }, 'A'), null);
+  // Single-pick letter hash or tier/cls change cancels
+  assert.equal(runCase({ hash: '1111111111111111', tier: ['irreversible', ''] }, { hash: '2222222222222222' }, 'A'), null);
+  assert.equal(runCase({ hash: '1111111111111111', tier: ['irreversible', ''] }, { tier: ['held', 'money'] }, 'A'), null);
+  // Single-pick R tier/cls change cancels
+  assert.equal(runCase({ hash: '1111111111111111', tier: ['irreversible', ''] }, { tier: ['held', 'money'] }, 'A', { rec: true }), null);
+});
+test('pick-any tierOf reads sets and none, flags None, counts safe Accept all, strips Pick: any and stops yolo on no set', () => {
+  const { t, docs, cards, sheet } = board(), d = docs[0], c = cards[0];
+  Object.assign(c, { pick_mode: 'any', options: [['A', 'alerts'], ['B', 'notes'], ['C', 'reports']],
+    tier: ['safe', ''], rec: 'none', recommended: 'none', hash: '1111111111111111',
+    section: { item: '- **D1 — alerts**\n  Keep quiet.\n  Pick: any\n  Reversible: yes\n  ➤ Recommended: none' } });
+  assert.deepEqual({ ...t.tierOf(c) }, { tier: 'safe', cls: '', rec: 'none' });
+  assert.deepEqual({ ...t.tierOf({ ...c, rec: 'A + C' }) }, { tier: 'safe', cls: '', rec: 'A + C' });
+  assert.equal(t.tierOf({ ...c, rec: 'A + Z' }).rec, '');
+  assert.equal(t.tierOf({ ...c, rec: 'A + A' }).rec, '');
+  assert.equal(t.tierOf({ ...c, options: [] }).rec, '');
+  const html = t.dqHTML(d, c);
+  assert.match(html, /class="opt chk none rec" data-none="1"/);
+  assert.match(html, /data-act="rec"/);
+  assert.ok(!html.includes('Pick: any'), html);
+  assert.match(t.docActs(d), /Take 1 safe/);
+  Object.assign(c, { tier: ['yours', 'no set'], rec: '', recommended: 'whichever fits' });
+  assert.deepEqual({ ...t.tierOf(c) }, { tier: 'yours', cls: 'no set', rec: '' });
+  t.yoloSheet(d);
+  assert.match(sheet.innerHTML, /It takes nothing while.*D1 \(no set\)/);
+});
 test('each grouped or single-question doc has one labelled feedback box, outside its decisions, with escaped draft text', () => {
   const { t, docs, store } = board(), d = docs[0];
   store['helm-drafts'] = JSON.stringify({ [d.key]: { feedback: { text: '</textarea><script>hello</script>' } } });
@@ -576,10 +740,10 @@ test('a pick held in page memory cannot retain a duplicate doc when it changes g
 });
 test('Engine room and sheets share keys cleanly with Decide: view switches clear econfirm and release keel, typing esc blurs first, sheet holds ⌘⏎', () => {
   let released = 0, saved = 0, escaped = 0, sheetOpen = false, current = null;
-  const listeners = [], store = {}, cl = { remove() {}, add() {}, toggle() {} };
+  const listeners = [], pointerListeners = [], clicked = [], focused = [], store = {}, cl = { remove() {}, add() {}, toggle() {} };
   const scrim = { classList: cl, addEventListener() {} }, sheet = { classList: cl };
   const window = {
-    KDC: { init(cfg) { this.cfg = cfg; }, items() { return []; }, sync() {}, applyMode() {}, K: { release() { released++; }, cur() { return current; } } },
+    KDC: { init(cfg) { this.cfg = cfg; }, click(button) { clicked.push(button); }, takeRec() { return 'ticked'; }, items() { return []; }, sync() {}, applyMode() {}, K: { release() { released++; }, cur() { return current; }, focus(s, k) { focused.push([s, k]); } } },
     ENGINE_ADAPT() { return {}; },
     ENGINE_VIEW(ctx) {
       return {
@@ -593,7 +757,7 @@ test('Engine room and sheets share keys cleanly with Decide: view switches clear
     getElementById(id) { return id === 'snapshot' ? { textContent: JSON.stringify({ columns: [{ name: 'Owner', cards: [] }], queue: { docs: [] } }) } : null; },
     querySelector(s) { if (s === '#sheet.on, #csheet.on') return sheetOpen ? sheet : null; if (s === '#scrim') return scrim; return sheet; },
     querySelectorAll() { return []; },
-    addEventListener(type, fn, cap) { if (type === 'keydown') listeners.push({ fn, cap: !!cap }); }
+    addEventListener(type, fn, cap) { if (type === 'keydown') listeners.push({ fn, cap: !!cap }); else if (type === 'click') pointerListeners.push(fn); }
   };
   const patched = source
     .replace('  function render() {', '  function render() { return; }\n  function _origRender() {')
@@ -636,6 +800,20 @@ test('Engine room and sheets share keys cleanly with Decide: view switches clear
   assert.equal(H.drafts().doc.feedback.keys, 0);
   fire('x', { target: input }); H.draft('doc', 'D1', 'C');
   assert.equal(H.drafts().doc.D1.keys, 1);   // decision typing still counts
+  for (const attr of ['letter', 'none']) {
+    const button = { dataset: { [attr]: attr === 'letter' ? 'A' : '1' }, closest() { return current; } };
+    const target = { closest(sel) { return sel.includes('.dq button.opt[data-' + attr + ']') ? button : null; } };
+    pointerListeners.forEach(fn => fn({ target }));
+    assert.equal(clicked[clicked.length - 1], button);
+  }
+  assert.equal(clicked.length, 2);
+  for (const [recVal, wantFocus] of [['A + C', 'A'], ['none', 'none']]) {
+    const sec = { dataset: { pick: 'any', rec: recVal } };
+    const btn = { dataset: { act: 'rec' }, closest(sel) { return sel === '.dq[data-item]' ? sec : null; } };
+    pointerListeners.forEach(fn => fn({ target: { closest(sel) { return sel.includes('[data-act]') ? btn : null; } } }));
+    assert.equal(focused[focused.length - 1][1], wantFocus);
+  }
+  console.log('  ok   the board forwards letter and None row clicks to keel once and focuses Take on sets/none');
 });
 test('S4: Save emits action envelopes keeping UUID on retry, tracks keys/took_ms/corrections, renders the receipt ladder, and clears both helm-drafts and helm-saved when drained (including S3 review case)', () => {
   const key = 'demo@claude/s4:docs/s4.md';
@@ -3369,6 +3547,7 @@ if len(sys.argv) > 5:   # S11's Decide frames, reconcile + the G8 night + round 
                [(1440, "light", "reconcile"), (1440, "light", "g8"), (1440, "light", "r2")]]
 if len(sys.argv) > 6:
     groups += [[(1440, "light", "s6"), (720, "dark", "s6-720"), (390, "dark", "s6-390")]]
+groups += [[(1440, "light", "sets"), (390, "dark", "sets390"), (390, "night", "sets-night")]]
 got = []
 for gi, runs in enumerate(groups):
     frames = "".join('<iframe style="width:%dpx;height:900px;border:0" src="%s?selftest=%s&theme=%s%s%s"></iframe>' % (
@@ -3425,8 +3604,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1049" \
-  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 13 for round 2's; 26 per S6 frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1091" \
+  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 13 for round 2's; 26 per S6 frame; 14 per pick-any frame)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a
@@ -3587,6 +3766,158 @@ delta None
 delta delta None delta
 ['2026-11-01', '2026-11-08'] 2026-11-03" \
   "report-truth: git answers by keel's shapes (the owner's letter typed below the marker, a yolo take, a doc added answered once and its filed copy not again, every checkout of a name; never a fenced doc's), an answer kept at its branch time after a curated landing, an absolute ref cut to its repo, a path through the scope scrub, steps a Course doc stamps done (never a plan ship's doc), usage spend (a scratch folder credited to its repo, a confidential row's cost unnamed, this Mac's partial day priced live, its CSV kept where the live read holds less), a day past the CSVs priced live, else pending; a pre-window answer a landing re-adds and a brief's copied item never count (its Redesign? item does), keel's pick by the item's shape, a subfolder's spend credited to its checkout"
+
+# keel-answer-shapes S10: doc_decisions exports pick_mode and rec (including "none"), ASK_FIELDS / SKIPPER_ASK_COPY /
+# BOARD_SIG_KEYS carry pick_mode while CARD_HASH_KEYS leaves it out, and Reports' _answer_pick reads marked sets
+mkdir -p "$T/s10/delta/docs"
+cat > "$T/s10.py" <<'PY'
+import sys, os, subprocess, datetime as dt, zoneinfo
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import helm_render as h, helmlib
+k = h._keel()
+root = Path(sys.argv[2])
+os.environ["PLAN_CACHE_DIR"] = str(root / "cache")
+doc_text = """# Alerts — S10 fixture
+
+## Decisions
+
+- **D1 — Which channels?**
+  - A — mail
+  - B — chat
+  - C — digest
+
+  Pick: any
+  Reversible: yes
+
+  ➤ Recommended: A + C
+
+  ➤ Answer:
+
+- **D2 — Quiet night?**
+  - A — mail
+  - B — chat
+
+  Pick: any
+  Reversible: yes
+
+  ➤ Recommended: none
+
+  ➤ Answer:
+
+- **D3 — Unclear pick-any**
+  - A — mail
+  - B — chat
+
+  Pick: any
+  Reversible: yes
+
+  ➤ Recommended: whichever fits
+
+  ➤ Answer:
+
+- **D4 — Plain pick**
+  - A — one
+  - B — two
+
+  Reversible: yes
+
+  ➤ Recommended: B
+
+  ➤ Answer:
+"""
+_, decs = helmlib.doc_decisions(k, doc_text)
+assert decs["D1"].get("pick_mode") == "any" and decs["D1"]["rec"] == "A + C" and decs["D1"]["tier"] == ["safe", ""], decs["D1"]
+assert decs["D2"].get("pick_mode") == "any" and decs["D2"]["rec"] == "none" and decs["D2"]["tier"] == ["safe", ""], decs["D2"]
+assert decs["D3"].get("pick_mode") == "any" and decs["D3"]["rec"] == "" and decs["D3"]["tier"] == ["yours", "no set"], decs["D3"]
+assert "pick_mode" not in decs["D4"] and decs["D4"]["rec"] == "B", decs["D4"]
+assert "pick_mode" in h.ASK_FIELDS and "pick_mode" in h.SKIPPER_ASK_COPY and "pick_mode" in h.BOARD_SIG_KEYS
+assert "pick_mode" not in h.CARD_HASH_KEYS
+card_a = {"column": "Owner", "kind": "ask", "repo": "delta", "ref": "docs/a.md#D1", "title": "Q"}
+card_b = dict(card_a, pick_mode="any")
+assert h.card_hash(card_a) == h.card_hash(card_b)
+assert h.board_sig({"columns": [{"name": "Owner", "cards": [card_a]}]}) != h.board_sig({"columns": [{"name": "Owner", "cards": [card_b]}]})
+opts = [["A", "mail"], ["B", "chat"], ["C", "digest"]]
+relay_set = "Relayed from skipper (a skipper, 2026-12-08): A + C — session abc123"
+assert h._answer_pick(k, "A + C", opts, "new", "any") == "A + C"
+assert h._answer_pick(k, "none", opts, "new", "any") == "none"
+assert h._answer_pick(k, relay_set, opts, "new", "any") == "A + C"
+assert h._answer_pick(k, relay_set, opts, "old", "any") == "words"
+assert h._answer_pick(k, "= recommended", opts, "new", "any") == "recommended"
+assert h._answer_pick(k, "not listed", opts, "new", "any") == "words"
+assert h._answer_pick(k, "A + C", opts, "new", None) == "words"
+repo = root / "delta"
+tz = zoneinfo.ZoneInfo("America/Los_Angeles")
+t10 = dt.datetime(2026, 12, 8, 10, 0, tzinfo=tz)
+def git(*a, when):
+    env = dict(os.environ, GIT_AUTHOR_DATE=when.isoformat(), GIT_COMMITTER_DATE=when.isoformat())
+    subprocess.run(["git", "-C", str(repo)] + list(a), check=True, capture_output=True, env=env)
+subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+f = repo / "docs" / "sets-2026-12-08.md"
+f.write_text(doc_text)
+git("add", "-A", when=t10 - dt.timedelta(days=1))
+git("commit", "-qm", "doc", when=t10 - dt.timedelta(days=1))
+f.write_text(doc_text.replace("➤ Recommended: A + C\n\n  ➤ Answer:", "➤ Recommended: A + C\n\n  ➤ Answer:\n  A + C")
+             .replace("➤ Recommended: none\n\n  ➤ Answer:", "➤ Recommended: none\n\n  ➤ Answer:\n  none"))
+git("commit", "-qam", "answer sets", when=t10)
+f.write_text(f.read_text().replace("➤ Answer:\n  A + C", "➤ Answer:\n  A + C\n\n  > note"))
+git("commit", "-qam", "note only", when=t10 + dt.timedelta(minutes=5))
+f.write_text(f.read_text().replace("➤ Answer:\n  A + C", "➤ Answer:\n  B + C"))
+git("commit", "-qam", "change set", when=t10 + dt.timedelta(minutes=10))
+class Fence:
+    torn = blind = False
+    def source_hidden(self, p): return False
+    def scrub(self, v): return v
+helmlib.repo_tops = lambda: {"delta": [repo]}
+helmlib.guarded = lambda r, **kw: False
+helmlib.guard_unread = lambda *a, **kw: False
+since = dt.datetime(2026, 12, 7, 7, 0, tzinfo=tz).timestamp()
+got = [(i, p) for _, _, _, _, i, _, p, _ in h.git_answers(since, Fence())]
+assert got == [("D1", "A + C"), ("D2", "none"), ("D1", "B + C")], got
+
+# reports_view: board/attention set picks read canonically (not words/pick), letter->set change is kept, and cross-week dedup matches sets
+import json
+d0 = dt.datetime(2026, 12, 4, 10, 0, tzinfo=tz)
+d1 = dt.datetime(2026, 12, 5, 10, 0, tzinfo=tz)
+d3 = dt.datetime(2026, 12, 7, 10, 0, tzinfo=tz)
+at_rv = dt.datetime(2026, 12, 8, 14, 0, tzinfo=tz).timestamp()
+h.board_tz = lambda: "America/Los_Angeles"
+h._doc_fence = lambda: Fence()
+helmlib.list_plans = lambda: []
+act_file = root / "actions.jsonl"
+act_rows = [
+    {"id": "e1", "kind": "answer", "key": "delta@claude/x:docs/s.md#D1", "text": "A + C", "at": d0.timestamp()},
+    {"id": "e2", "kind": "answer", "key": "delta@claude/x:docs/s.md#D2", "text": "A", "at": d0.timestamp()},
+    {"id": "e4", "kind": "answer", "key": "delta@claude/x:docs/s.md#D4", "text": "none", "at": d0.timestamp()},
+]
+act_file.write_text("\n".join(json.dumps(r) for r in act_rows) + "\n")
+h.state_actions_file = lambda: act_file
+h.cache_actions_file = lambda: root / "no-actions.jsonl"
+h.read_board_state = lambda: {"drained": {"e1", "e2", "e4"}, "receipts": {}}
+att_dir = root / "attention"
+att_dir.mkdir()
+(att_dir / "2026-12-04.jsonl").write_text(json.dumps({
+    "ts": d0.isoformat(), "cwd": str(repo), "event": "Relay", "type": "skipper",
+    "detail": "docs/s.md#D3 — A + C — session s1",
+}) + "\n")
+os.environ["ATTENTION_LOG_DIR"] = str(att_dir)
+h.git_answers = lambda since_, fence_: [
+    (d0.timestamp(), "you", "delta", "docs/s.md", "D1", "Q1", "A + C", "A + C"),
+    (d1.timestamp(), "you", "delta", "docs/s.md", "D2", "Q2", "A + C", "A + C"),
+    (d3.timestamp(), "you", "delta", "docs/s.md", "D1", "Q1", "A + C", "A + C"),
+    (d3.timestamp(), "you", "delta", "docs/s.md", "D4", "Q4", "none", "none"),
+]
+h.doc_steps_done = lambda *a, **kw: ([], {})
+h.usage_spend = lambda *a, **kw: ([], None)
+h._usage_live = lambda *a, **kw: None
+by_day = {day["date"]: [(e["d"], e["who"], e["pick"]) for e in day["events"]] for day in h.reports_view({}, at_rv)}
+assert sorted(by_day["2026-12-04"]) == [("1", "you", "A + C"), ("2", "you", "A"), ("3", "auto", "A + C"), ("4", "you", "none")], by_day["2026-12-04"]
+assert by_day["2026-12-05"] == [("2", "you", "A + C")], by_day["2026-12-05"]
+assert by_day["2026-12-07"] == [], by_day["2026-12-07"]
+print("PASS")
+PY
+check "$(python3 "$T/s10.py" "$B" "$T/s10" 2>&1)" "PASS" \
+  "S10: doc_decisions exports pick_mode and rec (including none), ASK_FIELDS/SKIPPER_ASK_COPY/BOARD_SIG_KEYS carry pick_mode while CARD_HASH_KEYS omits it, and Reports' _answer_pick/git_answers read marked sets"
 
 # report-truth's third landing review (2026-11-29): a remembered answer is judged by the checkout it was read from, so a
 # checkout guarded since shows nothing though a sibling of its name stays open; an older row with no checkout is kept

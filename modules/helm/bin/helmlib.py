@@ -1271,6 +1271,13 @@ def state(pid, at=None):
             # when, and whether the skipper escalated it — read by the re-hail and the deaf rule
             if "to" in e:
                 a["to"], a["relayed_at"], a["to_host"] = e.get("to"), e.get("t"), e.get("to_host")
+            # keel-answer-shapes S11, the reply road's contract: `pick_mode` is taken from every relay event as given,
+            # and absent clears it. A relay event carries `to`; one fit() cut to its ESSENTIAL keys has lost `to` and
+            # says `truncated` (an escalation's event has neither): it too clears the mark, so a re-hail never offers a
+            # set the newest relay no longer records. bin/ask relay writes `one` on an unmarked re-relay
+            if "to" in e or e.get("truncated"):
+                pm = e.get("pick_mode")
+                a["pick_mode"] = pm if pm in ("any", "one") else None
             if e.get("escalated"):   # `helm skipper --escalate`: one ask the skipper handed the owner
                 a["escalated"] = True
         if e.get("answered"):
@@ -1487,6 +1494,7 @@ def public(st):
                 a["summary"] = "an ask in a guarded session"
                 a["ref"] = "guarded"
                 a["recommended"] = a["reversible"] = None
+                a.pop("pick_mode", None)   # S11: the item's shape leaves an unguarded copy only
     return out
 
 
@@ -2586,6 +2594,11 @@ def doc_decisions(m, text, open_ids=()):
                 out[it["id"]]["rec"] = m.pick_letter(it)
             except Exception:  # cq: broad-silent keel's pick_letter is a peer: no letter, the page reads the recommendation's prose
                 pass
+        if it.get("pick_mode") == "any":
+            out[it["id"]]["pick_mode"] = "any"
+            if hasattr(m, "rec_set") and hasattr(m, "set_text"):
+                named = m.rec_set(it)
+                out[it["id"]]["rec"] = m.set_text(named) if named is not None else ""
         trade = _tradeoffs(m, it, lines, fence)
         if trade:
             out[it["id"]]["tradeoffs"] = trade

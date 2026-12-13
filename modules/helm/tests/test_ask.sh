@@ -1968,6 +1968,333 @@ git reset -q --hard "$RL0"
 check "$(python3 -c "import sys; sys.path.insert(0, '$B'); from importlib.machinery import SourceFileLoader as L; a = L('ask', '$B/ask').load_module(); r = a.parse_ask('demo D1 — t — Reversible: yes — Recommended: A — doc: demo:docs/demo-2026-10-10.md#L5 — from: run-1 — reply: bin/ask answer /x/docs/demo-2026-10-10.md D1 --pick <letter> \"<why>\" --from <name> --to run-1 --task t'); print(r['doc'], r['item'], r['frm'])")" \
   "/x/docs/demo-2026-10-10.md D1 run-1" "the listener reads the new reply template (--pick <letter> \"<why>\")"
 
+echo "keel-answer-shapes S8: --pick writes a set where the doc is, only as keel reads it"
+# the real path: a tool prints the resolved one, and a runner's or a session's TMPDIR may be a link (AGENTS.md's trap)
+PA="$T/pick-any"; mkdir -p "$PA/docs"; git -C "$PA" init -q; PA=$(cd "$PA" && pwd -P); TR=$(cd "$T" && pwd -P)
+cat > "$PA/docs/sets.md" <<'MD'
+# Toggles (design, 2026-12-06)
+
+- **D1 — Which channels?**
+  - A — alerts
+  - B — notes
+  - C — reports
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A + C
+
+  ➤ Answer:
+MD
+git -C "$PA" add docs/sets.md; git -C "$PA" commit -qm "fixture: channels"
+PA0=$(git -C "$PA" rev-parse HEAD)
+pa_read() { python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import helmlib; k=helmlib._common().load_source("k",sys.argv[2]); it=k.parse(open(sys.argv[3]).read())[1][0]; print(*k.item_pick_of(it))' "$B" "$(peer keel)" "$PA/docs/sets.md"; }
+for setpick in A+C 'C + A' none B; do
+  out=$(CLAUDE_CODE_SESSION_ID=set-sk "$B/ask" answer "$PA/docs/sets.md" D1 --pick "$setpick" "a reason stays in the log" --from sk --no-send 2>&1)
+  check "$?" 0 "--pick $setpick on a Pick: any item: written"
+  want="$setpick"; case "$setpick" in A+C|'C + A') want="A + C";; esac
+  has "$(cat "$PA/docs/sets.md")" "): $want — session set-sk" "  in listed order, then the session; a letter as main writes it"
+  hasnt "$(cat "$PA/docs/sets.md")" "a reason stays" "  the reason stays out of the box"
+  check "$(pa_read)" "set $want" "  keel reads the written line as that set"
+  git -C "$PA" reset -q --hard "$PA0"
+done
+for badpick in A+Z A+A AC a+c all 'A+C because' D; do
+  out=$("$B/ask" answer "$PA/docs/sets.md" D1 --pick "$badpick" --from sk --no-send 2>&1)
+  check "$? $(git -C "$PA" rev-parse HEAD) $(git -C "$PA" status --porcelain)" "1 $PA0 " "bad --pick $badpick: refused, nothing written"
+done
+has "$("$B/ask" answer "$PA/docs/sets.md" D1 --pick A+Z --from sk --no-send 2>&1)" "--pick Z is none of D1's listed options (A, B, C)" \
+  "  an unlisted letter in a set is named"
+has "$("$B/ask" answer "$PA/docs/sets.md" D1 --pick A+A --from sk --no-send 2>&1)" "names a letter twice" "  a repeat is named"
+out=$(CLAUDE_CODE_SESSION_ID=set-sk "$B/ask" answer "$PA/docs/sets.md" D1 "A + C" --from sk --no-send 2>&1)
+check "$? $(pa_read)" "0 set A + C" "a skipper's typed \`A + C\` on a marked item: no no-pick refusal, and keel reads the set"
+git -C "$PA" reset -q --hard "$PA0"
+for mark in unmarked 'Reversible: no' old-shape; do
+  case "$mark" in
+    unmarked) sed -i.bak '/Pick: any/d' "$PA/docs/sets.md";;
+    old-shape) sed -i.bak '/Recommended:/d' "$PA/docs/sets.md";;
+    *) sed -i.bak 's/Reversible: yes/Reversible: no/' "$PA/docs/sets.md";;
+  esac
+  rm -f "$PA/docs/sets.md.bak"; git -C "$PA" commit -qam "fixture: $mark"
+  for setpick in A+C none; do
+    out=$("$B/ask" answer "$PA/docs/sets.md" D1 --pick "$setpick" --from sk --no-send 2>&1)
+    check "$? $(git -C "$PA" status --porcelain)" "1 " "$mark: --pick $setpick refused, nothing written"
+  done
+  case "$mark" in
+    unmarked) has "$out" "a set needs \`Pick: any\` on the item" "  a set on an unmarked item names the mark";;
+    old-shape) has "$out" "has no ➤ Recommended: line" "  an old-shape item reads no --pick";;
+    *) has "$out" "D1 is Reversible: no" "  the owner's alone";;
+  esac
+  git -C "$PA" reset -q --hard "$PA0"
+done
+out=$(CLAUDE_UNATTENDED=dispatch "$B/ask" answer "$PA/docs/sets.md" D1 --pick A+C --from sk --source "Sam's form" --no-send 2>&1)
+check "$?" 1 "an unattended --pick set cannot use an owner source"
+has "$out" "caller is unattended" "  the owner-route guard speaks first"
+# S11 replaced S8's refusal of every set under --send-only with the reply road's contract (cases under S11 below)
+out=$(CLAUDE_CODE_SESSION_ID=set-sk "$B/ask" answer /elsewhere/wt/docs/sets.md D1 --pick C+A --from sk --to run-x --send-only --dry-run 2>&1)
+check "$?" 0 "--send-only, no record and no road: a set is shape-checked, and nothing listens decides"
+has "$out" "would send to run-x: nobody" "  …said"
+out=$(CLAUDE_CODE_SESSION_ID=set-sk "$B/ask" answer /elsewhere/wt/docs/sets.md D1 --pick B --from sk --to run-x --send-only --dry-run 2>&1)
+check "$?" 0 "  one letter under --send-only goes as on main"
+has "$out" "would send to run-x" "  …to the run"
+has "$out" ": B — session set-sk" "  …as the letter's line"
+
+echo "keel-answer-shapes S9: the relay says pick-any — its mark, a set-shaped hint and the contract's pick_mode"
+"$HM" $SHIP sets --id p9s > /dev/null
+s9_msg() { printf '%s\n' "$1" | sed -n 's/^message: //p'; }
+s9_row() { python3 -c 'import json, sys; print(*[a.get("pick_mode") for a in json.load(open(sys.argv[1]))["asks"] if a["item"] == "D1"])' "$PA/.git/claude/ask.json"; }
+s9_ev() { python3 -c 'import json, sys; e = [json.loads(l) for l in open(sys.argv[1])][-1]; print(e.get("ask"), e.get("pick_mode"))' "$T/plans/p9s/events.jsonl"; }
+out=$(env "$E_SHIP"=p9s DISPATCH_TASK=sets "$E_SKIP"=mgr-1 "$B/ask" relay "$PA/docs/sets.md" D1 2>&1); rc=$?
+check "$rc" 0 "a marked item relays"
+msg=$(s9_msg "$out")
+check "$msg" "ASK pick-any D1 — Which channels? — Reversible: yes — Recommended: A + C — Pick: any — mode: default — doc: pick-any:docs/sets.md#L3 — from: run-1 — reply: bin/ask answer $PA/docs/sets.md D1 --pick <A+C|none> \"<why>\" --from <name> --to run-1 --task sets --to-account $TR/home/.claude" \
+  "  its line: \` — Pick: any\` after the recommendation, and a reply offering a set"
+check "$(s9_row)" "any" "  the asks row keeps pick_mode any"
+check "$(s9_ev)" "docs/sets.md#D1 any" "  …and so does the ship's event"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from importlib.machinery import SourceFileLoader as L; a = L("ask", sys.argv[1] + "/ask").load_module(); r = a.parse_ask(sys.argv[2][4:]); print(r["repo"], r["item"], r["doc"], r["frm"], r["title"], r["foreign"])' "$B" "$msg")" \
+  "pick-any D1 $PA/docs/sets.md run-1 Which channels? False" "  parse_ask reads the set's hint whole"
+# an unmarked item (the mark gone, one letter recommended): the line is main's, byte for byte
+sed -i.bak -e '/Pick: any/d' -e 's/Recommended: A + C/Recommended: A/' "$PA/docs/sets.md"; rm -f "$PA/docs/sets.md.bak"
+git -C "$PA" commit -qam "fixture: unmarked"
+out=$(env "$E_SHIP"=p9s DISPATCH_TASK=sets "$E_SKIP"=mgr-1 "$B/ask" relay "$PA/docs/sets.md" D1 2>&1)
+msg=$(s9_msg "$out")
+check "$msg" "ASK pick-any D1 — Which channels? — Reversible: yes — Recommended: A — mode: default — doc: pick-any:docs/sets.md#L3 — from: run-1 — reply: bin/ask answer $PA/docs/sets.md D1 --pick <letter> \"<why>\" --from <name> --to run-1 --task sets --to-account $TR/home/.claude" \
+  "an unmarked relay's line: main's, byte for byte"
+check "$(s9_row) $(s9_ev)" "one docs/sets.md#D1 one" "  its re-relay writes pick_mode one, in the row and the event"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from importlib.machinery import SourceFileLoader as L; a = L("ask", sys.argv[1] + "/ask").load_module(); r = a.parse_ask(sys.argv[2][4:]); print(r["item"], r["doc"])' "$B" "$msg")" \
+  "D1 $PA/docs/sets.md" "  parse_ask reads the letter's hint, a line in flight"
+python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("  Reversible: yes", "  Pick: one\n\n  Reversible: yes"))' "$PA/docs/sets.md"
+git -C "$PA" commit -qam "fixture: Pick: one"
+out=$("$B/ask" relay "$PA/docs/sets.md" D1 --dry-run 2>&1)
+hasnt "$(s9_msg "$out")" "Pick:" "an explicit \`Pick: one\` relays as unmarked"
+has "$(s9_msg "$out")" '--pick <letter> "<why>"' "  …offering the letter"
+git -C "$PA" reset -q --hard "$PA0"
+# a marked Reversible: no item offers no --pick at all, the mark kept: the owner's to answer
+sed -i.bak 's/Reversible: yes/Reversible: no/' "$PA/docs/sets.md"; rm -f "$PA/docs/sets.md.bak"; git -C "$PA" commit -qam "fixture: one-way"
+msg=$(s9_msg "$("$B/ask" relay "$PA/docs/sets.md" D1 --dry-run 2>&1)")
+has "$msg" "Recommended: A + C — Pick: any — doc:" "a marked one-way item keeps its mark"
+has "$msg" "D1 \"<text>\" --from <name>" "  …and offers the text, as main does"
+git -C "$PA" reset -q --hard "$PA0"
+# a guarded repo (the fixture's regatta/guarded names `transcripts`): the title and Recommended fail closed, the shape stays
+GPA="$T/s9g/transcripts"; mkdir -p "$GPA/docs"; git init -q "$GPA"; cp "$PA/docs/sets.md" "$GPA/docs/"
+git -C "$GPA" add -A; git -C "$GPA" commit -qm d
+msg=$(s9_msg "$(cd "$GPA" && "$B/ask" relay docs/sets.md D1 --dry-run 2>&1)")
+has "$msg" "ASK transcripts D1 — an ask in a guarded session — Reversible: yes — Recommended: — — Pick: any — doc:" \
+  "a guarded relay: the mark rides beside the guarded title and recommendation"
+has "$msg" '--pick <A+C|none> "<why>"' "  …and its reply offers a set"
+hasnt "$msg" "Which channels" "  …never the item's words"
+
+echo "keel-answer-shapes S11: the reply road — a set sent with no doc to read, re-hails and the git-road hail"
+s11_post() { python3 -c 'import json, sys; print([json.loads(l) for l in open(sys.argv[1])][-1]["text"])' "$T/posts.jsonl"; }
+# S9's carried finding: a typed session's relay to a skipper on another Mac offers the set beside a bare --send-only
+out=$(env "$E_SKIP"=far-away "$E_SKIP_HOST"=buildbox "$B/ask" relay "$PA/docs/sets.md" D1 2>&1)
+msg=$(s9_msg "$out")
+has "$msg" '--pick <A+C|none> "<why>"' "a typed run's relay to a remote skipper offers a set…"
+has "$msg" " --send-only" "  …beside --send-only"
+rflags=$(printf '%s' "$msg" | sed 's/.* --from <name> //')
+out=$(CLAUDE_CODE_SESSION_ID=far-sk "$B/ask" answer "$PA/docs/sets.md" D1 --pick C+A "the two that page" --from far $rflags --dry-run 2>&1)
+check "$?" 0 "  the skipper's set by that reply goes (the relay's row records Pick: any), where S8 refused every set"
+has "$out" ": A + C — session far-sk" "  …sorted"
+# the real cmd_relay, then the doc moved away and an empty store: no record of the relay is left to read
+out=$(env "$E_SHIP"=p9s DISPATCH_TASK=sets "$E_SKIP"=mgr-1 "$B/ask" relay "$PA/docs/sets.md" D1 2>&1)
+check "$?" 0 "S11: the real relay of a marked item"
+mv "$PA" "$T/pick-any-away"
+out=$(CLAUDE_CODE_SESSION_ID=sk11 SPACESHEEP_KEY=k-test "$B/ask" answer "$PA/docs/sets.md" D1 --pick C+A --from sk --to run-1 --space space-11 --send-only 2>&1)
+check "$?" 0 "  the doc moved away, no plan and no row: C+A goes on Talk, a road that leaves a pending row"
+sent=$(s11_post)
+has "$sent" "ANSWER $PA/docs/sets.md#D1 — Relayed from sk (" "  …to the run's own path"
+has "$sent" "): A + C — session sk11" "  …as A + C, sorted"
+out=$(CLAUDE_CODE_SESSION_ID=sk11 SPACESHEEP_KEY=k-test "$B/ask" answer "$PA/docs/sets.md" D1 --pick A+Z --from sk --to run-1 --space space-11 --send-only 2>&1)
+check "$?" 0 "  an unlisted letter goes too: nothing here reads the item"
+unlisted=$(s11_post)
+mv "$T/pick-any-away" "$PA"
+s11_line() { printf '%s' "$1" | sed 's/^ANSWER [^ ]* — //; s/ — then run bin\/ask apply$//'; }
+(cd "$PA" && "$B/ask" apply --answer docs/sets.md D1 "$(s11_line "$sent")" > /dev/null 2>&1)
+check "$(pa_read)" "set A + C" "  applied where the doc is, keel reads it as that set"
+git -C "$PA" reset -q --hard "$PA0"
+(cd "$PA" && "$B/ask" apply --answer docs/sets.md D1 "$(s11_line "$unlisted")" > /dev/null 2>&1)
+has "$(cat "$PA/docs/sets.md")" "> **Reopened.** no listed option picked" "  the unlisted letter, applied where the doc is: keel's intake reopens it for the owner"
+check "$(pa_read)" "none None" "  …and reads no pick"
+git -C "$PA" reset -q --hard "$PA0"
+# the roads and the record: SendMessage carries text alone, a record saying one refuses, a record saying any lets it go
+out=$(CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 --pick C+A --from sk --to mgr-1 --to-account claude-a --send-only --dry-run 2>&1)
+check "$?" 1 "  no record on the SendMessage road: refused"
+has "$out" "SendMessage carries the answer as text alone" "  …saying why"
+has "$out" "or with --branch B --repo R, which reads origin's item" "  …and offering --branch where it was not given"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 --pick C+A --from sk --to mgr-1 --to-account claude-a --send-only --dry-run 2>&1)
+check "$?" 0 "  the ship's relay event records Pick: any: the set goes on SendMessage too"
+has "$out" "would send to mgr-1: sendmessage" "  …by that road"
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; helmlib.append_event("p9s", {"task": "sets", "status": "relayed", "ask": "docs/sets.md#D1", "to": "mgr-1", "reversible": "yes", "recommended": "A", "pick_mode": "one"})' "$B"
+# the skipper escalates it after: an escalation's event names the ask with no pick_mode, and is no relay (round 1's verified finding)
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; helmlib.append_event("p9s", {"task": "sets", "ask": "docs/sets.md#D1", "escalated": True, "plan": "p9s", "via": "helm skipper --escalate"})' "$B"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 SPACESHEEP_KEY=k-test "$B/ask" answer /x/docs/sets.md D1 --pick none --from sk --to run-1 --space space-11 --send-only --dry-run 2>&1)
+check "$?" 1 "  a newer unmarked re-relay records one, an escalation after it: a set is refused on Talk too"
+has "$out" "relay recorded one pick" "  …naming the record"
+hasnt "$out" "--branch read origin's item" "  …and no --branch said where none was given"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 --pick A+C --from sk --to run-x --send-only --no-send --branch claude/x/2026-12-08-s --repo pick-any 2>&1)
+check "$?" 1 "  under --no-send --branch, which reads no origin: the record still refuses"
+has "$out" "relay recorded one pick" "  …naming the record"
+hasnt "$out" "--branch read origin's item" "  …never claiming origin's item was read where the branch road did not run (round 1's verified finding)"
+hasnt "$out" "--branch B --repo R" "  …never offering --branch again"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 SPACESHEEP_KEY=k-test "$B/ask" answer /x/docs/sets.md D1 --pick B --from sk --to run-1 --space space-11 --send-only --dry-run 2>&1)
+check "$?" 0 "  one letter goes whatever the record says"
+# the sender's no-pick refusal of a typed set names --pick A+C
+out=$(CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 "C + A" --from sk --to run-x --send-only --dry-run 2>&1)
+check "$?" 1 "a typed set keel would read as no pick: refused"
+has "$out" "a set goes as \`--pick A+C" "  …naming the flag, sorted"
+out=$(CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 "C, A" --from sk --to run-x --send-only --dry-run 2>&1)
+has "$out" "a set goes as \`--pick A+C" "  a comma-typed set names the flag too"
+out=$(CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 "A + A" --from sk --to run-x --send-only --dry-run 2>&1)
+has "$out" "each listed option once" "  a repeated letter is told the rule, never --pick A+A"
+hasnt "$out" "--pick A+A" "  …which --pick would refuse"
+out=$(CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D1 "A + Z" --from sk --to run-x --send-only --dry-run 2>&1)
+has "$out" "whether it lists Z is unchecked" "  an unlisted letter is named, never a --pick the next check refuses (round 2's verified finding)"
+hasnt "$out" "none of D1's: A, B, C, D" "  …nor the unread doc's stand-in letters given as its options (the landing review)"
+hasnt "$out" "--pick A+Z" "  …no --pick A+Z offered"
+# round 2: a Reversible: no relay, then an escalation (no reversible on its event), the doc off this Mac: still refused
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; helmlib.append_event("p9s", {"task": "sets", "status": "relayed", "ask": "docs/sets.md#D3", "to": "mgr-1", "reversible": "no", "recommended": "A"}); helmlib.append_event("p9s", {"task": "sets", "ask": "docs/sets.md#D3", "escalated": True, "plan": "p9s", "via": "helm skipper --escalate"})' "$B"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D3 B --from sk --to mgr-1 --to-account claude-a --send-only --dry-run 2>&1)
+check "$?" 1 "  a Reversible: no relay escalated after: a non-owner answer is still refused (round 2, main's fail-open)"
+has "$out" "Reversible: no (its relay's record)" "  …by the relay's record"
+# the landing review: the newest event naming the ask speaks, of any kind, as main read it: a relay's yes, then a
+# REPORT over Talk saying no, refuses; the relay's yes alone lets one letter go
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; helmlib.append_event("p9s", {"task": "sets", "status": "relayed", "ask": "docs/sets.md#D4", "to": "mgr-1", "reversible": "yes", "recommended": "A"}); helmlib.append_event("p9s", {"task": "sets", "status": "relayed", "ask": "docs/sets.md#D5", "to": "mgr-1", "reversible": "yes", "recommended": "A"}); helmlib.append_event("p9s", {"task": "sets", "ask": "docs/sets.md#D4", "reversible": "no", "via": "talk"})' "$B"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D4 B --from sk --to mgr-1 --to-account claude-a --send-only --dry-run 2>&1)
+check "$?" 1 "  a relay's yes, then a newer REPORT saying no: a non-owner answer is refused (main's newest-event read)"
+has "$out" "D4 is Reversible: no" "  …naming the item"
+out=$(env "$E_SHIP"=p9s CLAUDE_CODE_SESSION_ID=sk11 "$B/ask" answer /x/docs/sets.md D5 B --from sk --to mgr-1 --to-account claude-a --send-only --dry-run 2>&1)
+hasnt "$out" "Reversible: no" "  a relay's yes with nothing newer: no Reversible refusal"
+# round 2: --branch whose repo is not here reads no origin, so the refusal never says it did
+out=$(python3 - "$B" <<'PY2'
+import sys, argparse
+from importlib.machinery import SourceFileLoader
+ask = SourceFileLoader("ask_br2", sys.argv[1] + "/ask").load_module()
+a = argparse.Namespace(source="sk", repo="/nonexistent/no-such-repo", branch="claude/x/2026-12-09-s", doc="/x/docs/sets.md",
+                       item="D1", dry_run=True, pick="A+C", text=None)
+print(ask.branch_nopick_refusal(a), getattr(a, "branch_read", False))
+PY2
+)
+check "$out" "None False" "  branch_nopick_refusal with no repo here reads nothing and marks nothing read"
+# the landing review, round 2: a newer naming event that carries no Reversible defers to the asks.json row before any
+# older event; with no row it is passed over; a take weighing two letters on an unmarked item keeps main's escalate road
+out=$(python3 - "$B" <<'PY2'
+import sys, argparse
+from importlib.machinery import SourceFileLoader
+ask = SourceFileLoader("ask_rev2", sys.argv[1] + "/ask").load_module()
+EVS = []
+ask.helmlib.load_plan = lambda pid: {"id": pid}
+ask.helmlib.events = lambda pid: list(EVS)
+relay = lambda rev: {"task": "t", "ask": "docs/x.md#D1", "to": "sk", "reversible": rev}
+esc = {"task": "t", "ask": "docs/x.md#D1", "escalated": True}
+out = []
+for evs, row in (([relay("yes"), esc], {"reversible": "no"}), ([relay("no"), esc], {}), ([relay("yes")], {"reversible": "no"})):
+    EVS[:] = evs
+    out.append(ask.relayed_reversible("p1", "/x/docs/x.md", "D1", row))
+print(" ".join(out))
+a = argparse.Namespace(text="A, C", item="D1")
+print(ask.typed_set_refusal(a, True, list("ABC"), {"pick_mode": None}))
+# round 3: a row newer than the newest relay event speaks (a relay whose event was skipped); an older row does not
+ask.plan_of = lambda a: "p1"
+ask.unattended_caller = lambda: True
+ROW = {}
+ask.relayed_row = lambda doc, item: dict(ROW)
+def judge(ev_mode, ev_t, row_mode, row_t, read=False):
+    EVS[:] = [{"task": "t", "ask": "docs/x.md#D1", "to": "sk", "reversible": "yes", "pick_mode": ev_mode, "t": ev_t}]
+    ROW.clear(); ROW.update(pick_mode=row_mode, t=row_t)
+    a = argparse.Namespace(source="sk", doc="/x/docs/x.md", item="D1", pick="A+C", text=None, branch="b" if read else None)
+    if read:
+        a.branch_read = "the local branch's item (origin not fetched)"
+    return ask.relayed_no_refusal(a, "sendmessage")
+print("pm", judge("one", 100, "any", 200) is None, judge("any", 100, "one", 200) is None, judge("any", 200, "one", 100) is None)
+print(judge("one", 100, "one", 50, read=True))
+PY2
+)
+has "$out" "pm True False True" "  a newer row's any over an older one event lets a set go; a newer row's one refuses; an older row's one does not"
+has "$out" "--branch read the local branch's item (origin not fetched)" "  a --branch road that read no origin says so (round 3)"
+has "$out" "no no yes" "  a relay's yes, an escalation, a row's no: no; a relay's no, an escalation, no row: no; the newest relay's yes over its row"
+has "$out" "if the take weighs A and C, leave D1 for the owner (escalate it)" "  a two-letter take on an unmarked item: leave it for the owner, as main said"
+# state(), public() and the re-hail
+"$HM" $SHIP rehail --id p11r > /dev/null
+"$HM" $SHIP onlycut --id p11c > /dev/null
+cat > "$T/s11_state.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, skipperlib, asklib
+repo, guarded = sys.argv[2], sys.argv[3]
+base = {"task": "t11", "status": "relayed", "ask": "docs/sets.md#D1", "session": "run-11", "repo": repo, "doc": repo + "/docs/sets.md",
+        "summary": "Which channels?", "reversible": "yes", "recommended": "A + C", "to": "sk-11", "reply_flags": " --send-only"}
+def ask_of(pid):
+    t = next(x for x in helmlib.state(pid)["tasks"] if x["id"] == "t11")
+    return t, t["asks"][0]
+def line(pid, ev):
+    t, a = ask_of(pid)
+    return skipperlib.rehail_line(pid, {"scope": "s", "gen": 3}, t, a, ev)
+helmlib.append_event("p11r", dict(base, pick_mode="any"))
+print("marked:", ask_of("p11r")[1].get("pick_mode"))
+l1 = line("p11r", base)
+print("mark:", " — Recommended: A + C — Pick: any — " in l1, '--pick <A+C|none> "<why>"' in l1, l1.endswith(" --send-only --plan p11r"))
+from importlib.machinery import SourceFileLoader
+r = SourceFileLoader("ask_s11r", sys.argv[1] + "/ask").load_module().parse_ask(l1[4:])
+print("parsed:", r["item"], r["doc"], r["frm"])
+print("unmarked re-relay:", end=" ")
+helmlib.append_event("p11r", dict(base, pick_mode="one", recommended="A"))
+l2 = line("p11r", base)
+print(ask_of("p11r")[1].get("pick_mode"), "Pick:" in l2, '--pick <letter> "<why>"' in l2)
+helmlib.append_event("p11r", dict(base, pick_mode="any"))
+# a re-relay fit() cut to ESSENTIAL (no `to`, no pick_mode, `truncated`): it clears the mark too
+cut = dict(base, reply_flags="x" * (helmlib.MAX_LINE + 100))
+cut.pop("pick_mode", None)
+helmlib.append_event("p11r", cut)
+last = helmlib.events("p11r")[-1]
+print("truncated:", bool(last.get("truncated")), "to" in last, ask_of("p11r")[1].get("pick_mode"), "Pick:" in line("p11r", base))
+# a fallback event alone: no reversible, no mark: the re-hail offers the text
+helmlib.append_event("p11c", cut)
+print("fallback:", '"<text>" --from' in line("p11c", base), "Pick:" in line("p11c", base))
+# a recommended `none` on a marked item re-hails the text: `none` is the empty set there
+helmlib.append_event("p11r", dict(base, pick_mode="any", recommended="none"))
+l3 = line("p11r", base)
+print("rec none:", "Pick: any" in l3, '"<text>" --from' in l3)
+# public(): guarded drops pick_mode, unguarded keeps it
+helmlib.append_event("p11r", dict(base, pick_mode="any"))
+pub = helmlib.public(helmlib.state("p11r"))
+print("public:", next(x for x in pub["tasks"] if x["id"] == "t11")["asks"][0].get("pick_mode"))
+gb = dict(base, repo=guarded, doc=guarded + "/docs/sets.md", pick_mode="any")
+helmlib.append_event("p11c", gb)
+st = helmlib.state("p11c")
+gt = next(x for x in st["tasks"] if x["id"] == "t11")
+pub = helmlib.public(st)
+pa = next(x for x in pub["tasks"] if x["title"] == "a task in a guarded repo")["asks"][0]
+print("guarded:", gt["asks"][0].get("pick_mode"), "pick_mode" in pa, pa.get("recommended"))
+PY
+out=$(python3 "$T/s11_state.py" "$B" "$PA" "$GPA" 2>&1)
+has "$out" "marked: any" "state() keeps pick_mode from a relay event"
+has "$out" "mark: True True True" "  the re-hail words the mark after the recommendation, offers a set, and keeps the reply's own flags"
+has "$out" "parsed: D1 $PA/docs/sets.md run-11" "  the listener reads the marked re-hail whole"
+has "$out" "unmarked re-relay: one False True" "  an unmarked re-relay writes one: no mark, the letter offered"
+has "$out" "truncated: True False None False" "  a re-relay fit() cut to its ESSENTIAL keys clears the mark"
+has "$out" "fallback: True False" "  a fallback event alone re-hails \"<text>\""
+has "$out" "rec none: True True" "  a recommended none keeps the mark and offers the text"
+has "$out" "public: any" "public(): an unguarded copy keeps pick_mode"
+has "$out" "guarded: any False None" "  a guarded task's copy carries none"
+# the git-road hail: origin's doc through doc_decisions gives pick_mode; the mark and the set's hint, in 400 characters
+python3 - "$B" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+ask = SourceFileLoader("ask_s11", sys.argv[1] + "/ask").load_module()
+f = {"rel": "docs/sets.md", "item": "D1", "branch": "claude/x/2026-12-09-s", "repo": "pick-any", "reversible": "yes",
+     "recommended": "A + C", "options": [["A", "alerts"], ["B", "notes"], ["C", "reports"]], "pick_mode": "any"}
+t = ask.poll_hail_text(f)
+assert '--pick <A+C|none> "<why>"' in t and " — Pick: any — an ask a run on another host" in t and len(t) <= 400, t
+t1 = ask.poll_hail_text(dict(f, pick_mode="one"))
+assert '--pick <letter> "<why>"' in t1 and "Pick:" not in t1, t1
+for n in (180, 230, 260, 300, 340):
+    tl = ask.poll_hail_text(dict(f, branch="claude/x/" + "b" * n))
+    assert len(tl) <= 400 and "--branch claude/x/" + "b" * n in tl, (n, len(tl), tl)
+print("ok")
+PY
+check "$?" 0 "the git-road hail words the mark and the set's hint from origin's item, and fits its 400 characters"
+
 echo "answer: nobody listens → the answer is a commit, nothing sent (finding 2)"
 n0=$(wc -l < "$T/posts.jsonl" | tr -d ' ')
 out=$(SPACESHEEP_KEY=k-test "$B/ask" answer docs/demo-2026-10-10.md D1 "A" --from coding-7 --to run-gone)
@@ -4844,6 +5171,21 @@ n0=$(wc -l < "$T/dispatch.calls" | tr -d ' ')
 out=$(ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D2 "B" --from coding-far --to run-gone --branch "$XB" --repo "$X" --send-only 2>&1); rc=$?
 check "$rc $(wc -l < "$T/dispatch.calls" | tr -d ' ')" "0 $n0" "  an item already answered on origin/<branch>: exit 0, dispatch never called"
 has "$out" "D2 of docs/exit-2026-10-31.md is answered already on origin/$XB" "  …said"
+echo "  S8: a set's letters judged on origin's item before the put"
+printf -- '\n- **D3 — Which channels**\n  - A — alerts\n  - B — notes\n\n  Pick: any\n\n  Reversible: yes\n\n  ➤ Recommended: A + B\n\n  ➤ Answer:\n' >> "$X/docs/exit-2026-10-31.md"
+git -C "$X" commit -qam "D3 marked on origin"; git -C "$X" push -q origin "$XB" 2>/dev/null
+n0=$(wc -l < "$T/dispatch.calls" | tr -d ' ')
+out=$(ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D3 --pick A+C --from coding-far --to run-gone --branch "$XB" --repo "$X" --send-only 2>&1); rc=$?
+check "$rc $(wc -l < "$T/dispatch.calls" | tr -d ' ')" "1 $n0" "  a set naming a letter origin's item does not list: refused, dispatch never called"
+has "$out" "--pick C is none of D3's listed options (A, B)" "  …naming the letter"
+out=$(ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D1 --pick A+B --from coding-far --to run-gone --branch "$XB" --repo "$X" --send-only 2>&1); rc=$?
+check "$rc $(wc -l < "$T/dispatch.calls" | tr -d ' ')" "1 $n0" "  a set on origin's unmarked item: refused, dispatch never called"
+has "$out" "a set needs \`Pick: any\` on the item" "  …naming the mark"
+out=$(CLAUDE_CODE_SESSION_ID=set-far ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D3 --pick B+A --from coding-far --to run-gone --branch "$XB" --repo "$X" --send-only 2>&1); rc=$?
+check "$rc $(wc -l < "$T/dispatch.calls" | tr -d ' ')" "0 $((n0 + 1))" "  a set origin's marked item lists: a fresh run takes it"
+check "$(tail -1 "$T/dispatch.calls" | python3 -c "import json, sys; r=json.loads(json.loads(sys.stdin.read())[5])[0]; print(r['item'], r['line'].split(': ', 1)[1])")" \
+  "D3 A + B — session set-far" "  …its line in listed order"
+git -C "$X" reset -q --hard HEAD~1; git -C "$X" push -q -f origin "$XB" 2>/dev/null
 # a stub git that sleeps on fetch and a slow stub dispatch prove the fetch comes out of resume's one deadline and the sum stays under 100 s
 mkdir -p "$T/slow-git-bin"
 REAL_GIT=$(command -v git)

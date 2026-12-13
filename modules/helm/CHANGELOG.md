@@ -65,6 +65,35 @@
   the tick's `main-red` road leaves "the card is open" unraised while every other wait on that road keeps the
   three-hour bound (red-main-card). A reopened card's opening joins its hash, so an earlier Done never files it under Later.
 
+- keel-answer-shapes S11, the reply road: `state()` keeps the contract's `pick_mode` from every relay event as given
+  (absent clears it, a re-relay `fit()` cut to its essential keys included) and guarded `public()` drops it; the
+  scope skipper's re-hail and the git-road hail word ` — Pick: any` and the set's hint from it (a recommended `none`
+  still offers the text; the git-road hail's short forms carry no hint). `--send-only` judges a set by the relay's
+  own record (its newest event, or the asks.json row where that is newer) and the road, in place of S8's refusal of every set: a record saying `one` refuses it, `any` sends it,
+  and with no record it goes, sorted, on Talk, whose kept line keel's intake judges at the run's apply, and is refused
+  on SendMessage, which carries text alone; a refusal under `--branch` says which item it read (origin's, or the local branch's where origin was not fetched). A typed `A + C`
+  that keel would read as no pick is refused naming `--pick A+C`. `--send-only`'s Reversible: no refusal reads the
+  newest event naming the ask that carries one, a newer one carrying none deferring to the asks.json row, so it
+  holds past an escalation's event (main's fail-open). test_ask's S9 cases compare resolved fixture paths.
+- keel-answer-shapes S10: helm's board draws `Pick: any` checkbox rows and the "None of these" row through keel's
+  controller (`board.js`), with `doc_decisions` exporting `pick_mode` and keel's recommended set (`A + C` or `none`,
+  never empty for the empty set) as `rec`; `ASK_FIELDS`, `SKIPPER_ASK_COPY` and `BOARD_SIG_KEYS` carry `pick_mode`
+  while `CARD_HASH_KEYS` omits it; `tierOf` reads sets and `none`, `no set` stops yolo, `takeIrr` picks through `KDC`,
+  one-way confirmation persists across polls only while hash, tier and class stand, and Reports' `_answer_pick` reads
+  marked answers with `pick_mode` so sets count as sets rather than words (`ANSWER_KEY` v8, `SEEN_KEY` s2).
+- keel-answer-shapes S9: `ask relay` of a `Pick: any` item says so, ` — Pick: any` after its recommendation, and its
+  reply offers `--pick <A+C|none> "<why>"`; the asks row and the ship's event carry the contract's `pick_mode`, `any`
+  or `one` (an unmarked re-relay writes `one`). An unmarked relay's line is unchanged, byte for byte. The listener's
+  `ASK_REPLY_RE` reads both hints, the skipper's brief and ask_guard's relay hint name the set beside the letter, and
+  the `--send-only` set refusal offers `--branch B --repo R` only where it was not given.
+- keel-answer-shapes S8: `ask answer --pick` takes a set on a `Pick: any` item, `A+C` or `none`, and writes it
+  `A + C — session <id>` in listed order; it is written only where keel reads the finished line back as that set,
+  so an unlisted or repeated letter, a set on an unmarked item, an old-shape item and a `Reversible: no` one are
+  refused, on the local road and on origin's item before a fresh run is queued; a bare `--send-only`, which reads no
+  item, refuses a set until S11, as does `--send-only --branch` where no fresh run takes the answer. Where the doc is read, a skipper's typed `A + C` on a marked item is no longer refused as
+  a no pick. One letter's line is unchanged. The charter suite's timeout case gives only its deliberately slow head
+  the short deadline (`test_charter.sh`).
+
 - The tick discovers completed build loops with no finish record and starts the lander's capped `done` road,
   including a transient held end and an unended loop whose run is gone; active or unread fleet activity, a live
   session of the build and a first landing the Mac never handed over (the landing switch off, a yolo or dnd branch)

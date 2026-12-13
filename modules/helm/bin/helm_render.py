@@ -1244,7 +1244,7 @@ def ask_frame(repo, branch, rel):
 # its first line and the worktree on this host (the VS Code link), the steps that wait on it, its content hash,
 # the branch's tip and time, and the doc's title and Summary (moved onto the doc's group in `queue`).
 ASK_FIELDS = ("section", "options", "line", "step_waits", "hash", "worktree", "sha", "summary", "doc_title", "reopened",
-              "tier", "rec", "tradeoffs")   # keel's [tier, class] (S12's shape) and, S11, the recommended letter, as the poll read them
+              "tier", "rec", "tradeoffs", "pick_mode")   # keel's tier and recommended letter or set, as the poll read them
 
 
 def ask_key(repo, branch, rel, item):
@@ -3367,7 +3367,7 @@ def _jsonl(p):
 
 
 SKIPPER_ORDER = {"wontstart": 0, "deaf": 1, "context": 2, "quiet": 3, "live": 4}
-SKIPPER_ASK_COPY = ("options", "tradeoffs", "recommended", "reversible", "tier", "rec", "section",
+SKIPPER_ASK_COPY = ("options", "tradeoffs", "recommended", "reversible", "tier", "rec", "pick_mode", "section",
                     "hash", "updated", "course", "course_from", "github", "worktree", "line")
 
 
@@ -3583,8 +3583,8 @@ CONFIDENTIAL_LABEL = "(confidential"   # usage-report's fenced project labels: (
 SPEND_HIDDEN = "confidential"          # the Reports' key for spend whose names stay home
 
 
-# a commit's answers' cache key prefix: bumped whenever a cached row's fields mean something new (v7: who by a positive mark)
-ANSWER_KEY = "v7:"
+# a commit's answers' cache key prefix: bumped whenever a cached row's fields mean something new (v8: marked sets read with pick_mode)
+ANSWER_KEY = "v8:"
 
 
 def _answers_cache():
@@ -3605,17 +3605,51 @@ def _answer_who(k, ans):
     return "auto" if other else "you"
 
 
-def _answer_pick(k, ans, options, shape=None):
-    """The pick keel reads: the answer as written (never its squashed copy) and the item's shape, as keel's item_pick."""
+_CANON_PICK_RE = re.compile(r"^(?:none|[A-Z](?: \+ [A-Z])*)$")
+_LEADING_PICK_RE = re.compile(r"^(none|[A-Z](?:\s*\+\s*[A-Z])*)(?:$|\s*[—:.(])")
+
+
+def _canon_pick(x):
+    """Whether x is a canonical letter or set pick ('A', 'A + C', 'none')."""
+    s = str(x or "")
+    if s == "none":
+        return True
+    if not _CANON_PICK_RE.fullmatch(s):
+        return False
+    parts = s.split(" + ")
+    return len(parts) == len(set(parts))
+
+
+def _leading_pick(text, fallback):
+    """Extract a leading canonical letter or set ('A', 'A + C', 'none') from a board action or attention relay."""
+    m = _LEADING_PICK_RE.match(text)
+    if not m:
+        return fallback
+    head = m.group(1)
+    if head == "none":
+        return "none"
+    parts = [p.strip() for p in head.split("+")]
+    if len(parts) != len(set(parts)):
+        return fallback
+    return " + ".join(sorted(parts))
+
+
+def _answer_pick(k, ans, options, shape=None, mode=None):
+    """The pick keel reads: the answer as written (never its squashed copy), the item's shape and pick_mode, as keel's item_pick_of."""
     try:
-        cls, letter = k.pick_of(ans, options, shape) if hasattr(k, "pick_of") else (None, None)
+        if not hasattr(k, "pick_of"):
+            cls, val = None, None
+        elif mode is not None:
+            cls, val = k.pick_of(ans, options, shape, mode)
+        else:
+            cls, val = k.pick_of(ans, options, shape)
     except Exception:   # cq: broad-except an answer keel cannot read is words
-        cls, letter = None, None
-    return letter if cls == "letter" and letter else "recommended" if cls == "recommended" else "words"
+        cls, val = None, None
+    return val if cls in ("letter", "set") and val else "recommended" if cls == "recommended" else "words"
 
 
 def _doc_answers(k, text):
-    """{item id: (answer squashed, title, options, answer as written, shape)} of a doc's answered items, keel's parse."""
+    """{item id: (answer squashed, title, options, answer as written, shape, pick_mode)} of a doc's answered items, keel's parse."""
     if not text:
         return {}
     try:
@@ -3623,7 +3657,7 @@ def _doc_answers(k, text):
     except Exception:   # cq: broad-except a doc keel cannot parse answers nothing
         return {}
     return {it["id"]: (" ".join(str(it.get("answer") or "").split()), str(it.get("title") or ""), list(it.get("options") or ()),
-                       str(it.get("answer") or ""), it.get("shape"))
+                       str(it.get("answer") or ""), it.get("shape"), it.get("pick_mode"))
             for it in items if str(it.get("answer") or "").strip()}
 
 
@@ -3709,9 +3743,10 @@ def _new_answers(k, new, old):
     for, or whose pick changed. An edit that keeps the pick (a note under the box, a relay restated as its letter, a
     typo) is no new decision."""
     out = []
-    for i, (a, t, o, raw, shape) in sorted(new.items()):
-        pk = _answer_pick(k, raw, o, shape)
-        if i in old and _answer_pick(k, old[i][3], old[i][2], old[i][4]) == pk:
+    for i, (a, t, o, raw, shape, *rest) in sorted(new.items()):
+        mode = rest[0] if rest else None
+        pk = _answer_pick(k, raw, o, shape, mode)
+        if i in old and _answer_pick(k, old[i][3], old[i][2], old[i][4], old[i][5] if len(old[i]) > 5 else None) == pk:
             continue
         out.append([i, a, t, _answer_who(k, a), pk])
     return out
@@ -3774,7 +3809,7 @@ def _window_answers(k, name, top, since, fence, cache, used, first, held_in):
 
 
 TOMB_S = 60 * 86400   # how long an answer made before the window is remembered: its branch may land weeks later
-SEEN_KEY = "s1:"   # the remembered rows' shape and meaning: bumped with ANSWER_KEY's rules, a mismatch forgets them all
+SEEN_KEY = "s2:"   # the remembered rows' shape and meaning: bumped with ANSWER_KEY's rules, a mismatch forgets them all
 
 
 def _replay_seen(seen_before, since, fence, open_tops, first, gone):
@@ -4222,16 +4257,18 @@ def reports_view(prs, at, empty=False, covered=()):
         # (a relay's words, a take, a ship's "answered") judges only as the item's first pick in the window, since _copy
         # reads any non-letter as every letter's copy and would hide the owner's changed letter the next day
         pick_j, held = str((pk if judged is None else judged) or ""), dec_picks[wi].setdefault((rshort, rel, item), set())
-        if not held or (len(pick_j) == 1 and pick_j.isupper()):
+        if not held or _canon_pick(pick_j):
             held.add(pick_j)
         if (rshort, rel, item) in dec_seen[wi]:
             return
         dec_seen[wi].add((rshort, rel, item))
         # SHOWN: the path as the board may print it (a git answer's, through the fence's scope-word scrub); REL keys the dedup
         doc_s = "…" if str(rel or "").lstrip().startswith(("/", "~/")) else scrub(_scalar(rel if shown is None else shown))
+        # a pick's cut fits a set of all 26 letters (`A + B + … + Z`, 101 characters): main's 16 cut a set mid-letter; a
+        # prose pick (a ship event's recommendation, passed as pick and text) is cut like its text, so it shows once
         days[wi]["events"].append({"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc_s,
                                    "d": item.lstrip("Dd") or "1", "q": scrub(_scalar(q or ask_titles.get((rshort, rel, item)) or Path(doc_s).name)),
-                                   "pick": scrub(_scalar(pk[:16])), "text": scrub(_scalar(str(txt)[:80]))})
+                                   "pick": scrub(_scalar(pk[:104] if _canon_pick(pk) else pk[:80])), "text": scrub(_scalar(str(txt)[:80]))})
 
     for pid in helmlib.list_plans():
         try:
@@ -4283,7 +4320,7 @@ def reports_view(prs, at, empty=False, covered=()):
             act_rows.append((_at(e), idx, e, m))
     for ts_e, _, e, m in sorted(act_rows, key=lambda x: (x[0], x[1]), reverse=True):
         raw_txt = str(e.get("text") or "").strip() or ("= recommended" if e.get("kind") == "take" else "")
-        pk = "recommended" if raw_txt == "= recommended" else (raw_txt[:1] if re.match(r"[A-Z](?:$|\s*[—:.(])", raw_txt) else "words")   # "I think…" is words
+        pk = "recommended" if raw_txt == "= recommended" else _leading_pick(raw_txt, "words")   # "I think…" is words
         add_ev(ts_e, "you", m.group(1), m.group(3), m.group(4), None, pk, raw_txt)
     att_src = os.environ.get("ATTENTION_LOG_DIR") or ((common.LOG_DIR / "attention") if common else None)
     att_dir = Path(att_src) if att_src else None   # no core, no variable: no attention rows, never the cwd's
@@ -4300,7 +4337,7 @@ def reports_view(prs, at, empty=False, covered=()):
             att_rows.append((helmlib._iso_ts(r.get("ts")) or 0.0, idx, r, rshort_a, hm.groups()))
     for ts_r, _, r, rshort_a, (rel, item, rest) in sorted(att_rows, key=lambda x: (x[0], x[1]), reverse=True):
         who = "you" if r.get("type") == "escalated" else ("yolo" if "yolo" in rest.lower() else "dnd" if "dnd" in rest.lower() else "auto")
-        add_ev(ts_r or None, who, rshort_a, rel, item, None, rest[:1] if re.match(r"[A-Z](?:$|\s*[—:.(])", rest) else "pick", rest)   # "I think…" is words
+        add_ev(ts_r or None, who, rshort_a, rel, item, None, _leading_pick(rest, "pick"), rest)   # "I think…" is words
     import asklib
     own_who = {asklib.owner().casefold(), helmlib.display(helmlib.people()[0]).casefold(), "owner", "you"}
     for ev_repo, pid in ship_evs:
@@ -4336,17 +4373,14 @@ def reports_view(prs, at, empty=False, covered=()):
             for (g_r, g_p, g_i), pks in s_p.items():
                 given[w].setdefault((g_r, _rel_in_repo(g_r, g_p, rtops), g_i), set()).update(pks)
 
-        def _letter(x):
-            return len(x) == 1 and x.isupper()
-
-        def _copy(g_pick, pks):   # git's copy unless both name a letter and the letters differ: a changed pick is its own
-            return not (_letter(g_pick) and pks and all(_letter(x) for x in pks) and g_pick not in pks)
+        def _copy(g_pick, pks):   # git's copy unless both name a canonical pick (letter/set) and they differ: a changed pick is its own
+            return not (_canon_pick(g_pick) and pks and all(_canon_pick(x) for x in pks) and g_pick not in pks)
         # newest first, as the other sources feed add_ev: an item answered twice in a window shows the answer that stands
         for ts_g, who, g_repo, g_rel, g_item, g_title, g_pick, g_ans in reversed(_reader_safe(git_answers, [], t_from, fence)):
             wi_g = win_of(ts_g)
-            # the same letter another source gave the item earlier in the week is git's copy whatever the gap: a branch
+            # the same pick another source gave the item earlier in the week is git's copy whatever the gap: a branch
             # landed curated, or one run on another host, dates the doc's answer at its landing
-            if wi_g is not None and _letter(str(g_pick or "")) and any(
+            if wi_g is not None and _canon_pick(str(g_pick or "")) and any(
                     str(g_pick) in given[w].get((g_repo, g_rel, g_item), ()) for w in range(0, min(wi_g + 2, len(given)))):
                 continue
             if wi_g is not None and any((g_repo, g_rel, g_item) in given[w] and _copy(str(g_pick or ""), given[w][(g_repo, g_rel, g_item)])
@@ -4450,11 +4484,11 @@ def reports_view(prs, at, empty=False, covered=()):
 AGE_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:s|m|min|h|d|w)\b")   # `m`: stalls' _ago ("gone 37m")
 BOARD_SIG_KEYS = ("column", "kind", "repo", "ref", "url", "doc", "session", "run", "course", "course_from", "github", "guarded",
                   "hash", "recommended", "reversible", "reopened", "plan_id", "plan_ids",   # S2: a new version; a ship gains or loses a polled decision
-                  "tier", "rec")   # S11: keel's tier moves without the hash (a no-pick answer git holds open)
+                  "tier", "rec", "pick_mode")   # keel's tier and answer shape can move without the hash
 # card_hash's own keys: BOARD_SIG_KEYS before S11 widened it. A missing key still hashes as null, so S11's tier and rec in
 # card_hash would move the digest of every card without its own hash (a stall, a PR, a memo) and bring every Later row
 # stored before back at once (S11's fix round, the landing review)
-CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec", "course_from"))
+CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec", "course_from", "pick_mode"))
 
 
 def board_sig(st, eng=None):

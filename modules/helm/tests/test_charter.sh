@@ -627,6 +627,8 @@ import json, os, sys, time
 ref = sys.argv[1]
 if ref == "sess-slow":
     time.sleep(5)
+else:
+    time.sleep(0.5)   # Healthy delivery deliberately outlasts the slow head's short deadline.
 print(json.dumps({"verdict": "delivered", "road": "mailbox", "target": ref, "why": "stand-in"}))
 PY
 chmod +x "$T/hail-slow"
@@ -635,6 +637,7 @@ import json, os, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 import charterlib
 hm, root = sys.argv[2], os.path.join(sys.argv[3], "fix1")
+from unittest.mock import patch
 os.makedirs(os.path.join(root, "memo"), exist_ok=True)
 os.environ.update(PLANS_DIR=os.path.join(root, "plans"), MEMO_STATE_DIR=os.path.join(root, "memo"),
                   STALLS_LOG=os.path.join(root, "stalls.jsonl"), STALLS_HAIL=os.path.join(sys.argv[3], "hail-slow"))
@@ -643,7 +646,12 @@ subprocess.run([hm, "task", "f1", "work"], check=True, stdout=subprocess.DEVNULL
 for s in ("sess-slow", "sess-p", "sess-q"):
     subprocess.run([hm, "charter", "--join", "f1", "--by", s, "--from", "testhost"], check=True, stdout=subprocess.DEVNULL)
 open(os.path.join(root, "charter-tried.json"), "w").write("{torn")
-charterlib.HAIL_TIMEOUT = 0.3
+hail, healthy_timeout = charterlib.hail, charterlib.HAIL_TIMEOUT
+def report_hail(sid, *args, **kwargs):
+    # Only the deliberate slow head gets a short deadline; healthy interpreters may start late on a busy runner.
+    with patch.object(charterlib, "HAIL_TIMEOUT", 0.3 if sid == "sess-slow" else healthy_timeout):
+        return hail(sid, *args, **kwargs)
+charterlib.hail = report_hail
 got = []
 for _ in range(3):
     n = [0]

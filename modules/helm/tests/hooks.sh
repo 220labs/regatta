@@ -55,6 +55,7 @@ check "$(echo '{"tool_name":"Bash"}' | CLAUDE_UNATTENDED=dispatch python3 "$H/as
 printf '{"t": 1, "text": "ASK tools D1 — the cadence"}\n' > "$AQ/mgr-7.jsonl"
 out=$(echo '{"session_id":"mgr-7"}' | ASK_QUEUE_DIR="$AQ" python3 "$H/ask_guard.py" prompt)
 check "$(echo "$out" | grep -c 'ASK tools D1')" "1" "a queued relay is printed at the skipper's next prompt"
+check "$(echo "$out" | grep -c -- '`--pick A+C` or `--pick none`')" "1" "  …its hint naming a Pick: any ASK's set beside the letter (keel-answer-shapes S9)"
 check "$(echo '{"session_id":"mgr-7"}' | ASK_QUEUE_DIR="$AQ" python3 "$H/ask_guard.py" prompt)" "" "  once"
 GQ="$T/askgit"; git init -q "$GQ"; mkdir -p "$GQ/.git/claude"
 echo '{"verdict":"none","asks":[{"repo":"garden","item":"D2","title":"which light","verdict":"none"}]}' > "$GQ/.git/claude/ask.json"
