@@ -3004,6 +3004,55 @@ def judge(peer=True, live_call=True, orca_held=None):
             "launch_held": sorted({tuple(x) for x in launch_held} | set(live_branches), key=lambda x: (str(x[0]), str(x[1])))}
 
 
+JUDGED_KEPT_S = 600   # how old the tick's judgment may be for the board's pass in the same poll to take it
+# the poll (helm's `ask poll`) starts the tick and the board as its own children: the parent's pid names the poll, so
+# a board pass never takes the judgment of an earlier poll whose tick ran while this poll's was killed or skipped
+
+
+def _judged_path():
+    # the board's own cache folder (helm_render.cache_root's rule): the board reads it, the tick writes it
+    return Path(os.environ.get("PLAN_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/plan") \
+        / "stalls-judged.json"
+
+
+def keep_judged(res, peer):
+    """The tick's judgment kept for the board's pass a minute later in the same ask poll (issue [board-pass-load]: both
+    judged every run of the fleet, 60 to 90 s each, and at load 20 the board's 240 s ran out). Written whole and before
+    the tick narrows it (acted_elsewhere), as the board's own judge would return it: a stall the tick acts on keeps its
+    card until the next poll's judgment, the price of judging once a poll. A judgment that will not encode is not kept,
+    and an earlier one it would have replaced is removed: the board judges itself. Returns RES."""
+    p = _judged_path()
+    try:
+        text = json.dumps({"at": time.time(), "host": helmlib.host(), "peer": bool(peer), "poll": os.getppid(),
+                           "res": res}, sort_keys=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(p)
+    except (OSError, TypeError, ValueError):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return res
+
+
+def kept_judged(peer, max_age=JUDGED_KEPT_S):
+    """The tick's judgment on this host, by this process's poll (the same parent), judged with the same `peer` and
+    under MAX_AGE seconds old, or None."""
+    try:
+        rec = json.loads(_judged_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or not isinstance(rec.get("res"), dict) or rec.get("host") != helmlib.host() \
+            or rec.get("peer") is not bool(peer) or rec.get("poll") != os.getppid():
+        return None
+    at = rec.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= time.time() - at < max_age:
+        return None
+    return rec["res"]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="stalls.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true")

@@ -25,6 +25,9 @@ set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 M="$(cd "$D/.." && pwd)"
 rc=0
+# The board's own backlog build is a detached `helm backlog --json` that outlives a case and races its cleanup
+# (board-pass-load's review): off in every part; test_backlog.py's cases of that road clear it themselves.
+export PLAN_NO_BACKLOG=1
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
 SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_doc_pages.py test_doc_watch.py"

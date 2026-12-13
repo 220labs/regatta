@@ -280,6 +280,7 @@
     else if (sn) { if (sn.length) n.push(['wait', (sn.length === 1 ? 'the stall check could not read: ' : 'the stall check could not read ' + sn.length + ' things, first: ') + sn[0], sn.join('\n')]); }
     else if (h.stalls_note) n.push(['wait', h.stalls_note]);   // a state from before board-fixes: its one line
     if (h.stalls_old) n.push(['park', h.stalls_old + ' stalls over ' + (h.stall_days || 7) + 'd (oldest ' + ago(h.stalls_oldest) + ')']);
+    if (h.runs_old) n.push(['park', plural(h.runs_old, 'run') + ' silent over ' + (h.stall_days || 7) + 'd, not shown (oldest ' + ago(h.runs_oldest) + ')']);
     if (h.stalls_aged) n.push(['park', h.stalls_aged + ' S3 past ' + (h.s3_max_age_h || 48) + 'h, not retried']);
     if (h.wip_idle) n.push(['park', plural(h.wip_idle, 'WIP PR') + ' idle']);
     return n.length ? '<ul class="hnotes" data-k="notes">' + n.map(function (x, i) { return '<li data-k="note-' + i + '"><span class="st ' + x[0] + '"' + (x[2] ? ' title="' + esc(x[2]) + '"' : '') + '>' + esc(x[1]) + '</span></li>'; }).join('') + '</ul>' : '';
@@ -1291,6 +1292,7 @@
     var h = S.header || {}, relayed = col('Parked / Relayed').filter(function (c) { return c.kind === 'ask'; }).length, foot = [];
     if (h.wip_idle) foot.push('idle WIP PRs <b>' + h.wip_idle + '</b>');
     if (h.stalls_old) foot.push('old stalls <b>' + h.stalls_old + '</b>' + (h.stalls_oldest ? ' (oldest ' + ago(h.stalls_oldest) + ')' : ''));
+    if (h.runs_old) foot.push('runs silent over ' + (h.stall_days || 7) + 'd <b>' + h.runs_old + '</b>' + (h.runs_oldest ? ' (oldest ' + ago(h.runs_oldest) + ')' : ''));
     if (h.stalls_landed) foot.push('landed stalls <b>' + h.stalls_landed + '</b>');
     if (relayed) foot.push('relayed asks <b>' + relayed + '</b>');
     foot.push('today <b>' + money(h.today_cost || 0) + '</b>');

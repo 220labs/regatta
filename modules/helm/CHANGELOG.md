@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The backlog reads a step's project as keel's lookout does (issue [backlog-s4-reads]): a backticked name in
+  parentheses that holds a `/` is a path in prose, not another repo (`project `demo` (`bin/x` is born in …)` sails),
+  and a session's placement `in <repo>/` counts only at its segment's start. A second repo written only as a path in
+  parentheses reads as this repo's: write it as a name.
+
 - The backlog's fence spares an open repo's whole key from the scrub (issue [backlog-s4-reads]): a confidential word
   inside an open key (`acme` in an open `clients/acme-tools`) no longer renames it `<scope>-tools`, which made the next
   pass's refence drop that repo's items; a word that runs past the key is still masked.
@@ -30,6 +35,18 @@
 - A doc keeps its group while its questions are picked or answered: one whose last question was picked moved to the end
   of the rest (some 21,000 px down a night's board) and read as gone before its Save. Only a mode's take moves a doc.
 
+- The board's poll pass fits under load (issue [board-pass-load]): it stood still from 01:09 to 02:29 on 2026-12-13 at
+  load 20. The board takes the stall judgment the tick made earlier in the same poll (`stalls.kept_judged`: this poll's,
+  by its parent pid, under 10 minutes old) instead of judging the fleet again; `landed_on_main` keeps its answers across passes
+  (`landed-proofs.json`: a landed tip stays landed for a day, a "not landed" holds an hour); and the backlog is built in
+  a child of its own (issue [backlog-s4-reads]), which a supervisor kills whole, git and gh reads included, at its
+  deadline. Under the poll the board starts it at most every 15 minutes (`HELM_BACKLOG_EVERY`), never waits for it, and
+  shows the last build whole, proposals and evolve, tidy and bug rows included, while the registry and guards read as
+  when it started and ended (as the starter's pass is taken), never one older than the page's; a hand-run waits up to
+  `HELM_BACKLOG_DEADLINE` as before, for the poll's build when one runs.
+- A skipper record's run card still `running` with no word for over `stall_days()` (7) is a header count, not a card,
+  and its WIP PR counts idle: a run that died before it reported an end kept its card `running` for good (64 on
+  2026-12-13, 56 past a week). A card waiting on the owner, blocked or parked keeps its place however old.
 - A doc's link on the board opens its spacesheep page wherever one is, GitHub only where none is (helm-course-links): the
   board read this host's keel pins alone, so a doc handed over on another Mac or a node opened on GitHub. `bin/doc_pages.py`
   reads the peers' pins in the board host's poll; a doc ship (the board, the VS Code view) and a lookout card link the

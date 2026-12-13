@@ -3452,6 +3452,60 @@ try:
     assert clipped.endswith(" …") and len(clipped) <= 64 and "202" not in clipped, clipped
     assert h.helmlib.clip("short", 60) == "short" and h.helmlib.clip(None, 60) == "" and len(h.helmlib.clip("x" * 90, 60)) <= 60
     assert h._stamp(at_0710, at_14, h._tz_info()) == h._hhmm(at_0710, h._tz_info()) and h._stamp(at_0710 - 86400, at_14, h._tz_info()) == "Nov 1"
+    # board-pass-load: a skipper record's run silent past stall_days() is a header count, no card; a ship's own task,
+    # an ended run and a younger silent one keep theirs
+    sk_old = {"kind": "task", "plan_id": "sk1", "status": "running", "updated": at_14 - 9 * 86400}
+    sk_young, sk_done, ship_old = dict(sk_old, updated=at_14 - 2 * 86400), dict(sk_old, status="done"), dict(sk_old, plan_id="ship1")
+    sk_wait = dict(sk_old, status="waiting")   # an old wait on the owner is no dead run: its card stays in his column
+    kept_r, n_old, oldest_r = h.old_runs([sk_old, sk_young, sk_done, ship_old, sk_wait], {"sk1"}, at_14)
+    assert (n_old, oldest_r, kept_r) == (1, sk_old["updated"], [sk_young, sk_done, ship_old, sk_wait]), (n_old, kept_r)
+    assert h.silent_run(sk_old, at_14) and not h.silent_run(sk_young, at_14) and not h.silent_run(sk_wait, at_14)
+    # board-pass-load: landed_on_main's answers kept across passes; a landed tip stays landed for LANDED_YES_S, a "not
+    # landed" holds for LANDED_NOT_S, and the file keeps what the last pass asked
+    import shutil as _sh, tempfile as _tf
+    lc, real_cr = Path(_tf.mkdtemp(prefix="landed-")), h.cache_root
+    h.cache_root = lambda: lc
+    try:
+        h._LANDED.clear()
+        assert h._landed_kept("t1", "m1") is None
+        h._landed_keep("t1", "m1", "every changed file identical on main")
+        h._landed_keep("t2", "m1", None)
+        h.landed_save(); h._LANDED.clear()
+        assert h._landed_kept("t1", "m2") == "every changed file identical on main"
+        assert h._landed_kept("t2", "m1") == "" and h._landed_kept("t2", "m2") == "", "a not-landed stands its hour"
+        h._LANDED["kept"]["t2"]["at"] -= 2 * h.LANDED_NOT_S
+        assert h._landed_kept("t2", "m1") is None, "past its hour it is proved again, at any main (a timed-out read)"
+        h._landed_keep("t2", "m1", None)
+        h.landed_save(); h._LANDED.clear()
+        assert set(json.loads((lc / "landed-proofs.json").read_text())) == {"t1", "t2"}
+        h._landed_kept("t1", "m3"); h.landed_save(); h._LANDED.clear()
+        assert set(json.loads((lc / "landed-proofs.json").read_text())) == {"t1"}
+        h._landed_kept("t1", "m3"); h._LANDED["kept"]["t1"]["at"] -= h.LANDED_YES_S + 1
+        assert h._landed_kept("t1", "m3") is None, "a landed proof is proved again after LANDED_YES_S (main may revert)"
+    finally:
+        h.cache_root = real_cr
+        h._LANDED.clear()
+        _sh.rmtree(lc, ignore_errors=True)
+    # board-pass-load: the tick's judgment kept for the board's pass in the same poll: same host and peer, young enough;
+    # one that will not encode is not kept (the board judges itself)
+    import stalls as _st
+    kj, real_jp = Path(_tf.mkdtemp(prefix="judged-")), _st._judged_path
+    _st._judged_path = lambda: kj / "stalls-judged.json"
+    try:
+        assert _st.kept_judged(True) is None
+        assert _st.keep_judged({"stalls": [{"session": "s1"}], "launch_held": [("repo", "branch")]}, True)["stalls"] == [{"session": "s1"}]
+        assert _st.kept_judged(True) == {"stalls": [{"session": "s1"}], "launch_held": [["repo", "branch"]]}
+        assert _st.kept_judged(False) is None and _st.kept_judged(True, max_age=0) is None
+        rec = json.loads((kj / "stalls-judged.json").read_text())
+        (kj / "stalls-judged.json").write_text(json.dumps(dict(rec, poll=rec["poll"] + 1)))
+        assert _st.kept_judged(True) is None, "an earlier poll's judgment is not this poll's"
+        _st.keep_judged({"stalls": [{"session": "s1"}]}, True)
+        _st.keep_judged({"stalls": {"not", "json"}}, True)
+        assert _st.kept_judged(True) is None and not (kj / "stalls-judged.json").exists(), \
+            "a judgment that will not encode removes the last: the board judges itself"
+    finally:
+        _st._judged_path = real_jp
+        _sh.rmtree(kj, ignore_errors=True)
     # Cross-repo PR #99 on the same branch name is NOT attributed to beta's p-done
     assert next(x for x in tdy["landed"] if x["what"] == "#99")["ship"] is None, tdy["landed"]
     assert tdy["ships_done"] == 1 and len(tdy["finished"]) == 1, tdy

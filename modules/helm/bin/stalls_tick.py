@@ -1218,7 +1218,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
                "unread": {k: True for k in ("hosts", "launches", "orca", "skippers", "canary", "queue")}}
     else:
         with helmlib.landed_cache_writable(not dry_run):
-            res = stalls.judge(peer=peer, orca_held=brake)
+            res = stalls.judge(peer=peer, orca_held=brake); dry_run or stalls.keep_judged(res, peer)   # the board takes it
     # S8: the judge judges every store it read (the board shows a yard's stalls); the tick acts on none
     # of a host that runs its own tick, and on no peer's while the registry cannot tell (fail closed)
     left = acted_elsewhere(res)

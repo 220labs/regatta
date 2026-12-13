@@ -4,6 +4,7 @@ import contextlib
 import io
 import inspect
 import json
+import shlex
 import os
 from pathlib import Path
 import subprocess
@@ -1983,25 +1984,132 @@ process.stdout.write(view.html());
         p = subprocess.run([str(cli), "backlog", "--limit", "arm"], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "on"), p.stderr)
 
+    def _backlog_cmd(self, body):
+        """A stand-in for `helm backlog --json`: a python script under this case's root, run by the supervisor."""
+        f = self.root / ("stand-in-%d.py" % len(list(self.root.glob("stand-in-*.py"))))
+        f.write_text(body)
+        return "%s %s" % (sys.executable, f)
+
+    def _until(self, test, what, limit=20):
+        import time
+        end = time.time() + limit
+        while time.time() < end:
+            if test():
+                return
+            time.sleep(0.1)
+        self.fail(what)
+
     def test_board_writes_before_a_slow_backlog(self):
         import helm_render as h
-        import threading
         d = self.root / "overview"
         d.mkdir()
         self.assertEqual(h.backlog_last(d)["sources"]["registry"], "not read yet")
         (d / "backlog.json").write_text(json.dumps({"items": [], "sources": {"registry": "last"}}))
         self.assertEqual(h.backlog_last(d)["sources"]["registry"], "last")
-        release = threading.Event()
-        self.addCleanup(release.set)
-        with patch.dict(os.environ, {"PLAN_NO_BACKLOG": "", "HELM_BACKLOG_DEADLINE": "0.2"}), \
-             patch.object(b, "build", side_effect=lambda: release.wait(5) or b.empty("late")):
+        cache, kid = self.root / "cache", self.root / "grandchild.pid"
+        # the build's own child (a git or gh read) records its pid and outlives the build unless its group is killed
+        slow = self._backlog_cmd("import subprocess, sys, time\n"
+                                 "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                                 "open(%r, 'w').write(str(p.pid))\ntime.sleep(60)\n" % str(kid))
+        # 10 s, not 2: the deadline also covers the supervisor's and the stand-in's Python starts, which a loaded runner
+        # slows past 2 s before the stand-in records its child (traps-suites, shortened deadlines)
+        with patch.dict(os.environ, {"PLAN_NO_BACKLOG": "", "HELM_BOARD_POLL": "", "HELM_BACKLOG_DEADLINE": "10",
+                                     "HELM_BACKLOG_CMD": slow}), patch.object(h, "cache_root", return_value=cache):
             self.assertIsNone(h.backlog_fresh(), "a missed deadline keeps the last backlog")
-        with patch.dict(os.environ, {"PLAN_NO_BACKLOG": "", "HELM_BACKLOG_DEADLINE": "5"}), \
-             patch.object(b, "build", side_effect=RuntimeError("/secret/path")):
+        self.assertTrue(kid.is_file(), "the stand-in's own child started")
+        pid = int(kid.read_text())
+
+        def gone():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False
+            # a killed child not yet reaped by its (also killed) parent reads as a zombie: ended
+            st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            return not st or st.startswith("Z")
+        self._until(gone, "the build's own child outlived the deadline (backlog-s4-reads)")
+        self.assertFalse((cache / "backlog-build.pid").exists(), "a killed build leaves no live pid file")
+        failing = self._backlog_cmd("import sys\nsys.stderr.write('/secret/path')\nsys.exit(1)\n")
+        with patch.dict(os.environ, {"PLAN_NO_BACKLOG": "", "HELM_BOARD_POLL": "", "HELM_BACKLOG_DEADLINE": "20",
+                                     "HELM_BACKLOG_CMD": failing}), patch.object(h, "cache_root", return_value=cache), \
+                patch.object(b.helmlib, "_common", return_value=self.c):
             got = h.backlog_fresh()
         self.assertEqual(got["sources"]["registry"], "a required backlog input is unreadable")
         self.assertNotIn("secret", json.dumps(got))
 
+    def test_the_polls_backlog_builds_beside_the_board_never_in_it(self):
+        import helm_render as h
+        cache, count = self.root / "cache", self.root / "builds.txt"
+        doc = b.empty("built")
+        # a built doc's fenced count (empty()'s is None), so the page checks below reach the as_of comparison
+        doc.update(as_of="2026-12-13T00:00:00+00:00", fenced={"repos": 0, "items": 0})
+        (self.root / "doc.json").write_text(json.dumps(doc))
+        quick = self._backlog_cmd("import sys\nopen(%r, 'a').write('x')\nsys.stdout.write(open(%r).read())\n"
+                                  % (str(count), str(self.root / "doc.json")))
+        env = {"PLAN_NO_BACKLOG": "", "HELM_BOARD_POLL": "1", "HELM_BACKLOG_CMD": quick, "HELM_BACKLOG_EVERY": "900"}
+        with patch.dict(os.environ, env), patch.object(h, "cache_root", return_value=cache), \
+                patch.object(b.helmlib, "_common", return_value=self.c):
+            self.assertIsNone(h.backlog_fresh(), "the first pass starts the build and waits for nothing")
+            self._until(lambda: h._backlog_built() is not None and not h._backlog_running(), "the build never wrote")
+            got = h.backlog_fresh()
+            self.assertEqual(got["sources"]["registry"], "built", "the next pass takes the finished build")
+            again = h.backlog_fresh(got)
+            self.assertEqual(again["sources"]["registry"], "built", "a young build shows on every pass, not once")
+            newer = dict(got, as_of="2026-12-14T00:00:00+00:00", fenced={"repos": 0, "items": 0})
+            self.assertIsNone(h.backlog_fresh(newer), "a build older than the page's (a starter's pass since) never replaces it")
+            self.assertEqual(h.backlog_fresh(b.empty("scope registry unreadable"))["sources"]["registry"], "built",
+                             "an empty page, stamped now, is built from nothing: a young build replaces it")
+            first_at = h._backlog_built()["at"]
+        self.assertEqual(count.read_text(), "x", "a build younger than HELM_BACKLOG_EVERY is not started again")
+        with patch.dict(os.environ, dict(env, HELM_BACKLOG_EVERY="0")), patch.object(h, "cache_root", return_value=cache), \
+                patch.object(b.helmlib, "_common", return_value=self.c):
+            h.backlog_fresh(got)
+            self._until(lambda: count.read_text() == "xx", "a build past HELM_BACKLOG_EVERY starts the next")
+            # its supervisor still writes the build and its pid file: wait it out, or tearDown races those writes
+            self._until(lambda: h._backlog_built()["at"] != first_at and not h._backlog_running(), "the next build never ended")
+        src = inspect.getsource(h.backlog_supervise)
+        self.assertIn("killpg", src)
+        self.assertNotIn("threading", inspect.getsource(h.backlog_fresh), "the build never runs in the board's process")
+
+
+    def test_a_build_shows_whole_while_its_fence_reads_the_same(self):
+        # as read_pass takes the starter's: a build made under today's registry and guards keeps its external rows (a
+        # proposal), one made under others is judged again (they wait for the next build), and a stale one is not shown
+        import helm_render as h
+        import time as _t
+        cache = self.root / "cache"
+        cache.mkdir()
+        doc = b.empty("ok")
+        rows = [b.item("demo", k, k + ":x", "a " + k) for k in ("proposal", "todo")]
+        for i in rows:
+            i["est"] = b.estimate(i, b.PRIORS, 0.1, {})
+        doc.update(items=rows, projects=[{"name": "demo"}], fenced={"repos": 0, "items": 0})
+        doc = b.public(doc, self.fence)
+        env = {"PLAN_NO_BACKLOG": "", "HELM_BOARD_POLL": "1", "HELM_BACKLOG_EVERY": "900"}
+
+        def shown(sig, age=0):
+            (cache / "backlog-build.json").write_text(json.dumps({"at": _t.time() - age, "sig": sig, "doc": doc}))
+            with patch.dict(os.environ, env), patch.object(h, "cache_root", return_value=cache), \
+                    patch.object(h, "_backlog_start", return_value=None), patch.object(b.helmlib, "_common", return_value=self.c):
+                got = h.backlog_fresh()
+            return got and sorted(i["kind"] for i in got["items"])
+        self.assertEqual(shown(b.pass_sig(b.Fence(self.c))), ["proposal", "todo"])
+        self.assertEqual(shown("another registry"), ["todo"])
+        self.assertIsNone(shown(b.pass_sig(b.Fence(self.c)), age=4000))
+
+    def test_the_supervisor_signs_a_build_only_when_its_fence_held(self):
+        # the sig is read before and after the build: one that moved drops it, and the board judges the build again
+        import helm_render as h
+        out, pidf = self.root / "build.json", self.root / "build.pid"
+        cmd = shlex.split(self._backlog_cmd("import json, sys\nsys.stdout.write(json.dumps({'items': []}))\n"))
+        for sigs, want in ((["a", "a"], "a"), (["a", "b"], None)):
+            seq = iter(sigs)
+            with patch.object(b, "pass_sig", side_effect=lambda fence: next(seq)), patch.object(h.os, "nice"), \
+                    patch.object(b.helmlib, "_common", return_value=self.c):
+                h.backlog_supervise(str(out), 20, str(pidf), cmd)
+            self.assertEqual(json.loads(out.read_text())["sig"], want, sigs)
 
     def test_keels_step_project_names_is_backlogs_twin(self):
         # keel's lookout and the backlog decide alike whether a step is this repo's (backlog-s4-reads): one
@@ -2115,7 +2223,7 @@ process.stdout.write(view.html());
             self.assertEqual(h.backlog_fresh()["sources"]["registry"], "reader disabled")
         src = inspect.getsource(h.overview)
         first = src.index("backlog_last(d)")
-        self.assertLess(src.index('"backlog.json"', first), src.index("backlog_fresh()"),
+        self.assertLess(src.index('"backlog.json"', first), src.index("backlog_fresh("),
                         "backlog.json is written before the fresh read, so the deploy always finds it")
 
 

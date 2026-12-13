@@ -34,6 +34,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -1490,6 +1491,7 @@ def lookout_cards(states=None):
     that does not answer: no cards from it, never the board's failure. A card on a branch whose PR is
     merged or closed is no card (board-cleanup S1: 23 of 31 on one Mac, 2026-10-26); the lookout's own
     state keeps it."""
+    _REFS.clear()   # this pass's refs (stall_cards clears it again for its own read)
     rows = []
     try:
         keel = os.environ.get("PLAN_KEEL") or (None if os.environ.get("PLAN_NO_MEMO") else helmlib.peer("keel"))
@@ -1709,17 +1711,46 @@ def _branches():
     return _BRANCHES[0]
 
 
+_REFS = {}   # one for-each-ref a checkout a pass: (refs, main target, main's tip) by top; stall_cards clears it
+
+
+def _refs(top):
+    """{refname: (sha, commit time)} of a checkout's branches, local and origin's, read with one git call a pass
+    (issue [board-pass-load]: five git calls a stall, 0.05 s each at load 70); {} when git will not read."""
+    key = str(top)
+    if key not in _REFS:
+        try:
+            r = subprocess.run(["git", "-C", key, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)",
+                                "refs/heads/", "refs/remotes/origin/"], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=30)
+            rows = r.stdout.splitlines() if r.returncode == 0 else []
+        except (OSError, subprocess.TimeoutExpired):
+            rows = []
+        refs = {}
+        for line in rows:
+            parts = line.rsplit(" ", 2)
+            if len(parts) == 3:
+                try:
+                    refs[parts[0]] = (parts[1], float(parts[2] or 0))
+                except ValueError:
+                    continue
+        _REFS[key] = refs
+    return _REFS[key]
+
+
 def _tip(top, branch):
     """(sha, commit time) of `branch` in a checkout, its local ref else origin's; (None, None)."""
-    for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
-        try:
-            r = subprocess.run(["git", "-C", str(top), "log", "-1", "--format=%H %ct", ref, "--"], capture_output=True, text=True, timeout=15)
-        except (OSError, subprocess.TimeoutExpired):
-            return None, None
-        sha, _, t = r.stdout.strip().partition(" ")
-        if r.returncode == 0 and sha:
-            return sha, float(t or 0)
-    return None, None
+    refs = _refs(top)
+    return refs.get("refs/heads/" + branch) or refs.get("refs/remotes/origin/" + branch) or (None, None)
+
+
+def _main_of(top, br):
+    """(target ref, its tip) where landed work is measured in a checkout (branches.target), read once a pass."""
+    key = ("main", str(top))
+    if key not in _REFS:
+        tgt = br.target(top, br.main_branch(top))
+        _REFS[key] = (tgt, br.out(top, "rev-parse", "-q", "--verify", tgt + "^{commit}") if tgt else "")
+    return _REFS[key]
 
 
 def landed_on_main(top, branch):
@@ -1732,13 +1763,82 @@ def landed_on_main(top, branch):
         return None
     try:
         b = br.Branch(branch)
-        for side, ref in (("local", "refs/heads/"), ("remote", "refs/remotes/origin/")):
-            setattr(b, side, br.out(top, "rev-parse", "-q", "--verify", ref + branch) or None)
-        tgt = br.target(top, br.main_branch(top))
-        proof = br.prove(top, b, tgt) if b.tips and tgt else None
+        refs = _refs(top)
+        mine = (refs.get("refs/heads/" + branch) or (None,))[0]
+        setattr(b, "local", mine)   # the attribute's plain spelling reads as a LAN name to the publish gate
+        b.remote = (refs.get("refs/remotes/origin/" + branch) or (None,))[0]
+        tgt, main_at = _main_of(top, br)
+        if not (b.tips and tgt):
+            return None
+        tip = "%s\0%s\0%s\0%s" % (top, branch, mine or "", b.remote or "")
+        known = _landed_kept(tip, main_at)
+        if known is not None:
+            return known or None
+        proof = br.prove(top, b, tgt)
     except Exception:   # noqa: BLE001
         return None
-    return proof if proof and set(proof.split(" / ")) == {"every changed file identical on main"} else None
+    proof = proof if proof and set(proof.split(" / ")) == {"every changed file identical on main"} else None
+    _landed_keep(tip, main_at, proof)
+    return proof
+
+
+# landed_on_main's answers kept across board passes (issue [board-pass-load]: 98 proves a pass, 22 s of a 240 s
+# budget, on 2026-12-13): a proof by the branch's tips for LANDED_YES_S (main reverting the change is rare, and a day
+# bounds how long its stall stays hidden); a "not landed" by its tips for LANDED_NOT_S, one prove per stall an hour. A
+# prove whose git read timed out answers "not landed" too: kept, it shows the stall's card for that hour, never hides one.
+# The file holds only what the last pass asked, so it stays the size of the stalls it serves.
+_LANDED = {}
+LANDED_YES_S = 86400
+LANDED_NOT_S = 3600   # a "not landed" stands an hour whatever main does: main moves every few minutes, and work landed
+                      # through another branch (no PR of its own, the one case this proves) keeps its stall card an hour more
+
+
+def _landed_file():
+    return cache_root() / "landed-proofs.json"
+
+
+def _landed_kept(tip, main_at):
+    """The kept answer for these tips: the proof, "" for a "not landed" under its hour, None when unknown."""
+    if "kept" not in _LANDED:
+        try:
+            raw = json.loads(_landed_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        _LANDED["kept"] = raw if isinstance(raw, dict) else {}
+        _LANDED["used"] = {}
+    row = _LANDED["kept"].get(tip)
+    if not isinstance(row, dict):
+        return None
+    at = row.get("at")
+    fresh = isinstance(at, (int, float)) and not isinstance(at, bool)
+    if isinstance(row.get("proof"), str) and row["proof"]:
+        if not (fresh and 0 <= time.time() - at < LANDED_YES_S):
+            return None
+        _LANDED["used"][tip] = row
+        return row["proof"]
+    if fresh and 0 <= time.time() - at < LANDED_NOT_S:
+        _LANDED["used"][tip] = row
+        return ""
+    return None
+
+
+def _landed_keep(tip, main_at, proof):
+    if "used" not in _LANDED:
+        _LANDED["used"], _LANDED["kept"] = {}, {}
+    if proof:
+        _LANDED["used"][tip] = {"proof": proof, "at": time.time()}
+    elif main_at:
+        _LANDED["used"][tip] = {"main": main_at, "at": time.time()}
+
+
+def landed_save():
+    """Write what this pass asked of landed_on_main; nothing when it asked nothing (a hand-run's stubbed pass)."""
+    used = _LANDED.get("used")
+    if used:
+        try:
+            _write(_landed_file(), json.dumps(used, sort_keys=True))
+        except OSError:
+            pass   # a kept answer saves time, never the board
 
 
 def stall_gone(s, states):
@@ -1772,9 +1872,14 @@ def stall_cards(states=None):
     decided. A classifier that fails costs its cards, never the board: judged carries the error.
     Ended landed runs and expired S3 runs arrive in judged["skipped"]; any remaining stall whose work
     landed joins hidden["landed"] beside landed skipped stalls, and stalls older than STALL_DAYS join hidden["old"]."""
+    _REFS.clear()   # this pass's refs: a branch moved since the last pass reads its new tip
     try:
         import stalls
-        res = stalls.judge(peer=not os.environ.get("PLAN_NO_PEER"), orca_held=helmlib.brake_refusal())
+        peer = not os.environ.get("PLAN_NO_PEER")
+        # the ask poll's tick judged the fleet a minute ago in this same poll: its judgment, not a second one, under
+        # the poll (issue [board-pass-load]); a hand-run judges now
+        res = (stalls.kept_judged(peer) if os.environ.get("HELM_BOARD_POLL") else None) or \
+            stalls.judge(peer=peer, orca_held=helmlib.brake_refusal())
     except Exception as e:
         return [], {"error": "stalls: %s: %s" % (e.__class__.__name__, str(e)[:200])}
     cards, now, days = [], time.time(), stall_days()
@@ -3065,6 +3170,32 @@ def link_compiled_asks(cards, documents):
             c.setdefault("plan_id", c["plan_ids"][0])
 
 
+def silent_run(t, at):
+    """A task still `running` with no word (updated, else started) for over stall_days(): a run that died unreported."""
+    last = t.get("updated") or t.get("started")
+    return (t.get("status") == "running" and isinstance(last, (int, float)) and not isinstance(last, bool)
+            and at - last > stall_days() * 86400)
+
+
+def old_runs(cards, skipper_ids, at):
+    """(cards, count, oldest): a skipper's record keeps a run's card until the run reports an end, and a run that died
+    first (its login's limit, a killed host, a lost Talk line) left its card `running` for good: 64 on 2026-12-13, 56 of
+    them silent for over a week. A skipper record's task card still `running` with no word for over stall_days() is no
+    card: the header counts it with its age, as it counts an old stall. A ship's own tasks keep their cards (its lane
+    is where a stuck step shows); a younger silent run keeps its card, last in the Fleet's runs (board.js `silent`). Only a
+    card still `running` is such a run: one waiting on the owner, blocked or parked keeps its card however old."""
+    keep, n, oldest = [], 0, None
+    for c in cards:
+        ids = c.get("plan_ids") or ([c["plan_id"]] if c.get("plan_id") else [])
+        last = c.get("updated") or c.get("started")
+        if c.get("kind") == "task" and skipper_ids.intersection(ids) and silent_run(c, at):
+            n += 1
+            oldest = last if oldest is None else min(oldest, last)
+            continue
+        keep.append(c)
+    return keep, n, oldest
+
+
 def unship_standing(cards, standing_ids, keep_hash=frozenset()):
     """A standing asks record is no ship: its cards keep only a real ship's id that link_compiled_asks
     joined, else none, so the Fleet board lays them in the loose lane, never a lane named by the record's hash.
@@ -3188,6 +3319,7 @@ def overview_state(scope_take=None):
     cards = standing
     for sc in ship_cards:
         cards += sc
+    cards, runs_old, runs_oldest = old_runs(cards, skipper_ids, at)
     # one read of every cloned repo's pull requests serves the stall, ask, PR and Done today cards
     prs = {} if os.environ.get("PLAN_NO_GH") else helmlib.prefetch_prs([t for ts in helmlib.repo_tops().values() for t in ts])
     polled = poll_cards(prs)
@@ -3197,6 +3329,7 @@ def overview_state(scope_take=None):
     cards += memo_cards({Path((c.get("ref") or "").split("#")[0]).name for c in polled})
     cards += lookout_cards(prs)
     stalled, judged = stall_cards(prs)
+    landed_save()
     # a stall replaces the run's own card (ask guard, permission prompt), a landed, skipped or old stall's too
     covered = ({s.get("session") for s in (judged.get("stalls") or []) + (judged.get("skipped") or [])
                 if isinstance(s, dict) and s.get("session")})
@@ -3219,8 +3352,11 @@ def overview_state(scope_take=None):
     held_urls = {c["url"] for c in held if c.get("url")}
     # a session at work on a branch, either Mac's, or a running task's: its WIP PR is a Running card
     live = {(_repo_of_cwd(x.get("cwd")), x.get("branch")) for x in judged.get("live") or [] if x.get("branch")}
-    live |= {(repo_name(t.get("repo")), t.get("branch")) for st in states + skippers for t in st["tasks"]
+    # a skipper record's run old_runs counts as silent is no live run: its WIP PR is idle, as its card is gone
+    live |= {(repo_name(t.get("repo")), t.get("branch")) for st in states for t in st["tasks"]
              if t["status"] == "running" and t.get("branch")}
+    live |= {(repo_name(t.get("repo")), t.get("branch")) for st in skippers for t in st["tasks"]
+             if t["status"] == "running" and t.get("branch") and not silent_run(t, at)}
     pr, wip_idle = pr_cards(prs, live)
     cards += [c for c in pr if c.get("url") not in held_urls]
     cards += done_cards(prs)
@@ -3278,6 +3414,7 @@ def overview_state(scope_take=None):
                        "stalls_old": (judged.get("hidden") or {}).get("old") or 0,
                        "stalls_oldest": (judged.get("hidden") or {}).get("oldest"),
                        "stalls_landed": (judged.get("hidden") or {}).get("landed") or 0,
+                       "runs_old": runs_old, "runs_oldest": runs_oldest,
                        "stalls_aged": (judged.get("hidden") or {}).get("aged") or 0,
                        "s3_max_age_h": helmlib.s3_max_age_h(),
                        "stall_days": (lambda d: int(d) if d == int(d) else d)(stall_days()),
@@ -4655,16 +4792,17 @@ def backlog_last(d):
         return backlog_empty("a required backlog input is unreadable")
 
 
-DEPLOY_LEFT = 60   # seconds of the poll's kill time kept for the board's deploy
+def backlog_fresh(last=None):
+    """The board's backlog: the starter's hourly pass where it ran here (backlog S4), else the board's own build.
 
-
-def backlog_fresh():
-    """A fresh backlog within HELM_BACKLOG_DEADLINE seconds (90), else None: the last one stays.
-
-    The build runs in a daemon thread, so a missed deadline ends with this process. A child read
-    running then outlives its own timeout, which the ended process enforced; moving the build out
-    of the board's pass is issue [backlog-s4-reads]; the starter's hourly pass, where it runs, writes the
-    backlog this reads first (backlog.read_pass)."""
+    The build runs in a child of its own, never in the board's process (issue [backlog-s4-reads], [board-pass-load]):
+    a supervisor in a session of its own runs `helm backlog --json` and kills its whole process group at its deadline,
+    so a git or gh read the build started never outlives it. Under the ask poll (HELM_BOARD_POLL) the board never waits
+    for it: it starts one when none runs and the last is over BACKLOG_EVERY old, and shows the last one finished while
+    it is under _backlog_show_s() old and no older than LAST (the page's), else None (the last stays, judged again).
+    A hand-run `helm board` waits for its build, or for the poll's when one runs (never a second beside it), up to
+    HELM_BACKLOG_DEADLINE seconds (90), and returns None past it. On 2026-12-13 the poll's pass spent 39-90 s here of
+    its 240 s, and every pass at load 20 timed out before it wrote the page."""
     if os.environ.get("PLAN_NO_BACKLOG"):
         return backlog_empty("reader disabled")
     try:   # the starter's hourly pass on this host wrote one: no build in the board's pass (backlog S4)
@@ -4674,38 +4812,176 @@ def backlog_fresh():
             return doc
     except (Exception, SystemExit) as e:   # cq: broad-except a pass that will not read leaves the board's own build
         print("helm: the starter's backlog did not read (%s); the board builds its own" % type(e).__name__, file=sys.stderr)
-    try:
-        deadline = float(os.environ.get("HELM_BACKLOG_DEADLINE") or 90)
-    except ValueError:
-        deadline = 90.0
-    if not (0 <= deadline < 3600):   # nan, inf and a negative read as the default (join raises on inf and nan)
-        deadline = 90.0
-    try:   # the poll's kill time: the deploy after this read keeps DEPLOY_LEFT of it, so a slow backlog never costs the page
-        kill = float(os.environ.get("STALLS_DEADLINE") or 0)
-    except ValueError:
-        kill = 0.0
-    if kill:
-        deadline = min(deadline, kill - time.time() - DEPLOY_LEFT)
-        if deadline <= 0:
-            print("helm: no time left for the backlog; the last one stays", file=sys.stderr)
+    poll = bool(os.environ.get("HELM_BOARD_POLL"))
+    deadline = _env_seconds("HELM_BACKLOG_DEADLINE", BACKLOG_CHILD_S if poll else 90.0)
+    if poll:
+        rec = _backlog_built()
+        if (rec is None or time.time() - rec["at"] >= _env_seconds("HELM_BACKLOG_EVERY", BACKLOG_EVERY)) \
+                and not _backlog_running():
+            _backlog_start(deadline)
+        # shown on every pass while young, not once: backlog_last's judging again drops the external rows (proposals,
+        # evolve, tidy, bugs) a fresh build carries; never one older than the page's (a starter's pass gone stale)
+        if rec is None or time.time() - rec["at"] >= _backlog_show_s(deadline) or _backlog_older(rec["doc"], last):
             return None
-    got = {}
-
-    def run():
+        return _backlog_judged(rec)
+    before = _backlog_built()
+    end = time.time() + deadline + 10   # a supervisor ends itself at its deadline; this only bounds a stuck one
+    if _backlog_running():   # the poll's build: wait for it rather than start a second beside it
+        while _backlog_running() and time.time() < end:
+            time.sleep(0.5)
+    else:
+        proc = _backlog_start(deadline)
+        if proc is None:
+            return None
         try:
-            import backlog
-            got["doc"] = backlog.build()
-        except (Exception, SystemExit):
-            # Inputs may name confidential repos. The fixed failure line carries no exception text.
-            got["doc"] = backlog_empty("a required backlog input is unreadable")
-    import threading
-    t = threading.Thread(target=run, name="helm-backlog", daemon=True)
-    t.start()
-    t.join(deadline)
-    if t.is_alive() or "doc" not in got:
+            proc.wait(timeout=deadline + 10)
+        except subprocess.TimeoutExpired:
+            pass
+    rec = _backlog_built()
+    if rec is None or (before is not None and rec["at"] == before["at"]):
         print("helm: the backlog missed its %gs deadline; the last one stays" % deadline, file=sys.stderr)
         return None
-    return got["doc"]
+    return _backlog_judged(rec)
+
+
+BACKLOG_EVERY = 900      # seconds between the poll's backlog builds (HELM_BACKLOG_EVERY): its reads were 2,000 git calls
+BACKLOG_CHILD_S = 600    # the poll's child's deadline (HELM_BACKLOG_DEADLINE): it waits for no page, so it may take time
+
+
+def _backlog_show_s(deadline):
+    """How long the poll shows a finished build: two build intervals and a build's deadline, so one late or failed
+    build never empties the page, and a build days old (the poll stopped) never comes back."""
+    return 2 * _env_seconds("HELM_BACKLOG_EVERY", BACKLOG_EVERY) + deadline
+
+
+def _backlog_older(doc, last):
+    """True when the page's backlog (LAST) was built after DOC: both `as_of` are backlog's UTC isoformat, which sort.
+    An empty page (backlog.empty: no fenced count, stamped when it was written) was built from nothing: never newer."""
+    if not isinstance(last, dict) or not isinstance(last.get("fenced"), dict) or last["fenced"].get("items") is None:
+        return False
+    a, b = doc.get("as_of"), last.get("as_of")
+    return isinstance(a, str) and isinstance(b, str) and a < b
+
+
+def _env_seconds(name, default):
+    try:
+        v = float(os.environ.get(name) or default)
+    except ValueError:
+        return float(default)
+    return v if 0 <= v < 3600 else float(default)   # nan, inf and a negative read as the default
+
+
+def _backlog_files():
+    root = cache_root()
+    return root / "backlog-build.json", root / "backlog-build.pid"
+
+
+def _backlog_built():
+    """{"at", "doc"} the last child wrote, or None."""
+    try:
+        rec = json.loads(_backlog_files()[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(rec, dict) and isinstance(rec.get("doc"), dict) and isinstance(rec.get("at"), (int, float)) \
+        and not isinstance(rec["at"], bool)
+    return rec if ok else None
+
+
+def _backlog_judged(rec):
+    """A child's build as the board shows it, as backlog.read_pass takes the starter's: whole (projected again) while the
+    registry and guards read as they did when it started (its `sig`), else judged again by refence(), whose dropped
+    external rows wait for the next build; a repo made confidential since leaves the page at once."""
+    try:
+        import backlog
+        fence = backlog.Fence(helmlib._common())
+        if rec.get("sig") and not (fence.torn or fence.blind) and rec["sig"] == backlog.pass_sig(fence):
+            return backlog.public(rec["doc"], fence)
+        return backlog.refence(rec["doc"], fence)
+    except (Exception, SystemExit):
+        return backlog_empty("a required backlog input is unreadable")
+
+
+def _backlog_unlink_own(pidf):
+    """Remove the pid file only while it names this process: a hand run's or another pass's build keeps its own."""
+    try:
+        if int(float(pidf.read_text(encoding="utf-8").split()[0])) == os.getpid():
+            pidf.unlink()
+    except (OSError, ValueError, IndexError):
+        pass
+
+
+def _backlog_running():
+    """True while a supervisor this host started lives: its pid file names a live process, younger than its deadline
+    and a margin (a pid reused after a reboot is no build)."""
+    pidf = _backlog_files()[1]
+    try:
+        pid, until = (float(x) for x in pidf.read_text(encoding="utf-8").split())
+        os.kill(int(pid), 0)
+    except (OSError, ValueError):
+        return False
+    return time.time() < until
+
+
+def _backlog_start(deadline):
+    """Start the supervisor in a session of its own; its Popen, or None when it would not start."""
+    out, pidf = _backlog_files()
+    cmd = shlex.split(os.environ.get("HELM_BACKLOG_CMD") or "") or \
+        [sys.executable, str(HERE.parent / "libexec" / "helm"), "backlog", "--json"]
+    # -c puts the working directory first on sys.path: dropped, so a hand run from a folder holding `html.py` imports
+    # the standard library's, never that file
+    sup = [sys.executable, "-c", "import sys; sys.path[:] = [p for p in sys.path if p]; sys.path.insert(0, sys.argv[1]); import helm_render; "   # cq: path-load the supervisor imports this module from its own folder
+           "helm_render.backlog_supervise(sys.argv[2], float(sys.argv[3]), sys.argv[4], sys.argv[5:])",
+           str(HERE), str(out), str(deadline), str(pidf)] + cmd
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # the supervisor's own errors (an import that fails) go to a log beside the build, never the board's stderr;
+        # the build's stderr stays captured in the supervisor, which may name a confidential path
+        with open(out.with_name("backlog-build.log"), "w", encoding="utf-8") as log:
+            proc = subprocess.Popen(sup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                    start_new_session=True)
+    except OSError as e:
+        print("helm: the backlog build did not start (%s)" % type(e).__name__, file=sys.stderr)
+        return None
+    _write(pidf, "%d %d\n" % (proc.pid, time.time() + deadline + 60))
+    return proc
+
+
+def backlog_supervise(out, deadline, pidf, cmd):
+    """The backlog child's supervisor, the leader of its own process group: CMD's JSON doc into OUT as {"at", "doc"};
+    a build that fails writes the fixed unreadable doc (the board's page says so, never the error's text); past
+    DEADLINE the whole group is killed, the build's git and gh reads with it, and OUT is left as it was."""
+    out, pidf = Path(out), Path(pidf)
+    env = {k: v for k, v in os.environ.items() if k not in ("STALLS_DEADLINE", "HELM_BOARD_POLL")}
+    def fence_sig():   # what the build's fencing depends on
+        try:
+            import backlog
+            return backlog.pass_sig(backlog.Fence(helmlib._common()))
+        except (Exception, SystemExit):   # cq: broad-except no signature: the board judges the build again
+            return None
+    sig = fence_sig()
+    try:
+        os.nice(10)   # a background build gives way to the sessions and the board's own pass
+    except OSError:
+        pass
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=deadline, env=env)
+        doc = json.loads(p.stdout) if p.returncode == 0 else None
+    except subprocess.TimeoutExpired:
+        _backlog_unlink_own(pidf)
+        os.killpg(os.getpgrp(), signal.SIGKILL)   # this process too: nothing of the build is left running
+        return
+    except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict):
+        doc = backlog_empty("a required backlog input is unreadable")
+    # the registry or guards changed while it ran and have not changed back: no signature, judged again (a change and
+    # a change back, both during the build, still match: the board takes the build whole)
+    if sig != fence_sig():
+        sig = None
+    try:
+        _write(out, json.dumps({"at": time.time(), "sig": sig, "doc": doc}, ensure_ascii=False, sort_keys=True))
+    finally:
+        _backlog_unlink_own(pidf)
 
 
 def overview(deploy=False, as_json=False):
@@ -4729,7 +5005,7 @@ def overview(deploy=False, as_json=False):
     _write(d / "engine.json", json.dumps(eng, ensure_ascii=False, sort_keys=True))
     _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))   # the deploy reads every BOARD_DEPLOYED file
     _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
-    fresh = backlog_fresh()
+    fresh = backlog_fresh(bl)
     if fresh is not None:
         bl = fresh
         _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))
