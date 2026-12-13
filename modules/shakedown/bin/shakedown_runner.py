@@ -47,6 +47,8 @@ YARD_NODE_MEMORY_REFUSED_RC = 3
 YARD_NODE_EXISTS_RC = 5
 QUEUE_REF = "refs/regatta/queue"
 REQUIRED_SCENARIO_ATTRS = ("NEEDS", "TIMEOUT_MIN", "SPENDS", "TARGETS", "drive", "expect")
+TARGET_NAMES = ("node", "live", "env")
+NEVER_LIVE = ("provision", "queue", "file", "lane-switch", "nightly", "desk")
 SCENARIO_FILE_RE = re.compile(r"^(\d{2})-([a-z0-9][a-z0-9-]*)\.py$")
 HOOK_PATH_RE = re.compile(r"modules/[a-z0-9-]+/hooks/[A-Za-z0-9_.-]+\.(?:py|sh)")
 PLUGIN_HOOK_RE = re.compile(r"hooks/([A-Za-z0-9_.-]+\.(?:py|sh))")
@@ -126,6 +128,26 @@ class ScenarioError(Exception):
     """Invalid scenario file or contract violation."""
 
 
+class TargetError(Exception):
+    """Unknown or not yet implemented target: a refusal, never a red."""
+
+
+def load_target(name: str) -> Any:
+    if name not in TARGET_NAMES:
+        raise TargetError("unknown target %r" % name)
+    path = Path(__file__).resolve().parents[1] / "targets" / (name + ".py")
+    spec = importlib.util.spec_from_file_location("shakedown_target_" + name, str(path))
+    if spec is None or spec.loader is None:
+        raise TargetError("could not load target %s" % name)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # cq: path-load loads the named target adapter
+    return mod
+
+
+def status_context(target: str) -> str:
+    return "shakedown/" + target
+
+
 # ---------------------------------------------------------------- scenario discovery
 
 
@@ -154,6 +176,17 @@ def validate_scenario(path: Path, mod: Any) -> None:
         raise ScenarioError("%s: SPENDS must be a list of strings" % path.name)
     if not isinstance(mod.TARGETS, list) or not all(isinstance(x, str) for x in mod.TARGETS):
         raise ScenarioError("%s: TARGETS must be a list of strings" % path.name)
+    if not mod.TARGETS or len(set(mod.TARGETS)) != len(mod.TARGETS) or set(mod.TARGETS) - set(TARGET_NAMES):
+        raise ScenarioError("%s: TARGETS must name distinct known targets, at least one" % path.name)
+    why_not = getattr(mod, "WHY_NOT", {})
+    if (not isinstance(why_not, dict) or set(why_not) != set(TARGET_NAMES) - set(mod.TARGETS)
+            or not all(isinstance(v, str) and v.strip() for v in why_not.values())):
+        raise ScenarioError("%s: WHY_NOT must explain exactly the omitted targets" % path.name)
+    name = path.stem.split("-", 1)[-1]
+    if name in NEVER_LIVE and "live" in mod.TARGETS:
+        raise ScenarioError("%s must never run on the live target" % name)
+    if name in ("build-claude", "build-codex", "build-agy") and set(mod.TARGETS) != set(TARGET_NAMES):
+        raise ScenarioError("%s must run on every target" % name)
     if not callable(mod.drive) or not callable(mod.expect):
         raise ScenarioError("%s: drive and expect must be callable" % path.name)
 
@@ -377,6 +410,12 @@ class FixtureNode:
         self.table = table
         self.ran: list[str] = []
 
+    def seed_build(self, road: str, run: dict[str, Any]) -> None:
+        self.sh("seed-build " + road)
+
+    def start_build(self, road: str, run: dict[str, Any]) -> None:
+        self.sh("start-build " + road)
+
     def sh(self, cmd: str) -> Any:
         self.ran.append(cmd)
         got = self.table.get(cmd)
@@ -398,6 +437,12 @@ class FixtureTruth:
         self.table = table
         self.poll = 0
         self._lists = set(table.get("_lists", []))
+
+    def landed(self, road: str, run: dict[str, Any]) -> list[tuple[str, Any, Any]]:
+        return [
+            ("the build's pull request merged", self.read("build.%s.merged" % road), True),
+            ("the build's file on origin", self.read("build.%s.file" % road), True),
+        ]
 
     def read(self, key: str) -> Any:
         got = self.table.get(key)
@@ -1309,6 +1354,8 @@ def _run_one_body(
     out: dict[str, Any],
 ) -> tuple[dict[str, Any], str | None]:
     unmet = [n for n in mod.NEEDS if done.get(n) != "green"]
+    if run.get("target", "node") not in mod.TARGETS:
+        return dict(out, verdict="blocked", why="scenario does not support this target"), None
     if unmet:
         why = "needs " + ", ".join("%s (%s)" % (n, done.get(n, "not run")) for n in unmet)
         return dict(out, verdict="blocked", why=why), None
@@ -1635,10 +1682,12 @@ def report_md(run: dict[str, Any], results: list[dict[str, Any]]) -> str:
     """Render the run's markdown report in the prototype's shape."""
     counts = {v: sum(1 for r in results if r["verdict"] == v) for v in VERDICTS}
     node_note = "reused for this run" if run.get("reuse") else "built from zero for this run"
+    node_suffix = " Node: %s." % node_note if run.get("target", "node") == "node" else ""
     lines = [
         "# Shakedown %s — %d green, %d red, %d blocked" % (run["id"], counts["green"], counts["red"], counts["blocked"]),
         "",
-        "Tree: `%s` at `%s`. Node: %s." % (run.get("tree", "main"), run.get("sha", "unknown"), node_note),
+        "Tree: `%s` at `%s`.%s" % (run.get("tree", "main"), run.get("sha", "unknown"), node_suffix),
+        "Target: `%s`. Status: `%s`." % (run.get("target", "node"), status_context(run.get("target", "node"))),
         "",
         "| Scenario | Verdict | Minutes | Spends | What decided it |",
         "| --- | --- | --- | --- | --- |",
@@ -1671,7 +1720,7 @@ def report_md(run: dict[str, Any], results: list[dict[str, Any]]) -> str:
         lines.append("Left queued: %s." % _one_line(str(run["left_queued"])))
     if run.get("lane_left_off"):
         lines.append("Builds lane: left off on the node (%s)." % _one_line(str(run["lane_left_off"])))
-    if "node_dropped" in run:
+    if "node_dropped" in run and run.get("target", "node") == "node":
         if run.get("drop_failed"):
             state = "drop failed"
         else:

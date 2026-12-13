@@ -37,6 +37,7 @@ def _load_cli_module() -> Any:
     loader = importlib.machinery.SourceFileLoader("shakedown_cli", str(BIN))
     spec = importlib.util.spec_from_file_location("shakedown_cli", str(BIN), loader=loader)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     loader.exec_module(mod)
     return mod
 
@@ -95,7 +96,10 @@ class ShakedownTests(unittest.TestCase):
         self.state.mkdir()
         self.hm.mkdir()
 
-    def run_cli(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def run_cli(self, *args: str, env_extra: dict[str, str] | None = None, smokes_only: bool = True) -> subprocess.CompletedProcess[str]:
+        # These S2 cases exercise the three smokes; the full target matrix is in test_targets.py.
+        if smokes_only and args[0] == "run" and "--only" not in args:
+            args = (*args, "--only", "provision,install,queue")
         env = dict(os.environ)
         for k in list(env):
             if k.startswith(("REGATTA", "CLAUDE", "DISPATCH_", "SHAKEDOWN_")) or k == "AUTOFINISH_CALLER_UNATTENDED":
@@ -121,12 +125,12 @@ class ShakedownTests(unittest.TestCase):
 
     # ------------------------------------------------------------ list & contract (R6)
 
-    def test_list_discovers_three_smokes_in_order(self) -> None:
+    def test_list_discovers_smokes_then_build_roads_in_order(self) -> None:
         r = self.run_cli("list", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         items = json.loads(r.stdout)
-        self.assertEqual([i["name"] for i in items], ["provision", "install", "queue"])
-        for item in items:
+        self.assertEqual([i["name"] for i in items], ["provision", "install", "queue", "build-claude", "build-codex", "build-agy"])
+        for item in items[:3]:
             self.assertEqual(item["spends"], [])
             self.assertEqual(item["targets"], ["node", "env"])
         self.assertEqual(items[0]["needs"], [])
@@ -1875,7 +1879,7 @@ class ShakedownTests(unittest.TestCase):
         ]
         self.assertEqual(R._extract_branch_moves(rows, night2), ["put", "removed"])
         # and a live run's topic carries the date, so two nights never share a key
-        src = BIN.read_text(encoding="utf-8")
+        src = (MOD / "targets" / "node.py").read_text(encoding="utf-8")
         self.assertIn('now_utc.strftime("%Y%m%d-%H%M%S")', src)
 
     def test_skiff_name_matches_whole_values_only(self) -> None:

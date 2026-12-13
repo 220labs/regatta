@@ -5,10 +5,10 @@ End-to-end verification of Regatta: one scenario set run across a nightly guest 
 ## Commands
 
 ```bash
-shakedown list [--json]
-shakedown report [--run ID] [--json]
+shakedown list [--target node|live|env] [--json]
+shakedown report [--target node|live|env] [--run ID] [--json]
 shakedown provision [--node NAME] [--tree REF] [--dry-run]
-shakedown run [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME] [--wall-min N] [--night-max USD] [--mem-floor-mib N] [--out DIR] [--fixture FILE] [--dry-run]
+shakedown run [--target node|live|env] [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME] [--wall-min N] [--night-max USD] [--mem-floor-mib N] [--out DIR] [--fixture FILE] [--dry-run]
 shakedown drop [--node NAME] [--dry-run]
 ```
 
@@ -23,11 +23,23 @@ Each scenario is a single Python file under `scenarios/` named `NN-name.py` defi
 - `drive(node, run)`: commands driven on the target; its return value is never the verdict
 - `expect(truth, run)`: list of `(what, got, want)` rows read from ground truth only
 
+`TARGETS` must name at least one known target, without duplicates. `WHY_NOT` gives a nonempty reason for each omitted target, and only those targets. The three build roads run everywhere; `provision`, `queue`, `file`, `lane-switch`, `nightly` and `desk` can never run on `live`. An explicit `--only` naming an unsupported scenario refuses before driving anything.
+
 The first three smokes (no model):
 
 - `provision`: launches and brings up the guest; checks the guest's `RUNNING` state from the hypervisor and zero `FAIL` lines from `up`.
 - `install`: checks `regatta check`'s exit on the node and that every hook file in the tree under test is wired on the node.
 - `queue`: toggles the node's builds lane, puts and cancels a probe entry, and checks the skiff queue ref's `put` -> `removed` moves, zero entries left, and zero skiff entries on the live queue ref.
+
+The three shared build scenarios, `build-claude`, `build-codex` and `build-agy`, call the driver's `seed_build(road, run)` then `start_build(road, run)`. Their `expect` calls `truth.landed(road, run)` for ground-truth rows about the merged pull request and expected files. They name no host, repository or target. `NEEDS` is empty because preparation belongs to each target: the live target starts from a seeded step and has no provision or design scenario.
+
+## Targets
+
+`--target` defaults to `node`. Each adapter lives in `targets/<name>.py`; its `run(args, selected, state, cli)` owns setup, repository selection, truth readers and the red's destination. `node.py` wraps the existing guest adapters and memory/cleanup behavior. Its real build methods stay blocked until S5 (Claude) and S9 (vendors). A bare node run leaves those roads out (`ROADS_BUILT` in `targets/node.py` names the built ones); a typed `--only` runs one, blocked. The `live` and `env` adapters refuse runs, including dry runs, until S15 and S32 respectively. `list` and `report` work for all three now.
+
+`--fixture` explicitly selects offline stand-ins, so all three targets and build roads can be tested before those adapters ship. Its command table answers `seed-build <road>` and `start-build <road>`; its truth table holds `build.<road>.merged` and `build.<road>.file`. Successful command output never proves a landing.
+
+Reports carry the target, `shakedown/<target>` status context and red destination. Bug IDs carry `sd-n-`, `sd-l-` or `sd-e-`; filing bugs and publishing statuses join in S7. Node history keeps its existing `<state>/runs/<ID>` path; live and env use `<state>/targets/<target>/runs/<ID>`. `report --target` selects that target's latest or named run; `report --file` verifies the target using the JSON report (beside a Markdown report); a Markdown report kept alone prints unverified unless `--target` is typed.
 
 ## Verdicts and bounds
 

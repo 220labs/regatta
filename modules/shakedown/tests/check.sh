@@ -15,3 +15,6 @@ mkdir -p "$HOME" "$(cfg_own)" "$REGATTA_STATE"
 printf '[user]\n\tname = CI\n\temail = ci%sexample.invalid\n[init]\n\tdefaultBranch = main\n' '@' > "$GIT_CONFIG_GLOBAL"
 echo "== shakedown"
 python3 "$D/test_shakedown.py" "$T"
+rc=$?
+python3 "$D/test_targets.py" "$T" || exit 1
+exit "$rc"

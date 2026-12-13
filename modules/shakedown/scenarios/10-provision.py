@@ -7,6 +7,7 @@ NEEDS: list[str] = []
 TIMEOUT_MIN: int = 40
 SPENDS: list[str] = []
 TARGETS: list[str] = ["node", "env"]
+WHY_NOT = {"live": "Production's hosts are not made from zero by a run."}
 
 
 def drive(node: Any, run: dict[str, Any]) -> None:

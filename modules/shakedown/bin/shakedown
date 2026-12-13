@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """shakedown — end-to-end verification of Regatta across a nightly guest, live builders, and an environment.
 
-    shakedown list [--json] [--scenarios-dir DIR]
+    shakedown list [--target node|live|env] [--json] [--scenarios-dir DIR]
         list scenario files in execution order with NEEDS, TIMEOUT_MIN, SPENDS and TARGETS
-    shakedown report [--run ID] [--file PATH] [--state-dir DIR] [--json]
+    shakedown report [--target node|live|env] [--run ID] [--file PATH] [--state-dir DIR] [--json]
         print the latest run's markdown report (or JSON with --json)
     shakedown provision [--node NAME] [--tree REF] [--state-dir DIR] [--dry-run]
         launch and bring up the ephemeral guest under shakedown's isolated state dir
-    shakedown run [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME]
+    shakedown run [--target node|live|env] [--only a,b] [--keep] [--reuse] [--tree REF] [--node NAME]
                   [--wall-min N] [--night-max USD] [--mem-floor-mib N]
                   [--out DIR] [--fixture FILE] [--scenarios-dir DIR] [--state-dir DIR] [--dry-run]
         run the selected scenarios, sampling host available memory each minute, and write the report
@@ -36,7 +36,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -225,7 +224,9 @@ def require_attended(verb: str, dry_run: bool) -> None:
             )
 
 
-def resolve_scenarios(scenarios_dir: Path, only_raw: str | None) -> list[tuple[str, Path, Any]]:
+def resolve_scenarios(
+    scenarios_dir: Path, only_raw: str | None, target: str = "node", built_roads_only: bool = False
+) -> list[tuple[str, Path, Any]]:
     discovered = R.discover_scenarios(scenarios_dir)
     if not discovered:
         raise Refused("no scenarios found in %s" % scenarios_dir)
@@ -236,8 +237,19 @@ def resolve_scenarios(scenarios_dir: Path, only_raw: str | None) -> list[tuple[s
         except R.ScenarioError as e:
             raise Refused(str(e)) from None
         loaded.append((name, path, mod))
+    eligible = [row for row in loaded if target in row[2].TARGETS]
     if not only_raw:
-        return loaded
+        if built_roads_only:
+            # A bare real run leaves out the build roads its target has not built yet (node: S5, S9): they could
+            # only block, turning a green run's exit 3, and their pre-drive limit check could drop a --keep
+            # guest. A typed --only still runs one and blocks honestly; `list` and stand-ins see all of them.
+            built = getattr(R.load_target(target), "ROADS_BUILT", None)
+            if built is not None:
+                eligible = [
+                    row for row in eligible
+                    if not row[0].startswith("build-") or row[0][len("build-"):] in built
+                ]
+        return eligible
     wanted = [x.strip() for x in only_raw.split(",") if x.strip()]
     if not wanted:
         raise Refused("--only named no scenarios")
@@ -245,8 +257,15 @@ def resolve_scenarios(scenarios_dir: Path, only_raw: str | None) -> list[tuple[s
     unknown = [x for x in wanted if x not in known]
     if unknown:
         raise Refused("unknown scenario(s) in --only: %s (known: %s)" % (", ".join(unknown), ", ".join(sorted(known))))
+    unsupported = [name for name, _, mod in loaded if name in wanted and target not in mod.TARGETS]
+    if unsupported:
+        raise Refused("scenario(s) unavailable on target %s: %s" % (target, ", ".join(unsupported)))
     want_set = set(wanted)
-    return [row for row in loaded if row[0] in want_set]
+    return [row for row in eligible if row[0] in want_set]
+
+
+def runs_dir(sdir: Path, target: str) -> Path:
+    return sdir / "runs" if target == "node" else sdir / "targets" / target / "runs"
 
 
 def _default_run_id() -> str:
@@ -300,7 +319,7 @@ def _tree_sha(tree_root: Path, ref: str) -> str:
 
 def cmd_list(args: argparse.Namespace) -> int:
     sdir = Path(args.scenarios_dir).expanduser() if args.scenarios_dir else module_root() / "scenarios"
-    rows = resolve_scenarios(sdir, None)
+    rows = resolve_scenarios(sdir, None, args.target)
     data = [
         {
             "name": name,
@@ -309,6 +328,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             "timeout_min": mod.TIMEOUT_MIN,
             "spends": list(mod.SPENDS),
             "targets": list(mod.TARGETS),
+            "why_not": getattr(mod, "WHY_NOT", {}),
             "summary": (getattr(mod, "__doc__", "") or "").strip().splitlines()[0] if getattr(mod, "__doc__", "") else "",
         }
         for name, path, mod in rows
@@ -332,24 +352,36 @@ def cmd_report(args: argparse.Namespace) -> int:
         p = Path(args.file).expanduser()
         if not p.is_file():
             raise Refused("report file not found: %s" % p)
+        meta = p if p.suffix == ".json" else p.with_name("report.json")
+        if args.target is None and not meta.is_file():
+            # A Markdown report kept on its own (a copy in a doc's folder): printed as before targets, unverified.
+            sys.stdout.write(p.read_text(encoding="utf-8"))
+            return EXIT_OK
+        try:
+            recorded = json.loads(meta.read_text(encoding="utf-8"))["run"].get("target", "node")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise Refused("could not read report target from %s: %s" % (meta, e)) from None
+        if recorded != (args.target or "node"):
+            raise Refused("report target is %s, requested %s" % (recorded, args.target or "node"))
         sys.stdout.write(p.read_text(encoding="utf-8"))
         return EXIT_OK
-    runs_dir = state_dir(args.state_dir) / "runs"
+    args.target = args.target or "node"
+    reports = runs_dir(state_dir(args.state_dir), args.target)
     if args.run is not None:
-        validate_run_id(args.run, runs_dir)
-    if not runs_dir.is_dir():
-        raise Refused("no shakedown runs recorded under %s" % runs_dir)
+        validate_run_id(args.run, reports)
+    if not reports.is_dir():
+        raise Refused("no shakedown runs recorded under %s" % reports)
     if args.run:
-        target_dir = (runs_dir.resolve() / args.run).resolve()
-        if target_dir.parent != runs_dir.resolve() or not target_dir.is_dir():
-            raise Refused("run %r not found under %s" % (args.run, runs_dir))
+        target_dir = (reports.resolve() / args.run).resolve()
+        if target_dir.parent != reports.resolve() or not target_dir.is_dir():
+            raise Refused("run %r not found under %s" % (args.run, reports))
     else:
         candidates = sorted(
-            [d for d in runs_dir.iterdir() if d.is_dir() and (d / "report.json").is_file()],
+            [d for d in reports.iterdir() if d.is_dir() and (d / "report.json").is_file()],
             key=lambda d: ((d / "report.json").stat().st_mtime, d.name),
         )
         if not candidates:
-            raise Refused("no shakedown reports found under %s" % runs_dir)
+            raise Refused("no shakedown reports found under %s" % reports)
         target_dir = candidates[-1]
     fname = "report.json" if args.json else "report.md"
     report_path = target_dir / fname
@@ -536,9 +568,12 @@ def _run_fixture(
         raise Refused("fixture %s must be a JSON object with a 'run' dict" % fx_path)
     wall_min, night_max, mem_floor = _resolve_run_bounds(args, fx)
     run: dict[str, Any] = dict(fx["run"])
+    run["target"] = args.target
+    run["status_context"] = R.status_context(args.target)
+    run["red_destination"] = R.load_target(args.target).RED_DESTINATION
     run.setdefault("id", _default_run_id())
-    runs_dir = sdir / "runs"
-    run["id"] = validate_run_id(run["id"], runs_dir)
+    reports = runs_dir(sdir, args.target)
+    run["id"] = validate_run_id(run["id"], reports)
     run.setdefault("tree", args.tree)
     run.setdefault("sha", "0000000")
     if args.node:
@@ -571,8 +606,8 @@ def _run_fixture(
         drop_guest=dropped_reasons.append,
         keep_node=args.keep,
     )
-    run_dest = (runs_dir.resolve() / run["id"]).resolve()
-    if run_dest.parent != runs_dir.resolve():
+    run_dest = (reports.resolve() / run["id"]).resolve()
+    if run_dest.parent != reports.resolve():
         raise Refused("invalid run id %r" % (run["id"],))
     md = R.write_report(run_dest, run, results)
     if args.out:
@@ -581,95 +616,8 @@ def _run_fixture(
     return _run_exit(run, results)
 
 
-def _run_live(
-    args: argparse.Namespace,
-    selected: list[tuple[str, Any]],
-    sdir: Path,
-) -> int:
-    wall_min, night_max, mem_floor = _resolve_run_bounds(args, None)
-    hv = read_config_key("hypervisor")
-    if not hv:
-        raise Refused("shakedown/hypervisor is unset under %s" % (config_dir() / "shakedown"))
-    validate_alias(hv)
-    node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
-    ssh_bin = os.environ.get("SHAKEDOWN_SSH", "ssh")
-    skiff_repo = read_config_key("repo")
-    live_queue_repo = _read_optional_config_file("wharf-runs/queue-repo")
-    raw_poll = os.environ.get("SHAKEDOWN_POLL_SECONDS", "60")
-    try:
-        poll_s = float(raw_poll)
-    except ValueError:
-        raise Refused("SHAKEDOWN_POLL_SECONDS must be a number, got %r" % (raw_poll,)) from None
-    # 0 is the fixture road's simulated clock; on the live road it would count R16's minutes as polls and turn
-    # the wall and night limits off, so a live run takes a real interval only
-    if not math.isfinite(poll_s) or poll_s <= 0:
-        raise Refused("SHAKEDOWN_POLL_SECONDS must be a finite number > 0, got %r" % (raw_poll,))
-    repo_arg = skiff_repo_arg(skiff_repo)
-    selected_names = [name for name, _ in selected]
-    if "queue" in selected_names and (not skiff_repo or not repo_arg):
-        raise Refused("shakedown/repo must be set under %s when running the queue scenario" % (config_dir() / "shakedown"))
-    yard_bin = find_yard_node()
-    tree_root = module_root().parents[1]
-    tree_commit = _verify_tree_ref(tree_root, args.tree)
-    now_utc = dt.datetime.now(dt.timezone.utc)
-    run_id = "sd-" + now_utc.strftime("%Y%m%d-%H%M%S")
-    run: dict[str, Any] = {
-        "id": run_id,
-        "tree": args.tree,
-        "sha": _tree_sha(tree_root, tree_commit),
-        "commit": tree_commit,
-        "node": node_name,
-        # The topic carries the date too: dispatch-queue's key (`<repo>--<topic>`) drops the branch's date, and its
-        # log keeps 14 days, so a time-only topic would share a key with an earlier night's probe at that time.
-        "probe_branch": "claude/%s/%s-sd-probe-%s" % (
-            node_name, now_utc.strftime("%Y-%m-%d"), now_utc.strftime("%Y%m%d-%H%M%S")
-        ),
-        "file_max": R.DEFAULT_FILE_MAX,
-        "reuse": bool(args.reuse),
-    }
-    if repo_arg:
-        run["repo_arg"] = repo_arg
-    trial_cfg, ssh_dir = node_state(sdir, node_name)
-    created_dirs = [d for d in (trial_cfg, ssh_dir) if not d.exists()]
-    trial_cfg.mkdir(parents=True, exist_ok=True)
-    ssh_dir.mkdir(parents=True, exist_ok=True)
-    node = R.LiveNode(node_name, yard_bin, trial_cfg, ssh_dir, ssh_bin=ssh_bin)
-    truth = R.LiveTruth(
-        hv,
-        node_name,
-        tree_root,
-        ssh_dir,
-        live_node=node,
-        ssh_bin=ssh_bin,
-        tree_ref=tree_commit,
-        skiff_repo=skiff_repo,
-        live_queue_repo=live_queue_repo,
-        probe_branch=run["probe_branch"],
-    )
-    node.set_launch_precheck(lambda: truth.read("incus.state"))
-    mem_sampler = R.LiveMemorySampler(hv, ssh_bin=ssh_bin)
-
-    def _stop_guest(reason: str) -> tuple[bool, str]:
-        del reason
-        # R19 stops the run's own guest: a sample taken before this run's launch began (its precheck read no guest
-        # of that name) or a --reuse would stop a guest an earlier --keep run left, whose precheck blocks this run
-        if not (node.owns_guest(run) or node.launch_begun):
-            return False, "not stopped: %s is not this run's guest" % node_name
-        return stop_ephemeral_guest(hv, node_name, ssh_bin=ssh_bin)
-
-    def _drop_guest(reason: str) -> tuple[bool, str]:
-        del reason
-        return drop_live_guest(node, node_name, ssh_dir, trial_cfg)
-
-    monitor = R.MemoryMonitor(mem_sampler.sample, floor_mib=mem_floor, stop_guest=_stop_guest)
-    # SIGTERM (a job's timeout) becomes an exception the runner catches: the guest is dropped and the report written.
-    # Ignored around the run, so the runner's handler hands back SIG_IGN and a TERM while the report is written waits
-    prev_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    try:
-        return _run_live_scenarios(args, selected, sdir, node, truth, run, monitor, _drop_guest, created_dirs,
-                                   poll_s=poll_s, wall_min=wall_min, night_max=night_max)
-    finally:
-        signal.signal(signal.SIGTERM, prev_term)
+def _run_live(args: argparse.Namespace, selected: list[tuple[str, Any]], sdir: Path) -> int:
+    return R.load_target(getattr(args, "target", "node")).run(args, selected, sdir, sys.modules[__name__])
 
 
 def _run_live_scenarios(
@@ -703,7 +651,7 @@ def _run_live_scenarios(
         for d in created_dirs:
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
-    run_dest = sdir / "runs" / run["id"]
+    run_dest = runs_dir(sdir, run["target"]) / run["id"]
     md = R.write_report(run_dest, run, results)
     if args.out:
         R.write_report(Path(args.out).expanduser(), run, results)
@@ -722,14 +670,20 @@ def _run_exit(run: dict[str, Any], results: list[dict[str, Any]]) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     require_attended("run", args.dry_run)
     sdir_scenarios = Path(args.scenarios_dir).expanduser() if args.scenarios_dir else module_root() / "scenarios"
-    rows = resolve_scenarios(sdir_scenarios, args.only)
+    rows = resolve_scenarios(sdir_scenarios, args.only, args.target, built_roads_only=not args.fixture)
     selected = [(name, mod) for name, _, mod in rows]
+    if not selected:
+        raise Refused("no scenarios support target %s" % args.target)
+    unavailable = getattr(R.load_target(args.target), "UNAVAILABLE_REASON", None)
+    if unavailable and not args.fixture:
+        raise R.TargetError(unavailable)
     sdir = state_dir(args.state_dir)
     if args.dry_run:
         wall_min, night_max, mem_floor = _resolve_run_bounds(args, None)
         node_name = validate_node_name(args.node or read_config_key("node") or DEFAULT_NODE)
         lines = [
             "dry-run: run",
+            "  target: %s (status=%s)" % (args.target, R.status_context(args.target)),
             "  node: %s (tree=%s, keep=%s, reuse=%s)" % (node_name, args.tree, args.keep, args.reuse),
             "  scenarios: %s" % ", ".join(name for name, _ in selected),
             "  limits: wall=%dm, night_max=%s, mem_floor=%dMiB"
@@ -785,6 +739,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--scenarios-dir", help="override scenarios directory")
     p_run.add_argument("--state-dir", help="override shakedown state directory")
     p_run.add_argument("--dry-run", action="store_true", help="print plan without running or writing state")
+    for command in (p_list, p_run):
+        command.add_argument("--target", choices=R.TARGET_NAMES, default="node", help="where scenarios run (default: node)")
+    # report's default stays None so a lone Markdown --file prints unverified; every other road reads it as node.
+    p_rep.add_argument("--target", choices=R.TARGET_NAMES, default=None, help="where the run ran (default: node)")
     return p
 
 
@@ -799,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return dispatch[args.verb](args)
-    except Refused as e:
+    except (Refused, R.TargetError) as e:
         sys.stderr.write("shakedown: %s\n" % e)
         return EXIT_REFUSED
     except (KeyboardInterrupt, R.Interrupted):

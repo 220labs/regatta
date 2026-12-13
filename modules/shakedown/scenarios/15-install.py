@@ -7,6 +7,7 @@ NEEDS: list[str] = ["provision"]
 TIMEOUT_MIN: int = 5
 SPENDS: list[str] = []
 TARGETS: list[str] = ["node", "env"]
+WHY_NOT = {"live": "The daily production check already reads its installed hooks."}
 
 
 def drive(node: Any, run: dict[str, Any]) -> None:
