@@ -2821,7 +2821,7 @@ check "$(tail -1 "$T/s4.out")" "PASS" \
 
 echo "helm-board-ux S6: [helm-s4-s3s], skippers_view, reports_view (07:00 cut), K6/scope fencing, board_sig, POST /action open (code -n -g), and skipper hail pointer"
 cat > "$T/s6_py.py" <<'PY'
-import datetime as dt, io, json, os, socket, subprocess, sys, time, zoneinfo
+import datetime as dt, io, json, os, re, socket, subprocess, sys, time, zoneinfo
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])

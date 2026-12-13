@@ -6,7 +6,9 @@ docs with an open ask had their page pinned on another host and 14 under another
 of those links opened GitHub.
 
     poll(deadline)     the ask poll's read on the board host, at most every EVERY_S (HELM_DOC_PAGES_EVERY): each peer's
-                       pins over ssh, all at once (asklib.peer_hosts(), ASK_SSH; a confidential yard is no peer there).
+                       pins over ssh, all at once (asklib.peer_hosts(), ASK_SSH). A configured wharf-runs/ssh alias is
+                       read whatever its scope (a discovered confidential yard is not), so the cache may hold a
+                       confidential repo's pin keys; a card's guard drops them on the shared board.
                        A host that does not answer keeps the rows last read, for KEEP_S
     Pages(pins, peers) one render's index; find(repo, branch, rel) answers {"url", "space", "branch", "here"} or None
                        (`here`: this host's pin): the doc's own branch first, this host's pin before a peer's, then the

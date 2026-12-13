@@ -1264,7 +1264,7 @@ PY
   has "$pb" "ask poll: board failed" "  …which says so"
   printf '#!/bin/sh\necho "left $((STALLS_DEADLINE - $(date +%%s))) poll $HELM_BOARD_POLL"\n' > "$T/boardstub"; chmod +x "$T/boardstub"
   pb=$(ASK_BOARD_CMD="$T/boardstub" ASK_BOARD_TIMEOUT=100 python3 -c 'import sys; from importlib.machinery import SourceFileLoader; SourceFileLoader("ask_mod", sys.argv[1]).load_module().poll_board()' "$B/ask" 2>&1)
-  check "$(echo "$pb" | sed 's/left \(9[0-9]\|100\) /left ok /')" "ask poll: board — left ok poll 1" "  it is handed its kill time (the shared board stood still for 15 days without)"
+  check "$(echo "$pb" | sed -E 's/left (9[0-9]|100) /left ok /')" "ask poll: board — left ok poll 1" "  it is handed its kill time (the shared board stood still for 15 days without)"
   ck=$(cd "$B" && HELM_BOARD_POLL=1 python3 -c '
 import helmlib as h
 seen = []
