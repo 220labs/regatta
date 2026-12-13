@@ -2413,6 +2413,7 @@ rm "$T/running.$OWNL"; "$B/dispatch" $BR --repo "$T/repo" --cancel >/dev/null
 check "$(pl | wc -l | tr -d ' ')" "0" "a job that is not running (pending, or left by a dead run) is cleared"
 
 echo "a run that fires while the one that scheduled it is alive waits for it"
+python3 "$B/../tests/idle_wait.py" || fail "a next marker arriving during the idle check is named in the end reason"
 : > "$T/claude.calls"
 STUB_RUN=work DISPATCH_IDLE=100000 DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/first.log" "$B/dispatch" $BR --repo "$T/repo" &
 FP=$!; for _ in $(seq 1 150); do grep -q "== claude" "$HOME/first.log" 2>/dev/null && break; sleep 0.2; done

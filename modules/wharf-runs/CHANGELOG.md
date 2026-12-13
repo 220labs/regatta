@@ -7,10 +7,12 @@
   adapter's `keep(seconds)` lets one pass over many sessions share one read of the registry, the live runs and the
   logins' project folders; nobody else's read is kept.
 
+- CI success-path fixtures allow real Git/Python startup time: stale-DIRTY-after-push uses the normal per-call budget while keeping its simulated polling clock, and the merged-contract linger case gives setup thirty seconds while its local command runs longer. A refused call reports `ci-unavailable` instead of masking its reason with a missing-summary error; timeout-specific cases retain their shortened budget.
 - finish-spine-5k: dispatch's build prompt names each review agent's report path in its brief (the verifier's too);
   the agent writes the report and hands back one line, each path named per round and removed before its
   spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 
+- The watcher's idle-end reason rechecks the next-run marker after its idle checks, so a successor arriving during those checks is named. A deterministic regression reproduces the dispatch-2 missing-reason failure without processes or sockets.
 - `dispatch --ship` keeps owner picks (ship-steps S3): `--step SN=BRANCH`, `--skip`, `--only` and
   `--clear-picks`, stored on origin's `refs/ship-picks/<doc path>-<sha256>` as an orphan commit under the store's
   own git identity, pushed through the normal pre-push hook with an exact lease (a moved store says to plan again,

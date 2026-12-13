@@ -4318,7 +4318,6 @@ def watch_loop(path, st, start, busy, started):
         # stall in the sleep (review of 2026-10-08): it is held awake throughout. The default,
         # `--background deny`, has no background job to stall.
         hold_awake(status != "idle" or st.get("background") == "allow")
-        waited = os.path.exists(path + ".next")   # for the end's reason; idle_limit reads it too
         limit = idle_limit(path, st)
         # an API error ends the turn at once, and the warm cache is worth keeping: a minute idle
         # (NEXT_IDLE), not the idle limit. The nudge is re-read before the post (send), and when it
@@ -4381,6 +4380,8 @@ def watch_loop(path, st, start, busy, started):
                 kind = last_kind(st, rec)
                 close_window(st)   # before the process: see close_window
                 end_session(st)
+                # after() may have written the marker during the idle-limit reads above.
+                waited = os.path.exists(path + ".next")
                 return finish(path, st, "idle %d min%s%s" % (idle_s // 60, ", the next run waiting" if waited else "", errored),
                               closing=kind) or 0
         # a run not busy yet is snapshotted as it goes (the file keeps the last screen it showed): a

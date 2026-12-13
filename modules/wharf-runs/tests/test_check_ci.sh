@@ -1411,8 +1411,10 @@ First step description.
         # is the state before this push, waited past (the fetch that tells it is kept rare)
         self.set_state(pr=True, merge_state='DIRTY', no_checks_polls=2)
         m = self.ci_module()
-        rc, tick = self.run_main(m)
-        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        # Keep the normal per-call budget for real Git/Python starts; the fake clock drives the poll window.
+        rc, tick = self.run_main(m, call_timeout=60.0)
+        unavailable = self.out / 'ci-unavailable'
+        self.assertEqual(rc, 0, unavailable.read_text() if unavailable.exists() else 'no CI green summary')
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
         self.assertEqual(sum(e[:2] == ['git', 'fetch'] for e in self.events()), 2)   # check's own, one probe in 60 s
         self.assertFalse(any(e[:2] == ['git', 'merge'] or '--force-with-lease' in ' '.join(e) for e in self.events()))
@@ -2663,7 +2665,7 @@ First step description.
             spec.loader.exec_module(m)
         return m
 
-    def run_main(self, m, minutes='1', merge='0'):
+    def run_main(self, m, minutes='1', merge='0', *, call_timeout=5.0):
         """check_ci.main() on a fake clock: pauses count, real gh stand-ins answer (or time out for real)."""
         from unittest.mock import patch
         self.out.mkdir(exist_ok=True)
@@ -2672,7 +2674,7 @@ First step description.
         clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
         argv = ['check_ci.py', str(self.wt), str(self.out), minutes, merge]
         with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
-             patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', 5.0):
+             patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', call_timeout):
             rc = m.main()
         return rc, tick[0]
 
@@ -2831,9 +2833,9 @@ First step description.
         self.main_adds_gate()
         # The helper cannot publish. The fallback must run main's newly added input first, and keep its red
         # when the CI-covered script is still running at the window (the old lists allowed PENDING).
-        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='8')
+        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='30')
         self.set_state(pr=True, push_refused=True)
-        (self.wt / 'local.sh').write_text('echo ran >> "$LOCAL_MARK"\nsleep 30\n')
+        (self.wt / 'local.sh').write_text('echo ran >> "$LOCAL_MARK"\nsleep 60\n')
         self.g('add', '.'); self.g('commit', '-qm', 'slow CI-covered script')
         p = self.run_check('--ci-pending', '30')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
