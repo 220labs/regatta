@@ -377,7 +377,7 @@ q = {"entries": [
      "args": ["--account", "acct-hidden", "--login-prefer"],
      "wip_hold": "held: secret has 16 open PRs (limit 15)",
      "pinned_why": "uncommitted work in " + sys.argv[2] + "/wt on claude/alpha/2026-11-01-i", "pin_kind": "weird"},
-    {"qid": "fleet:open--j", "key": "open--j", "topic": "j", "repo": "open", "state": "queued", "host": "beta",
+    {"qid": "fleet:open--j", "key": "open--j", "topic": "j", "repo": "open", "state": "running", "host": "beta", "uncertain": True, "unseen_s": 1800,
      "pinned_why": "a reason no held_here writes yet"},
     {"qid": "fleet:open--l", "key": "open--l", "topic": "l", "repo": "open", "state": "queued", "kind": "finish", "host": "beta",
      "pin_kind": "typed", "pinned_why": "moved from this host's landing queue (finish-as-task)", "by": "4567cdef-0000-1111",
@@ -420,6 +420,7 @@ hasnt "$v" "@" "  nor an address"
 hasnt "$v" "$T" "an entry's refusal text is cut of its path"
 check "$(qe fleet:open--r 'e["state"], e["ran_on"], e["relayed_at"], e["priority"], sorted(set(e) & {"args", "env"})')" "('relayed', 'beta', 1700000000, 'high', [])" \
   "ask-resume-road S1: a relayed entry is shown, labelled by its state, the host it ran on and when; no args or env"
+check "$(qe fleet:open--j 'e["uncertain"], e["unseen_s"]')" "(True, 1800)" "S10: the queue uncertainty flag and unseen age reach the board"
 check "$(echo "$v" | j 'd["relayed"]')" "1" "  counted apart: no host claims it, so no held or waiting step"
 hasnt "$v" "the asker's words" "  its note never reaches the page"
 check "$(qe fleet:open--p 'e["state"], e["park"], e["ran_on"]')" "('parked', 'built: its landing takes it', 'beta')" \

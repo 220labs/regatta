@@ -37,6 +37,9 @@ window.ENGINE_SRC = (function () {
   var m = function (min) { return NOW - min * 60; }, h = function (hrs) { return NOW - Math.round(hrs * 3600); };
   var LIM = { avail: 15, swap: 8, rate: 8, load_max: 1.2 };
   return {
+    queue_health: { cached: true, jobs: { parked: 2 }, activity: { put: 4, done: 3 },
+      audit: { at: NOW, findings: 0, uncertain: false },
+      breakers: [{ host: 'node-1', kind: 'build', state: 'open', trips: 2, until: NOW + 3600 }] },
     hosts: {
       at: NOW, here: 'host-a',
       hosts: {

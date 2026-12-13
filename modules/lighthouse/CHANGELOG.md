@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Queue no-eat S10: `hosts` carries a running queue job's uncertainty flag and unseen age to the board.
+
 - `burst tick` runs in the armed minute desk job: configured cloud VMs start by price efficiency and stop after
   draining, with a monthly ledger/ceiling, budget alarms through helm, and pinned SSH
   alias address refresh. Failed Spot starts yield to the next tier; unread state/spend holds starts and enforces

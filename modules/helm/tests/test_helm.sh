@@ -8793,8 +8793,8 @@ d = dec(mem_of(), empty)
 print("gone:", d["action"], d["why"].startswith("2 retries spent"))
 # one of the two started (its follow-up line): that one ran, and the other still waits in the queue
 d = dec(mem_of(base(4000, action="started", retry_t=1000, new_run="r2.json")), held)
-print("one-ran:", d["action"], "retry 2 of 2" in d["why"])
-# both started: the retries that ran are spent, raised as before
+print("one-ran:", d["action"], "the queue owns the retry" in d["why"])
+# Both started, but the queue still holds this job: it owns any continuation and its cards.
 d = dec(mem_of(base(4000, action="started", retry_t=1000, new_run="r2.json"),
                base(5000, action="started", retry_t=3400, new_run="r3.json")), held)
 print("both-ran:", d["action"], d["why"].startswith("2 retries spent"))
@@ -8802,9 +8802,9 @@ print("both-ran:", d["action"], d["why"].startswith("2 retries spent"))
 one = kt.Memory([base(500, action="wait", why="first seen"), base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
                  base(1000, **dict(a1, attempt=1))])
 print("no-second:", dec(one, held, t=1000 + 41 * 60)["action"])
-# held past QUEUE_WAIT_MAX after its put (a start hold, a lane off, the branch's finish): counted again, so a dead build still raises
-print("stale:", dec(mem_of(), held, t=3400 + kt.QUEUE_WAIT_MAX + 1)["action"])
-# a queue that does not read holds nothing here: the retries count, so a dead build is still raised
+# Past the six hours that once bounded the wait: the queue owns the retry, regardless of this tick's clock.
+print("stale:", dec(mem_of(), held, t=3400 + 6 * 3600 + 1)["action"])
+# An unread queue still holds the job; the tick never starts a second retry owner.
 d = dec(mem_of(), json.dumps({"entries": [], "unreadable": True, "why": ["torn"]}))
 print("unread:", d["action"], d["why"].startswith("2 retries spent"))
 # a retry claimed at once and put back when it fired (`queued again:` in its log, nothing on stdout): no `queued`
@@ -8817,6 +8817,13 @@ print("put-back:", dec(back, held)["action"], dec(back, empty)["action"])
 late = kt.Memory([base(500, action="wait", why="first seen"), base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
                   base(1000, **dict(a1, attempt=1)), base(20000, action="started", retry_t=1000, new_run="r2.json")])
 print("late-start:", dec(late, empty, t=20000 + 5 * 60)["action"], dec(late, empty, t=20000 + 41 * 60)["action"])
+# S10: even the first retry, or an old retry whose run ended, belongs to the ledger for every held state.
+fresh = kt.Memory([base(500, action="wait", why="first seen")])
+for state in ("queued", "claimed", "running", "waiting", "landing", "parked", "relayed", "uncertain"):
+    data = json.loads(held)
+    data["entries"][0].update(state=state, job_id="job-qstep", park={"code": "land"})
+    assert dec(fresh, json.dumps(data), t=999999)["action"] == "wait", state
+print("ledger-held: all states, no prior retry needed")
 # dispatch refuses --priority beside --note while a finish of the branch waits: once more without it
 calls = []
 def tool(argv, env, timeout=None):
@@ -8848,16 +8855,76 @@ check "$qr_out" \
 held: wait True True
 gone: raise True
 one-ran: wait True
-both-ran: raise True
+both-ran: wait False
 no-second: wait
-stale: raise
-unread: raise True
+stale: wait
+unread: wait False
 put-back: wait raise
 late-start: wait go
+ledger-held: all states, no prior retry needed
 prio-refused: [True, False] retry False
 prio: high high low None None None
 keys: True" \
   "a retry dispatch only queued waits uncounted while the queue holds its branch (no second retry, no raise); gone from the queue, or run, it counts; the record's priority rides along"
+
+echo "an unread queue (queue-no-eat S10): a stall raised to the owner stays raised through the outage, and the pass says why"
+cat > "$QR/outage.py" <<'PY'
+import json, os, sys, types
+tree, T = sys.argv[1], sys.argv[2]
+for d in ("cfg/regatta", "cfg/helm", "home", "st", "plans", "sess", "askcache"):
+    os.makedirs(os.path.join(T, d))
+def w(p, s):
+    with open(os.path.join(T, p), "w") as f:
+        f.write(s)
+w("cfg/home", tree + "\n"); w("cfg/regatta/owner", "Sam\n"); w("cfg/regatta/laptop", "laptop\n"); w("cfg/helm/people", "Sam\n")
+w("cfg/regatta/guarded", "transcripts\n"); w("cfg/helm/logbook-repo", "owner-x/logbook-x\n"); w("cfg/helm/mention", "@someone-x\n")
+w("repos.json", json.dumps({"repos": {"demo": {}}, "scopes": {"dock": {"repos": ["demo"], "yard": "testhost"}}}))
+w("surfaces.json", json.dumps({"notify": {"testhost": ["github-issue"]}, "ask": {"parked": True}}))
+w("st/armed", '{"by": "suite", "ts": "x", "t": 0}')
+w("dq", '#!/bin/sh\ncat "$DQ_JSON"\n'); os.chmod(os.path.join(T, "dq"), 0o755)
+for k in list(os.environ):
+    if k.startswith(("DISPATCH_", "CLAUDE_", "REGATTA_", "HELM_", "STALLS_", "PLAN_", "ASK_", "AUTOFINISH", "SKIPPER")):
+        os.environ.pop(k)
+os.environ.update(HOME=T + "/home", REGATTA_HOME=tree, REGATTA_CONFIG=T + "/cfg", CLAUDE_REPOS_JSON=T + "/repos.json",
+    PLANS_DIR=T + "/plans", STALLS_LOG=T + "/stalls.jsonl", STALLS_STATE_DIR=T + "/st", STALLS_ESCALATIONS=T + "/escalations.jsonl",
+    SURFACES_FILE=T + "/surfaces.json", SURFACES_HOST="testhost", PLAN_HOST="testhost", STALLS_PEERS="", STALLS_REPOS="",
+    STALLS_ORCA="0", STALLS_CANARY="0", PLAN_NO_SKIPPERS="1", PLAN_NO_WHARF="1", PLAN_NO_GH="1", PLAN_NO_HOSTS="1",
+    PLAN_NO_DEPLOY="1", ASK_SESSIONS_DIR=T + "/sess", ASK_CACHE_DIR=T + "/askcache", STALLS_DISPATCH_QUEUE=T + "/dq",
+    DQ_JSON=T + "/q.json", STALLS_DISPATCH=T + "/no-dispatch", PLAN_PROJECTS_DIR=T + "/projects", HELM_DEADMAN=T + "/none")
+sys.path.insert(0, tree + "/modules/helm/bin")
+import stalls, stalls_tick as st
+calls = []
+def push(via, title, body, labels=("stall",), msg=None):
+    calls.append("OPEN")
+    return {"road": "github-issue", "issue": 100, "said": "issue #100"}
+st._ASK = types.SimpleNamespace(push=push, notice=lambda title, body, **k: push("x", title, body),
+    issue_state=lambda n, s, c: (calls.append(s.upper()), (True, None))[1], withdraw=lambda via, row: None,
+    rung_road=lambda via: (via == "github-issue", None if via == "github-issue" else "none"),
+    stall_road=lambda h=None: (True, None), gh_api=lambda *a, **k: (200, {}, None), logbook=lambda: ("owner-x/logbook-x", None))
+s = {"class": "S1", "host": "testhost", "repo": "demo", "topic": "qstep", "branch": "claude/t/2026-11-20-qstep", "action": "retry",
+     "title": "qstep: run died", "evidence": [], "column": "Blocked", "rule": "nothing woke it", "key": ["testhost", "demo", "qstep", "b10b"],
+     "key_kind": "step", "run": "r1.json", "depth": 1, "dispatch": {"repo": "/x/demo"}}
+stalls.judge_runs = lambda *a, **k: ([dict(s)], [])
+w("stalls.jsonl", "".join(json.dumps(dict({k: s[k] for k in ("host", "repo", "branch", "topic", "class", "run", "key", "key_kind")}, t=t, **kw)) + "\n"
+    for t, kw in ((500, dict(action="wait", why="first seen")), (1000, dict(action="retry", what="redispatch", attempt=1, why="x")),
+                  (3400, dict(action="retry", what="redispatch", attempt=2, why="x")))))
+reads = {"entries": [], "unreadable": False, "why": []}
+down = {"entries": [], "unreadable": True, "why": ["fleet: the home does not answer"]}
+owns = {"entries": [{"qid": "fleet:demo--qstep", "repo": "demo", "branch": s["branch"], "kind": "build", "state": "queued"}], "unreadable": False, "why": []}
+for t, q in ((100000, reads), (100300, down), (100600, down), (101300, down), (101600, reads), (101900, owns), (102600, owns), (103300, owns)):
+    w("q.json", json.dumps(q)); os.environ["STALLS_NOW"] = str(t); n = len(calls)
+    r = st.tick(peer=False)
+    print(t, [d[1]["action"] for d in r["decisions"]], calls[n:], sum(str(x).startswith("queue: unreadable") for x in r["notes"]))
+PY
+check "$(python3 "$QR/outage.py" "$(cd "$B/../../.." && pwd)" "$QR/outage" 2>&1)" \
+"100000 ['raise'] ['OPEN'] 0
+100300 ['wait'] [] 1
+100600 ['wait'] [] 1
+101300 ['wait'] [] 1
+101600 ['raise'] [] 0
+101900 ['wait'] [] 0
+102600 ['wait'] ['CLOSED'] 0
+103300 ['wait'] [] 0" "  no close and no second issue while the queue's home is down; one the queue then holds is the queue's, and closes"
 
 echo "eligible_rows: a login whose last probe failed is no fallback (orca-launcher S6)"
 ER="$(mktemp -d)"

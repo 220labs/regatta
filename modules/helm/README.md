@@ -82,6 +82,19 @@ A stop is judged by its first line, as the adapter and dispatch read it. The ada
 transcript read clears this terminal-stop fact on a new prompt or assistant activity. The last reply's
 words and API-error flag alone cannot prove that a live waiting session is still stopped on that turn.
 
+Parked queue jobs are answered by a person with
+`ask answer queue:QID retry|cancel|brief --job JOB --park-at TIME --lease-n N --from NAME`.
+The issue supplies the job, park timestamp and lease number. Retry starts a fresh budget while
+retaining the job and its history; cancel records its proof. For `brief`, publish the changed
+brief for the same branch topic first: dispatch reads its newest committed brief. A built park
+keeps its landing/rebuild roads, and a finish has no build brief. Unattended answers and answers
+to an older job or park are refused. The tick retries only branches the queue no longer holds.
+
+The Engine room's queue digest shows the last 24 hours of puts and completions, parked jobs now,
+and eaten zero only with a fresh, readable, non-cached audit verdict. Its health read uses this
+host's last queue fetch. Audit incidents stay open until the owner closes them; a finding can
+age out of the log without being repaired.
+
 ## spacesheep plans
 
 Helm works with no spacesheep at all and uses what a paid plan adds (facts from spacesheep.dev/plans

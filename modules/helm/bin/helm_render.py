@@ -5139,7 +5139,7 @@ ENGINE_ALLOW = {
                                "pin_kind": _V, "pin_why": _V, "pinned_why": _V, "by": _V, "pin_login": _V,   # S4 + pin-why
                                "model_why": _V, "account_why": _V,
                                "ran_on": _V, "relayed_at": _V,   # a relayed entry's (ask-resume-road S1)
-                               "park": _V}],   # a parked ledger job's park in hosts' fixed words (queue-no-eat S3)
+                               "park": _V, "uncertain": _V, "unseen_s": _V}],
                   "dropped": _V, "local_only": _V, "fence_unreadable": _V, "unreadable": _V, "guard_unread": _V, "relayed": _V,
                   "parked": _V},
         "logins": [{"label": _V, "eligible": _V, "primary": _V, "parked": _V, "why": _V, "sampled": _V,
@@ -5417,6 +5417,41 @@ def engine_hosts_mark(h):
     return h
 
 
+def queue_health_pick(d, audit, at):
+    """Only the open fleet's counts and breaker states leave this host; never a trial key, ring or fault code."""
+    fleet = (d.get("stores") or {}).get("fleet") if isinstance(d, dict) else None
+    fleet = fleet if isinstance(fleet, dict) else {}
+    picked = engine_pick(fleet, {"jobs": {k: _V for k in ("queued", "reserved", "running", "landing", "parked", "done")},
+                                 "activity": {k: _V for k in ("put", "done", "parked")},
+                                 "breakers": [{k: _V for k in ("host", "kind", "state", "trips", "until", "canary")}]})
+    a = engine_pick(audit, {"at": _V, "findings": _V, "legacy": _V}) if isinstance(audit, dict) else None
+    if a is not None:
+        stamp = a.get("at")
+        a["uncertain"] = bool(audit.get("unread") or audit.get("cached") or not isinstance(stamp, (int, float))
+                              or not 0 <= at - stamp <= 7200)
+    return dict(picked, at=d.get("at") if isinstance(d, dict) else None, cached=bool(fleet.get("cached")),
+                unread=not bool(fleet) or bool(d.get("unreadable")), audit=a)
+
+
+def queue_health():
+    """The board reads the queue clone hosts just refreshed and S6's audit file; no further fetch."""
+    stub = os.environ.get("HELM_QUEUE_HEALTH")
+    if not stub and (os.environ.get("PLAN_NO_HOSTS") or os.environ.get("HELM_HOSTS")):
+        return None
+    q = stub or helmlib.peer("dispatch-queue")
+    if not q:
+        return None
+    try:
+        p = subprocess.run([sys.executable, str(q), "health", "--json", "--store", "fleet", "--cached"],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        d = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        d = None
+    # dispatch-queue's logdir(), where `regatta check` reads it too: never the core's LOG_DIR, another folder
+    audit, _, _ = _engine_file(Path.home() / "Library" / "Logs" / "claude-weekly" / "queue-audit.json")
+    return queue_health_pick(d, audit, time.time())
+
+
 def engine_state(raw=None, at=None, hosts=_READ):
     """The Engine room's document (engine.json): the five sources through ENGINE_ALLOW, each with its state and `at`.
     `raw` holds overview_state's ops answers (`ops`, `intake`); without it they are read here."""
@@ -5467,13 +5502,14 @@ def engine_state(raw=None, at=None, hosts=_READ):
         if isinstance(e.get("by"), str):   # a session's first 8, as S4's hosts cuts it: never a whole id
             e["by"] = e["by"][:8]
     out["sources"] = srcs
+    out["queue_health"] = queue_health() if h else None
     return out
 
 
 # what moves on every sample of an unchanged fleet: clocks, gauges and the history, never worth a new version
-ENGINE_SIG_DROP = {"at", "as_of", "age_s", "sampled", "created", "queued_at", "claimed_at", "started", "since",
+ENGINE_SIG_DROP = {"at", "as_of", "age_s", "unseen_s", "sampled", "created", "queued_at", "claimed_at", "started", "since",
                    "five_hour_resets", "seven_day_resets", "history", "load", "mem", "five_hour", "seven_day",
-                   "fable_week", "used", "week_used", "share", "net_amount", "oldest_days", "near"}
+                   "fable_week", "used", "week_used", "share", "net_amount", "oldest_days", "near", "activity"}
 ENGINE_SIG_TEXT = {"reason", "why", "last_refusal", "no_sample"}   # a judge's line carries the gauges in digits
 ENGINE_STALE_S = 30 * 60   # a row this old reads unread on the page: crossing it is a change
 ENGINE_QUIET_S = 48 * 3600   # engine_adapter.js's QUIET: a row this old is folded under Gone quiet, a change too

@@ -1760,6 +1760,10 @@ def cmd_answer(a):
     no = owner_route_refusal(a)
     if no:
         raise SystemExit(no)
+    if str(a.doc).startswith("queue:"):
+        return queue_park_answer(a)
+    if getattr(a, "job", None) or getattr(a, "park_at", None) is not None or getattr(a, "lease_n", None) is not None:
+        raise SystemExit("ask answer: --job, --park-at and --lease-n go with queue:QID")
     line = RELAYED_ANSWER % (a.frm, a.source, dt.date.today().isoformat(), relayed_body(a))
     # --pick writes the closed shape keel reads as its letter (relay-letter); only free text is judged for a no pick
     no = ask_mode_refusal(a, a.doc) or (None if getattr(a, "pick", None) else nopick_line_refusal(a, line))
@@ -3353,6 +3357,39 @@ def cmd_pend(a):
         add_pending(top, r["rel"], r["item"], r["line"], r.get("from") or "skipper", unattended=unattended)
         print("pending %s %s" % (r["rel"], r["item"]))
     return 0
+
+
+def queue_park_answer(a):
+    """Three owner answers for the exact park its issue names; the queue alone changes its job."""
+    if unattended_caller():
+        raise SystemExit("ask answer: a parked job's answer is the owner's word; an unattended caller is refused")
+    if asklib.typed_board_source(a.source):
+        raise SystemExit("ask answer: the board source is reserved for the board's own answer road")
+    if a.item not in ("retry", "cancel", "brief") or not a.job or a.park_at is None or a.lease_n is None:
+        raise SystemExit("ask answer queue:QID retry|cancel|brief --job JOB --park-at TIME --lease-n N --from NAME")
+    if a.text.strip():
+        raise SystemExit("ask answer: publish a changed brief on the branch, then answer brief with no extra text")
+    if a.no_send or a.no_commit or a.send_only or a.pick or a.force:
+        raise SystemExit("ask answer: a queue park's answer takes no document-delivery flags")
+    q = os.environ.get("ASK_DISPATCH_QUEUE") or helmlib.peer("dispatch-queue")
+    if not q:
+        print("ask answer: no dispatch-queue here", file=sys.stderr)
+        return 4
+    argv = [sys.executable, str(q), "cancel" if a.item == "cancel" else "unpark", a.doc[len("queue:"):],
+            "--job", a.job, "--park-at", str(a.park_at), "--lease-n", str(a.lease_n)]
+    # no --why: --from and --source are free text, and the queue pushes a reason to the fleet ref (its own words stand)
+    if a.item == "brief":
+        argv += ["--changed-brief"]
+    if a.dry_run:
+        argv += ["--dry-run"]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print("ask answer: the queue gave no receipt (%s); read the job before answering again" % type(e).__name__, file=sys.stderr)
+        return 4
+    print(r.stdout, end="")
+    print(r.stderr, end="", file=sys.stderr)
+    return r.returncode
 
 
 def queue_verb(*args):
@@ -7334,6 +7371,9 @@ def main(argv=None):
     s.add_argument("--send-only", action="store_true"); s.add_argument("--gen", type=int)
     s.add_argument("--script", action="store_true", help="use callable transports only; keep local commits or pending answers without a transport")
     s.add_argument("--branch"); s.add_argument("--repo")
+    s.add_argument("--job", help="the parked queue job named in its issue")
+    s.add_argument("--park-at", type=int, help="the exact park named in its issue")
+    s.add_argument("--lease-n", type=int, help="the lease number named in the park's issue")
     # the run's mode and needs from its road back, for the fresh run resume starts (round 6)
     s.add_argument("--mode", choices=("ask", "default", "dnd", "yolo")); s.add_argument("--needs")
     s = sp.add_parser("listen"); s.add_argument("--session"); s.add_argument("--plan"); s.add_argument("--max", type=int, default=3)

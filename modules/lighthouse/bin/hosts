@@ -78,7 +78,7 @@ KEEP_STORES = ("fleet",)   # the reader's store: a scope's local queue never lea
 ENTRY_KEYS = ("key", "topic", "state", "priority", "kind", "host", "prefer", "prefer_off", "running_on", "queued_at",
               "put_at", "claimed_at", "claimed_by", "attempts", "needs", "last_refusal", "refused_by",
               "pin_kind", "pin_why", "pinned_why", "model_why", "account_why", "by",   # pin reasons are scrubbed below
-              "relayed_at", "ran_on")   # a `relayed` entry's (ask-resume-road S1): when its run relayed, the host it ran on
+              "relayed_at", "ran_on", "uncertain", "unseen_s")
 # A held pin's why (dispatch-queue's held_here) in fixed words: the reason names a commit, and a later one could name a
 # path or a branch, so the page gets the kind of reason, never its text (S4; the first match wins)
 HELD_WORDS = (("diverged work:", "diverged work: branch reconciliation needed"),

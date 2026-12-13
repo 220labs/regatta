@@ -132,7 +132,9 @@
         after: Array.isArray(e.after) && e.after.length ? e.after.map(function (t) { return topicStep(t).step; }).join(', ') : null,
         age: mins(e.queued_at) || 0, attempts: num(e.attempts) || 0, refusal: typeof e.last_refusal === 'string' && e.last_refusal ? e.last_refusal : null,
         refusedBy: e.refused_by && typeof e.refused_by === 'object' ? Object.keys(e.refused_by).sort() : [], runningOn: e.running_on || null, claimedAt: mins(e.claimed_at),
-        queued: e.state === 'queued', relayed: e.state === 'relayed', parked: e.state === 'parked', why: '', state: '', tone: 'wait', acts: [] };
+        queued: e.state === 'queued', relayed: e.state === 'relayed', parked: e.state === 'parked', landing: e.state === 'landing',
+        uncertain: !!e.uncertain || ['queued', 'relayed', 'parked', 'landing', 'running', 'claimed', 'reserved', 'waiting'].indexOf(e.state) < 0,
+        why: '', state: '', tone: 'wait', acts: [] };
       var pinned = q.pin && byHost[q.pin];
       // ask-resume-road S1: a build whose run ended on its RELAYED line, kept for the skipper's answer. No host claims
       // it, so it is neither queued nor claimed, never aged into bad (it waits on a person by design, up to its 7 days)
@@ -141,7 +143,9 @@
       // queue-no-eat S3: a ledger job parked (built and waiting for its landing, an answer, or a person's --person).
       // As a relayed row: no host claims it, never aged into bad, never counted as claimed; Cancel is its one act
       else if (q.parked) { q.state = 'parked · ' + (typeof e.park === 'string' && e.park ? e.park : 'for a person'); q.tone = 'wait'; q.why = 'no host claims it' + (typeof e.ran_on === 'string' && e.ran_on ? '; its run was on ' + e.ran_on : ''); q.acts = ['cancel']; }
-      else if (e.state === 'running' || e.state === 'claimed') { q.state = (e.state === 'claimed' ? 'claimed by ' : 'running on ') + (q.runningOn || e.claimed_by || '?') + (q.claimedAt != null ? ' · ' + q.claimedAt + ' min ago' : ''); q.tone = 'run'; q.acts = ['watch', 'end']; }
+      else if (q.landing) { q.state = 'landing · awaiting merge proof'; q.tone = 'wait'; q.why = 'the recorded head must be proved merged'; q.acts = ['watch']; }
+      else if (q.uncertain) { q.state = 'uncertain · ' + (q.runningOn || String(e.state || 'state unread')); q.why = 'no takeover: read the job on its host before acting' + (num(e.unseen_s) != null ? '; unseen ' + Math.round(e.unseen_s / 60) + ' min' : ''); q.tone = 'wait'; q.acts = ['watch']; }
+      else if (e.state === 'running' || e.state === 'claimed' || e.state === 'reserved') { q.state = (e.state === 'running' ? 'running on ' : 'claimed by ') + (q.runningOn || e.claimed_by || '?') + (q.claimedAt != null ? ' · ' + q.claimedAt + ' min ago' : ''); q.tone = 'run'; q.acts = ['watch', 'end']; }
       else if (e.state === 'waiting') { q.state = 'waiting on ' + (q.runningOn || e.claimed_by || '?'); q.tone = 'wait'; q.acts = ['watch', 'end']; }
       else if (q.held && q.held.indexOf('diverged work:') === 0) { q.state = 'needs branch reconciliation'; q.why = q.held; q.tone = 'bad'; q.acts = ['cancel']; }
       else if (e.finish_hold) { q.state = String(e.finish_hold); q.why = 'the landing floor: no host claims a landing below normal; a raise (autofinish-run --priority high) lifts it'; q.acts = ['kick', 'raise', 'cancel']; }
@@ -156,13 +160,13 @@
       else if (q.attempts >= 3 && q.refusal) { q.state = 'refused ' + q.attempts + ' times'; q.tone = 'bad'; q.why = 'last: ' + q.refusal + (q.refusedBy.length ? ' (' + q.refusedBy.join(', ') + ')' : ''); q.acts = ['kick', 'raise', 'cancel']; }
       else if (withRoom.length) { q.state = 'claimable: ' + withRoom.map(function (x) { return x.id; }).join(', ') + (withRoom.length === 1 ? ' has' : ' have') + ' room'; q.tone = 'ok'; q.why = q.refusal ? 'last: ' + q.refusal : ''; q.acts = ['kick', 'raise', 'cancel']; }
       else { q.state = 'waits for room'; q.tone = 'wait'; q.why = q.refusal ? 'last: ' + q.refusal : ''; q.acts = ['kick', 'raise', 'cancel']; }
-      if (q.needs && q.tone !== 'run' && !q.relayed && !q.parked) {
+      if (q.needs && q.tone !== 'run' && !q.relayed && !q.parked && !q.landing && !q.uncertain) {
         // S4's `features`: which awake host meets every need; before it, the rows carry none and the page says so
         var meets = featured.filter(function (x) { return q.needList.every(function (n) { return x.features.indexOf(n) >= 0; }); }).map(function (x) { return x.id; });
         q.why = (q.why ? q.why + ' · ' : '') + 'needs ' + q.needs + (featured.length ? (meets.length ? ': ' + meets.join(', ') + (meets.length === 1 ? ' meets it' : ' meet it') : ': no awake host lists it') + (featured.length < awake.length ? ' (' + (awake.length - featured.length) + ' unread)' : '') : ': the rows carry no features, so which host meets it is not shown');
       }
-      if (q.released && q.on && !q.relayed && !q.parked) q.why = (q.why ? q.why + ' · ' : '') + 'preferred ' + q.on + ', released: any host with room claims it';
-      if (q.age >= 12 * 60 && q.tone !== 'run' && !q.relayed && !q.parked) { q.tone = 'bad'; q.why = (q.why ? q.why + ' · ' : '') + 'waiting ' + Math.round(q.age / 60) + ' h'; }
+      if (q.released && q.on && !q.relayed && !q.parked && !q.landing && !q.uncertain) q.why = (q.why ? q.why + ' · ' : '') + 'preferred ' + q.on + ', released: any host with room claims it';
+      if (q.age >= 12 * 60 && q.tone !== 'run' && !q.relayed && !q.parked && !q.landing && !q.uncertain) { q.tone = 'bad'; q.why = (q.why ? q.why + ' · ' : '') + 'waiting ' + Math.round(q.age / 60) + ' h'; }
       // repin moves a queued entry only, never one a run already holds. Login and host pins are independent.
       var movable = e.state === 'queued' && !q.runningOn;
       if (movable && !q.after) {
@@ -175,7 +179,7 @@
     var prioN = { force: 0, high: 1, normal: 2, low: 3 };
     queue.sort(function (a, b) { return (prioN[a.prio] == null ? 4 : prioN[a.prio]) - (prioN[b.prio] == null ? 4 : prioN[b.prio]) || b.age - a.age || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0); });
     // a relayed row is in neither list (ask-resume-road S1): `claimed` was every row not queued, which the headline counts
-    var queued = queue.filter(function (q) { return q.queued; }), claimed = queue.filter(function (q) { return !q.queued && !q.relayed && !q.parked; });
+    var queued = queue.filter(function (q) { return q.queued; }), claimed = queue.filter(function (q) { return q.tone === 'run' || q.state.indexOf('waiting on ') === 0; });
 
     /* the logins: the five-hour window against account's pace (its rule: the window's elapsed share), the week against
        its ceiling, a standing in one word from the judge's own line */
@@ -274,6 +278,7 @@
     };
     return {
       here: H.here || '', at: num(H.at) != null ? H.at : num(src.at), unread: unread, queueUnknown: queueUnknown, hosts: hosts, queue: queue, queued: queued, claimed: claimed, dropped: num(Q.dropped) || 0, localOnly: num(Q.local_only) || 0, fenceUnreadable: !!Q.fence_unreadable, queueUnreadable: !!Q.unreadable, ref: H.ref && typeof H.ref === 'object' ? H.ref : {},
+      queueHealth: src.queue_health || null,
       ops: { runs: runs, runsUnknown: runsUnknown, runsPartial: counted.length < awake.length, reserved: reserved, checks: checks, ci: ciWeek, logins: logins, ci_budgets: budgets, partial: !!(row && row.partial), host: opsHost, stale: !!(row && O.stale) },
       records: H.records && typeof H.records === 'object' ? { stale: num(H.records.stale), oldest_days: num(H.records.oldest_days) || 0 } : { stale: unread.hosts ? null : 0, oldest_days: 0 },
       intake: intake, intakeGuarded: guarded, alarms: alarms, needs: needs, sources: sources, guardUnread: !!Q.guard_unread,

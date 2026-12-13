@@ -13,6 +13,7 @@ import copy
 import importlib.machinery
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -448,7 +449,8 @@ r = apply(E, {"op": "put", "key": "repo--pc", "entry": job("pc", id="pc-put4", k
 ok(r == (True, "queued"), "  a person's launch follows the cancel (%s)" % (r,))
 E = {"repo--pe": job("pe", kind="finish", tip=SHA, state="ended", outcome="died", died_n=1, finish={"by": "typed", "rule": "A"})}
 apply(E, {"op": "unpark", "key": "repo--pe", "person": True})
-ok("outcome" not in E["repo--pe"] and "died_n" not in E["repo--pe"], "an unpark drops the tombstone's words")
+ok("outcome" not in E["repo--pe"] and E["repo--pe"]["died_n"] == 1,
+   "an unpark drops the tombstone's words, and keeps its tip's deaths as a person's put does")
 E["repo--pe"].update(state="done", proof={"road": "landed"}, outcome="died")
 r = apply(E, {"op": "put", "key": "repo--pe", "entry": job("pe", id="pe-put2", kind="finish", tip=SHA,
                                                          finish={"by": "lander", "rule": "A"}, unattended=True)})
@@ -2263,6 +2265,285 @@ for n, (reason, fin_spec, tip, want) in enumerate((
     busy = r[0] is False and str(r[1]).startswith("busy parked:") and E[k]["state"] == q.PARKED
     ok(took if want else busy, "%s over `%s`, tip %s: %s (%s)" % (
         fin_spec, reason, tip[:4], "taken" if want else "busy parked", r))
+
+print("  S10: the owner's exact-park answers, through ask and the real queue reducer")
+reset()
+e = job("s10", state=q.PARKED, lease_n=7, history=[{"i": 1, "cls": "host"}],
+        park={"at": 800, "code": "job-fault", "cls": "job", "reason": "check failed"}, args=["--note", "earlier context"],
+        attempts=5, last_refusal="no room", handed_back_at=790, requeued_at=700, login_requeues=2, event_at=100)
+k, qid = e["key"], "fleet:" + e["key"]
+s = fleet()
+s.do([dict(op="put", key=k, entry=e)], "park to answer")
+ask = q.common.tool("ask")
+answer = [sys.executable, str(ask), "answer", "queue:" + qid]
+identity = ["--job", e["job_id"], "--park-at", "800", "--lease-n", "7", "--from", "Owner"]
+env = dict(os.environ, ASK_DISPATCH_QUEUE=QB, REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+
+def answer_cli(word, extra=(), env_add=None):
+    return subprocess.run(answer + [word] + list(extra) + identity, capture_output=True, text=True,
+                          env=dict(env, **(env_add or {})))
+
+r = answer_cli("retry", ["--dry-run"])
+ok(r.returncode == 0 and entry(k)["state"] == q.PARKED, "a dry answer leaves the park standing: " + r.stderr)
+for marker in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+    r = answer_cli("retry", env_add={marker: "test"})
+    ok(r.returncode != 0 and entry(k)["state"] == q.PARKED, marker + " refuses the owner's answer")
+    rc, out, err = cli("unpark", qid, "--job", e["job_id"], "--park-at", "800", "--lease-n", "7", env={marker: "test"})
+    ok(rc == 2 and entry(k)["state"] == q.PARKED, "direct unpark also refuses " + marker)
+rc, out, err = cli("unpark", qid, "--job", "another-job", "--park-at", "800", "--lease-n", "7")
+ok(rc == 3 and entry(k)["state"] == q.PARKED, "an old issue's job id cannot answer a replacement")
+rc, out, err = cli("cancel", qid, "--job", e["job_id"], "--park-at", "799", "--lease-n", "7")
+ok(rc == 3 and entry(k)["state"] == q.PARKED, "an old issue's park cannot cancel a later park")
+rc, out, err = cli("unpark", qid, "--job", e["job_id"], "--park-at", "800", "--lease-n", "6")
+ok(rc == 3 and entry(k)["state"] == q.PARKED, "a same-second park from an older lease cannot restart the budget")
+for word in ("retry", "brief"):
+    if word == "brief":
+        s = fleet()
+        s.do([dict(op="set", key=k, fields=copy.deepcopy(e))], "repeated refusals before the other answer")
+    r = answer_cli(word)
+    got = entry(k)
+    ok(r.returncode == 0 and got["state"] == "queued" and got["args"] == e["args"]
+       and (word != "brief" or got.get("brief_changed_at")) and got["id"] == e["id"]
+       and got["job_id"] == e["job_id"] and got["lease_n"] == 7 and got["history"] == e["history"]
+       and got["step_since"] > 1, word + " keeps identity, lease and history; starts a fresh budget: " + r.stderr)
+    ok(got["attempts"] == 0 and not any(got.get(f) for f in (
+        "last_refusal", "handed_back_at", "login_requeues", "requeued_at"))
+       and all(got[f] == now for f in ("queued_at", "put_at", "event_at")),
+       word + " after repeated refusals starts a fresh queue wait, with no stale refusal or claim counters")
+ok(answer_cli("cancel").returncode == 3 and entry(k)["state"] == "queued", "a replay cannot cancel the resumed job")
+s = fleet()
+s.do([dict(op="set", key=k, fields={"state": q.PARKED, "park": e["park"]})], "another parked fixture")
+r = answer_cli("cancel")
+ok(r.returncode == 0 and entry(k)["state"] == q.DONE and entry(k)["proof"]["road"] == "cancelled",
+   "the cancel answer records done with a proof: " + r.stderr)
+# A replay can race a new park of the same job after its initial read; the reducer rechecks the whole park.
+E = {k: copy.deepcopy(e)}
+op = dict(op="unpark", key=k, job_id=e["job_id"], person=True, cond={"park": copy.deepcopy(e["park"])})
+E[k]["park"]["at"] += 1
+ok(apply(E, op) == (False, "moved"), "CAS or outbox replay refuses an answer to the previous park")
+from unittest.mock import patch
+with patch.object(q.Fleet, "fetch", side_effect=AssertionError("a cached health read fetched")), \
+        patch.object(q, "ledger_ready", side_effect=AssertionError("a cached health read judged the live switch")):
+    ok(q.main(["health", "--cached", "--store", "fleet", "--json"]) == 0, "cached health reads no network or live switch")
+
+print("  S10 review: settlement cards answer the committed park, never the entry before its write")
+for road in ("failed", "refused", "vendor-end"):
+    reset()
+    E, k = claimed("s10-card-" + road)
+    before = copy.deepcopy(E[k])
+    qid = "fleet:" + k
+    s = fleet()
+    s.do([dict(op="put", key=k, entry=before)], "running fixture for a park card")
+    with patch.object(q, "now", return_value=2000), patch.object(q, "host_name", return_value="laptop"), \
+            patch.object(q, "split_qid", return_value=(s, k)), patch.object(q, "records", return_value=[]), \
+            patch.object(q, "unreserve"), patch.object(q, "event"), patch.object(q, "card") as said, \
+            contextlib.redirect_stdout(io.StringIO()):
+        if road == "vendor-end":
+            rec = dict(mode="vendor", session="sess-run", outcome="held", ended=2000,
+                       end_reason="brief judgement held", hold_code="brief-held")
+            a = SimpleNamespace(session="sess-run", job_id=before["job_id"], lease_n=before["lease_n"])
+            _, handled = q._branch_word_ended(s, k, before, False, rec, a, str(REPO), "laptop", "")
+            assert handled
+        else:
+            rc = q.main([road, qid, "--why", "refused for good", "--cls", "job", "--code", "job-fault",
+                         "--job-id", before["job_id"], "--lease-n", str(before["lease_n"])])
+            assert rc == 0
+    parked = entry(k)
+    ok("park" not in before and parked["state"] == q.PARKED and parked["park"]["at"] == 2000,
+       road + " commits a new park without changing the caller's earlier snapshot")
+    ok(said.call_count == 1, road + " emits one park card")
+    if not said.call_args:
+        continue
+    card_e = said.call_args.args[2]
+    _, body, note = q._logbook_card_copy("queue-parked", qid, card_e, "parked", "laptop", False)
+    commands = [shlex.split(x) for x in body.split("`") if x.startswith("ask answer queue:")]
+    note_commands = [shlex.split(x) for x in note.split("`") if x.startswith("ask answer queue:")]
+    ok(len(commands) == 3 and note_commands == commands and all(
+        words[words.index("--park-at") + 1] == "2000" for words in commands)
+       and said.call_args.kwargs["mark"].endswith(" 2000"), road + " card and dedup mark name the committed park")
+    for words in commands:
+        r = subprocess.run([sys.executable, str(ask)] + words[1:-1] + ["Owner", "--dry-run"],
+                           capture_output=True, text=True, env=env)
+        ok(r.returncode == 0, road + " card's " + words[3] + " passes the real ask parser and queue guard: " + r.stderr)
+
+# A card read racing a new job/lease or an unpark cannot publish an answer to the old settlement.
+for fields in ({"job_id": "replacement"}, {"id": "replacement"}, {"lease_n": 2}, {"state": "queued"}, {"park": {}}):
+    changed = dict(parked, **fields)
+    with patch.object(s, "entries", return_value={k: changed}), patch.object(q, "card") as said:
+        q.park_card(s, k, before, "laptop", "old end", 2000)
+    ok(not said.called, "a moved or incomplete park emits no stale answer: " + str(fields))
+
+def no_answer(said):
+    """One park card was said, its copy naming no answer to an exact park."""
+    if said.call_count != 1:
+        return False
+    body = q._logbook_card_copy("queue-parked", "fleet:" + k, said.call_args.args[2], "parked", "laptop", False)[1]
+    return "ask answer queue:" not in body and "did not answer" in body and "--person" in body
+
+predicted = dict(before, state=q.PARKED, park={"at": 2000, "code": "job-fault", "reason": "x"})
+for error in (q.Torn("unread fixture"), q.Unreachable("offline fixture")):
+    for held in (before, predicted):
+        with patch.object(s, "entries", side_effect=error), patch.object(q, "card") as said, \
+                patch.object(q, "cards_seen", return_value={}):
+            q.park_card(s, k, held, "laptop", "old end", 2000)
+        ok(no_answer(said) and said.call_args.kwargs["mark"] == "%s %s 2000 unread" % (before["job_id"], before["lease_n"]),
+           "a home that does not answer leaves the park its card, with no answer commands (%s)" % type(error).__name__)
+with patch.object(s, "offline", "deferred"), patch.object(s, "entries") as read, patch.object(q, "card") as said:
+    q.park_card(s, k, before, "laptop", "old end", 2000)
+ok(not read.called and no_answer(said), "a deferred settlement cards its park with no predicted answer, and asks no home")
+with patch.object(s, "entries") as read, patch.object(q, "card") as said, patch.object(q, "cards_seen", return_value={
+        "%s:%s#queue-parked" % (s.name, k): "queue-parked %s %s 2000" % (parked["job_id"], parked["lease_n"])}):
+    q.park_card(s, k, parked, "laptop", "still parked", 2000)
+ok(not read.called and not said.called, "a standing park already carded costs the sweep no fetch")
+said_marks = []
+with patch.object(q, "card", side_effect=lambda *a, **kw: said_marks.append((kw["mark"], q._logbook_card_copy(
+        "queue-parked", "fleet:" + k, a[2], "parked", "laptop", False)[1]))), patch.object(q, "cards_seen", side_effect=lambda: {
+        "%s:%s#queue-parked" % (s.name, k): "queue-parked " + said_marks[-1][0]} if said_marks else {}):
+    with patch.object(s, "offline", "deferred"):
+        q.park_card(s, k, parked, "laptop", "parked", 2000)
+    with patch.object(s, "entries", return_value={k: parked}):
+        q.park_card(s, k, parked, "laptop", "parked", 2000)
+ok(len(said_marks) == 2 and "ask answer queue:" not in said_marks[0][1] and "ask answer queue:" in said_marks[1][1],
+   "a park carded while its home was down is said again with its answers once the home reads (%s)" % [m for m, _ in said_marks])
+with patch.object(s, "view", return_value=({k: parked}, None)), patch.object(s, "entries", return_value={k: before}), \
+        patch.object(q, "card") as said:
+    q.park_card(s, k, before, "laptop", "old end", 2000)
+ok(not said.called, "an outbox-only park never supplies the owner's answer commands")
+
+# The claim's own final refusal: the spawn gate refuses for good after the claim raised the lease, so the entry the pass
+# read first names an older one; driven through the real claim (the lease is the case: 0 as read, 1 as parked).
+reset()
+e = job("s10-card-claim")
+k, qid = e["key"], "fleet:" + e["key"]
+s = fleet()
+s.do([dict(op="put", key=k, entry=e)], "queued fixture for a claim refused for good")
+ctx = SimpleNamespace(cap=3, launchctl=str(T / "launchctl"), prefix="org.example.claude", jobbin=str(B / "dispatch"))
+with patch.object(q, "stores", return_value=[s]), patch.object(q, "claims_here", return_value=True), \
+        patch.object(q, "dark_wake", return_value=False), patch.object(q, "claimable", return_value=None), \
+        patch.object(q, "headroom_refuses", return_value=None), patch.object(q, "busy", return_value=0), \
+        patch.object(q, "claim_refusal", return_value=("no vouching review", True)), \
+        patch.object(q, "start_job", side_effect=AssertionError("a claim refused for good started")), \
+        patch.object(q, "card") as said, contextlib.redirect_stdout(io.StringIO()):
+    started = q._claim(ctx)
+parked = entry(k)
+ok(not started and parked["state"] == q.PARKED and parked["lease_n"] == 1, "a claim refused for good parks its job at the claim's lease")
+ok([c.args[0] for c in said.call_args_list] == ["queue-parked"], "  and files its one park card (%s)" % said.call_args_list)
+if said.call_args:
+    card_e = said.call_args.args[2]
+    ok(card_e["lease_n"] == 1 and card_e["park"] == parked["park"], "  which names the committed park and its lease")
+
+# The home goes silent between the settle's push and the card's read: the write landed, so the caller is not told "(outbox)".
+reset()
+E, k = claimed("s10-silent")
+s = fleet()
+s.do([dict(op="put", key=k, entry=copy.deepcopy(E[k]))], "running fixture for a home gone silent")
+real_do, real_fetch = s.do, s.fetch
+
+def do_then_silent(*a, **kw):
+    res = real_do(*a, **kw)
+    s.url = str(T / "gone.git")
+    return res
+
+said_out = io.StringIO()
+with patch.object(q, "now", return_value=2000), patch.object(q, "host_name", return_value="laptop"), \
+        patch.object(q, "split_qid", return_value=(s, k)), patch.object(q, "records", return_value=[]), \
+        patch.object(q, "ledger_ready", return_value=(True, [])), patch.object(s, "do", side_effect=do_then_silent), \
+        patch.object(q, "unreserve") as freed, patch.object(q, "event"), patch.object(q, "card") as said, \
+        contextlib.redirect_stdout(said_out):
+    q.main(["failed", "fleet:" + k, "--why", "refused for good", "--cls", "job", "--code", "job-fault",
+            "--job-id", E[k]["job_id"], "--lease-n", "1"])
+ok(entry(k)["state"] == q.PARKED and no_answer(said), "the landed park is carded though the home went silent (%s)" % said.call_args_list)
+ok(freed.called and "outbox" not in said_out.getvalue() and not s.offline and s.down_key() not in q._DOWN,
+   "  and the card's failed read marks neither the store nor the home down: " + said_out.getvalue().strip())
+
+# A torn committed read clears the store's state before it raises: committed_entry puts back what the caller reads next
+# (cmd_retire's scope cleanup reads s.retirements right after park_card; the S10 landing review).
+reset()
+s = fleet()
+s.retirements, s.removals, s.leases = {"h1": {"at": 1}}, [{"key": "x"}], {"k": 2}
+s.log_base, s.log_lines = "abc", ["line"]
+
+
+def torn_read(sha, cached=False):
+    s.retirements, s.removals, s.leases, s.log_base, s.log_lines = {}, [], {}, "", []
+    raise q.Torn("an entry does not parse")
+
+
+with patch.object(s, "read", side_effect=torn_read):
+    got = q.committed_entry(s, "k")
+ok(got is None and s.retirements == {"h1": {"at": 1}} and s.removals == [{"key": "x"}] and s.leases == {"k": 2}
+   and s.log_base == "abc" and s.log_lines == ["line"],
+   "a torn committed read leaves the store's retirements, removals, leases and log as they stood (%r)" % (s.retirements,))
+
+print("  S10 review: an owner's answer starts the job as a person's put does")
+VENDOR_OLD = dict(vendor_end_session="s1", vendor_next="resolve the hold and dispatch again", vendor_retry_why="review round failed",
+                  vendor_retry_built=True, vendor_limit_built=True, vendor_pending_built=True, woke={"wake": "ci"})
+for word in ("retry", "brief"):
+    E = {"k": job("s10-held", key="k", state=q.PARKED, lease_n=1, tip="a" * 40, put_unattended=True, wip_step=True,
+                  wip_hold="held", wip_unjudged=1, park={"at": 800, "code": "held", "cls": "job"}, **VENDOR_OLD)}
+    r = apply(E, dict(op="unpark", key="k", job_id="job-s10-held", person=True, at=900, changed_brief=word == "brief"))
+    left = [f for f in list(VENDOR_OLD) + ["tip", "put_unattended", "wip_hold", "wip_unjudged"] if f in E["k"]]
+    ok(r == (True, "queued") and not left and E["k"]["wip_step"] is False,
+       word + " carries no held tip, vendor words or unattended mark (%s, %s)" % (r, left))
+apply(E, {"op": "claim", "key": "k", "host": "laptop", "at": 1000, "job": "lab.held"})
+apply(E, {"op": "set", "key": "k", "fields": {"state": "running", "session": "sess-run", "started": 1010}})
+r = settle(E, "k", outcome="ended", at=1100)
+r2 = apply(E, {"op": "put", "key": "k", "wake": "landed", "at": 1200,
+               "entry": job("s10-held", key="k", id="landing-put", kind=q.FINISH, tip="b" * 40)})
+ok(r == (True, q.PARKED) and r2 == (True, "replaced"), "  its rerun's built park takes the landing's put at the new tip (%s, %s)" % (r, r2))
+E = {"k": job("s10-fin", key="k", kind=q.FINISH, tip=SHA, state=q.PARKED, lease_n=2, died_n=2, outcome="died",
+              park={"at": 800, "code": "died", "cls": "job"})}
+r = apply(E, dict(op="unpark", key="k", job_id="job-s10-fin", person=True, at=900))
+ok(r == (True, "queued") and E["k"]["tip"] == SHA and E["k"]["died_n"] == 2,
+   "a retried landing keeps its tip and its deaths, so a third one is never retried by itself (%s)" % E["k"].get("died_n"))
+
+for code in ("ci", "vendor-ci-pending", "held"):
+    E = {"k": job("s10-ci", key="k", state=q.PARKED, lease_n=1, park={"at": 800, "code": code, "cls": "wait"}, vendor_pending_built=True)}
+    P = copy.deepcopy(E)
+    apply(E, dict(op="unpark", key="k", job_id="job-s10-ci", person=True, at=900))
+    apply(P, {"op": "put", "key": "k", "person": True, "at": 900, "entry": job("s10-ci", key="k", id="person-put")})
+    ok(bool(E["k"].get("vendor_pending_built")) == bool(P["k"].get("vendor_pending_built")) == (code != "held"),
+       "a retry over a `%s` park %s the build it stands on, as a person's put does" % (code, "drops" if code == "held" else "resumes"))
+
+print("  S10 review: a landing that stopped on its tip is offered no same-tip retry")
+for outcome, gate, held in (("stopped", "review", True), ("launched", None, True), ("failed", None, False), ("died", None, False)):
+    reset()
+    e = job("s10-stop", kind=q.FINISH, tip=SHA, state=q.PARKED, lease_n=1, outcome=outcome, gate=gate, ran_on="laptop", died_n=1,
+            finish={"by": "typed", "rule": "A"}, park={"at": 800, "code": gate or outcome, "cls": "unfinished", "wake": "lander", "reason": "x"})
+    k = e["key"]
+    s = fleet()
+    s.do([dict(op="put", key=k, entry=e)], "a parked landing to answer")
+    body = q._logbook_card_copy("queue-parked", "fleet:" + k, e, "parked", "laptop", False)[1]
+    err = io.StringIO()
+    with patch.object(q, "caller_unattended", return_value=False), patch.object(q, "kick_soon"), \
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        rc = q.main(["unpark", "fleet:" + k, "--job", e["job_id"], "--park-at", "800", "--lease-n", "1"])
+    offered = "ask answer queue:fleet:%s retry" % k in body
+    ok(offered != held and rc == (3 if held else 0) and ("no retry on the same tip" in body) == held
+       and (entry(k)["state"] == q.PARKED) == held and "ask answer queue:fleet:%s cancel" % k in body,
+       "%s: %s (%s, %s)" % (outcome, "its card and the answer name the roads past it" if held else "retried", rc, err.getvalue().strip()[:90]))
+
+with patch.object(q, "caller_unattended", return_value=False), contextlib.redirect_stdout(io.StringIO()), \
+        contextlib.redirect_stderr(io.StringIO()):
+    rc = q.main(["unpark", "local=probe:repo--none", "--job", "j", "--park-at", "1", "--lease-n", "1"])
+ok(rc == 3, "an answer to a local store's park is judged, never a crash (%s)" % rc)
+
+print("  S10 review: a typed reason never leaves a confidential scope for the fleet ref")
+for verb in ("unpark", "cancel"):
+    reset()
+    e = job("s10-scope", state=q.PARKED, lease_n=1, park={"at": 800, "code": "job-fault", "cls": "job", "reason": "x"})
+    k = e["key"]
+    s = fleet()
+    s.do([dict(op="put", key=k, entry=e)], "park to answer from a scope")
+    words = [verb, "fleet:" + k, "--job", e["job_id"], "--park-at", "800", "--lease-n", "1"]
+    err = io.StringIO()
+    with patch.object(q, "caller_scopes", return_value=(frozenset({"fixture"}), None)), \
+            patch.object(q, "caller_unattended", return_value=False), patch.object(q, "kick_soon"), \
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        told = (q.main(words + ["--why", "a client's words"]), entry(k)["state"])
+        rc = q.main(words)
+    ok(told == (2, q.PARKED) and "confidential scope" in err.getvalue(), verb + " --why is refused there (%s)" % (told,))
+    ok(rc == 0 and entry(k)["state"] != q.PARKED, "  and answers without one (%s)" % rc)
 
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

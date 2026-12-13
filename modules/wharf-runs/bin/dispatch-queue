@@ -3773,6 +3773,21 @@ def tomb_holds(new, cur):
                                  if out else "its end not recorded yet")
 
 
+def finish_retry_held(e):
+    """Why a person's same-tip retry of the parked finish E would run nothing, or None: its run ended on that tip, and
+    autofinish-run starts none on it again, as tomb_holds says of a typed /finish put."""
+    if e.get("kind") != FINISH or not e.get("outcome"):
+        return None
+    return tomb_holds({"finish": {"by": "typed"}}, e)
+
+
+def finish_retry_road(e):
+    """The roads past a landing that stopped on its tip, as its card and a refused retry say them."""
+    b = e.get("branch") or "<branch>"
+    return ("no retry on the same tip: a new commit on the branch or a fix round (`dispatch %s --person`) goes on; or "
+            "cancel, then /finish in its worktree" % b)
+
+
 def iso_before(a, b):
     """Whether ISO time A is an earlier instant than B. Two hosts stamp in their own offsets (a Mac's -08:00, a node
     in UTC), so the strings' order misreads up to a day's offset (the finish review, 2026-11-02); an unreadable stamp
@@ -6617,6 +6632,10 @@ def ledger_op(entries, k, cur, op):
     return False, "unknown op %s" % kind
 
 
+# the park after vendor-pending-retry's waits: `ci` since park-prevention S2, `vendor-ci-pending` before it
+PENDING_PARKS = ("ci", "vendor-ci-pending")
+
+
 def ledger_unpark(cur, op, st, t):
     """(changed, result) for an unpark word OP on ledger entry CUR in state ST at T: a person's, or the park's own wake
     proved true (ledger_op)."""
@@ -6624,6 +6643,10 @@ def ledger_unpark(cur, op, st, t):
         return False, "not parked"
     if not op.get("person") and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
         return False, "refused: a person, or its own wake"
+    if op.get("changed_brief"):
+        if not op.get("person") or cur.get("kind") == FINISH:
+            return False, "refused: a changed brief is a person's build answer"
+        cur["brief_changed_at"] = t   # dispatch reads the newest committed brief for this branch's topic
     went_on = False
     if not op.get("person") and op.get("wake") == BASE_WAKE:
         # S11: the start that conflicted ran nothing and has no resume word of its own (an earlier `ci` wake's stays,
@@ -6650,10 +6673,29 @@ def ledger_unpark(cur, op, st, t):
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
         for f in ("vendor_wake",) + (("woke_n",) if op.get("person") else ()):
             cur.pop(f, None)
+    if op.get("person"):
+        # Like a person's put over a park, this answer starts afresh: earlier refusals cannot card the new word
+        # as queue-stuck, and its place and put grace start at the answer, including on outbox replay.
+        step_fresh(cur)
+        cur.update(queued_at=t, put_at=t, event_at=t)
+        # nor does it carry what a person's put over the same park never holds: the held attempt's end and a spent retry's words (the next
+        # builder would read that its build stands), and the marks of a put nobody typed (closed unrun on a closed pull
+        # request, or held at the open-PR limit)
+        for f in ("vendor_end_session", "vendor_next", "vendor_retry_why", "vendor_retry_built", "vendor_limit_built",
+                  "woke", "put_unattended", "wip_hold", "wip_unjudged"):
+            cur.pop(f, None)
+        if park_of(cur).get("code") not in PENDING_PARKS:
+            cur.pop("vendor_pending_built", None)   # a build parked on its CI stands: the next run resumes it
+        cur["wip_step"] = False
+        if cur.get("kind") != FINISH:
+            cur.pop("tip", None)   # a later built park would refuse its landing's put at the new tip; a finish's is its job
+    died_n = cur.get("died_n") if op.get("person") and cur.get("kind") == FINISH else None
     cur.pop("wake_carded", None)
     ledger_restart(cur, bool(op.get("person")))
     if went_on:
         cur["continue"] = True
+    if died_n:
+        cur["died_n"] = died_n   # the same tip, as parked_put keeps it: the sweep never retries a crashing tip by itself
     ledger_free(cur)
     cur["state"] = "queued"
     return True, "queued"
@@ -7025,8 +7067,7 @@ def apply_op(entries, op):
         got = ledger_put(entries, k, cur, new, op)
         unparked = got is UNPARKED
         was = cur.get("state")   # before an unpark reads it as queued: a relayed build's run ended (round 1's review)
-        # the park after vendor-pending-retry's waits: `ci` since park-prevention S2, `vendor-ci-pending` before it
-        was_pending_park = unparked and park_of(cur).get("code") in ("ci", "vendor-ci-pending")
+        was_pending_park = unparked and park_of(cur).get("code") in PENDING_PARKS
         if unparked:
             # read as the queued entry it now is; the clearing put is the person's or the wake's word, which no other
             # session's waiter holds back (its guard is for a queued step's put, never a park's answer)
@@ -13355,7 +13396,8 @@ def _claim(ctx, out=None):
             if drop["op"] == "settle":
                 # S3: parked, not off the queue; a waiting --replace that took the key parked nothing (round 2)
                 if raw == PARKED:
-                    park_card(s, k, e, h, "confidential-reach S6: %s" % why, t)
+                    # the entry as this claim holds it: `e` was read before the claim raised the lease park_card matches
+                    park_card(s, k, held_e, h, "confidential-reach S6: %s" % why, t)
             else:
                 card("queue-failed", qid, dict(e, state="claimed", claimed_by=h, claimed_at=t, job=label),
                      "confidential-reach S6: %s" % why, say=False)   # stdout may be enqueue's JSON
@@ -15295,13 +15337,60 @@ def park_card(s, k, e, h, why, at, force_land=False, code=None):
     while fresh (its landing's put takes it); once past LAND_PARK_BOUND without a landing, _sweep forces it.
     park-prevention S2 (R6, R16): the card says the park's code and its sentence, scanned as a park's is, so a card
     never carries what the park may not."""
+    unread = False
+    if ledger(e):
+        # Settlement callers hold the entry from before their write: its park (and answer timestamp) is absent.
+        # Only the committed park of that same job and lease may supply a card's answers, never an outbox's local
+        # prediction: a home that does not answer leaves the park its card, with no answer in it (R18: one per park).
+        if ledger_state(e) == PARKED and cards_seen().get("%s:%s#queue-parked" % (s.name, k)) == "queue-parked " + park_mark(e, at):
+            return   # a standing park the sweep cards again: no fetch for a card already said
+        parked = None if getattr(s, "offline", None) else committed_entry(s, k)
+        unread = parked is None
+        if not unread:
+            if not ledger(parked) or ledger_state(parked) != PARKED \
+                    or any(parked.get(f) != e.get(f) for f in ("id", "job_id")) \
+                    or _whole(parked.get("lease_n")) != _whole(e.get("lease_n")) \
+                    or not _whole(park_of(parked).get("at")):
+                return
+            e = parked
     if not force_land and _as_dict(e.get("park")).get("code") == "land":
         return
     code = code or _as_dict(e.get("park")).get("code") or ""
     text = hold_mod().park_why(why, code or "parked", limit=300)
-    pat = _whole(_as_dict(e.get("park")).get("at")) or at
+    mark = park_mark(e, at) + (" unread" if unread else "")   # a later read pass of the same park still says its answers
+    if unread and _as_dict(e.get("park")).get("at"):
+        e = dict(e, park={f: v for f, v in e["park"].items() if f != "at"})   # no time, no answer commands
     card("queue-parked", "%s:%s" % (s.name, k), e, "parked on %s (%s): %s" % (h, code, text) if code and text != code
-         else "parked on %s: %s" % (h, text), mark="%s %s" % (e.get("job_id") or e.get("id"), pat), say=False)
+         else "parked on %s: %s" % (h, text), mark=mark, say=False)
+
+
+def park_mark(e, at):
+    """What dedups a park's card: its job, its lease and the park's time (AT where the entry holds none yet)."""
+    return "%s %s %s" % (e.get("job_id") or e.get("id"), _whole(e.get("lease_n")), _whole(_as_dict(e.get("park")).get("at")) or at)
+
+
+def committed_entry(s, k):
+    """Store S's committed entry K ({} when it holds none), or None when its home does not answer. `view()` would also
+    apply deferred outbox words. A failed read leaves S and the home's mark as they stood: the caller reads
+    `s.offline` next, and its own write landed (ledger_ready's rule). `Fleet.read` clears the store's retirements,
+    removals, leases and log before it can raise Torn, and a caller reads them right after (cmd_retire's scope
+    cleanup reads `s.retirements`), so those come back too (the S10 landing review)."""
+    down = s.down_key() if hasattr(s, "down_key") else None
+    was, prev = getattr(s, "offline", None), _DOWN.get(down)
+    kept = {a: getattr(s, a) for a in ("retirements", "removals", "leases", "log_base", "log_lines") if hasattr(s, a)}
+    try:
+        return s.entries().get(k) or {}
+    except (Unreachable, Torn):
+        for a, v in kept.items():
+            setattr(s, a, v)
+        if hasattr(s, "offline"):
+            s.offline = was
+        if down is not None:
+            if prev is None:
+                _DOWN.pop(down, None)
+            else:
+                _DOWN[down] = prev
+        return None
 
 
 def sweep_waked(op):
@@ -15408,7 +15497,24 @@ def _logbook_card_copy(kind, qid, e, why, h, shut):
                 "`dispatch %s --person` (typed by a person) queues it again, or `dispatch %s --cancel` ends it" % (b, b))
         body = ("The queue's job %s (%s) ended on %s, parked: %s\n\nNothing was removed. %s."
                 % (qid, e.get("branch") or "?", h, why, road))
-        return title, body, "Again on %s: %s" % (h, why)
+        answer_text = ""
+        if ledger(e) and not _whole(park_of(e).get("at")):
+            answer_text = "\n\nThe queue's home did not answer, so this card holds no answer to that exact park."
+        elif ledger(e):
+            ident = "--job %s --park-at %s --lease-n %s" % (e["job_id"], park_of(e).get("at"), e.get("lease_n", 0))
+            answer = "ask answer queue:%s %%s %s --from <owner>" % (qid, ident)
+            retry = (built_park_road(e) if built_park(e) else finish_retry_road(e) if finish_retry_held(e)
+                     else "`%s`" % (answer % "retry"))
+            changed = ("cancel with `%s`, then publish the brief and put a new build" % (answer % "cancel")
+                       if built_park(e) else "publish the brief, then `dispatch %s --person` (the stopped finish's build road)" % b
+                       if e.get("kind") == FINISH else "`%s`" % (answer % "brief"))
+            answer_text = ("\n\nClass: %s; %d recorded attempts.\n"
+                     "Answer this park (typed by a person; an old park's answer is refused):\n"
+                     "- Retry: %s\n- Cancel: `%s`\n- Changed brief: %s\n"
+                     "Publish the changed brief for this branch's topic before answering. A finish has no build brief."
+                     % (park_of(e).get("cls") or "unknown", len(history_of(e)),
+                        retry, answer % "cancel", changed))
+        return title, body + answer_text, "Again on %s: %s%s" % (h, why, answer_text)
     if kind == "queue-diverged":
         title = "Queue: %s needs branch reconciliation (%s)" % (qid, kind)
         body = ("The worktree on %s and origin diverged: %s\n\nThe local commits are preserved. No run may start "
@@ -18270,6 +18376,10 @@ def cmd_cancel(a, ctx):
     Exit 0 cancelled, 2 refused, 3 nothing cancelled (no such entry, it
     moved, or a run of it started: the line says what ends it), 4 unreadable; the branch road keeps its codes (0 said,
     1 none, 2 refused — any entry refused, though others went — 4 unreadable, or a cancel that waits in the outbox)."""
+    if getattr(a, "job", None) or getattr(a, "park_at", None) is not None or getattr(a, "lease_n", None) is not None:
+        return cmd_park_answer(a, ctx, cancel=True)
+    if getattr(a, "dry_run", False):
+        raise Refused("dispatch-queue cancel --dry-run: name the park with --job and --park-at")
     h = host_name()
     if a.qid:
         if a.repo or a.branch:
@@ -18416,6 +18526,57 @@ def cmd_cancel(a, ctx):
 REPIN_BOARD = "pinned from the board"
 REPIN_BY_HAND = "repinned by hand (dispatch-queue repin)"
 REPIN_WHYS = (REPIN_BOARD, REPIN_BY_HAND)
+
+
+def cmd_park_answer(a, ctx, cancel=False):
+    """The owner's answer, fenced to the exact job and park, including on outbox replay."""
+    verb = "cancel" if cancel else "unpark"
+    if caller_unattended():
+        raise Refused(owners_word("answering a parked job", verb))
+    if not a.qid or not a.job or a.park_at is None or getattr(a, "lease_n", None) is None:
+        raise Refused("dispatch-queue %s: QID, --job, --park-at and --lease-n are required for a park's answer" % verb)
+    if cancel and any(getattr(a, f, None) for f in ("repo", "branch", "no_fleet", "fleet_only", "for_session", "repo_default")):
+        raise Refused("dispatch-queue cancel: a park's answer takes its QID alone")
+    s, k = split_qid(a.qid)
+    if (getattr(a, "why", None) or "").strip() and open_fleet(s):
+        cs, cwhy = caller_scopes()   # as repin's: the moves log on the fleet ref carries it to every host
+        if cwhy or cs:
+            raise Refused("dispatch-queue %s --why: %s — the reason is pushed to the fleet queue, and no review reads it; "
+                          "answer without --why" % (verb, cwhy or "this session is inside a confidential scope"), 2)
+    if not getattr(a, "dry_run", False) and isinstance(s, Fleet):   # a local store keeps no outbox
+        flush(s)
+    entries, off = s.view()
+    if off:
+        raise Refused("dispatch-queue %s: the store must read fresh before its park is answered" % verb, 4)
+    e = entries.get(k) or {}
+    if (not ledger(e) or e.get("job_id") != a.job or e.get("state") != PARKED
+            or park_of(e).get("at") != a.park_at or e.get("lease_n", 0) != a.lease_n):
+        raise Refused("dispatch-queue %s: that job or park moved; read its current issue before answering" % verb, 3)
+    if not cancel and built_park(e):
+        raise Refused("dispatch-queue unpark: %s; cancel and put a new build to rebuild deliberately" % built_park_road(e), 3)
+    changed_brief = bool(getattr(a, "changed_brief", False))
+    if changed_brief and e.get("kind") == FINISH:
+        raise Refused("dispatch-queue unpark: a finish has no build brief")
+    if not cancel and finish_retry_held(e):
+        raise Refused("dispatch-queue unpark: it %s — %s" % (finish_retry_held(e), finish_retry_road(e)), 3)
+    op = {"op": verb, "key": k, "job_id": a.job, "person": True, "by": host_name(), "at": now(),
+          "cond": {"id": e.get("id"), "state": PARKED, "park": e["park"], "lease_n": a.lease_n},
+          "why": (getattr(a, "why", None) or "the owner's %s answer" % verb)[:300]}
+    if changed_brief:
+        op["changed_brief"] = True
+    if getattr(a, "dry_run", False):
+        print("would %s %s%s" % (verb, a.qid, " with its changed brief" if changed_brief else ""))
+        return 0
+    result = s.do([op], "%s %s by %s" % (verb, k, host_name()))[0]
+    if s.offline:
+        print("the answer is in the outbox; its exact park must still match at replay")
+        return 4
+    print("%s: %s" % (a.qid, result))
+    if result not in ("queued", DONE, "replaced"):
+        return 3
+    if not cancel and open_fleet(s):
+        kick_soon(a.qid, None, ctx)
+    return 0
 
 
 def entry_by_qid(qid, verb):
@@ -22665,7 +22826,12 @@ def cmd_health(a: Any, ctx: Any) -> int:
         try:
             if isinstance(s, Fleet):
                 try:
-                    sha = s.fetch()
+                    if getattr(a, "cached", False):
+                        sha, cached = s.cached() or "", True
+                        if not sha:
+                            raise Unreachable("no cached queue ref")
+                    else:
+                        sha = s.fetch()
                 except Unreachable as x:
                     sha, cached = s.cached() or "", True
                     if not sha:
@@ -22676,9 +22842,18 @@ def cmd_health(a: Any, ctx: Any) -> int:
                 entries, _ = s.view()
             st_state = store_blame(s, entries=entries, sha=sha if isinstance(s, Fleet) else None, now_t=t)
             snaps[s.name] = qb.health_snapshot(st_state, entries, t, lim=lim, cached=cached)
+            moves = cached_ref_moves(s, sha) if isinstance(s, Fleet) else []
+            recent = [m for m in moves if t - 86400 <= _whole(m.get("at")) <= t]
+            snaps[s.name]["activity"] = {
+                "put": sum(m.get("move") == "put" for m in recent),
+                "done": len({m.get("ended_job") or m.get("job_id") or m.get("id") for m in recent
+                             if m.get("move") == "word" and ((m.get("state") == DONE and m.get("was") != DONE)
+                                 or (m.get("word") == "cancel" and m.get("ended_job")))}),
+                "parked": sum(m.get("move") == "word" and m.get("state") == PARKED and m.get("was") != PARKED for m in recent),
+            }
         except (Torn, Unreachable) as x:
             bad.append({"store": s.name, "why": str(x)})
-    lready, lbehind = ledger_ready()
+    lready, lbehind = (None, []) if getattr(a, "cached", False) else ledger_ready()
     if getattr(a, "json", False):
         print(json.dumps({
             "host": host_name(), "at": t, "ledger_ready": lready,
@@ -22691,7 +22866,8 @@ def cmd_health(a: Any, ctx: Any) -> int:
         print("dispatch-queue health: %s unreadable (%s)" % (b["store"], b["why"]), file=sys.stderr)
     if not snaps:
         return 4
-    print("ledger: %s" % ("on" if lready else "off (%s)" % "; ".join("%s: %s" % kv for kv in lbehind)))
+    print("ledger: %s" % ("unknown (cached health does not read the live switch)" if lready is None else
+                          "on" if lready else "off (%s)" % "; ".join("%s: %s" % kv for kv in lbehind)))
     for sname in sorted(snaps):
         sp = snaps[sname]
         jc = sp["jobs"]
@@ -22874,6 +23050,7 @@ def main(argv=None):
     ctxargs(hl)
     hl.add_argument("--store", default="")
     hl.add_argument("--json", action="store_true")
+    hl.add_argument("--cached", action="store_true", help="read this host's last fetch, with no network")
     lm = sub.add_parser("limit")
     lm.add_argument("key")
     li = sub.add_parser("list")
@@ -22893,6 +23070,20 @@ def main(argv=None):
     cn.add_argument("--fleet-only", action="store_true")
     cn.add_argument("--for-session", metavar="SID")
     cn.add_argument("--repo-default", action="store_true")   # --repo is dispatch's default, not the caller's word
+    cn.add_argument("--job")
+    cn.add_argument("--park-at", type=int)
+    cn.add_argument("--lease-n", type=int)
+    cn.add_argument("--why", default="")
+    cn.add_argument("--dry-run", action="store_true")
+    up = sub.add_parser("unpark")
+    ctxargs(up)
+    up.add_argument("qid")
+    up.add_argument("--job", required=True)
+    up.add_argument("--park-at", type=int, required=True)
+    up.add_argument("--lease-n", type=int, required=True)
+    up.add_argument("--changed-brief", action="store_true")
+    up.add_argument("--why", default="")
+    up.add_argument("--dry-run", action="store_true")
     ctxargs(sub.add_parser("caller-session"))
     rp = sub.add_parser("repin")
     ctxargs(rp)
@@ -23143,6 +23334,8 @@ def main(argv=None):
             return cmd_limit(a, a)
         if a.verb == "cancel":
             return cmd_cancel(a, a)
+        if a.verb == "unpark":
+            return cmd_park_answer(a, a)
         if a.verb == "repin":
             return cmd_repin(a, a)
         if a.verb == "redraw":

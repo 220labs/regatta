@@ -32,7 +32,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "111" "the proof ran every case (111)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "116" "the proof ran every case (116)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included
@@ -138,6 +138,26 @@ PY
 check "$(python3 "$T/read.py" "$T/doc.json" 2>&1)" "ok ok ok off ok True True True True True acct-owner/logbook 2" \
   "every source read: its state and its own at; no session, path, email, home, env, same_as, arg, note, caller, budget user or org, desk why, url, scope or slug passes; a run keeps its topic, repo, login, state and start; the history its samples"
 echo path > "$T/mode"
+check "$(python3 - "$B" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+d = {"at": 100, "stores": {"fleet": {"cached": True, "jobs": {"parked": 2},
+     "breakers": [{"host": "node-1", "kind": "build", "state": "half", "trial": ["private-key", 2],
+                   "ring": [{"key": "private-key"}]}], "fleet_faults": [{"code": "private-code"}]},
+     "scope=private-store": {"jobs": {"parked": 99}}}}
+for audit in ({"at": 100, "findings": 0, "stores": ["private-store"]},
+              {"at": 100, "findings": 0, "cached": ["private-store"]},
+              {"at": 100, "findings": 0, "unread": ["private-store"]}, None):
+    p = h.queue_health_pick(d, audit, 200)
+    assert "private-" not in json.dumps(p)
+    print(p["jobs"]["parked"], p["audit"].get("uncertain") if p["audit"] else "unread")
+assert h.queue_health_pick(d, {"at": 1, "findings": 0}, 8000)["audit"]["uncertain"]
+PY
+)" "2 False
+2 True
+2 True
+2 unread" "queue health keeps fleet counts and breaker states alone; a cached, stale or unread audit is uncertain"
 python3 "$T/engine.py" "$B" doc > "$T/doc2.json" 2>/dev/null
 check "$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1]))["hosts"]; r=doc["hosts"]["node-2"]["headroom"]["reason"]; pw=doc["queue"]["entries"][0]["pin_why"]; print("/home" not in r and "https" not in r and "<path>" in r and pw == "live key at <path>")' "$T/doc2.json" 2>&1)" "True" \
   "a path or an address in a text that passes (including pin_why) is cut to <path>"
@@ -240,6 +260,44 @@ print(a == h.engine_sig(m), any(isinstance(e.get("refused_by"), dict) and e["ref
 PY
 check "$(python3 "$T/sigmove.py" "$B" "$T/doc.json" 2>&1 | tail -1)" "True True True" \
   "a headroom near-flip, a refusal re-stamped and a check count moving are no new version"
+cat > "$T/audit-sig.py" <<'PY'
+import copy, sys
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+a = {"at": 10000, "sources": {"hosts": {"queue": {"entries": [{"qid": "fleet:a", "state": "running", "uncertain": True, "unseen_s": 1800}]}}},
+     "queue_health": {"audit": {"uncertain": False}}}
+b = copy.deepcopy(a)
+b["sources"]["hosts"]["queue"]["entries"][0]["unseen_s"] = 2100
+c = copy.deepcopy(b)
+c["queue_health"]["audit"]["uncertain"] = True
+st = {"columns": [], "header": {}}
+print(h.engine_sig(a) == h.engine_sig(b), h.board_sig(st, a) == h.board_sig(st, b),
+      h.engine_sig(b) != h.engine_sig(c), h.board_sig(st, b) != h.board_sig(st, c))
+PY
+check "$(python3 "$T/audit-sig.py" "$B" 2>&1 | tail -1)" "True True True True" \
+  "a running job's unseen age alone keeps both signatures; a change in audit uncertainty makes a new version"
+cat > "$T/audit-read.py" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+t = Path(sys.argv[2]); home = t / "audit-home"
+os.environ["HOME"] = str(home)
+stub = t / "queue-health.py"
+stub.write_text("print('{\"at\": 1, \"stores\": {\"fleet\": {\"jobs\": {\"parked\": 1}}}}')\n")
+os.environ["HELM_QUEUE_HEALTH"] = str(stub)
+import helm_render as h
+before = h.queue_health()["audit"]
+d = home / "Library" / "Logs" / "claude-weekly"
+d.mkdir(parents=True)
+(d / "queue-audit.json").write_text(json.dumps({"at": time.time(), "findings": 0}))
+a = h.queue_health()["audit"]
+x = {"at": 1, "queue_health": {"activity": {"put": 40}, "jobs": {"parked": 1}}}
+y = {"at": 1, "queue_health": {"activity": {"put": 39}, "jobs": {"parked": 1}}}
+z = {"at": 1, "queue_health": {"activity": {"put": 39}, "jobs": {"parked": 2}}}
+print(before, a["findings"], a["uncertain"], h.engine_sig(x) == h.engine_sig(y), h.engine_sig(y) != h.engine_sig(z))
+PY
+check "$(python3 "$T/audit-read.py" "$B" "$T" 2>&1 | tail -1)" "None 0 False True True" \
+  "the audit's verdict is read where dispatch-queue writes it; a day's count aging out is no new version, a park is"
 echo ok > "$T/mode"
 cat > "$T/off.py" <<'PY'
 import json, os, sys

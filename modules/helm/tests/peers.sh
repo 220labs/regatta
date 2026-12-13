@@ -63,6 +63,7 @@ check "$(py 'import asklib; print(asklib.log_relay("answered", "d", session="s",
       "True
 1" "G26: no attention (plumb) — the relay row is written by hand, to the same file"
 check "$(py 'import helm_render; print(helm_render.local_main_red_cards())')" "[]" "host main-red cards without wharf-runs: optional source absent"
+check "$(py 'import helm_render; print(helm_render.queue_health())')" "None" "queue health without wharf-runs: no source"
 check "$(py 'import stalls; j = stalls.judge(peer=False, live_call=False); print(j["stalls"], j["notes"])')" \
       "[] ['stalls: wharf-runs not installed (dispatch-rc, its harness adapter) — no runs to judge']" "no wharf-runs: stalls judges nothing, and says so"
 check "$(py 'import helmlib, stalls; print(stalls.s3_max_age_h(), repr(helmlib.run_branch_landed("/x", "demo", "claude/x", "testhost")))')" \

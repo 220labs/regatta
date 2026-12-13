@@ -403,5 +403,21 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
   ok('  with no CI and no quiet host, no group heads at all', !/eh-ci-h|eh-quiet/.test(view(SRC, 'press', 'hosts').html) && E0.hosts.every((x) => x.group === 'build'));
 }
 
+{
+  const r = clone(SRC);
+  r.hosts.queue.entries = ['landing', 'running', 'future'].map((state) => ({ qid: 'fleet:' + state, topic: state, repo: 'quay', state,
+    uncertain: state === 'running', unseen_s: 1800, running_on: 'node-1', queued_at: NOW - 999999 }));
+  r.queue_health = { cached: true, jobs: { parked: 2 }, activity: { put: 4, done: 3 }, audit: { at: NOW, findings: 0, uncertain: false },
+    breakers: ['open', 'canary', 'half', 'closed'].map((state) => ({ host: 'node-1', kind: 'build', state, trips: 2, until: state === 'open' ? 1765663200 : 0 })) };
+  const e = ADAPT(r, NOW), html = view(r, 'press', 'queue').html;
+  ok('a breaker\'s cool-down reads in the page\'s zone through hhmm, never a UTC ISO stamp', /cool-down until 22:00/.test(html) && !/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(html));
+  ok('landing and uncertain are never claimable, kicked, or counted as claimed', e.claimed.length === 0 && e.queued.length === 0 && e.queue.every((q) => !q.acts.includes('kick') && !/claimable/.test(q.state)) && /unseen 30 min/.test(html) && /no new claim: landing proof pending/.test(html) && !/any host<\//.test(html));
+  ok('the queue digest and every breaker state render', /put 4, done 3/.test(html) && /parked now 2; eaten 0/.test(html) && ['open', 'canary', 'half', 'closed'].every((s) => html.includes('build: ' + s)));
+  r.queue_health.audit.uncertain = true;
+  ok('a cached, stale or unread audit never says eaten zero', /eaten unknown/.test(view(r, 'press', 'queue').html));
+  r.queue_health.audit.at = 'torn';
+  const torn = view(r, 'press', 'queue').html;
+  ok('  an audit with no time that reads says so, never NaN', /audit time unread/.test(torn) && !/NaN/.test(torn));
+}
 console.log('PROVE the Engine room\'s adapter and view: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

@@ -48,9 +48,9 @@ The gates, before any call, first refusal wins (section 4's, with the backoff an
 classifier added; the cheap and permanent ones first, the live reads last):
     armed          ~/.local/state/stalls/armed, written only by `--arm` (refused under
                    CLAUDE_UNATTENDED); the first DRY_AFTER_ARM (3 h) after arming are dry
-    memory         stalls.jsonl: RETRIES performed for this key → raised; within the backoff → wait; a retry
-                   whose run has not started, while the queue holds the branch and for at most
-                   QUEUE_WAIT_MAX after its put → wait, that retry not counted (Memory.queued_waiting; 2026-11-20)
+    queue          a build's branch held by the queue, including parked or landing, or an unread store → wait;
+                   the queue owns its retries and its cards, independent of this tick's memory or clocks
+    memory         stalls.jsonl: RETRIES performed for a step outside the queue → raised; within the backoff → wait
     depth          the record's depth (B2) under DISPATCH_MAX_DEPTH, the retry's as dispatch counts
                    it; no depth (a run before B2) → raised
     the lock       a build step: hooks/checkpoint.py's held_by_other() rule, as `dispatch --next`
@@ -134,7 +134,6 @@ BACKOFF = (10 * 60, 40 * 60)     # before retry 1, before retry 2 (header)
 DRY_AFTER_ARM = 3 * 3600         # the owner's precedent for autofinish (2026-10-05), D4-B's gate kept
 LANDER_ROADS = True              # stuck-ships S3: the tick roads a lander stop (lander_tick.py) where the relaunch
                                  # gate is on; `autofinish-run lander armed` reads it, so a stop may end ⏳ (S7)
-QUEUE_WAIT_MAX = 6 * 3600        # a retry held uncounted in dispatch's queue at most this long after its put
 REFUSALS = 6                     # tool refusals of one stall before it is raised (a loop is never the answer)
 # typed-send D1-B: a yard asked to start its scope's skipper for a moved ask has this long to show a live one: a
 # start (TAKE_WITHIN, 5 min) on the yard's next pass, a pass of each tick, and a margin
@@ -360,15 +359,6 @@ class Memory:
                 by_t[ln.get("t")] = ln
         return list(by_t.values())
 
-    def queued_waiting(self, key):
-        """The retries of this key that no follow-up has settled — no `started`, and neither refused nor spent at
-        fire time. decide() holds the stall on one while dispatch's queue still holds the branch. Every unsettled
-        retry, not only those whose dispatch said it queued (act()'s `queued`): a retry claimed at once and put back
-        when it fired (`queued again:`, written to its log, never to the tick's stdout), a peer's one-shot that
-        queued when it fired, and a hand re-dispatch all wait in the queue with no `queued` mark (the landing
-        review, 2026-11-21). The queue read decides; a retry the queue no longer holds counts."""
-        return [ln for ln in self.retries(key) if (_k(key), ln.get("t")) not in self.followed]
-
     def started_at(self, key, retry_t):
         """When the run of the retry at RETRY_T was seen started (its `started` follow-up), or None."""
         for ln in self.by_key.get(_k(key), []):
@@ -487,14 +477,21 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
     """The verdict for one stall, through the gates in the header's order: {"action": raise | wait
     | refused | dry | go, "why", ["would", "what", "attempt"]}. `label` is the classifier's answer
     for an unsure run (retry | raise), None before it is asked. `queued`: the tick's stalls.QueueRead, read
-    only when this key has an unsettled retry (a fresh one when None)."""
+    for every redispatch or start of a build's branch (a fresh one when None)."""
+    what = what_of(s)
+    if what in ("redispatch", "start") and s.get("repo") and s.get("branch"):
+        q = queued if queued is not None else stalls.QueueRead()
+        why = q.retry_why(s["repo"], s["branch"])
+        if why:
+            # `queue_unread`: no word of the queue's, so _escalate never reads this wait as the stall's end
+            return {"action": "wait", "why": why + "; the queue owns the retry — not counted",
+                    "queue_unread": True if q.last_bad else None}
     if s["action"] == "raise":
         return {"action": "raise", "why": s["rule"]}
     if s.get("live") and s.get("limit"):   # dispatch owns the live process: a bounded wait (stalls.live_limit)
         return stalls.live_limit(s, t)
     if s["action"] == "classify" and label == "raise":
         return {"action": "raise", "why": "the classifier says no retry"}
-    what = what_of(s)
     done = mem.retries(s["key"])
     n = len(done)
     if what == "relay":
@@ -538,25 +535,6 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
     if spent:
         return {"action": "raise", "why": spent[-1].get("road_why") or spent[-1].get("why") or "lander road spent — raised",
                 "road_spent": True, "rc": spent[-1].get("rc")}
-    if what in ("redispatch", "start"):
-        # a retry dispatch only queued (no room here, no login with room) has spent nothing yet: its run starts when
-        # a claim takes the entry, maybe hours later. Counted, the next tick's retry queued beside it, and the one
-        # after raised the stall to the owner while the queue still held the step (2026-11-20). So while the queue
-        # holds the branch and no `started` line follows that retry, the stall waits on it, uncounted. A queue that
-        # does not read holds nothing here: the stall counts as before, never waits unbounded with no raise (the
-        # landing review: the readers' rule holds a judge's call, but a raise withheld forever hides a dead build).
-        # Gone from the queue with no run seen (cancelled, dropped), it counts as any retry does, and the raise once
-        # retries that ran are spent stands.
-        # At most QUEUE_WAIT_MAX after the put: an entry held for good (a start hold, a lane switched off) or a
-        # finish of the branch would otherwise hold a dead build's raise for ever (the landing review, round 2)
-        waiting = [w for w in mem.queued_waiting(s["key"]) if t - (w.get("t") or 0) < QUEUE_WAIT_MAX]
-        if waiting:
-            q = queued if queued is not None else stalls.QueueRead()
-            if q(s.get("repo"), s.get("branch")) and not q.last_bad:
-                w = waiting[-1]
-                # no `seen` or rank in the text: a changed text is a new line (R6), and the queue's own words move
-                return {"action": "wait", "why": "retry %s of %d (%s) waits in dispatch's queue, its run not started "
-                        "— not counted" % (w.get("attempt") or "?", RETRIES, hm(w.get("t") or t))}
     if n >= RETRIES:
         d = {"action": "raise", "why": "%d retries spent on this %s (%s) — raised" % (
             n, "launch's tip" if what == "relaunch" else "step", ", ".join(hm(x["t"]) for x in done))}
@@ -922,8 +900,8 @@ def last_line(text, limit=200):
 def queued_only(text):
     """True when dispatch's output ends with the queue holding the step and no run started: its queue_close line
     (`queued <branch> (<prio>); the next step waits for a run to end`, stalls.PENDING_RE). A fire-time put-back
-    (`queued again: …`) goes to the run's log, not here; Memory.queued_waiting asks the queue for every unsettled
-    retry, so this mark records what dispatch said and gates nothing."""
+    (`queued again: …`) goes to the run's log, not here; decide() asks the queue itself before any retry, so
+    this mark records what dispatch said and gates nothing."""
     last = last_line(text, limit=None)
     return bool(last and stalls.PENDING_RE.search(last))
 
@@ -990,7 +968,7 @@ def act(s, dec, t):
         return line
     line = {"action": "retry", "what": what, "attempt": attempt, "cmd": shown, "why": last_line(out) or "started"}
     if what in ("redispatch", "start") and s.get("harness") != "orca" and queued_only(out):
-        line["queued"] = True   # a record of what dispatch said; Memory.queued_waiting asks the queue for every retry
+        line["queued"] = True   # a record of what dispatch said; decide() asks the queue itself
     if what == "relay":
         # bin/ask exits 0 on every verdict: only a road that delivered is a relay (a `none` or
         # `unreachable` verdict, or a SendMessage it leaves to its caller, which the tick cannot make)
@@ -1295,7 +1273,8 @@ def tick(dry_run=False, peer=True, asks_only=False):
             dec = {"action": "wait", "why": "the lander's key is stuck"} if stuck else decide(s, mem, t, m, queued=qread)
         capped = dec.pop("cap", None) == "retries" and lander_live
         if m != "armed" and dec["action"] != "dry":
-            dec = {"action": "dry", "would": dec["action"] if dec["action"] != "go" else dec.get("what"), "why": dec["why"]}
+            dec = {"action": "dry", "would": dec["action"] if dec["action"] != "go" else dec.get("what"), "why": dec["why"],
+                   "queue_unread": dec.get("queue_unread")}
         if brake and dec["action"] == "go":
             # S11: no redispatch, start, relaunch or relay while the studio brake holds: dispatch and the
             # harness do not read it, and a relay to a frozen skipper is no delivery; the retry waits, unspent
@@ -1395,6 +1374,8 @@ def tick(dry_run=False, peer=True, asks_only=False):
     except Exception as e:   # cq: broad-except a failed drop costs its line, never the tick's verdicts
         drops = ["yard drops: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
     notes = list(res.get("notes") or []) + brake_lines + lander_notes + drops
+    if qread.bad and not any(str(x).startswith("queue: unreadable") for x in notes):
+        notes.append("queue: unreadable (%s) — a dead build it may hold is neither retried nor raised this pass" % qread.bad)
     try:
         size = log_path().stat().st_size
         if size > LOG_WARN:
@@ -2492,6 +2473,8 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             "ships": not ships_unread["ships"]}
     unlanded_skips = {_k(["stall", x.get("key_kind"), x.get("key")])
                       for x in res.get("skipped") or () if isinstance(x, dict) and not x.get("landed")}
+    # a wait that rests on an unread queue alone is no clear: the stall stands, its retry and raise held
+    queue_unread = {_k(["stall", s.get("key_kind"), s.get("key")]) for s, line, _ in decisions if line.get("queue_unread")}
     closed_now = set()   # the keys this pass closed: their rungs are withdrawn and forgotten now
     for ek, prev in sorted(last.items()):
         if prev.get("state") not in OPEN_STATES + ("unrouted",) or ek in want or prev.get("yard") not in (None, me):
@@ -2501,7 +2484,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         src = prev.get("src") or ("ships" if prev.get("kind") in ("block", "ask") else "runs")
         if prev.get("stuck") and stucklib.unread(stuck_unread, ek):
             continue
-        if ek not in stuck_reset and (gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek)):
+        if ek not in stuck_reset and (ek in queue_unread or gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek)):
             continue   # its source unread this pass: a key missing from it may still be there
         v = seen.get(ek)
         last_p, absent, was_answer = (list(v) + [None, None, None])[:3] if isinstance(v, list) else (v, None, None)
@@ -2583,7 +2566,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         if not isinstance(v, dict):
             rungs.pop(ek, None)
             continue
-        if gaps.get(v.get("src") or "runs") or (v.get("src") == "ships" and v.get("plan") in ships_unread["plans"]) \
+        if ek in queue_unread or gaps.get(v.get("src") or "runs") or (v.get("src") == "ships" and v.get("plan") in ships_unread["plans"]) \
                 or lander_gap(v, unread, ek):
             continue   # its source unread this pass: the message may still be there, its rungs fired
         v.pop("answered", None)   # a plain miss between two answers: not two in a row

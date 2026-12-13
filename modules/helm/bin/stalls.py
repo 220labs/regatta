@@ -751,6 +751,19 @@ class QueueRead:
             self(None, None)
         return self.reader.read()[0] if self.reader else None
 
+    def retry_why(self, repo, branch):
+        """A build retry belongs to the queue for as long as it holds the job, including a built park. `last_bad`: this
+        answer holds only because the queue does not read, as __call__'s."""
+        if not self.made:
+            self(None, None)
+        if self.reader is False:
+            self.last_bad = "dispatch's queue reader failed: a queued step counts as there"
+            return self.last_bad
+        why = self.reader.why(repo, branch, put_holds=True) if self.reader else None
+        self.last_bad = why if why and why.endswith("counts as there") else None
+        self.bad = self.bad or self.last_bad   # tick() notes it: judge()'s own note was written before this read
+        return why
+
     def __call__(self, repo, branch, here=None):
         """True when the queue holds BRANCH of REPO (a name). `last_bad`: this answer held only because the
         queue (or the store the branch routes to) does not read; `last_parked`: the entry is parked."""

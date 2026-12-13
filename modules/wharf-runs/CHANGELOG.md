@@ -217,6 +217,23 @@
   of tips, oldest-asked first, starting proofs until they have spent 120 s of a sweep. It is still carded at once. The remedy
   run, which would resolve such a conflict, is not built: the conflict parks.
 
+- Parked-job cards read the committed park after settlement and verify its job and lease before offering
+  retry, cancel and changed-brief commands. A moved park supplies no card; a park whose home does not answer keeps
+  its card, without those commands; a road that cards that park again (a finish pending, a built park or a wake past
+  its bound, a retirement) says it with them once the home reads, and an ordinary park's answer-less card stays as
+  said (its body still names `dispatch <branch> --person` and `--cancel`). That failed read no longer passes for an
+  unsent write, nor empties the store's retirements, removals and leases.
+
+- Owner retry and changed-brief answers clear earlier claim/refusal counters and start their queue wait at
+  the answer's timestamp, keeping the job identity, lease and history through replay. As a person's put, they carry
+  no held tip, no spent vendor retry's words and no unattended mark; a retried landing keeps its tip's death count.
+  A build parked on its CI resumes. A landing that stopped on its tip is offered no same-tip retry, and refused one.
+
+- A typed `--why` on `unpark` or a park's `cancel` is refused inside a confidential scope, as `repin --why` is.
+
+- Queue no-eat S10: owner retry/cancel/changed-brief answers name the job, park and lease, preserving
+  history and guarding replay. `health --cached` reads no live switch or network and adds 24-hour activity counts.
+
 - ci-solid S13: a failed CI check rechecks the PR head after downloading failure logs and immediately before
   clearing `ci-asked`. A moved or unreadable head keeps the label and the original red verdict, so an older
   check cannot make a newer held head's Linux share skip. Regression covers an unchanged head and both races.

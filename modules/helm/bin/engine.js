@@ -151,6 +151,17 @@
     }
 
     /* ── the queue: why each entry waits, and what the owner can do about it ── */
+    function queueHealth(e) {
+      var h = e.queueHealth;
+      if (!h || h.unread) return '<p class="opsline t-wait">Queue health unread; put, done, parked and eaten unknown.</p>';
+      var a = h.activity || {}, audit = h.audit, jobs = h.jobs || {}, known = function (v) { return typeof v === 'number' ? v : '?'; };
+      var eaten = !audit || audit.uncertain ? 'unknown (audit unread, stale or cached)' : audit.findings === 0 ? '0' : 'unknown (' + known(audit.findings) + ' audit findings)';
+      var line = 'Last 24 h: put ' + known(a.put) + ', done ' + known(a.done) + '; parked now ' + known(jobs.parked) + '; eaten ' + eaten;
+      var breakers = (h.breakers || []).map(function (b) { return '<li>' + esc(b.host + ' · ' + b.kind + ': ' + b.state) + ' · trips ' + known(b.trips) + (b.until ? ' · cool-down until ' + esc(hhmm(b.until)) : '') + '</li>'; }).join('');
+      return '<div data-k="queue-health"><p class="opsline">' + esc(line) + (h.cached ? ' · queue from this host\'s last fetch' : '') + (audit && typeof audit.at === 'number' ? ' · audit sampled ' + ageH(Math.max(0, (e.at - audit.at) / 3600)) + ' ago' : audit ? ' · audit time unread' : '') + '</p>' +
+        '<details><summary>Breakers (' + (h.breakers || []).length + ')</summary><ul>' + (breakers || '<li>All closed; none tripped.</li>') + '</ul></details></div>';
+    }
+
     function queue() {
       var e = E(), prio = { force: 'bad', high: 'wait', normal: 'park', low: 'park' };
       var rows = e.queue.map(function (q) {
@@ -166,6 +177,7 @@
         if (q.relayed) rt.unshift('<span class="rt any" title="its run relayed an ask; no host claims it until the answer">no host: waits for an answer</span>');
         // a parked ledger job (queue-no-eat S3): no host claims it until its landing, an answer or a person's --person
         if (q.parked) rt.unshift('<span class="rt any" title="parked: no host claims it until its landing, an answer or a person\'s --person">no host: parked</span>');
+        if (q.landing || q.uncertain) rt.unshift('<span class="rt any">no new claim: ' + (q.landing ? 'landing proof pending' : 'uncertain holder') + '</span>');
         if (!rt.length) rt.push('<span class="rt any">any host</span>');
         // a model or login reason narrows which builder or login runs it, not where: after "any host" is decided
         if (q.modelWhy) rt.push('<span class="rt hard" title="' + esc(q.modelWhy) + '">model pin</span>');
@@ -180,7 +192,7 @@
       }).join('');
       var body = e.queueUnknown ? '<p class="dim">' + UNREAD + ': ' + (e.unread.hosts ? 'the hosts did not read at the poll' : e.queueUnreadable ? 'the queue ref did not read' : e.fenceUnreadable ? 'the registry did not read, so every entry was dropped' : 'the guarded list did not read, so every entry was hidden') + '; the queue is unknown here, not empty.</p>' :
         e.queue.length ? '<div class="tblw"><table class="tbl queue equeue"><thead><tr><th>Step</th><th>Priority</th><th>May run on</th><th>After</th><th>Age</th><th>State</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">The fleet queue is empty.</p>';
-      return '<section class="sec" id="e-queue" data-k="e-queue"><div class="gh"><h2 class="lbl">The fleet queue <b>' + (e.queueUnknown ? '?' : e.queue.length) + '</b></h2><span class="why">' + (e.queueUnknown ? '' : e.queued.length + ' wait, ' + e.claimed.length + ' claimed; ') + 'who can claim now, and why not; Kick and Settle from any road; Pin, Unpin, Raise, Cancel and End (dashed) only by the token road</span><span class="sp"></span>' + src('queue') + '</div>' + body +
+      return '<section class="sec" id="e-queue" data-k="e-queue"><div class="gh"><h2 class="lbl">The fleet queue <b>' + (e.queueUnknown ? '?' : e.queue.length) + '</b></h2><span class="why">' + (e.queueUnknown ? '' : e.queued.length + ' wait, ' + e.claimed.length + ' claimed; ') + 'who can claim now, and why not; Kick and Settle from any road; Pin, Unpin, Raise, Cancel and End (dashed) only by the token road</span><span class="sp"></span>' + src('queue') + '</div>' + queueHealth(e) + body +
         '<p class="opsline">' + (e.dropped && !e.fenceUnreadable && !e.guardUnread ? '<b>' + e.dropped + '</b> not shown (ended finishes, done jobs, a scope\'s own store, confidential scopes or guarded repos), counted only · ' : '') + (e.localOnly ? '<span class="t-wait"><b>' + e.localOnly + '</b> queued on one host alone, in a confidential scope\'s local folder (dispatch --queue on that host says why: no shared queue yet, or one the next sweep moves it into, or held there)</span> · ' : '') + 'the fleet store; a scope\'s own queue never leaves its berths' + (e.fenceUnreadable ? ' · <span class="t-bad">the registry did not read: every entry dropped</span>' : '') + '</p></section>';
     }
 

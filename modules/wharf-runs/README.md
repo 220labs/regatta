@@ -188,6 +188,19 @@ A step parked because its `--after` merge of main conflicted at its start is que
 origin's two tips is clean, at most twice a step (queue-no-eat S11).
 These words and the moves log stay in the confidential scope's own shared store or local store when it has none.
 
+## Parked jobs
+
+An attended owner can answer a parked ledger job with `dispatch-queue unpark QID --job JOB
+--park-at TIME --lease-n N` (or `cancel` with the same identity). `--changed-brief` acknowledges
+a newly published brief for that branch topic. `--dry-run` checks the answer without applying it.
+The exact park is rechecked at the write and on outbox replay; an answer never resets another
+job's budget. A typed `--why` reaches the fleet's moves log, so a confidential scope's session answers
+without one. A landing whose run ended on its tip takes no `unpark`: a new commit, a fix round, or a cancel and
+/finish goes on. Helm's `ask answer queue:QID retry|cancel|brief` is the owner-facing road.
+`health --cached --json --store fleet` reports this host's last fetch without network access;
+its `ledger_ready` is null because the live protocol switch was not read. `activity` counts the
+last 24 hours' puts, distinct jobs that reached done (landed, superseded or cancelled) and park transitions from the moves log.
+
 ## Child links
 
 A run dispatched from a Claude Code session nests under that session in Sheepfold. Once the run is

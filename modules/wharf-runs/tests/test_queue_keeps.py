@@ -767,13 +767,16 @@ class ViewStore:
     name = "fleet"
 
     def __init__(self, entries):
-        self.entries = entries
+        self._entries = entries
+
+    def entries(self):
+        return self._entries
 
     def view(self):
-        return self.entries, None
+        return self._entries, None
 
     def do(self, ops, msg=""):
-        return [q.apply_op(self.entries, o)[1] for o in ops]
+        return [q.apply_op(self._entries, o)[1] for o in ops]
 
 
 print("  queue-land-reclass: lifetime cuts, landing refusals and stale words")
@@ -2672,7 +2675,8 @@ for want, words in (("ci", "PENDING CI — no CI verdict within --ci-wait"),
 got = []
 with patch.object(q, "card", lambda kind, qid, e, why, **kw: got.append(why)), \
         patch.object(q.common, "read_registry", return_value=SEALED):
-    q.park_card(CardStore({}), "repo--h2c", ljob("h2c"), "laptop", "x says qz-sealed", 5, code="other")
+    pe = dict(ljob("h2c"), state=q.PARKED, park={"at": 5, "code": "other"})
+    q.park_card(CardStore({"repo--h2c": pe}), "repo--h2c", pe, "laptop", "x says qz-sealed", 5, code="other")
 ok(got and "qz-sealed" not in got[0] and got[0].endswith(": other"),
    "  a card whose text holds a fixture scope's name says the code alone (%s)" % got)
 

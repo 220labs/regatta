@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A running job's unseen age (`unseen_s`) no longer redeploys an unchanged board; audit uncertainty still changes its signature.
+  Nor does the day's put and done count aging out.
+
 - Scope reports retain confidential adopted and completed ships across all seven report windows, dating completion
   by `built_at`. Landings follow the repo's forge as the core reads it: on GitHub one merged-since search per scope
   repo (its absolute entries included) counts each PR merged in the windows once, by url, a launch's or a hand
@@ -165,6 +168,12 @@
   An open PR two clones list is one card too, and a landed one keeps its ship whichever clone the ship knows. Every link
   to a sibling branch's page names that branch; a memo read from a checkout links its page; hosts' deploy times compare
   as moments, not as each clock's text.
+
+- While dispatch's queue does not read, the tick holds a dead build's retry and raise, keeps the issue it has open, and
+  the pass notes the unread queue.
+
+- Queue no-eat S10: build retries yield to every queue-held branch. Attended `ask answer queue:QID`
+  answers an exact park; the Engine room shows landing and uncertain jobs, breakers and an audit-aware digest.
 
 - The charter's answer road (docs/charterer-2026-11-01.md S6): `helm charter --answer PLAN DOC Dn "<words>"` takes the
   owner's answer from the charterer's chat to the ship's yard (`--answer-here`, which runs `ask answer … --source
