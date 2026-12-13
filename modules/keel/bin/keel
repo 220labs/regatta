@@ -20453,6 +20453,18 @@ def lookout_card(ev, why, action="card"):
         ev["doc"], ", ".join(ev["items"]) or ev["kind"], why, " (tried again each pass)" if action == GATED else "")}
 
 
+def step_project_names(seg: str) -> list:
+    """Every name a step's project segment gives: each backticked one, a parenthesised one included unless it holds a
+    `/` (a path in the step's prose: `project `demo` (`bin/x` is born in …)`, the finish review's reading; so a
+    second repo written only as a path in parentheses reads as this one: write it as a name), and each
+    part of the prose outside backticks and parentheses split at `+`, `,`, `&`, `and` or a dash. The twin of
+    helm's backlog_sources.project_names (keel imports no helm module): a change to one changes both."""
+    inner = " ".join(re.findall(r"\(([^)]*)\)", seg))
+    names = re.findall(r"`([^`]+)`", re.sub(r"\([^)]*\)", " ", seg)) + [n for n in re.findall(r"`([^`]+)`", inner) if "/" not in n]
+    plain = re.sub(r"`[^`]*`|\([^)]*\)", " ", seg)
+    return names + [t for t in (x.strip(" .;:") for x in re.split(r"[+,&—–]|\band\b", plain)) if t]
+
+
 def waiting_steps(text, items, repo=None, sets=None, slug=None, given=()):
     """The open steps a run would build once `items` are answered, and the doc whose Action plan holds
     them: (step ids, "entry" or `slug`). A step is a run's when it is a session's (or a `project`
@@ -20482,17 +20494,26 @@ def waiting_steps(text, items, repo=None, sets=None, slug=None, given=()):
             done_d[k] = set()   # another component: its items stay unmet, the set reads on (S11c item 29)
     done_d[me] |= set(given)
 
-    def ours(st):
-        # parse_step keeps the first kind only: `session `worker` | project `shop`` reads as a
-        # session whose `who` holds the project, and `| human (…)` a person's part (S5 landing review)
-        who = "%s %s" % (st["kind"], st["who"])
-        if st["kind"] == "human" or re.search(r"\|\s*human\b", who) \
-                or re.match(r"session\s+(?:`[^`]*`|[^\s|(]+)\s+in\s+`?[\w.-]+/", who):   # placed, not a path in prose (finish review)
+    def ours(st: dict, lines: list) -> bool:
+        # Every `· session|project|human` segment, read as helm's backlog reads a step's (backlog_sources'
+        # Sources.steps, issue [backlog-s4-reads]): parse_step keeps the first kind only, so a `· human (…)`
+        # after `· session …` escaped. A person's part in any segment, or a `| human (…)` column, holds the
+        # step, bar `human (no)`, which says no hands (S5 landing review); so does a session placed `in
+        # <repo>/…` at its segment's start, never a path in prose (finish review). A project segment is this
+        # repo's when every name it gives is, as backlog calls a step naming another repo foreign; a parenthesised
+        # path (`project `demo` (`bin/x` is born in …)`) is prose, no other repo (step_project_names).
+        m = STEP_RE.match(lines[st["line"]]) if 0 <= st.get("line", -1) < len(lines) else None
+        segs = STEP_KIND_RE.findall(m.group("rest")) if m else ([(st["kind"], st["who"])] if st["kind"] else [])
+        who = " ".join("%s %s" % kw for kw in segs)
+        if any(k == "human" and not re.match(r"\(no\)", w.strip()) for k, w in segs) \
+                or re.search(r"\|\s*human\b(?!\s*\(no\))", who) \
+                or any(k == "session" and re.match(r"(?:`[^`]*`|[^\s|(]+)\s+in\s+`?[\w.-]+/", w.strip()) for k, w in segs):
             return False
-        m = re.search(r"\bproject\s+`?([^`\s|]+)", who)
-        if m:
-            return repo is not None and m.group(1) == repo
-        return st["kind"] == "session"
+        names = [n for k, w in segs for p in re.finditer(r"\bproject\s+([^|]*)", k + " " + w)
+                 for n in step_project_names(p.group(1))]
+        if names:
+            return repo is not None and all(n == repo for n in names)
+        return any(k == "session" for k, _ in segs)
     mine = {(me, d) for d in items}
     for where in ("entry",) + ((me,) if me != "entry" else ()):
         try:
@@ -20510,7 +20531,8 @@ def waiting_steps(text, items, repo=None, sets=None, slug=None, given=()):
             if not x:
                 return False
             return (s == where and x in done_s) if x[0] == "S" else s in done_d and x in done_d[s]
-        got = [st["id"] for st in steps if ours(st) and st["status"] in (None, "not started")
+        plan_lines = docs[where].split("\n")
+        got = [st["id"] for st in steps if ours(st, plan_lines) and st["status"] in (None, "not started")
                and any(ref(t) in mine for t in st["after"]) and all(met(t) for t in st["after"])]
         if got:
             return got, where

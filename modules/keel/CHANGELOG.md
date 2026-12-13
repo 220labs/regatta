@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The lookout's `waiting_steps` reads a step's who-builds-it as helm's backlog does (issue [backlog-s4-reads]): every
+  `· session|project|human` segment, not the first alone, so a `· human (…)` after `· session …` holds the step;
+  `human (no)` is no hands, in a `|` column or its own segment; a session's placement `in <repo>/` counts only at its
+  segment's start; and a project segment is this repo's when every name it gives is, a backticked one in parentheses
+  included unless it holds a `/` (a path in prose), as backlog calls such a step foreign (`step_project_names`, the
+  twin of backlog_sources' `project_names`, one rule in both). A second repo written only as a path in parentheses
+  (`project `demo` (`org/other`)`) reads as this repo's: write it as a name.
+
 - The answers road: a commit that changes nothing in a doc but its Answer blocks (a page Save or a board answer taken
   in, a pick typed in chat), or a receipt the page does not show yet, no longer redeploys the whole page. It goes up as
   exact replacements of the page this Mac deployed last (`create_version`), with no carry read; open tabs reload onto

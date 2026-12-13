@@ -263,10 +263,13 @@ def whole_shas(text):
 
 
 def project_names(seg):
-    """Every name a project segment gives: each backticked one, a parenthesised one included, and each
+    """Every name a project segment gives: each backticked one, a parenthesised one included unless it holds a `/`
+    (a path in the step's prose: `project `demo` (`bin/x` is born in …)`, the finish review's reading; so a
+    second repo written only as a path in parentheses reads as this one: write it as a name), and each
     part of the prose outside backticks and parentheses split at `+`, `,`, `&`, `and` or a dash. keel's
     step_project_names is its twin (keel's ours() reads a step's project as this does): change both."""
-    names = re.findall(r"`([^`]+)`", seg)
+    inner = " ".join(re.findall(r"\(([^)]*)\)", seg))
+    names = re.findall(r"`([^`]+)`", re.sub(r"\([^)]*\)", " ", seg)) + [n for n in re.findall(r"`([^`]+)`", inner) if "/" not in n]
     plain = re.sub(r"`[^`]*`|\([^)]*\)", " ", seg)
     return names + [t for t in (x.strip(" .;:") for x in re.split(r"[+,&\u2014\u2013]|\band\b", plain)) if t]
 
@@ -447,7 +450,10 @@ class Sources:
                 for k, w in segs:
                     for m in re.finditer(r"\bproject\s+([^|]*)", k + " " + w):
                         names += project_names(m.group(1))
-                placed = re.search(r"\bsession\s+(?:`[^`]*`|[^\s|(]+)\s+in\s+`?[\w.-]+/", who)
+                # placed only at a session segment's start, never "the session `sr` in docs/x/" in prose (keel's
+                # ours() reads it alike; the finish review)
+                placed = any(k == "session" and re.match(r"(?:`[^`]*`|[^\s|(]+)\s+in\s+`?[\w.-]+/", w.strip())
+                             for k, w in segs)
                 foreign = any(n not in (key, key.rsplit("/", 1)[-1]) for n in names) or bool(placed)
                 # A `|` part of the kind segment this reader does not know (`module <repo> `x``, a pinned
                 # `host <name>`, `live (…)`) may name another repo, a host or a live system: fail closed, a word owed

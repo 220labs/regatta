@@ -2003,6 +2003,21 @@ process.stdout.write(view.html());
         self.assertNotIn("secret", json.dumps(got))
 
 
+    def test_keels_step_project_names_is_backlogs_twin(self):
+        # keel's lookout and the backlog decide alike whether a step is this repo's (backlog-s4-reads): one
+        # table through both readers' name functions, keel loaded from its own file (it imports no helm module)
+        import backlog_sources as s
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        loader = SourceFileLoader("keel_twin", str(Path(__file__).resolve().parents[2] / "keel" / "bin" / "keel"))
+        k = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(k)
+        for seg in ("`demo`", "`demo` + `other`", "demo and other", "`demo` (`bin/x` is born in `modules/x/bin/`)",
+                    "`demo` (with `other` too)", "`demo` (wharf, core)", "the lab's identity repo + `demo`", "demo, `other`"):
+            self.assertEqual(sorted(k.step_project_names(seg)), sorted(s.project_names(seg)), seg)
+        self.assertEqual(sorted(s.project_names("`demo` (`bin/x` is born in `modules/x/bin/`)")), ["demo"])
+        self.assertEqual(sorted(s.project_names("`demo` (with `other` too)")), ["demo", "other"])
+
     def test_scrub_reaches_glued_words_and_spares_the_vocabulary(self):
         self.reg["repos"].update({"acme/re": {}, "acme/pr": {}})
         self.reg["scopes"]["sealed-scope"]["repos"] = ["sealed-repo", "acme/re", "acme/pr"]

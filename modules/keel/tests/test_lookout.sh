@@ -1260,6 +1260,41 @@ print(m.held_branch("/t", "b")[1])
 EOF
 )" "(['S1'], 'entry')
 True" "finish review: a path in a step's prose is no placement; a missing core at the held-worktree gate is gated"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+loader = SourceFileLoader("k", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+def doc(kind):
+    return ("# X (design, 2026-10-21)\n\nStatus: proposed — 0 of 1 decisions answered · action plan: 0 of 1 steps done · "
+            "handed over 2026-10-21\n\n- **D1 — Which way?** Body.\n\n  ➤ Recommended: A\n\n  ➤ Answer: A\n\n"
+            "## Action plan — the steps\n\n- **S1 — a** %s · after: D1 · status: not started\n\n---\n\n"
+            "## Open feedback\n" % kind)
+for kind in ("· session `worker` | human (no)", "· human (no) · session `worker`",
+             "· session `worker` | project `other` + `demo`", "· session `worker` | project other and demo",
+             "· session `worker` · human (owner signs)", "· session `worker` · project `demo` | human (owner signs)",
+             "· session `worker` | human (owner signs)", "· session `worker` | project `other` + `api`",
+             "· human (no)", "· session `worker` | project `demo` (`bin/x` is born in `modules/x/bin/`)",
+             "· session `worker` (reuses what the session `sr` in docs/x/ wrote)", "· session `worker` in `demo/x/`",
+             "· session `worker` | project `demo` (with `other` too)"):
+    print(kind, "->", m.waiting_steps(doc(kind), ["D1"], "demo")[0])
+EOF
+)" "· session \`worker\` | human (no) -> ['S1']
+· human (no) · session \`worker\` -> ['S1']
+· session \`worker\` | project \`other\` + \`demo\` -> []
+· session \`worker\` | project other and demo -> []
+· session \`worker\` · human (owner signs) -> []
+· session \`worker\` · project \`demo\` | human (owner signs) -> []
+· session \`worker\` | human (owner signs) -> []
+· session \`worker\` | project \`other\` + \`api\` -> []
+· human (no) -> []
+· session \`worker\` | project \`demo\` (\`bin/x\` is born in \`modules/x/bin/\`) -> ['S1']
+· session \`worker\` (reuses what the session \`sr\` in docs/x/ wrote) -> ['S1']
+· session \`worker\` in \`demo/x/\` -> []
+· session \`worker\` | project \`demo\` (with \`other\` too) -> []" \
+  "backlog-s4-reads: ours() reads every kind segment as backlog does: human (no) is no hands, a later human holds, a step naming another repo is not ours, a path in prose is no placement"
 check "$(python3 - "$B/keel" "$T/unit-start" <<'EOF'
 import sys, json, subprocess
 from pathlib import Path
