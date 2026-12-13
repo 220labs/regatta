@@ -233,7 +233,8 @@ class Fence:
         # A part an open repo also has (the parent folder `org` of a hidden `org/secret` beside an open
         # `org/public`) names no scope: as a word it would rename the open repo `<scope>/public`, and the
         # next pass's refence() would drop its items. Scope names, and guarded names on the shared view,
-        # always stay words. Case-folded, as the pattern matches.
+        # always stay words, bar inside an open repo's own key, which scrub() spares whole (below): that
+        # name is public as the open repo's. Case-folded, as the pattern matches.
         keep = {w.casefold() for w in set(self.conf) | (set(helmlib.GUARDED) if shared else set())}
         open_fold = {w.casefold() for k in open_keys for w in k.split("/")} - keep
         words = {w for w in words if w.casefold() not in open_fold}
@@ -245,6 +246,17 @@ class Fence:
         # accepted gap.
         self.pattern = re.compile(r"(?<![^\W_])(?:" + "|".join(re.escape(w) for w in sorted(words, key=lambda x: (-len(x), x))) +
                                   r")(?![^\W_])", re.I) if words else None
+        # An open repo's key is one token, `-` and `_` included: a word the scrub finds inside it (`acme` in an
+        # open `clients/acme-tools` beside a confidential `clients/acme/*`, or in an open `acme-site` beside a
+        # scope `acme`) would rename it `<scope>-tools`, and the next pass's refence() would drop its items
+        # (issue [backlog-s4-reads]). scrub() spares a match lying wholly inside such a key's span, which is
+        # the verifier's mask-then-restore without its hole: a literal mask would cut a confidential word that
+        # runs past the key (`acme-site-ops`) and print it. A key with a part that is a kept word (an open
+        # `org/acme` beside scope `acme`) is not spared: that word stays a word, as above.
+        spared = sorted({k for k in open_keys if k and not any(p.casefold() in keep for p in k.split("/"))},
+                        key=lambda x: (-len(x), x))
+        self.open_spans = re.compile(r"(?<![^\W_])(?:" + "|".join(re.escape(k) for k in spared) + r")(?![^\W_])",
+                                     re.I) if spared and self.pattern else None
         self.fenced_items = 0
         self.fenced_repos = set()
         if scope is not None and (self.torn or scope not in self.scopes):
@@ -338,7 +350,14 @@ class Fence:
 
     def scrub(self, value):
         if isinstance(value, str):
-            return self.pattern.sub("<scope>", value) if self.pattern else value
+            if not self.pattern:
+                return value
+            opens = getattr(self, "open_spans", None)   # a fence built bare (__new__, a suite's) spares nothing
+            spans = [m.span() for m in opens.finditer(value)] if opens else []
+            if not spans:
+                return self.pattern.sub("<scope>", value)
+            return self.pattern.sub(lambda m: m.group(0) if any(a <= m.start() and m.end() <= z for a, z in spans)
+                                    else "<scope>", value)
         if isinstance(value, list):
             return [self.scrub(x) for x in value]
         if isinstance(value, dict):

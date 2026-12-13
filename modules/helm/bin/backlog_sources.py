@@ -264,7 +264,8 @@ def whole_shas(text):
 
 def project_names(seg):
     """Every name a project segment gives: each backticked one, a parenthesised one included, and each
-    part of the prose outside backticks and parentheses split at `+`, `,`, `&`, `and` or a dash."""
+    part of the prose outside backticks and parentheses split at `+`, `,`, `&`, `and` or a dash. keel's
+    step_project_names is its twin (keel's ours() reads a step's project as this does): change both."""
     names = re.findall(r"`([^`]+)`", seg)
     plain = re.sub(r"`[^`]*`|\([^)]*\)", " ", seg)
     return names + [t for t in (x.strip(" .;:") for x in re.split(r"[+,&\u2014\u2013]|\band\b", plain)) if t]

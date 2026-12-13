@@ -2019,6 +2019,40 @@ process.stdout.write(view.html());
         self.assertEqual((out["group"], out["kind"]), ("ready", "todo"))
         self.assertTrue(out["est"]["lines_from"].startswith("prior"))
 
+    def survives(self, fence, project):
+        """An item of PROJECT published by one pass and judged again by the next."""
+        doc = b.empty("ok")
+        i = b.item(project, "todo", project + ":TODO.md[a]", "ship " + project)
+        i["est"] = b.estimate(i, b.PRIORS, 0.1, {})
+        doc.update(items=[i], projects=[{"name": project}])
+        return [x["project"] for x in b.refence(b.public(doc, fence), fence)["items"]]
+
+    def test_an_open_repo_named_with_a_folder_word_keeps_its_items(self):
+        # backlog-s4-reads: an open `clients/acme-tools` beside a confidential `clients/acme/*`
+        self.reg["repos"].update({"clients/acme-tools": {}, "clients/acme/api": {}, "acme-tools-ops": {}})
+        self.reg["scopes"]["sealed-scope"]["repos"] = ["sealed-repo", "clients/acme/*", "acme-tools-ops"]
+        fence = b.Fence(self.c)
+        self.assertEqual(fence.scrub("clients/acme-tools"), "clients/acme-tools")
+        self.assertEqual(self.survives(fence, "clients/acme-tools"), ["clients/acme-tools"])
+        # the confidential repo's own key still scrubs, one that runs past the open key's span included
+        for text in ("clients/acme/api", "acme-tools-ops", "see clients/acme-tools-ops"):
+            self.assertNotIn("acme", fence.scrub(text), text)
+            self.assertNotIn("ops", fence.scrub(text), text)
+        self.assertEqual(fence.scrub("clients/acme-tools beats acme"), "clients/acme-tools beats <scope>")
+
+    def test_an_open_repo_named_with_a_scope_word_keeps_its_items(self):
+        # backlog-s4-reads: an open `acme-site` beside a confidential scope `acme`
+        self.reg["repos"].update({"acme-site": {}, "acme-site-ops": {}, "org/acme": {}})
+        self.reg["scopes"]["acme"] = {"repos": ["acme-site-ops"], "confidential": True}
+        fence = b.Fence(self.c)
+        self.assertEqual(fence.scrub("acme-site:TODO.md[a]"), "acme-site:TODO.md[a]")
+        self.assertEqual(self.survives(fence, "acme-site"), ["acme-site"])
+        self.assertEqual(fence.scrub("ship the acme deal"), "ship the <scope> deal")
+        self.assertEqual(fence.scrub("acme-site-ops"), "<scope>")
+        # an open key whose part is the scope's own name is no token to spare: it stays fenced, failing closed
+        self.assertEqual(fence.scrub("org/acme"), "org/<scope>")
+        self.assertEqual(self.survives(fence, "org/acme"), [])
+
     def test_a_scope_named_like_the_home_folder_is_still_scrubbed(self):
         home = Path(os.environ["HOME"]).name
         self.reg["scopes"][home] = {"repos": [str(self.c.PROJECTS / (home + "-web"))], "confidential": True}

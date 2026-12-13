@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The backlog's fence spares an open repo's whole key from the scrub (issue [backlog-s4-reads]): a confidential word
+  inside an open key (`acme` in an open `clients/acme-tools`) no longer renames it `<scope>-tools`, which made the next
+  pass's refence drop that repo's items; a word that runs past the key is still masked.
+
 - The board's data deploys apart from its page: while the page itself (`board_page` with every snapshot left out) is
   the one last deployed whole, a change of cards, receipts or the Engine room sends `state.json`, `engine.json` and
   `backlog.json` alone, one background version that keeps `index.html` (`deploy_data`). A new page, a new space, an
