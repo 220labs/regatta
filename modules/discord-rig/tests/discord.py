@@ -581,7 +581,7 @@ def test_send_self(T: Path, srv: stub.StubServer) -> None:
 
     # --to refused; blank refused; >2000 UTF-16 refused (ASCII and astral emoji); exact 2000 UTF-16 passes
     rc_to, _, _ = run_cli(["send", "--to", "Chan", "hello"], env)
-    check("send --to refuses in S3", rc_to, 2)
+    check("send --to unlisted channel refuses", rc_to, 2)
     rc_bl, _, _ = run_cli(["send", "--self", "   "], env)
     check("send --self blank refuses", rc_bl, 2)
     rc_2001, _, _ = run_cli(["send", "--self", "a" * 2001], env)
@@ -1867,12 +1867,167 @@ def test_listed_channels(T: Path, srv: stub.StubServer) -> None:
     write_bot(c, paired_bot_doc())
 
 
+SEND_TO_CANARY = "channel-canary-words"
+
+
+def post_calls(srv: stub.StubServer) -> int:
+    return sum(1 for x in srv.state.calls if x["method"] == "POST" and "/messages" in x["path"])
+
+
+def test_send_to(T: Path, srv: stub.StubServer) -> None:
+    import hashlib
+    hdl = lambda cid: "group:" + hashlib.sha256(cid.encode()).hexdigest()[:12]  # noqa: E731
+    c = T / "c_sendto"
+    proj = c / "projects"
+    conf_repo, mixed_repo = proj / "sealrepo", proj / "mixrepo"
+    make_git_repo(conf_repo)
+    make_git_repo(mixed_repo)
+    reg = {
+        "repos": {"sealrepo": {}, "mixrepo": {}},
+        "scopes": {
+            "qz-sealed": {"confidential": True, "repos": ["sealrepo", "mixrepo"]},
+            "qz-sealed-two": {"confidential": True, "repos": ["mixrepo"]},
+        },
+    }
+    reg_p = c / "config/wharf/repos.json"
+    reg_p.parent.mkdir(parents=True, exist_ok=True)
+    reg_p.write_text(json.dumps(reg) + "\n", encoding="utf-8")
+    (c / "config/regatta").mkdir(parents=True, exist_ok=True)
+    (c / "config/regatta/projects").write_text(str(proj) + "\n", encoding="utf-8")
+    write_host(c, "otherbox")
+    write_bot(c, paired_bot_doc())
+    grp = lambda name, cid, **kw: dict(  # noqa: E731
+        {"name": name, "kind": "group", "scopes": ["public"], "handles": {"discord": hdl(cid)}}, **kw)
+    write_book(c, [{"id": "discord", "rig": "discord", "scopes": ["public"], "watch": "watchbox", "cap": 2}], [
+        grp("Plain Chan", stub.CH_TEXT, send="auto"),
+        grp("Confirm Chan", stub.CH_COPIES),
+        grp("Their News", stub.CH_OTHER, send="auto"),
+        grp("Hidden Chan", stub.CH_HIDDEN, send="auto"),
+        grp("Voice Chan", stub.CH_VOICE, send="auto"),
+        grp("Nowhere Chan", "900000000000000999", send="auto"),
+        grp("Bad Chan", stub.CH_NOHIST, send="auto", admin_yes="soon"),
+        {"name": "Some Person", "scopes": ["public"], "send": "auto", "handles": {"discord": "Some Person"}},
+    ])
+    u_env = base_env(c, srv.base, {"CLAUDE_REPOS_JSON": str(reg_p), "REGATTA_UNATTENDED": "1"})
+    a_env = base_env(c, srv.base, {"CLAUDE_REPOS_JSON": str(reg_p), "CLAUDE_CODE_SESSION_ATTENDED": "1"})
+    srv.state.reset()
+
+    # Refusals before any Discord call: unlisted, closed, person, --to self, multi, conf/mixed, confirm, length, blank
+    for label, args, env_x, cwd_x, want in (
+        ("unlisted channel", ["send", "--to", "Unlisted Chan", SEND_TO_CANARY], u_env, None, "no listed channel"),
+        ("closed book entry", ["send", "--to", "Bad Chan", SEND_TO_CANARY], u_env, None, "admin_yes"),
+        ("person contact", ["send", "--to", "Some Person", SEND_TO_CANARY], u_env, None, "group contact"),
+        ("--to self spoof", ["send", "--to", "self", SEND_TO_CANARY], u_env, None, "no listed channel"),
+        ("multi-target semicolon", ["send", "--to", "Plain Chan; Confirm Chan", SEND_TO_CANARY], u_env, None, "no listed channel"),
+        ("confidential caller", ["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env, conf_repo, "read only"),
+        ("mixed caller", ["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env, mixed_repo, "read only"),
+        ("unattended confirm", ["send", "--to", "Confirm Chan", SEND_TO_CANARY], u_env, None, "confirm on a messenger"),
+        ("2001 ASCII too long", ["send", "--to", "Plain Chan", "a" * 2001], u_env, None, "2000 limit"),
+        ("1001 emoji too long", ["send", "--to", "Plain Chan", "\U0001F600" * 1001], u_env, None, "2000 limit"),
+        ("blank text", ["send", "--to", "Plain Chan", "   "], u_env, None, "nothing to send"),
+    ):
+        rc_x, _, err_x = run_cli(args, env_x, cwd=cwd_x)
+        check("send --to %s refuses with 0 calls" % label, (rc_x, want in err_x, len(srv.state.calls)), (2, True, 0))
+    check("pre-call refusals write no sends.jsonl", (c / "state/discord-rig/sends.jsonl").exists(), False)
+
+    # Another's server (even with SEND_MESSAGES!), hidden, nowhere, voice, and live owner_id transfer: 0 POSTs
+    for label, chan, want in (
+        ("another's server", "Their News", "owner does not run"),
+        ("hidden channel", "Hidden Chan", "no road"),
+        ("nowhere channel", "Nowhere Chan", "no road"),
+        ("voice channel", "Voice Chan", "not a text"),
+    ):
+        srv.state.calls.clear()
+        rc_x, _, err_x = run_cli(["send", "--to", chan, SEND_TO_CANARY], u_env)
+        check("send --to %s refuses with 0 POSTs" % label, (rc_x, want in err_x, post_calls(srv)), (2, True, 0))
+    rc_dr_o, _, err_dr_o = run_cli(["send", "--to", "Their News", SEND_TO_CANARY, "--dry-run"], u_env)
+    check("send --to --dry-run on another's server refuses", (rc_dr_o, "owner does not run" in err_dr_o), (2, True))
+    srv.state.guilds[stub.G_OWN]["owner_id"] = stub.OTHER_OWNER_ID
+    srv.state.calls.clear()
+    rc_tr, _, err_tr = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], u_env)
+    check("live owner_id change refuses at send time with 0 POSTs", (rc_tr, "owner does not run" in err_tr, post_calls(srv)), (2, True, 0))
+    srv.state.guilds[stub.G_OWN]["owner_id"] = stub.OWNER_ID
+    check("server/type refusals write no sends.jsonl", (c / "state/discord-rig/sends.jsonl").exists(), False)
+
+    # --dry-run on owner's channel: exit 0, 0 POSTs, no sends.jsonl
+    srv.state.calls.clear()
+    rc_dr, out_dr, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY, "--dry-run"], u_env)
+    check("send --to --dry-run exits 0 with 0 POSTs", (rc_dr, "would send to Plain Chan" in out_dr, post_calls(srv)), (0, True, 0))
+    check("send --to --dry-run writes no sends.jsonl", (c / "state/discord-rig/sends.jsonl").exists(), False)
+
+    # Attended send --to confirm channel exits 0, proves payload, does not mark DM proved in check line 6
+    srv.state.calls.clear()
+    rc_att, out_att, _ = run_cli(["send", "--to", "Confirm Chan", SEND_TO_CANARY], a_env)
+    post = [x for x in srv.state.calls if x["method"] == "POST"][-1]
+    body = post["body"]
+    check("attended send --to confirm channel exits 0", (rc_att, "sent to Confirm Chan: proved" in out_att), (0, True))
+    check("send --to body has nonce, enforce_nonce and empty allowed_mentions",
+          (body.get("enforce_nonce"), 1 <= len(str(body.get("nonce", ""))) <= 25, body.get("allowed_mentions")),
+          (True, True, {"parse": []}))
+    check("send --to stored in target channel", srv.state.chan_messages[stub.CH_COPIES][-1]["content"], SEND_TO_CANARY)
+    _, out_ck, _ = run_cli(["check"], a_env)
+    has("channel send alone leaves check line 6 owed (DM unproved)", out_ck.splitlines()[5], "owed  dm: opens, no send proved yet")
+
+    # Shared daily cap (cap=2): unattended send --to (exact 2000 UTF-16) + unattended send --self -> 3rd hits cap
+    rc_u1, _, _ = run_cli(["send", "--to", "Plain Chan", "\U0001F600" * 1000], u_env)
+    rc_u2, _, _ = run_cli(["send", "--self", SEND_TO_CANARY], u_env)
+    srv.state.calls.clear()
+    rc_u3, _, err_u3 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], u_env)
+    check("shared cap: 2 unattended sends pass, 3rd refuses with 0 calls",
+          (rc_u1, rc_u2, rc_u3, "confirm on a messenger" in err_u3, len(srv.state.calls)), (0, 0, 2, True, 0))
+    rc_a2, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("attended send --to at cap succeeds on owner's word", rc_a2, 0)
+    sf = c / "state/discord-rig/sends.jsonl"
+    rows = [json.loads(x) for x in sf.read_text(encoding="utf-8").splitlines() if x.strip()]
+    check("sends.jsonl records channel vs self targets", [r.get("target") for r in rows], ["channel", "channel", "self", "channel"])
+
+    # 403 missing permission on POST -> exit 2, 1 POST, does not break check line 6 (DM proved)
+    srv.state.calls.clear()
+    srv.state.chan_no_send.add(stub.CH_TEXT)
+    rc_403, _, err_403 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("403 missing permission exits 2 with 1 POST", (rc_403, "50013" in err_403, post_calls(srv)), (2, True, 1))
+    _, out_ck2, _ = run_cli(["check"], a_env)
+    has("403 on channel send leaves check line 6 DM proof ok", out_ck2.splitlines()[5], "ok    dm: opens and last send proved")
+    srv.state.chan_no_send.clear()
+
+    # Mismatched copy and server errors -> exit 3, 1 POST (never retried)
+    for mode in ("alter-text", "wrong-channel", "wrong-author", "500", "hang-up"):
+        srv.state.send_mode = mode
+        srv.state.calls.clear()
+        rc_m, out_m, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+        check("send --to %s exits 3 with 1 POST" % mode, (rc_m, post_calls(srv)), (3, 1))
+        if mode == "alter-text":
+            has("send --to alter-text names channel mismatch", out_m, "does not match text, channel and bot author")
+    srv.state.send_mode = "ok"
+
+    # 429 at POST and at guild walk -> exit 2, wait printed, 1 call; 401 at POST -> latches
+    srv.state.fail_routes = {"/channels/{id}/messages": (0, 429)}
+    srv.state.route_calls.clear()
+    srv.state.calls.clear()
+    rc_429, _, err_429 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("send --to 429 at POST exits 2 with wait and 1 POST", (rc_429, "1.5s" in err_429, post_calls(srv)), (2, True, 1))
+    srv.state.fail_routes = {"/users/@me/guilds": (0, 429)}
+    srv.state.route_calls.clear()
+    srv.state.calls.clear()
+    rc_g429, _, err_g429 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("send --to 429 at guild walk exits 2 with 0 POSTs", (rc_g429, "1.5s" in err_g429, post_calls(srv)), (2, True, 0))
+    srv.state.fail_routes = {"/channels/{id}/messages": (0, 401)}
+    srv.state.route_calls.clear()
+    srv.state.calls.clear()
+    rc_401, _, err_401 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("send --to 401 at POST exits 2 and says bot set", (rc_401, "bot set" in err_401), (2, True))
+    srv.state.fail_routes = {}
+    srv.state.calls.clear()
+    rc_401_2, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
+    check("401 latch stops next send --to with 0 calls", (rc_401_2, len(srv.state.calls)), (2, 0))
+
+
 def test_g4_no_leaks(T: Path) -> None:
     forbidden = [
         stub.BOT_CRED, stub.USR_CRED, BAD_CRED,
         "rigbot_ex", "owner_ex", "team-example",
         stub.OWNER_ID, stub.DM_ID, stub.PSEUDO_ID,
-        CANARY, "watchbox", "otherbox", "qz-sealed", "qz-sealed-two",
+        CANARY, SEND_TO_CANARY, "watchbox", "otherbox", "qz-sealed", "qz-sealed-two",
         *IDEA_TEXTS, *LEFT_TEXTS, "before-pairing-words", "page-idea-", "full-idea-", "rate-idea-", "cut-idea-",
         "own-note-words", "clash-", "receipt-less-words", "kettle-idea-edited", "pre-pair-words", "post-pair-words",
         "last-fail-words", "s5-idea-note", "s5-sysd-idea", "s5-logbook-idea",
@@ -1917,6 +2072,7 @@ def main() -> int:
         _test_systemd_launchctl(T, srv)
         _test_failure_logbook_and_report(T, srv)
         test_listed_channels(T, srv)
+        test_send_to(T, srv)
         test_g4_no_leaks(T)
     print("\ndiscord-rig: %d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1

@@ -6,6 +6,7 @@
   discord-rig bot set                             store the bot credential from an attended terminal without echo
   discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
   discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
+  discord-rig send --to LABEL TEXT [--dry-run]    send one message to a listed channel in a server you run
   discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
   discord-rig chats                               each listed channel: its label, road, whose server, reads or owed
   discord-rig read <label> [--last N]             a listed channel's messages after its cursor, as data
@@ -371,6 +372,7 @@ def parse_sends_rows(p: Path) -> list[dict[str, Any]]:
             or not isinstance(obj.get("verdict"), str)
             or isinstance(obj.get("exit"), bool)
             or not isinstance(obj.get("exit"), int)
+            or ("target" in obj and obj.get("target") not in ("self", "channel"))
         ):
             raise Refused("sends.jsonl holds a malformed row")
         rows.append(obj)
@@ -397,7 +399,7 @@ def sends_today(rows: list[dict[str, Any]]) -> int:
 
 def last_send_exit(rows: list[dict[str, Any]], since: dt.datetime | None = None) -> int | None:
     for r in reversed(rows):
-        if r.get("verdict") not in ALLOW_SEND_VERDICTS:
+        if r.get("verdict") not in ALLOW_SEND_VERDICTS or r.get("target", "self") != "self":
             continue
         if since is not None:
             when = parse_utc_iso(r.get("ts"))
@@ -1053,7 +1055,7 @@ def encodes_utf8(text: str) -> bool:
     return True
 
 
-def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int]:
+def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int, dict[str, Any] | None]:
     comms, comms_err = load_comms()
     if comms is None:
         raise Refused("comms at API 1 is required for send (%s)" % comms_err)
@@ -1062,9 +1064,28 @@ def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int]:
         raise Refused(b_why)
     rows = parse_sends_rows(sends_file())
     count = sends_today(rows)
-    verdict = comms.decide(book, caller, "send", acct["id"], "self", sends_today=count)
-    if str(verdict) not in ALLOW_SEND_VERDICTS:
-        raise Refused(str(verdict))
+    target: object = "self" if a.self else [a.to]
+    decision = comms.decide(book, caller, "send", acct["id"], target, sends_today=count)
+    verdict = str(decision)
+    if verdict not in ALLOW_SEND_VERDICTS:
+        if a.to is not None and verdict == "no such contact":
+            closed = str(comms.decide(book, caller, "shape", "", a.to, {"kind": "contact"}))
+            if closed not in ("ok", "no such entry"):
+                raise Refused("the book closes that entry: %s" % closed)
+            raise Refused("no listed channel of that name: `discord-rig chats` lists them")
+        raise Refused(verdict)
+    contact: dict[str, Any] | None = None
+    if a.to is not None:
+        recs = getattr(decision, "recipients", ())
+        if (
+            len(recs) != 1
+            or recs[0].get("kind") != "group"
+            or not re.fullmatch(r"group:[0-9a-f]{12}", handle_of(recs[0]))
+        ):
+            raise Refused("send --to takes a listed channel (a group contact): `discord-rig chats` lists them")
+        contact = recs[0]
+        if sealed_without_yes(comms, contact):
+            raise Refused(NO_YES)
     text = a.text
     if not text or not text.strip():
         raise Refused("nothing to send")
@@ -1073,13 +1094,22 @@ def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int]:
     n = utf16_len(text)
     if n > MAX_UTF16:
         raise Refused("the text is %d UTF-16 units, over Discord's %d limit: shorten it (never split)" % (n, MAX_UTF16))
-    return caller, acct, str(verdict), n
+    return caller, acct, verdict, n, contact
+
+
+def _resolve_send_target(api: Api, bot: dict[str, Any], contact: dict[str, Any]) -> dict[str, Any]:
+    hit = resolve_channels(api, bot, {handle_of(contact)}).get(handle_of(contact))
+    if hit is None:
+        raise Refused(NO_ROAD)
+    if not hit["yours"]:
+        raise Refused("refused: %s is in a server the owner does not run (read only)" % label_of(contact))
+    if hit["type"] not in TEXT_TYPES:
+        raise Refused("%s is not a text or announcement channel" % label_of(contact))
+    return hit
 
 
 def cmd_send(a: argparse.Namespace) -> int:
-    if a.to is not None or not a.self:
-        raise Refused("send --to is not built yet (S11): use --self to message yourself")
-    caller, _, verdict, n = _send_gate(a)
+    caller, _, verdict, n, contact = _send_gate(a)
     bot = load_bot()
     owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
     if not (valid_snowflake(owner_id) and valid_snowflake(dm_id) and valid_snowflake(bot_id)):
@@ -1087,18 +1117,36 @@ def cmd_send(a: argparse.Namespace) -> int:
     if is_auth_latched():
         raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
     if a.dry_run:
-        print("would send to yourself (%d characters; verdict: %s)" % (n, verdict))
+        if contact is not None:
+            hide = (str(owner_id), str(dm_id)) + ((a.text,) if len(a.text) >= 4 else ())
+            _resolve_send_target(Api(bot["token"], hide=hide), bot, contact)
+            print("would send to %s (%d characters; verdict: %s)" % (label_of(contact), n, verdict))
+        else:
+            print("would send to yourself (%d characters; verdict: %s)" % (n, verdict))
         return 0
     with sends_lock():
         # Count and decide again under the lock, so a run that sent meanwhile is counted.
-        caller, _, verdict, n = _send_gate(a)
-        return _send_locked(a, caller, verdict, n, bot)
+        caller, _, verdict, n, contact = _send_gate(a)
+        if is_auth_latched():
+            raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
+        return _send_locked(a, caller, verdict, n, bot, contact)
 
 
-def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: dict[str, Any]) -> int:
+def _send_locked(
+    a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: dict[str, Any], contact: dict[str, Any] | None,
+) -> int:
     owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
     hide_extra = (str(owner_id), str(dm_id)) + ((a.text,) if len(a.text) >= 4 else ())
     api = Api(bot["token"], hide=hide_extra)
+    if contact is not None:
+        hit = _resolve_send_target(api, bot, contact)
+        dest_id = hit["id"]
+        hide_extra = hide_extra + (dest_id, str(hit.get("guild_id") or ""))
+        api = Api(bot["token"], hide=hide_extra)
+        dest_label, target_kind, mismatch_what = label_of(contact), "channel", "channel"
+    else:
+        dest_id = str(dm_id)
+        dest_label, target_kind, mismatch_what = "yourself", "self", "DM"
     payload = {
         "content": a.text,
         "nonce": secrets.token_hex(12),
@@ -1107,7 +1155,7 @@ def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: 
     }
     row = {
         "ts": utc_now_iso(), "caller": caller.kind, "attended": bool(getattr(caller, "attended", False)),
-        "verdict": verdict, "length": n, "exit": 3,
+        "verdict": verdict, "length": n, "exit": 3, "target": target_kind,
     }
     # Write the row ahead of the call (exit 3, counted): a log that will not write
     # refuses before anything is sent, so an unwritable log can never lift the cap.
@@ -1117,7 +1165,7 @@ def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: 
         raise Refused("the send log will not write (%s): nothing sent" % (getattr(e, "strerror", None) or e))
     ahead = dict(row)
     try:
-        msg, _ = api.call("POST", "/channels/%s/messages" % dm_id, payload)
+        msg, _ = api.call("POST", "/channels/%s/messages" % dest_id, payload)
     except Unreached as e:
         print("not proved: Discord did not answer (%s) — the message may have gone" % e)
         return 3
@@ -1140,7 +1188,7 @@ def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: 
         isinstance(msg, dict)
         and valid_snowflake(msg.get("id"))
         and msg.get("content") == a.text
-        and msg.get("channel_id") == dm_id
+        and msg.get("channel_id") == dest_id
         and isinstance(author, dict)
         and author.get("id") == bot_id
         and author.get("bot") is True
@@ -1148,9 +1196,9 @@ def _send_locked(a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: 
     row["exit"] = 0 if proved else 3
     log_send(ahead, row)
     if proved:
-        print("sent to yourself: proved by Discord's copy (message %s, %d characters)" % (msg["id"], n))
+        print("sent to %s: proved by Discord's copy (message %s, %d characters)" % (dest_label, msg["id"], n))
         return 0
-    print("not proved: Discord's returned Message does not match text, DM and bot author")
+    print("not proved: Discord's returned Message does not match text, %s and bot author" % mismatch_what)
     return 3
 
 
@@ -2021,7 +2069,8 @@ def _resolve_guild(api: Api, bot: dict[str, Any], gid: str, wanted: set[str], fo
     for ch in hits:
         p = channel_perms(guild, roles, ch, bot["bot_id"])
         found[channel_handle(ch["id"])] = {
-            "id": ch["id"], "type": ch.get("type"), "yours": guild.get("owner_id") == bot["owner_id"],
+            "id": ch["id"], "guild_id": gid, "type": ch.get("type"),
+            "yours": guild.get("id") == gid and guild.get("owner_id") == bot["owner_id"],
             "reads": p & (VIEW_CHANNEL | READ_HISTORY) == (VIEW_CHANNEL | READ_HISTORY),
         }
 
@@ -2329,7 +2378,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = vs.add_parser("send")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--self", action="store_true", help="send to the paired owner from the bot")
-    g.add_argument("--to", help="send to a listed channel (S11, not built yet)")
+    g.add_argument("--to", help="send to a listed channel in a server the owner runs")
     s.add_argument("text")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_send)

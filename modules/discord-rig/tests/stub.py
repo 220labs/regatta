@@ -40,6 +40,8 @@ CH_VOICE = "900000000000000114"
 CH_NOHIST = "900000000000000115"  # View Channel, no Read Message History: Discord answers an empty list
 CH_OTHER = "900000000000000210"
 READS = str((1 << 10) | (1 << 16))  # View Channel and Read Message History
+SEND_MESSAGES = 1 << 11
+READS_SENDS = str((1 << 10) | SEND_MESSAGES | (1 << 16))
 GUILD_NAMES = ("own-guild-name", "other-guild-name")
 CHANNEL_NAMES = ("general-chan-name", "copies-chan-name", "hidden-chan-name", "role-chan-name",
                  "voice-chan-name", "other-news-name", "nohist-chan-name")
@@ -107,6 +109,7 @@ class StubState:
         ]
         self.bot_guilds = [G_OWN, G_OTHER]
         self.guilds = guild_fixture()
+        self.chan_no_send: set[str] = set()
         self.chan_messages: dict[str, list[dict[str, Any]]] = {cid: [] for cid in CHANNEL_GUILD}
         self.nonces: dict[str, dict[str, Any]] = {}
         self.route_calls: dict[str, int] = {}
@@ -118,9 +121,8 @@ CHANNEL_GUILD = {CH_TEXT: G_OWN, CH_COPIES: G_OWN, CH_HIDDEN: G_OWN, CH_ROLE: G_
                  CH_NOHIST: G_OWN, CH_OTHER: G_OTHER}
 
 
-def bot_views(g: dict[str, Any], ch: dict[str, Any]) -> bool:
-    """Whether the bot may view a channel: @everyone and the bot's roles, then the overwrites. Discord's Get Guild
-    Channels leaves out a channel the bot cannot view, so the stand-in does too."""
+def bot_perms(g: dict[str, Any], ch: dict[str, Any]) -> int:
+    """Bot's effective channel permissions: @everyone and the bot's roles, then the overwrites."""
     perms = {r["id"]: int(r["permissions"]) for r in g["roles"]}
     base = perms.get(g["id"], 0)
     for rid in g["member_roles"]:
@@ -133,7 +135,12 @@ def bot_views(g: dict[str, Any], ch: dict[str, Any]) -> bool:
         if rid in ows:
             allow |= int(ows[rid]["allow"])
             deny |= int(ows[rid]["deny"])
-    return bool(((base & ~deny) | allow) & (1 << 10))
+    return (base & ~deny) | allow
+
+
+def bot_views(g: dict[str, Any], ch: dict[str, Any]) -> bool:
+    """Discord's Get Guild Channels leaves out a channel the bot cannot view, so the stand-in does too."""
+    return bool(bot_perms(g, ch) & (1 << 10))
 
 
 def guild_fixture() -> dict[str, dict[str, Any]]:
@@ -150,11 +157,11 @@ def guild_fixture() -> dict[str, dict[str, Any]]:
     ]
     return {
         G_OWN: {"id": G_OWN, "name": GUILD_NAMES[0], "owner_id": OWNER_ID, "member_roles": [R_BOT],
-                "roles": [{"id": G_OWN, "name": "@everyone", "permissions": READS},
+                "roles": [{"id": G_OWN, "name": "@everyone", "permissions": READS_SENDS},
                           {"id": R_BOT, "name": "rigbot-role", "permissions": "0"}],
                 "channels": chans},
         G_OTHER: {"id": G_OTHER, "name": GUILD_NAMES[1], "owner_id": OTHER_OWNER_ID, "member_roles": [],
-                  "roles": [{"id": G_OTHER, "name": "@everyone", "permissions": READS}],
+                  "roles": [{"id": G_OTHER, "name": "@everyone", "permissions": READS_SENDS}],
                   "channels": [{"id": CH_OTHER, "type": 5, "name": CHANNEL_NAMES[5], "permission_overwrites": []}]},
     }
 
@@ -361,52 +368,71 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                     self.say(200, {"id": DM_ID, "type": 1, "recipients": [st.owner_user]}, RATE_OK)
                     return
             m = re.fullmatch(r"/channels/(\d+)/messages", path)
-            if m and m.group(1) == DM_ID:
-                with st.lock:
-                    mode, no_send, stall, hook = st.send_mode, st.dm_no_send, st.stall_sec, st.on_send
-                if hook is not None:
-                    hook()
-                if no_send:
-                    self.say(403, {"message": "Cannot send messages to this user", "code": 50007})
-                    return
-                if mode == "stall":
-                    st.stop_event.wait(stall)
-                    return
-                if mode == "hang-up":
-                    self.close_connection = True
-                    return
-                if mode == "500":
-                    self.say(500, {"message": "500: Internal Server Error", "code": 0})
-                    return
-                text = doc.get("content")
-                nonce = doc.get("nonce")
-                if (
-                    set(doc) - SEND_FIELDS
-                    or not isinstance(text, str)
-                    or not 0 < len(text.encode("utf-16-le")) // 2 <= 2000
-                    or (nonce is not None and (not isinstance(nonce, (str, int)) or len(str(nonce)) > 25))
-                ):
-                    self.say(400, {"message": "Invalid Form Body", "code": 50035})
-                    return
-                with st.lock:
-                    if doc.get("enforce_nonce") and nonce is not None and str(nonce) in st.nonces:
-                        self.say(200, st.nonces[str(nonce)], RATE_OK)
-                        return
-                    next_id = str(max(int(r["id"]) for r in st.messages) + 1)
-                    ret_text = (text + " [changed]") if mode == "alter-text" else text
-                    ret_chan = OTHER_DM_ID if mode == "wrong-channel" else DM_ID
-                    ret_auth = st.owner_user if mode == "wrong-author" else st.bot_user
-                    row = {
-                        "id": next_id, "type": 0, "channel_id": ret_chan, "author": ret_auth,
-                        "content": ret_text, "timestamp": "2026-12-04T00:00:00.000000+00:00",
-                        "edited_timestamp": None, "attachments": [], "nonce": nonce,
-                    }
-                    st.messages.append(row)
-                    if nonce is not None:
-                        st.nonces[str(nonce)] = row
-                self.say(200, row, RATE_OK)
+            if m and (m.group(1) == DM_ID or m.group(1) in CHANNEL_GUILD):
+                self._post_message(m.group(1), doc)
                 return
             self.say(404, {"message": "404: Not Found", "code": 0})
+
+        def _post_message(self, cid: str, doc: dict[str, Any]) -> None:
+            with st.lock:
+                mode, no_send, stall, hook = st.send_mode, st.dm_no_send, st.stall_sec, st.on_send
+                chan_err: tuple[int, dict[str, Any]] | None = None
+                if cid != DM_ID:
+                    gid = CHANNEL_GUILD[cid]
+                    g = st.guilds.get(gid)
+                    ch = next((c for c in (g["channels"] if g else ()) if c["id"] == cid), None)
+                    if gid not in st.bot_guilds or cid == CH_HIDDEN or g is None or ch is None:
+                        chan_err = (403, {"message": "Missing Access", "code": 50001})
+                    elif ch.get("type") not in (0, 5):
+                        chan_err = (400, {"message": "Cannot execute action on this channel type", "code": 50024})
+                    elif cid in st.chan_no_send or not (bot_perms(g, ch) & SEND_MESSAGES):
+                        chan_err = (403, {"message": "Missing Permissions", "code": 50013})
+            if hook is not None:
+                hook()
+            if cid == DM_ID and no_send:
+                self.say(403, {"message": "Cannot send messages to this user", "code": 50007})
+                return
+            if chan_err is not None:
+                self.say(chan_err[0], chan_err[1])
+                return
+            if mode == "stall":
+                st.stop_event.wait(stall)
+                return
+            if mode == "hang-up":
+                self.close_connection = True
+                return
+            if mode == "500":
+                self.say(500, {"message": "500: Internal Server Error", "code": 0})
+                return
+            text = doc.get("content")
+            nonce = doc.get("nonce")
+            if (
+                set(doc) - SEND_FIELDS
+                or not isinstance(text, str)
+                or not 0 < len(text.encode("utf-16-le")) // 2 <= 2000
+                or (nonce is not None and (not isinstance(nonce, (str, int)) or len(str(nonce)) > 25))
+            ):
+                self.say(400, {"message": "Invalid Form Body", "code": 50035})
+                return
+            with st.lock:
+                if doc.get("enforce_nonce") and nonce is not None and str(nonce) in st.nonces:
+                    self.say(200, st.nonces[str(nonce)], RATE_OK)
+                    return
+                rows = st.messages if cid == DM_ID else st.chan_messages[cid]
+                next_id = str(max([int(r["id"]) for r in rows] or [900000000000001000]) + 1)
+                ret_text = (text + " [changed]") if mode == "alter-text" else text
+                wrong_cid = OTHER_DM_ID if cid == DM_ID else (CH_COPIES if cid != CH_COPIES else CH_TEXT)
+                ret_chan = wrong_cid if mode == "wrong-channel" else cid
+                ret_auth = st.owner_user if mode == "wrong-author" else st.bot_user
+                row = {
+                    "id": next_id, "type": 0, "channel_id": ret_chan, "author": ret_auth,
+                    "content": ret_text, "timestamp": "2026-12-04T00:00:00.000000+00:00",
+                    "edited_timestamp": None, "attachments": [], "nonce": nonce,
+                }
+                rows.append(row)
+                if nonce is not None:
+                    st.nonces[str(nonce)] = row
+            self.say(200, row, RATE_OK)
 
         def do_PUT(self) -> None:
             raw = urllib.parse.urlsplit(self.path).path.replace("/api/v10", "", 1)
