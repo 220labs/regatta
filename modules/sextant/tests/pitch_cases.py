@@ -16,23 +16,29 @@ and comparing; the sidecar's shape and the `publish` section (renders S2); `pitc
 arguments and the table it writes, with Chrome replaced by a canned measurement: no case starts a
 browser; and the document (renders S3): the deck fence, `pitch memo`'s converter, the captain
 review's shape, `pitch renders`, the skills' verbs; and the commodore (renders S6): its grammar, its
-links, the three widened rules, its builds and its sidecar key. Two passing roots: passing/ (the export's
-document, its hand-written page and its `slides.json` deck) and review/ (a captain review, its
-generated page, its sidecar and both decks from one fence). One line per case, `ok` or `FAIL`; exit 1 on any failure.
+links, the three widened rules, its builds and its sidecar key; and the plan (renders-plan S1): the
+cutover, the plan's rules, the plan table's page, the template's answer form. Passing roots: passing/
+(the export's document, its hand-written page and its `slides.json` deck), review/ (a captain review in
+the older template, its generated page, its sidecar and both decks from one fence), and plan/, pilot/
+and spike/ (plan-first reviews: one with an admiral deck, one that costs hours and no money, one capped
+step that finds something out). One line per case, `ok` or `FAIL`; exit 1 on any failure.
 """
 import contextlib
+import html
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -46,6 +52,10 @@ PASSING = FIXTURES / "passing"
 REVIEW = FIXTURES / "review"
 STEM = "evening-hours-2026-01-12"
 REVIEW_STEM = "thursday-evenings-2026-02-02"
+PLAN = FIXTURES / "plan"
+PLAN_STEM = "tool-library-2026-03-02"
+PLAN_ROOTS = (PLAN, FIXTURES / "pilot", FIXTURES / "spike")
+PASSING_ROOTS = (PASSING, REVIEW) + PLAN_ROOTS
 FAILED, RAN = [], []
 
 
@@ -110,7 +120,7 @@ def run(*args):
 
 def group_renders():
     print("renders — the passing roots, one case per rule")
-    findings = checked(PASSING) + checked(REVIEW)
+    findings = [f for root in PASSING_ROOTS for f in checked(root)]
 
     def holds(rule):
         hits = [m for r, m in findings if r == rule]
@@ -126,7 +136,7 @@ def group_renders():
     def something():
         # Without this the suite would pass by finding nothing: renaming a deck once made every
         # case skip with exit 0.
-        for root in (PASSING, REVIEW):
+        for root in PASSING_ROOTS:
             assert {k for _, _, k in pl.renders(root, pl.find_config(root))}, f"no renders under {root}"
     case("there is something to check", something)
 
@@ -145,7 +155,7 @@ def group_fixtures(failing_dir):
     failing = sorted(p for p in failing_dir.iterdir() if p.is_dir())
 
     def clean():
-        found = checked(PASSING) + checked(REVIEW)
+        found = [f for root in PASSING_ROOTS for f in checked(root)]
         assert not found, "; ".join(f"{r} {m}" for r, m in found)
     case("the passing fixtures are clean", clean)
 
@@ -252,10 +262,154 @@ def group_controls(cfg):
         case(f"the title rule passes a message: {t!r}", message, t)
 
     def extra_verbs():
-        assert pl.headline_problem("Hire the coordinator this week") is not None
-        assert "hire" in cfg.verbs, "the fixture config's extra_verbs should add hire"
-        assert pl.headline_problem("Hire the coordinator this week", cfg) is None
+        # a plan verb counts in its base form only (renders-plan S2); extra_verbs gives it its -s form
+        assert pl.headline_problem("Approve the coordinator this week") is None
+        assert pl.headline_problem("The board approves the coordinator") is not None
+        assert "approve" in cfg.verbs, "the fixture config's extra_verbs should add approve"
+        assert pl.headline_problem("The board approves the coordinator", cfg) is None
+        assert pl.headline_problem("Paint the hall this week") is not None
     case("extra_verbs extend the lexicon", extra_verbs)
+
+    # renders-plan S2: the title rule on a plan's sentences, and the labels it must still refuse
+    plan_titles = ["Steps 1 and 2 ship by 14 March", "Steps 3 and 4 ship on 28 March", "Four steps deliver the pilot by 28 March",
+                   "Approve the $6.4K cap by 28 February", "Deploy the worker to twenty accounts by 21 March",
+                   "Book the hall by 4 December", "We open Thursdays on 2027-01-07", "Three steps take 7 weeks",
+                   "The grant pays $3.6K, once", "The board decides by 9 March", "We build two benches before 19 February",
+                   "We migrate twenty pilot accounts in week 4", "Step 3 may slip a week", "Close the loop by 12 May"]
+    for t in plan_titles:
+        case(f"the title rule passes a plan's sentence: {t!r}", message, t)
+    for t in ("Budget totals by region", "Phases 1 and 2 cost summary", "Open items from 12 May", "Open items from May 12",
+              "Release notes by team", "Stage 2 gate criteria"):
+        case(f"the title rule refuses a label: {t!r}", topic, t)
+
+    def held_out():
+        lists = HERE.parents[2] / "docs" / "renders-plan-2026-11-16" / "fixtures" / "titles"
+        if not lists.is_dir():          # the twin carries no design docs: the cases above hold the rule
+            print("  skip the design's 70 held-out labels: no docs/renders-plan-2026-11-16 beside the suite")
+            return
+        labels = [l.strip() for l in (lists / "held-out-labels.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
+        leaks = [l for l in labels if pl.headline_problem(l) is None]
+        assert len(labels) == 70 and not leaks, f"labels passed as messages: {leaks}"
+        plans = [l.strip() for name in ("plan-titles-paper.txt", "plan-titles-held-out.txt", "plan-titles-rewritten.txt")
+                 for l in (lists / name).read_text(encoding="utf-8").splitlines() if l.strip()]
+        passed = [l for l in plans if pl.headline_problem(l) is None]
+        assert len(passed) == 31, f"{len(passed)} of {len(plans)} plan titles pass, the month fix's probe says 31"
+    case("the design's 70 held-out labels are all refused, and its plan titles pass as probed", held_out)
+
+    def known_verb():
+        why = pl.headline_problem("Build two benches before 19 February")
+        assert "extra_verbs" not in why and "We build" in why, why
+        why = pl.headline_problem("First the queue, then add replay")
+        assert "no subject" in why and "We add" in why, why
+        assert "extra_verbs" in pl.headline_problem("Plenty of hall space")
+        # a lexicon word after `the` is a noun: the verb is elsewhere, and extra_verbs is the fix
+        why = pl.headline_problem("The plan slipped a week")
+        assert "has no verb" in why and "extra_verbs" in why, why
+        assert "label" in pl.headline_problem("Members get") and "subject before" not in pl.headline_problem("Members get")
+        # a subject before the verb: the words after it are the trouble, never a missing subject
+        why = pl.headline_problem("Store sales rose 12%")
+        assert "We store" in why and "extra_verbs" in why, why     # a plan verb as a noun: the lexicon may lack the verb
+        why = pl.headline_problem("Steps 1 and 2 ship in March")
+        assert "no subject" not in why and "acts on" in why, why
+        # an -s form first is a noun: the verb is elsewhere (the finish review, 2026-11-23)
+        why = pl.headline_problem("Costs rose $3,600")
+        assert "has no verb" in why and "extra_verbs" in why, why
+        why = pl.headline_problem("Queue S5 review 14 March")
+        assert "names a step" in why, why
+    case("a refused title with a known verb is told where the verb must sit, not to add it", known_verb)
+
+    # the finish review (2026-11-23): a closing ISO date is a closing year; a step id is no plural subject
+    for t in ("Annual venue costs 2026-03-02", "Annual venue costs 2026-03", "New members added 2026-01-12",
+              "Weekly rota changes 2026-01-12", "Volunteer hours given 2026-11-01", "Queue S5 review 14 March",
+              "Queue S5 review 2026-10-29", "Build S2 plan 2026-11-21", "Plan: the hall", "Plan: next steps",
+              "Weeks 1 and 2 plan 2027-03", "Phases 1 and 2 cost 2026-27", "Queue S5 review the numbers",
+              "Build S2 plan the launch"):
+        case(f"the title rule refuses a label: {t!r}", topic, t)
+    # a kicker's head counts toward a short sentence after it, as main read the whole title
+    for t in ("Sales plan: we grow 10%", "Plan: we ship", "We ship on 2026-03-14"):
+        case(f"the title rule passes a message: {t!r}", message, t)
+
+    # a plan verb is a noun too: after a plural word it counts only before an object (round 1's review)
+    for t in ("Next steps plan", "Q4 sales plan", "Sales review by region", "Events schedule for March", "Q1 metrics review",
+              "Systems upgrade plan", "Results review and next steps", "Costs review by month", "Hours total by team",
+              "Members update for March", "Sales review summary", "Ops plan for Q3", "Systems upgrade timeline",
+              "Users count by region", "Sales target for 2027", "Tools release notes", "Budget review May 12.",
+              "Budget review May 12, 2027"):
+        case(f"the title rule refuses a label: {t!r}", topic, t)
+    case("the title rule passes a plan's sentence: 'Two steps close the gap by 9 March'", message,
+         "Two steps close the gap by 9 March")
+    # round 2: a time phrase or a bare preposition is no object; money stands as a word; a closing figure
+    for t in ("Sales review this week", "Projects update this month", "Systems review every Monday", "Ops plan this quarter",
+              "Results review each quarter", "Events schedule March 2027", "Phases 1 and 2 review by region",
+              "Weeks 1 and 2 plan for Q3", "Phases 1 and 2 cost by region", "Steps 1 and 2 update for March",
+              "Results from 12 May review", "Progress on 12 May plan", "Rent costs 2026", "Sales target $2M"):
+        case(f"the title rule refuses a label: {t!r}", topic, t)
+    for t in ("The plan costs $3.6K", "The page costs $2.4K", "The pilot needs $1.2K", "Step 2 costs $2.4K",
+              "It costs $3.6K", "We spend $3.6K", "Sales reach $1.2M", "Late returns reached 26"):
+        case(f"the title rule passes a plan's sentence: {t!r}", message, t)
+
+    # round 3: a closing year ends a label; a short head before a colon is a kicker, judged by what follows
+    for t in ("Annual venue costs 2026", "Weekly rota changes 2026", "Volunteer hours given 2026", "New members added 2026",
+              "Plan: the next three months", "Scope: the first release", "Schedule: the next six weeks",
+              "Review: the numbers so far", "Plan A: the booking page", "Sales review: the numbers", "Ops plan: the next quarter",
+              "Review every Monday", "Plan each quarter",
+              # a dash kicker, a colon with no space, and a numbered subject before a time phrase or a year
+              "Plan — the next three months", "Scope – the first release", "Review - the numbers so far",
+              "Release — the booking page", "Plan:the next three months", "Phases 1 and 2 cost 2026",
+              "Phases 1 and 2 review next quarter", "Sprints 3 and 4 plan next week", "Weeks 1 and 2 plan March 2027",
+              "Weeks 1 and 2 review March", "Phases 1 and 2 plan next"):
+        case(f"the title rule refuses a label: {t!r}", topic, t)
+    for t in ("Rota: volunteers keep the weekends", "Plan the launch with the board",
+              # a head that is itself a sentence, and a clock time, are no kicker (the build review, 2026-11-21)
+              "Revenue grew: $3.6K to $5K", "Members left: 12 of 40", "Members win: free tools for all",
+              "Volunteers stay: the rota works", "Costs held: $3.6K", "Volunteers arrive 8:30 every Saturday",
+              "Staff left: 3 of 12", "Rent costs: $1.2K a month", "Plan held: 3 of 4 steps on time",
+              "Steps 1 and 2 ship by March 14", "We build the page — it takes 7 weeks"):
+        case(f"the title rule passes a message: {t!r}", message, t)
+    # the last fix round (2026-11-21): an unspaced dash is a kicker, and a head ending on its plan word is no
+    # clause; main refused each of these, and a range with a digit on both sides of its dash is no kicker
+    for t in ("Plan—the next three months", "Scope—the first release", "Review—the numbers so far",
+              "Release—the booking page", "Plan —the next three months", "Plan– the next three months",
+              "Costs review: the numbers so far", "Orders review: the next quarter", "Changes plan: the next quarter",
+              "Plans review: the next quarter", "Updates schedule: the next six weeks"):
+        case(f"the title rule refuses a label, as main does: {t!r}", topic, t)
+    for t in ("Release 1 - 2 ships in March", "Update 2 – 3 lands by 14 March", "Release 2 – 3 costs $3.6K",
+              # a head holding an auxiliary is a clause, never a kicker (the round's review)
+              "Can't launch: no hall until April", "Don't launch: the page lacks search", "Can't hire—no budget until April",
+              # a curly apostrophe is the straight one (the landing's fix round, 2026-11-23)
+              "Can’t launch: no hall until April", "Don’t launch: the page lacks search", "Can’t hire—no budget until April",
+              # a pronoun and its plan verb are a clause, never a kicker (the build fix round, 2026-11-23)
+              "We review: costs fell 12%", "We launch — on 12 May", "They launch — on 12 May", "I review: costs fell 12%"):
+        case(f"the title rule passes a message, as main does: {t!r}", message, t)
+
+    def label_advice():
+        # the landing's fix round: the advice names what would pass, and a closing -s form is no verb missing a subject
+        got = pl.headline_problem("Sales review 14 March")
+        assert "follow it with “the”, “a”, “our” or a pronoun" in got and "day and month" not in got, got
+        got = pl.headline_problem("The cap holds")
+        assert "“holds” ends the title" in got and "no subject" not in got, got
+        assert pl.headline_problem("The cap holds at $3.6K") is None
+    case("the title rule's advice: a plain plural's object, and a closing -s form", label_advice)
+
+    def round_two_titles():
+        # the landing's fix round, review round 2: an irregular past closing the title gets the closing-form advice;
+        # a noun-like subject holds a noun-like verb to its object; a Title Case `May` after a label's number is the
+        # auxiliary
+        for t in ("The cap held", "Our budget grew"):
+            got = pl.headline_problem(t)
+            assert got and "ends the title" in got and "no subject" not in got, (t, got)
+        for t in ("People review cycle", "Everyone review notes", "People track record"):
+            assert pl.headline_problem(t) is not None, t
+        for t in ("People review the cycle", "Step 3 May Slip a Week", "Phase 2 May Need a Second Hall",
+                  "We launch on 12 May"):
+            assert pl.headline_problem(t) is None, (t, pl.headline_problem(t))
+    case("the title rule: an irregular past, a noun-like subject, a Title Case `May` after a number", round_two_titles)
+
+    def approves():
+        mine = pl.Config({"admiral": {"extra_verbs": ["approve"]}})
+        assert pl.headline_problem("The board approves $6,400", mine) is None
+        assert pl.headline_problem("The board approves $6,400") is not None
+    case("extra_verbs gives a plan verb its -s form: 'The board approves $6,400'", approves)
 
     def wcag():
         assert round(pl.contrast("#000000", "#ffffff"), 2) == 21.0
@@ -1248,10 +1402,13 @@ def group_document(scratch):
         r = run("review", template)
         assert r.returncode == 1 and "review.title" in r.stdout and "review.decisions" in r.stdout, r.stdout
         heads = [ln[3:].strip() for ln in template.read_text(encoding="utf-8").split("\n") if ln.startswith("## ")]
-        assert tuple(heads) == pl.REVIEW_SECTIONS, heads
-        lines = set(re.findall(r"\*\*(.+?):\*\*", template.read_text(encoding="utf-8")))
-        assert set(pl.OPTION_LINES) <= lines, lines
-    case("review: the template is not a review (its placeholders fail); its headings and option lines are the check's", template_is_not_one)
+        assert tuple(heads) == pl.PLAN_SECTIONS, heads
+        labels = re.findall(r"^\*\*(.+?):\*\*", template.read_text(encoding="utf-8"), re.M)
+        assert [x for x in labels if pl.PLAN_LABEL.match(f"**{x}:**")] and all(
+            any(x.startswith(part) for x in labels) for part in pl.PLAN_PARTS), labels
+        steps = pl.plan_parts(pl._sections(pl.body_lines(template.read_text(encoding="utf-8")))[0]["The plan"])
+        assert [h.lower() for h in steps[2]] == pl.PLAN_HEADER, steps[2]
+    case("review: the template is not a review (its placeholders fail); its headings and plan parts are the check's", template_is_not_one)
 
     def variants(name, old, new, rule, words):
         def run_it():
@@ -1334,7 +1491,7 @@ def group_document(scratch):
 
     # --- the skills -------------------------------------------------------------------------------
     def skills_name_real_verbs():
-        verbs = {"check", "build", "memo", "review", "renders", "calibrate"}
+        verbs = {"check", "build", "memo", "review", "renders", "publish", "calibrate"}
         for skill in ("pitch", "captain"):
             text = (HERE.parent / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
             assert text.startswith(f"---\nname: {skill}\ndescription: "), skill
@@ -1343,6 +1500,891 @@ def group_document(scratch):
             for flag in set(re.findall(r"`pitch \w+[^`]*?(--[a-z]+)", text)):
                 assert flag in pitch("--help").stdout + "".join(pitch(v, "--help").stdout for v in named), flag
     case("skills: /pitch and /captain name themselves, and every pitch verb and flag they name exists", skills_name_real_verbs)
+
+
+# ------------------------------------------------------------------------------------------------
+# plan: the plan-first template (renders-plan S1): the cutover, the plan's rules, its page, the form
+# ------------------------------------------------------------------------------------------------
+
+def plan_copy(work, name, src=PLAN, stem=PLAN_STEM):
+    root = work / name
+    shutil.copytree(src, root)
+    return root, root / f"{stem}.md"
+
+
+def set_config(root, section, data):
+    path = root / "pitch.json"
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg.setdefault(section, {}).update(data)
+    path.write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
+
+
+def group_plan(scratch):
+    print("plan — the plan-first template: the cutover, the plan's rules, its page, the answer form")
+    work = scratch / "plan"
+    work.mkdir()
+    findings = lambda root: rules(pl.check_root(root, pl.find_config(root)))   # noqa: E731
+
+    # --- the cutover (R1, R4) ---------------------------------------------------------------------
+    def before_quiet():
+        root, _ = review_copy(work, "cut-before")
+        set_config(root, "review", {"plan_from": "2026-02-03"})
+        assert findings(root) == set(), findings(root)
+        assert pl.DEFAULTS["review"]["plan_from"] > "2026-02-02"      # the fixture is older than the default too
+    case("cutover: a review dated before review.plan_from, in the older template, checks as it did", before_quiet)
+
+    def after_refused():
+        root, _ = review_copy(work, "cut-on")
+        set_config(root, "review", {"plan_from": "2026-02-02"})
+        got = pl.check_root(root, pl.find_config(root))
+        assert rules(got) == {"plan.block", "review.sections"}, sorted(got)
+        assert any("no `## The plan`" in m for r, m in got if r == "plan.block"), got
+        assert any("no `## Why not another way`" in m for r, m in got if r == "review.sections"), got
+    case("cutover: a review dated on review.plan_from with no plan is refused: plan.block, and its sections", after_refused)
+
+    def late_default():
+        root, md = review_copy(work, "cut-late")
+        edit_text(md, "(captain review, 2026-02-02)", "(captain review, 2099-02-02)")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name)
+        assert "plan.block" in rules(got), got
+        r = run("review", md)
+        assert r.returncode == 1 and "plan.block" in r.stdout, r.stdout
+    case("cutover: with no config, the default cutover refuses a later review with no plan", late_default)
+
+    def undated_plan():
+        for name, new in (("nodate", "(captain review)"), ("baddate", "(captain review, 2026-02-31)")):
+            root, md = plan_copy(work, f"plan-{name}")
+            edit_text(md, "(captain review, 2026-03-02)", new)
+            got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(root).plan_from)
+            assert rules(got) == {"review.title"}, (name, got)
+    case("cutover: a plan whose title date does not read gets review.title alone, never today's date", undated_plan)
+
+    def plan_any_date():
+        _, md = plan_copy(work, "plan-old")
+        edit_text(md, "(captain review, 2026-03-02)", "(captain review, 2020-03-02)")
+        text = md.read_text(encoding="utf-8")
+        assert pl.plan_first(text) and pl.review_problems(text, md.name) == []
+    case("cutover: a review holding `## The plan` is plan first at any date", plan_any_date)
+
+    def bad_cutover():
+        for bad in ("soon", "2026-13-01", 20261120, None):
+            try:
+                pl.Config({"review": {"plan_from": bad}})
+            except pl.ConfigError as e:
+                assert "review.plan_from" in str(e), e
+            else:
+                raise AssertionError(f"plan_from {bad!r} read")
+        assert pl.Config({}).plan_from.isoformat() == pl.DEFAULTS["review"]["plan_from"]
+    case("cutover: a review.plan_from that is no yyyy-mm-dd date is refused, never read as no cutover", bad_cutover)
+
+    # --- the decks carry the plan (renders-plan S2, R8) --------------------------------------------
+    def plan_fence(md):
+        text = md.read_text(encoding="utf-8")
+        a, b = text.index("```deck\n") + len("```deck\n"), text.rindex("```")
+        return text, json.loads(text[a:b])
+
+    def carried(md):
+        text, slides = plan_fence(md)
+        kinds = ["admiral"] + (["commodore"] if any(x.get("detail") or x.get("links") for x in slides) else [])
+        return pl.plan_carried(text, md.name, slides, kinds)
+
+    def anchors():
+        _, md = plan_copy(work, "anchors")
+        got = pl.plan_anchors(md.read_text(encoding="utf-8"))
+        assert [(w, t) for w, _, t in got] == [("the total", "$3.6K"), ("the first step's date", "14 March"),
+                                              ("the date to answer by", "9 March"), ("the date we will know by", "27 April")], got
+        assert carried(md) == []
+    case("plan.carried: the plan's four anchors, and its own deck shows each", anchors)
+
+    def anchors_as_pins():
+        root, _ = plan_copy(work, "anchors-pins")
+        set_config(root, "claims", {"admiral_must_appear": {}})
+        assert findings(root) == set(), findings(root)
+        root, md = review_copy(work, "anchors-no-plan")
+        set_config(root, "claims", {"admiral_must_appear": {}})
+        assert "claims.table" in findings(root), findings(root)
+    case("plan.carried: a plan's anchors stand as its deck's pins; a deck with no plan still owes its entry", anchors_as_pins)
+
+    def odd_dates():
+        for name, old, new in (("need-mf", "a yes by 9 March", "a yes by March 9"),
+                               ("need-ord", "a yes by 9 March", "a yes by the 9th of March"),
+                               ("know-mf", "**We will know by 27 April:**", "**We will know by April 27:**")):
+            _, md = plan_copy(work, f"odd-{name}")
+            edit_text(md, old, new)
+            got = pl.review_problems(md.read_text(encoding="utf-8"), md.name)
+            said = [m for r, m in got if r == "plan.dated"]
+            assert any("write the day first" in m for m in said), (name, got)
+            assert not any("names no date" in m for m in said), (name, got)
+    case("plan.dated: a month-first or ordinal date in the need or the know label is refused, never read as another anchor", odd_dates)
+
+    def dash_owner():
+        _, md = plan_copy(work, "dash-owner")
+        edit_text(md, "| 1. Two of you and the Saturday volunteers tag the 140 most-borrowed tools |", "| - |")
+        text = md.read_text(encoding="utf-8")
+        _, steps, _ = pl.plan_parts(pl.body_lines(text))
+        assert len(steps) == 4 and steps[0][0] == "-", steps
+    case("plan.block: a step whose first cell is `-` is a step, not the table's separator", dash_owner)
+
+    def other_fence_states():
+        _, md = plan_copy(work, "other-fence")
+        edit_text(md, "**Not in this plan:**", "```text\nlast year's run cost $7.7K\n```\n\n**Not in this plan:**")
+        text, slides = plan_fence(md)
+        slides = slides + [{"id": "extra", "headline": "Last year's run cost $7.7K", "statements": []}]
+        got = pl.plan_carried(text, md.name, slides, ["admiral"])
+        assert not any("$7.7K" in m for _, m in got), got
+    case("plan.carried: a figure stated in another fence of the body is stated; only the deck fence is blanked", other_fence_states)
+
+    def fenced_feedback_line():
+        _, md = plan_copy(work, "fenced-feedback")
+        edit_text(md, "## Where things stand", "```text\nOpen feedback from the 2025 run: none\n```\n\n## Where things stand")
+        text, slides = plan_fence(md)
+        assert pl.plan_carried(text, md.name, slides, ["admiral"]) == []
+        _, md = plan_copy(work, "comment-figure")
+        edit_text(md, "**Not in this plan:**", "<!-- " + "x" * 500 + " $7.7K -->\n\n**Not in this plan:**")
+        text, slides = plan_fence(md)
+        slides = slides + [{"id": "extra", "headline": "Last year's run cost $7.7K", "statements": []}]
+        assert any("$7.7K" in m for _, m in pl.plan_carried(text, md.name, slides, ["admiral"]))
+    case("plan.carried: an `Open feedback` line inside another fence is no cut; a comment of any length states nothing", fenced_feedback_line)
+
+    def fix_round_s3():
+        # the build fix round (2026-11-23): a wrapped line that only opens with `Open feedback` is prose, no cut
+        _, md = plan_copy(work, "feedback-prose")
+        edit_text(md, "- 14 tools are unaccounted for", "Open feedback folder on the shared drive.\n\n- 14 tools are unaccounted for")
+        text, slides = plan_fence(md)
+        assert pl.plan_carried(text, md.name, slides, ["admiral"]) == []
+        # `+` bullets are other ways, as the page lists them
+        _, md = plan_copy(work, "plus-bullets")
+        text = md.read_text(encoding="utf-8")
+        md.write_text(text.replace("\n- **Change nothing:**", "\n+ **Change nothing:**")
+                      .replace("\n- **Subscribe", "\n+ **Subscribe").replace("\n- **Keep the ledger", "\n+ **Keep the ledger"),
+                      encoding="utf-8")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name)
+        assert not [m for r, m in got if r == "review.options"], got
+        # a spaced hyphen sets a Cost cell's parts apart from their total, as a dash does
+        assert pl._step_money([["a", "b", "c", "$2.4K - $1.8K page, $0.6K tablet"]]) == {"$": 2400.0}
+        # every marker keel reads ends the body: feedback below it states nothing a slide may show
+        for marker in ("Open feedback goes below this line.", "Open feedback:", "Open feedback", "## Open feedback",
+                       "**Open feedback.** Anything else goes here."):
+            _, md = plan_copy(work, "feedback-marker")
+            edit_text(md, "Open feedback goes below this line.", f"{marker}\n\nCould it be $4.2K instead?")
+            text, slides = plan_fence(md)
+            slides = slides + [{"id": "extra", "headline": "It could cost $4.2K", "statements": []}]
+            got = pl.plan_carried(text, md.name, slides, ["admiral"])
+            assert any("$4.2K" in m for _, m in got), (marker, got)
+            shutil.rmtree(md.parent)
+        # a range in the body states both its ends
+        got = pl.plan_figures("Two years ago it cost $1.3–1.7K; a pilot runs 6–20 June, and $1,300-$1,700 more.", loose=True)
+        for key in (("$", 1300.0), ("$", 1700.0), (6, "June"), (20, "June")):
+            assert key in got, (key, got)
+        # the fix round (2026-11-24): a money range with a bare second end states both ends (the capped review's reading,
+        # D3's bound; its other edges are issue [renders-s2-edges])
+        got = pl.plan_figures("Software runs $1,200–1,500 a year, $20–30 a month.", loose=True)
+        for key in (("$", 1200.0), ("$", 1500.0), ("$", 20.0), ("$", 30.0)):
+            assert key in got, (key, got)
+        # a marker-shaped line above the decisions is no cut; a paraphrased `… below` lead after them is one
+        _, md = plan_copy(work, "feedback-above")
+        edit_text(md, "## Where things stand", "Open feedback: none came back from January's members' meeting.\n\n## Where things stand")
+        text, slides = plan_fence(md)
+        assert pl.plan_carried(text, md.name, slides, ["admiral"]) == []
+        _, md = plan_copy(work, "feedback-paraphrase")
+        edit_text(md, "Open feedback goes below this line.", "Open feedback (anything the decisions miss) goes below.\n\nCould it be $4.2K?")
+        text, slides = plan_fence(md)
+        slides = slides + [{"id": "extra", "headline": "It could cost $4.2K", "statements": []}]
+        assert any("$4.2K" in m for _, m in pl.plan_carried(text, md.name, slides, ["admiral"]))
+        # with no D-item, a paraphrased lead is prose (keel reads no such marker)
+        _, md = plan_copy(work, "feedback-no-items")
+        edit_text(md, "- **D1 — ", "- **Choice 1 — ")
+        edit_text(md, "## Where things stand", "Open feedback from members is summarised below.\n\n## Where things stand")
+        text, slides = plan_fence(md)
+        assert not any(pl.D_ITEM.match(x) for x in text.split("\n")) and pl.plan_carried(text, md.name, slides, ["admiral"]) == []
+    case("plan: a prose line opening `Open feedback`, `+` bullets, a hyphen before a cell's parts", fix_round_s3)
+
+    def ordinal_stated():
+        _, md = plan_copy(work, "ordinal-body")
+        text, slides = plan_fence(md)
+        text = text.replace("## Where things stand", "The hall is free from the 4th of April.\n\n## Where things stand", 1)
+        slides = slides + [{"id": "extra", "headline": "The hall opens to us on 4 April", "statements": []}]
+        assert not any("4 April" in m for _, m in pl.plan_carried(text, md.name, slides, ["admiral"]))
+    case("plan.carried: a date the body states as an ordinal (`the 4th of April`) is stated", ordinal_stated)
+
+    def ordinal_on_slide():
+        # the landing's fix round: a slide's ordinal is a date the body must state
+        _, md = plan_copy(work, "ordinal-slide")
+        text, slides = plan_fence(md)
+        got = pl.plan_carried(text, md.name, slides + [{"id": "b", "headline": "Booking page live: by 29th March",
+                                                         "statements": []}], ["admiral"])
+        assert len(got) == 1 and "29th March" in got[0][1] and "does not state" in got[0][1], got
+        got = pl.plan_carried(text, md.name, slides + [{"id": "b", "headline": "Booking page live: by 28th March",
+                                                         "statements": []}], ["admiral"])
+        assert got == [], got
+    case("plan.carried: a slide's ordinal date (`by 29th March`) is held to the body", ordinal_on_slide)
+
+    def date_case():
+        # review round 2: a month in capitals is that month; `MAY` is left alone, as often the auxiliary
+        assert (4, "December") in pl.plan_figures("BOOK THE HALL BY 4 DECEMBER, $3.6K")
+        assert (14, "March") in pl.plan_figures("by 14 march")
+        assert not [k for k in pl.plan_figures("STEP 4 MAY SLIP") if k != ("$", 0)]
+    case("plan.carried: a month in capitals or lower case is that month; `MAY` stays", date_case)
+
+    def page_and_bullets():
+        # review round 2: the page reads a no-break space in the steps header as the check does; a thematic
+        # break in `Why not another way` is no bullet
+        _, md = plan_copy(work, "nbsp-header")
+        edit_text(md, "| Who does what | Done when | By | Cost |", "| Who does what | Done\u00a0when | By | Cost |")
+        page, _ = pl.memo_page(md, pl.Config.load(md.parent / "pitch.json"))
+        assert page and 'class="plan"' in page, page
+        assert pl._other_ways([(1, "- **Change nothing:** costs nothing now."), (2, ""), (3, "* * *"), (4, "- - -")]) == []
+    case("plan: a no-break space in the steps header, and a thematic break among the other ways", page_and_bullets)
+
+    def closed_heading():
+        # the landing's fix round: `## The plan ##` is the plan, as the memo's page reads it
+        _, md = plan_copy(work, "closed-heading")
+        edit_text(md, "## The plan\n", "## The plan ##\n")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+        assert [w for w, _, _ in pl.plan_anchors(md.read_text(encoding="utf-8"))][:1] == ["the total"]
+    case("plan: a closed heading (`## The plan ##`) is the plan", closed_heading)
+
+    def counts_and_measures():
+        _, md = plan_copy(work, "need-counts")
+        edit_text(md, "grant; two of you at the tagging day on 14 March.",
+                  "grant; two of you at the tagging day on 14 March, for the April 12-hour shift.")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name)
+        assert not any("write the day first" in m for _, m in got), got
+        _, md = plan_copy(work, "know-mf-measure")
+        text = md.read_text(encoding="utf-8")
+        a = text.index("**We will know by 27 April:**") + len("**We will know by 27 April:**")
+        b = text.index("\n\n", a)
+        md.write_text(text[:a] + " the late-return count, read on April 27." + text[b:], encoding="utf-8")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name)
+        assert any("names no number" in m for _, m in got), got
+    case("plan.dated: a month then a count in the need is no date; a month-first day in the know text is no measure", counts_and_measures)
+
+    def same_figure():
+        _, md = plan_copy(work, "same-figure")
+        edit_text(md, '"140 tools bookable by 28 March, for $3.6K of the grant."',
+                  '"140 tools bookable by March 28, for $3,600 of the grant."')
+        assert carried(md) == [], carried(md)
+        edit_text(md, "$3,600 of the grant", "$3,700 of the grant")
+        got = carried(md)
+        assert any("holds $3,700" in m for _, m in got), got
+    case("plan.carried: a figure spelt another way is the same figure; a new one is a finding", same_figure)
+
+    def notes_count():
+        _, md = plan_copy(work, "notes-count")
+        edit_text(md, "Nothing else is asked of the board until 27 April.",
+                  "Nothing else is asked of the board until 30 April.")
+        got = carried(md)
+        assert got == [("plan.carried", f"{md.name}: the admiral deck's slide `need` holds 30 April, which the "
+                                        "document's body does not state")], got
+        edit_text(md, '"statements": ["Late returns under 10, from 26"', '"statements": ["Late returns under 10, from 26 (to 27 April)"')
+        edit_text(md, '"headline": "By 27 April we know"', '"headline": "By then we know"')
+        assert carried(md) == [("plan.carried", f"{md.name}: the admiral deck's slide `need` holds 30 April, which the "
+                                                "document's body does not state")]
+    case("plan.carried: a note holds no figure the body lacks, and an anchor on any slide's screen counts", notes_count)
+
+    def screen_only():
+        _, md = plan_copy(work, "screen-only")
+        edit_text(md, '"headline": "By 27 April we know"', '"headline": "By then we know"')
+        got = carried(md)
+        assert len(got) == 1 and "never shows the date we will know by, 27 April" in got[0][1], got
+    case("plan.carried: an anchor in a note alone is not on screen", screen_only)
+
+    def commodore_detail():
+        _, md = plan_copy(work, "commodore-detail")
+        edit_text(md, '"headline": "By 27 April we know"', '"headline": "By then we know"')
+        edit_text(md, '"statements": ["Late returns under 10, from 26"',
+                  '"detail": ["The board reads the three numbers on 27 April."], "statements": ["Late returns under 10, from 26"')
+        got = carried(md)
+        assert len(got) == 1 and got[0][1].startswith(f"{md.name}: the admiral deck never shows"), got
+    case("plan.carried: the commodore's detail is on its screen, never on the admiral's", commodore_detail)
+
+    def figure_forms():
+        # an ISO `By` cell and the slide's `14 March` are one date; an entity is the character it names
+        _, md = plan_copy(work, "figure-forms")
+        edit_text(md, "| 14 March | $1.2K |", "| 2026-03-14 | $1.2K |")
+        assert carried(md) == [], carried(md)
+        edit_text(md, '"Tag 140 tools: by 14 March"', '"Tag 140 tools: by 14&nbsp;March"')
+        assert carried(md) == [], carried(md)
+        edit_text(md, '"Booking page live: by 28 March"', '"Booking page live: by <b>21</b>&#160;March"')
+        got = carried(md)
+        assert len(got) == 1 and "holds 21 March" in got[0][1], got
+    case("plan.carried: an ISO date and its words are one figure; an entity or a tag hides none", figure_forms)
+
+    def month_first_title():
+        _, md = plan_copy(work, "month-first-title")
+        edit_text(md, '"A yes by 9 March"', '"A yes soon"')
+        edit_text(md, '"headline": "The board decides by 9 March"', '"headline": "The board decides by March 9"')
+        assert carried(md) == [], carried(md)
+        edit_text(md, '"headline": "The board decides by March 9"', '"headline": "The board decides by March 19"')
+        got = carried(md)
+        assert any("never shows the date to answer by, 9 March" in m for _, m in got), got
+        assert any("holds March 19" in m for _, m in got), got
+    case("plan.carried: a month-first date ending a title is read though statements follow", month_first_title)
+
+    def answer_by_earliest():
+        _, md = plan_copy(work, "answer-by")
+        edit_text(md, "**We need from you:** a yes by 9 March, and with it the treasurer's sign-off for $3.6K of the\n"
+                      "grant; two of you at the tagging day on 14 March.",
+                  "**We need from you:** two of you at the tagging day on 14 March, and before it a yes by 9 March\n"
+                  "with the treasurer's sign-off for $3.6K of the grant.")
+        assert [t for w, _, t in pl.plan_anchors(md.read_text(encoding="utf-8")) if w == "the date to answer by"] == ["9 March"]
+        edit_text(md, '"A yes by 9 March"', '"A yes soon"')
+        edit_text(md, '"headline": "The board decides by 9 March"', '"headline": "The board decides soon"')
+        got = carried(md)
+        assert len(got) == 1 and "the date to answer by, 9 March" in got[0][1], got
+    case("plan.carried: the date to answer by is the need's earliest, wherever it sits", answer_by_earliest)
+
+    def fence_only_pins():
+        # a plan's admiral deck built from slides.json, not the fence: plan.carried never reads it, so
+        # it still owes its pins entry
+        root, md = plan_copy(work, "slides-json")
+        text, slides = plan_fence(md)
+        a, b = text.index("```deck\n"), text.rindex("```") + 3
+        md.write_text(text[:a] + text[b:], encoding="utf-8")
+        (root / f"{PLAN_STEM}-admiral-deck" / "slides.json").write_text(json.dumps(slides, indent=1), encoding="utf-8")
+        set_config(root, "claims", {"admiral_must_appear": {}})
+        assert "claims.table" in findings(root), findings(root)
+    case("plan.carried: a plan's deck built from slides.json still owes its pins", fence_only_pins)
+
+    def plan_tables():
+        _, md = plan_copy(work, "second-table")
+        edit_text(md, "**It costs:** $3.6K", "| Item | Cost |\n| --- | ---: |\n| Tags and printer | $1.2K |\n\n**It costs:** $3.6K")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+    case("plan: a later table under the plan is not its steps", plan_tables)
+
+    def money_cells():
+        _, md = plan_copy(work, "money-cells")
+        edit_text(md, "| 14 March | $1.2K |", "| 14 March | $0.8K tags + $0.4K printer |")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+        edit_text(md, "| 14 March | $0.8K tags + $0.4K printer |", "| 14 March | €1.2K |")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert [r for r, m in got] == ["plan.dated"] and "currencies" in got[0][1], got
+        _, md = plan_copy(work, "nbsp-cell")
+        edit_text(md, "| 14 March | $1.2K |", f"| 14{pl.NBSP}March | $1.2K |")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+    case("plan: every money figure in a Cost cell counts, in one currency; a no-break space is a space", money_cells)
+
+    def body_forms():
+        # the body states a date it wraps, and a month-first date mid-sentence; feedback states nothing
+        _, md = plan_copy(work, "body-forms")
+        edit_text(md, "**If it fails:** the ledger runs beside the page all through the pilot, so on 27 April the board",
+                  "**If it fails:** the ledger runs beside the page all through the pilot, from 4\nApril, and on "
+                  "May 2 at the hall the board")
+        edit_text(md, '"statements": ["Tagging starts on 14 March."]',
+                  '"statements": ["Tagging starts on 14 March.", "The pilot opens 4 April", "The hall meets May 2"]')
+        assert carried(md) == [], carried(md)
+        edit_text(md, "Open feedback goes below this line.", "Open feedback goes below this line.\n\nCould we go live by 4 May?")
+        edit_text(md, '"The hall meets May 2"', '"Live by 4 May"')
+        got = carried(md)
+        assert len(got) == 1 and "holds 4 May" in got[0][1], got
+    case("plan.carried: a wrapped or mid-sentence date in the body is stated; the feedback below its line is not", body_forms)
+
+    def broken_fence():
+        root, md = plan_copy(work, "broken-fence")
+        edit_text(md, "```deck\n[", "```deck\n[[")
+        got = [(r, m) for r, m in pl.check_documents(root, pl.find_config(root)) if r == "plan.carried"]
+        assert got == [], got
+        set_config(root, "claims", {"admiral_must_appear": {}})
+        assert "claims.table" in findings(root), findings(root)
+    case("plan.carried: a deck fence that does not parse is the builder's to name, and excuses no pins", broken_fence)
+
+    def cost_explained():
+        for k, cell in enumerate(("$2.4K (30 hours at $60)", "$2.4K ($60/hour)", "$2.4K: $1.8K for 30 hours, $0.6K tablet",
+                                  "Developer at $2.4K", "$2.4K, of which $0.6K tablet", "$1.2K + $0.8K + $0.4K",
+                                  "$1.2K + $0.6K + $0.6K", "$2.4K: $800 a month for 3 months")):
+            _, md = plan_copy(work, f"cost-{k}")
+            edit_text(md, "| 28 March | $2.4K |", f"| 28 March | {cell} |")
+            got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+            assert got == [], (cell, got)
+    case("plan: a Cost cell that explains its figure adds the figure alone", cost_explained)
+
+    def currency_and_year():
+        _, md = plan_copy(work, "currency-total")
+        edit_text(md, "**It costs:** $3.6K of the $9K grant", "**It costs:** €3.6K of the $9K grant")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert [r for r, _ in got] == ["plan.dated"] and "steps cost in $" in got[0][1], got
+        _, md = plan_copy(work, "count-not-year")
+        edit_text(md, "| 27 April | nothing |", "| 30 April, 2000 flyers | nothing |")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+    case("plan: an `It costs` in another currency is a finding; a count after a date is no year", currency_and_year)
+
+    def pins_not_review():
+        # a document that is no review owes its pins unless its plan gives all four anchors
+        root, md = plan_copy(work, "pins-proposal")
+        edit_text(md, "(captain review, 2026-03-02)", "(proposal, 2026-03-02)")
+        set_config(root, "claims", {"admiral_must_appear": {}})
+        pins = lambda: rules(pl.check_claims(root, pl.find_config(root)))   # noqa: E731
+        assert "claims.table" not in pins(), pins()
+        edit_text(md, "**We will know by 27 April:**", "**We will know:**")
+        assert "claims.table" in pins(), pins()
+    case("plan.carried: a plan's anchors excuse a non-review's pins only when all four read", pins_not_review)
+
+    def year_written():
+        _, md = plan_copy(work, "year-written")
+        edit_text(md, "| 25 April | 4 Saturdays |", "| 10 March 2027 | 4 Saturdays |")
+        edit_text(md, "| 27 April | nothing |", "| 12 March 2027 | nothing |")
+        got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+        assert got == [], got
+    case("plan: a step date with its year written out keeps that year", year_written)
+
+    def no_plan_quiet():
+        root, md = review_copy(work, "carried-no-plan")
+        text = md.read_text(encoding="utf-8")
+        assert pl.plan_anchors(text) == []
+        assert pl.plan_carried(text, md.name, [{"id": "x", "headline": "It costs $99K", "statements": []}], ["admiral"]) == []
+    case("plan.carried: a document with no `## The plan` is not read (R4)", no_plan_quiet)
+
+    # --- the build review's round of 2026-11-21 ----------------------------------------------------
+    def problems_of(md):
+        return pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(md.parent).plan_from)
+
+    def table_before():
+        _, md = plan_copy(work, "table-before")
+        edit_text(md, "| Who does what |", "| Item | Cost |\n| --- | ---: |\n| Tags | $1.2K |\n\n| Who does what |")
+        assert problems_of(md) == [], problems_of(md)
+        assert [t for w, _, t in pl.plan_anchors(md.read_text(encoding="utf-8")) if w == "the first step's date"] == ["14 March"]
+    case("plan: a table before the steps is not the steps; the one headed as the template heads it is", table_before)
+
+    def money_words():
+        _, md = plan_copy(work, "money-words")
+        edit_text(md, "| 14 March | $1.2K |", "| 14 March | $400K |")
+        edit_text(md, "| 28 March | $2.4K |", "| 28 March | $800K |")
+        edit_text(md, "**It costs:** $3.6K of the $9K grant", "**It costs:** $1.2 million of the $9M grant")
+        assert problems_of(md) == [], problems_of(md)
+        assert set(pl.plan_figures("$1.2 million")) == set(pl.plan_figures("$1.2M")) == {("$", 1200000.0)}
+        edit_text(md, "**It costs:** $1.2 million", "**It costs:** $1.1 million")
+        got = problems_of(md)
+        assert len(got) == 1 and "adds up to 1,200,000," in got[0][1], got
+    case("plan: `$1.2 million` is `$1.2M`, and a total is said as a reader writes it", money_words)
+
+    def time_costs():
+        _, md = plan_copy(work, "time-costs")
+        edit_text(md, "| 14 March | $1.2K |", "| 14 March | two Saturdays |")
+        edit_text(md, "| 28 March | $2.4K |", "| 28 March | a weekend |")
+        edit_text(md, "| 25 April | 4 Saturdays |", "| 25 April | four Saturdays |")
+        edit_text(md, "**It costs:** $3.6K of the $9K grant, once: $1.2K for tags and a label printer, $2.4K for the page\n"
+                      "(30 paid hours at $60 and a $0.6K tablet); and 4 Saturdays of the desk volunteers' time.",
+                  "**It costs:** six Saturdays and a weekend of volunteer time, and none of the $9K grant.")
+        assert problems_of(md) == [], problems_of(md)
+        assert "the total" not in [w for w, _, _ in pl.plan_anchors(md.read_text(encoding="utf-8"))]
+        for k, words in enumerate(("six Saturdays and a weekend of volunteer time; no money.",
+                                   "nothing from the grant, and four volunteer Saturdays.")):
+            _, md2 = plan_copy(work, f"time-costs-{k}")
+            md2.write_text(md.read_text(encoding="utf-8").replace(
+                "six Saturdays and a weekend of volunteer time, and none of the $9K grant.", words), encoding="utf-8")
+            assert problems_of(md2) == [], (words, problems_of(md2))
+        for k, cell in enumerate(("four volunteer Saturdays", "twelve volunteer hours", "two paid days", "an afternoon",
+                                  "a fortnight", "two on-call shifts")):
+            _, md2 = plan_copy(work, f"time-cell-{k}")
+            edit_text(md2, "| 25 April | 4 Saturdays |", f"| 25 April | {cell} |")
+            assert problems_of(md2) == [], (cell, problems_of(md2))
+        # steps that cost no money do not add up to money `It costs` spends
+        edit_text(md, "and none of the $9K grant.", "and $3,600 of the grant.")
+        got = problems_of(md)
+        assert len(got) == 1 and "adds up to 0, and `It costs` says $3,600" in got[0][1], got
+    case("plan: time in words is a cost, and steps that cost no money spend none", time_costs)
+
+    def not_time():
+        # the finish review (2026-11-23): a count then a preposition is no time spent, and a free word
+        # that leads an unknown cost states none
+        _, md = plan_copy(work, "not-time")
+        edit_text(md, "| 25 April | 4 Saturdays |", "| 25 April | two quotes by Friday |")
+        got = problems_of(md)
+        assert len(got) == 1 and "names no cost" in got[0][1], got
+        _, md = plan_copy(work, "free-unknown")
+        for cell in ("$1.2K", "$2.4K", "4 Saturdays"):
+            md.write_text(md.read_text(encoding="utf-8").replace(f"| {cell} |", "| nothing |", 1), encoding="utf-8")
+        text = md.read_text(encoding="utf-8")
+        start = text.index("**It costs:**")
+        end = text.index("\n**", start + 1)
+        for k, words in enumerate(("nothing known yet; the quote is TBD.", "nothing known yet.")):
+            md.write_text(text[:start] + f"**It costs:** {words}" + text[end:], encoding="utf-8")
+            got = problems_of(md)
+            assert any("`It costs` names no figure" in w for _, w in got), (words, got)
+        for words in ("nothing; the shelf is donated.", "nothing, the hall is lent.", "nothing at all.",
+                      "two on-call weekends of volunteer time."):
+            md.write_text(text[:start] + f"**It costs:** {words}" + text[end:], encoding="utf-8")
+            assert not [w for _, w in problems_of(md) if "It costs" in w], (words, problems_of(md))
+        # a count times a figure is one unit's price: the step names a rate, or its amount after `=`
+        _, md = plan_copy(work, "times")
+        edit_text(md, "| 14 March | $1.2K |", "| 14 March | 2 × $0.6K |")
+        got = problems_of(md)
+        assert any("'2 × $0.6K'" in w and "names a rate and no amount" in w for _, w in got), got
+        edit_text(md, "| 14 March | 2 × $0.6K |", "| 14 March | 2 × $0.6K = $1.2K |")
+        assert problems_of(md) == [], problems_of(md)
+        # a part of the breakdown after the colon is no total: a stale total is refused
+        _, md = plan_copy(work, "stale-total")
+        edit_text(md, "| 14 March | $1.2K |", "| 14 March | 6 volunteer hours |")
+        got = problems_of(md)
+        assert any("adds up to 2,400" in w and "$3.6K" in w for _, w in got), got
+    case("plan: two quotes by Friday names no cost, and an unknown cost is no free one", not_time)
+
+    def untouched_money():
+        # the last fix round (2026-11-21): with no step money, money `It costs` leaves alone, lends or values
+        # is no total; money it opens with, or takes of or from, still is
+        for k, words in enumerate((
+                "six Saturdays of volunteer time, and none of the remaining $9K grant.",
+                "six Saturdays of volunteer time; the $9K grant stays untouched.",
+                "six Saturdays of volunteer time (the $9K grant is not touched).",
+                "six Saturdays of volunteer time, and we keep the $9K grant whole.",
+                "six Saturdays of volunteer time, without touching the $9K grant.",
+                "six Saturdays of volunteer time; none of it from the $9K grant.",
+                "nothing from us; the council lends the $400 tablet.",
+                "six Saturdays of volunteer time, worth $840.")):
+            _, md = plan_copy(work, f"untouched-{k}")
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | 2 Saturdays |")
+            edit_text(md, "| 28 March | $2.4K |", "| 28 March | 30 volunteer hours |")
+            edit_text(md, "**It costs:** $3.6K of the $9K grant, once: $1.2K for tags and a label printer, $2.4K for the page\n"
+                          "(30 paid hours at $60 and a $0.6K tablet); and 4 Saturdays of the desk volunteers' time.",
+                      f"**It costs:** {words}")
+            assert problems_of(md) == [], (words, problems_of(md))
+            spent = words.split(";")[0].split(",")[0].split(" (")[0].rstrip(".") + "; $3,600 from the grant."
+            edit_text(md, f"**It costs:** {words}", f"**It costs:** {spent}")
+            got = problems_of(md)
+            assert len(got) == 1 and "adds up to 0, and `It costs` says $3,600" in got[0][1], (spent, got)
+    case("plan: with no step money, money `It costs` leaves alone, lends or values sums to nothing", untouched_money)
+
+    def set_costs(md, words):
+        text = md.read_text(encoding="utf-8")
+        start = text.index("**It costs:**")
+        end = text.index("\n**", start + 1)
+        md.write_text(text[:start] + f"**It costs:** {words}" + text[end:], encoding="utf-8")
+
+    def cost_says(md):
+        return [w for _, w in problems_of(md) if "It costs" in w]
+
+    def narrow_round():
+        # the finish review's narrow round (2026-11-23), whose fixes the cap's road took with no case
+        for k, cell in enumerate(("2x $0.6K", "$0.6K x2", "$0.6 thousand × 2")):
+            _, md = plan_copy(work, f"narrow-rate-{k}")
+            edit_text(md, "| 14 March | $1.2K |", f"| 14 March | {cell} |")
+            got = problems_of(md)
+            assert any(f"{cell!r}" in w and "names a rate and no amount" in w for _, w in got), (cell, got)
+        for k, cell in enumerate(("$1.2K: 2 × $0.6K", "$1.2K = 2 × $0.6K")):
+            _, md = plan_copy(work, f"narrow-amount-{k}")
+            edit_text(md, "| 14 March | $1.2K |", f"| 14 March | {cell} |")
+            assert problems_of(md) == [], (cell, problems_of(md))
+        _, md = plan_copy(work, "narrow-free")
+        for cell in ("$1.2K", "$2.4K", "4 Saturdays"):
+            md.write_text(md.read_text(encoding="utf-8").replace(f"| {cell} |", "| nothing |", 1), encoding="utf-8")
+        for words in ("nothing. The shelf is donated.", "nothing (the shelf is donated).", "nothing - the shelf is donated."):
+            set_costs(md, words)
+            assert not cost_says(md), (words, cost_says(md))
+        # against a $2.4K step sum, a named total after a label is the total, and is refused
+        for k, words in enumerate(("Two parts: $1.2K and $2.4K. Total: $3.6K.", "Two parts: $1.2K and $2.4K, $3.6K in all.")):
+            _, md = plan_copy(work, f"narrow-named-{k}")
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | nothing |")
+            set_costs(md, words)
+            got = cost_says(md)
+            assert len(got) == 1 and "adds up to 2,400" in got[0] and "$3.6K" in got[0], (words, got)
+        for k, words in enumerate(("Within the $9K grant: $3.6K.", "Our share of the $9K grant: $3.6K.")):
+            _, md = plan_copy(work, f"narrow-pool-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+    case("plan: the narrow round's six: a count times a figure, a free word's reason, a named total, a pool", narrow_round)
+
+    def total_forms():
+        # the landing's fix round (2026-11-23): which figure in `It costs` is the total
+        # a bare `of`, `from` or `in` before a figure is the spend's own, never a pool: the total before the colon
+        for k, words in enumerate(("A spend of $3.6K: $1.2K for tags, $2.4K for the page.",
+                                   "One payment of $3.6K: $1.2K for tags, $2.4K for the page.",
+                                   "We put in $3.6K: $1.2K for tags, $2.4K for the page.",
+                                   "A cost of $3.6K: $1.2K for tags, $2.4K for the page.")):
+            _, md = plan_copy(work, f"bare-of-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | nothing |")
+            got = cost_says(md)
+            assert len(got) == 1 and "adds up to 2,400, and `It costs` says $3.6K" in got[0], (words, got)
+        # with no label colon, a pool's "total" is no named total: the spend the steps add up to stands
+        for k, words in enumerate(("$3.6K, out of a total of $9K.", "Of the grant's total of $9K, $3.6K.",
+                                   "$3.6K (40% of a total of $9K).", "$3.6K; the grant's total, $9K, stays.",
+                                   "$3.6K of the $9K grant ($9K in all).")):
+            _, md = plan_copy(work, f"pool-total-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+        # D1-A: a labelled pool's total reads as the total, and the plan is asked to say its spend plainly
+        _, md = plan_copy(work, "grant-total-label")
+        set_costs(md, "Grant total: $9K. We spend $3.6K.")
+        got = cost_says(md)
+        assert len(got) == 1 and "says $9K" in got[0], got
+        # behind a label, the sum of the parts before it is the total: a stale one is refused, a true one passes
+        for k, words in enumerate(("Two parts: $1.2K + $2.4K = $3.6K.", "Two parts: $1.2K and $2.4K; $3.6K altogether.",
+                                   "Two parts: $1.2K and $2.4K; $3.6K all told.", "Two parts: $1.2K and $2.4K, so $3.6K.",
+                                   "Two parts: $1.2K and $2.4K ($3.6K).")):
+            _, md = plan_copy(work, f"label-sum-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | nothing |")
+            got = cost_says(md)
+            assert len(got) == 1 and "adds up to 2,400, and `It costs` says $3.6K" in got[0], (words, got)
+        # parts behind a label with no total stated: the first figure, refused by design
+        _, md = plan_copy(work, "label-parts-only")
+        set_costs(md, "Tags and page: $1.2K and $2.4K.")
+        got = cost_says(md)
+        assert len(got) == 1 and "says $1.2K" in got[0], got
+        # a pool the steps happen to equal is never the total
+        for k, words in enumerate(("Within the $9K grant: $3.6K.", "$3.6K of the $9K grant.", "Out of the $9K grant, $3.6K.")):
+            _, md = plan_copy(work, f"pool-equal-{k}")
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | $4.5K |")
+            edit_text(md, "| 28 March | $2.4K |", "| 28 March | $4.5K |")
+            set_costs(md, words)
+            got = cost_says(md)
+            assert len(got) == 1 and "adds up to 9,000, and `It costs` says $3.6K" in got[0], (words, got)
+    case("plan: the total in `It costs` is a spend, never its pool; a label's total is named or the parts' sum", total_forms)
+
+    def parts_first():
+        # the landing's fix round, round 1: the parts, then their total, wherever a colon stands; and behind a
+        # plain label, the figure a spend word names
+        for k, words in enumerate(("$1.2K for tags and a label printer, $2.4K for the page. Total: $3.6K, from the grant.",
+                                   "Tags and a printer $1.2K, the page $2.4K; in total: $3.6K of the $9K grant.",
+                                   "$1.2K for tags and $2.4K for the page (total: $3.6K).",
+                                   "Tags, $1.2K; page, $2.4K: $3.6K in all.", "Total: $1.2K + $2.4K = $3.6K.",
+                                   "At $60 an hour: $1.2K for tags and $2.4K for the page, $3.6K in all.",
+                                   "$1.2K for tags and $2.4K for the page, $3.6K in all.", "$1.2K + $2.4K = $3.6K.")):
+            _, md = plan_copy(work, f"parts-first-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+            edit_text(md, "| 14 March | $1.2K |", "| 14 March | nothing |")
+            got = cost_says(md)
+            assert len(got) == 1 and "adds up to 2,400, and `It costs` says $3.6K" in got[0], (words, got)
+        for k, words in enumerate(("The grant: $9K, of which we spend $3.6K.", "Grant: $9K; this plan spends $3.6K.",
+                                   "Budget: $9K; we use $3.6K.", "From the grant: $9K available, $3.6K spent.")):
+            _, md = plan_copy(work, f"spend-word-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+    case("plan: parts then their total read the total; behind a label, the figure spent is the total", parts_first)
+
+    def total_round_two():
+        # review round 2's forms, as `_plan_total` reads them since the D2 bound (2026-11-23) put it back to its
+        # S2 finish review's form: a breakdown set apart by `=`, a parenthesis, `, of which` or a dash after its total passes
+        # at the true sum (at a stale sum it is read as a part, issue [renders-s2-edges]); a pool split into its
+        # spend and its remainder, a subtraction, `the remaining` spend and a sentence-initial `At` stay the spend
+        for k, words in enumerate(("$3.6K = $1.2K for tags + $2.4K for the page.",
+                                   "$3.6K ($1.2K for tags, $2.4K for the page).",
+                                   "$3.6K, of which $1.2K for tags and $2.4K for the page.",
+                                   "$3.6K — $1.2K for tags, $2.4K for the page.",
+                                   "$9K budget ($3.6K spent, $5.4K left).",
+                                   "We have a $9K grant, of which we spend $3.6K and $5.4K stays in reserve.",
+                                   "Our $9K grant — $3.6K for this plan, $5.4K for the next.",
+                                   "$4K quote - $0.4K member discount = $3.6K.", "$4K - $0.4K = $3.6K.",
+                                   "Of the $9K grant, $5.4K went to the van last year; this plan uses the remaining $3.6K.",
+                                   "At $3.6K, once: $1.2K for tags, $2.4K for the page.")):
+            _, md = plan_copy(work, f"total-r2-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+        # a missing part is named as the template writes its label
+        _, md = plan_copy(work, "know-label")
+        edit_text(md, "**We will know by 27 April:**", "**We wont know by 27 April:**")
+        assert any("no `**We will know by <date>:**` line" in w for _, w in problems_of(md)), problems_of(md)
+    case("plan: round 2's totals: a breakdown after its total, a split pool, a subtraction, a missing label", total_round_two)
+
+    def prose_marks():
+        # the build fix round (2026-11-23): a breakdown's mark whose figures after it do not add up to the one
+        # before it is prose, so a pool written before it is no total; the spend the steps add up to stands
+        for k, words in enumerate(("We have a $9K grant, of which we spend $3.6K.", "The $9K grant, of which we spend $3.6K.",
+                                   "A $9K grant — we spend $3.6K of it.", "Our $9K grant - we spend $3.6K.",
+                                   "The $9K grant (we spend $3.6K).", "$9K budget ($3.6K spent).",
+                                   "We have $9K, of which we spend $3.6K.", "The council grant is $9K - we use $3.6K.",
+                                   "£2.9K ($3.6K).")):
+            _, md = plan_copy(work, f"prose-mark-{k}")
+            set_costs(md, words)
+            assert problems_of(md) == [], (words, problems_of(md))
+    case("plan: a dash, a parenthesis or `, of which` that sets no breakdown apart leaves the spend the total", prose_marks)
+
+    def at_amount():
+        # the last fix round (2026-11-21): money after `at` beside another digit is the step's amount, as before
+        for k, cell in enumerate(("Phase 2 developer at $2.4K", "Developer at $2.4K for 30 hours")):
+            _, md = plan_copy(work, f"at-amount-{k}")
+            edit_text(md, "| 28 March | $2.4K |", f"| 28 March | {cell} |")
+            assert problems_of(md) == [], (cell, problems_of(md))
+            got = [t for w, _, t in pl.plan_anchors(md.read_text(encoding="utf-8")) if w == "the total"]
+            assert got == ["$3.6K"], (cell, got)
+    case("plan: money after `at` with no count before it is the step's amount, and the total stays", at_amount)
+
+    def answer_after_review():
+        # the round's review: a date before the review is what the need refers to, not when to answer
+        _, md = plan_copy(work, "answer-after-review")
+        edit_text(md, "a yes by 9 March, and with it", "a yes by 9 March on the grant awarded 2 February, and with it")
+        got = [t for w, _, t in pl.plan_anchors(md.read_text(encoding="utf-8")) if w == "the date to answer by"]
+        assert got == ["9 March"], got
+    case("plan.carried: the date to answer by is the need's earliest from the review on", answer_after_review)
+
+    def cost_parts():
+        for k, cell in enumerate(("$1.8K page + $0.6K tablet = $2.4K", "$1.8K page, $0.6K tablet: $2.4K")):
+            _, md = plan_copy(work, f"cost-parts-{k}")
+            edit_text(md, "| 28 March | $2.4K |", f"| 28 March | {cell} |")
+            assert problems_of(md) == [], (cell, problems_of(md))
+        for k, cell in enumerate(("40 hours at $60", "$60/hour")):
+            _, md = plan_copy(work, f"cost-rate-{k}")
+            edit_text(md, "| 28 March | $2.4K |", f"| 28 March | {cell} |")
+            got = problems_of(md)
+            assert any("names a rate and no amount" in m for _, m in got), (cell, got)
+    case("plan: parts then their total add the total alone; a rate alone is no amount", cost_parts)
+
+    def proposal_plan():
+        _, md = plan_copy(work, "proposal-plan")
+        edit_text(md, "(captain review, 2026-03-02)", "(proposal, 2026-03-02)")
+        edit_text(md, "**We need from you:** a yes by 9 March, and with it the treasurer's sign-off for $3.6K of the\n"
+                      "grant; two of you at the tagging day on 14 March.",
+                  "**We need from you:** two of you at the tagging day on 14 March, and before it a yes by 9 March.")
+        anchors = lambda: {w: t for w, _, t in pl.plan_anchors(md.read_text(encoding="utf-8"))}   # noqa: E731
+        assert anchors()["the date to answer by"] == "9 March", anchors()
+        edit_text(md, "| Who does what | Done when | By | Cost |", "| Phase | Owner | Date | Budget |")
+        assert "the first step's date" not in anchors() and "the total" not in anchors(), anchors()
+    case("plan.carried: a non-review answers by its need's earliest date, and a table not headed as steps states none",
+         proposal_plan)
+
+    def malformed_slide():
+        _, md = plan_copy(work, "malformed-slide")
+        bad = [{"id": "x", "headline": "It costs $3.6K", "statements": 5, "detail": 3, "links": 7}]
+        pl.plan_carried(md.read_text(encoding="utf-8"), md.name, bad, ["admiral", "commodore"])   # no crash
+    case("plan.carried: a malformed slide is the builder's to refuse, never a crash", malformed_slide)
+
+    def review_config():
+        root, md = review_copy(work, "review-config")
+        set_config(root, "review", {"plan_from": "2026-02-02"})     # the nearest: the review is plan first
+        other = work / "review-config-other.json"
+        other.write_text(json.dumps({"review": {"plan_from": "2026-02-03"}}), encoding="utf-8")
+        assert run("review", md).returncode == 1
+        r = run("review", md, "--config", other)
+        assert r.returncode == 0, r.stdout + r.stderr
+        r = run("review", md, "--config", work / "no-such.json")
+        assert r.returncode == 2 and "--config" in r.stderr, (r.returncode, r.stderr)
+    case("pitch review --config holds the review to that config's cutover, as pitch check --config does", review_config)
+
+    # --- the plan's rules, on the plan-first document --------------------------------------------
+    def variant(old, new, rule, words, count=1, src=PLAN, stem=PLAN_STEM):
+        def run_it():
+            root, md = plan_copy(work, f"pv-{len(os.listdir(work))}", src, stem)
+            text = md.read_text(encoding="utf-8")
+            assert text.count(old) >= count, old
+            md.write_text(text.replace(old, new, count), encoding="utf-8")
+            got = pl.review_problems(md.read_text(encoding="utf-8"), md.name, pl.find_config(root).plan_from)
+            if rule is None:
+                assert got == [], got
+                return
+            assert rules(got) == {rule} and any(words in m for _, m in got), got
+        return run_it
+    eight = "".join(f"| {k}. A volunteer does step {k} | it is done | 26 April | nothing |\n" for k in range(5, 9))
+    for name, old, new, rule, words in (
+            ("a month-first `By` cell, whole, is a date", "| 14 March |", "| March 14 |", None, ""),
+            ("an ISO `By` cell is a date", "| 28 March |", "| 2026-03-28 |", None, ""),
+            ("a date the calendar lacks", "| 25 April |", "| 31 April |", "plan.dated", "which is no date"),
+            ("a cost that is a question", "| nothing |", "| TBD |", "plan.dated", "names no cost"),
+            ("a free step written as a sentence", "| nothing |", "| Nothing. |", None, ""),
+            ("no `Done when`", "| each has a printed code and a photo |", "| |", "plan.dated", "has no `Done when`"),
+            ("no date to answer by", "a yes by 9 March, and with it the treasurer's sign-off for $3.6K of the\n"
+             "grant; two of you at the tagging day on 14 March.", "a yes soon, and the treasurer's sign-off.",
+             "plan.dated", "names no date to answer by"),
+            ("no number to read on the date", "late returns under 10 in April (26 in February); matching the ledger\n"
+             "to the shelves under 1 hour a week (6 today); 0 tools unaccounted for (14 since October).",
+             "whether the board likes it.", "plan.dated", "names no number to read"),
+            ("a later review whose plan heading is another", "## The plan", "## Our plan", "plan.block", "no `## The plan`"),
+            ("a steps table headed otherwise", "| Who does what | Done when | By | Cost |",
+             "| Step | Done when | By | Cost |", "plan.block", "headed Who does what"),
+            ("an other way that is no bullet of its shape", "- **Change nothing:** it costs",
+             "- Change nothing: it costs", "review.options", "an other way is a bullet")):
+        case(f"plan: {name}", variant(old, new, rule, words))
+    case("plan: more than seven steps", variant("| 4. The board decides:", eight.rstrip("\n").replace(
+        "| 5.", "| 4.", 1) + "\n| 9. The board decides:", "plan.block", "a plan a reader can hold has one to seven"))
+    case("plan: a free plan, `It costs: nothing.`, holds", variant(
+        "**It costs:** 14 volunteer hours, and nothing from the grant.", "**It costs:** nothing.", None, "",
+        src=FIXTURES / "pilot", stem="seed-shelf-2026-04-06"))
+    case("plan: a day and month runs forward from the review: a December review's March steps are next year's", variant(
+        "(captain review, 2026-03-02)", "(captain review, 2026-12-20)", None, ""))
+
+    # --- the page (R7) ----------------------------------------------------------------------------
+    def review_page_unchanged():
+        page, unplaced = pl.memo_page(REVIEW / f"{REVIEW_STEM}.md", pl.find_config(REVIEW))
+        assert not unplaced and page == (REVIEW / f"{REVIEW_STEM}-memo.html").read_text(encoding="utf-8")
+        assert "table.plan" not in page and 'class="plan"' not in page
+    case("memo: a page with no `## The plan` stays byte for byte the page main writes", review_page_unchanged)
+
+    def plan_table_only():
+        page, _ = pl.memo_page(PLAN / f"{PLAN_STEM}.md", pl.find_config(PLAN))
+        assert page.count('<table class="plan">') == 1 and page.count("<table>") == 2, "the plan's table alone"
+        assert pl.PLAN_CSS in page and page.index('<table class="plan">') > page.index("<h2>The plan</h2>")
+        text = "# A plan with no table (captain review, 2026-03-02)\n\n## The plan\n\nWords.\n\n## Where\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"
+        page, _ = page_of(text, work, "notable")
+        assert 'class="plan"' not in page and "table.plan" not in page, "a later section's table takes no class"
+        text = ("# Notes (proposal, 2026-03-01)\n\n## The plan\n\n| Phase | Owner |\n| --- | --- |\n| 1 | Sam |\n\n"
+                "| Who does what | Done when | By | Cost |\n| --- | --- | --- | --- |\n| a | b | 1 May | nothing |\n")
+        page, _ = page_of(text, work, "othertable")
+        assert page.count('<table class="plan">') == 1 and page.index("<th>Phase</th>") < page.index('class="plan"'), \
+            "a table of another header under the heading takes no class; the steps table after it does"
+        page, _ = page_of(text.split("\n\n| Who")[0] + "\n", work, "nosteps")
+        assert 'class="plan"' not in page and "table.plan" not in page, "no steps table, no class and no CSS"
+    case("memo: the plan's steps table alone takes the class, and its CSS is written only with it", plan_table_only)
+
+    def review_bad_config():
+        for name, body in (("unready", '{"face": {"glyphs": "glyphs.json"}}'), ("torn", '{"face":'),
+                           ("badcut", '{"review": {"plan_from": "soon"}}'), ("list", "[]"),
+                           ("extends", '{"extends": "nope.json"}'), ("typed", '{"admiral": 5}')):
+            d = work / f"rc-{name}"
+            d.mkdir()
+            shutil.copy(REVIEW / f"{REVIEW_STEM}.md", d)
+            (d / "pitch.json").write_text(body, encoding="utf-8")
+            r = run("review", d / f"{REVIEW_STEM}.md")
+            assert r.returncode == 0 and r.stdout.strip().endswith("0 finding(s)"), (name, r.returncode, r.stdout, r.stderr)
+            assert name == "unready" or "does not read" in r.stderr, (name, r.stderr)
+    case("review: a pitch.json that does not read, or is not calibrated, leaves review as it was (no config needed)", review_bad_config)
+
+    def contrast_unreadable():
+        root, _ = plan_copy(work, "contrast-int")
+        set_config(root, "layout", {"muted": 5})
+        got = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "captain.contrast"]
+        assert got and all("cannot read" in m for m in got), got
+    case("captain.contrast: a colour that is no text is a finding, never a crash", contrast_unreadable)
+
+    def contrast_hand_page():
+        root, _ = plan_copy(work, "contrast-hand")
+        set_config(root, "memo", {"dark": dict(pl.DEFAULTS["memo"]["dark"], accent="#4A78C8")})
+        page = root / f"{PLAN_STEM}-memo.html"
+        page.write_text(page.read_text(encoding="utf-8").replace(pl.MEMO_MARK + "\n", ""), encoding="utf-8")
+        assert "captain.contrast" not in findings(root), "a hand-written page paints its own colours"
+    case("captain.contrast: a page written by hand is not judged by the config's colours", contrast_hand_page)
+
+    def contrast_old_review():
+        root, _ = review_copy(work, "contrast-old")
+        set_config(root, "memo", {"dark": dict(pl.DEFAULTS["memo"]["dark"], accent="#4A78C8")})
+        page, _ = pl.memo_page(root / f"{REVIEW_STEM}.md", pl.find_config(root))
+        (root / f"{REVIEW_STEM}-memo.html").write_text(page, encoding="utf-8")
+        assert "captain.contrast" not in findings(root), "an older review's page keeps today's verdict"
+    case("captain.contrast: an older review's page is not read (R4)", contrast_old_review)
+
+    # --- the answer form ([renders-s7] (e)) -------------------------------------------------------
+    keel = HERE.parents[1] / "keel" / "bin" / "keel"
+
+    def form_feedback():
+        if not keel.exists():
+            print("  skip the answer form: no keel beside sextant")
+            return
+        d = work / "form"
+        d.mkdir()
+        shutil.copy(template, d / "review.md")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "REGATTA_UNATTENDED", "DISPATCH_"))}
+        env["CLAUDE_HOOK_NO_SHEEP"] = "1"
+        r = subprocess.run([sys.executable, str(keel), "build", "review.md", "-o", "form.html"], cwd=d, env=env,
+                           capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0 and (d / "form.html").exists(), (r.returncode, r.stdout, r.stderr)
+        page = (d / "form.html").read_text(encoding="utf-8")
+        card = page.find('id="card-feedback"')
+        words = json.loads(pl.deck_fences(template.read_text(encoding="utf-8"), pl.Config())[0][1])[0]["headline"]
+        hits = [m.start() for m in re.finditer(re.escape(html_escape(words)), page)]
+        assert card > 0 and hits and all(h < card for h in hits), (card, hits)
+    template = HERE.parent / "skills" / "captain" / "TEMPLATE.md"
+    case("form: keel's answer form from the template holds no deck words in its feedback card", form_feedback)
+
+
+def html_escape(text):
+    import html
+    return html.escape(text, quote=False)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1635,6 +2677,679 @@ def group_commodore(scratch):
     case("calibrate render: the commodore's slides are laid out too", calibrate_both)
 
 
+def group_publish(scratch):
+    # Policy and publish-count readers must see only this suite's fixture home and registry.
+    fixture_home, config = scratch / "publisher-login", scratch / "publisher-config"
+    fixture_home.mkdir()
+    config.mkdir()
+    with mock.patch.dict(os.environ, {"HOME": str(fixture_home), "SHEEP_POLICY_HOME": str(fixture_home),
+                                     "REGATTA_CONFIG": str(config), "CLAUDE_REPOS_JSON": str(scratch / "publisher-repos.json"),
+                                     "REGATTA_SHEEP_DIR": str(scratch / "publisher-counts")}):
+        publish_cases(scratch)
+
+
+def publish_cases(scratch):
+    print("spacesheep — standalone pages, stable spaces, legacy records, dry runs and failed deploys")
+    work = scratch / "publish"
+    work.mkdir()
+    run("--help")                       # load the same CLI used by every other group
+
+    def fixture(name, source=PASSING):
+        repo = work / name
+        root = repo / "docs"
+        shutil.copytree(source, root)
+        (root / "pitch.json").write_text(json.dumps(pl.find_config(source).raw), encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        registry.write_text(json.dumps({"repos": {str(repo.resolve()): {}}, "scopes": {}}), encoding="utf-8")
+        stem = REVIEW_STEM if source == REVIEW else STEM
+        return repo, root / f"{stem}.md", root / f"{stem}.pitch.json"
+
+    registry = scratch / "publisher-repos.json"
+
+    def shape():
+        new = {"published": {k: {"provider": "spacesheep", "space": f"space-{k}",
+                                 "url": f"https://example.com/pages/{k}", "first_published": "2026-03-02"}
+                             for k in pl.SIDECAR_RENDERS}}
+        assert pl.sidecar_problems(new, "doc.md") == []
+        for value in (None, "", "https://example.com/space", "has space", 42):
+            bad = copy_of(new)
+            bad["published"]["memo"]["space"] = value
+            assert any("space" in m for m in pl.sidecar_problems(bad, "doc.md")), value
+        bad = copy_of(new)
+        del bad["published"]["memo"]["space"]
+        assert pl.sidecar_problems(bad, "doc.md") == ["published.memo lacks space"]
+        bad = copy_of(new)
+        bad["published"]["memo"]["space"] = bad["published"]["admiral_deck"]["space"]
+        assert any("a space per render" in m for m in pl.sidecar_problems(bad, "doc.md"))
+        for value in (None, "", "latest", "abcd", 42, "x" * 64):
+            bad = copy_of(new)
+            bad["published"]["memo"]["base_sha"] = value
+            assert any("base_sha" in m for m in pl.sidecar_problems(bad, "doc.md")), value
+        new["published"]["memo"]["base_sha"] = "a" * 64
+        assert pl.sidecar_problems(new, "doc.md") == []
+    case("spacesheep sidecars: all renders need a valid separate space, no type_url", shape)
+
+    def legacy():
+        _, doc, side = fixture("legacy")
+        before = side.read_bytes()
+        r = pitch("check", doc, "--json")
+        assert r.returncode == 0 and json.loads(r.stdout) == [], (r.stdout, r.stderr)
+        assert r.stderr.count("legacy Artifact URL kept; republish") == 2, r.stderr
+        assert side.read_bytes() == before
+    case("legacy check: republish notes on stderr, clean JSON, no rewrite", legacy)
+
+    real_run = subprocess.run
+
+    @contextlib.contextmanager
+    def deploys(doc, answer=None, env_check=None):
+        calls, books = [], []
+
+        def fake(cmd, **kw):
+            if cmd[0] != "spacesheep":
+                return real_run(cmd, **kw)
+            stage = Path(cmd[2])
+            assert kw["cwd"].resolve() == doc.parent.parent.resolve() and kw["stdin"] == subprocess.DEVNULL, kw
+            assert sorted(p.name for p in stage.iterdir()) == ["index.html"]
+            assert "--no-manifest" in cmd and "--title" in cmd and "--json" in cmd
+            if env_check:
+                env_check(kw["env"])
+            calls.append((list(cmd), (stage / "index.html").read_text(encoding="utf-8")))
+            space = cmd[cmd.index("--space") + 1] if "--space" in cmd else "new-" + stage.name
+            res = {"uuid": space, "url": f"https://example.com/pages/{stage.name}", "sha": "a" * 64}
+            return answer(cmd, res) if answer else subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+        with mock.patch.object(_CLI.subprocess, "run", side_effect=fake), \
+                mock.patch.object(_CLI, "publish_book", side_effect=lambda *a, **kw: books.append(kw)):
+            yield calls, books
+        assert all(not Path(cmd[2]).exists() for cmd, _ in calls), "temporary stages leaked"
+
+    def dry():
+        repo, doc, side = fixture("dry")
+        before = side.read_bytes()
+        with deploys(doc) as (calls, books):
+            r = run("publish", doc, "--dry-run")
+        assert r.returncode == 0 and not calls and not books, (r.stdout, r.stderr)
+        lines = [s for s in r.stdout.splitlines() if "spacesheep deploy" in s]
+        assert len(lines) == 2 and all(shlex.split(s)[:5] == ["cd", str(repo.resolve()), "&&", "spacesheep", "deploy"] for s in lines), lines
+        assert all("--new --visibility private" in s for s in lines)
+        assert side.read_bytes() == before
+        assert not side.with_name(side.name + ".lock").exists(), "a dry run creates no sidecar lock"
+        assert not (repo / ".git" / "pitch-locks").exists(), "a dry run creates no sidecar lock"
+    case("dry run: real fixture, doc checkout cwd, deploy lines, no CLI or sidecar write", dry)
+
+    def first_and_update():
+        _, doc, side = fixture("first")
+        old = json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]
+        with deploys(doc) as (calls, books):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and len(calls) == len(books) == 1, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        entry = data["published"]["memo"]
+        assert entry["space"] == "new-memo" and entry["previous_artifact"] == old and entry["base_sha"] == "a" * 64, entry
+        assert pl.sidecar_problems(data, doc.name) == []
+        # Move the complete document and its sidecar to another checkout: the id, not the path, wins.
+        _, moved, moved_side = fixture("moved")
+        moved_side.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(moved) as (calls, books):
+            r = run("publish", moved, "--render", "captain")
+        assert r.returncode == 0 and "--space" in calls[0][0] and "new-memo" in calls[0][0], (r.stdout, r.stderr)
+        assert calls[0][0][calls[0][0].index("--base") + 1] == entry["base_sha"]
+        again = json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]
+        assert again["first_published"] == entry["first_published"] and again["previous_artifact"] == old
+    case("publish: first space archives the Artifact; another checkout updates the same id and date", first_and_update)
+
+    def decks():
+        _, doc, side = fixture("decks", REVIEW)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+
+        def answer(cmd, res):
+            # The memo update keeps its URL so both checked decks still name it.
+            if Path(cmd[2]).name == "memo":
+                res["url"] = data["published"]["memo"]["url"]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+        with deploys(doc, answer) as (calls, books):
+            r = run("publish", doc)
+        assert r.returncode == 0 and len(books) == 3, (r.stdout, r.stderr)
+        assert [Path(cmd[2]).name for cmd, _ in calls] == ["memo", "commodore_deck", "admiral_deck"]
+        saved = json.loads(side.read_text(encoding="utf-8"))
+        assert pl.sidecar_problems(saved, doc.name) == []
+        for cmd, page in calls[1:]:
+            kind = Path(cmd[2]).name.replace("_deck", "")
+            project = doc.with_name(doc.stem + f"-{kind}-deck") / "project"
+            order = json.loads((project / "deck.json").read_text(encoding="utf-8"))["order"]
+            assert re.findall(r'<section id="([^"]+)"', page) == order
+            assert all((project / "slides" / f"{sid}.html").read_text(encoding="utf-8") in page for sid in order)
+            assert "Speaker notes" in page and "@media print" in page and "ArrowRight" in page
+            assert "aspect-ratio:1920/1080" in page and 'id="print"' in page
+            assert "<script src=" not in page and ".pptx" not in page
+    case("all renders: page first, separate deck spaces, exact slides/order, browser controls and notes", decks)
+
+    def failures():
+        _, doc, side = fixture("failed")
+        before = side.read_bytes()
+        for code, body in ((3, '{"error":"refused"}'), (0, "not JSON"), (0, "[]")):
+            with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, code, body, "")) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and len(calls) == 1 and side.read_bytes() == before, (r.stdout, r.stderr)
+        data = json.loads(before)
+        data["published"]["memo"].update(provider="spacesheep", space="pinned-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+        before = side.read_bytes()
+        with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, 0, json.dumps(dict(res, uuid="wrong")), "")):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "another space id" in r.stderr and side.read_bytes() == before
+    case("failed CLI, malformed answers and mismatched ids keep the sidecar; no automatic new space", failures)
+
+    def partial():
+        _, doc, side = fixture("partial")
+        before = json.loads(side.read_text(encoding="utf-8"))
+
+        def answer(cmd, res):
+            return subprocess.CompletedProcess(cmd, 0 if Path(cmd[2]).name == "memo" else 3, json.dumps(res), "")
+
+        with deploys(doc, answer) as (calls, _):
+            r = run("publish", doc)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        assert r.returncode == 2 and len(calls) == 2
+        assert data["published"]["memo"]["space"] == "new-memo"
+        assert data["published"]["admiral_deck"] == before["published"]["admiral_deck"]
+    case("a later deck failure preserves the page's recorded success and the old deck", partial)
+
+    def versioned_updates():
+        _, doc, side = fixture("versions")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-first"}), deploys(doc) as (first, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and "--base" not in first[0][0], (r.stdout, r.stderr)
+        page = doc.with_name(doc.stem + "-memo.html")
+        page.write_text(page.read_text(encoding="utf-8").replace("</body>", "<p>Later session.</p></body>"), encoding="utf-8")
+
+        def answer(expected, sha, merged=None):
+            def reply(cmd, res):
+                assert "--space" in cmd and cmd[cmd.index("--base") + 1] == expected, cmd
+                res["sha"] = sha
+                if merged is not None:
+                    res["merged"] = merged
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+            return reply
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-later"}), \
+                deploys(doc, answer("a" * 64, "b" * 64)) as (later, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and later[0][1] != first[0][1], (r.stdout, r.stderr)
+        assert later[0][0][2] != first[0][0][2], "a fresh stage must use the sidecar base"
+        assert json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "b" * 64
+
+        _, moved, moved_side = fixture("versions-moved")
+        moved_side.write_bytes(side.read_bytes())
+        moved_page = moved.with_name(moved.stem + "-memo.html")
+        moved_page.write_text(page.read_text(encoding="utf-8").replace("Later session.", "Another checkout."), encoding="utf-8")
+        # The server can merge against a different source base: preserve its reported base,
+        # never the merged result's SHA, because the local page lacks the server's additions.
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-moved"}), \
+                deploys(moved, answer("b" * 64, "d" * 64, {"base_sha": "c" * 64})) as (merged, _):
+            r = run("publish", moved, "--render", "captain")
+        assert r.returncode == 0 and merged[0][1] != later[0][1], (r.stdout, r.stderr)
+        assert json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "c" * 64
+        # Older merge responses omit base_sha; the explicitly supplied source base still holds.
+        for merge in (True, {}):
+            with deploys(moved, answer("c" * 64, "e" * 64, merge)):
+                r = run("publish", moved, "--render", "captain")
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            assert json.loads(moved_side.read_text(encoding="utf-8"))["published"]["memo"]["base_sha"] == "c" * 64
+        with deploys(moved) as (calls, _):
+            r = run("publish", moved, "--render", "captain", "--dry-run")
+        assert r.returncode == 0 and not calls and "--base " + "c" * 64 in r.stdout, (r.stdout, r.stderr)
+    case("changed pages in later sessions and checkouts use saved source versions, preserving merge bases", versioned_updates)
+
+    def missing_versions():
+        _, doc, side = fixture("missing-versions")
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo")
+        side.write_text(json.dumps(data), encoding="utf-8")
+        before = side.read_bytes()
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "no saved source version" in r.stderr and not calls and side.read_bytes() == before
+        for i, extra in enumerate(({}, {"merged": True}, {"merged": {"base_sha": "latest"}})):
+            _, doc, side = fixture(f"response-no-version-{i}")
+
+            def no_version(cmd, res):
+                res.pop("sha")
+                res.update(extra)
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+
+            with deploys(doc, no_version) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and "no source version" in r.stderr and len(calls) == 1, (r.stdout, r.stderr)
+            entry = json.loads(side.read_text(encoding="utf-8"))["published"]["memo"]
+            assert entry["space"] == "new-memo" and "base_sha" not in entry
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and not calls, "an uncertain version must never cause a duplicate first publication"
+    case("missing source versions refuse updates; successful links survive incomplete version responses", missing_versions)
+
+    def preflight():
+        _, doc, side = fixture("preflight", REVIEW)
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc)
+        assert r.returncode == 2 and "--render captain first" in r.stderr and not calls, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"]["previous_url"] = data["published"]["memo"]["url"]
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", url="https://example.com/new-page")
+        side.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc)
+        assert r.returncode == 2 and "last slide must link" in r.stderr and not calls, (r.stdout, r.stderr)
+        _, doc, _ = fixture("local-load")
+        page = doc.with_name(doc.stem + "-memo.html")
+        page.write_text(page.read_text(encoding="utf-8").replace("</body>", "<img src='local.png'></body>"), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "local file" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("preflight: migrate/link the page first; local resources refuse before any deployment", preflight)
+
+    def policy_refusals():
+        repo, doc, side = fixture("scope-policy")
+        before = side.read_bytes()
+        common = _CLI.publish_core()
+        # Register a fixture key beneath its own projects root. An absolute key under a session
+        # worktree folder folds to the enclosing checkout, not this nested repository.
+        cases = [
+            ("{", "registry does not read"),
+            ('{"repos":{},"scopes":{},"guarded":"closed"}', "guarded policy does not read"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name]}}}), "protected"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name],
+                              "sheep": {"publish": "pages", "team": "qz-team"}}}}), "cannot verify Team"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {}, "guarded": [repo.name]}), "protected"),
+            (json.dumps({"repos": {repo.name: {}}, "scopes": {
+                "qz-closed": {"confidential": True, "repos": [repo.name],
+                              "sheep": {"publish": "status", "team": "qz-team"}}}}), "protected"),
+        ]
+        for text, why in cases:
+            registry.write_text(text, encoding="utf-8")
+            with mock.patch.object(common, "PROJECTS", repo.parent), deploys(doc) as (calls, books):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and why in r.stderr and not calls and not books, (why, r.stdout, r.stderr)
+            assert side.read_bytes() == before
+        registry.write_text(json.dumps({"repos": {}, "scopes": {}}), encoding="utf-8")
+        with mock.patch.object(common, "tool", return_value=None), deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "privacy policy is unavailable" in r.stderr and not calls
+    case("shared policy: torn, confidential, guarded, status-only and unsupported Team destinations never deploy", policy_refusals)
+
+    def policy_changes():
+        _, doc, side = fixture("changing-policy")
+        common = _CLI.publish_core()
+        read = common.read_registry
+        n = 0
+
+        def changing():
+            nonlocal n
+            n += 1
+            if n == 2:
+                registry.write_text('{"repos":{},"scopes":{}}', encoding="utf-8")
+            return read()
+
+        with mock.patch.object(common, "read_registry", side_effect=changing), deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 2 and "registry changed" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("shared policy: a registry that changes between the gate and grant refuses", policy_changes)
+
+    def fonts():
+        _, doc, _ = fixture("index-fonts")
+        cfg = doc.parent / "pitch.json"
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        original_href = data["face"]["href"]
+        data["face"]["href"] = ""        # the index still declares the face used by the checked slides
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "admiral")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        tree = pl._Tree()
+        tree.feed(calls[0][1])
+        index = doc.with_name(doc.stem + "-admiral-deck") / "project" / "deck.json"
+        declaration = json.loads(index.read_text(encoding="utf-8"))["faces"]["body"]
+        assert declaration["href"] in [n.attrs.get("href") for n in tree.root.iter() if n.tag == "link"]
+        data["face"]["href"] = original_href
+        cfg.write_text(json.dumps(data), encoding="utf-8")
+        data = json.loads(index.read_text(encoding="utf-8"))
+        data["faces"] = {}
+        index.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "admiral")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        tree = pl._Tree()
+        tree.feed(calls[0][1])
+        assert original_href in [n.attrs.get("href") for n in tree.root.iter() if n.tag == "link"]
+        for src in ("/_blob/font-001", "project/ds/font.woff2"):
+            data = json.loads(index.read_text(encoding="utf-8"))
+            data["faces"]["body"] = {"family": declaration["family"], "src": src}
+            index.write_text(json.dumps(data), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "admiral")
+            assert r.returncode == 2 and "unsupported font resource" in r.stderr and not calls, (r.stdout, r.stderr)
+    case("font resources: the index supplies the CSS when config has none; Slides-only font sources refuse", fonts)
+
+    def srcsets():
+        _, doc, _ = fixture("srcset")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original = page.read_text(encoding="utf-8")
+        for element in ('<img srcset="cover.webp 1x, cover-2.webp 2x">',
+                        '<picture><source srcset="cover.webp"><img alt="cover"></picture>',
+                        '<img srcset="https://example.com/remote.webp 1x, local.webp 2x">',
+                        '<source srcset="data:image/svg+xml,%3Csvg%2F%3E 1x, local.webp 2x">'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 2 and "local file" in r.stderr and not calls, (element, r.stdout, r.stderr)
+        for element in ('<img srcset="https://example.com/a,b.webp 1x, https://example.com/b.webp 2x">', '<img srcset><source srcset="">'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (r.stdout, r.stderr)
+    case("single-file resources: img/source srcset rejects local candidates, keeping URL commas distinct", srcsets)
+
+    def svg_resources():
+        _, doc, side = fixture("svg-resources")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for tag in ("image", "use", "feImage"):
+            opening, closing = ("<filter>", "</filter>") if tag == "feImage" else ("", "")
+            for attr in ("href", "xlink:href"):
+                for url in ("cover.png", "icons.svg#mark", "/icons.svg#mark"):
+                    element = f'<svg>{opening}<{tag} {attr}="{url}"/>{closing}</svg>'
+                    page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                    assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                    for flags in ((), ("--dry-run",)):
+                        with deploys(doc) as (calls, books):
+                            r = run("publish", doc, "--render", "captain", *flags)
+                        assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                        assert side.read_bytes() == before
+                for url in ("#mark", "https://example.com/icons.svg#mark"):
+                    element = f'<svg>{opening}<{tag} {attr}="{url}"/>{closing}</svg>'
+                    page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                    with deploys(doc) as (calls, _):
+                        r = run("publish", doc, "--render", "captain", "--dry-run")
+                    assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (element, r.stdout, r.stderr)
+    case("SVG image/use/feImage href and xlink:href refuse unstaged local resources, retaining fragments and HTTPS", svg_resources)
+
+    def stderr_cap():
+        _, doc, side = fixture("stderr-cap")
+        common = _CLI.publish_core()
+        message = "daily publish cap reached; retry in 4321s"
+        assert common.sheep_cap_refusal(message), "the fixture must match the shared classifier"
+        before = side.read_bytes()
+        for stdout in ("", "{}"):
+            with deploys(doc, lambda cmd, res: subprocess.CompletedProcess(cmd, 1, stdout, message)) as (calls, books):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and message in r.stderr and side.read_bytes() == before, (r.stdout, r.stderr)
+            assert books == [{"ok": False, "err": message}], books
+            with mock.patch.object(common, "sheep_record") as record:
+                _CLI.publish_book(doc, **books[0])
+            assert record.call_args.kwargs["err"] == message and record.call_args.kwargs["ok"] is False
+    case("stderr-only cap refusals: retain the diagnostic, shared classifier and retry-hold bookkeeping", stderr_cap)
+
+    def project_auth():
+        repo, doc, side = fixture("project-auth")
+        dot = repo / ".env"
+        parent = dict(os.environ)
+
+        def authenticated(env, expected):
+            # A child process sees the key, without a stored login or a dotenv reader of its own.
+            result = real_run([sys.executable, "-I", "-c",
+                               'import os, sys; sys.exit(0 if os.environ.get("SPACESHEEP_KEY") == sys.argv[1] else 3)',
+                               expected], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            assert result.returncode == 0, "the CLI child did not receive the project key"
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SPACESHEEP_KEY", None)
+            for line in ('SPACESHEEP_KEY=qz-dot', 'export SPACESHEEP_KEY = "qz-dot" # project',
+                         "SPACESHEEP_KEY='qz-dot'"):
+                dot.write_text(line + "\n", encoding="utf-8")
+                with deploys(doc, env_check=lambda env: authenticated(env, "qz-dot")) as (calls, _):
+                    r = run("publish", doc, "--render", "captain")
+                assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+                assert "SPACESHEEP_KEY" not in os.environ and "qz-dot" not in r.stdout + r.stderr
+            dot.write_text("SPACESHEEP_KEY='qz-bad\n", encoding="utf-8")
+            before = side.read_bytes()
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 2 and not calls and "qz-bad" not in r.stderr and side.read_bytes() == before
+            os.environ["SPACESHEEP_KEY"] = "qz-env"
+            with deploys(doc, env_check=lambda env: authenticated(env, "qz-env")) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1 and "qz-env" not in r.stdout + r.stderr
+            os.environ.pop("SPACESHEEP_KEY")
+            dot.unlink()
+            assert "SPACESHEEP_KEY" not in _CLI.publish_env(repo), "stored-login fallback must remain available"
+        assert dict(os.environ) == parent
+    case("project authentication: dotenv-only keys reach a real child; explicit environment wins without leaking", project_auth)
+
+    def extra_resources():
+        _, doc, side = fixture("extra-resources")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        elements = ['<object data="chart.svg"></object>', '<embed src="chart.svg">',
+                    '<video><track src="captions.vtt"></video>',
+                    '<input type="image" src="button.png">',
+                    '<input type="image" src="./button.png">',
+                    '<input type="image" src="/button.png">']
+        for function in ("image-set", "-webkit-image-set", "IMAGE-SET"):
+            for value in ('"cover.png" 1x', '"https://example.com/a.png" 1x, "cover.png" 2x',
+                          '"cover(2).png" 1x type("image/png")'):
+                elements.append(f"<div style='background-image:{function}({value})'></div>")
+        for element in elements:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+    case("single-file preflight: object, embed, track, image inputs and CSS image-set refuse unstaged local resources", extra_resources)
+
+    def iframe_contents():
+        _, doc, side = fixture("iframe-contents")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for contents in ('<img src="chart.svg">', '<svg><rect filter="url(filters.svg#blur)"/></svg>',
+                         '<p>A nested page without dependencies</p>'):
+            element = f'<iframe srcdoc="{html.escape(contents, quote=True)}"></iframe>'
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "srcdoc" in r.stderr and not calls and not books, (contents, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        for element in ('<iframe></iframe>', '<iframe srcdoc=""></iframe>', '<iframe srcdoc=" \n "></iframe>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (element, r.stdout, r.stderr)
+    case("iframe srcdoc: refuse nonempty embedded pages before live or dry-run publication; empty placeholders pass", iframe_contents)
+
+    def svg_presentation():
+        _, doc, side = fixture("svg-presentation")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for attr in ("filter", "clip-path", "mask", "fill", "stroke", "marker", "marker-start",
+                     "marker-mid", "marker-end", "cursor", "color-profile"):
+            for value in ('url(filters.svg#blur)', 'url("./filters.svg#blur")', 'url(/filters.svg#blur)'):
+                element = f'<svg><rect {attr}="{html.escape(value, quote=True)}"/></svg>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                for flags in ((), ("--dry-run",)):
+                    with deploys(doc) as (calls, books):
+                        r = run("publish", doc, "--render", "captain", *flags)
+                    assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (attr, value, r.stdout, r.stderr)
+                    assert side.read_bytes() == before
+            for value in ('url(#blur)', 'url("#blur")', 'none'):
+                element = f'<svg><rect {attr}="{html.escape(value, quote=True)}"/></svg>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                with deploys(doc) as (calls, _):
+                    r = run("publish", doc, "--render", "captain", "--dry-run")
+                assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (attr, value, r.stdout, r.stderr)
+    case("SVG presentation attributes: refuse local filter, clipping, mask, paint, marker, cursor and profile URLs; fragments pass", svg_presentation)
+
+    def browser_reads_first():
+        _, doc, side = fixture("browser-reads-first")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        # A browser keeps the first duplicate attribute; a check reading the last would pass these.
+        refusals = [('<iframe srcdoc="&lt;img src=chart.svg&gt;" srcdoc=""></iframe>', "duplicate attribute srcdoc"),
+                    ('<svg><rect filter="url(filters.svg#blur)" filter="url(#blur)"/></svg>', "duplicate attribute filter"),
+                    ('<svg><image href="chart.png" href="#mark"/></svg>', "duplicate attribute href"),
+                    # u, escape 72, l is url to a browser; escaped identifiers hide the load.
+                    ('<svg><rect filter="u\\72l(filters.svg#blur)"/></svg>', "CSS escape"),
+                    ('<svg><rect fill="\\75rl(paint.svg#p)"/></svg>', "CSS escape"),
+                    ('<div style="background:u\\72l(cover.png)"></div>', "CSS escape")]
+        for element, said in refusals:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and said in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        for element in ('<svg><rect filter="url(#blur)"/></svg>', '<div style=\'content:"\\2014"\'></div>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain", "--dry-run")
+            assert r.returncode == 0 and "spacesheep deploy" in r.stdout and not calls, (element, r.stdout, r.stderr)
+    case("browser-read values: duplicate attributes and CSS escapes outside strings refuse before publication; escapes in strings pass", browser_reads_first)
+
+    def css_one_pass():
+        _, doc, side = fixture("css-one-pass")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        # Each one loads its file in Chrome: a comment or a string hides nothing a browser reads.
+        elements = ['<style>p::before{content:"/*"}p{background:url(b01.png)}p::after{content:"*/"}</style>',
+                    '<style>a{content:"\n}p{background:url(b02.png)}c{content:"x"}</style>',
+                    '<div style=\'content:"x\'></div><div style="background:url(b03.png)"></div><div style=\'content:"y\'></div>',
+                    '<div style="/*"></div><div style="background:url(b04.png)"></div><div style="*/"></div>',
+                    '<table background="b08.png"></table>',
+                    '<link rel="preload" as="image" imagesrcset="b09.png 1x">',
+                    '<div style="background:url(b14.png"></div>']
+        for element in elements:
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            for flags in ((), ("--dry-run",)):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", "captain", *flags)
+                assert r.returncode == 2 and "local file" in r.stderr and not calls and not books, (element, r.stdout, r.stderr)
+                assert side.read_bytes() == before
+        assert _CLI.css_scan('a{content:"/*"} b{background:url("#m")} /* url(x.png) */') == (["#m"], False)
+        assert _CLI.css_scan('@media (min-width: 1px) { a { background: URL(x.png) } }') == (["x.png"], False)
+    case("CSS preflight: one left-to-right pass per style text; an open url( and legacy background loads refuse", css_one_pass)
+
+    def css_comments():
+        _, doc, _ = fixture("css-comments")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original = page.read_text(encoding="utf-8")
+        comment = '/* old background:\n url(cover.png); image-set("cover.png" 1x) */'
+        for rendered in (original.replace("</style>", comment + "</style>", 1),
+                         original.replace("</body>", f'<div style=\'{comment}\'></div></body>')):
+            page.write_text(rendered, encoding="utf-8")
+            assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        urls = _CLI.css_resources('background: image-set("https://example.com/a.png" 1x type("image/png"), '
+                                  'url("https://example.com/b.png") 2x); content: "url(fake.png)"; ' + comment)
+        assert urls == ["https://example.com/a.png", "https://example.com/b.png"], urls
+    case("CSS preflight: comments and non-resource strings do not load files; image-set type() is metadata", css_comments)
+
+    def inline_modules():
+        _, doc, side = fixture("inline-modules")
+        page = doc.with_name(doc.stem + "-memo.html")
+        original, before = page.read_text(encoding="utf-8"), side.read_bytes()
+        for script in ('import "./chart.js";', 'import chart from "../chart.js";',
+                       'import {chart} from "/chart.js";', 'export {chart} from "./chart.js";',
+                       'export * from "./chart.js";', 'document.title = "A self-contained module";'):
+            for kind in ("module", "MODULE"):
+                element = f'<script type="{kind}">{script}</script>'
+                page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+                assert pl.check_root(doc.parent, pl.find_config(doc.parent), doc.stem) == []
+                for flags in ((), ("--dry-run",)):
+                    with deploys(doc) as (calls, books):
+                        r = run("publish", doc, "--render", "captain", *flags)
+                    assert r.returncode == 2 and "inline module" in r.stderr and not calls and not books, (script, r.stdout, r.stderr)
+                    assert side.read_bytes() == before
+        for element in ('<script>document.title = "A bundled chart";</script>',
+                        '<script>const help = \'import "./chart.js";\';</script>',
+                        '<script type="module"> \n </script>'):
+            page.write_text(original.replace("</body>", element + "</body>"), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (element, r.stdout, r.stderr)
+    case("single-file modules: require classic inline bundles before live or dry-run publication", inline_modules)
+
+    def overlapping():
+        (work / "overlap-root").mkdir()
+        (work / "overlap-alias").symlink_to(work / "overlap-root", target_is_directory=True)
+        repo, doc, side = fixture("overlap-alias/overlapping")
+        assert side != side.resolve(), "the overlap case must retain its symlinked fixture path"
+        old = json.loads(side.read_text(encoding="utf-8"))
+        saves, nested = [], []
+        replace = Path.replace
+
+        def recording(path, destination):
+            if destination.resolve() == side.resolve():
+                saves.append(path)
+            return replace(path, destination)
+
+        def interleave(cmd, response):
+            # Reproduce a second render starting after the first publisher loaded the sidecar.
+            nested.append(run("publish", doc, "--render", "admiral"))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(response), "")
+
+        with mock.patch.object(Path, "replace", new=recording):
+            with deploys(doc, interleave) as (calls, _):
+                r = run("publish", doc, "--render", "captain")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+            assert len(nested) == 1 and nested[0].returncode == 2 and "another publish" in nested[0].stderr
+            captain = json.loads(side.read_text(encoding="utf-8"))
+            assert captain["published"]["admiral_deck"] == old["published"]["admiral_deck"]
+            lock = _CLI.sidecar_lock(side, repo)
+            inode = lock.stat().st_ino
+            assert not side.with_name(side.name + ".lock").exists(), "the lock stays out of the document's folder"
+            status = real_run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout
+            assert ".lock" not in status, f"a hook adding every file must not see the lock: {status}"
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "admiral")
+            assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        assert data["published"]["memo"] == captain["published"]["memo"]
+        assert data["published"]["admiral_deck"]["space"] == "new-admiral_deck"
+        assert lock.stat().st_ino == inode, "releasing the lock must retain its inode"
+        assert len(saves) == len(set(saves)) == 2, f"expected two distinct atomic saves, recorded {len(saves)}"
+        assert all(not path.exists() for path in saves), "an atomic save left its temporary file behind"
+        assert all(path.name != side.name + ".tmp" for path in saves)
+        with _CLI.publish_lock(lock):
+            contender = real_run([sys.executable, "-I", "-c",
+                                  'import fcntl, sys\nwith open(sys.argv[1], "a") as lock:\n'
+                                  ' try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+                                  ' except BlockingIOError: sys.exit(0)\n'
+                                  ' sys.exit(3)\n', str(lock)],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            assert contender.returncode == 0, "a separate process must also see the held sidecar lock"
+    case("overlapping publishers: refuse while locked, then reload and preserve both IDs with unique atomic saves", overlapping)
+
+    def aliased_checkout():
+        (work / "real-root").mkdir()
+        (work / "alias-root").symlink_to(work / "real-root", target_is_directory=True)
+        _, doc, _ = fixture("alias-root/repo")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "captain")
+        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+    case("a symlinked temporary root compares checkout identity by resolved path (macOS temp alias)", aliased_checkout)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: pitch_cases.py <failing-dir>")
@@ -1645,7 +3360,8 @@ def main():
         for group, args in ((group_renders, ()), (group_fixtures, (failing_dir,)), (group_controls, (cfg,)),
                             (group_cli, (failing_dir, Path(scratch))), (group_sidecar, (failing_dir, Path(scratch))),
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
-                            (group_commodore, (Path(scratch),))):
+                            (group_commodore, (Path(scratch),)), (group_plan, (Path(scratch),)),
+                            (group_publish, (Path(scratch),))):
             t = time.monotonic()
             group(*args)
             print(f"  ({time.monotonic() - t:.1f}s)")

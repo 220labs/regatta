@@ -21,7 +21,7 @@ for proj, p in files:
                 continue
             try:
                 r = json.loads(line)
-            except Exception:
+            except (RecursionError, ValueError):
                 continue
             if r.get('type') != 'user' or r.get('isSidechain'):
                 continue

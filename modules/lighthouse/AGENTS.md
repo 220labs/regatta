@@ -31,7 +31,16 @@ agent:
   goes through it.
 - A suite moves HOME and pins `REGATTA_CONFIG` to a scratch dir first; one that needs macOS
   (zsh, Apple clang) skips itself elsewhere with one line.
+- A token login needs the same seat in `login_of` and `login_ids`: keep a stored OAuth seat when present,
+  otherwise derive it from the protected token file, including without `.claude.json`, so exhaustion is recorded.
+  A token sign-in fixture also needs a server usage response; the token's presence alone never proves sign-in.
+- Login facts belong to the core's `hooks/login_road.py`, including delivery support. Linux agy moves only
+  with HOME: each row's state dir ends in `.gemini`. Orca's unnamed quota card proves only the native-home row;
+  never reuse it for another home. A macOS keychain probe uses metadata only: exit 44 means no item, while an
+  unread keychain is unknown and refuses, never permission to fall back to a file from another login.
 - check: `bash modules/lighthouse/tests/check.sh`.
+- `health` watches macOS `top` MEM, not RSS: compressed/swapped pages can dwarf RSS. Its footprint reader's
+  warn/alarm/blind/n/a use distinct exit codes (10/20/30/40), so Python's crash exit 1 is always a blind watch.
 
 ## beacon, the support part
 

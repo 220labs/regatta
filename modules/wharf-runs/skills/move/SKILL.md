@@ -76,7 +76,8 @@ interactive by nature. Say which one this run exercised:
 Every handoff ends this session's job. The very last thing said, in upper case, so the owner can
 tell a finished move from a working session. `<OWNER>, ` opens each line: the owner's name from the
 core's `regatta/owner` key, upper-cased, as the core's `ADDRESS` has it (no owner configured: the line
-starts at `THIS`); `<PEER>` is the target's name from `wharf-runs/ssh` and `<LAPTOP>` the laptop's from `regatta/laptop`,
+starts at `THIS`); `<PEER>` is the target's name from `wharf-runs/ssh` and `<LAPTOP>` the laptop the move goes to (`--to`'s host as
+`pickup` printed it: `regatta/laptops` may name two),
 upper-cased, one word each (the Stop check matches `\S+` there):
 
 | outcome | line |

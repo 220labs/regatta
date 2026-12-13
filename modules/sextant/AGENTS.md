@@ -17,6 +17,20 @@ Read `README.md` first: it is the chart. For an agent:
   case in `tests/sparks.sh`.
 - A rebuilt launcher loses its Full Disk Access and Notes grants: change `launcher.c.in` only
   when the change is worth a person re-granting it.
+- Sparks' `intake` must run before the first inbox listing, after the host check and under the
+  pass lock; otherwise an empty inbox waits another pass, or concurrent passes import twice.
+  Keep its portable cases in `tests/intake.py`: the audio suite is skipped outside macOS.
+  Timeout cleanup stays nonblocking too: a child stuck in the kernel may not reap after SIGKILL.
+  SIGINT, SIGTERM, SIGHUP and SIGQUIT must kill the intake group before the pass releases its lock, including
+  startup. Supervise startup and execution under one deadline: Popen's exec-pipe read can
+  block before returning a PID. A fork worker must close its inherited pass lock before exec.
+  A signal the pass inherits as ignored stays ignored (nohup), and a shell starts a background
+  job with SIGINT and SIGQUIT ignored, the check line's lanes included: a case that cancels a
+  pass starts it with the four at default (`tests/intake.py`'s `default_signals`), or it passes
+  in a terminal and times out on the runner (im-intake's landing, 2026-11-27).
+  A caller may close any standard descriptor: after opening stdin and redirecting the logs,
+  make all three inheritable explicitly. `dup2(fd, fd)` preserves close-on-exec, and closing
+  the devnull fd when it is already 0 closes stdin (im-intake's fix round, 2026-12-01).
 - `/sextant` (B13) names no path of its own: every value comes from `libexec/sextant-run where`,
   every tool of another module runs as `<regatta> <tool> …`. Aurora's `weekly-run` builds the
   unattended run's allow list from the commands the skill types, and aurora's suite matches them:

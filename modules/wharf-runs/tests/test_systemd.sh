@@ -7,18 +7,18 @@
 # the suite runs alike on a Mac and on Linux. Every name is synthetic.
 #   bash modules/wharf-runs/tests/test_systemd.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; HL="$HOME"/Library; mkdir -p "$HL/LaunchAgents"   # every home path through $HL or $PJ (the publish gate)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 export ACCOUNTS_FILE="$T/no-accounts.json"
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
 
@@ -49,6 +49,8 @@ if me == "systemd-run":
     sys.exit(0)
 a = [x for x in a if x != "--user"]
 verb, rest = a[0], [x for x in a[1:] if not x.startswith("-")]
+if verb == "show" and "--value" in a:   # `show UNIT -p SubState --value`: the one property, bare
+    print(os.environ.get("STUB_SUBSTATE") or "running"); sys.exit(0)
 if verb == "show":
     units = []
     for x in a[1:]:
@@ -59,7 +61,7 @@ if verb == "show":
         units.append(x)
     blocks = []
     for u in units:
-        st = "active" if (sd / (u + ".active")).exists() else "inactive"
+        st = (os.environ.get("STUB_ACTIVE") or "active") if (sd / (u + ".active")).exists() else "inactive"
         # systemd's own order, not the order asked: Id last on purpose
         blocks.append("MainPID=%s\nLoadState=%s\nActiveState=%s\nId=%s" % ("4242" if st == "active" and u.endswith(".service") else "0",
                       "loaded" if loaded(u) else "not-found", st, u))
@@ -157,6 +159,78 @@ has "$UN/org.example.claude.dispatch.repo.t.202610310905.timer" "Persistent=true
 "$SL" bootout "gui/$U/org.example.claude.dispatch.repo.t.202610310905" >/dev/null
 has "$T/sd.calls" "systemctl --user clean --what=state org.example.claude.dispatch.repo.t.202610310905.timer" "  bootout cleans its stamp: a label loaded again never fires on an old one"
 
+echo "systemd-launchctl: a KeepAlive job is an enabled unit that restarts always (keel's lookout watch, lookout-realtime S5)"
+L3=org.example.keel.lookout-watch
+mkplist "$T/watch.plist" "{'Label': '$L3', 'ProgramArguments': ['/usr/bin/python3', '/x/keel', 'lookout', 'watch'], 'RunAtLoad': True, 'KeepAlive': {'PathState': {'$T/state 5%/lookout-armed': True}}, 'ThrottleInterval': 60, 'StandardOutPath': '$T/w.log', 'StandardErrorPath': '$T/w.log'}"
+: > "$T/sd.calls"
+"$SL" bootstrap "gui/$U" "$T/watch.plist"; check "$?" 0 "  bootstrap: exit 0"
+check "$([ -f "$UN/$L3.service" ] && echo y)$([ -f "$UN/$L3.timer" ] && echo timer)" y "  a unit file, never a transient unit (it outlives a reboot, as the plist a login), no timer"
+hasnt "$T/sd.calls" "systemd-run" "    systemd-run never called"
+has "$UN/$L3.service" "Restart=always" "  Restart=always"
+has "$UN/$L3.service" "RestartSec=60" "  RestartSec= the plist's ThrottleInterval"
+has "$UN/$L3.service" "StartLimitIntervalSec=0" "  never given up after a burst of restarts"
+has "$UN/$L3.service" 'ExecCondition="/usr/bin/test" "-e" "'"$T"'/state 5%%/lookout-armed"' "  PathState true: an ExecCondition systemd tests on every restart, so the job stays down once the path is gone"
+has "$UN/$L3.service" "ConditionPathExists=$T/state 5%%/lookout-armed" "  …and a Condition (unquoted, % doubled) that skips the boot start quietly"
+has "$UN/$L3.service" "WantedBy=default.target" "  an [Install] section: the user manager starts it at boot"
+has "$UN/$L3.service" 'ExecStart="/usr/bin/python3" "/x/keel" "lookout" "watch"' "  its program"
+has "$T/sd.calls" "systemctl --user enable $L3.service" "  the service enabled"
+has "$T/sd.calls" "systemctl --user start --no-block $L3.service" "  and started now, as launchd starts a KeepAlive job at load"
+out=$("$SL" print "gui/$U/$L3"); check "$?" 0 "  print: loaded"
+echo "$out" | grep -q "state = running"; check "$?" 0 "  and running"
+: > "$T/sd.calls"
+"$SL" bootout "gui/$U/$L3"; check "$?" 0 "  bootout: exit 0"
+has "$T/sd.calls" "systemctl --user disable $L3.service" "  bootout disables the service"
+has "$T/sd.calls" "systemctl --user stop $L3.timer $L3.service" "  and stops it"
+check "$(ls "$UN" | wc -l | tr -d ' ')" 0 "  its unit file gone"
+mkplist "$T/k2.plist" "{'Label': 'org.example.k2', 'ProgramArguments': ['/x/y'], 'KeepAlive': {'SuccessfulExit': False}}"
+"$SL" bootstrap "gui/$U" "$T/k2.plist"
+has "$UN/org.example.k2.service" "Restart=on-failure" "  SuccessfulExit false alone: Restart=on-failure"
+has "$UN/org.example.k2.service" "RestartSec=10" "  no ThrottleInterval: launchd's 10 s"
+"$SL" bootout "gui/$U/org.example.k2" > /dev/null
+mkplist "$T/k3.plist" "{'Label': 'org.example.k3', 'ProgramArguments': ['/x/y'], 'KeepAlive': {'PathState': {'/x/off': False}}}"
+"$SL" bootstrap "gui/$U" "$T/k3.plist"
+has "$UN/org.example.k3.service" "ConditionPathExists=!/x/off" "  PathState false: the condition negated"
+has "$UN/org.example.k3.service" 'ExecCondition="/usr/bin/test" "!" "-e" "/x/off"' "  …the ExecCondition too"
+hasnt "$UN/org.example.k3.service" "WantedBy=timers.target" "    (no timer's install)"
+"$SL" bootout "gui/$U/org.example.k3" > /dev/null
+mkplist "$T/k5.plist" "{'Label': 'org.example.k5', 'ProgramArguments': ['/x/y'], 'KeepAlive': {'SuccessfulExit': True}}"
+"$SL" bootstrap "gui/$U" "$T/k5.plist"
+has "$UN/org.example.k5.service" "Restart=on-success" "  SuccessfulExit true alone: Restart=on-success"
+mkplist "$T/k9.plist" "{'Label': 'org.example.k9', 'ProgramArguments': ['/x/y'], 'KeepAlive': {'Crashed': True}, 'ThrottleInterval': 0}"
+: > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/k9.plist"
+has "$UN/org.example.k9.service" "Restart=on-abnormal" "  Crashed true alone: Restart=on-abnormal"
+hasnt "$UN/org.example.k9.service" "WantedBy=" "  …with no RunAtLoad neither enabled at boot"
+hasnt "$T/sd.calls" "enable org.example.k9.service" "  …nor enabled"
+hasnt "$T/sd.calls" "start --no-block org.example.k9.service" "  …nor started now (launchd starts it only on demand)"
+has "$UN/org.example.k9.service" "RestartSec=0" "  ThrottleInterval 0 is 0, not the default"
+"$SL" bootout "gui/$U/org.example.k9" > /dev/null
+"$SL" bootout "gui/$U/org.example.k5" > /dev/null
+for d in "{'PathState': {'/a': True, '/b': True}}" "{'PathState': {'/a': True}, 'SuccessfulExit': False}" "{'Crashed': False}"; do
+  mkplist "$T/k6.plist" "{'Label': 'org.example.k6', 'ProgramArguments': ['/x/y'], 'RunAtLoad': True, 'KeepAlive': $d}"
+  : > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/k6.plist" 2> "$T/err"
+  check "$?:$([ -f "$UN/org.example.k6.service" ] && echo unit):$(grep -c systemd-run "$T/sd.calls")" "5::0" "  KeepAlive $d: refused (launchd ORs, systemd would AND), no unit, no transient"
+done
+has "$T/err" "Bootstrap failed: 5: KeepAlive" "    …naming the KeepAlive"
+for d in "{}" "{'PathState': {}}"; do
+  mkplist "$T/k7.plist" "{'Label': 'org.example.k7', 'ProgramArguments': ['/x/y'], 'RunAtLoad': True, 'KeepAlive': $d}"
+  : > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/k7.plist"
+  has "$T/sd.calls" "systemd-run --user --unit org.example.k7" "  KeepAlive $d, no condition in effect: keeps nothing alive (a transient unit, as RunAtLoad alone)"
+  "$SL" bootout "gui/$U/org.example.k7" > /dev/null
+done
+mkplist "$T/k8.plist" "{'Label': 'org.example.k8', 'ProgramArguments': ['/x/y'], 'KeepAlive': True}"
+"$SL" bootstrap "gui/$U" "$T/k8.plist"
+out=$(STUB_ACTIVE=activating STUB_SUBSTATE=auto-restart "$SL" print "gui/$U/org.example.k8"); check "$?" 0 "  print of a job waiting out RestartSec: loaded"
+echo "$out" | grep -q "state = not running"; check "$?" 0 "  …and not running (auto-restart is launchd's spawn scheduled)"
+out=$(STUB_ACTIVE=activating STUB_SUBSTATE=auto-restart-queued "$SL" print "gui/$U/org.example.k8")
+echo "$out" | grep -q "state = not running"; check "$?" 0 "  …auto-restart-queued too"
+out=$(STUB_ACTIVE=activating STUB_SUBSTATE=start "$SL" print "gui/$U/org.example.k8")
+echo "$out" | grep -q "state = running"; check "$?" 0 "  a job starting up (activating, start): running"
+"$SL" bootout "gui/$U/org.example.k8" > /dev/null
+mkplist "$T/k4.plist" "{'Label': 'org.example.k4', 'ProgramArguments': ['/x/y'], 'RunAtLoad': True, 'KeepAlive': False}"
+: > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/k4.plist"
+has "$T/sd.calls" "systemd-run --user --unit org.example.k4" "  KeepAlive false: today's transient unit, unchanged"
+"$SL" bootout "gui/$U/org.example.k4" > /dev/null
+
 echo "systemd-launchctl: kickstart and the manager probe"
 "$SL" kickstart -k 2>/dev/null; check "$?" 2 "  kickstart with flags alone: usage, exit 2 (never a traceback)"
 "$SL" manager; check "$?" 0 "  manager: a user manager that answers running: exit 0"
@@ -167,10 +241,12 @@ SYSTEMD_LAUNCHCTL_SYSTEMCTL="$T/no-systemctl" "$SL" manager; check "$?" 1 "  no 
 echo "dispatch-queue on Linux: the sweep installed and removed through systemd-launchctl"
 git init -q -b main "$T/repo"; (cd "$T/repo" && echo x > f && git add f && git commit -qm init)
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; QL="$HL/Logs/claude-weekly/queue.jsonl"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; JD="$HOME"/.local/state/wharf-runs/jobs; QL="$HL/Logs/claude-weekly/queue.jsonl"
 QC=(--cap 3 --launchctl "$SL" --prefix org.example.claude --jobbin "$B/dispatch" --host node1)
 export DISPATCH_HOST=node1 HEADROOM_SAMPLE="60 0 0"
+# the builder relay's sudo: a stand-in, so the receiver cases below never reach a node's real builder accounts
+printf '#!/bin/sh\nexit 3\n' > "$T/sudo"; chmod +x "$T/sudo"; export DISPATCH_SUDO="$T/sudo"
 : > "$T/sd.calls"
 out=$(python3 "$QB" jobs "${QC[@]}"); check "$?" 0 "  jobs: exit 0"
 echo "$out" | grep -q "queue jobs: org.example.claude.queue-sweep loaded, every 10 min"; check "$?" 0 "  the sweep said loaded"
@@ -180,11 +256,11 @@ has "$UN/org.example.claude.queue-sweep.service" "\"--sweep\"" "  running dispat
 : > "$T/sd.calls"
 out=$(python3 "$QB" jobs "${QC[@]}"); check "$out" "" "  again: the plist the same and the timer loaded, nothing reloaded"
 hasnt "$T/sd.calls" "enable" "    (no enable call)"
-echo off > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo off > "$(cfg_own wharf-runs/queue-repo)"
 out=$(python3 "$QB" jobs "${QC[@]}")
 echo "$out" | grep -q "no queue home here — removed org.example.claude.queue-sweep"; check "$?" 0 "  home off: the sweep removed"
 check "$(ls "$UN" | wc -l | tr -d ' '):$([ -f "$LA/org.example.claude.queue-sweep.plist" ] && echo plist)" "0:" "    its unit files and plist gone"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 if [ "$(uname)" != Darwin ]; then
   out=$(STUB_MANAGER=offline python3 "$QB" jobs "${QC[@]}")
   check "$out" "queue jobs: no launchd or systemd user manager here; no sweep" "  no user manager answering: no sweep (a systemctl on PATH is no manager)"
@@ -199,8 +275,8 @@ out=$(enq one --claim); check "$?" 0 "  enqueue --claim: exit 0"
 has "$T/sd.calls" "systemd-run --user --unit org.example.claude.dispatch.repo.one.q" "  the claimed job: a transient unit named by its label"
 has "$T/sd.calls" "claude/laptop/2026-10-30-one --repo $(cd "$T/repo" && pwd -P) --from-queue fleet:repo--one" "  running the fired dispatch on its entry"
 has "$T/sd.calls" "--setenv=DISPATCH_LABEL=org.example.claude.dispatch.repo.one.q" "  its label in its environment, as the plist's"
-check "$(ls "$LA"/org.example.claude.dispatch.repo.one.q*.plist 2>/dev/null | wc -l | tr -d ' ')" 1 "  its plist written beside it (the reservation reads it)"
-lab=$(basename "$(ls "$LA"/org.example.claude.dispatch.repo.one.q*.plist)" .plist)
+check "$(ls "$JD"/org.example.claude.dispatch.repo.one.q*.plist 2>/dev/null | wc -l | tr -d ' ')" 1 "  its plist written beside it (the reservation reads it)"
+lab=$(basename "$(ls "$JD"/org.example.claude.dispatch.repo.one.q*.plist)" .plist)
 check "$(python3 "$QB" reserved "${QC[@]}")" 1 "  the reservation holds a slot while the unit runs"
 grep -q '"event": "claimed".*"host": "node1"' "$QL"; check "$?" 0 "  queue.jsonl's claimed line"
 
@@ -212,17 +288,17 @@ QC=(--cap 9 --launchctl "$SL" --prefix org.example.claude --jobbin "$B/dispatch"
 PJ="$HOME"/projects   # the projects folder, one definition (the publish gate reads every home path)
 mkdir -p "$PJ"; git init -q -b main "$PJ/open"; (cd "$PJ/open" && echo x > f && git add f && git commit -qm init)
 git init -q -b main "$PJ/vault"; (cd "$PJ/vault" && echo x > f && git add f && git commit -qm init)
-echo other > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+echo other > "$(cfg_own wharf-runs/queue-repos)"
 : > "$T/sd.calls"
 python3 "$QB" enqueue --repo "$PJ/open" --branch claude/laptop/2026-10-30-two "${QC[@]}" --claim >/dev/null
 hasnt "$T/sd.calls" "systemd-run" "  a repo queue-repos does not list: not claimed"
 python3 "$QB" list "${QC[@]}" > "$T/list" 2>&1
 has "$T/list" "not here: open is not one wharf-runs/queue-repos lets this host claim" "  list says why"
-echo open > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+echo open > "$(cfg_own wharf-runs/queue-repos)"
 python3 "$QB" claim "${QC[@]}" >/dev/null
 has "$T/sd.calls" "--unit org.example.claude.dispatch.open.two.q" "  listed: claimed"
 # `<key> pinned`: only an entry pinned to this host
-echo "open pinned" > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+echo "open pinned" > "$(cfg_own wharf-runs/queue-repos)"
 python3 "$QB" enqueue --repo "$PJ/open" --branch claude/laptop/2026-10-30-four "${QC[@]}" >/dev/null
 : > "$T/sd.calls"
 python3 "$QB" claim "${QC[@]}" >/dev/null
@@ -233,7 +309,7 @@ python3 "$QB" enqueue --repo "$PJ/open" --branch claude/laptop/2026-10-30-four -
 python3 "$QB" claim "${QC[@]}" >/dev/null
 has "$T/sd.calls" "--unit org.example.claude.dispatch.open.four.q" "  pinned to this host: claimed"
 # the overlay's bootstrap writes a value one word per line (AGENTS.md's trap): `pinned` alone is the key's before it
-printf 'open\npinned\n' > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+printf 'open\npinned\n' > "$(cfg_own wharf-runs/queue-repos)"
 python3 "$QB" enqueue --repo "$PJ/open" --branch claude/laptop/2026-10-30-five "${QC[@]}" >/dev/null
 : > "$T/sd.calls"
 python3 "$QB" claim "${QC[@]}" >/dev/null
@@ -242,15 +318,15 @@ python3 "$QB" list "${QC[@]}" > "$T/list" 2>&1
 has "$T/list" "lets this host claim open only when pinned here" "  list says why"
 hasnt "$T/list" "pinned is not one" "  and \`pinned\` is no key of its own"
 # a file that is there but will not read refuses every entry (read as absent it would open every repo)
-printf 'open\n\377\376\n' > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+printf 'open\n\377\376\n' > "$(cfg_own wharf-runs/queue-repos)"
 python3 "$QB" claim "${QC[@]}" >/dev/null
 hasnt "$T/sd.calls" "systemd-run" "  an unreadable queue-repos: nothing claimed"
 python3 "$QB" list "${QC[@]}" > "$T/list" 2>&1
 has "$T/list" "wharf-runs/queue-repos does not read here (not UTF-8): this host claims nothing from the fleet" "  list says why"
-echo open > "$REGATTA_CONFIG/wharf-runs/queue-repos"; python3 "$QB" claim "${QC[@]}" >/dev/null
+echo open > "$(cfg_own wharf-runs/queue-repos)"; python3 "$QB" claim "${QC[@]}" >/dev/null
 has "$T/sd.calls" "--unit org.example.claude.dispatch.open.five.q" "  readable again, unpinned: claimed (the entry out of the cases below)"
 # a confidential scope's repo on the fleet ref is never claimed, whatever lists it
-printf 'open\nvault\n' > "$REGATTA_CONFIG/wharf-runs/queue-repos"
+printf 'open\nvault\n' > "$(cfg_own wharf-runs/queue-repos)"
 printf '{"repos": {"open": {}, "vault": {}}, "scopes": {"wide": {"repos": ["*"]}, "secret": {"confidential": true, "repos": ["vault"]}}}\n' > "$T/reg.json"
 export CLAUDE_REPOS_JSON="$T/reg.json"
 # the put itself would be routed to the scope's local queue; this one stands for a put no registry here made
@@ -270,10 +346,10 @@ has "$T/list" "its repo is in a confidential scope: a fleet entry never runs one
 head -c 20 "$T/reg.json" > "$T/torn.json"
 CLAUDE_REPOS_JSON="$T/torn.json" python3 "$QB" list "${QC[@]}" > "$T/list" 2>&1
 has "$T/list" "not here: the registry" "  a torn registry: nothing claimed from the fleet (S5's eligibility says it first, the fence after)"
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repos"; unset CLAUDE_REPOS_JSON
+rm -f "$(cfg_own wharf-runs/queue-repos)"; unset CLAUDE_REPOS_JSON
 
 echo "the node's cap and kick (node-cap-kick): a host's run-cap, and an ssh road only the kick reads"
-RC="$REGATTA_CONFIG/wharf-runs"
+RC="$(cfg_own wharf-runs)"
 printf 'node1:4\nother:5\n' > "$RC/run-cap"
 check "$(DISPATCH_HOST=node1 "$B/dispatch" --cap) $(DISPATCH_HOST=mac1 "$B/dispatch" --cap)" "4 3" "dispatch --cap: this host's line in wharf-runs/run-cap, the default elsewhere"
 check "$(DISPATCH_HOST=node1 DISPATCH_MAX_RUNS=2 "$B/dispatch" --cap)" "2" "  DISPATCH_MAX_RUNS over it"
@@ -344,5 +420,153 @@ chmod +x "$T/stub/xdgctl"
 ( unset XDG_RUNTIME_DIR; XDGLOG="$T/xdg" SYSTEMD_LAUNCHCTL_SYSTEMCTL="$T/stub/xdgctl" "$SL" kickstart "gui/$(id -u)/org.example.x" )
 has "$T/xdg" "[/run/user/$(id -u)]" "  a session with no XDG_RUNTIME_DIR, an ssh command's: the user manager is found all the same"
 rm -f "$RC/kick-ssh" "$RC/kick-roads"; if [ -n "$SSHKEPT" ]; then echo "$SSHKEPT" > "$RC/ssh"; else rm -f "$RC/ssh"; fi
+
+echo "the real-launcher guard (launchd-home-guard): jobguard.py's rule, and systemd-launchctl's own"
+# The real home is the password database's, never $HOME: this suite's HOME is a temp folder, so a refusal names both.
+RH=$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
+cat > "$T/jg.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+ld = importlib.machinery.SourceFileLoader("jobguard", sys.argv[1] + "/jobguard.py")
+jg = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(jg)
+T, RH, HL = sys.argv[2], sys.argv[3], sys.argv[4]
+both = {"SYSTEMD_LAUNCHCTL_SYSTEMCTL": T + "/stub/systemctl", "SYSTEMD_LAUNCHCTL_RUN": T + "/stub/systemd-run"}
+shim = sys.argv[1] + "/systemd-launchctl"
+print(jg.real_word("launchctl"), jg.real_word(T + "/launchctl"), jg.real_word(T + "/lc"), jg.real_word(""))
+print(jg.real_word(shim, both), jg.real_word(shim, dict(both, SYSTEMD_LAUNCHCTL_RUN="")),
+      jg.real_word(shim, dict(both, SYSTEMD_LAUNCHCTL_SYSTEMCTL="systemctl")), jg.real_word(shim, {}))
+why = jg.refusal("launchctl", HL + "/LaunchAgents/org.example.x.plist")
+print(why.startswith("refused: ") and (HL + "/LaunchAgents/org.example.x.plist") in why and RH in why and "\n" not in why)
+print(jg.refusal("launchctl", RH + "/Library/LaunchAgents/org.example.never-written.plist"),
+      jg.refusal(T + "/lc", HL + "/LaunchAgents/org.example.x.plist"),
+      jg.refusal(shim, T + "/x.plist", both))
+ctl = {"SYSTEMD_LAUNCHCTL_SYSTEMCTL": T + "/stub/systemctl"}
+print(jg.real_word(shim, ctl, {"StartInterval": 600}), jg.real_word(shim, ctl, {"RunAtLoad": True, "StartCalendarInterval": {"Hour": 9}}),
+      jg.real_word(shim, ctl, {"RunAtLoad": True}), jg.real_word(shim, ctl, T + "/sweep.plist"),
+      jg.real_word(shim, ctl, T + "/no.plist"), jg.real_word(shim, ctl, T + "/no.plist", timed=True))
+print(jg.in_temp("/var/folders/ab/T/tmp.X/hl/LaunchAgents/a.plist"), jg.in_temp("/private/tmp/x/a.plist"),
+      jg.in_temp("/tmp/a.plist"), jg.in_temp("/tmpfoo/a.plist"), jg.in_temp(RH + "/Library/LaunchAgents/a.plist"))
+PY
+python3 "$T/jg.py" "$B" "$T" "$RH" "$HL" > "$T/jg.out" 2>&1
+check "$(sed -n 1p "$T/jg.out")" "True False False False" "  the bare word launchctl is the real one (a stand-in so named included); a path to another file is a stub"
+check "$(sed -n 2p "$T/jg.out")" "False True True True" "  systemd-launchctl is a stub only while both its commands are; one real (unset, empty, the bare name) makes it real"
+check "$(sed -n 3p "$T/jg.out")" "True" "  a refusal: one line naming the plist and the real home"
+check "$(sed -n 4p "$T/jg.out")" "None None None" "  allowed: a plist in the real LaunchAgents (only its path is read), a stub word, the shim with both commands stubbed"
+check "$(sed -n 5p "$T/jg.out")" "False False True False True False" "  …judged by what its bootstrap of the plist runs: a timer's runs systemctl alone, a transient unit systemd-run too; a plist that will not read runs both unless --timed"
+check "$(sed -n 6p "$T/jg.out")" "True True True False False" "  a temp folder: /var/folders, /private/tmp, /tmp — never a name that only starts so, nor the real LaunchAgents"
+python3 "$B/jobguard.py" check launchctl "$HL/LaunchAgents/org.example.x.plist" > "$T/jg.cli"; check "$?" 3 "  the command line: a refusal exits 3, never 1 (a crash's)"
+has "$T/jg.cli" "refused: launchctl bootstrap of $HL/LaunchAgents/org.example.x.plist" "  …its line on stdout"
+python3 "$B/jobguard.py" check "$T/lc" "$HL/LaunchAgents/org.example.x.plist" > "$T/jg.cli"; check "$?:$(wc -c < "$T/jg.cli" | tr -d ' ')" "0:0" "  …a stub word: exit 0, nothing said"
+echo "the run jobs' folder (quiet-dispatch): a run's plist outside LaunchAgents, loaded again at each login"
+cat > "$T/jl.py" <<'PY'
+import importlib.machinery, importlib.util, io, os, plistlib, sys
+ld = importlib.machinery.SourceFileLoader("jobguard", sys.argv[1] + "/jobguard.py")
+jg = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(jg)
+T, RH = sys.argv[2], sys.argv[3]
+H = os.environ["HOME"]
+print(jg.jobs_dir() == H + "/.local/state/wharf-runs/jobs", jg.plist_dirs() == [H + "/.local/state/wharf-runs/jobs", H + "/Library/LaunchAgents"])
+print(jg.refusal("launchctl", RH + "/.local/state/wharf-runs/jobs/org.example.never-written.plist"),
+      jg.refusal("launchctl", H + "/.local/state/wharf-runs/jobs/org.example.x.plist") is not None)
+# the loader: written once, the same again, rewritten when its program moves; never for a stub, the shim or a temp HOME
+lh = T + "/lh"
+# a temp folder's HOME: one spelt under /tmp, whatever folder this suite's $T is in (a CI runner's is not a temp root);
+# the guard refuses before any write, so nothing is made there
+th = "/tmp/jobguard-loader-never-%d" % os.getpid()
+print(jg.ensure_loader(T + "/lc", "org.example.claude.jobs-load", ["/x/dispatch", "--load-jobs"], home=lh),
+      jg.ensure_loader(sys.argv[1] + "/systemd-launchctl", "org.example.claude.jobs-load", ["/x/dispatch"], home=lh),
+      jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/x/dispatch", "--load-jobs"], home=th),
+      os.path.exists(lh + "/Library/LaunchAgents/org.example.claude.jobs-load.plist") or os.path.exists(th))
+jg.in_temp = lambda p: False   # the suite's HOME is a temp folder: stand the real home's road in
+print(jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/x/claude-host", "/x/dispatch", "--load-jobs"], home=lh),
+      jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/x/claude-host", "/x/dispatch", "--load-jobs"], home=lh),
+      jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/x/dispatch", "--load-jobs"], home=lh),
+      jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/y/dispatch", "--load-jobs"], home=lh))
+la = lh + "/Library/LaunchAgents"
+open(la + "/org.old.claude.jobs-load.plist", "w").write("old")
+print(jg.ensure_loader("launchctl", "org.example.claude.jobs-load", ["/y/dispatch", "--load-jobs"], home=lh,
+                       drop=["org.old.claude.jobs-load"]),
+      sorted(os.listdir(la)), [n for n in os.listdir(jg.jobs_dir(lh)) if "tmp" in n])
+d = plistlib.load(open(lh + "/Library/LaunchAgents/org.example.claude.jobs-load.plist", "rb"))
+print(d["ProgramArguments"], d["RunAtLoad"], "StartInterval" in d, "StartCalendarInterval" in d,
+      d["StandardOutPath"] == lh + "/Library/Logs/claude-weekly/jobs-load.log")
+PY
+python3 "$T/jl.py" "$B" "$T" "$RH" > "$T/jl.out" 2>&1
+check "$(sed -n 1p "$T/jl.out")" "True True" "  the folder: HOME's .local/state/wharf-runs/jobs, read before LaunchAgents (a plist written before this change)"
+check "$(sed -n 2p "$T/jl.out")" "None True" "  the guard: a plist in the real user's run jobs' folder may load; a temp HOME's still refused"
+check "$(sed -n 3p "$T/jl.out")" "None None None False" "  the login loader: nothing for a stub, the shim, or a temp folder's HOME (launchd never reads one)"
+check "$(sed -n 4p "$T/jl.out")" "written same same written" "  …written where absent, left when the same or the same behind its launcher (a launcher that did not answer once never rewrites it bare), rewritten when its program moves"
+check "$(sed -n 5p "$T/jl.out")" "same ['org.example.claude.jobs-load.plist'] []" "  …the previous prefix's loader dropped (one per login), its temp file made outside LaunchAgents and none left"
+check "$(sed -n 6p "$T/jl.out")" "['/y/dispatch', '--load-jobs'] True False False True" "  …a RunAtLoad job, no timer: it runs once per login, logging beside the runs"
+# load: a stub launchctl that holds `held` and records the rest; the folder's plists by age and by name
+JL="$T"/jlh/.local/state/wharf-runs/jobs; mkdir -p "$JL"   # a home of its own: the claims above left theirs in HOME's
+cat > "$T/jlc" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/jlc.calls"
+case "\$1 \$2" in "print gui/$U/org.example.claude.dispatch.repo.held.209901010101") exit 0;; print*) exit 113;; esac
+exit 0
+EOF
+chmod +x "$T/jlc"; : > "$T/jlc.calls"
+for l in pend.209901010101 held.209901010101 young.209901010101; do
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>org.example.claude.dispatch.repo.%s</string><key>RunAtLoad</key><true/></dict></plist>\n' "$l" > "$JL/org.example.claude.dispatch.repo.$l.plist"
+done
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>org.example.other</string></dict></plist>\n' > "$JL/org.example.misnamed.plist"
+touch -t 202601010000 "$JL"/*pend* "$JL"/*held* "$JL"/*misnamed*
+t0=$(date +%s)
+HOME="$T/jlh" python3 "$B/jobguard.py" load "$T/jlc" "gui/$U" --min-age 3 > "$T/jl.load" 2>&1; rc=$?
+t1=$(date +%s)
+has "$T/jl.load" "jobs-load: org.example.claude.dispatch.repo.pend.209901010101 loaded" "  load: a plist launchd does not hold is bootstrapped, as LaunchAgents' was at login"
+has "$T/jlc.calls" "bootstrap gui/$U $JL/org.example.claude.dispatch.repo.pend.209901010101.plist" "  …from where it sits"
+hasnt "$T/jlc.calls" "bootstrap gui/$U $JL/org.example.claude.dispatch.repo.held" "  …never one launchd holds (its writer's, or this login's already)"
+check "$(grep -n "young" "$T/jlc.calls" | head -1 | cut -d: -f1) $(grep -c 'print gui' "$T/jlc.calls")" "4 3" \
+  "  …and one younger than the age only on its second look, once it is old enough (a writer's, between its write and its own bootstrap)"
+check "$([ $((t1 - t0)) -ge 3 ] && [ $((t1 - t0)) -le 30 ] && echo waited)" "waited" "  …the pass waiting for it, about the age"
+has "$T/jl.load" "org.example.misnamed.plist — its Label does not read as its name; not loaded" "  …nor one whose Label is not its name"
+check "$rc" "1" "  …which makes the pass exit 1"
+: > "$T/jlc.calls"
+rm -f "$JL"/*.plist; : > "$T/jlc.calls"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>org.example.claude.dispatch.repo.ahead.209901010101</string></dict></plist>\n' > "$JL/org.example.claude.dispatch.repo.ahead.209901010101.plist"
+touch -t 209901010000 "$JL/org.example.claude.dispatch.repo.ahead.209901010101.plist"
+t0=$(date +%s); HOME="$T/jlh" python3 "$B/jobguard.py" load "$T/jlc" "gui/$U" --min-age 3 > "$T/jl.load" 2>&1; t1=$(date +%s)
+has "$T/jlc.calls" "bootstrap gui/$U $JL/org.example.claude.dispatch.repo.ahead.209901010101.plist" "  a plist dated ahead of the clock (a clock stepped back since): loaded, never young for good"
+has "$T/jl.load" "ahead of the clock — taken as old" "  …and said"
+check "$([ $((t1 - t0)) -lt 3 ] && echo quick)" "quick" "  …with no wait"
+: > "$T/jlc.calls"
+HOME="$T/jlh" python3 "$B/jobguard.py" load "$B/systemd-launchctl" "gui/$U" > "$T/jl.load" 2>&1
+check "$?:$(wc -c < "$T/jlc.calls" | tr -d ' ')" "0:0" "  load with systemd-launchctl: nothing (its timers outlive a reboot, its ended units' plists are kept on purpose)"
+python3 "$B/jobguard.py" load "$T/jlc" "gui/$U" --min-age x > /dev/null 2>&1; check "$?" "2" "  a bad --min-age: usage, exit 2"
+# the shim with its commands real: a recording systemctl and systemd-run first on PATH (bare words, so judged real);
+# the guard refuses before either is run, so the user manager is never reached
+mkdir -p "$T/realrec"
+for n in systemctl systemd-run; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$n" "$T/realrec.calls" > "$T/realrec/$n"; chmod +x "$T/realrec/$n"; done
+: > "$T/realrec.calls"
+env -u SYSTEMD_LAUNCHCTL_SYSTEMCTL -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/once.plist" 2> "$T/err"
+check "$?" 5 "  systemd-launchctl, its commands real: a temp HOME's plist refused, exit 5 (launchctl's failure)"
+has "$T/err" "refused: launchctl bootstrap of $T/once.plist — not under $RH/Library/LaunchAgents" "  …one line naming the plist and the real home"
+check "$(wc -l < "$T/err" | tr -d ' ')" 1 "  …one line"
+env -u SYSTEMD_LAUNCHCTL_SYSTEMCTL SYSTEMD_LAUNCHCTL_RUN="$T/stub/systemd-run" PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/once.plist" 2> "$T/err"
+check "$?" 5 "  …refused too with only systemd-run stubbed (systemctl real)"
+env -u SYSTEMD_LAUNCHCTL_SYSTEMCTL -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$RH/Library/LaunchAgents/org.example.never-written.plist" 2> "$T/err"
+check "$?" 5 "  the same rule for its unit folder: a plist path in the real LaunchAgents, the units in a temp folder, refused"
+has "$T/err" "refused: systemd-launchctl's unit folder $UN — not under $RH/.config/systemd/user" "  …naming the unit folder and the real home's"
+env -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/once.plist" 2> "$T/err"
+check "$?" 5 "  a transient unit with only systemctl stubbed: refused (systemd-run would run real)"
+check "$(wc -c < "$T/realrec.calls" | tr -d ' ')" 0 "  …and neither real command was ever run"
+LG=org.example.claude.guard-timer
+mkplist "$T/gt.plist" "{'Label': '$LG', 'ProgramArguments': ['/x/dispatch', '--sweep'], 'StartInterval': 600}"
+: > "$T/sd.calls"; env -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/gt.plist"
+check "$?" 0 "  a timer's plist with only systemctl stubbed: loads (its bootstrap never runs systemd-run)"
+has "$T/sd.calls" "systemctl --user enable --now $LG.timer" "  …through the stub"
+"$SL" bootout "gui/$U/$LG" > /dev/null 2>&1
+mkplist "$T/gk.plist" "{'Label': 'org.example.guard-keep', 'ProgramArguments': ['/x/keel'], 'RunAtLoad': True, 'KeepAlive': True}"
+: > "$T/sd.calls"; env -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/gk.plist"
+check "$?" 0 "  a KeepAlive plist with only systemctl stubbed: loads (a standing job's bootstrap never runs systemd-run)"
+has "$T/sd.calls" "systemctl --user enable org.example.guard-keep.service" "  …through the stub"
+"$SL" bootout "gui/$U/org.example.guard-keep" > /dev/null 2>&1
+for d in 1 "'yes'" "{}"; do
+  mkplist "$T/gk2.plist" "{'Label': 'org.example.guard-keep2', 'ProgramArguments': ['/x/keel'], 'RunAtLoad': True, 'KeepAlive': $d}"
+  : > "$T/sd.calls"; env -u SYSTEMD_LAUNCHCTL_RUN PATH="$T/realrec:$PATH" "$SL" bootstrap "gui/$U" "$T/gk2.plist" 2>/dev/null
+  check "$?:$(grep -c . "$T/sd.calls")" "5:0" "  KeepAlive $d (no standing job: the transient road) with only systemctl stubbed: refused, as the shim would run systemd-run"
+done
+: > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/once.plist"; check "$?" 0 "  both commands stubbed: the same plist loads (the guard does not apply)"
+"$SL" bootout "gui/$U/$L1" > /dev/null 2>&1
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

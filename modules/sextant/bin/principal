@@ -3,20 +3,47 @@
 the skill spends judgement only on its model steps (the head's blind draft, the fresh synthesis, the two
 `reviewer-high` passes). Stdlib, Python 3.9.
 
-    principal run --doc DOC --brief FILE --home REPO [--files PATH,…] [--arms ARM,…] [--research]
-                  [--approved VENDOR=QUOTE]… [--timeout S] [--again]
+The hard stop (council-hardstop, 2026-12-05). The owner: "I'm tired of half-working councils." / "you should never
+continue one if either component or step fails." / "you can finish any step that's not dependent on the failure, and
+keep all the assets. Then ask me. Usually the goal is to fix all the failures and resume, with as little duplicated or
+wasted work as possible." So a council arm that did not answer ok, a paper or critique held back by the secret scan,
+or fewer critiques than arms answered stops `run` and `examine` with exit 4: each failure on a line of its own, then
+how to fix it and resume (a command that redoes only what failed: `run --redo ARM`, `examine --arms ARM`), every
+asset kept. receipt and check still read a partial record. A stop signal reaches council, which ends every arm it
+started, an arm's own user included; the record says it was stopped, exit 128 + the signal.
+
+    principal run --doc DOC --brief FILE --home REPO [--files PATH,…] [--commit REF] [--arms ARM,…] [--research]
+                  [--approved VENDOR=QUOTE]… [--timeout S] [--again] [--check]
+    principal run --doc DOC --redo ARM[,ARM…] [--check] [--research] [--approved VENDOR=QUOTE]… [--timeout S]
         wharf's `council run` on the brief, recorded in the doc's folder, <stem>/council/: state.json (written
         before the council starts, so an interrupted run says so), the brief, receipt.md, and council's Receipt
         kept in state.json (the run dir is in the scratch root, which another host or a restart does not keep).
         The papers stay in council's run dir until examine: the head drafts blind beside this record. A refused
-        run, or an arm that was refused, failed or timed out, is recorded and said, never fatal: exit 0 whatever
-        the council did, so the sounding goes on and its Receipt says so. --again moves an earlier record aside
-        (council-<time>/), an interrupted one's included.
-    principal examine --doc DOC --draft FILE [--research] [--approved VENDOR=QUOTE]… [--timeout S]
+        run, or an arm that was refused, failed or timed out, is recorded and stops it: exit 4, each failure and
+        its fix said (the hard stop above). --redo ARM,… runs those arms' designs again into the same council run
+        (`council redo`), the other arms' papers and labels kept, the redo recorded; refused once an examine has
+        read the papers; with --check, the redo's preflight (`council redo --check`: those arms' gates, CLI, sign-in
+        and budget), nothing spent, exit 0 or 3. A fix line for a guarded home names the owner's --approved quotes, as
+        council vets every arm it starts. --again moves an earlier record aside (council-<time>/), an interrupted one's included.
+        --check, the preflight /sounding --principal runs before it spawns any head: run's own refusals (a record
+        there without --again, a brief that is no file) and `council run --check`'s (scope, fences, the run dir,
+        the arms' rows, tenancy, CLIs, each arm's sign-in and its login's budget, macOS), with nothing written or
+        copied — no record, no run dir, no model call. A line per arm; exit 0 when every arm would start, 3 when one
+        would not (the refusal and the ways forward, picked by what refused, printed — leaving an arm out is the
+        owner's word, said as --arms — or "could not judge" when council's check did not answer), 2 a usage error.
+        Any exit but 0 means: spawn nothing.
+    principal examine --doc DOC --draft FILE [--arms ARM,…] [--research] [--approved VENDOR=QUOTE]… [--timeout S]
         Once the draft exists: each answered paper under a shuffled label (papers/A.md …; the key in state.json),
         then `council examine` of the draft against them, each critique under a shuffled label (critiques/A.md …),
         its first line saying which of its examiner's own labels is the draft and which papers/<label>.md.
-        Not run when no arm answered; recorded and said, exit 0. A guarded home needs --approved again here.
+        The draft and the papers that read are copied first; then a run arm that did not answer, or a paper held
+        back, stops it before the agreement round (exit 4), and so does an examiner that did not answer, a critique
+        held back or fewer critiques than arms answered. --arms ARM,… runs those examiners again on the same draft
+        and papers (`council examine --arms`), the other critiques and their labels kept. A guarded home needs
+        --approved again here.
+    principal keep --doc DOC --draft FILE
+        The head's blind draft into the record as draft.md, so a hard stop before examine keeps it past the session
+        (its scratch folder does not outlive it); a resume examines with --draft <stem>/council/draft.md.
     principal receipt --doc DOC
         The council's part of the doc's Receipt, printed and written to receipt.md: `council receipt`'s table and
         completion line (as recorded, when the run dir no longer reads), or, where the council refused before any
@@ -28,11 +55,11 @@ the skill spends judgement only on its model steps (the head's blind draft, the 
         answer, and a completion state no better than the council's (incomplete when examine did not answer).
         Exit 1 naming each miss, 2 with no record. `keel lint --strict` judges the rest (keel's principal rule).
 
-Exit 2: a usage error, a doc whose folder does not exist, a record that is there (run without --again) or that
+Exit 4: stopped at a failure (the hard stop). Exit 2: a usage error, a doc whose folder does not exist, a record that is there (run without --again) or that
 does not read. Where the council is: $PRINCIPAL_COUNCIL (an attended caller only), else wharf's bin/council beside this module, else the
 core's tool lookup; none found is recorded as every arm refused, so the Receipt says so.
 
-Why: docs/principal-tier-2026-10-26.md, S4 ("The council", "The receipt and the invocation"); the fences and
+Why: docs/principal-tier-2026-10-26.md, S4 ("The council", "The receipt and the invocation"); the hard stop, above; the fences and
 refusals are council's own (docs/principal-council-isolation-2026-10-29.md). Not here: the pen, the synthesis,
 the reviewers, the lint.
 """
@@ -41,7 +68,9 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -51,7 +80,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 DEFAULT_ARMS = ("opus", "codex", "antigravity")   # council's ARMS less antigravity-claude, off by default
 RANK = {"incomplete": 0, "complete with limitation": 1, "complete": 2}
 LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-# The council's arm calls are bounded by its own --timeout per call; this bounds the verb as a whole.
+# The council's arm calls are bounded per arm by council's own table (its ARM_TIMEOUT: the longest is the Claude arm's
+# 7,200 s since 2026-12-06), or by --timeout here for every arm; this bounds the verb as a whole: three calls of the longest arm and a grace.
+ARM_MAX = 7200
 GRACE = 600
 
 
@@ -110,6 +141,15 @@ def leave_text():
     return fence.leave_text
 
 
+def where_of(text, path):
+    """fence.leave_where's "a private key (paper.md line 12)" for TEXT read from PATH, or [] on a core without it."""
+    core()
+    import fence   # noqa: PLC0415
+    if not hasattr(fence, "leave_where"):
+        return []
+    return fence.leave_where(text, os.path.basename(path or "") or "the text")
+
+
 def folder(doc):
     doc = os.path.abspath(doc)
     parent = os.path.dirname(doc)
@@ -142,16 +182,107 @@ def save(rec, st):
     os.replace(tmp, os.path.join(rec, "state.json"))
 
 
-def call(argv, timeout):
-    """(rc, stdout, the last line of stderr) of a council verb; a council that cannot start is rc None."""
+# A stop (TERM, INT, HUP) to `principal run` or `examine` is council's to act on: it ends every arm it started, as their
+# own users too, and drops their boxes (wharf's council, "a stop"). Council runs in a session of its own, so a terminal's
+# Ctrl-C reaches this process alone, which sends council TERM and waits STOP_WAIT for it to end before killing its group
+# (council-hardstop, 2026-12-05: a stopped run left `codex exec` running as user codex, and the next examine's Codex arm
+# was refused for it). The record then says the verb was stopped, and principal exits 128 + the signal.
+STOP = {"sig": None}
+STOP_WAIT = 120   # s: council's own stop gives a harness 60 s, then kills; a box's drop takes seconds
+
+
+class Stopped(BaseException):
+    """A stop signal (never an `except Exception`'s: a swallowed one would let council start). `out`: what council
+    printed as it ended (its run dir), when the stop came while one ran."""
+    out = ""
+
+
+WAITING = [None]   # the council call() is waiting on: only there does a stop raise (the build review's round 2)
+
+
+def stop_msg():
+    return "stopped by signal %d" % STOP["sig"]
+
+
+def _on_stop(signum, _frame):
+    """Notes the first stop; raises only while call() waits on council, which then ends its arms (end_child). Anywhere
+    else the verb runs to its next call(), which raises before it starts council, or to its end, saving what it holds
+    (a raise inside save() or a copy left a temp file or half a folder), and main exits 128 + the signal."""
+    if STOP["sig"] is None:
+        STOP["sig"] = signum
+        if WAITING[0] is not None:
+            raise Stopped(stop_msg())
+
+
+def stop_signals():
+    """TERM, INT and HUP stop the verb, but one its caller set to be ignored stays so: `nohup principal run … &` goes on
+    when its terminal closes, as before the hard stop (council-hardstop-fix's review)."""
+    for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            if signal.getsignal(sg) is signal.SIG_IGN:
+                continue
+            signal.signal(sg, _on_stop)
+        except (ValueError, OSError):
+            pass
+
+
+def end_child(p):
+    """P (council) sent TERM, given STOP_WAIT to end its arms, then its group killed: its stdout ("" when it was
+    killed), which holds its run dir. Never raises."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return None, "", "council did not end within %d s" % timeout
+        p.terminate()
+    except OSError:
+        pass
+    try:
+        out, _ = p.communicate(timeout=STOP_WAIT)
+        return out or ""
+    except (subprocess.TimeoutExpired, OSError, ValueError):   # a council that does not end is killed
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            say("council (pid %d) outlived its SIGKILL by 10 s" % p.pid)
+    return ""
+
+
+def call(argv, timeout, starts_arms=True):
+    """(rc, stdout, stderr's last line) of a council verb, from its last `council:` line on where it printed one (a
+    refusal whose reason runs over lines, git's own refusal quoted: the build review); a council that cannot start
+    is rc None. A stop meanwhile is forwarded (end_child) and raised again as Stopped."""
+    if STOP["sig"] is not None and starts_arms:
+        raise Stopped(stop_msg())   # a stop before council started: none is started (a receipt, read-only, still is)
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
     except OSError as e:
         return None, "", "council does not start (%s)" % (e.strerror or e)
-    lines = [l for l in (p.stderr or "").splitlines() if l.strip()]
-    return p.returncode, p.stdout or "", (lines[-1] if lines else "")
+    ended = False   # end_child ran once: a council it could not end (stuck in the kernel) is not waited on twice
+    try:
+        WAITING[0] = p if starts_arms else None
+        if STOP["sig"] is not None and starts_arms:
+            raise Stopped(stop_msg())   # the stop came between the start and the wait
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # no longer the waited child: a stop during end_child's own wait is only noted, so end_child finishes its wait
+        # and its KILL rather than a Stopped raised out of it leaving council unwaited (the landing review's round 2)
+        WAITING[0] = None
+        ended = True
+        end_child(p)
+        return None, "", "council did not end within %d s" % timeout
+    except Stopped as e:
+        ended = True
+        e.out = end_child(p)   # council ends every arm, saves its record and prints its run dir: kept (the build review)
+        raise
+    finally:
+        WAITING[0] = None
+        if not ended and p.returncode is None:
+            end_child(p)   # anything else raised meanwhile: council ends its arms first
+    lines = [l.strip() for l in (err or "").splitlines() if l.strip()]
+    at = [i for i, l in enumerate(lines) if l.startswith("council:")]
+    return p.returncode, out or "", (" ".join(lines[at[-1]:]) if at else lines[-1] if lines else "")
 
 
 def why_of(err, rc):
@@ -205,8 +336,22 @@ def left_in(folder_path):
     return out
 
 
+def keep_labels(keep, arms):
+    """{label: arm} for ARMS: KEEP itself where it names exactly ARMS (an earlier critique's key still holds), else a
+    fresh shuffle of every label. Keeping the old labels and giving a redone arm a free one would always hand it the
+    labels past the kept ones, and the Receipt names the redone arm, so the synthesis head could tell which arm wrote
+    which paper (the landing review); nothing reads the old labels once the set changed: council refuses a redo after
+    an examine, and take_critiques relabels every critique from the current paper key."""
+    if keep and sorted(keep.values()) == sorted(arms):
+        return dict(sorted(keep.items()))
+    labels = list(LABELS[:len(arms)])
+    random.SystemRandom().shuffle(labels)
+    return dict(sorted(zip(labels, arms)))
+
+
 def copy_labelled(rows, name, dest, withheld, scan, keep=None):
-    """Each answered arm's NAME file under a shuffled label in DEST; {label: arm}, and the arms left out with why."""
+    """Each answered arm's NAME file under a shuffled label in DEST; {label: arm}, and the arms left out with why: a
+    paper holding a credential's shape is named by kind and line, never by value (fence.leave_where)."""
     if os.path.isdir(dest):
         shutil.rmtree(dest)
     texts, left = {}, {}
@@ -224,15 +369,13 @@ def copy_labelled(rows, name, dest, withheld, scan, keep=None):
             continue
         hit = scan(text)
         if hit:
-            left[arm] = "holds %s" % ", ".join(hit)
+            where = where_of(text, r.get(name))
+            left[arm] = "holds %s" % ", ".join(where or hit)
             continue
         texts[arm] = text
-    if keep and sorted(keep.values()) == sorted(texts):
-        key = dict(keep)   # the same arms as last time: the same labels, so an earlier critique's key still holds
-    else:
-        arms = sorted(texts)
-        random.SystemRandom().shuffle(arms)
-        key = dict(zip(LABELS, arms))
+    # the same arms as last time keep their labels, so an earlier critique's key still holds; any other set is
+    # shuffled afresh (keep_labels)
+    key = keep_labels(keep, sorted(texts))
     if key:
         os.makedirs(dest, exist_ok=True)
     for label, arm in key.items():
@@ -275,8 +418,8 @@ def snapshot(st):
     run, cpath = st.get("run") or {}, council_path()
     if not (run.get("dir") and run_json(run["dir"]) is not None and cpath):
         return
-    rc, text, err = call([sys.executable, cpath, "receipt", "--run", run["dir"]], 120)
-    rcj, js, errj = call([sys.executable, cpath, "receipt", "--run", run["dir"], "--json"], 120)
+    rc, text, err = call([sys.executable, cpath, "receipt", "--run", run["dir"]], 120, starts_arms=False)
+    rcj, js, errj = call([sys.executable, cpath, "receipt", "--run", run["dir"], "--json"], 120, starts_arms=False)
     try:
         d = json.loads(js) if rcj == 0 else None
         snap = {"lines": text.rstrip("\n").split("\n"), "completion": d["completion"],
@@ -322,6 +465,7 @@ def receipt_text(st):
 
 
 def write_receipt(rec, st):
+    save(rec, st)   # first: the receipt asks council, and a stop meanwhile must not lose what is known (the build review)
     lines = defang("\n".join(receipt_text(st))).split("\n")
     with open(os.path.join(rec, "receipt.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -343,13 +487,439 @@ def completion_of(st):
     return "incomplete", {a: "refused" for a in run.get("arms") or DEFAULT_ARMS}
 
 
+# What the owner can do when the preflight refuses, picked by what refused (round 1 of the landing's review: two
+# fixed ways read as the owner's pick even off macOS or with a CLI missing, where neither helps). The skill prints
+# these and spends nothing until one is picked.
+WAY_SCOPE = ("a scrubbed brief in a repo outside every confidential scope, as --home (the council copies the home "
+             "whole)")
+# a confidential scope's arms run where its council allowlist names their vendor and login (wharf's council since the
+# owner's revision of D2-B, 2026-11-16): where the refusal is about that list, it is the other way beside the brief
+WAY_ALLOWLIST = ("the scope's council allowlist, the owner's: `scopes set <scope> --council-arm PROVIDER=LOGIN`, once per "
+                 "vendor whose arm may read it, on the login account pick names")
+# a guarded repo is outside every confidential scope already: its text goes to a login its tenant owns, or with the
+# owner's quote per vendor (the finish review: WAY_SCOPE read literally kept the same home)
+WAY_GUARDED = ("a scrubbed brief in a repo outside every confidential scope and the guarded list, as --home, or a login "
+               "the repo's tenant owns where the arm's line names its tenant")
+WAY_QUOTE = ("the owner's quote for each vendor in this request, `--approved VENDOR=QUOTE` typed by the owner, then the "
+             "preflight again with it")
+WAY_FENCES = "`council fences` (the owner's: it re-probes the arms' fences on this Mac), where an arm's fence is what refused"
+WAY_SESSION = ("run the sounding from a session started outside every confidential scope (the spawn gate judges "
+               "the session's folders, its start folder included)")
+WAY_REGISTRY = "fix the scope registry (repos.json) so it reads, then run the preflight again"
+WAY_FIX = ("fix what each arm's line names (install its CLI, a Mac with a seatbelt, an attended caller for --approved), "
+           "then run the preflight again")
+# examine on `answered: 0` where an arm failed or timed out at run time, or the run itself stopped (the narrow
+# review's D2-A): the preflight passed, so its ways would not fix it, and a second run of the doc takes --again
+WAY_AGAIN = "`principal run --again` once what the Receipt's rows name is fixed"
+# the owner's word to run without an arm (the hard stop's one other road): the arms that would start, named
+WAY_DROP = "leave the arm out, the owner's word: the preflight and the run with `--arms %s`, the Receipt naming the council it ran"
+
+# Council's either-or refusals say "(or the registry cannot be read)" for a torn registry too (judge_home and
+# judge_file unscoped; jev's council_scope for a source no scope can be named for): the text alone cannot tell the
+# two apart (the narrow review's finding 1, D1-A), so the core's registry_unreadable() does. Since the council
+# allowlist, run and examine judge through council_scope, whose tear says "the scope registry cannot be read" first.
+EITHER = "or the registry cannot be read"
+REGISTRY_ONLY = ("scope registry does not read", "scope registry does not walk", "scope registry cannot be read")
+
+
+def registry_torn():
+    """The core's registry_unreadable(): True or False, None when the core will not load or answer."""
+    try:
+        return bool(core().registry_unreadable())
+    except (Exception, SystemExit):   # noqa: BLE001 — no answer (find_core exits 2 with no core): both ways
+        return None
+
+
+def ways_for(reasons):
+    """The ways forward for these refusal reasons, in order: the registry where only a registry that does not read
+    says so, a session outside the scope where the spawn gate refused a --start from inside one, the arm's own fix
+    for its other refusals, an unattended --approved and a torn fences verdict, `council fences` where a fences verdict
+    refused, for council's either-or refusal the registry
+    or the scrubbed brief by what the registry reads now (both where that cannot be read), the scope's council
+    allowlist and the scrubbed brief where that allowlist is what refused, the owner's quote where a guarded home has
+    none for the vendor, the scrubbed brief where a scope refused, a brief outside the guarded list too (or the
+    tenant's login) where a guarded repo or a tenant refused, the generic fix for anything else."""
+    ways, torn = [], []
+    for why in reasons:
+        w = (why or "").lower()
+        # a registry that does not read fails every gate closed, the spawn gate's included: fixed first. The spawn
+        # gate judges the caller's folders, not the home: a scrubbed brief from the same session is refused again
+        # (round 2 of the landing's review)
+        if any(t in w for t in REGISTRY_ONLY):
+            picks = [WAY_REGISTRY]
+        elif "no review that vouches" in w:
+            # spawn_why's prefix: the --start refusal is the session's; "its repo is in a confidential scope" is a
+            # caller in another scope's (a new session) or a home whose tree holds a review (the arm's fix); git that
+            # could not read the branch meets a new session again (the build review's rounds 1 and 2)
+            if "a --start from inside" in w:
+                picks = [WAY_SESSION]
+            elif "its repo is in a confidential scope" in w:
+                picks = [WAY_SESSION, WAY_FIX]
+            else:
+                picks = [WAY_FIX]
+        elif "--approved stands for the owner's yes" in w or "fences verdicts do not read" in w:
+            # an unattended caller's --approved (any home is refused), a torn verdict file `council fences` itself
+            # refuses: the arm's line names the fix (the build review)
+            picks = [WAY_FIX]
+        elif "council fences" in w or "fences verdict" in w:
+            # before the scope words: a broken case's quoted output may hold one (the build review)
+            picks = [WAY_FENCES]
+        elif EITHER in w:
+            if not torn:
+                torn.append(registry_torn())   # asked once: every reason judged against one read
+            picks = {True: [WAY_REGISTRY], False: [WAY_SCOPE]}.get(torn[0], [WAY_SCOPE, WAY_REGISTRY])
+        elif "council allowlist" in w:
+            picks = [WAY_ALLOWLIST, WAY_SCOPE]
+        elif "say-so" in w or "quote per vendor" in w:
+            # gate.vet: a guarded home with no quote for this vendor (the finish review)
+            picks = [WAY_QUOTE]
+        elif "confidential" in w:
+            picks = [WAY_SCOPE]
+        elif "guarded" in w or "tenant" in w:
+            picks = [WAY_GUARDED]
+        else:
+            picks = [WAY_FIX]
+        ways += [x for x in picks if x not in ways]
+    return ways or [WAY_FIX]
+
+
+def print_ways(ways):
+    print("The ways forward, the owner's pick:")
+    for i, w in enumerate(ways, 1):
+        print("  %d. %s" % (i, w))
+
+
+CHECK_REFUSED = 3   # its own code: a crash (1) or a usage error (2) is never read as "refused" (AGENTS.md's probe trap)
+
+
+def council_argv(cpath, a, arms):
+    argv = [sys.executable, cpath, "run", "--home", a.home, "--brief", os.path.abspath(a.brief), "--json"]
+    argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []   # unset: council's own bound per arm
+    argv += ["--arms", ",".join(arms)]   # always: what is sent is what is recorded and checked
+    argv += ["--files", a.files] if a.files else []
+    # a re-run's arms read the brief's commit, not a HEAD that has since gained the blind drafter's probes
+    argv += ["--commit", a.commit] if getattr(a, "commit", None) else []
+    argv += ["--research"] if a.research else []
+    for q in a.approved or ():
+        argv += ["--approved", q]
+    return argv
+
+
+def none_ready(n, reasons):
+    print("ready: 0 of %d — no arm would start: spawn nothing." % n)
+    print_ways(ways_for(reasons))
+    return CHECK_REFUSED
+
+
+def refused(why, arms):
+    for arm in arms:
+        print("%-20s refused: %s" % (arm, why))
+    return none_ready(len(arms), [why])
+
+
+def cmd_check_run(a, arms):
+    """`run --check`: council's own preflight (`council run --check`) on the same arguments, nothing written here."""
+    cpath = council_path()
+    if not cpath:
+        return refused("council is not installed (wharf's bin/council)", arms)
+    rc, out, err = call(council_argv(cpath, a, arms) + ["--check"], GRACE)
+    try:
+        d = json.loads(out) if rc in (0, 1) else None
+        rows = d["arms"] if isinstance(d, dict) and isinstance(d.get("arms"), dict) else None
+    except ValueError:
+        rows = None
+    if rows is None and not (rc == 2 and (err or "").startswith("council: refused:")):
+        # a crash, a timeout, an older council without --check (argparse's exit 2 says `council: error:`): no arm is
+        # known to start, so none does — said as the preflight's own failure, not the council's refusal, whose ways
+        # forward would not fix it (rounds 1 and 2)
+        why = "council's check did not answer (%s)" % why_of(err, rc)
+        for arm in arms:
+            print("%-20s not judged: %s" % (arm, why))
+        print("ready: unknown — the preflight could not judge: spawn nothing; fix the preflight (a wharf with "
+              "`council run --check`) and run it again")
+        return CHECK_REFUSED
+    if rows is None:
+        return refused(why_of(err, rc), arms)   # refused whole (exit 2): the home, the brief, the run dir
+    ready = [arm for arm in arms if (rows.get(arm) or {}).get("state") == "ready"]
+    # an arm the gate table turns off is a stated limitation, the Receipt's named gap (principal-tier), never a failure
+    off = [arm for arm in arms if (rows.get(arm) or {}).get("state") == "off"]
+    for arm in arms:
+        r = rows.get(arm) or {"state": "refused", "why": "council's check has no row for it"}
+        print("%-20s %s" % (arm, "ready" if r.get("state") == "ready" else "%s: %s" % (r.get("state"), r.get("why"))))
+    if not ready:
+        return none_ready(len(arms), [(rows.get(arm) or {}).get("why") for arm in arms])
+    if len(ready) + len(off) < len(arms):
+        # the hard stop (council-hardstop, the owner 2026-12-05: "you should never continue one if either component or
+        # step fails"): an arm that would not start stops the sounding here, before any head; leaving it out is the
+        # owner's word, said as --arms naming the rest
+        notready = [arm for arm in arms if arm not in ready and arm not in off]
+        print("ready: %d of %d — %s would not start: spawn nothing." % (len(ready), len(arms), ", ".join(notready)))
+        print_ways(ways_for([(rows.get(arm) or {}).get("why") for arm in notready]) + [WAY_DROP % ",".join(ready)])
+        return CHECK_REFUSED
+    print("ready: %d of %d (nothing was copied): go on%s" % (
+        len(ready), len(arms), "; off: %s, the Receipt's stated limitation" % ", ".join(off) if off else ""))
+    return 0
+
+
+STOPPED = 4   # a component failed: the record and every asset kept, the failures and their fixes printed, nothing after it
+
+
+def arms_of(st):
+    return (st.get("run") or {}).get("arms") or list(DEFAULT_ARMS)
+
+
+def fix_line(doc, arms, what, guarded=False):
+    return "`principal %s --doc %s %s %s`%s" % (what[0], shlex.quote(doc), what[1], ",".join(arms),
+                                                GUARDED if guarded else "")
+
+
+# what record_draft writes in a draft's place where it held a credential's shape: no draft, never examined or named
+NOTE_HEAD = "(the draft is not copied here:"
+
+
+def is_note(path):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(len(NOTE_HEAD)) == NOTE_HEAD
+    except (OSError, TypeError):
+        return False
+
+
+def recorded_draft(doc):
+    """The record's draft.md where it holds the draft (not the note a credential's shape leaves), else None."""
+    path = os.path.join(folder(doc), "draft.md")
+    if not os.path.isfile(path) or is_note(path):
+        return None
+    return path
+
+
+def examine_line(a, st, arms=None):
+    """The printed `principal examine` that resumes: the doc and draft quoted (a path with a space pastes whole). An
+    `--arms` resume names the record's draft.md, the one the kept critiques read, which outlives the head's scratch
+    draft (council-hardstop-fix's review); a whole examine names it too where it holds the draft given (defanged as
+    record_draft writes it), and the draft given only where draft.md holds another text, the older one put_back
+    restored (council-hardstop-fix2)."""
+    draft = (arms and recorded_draft(a.doc)) or (not arms and holds_given(a)) or os.path.abspath(a.draft)
+    if is_note(draft):
+        # the record's note, no draft: the line names the draft the head must write again (council-hardstop-fix2's
+        # review: the line once named the note, and examining it sent the note to every examiner)
+        draft = "<the draft, written again without the credential>"
+    return "`principal examine --doc %s --draft %s%s`%s" % (
+        shlex.quote(os.path.abspath(a.doc)), shlex.quote(draft),
+        " --arms %s" % ",".join(arms) if arms else "", GUARDED if guarded(a, st) else "")
+
+
+def holds_given(a):
+    """The record's draft.md where it holds the text of the draft examine was given (A.draft_text, read once at its
+    start: the head's scratch file may be gone by the time a resume line is printed), else None. A caller with no
+    text (a redo's refusal) reads the file where it still reads; where neither reads, draft.md is the only draft
+    that does."""
+    rd = recorded_draft(a.doc)
+    if not rd:
+        return None
+    text = getattr(a, "draft_text", None)
+    if text is None:
+        try:
+            with open(a.draft, errors="replace") as f:
+                text = f.read()
+        except (OSError, TypeError):
+            return rd
+    try:
+        with open(rd, errors="replace") as f:
+            kept = f.read()
+    except OSError:
+        return None
+    return rd if kept in (text, defang(text)) else None
+
+
+# a guarded home's resume needs the owner's quotes again: council vets every arm it starts (the build review)
+GUARDED = " with the owner's `--approved VENDOR=QUOTE` again (a guarded home)"
+
+
+def guarded(a, st):
+    return bool(getattr(a, "approved", None) or (st.get("run") or {}).get("guarded"))
+
+
+def run_dir_of(out):
+    try:
+        d = json.loads(out).get("run")
+    except (ValueError, AttributeError):
+        return None
+    return d if d and run_json(d) is not None else None
+
+
+def stop_here(rec, lines, fixes):
+    """The hard stop's report: each failure, each fix (a command where one does it), then the rule, exit STOPPED."""
+    for l in lines:
+        print(l)
+    print_ways(fixes)
+    print("stopped: %d failure%s — every asset is kept in %s. Finish only what does not depend on %s, ask the owner, "
+          "then fix and resume (the commands above redo only what failed)." % (len(lines), "" if len(lines) == 1 else "s",
+                                                                                rec, "it" if len(lines) == 1 else "them"))
+    return STOPPED
+
+
+def run_failures(a, st, state):
+    """(lines, fixes) for every arm the run was asked for that did not answer ok: a refusal's ways (ways_for) and then
+    a redo of those arms alone, a failure's or a timeout's redo; the whole run refused or lost: its ways, then --again."""
+    doc = os.path.abspath(a.doc)
+    run = st.get("run") or {}
+    if not state:
+        why = run.get("why") or ("the run dir %s does not read here" % run.get("dir") if run.get("dir") else "no run dir")
+        ways = ways_for([why]) if run.get("rc") == 2 else []
+        return ["%-20s %s" % ("the run", why)], ways + [WAY_AGAIN]
+    lines, refusals, redo = [], [], []
+    rows = state.get("arms") or {}
+    for arm in arms_of(st):
+        r = rows.get(arm) if isinstance(rows.get(arm), dict) else {"state": "refused", "why": "council has no row for it"}
+        if r.get("state") in ("ok", "off"):   # off: the Receipt's stated limitation, which no redo changes
+            continue
+        lines.append("%-20s %s: %s" % (arm, r.get("state") or "no state", r.get("why") or "no reason recorded"))
+        if r.get("state") == "refused":
+            refusals.append(r.get("why"))
+        redo.append(arm)
+    if not lines:
+        return [], []
+    ways = ways_for(refusals) if refusals else []
+    return lines, ways + ["then %s (the other arms' papers kept)" % fix_line(doc, redo, ("run", "--redo"), guarded(a, st))]
+
+
+def stopped(a, rec, st, e):
+    """A stopped run or redo: the record keeps council's run dir (its arms ended, its run.json saved), says it was
+    stopped, and prints each arm that did not answer with the redo that resumes it; exit 128 + the signal."""
+    d = run_dir_of(e.out) or (st.get("run") or {}).get("dir")
+    if d and run_json(d) is not None:
+        st["run"]["dir"] = d
+    save(rec, st)
+    write_receipt(rec, st)
+    say("%s; the record says so: %s" % (e, rec))
+    lines, fixes = run_failures(a, st, run_json(d) if d else None)
+    for l in lines:
+        print(l)
+    print_ways(fixes)
+    return 128 + STOP["sig"]
+
+
+def redo_check(a, cpath, run_dir, arms):
+    """`run --redo ARM --check`: council's `redo --check --json`, the redo's preflight (its arms' gates, CLI, sign-in
+    and budget), nothing made; exit 0 when each would start, CHECK_REFUSED otherwise: an arm that would not start
+    (council's 3) with its ways, the redo refused whole (2) with its ways, or a check that did not answer (a crash's 1)."""
+    argv = [sys.executable, cpath, "redo", "--run", run_dir, "--arms", ",".join(arms), "--check", "--json"]
+    argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []
+    for q in a.approved or ():
+        argv += ["--approved", q]
+    rc, out, err = call(argv, GRACE)
+    try:
+        rows = json.loads(out).get("arms") if rc in (0, 3) else None
+    except (ValueError, AttributeError):
+        rows = None
+    if isinstance(rows, dict):
+        for arm in arms:
+            r = rows.get(arm) or {"state": "refused", "why": "council's check has no row for it"}
+            print("%-20s %s" % (arm, "ready" if r.get("state") == "ready" else "%s: %s" % (r.get("state"), r.get("why"))))
+        notready = [arm for arm in arms if (rows.get(arm) or {}).get("state") != "ready"]
+        if not notready and rc == 0:
+            print("ready: the redo would start (nothing was copied): go on")
+            return 0
+        print("ready: %d of %d — %s would not start: redo nothing." % (len(arms) - len(notready), len(arms),
+                                                                       ", ".join(notready)))
+        print_ways(ways_for([(rows.get(arm) or {}).get("why") for arm in notready]))
+        return CHECK_REFUSED
+    if rc == 2 and (err or "").startswith("council: refused:"):
+        print("refused: %s" % why_of(err, rc))
+        print_ways(ways_for([why_of(err, rc)]))
+        return CHECK_REFUSED
+    print("ready: unknown — the redo's preflight could not judge (%s): redo nothing; fix it and run it again"
+          % why_of(err, rc))
+    return CHECK_REFUSED
+
+
+def cmd_redo(a):
+    """`principal run --redo ARM,…`: those arms' designs again into this doc's council run (council redo), the others'
+    papers and labels kept; the hard stop again over every arm."""
+    rec = folder(a.doc)
+    st = load(rec)
+    if st is None:
+        raise Usage("%s holds no council record: `principal run` first" % rec)
+    run = st.get("run") or {}
+    if not run.get("dir") or run_json(run["dir"]) is None:
+        raise Usage("this record's council run %s does not read here: `principal run --again`" % (run.get("dir") or "(none)"))
+    arms = [x.strip() for x in a.redo.split(",") if x.strip()]
+    if not arms or any(x not in arms_of(st) for x in arms):
+        raise Usage("--redo names %s: the run's arms are %s" % (a.redo, ", ".join(arms_of(st))))
+    ex = st.get("examine") or {}
+    cstate = run_json(run["dir"]) or {}
+    if cstate.get("examine") or cstate.get("examines"):
+        # council's own rule, read where it keeps it: an examine it began (one stopped or failed included) has read
+        # the papers; one it refused whole, or never started, has not (council-hardstop-fix's review)
+        raise Usage("an examine has read this run's papers: a redone paper would leave its critiques reading another; "
+                    "resume the examine (%s), or `principal run --again` starts clean" % examine_line(
+                        argparse.Namespace(doc=a.doc, draft=recorded_draft(a.doc) or ex.get("draft") or "<draft>"), st))
+    cpath = council_path()
+    if not cpath:
+        raise Usage("council is not installed (wharf's bin/council): nothing to redo with")
+    if a.check:
+        return redo_check(a, cpath, run["dir"], arms)
+    argv = [sys.executable, cpath, "redo", "--run", run["dir"], "--arms", ",".join(arms), "--json"]
+    argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []
+    argv += ["--research"] if a.research else []
+    for q in a.approved or ():
+        argv += ["--approved", q]
+    entry = {"arms": arms, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rc": None, "why": "interrupted: `principal run --redo` did not finish"}
+    run.setdefault("redos", []).append(entry)
+    st["run"] = run
+    save(rec, st)
+    try:
+        rc, _, err = call(argv, (ARM_MAX if a.timeout is None else a.timeout) + GRACE)
+    except Stopped as e:
+        entry.update(why="%s: council ended every arm it started" % e)
+        return stopped(a, rec, st, e)
+    entry.update(rc=rc, why=None if rc == 0 else why_of(err, rc))
+    write_receipt(rec, st)
+    state = run_json(run["dir"])
+    for arm in arms:
+        r = ((state or {}).get("arms") or {}).get(arm) or {}
+        print("%-20s %s" % (arm, r.get("state") or "refused: %s" % entry["why"]))
+    lines, fixes = run_failures(a, st, state)
+    if rc != 0:
+        # council's own word first, whatever the rows say: a refusal of the whole redo (exit 2) or a crash (exit 1 with
+        # rows unchanged) leaves the old rows, and their old reason alone would send the owner round again
+        lines.insert(0, "%-20s %s" % ("the redo", entry["why"]))
+        fixes = (ways_for([entry["why"]]) if rc == 2 else []) + (fixes or [
+            "then %s once it is fixed" % fix_line(os.path.abspath(a.doc), arms, ("run", "--redo"), guarded(a, st))])
+    print("record: %s" % rec)
+    if lines:
+        return stop_here(rec, lines, fixes)
+    rows = (state or {}).get("arms") or {}
+    ok = [x for x in arms_of(st) if (rows.get(x) or {}).get("state") == "ok"]
+    off = [x for x in arms_of(st) if (rows.get(x) or {}).get("state") == "off"]
+    print("answered: %d of %d%s (the papers reach the doc's folder with `principal examine`)" % (
+        len(ok), len(arms_of(st)), "; off: %s, the Receipt's stated limitation" % ", ".join(off) if off else ""))
+    return 0
+
+
 def cmd_run(a):
+    if a.redo:
+        given = [f for f, v in (("--again", a.again), ("--brief", a.brief), ("--home", a.home), ("--arms", a.arms),
+                                ("--files", a.files), ("--commit", a.commit)) if v]
+        if given:
+            raise Usage("--redo resumes this doc's run with the brief, home, files and commit it recorded: never with %s"
+                        % ", ".join(given))
+        return cmd_redo(a)
+    if not (a.brief and a.home):
+        raise Usage("run needs --brief and --home (--redo alone resumes a run)")
     rec = folder(a.doc)
     if os.path.lexists(rec) and not a.again:
         raise Usage("%s holds a council record (or an interrupted run's) already: --again moves it aside, a new doc "
-                    "starts its own" % rec)
+                    "starts its own, --redo ARM redoes an arm into it" % rec)
     if not os.path.isfile(a.brief):
         raise Usage("--brief %s is no file" % a.brief)
+    arms = [x.strip() for x in a.arms.split(",") if x.strip()] if a.arms is not None else list(DEFAULT_ARMS)
+    if not arms:
+        # council reads an empty --arms as every arm: the preflight would judge none here and the record list none
+        raise Usage("--arms names no arm")
+    if a.check:
+        return cmd_check_run(a, arms)   # the arms run would send: one list for both
     if os.path.lexists(rec):
         aside, n = "%s-%s" % (rec, time.strftime("%Y%m%d-%H%M%S")), 1
         while os.path.lexists(aside):
@@ -361,24 +931,21 @@ def cmd_run(a):
     hit = leave_text()(brief)
     with open(os.path.join(rec, "brief.md"), "w") as f:
         # a brief holding a login's shape is never copied into the repo (council refuses it too, by kind)
-        f.write("(the brief is not copied here: it holds %s)\n" % ", ".join(hit) if hit else defang(brief))
-    arms = [x.strip() for x in a.arms.split(",") if x.strip()] if a.arms else list(DEFAULT_ARMS)
+        f.write("(the brief is not copied here: it holds %s)\n" % ", ".join(where_of(brief, a.brief) or hit) if hit else defang(brief))
     st = {"doc": os.path.abspath(a.doc), "run": {"arms": arms, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                 "rc": None, "dir": None, "why": "interrupted: `principal run` did not finish"},
+                                                 "rc": None, "dir": None, "why": "interrupted: `principal run` did not finish",
+                                                 "guarded": bool(a.approved)},
           "examine": None, "labels": {}, "left": {}}
     save(rec, st)   # before the council: an interrupted run leaves a record that says so, never a bare folder
     cpath = council_path()
     if not cpath:
         st["run"].update(why="council is not installed (wharf's bin/council)")
     else:
-        argv = [sys.executable, cpath, "run", "--home", a.home, "--brief", os.path.abspath(a.brief), "--json",
-                "--timeout", str(a.timeout)]
-        argv += ["--arms", ",".join(arms)]   # always: what is sent is what is recorded and checked
-        argv += ["--files", a.files] if a.files else []
-        argv += ["--research"] if a.research else []
-        for q in a.approved or ():
-            argv += ["--approved", q]
-        rc, out, err = call(argv, a.timeout * 3 + GRACE)
+        try:
+            rc, out, err = call(council_argv(cpath, a, arms), (ARM_MAX if a.timeout is None else a.timeout) * 3 + GRACE)
+        except Stopped as e:
+            st["run"].update(why="%s: council ended every arm it started" % e)
+            return stopped(a, rec, st, e)
         st["run"]["rc"] = rc
         try:
             d = json.loads(out).get("run")
@@ -400,69 +967,308 @@ def cmd_run(a):
     print("answered: %d (the papers reach the doc's folder with `principal examine`)"
           % sum(1 for r in arms_seen.values() if isinstance(r, dict) and r.get("state") == "ok"))
     print("record: %s" % rec)
+    lines, fixes = run_failures(a, st, state)
+    return stop_here(rec, lines, fixes) if lines else 0
+
+
+def examine_failures(a, rec, st, ex, exam_rows, answered):
+    """After the agreement round, the hard stop's second half: every examiner answered, nothing held back, a critique
+    per answered arm; else exit STOPPED naming each, with `examine --arms` for those examiners alone."""
+    exam_lines, redo_ex = [], []
+    if ex.get("rc") != 0:
+        exam_lines.append("%-20s %s" % ("examine", ex.get("why")))
+        redo_ex = list(answered)
+    else:
+        for arm in answered:
+            r = exam_rows.get(arm) if isinstance(exam_rows.get(arm), dict) else {"state": "failed", "why": "council has no examine row for it"}
+            if r.get("state") != "ok":
+                exam_lines.append("%-20s examine %s: %s" % (arm, r.get("state") or "no state", r.get("why") or "no reason recorded"))
+                redo_ex.append(arm)
+        for arm, why in sorted(((st.get("left") or {}).get("critiques") or {}).items()):
+            exam_lines.append("%-20s critique held: %s" % (arm, why))
+            if arm not in redo_ex:
+                redo_ex.append(arm)
+        n = len(st["labels"].get("critiques") or {})
+        if n < len(answered) and not exam_lines:
+            exam_lines.append("%-20s %d critiques for %d answered arms" % ("examine", n, len(answered)))
+            redo_ex = [x for x in answered if x not in (st["labels"].get("critiques") or {}).values()]
+        if ex.get("why"):
+            # an `--arms` re-run council ended non-zero (an examiner that did not answer, or a crash, whose rows read
+            # as before): its own word, and those examiners again (the build review)
+            exam_lines.insert(0, "%-20s %s" % ("examine --arms", ex["why"]))
+            redo_ex = redo_ex or list(ex.get("arms") or [])
+    if exam_lines:
+        # council's examine refused whole (exit 2: a draft holding a login's shape, a scope since): its ways
+        ways = ways_for([ex["why"]]) if ex.get("rc") == 2 and ex.get("why") else []
+        fix = ("then %s (the other critiques kept; the same draft)" % examine_line(a, st, redo_ex) if ex.get("rc") == 0
+               else "then %s once it is fixed" % examine_line(a, st))
+        return stop_here(rec, exam_lines, ways + [fix])
     return 0
 
 
-def cmd_examine(a):
+def record_draft(a, rec, st, draft, hit, again):
+    """The draft into the record as draft.md, defanged (or a note where it holds a login's shape, never copied into the
+    repo; council's examine refuses it as well): the text council is to read. An `--arms` re-run never overwrites it
+    with another draft, which council would refuse: the kept critiques read the recorded one (the build review).
+    Whatever writes draft.md records where its text came from (st's draft_md_from, draft_origin's one source); the
+    return is what put_back restores, the earlier text and its origin, or None."""
+    dpath = os.path.join(rec, "draft.md")
+    same = os.path.realpath(a.draft) == os.path.realpath(dpath)
+    text = draft if same else defang(draft)
+    note = ("%s it holds %s)\n" % (NOTE_HEAD, ", ".join(where_of(draft, a.draft) or hit))) if hit else None
+    if hit and same:
+        # the record's own draft.md holding a credential's shape: the note over it, an `--arms` re-run's included, as
+        # main wrote it on every examine; it is never put back (council-hardstop-fix2)
+        with open(dpath, "w") as f:
+            f.write(note)
+        st.pop("draft_md_from", None)
+        return None
+    if again and not same and os.path.isfile(dpath):
+        if hit:
+            raise Usage("--draft %s holds %s: `--arms` re-runs those examiners on the draft the kept critiques read, "
+                        "%s" % (a.draft, ", ".join(where_of(draft, a.draft) or hit), dpath))
+        with open(dpath, errors="replace") as f:
+            if f.read() != text:
+                raise Usage("--draft %s is not the draft the kept critiques read (%s): `--arms` re-runs those "
+                            "examiners on that one" % (a.draft, dpath))
+    if again and os.path.isfile(dpath):
+        return None   # the kept critiques' draft is never written over by a re-run (the fix round's review)
+    old = None
+    if not same and os.path.isfile(dpath):
+        with open(dpath, errors="replace") as f:
+            old = {"text": f.read(), "from": st.get("draft_md_from")}
+    if not same:
+        with open(dpath, "w") as f:
+            f.write(note or text)
+        if hit:
+            st.pop("draft_md_from", None)
+        else:
+            st["draft_md_from"] = os.path.abspath(a.draft)
+    return old
+
+
+def put_back(rec, st, old):
+    """The record's earlier draft.md again (OLD, record_draft's return), where a whole examine that never reached
+    council keeps the earlier critiques: they stand beside the draft they read (council-hardstop-fix's review), with
+    the origin recorded beside that text (council-hardstop-fix2)."""
+    if old is not None:
+        with open(os.path.join(rec, "draft.md"), "w") as f:
+            f.write(old["text"])
+        if old.get("from"):
+            st["draft_md_from"] = old["from"]
+        else:
+            st.pop("draft_md_from", None)
+
+
+def draft_origin(a, rec, st):
+    """Where the examined draft came from, for council's --draft-from: the head's --draft, or, when it is the record's
+    own copy, the origin recorded by whatever last wrote draft.md (keep, record_draft, put_back), never an earlier
+    examine's or keep's that another write has since replaced (council-hardstop-fix2). None where it is the record's
+    copy alone."""
+    dpath = os.path.realpath(os.path.join(rec, "draft.md"))
+    if os.path.realpath(a.draft) != dpath:
+        return os.path.abspath(a.draft)
+    d = st.get("draft_md_from")
+    return os.path.abspath(d) if d and os.path.realpath(d) != dpath else None
+
+
+def sent_draft(rec, hit, draft_arg):
+    """The path council examines: the record's own draft.md, so every examiner reads byte for byte the draft the record
+    keeps and an `--arms` resume from `<stem>/council/draft.md` meets the sha256 council recorded (the build review's
+    round 2: council once hashed the scratch draft, defang changed the record's copy, and every resume of a draft with
+    a D-item was refused). Council judges it where it lies, the doc's repo, and where it came from, `--draft-from`
+    (draft_origin; the fix round's review: a copy alone let a draft in a confidential scope's checkout pass the fences
+    main applied to it). A draft holding a credential's shape goes as given, which council refuses by its own scan (the
+    record keeps only a note)."""
+    return os.path.abspath(draft_arg) if hit else os.path.join(rec, "draft.md")
+
+
+def examine_stopped(a, rec, st, ex, run, scan, e, examiners, n_before, prev, again, old=None):
+    """A stopped examine: council ended its examiners and saved their rows, so the critiques that came are kept under
+    their labels and `examine --arms` resumes the rest, named here (the build review); exit 128 + the signal. Rows are
+    this examine's only where council saved them under a number past N_BEFORE (its `examines` before the call):
+    council takes the number before any examiner starts and writes `examine_n` with the rows, so a stop before council
+    started, or a council killed between the two saves, leaves the earlier examine's rows, which are never read as this
+    one's; an `--arms` re-run stopped so keeps PREV, the record the kept critiques stand on, and a whole examine's new
+    draft gives way to OLD, the one those critiques read (the fix round's review)."""
+    ex.update(rc=None, why="%s: council ended every arm it started" % e)
+    state = run_json(run["dir"])
+    n = (state or {}).get("examine_n")
+    advanced = bool(state) and n is not None and n == state.get("examines") and n != (n_before or 0)
+    rows = ((state or {}).get("examine") or {}) if advanced else {}
+    st["examine"] = dict(prev, again_refused=ex) if again and not advanced and prev else ex
+    if not advanced and st["labels"].get("critiques"):
+        put_back(rec, st, old)
+    if rows:
+        take_critiques(rec, st, state, scan)
+        ex["rc"] = 0   # the round's record stands: an `--arms` resume re-runs those that did not answer
+    write_receipt(rec, st)
+    say("%s; the record says so: %s" % (e, rec))
+    if again and not advanced:
+        rows = {x: r for x, r in (((state or {}).get("examine") or {}).items()) if x not in examiners}
+    left = [x for x in examiners if (rows.get(x) or {}).get("state") != "ok"]
+    for x in left:
+        r = rows.get(x) or {}
+        print("%-20s examine %s: %s" % (x, r.get("state") or "not started", r.get("why") or e))
+    if left:
+        print_ways(["then %s (the other critiques kept; the same draft)" % examine_line(a, st, left if rows else None)])
+    return 128 + STOP["sig"]
+
+
+def again_refused(a, rec, st, prev, ex, again):
+    """An `examine --arms` re-run that never ran (council refused it whole, or it did not end): the kept record and
+    critiques stand, and this try is said beside them (the build review: a refusal here once removed the critiques it
+    was to keep); exit STOPPED."""
+    st["examine"] = dict(prev, again_refused=ex)
+    write_receipt(rec, st)
+    print("examine --arms refused or failed: %s" % ex.get("why"))
+    print("record: %s" % rec)
+    return stop_here(rec, ["%-20s %s" % ("examine --arms", ex.get("why"))],
+                     (ways_for([ex["why"]]) if ex.get("rc") == 2 and ex.get("why") else []) +
+                     ["then %s once it is fixed (the kept critiques stand)" % examine_line(a, st, again)])
+
+
+def take_critiques(rec, st, state, scan):
+    """Council's examine rows' critiques into critiques/, each under its earlier label where it had one."""
+    dest = os.path.join(rec, "critiques")
+    key, left = copy_labelled(state.get("examine") or {}, "paper", dest, {}, scan, keep=st["labels"].get("critiques"))
+    relabel_critiques(dest, key, state, st["labels"].get("papers"))
+    st["labels"]["critiques"], st["left"]["critiques"] = key, left
+
+
+def before_round(a, st, state):
+    """run_failures, and each paper the scan held back: its arm's design redone (the hard stop before examine)."""
+    lines, fixes = run_failures(a, st, state)
+    held = sorted(((st.get("left") or {}).get("papers") or {}).items()) if state else []
+    for arm, why in held:
+        lines.append("%-20s paper held: %s" % (arm, why))
+    if held:
+        fixes.append("then %s: the arm's prompt forbids credential shapes, a fake fixture's included (or, for a "
+                     "real leak, its login rotated first)" % fix_line(os.path.abspath(a.doc), [arm for arm, _ in held],
+                                                                      ("run", "--redo"), guarded(a, st)))
+    return lines, fixes
+
+
+def examine_args(a):
+    """cmd_examine's reading of its arguments, each refusal before any write: the record, the run and the arms that
+    answered it, the draft given (never the record's note, council-hardstop-fix2); (rec, st, again, run, state,
+    answered, draft)."""
     rec = folder(a.doc)
     st = load(rec)
     if st is None:
         raise Usage("%s holds no council record: `principal run` first" % rec)
     if not os.path.isfile(a.draft):
         raise Usage("--draft %s is no file" % a.draft)
+    again = [x.strip() for x in (a.arms or "").split(",") if x.strip()]
+    if a.arms is not None and not again:
+        raise Usage("--arms names no arm")
     run = st.get("run") or {}
     state = run_json(run["dir"]) if run.get("dir") else None
     answered = [arm for arm, r in ((state or {}).get("arms") or {}).items() if isinstance(r, dict) and r.get("state") == "ok"]
+    stray = [x for x in again if state and x not in answered]
+    if stray:
+        raise Usage("--arms names %s, which did not answer the run: only an arm that answered examines (%s)"
+                    % (", ".join(stray), ", ".join(answered) or "none did"))
     with open(a.draft, errors="replace") as f:
         draft = f.read()
+    if draft.startswith(NOTE_HEAD):
+        # the record's note where a draft held a credential's shape: no draft, so nothing for an examiner to read
+        # (council-hardstop-fix2's review: examined, it went to every examiner as the draft and exited 0)
+        raise Usage("--draft %s is the record's note, not a draft: the draft it stands for held a credential's shape "
+                    "and was never kept; write the draft again without it and examine that whole" % a.draft)
+    a.draft_text = draft   # the resume lines' read of what was given (holds_given), past a scratch file's end
+    return rec, st, again, run, state, answered, draft
+
+
+def cmd_examine(a):
+    rec, st, again, run, state, answered, draft = examine_args(a)
     scan = leave_text()
     hit = scan(draft)
-    with open(os.path.join(rec, "draft.md"), "w") as f:
-        # the pen's blind draft, for the synthesis and the record; one holding a login's shape is never copied
-        # into the repo (council's examine refuses it as well)
-        f.write("(the draft is not copied here: it holds %s)\n" % ", ".join(hit) if hit else defang(draft))
+    prev = st.get("examine") or {}
+    origin = draft_origin(a, rec, st)
+    same = os.path.realpath(a.draft) == os.path.realpath(os.path.join(rec, "draft.md"))
+    old = record_draft(a, rec, st, draft, hit, again)
     if state:
         key, left = copy_labelled(state.get("arms"), "paper", os.path.join(rec, "papers"), state.get("withheld") or {}, scan,
                                   keep=st["labels"].get("papers"))
         st["labels"]["papers"], st["left"]["papers"] = key, left
         save(rec, st)
+    # the hard stop before the agreement round (council-hardstop): examine reads every paper, so an arm that did not
+    # answer, or a paper held back, stops it here; the draft and every paper that reads are kept above
+    lines, fixes = before_round(a, st, state)
+    if again and not lines and not (st.get("examine") or {}).get("rc") == 0 and not st["labels"].get("critiques"):
+        raise Usage("--arms re-runs some examiners of an examine that ran: this record has none, examine without it")
     cpath = council_path()
     ex = {"draft": os.path.abspath(a.draft), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if origin:
+        ex["draft_from"] = origin
+    if again:
+        ex["arms"] = again
     if not answered:
         ex.update(rc=None, skipped=True, why="no arm answered the run" if state or not run.get("dir")
                   else "the run dir %s does not read here" % run["dir"])
+    elif lines:
+        ex.update(rc=None, skipped=True, why="stopped: %d failure%s before it (the hard stop)" % (len(lines), "" if len(lines) == 1 else "s"))
     elif not cpath:
         ex.update(rc=None, skipped=True, why="council is not installed (wharf's bin/council)")
+    elif hit and same:
+        # the record's own draft.md held a credential's shape, now the note (record_draft): council would examine the
+        # note, so its own refusal of the draft is said here, exit 2 as council's, nothing sent (council-hardstop-fix2)
+        ex.update(rc=2, why="--draft %s holds %s: it would go to every examiner's vendor" % (
+            a.draft, ", ".join(where_of(draft, a.draft) or hit)))
     else:
-        argv = [sys.executable, cpath, "examine", "--run", run["dir"], "--draft", os.path.abspath(a.draft), "--json",
-                "--timeout", str(a.timeout)]
+        n_before = (state or {}).get("examines")
+        argv = [sys.executable, cpath, "examine", "--run", run["dir"], "--draft", sent_draft(rec, hit, a.draft), "--json"]
+        argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []
         argv += ["--research"] if a.research else []
+        argv += ["--arms", ",".join(again)] if again else []
         for q in a.approved or ():
             argv += ["--approved", q]
-        rc, _, err = call(argv, a.timeout * 3 + GRACE)
+        argv += ["--draft-from", origin] if origin and not hit else []
+        try:
+            rc, _, err = call(argv, (ARM_MAX if a.timeout is None else a.timeout) * 3 + GRACE)
+        except Stopped as e:
+            return examine_stopped(a, rec, st, ex, run, scan, e, again or answered, n_before, prev, again, old)
         ex["rc"] = rc
         if rc != 0:
             ex["why"] = why_of(err, rc)
-    st["examine"] = ex
+    if again and ((ex.get("rc") not in (0, 1) and not ex.get("skipped")) or (ex.get("skipped") and not lines)):
+        return again_refused(a, rec, st, prev, ex, again)
+    st["examine"] = dict(prev, again_refused=ex) if again and ex.get("skipped") and prev else ex
+    readable = state is not None   # the read `answered` came from: the verdict below never contradicts its count
     state = run_json(run["dir"]) if run.get("dir") else None
-    if state and ex.get("rc") == 0:
-        dest = os.path.join(rec, "critiques")
-        key, left = copy_labelled(state.get("examine"), "paper", dest, {}, scan)
-        relabel_critiques(dest, key, state, st["labels"].get("papers"))
-        st["labels"]["critiques"], st["left"]["critiques"] = key, left
-    else:
-        # an examine that did not answer leaves no critiques of an earlier one, whose keys name papers as they were
+    exam_rows = (state or {}).get("examine") or {}
+    if state and (ex.get("rc") == 0 or (again and ex.get("rc") == 1)):
+        # a re-run of some examiners keeps the others' critiques and labels (council kept their rows): copied again
+        # from council's rows, each keeping its label; one that failed again is a failure below, never a lost asset
+        take_critiques(rec, st, state, scan)
+        if again and ex.get("rc") == 1:
+            ex["rc"] = 0   # the agreement round's record stands; the failed examiner is named below
+    elif not (lines and st["labels"].get("critiques")):
+        # an examine that did not answer leaves no critiques of an earlier one, whose keys name papers as they were;
+        # a hard stop before council keeps what an earlier examine left (every asset kept)
         shutil.rmtree(os.path.join(rec, "critiques"), ignore_errors=True)
         st["labels"].pop("critiques", None)
         st["left"].pop("critiques", None)
+    elif not again:
+        put_back(rec, st, old)   # the kept critiques stand beside the draft they read
     write_receipt(rec, st)
+    if not readable and run.get("dir"):
+        # the run dir is gone (a restart, another host): whether an arm answered is not known here (round 2)
+        print("answered: unknown — the run dir %s does not read here: no synthesis head; `principal run --again`"
+              % run["dir"])
+    else:
+        print("answered: %d%s" % (len(answered), "" if answered else
+                                  " — no arm answered: no synthesis head, unless the owner asks for one"))
     print("papers: %d, in %s" % (len(st["labels"].get("papers") or {}), os.path.join(rec, "papers")))
     if ex.get("rc") == 0:
         print("critiques: %d, in %s" % (len(st["labels"].get("critiques") or {}), os.path.join(rec, "critiques")))
     else:
         print("examine %s: %s" % ("not run" if ex.get("skipped") else "refused or failed", ex.get("why")))
     print("record: %s" % rec)
-    return 0
+    if lines:
+        return stop_here(rec, lines, fixes)
+    return examine_failures(a, rec, st, ex, exam_rows, answered)
 
 
 def cmd_receipt(a):
@@ -496,6 +1302,48 @@ def receipt_section(lines):
 
 COMPLETION_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*(?:the\s+)?completion(?:\s+state)?[*_]*\s*[:—–-]\s*[*_`]*\s*[*_`]*"
                            r"(complete with limitation|incomplete|complete)\b", re.I)
+
+
+def cmd_keep(a):
+    """`principal keep --doc DOC --draft FILE`: the head's blind draft into the record as draft.md (defanged, as examine
+    writes it), so a hard stop before examine keeps it past the session that drafted it (a scratch folder does not
+    outlive it: the build review); a resume examines with `--draft <stem>/council/draft.md`. A draft holding a
+    credential's shape is refused, naming its line."""
+    rec = folder(a.doc)
+    st = load(rec)
+    if st is None:
+        raise Usage("%s holds no council record: `principal run` first" % rec)
+    if not os.path.isfile(a.draft):
+        raise Usage("--draft %s is no file" % a.draft)
+    with open(a.draft, errors="replace") as f:
+        draft = f.read()
+    hit = where_of(draft, a.draft) or leave_text()(draft)
+    if hit:
+        raise Usage("--draft %s holds %s: never copied into the repo" % (a.draft, ", ".join(hit)))
+    if draft.startswith(NOTE_HEAD):
+        raise Usage("--draft %s is the record's note, not a draft: write the draft again without the credential"
+                    % a.draft)
+    dest = os.path.join(rec, "draft.md")
+    ran = st.get("examine") or {}
+    # the critiques kept read draft.md, whatever the last examine was: a whole examine the hard stop skipped keeps
+    # the earlier critiques and puts their draft back (council-hardstop-fix2's review: keep once wrote over it there)
+    if ((ran and not ran.get("skipped")) or (st.get("labels") or {}).get("critiques")) and os.path.isfile(dest):
+        with open(dest, errors="replace") as f:
+            if f.read() != defang(draft) and os.path.realpath(a.draft) != os.path.realpath(dest):
+                # the kept critiques read draft.md: a new draft is examined whole, never kept over theirs (the fix round's
+                # verifier: an `--arms` resume from draft.md then met council's sha256 refusal)
+                raise Usage("an examine has read %s: a new draft is examined whole (`principal examine --doc %s "
+                            "--draft %s`), never kept over the one the critiques read"
+                            % (dest, shlex.quote(os.path.abspath(a.doc)), shlex.quote(os.path.abspath(a.draft))))
+    if os.path.realpath(a.draft) != os.path.realpath(dest):
+        with open(dest, "w") as f:
+            f.write(defang(draft))
+        st["draft_md_from"] = os.path.abspath(a.draft)   # draft_origin's one source (council-hardstop-fix2)
+    st["draft_kept"] = {"from": os.path.abspath(a.draft), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    save(rec, st)
+    print("kept: %s (resume with `principal examine --doc %s --draft %s`)" % (dest, shlex.quote(os.path.abspath(a.doc)),
+                                                                              shlex.quote(dest)))
+    return 0
 
 
 def cmd_check(a):
@@ -566,28 +1414,44 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="principal", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="verb")
     r = sub.add_parser("run")
-    r.add_argument("--brief", required=True)
-    r.add_argument("--home", required=True)
+    r.add_argument("--brief")   # required but with --redo, which resumes the recorded run
+    r.add_argument("--home")
+    r.add_argument("--redo")    # ARM,…: those arms' designs again into this doc's run, the others' papers kept
     r.add_argument("--files")
+    r.add_argument("--commit")   # passed to council run: the home's commit the arms' copy is made from (default: HEAD)
     r.add_argument("--arms")
     r.add_argument("--again", action="store_true")
+    r.add_argument("--check", action="store_true")
     e = sub.add_parser("examine")
     e.add_argument("--draft", required=True)
+    e.add_argument("--arms")    # those examiners again, the other critiques kept (the same draft and papers)
     for x in (r, e):
         x.add_argument("--research", action="store_true")
         x.add_argument("--approved", action="append")
-        x.add_argument("--timeout", type=int, default=1200)
-    for x in (r, e, sub.add_parser("receipt"), sub.add_parser("check")):
+        x.add_argument("--timeout", type=int, default=None)
+    k = sub.add_parser("keep")
+    k.add_argument("--draft", required=True)
+    for x in (r, e, k, sub.add_parser("receipt"), sub.add_parser("check")):
         x.add_argument("--doc", required=True)
     a = p.parse_args(argv)
     if not a.verb:
         p.print_help()
         return 2
+    if a.verb in ("run", "examine"):
+        stop_signals()   # a stop reaches council, which ends every arm it started (call)
     try:
-        return {"run": cmd_run, "examine": cmd_examine, "receipt": cmd_receipt, "check": cmd_check}[a.verb](a)
+        rc = {"run": cmd_run, "examine": cmd_examine, "keep": cmd_keep, "receipt": cmd_receipt,
+              "check": cmd_check}[a.verb](a)
+        return 128 + STOP["sig"] if STOP["sig"] is not None and a.verb in ("run", "examine") else rc
     except Usage as e:
         say(str(e))
         return 2
+    except Stopped as e:
+        say("%s; council, where it ran, ended every arm it started" % e)
+        return 128 + (STOP["sig"] or 0)
+    finally:
+        if STOP["sig"] is not None and a.verb in ("run", "examine"):
+            say("%s: the verb saved what it held and ends here" % stop_msg())
 
 
 if __name__ == "__main__":

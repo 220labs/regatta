@@ -1,6 +1,6 @@
 ---
 name: evacuate
-description: Leave the session so it can be closed now and picked up cold later — test state clean, nothing live that main lacks, what helps other agents merged, the rest written to TODO.md — then a verdict — close, leave open, or nothing here.
+description: "Leave the session so it can be closed now and picked up cold later — test state clean, nothing live that main lacks, what helps other agents merged, the rest recorded through /todo (an issue where todo-md route says issues, TODO.md otherwise) — then a verdict — close, leave open, or nothing here."
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,9 @@ Evacuate this session — rule: git-workflow for the mechanics it reuses. $ARGUM
 instead. Otherwise read the project's `## Session contract` (in `AGENTS.md`, else `CLAUDE.md`)
 — `/finish` explains its fields.
 
-Lighter than `/finish`: open items are allowed here, they become TODOs; history curation is
+Lighter than `/finish`: open items are allowed here, recorded through `/todo` (`todo-md route`:
+a confirmed defect as a quiet logbook issue through `todo-md file` where filing is on, its
+`issue [<key>]` or outbox receipt counting as recorded, and `TODO.md` otherwise); history curation is
 done only if the branch is coherent enough to launch. The one hard rule is the same: **a live
 system must not be left running something `main` does not have.** Work through every step;
 skip none silently. Say what each found in one line.
@@ -57,12 +59,18 @@ session reads it first).
 - Anything a fresh session would trip on is either fixed or the first TODO. If other live
   sessions need it *this week*, `/share` it too.
 
-## 6. TODOs and learnings
+## 6. TODOs, bugs and learnings
 
-- Run the `/todo` honesty check: add what is left, delete what is done, keep ≤ 5 where
-  possible. A decision only the owner can make is `**Decide:**`; a physical check is
+- Route leftover follow-ups through `/todo` (`todo-md route <repo>`, run by its main-checkout
+  module path from `regatta which todo-md`): where it prints `issues <dest>` (exit 0), file each
+  confirmed class A or B defect with `todo-md file <repo> --json <file>` (`issue [<key>]` or its
+  outbox receipt counts as recorded, as a seed does, a `dropped, never sent` line never; never
+  write a second copy to `TODO.md`). Run the `/todo` honesty check on `TODO.md` on every
+  evacuation, whatever the route says: delete what is done, keep ≤ 5 where possible. Add what is
+  left to it on `todo <why>` (exit 1), and for decisions, physical checks and non-defect work. A decision only the owner can make is `**Decide:**`; a physical check is
   `**Physical:**`. A follow-up that would earn a session of its own is `/todo handoff`, not a
-  TODO line: a branch `/pickup` starts fresh, its brief written while the context is here.
+  TODO line: a branch `/pickup` starts fresh, its brief written while the context is here
+  (carrying `Issue:` when it serves a filed bug).
 - Anything the next session needs to *know* (not do) goes into a doc, the project's
   `CLAUDE.md`, or `/promote` — never only into the TODO or memory. A long session gets a
   digest doc (`docs/<topic>-<date>.md`) the owner can read cold; the TODO then points at it.
@@ -71,12 +79,13 @@ session reads it first).
 
 One of:
 
-- **CLOSE** — everything that helps others is on `main`, live matches, TODOs recorded.
-  Print the TODO list verbatim.
+- **CLOSE** — everything that helps others is on `main`, live matches, leftovers recorded
+  (`TODO.md`, `issue [<key>]` or outbox receipts, seeds). Print the `TODO.md` list verbatim and
+  any `issue [<key>]` (or outbox receipt) filed this turn.
 - **LEAVE OPEN** — mid-task with context that would be expensive to rebuild from the repo
   alone. Say exactly what that context is; if it can be written down in ten lines, write it
   down and CLOSE instead.
-- **NOTHING HERE** — no TODOs, nothing deployed, nothing to merge. Close it.
+- **NOTHING HERE** — no TODOs or filed issues, nothing deployed, nothing to merge. Close it.
 
 Then the worktree — **always leave it with `ExitWorktree`**: `remove` if its branch equals
 `main` after step 4, `keep` otherwise (and name the branch). Never close a session while it

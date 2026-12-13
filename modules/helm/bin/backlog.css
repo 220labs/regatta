@@ -1,0 +1,34 @@
+/* Backlog's portholes and hulls, from the reviewed prototype; the board supplies keel's tokens. */
+.backlog { --brass:#b8893a; --brass-2:#e3c27a; --glass-blue:#cfe6ff; overflow-wrap:anywhere; }
+:root[data-theme="dark"] .backlog { --brass:#d4a75a; --brass-2:#8a6a2e; --glass-blue:#1b3a6a; }
+.backlog .bl-ports { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:0 0 24px; }
+.backlog .bl-port { display:flex; gap:12px; align-items:center; padding:14px; border:1px solid var(--rule); border-radius:30px; background:var(--surface); }
+.backlog .bl-port svg { width:82px; min-width:64px; flex-shrink:0; }
+.backlog .bl-port b { display:block; font-size:18px; }
+.backlog .bl-port small { display:block; color:var(--graphite); font-size:12px; line-height:1.5; }
+.backlog .bl-pens { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+.backlog .bl-pen, .backlog .bl-opt { padding:6px 12px; border-radius:999px; border:1px solid var(--rule-strong); background:var(--surface); color:var(--ink); font:inherit; }
+.backlog .bl-pen { cursor:pointer; }
+.backlog .bl-pen.on { background:var(--flag); color:var(--flag-ink); }
+.backlog .bl-group { margin:0 0 26px; }
+.backlog .bl-group h2 { font-size:13px; margin:0 0 12px; text-transform:uppercase; letter-spacing:.05em; }
+.backlog .bl-hull { border:1px solid var(--rule); border-left:6px solid var(--flag); border-radius:36px 22px 22px 36px; background:var(--surface); margin:10px 0; padding:12px 18px; }
+.backlog .bl-hull:focus-within { box-shadow:0 0 0 2px var(--flag); }
+.backlog summary { cursor:pointer; list-style:none; }
+.backlog summary::-webkit-details-marker { display:none; }
+.backlog .bl-title { font-weight:600; font-size:16px; }
+.backlog .bl-source { display:block; color:var(--graphite); font-size:12px; margin-top:4px; }
+.backlog .bl-chips, .backlog .bl-opts { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.backlog .bl-chip { border-radius:999px; background:var(--wash); padding:2px 9px; font-size:12px; }
+.backlog .bl-opts button:disabled { opacity:.65; cursor:default; }
+.backlog .bl-opts a { color:var(--flag); border-style:dashed; text-decoration:none; }
+.backlog .bl-deck { margin:12px 0 0; padding:12px; border-radius:20px; background:var(--wash); font-size:13px; line-height:1.6; }
+.backlog .bl-note { color:var(--graphite); line-height:1.6; }
+.backlog .bl-waterline { height:12px; margin-bottom:24px; border-bottom:2px solid var(--rule-strong); border-radius:50%; }
+@media(max-width:1400px) { .backlog .bl-ports { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:640px) {
+  .backlog .bl-ports { grid-template-columns:1fr; gap:10px; }
+  .backlog .bl-port { padding:12px; border-radius:24px; }
+  .backlog .bl-hull { padding:12px 14px; }
+  .backlog .bl-opt { font-size:12px; }
+}

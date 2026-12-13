@@ -1,0 +1,98 @@
+{
+  "about": "The binaries wharf's quality gate runs (code-quality S3, docs/code-quality-2026-11-09.md D1-A, D4-A): each tool's pinned version and, per platform (<system>-<machine>: darwin or linux, arm64 or x86_64), its release asset's URL and sha256, read from the vendor's release page (GitHub's asset digest, and for ruff its own .sha256 file too, 2026-11-10). A fetch (qualitylib.fetch_tool: `quality --fetch-tools`, linux-tools.sh, wharf's sync.py) refuses an archive whose sum differs and unpacks only the member named after the tool. `sync`: the systems where wharf's sync.py fetches the tool at a session start into the config dir's tools/ (ruff on a Mac; shellcheck's ratchet runs where linux-tools.sh ran, D4-A). On autofinish_exclude: the gate reads this file with open(). Bump a version by replacing every URL and sum in one change. `garm`: GARM and its two providers (ci-solid S5, docs/ci-solid-2026-12-04.md), in the same shape but apart from `tools`, so no quality fetch reads them: the Linux builds GARM's guest installs, each archive's GitHub asset digest read 2026-12-08; `ci-provider --garm apply` holds the pools file's controller version to it.",
+  "tools": {
+    "ruff": {
+      "version": "0.17.3",
+      "release": "https://github.com/astral-sh/ruff/releases/tag/0.17.3",
+      "sync": [
+        "darwin"
+      ],
+      "assets": {
+        "darwin-arm64": {
+          "url": "https://github.com/astral-sh/ruff/releases/download/0.17.3/ruff-aarch64-apple-darwin.tar.gz",
+          "sha256": "118f7121aa838785672bf612487f755a89108bb5f44e0f3df96c5967a72614f9"
+        },
+        "darwin-x86_64": {
+          "url": "https://github.com/astral-sh/ruff/releases/download/0.17.3/ruff-x86_64-apple-darwin.tar.gz",
+          "sha256": "17f95b1bee24d70de62ffe5beec7f71bb541c7e3d147a1c3d84f7cd6525f6fdf"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/astral-sh/ruff/releases/download/0.17.3/ruff-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "650d5991fea0baf8a5ee17672a3b20c45ac238ac85fa09077d66ef0cec31cdcf"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/astral-sh/ruff/releases/download/0.17.3/ruff-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "85e76bbb60e708a22624b31efb227e8bdaa6978177b93c146d352de4caf37ba1"
+        }
+      }
+    },
+    "shellcheck": {
+      "version": "0.11.0",
+      "release": "https://github.com/koalaman/shellcheck/releases/tag/v0.11.0",
+      "sync": [],
+      "assets": {
+        "darwin-arm64": {
+          "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.gz",
+          "sha256": "339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f"
+        },
+        "darwin-x86_64": {
+          "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.gz",
+          "sha256": "c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59aa59f1aa594f51"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz",
+          "sha256": "68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz",
+          "sha256": "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
+        }
+      }
+    }
+  },
+  "garm": {
+    "version": "v0.2.2",
+    "garm": {
+      "version": "v0.2.2",
+      "release": "https://github.com/cloudbase/garm/releases/tag/v0.2.2",
+      "assets": {
+        "linux-arm64": {
+          "url": "https://github.com/cloudbase/garm/releases/download/v0.2.2/garm-linux-arm64.tgz",
+          "sha256": "27701069075579988bfe3a12f33aabe8fa215956766600a97e1a3bfba1f23cc9"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/cloudbase/garm/releases/download/v0.2.2/garm-linux-amd64.tgz",
+          "sha256": "43daaa4f76af2749beaf962778b031ee5b68f773fdea8c4108548eac1ecd3538"
+        }
+      }
+    },
+    "garm-provider-incus": {
+      "version": "v0.1.6",
+      "release": "https://github.com/cloudbase/garm-provider-incus/releases/tag/v0.1.6",
+      "assets": {
+        "linux-arm64": {
+          "url": "https://github.com/cloudbase/garm-provider-incus/releases/download/v0.1.6/garm-provider-incus-linux-arm64.tgz",
+          "sha256": "7d206cd23f2908aa0524f8ba5e558c20b99e12d2df2424eec88e3bcc5f95e76a"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/cloudbase/garm-provider-incus/releases/download/v0.1.6/garm-provider-incus-linux-amd64.tgz",
+          "sha256": "cffc18c62fe6a909703680671b8a92870c1ee67ee72a5054b9ecee23eadf75f1"
+        }
+      }
+    },
+    "garm-provider-gcp": {
+      "version": "v0.1.6",
+      "release": "https://github.com/cloudbase/garm-provider-gcp/releases/tag/v0.1.6",
+      "assets": {
+        "linux-arm64": {
+          "url": "https://github.com/cloudbase/garm-provider-gcp/releases/download/v0.1.6/garm-provider-gcp-linux-arm64.tgz",
+          "sha256": "b89c51894b53356308391278083738ae109cf2d95d2fa1759118be1aff1387cc"
+        },
+        "linux-x86_64": {
+          "url": "https://github.com/cloudbase/garm-provider-gcp/releases/download/v0.1.6/garm-provider-gcp-linux-amd64.tgz",
+          "sha256": "74d2f6f2d20b41ed865f562ba417cac43680c780f15db04214886a78184e3d81"
+        }
+      }
+    }
+  }
+}

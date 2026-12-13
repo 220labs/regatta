@@ -10,7 +10,8 @@ is a string constant in code, so a name in a comment or a docstring is none, and
   - the first argument of a call to `resolve`, `classify`, `model_flags`, `review_provider`, `generate` or `label`
     (a plain name or an attribute: `gate.classify(...)`; `label` is the wrapper plumb's asks puts round classify);
   - a constant named with SITE or SHADOW (`CLASSIFY_SITE = "plan.stall"`), plain or annotated;
-  - in a file that loads the core's gate (`SourceFileLoader("gate", ...)`, `import gate`, `tool("gate")`,
+  - in a file that loads the core's gate (`SourceFileLoader("gate", ...)`, the core's `load_source`, a `_load_source`
+    copy or a `_core_load` fallback, `import gate`, `tool("gate")`,
     `peer("gate")`, or a path ending `/ "bin" / "gate"`), the first string of a tuple (lighthouse's ops keeps
     its four rows in a dict of tuples).
 A name is `<word>.<word>` in lowercase, dashes and dots allowed; a file name (`x.json`) and the gate's own
@@ -55,7 +56,7 @@ def loads_gate(tree):
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             c = callee(n)
-            if c == "SourceFileLoader" and str_arg(n) == "gate":
+            if c in ("SourceFileLoader", "load_source", "_load_source", "_core_load") and str_arg(n) == "gate":   # the core's loader, S4
                 return True
             if c in ("tool", "peer") and str_arg(n) == "gate":
                 return True

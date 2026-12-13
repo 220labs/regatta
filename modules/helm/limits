@@ -1,0 +1,21 @@
+# <key> <shape> <default> <trial read from this module>. Every reader uses the core's live layer.
+# S1 declares the budgets; S3/S4 use them when the answer reader and starter land.
+helm/backlog-decisions-week plain 10 libexec/helm backlog --limit decisions-week
+helm/backlog-grace plain 60 libexec/helm backlog --limit grace
+helm/backlog-week-list-usd plain 300 libexec/helm backlog --limit week-list-usd
+helm/backlog-project-share plain equal libexec/helm backlog --limit project-share
+helm/backlog-queue-max plain 2 libexec/helm backlog --limit queue-max
+helm/backlog-starts-pass plain 2 libexec/helm backlog --limit starts-pass
+helm/backlog-todo-starts plain 1 libexec/helm backlog --limit todo-starts
+helm/backlog-arm plain off libexec/helm backlog --limit arm
+helm/backlog-model plain off libexec/helm backlog --limit model
+
+# group: overhead
+# bounds: on-change|5min|off
+# Status reports only; questions, answers and settled events keep their own roads.
+helm/skipper-wake plain on-change libexec/helm limit skipper-wake
+
+# bounds: on|dry|off
+# The yard's net (ships-default S1): on, the tick adopts every build job into a ship; dry, the tick's pass logs what
+# it would, while a hand `helm adopt` still acts (a staged adoption before arming); off stops both.
+helm/adopt plain off libexec/helm limit adopt

@@ -5,18 +5,20 @@
 # with a stand-in claude. Scratch HOME and config dir, any OS; no launchd, no network, no model.
 #   bash modules/sextant/tests/schedule.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 R="$(cd "$D/../.." && pwd -P)"
-T=$(mktemp -d); T="$(cd "$T" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); T="$(cd "$T" && pwd -P)"; unrelated=""
+trap '[ -z "$unrelated" ] || { kill "$unrelated" 2>/dev/null; wait "$unrelated" 2>/dev/null; }; rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export HOME="$T/h" REGATTA_CONFIG="$T/cfg" CLAUDE_CONFIG_DIR="$T/cc"
 unset REGATTA_HOME REGATTA_LEGACY SEXTANT_LABEL SEXTANT_LOG SEXTANT_WEEKLY SEXTANT_CWD SEXTANT_WEEKDAY SEXTANT_HOUR \
       SEXTANT_LAUNCH_DIR SEXTANT_LAUNCHCTL SEXTANT_CLAUDE SEXTANT_CAP SEXTANT_LOG_DIR SOUNDINGS_BY_HAND WEEKLY_RUN \
       ATLAS_LAYER ATLAS_VAULT SPARKS_CONFIG CLAUDE_BULLETIN
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
-mkdir -p "$HOME" "$REGATTA_CONFIG/atlas" "$CLAUDE_CONFIG_DIR" "$T/layer" "$T/vault"
-printf 'lay\n%s\n' "$T/layer" > "$REGATTA_CONFIG/atlas/layer"; printf 'vlt\n%s\n' "$T/vault" > "$REGATTA_CONFIG/atlas/vault"
+mkdir -p "$HOME" "$(cfg_own atlas)" "$CLAUDE_CONFIG_DIR" "$T/layer" "$T/vault"
+printf 'lay\n%s\n' "$T/layer" > "$(cfg_own atlas/layer)"; printf 'vlt\n%s\n' "$T/vault" > "$(cfg_own atlas/vault)"
 pl() { python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(eval(sys.argv[2]))' "$1" "$2"; }
 I() { sh "$D/install.sh" "$@"; }
 SR="$D/libexec/sextant-run"
@@ -31,8 +33,8 @@ check "$(wh vault) $(wh vault-name)" "$T/vault vlt" "the vault and its name"
 check "$(wh module)" "$D" "the module"
 check "$(wh regatta)" "$R/modules/regatta/bin/regatta" "the core's CLI beside it"
 check "$(wh owner)" "the owner" "no regatta/owner: \"the owner\""
-mkdir -p "$REGATTA_CONFIG/regatta"; echo Sam > "$REGATTA_CONFIG/regatta/owner"
-check "$(wh owner)" "Sam" "  the core's key when set"; rm "$REGATTA_CONFIG/regatta/owner"
+mkdir -p "$(cfg_own regatta)"; echo Sam > "$(cfg_own regatta/owner)"
+check "$(wh owner)" "Sam" "  the core's key when set"; rm "$(cfg_own regatta/owner)"
 check "$(wh ideas)" "MISSING" "no Sparks config: the ideas pool is MISSING"
 python3 "$SR" where >/dev/null; check $? 0 "  exit 0: the layer and the vault are found"
 out=$(python3 "$NP/modules/sextant/libexec/sextant-run" where 2>&1); check $? 3 "atlas absent: exit 3 (a refusal, never 1: a crash's code)"
@@ -55,10 +57,10 @@ SEXTANT_LABEL=org.example.sextant SEXTANT_LOG="$T/w.log" SEXTANT_WEEKLY="$T/ov/b
   I --plist > "$T/k.plist"
 check "$(pl "$T/k.plist" 'p["Label"], p["ProgramArguments"], p["StandardOutPath"], p["StartCalendarInterval"]["Weekday"], p["StartCalendarInterval"]["Hour"]')" \
   "('org.example.sextant', ['$T/ov/bin/weekly-run', 'sextant', '$T/ov'], '$T/w.log', 3, 4)" "  an overlay's knobs: its label, log, weekly-run shim, folder and slot"
-mv "$REGATTA_CONFIG/atlas/layer" "$T/layer.off"
+mv "$(cfg_own atlas/layer)" "$T/layer.off"
 out=$(I --plist 2>&1); check $? 1 "no layer and no SEXTANT_CWD: refused"
 check "$(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c 'no folder for /sextant')" "1 1" "  in one line"
-mv "$T/layer.off" "$REGATTA_CONFIG/atlas/layer"
+mv "$T/layer.off" "$(cfg_own atlas/layer)"
 
 echo "install.sh --plist — aurora absent: the module's own runner (G29)"
 SEXTANT_CWD="$T/layer" sh "$NP/modules/sextant/install.sh" --plist > "$T/o.plist"; check $? 0 "--plist exits 0 without aurora"
@@ -89,8 +91,8 @@ I --unschedule >/dev/null 2>&1; check $? 1 "--unschedule while the job runs: ref
 rm "$T/running"; I --unschedule >/dev/null; check $? 0 "--unschedule exits 0"
 [ ! -e "$T/la/dev.regatta.sextant.plist" ]; check $? 0 "  the plist removed"
 I --schedule --bogus >/dev/null 2>&1; check $? 2 "--schedule with anything but --dry-run: a usage error"
-mkdir -p "$REGATTA_CONFIG/regatta"; touch "$REGATTA_CONFIG/regatta/overlay"; out=$(I --schedule 2>&1); check $? 1 "an overlay installed (its marker): --schedule refused"
-has "$out" "schedules /sextant itself" "  said so"; rm "$REGATTA_CONFIG/regatta/overlay"
+mkdir -p "$(cfg_own regatta)"; touch "$(cfg_own regatta/overlay)"; out=$(I --schedule 2>&1); check $? 1 "an overlay installed (its marker): --schedule refused"
+has "$out" "schedules /sextant itself" "  said so"; rm "$(cfg_own regatta/overlay)"
 unset SEXTANT_LAUNCHCTL SEXTANT_LAUNCH_DIR
 
 echo "sextant-run run — the own runner, with a stand-in claude"
@@ -103,7 +105,8 @@ check "$(printf '%s\n' "$out" | grep -cE 'Bash\(git (-C|branch):')" 0 "  no git 
 check "$(printf '%s\n' "$out" | grep -cxF '  Bash(*dispatch*)')" 0 "  a read naming dispatch (its logs, G3) is not denied by the word"
 has "$out" "regatta which:*)" "  which allowed (the skill's jev recheck)"
 has "$out" "soundings next:*)" "  the queue's reading verbs allowed"
-check "$(printf '%s\n' "$out" | sed -n '/^allowed:/,/^denied:/p' | grep -cE 'dispatch|pickup|soundings (add|mark)')" 0 "  and no writer that starts work"
+# the rules judged without the checkout's own path: a worktree named after a verb (`…-dispatch-…`) is no writer
+check "$(printf '%s\n' "$out" | sed -n '/^allowed:/,/^denied:/p' | sed "s#$R/##g" | grep -cE 'dispatch|pickup|soundings (add|mark)')" 0 "  and no writer that starts work"
 [ ! -e "$lg" ]; check $? 0 "  nothing logged, nothing run"
 SEXTANT_CLAUDE="printf '%s\n' \"\$SEXTANT_DENIED\" > $T/d; echo \"\$WEEKLY_RUN|\$SOUNDINGS_BY_HAND|\$PWD\" > $T/e" python3 "$SR" run "$T/layer"
 check $? 0 "a run that ends well exits 0"
@@ -116,10 +119,26 @@ check "$(tail -1 "$lg" | cut -d' ' -f2-)" "ENDED rc=3" "  with its code logged"
 s=$(date +%s); SEXTANT_CAP=1 SEXTANT_CLAUDE="sleep 30" python3 "$SR" run "$T/layer"; check $? 1 "a run past its cap is ended, exit 1"
 check "$([ $(( $(date +%s) - s )) -lt 20 ] && echo soon)" soon "  within the grace, not after the sleep"
 check "$(tail -1 "$lg" | cut -d' ' -f2-)" "FAILED: capped at 1 s, the run ended" "  and logged"
-SEXTANT_CAP=1 SEXTANT_CAP_GRACE=2 SEXTANT_CLAUDE="(trap '' TERM; exec sleep 41.5) & sleep 30" python3 "$SR" run "$T/layer"
-sleep 1; check "$(pgrep -f 'sleep 41.5' | wc -l | tr -d ' ')" 0 "  a child that ignores TERM is killed with the group, not left running"
+# A sibling suite can have the same stand-in: judge our child's pid, never all matching names.
+sleep 41.5 & unrelated=$!
+SEXTANT_CAP=1 SEXTANT_CAP_GRACE=2 SEXTANT_CLAUDE="(trap '' TERM; exec sleep 41.5) & echo \$! > '$T/capped-child.pid'; sleep 30" python3 "$SR" run "$T/layer"
+sleep 1
+child=$(cat "$T/capped-child.pid" 2>/dev/null)
+case "$child" in
+  ''|*[!0-9]*) check "$child" "a child pid" "the capped stand-in recorded its child" ;;
+  *) state=$(ps -o stat= -p "$child" 2>/dev/null)
+     case "$state" in
+       *Z*) ended=0 ;;  # a killed orphan can await reaping on Linux
+       *) if kill -0 "$child" 2>/dev/null; then
+            ended=1; kill -KILL "$child" 2>/dev/null
+          else ended=0; fi ;;
+     esac
+     check "$ended" 0 "  a child that ignores TERM is killed with the group, not left running" ;;
+esac
+kill -0 "$unrelated" 2>/dev/null; check $? 0 "  an unrelated matching process stays alive"
+kill "$unrelated" 2>/dev/null; wait "$unrelated" 2>/dev/null; unrelated=""
 echo "sextant-run run — the host rule: it asks the core's (common.weekly_host; its branches are the core's suite's)"
-mkdir -p "$REGATTA_CONFIG/aurora"; AH="$REGATTA_CONFIG/aurora/host"; SKH="$REGATTA_CONFIG/aurora/skip-hosts"
+mkdir -p "$(cfg_own aurora)"; AH="$(cfg_own aurora/host)"; SKH="$(cfg_own aurora/skip-hosts)"
 host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$R/modules/regatta/hooks")
 posts() { local n; n=$(grep -c -- "$1" "$T/vault/bulletin.md" 2>/dev/null); echo "${n:-0}"; }  # bulletin lines matching $1
 echo "$host" > "$AH"

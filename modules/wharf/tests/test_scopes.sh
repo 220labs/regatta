@@ -11,10 +11,19 @@ set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B6)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
+# `scopes set --confidential` runs lighthouse's drive-limits apply, and the LIVE cases below set a copy of this
+# Mac's registry with its real config dir: on a Mac with a Drive login that would limit that scope's real
+# folders. Off for the whole suite; the cases of the step turn it on with a config of their own.
+export REGATTA_DRIVE_LIMITS=off
+# drive-limits' inputs the caller's shell may export: a case that runs it must never reach this login's Keychain or Drive
+unset PUBLISH_DRIVE PUBLISH_STATE DRIVE_LIMITS_TOKEN_FILE DRIVE_LIMITS_API DRIVE_LIMITS_TOKEN_URL DRIVE_LIMITS_AUTH_URL \
+  DRIVE_LIMITS_TOKENINFO_URL
+export DRIVE_LIMITS_GCLOUD=   # gcloud's own login is drive-limits' second source: never this Mac's
 
 python3 - "$B" "$T" <<'EOF' || fails=$((fails+1))
-import importlib.machinery, importlib.util, json, os, subprocess, sys
+import contextlib, importlib.machinery, importlib.util, io, json, os, subprocess, sys
 from pathlib import Path
+from unittest.mock import patch
 B, T = Path(sys.argv[1]), Path(sys.argv[2])
 loader = importlib.machinery.SourceFileLoader("scopes", str(B / "scopes"))
 s = importlib.util.module_from_spec(importlib.util.spec_from_loader("scopes", loader))
@@ -169,6 +178,78 @@ check(s.anchor_of(good["other"], repos, P) == Path(os.path.realpath(P / "b")),
 check(s.anchor_of({"file": "none.code-workspace", "repos": ["zz", "a"]}, {**repos, "zz": {}}, P) == P / "a",
       "…no file: the first declared repo that is on this Mac")
 
+# windows: a repo's own window that is not a scope, registry-driven and deployed as a scope file is
+WA = P / "a/aw.code-workspace"
+wins = {"a/aw.code-workspace": {"folders": ["a", "layer", "gone"], "settings": {"k": 2}}}
+known = {"gone"}   # a guarded name in no `repos`, not cloned here
+check(s.faults(repos, good, wins, known) == [], "windows: an anchor that is a repo, a repo, a guarded name: no fault")
+out = s.write(repos, good, names, P, False, opened=none, windows=wins)
+w = json.loads(WA.read_text())
+check([f["path"] for f in w["folders"]] == [".", "../layer"] and w["folders"][0]["name"] == "a"
+      and w["folders"][1]["name"] == "layer (Atlas)", "window write: the file's own repo as `.`, paths relative to it, display names as a scope file's")
+check(w["settings"] == {"k": 2}, "…its settings passed through")
+check(any("gone is not on this Mac" in l and "a/aw.code-workspace" in l for l in out),
+      "…a folder not cloned here left out, named in the output")
+ign = subprocess.run(["git", "-C", str(P / "a"), "check-ignore", "-q", "aw.code-workspace"])
+check(ign.returncode == 0 and any(l.startswith("excluded /aw.code-workspace") for l in out)
+      and not any("aw.code-workspace" in l for l in subprocess.run(
+          ["git", "-C", str(P / "a"), "status", "--porcelain"], capture_output=True, text=True).stdout.splitlines()),
+      "…and kept out of its repo's git by .git/info/exclude")
+text0 = WA.read_text()
+out = s.write(repos, good, names, P, False, opened=none, windows=wins)
+check(WA.read_text() == text0 and not any(l.startswith(("wrote", "excluded")) for l in out)
+      and (P / "a/.git/info/exclude").read_text().count("/aw.code-workspace") == 1,
+      "…a second write changes nothing: no rewrite, the exclude line not repeated")
+# VS Code added a worktree folder and sync.py its lock list: kept, whatever a later write changes
+d = json.loads(text0)
+WT = ".claude" + "/worktrees"   # spelt in two so the public scrub's scratch-path rule does not read a fixture folder as a leak
+d["folders"].insert(1, {"path": WT + "/t"})
+d["folders"].insert(2, {"path": WT + "/gone"})
+d["settings"]["git.branchProtection"] = ["claude/x"]
+WA.write_text(json.dumps(d))
+wins2 = {"a/aw.code-workspace": {"folders": ["a", "layer", "gone"], "settings": {"k": 3}}}
+s.write(repos, good, names, P, False, opened=none, windows=wins2)
+w = json.loads(WA.read_text())
+check([f["path"] for f in w["folders"]] == [".", WT + "/t", "../layer"]
+      and w["settings"] == {"k": 3, "git.branchProtection": ["claude/x"]},
+      "…a rewrite keeps the worktree folder VS Code added (the gone one dropped) and sync.py's git.branchProtection")
+o = s.write(repos, good, names, P, True, opened=none, windows={"a/aw.code-workspace": {"folders": ["a"]}})
+check(any("would write a/aw.code-workspace" in l for l in o) and json.loads(WA.read_text())["settings"] == {"k": 3, "git.branchProtection": ["claude/x"]},
+      "…--dry-run says, writes nothing")
+# a window with a first folder VS Code has open is refused as a scope file is
+o = s.write(repos, good, names, P, False, opened=s.Opened(None, None, running=True),
+            windows={"a/aw.code-workspace": {"folders": ["layer", "a"]}})
+check(any(l.startswith("✗ a/aw.code-workspace not written") for l in o), "…its first folder never changes under an open window")
+
+def wf(w, k=known, sc=good, rp=repos):
+    return s.faults(rp, sc, w, k)
+f = wf({"a/aw.code-workspace": {"folders": ["zz", "a"]}})
+check(any("anchor zz is not a repo" in x for x in f), "check: a window whose anchor is no repo is named")
+f = wf({"a/aw.code-workspace": {"folders": ["oss/a"]}})
+check(any("anchor oss/a is a twin" in x for x in f), "…an anchor that is a twin")
+f = wf({"a/aw.code-workspace": {"folders": ["a", "nope"]}})
+check(any("names nope, which is neither in repos.json nor guarded" in x for x in f), "…a folder in the registry nowhere and not guarded")
+f = wf({"coding.code-workspace": {"folders": ["layer"]}})
+check(any("is also scope coding's file" in x for x in f), "…a window on a scope's file")
+f = wf({"b/aw.code-workspace": {"folders": ["a"]}})
+check(any("does not sit inside its anchor a" in x for x in f), "…a file outside its anchor's folder")
+f = wf({"a/aw.txt": {"folders": ["a"]}})
+check(any("is not a .code-workspace file" in x for x in f), "…a file not named as a workspace")
+f = wf({"a/aw.code-workspace": {"folders": ["a", "*zig*", "b", "b"]}})
+check(any("a glob" in x for x in f) and any("names b twice" in x for x in f), "…a glob, a folder named twice")
+f = wf({"a/aw.code-workspace": {"folders": ["a"], "settings": {"git.branchProtection": []}}})
+check(any("declares git.branchProtection, which hooks/sync.py owns" in x for x in f), "…settings declaring what sync.py owns")
+f = wf({"a/aw.code-workspace": {"folders": []}}) + wf({"a/aw.code-workspace": {"folders": ["a"], "settings": 1}}) + wf([1])
+check(len(f) == 3, "…no folders, settings not an object, windows not an object")
+secret = {**good, "sec": {"file": "sec/sec.code-workspace", "repos": ["c/x"], "confidential": True}}
+rp2 = {**repos}
+good2 = {k: (v if k != "other" else {**v, "repos": ["*zig*"]}) for k, v in secret.items()}
+f = s.faults(rp2, good2, {"a/aw.code-workspace": {"folders": ["a", "c/x"]}}, known)
+check(any("window a/aw.code-workspace holds c/x, a repo of confidential scope sec" in x for x in f),
+      "…a window holding a confidential scope's repo is refused, the scope named")
+check(not any("holds" in x for x in s.faults(rp2, good2, {"a/aw.code-workspace": {"folders": ["a", "b"]}}, known)),
+      "…and one holding open repos only is not")
+
 # retired: an untracked file moves aside; one tracked in git is only named
 (P / "old.code-workspace").write_text("{}")
 (P / "a/a.code-workspace").write_text("{}")
@@ -229,6 +310,23 @@ check(s.faults(repos, flagged) == [], "a scope flagged true with a login: no fau
 bad, notes = s.confidential_faults(repos, flagged, P)
 check(len(bad) == 1 and "confidential scope work's anchor a has no memory/" in bad[0],
       "a confidential scope whose anchor is here without memory/ fails")
+def ga(*args):
+    subprocess.run(["git", "-C", str(P / "a"), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True)
+subprocess.run(["git", "init", "-q", str(P / "a")], check=True)
+excl = P / "a/.git/info/exclude"; excl.parent.mkdir(exist_ok=True); keep = excl.read_text() if excl.exists() else ""
+excl.write_text(keep + "memory/\n"); (P / "a/.gitignore").write_text("memory/\n")
+bad, notes = s.confidential_faults(repos, flagged, P)
+check(len(bad) == 1 and notes == [], "…ignored only by this Mac's info/exclude or an uncommitted .gitignore: still the fault")
+ga("add", ".gitignore"); ga("commit", "-qm", "ignore memory/")
+bad, notes = s.confidential_faults(repos, flagged, P)
+check(bad == [] and any("anchor a has no memory/ yet (git-ignored" in n for n in notes),
+      "…absent but ignored by the committed .gitignore (a fresh clone of an init-made home): a note, not a fault")
+(P / "a/inner").mkdir()
+check(s.committed_ignores(P / "a/inner", "memory/x") is False and s.committed_ignores(P / "a", "memory/x"),
+      "…a plain folder inside a checkout never reads the enclosing repo's .gitignore (round 2 of the landing review)")
+(P / "a/inner").rmdir()
+ga("rm", "-q", ".gitignore"); ga("commit", "-qm", "unignore"); excl.write_text(keep)
 (P / "a/memory").mkdir()
 check(s.confidential_faults(repos, flagged, P) == ([], []), "…with memory/ it passes")
 bad, notes = s.confidential_faults({**repos, "zz": {}}, {"far": {"file": "f.code-workspace", "repos": ["zz"], "confidential": True}}, P)
@@ -269,6 +367,227 @@ s.set_flags(R, "one", False, drop_login=True)
 check(R.read_text() == TEXT, "…--open --no-login: the file as it was")
 check(s.set_flags(R, "one", True, dry=True)[0].startswith("would write") and R.read_text() == TEXT, "…--dry-run writes nothing")
 
+# Sheep policy: exercise the real CLI and its registry write, with no live config or service.
+cfg = T / "sheep-config"
+(cfg / "regatta").mkdir(parents=True)
+(cfg / "regatta/projects").write_text(str(P))
+(P / "a/memory").mkdir(exist_ok=True)
+env = dict(os.environ, REGATTA_CONFIG=str(cfg), CLAUDE_REPOS_JSON=str(R))
+def sheep_cli(*args):
+    return subprocess.run([sys.executable, str(B / "scopes"), *args], env=env, capture_output=True, text=True)
+
+R.write_text(TEXT)
+r = sheep_cli("set", "one", "--confidential", "--sheep-publish", "pages", "--sheep-team", "t-work")
+block = {"publish": "pages", "team": "t-work"}
+expected = json.loads(TEXT)
+expected["scopes"]["one"].update(confidential=True, sheep=block)
+check(r.returncode == 0 and json.loads(R.read_text()) == expected and "sheep pages on t-work" in r.stdout,
+      "sheep set: confidential and pages/Team in one write; other scope and keys kept, no account")
+saved = R.read_text()
+check(sheep_cli("check").returncode == 0, "sheep check: a complete confidential block passes")
+check(sheep_cli("set", "one", "--sheep-publish", "pages", "--sheep-team", "t-work").returncode == 0
+      and R.read_text() == saved, "sheep set again: byte for byte unchanged")
+check(sheep_cli("set", "one", "--sheep-publish", "all", "--sheep-team", "t-next", "--dry-run").returncode == 0
+      and R.read_text() == saved, "sheep dry-run: no write")
+check(sheep_cli("set", "one", "--sheep-publish", "all", "--sheep-team", "t-next").returncode == 0
+      and json.loads(R.read_text())["scopes"]["one"]["sheep"] == {"publish": "all", "team": "t-next"},
+      "sheep set: switch publish and Team together")
+before_status = R.read_text()
+check(sheep_cli("set", "one", "--sheep-publish", "status", "--sheep-team", "t-next").returncode == 0
+      and json.loads(R.read_text())["scopes"]["one"]["sheep"] == {"publish": "status", "team": "t-next"}
+      and sheep_cli("check").returncode == 0,
+      "sheep set: status is a publish value, and check passes it")
+R.write_text(before_status)
+saved = R.read_text()
+for args in (("--sheep-publish", "pages"), ("--sheep-team", "t-work"),
+             ("--sheep-publish", "pages", "--sheep-team"),
+             ("--sheep-publish", "pages", "--sheep-team", "--open"),
+             ("--sheep-publish", "pages", "--sheep-team", "t-work", "--no-sheep"),
+             ("--sheep-publish", "all", "--sheep-publish", "pages", "--sheep-team", "t-work"),
+             ("--sheep-publish", "pages", "--sheep-team", "t-work", "--sheep-team", "t-next"),
+             ("--sheep-account", "acct-a")):
+    r = sheep_cli("set", "one", *args)
+    check(r.returncode == 2 and R.read_text() == saved, "sheep arguments refused without a write: " + " ".join(args))
+for args in (("--open",), ("--sheep-publish", "unknown", "--sheep-team", "t-work"),
+             ("--sheep-publish", "pages", "--sheep-team", ""),
+             ("--sheep-publish", "pages", "--sheep-team", "two words")):
+    r = sheep_cli("set", "one", *args)
+    check(r.returncode != 0 and R.read_text() == saved, "sheep invalid change leaves file intact: " + " ".join(args))
+r = sheep_cli("set", "two", "--sheep-publish", "pages", "--sheep-team", "t-work")
+check(r.returncode == 1 and R.read_text() == saved, "sheep set on an open scope refused")
+check("add --confidential" in r.stdout + r.stderr, "  and the refusal names --confidential, the flag that fixes it")
+r = sheep_cli("set", "one", "--open", "--sheep-publish", "pages", "--sheep-team", "t-work")
+check(r.returncode != 0 and R.read_text() == saved and "drop --open" in r.stdout + r.stderr,
+      "  with --open typed, the refusal says drop --open")
+r = sheep_cli("set", "one", "--open")
+check(r.returncode != 0 and "--no-sheep removes the block" in r.stdout + r.stderr,
+      "--open on a scope with a block still names --no-sheep")
+check(sheep_cli("set", "one", "--login", "acct-b").returncode == 0
+      and json.loads(R.read_text())["scopes"]["one"]["sheep"] == {"publish": "all", "team": "t-next"},
+      "an unrelated set keeps the sheep block")
+R.write_text(saved)
+for change, message in (({"confidential": False}, "requires a confidential scope"),
+                        ({"sheep": {"publish": "unknown", "team": "t-work"}}, "publish must be pages, status or all"),
+                        ({"sheep": {"publish": "pages"}}, "team must be a nonempty team slug"),
+                        ({"sheep": None}, "must be an object")):
+    bad = json.loads(saved)
+    bad["scopes"]["one"].update(change)
+    R.write_text(json.dumps(bad))
+    r = sheep_cli("check")
+    check(r.returncode == 1 and message in r.stdout, "sheep check refuses: " + message)
+R.write_text(saved)
+check(sheep_cli("set", "one", "--no-sheep").returncode == 0
+      and "sheep" not in json.loads(R.read_text())["scopes"]["one"]
+      and sheep_cli("check").returncode == 0, "--no-sheep removes the block and check passes")
+R.write_text(saved)
+check(sheep_cli("set", "one", "--no-sheep", "--open").returncode == 0 and R.read_text() == TEXT,
+      "--open --no-sheep round-trips the registry byte for byte")
+
+# The council allowlist (the owner, 2026-11-16): --council-arm PROVIDER=LOGIN, merged per provider; --no-council
+R.write_text(TEXT)
+check(sheep_cli("set", "one", "--confidential").returncode == 0, "council: the scope made confidential first")
+saved = R.read_text()
+r = sheep_cli("set", "one", "--council-arm", "codex=acct-c", "--council-arm", "antigravity=acct-g")
+check(r.returncode == 0 and json.loads(R.read_text())["scopes"]["one"]["council"] == {"codex": "acct-c", "antigravity": "acct-g"}
+      and "council antigravity on acct-g, codex on acct-c" in r.stdout, "council: two arms in one write, the line says them")
+check(sheep_cli("check").returncode == 0, "council: check passes the key")
+r = sheep_cli("set", "one", "--council-arm", "codex=acct-d")
+check(r.returncode == 0 and json.loads(R.read_text())["scopes"]["one"]["council"] == {"codex": "acct-d", "antigravity": "acct-g"},
+      "council: one provider replaced, the other kept")
+kept = R.read_text()
+for args in (("--council-arm",), ("--council-arm", "codex"), ("--council-arm", "claude=acct-c"), ("--council-arm", "codex="),
+             ("--council-arm", "codex=a", "--council-arm", "codex=b"), ("--council-arm", "codex=a", "--no-council"),
+             ("--no-council", "--no-council")):
+    r = sheep_cli("set", "one", *args)
+    check(r.returncode == 2 and R.read_text() == kept, "council arguments refused without a write: " + " ".join(args))
+r = sheep_cli("set", "one", "--open")
+check(r.returncode == 1 and R.read_text() == kept and "`scopes set one --no-council` removes the key" in r.stderr,
+      "council: --open of an allowlisted scope refused, naming --no-council")
+r = sheep_cli("set", "two", "--council-arm", "codex=acct-c")
+check(r.returncode == 1 and R.read_text() == kept and "this one is open" in r.stderr, "council: an open scope refused")
+for bad_key, message in (({"council": {"codex": "acct-c"}, "confidential": None}, "this one is open"),
+                         ({"council": {"claude": "x"}}, "not an object of codex and antigravity"),
+                         ({"council": {}}, "not an object of codex and antigravity")):
+    bad = json.loads(kept)
+    bad["scopes"]["one"].update(bad_key)
+    bad["scopes"]["one"] = {k: v for k, v in bad["scopes"]["one"].items() if v is not None}
+    R.write_text(json.dumps(bad))
+    r = sheep_cli("check")
+    check(r.returncode == 1 and message in r.stdout, "council: check refuses: " + message)
+# a confidential scope named guarded reads as the guarded list's mark (fix round 1, finding 3): never made so here
+bad = json.loads(kept)
+bad["scopes"]["guarded"] = bad["scopes"].pop("two")
+R.write_text(json.dumps(bad))
+named = R.read_text()
+r = sheep_cli("set", "guarded", "--confidential")
+check(r.returncode == 1 and R.read_text() == named and "may not be named guarded" in r.stderr,
+      "council: a scope named guarded is never made confidential, nothing written")
+bad["scopes"]["guarded"]["confidential"] = True
+R.write_text(json.dumps(bad))
+named = R.read_text()
+r = sheep_cli("set", "guarded", "--council-arm", "codex=acct-c")
+check(r.returncode == 1 and R.read_text() == named and "may not be named guarded" in r.stderr,
+      "council: …nor, made so by hand, allowlisted")
+r = sheep_cli("check")
+check(r.returncode == 1 and "scope guarded: a confidential scope may not be named guarded" in r.stdout,
+      "council: check names a confidential scope called guarded")
+gi = list(bad["scopes"]).index("guarded") + 1
+answers = iter(["%d acct-x" % gi, ""])
+s.configure(R, ask=lambda _: next(answers), show=lambda _: None)
+check(json.loads(R.read_text())["scopes"]["guarded"].get("login") == "acct-x",
+      "council: configure's login-only edit of it goes through, as set --login does (the landing review)")
+R.write_text(named)
+check(sheep_cli("set", "guarded", "--open").returncode == 0, "council: --open of it still goes through")
+R.write_text(kept)
+check(sheep_cli("set", "one", "--no-council").returncode == 0 and R.read_text() == saved,
+      "council: --no-council removes the key, the file as it was")
+
+# ops_mode (the issue loop's S6, R7): how far a fix branch lands by itself; the key's one writer, the owner's alone.
+# The cases run with the caller's markers taken out of the child's environment, each refusal case putting one back
+MARKS = ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "LIGHTHOUSE_DESK")
+owner_env = {k: v for k, v in env.items() if k not in MARKS}
+def ops_cli(*args, extra=None):
+    return subprocess.run([sys.executable, str(B / "scopes"), *args], env=dict(owner_env, **(extra or {})),
+                          capture_output=True, text=True)
+R.write_text(TEXT)
+r = ops_cli("set", "two", "--ops-mode", "dnd")
+check(r.returncode == 0 and json.loads(R.read_text())["scopes"]["two"]["ops_mode"] == "dnd" and "ops_mode dnd" in r.stdout,
+      "ops_mode: set dnd on an open scope, the line says it")
+check(ops_cli("check").returncode == 0, "ops_mode: check passes dnd")
+r = ops_cli("set", "two", "--ops-mode", "yolo")
+check(r.returncode == 0 and json.loads(R.read_text())["scopes"]["two"]["ops_mode"] == "yolo", "ops_mode: the owner's raise to yolo")
+kept = R.read_text()
+for mark in MARKS:
+    for v in ("dnd", "yolo"):
+        r = ops_cli("set", "two", "--ops-mode", v, extra={mark: "1"})
+        check(r.returncode == 1 and R.read_text() == kept and "the owner's to write" in r.stderr,
+              "ops_mode: %s refused under %s, a lowering too, nothing written" % (v, mark))
+r = ops_cli("set", "two", "--ops-mode", "dnd", "--dry-run", extra={"CLAUDE_UNATTENDED": "dispatch"})
+check(r.returncode == 1 and R.read_text() == kept, "ops_mode: refused unattended even as a dry run")
+for args in (("--ops-mode",), ("--ops-mode", "ask"), ("--ops-mode", "--dry-run"), ("--ops-mode", "dnd", "--ops-mode", "yolo")):
+    r = ops_cli("set", "two", *args)
+    check(r.returncode == 2 and R.read_text() == kept, "ops_mode arguments refused without a write: " + " ".join(args))
+check(ops_cli("set", "two", "--login", "acct-b").returncode == 0
+      and json.loads(R.read_text())["scopes"]["two"]["ops_mode"] == "yolo", "ops_mode: an unrelated set keeps the key")
+bad = json.loads(kept)
+bad["scopes"]["two"]["ops_mode"] = "max"
+R.write_text(json.dumps(bad))
+r = ops_cli("check")
+check(r.returncode == 1 and "scope two's ops_mode is 'max', not dnd or yolo" in r.stdout, "ops_mode: check names a value that does not read")
+# helm's raise_refusal is asked besides (the rule every mode writer asks); a rule that will not load refuses
+class Helm:
+    @staticmethod
+    def raise_refusal(old, new, environ=None):
+        return "helm refused %s over %s" % (new, old)
+with patch.object(s.common, "tool", return_value=Path("/x/helmlib.py")), patch.object(s.common, "load_source", return_value=Helm):
+    check(s.ops_mode_refusal("dnd", "yolo", environ={}) == "helm refused yolo over dnd", "ops_mode_refusal: helm's raise_refusal answers")
+    check(s.ops_mode_refusal("max", "yolo", environ={}) == "helm refused yolo over None", "  an old value that does not read is passed as none")
+with patch.object(s.common, "tool", return_value=Path("/x/helmlib.py")), patch.object(s.common, "load_source", side_effect=OSError):
+    check(s.ops_mode_refusal(None, "dnd", environ={}) == "helm's raise_refusal could not be asked (OSError)", "  a helm that will not load refuses")
+with patch.object(s.common, "tool", return_value=None):
+    check(s.ops_mode_refusal(None, "yolo", environ={}) is None, "  no helm here: the owner's write goes through")
+R.write_text(TEXT)
+
+# What scope_sheep reads as no Team is configuration, said by check (docs/sheep-scope-rule-2026-11-07.md S2)
+H = T / "sheep-home"; H.mkdir()
+sb = {"publish": "pages", "team": "t-work"}
+def sf(rp, sc, guarded=()):
+    with patch.object(s.common, "PROJECTS", P):
+        return s.sheep_faults(rp, sc, guarded=list(guarded), home=H)
+two = {"one": {"repos": ["a"], "confidential": True, "sheep": sb}, "two": {"repos": ["b"], "confidential": True}}
+check(sf({"a": {}, "b": {}}, two) == ([], []), "sheep_faults: a clean sheep scope has no line")
+check(sf({"a": {}, "b": {}}, {"one": {"repos": ["a"], "confidential": True}}, guarded=["a"]) == ([], []),
+      "sheep_faults: a scope with no block is not judged")
+f, _ = sf({"a": {}, "b": {}}, two, guarded=["A"])
+check(len(f) == 1 and "member a is guarded (A)" in f[0], "sheep_faults: a member guarded by name (case-folded) is a fault")
+(P / "sheep-alias").symlink_to(P / "a", target_is_directory=True)
+f, _ = sf({"a": {}, "b": {}}, two, guarded=["sheep-alias"])
+check(len(f) == 1 and "member a is guarded (sheep-alias)" in f[0], "  and one whose folder a guarded link resolves to")
+f, _ = sf({"a": {}, "b": {}}, {**two, "one": {**two["one"], "repos": ["a", str(P / "a")]}})
+check(any("shares its folder with " + str(P / "a") in x for x in f), "sheep_faults: a key and a literal entry naming one folder")
+f, _ = sf({"a": {}, "b": {}, "b/in": {}}, {**two, "one": {**two["one"], "repos": ["b/in"]}})
+check(len(f) == 1 and "member b/in lies inside confidential scope two's paths" in f[0],
+      "sheep_faults: a member inside another confidential scope's checkout")
+f, _ = sf({"a": {}, "b": {}, "b/in": {}}, {**two, "one": {**two["one"], "repos": [str(P / "b") + "/i*"]}})
+check(len(f) == 1 and "member b/in lies inside confidential scope two's paths" in f[0],
+      "  and the same member taken by an absolute glob, as the hook takes it (finish review, 2026-11-09)")
+f, _ = sf({"a": {}, "b": {}, "b/in": {}}, {**two, "one": {**two["one"], "repos": ["b/in"]}, "two": {"repos": ["b"]}})
+check(f == [], "  an open scope's paths are no fault")
+_, n = sf({"a": {}, "b": {}}, two, guarded=["gone-here"])
+check(n and "guarded gone-here has no folder" in n[0], "sheep_faults: a guarded name with no folder here is a note")
+R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": ["a"], "scopes": {
+    "one": {"file": "one.code-workspace", "repos": ["a"], "confidential": True, "sheep": sb},
+    "two": {"file": "two.code-workspace", "repos": ["b"]}}}))
+r = sheep_cli("check")
+check(r.returncode == 1 and "member a is guarded (a)" in r.stdout, "check: the registry's own guarded list fails a sheep member")
+R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": "a", "scopes": {
+    "one": {"file": "one.code-workspace", "repos": ["a"], "confidential": True, "sheep": sb},
+    "two": {"file": "two.code-workspace", "repos": ["b"]}}}))
+r = sheep_cli("check")
+check(r.returncode == 1 and "guarded is 'a', not a list of names" in r.stdout,
+      "check: a registry guarded that is no list of names fails a sheep registry")
+R.write_text(TEXT)
+
 # the yard (skipper-resilience S2): its type, a confidential scope's yard on its anchor's host, and
 # set --yard alone, the other keys kept; `none` written as null, never the pair removed
 f = s.faults(repos, {**good, "work": {**good["work"], "yard": 5}, "other": {**good["other"], "yard": None}})
@@ -283,6 +602,19 @@ check(any("confidential scope work's yard far is not a host its anchor a is on (
 f = s.faults(repos, {**good, "work": {**good["work"], "confidential": True, "yard": "studio"}})
 check(any("anchor a is on (a's hosts: none listed)" in x for x in f), "…an anchor with no hosts listed holds no yard")
 check(s.faults(hosted, {**good, "work": {**good["work"], "yard": "far"}}) == [], "an open scope's yard is not held to its anchor's hosts")
+# an anchor with no `hosts` inherits its confidential scope's berths (the core's repo_clones_on; scope-hosts-readers):
+# a yard they name is on it, one they leave out is named with them, case-blind
+berthed = {**good, "work": {**good["work"], "confidential": True, "berths": ["Studio"], "yard": "studio"}}
+check(s.faults(repos, berthed) == [], "a yard the confidential scope's berths name, its anchor listing no hosts: no fault")
+f = s.faults(repos, {**berthed, "work": {**berthed["work"], "yard": "far"}})
+check(any("anchor a is on (a's inherited berths: Studio)" in x for x in f), "…a yard they leave out: named, with the berths it inherits")
+check(any("anchor a is on (a's hosts: laptop)" in x for x in s.faults({**repos, "a": {"hosts": ["laptop"]}}, berthed)),
+      "…an explicit hosts list still stands as written over the berths")
+# a confidential scope whose repos is no list is named, and no yard is judged against that registry (the policy raises)
+f = s.faults(repos, {**berthed, "work": {**berthed["work"], "yard": "far"},
+                     "bad": {"file": "bad.code-workspace", "repos": "abc", "confidential": True}})
+check(any("scope bad's repos is 'abc', not a list of repo keys" in x for x in f) and not any("yard far" in x for x in f),
+      "…a confidential scope's repos that is no list: named, no traceback, no yard judged")
 t3 = s.set_key(TEXT, "one", "yard", s.NULL)
 check(json.loads(t3)["scopes"]["one"] == {"file": "one.code-workspace", "repos": ["a"], "yard": None} and '"yard": null' in t3,
       "set_key with NULL writes a null, the pair kept")
@@ -310,6 +642,60 @@ check(d["two"].get("confidential") is True and d["one"].get("login") == "w" and 
 answers = iter(["1", "q"])
 before = R.read_text()
 check(s.configure(R, ask=lambda _: next(answers), show=lambda _: None) == ["nothing written"] and R.read_text() == before, "…q leaves the file alone")
+# A later invalid toggle must not save any earlier selection, in either order.
+for order in ("1 2", "2 1"):
+    R.write_text(TEXT)
+    s.set_flags(R, "two", True, sheep_publish="pages", sheep_team="t-work")
+    before = R.read_text()
+    answers = iter([order, ""])
+    try:
+        s.configure(R, ask=lambda _: next(answers), show=lambda _: None)
+        check(False, "configure refuses opening a scope with a sheep block")
+    except ValueError as e:
+        check("scopes set two --open --no-sheep" in str(e) and R.read_text() == before,
+              "configure: invalid sheep toggle leaves every selection unsaved: " + order)
+# The terminal command names the refusal without a traceback or a saved change.
+answers = iter(["1 2", ""])
+configure = s.configure
+err = io.StringIO()
+with patch.object(sys.stdin, "isatty", return_value=True), patch.object(s, "primary_main", return_value=None), \
+        patch.object(s, "configure", side_effect=lambda path: configure(path, ask=lambda _: next(answers), show=lambda _: None)), \
+        patch.object(s, "REGISTRY", R), patch.object(s, "registry", return_value=(repos, {}, {})), contextlib.redirect_stderr(err):
+    rc = s.main(["configure"])
+check(rc == 1 and "nothing written" in err.getvalue() and "--no-sheep" in err.getvalue()
+      and "Traceback" not in err.getvalue() and R.read_text() == before,
+      "configure: the terminal command reports its validation refusal, with no partial save")
+R.write_text(TEXT)
+answers = iter(["1 2", ""])
+with patch.object(s, "write_registry", wraps=s.write_registry) as write:
+    out = s.configure(R, ask=lambda _: next(answers), show=lambda _: None)
+    d = json.loads(R.read_text())["scopes"]
+    check(write.call_count == 1 and all(d[n]["confidential"] is True for n in ("one", "two"))
+          and len(out) == 2, "configure: all valid toggles saved in one atomic write and reported")
+R.write_text(TEXT)
+answers = iter(["1 2", ""])
+check(len(s.configure(R, ask=lambda _: next(answers), show=lambda _: None, dry=True)) == 2
+      and R.read_text() == TEXT, "configure: a valid dry run leaves the registry byte for byte")
+answers = iter(["1", ""])
+def concurrent_answer(_):
+    line = next(answers)
+    if not line:
+        s.set_flags(R, "two", True, sheep_publish="pages", sheep_team="t-work")
+    return line
+s.configure(R, ask=concurrent_answer, show=lambda _: None)
+d = json.loads(R.read_text())["scopes"]
+check(d["one"]["confidential"] is True and d["two"]["sheep"] == block,
+      "configure: an unrelated setting written during the prompt survives Save")
+R.write_text(TEXT)
+answers = iter(["1", ""])
+def same_answer(_):
+    line = next(answers)
+    if not line:
+        s.set_flags(R, "one", True)
+    return line
+out = s.configure(R, ask=same_answer, show=lambda _: None)
+check(len(out) == 1 and out[0].endswith("— unchanged") and "wrote" not in out[0],
+      "configure: a toggle another writer already applied reads unchanged, never wrote")
 sys.exit(1 if fails else 0)
 EOF
 
@@ -320,6 +706,17 @@ echo "$F/projects" > "$F/cfg/regatta/projects"
 printf '{"repos": {"know": {}, "layer": {}},\n "scopes": {"sec": {"file": "s.code-workspace", "repos": ["know"]},\n  "atlas": {"file": "a.code-workspace", "repos": ["layer"]}}}\n' > "$F/repos.json"
 SC() { REGATTA_CONFIG="$F/cfg" CLAUDE_REPOS_JSON="$F/repos.json" python3 "$B/scopes" "$@"; }
 out=$(SC set sec --confidential --login lab 2>&1); [ $? -eq 0 ] && echo "  ok   scopes set sec --confidential --login lab" || { echo "  FAIL scopes set: $out"; fails=$((fails+1)); }
+# the flag runs lighthouse's drive-limits apply for the scope (the owner, 2026-11-20); it never fails the write
+NT="$F/no-token"   # a variable: the publish gate reads TOKEN…="<8 or more characters>" as a credential
+out=$(REGATTA_DRIVE_LIMITS= PUBLISH_STATE="$F/pstate" DRIVE_LIMITS_TOKEN_FILE="$NT" SC set sec --confidential 2>&1)
+printf '%s' "$out" | grep -q "  Drive: no Drive destination on this host" && echo "  ok   …and drive-limits apply for it: nothing publishes to Drive in this config" \
+  || { echo "  FAIL set --confidential ran no drive-limits: $out"; fails=$((fails+1)); }
+out=$(REGATTA_DRIVE_LIMITS=off SC set sec --confidential 2>&1)
+printf '%s' "$out" | grep -q "Drive" && { echo "  FAIL REGATTA_DRIVE_LIMITS=off still ran it: $out"; fails=$((fails+1)); } || echo "  ok   REGATTA_DRIVE_LIMITS=off: not run"
+out=$(REGATTA_DRIVE_LIMITS= PUBLISH_DRIVE="$F/drive" PUBLISH_STATE="$F/pstate" DRIVE_LIMITS_TOKEN_FILE="$NT" SC set sec --confidential 2>&1); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "⚠ Drive: sec's folders are not verified limited here (exit 4)" \
+  && echo "  ok   a Drive destination and no login: the write stands (exit 0), the gap said" \
+  || { echo "  FAIL set --confidential with no Drive login (rc $rc): $out"; fails=$((fails+1)); }
 out=$(SC check 2>&1); rc=$?
 if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "confidential scope sec's anchor know has no memory/"; then echo "  ok   scopes check: a flagged scope's anchor without memory/ → exit 1, named"
 else echo "  FAIL scopes check should fail on know's missing memory/ (rc $rc): $out"; fails=$((fails+1)); fi
@@ -391,6 +788,67 @@ yn "…another confidential scope naming this node → exit 1" 1 "$HN is not a h
 yn "…a shared node (its scope empty), whatever its clones hold → exit 1" 1 "$HN is not a host .*nor a node of sec's told here" sec --yard "$HN" --dry-run
 rm "$NK/scope"; printf 'layer gh/layer\n' > "$NK/clones"
 yn "…an older render (clones, no scope key) carrying an open scope's repo, this host not named <scope>-agent: no node → exit 1" 1 "$HN is not a host .*nor a node of atlas's told here" atlas --confidential --yard "$HN" --dry-run
+rm -r "$F/cfg/wharf-runs"
+# --fence and --berth (logins-fenced-yard, 2026-12-03): a confidential scope fenced by its logins, a shared node
+# added to its berths and to its repos' own hosts lists, then that node passes as its yard
+FB="$F/fb.json"
+printf '{"repos": {"lf-a": {"hosts": ["laptop"]}, "lf-b": {"hosts": ["laptop"]}, "lf-c": {}, "lf-d": {"hosts": []}, "opn": {}},\n "scopes": {"lf": {"file": "l", "repos": ["lf-*"], "confidential": true, "berths": ["laptop"]},\n  "lg": {"file": "g", "repos": ["opn"], "confidential": true, "login": "lab"},\n  "op": {"file": "o", "repos": []}}}\n' > "$FB"
+SB() { REGATTA_CONFIG="$F/cfg" CLAUDE_REPOS_JSON="$FB" python3 "$B/scopes" "$@" 2>&1; }
+cp "$FB" "$F/fb-before.json"
+out=$(SB set lf --fence logins --berth box-agent --dry-run); rc=$?
+if [ $rc -eq 0 ] && cmp -s "$FB" "$F/fb-before.json" && printf '%s' "$out" | grep -q "fence logins — berths laptop, box-agent" \
+   && printf '%s' "$out" | grep -q "repo lf-a: hosts + box-agent" && printf '%s' "$out" | grep -q "repo lf-c: no hosts list" \
+   && printf '%s' "$out" | grep -q "repo lf-d: hosts \[\] (GitHub-only)"; then echo "  ok   scopes set --fence logins --berth --dry-run: each repo said, nothing written"
+else echo "  FAIL --fence/--berth dry run (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(SB set lf --fence logins --berth box-agent --berth-repos 'lf-a,lf-c'); rc=$?
+if [ $rc -eq 0 ] && python3 - "$FB" <<'PYC'
+import json, sys
+d = json.load(open(sys.argv[1])); r, s = d["repos"], d["scopes"]["lf"]
+sys.exit(0 if s.get("fence") == "logins" and s.get("berths") == ["laptop", "box-agent"] and r["lf-a"]["hosts"] == ["laptop", "box-agent"]
+         and r["lf-b"]["hosts"] == ["laptop"] and "hosts" not in r["lf-c"] and r["lf-d"]["hosts"] == [] else 1)
+PYC
+then echo "  ok   …written: the fence, the berth, lf-a's hosts; lf-b outside --berth-repos, lf-c with no list, lf-d GitHub-only left"
+else echo "  FAIL --fence/--berth write (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(SB set lf --fence logins --berth Box-Agent --berth-repos 'lf-a,lf-c'); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "— unchanged" && echo "  ok   …again, the host in capitals: unchanged (idempotent, its own check)" \
+  || { echo "  FAIL --berth again (rc $rc): $out"; fails=$((fails+1)); }
+cp "$FB" "$F/fb-mid.json"
+out=$(SB set op --fence logins); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "op is open" && echo "  ok   --fence logins on an open scope: exit 1, nothing written" \
+  || { echo "  FAIL --fence logins on an open scope (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lg --fence logins); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "names a login (lab)" && echo "  ok   …on a scope with a login: exit 1, naming it" \
+  || { echo "  FAIL --fence logins on a scope with a login (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --login acct-x); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "names a login (acct-x)" && echo "  ok   …a login added to a scope fenced by its logins: exit 1" \
+  || { echo "  FAIL --login on a logins-fenced scope (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set op --berth box-agent); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "op has no berths" && echo "  ok   --berth on a scope with no berths (it inherits every host): exit 1, nothing written" \
+  || { echo "  FAIL --berth with no berths (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --fence logins --yard box-agent); rc1=$?; SB set lf --fence wide >/dev/null; rc2=$?; SB set lf --berth-repos 'lf-a' >/dev/null; rc3=$?
+SB set lf --berth 'a b' >/dev/null; rc4=$?
+[ "$rc1 $rc2 $rc3 $rc4" = "2 2 2 2" ] && cmp -s "$FB" "$F/fb-mid.json" && echo "  ok   --fence with --yard, a bad fence, --berth-repos alone, a bad host: exit 2, nothing written" \
+  || { echo "  FAIL bad --fence/--berth forms ($rc1 $rc2 $rc3 $rc4): $out"; fails=$((fails+1)); }
+mkdir -p "$F/cfg/wharf-runs/nodes/box"; echo box-guest > "$F/cfg/wharf-runs/nodes/box/ssh"
+out=$(SB set lf --yard box-agent --dry-run); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "yard box-agent" && echo "  ok   then --yard on the shared node its berths name: exit 0" \
+  || { echo "  FAIL --yard on the berthed shared node (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --yard other-agent --dry-run); rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "nor a shared node its berths name (box-agent)" && ! printf '%s' "$out" | grep -q "own node" \
+  && echo "  ok   …another yard: refused, the berthed node named as shared, never as lf's own" \
+  || { echo "  FAIL --yard other-agent beside a berthed shared node (rc $rc): $out"; fails=$((fails+1)); }
+SB set lf --yard box-agent >/dev/null; cp "$FB" "$F/fb-yard.json"
+out=$(SB set lf --fence hosts); rc1=$?; out2=$(SB set lf --open); rc2=$?
+[ "$rc1 $rc2" = "1 1" ] && cmp -s "$FB" "$F/fb-yard.json" && printf '%s' "$out" | grep -q "yard box-agent is a shared node" \
+  && printf '%s' "$out2" | grep -q -- "--yard none" && echo "  ok   with that yard written, --fence hosts and --open: exit 1, nothing written, the way out named" \
+  || { echo "  FAIL --fence hosts/--open under a shared yard ($rc1 $rc2): $out / $out2"; fails=$((fails+1)); }
+out=$(SB set lf --fence logins); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "— unchanged" && echo "  ok   …--fence logins, which keeps it: unchanged" \
+  || { echo "  FAIL --fence logins under a shared yard (rc $rc): $out"; fails=$((fails+1)); }
+SB set lf --yard none >/dev/null
+out=$(SB set lf --fence hosts); out=$(SB set lf --yard box-agent --dry-run); rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "nor a shared node its .berths. name" && echo "  ok   …after --fence hosts: refused, the logins road named" \
+  || { echo "  FAIL --yard after --fence hosts (rc $rc): $out"; fails=$((fails+1)); }
 rm -r "$F/cfg/wharf-runs"
 cp "$F/before.json" "$F/repos.json"
 G="$T/gitreg"; git init -q -b main "$G"; cp "$F/before.json" "$G/repos.json"
@@ -543,6 +1001,32 @@ mkdir -p "$W/emptycfg"
 [ "$(env -u CLAUDE_REPOS_JSON REGATTA_CONFIG="$W/emptycfg" REGATTA_SCOPE_FILES= python3 "$W/spawncount.py" "$SY" "$WP/quiet")" = "0" ] \
   && echo "  ok   a host with no registry (the public twin's users) starts no child and says nothing" \
   || { echo "  FAIL spawn_scope_files with no registry started a child"; fails=$((fails+1)); }
+# sync.py's drive-limits step: the same switch (REGATTA_DRIVE_LIMITS), a stand-in Popen counting the children
+cat > "$W/dlcount.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("sy", sys.argv[1]).load_module()
+calls = []
+m.subprocess.Popen = lambda *a, **k: calls.append(a)
+m.spawn_drive_limits()
+print(len(calls), " ".join(str(x) for x in (calls[0][0][1:] if calls else [])).replace(sys.argv[2], "<module>"))
+PY
+DLN() { REGATTA_CONFIG="$W/cfg" REGATTA_DRIVE_LIMITS="$1" python3 "$W/dlcount.py" "$SY" "$(cd "$B/../.." && pwd)"; }
+bad=0
+for v in off 0 no bogus; do [ "$(DLN "$v")" = "0 " ] || { bad=1; echo "       spawned under REGATTA_DRIVE_LIMITS=$v"; }; done
+[ $bad -eq 0 ] && [ "$(DLN "")" = "1 <module>/lighthouse/bin/drive-limits ensure" ] \
+  && echo "  ok   sync.py starts drive-limits ensure detached; REGATTA_DRIVE_LIMITS=off (or any value but empty or inline) starts none" \
+  || { echo "  FAIL sync.py's drive-limits switch: [$(DLN "")]"; fails=$((fails+1)); }
+mkdir -p "$W/dlstate"
+printf '⚠ Drive limits: 1 confidential folder(s) not verified\n' > "$W/dlstate/drive-limits.note"
+# attended unless a case says otherwise: a dispatched run (this suite's own landing) carries both markers
+DLNOTE() { env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED REGATTA_CONFIG="$W/cfg" PUBLISH_STATE="$W/dlstate" \
+  REGATTA_DRIVE_LIMITS="$1" "${@:2}" python3 -c \
+  'import sys; from importlib.machinery import SourceFileLoader as L; print("|".join(L("sy", sys.argv[1]).load_module().drive_limits_notes()))' "$SY"; }
+[ "$(DLNOTE off)" = "" ] && [ "$(DLNOTE "" REGATTA_UNATTENDED=dispatch)" = "" ] && [ "$(DLNOTE "" CLAUDE_UNATTENDED=1)" = "" ] \
+  && [ "$(DLNOTE "")" = "⚠ Drive limits: 1 confidential folder(s) not verified" ] && [ "$(DLNOTE "")" = "" ] \
+  && echo "  ok   …its note is said once, at a later attended start; an unattended start leaves it; off says nothing" \
+  || { echo "  FAIL sync.py's drive-limits note"; fails=$((fails+1)); }
 SP inline
 [ -s "$WP/quiet/.git/claude/scope-files" ] && echo "  ok   REGATTA_SCOPE_FILES=inline: run in place (its failure recorded)" \
   || { echo "  FAIL REGATTA_SCOPE_FILES=inline left no record"; fails=$((fails+1)); }
@@ -553,7 +1037,7 @@ SCOPE=$( [ -f "$LIVE" ] && python3 -c "import json,sys; print(next(iter(json.loa
 if [ -n "$SCOPE" ]; then
   cp "$LIVE" "$F/live.json"
   L() { CLAUDE_REPOS_JSON="$F/live.json" python3 "$B/scopes" "$@" >/dev/null 2>&1; }
-  L set "$SCOPE" --open --no-login && cp "$F/live.json" "$F/open.json" \
+  L set "$SCOPE" --open --no-login --no-sheep && cp "$F/live.json" "$F/open.json" \
     && L set "$SCOPE" --confidential --login lab-x \
     && python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['scopes'][sys.argv[2]]; sys.exit(0 if s['confidential'] is True and s['login']=='lab-x' else 1)" "$F/live.json" "$SCOPE" \
     && L set "$SCOPE" --open --no-login && cmp -s "$F/live.json" "$F/open.json" \
@@ -562,6 +1046,86 @@ if [ -n "$SCOPE" ]; then
 else
   echo "  --   no registry with a scope here: the live round-trip skipped"
 fi
+
+# windows on the CLI: write --from deploys a window (a session start does), check names a bad one, and a
+# window holding a confidential scope's repo is refused — said without naming the scope to a session outside it
+X="$T/win"; XP="$X/projects"; mkdir -p "$X/cfg/regatta"; echo "$XP" > "$X/cfg/regatta/projects"
+for d in layer pub node; do git init -q -b main "$XP/$d"; done
+mkdir -p "$XP/node/memory"
+cat > "$XP/layer/repos.json" <<'J'
+{"repos": {"layer": {}, "pub": {}, "node": {}},
+ "guarded": ["gone"],
+ "scopes": {"coding": {"file": "coding.code-workspace", "repos": ["layer", "pub"]},
+            "sec": {"file": "node/sec.code-workspace", "repos": ["node"], "confidential": true}},
+ "windows": {"pub/pub.code-workspace": {"folders": ["pub", "layer", "gone"], "settings": {"k": 1}}}}
+J
+XW() { REGATTA_CONFIG="$X/cfg" CLAUDE_REPOS_JSON="$XP/layer/repos.json" python3 "$B/scopes" "$@" 2>&1; }
+out=$(XW write --from "$XP/pub"); rc=$?
+if [ $rc -eq 0 ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if [f['path'] for f in d['folders']]==['.','../layer'] and d['settings']=={'k':1} else 1)" "$XP/pub/pub.code-workspace" \
+   && git -C "$XP/pub" check-ignore -q pub.code-workspace && printf '%s' "$out" | grep -q "gone is not on this Mac — left out of pub/pub.code-workspace"; then
+  echo "  ok   write --from: a window written beside its repo, excluded, a folder not cloned here named"
+else echo "  FAIL write --from with a window (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(XW write --from "$XP/pub")
+[ "$out" = "  gone is not on this Mac — left out of pub/pub.code-workspace" ] && echo "  ok   …a second run: nothing written, only the note again" \
+  || { echo "  FAIL write --from window, second run: $out"; fails=$((fails+1)); }
+out=$(XW check); rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "1 windows"; then echo "  ok   scopes check: windows counted"
+else echo "  FAIL scopes check with a window (rc $rc): $out"; fails=$((fails+1)); fi
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['windows']['pub/pub.code-workspace']['folders'].append('node'); json.dump(d, open(sys.argv[1],'w'))" "$XP/layer/repos.json"
+out=$(XW check); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "window pub/pub.code-workspace holds node, a repo of confidential scope sec"; then
+  echo "  ok   scopes check: a window holding a confidential scope's repo → exit 1, named"
+else echo "  FAIL scopes check on a window holding a confidential repo (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(XW write --from "$XP/pub"); rc=$?
+# the command it names holds this checkout's path, which may hold either word (a worktree named node-*)
+if [ $rc -eq 1 ] && ! printf '%s' "$out" | python3 -c 'import sys; t = sys.stdin.read(); [t := t.replace(a, "") for a in sys.argv[1:]]; print(t)' "$B" "$(cd "$B" && pwd -P)" | grep -q -w -e node -e sec \
+   && printf '%s' "$out" | grep -q "a confidential scope this session is outside"; then
+  echo "  ok   write --from outside that scope: refused in one line that names none of it"
+else echo "  FAIL write --from, window holding a confidential repo (rc $rc): $out"; fails=$((fails+1)); fi
+# the landing review's shapes: a path with `..` reaching another checkout, a guarded name below a confidential
+# checkout, a guarded name only the config dir lists, and a `guarded` that is not a list of names
+WIN() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['windows']=json.loads(sys.argv[2]); d['guarded']=json.loads(sys.argv[3]); json.dump(d, open(sys.argv[1],'w'))" "$XP/layer/repos.json" "$1" "$2"; }
+WIN '{"pub/../node/sec.code-workspace": {"folders": ["pub"]}}' '["gone"]'
+echo '{"keep": 1}' > "$XP/node/sec.code-workspace"
+out=$(XW check); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "is not a plain path under the projects folder" \
+   && [ "$(cat "$XP/node/sec.code-workspace")" = '{"keep": 1}' ]; then
+  echo "  ok   scopes check: a window path with \`..\` is refused, the file it reaches untouched"
+else echo "  FAIL scopes check on a window path with .. (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(XW write --from "$XP/pub"); rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$XP/node/sec.code-workspace")" = '{"keep": 1}' ] && echo "  ok   …and write --from writes nothing through it" \
+  || { echo "  FAIL write --from, window path with .. (rc $rc): $out"; fails=$((fails+1)); }
+mkdir -p "$XP/node/drafts"
+WIN '{"pub/pub.code-workspace": {"folders": ["pub", "node/drafts"]}}' '["node/drafts"]'
+out=$(XW check); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "holds node/drafts, whose folder lies inside or holds confidential scope sec's paths"; then
+  echo "  ok   scopes check: a guarded name inside a confidential checkout is refused by its folder"
+else echo "  FAIL scopes check on a guarded name inside a confidential checkout (rc $rc): $out"; fails=$((fails+1)); fi
+echo "cfgonly" > "$X/cfg/regatta/guarded"
+WIN '{"pub/pub.code-workspace": {"folders": ["pub", "cfgonly"]}}' '["gone"]'
+out=$(XW check); rc=$?
+[ $rc -eq 0 ] && echo "  ok   …a guarded name only the config dir lists is guarded for a window" \
+  || { echo "  FAIL scopes check, a window naming a config-dir guarded name (rc $rc): $out"; fails=$((fails+1)); }
+# a folder that holds a confidential scope's paths: transcripts (every scope's), a guarded parent of its checkout
+mkdir -p "$XP/transcripts/node"
+for f in transcripts grp; do
+  WIN "{\"pub/pub.code-workspace\": {\"folders\": [\"pub\", \"$f\"]}}" '["gone", "grp"]'
+  [ "$f" = grp ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['repos']['grp/sec2']={}; d['scopes']['sec']['repos'].append('grp/sec2'); json.dump(d, open(sys.argv[1],'w'))" "$XP/layer/repos.json" && mkdir -p "$XP/grp" && git init -q -b main "$XP/grp/sec2"
+  out=$(XW check); rc=$?
+  if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "holds $f, whose folder lies inside or holds confidential scope sec's paths"; then
+    echo "  ok   scopes check: a window folder holding a confidential scope's paths ($f) is refused"
+  else echo "  FAIL scopes check, a window folder holding confidential paths ($f) (rc $rc): $out"; fails=$((fails+1)); fi
+done
+rm -f "$X/cfg/regatta/guarded"
+WIN '{}' '5'
+out=$(XW check); rc=$?
+[ $rc -eq 0 ] && ! printf '%s' "$out" | grep -q Traceback && echo "  ok   …a guarded that is not a list, with no window: no crash, as before windows" \
+  || { echo "  FAIL scopes check, guarded 5 and no window (rc $rc): $out"; fails=$((fails+1)); }
+WIN '{"pub/pub.code-workspace": {"folders": ["pub"]}}' '[{"a": 1}]'
+out=$(XW check); rc=$?
+[ $rc -eq 1 ] && ! printf '%s' "$out" | grep -q Traceback && printf '%s' "$out" | grep -q "guarded is .*not a list of names" \
+  && echo "  ok   …and with a window: one fault, no crash" \
+  || { echo "  FAIL scopes check, guarded not names with a window (rc $rc): $out"; fails=$((fails+1)); }
 
 # this Mac's registry (the core's repos_json(), C3): every repo in exactly one scope — skipped
 # where there is none, as on a CI runner

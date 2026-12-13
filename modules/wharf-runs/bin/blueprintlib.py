@@ -1,7 +1,7 @@
 """The blueprint: the committed Markdown file that says how to build one ship, its graph in the
-front matter and each block's brief in a `## <id>` section (docs/orchestration-orca-2026-10-15.md section 4, Q1 and Q2;
+front matter and each step's brief in a `## <id>` section (docs/orchestration-orca-2026-10-15.md section 4, Q1 and Q2;
 build step B6). `wharf check` validates and prints it; `wharf apply --dry-run` diffs it against Orca
-and the plan; B7's live `wharf apply` compiles it into one Orca Run (a Task per block, a gate per
+and the plan; B7's live `wharf apply` compiles it into one Orca Run (a Task per step, a gate per
 decision) with what this module computes: the order, the spec each Task carries, the digest.
 
     docs/blueprints/<yyyy-mm-dd>-<topic>.md
@@ -20,29 +20,28 @@ decision) with what this module computes: the order, the spec each Task carries,
     mode: dnd                            optional: default | ask | dnd | yolo — the ship's mode
                                          (skipper-modes S1), written to plan.json by its first apply;
                                          `helm mode` rewrites it there, and plan.json is what is read
-    blocks:
+    steps:                              legacy `blocks:` is also read; never both
       - id: b6a-probes                   [a-z0-9][a-z0-9-]*, unique
-        depends_on: []                   ids of earlier blocks
+        depends_on: []                   ids of earlier steps
         provider: orca                   orca | claude-code | shell
         agent: claude                    orca: claude | codex
         host: here                       here, or a host the repo lists in repos.json (a build Mac, a VM):
-                                         an Orca block starts there with worker-start --on <host>,
+                                         an Orca step starts there with worker-start --on <host>,
                                          the Orca environment paired under that name (wharf-on-orca S3);
                                          where the repo's scope has a yard, a host some scope's yard
                                          is (the yard has no launcher on any other);
-                                         `auto` (a claude-code block's): dispatch places it by berth
+                                         `auto` (a claude-code step's): dispatch places it by berth
                                          (skipper-modes S6b: the scope's berths, slots, load)
         tier: worker                     worker | sr-worker | architect | sr-architect | main |
                                          principal-architect | principal-worker: a principal tier
                                          runs at its own model and effort (TIER_RUN) unless named
         model: sonnet                    passed through to Orca or dispatch
-        effort: high                     low … max; on an Orca block only with a model (Orca's rule)
-        physical: none
+        effort: high                     low … max; on an Orca step only with a model (Orca's rule)
         done_when: {marker: "docs/x.md#B6a"}   one of marker, pr_merged, check, memo_answered, file
         timeout_seconds: 7200
         retries: 2                       0–2: B3's two; Orca's own breaker fires at three (R4)
-        lines: 800                       optional: the block's expected code lines (the block rule,
-                                         BLOCK_LINES below); `wharf check` warns past its top
+        lines: 800                       optional: the step's expected code lines (the step rule,
+                                         STEP_LINES below); `wharf check` warns past its top
       - id: d-runtime
         kind: decision                   a memo doc's items, compiled to one gated Task
         doc: docs/orchestration-orca-2026-10-15.md
@@ -58,14 +57,14 @@ decision) with what this module computes: the order, the spec each Task carries,
     Task: …  Tier: …  Why: …  Start here: …  Done means: …  Not this: …   (the handoff shape)
 
 The front matter is YAML, read by PyYAML's safe loader (the repo's already: bin/skill-frontmatter,
-CI) made strict: a key twice is refused, a date stays text, a YAML error names its line. Every `## ` heading in the body names a block (use `###` inside a brief);
-an orca or claude-code block must have one, with the six handoff lines.
+CI) made strict: a key twice is refused, a date stays text, a YAML error names its line. Every `## ` heading in the body names a step (use `###` inside a brief);
+an orca or claude-code step must have one, with the six handoff lines.
 
 The digest (Q1, Bernstein's P3 behaviour): sha256 over the front matter as sorted JSON plus the
 preamble and each section's text, whitespace at line ends ignored. `wharf check --accept` records
 it in plan.json (state.json is the page's cache, rewritten by every render, so plan.json is where
-it lasts); a later apply against a different digest is refused with the blocks that changed. A
-block's own digest names which. Python 3.9; PyYAML, as above.
+it lasts); a later apply against a different digest is refused with the steps that changed. A
+step's own digest names which. Python 3.9; PyYAML, as above.
 """
 import hashlib
 import json
@@ -121,9 +120,9 @@ def scope_yard_of(repo):
 
 
 TIERS = ("worker", "sr-worker", "architect", "sr-architect", "main", "principal-architect", "principal-worker")
-# A principal tier carries its own model and effort (docs/principal-tier-2026-10-26.md S5, D1-A): a block,
+# A principal tier carries its own model and effort (docs/principal-tier-2026-10-26.md S5, D1-A): a step,
 # a `helm send` or a dispatched brief that names the tier and no model runs at these, never at dispatch's
-# opus/high, which would be the tier in name only. The other tiers keep the block's model or the
+# opus/high, which would be the tier in name only. The other tiers keep the step's model or the
 # launcher's default, as before. `max` only after a named miss, and never below `xhigh`.
 TIER_RUN = {"principal-architect": ("fable", "xhigh"), "principal-worker": ("opus", "xhigh")}
 PRINCIPAL_EFFORTS = ("xhigh", "max")
@@ -144,34 +143,36 @@ DONE_WHEN = ("marker", "pr_merged", "check", "memo_answered", "file")
 LAUNCH = ("autofinish", "finish")
 MAX_RETRIES = 2
 DEEP = 4   # Orca's guide: "prefer parallel waves over chains deeper than three or four steps" (F2)
-# The block rule's size window, in expected code lines, tests included, docs and data not
-# (docs/self-tuning-2026-10-26.md, "Granularity", S4): a block — a blueprint block, or a step of a Course
+# The step rule's size window, in expected code lines, tests included, docs and data not
+# (docs/self-tuning-2026-10-26.md, "Granularity", S4): a step — a blueprint step, or a step of a Course
 # doc's Action plan — is sized inside 300–999, merged below 300, split past 1,000. This is the pin trim
 # re-reads: trim S3's window PR is to target these numbers (trim reads nothing here yet), and a merge is
 # the one thing that moves them. The architects' shared body states the same numbers as prose, and
 # test_wharf.sh fails when the two disagree. (The review gate's LARGE is its own number in its own unit:
 # a diff over 1,000 inserted lines, docs included, reviews at xhigh.)
-BLOCK_LINES = (300, 1000)   # (merge below, split above): a size over the second is warned of, never refused
+STEP_LINES = (300, 1000)   # (merge below, split above): a size over the second is warned of, never refused
 # The handoff shape (docs/handoff/*.md): a brief Orca or dispatch is handed whole
 BRIEF_LINES = ("Task", "Tier", "Why", "Start here", "Done means", "Not this")
 BRIEF_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(%s)(?:\*\*)?:" % "|".join(BRIEF_LINES), re.M)
 
-TOP_KEYS = {"ship", "repo", "skipper", "manager", "created", "mode", "blocks", "merge", "sent_by"}
+TOP_KEYS = {"ship", "repo", "skipper", "manager", "created", "mode", "steps", "blocks", "merge", "sent_by"}
 MERGE = {True: "yes", False: "no", "yes": "yes", "no": "no"}   # YAML 1.1 reads a bare yes/no as a bool
 MODES = ("default", "ask", "dnd", "yolo")   # helmlib.MODES: the same four words (skipper-modes S1)
 COMMON = {"id", "kind", "depends_on", "title"}
-WORK = COMMON | {"provider", "agent", "host", "tier", "model", "effort", "physical", "done_when",
+WORK = COMMON | {"provider", "agent", "host", "tier", "model", "effort", "done_when",
                  "timeout_seconds", "retries", "account", "yolo", "command", "launch", "branch", "owns", "live",
                  "lines"}
+# Accepted and ignored, so recorded and pinned blueprints still load unedited (an edit would change their digest).
+RETIRED_WORK = {"physical"}
 DECISION = COMMON | {"doc", "items", "options"}
 # What each provider refuses outright (the rest of WORK is open to every provider)
 # (Yolo is --dangerously-skip-permissions: stays off on Orca, Q3. An Orca worker's login is the
-# account registry's pick, `account: auto` (docs/orca-accounts-2026-10-16.md), never the block's: a
-# block that needs a named login is provider: claude-code with account. A shell block runs here: its
+# account registry's pick, `account: auto` (docs/orca-accounts-2026-10-16.md), never the step's: a
+# step that needs a named login is provider: claude-code with account. A shell step runs here: its
 # start text has no route to another host.)
 NOT_FOR = {"orca": {"command", "yolo", "account"},
            "claude-code": {"command", "yolo"},   # pickup seed takes no --yolo yet: refused, not dropped
-           "shell": {"agent", "model", "effort", "tier", "account", "yolo", "host", "retries"}}   # a shell block runs once (wharf's ledger)
+           "shell": {"agent", "model", "effort", "tier", "account", "yolo", "host", "retries"}}   # a shell step runs once (wharf's ledger)
 
 
 class BlueprintError(ValueError):
@@ -239,7 +240,7 @@ def _norm(text):
 
 
 def sections(body, first):
-    """(preamble, {id: (line, text)}, problems): every `## ` heading outside a fence names a block."""
+    """(preamble, {id: (line, text)}, problems): every `## ` heading outside a fence names a step."""
     pre, secs, problems = [], {}, []
     cur, fence = None, None
     for i, line in enumerate(body.split("\n")):
@@ -251,7 +252,7 @@ def sections(body, first):
         if fence is None and line.startswith("## "):
             sid = line[3:].strip()
             if not ID_RE.match(sid):
-                problems.append("line %d: `## %s` — every `## ` heading names a block (use ### inside a brief)" % (n, sid))
+                problems.append("line %d: `## %s` — every `## ` heading names a step (use ### inside a brief)" % (n, sid))
                 sid = "?%d" % n
             elif sid in secs:
                 problems.append("line %d: a second `## %s`" % (n, sid))
@@ -269,18 +270,26 @@ def _str_list(v):
 
 
 def hosts_of(repo):
-    """The hosts a block of REPO may name besides `here`: the repo's `hosts` in repos.json, every
-    host repos.json names for a repo it does not list (an absolute path), None when repos.json can't
-    be read (then any host-shaped name passes and the start finds out). No host literal here: a Linux
-    VM joins by its name in repos.json and an Orca environment paired under it (rules: Hosts,
-    2026-10-17; docs/linux-vm-hosts-2026-10-17.md, the host model)."""
+    """The hosts a step of REPO may name besides `here`, lower-cased, through the core's repo_host_policy (every
+    scope that takes the repo walked; a missing `hosts` inherits the scope's berths, present lists only narrow):
+    its order where the policy gives one, none where a confidential scope without berths keeps placement on the
+    judging host alone, and None where the repo inherits the fleet (an open scope with no berths, or no scope at
+    all) or repos.json can't be read: then any host-shaped name passes and the start's eligibility finds out. The
+    fleet is never spelt here: its nodes live on the hosts ref, which a lint never fetches, and read as `hosts`
+    alone a registry without the open repos' lists refused every step that names a host (scope-hosts-readers).
+    No host literal here: a Linux VM joins by its name in the fleet and an Orca environment paired under it
+    (rules: Hosts, 2026-10-17; docs/linux-vm-hosts-2026-10-17.md, the host model)."""
     try:
-        repos = json.loads((repos_json() or Path("/nonexistent/repos.json")).read_text()).get("repos") or {}
-    except (OSError, ValueError):
+        import common
+    except ImportError:
         return None
-    if isinstance(repos.get(repo), dict):
-        return set(repos[repo].get("hosts") or [])
-    return {h for r in repos.values() if isinstance(r, dict) for h in r.get("hosts") or []}
+    reg, torn = common.read_registry(repos_json() or "/nonexistent/repos.json")
+    if torn or not isinstance(reg, dict):
+        return None
+    order, deciding, _ = common.repo_host_policy(repo, reg)
+    if order is None:
+        return set() if deciding else None
+    return {h.lower() for h in order if isinstance(h, str)}
 
 
 def _yards():
@@ -296,27 +305,29 @@ def merge_of(meta):
     return MERGE.get(meta.get("merge")) if "merge" in meta else None
 
 
-def _check_block(s, i, problems, hosts=None, yards=None, yard_problems=None):
-    where = "block %d" % (i + 1)
+def _check_step(s, i, problems, hosts=None, yards=None, yard_problems=None):
+    where = "step %d" % (i + 1)
     if not isinstance(s, dict):
-        problems.append("%s: a block is a map of keys" % where)
+        problems.append("%s: a step is a map of keys" % where)
         return None
     sid = s.get("id")
     if not isinstance(sid, str) or not ID_RE.match(sid):
         problems.append("%s: id %r is not [a-z0-9][a-z0-9-]*" % (where, sid))
         sid = None
     else:
-        where = "block %s" % sid
+        where = "step %s" % sid
     kind = s.get("kind", "block")
+    if kind == "step":
+        kind = "block"
     deps = s.get("depends_on", [])
     if deps is None:
         deps = []
     if not _str_list(deps) and deps != []:
-        problems.append("%s: depends_on is a list of block ids" % where)
+        problems.append("%s: depends_on is a list of step ids" % where)
         deps = []
     if kind == "decision":
         for k in sorted(set(s) - DECISION):
-            problems.append("%s: %s is not a key of a decision block (%s)" % (where, k, ", ".join(sorted(DECISION))))
+            problems.append("%s: %s is not a key of a decision step (%s)" % (where, k, ", ".join(sorted(DECISION))))
         if not isinstance(s.get("doc"), str) or not s["doc"].endswith(".md"):
             problems.append("%s: doc names the memo doc (a .md path in the repo)" % where)
         items = s.get("items")
@@ -327,53 +338,54 @@ def _check_block(s, i, problems, hosts=None, yards=None, yard_problems=None):
         if "title" in s and not (isinstance(s["title"], str) and s["title"].strip()):
             problems.append("%s: title is a non-empty string" % where)
     elif kind == "block":
-        for k in sorted(set(s) - WORK):
-            problems.append("%s: %s is not a key of a block" % (where, k))
+        for k in sorted(set(s) - WORK - RETIRED_WORK):
+            problems.append("%s: %s is not a key of a step" % (where, k))
         p = s.get("provider")
         if p not in PROVIDERS:
             problems.append("%s: provider is one of %s" % (where, ", ".join(PROVIDERS)))
         else:
             for k in sorted(NOT_FOR[p] & set(s)):
-                problems.append("%s: %s is not for %s blocks" % (where, k, p))
+                problems.append("%s: %s is not for %s steps" % (where, k, p))
         if p == "orca":
             if s.get("agent") not in AGENTS:
-                problems.append("%s: an orca block names its agent: %s" % (where, " or ".join(AGENTS)))
+                problems.append("%s: an orca step names its agent: %s" % (where, " or ".join(AGENTS)))
             if "effort" in s and "model" not in s and not principal(s.get("tier")):   # a principal tier's is its model
-                problems.append("%s: effort needs a model on an Orca block (Orca's rule)" % where)
+                problems.append("%s: effort needs a model on an Orca step (Orca's rule)" % where)
         if p == "claude-code" and s.get("agent", "claude") != "claude":
-            problems.append("%s: a claude-code block's agent is claude" % where)
+            problems.append("%s: a claude-code step's agent is claude" % where)
         if p == "shell" and not (isinstance(s.get("command"), str) and s["command"].strip()):
-            problems.append("%s: a shell block has a command" % where)
+            problems.append("%s: a shell step has a command" % where)
         h = s.get("host", "here")
         if h == "auto" and s.get("provider") != "claude-code":
-            problems.append("%s: host auto is a claude-code block's (dispatch places it by berth); an Orca block names its host" % where)
+            problems.append("%s: host auto is a claude-code step's (dispatch places it by berth); an Orca step names its host" % where)
         elif h not in ("here", "auto") and not (isinstance(h, str) and HOST_RE.match(h) and (hosts is None or h in hosts)):
-            problems.append("%s: host is here or one of the repo's hosts in repos.json (%s)"
-                            % (where, ", ".join(sorted(hosts)) if hosts is not None else "unreadable"))
+            problems.append("%s: host is here or one the registry's host policy places the repo on (%s)"
+                            % (where, (", ".join(sorted(hosts)) or "none: the registry's lists admit no host")
+                               if hosts is not None else "unreadable"))
         elif h not in ("here", "auto") and yards is not None and h not in yards:
-            # the yard's tick starts a block on its own host or on another yard's Orca, nowhere else
-            # (skipper-resilience S2: a laptop-side pass for such a block is a later step's); `auto` is
+            # the yard's tick starts a step on its own host or on another yard's Orca, nowhere else
+            # (skipper-resilience S2: a laptop-side pass for such a step is a later step's); `auto` is
             # berth's at the start, which from the yard picks only a host it reaches (skipper-modes S6b)
             (problems if yard_problems is None else yard_problems).append(
                 "%s: host: %s has no launcher from the yard; run that step by hand or as a pickup" % (where, h))
         local = set(s.get("done_when") or {}) & {"file", "marker", "check"} if isinstance(s.get("done_when"), dict) else set()
         if h != "here" and local:
-            # wharf reads these in the block's worktree on this Mac; a remote block's is on its host
-            problems.append("%s: done_when's %s reads a worktree here; a block on %s ends by pr_merged or memo_answered"
+            # wharf reads these in the step's worktree on this Mac; a remote step's is on its host
+            problems.append("%s: done_when's %s reads a worktree here; a step on %s ends by pr_merged or memo_answered"
                             % (where, "/".join(sorted(local)), h))
         for k, allowed in (("tier", TIERS), ("effort", EFFORTS), ("launch", LAUNCH)):
             if k in s and s[k] not in allowed:
                 problems.append("%s: %s is one of %s" % (where, k, ", ".join(allowed)))
         if principal(s.get("tier")):
-            # a principal tier is its model and effort: a block that names less runs the tier in name only
+            # a principal tier is its model and effort: a step that names less runs the tier in name only
             tm, te = TIER_RUN[s["tier"]]
             if p == "claude-code" and ("model" in s or "effort" in s):
-                # dispatch runs a claude-code block at its section's Tier: line alone: a model or effort here
+                # dispatch runs a claude-code step at its section's Tier: line alone: a model or effort here
                 # would be shown and never run (refused, not dropped, as NOT_FOR's)
-                problems.append("%s: a claude-code block runs tier %s at %s %s from its brief; name no model or effort"
+                problems.append("%s: a claude-code step runs tier %s at %s %s from its brief; name no model or effort"
                                 % (where, s["tier"], tm, te))
             if s.get("agent", "claude") != "claude":
-                problems.append("%s: tier %s runs on Claude; a %s block names another tier" % (where, s["tier"], s.get("agent")))
+                problems.append("%s: tier %s runs on Claude; a %s step names another tier" % (where, s["tier"], s.get("agent")))
             if isinstance(s.get("model"), str) and tm not in s["model"].lower():
                 problems.append("%s: tier %s runs on %s; model %s would run it elsewhere — name another tier"
                                 % (where, s["tier"], tm, s["model"]))
@@ -382,7 +394,7 @@ def _check_block(s, i, problems, hosts=None, yards=None, yard_problems=None):
                                 % (where, s["tier"], te, s["effort"]))
         if "model" in s and not (isinstance(s["model"], str) and MODEL_RE.match(s["model"])):
             problems.append("%s: model %r is not a model name" % (where, s["model"]))
-        for k in ("physical", "account", "branch", "title"):
+        for k in ("account", "branch", "title"):
             if k in s and not (isinstance(s[k], str) and s[k].strip()):
                 problems.append("%s: %s is a non-empty string" % (where, k))
         if "branch" in s and isinstance(s["branch"], str) and not re.match(r"^claude/[a-z0-9-]+/\d{4}-\d{2}-\d{2}-[A-Za-z0-9._-]+$", s["branch"]):
@@ -396,7 +408,7 @@ def _check_block(s, i, problems, hosts=None, yards=None, yard_problems=None):
                                            and s["timeout_seconds"] > 0):
             problems.append("%s: timeout_seconds is a positive whole number" % where)
         if s.get("lines") is not None and not (isinstance(s["lines"], int) and not isinstance(s["lines"], bool) and s["lines"] >= 0):
-            problems.append("%s: lines is the block's expected code lines, a whole number such as 1200 (no comma or ~)" % where)
+            problems.append("%s: lines is the step's expected code lines, a whole number such as 1200 (no comma or ~)" % where)
         dw = s.get("done_when")
         if dw is not None:
             if not (isinstance(dw, dict) and len(dw) == 1 and next(iter(dw)) in DONE_WHEN):
@@ -408,24 +420,25 @@ def _check_block(s, i, problems, hosts=None, yards=None, yard_problems=None):
                 elif k == "marker" and "#" not in v:
                     problems.append("%s: done_when's marker is <doc>#<item>" % where)
                 elif k == "pr_merged" and p == "shell" and not s.get("branch"):
-                    problems.append("%s: done_when's pr_merged on a shell block needs its branch:" % where)
+                    problems.append("%s: done_when's pr_merged on a shell step needs its branch:" % where)
             if p == "claude-code":
                 # a seeded session ends by its own `helm report --status done`; Orca never completes its Task
-                problems.append("%s: a claude-code block ends by its own launch, not a done_when" % where)
+                problems.append("%s: a claude-code step ends by its own launch, not a done_when" % where)
         if p == "claude-code" and sid and not SEED_TOPIC_RE.match(sid):
-            problems.append("%s: a claude-code block's id is its seed topic: 3–40 of a-z, 0-9 and -, not -raw (bin/pickup)" % where)
+            problems.append("%s: a claude-code step's id is its seed topic: 3–40 of a-z, 0-9 and -, not -raw (bin/pickup)" % where)
         for k in ("owns", "live"):
             if k in s and not _str_list(s[k]):
                 problems.append("%s: %s is a list of paths or systems" % (where, k))
     else:
-        problems.append("%s: kind is block (the default) or decision" % where)
+        problems.append("%s: kind is step (the default) or decision" % where)
     return {"id": sid, "kind": kind, "deps": list(deps), "raw": s}
 
 
 def waves(blocks):
-    """[[ids]…]: each wave's blocks depend only on earlier waves. Raises on a cycle."""
-    left = {s["id"]: set(s["deps"]) for s in blocks}
-    order = [s["id"] for s in blocks]
+    """[[ids]…]: each wave's steps depend only on earlier waves. Raises on a cycle."""
+    steps = blocks  # positional and legacy keyword callers share this API
+    left = {s["id"]: set(s["deps"]) for s in steps}
+    order = [s["id"] for s in steps]
     out, done = [], set()
     while left:
         wave = [i for i in order if i in left and left[i] <= done]
@@ -439,7 +452,7 @@ def waves(blocks):
 
 
 def load(path, text=None, key=None, accepted=()):
-    """The blueprint, validated: {path, meta, blocks (file order), by_id, waves, preamble, sections,
+    """The blueprint, validated: {path, meta, steps (file order), by_id, waves, preamble, sections,
     warnings, yard_warnings}. Raises BlueprintError with every problem found. `key`: the registry key
     its repo is read as, in place of `repo:` (a pinned ship's pin: the yard never resolves a caller's
     path). `accepted`: digests a plan has accepted — a ship already in flight under one of them has a
@@ -471,11 +484,13 @@ def load(path, text=None, key=None, accepted=()):
     m = re.match(r"^(\d{4}-\d{2}-\d{2})-(.+)\.md$", path.name)
     if m and isinstance(name, str) and m.group(2) != name:
         warnings.append("the file is named for %s, its ship is %s" % (m.group(2), name))
-    raw = meta.get("blocks")
+    if "steps" in meta and "blocks" in meta:
+        problems.append("front matter: steps and blocks cannot both be present; use steps only")
+    raw = meta.get("steps", meta.get("blocks"))
     if not isinstance(raw, list) or not raw:
-        problems.append("front matter: blocks is a non-empty list")
+        problems.append("front matter: steps is a non-empty list")
         raw = []
-    blocks, by_id = [], {}
+    steps, by_id = [], {}
     # a `host:` is checked against the yards only where the repo's scope has one: with no yard set
     # anywhere (before the overlay's S3) nothing is refused that was not before
     repo = key or (meta["repo"] if isinstance(meta.get("repo"), str) else None)
@@ -483,82 +498,84 @@ def load(path, text=None, key=None, accepted=()):
     yards = set(_yards().values()) if yard else None
     yard_problems = []
     for i, s in enumerate(raw):
-        st = _check_block(s, i, problems, hosts_of(repo) if repo else None, yards, yard_problems)
+        st = _check_step(s, i, problems, hosts_of(repo) if repo else None, yards, yard_problems)
         if not st or not st["id"]:
             continue
         if st["id"] in by_id:
-            problems.append("block %s: a second block with this id" % st["id"])
+            problems.append("step %s: a second step with this id" % st["id"])
             continue
         by_id[st["id"]] = st
-        blocks.append(st)
-    for st in blocks:
+        steps.append(st)
+    for st in steps:
         for d in st["deps"]:
             if d == st["id"]:
-                problems.append("block %s: depends on itself" % d)
+                problems.append("step %s: depends on itself" % d)
             elif d not in by_id:
-                problems.append("block %s: depends_on %s, which is no block" % (st["id"], d))
-    for st in blocks:
-        # wharf fills <wt> with the one predecessor's worktree on this machine; a block on a host has
-        # its worktree there, so a launch after only such blocks would wait for ever (review 2026-10-18)
+                problems.append("step %s: depends_on %s, which is no step" % (st["id"], d))
+    for st in steps:
+        # wharf fills <wt> with the one predecessor's worktree on this machine; a step on a host has
+        # its worktree there, so a launch after only such steps would wait for ever (review 2026-10-18)
         if "<wt>" in str(st["raw"].get("command") or ""):
             deps = [by_id[d] for d in st["deps"] if d in by_id and by_id[d]["kind"] == "block"
                     and by_id[d]["raw"].get("provider") in ("orca", "claude-code")]
             far = [d["id"] for d in deps if d["raw"].get("host", "here") != "here"]
             if far and len(far) == len(deps):
-                problems.append("block %s: <wt> is a worktree here; %s runs on %s, its worktree is there"
+                problems.append("step %s: <wt> is a worktree here; %s runs on %s, its worktree is there"
                                 % (st["id"], far[0], by_id[far[0]]["raw"]["host"]))
     pre, secs, sp = sections(body, first)
     problems += sp
     for sid, (n, _) in secs.items():
         if sid in by_id or sid.startswith("?"):
             continue
-        problems.append("line %d: `## %s` is a section for no block" % (n, sid))
-    for st in blocks:
+        problems.append("line %d: `## %s` is a section for no step" % (n, sid))
+    for st in steps:
         st["section"] = secs.get(st["id"], (None, ""))[1]
         st["line"] = secs.get(st["id"], (None, ""))[0]
         if st["kind"] == "block" and st["raw"].get("provider") in ("orca", "claude-code"):
             if st["id"] not in secs:
-                problems.append("block %s: no `## %s` section — its brief is what the worker is handed" % (st["id"], st["id"]))
+                problems.append("step %s: no `## %s` section — its brief is what the worker is handed" % (st["id"], st["id"]))
             else:
                 have = set(BRIEF_RE.findall(st["section"]))
                 missing = [x for x in BRIEF_LINES if x not in have]
                 if missing:
                     problems.append("line %d: `## %s` lacks the handoff lines %s" % (st["line"], st["id"], ", ".join(missing)))
                 # a principal tier in one place and not the other runs the tier in name only: dispatch reads a
-                # claude-code run's from the section's Tier: line, wharf an Orca block's from its tier: key
+                # claude-code run's from the section's Tier: line, wharf an Orca step's from its tier: key
                 bt, kt = brief_tier(st["section"]), st["raw"].get("tier")
                 if bt == TIER_UNCLEAR:
                     problems.append("line %d: `## %s` says principal on its Tier: line but names no principal tier "
                                     "exactly (%s)" % (st["line"], st["id"], ", ".join(TIER_RUN)))
                 elif principal(bt) or principal(kt):
                     if kt and bt and bt != kt:
-                        problems.append("line %d: `## %s` says Tier: %s, its block tier: %s — one tier, both places"
+                        problems.append("line %d: `## %s` says Tier: %s, its step tier: %s — one tier, both places"
                                         % (st["line"], st["id"], bt, kt))
                     elif not kt and st["raw"].get("provider") == "orca":
-                        problems.append("block %s: its section says Tier: %s; an Orca block runs at its tier: key — name tier: %s there"
+                        problems.append("step %s: its section says Tier: %s; an Orca step runs at its tier: key — name tier: %s there"
                                         % (st["id"], bt, bt))
                     elif not bt and st["raw"].get("provider") == "claude-code":
-                        problems.append("line %d: `## %s` names no tier on its Tier: line; dispatch runs a claude-code block at "
+                        problems.append("line %d: `## %s` names no tier on its Tier: line; dispatch runs a claude-code step at "
                                         "what that line says — name %s there" % (st["line"], st["id"], kt))
-                # the builder rotation (trim S6): dispatch reads a claude-code block's coin class from its section's
-                # Tier: line alone (brief_rotates), never from the block's tier: key, so the two can disagree
+                # the builder rotation (trim S6): dispatch reads a claude-code step's size from its section's
+                # Tier: line alone (brief_size, since sized-odds 2026-11-14), never from the step's tier: key, so the
+                # two can disagree
                 if st["raw"].get("provider") == "claude-code":
-                    cls = brief_rotates(st["section"])
-                    if kt == "worker" and cls != "specced":
+                    size = brief_size(st["section"])
+                    if kt == "worker" and size != "gpt-mid":
                         warnings.append("line %d: `## %s` has tier: worker, but its Tier: line names neither worker nor Sonnet: "
                                         "dispatch reads the line, so the builder rotation %s — say worker there"
-                                        % (st["line"], st["id"], "draws for it as plain Opus, not specced" if cls
+                                        % (st["line"], st["id"], "draws for it as big (sr-worker's arms)" if size
                                            else "never draws for it"))
-                    elif kt and kt != "worker" and not principal(kt) and cls:
-                        # a problem, not a warning: wharf passes dispatch no tier, so an sr-worker block over a plain
-                        # line would draw Sonnet 3 times in 5 (coin-3in5's finish review, 2026-11-04)
+                    elif kt and kt != "worker" and not principal(kt) and size and (kt != "sr-worker" or size != "gpt-big"):
+                        # a problem, not a warning: wharf passes dispatch no tier, so an sr-worker step over a mid
+                        # line would draw Sonnet, another tier's any builder arm (coin-3in5's finish review, 2026-11-04)
                         problems.append("line %d: `## %s` has tier: %s, but its Tier: line reads as %s: dispatch reads the "
-                                        "line, so the builder coin would draw Sonnet for it — name %s there"
-                                        % (st["line"], st["id"], kt, cls, kt))
+                                        "line, so the builder coin would draw %s for it — name %s there"
+                                        % (st["line"], st["id"], kt, size,
+                                           "Sonnet" if size == "gpt-mid" else "a builder arm", kt))
     w = []
     if not problems:
         try:
-            w = waves(blocks)
+            w = waves(steps)
         except BlueprintError as e:
             problems += e.problems
     sections_text = {k: v[1] for k, v in secs.items()}
@@ -572,17 +589,17 @@ def load(path, text=None, key=None, accepted=()):
         raise BlueprintError(problems)
     if len(w) > DEEP:
         warnings.append("%d waves deep; Orca's guide: \"prefer parallel waves over chains deeper than three or four steps\"" % len(w))
-    work = [st for st in blocks if st["kind"] == "block"]
-    warnings += size_warnings([(st["id"], st["raw"].get("lines")) for st in work], "block")
+    work = [st for st in steps if st["kind"] == "block"]
+    warnings += size_warnings([(st["id"], st["raw"].get("lines")) for st in work], "step")
     if len(work) >= 2 and not chained(work, by_id):
-        warnings.append("%d work blocks and none waits on another (depends_on, directly or through a decision): "
-                        "nothing orders their work — a chain names each block's predecessor in depends_on (the block rule: the "
+        warnings.append("%d work steps and none waits on another (depends_on, directly or through a decision): "
+                        "nothing orders their work — a chain names each step's predecessor in depends_on (the step rule: the "
                         "driver is a blueprint with depends_on); siblings meant to run in parallel may ignore this" % len(work))
-    return {"path": str(path), "meta": meta, "name": name, "blocks": blocks, "by_id": by_id, "waves": w,
+    return {"path": str(path), "meta": meta, "name": name, "steps": steps, "blocks": steps, "by_id": by_id, "waves": w,
             "preamble": pre, "sections": sections_text, "warnings": warnings, "yard_warnings": yard_warnings}
 
 
-# ---------------------------------------------------------------------------- what a block compiles to
+# ---------------------------------------------------------------------------- what a step compiles to
 
 def _canon(x):
     return json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -594,13 +611,14 @@ def digest(blueprint):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def block_digests(blueprint):
+def step_digests(blueprint):
+    # This hash label is part of the accepted digest, including every legacy plan's pin.
     return {s["id"]: hashlib.sha256(_canon({"block": s["raw"], "section": s["section"]}).encode()).hexdigest()
-            for s in blueprint["blocks"]}
+            for s in blueprint.get("steps", blueprint.get("blocks", []))}
 
 
 def changes(old_blocks, new_blocks):
-    """(added, changed, removed) block ids between two block-digest maps."""
+    """(added, changed, removed) step ids between two step-digest maps."""
     old, new = old_blocks or {}, new_blocks or {}
     return (sorted(set(new) - set(old)), sorted(k for k in new if k in old and new[k] != old[k]),
             sorted(set(old) - set(new)))
@@ -653,16 +671,20 @@ def _check_tool():
 
 def _past_rules():
     """YARD_RULES_PAST, plus the rules as a Task made before B14b holds them: filled in with the
-    overlay's `bin/check`, which _check_tool() named first until then. Without it every pending Task
+    launcher folder's `check`, which _check_tool() named first until then. Without it every pending Task
     reads as spec drift and `wharf apply` re-specs whole plans (the B14b landing review)."""
     past = tuple(r.replace("{check}", _check_tool()) for r in YARD_RULES_PAST)
     try:
         import common
-        ov = common.overlay_root()
-    except Exception:  # noqa: BLE001 — no core on the path: no overlay to have named
-        ov = None
-    if ov:
-        home, p = str(Path.home()), str(Path(ov).expanduser() / "bin" / "check")
+        if hasattr(common, "launcher_bin"):
+            lb = common.launcher_bin()
+        else:
+            overlay = common.overlay_root()
+            lb = overlay / "bin" if overlay else None
+    except Exception:  # noqa: BLE001 — no core on the path: no launcher folder to have named
+        lb = None
+    if lb:
+        home, p = str(Path.home()), str(Path(lb).expanduser() / "check")
         past += tuple(r.replace("{check}", "~" + p[len(home):] if p.startswith(home + "/") else p)
                       for r in (YARD_RULES,) + YARD_RULES_PAST)
     return past
@@ -675,8 +697,8 @@ def yard_rules():
 
 
 def spec_of(blueprint, st, rules=True):
-    """The text an Orca Task carries as --spec: a block's section whole, the Yard rules below an orca
-    or claude-code block's (rules=False: the spec as it was before 2026-10-19, which diff() still
+    """The text an Orca Task carries as --spec: a step's section whole, the Yard rules below an orca
+    or claude-code step's (rules=False: the spec as it was before 2026-10-19, which diff() still
     takes as unchanged); a decision's question first."""
     s = st["raw"]
     if st["kind"] == "decision":
@@ -689,7 +711,7 @@ def spec_of(blueprint, st, rules=True):
 
 
 def remote_host(s, here):
-    """The host a block runs on when that is not this machine, else None: `here` and this machine's
+    """The host a step runs on when that is not this machine, else None: `here` and this machine's
     own name (repos.json lists it too) are both local, as bin/harness's peers() never names itself."""
     h = s.get("host", "here")
     return None if h in ("here", "auto", here) else h   # auto: placed by dispatch's berth at the start, from here
@@ -700,15 +722,15 @@ def host_label(st, here):
 
 
 def branch_of(blueprint, st, here):
-    """claude/<host>/<created>-<id>, unless the block names its branch. A decision has none, nor a
-    shell block unless it names one (a launch acts on its predecessor's branch)."""
+    """claude/<host>/<created>-<id>, unless the step names its branch. A decision has none, nor a
+    shell step unless it names one (a launch acts on its predecessor's branch)."""
     if st["kind"] == "decision" or (st["raw"].get("provider") == "shell" and not st["raw"].get("branch")):
         return None
     return st["raw"].get("branch") or "claude/%s/%s-%s" % (host_label(st, here), blueprint["meta"]["created"], st["id"])
 
 
 def owner_key():
-    """The doer a decision block names in the plan: the owner's lower-cased name (`regatta/owner`),
+    """The doer a decision step names in the plan: the owner's lower-cased name (`regatta/owner`),
     `owner` where none is set; on the owner's Macs the string helm's readers already match."""
     try:
         import common
@@ -718,11 +740,12 @@ def owner_key():
 
 
 def plan_fields(blueprint, st, here, repo):
-    """The plan.json task a block is (bin/helm task's keys): what the plan keeps that Orca has no slot for.
-    A task names its block (`block`, helm-vocabulary D2 Revised: the block is the description, the
-    task its execution) and its doer as `by` (D3-A; `owner` before rename S5)."""
+    """The plan.json task a step is (bin/helm task's keys): what the plan keeps that Orca has no slot for.
+    A task names its step (`step`, helm-vocabulary D2 Revised: the step is the description, the
+    task its execution) and its doer as `by` (D3-A; `owner` before rename S5).
+    The `block` alias serves older API callers; helmlib.save_plan writes only `step`."""
     s = st["raw"]
-    t = {"title": s.get("title") or st["id"], "ship": blueprint["name"], "block": st["id"], "repo": repo,
+    t = {"title": s.get("title") or st["id"], "ship": blueprint["name"], "step": st["id"], "block": st["id"], "repo": repo,
          "deps": list(st["deps"])}
     if st["kind"] == "decision":
         t.update(kind="human", by=owner_key(), provider="memo")
@@ -737,7 +760,7 @@ def plan_fields(blueprint, st, here, repo):
 
 
 def run_of(s):
-    """(model, effort) a block runs at: its own, else its principal tier's (TIER_RUN), else None for
+    """(model, effort) a step runs at: its own, else its principal tier's (TIER_RUN), else None for
     the launcher's own default."""
     tm, te = TIER_RUN[s["tier"]] if principal(s.get("tier")) else (None, None)
     return s.get("model") or tm, s.get("effort") or te
@@ -773,7 +796,7 @@ def brief_specced(text):
 
 # The plain-Opus line, whole: Opus (an optional version), an optional `high`, and an optional "per rule <name>" or
 # "per the rules' tier table" tail — nothing else. An allowlist, not a list of words that keep a line out: a line
-# that says anything more ("(hooks are gates; judgement is the work)", "(physical: …)", "x-high", another model)
+# that says anything more ("(hooks are gates; judgement is the work)", "(extra notes)", "x-high", another model)
 # is the writer's choice and stays off the coin (the finish review, 2026-11-03: a denylist let sr-worker-in-all-
 # but-the-word lines draw Sonnet). Probed on every Opus Tier: line of the briefs on all refs (2026-11-03): the three default forms, 132 lines, all match.
 PLAIN_OPUS_RE = re.compile(r"^(?:claude-)?opus(?:[ -]5(?:[.-]5)?)?(?:\s+`?high`?)?"
@@ -790,6 +813,29 @@ def brief_plain_opus(text):
     m = TIER_LINE_RE.search(text or "")
     line = (m.group(1) if m else "").strip().strip("*").strip()
     return bool(PLAIN_OPUS_RE.match(line))
+
+
+def brief_size(text):
+    """The size the builder coin draws a brief by (buildercoin's gpt_size): gpt-big, gpt-mid or None. A principal line
+    is None. A tier word decides alone: sr-worker is big, worker mid, and any other tier (architect, sr-architect,
+    main, ...) keeps its Claude route even when it names a model. Only a line with no tier word is read by its model
+    words (an Opus or Sonnet line)."""
+    match = TIER_LINE_RE.search(text or "")
+    line = match.group(1).lower() if match else ""
+    if "principal" in line:
+        return None
+    tier = brief_tier(text or "")
+    if tier == "sr-worker":
+        return "gpt-big"
+    if tier == "worker":
+        return "gpt-mid"
+    if tier:
+        return None
+    if re.search(r"\bopus\b", line):
+        return "gpt-big"
+    if re.search(r"\bsonnet\b", line):
+        return "gpt-mid"
+    return None
 
 
 def brief_rotates(text):
@@ -831,12 +877,10 @@ def describe(st):
         extra.append("launched by %s" % s["launch"])
     if s.get("lines") is not None:
         extra.append("%s lines expected" % format(s["lines"], ","))
-    if s.get("physical") and s["physical"] != "none":
-        extra.append("physical: %s" % s["physical"])
     return " ".join(b.strip() for b in bits) + (" · " + ", ".join(extra) if extra else "")
 
 
-# ---------------------------------------------------------------------------- the block rule's sizes
+# ---------------------------------------------------------------------------- the step rule's sizes
 
 # A Course doc's step (keel's STEP_RE, the shape the architects' body teaches) and its `· lines: <n>`
 # field, the step's expected code lines; keel reads after/gate/status and passes the rest by.
@@ -846,15 +890,15 @@ PLAN_HEAD_RE = re.compile(r"^(#+)\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b",
 
 
 def size_warnings(sized, what):
-    """One warning per (id, lines) past the block rule's window; None (no size given) is no warning."""
-    top = BLOCK_LINES[1]
-    return ["%s %s: %s expected code lines, past the block rule's %s — split it"
+    """One warning per (id, lines) past the step rule's window; None (no size given) is no warning."""
+    top = STEP_LINES[1]
+    return ["%s %s: %s expected code lines, past the step rule's %s — split it"
             % (what, i, format(n, ","), format(top, ",")) for i, n in sized if n is not None and n > top]
 
 
 def chained(work, by_id):
-    """True when some work block waits on another, directly or through a decision between them: a ship
-    whose work blocks all start at once (each after nothing, or after a decision alone) is no chain."""
+    """True when some work step waits on another, directly or through a decision between them: a ship
+    whose work steps all start at once (each after nothing, or after a decision alone) is no chain."""
     ids = {st["id"] for st in work}
 
     def reaches_work(sid, seen):
@@ -935,8 +979,8 @@ def graph_lines(blueprint, here):
     who = meta.get("skipper") or meta.get("manager")
     out = ["ship %s — repo %s%s, created %s" % (blueprint["name"], meta["repo"],
                                                   ", skipper %s" % who if who else "", meta["created"]),
-           "digest %s · %d blocks in %d waves" % (digest(blueprint)[:12], len(blueprint["blocks"]), len(blueprint["waves"]))]
-    width = max(len(s["id"]) for s in blueprint["blocks"])
+           "digest %s · %d steps in %d waves" % (digest(blueprint)[:12], len(blueprint["steps"]), len(blueprint["waves"]))]
+    width = max(len(s["id"]) for s in blueprint["steps"])
     for i, wave in enumerate(blueprint["waves"], 1):
         out.append("wave %d" % i)
         for sid in wave:
@@ -951,11 +995,11 @@ def graph_lines(blueprint, here):
 
 
 def as_json(blueprint, here):
-    return {"ship": blueprint["name"], "path": blueprint["path"], "meta": {k: v for k, v in blueprint["meta"].items() if k != "blocks"},
-            "digest": digest(blueprint), "block_digests": block_digests(blueprint), "waves": blueprint["waves"],
+    return {"ship": blueprint["name"], "path": blueprint["path"], "meta": {k: v for k, v in blueprint["meta"].items() if k not in ("steps", "blocks")},
+            "digest": digest(blueprint), "step_digests": step_digests(blueprint), "waves": blueprint["waves"],
             "warnings": blueprint["warnings"],
-            "blocks": [dict(st["raw"], id=st["id"], kind=st["kind"], depends_on=st["deps"],
-                           branch=branch_of(blueprint, st, here), section_line=st["line"]) for st in blueprint["blocks"]]}
+            "steps": [dict(st["raw"], id=st["id"], kind="step" if st["kind"] == "block" else st["kind"], depends_on=st["deps"],
+                           branch=branch_of(blueprint, st, here), section_line=st["line"]) for st in blueprint["steps"]]}
 
 
 # ---------------------------------------------------------------------------- the diff (Q2's drift)
@@ -991,17 +1035,19 @@ def _succeeded(row):
 
 
 def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled=(), repo=None):
-    """{"orca": rows, "plan": rows}, each row (action, block or None, detail) — Q2's drift, nothing called.
+    """{"orca": rows, "plan": rows}, each row (action, step or None, detail) — Q2's drift, nothing called.
 
     plan_tasks  plan.json's tasks (id → dict)
-    orca        None (no Run recorded: every block is created) or {"run", "tasks", "gates", "workers"}
+    orca        None (no Run recorded: every step is created) or {"run", "tasks", "gates", "workers"}
                 as Orca's CLI returned them
     answered    doc, items → (all answered?, the answers text) — the memo doc's word, for a gate
-    ended       block id → True when the plan says it is done or launched (a branch launched)
-    cancelled   Task ids a re-spec failed on purpose: never a block's again, never an orphan
+    ended       step id → True when the plan says it is done or launched (a branch launched)
+    cancelled   Task ids a re-spec failed on purpose: never a step's again, never an orphan
 
     Orca's actions: create, gate, resolve, start, stalled, complete, changed, failed, orphan, refuse,
     ok; the plan's: add, update, record, orphan, ok."""
+    # Independently installed peers may pass a blueprint dict made before load() added its alias.
+    steps = blueprint.get("steps", blueprint.get("blocks", []))
     rows = []
     tasks = (orca or {}).get("tasks") or []
     by_title = {}
@@ -1014,7 +1060,7 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
         gates.setdefault(g.get("task_id"), []).append(g)
     workers = _worker_view((orca or {}).get("workers"))
     mapped = {}
-    for st in blueprint["blocks"]:
+    for st in steps:
         rec = (plan_tasks.get(st["id"]) or {}).get("orca_task")
         hit = by_tid.get(rec) if rec and rec not in cancelled else None
         if not hit and by_title.get(st["id"]):
@@ -1026,7 +1072,7 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
         if hit:
             mapped[st["id"]] = hit
     used = {t.get("id") for t in mapped.values()}
-    # every Task carrying a block's title is that block's, the cancelled ones included: none is an orphan
+    # every Task carrying a step's title is that step's, the cancelled ones included: none is an orphan
     used |= {t.get("id") for sid in mapped for t in by_title.get(sid) or []}
     used |= set(cancelled)
     created = set()
@@ -1035,7 +1081,6 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
             st = blueprint["by_id"][sid]
             s = st["raw"]
             t = mapped.get(sid)
-            phys = s.get("physical")
             if t is None:
                 after = [d for d in st["deps"]]
                 rows.append(("create", sid, "task-create --task-title %s%s" % (sid, (" --deps " + ",".join(after)) if after else "")))
@@ -1043,8 +1088,7 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
                 if st["kind"] == "decision":
                     rows.append(("gate", sid, "gate-create on its task: %s#%s" % (s["doc"], ", ".join(s["items"]))))
                 elif not after:
-                    rows.append(("refuse", sid, "physical: %s — apply starts only physical: none" % phys) if phys and phys != "none"
-                                else ("start", sid, "ready once created: " + _start_text(blueprint, st, here)))
+                    rows.append(("start", sid, "ready once created: " + _start_text(blueprint, st, here)))
                 continue
             status = str(t.get("status") or "").lower()
             want_deps = sorted(mapped[d].get("id") if d in mapped else "<%s>" % d for d in st["deps"])
@@ -1055,6 +1099,10 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
                 drift.append("spec")
             if sorted(_deps_of(t)) != want_deps:
                 drift.append("deps")
+            if drift and ended and ended(st["id"]):
+                # the plan has it ended: re-speccing would only re-create done work, and the same pass's
+                # `complete` would then find no Task (a crash on task-update --id None, 2026-11-27)
+                drift = []
             if drift:
                 how = ("re-spec: fail it cancelled, create it again" if status in ("pending", "ready", "blocked")
                        else "a card: a dispatched worker's spec is never edited" if status == "dispatched"
@@ -1085,8 +1133,7 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
             if ended and ended(sid) and status != "completed":
                 rows.append(("complete", sid, "the plan has it ended, %s is %s: task-update completed" % (t.get("id"), status)))
             elif status == "ready" and not live:
-                rows.append(("refuse", sid, "physical: %s — apply starts only physical: none" % phys) if phys and phys != "none"
-                            else ("start", sid, _start_text(blueprint, st, here)))
+                rows.append(("start", sid, _start_text(blueprint, st, here)))
             elif status == "dispatched" and ds and not live and not any(_succeeded(d) for d in ds):
                 rows.append(("stalled", sid, "dispatch %s exited with no worker_done (S1: the tick's)" % ds[0].get("dispatchId")))
             elif status == "failed":
@@ -1095,14 +1142,15 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
                 rows.append(("ok", sid, "%s %s%s" % (t.get("id"), status, (", dispatch %s live" % live[0].get("dispatchId")) if live else "")))
     for t in tasks:
         if t.get("id") not in used:
-            rows.append(("orphan", None, "Orca task %s (%s, %s) is in the Run but no block of the file" % (
+            rows.append(("orphan", None, "Orca task %s (%s, %s) is in the Run but no step of the file" % (
                 t.get("id"), t.get("task_title"), t.get("status"))))
     # the plan's side: the tasks plan.json would hold
     orca_rows, rows = rows, []
     # a pinned ship's tasks carry its pin's repo key (wharf's ship_repo), not a `repo:` path
     repo = repo or blueprint["meta"]["repo"]
-    for st in blueprint["blocks"]:
+    for st in steps:
         want = plan_fields(blueprint, st, here, repo)
+        want.pop("block", None)  # compatibility alias, never a persisted field
         have = plan_tasks.get(st["id"])
         if have and have.get("seeded_branch"):
             # bin/pickup seed names the branch by the day it ran: read back, never predicted again
@@ -1112,8 +1160,8 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
             rows.append(("add", st["id"], "plan task %s (%s)%s" % (st["id"], want.get("provider"),
                                                                    (", orca_task %s (found by its title)" % t.get("id")) if t is not None else "")))
             continue
-        # a task written before rename S5 has no `block` (its id is the block's) and says `owner`, not `by`
-        have = dict(have, block=have.get("block") or st["id"], by=have.get("by") or have.get("owner"))
+        # a task written before rename S5 has no `step` (its id is the step's) and says `owner`, not `by`
+        have = dict(have, step=have.get("step", have.get("block")) or st["id"], by=have.get("by") or have.get("owner"))
         diffs = sorted(k for k, v in want.items() if have.get(k) != v)
         if diffs:
             rows.append(("update", st["id"], "plan task fields differ: %s" % ", ".join(diffs)))
@@ -1123,8 +1171,15 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
             rows.append(("record", st["id"], "orca_task %s (found by its title)" % t.get("id")))
     for name, have in sorted(plan_tasks.items()):
         if have.get("ship") == blueprint["name"] and name not in blueprint["by_id"]:
-            rows.append(("orphan", name, "plan task of this ship, no block of the file"))
+            rows.append(("orphan", name, "plan task of this ship, no step of the file"))
     return {"orca": orca_rows, "plan": rows}
+
+
+def _account_text(account):
+    """A start row's login: a label carries the reason dispatch requires of a named login; auto names none."""
+    if not account:
+        return ""
+    return " --account %s" % account + ("" if account in ("auto", "bound") else ' --account-why "blueprint: the step names its login"')
 
 
 def _start_text(blueprint, st, here):
@@ -1138,7 +1193,13 @@ def _start_text(blueprint, st, here):
             st["id"], on, s.get("agent", "claude"), mm, br)
     if s["provider"] == "claude-code":
         on = remote_host(s, here) or ("auto" if s.get("host") == "auto" else None)
-        # a named host is where the block must run (dispatch-queue S12: --on would only prefer it); auto is berth's pick
-        return "dispatch %s%s%s%s" % (br, (" --on auto" if on == "auto" else " --pin %s" % on) if on else "",
-                                      " --account %s" % s["account"] if s.get("account") else "", " --yolo" if s.get("yolo") else "")
+        # a named host is where the step must run (dispatch-queue S12: --on would only prefer it); auto is berth's pick
+        return "dispatch %s%s%s%s" % (br, (" --on auto" if on == "auto" else ' --pin %s --why "blueprint host: %s"' % (on, on)) if on else "",
+                                      _account_text(s.get("account")), " --yolo" if s.get("yolo") else "")
     return "sh -c %s, then task-update completed|failed" % json.dumps(s["command"])
+
+
+# Compatibility with independently installed peers using the earlier vocabulary.
+BLOCK_LINES = STEP_LINES
+_check_block = _check_step
+block_digests = step_digests

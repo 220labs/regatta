@@ -4,32 +4,106 @@
 # network. On a Mac some cases read the overlay's peers (atlas's docs-index, helm's helm_render
 # (plan_render before rename S5), plumb's knowledge-numbers) through the core's tool().
 #   bash modules/keel/tests/check.sh
+#   bash modules/keel/tests/check.sh --list-shards     (the partition, nothing run)
+#   bash modules/keel/tests/check.sh --shard NAME      (one group: a Linux job's)
+#   KEEL_CHECK_JOBS=1 bash …                           (one side part after another, unset: min(4, cgroup CPU quota))
+# The stand sweep shares modules/wharf-runs/bin/autofinish's records rule: changes there reach this suite.
+# Shards (suite-cap-split, 2026-12-03): the whole suite ran 12.1 min (median) on the fastest Linux runner and about
+# 36 to 40 on the slower ones, near or past their 40-minute step, so check-linux runs it as one job per shard (`keel-<shard>`
+# ids, .github/ci/share.sh reads --list-shards), as wharf-runs' shards do; a plain run is every part, as before, in
+# the same order: PRE one after another, then SIDE together, then POST one after another. Every suite passes on Linux.
 set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 rc=0
-# The module's own validate, beside the repo's (its marketplace row lands with the scrub).
-if command -v claude >/dev/null 2>&1; then
-  # captured, never on the job's own fds: the CLI leaves the pipes it was given O_NONBLOCK, and every later
-  # write of this suite could then fail EAGAIN on a loaded runner (docs/runner-interference-2026-11-02.md)
-  out=$(claude plugin validate --strict "$D/.." 2>&1 </dev/null) || { echo "plugin.json: claude plugin validate --strict fails"; printf '%s\n' "$out"; rc=1; }
+# the parts, each a file under tests/ (plugin: the module's own validate, below)
+PRE="plugin landing overruled plan_merge keel"
+SIDE="paste-paths owed test_lookout sheep_gate"
+POST="sheep_control sheep_trust routed ui decision picks course watch_job scope_pages"
+SHARDS="dlist side rest"
+shard_parts() {
+  case "$1" in
+    dlist) echo "$PRE" ;;
+    side) echo "$SIDE" ;;
+    rest) echo "$POST" ;;
+    *) return 2 ;;
+  esac
+}
+# every part in exactly one shard, and no shard naming a part this script does not run: a misspelt or a new part
+# fails here, before a Linux job could leave it out unseen
+listed=""; for sh in $SHARDS; do
+  got=$(shard_parts "$sh") || { echo "FAIL shard partition: $sh names no group"; exit 2; }; listed="$listed $got"; done
+for p in $PRE $SIDE $POST $listed; do
+  n=0; for q in $listed; do [ "$q" != "$p" ] || n=$((n + 1)); done
+  case " $PRE $SIDE $POST " in *" $p "*) ;; *) n=0 ;; esac
+  [ "$n" = 1 ] || { echo "FAIL shard partition: $p is in $n shards"; exit 2; }
+done
+PARTS="$PRE $SIDE $POST"
+case "$#:${1:-}" in
+  0:) ;;
+  1:--list-shards) for sh in $SHARDS; do printf '%s\t%s\n' "$sh" "$(shard_parts "$sh")"; done; exit 0 ;;
+  2:--shard) PARTS="$(shard_parts "$2")" || { echo "FAIL unknown shard: $2"; exit 2; } ;;
+  *) echo "usage: $0 [--list-shards | --shard NAME]" >&2; exit 2 ;;
+esac
+want() { case " $PARTS " in *" $1 "*) return 0 ;; esac; return 1; }
+jobs="${KEEL_CHECK_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(4))' "$D/../lib" 2>/dev/null || echo 4)
 fi
-echo "== landing lint"; bash "$D/landing.sh" || rc=1
-echo "== keel"; bash "$D/keel.sh" || rc=1
+# a leading zero or five digits refused too: either left the side loop below spinning (as helm's check.sh says)
+case "$jobs" in ''|*[!0-9]*|0*|?????*) echo "FAIL KEEL_CHECK_JOBS must be a whole number from 1 to 9999, got [$jobs]"; exit 2;; esac
+# Full Google Chrome dies on a Mac builder login with no display session (renderrelay's note): fall back to render_shell.
+if [ -z "${KEEL_CHROME:-}" ] && [ "$(uname -s)" = Darwin ]; then
+  kc=$(python3 -c 'import importlib.machinery as M, importlib.util as U, subprocess, sys
+s = U.spec_from_loader("m", M.SourceFileLoader("m", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); c = m.chrome_path(); ok = not c
+try: ok = ok or b"</html>" in subprocess.run([c, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--dump-dom", "about:blank"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+except (OSError, subprocess.TimeoutExpired): pass
+print("" if ok else (m.render_shell() or "/nonexistent/no-chrome"))' "$D/../bin/keel" 2>/dev/null) && [ -n "$kc" ] && export KEEL_CHROME="$kc"
+fi
+# PRE in its order, the list driving the run: a part with no arm here fails, and none runs that PRE lacks (round-1
+# review: hand-written handlers beside the list could leave a new part out of every shard)
+for p in $PRE; do
+  want "$p" || continue
+  case "$p" in
+    plugin)   # the module's own validate, beside the repo's (its marketplace row lands with the scrub)
+      command -v claude >/dev/null 2>&1 || continue
+      # captured, never on the job's own fds: the CLI leaves the pipes it was given O_NONBLOCK, and every later
+      # write of this suite could then fail EAGAIN on a loaded runner (docs/runner-interference-2026-11-02.md)
+      out=$(claude plugin validate --strict "$D/.." 2>&1 </dev/null) || { echo "plugin.json: claude plugin validate --strict fails"; printf '%s\n' "$out"; rc=1; } ;;
+    landing) echo "== landing lint"; bash "$D/landing.sh" || rc=1 ;;
+    overruled) echo "== overruled"; bash "$D/overruled.sh" || rc=1 ;;
+    plan_merge) echo "== plan merge"; bash "$D/plan_merge.sh" || rc=1 ;;
+    keel) echo "== keel"; bash "$D/keel.sh" || rc=1 ;;
+    *) echo "FAIL $p: a PRE part with no runner in check.sh"; rc=1 ;;
+  esac
+done
 # the other four share nothing (each its own mktemp dir and state dirs): side by side once keel.sh
 # is done, each printed whole in this order once it ends (suite-time, 2026-10-23)
-O=$(mktemp -d); pids=()
+O=$(mktemp -d); pids=(); running=()   # pids: start order, for wait and print; running: the pool's
 # cut short (Ctrl-C, check's TERM, CI's timeout): the suites are ended too — background jobs ignore
 # SIGINT — and what each printed so far is shown, not deleted unseen with $O (landing review)
-halt() { kill ${pids[@]+"${pids[@]}"} 2>/dev/null
+halt() { kill ${running[@]+"${running[@]}"} 2>/dev/null
   for f in "$O"/*; do [ -s "$f" ] && { echo "== $(basename "$f") (cut short)"; cat "$f"; }; done; exit "$1"; }
 trap 'rm -rf "$O"' EXIT; trap 'halt 130' INT; trap 'halt 143' TERM
-for s in paste-paths owed test_lookout sheep_gate; do bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); done
+side=""; for s in $SIDE; do want "$s" && side="$side $s"; done
+for s in $side; do
+  while :; do
+    # a slot is read from the parts still running, pruned once seen ended, as lighthouse's pool does (helm's check.sh too): a pid kept after
+    # its part ended could be handed to another process and hold the slot (the fix round's second review)
+    live=()
+    for p in ${running[@]+"${running[@]}"}; do kill -0 "$p" 2>/dev/null && live+=("$p"); done
+    running=(${live[@]+"${live[@]}"})
+    [ "${#running[@]}" -lt "$jobs" ] && break
+    sleep 0.1
+  done
+  bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); running+=($!)
+done
 i=0
-for s in paste-paths owed test_lookout sheep_gate; do
+for s in $side; do
   wait "${pids[$i]}" || rc=1; i=$((i+1))
   echo "== $s"; cat "$O/$s"; rm -f "$O/$s"
 done
-# sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8) and picks (rabbit-holes S3)
-# after them: alone, until someone shows they share nothing with the four
-for s in sheep_control routed ui decision picks; do echo "== $s"; bash "$D/$s.sh" || rc=1; done
+# sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8), picks (rabbit-holes S3) and
+# course (S9) after them, watch_job (lookout-realtime S5), then scope_pages (sheep-teams S4), sheep_trust (hooks-everywhere)
+# beside sheep_control: alone, until someone shows they share nothing with the four
+for s in $POST; do want "$s" || continue; echo "== $s"; bash "$D/$s.sh" || rc=1; done
 exit $rc

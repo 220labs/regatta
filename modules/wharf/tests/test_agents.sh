@@ -9,13 +9,13 @@
 # xhigh (D1-A), each with the Receipt its hand-back owes. No network, no model.
 #   bash modules/wharf/tests/test_agents.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/.." && pwd)"   # the module (B6)
 A="$B/agents"
 # keel is a peer (its own module, or an overlay's legacy bin/): found through the core, its cases skipped without it.
 KEEL=$(python3 "$B/../regatta/bin/regatta" which keel 2>/dev/null) || KEEL=""   # none: a line on stdout, exit 1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 echo "agents: the architect pair has one body"
 shared() { awk '/^<!-- shared:/{f=1} f' "$1"; }
@@ -49,6 +49,9 @@ check "$(echo "$phead" | grep -c '`complete`, `incomplete` (an arm failed, refus
 check "$(echo "$phead" | grep -c "stays \`sounder\`'s, run at \`effort: xhigh\` beside the council")" "1" "  …a venture stays sounder's"
 check "$(grep -c 'principal' <(sed -n 's/^description: //p' "$P") | awk '{print ($1 > 0)}') $(awk '/^<!-- shared:/{exit} {print}' "$P" | grep -c '/Users/')" "1 0" "  …its description says principal, its head names no absolute home path"
 check "$(grep -c "agents/principal-architect.md" <(shared "$A/architect.md"))" "1" "the shared marker names the fourth file"
+
+check "$(shared "$A/architect.md" | grep -c 'the step rule')" "1" "the shared architect body names the blueprint unit a step"
+check "$(grep -c 'one-step ship' "$B/skills/todo/SKILL.md")" "1" "todo describes the seed as a one-step ship"
 
 # A probe without these runs every user hook against the real repos (sync, the vault commit and
 # push, the transcript archive) in auto mode, with Bash and the claude.ai connectors (Gmail send,
@@ -147,6 +150,8 @@ check "$(python3 "$KEEL" parse "$T/shape.md" | python3 -c 'import json,sys; i=js
   "1 D3 ['A', 'B', 'C'] B '' new" "the example parses: three options, Recommended B, an empty answer"
 # …but for its placeholder `Reversible: yes|no`, which keel lint warns on until the architect picks (the Keel, 2026-10-15)
 check "$(python3 "$KEEL" lint "$T/shape.md")" "$T/shape.md: warning: D3 (line 7): no \`Reversible: yes|no\` line — no default can ever take it (yolo, the stand sweep); mark it above \`➤ Recommended:\`" "…and lints clean (bullets, no pre-fill) but for the placeholder Reversible mark"
+check "$(grep -c '^| [ABC] |' "$T/shape.md") $(grep -c '^| | Gets | Costs or risks | Outcome when |$' "$T/shape.md")" "3 1" \
+  "…with its trade-offs table, a row per option and the outcome column, which keel lint asks for (d-tradeoffs)"
 check "$(python3 "$KEEL" parse "$T/shape.md" | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["reversible"])')" "None" \
   "…and its Reversible: mark is the placeholder, unmarked until the architect picks (E12)"
 else echo "  --   keel not installed: the D-item shape cases skipped"; fi

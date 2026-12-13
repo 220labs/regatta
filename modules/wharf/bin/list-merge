@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """list-merge — git's merge driver for the lists every branch appends to: TODO.md and CHANGELOG.md, and the
 publish gate's `.helloworld/allowlist.txt`, merged as a set (set_merge).
+Also installs `merge.keel.driver`: `keel` mode delegates plan headers to keel's own reader,
+falling back to ordinary text merging when the optional peer is absent.
 
     list-merge <base> <ours> <theirs> <path>      the result goes into <ours>; exit 0 clean, 3 conflict
-    list-merge install [<repo>] [--check] [--here] [--force]
-                                                   set (or check) <repo>'s `merge.union.driver`; one that is
+    list-merge install [<repo>] [--check] [--union-only] [--here] [--force]
+                                                   set (or check) <repo>'s union and keel drivers; one that is
                                                    not list-merge's is left alone without --force
 
 Why (the owner, 2026-11-02: TODO.md's ids, then "can you apply this to release notes as well?"): two
@@ -58,6 +60,7 @@ import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 DRIVER_NAME = "union"
 CONFLICT = 3
@@ -535,18 +538,29 @@ def main_copy(path):
     return there if os.path.isfile(there) else None
 
 
-def driver_line(me):
+def driver_line(me, plan=False):
     """This file through its own shebang; 0 is clean, 3 a conflict (git's 1); anything else, a gone file, a
     missing interpreter or a crash included, is git's union, so no merge ever jams or keeps ours alone. %P
-    bare: git quotes it itself (the landing review, probed: a quoted one arrived as `'TODO.md'`)."""
+    bare: git quotes it itself (the landing review, probed: a quoted one arrived as `'TODO.md'`).
+    The keel driver text-merges when this file is gone, cannot start or fails (any exit but 0 and 3, which
+    is keel's or the text merge's marked conflict): never a conflict that left %A as ours alone, and never a
+    union of a doc. The text merge labels the other side as git does (GITHEAD_<oid> holds the merged
+    branch's name), so `keel merge-driver --resolve` can verify the conflict (round 2's review), and diffs
+    with histogram, as git's own merge does, where git has the flag (round 3's review)."""
     p = shlex.quote(me)
+    if plan:
+        return (f'[ -x {p} ] && {p} keel %O %A %B %P %L; s=$?; [ $s = 0 ] && exit 0; [ $s = {CONFLICT} ] && exit 1; '
+                f'n=$(env | sed -n "s/^GITHEAD_[0-9a-f]*=//p" | head -n 1); '
+                f'e=$(git merge-file --diff-algorithm=histogram -L HEAD -L base -L "${{n:-theirs}}" --marker-size=%L %A %O %B 2>&1); '
+                f'r=$?; [ $r = 129 ] && exec git merge-file -L HEAD -L base -L "${{n:-theirs}}" --marker-size=%L %A %O %B; '
+                f'[ $r = 0 ] || echo "$e" >&2; exit $r')
     return (f'[ -x {p} ] && {p} %O %A %B %P; s=$?; [ $s = 0 ] && exit 0; [ $s = {CONFLICT} ] && exit 1; '
             f'e=$(git merge-file --union --diff-algorithm=histogram %A %O %B 2>&1); r=$?; '
             f'[ $r = 129 ] && exec git merge-file --union %A %O %B; [ $r = 0 ] || echo "$e" >&2; exit $r')
 
 
-def install(repo, check=False, here=False, force=False):
-    """<repo>'s `merge.union.driver`, naming the main checkout's copy of this file (`--here`: this copy,
+def install_one(repo, check=False, here=False, force=False, plan=False):
+    """One of <repo>'s union/keel drivers, naming the main checkout's copy of this file (`--here`: this copy,
     wherever it is — the suite's)."""
     me = os.path.realpath(__file__) if here else main_copy(os.path.realpath(__file__))
     if me is None:
@@ -555,13 +569,15 @@ def install(repo, check=False, here=False, force=False):
     if not os.access(me, os.X_OK):
         print(f"list-merge: {me} is not executable: every merge would fall back to union (chmod +x it)")
         return 1 if check else 2
-    want = driver_line(me)
-    key = f"merge.{DRIVER_NAME}.driver"
+    want = driver_line(me, plan=plan)
+    name = "keel" if plan else DRIVER_NAME
+    key = f"merge.{name}.driver"
     r = subprocess.run(["git", "-C", repo, "config", "--get", key], capture_output=True, text=True)
     have = r.stdout.strip()  # any scope: a driver the owner set globally is theirs too (round 2's review)
     if have == want:
         return 0
-    if have and not OURS_RE.search(have) and not force:
+    owned = (re.search(r"list-merge'? keel %O %A %B %P\b", have) if plan else OURS_RE.search(have))
+    if have and not owned and not force:
         if check:
             print(f"list-merge: {repo}: {key} is someone else's ({have[:60]}); left as it is (--force replaces it)")
             return 1
@@ -569,21 +585,63 @@ def install(repo, check=False, here=False, force=False):
     if check:
         print(f"list-merge: {repo}: {key} is {have or 'unset'}; want {want}")
         return 1
-    for k, val in ((key, want), (f"merge.{DRIVER_NAME}.name", "list-merge: TODO.md and CHANGELOG.md by item, else union")):
+    description = "keel: derived plan headers, else text" if plan else "list-merge: TODO.md and CHANGELOG.md by item, else union"
+    for k, val in ((key, want), (f"merge.{name}.name", description)):
         w = subprocess.run(["git", "-C", repo, "config", "--local", k, val], capture_output=True, text=True)
         if w.returncode != 0:
             print(f"list-merge: {repo}: git config {k}: {w.stderr.strip()}", file=sys.stderr)
             return 2
-    print(f"list-merge: {os.path.basename(os.path.abspath(repo))}: merges TODO.md and CHANGELOG.md by item"
+    what = "merges keel plan headers" if plan else "merges TODO.md and CHANGELOG.md by item"
+    print(f"list-merge: {os.path.basename(os.path.abspath(repo))}: {what}"
           + (" (the driver moved)" if have else ""))
     return 0
 
 
+def install(repo, check=False, here=False, force=False, union_only=False):
+    result = install_one(repo, check, here, force)
+    return result if union_only else max(result, install_one(repo, check, here, force, plan=True))
+
+
+KEEL_CONFLICT = 3  # keel merge-driver's deliberate conflict (its MERGE_CONFLICT), markers written
+
+
+def keel_merge(args):
+    """Optional peer: without keel, the attribute is an ordinary text merge, never union. keel's 0 is
+    clean and its 3 a conflict it marked; anything else (an older peer's argparse 2, a Stop or a crash's
+    1) left <ours> as it was, so the text merge below runs, keeping both sides (round 1's review)."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+        import core_path
+        core_path.add()
+        import common
+        tool = common.tool("keel")
+        if tool:
+            r = subprocess.run([sys.executable, str(tool), "merge-driver", *args])
+            if r.returncode in (0, KEEL_CONFLICT):
+                return r.returncode
+    except (ImportError, OSError, RuntimeError):
+        pass
+    base, ours, theirs = args[:3]
+    size = args[4] if len(args) > 4 and args[4].isdigit() else None
+    theirs_name = [v for k, v in os.environ.items() if re.fullmatch(r"GITHEAD_[0-9a-f]{40,64}", k)]
+    labels = ["-L", "HEAD", "-L", "base", "-L", theirs_name[0] if len(theirs_name) == 1 else "theirs"]
+    argv = [*labels, *(["--marker-size=" + size] if size else []), ours, base, theirs]
+    r = subprocess.run(["git", "merge-file", "--diff-algorithm=histogram", *argv],   # git's own merge's diff
+                       stderr=subprocess.PIPE)
+    if r.returncode == 129:   # a git before the flag: a usage error that touched nothing
+        r = subprocess.run(["git", "merge-file", *argv])
+    elif r.stderr:
+        sys.stderr.buffer.write(r.stderr)
+    return 0 if r.returncode == 0 else CONFLICT if 0 < r.returncode < 128 else 1
+
+
 def main(argv):
+    if len(argv) in (5, 6) and argv[0] == "keel":
+        return keel_merge(argv[1:])
     if argv[:1] == ["install"]:
         rest = [a for a in argv[1:] if not a.startswith("--")]
         return install(rest[0] if rest else ".", check="--check" in argv[1:], here="--here" in argv[1:],
-                       force="--force" in argv[1:])
+                       force="--force" in argv[1:], union_only="--union-only" in argv[1:])
     if len(argv) == 4:
         return run_merge(*argv)
     print(__doc__.split("\n\n")[0], file=sys.stderr)

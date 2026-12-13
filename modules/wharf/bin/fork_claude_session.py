@@ -232,13 +232,24 @@ def announce(root: Path, session_id: str, title: str, hold_s: float = 4.0):
         entry.unlink(missing_ok=True)
 
 
+def _env_shell_prefix(env: dict) -> str:
+    """The shell words before claude's own: `[CLAUDE_CODE_OAUTH_TOKEN="$(tr …)" ]exec [env K=V … ]`. A token
+    login's CLAUDE_CODE_OAUTH_TOKEN carries its file's path (pickup's shell_env, from account's `token_file`), read as
+    the shell starts, and is a shell assignment before `exec`: never in the script, never on env's argv (ps)."""
+    env = env or {}
+    tok = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+    rest = [shlex.quote(f"{k}={v}") for k, v in env.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"]
+    assign = f'CLAUDE_CODE_OAUTH_TOKEN="$(tr -d \'\\r\\n\' < {shlex.quote(tok)})" ' if tok else ""
+    return assign + "exec " + ("env " + " ".join(rest) + " " if rest else "")
+
+
 def open_in_terminal(cwd: Path, argv: list, env: dict = None):
     """Run argv in a new Terminal.app window — a clean login shell, no CLAUDECODE=1 inherited.
     env (bin/account's start env, e.g. CLAUDE_CONFIG_DIR) goes in front of the command."""
     if sys.platform != "darwin":
         sys.exit("--terminal needs macOS (Terminal.app via osascript)")
-    pre = "env " + "".join(f"{shlex.quote(f'{k}={v}')} " for k, v in env.items()) if env else ""
-    script = f"cd {shlex.quote(str(cwd))} && exec {pre}{shlex.join(argv)}"   # what the shell runs
+    pre = _env_shell_prefix(env)
+    script = f"cd {shlex.quote(str(cwd))} && {pre}{shlex.join(argv)}"   # what the shell runs
     literal = script.replace("\\", "\\\\").replace('"', '\\"')            # as an AppleScript string
     # A new window opens on the desktop in view, so the view moves first: activating Terminal
     # switches to the desktop its windows are on (Desktop 5, bin/tiling), and the delay lets the

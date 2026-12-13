@@ -11,25 +11,61 @@
                                   a `/finish --yolo` launch outside a `merge: auto` repo stops
                                   at a ready PR, which automerge would otherwise launch (E12);
                                   a held launch's own session (held_launch()) gets it unasked.
+                                  Readied, a `lander-hold` (the lander's own brake, stuck-ships S5)
+                                  comes off for any reason and its record in this Mac's
+                                  lander.json with it; the owner's `hold` never does.
                                   Both ready and merge refuse a PR that changes a path the
-                                  branch's `<branch>-raw` never changed — main's newer work
+                                  branch's raw backup (or validated accepted-local tip) never changed — main's newer work
                                   undone by a stale rebuild (strays()); --drops-ok if meant.
-                                  Both also refuse, in an unattended /finish the autofinish sweep
-                                  started, a curated diff that touches a gate (bin/autofinish's
-                                  GATES and the repo's exclusions): the sweep judged the tip
-                                  before the run's own edits (refuse_sweep_gate()).
+                                  Both also refuse, in an unattended /finish, a curated diff its
+                                  launch's own slice holds, and on every unattended road one that
+                                  changes the passkey pin (bootstrap.sh's regatta/board-keys): the
+                                  start judged the tip before the run's own edits
+                                  (refuse_sweep_gate()). No gated path holds since 2026-12-05.
   pr hold                         label this branch's PR `hold` as build CI's own (check_ci.py's
                                   marker and ownership note), so `pr ready` releases it; an
                                   owner's unmarked hold is kept and nothing claimed. /finish
                                   step 11.2, before it pushes onto a PR already ready.
+  pr ask-ci                       label this branch's PR `ci-asked` without touching `hold` or
+                                  the body (ci-linux-scope S5 / ci-solid S13), so a held PR's
+                                  push runs check-linux; quiet no-op when no open PR exists yet.
   pr strays [--local]             the same check alone, offline — /finish step 9, before the push:
                                   exit 1 with the list, else `strays: none`
-  pr merge [--drops-ok]           rebase-merge it (the one method the repos allow, D9). Only
+  pr strays --accept-prepared TIP  before any fetch/rebase, save this checkout's accepted local
+                                  tip for a retained prepared build; keep its original -raw.
+  pr strays --forget-prepared     discard that baseline before an ordinary history rebuild.
+  pr route                        offline: how /finish launches this repo — `route: vault` when the
+                                  base's workflow.json lists an `in_place` path with a tracked file
+                                  the base's root .gitignore does not ignore, or when the base does
+                                  not read (the vault: knowledge-commit, step 10), else `route: pr`
+                                  (11.1–11.4). An ignored in_place path is the session's local state
+                                  (a dream scope-pass lands past it included): a scope's knowledge
+                                  home (knowledge-home init) launches as a plain PR repo (2026-10-31).
+  pr merge [--drops-ok]           rebase-merge it (D9's method); a repo that allows merge
+                                  commits only gets a merge commit, and one allowing neither
+                                  is refused, never squashed (common.merge_method). Only
                                   on the owner's approval — at the laptop's keyboard, or their
                                   explicit yes to this PR on the other Mac; /finish asks. Then, for
                                   every branch this one CARRIES whose content is then proved
                                   on origin/main: close its open PR as "Launched via #N",
                                   record it with its commit; sync.py archives it at the next start.
+                                  Hosted CI that never started (hosted-ci-never-blocks): when every
+                                  required context not passed failed because GitHub never started its
+                                  job, in GitHub's own not-started words (common.job_not_started with
+                                  a NOT_STARTED_RE annotation; no steps and no runner alone is not
+                                  enough), the merge stands on wharf-runs'
+                                  `check --verify` VERIFIED pass of the head's tree instead, said on the
+                                  PR (one comment a head and its contexts) and posted as each such
+                                  context's `success` status; never when a context failed for real. When a
+                                  peer still runs, the merge waits on it within one AUTOMERGE_WAIT: a
+                                  status-only never-started context gets its local pass posted at once,
+                                  while a never-started check run posts only once every peer passed, and
+                                  stops without posting if one is still pending at the end.
+  pr merge --board FILE            a board land (helm-board-ux S5): the owner's passkey over this PR's
+                                  head, verified again (wharf-runs' boardsign: the pinned key, the ledger
+                                  of ids autofinish-run --by board started minutes ago and never refused),
+                                  then that head merged as the merge's sha (a held PR stays held); a
+                                  required check not green refuses.
   pr carried [--launched-via N]   what this branch carries — content taken from other claude/*
                                   branches, as the checkpoint hook recorded it in
                                   .git/…/claude/carries — one `Carries: <branch> (<kind>, PR
@@ -65,22 +101,57 @@
                                   touches main. Exit 0 restacked, rerun or nothing to do, 1 refused, 2 not now
                                   (checks running, GitHub or git unanswerable, a lost lease);
                                   --all exits 0 or 2, each refusal on its PR.
-  pr carry <before> <after> [--base <ref>]
+  pr carry <before> <after> [--base <ref>] [--scope <cmds>]
                                   CI's question after a push (check.yml, check-linux.yml): does <after>
                                   on <base> (default origin/main) add and remove, file by file and in
                                   order, the lines <before> did on its fork, TODO.md and CHANGELOG.md
                                   aside? `CARRY …` exit 0, else `RUN …` exit 1: the workflow then keeps
-                                  <before>'s green instead of the whole line.
+                                  <before>'s green instead of the whole line. --scope (check-linux.yml's
+                                  alone: share.sh linux-cmds, one command a line) carries over the paths
+                                  whose lines differ too when check_scope.py, this pr's own tree's copy,
+                                  SKIPs every command for them; a .github/ path is never silent, and
+                                  the line names the paths carried over.
+
+  pr stuck [--json] [--dry-run]   on the repo's scope yard, else the primary laptop: list ready
+                                  claude/* PRs by stop kind. DIRTY conflicts restack refuses at a
+                                  local head request refinish for the tick; list conflicts stay with restack.
+                                  Required reds are reported by source, never rerun here (from
+                                  origin/<base>'s main-protection.json, none when absent). An
+                                  unarmed PR reruns its newest non-skipped automerge.yml run at
+                                  that head, through `autofinish-run lander spend reruns` first,
+                                  when origin/<base> holds automerge.yml.
+                                  Holds and live runs are listed without action; a `lander-hold`
+                                  with no record in this Mac's lander.json is `orphan`, the owner's
+                                  (stuck-ships S5, raised once by the tick, S3). --dry-run spends
+                                  nothing. Exit 2 when ownership or an input cannot be read.
+
+Without GitHub (github-optional S2, 2026-10-24): on a repo whose forge (common.forge) is `none` or
+`git`, there is no pull request, and `/finish --local`'s path is the default — here, not in the skill,
+so every rule that names `pr merge` holds it too:
+  pr status / ready               say there is no pull request, and that `pr merge` lands the branch
+                                  (ready still refuses strays and a sweep's gate, as on GitHub)
+  pr merge [--drops-ok]           the branch fast-forwards main in the primary checkout, only when
+                                  wharf-runs' `check --verify` finds the whole check line passed for
+                                  the branch tip's tree (A3) — the stand-in for the CI GitHub runs —
+                                  and the tip holds main (and, on `git`, the remote's main); on `git`
+                                  it then pushes main, which the pre-push hook admits (A2, its
+                                  lib/main_push.py). Prints a `rollback:` line, as on GitHub.
+  pr carried                      the records alone; --launched-via needs a pull request
 
 Token and host come from hooks/common.py: the token git already has, nothing new. Base is the
 repo's main (workflow.json "main", else main). docs/record/repo-sync-2026-09-22.md.
 """
+# cq: new-giant pr is the one verb every landing road runs, its re-judges beside it; a split into lib/ is TODO.md [pr-split]
+
 import collections
 import datetime
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -98,6 +169,52 @@ import common  # noqa: E402
 def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30).stdout.strip()
 
+
+READY_HEADS_MAX = 20   # dispatch-queue's OWNED_HEADS_MAX
+
+
+def record_finish_ready(pr, branch):
+    """Freeze the ready head in the owning finish's protected state before releasing draft."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return
+    gd = git("rev-parse", "--absolute-git-dir")
+    if not os.path.isabs(gd):
+        return
+    path = Path(gd) / "claude/autofinish.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(state, dict) or state.get("session") != sid or state.get("ended"):
+        return
+    head = (pr.get("head") or {}).get("sha") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
+        sys.exit("pr: NOT readied — the PR head is not this finish's checked HEAD; push first")
+    # every head this finish readied for this PR (head-moved-own-push): a landing that fixes itself readies again, and
+    # the queue's landed road takes a merge at any of them as its own
+    same = state.get("ready_pr") == pr["number"] and state.get("ready_branch") == branch
+    heads = [h for h in (state.get("ready_heads") or []) if isinstance(h, str)] if same else []
+    if same and isinstance(state.get("ready_head"), str) and state["ready_head"] not in heads:
+        heads.append(state["ready_head"])
+    heads = [h for h in heads if h != head][-(READY_HEADS_MAX - 1):] + [head]
+    state.update(ready_head=head, ready_pr=pr["number"], ready_branch=branch, ready_heads=heads)
+    tmp = path.with_name(".%s.%d" % (path.name, os.getpid()))
+    try:
+        tmp.write_text(json.dumps(state) + "\n")
+        os.replace(tmp, path)
+    except OSError as ex:
+        sys.exit("pr: NOT readied — its head receipt could not be saved: %s" % ex)
+
+
+
+def pr_link(slug, pr):
+    """`[repo#N (title)](url)`: the form keel's Stop hook asks of every PR a reply names (the owner, 2026-11-11:
+    every PR with its link and a summary, in casual chats too). Lines a session quotes into its report print it, so
+    the quote passes the hook as it is; the title's brackets and parens are dropped, so the link still parses."""
+    title = re.sub(r"[\[\]()]", "", pr.get("title") or "").strip()[:80] or "no title"
+    url = pr.get("html_url") or f"https://github.com/{slug}/pull/{pr['number']}"
+    return f"[{slug.split('/')[-1]}#{pr['number']} ({title})]({url})"
 
 def carried(slug, tok, launched_via=None):
     """The lines for /finish: what the hook recorded, per source branch. With `launched_via` —
@@ -143,8 +260,8 @@ def carried(slug, tok, launched_via=None):
     record = branches.common_dir(repo) / "claude" / branches.LAUNCHED_NAME  # `landed` before rename S4, still read
     for source, recs in by_source.items():
         b = known.get(source)
-        pr = common.find_pr(slug, source, tok)
-        tag = f"PR #{pr['number']}" if pr else "no PR"
+        pr = common.find_pr(slug, source, tok) if slug else None   # no slug: a forge without pull requests
+        tag = pr_link(slug, pr) if pr else "no PR"
         kinds = ", ".join(sorted({k for k, _ in recs}))
         if b is None:
             lines.append(f"Carries: {source} ({kinds}, {tag}) — the branch no longer exists")
@@ -154,7 +271,7 @@ def carried(slug, tok, launched_via=None):
             continue
         proof = branches.prove(repo, b, tgt) if tgt else None
         if not proof:
-            lines.append(f"Carries: {source} ({kinds}, {tag}) — carried by #{launched_via} but not proved on "
+            lines.append(f"Carries: {source} ({kinds}, {tag}) — carried by [{slug.split('/')[-1]}#{launched_via} (this landing)](https://github.com/{slug}/pull/{launched_via}) but not proved on "
                          f"main: left open, stays not on main")
             continue
         if b.live:
@@ -181,6 +298,118 @@ def carried(slug, tok, launched_via=None):
     return lines
 
 
+def accepted_strays_path():
+    return Path(must("rev-parse", "--absolute-git-dir")) / "claude/strays-accepted.json"
+
+
+def validate_accepted_strays(record, branch, any_session=False):
+    """Validate ownership evidence, never turn it into review or merge permission. (tip, its new prose paths);
+    ANY_SESSION reads another session's record too (accepted_strays: its prose additions only)."""
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if (not isinstance(record, dict) or record.get("version") != 1 or record.get("branch") != branch
+            or not isinstance(record.get("session"), str) or not record["session"]
+            or (me and record["session"] != me and not any_session)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(record.get("tip") or ""))):
+        raise ValueError("the accepted tip, branch or session does not match")
+    tool = common.tool("build-review")
+    if not tool:
+        raise ValueError("build-review is unavailable to validate preparation")
+    br = common.load_source("pr_prepared_review", str(tool))
+    preparation = br.prepared_evidence(Path.cwd())
+    if (not preparation or preparation.get("phase") != "published"
+            or record.get("preparation") != preparation):
+        raise ValueError("the published preparation no longer matches the accepted tip's evidence")
+    raw = must("rev-parse", "--verify", f"refs/heads/{branch}-raw^{{commit}}")
+    if raw != preparation.get("raw") or preparation.get("backup") != branch + "-raw":
+        raise ValueError("the original raw backup no longer matches preparation")
+    tip = record["tip"]
+    must("cat-file", "-e", tip + "^{commit}")
+    must("merge-base", "--is-ancestor", preparation["tip"], tip)
+    paths = must("diff", "--name-only", "--no-renames", "-z", preparation["tip"], tip, strip=False).split("\0")
+    if any(p and not br.PROSE_RE.search(p) for p in paths):
+        raise ValueError("the accepted tip changes code after preparation; use ordinary curation")
+    additions = must("diff", "--name-only", "--diff-filter=A", "--no-renames", "-z",
+                     preparation["tip"], tip, strip=False).split("\0")
+    # Only new prose paths extend ownership. Existing paths still need the raw
+    # proof, including its check for main's work undone inside an owned file.
+    if (not re.fullmatch(r"[0-9a-f]{40}", str(preparation.get("base_tip") or ""))
+            or strays_from(preparation["base_tip"], raw, tip, additions)):
+        raise ValueError("the accepted tip undoes main's work outside the original raw proof")
+    # a prepared spawn keeps its seed commit (overhead-s7 D7-A): retained, it would land a commit adding the topic's
+    # `.review` on main, and the core's seed_commit (the oldest add by path) would judge a later seed of that path by it
+    # (the D7-A round's review). The ordinary curation rebuilds the history without it
+    if must("log", "--diff-filter=A", "--no-renames", "--name-only", "--format=", "%s..%s" % (preparation["base_tip"], tip),
+            "--", ":(glob)docs/handoff/*.review"):
+        raise ValueError("the prepared history holds a spawn's seed commit, which must not reach main; use ordinary curation")
+    return tip, [p for p in additions if p]
+
+
+def accepted_strays(branch):
+    """(the reference, the new prose it adds) for strays_from: (the accepted tip, []) for this finish session's own
+    record, (None, its validated prose additions) for another session's, which keeps the raw backup the reference;
+    None when there is none (or another session's does not validate)."""
+    path = accepted_strays_path()
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return None
+        sys.exit("pr: the accepted-local stray baseline does not read")
+    except (OSError, ValueError):
+        sys.exit("pr: the accepted-local stray baseline does not read")
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if me and isinstance(record, dict) and isinstance(record.get("session"), str) and record["session"] \
+            and record["session"] != me:
+        # bound to the finish session that accepted it, and never removed: a later session's strays, ready or merge
+        # keeps ordinary curation's raw backup as the reference, never an exit (the landing review's S3, fix B). Its
+        # validated new prose still counts as the branch's own, or the docs /finish accepted after preparation read as
+        # strays to every later session (the D3-A round's build review, item 11)
+        try:
+            _, additions = validate_accepted_strays(record, branch, any_session=True)
+        except (Exception, SystemExit) as ex:   # must()'s exit too: a record git cannot judge reads as absent
+            print(f"pr: the accepted-local stray baseline is another session's ({record['session']}) and does not "
+                  f"validate ({ex}): ignored, the raw backup is the reference", file=sys.stderr)
+            return None
+        print(f"pr: the accepted-local stray baseline is another session's ({record['session']}): the raw backup is "
+              "the reference, with the accepted tip's new prose", file=sys.stderr)
+        return None, additions
+    try:
+        return validate_accepted_strays(record, branch)[0], []
+    except Exception as ex:
+        sys.exit(f"pr: the accepted-local stray baseline is invalid: {ex}")
+
+
+def accept_prepared_strays(branch, tip):
+    """Capture HEAD before fetch, scoped to the finish session that owns this checkout."""
+    path = accepted_strays_path()
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    owner = common.read_owner(path.parent)
+    if (not branch.startswith("claude/") or not me or not owner
+            or owner.get("session") != me or owner.get("branch") != branch):
+        sys.exit("pr: accepting a prepared tip needs the session that owns this checkout")
+    if tip != must("rev-parse", "HEAD") or must("status", "--porcelain"):
+        sys.exit("pr: accept the clean local HEAD before any fetch or rebase")
+    try:
+        tool = common.tool("build-review")
+        if not tool:
+            raise ValueError("build-review is unavailable to validate preparation")
+        br = common.load_source("pr_prepared_review", str(tool))
+        record = dict(version=1, branch=branch, session=me, tip=tip,
+                      preparation=br.prepared_evidence(Path.cwd()))
+        validate_accepted_strays(record, branch)
+        if tip != must("rev-parse", "HEAD"):
+            raise ValueError("HEAD moved while accepting the local tip")
+        writer = common.load_source("pr_prepared_writer", str(Path(tool).parent / "landingready.py"))
+        must("update-ref", "refs/claude-accepted/" + tip, tip)
+        # dated beside the build-intent pins, so wharf's branches.prune_pins drops it after the archive's TTL once no
+        # receipt or branch names it (overhead-s7 D1-B)
+        writer.record_pin(Path.cwd(), "refs/claude-accepted/" + tip, tip, branch)
+        writer.write_receipt(path, record)
+    except Exception as ex:
+        sys.exit(f"pr: prepared tip not accepted: {ex}")
+    print(f"strays: accepted local prepared tip {tip}")
+
+
 def strays(up, branch):
     """Paths the PR changes against `up` (origin/main) that the branch's own work never changed,
     as `<git status letter> path` — None when there is no `<branch>-raw` to judge by
@@ -188,10 +417,24 @@ def strays(up, branch):
     branch from -raw's tree; reset to anything newer than -raw's own base (`--soft origin/main`,
     2026-10-11) and the commit undoes whatever main changed since: ec782b3 deleted five docs and
     cut a lessons section #276 had launched 82 seconds before, and step 9's `diff -raw HEAD` was
-    empty by construction."""
-    raw = f"{branch}-raw"
-    if not git("rev-parse", "-q", "--verify", f"refs/heads/{raw}"):
-        return None
+    empty by construction. A retained prepared build instead uses its validated
+    accepted-local tip as the ownership reference, preserving the original raw backup."""
+    return strays_ref(up, branch)[0]
+
+
+def strays_ref(up, branch):
+    """(strays(), the reference it judged by, as refuse_strays names it) from one read of the accepted record: a
+    second read printed another session's notice twice, and a receipt changed between the two exited "baseline is
+    invalid" in place of the strays found (the D5-A round's build review)."""
+    accepted, additions = accepted_strays(branch) or (None, [])
+    raw = accepted or f"{branch}-raw"
+    if not accepted and not git("rev-parse", "-q", "--verify", f"refs/heads/{raw}"):
+        return None, f"{branch}-raw"
+    return strays_from(up, raw, additions=additions), ("the accepted local tip" if accepted else f"{branch}-raw")
+
+
+def strays_from(up, raw, head="HEAD", additions=()):
+    """The original raw-tree proof; only explicitly validated new prose extends it."""
     fork = must("merge-base", up, raw)
 
     def names(*a):
@@ -200,43 +443,43 @@ def strays(up, branch):
     def blob(ref, path):  # "" for a path the ref lacks
         return git("rev-parse", "-q", "--verify", f"{ref}:{path}")
 
-    own = names(fork, raw)
+    own = names(fork, raw) | set(additions)
     out = []
-    for line in must("-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", f"{up}...HEAD").splitlines():
+    for line in must("-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", f"{up}...{head}").splitlines():
         st, _, path = line.partition("\t")
         if path and path not in own:
             out.append(f"{st[:1]} {path}")
     # A file both sides changed: HEAD sits on main's newer copy (its base, not up — step 9 runs
     # before the rebase) yet carries exactly -raw's, so main's edit is undone inside a file the
     # branch owns (review, finding 1).
-    on = must("merge-base", up, "HEAD")
+    on = must("merge-base", up, head)
     for path in sorted(own & names(fork, on)):
-        mine, theirs = blob("HEAD", path), blob(on, path)
+        mine, theirs = blob(head, path), blob(on, path)
         if mine == blob(raw, path) and theirs != blob(fork, path) and theirs != mine:
             out.append(f"M {path} (main's edit undone)")
     return out
 
 
-def must(*args):
+def must(*args, strip=True):
     """git() for the stray check: a failed call refuses, never reads as "nothing stray"."""
     r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=30)
     if r.returncode:
         sys.exit(f"pr: could not judge the PR against -raw (git {args[-2] if len(args) > 1 else args[0]} …: "
                  f"{r.stderr.strip()[:200]}) — nothing changed on GitHub")
-    return r.stdout.strip()
+    return r.stdout.strip() if strip else r.stdout
 
 
 def refuse_strays(up, branch, verb, args):
     """Stop `ready`/`merge`/`strays` on strays() unless --drops-ok says the PR means it."""
-    found = strays(up, branch)
+    found, reference = strays_ref(up, branch)
     if not found:
-        return
+        return found   # [] or None (no -raw): the verb prints from this one read (the D5-A round's build review)
     # the override is a person's: the run that made the stale tree would judge it right too
     # (step 9 printed nothing for ec782b3) — code review, finding 6
     unattended = bool(os.environ.get("CLAUDE_UNATTENDED"))
     if "--drops-ok" in args and not unattended:
-        return
-    sys.exit(f"pr: NOT {verb} — this PR changes {len(found)} path(s) that {branch}-raw, the branch's "
+        return found
+    sys.exit(f"pr: NOT {verb} — this PR changes {len(found)} path(s) that {reference}, the branch's "
              f"own work, never changed:\n  " + "\n  ".join(found[:12]) + (f"\n  … +{len(found) - 12}" if len(found) > 12 else "") +
              f"\nMain changed them after the branch forked (D: main added it, A: main removed it, M: "
              f"main edited it) and the curated tree predates that — a reset to {up} instead of the "
@@ -293,28 +536,72 @@ def held_launch():
     return None
 
 
+def keel_said_no():
+    """True when this session's own launch is one the keel held (`merge: no`: autofinish-run's keel_hold, or its
+    hold SHIP_HOLD): `pr ready` then marks the PR's body with common.KEEL_NO_NOTE, which a board land reads."""
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    st = run_record(me)
+    return bool(st and me and st.get("session") == me and not st.get("ended")
+                and (st.get("keel_hold") or st.get("hold") == "the keel holds it (--hold)"))
+
+
+def lift_lander_hold(slug, tok, pr, branch):
+    """The lander's hold off a PR this `pr ready` readied (stuck-ships S5): `lander-hold` comes off for any reason,
+    with this token, then autofinish-run's `lander readied` clears this Mac's record of it (it clears a record only
+    once the label is off). The owner's `hold` is never touched, so `/finish --hold` on a `lander-hold` PR leaves a
+    `hold` a later ready does not remove. False when the label stays on (`pr ready` then exits non-zero); a record
+    left behind once the label is off is the tick's to settle, which clears it (a `round` once its run ended)."""
+    names = [l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)]
+    if "lander-hold" in names:
+        for _ in range(2):   # once more on a refusal: GitHub's 5xx is often a moment's
+            st, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/lander-hold", tok=tok)
+            if st in (200, 404):
+                break
+        if st not in (200, 404):
+            print(f"pr: `lander-hold` could not be taken off #{pr['number']} (HTTP {st}) — the lander's hold stays",
+                  file=sys.stderr)
+            return False
+        print(f"pr: #{pr['number']}'s `lander-hold` taken off: the session that readied it ends the lander's hold",
+              file=sys.stderr)
+    exe = common.tool("autofinish-run")
+    if not exe:
+        return True
+    top = git("rev-parse", "--show-toplevel")
+    try:
+        r = subprocess.run([sys.executable, str(exe), "lander", "readied", "--worktree", top],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:   # the PR is ready already: a record left is the tick's
+        print(f"pr: the lander's record of #{pr['number']}'s hold was not read ({type(e).__name__})", file=sys.stderr)
+        return True
+    if r.returncode and "lander-hold" in names:
+        print(f"pr: the lander's record of #{pr['number']}'s hold was not cleared — {(r.stderr or r.stdout).strip()[-200:]}",
+              file=sys.stderr)
+    return True
+
+
 def refuse_sweep_gate(up, base, verb, hold=None):
     """Stop `ready`/`merge` in an unattended `/finish` the sweep started (autofinish-run's state:
     by=sweep, or yolo — a retry the sweep starts for a yolo run that died, bin/autofinish
-    runner_by — not ended, this session) whose curated diff touches a gate. The sweep judged the
-    tip before the start; the run's own edits (step 1's fix to a hook or to bin/pr) come after,
-    and could launch a gate unwatched (autofinish-widen item 3, the 2026-10-10 note).
-    autofinish's touches_gate and repo_config, so the gates are the sweep's own list; autofinish
-    is wharf-runs' (G1), found through common.tool(), and a sweep record with none found to read
-    the gates refuses, as an unreadable config does. `hold`: at merge the PR is ready already, so
+    runner_by — not ended, this session) whose curated diff its own slice holds. No road holds a gated path
+    (the launcher's GATES, `autofinish_exclude`, `in_place`) since the owner's word of 2026-12-05 (autofinish's
+    GATES comment); a sweep's plain road is refused only on a config that will not read. autofinish
+    is wharf-runs' (G1), found through common.tool(), and a sweep record with none found refuses. `hold`: at merge the PR is ready already, so
     automerge would launch it — labelled `hold` first.
     A mode launch (by yolo or dnd, or the sweep's rule M; skipper-modes S3b) is judged again here by
     autofinish's held_slice under the branch's mode now: a mode lowered since the start, or a run's
     own edit into the held slice, stops it as a gate does (landing review 1).
     A brief launch (by=brief: rule C from the yes at the brief, autofinish-exclude S7) is judged by
-    autofinish's brief_held, not the whole list: the yes covers class 1 and 3, never class 2 or the list.
+    autofinish's brief_held: since 2026-12-05 it holds only what does not read and the passkey pin, no gated path.
     A hand-over (by=handed: dispatch landing a done build, task-shape S2) is judged by autofinish's
     handed_held, as at its start: under D1-C its slice is empty, so a diff or config that will not read, a
-    binary, a `.gitattributes` change or the launcher's own gates stop it; with rule M it is a mode launch and
+    binary, a `.gitattributes` change or the passkey pin (bootstrap.sh's board-keys) stop it; with rule M it is a mode launch and
     re-judged as one. It is no person's yes, so mode ask now, or a mode that will not read now, stops it too,
     as landing() holds it at the start. A handed start held already, on its mode or by handed_held, is not
     re-judged: held_launch() keeps it from merging and `ready` labels it `hold` (a brief run's mode is not
-    re-read: its start never held on an unread mode)."""
+    re-read: its start never held on an unread mode). The yard (by=yard: autofinish-run's hand-over with no session,
+    framework-overhead S8) is re-judged as a hand-over is, its record's session the one it hands `pr ready`. So is a
+    fix branch (topic `bl-bug-`) a sweep or the tidy pass started; handed_held judges a fix branch under its scope's
+    ops_mode and the size cap (the issue loop's S6)."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     st = run_record(me)
     why = held_launch() if verb == "merged" else None
@@ -328,29 +615,69 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                  f"{common.OWNER_NAME or 'the owner'}'s tap, never by its own run.{keep}")
     # `lander` (stuck-ships S1, task-shape D1-C) is re-judged as `handed` is: it lands what a typed /finish lands,
     # every gate run, and is no person's yes; carrying a mode flag (`land_by`), it is that mode's launch
-    if not st or st.get("by") not in ("sweep", "yolo", "dnd", "ship", "brief", "handed", "lander") or st.get("ended"):
+    # `tidy` (tidy-pass S2: the tidy pass's landing of its own cleanup branch) is an unattended label, re-judged as `sweep` is
+    # the issue loop's S6 (R7): the roads autofinish-run's landing() judges a fix branch on as a hand-over, beyond the
+    # labels above: a chain relaunch, and an override or typed start no person made. Who made it is the record's
+    # `attended`, which autofinish-run writes at the start: this /finish's own env cannot tell, as dispatch marks every
+    # run it starts unattended. A record without the flag re-judges (fails closed). Which of them is a fix branch is
+    # read below, from the worktree's HEAD
+    FIX_ROADS = ("sweep", "tidy", "chain") + (() if st and st.get("attended") is True else ("override", "typed"))
+    if not st or st.get("ended") or st.get("by") not in (
+            "sweep", "yolo", "dnd", "ship", "brief", "handed", "lander", "tidy", "yard") + FIX_ROADS:
         return
     # the labels judged by their own slice rather than the whole list (autofinish-run's landing())
     mode_launch = st.get("rule") == "M" or (st.get("by") == "lander" and st.get("land_by"))
-    own = {"brief": "brief_held", "handed": "handed_held", "lander": "handed_held"}.get(st.get("by")) \
-        if not (st.get("by") in ("handed", "lander") and mode_launch) else None
-    from importlib.machinery import SourceFileLoader
+    own = {"brief": "brief_held", "handed": "handed_held", "lander": "handed_held", "yard": "handed_held"}.get(
+        st.get("by")) if not (st.get("by") in ("handed", "lander", "yard") and mode_launch) else None
     found = common.tool("autofinish")
+    if not found and st.get("by") not in ("sweep", "yolo", "dnd", "ship", "brief", "handed", "lander", "tidy", "yard"):
+        return   # a FIX_ROADS label alone: no fix branch can be told without autofinish, so main's verdict (none) stands
     gate, problem = None, "autofinish (wharf-runs) is not installed"
+    fix_up = False
+    pin = None
+    slice_road = False   # the mode road or rule L judged the held slice (narrow round 3)
     if found:
-        af = SourceFileLoader("autofinish", str(found)).load_module()
+        af = common.load_source("autofinish", str(found))
         primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
         cfg = af.repo_config(primary, base)
-        _, _, problem, exclude = cfg
+        _, _, problem, _ = cfg
+        # the passkey pin holds on every unattended road, a run's own edit after its start included (the landing
+        # review's round 1): every label that reaches here is unattended (an attended override or typed returned above)
+        try:
+            pin = af.board_keys_change(primary, git("rev-parse", "--show-toplevel"), base)
+        except Exception as e:  # noqa: BLE001  # cq: broad-except an unread pin is a hold
+            pin = f"the passkey pin could not be judged ({type(e).__name__})"
+        # the issue loop's S6 (R7): a fix branch on one of FIX_ROADS is re-judged as a hand-over, under its scope's
+        # ops_mode (autofinish's handed_held), as landing() judged its start; it keeps the sweep road's refusal of a
+        # config that does not read (fix_up), which a plain hand-over waives
+        is_fix = st.get("by") in FIX_ROADS \
+            and getattr(af, "fix_branch", lambda b: False)(git("symbolic-ref", "--quiet", "--short", "HEAD"))
+        fix_up = own is None and is_fix and not mode_launch
+        if fix_up:
+            own = "handed_held"
+        elif st.get("by") not in ("sweep", "yolo", "dnd", "ship", "brief", "handed", "lander", "tidy", "yard") \
+                and not (is_fix and mode_launch):
+            # chain, override or typed on a plain branch: not this re-judge's, as before, bar the passkey pin. A fix
+            # branch's mode launch (a chain relaunch under rule M) goes on to the mode road below, whose held_slice
+            # applies the fix checks
+            if not pin:
+                return
+            problem = None
         if own:
             try:
                 held = getattr(af, own)(primary, git("rev-parse", "--show-toplevel"), base, cfg=cfg)
             except Exception as e:  # noqa: BLE001 — what it cannot read is a hold (an autofinish without handed_held too)
                 held = f"the {st.get('by')} launch's held paths could not be read ({type(e).__name__})"
             gate = f"held: {held}" if held else None
-            if own == "handed_held":
+            if own == "handed_held" and (not fix_up or (
+                    st.get("by") not in ("sweep", "tidy")
+                    and getattr(af, "handed_waives", lambda p: False)(problem))):
                 # handed_held judges the config itself and holds on one that will not read, while a repo with
-                # no workflow.json of its own (a repos.json opt-in) holds nothing, as a typed /finish there
+                # no workflow.json of its own (a repos.json opt-in) holds nothing, as a typed /finish there; a fix
+                # branch keeps only a problem handed_held would not waive, so its start and re-judge read one rule.
+                # A fix the sweep or the tidy pass started keeps main's rule for those roads: any problem refuses,
+                # as repo_config reads a failed `git show` of origin's workflow.json as "no .claude/workflow.json"
+                # (the S6 landing's review)
                 problem = None
             # held_launch(), not the record's `hold`: it is what labels the PR and refuses the merge, and it
             # answers only for the launch's own session (S2's review round 4). A start held already, by the mode
@@ -366,10 +693,8 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                     gate = f"held: the mode is unreadable now ({why_mode})"
                 elif mode == "ask":
                     gate = "held: mode ask — nothing lands by itself"
-        else:
-            # read here only: a brief or handed run is judged by its own slice, and must() exits on a git failure
-            paths = must("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{up}...HEAD").splitlines()
-            gate = af.touches_gate(primary, base, exclude, paths)
+        # the sweep's own road holds on no path since the owner's word of 2026-12-05 (autofinish's GATES comment):
+        # what it re-judges is the mode road below and a config that will not read
         if not gate and not problem and not own and (st.get("by") in af.LAND_MODES or mode_launch
                                          or st.get("by") == "ship"):
             mode, why_mode = af.landing_mode(git("symbolic-ref", "--quiet", "--short", "HEAD"), primary)
@@ -384,20 +709,46 @@ def refuse_sweep_gate(up, base, verb, hold=None):
                         else af.held_slice(primary, git("rev-parse", "--show-toplevel"), base, eff))
             except Exception as e:  # noqa: BLE001 — what it cannot read is a hold
                 held = f"the held slice could not be read ({type(e).__name__})"
+            slice_road = True
             if held:
                 was = st.get("land_mode")   # the mode landing() read at the start (item 8)
                 gate = f"held: {held}" + (f"; mode {was} at the start" if was and was != mode else "")
+    if not gate and not problem and not own and found and st.get("by") == "sweep" and st.get("rule") == "L" \
+            and not mode_launch:
+        # a deployed dnd or yolo branch the sweep started by rule L: its mode's slice now, as landing() judged its start
+        # (the landing review's round 2); a mode lowered since to default or none is rule L's plain road, as main's
+        mode, why_mode = af.landing_mode(git("symbolic-ref", "--quiet", "--short", "HEAD"), primary)
+        if af.mode_unreadable(why_mode):
+            gate = f"held: the mode is unreadable now ({why_mode})"
+        elif mode in af.LAND_MODES:
+            try:
+                held = af.held_slice(primary, git("rev-parse", "--show-toplevel"), base, mode)
+            except Exception as e:  # noqa: BLE001  # cq: broad-except what it cannot read is a hold
+                held = f"the held slice could not be read ({type(e).__name__})"
+            gate = f"held: {held}" if held else None
+        slice_road = True
+    if slice_road and gate and held_launch():
+        # a start held already (landing() judged the same slice) is left to held_launch() and the `hold` label, as the
+        # handed road leaves it: `ready` readies it for the owner's tap, and `merged` refused above (narrow round 3)
+        gate = None
+    if pin and not gate and not held_launch():
+        # a launch held already is left to held_launch() and the `hold` label, as above
+        gate = f"held: {pin}"
     if gate or problem:
-        why = f"the curated diff touches a gate ({gate})" if gate else f"its gates could not be read ({problem})"
+        why = f"the curated diff is held ({gate})" if gate else f"its config could not be read ({problem})"
         if hold is None:
             keep = "leave the PR a draft"
         else:
             keep = ("the PR is labelled `hold`, so automerge leaves it" if hold()
                     else "the PR is ready and could not be labelled `hold`: label it, or automerge may launch it")
-        who = {"handed": "a dispatch hand-over (by handed)", "lander": "the lander's road (by lander)"}.get(
+        who = {"handed": "a dispatch hand-over (by handed)", "lander": "the lander's road (by lander)",
+               "yard": "the yard's hand-over with no session (by yard)",
+               "tidy": "the tidy pass (by tidy)", "chain": "a chain relaunch (by chain)",
+               "override": "an unattended override start (by override)",
+               "typed": "an unattended typed start (by typed)"}.get(
             st.get("by"), "the autofinish sweep")
         sys.exit(f"pr: NOT {verb} — this /finish was started by {who}, and {why}. "
-                 f"A gate launches by a /finish or /autofinish {common.OWNER_NAME or 'the owner'} starts, never unwatched: stop with "
+                 f"A held launch lands by {common.OWNER_NAME or 'the owner'}'s tap or a /finish they start: stop with "
                  f"`⚠ step 11 — {why}`; {keep}.")
 
 
@@ -415,8 +766,8 @@ def refuse_sweep_gate(up, base, verb, hold=None):
 # conflict there stops the rebase and refuses. So "may restack" is "every path git's plain merge conflicts in
 # is a list file", decided by the one rebase whose result is pushed.
 #
-# Why the push is no new permission: it is the push /finish's step 11 makes (`--force-with-lease` of the
-# branch's own claude/* ref after its rebase onto origin/main), of commits the launch already approved, and
+# Why the push is no new permission: it is the push /finish's step 11 makes (`--force-with-lease=refs/heads/<ref>:<tip>`
+# of the branch's own claude/* ref after its rebase onto origin/main), of commits the launch already approved, and
 # the PR was ready, so its landing was already decided; this tool never merges (automerge.yml lands the new
 # head under the same required checks) and never writes main. The lease is the PR head GitHub showed, so a
 # push by anyone meanwhile wins. Its gate is what it may change: a rebase whose plain merge conflicted in
@@ -426,6 +777,12 @@ def refuse_sweep_gate(up, base, verb, hold=None):
 # commit, as this rebase does. A rebase whose only conflicts are list files, merged by item, is the tree
 # GitHub would land had it run the driver; the carry keeps the green only where the PR's own added and
 # removed lines are unchanged, so what it accepts untested is main's commits, which `strict: false` accepts.
+# Bar one case (regatta#1319, 2026-12-11): CI's carry (`pr carry`, `apart`) runs the check where main's commits
+# between the two forks changed a module the patch's suites reach (base_overlap): a test main added can fail on
+# the patch's code with every line the same, and keel.sh did. That runs most restacked pushes again (a module's
+# CHANGELOG conflict mostly comes with code beside it), a cost the owner's 2026-11-04 word ("not rerun the CI")
+# weighed against no such case; the owner's 2026-12-11 ask ("a keel regression can land with green CI") is the newer word.
+# strict: false still lands main's later commits untested at the merge: that gap is GitHub's, not the carry's.
 # Why no re-landing: automerge lands a ready PR's new head by itself, so no autofinish run is asked for and
 # autofinish-run's "no retry on the same tip" never meets it; the tip is new besides, a rebase's commits.
 #
@@ -450,6 +807,9 @@ RESTACK_MARK = "<!-- pr-restack tip=%s -->"        # a finding on that tip: once
 RESTACK_DONE = "<!-- pr-restack pushed=%s -->"     # a push that made that tip: never read as a finding on it
 RESTACK_RED = "<!-- pr-restack red=%s -->"         # a push the red road made: that tip is never red-restacked again
 RESTACK_RED_FROM = "<!-- pr-restack red-from=%s -->"   # a red restack tried from that tip: never tried again
+# the head a dirty restack's push replaced, beside its RESTACK_DONE: with the red road's two marks, the receipt the
+# queue's landed road reads to take the new head as the landing's own (dispatch-queue's restack_receipts)
+RESTACK_FROM = "<!-- pr-restack from=%s -->"
 RESTACK_RERUN = "<!-- pr-restack rerun=%s -->"     # a run whose failed jobs were rerun: once a run
 MARKER_RE = r"^(<<<<<<< |=======$|>>>>>>> )"
 RESTACK_WAIT = float(os.environ.get("PR_RESTACK_WAIT", "3"))   # GitHub computes mergeable_state lazily
@@ -581,14 +941,186 @@ def doubled(cwd, before, after, path):
     return sorted(k for k, c in now.items() if c > 1 and c > was.get(k, 0))
 
 
-def carry_verdict(before, after, up, cwd=None):
+SCOPE_TOOL = os.path.join("modules", "wharf-runs", "bin", "check_scope.py")
+
+
+def named_by_modules(cwd, revs, paths):
+    """The <paths> some file under modules/ names literally at any of <revs>, sorted; None when git cannot say.
+    A suite that runs a script kept under docs/ names it so (wharf-runs' test_build_review.sh runs the rabbit-holes
+    doc's loops.py), and check_scope.py reads all of docs/ as reaching no suite (the build review's verifier, round 1)."""
+    tmp = None
+    try:
+        tmp = tempfile.mkdtemp(prefix="pr-scope-")
+        pats = os.path.join(tmp, "paths")
+        with open(pats, "w") as f:   # a file, not argv: a re-push may differ in thousands of docs
+            f.write("\n".join(paths) + "\n")
+        # The output must be bare paths whatever the runner login's gitconfig says: a grep.lineNumber, grep.column or
+        # colour setting prefixes or wraps each match, no path then reads as named, and the carry keeps a green it
+        # should not. -a, not -I: -I honours the cwd's .gitattributes, the PR's own checkout in CI, which could mark
+        # modules/ binary and hide every name (the build review's verifier, round 2: both reproduced).
+        r = subprocess.run(["git", "-c", "grep.lineNumber=false", "-c", "grep.column=false", "-c", "color.grep=never",
+                            "-c", "color.ui=never", "grep", "--no-color", "-o", "-h", "-a", "-F", "-f", pats, *revs,
+                            "--", "modules/"], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if r.returncode not in (0, 1):
+        return None
+    hit = set(r.stdout.split("\n"))
+    return sorted(p for p in paths if p in hit)
+
+
+def scope_silent(paths, cmds, up, revs, cwd=None):
+    """(True, said) when no command of <cmds> (the Linux list's module suites, one a line: share.sh linux-cmds)
+    is reached by <paths>, by check_scope.py's rules: every verdict SKIP. Judged by the copy of check_scope.py in
+    this file's own tree, over that tree's modules: in CI, the base's judge worktree (check-linux.yml's carry),
+    never the PR's own, as the carry itself is (a PR that cut the scope would otherwise judge its own push).
+
+    Why (ci-linux-scope S2): a landing's re-push differs from the green head by the hand-off brief /finish drops,
+    or a doc, which no Linux suite runs; the line test alone ran the whole scoped share again (18 of 80 sampled
+    landings). Not silent, whatever check_scope.py says: any `.github/` path (share.sh sends one to the whole
+    Linux list: the CI that runs it); any `modules/` or `.claude-plugin/` path (share.sh's `scope` runs one
+    outright, as `plugin`, which linux-cmds leaves out, would see it); check_scope.py itself; a name holding a line
+    break (check_scope.py reads one path a line); a path a file under modules/ names at any of <revs> (a script
+    a suite runs from docs/: named_by_modules); no command to judge by; and any answer that does not read as one
+    verdict a command. Silent means only the Linux suites. docs/ is read by `todo-md lint` (docs/handoff/ briefs and
+    their citations): the core's suite, on the Linux list, runs it only when a module changes, and a docs-only
+    difference is judged by the line's own `todo-md lint` (a `line-<n>` id, off the Linux list), which the Macs'
+    check runs on every push; their carry takes no --scope (test_ci_provider's "the Macs' carry passes none")."""
+    cmds = [c for c in cmds if c.strip()]
+    if not cmds:
+        return False, "no Linux command to judge the paths by"
+    for p in paths:
+        if p.startswith(".github/"):
+            return False, f"{p} is under .github/, the CI that runs the Linux list"
+        if p == SCOPE_TOOL.replace(os.sep, "/"):
+            return False, f"{p} is the scope's own rule"
+        if p.startswith(("modules/", ".claude-plugin/")):
+            return False, f"{p} changed: a module or the marketplace runs"
+        if "\n" in p or "\r" in p:
+            return False, "a path whose name holds a line break"
+    if not revs:   # never silent unjudged: a caller without revs would lose the docs-script guard
+        return False, "no revisions to judge the paths' names by"
+    named = named_by_modules(cwd, revs, paths)
+    if named is None:
+        return False, "git could not say whether a module names the paths"
+    if named:
+        return False, f"{named[0]} is named by a file under modules/ (a suite may run it)"
+    parents = Path(__file__).resolve().parents
+    if len(parents) < 4:
+        return False, f"no {SCOPE_TOOL} beside this pr to judge by"
+    root = parents[3]
+    tool = root / SCOPE_TOOL
+    if not tool.is_file():
+        return False, f"no {SCOPE_TOOL} beside this pr to judge by"
+    try:
+        r = subprocess.run([sys.executable, str(tool), str(root), up, "\n".join(paths)], capture_output=True,
+                           text=True, timeout=120, env={**os.environ, "CHECK_CMDS": "\n".join(cmds)})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"check_scope.py could not judge: {e}"
+    lines = [l for l in r.stdout.split("\n") if l]
+    vs = [l for l in lines if not l.startswith("SCOPE\t")]
+    if r.returncode or len(lines) - len(vs) != 1 or len(vs) != len(cmds) \
+            or any(v.split("\t", 1)[0] not in ("RUN", "SKIP") for v in vs):
+        return False, "check_scope.py gave no verdict a command"
+    for c, v in zip(cmds, vs):
+        if v.startswith("RUN"):
+            return False, f"`{c.strip()}` runs: {v.split(chr(9), 1)[-1]}"
+    return True, f"check_scope.py: {len(cmds)} of {len(cmds)} Linux suites SKIP"
+
+
+KEEL_STATUS = re.compile(rb"^[-+]Status:")   # keel's derived header line, as a diff line (changed_lines' bytes)
+
+
+CARRY_WIDE = (".github/", ".claude-plugin/")   # read beside every module: the CI (wharf's suites read its workflows)
+                                               # and the marketplace (`claude plugin validate` reads it with each plugin.json)
+
+
+def carry_area(path):
+    """What a change can break beside another: its module's name for `modules/<m>/…`, "*" for a path under
+    CARRY_WIDE, else None. A suite reads its module's code and tests together, so two edits in one module can fail
+    it together; a path outside modules/ and CARRY_WIDE (a README, a doc) has no suite that runs it beside another,
+    and keeps the carry by its own lines (#434's README)."""
+    parts = path.split("/")
+    if parts[0] == "modules" and len(parts) > 2:
+        return parts[1]
+    return "*" if path.startswith(CARRY_WIDE) else None
+
+
+def declared_closure(cwd, rev, m, memo):
+    """m and every module its plugin.json declares, followed through, as <rev> has them (check_scope.py's
+    declared_closure, read from git): a module's suite runs its dependencies' code (helm's runs keel's)."""
+    if m not in memo:
+        seen, todo = {m}, [m]
+        while todo:
+            r = run(cwd, "show", f"{rev}:modules/{todo.pop()}/.claude-plugin/plugin.json")
+            try:
+                deps = json.loads(r.stdout).get("dependencies") or [] if not r.returncode else []
+            except ValueError:
+                deps = []
+            for d in deps:
+                if isinstance(d, str) and d not in seen:
+                    seen.add(d)
+                    todo.append(d)
+        memo[m] = seen
+    return memo[m]
+
+
+def base_overlap(cwd, f_old, f_new, paths):
+    """The first (main's path, why) where main's commits between the two forks changed a path whose suites the
+    patch's paths reach too, list files aside on both sides: the same module, a module one side's module declares
+    (followed through, at <f_new>), or a CARRY_WIDE path, or one outside modules/ a module's file names (a script a
+    suite runs from docs/: named_by_modules), on either side beside any module. None when they share none or the fork
+    did not move; a RuntimeError when git cannot say, which the caller runs on. Narrower than check_scope.py's reach (a
+    module its files name by path is not followed), and wider nowhere: a miss here is a carry the old rule gave too."""
+    if f_old == f_new:
+        return None
+    theirs_all = sorted(m for m in names_between(cwd, f_old, f_new) if not carry_exempt(m))
+    loose = sorted({p for p in set(paths) | set(theirs_all) if carry_area(p) is None and not carry_exempt(p)})
+    named = named_by_modules(cwd, [f_new], loose) if loose else []
+    if named is None:
+        raise RuntimeError("git grep could not say which paths outside modules/ a module names")
+    named = set(named)
+    area = lambda p: "*" if p in named else carry_area(p)
+    mine = {area(p) for p in paths if not carry_exempt(p)} - {None}
+    if not mine:
+        return None
+    memo = {}
+    for m in theirs_all:
+        theirs = area(m)
+        if theirs is None:
+            continue
+        if theirs == "*" or "*" in mine:
+            wide = m if theirs == "*" else next(p for p in sorted(paths) if area(p) == "*")
+            return m, "beside the patch's " + ", ".join(sorted(mine)) + " (%s: %s, read beside every module)" % (
+                wide, "a file a module names" if wide in named else "CI or the marketplace")
+        for a in sorted(mine):
+            if a == theirs:
+                return m, f"in modules/{a}/ beside the patch"
+            if a in declared_closure(cwd, f_new, theirs, memo):
+                return m, f"in modules/{theirs}/, which declares the patch's {a}"
+            if theirs in declared_closure(cwd, f_new, a, memo):
+                return m, f"in modules/{theirs}/, which the patch's {a} declares"
+    return None
+
+
+def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=False):
     """(True, why) when <after>'s patch on its fork is <before>'s on its own, TODO.md and CHANGELOG.md aside:
     every other path either side changes holds the same entry at both heads and at both forks, or the same
     added and removed lines in order, whatever context and positions main's commits gave them, in a file that is
     exactly a clean merge of the PR's change onto main's (clean_merge). Then what CI would run on <after>
     differs from <before>'s run only by main's own commits and the lists, and the first is what the
     protection's `strict: false` already lands untested (check.yml's CI_SKIP_MAIN_PUSH comment; the restack
-    section's header says why)."""
+    section's header says why). With <apart> (`pr carry`, CI's judge alone) it runs where main's commits changed a
+    module the patch's suites reach (base_overlap): main's tests never met the patch's code (regatta#1319).
+    With <scope> (the Linux trigger's, a list of commands: `pr carry --scope`), a path whose lines differ is
+    carried over too when scope_silent() says no command of the list reads any of them; the why names them.
+    A list that lists an entry twice, or a git that cannot answer, still runs: those are no difference of lines.
+    <derived>: keel docs restack settled with keel's own resolver (keel_settle), judged by their own lines with keel's
+    derived `Status:` line aside on both sides, never by a plain merge: keel derives that line from the merged plan,
+    which no plain merge makes. Only restack passes them; `pr carry` never does, so CI runs the whole line on that push."""
     for rev in (before, after, up):
         if run(cwd, "cat-file", "-e", f"{rev}^{{commit}}").returncode:
             return False, f"{rev[:12]} is not here"
@@ -601,24 +1133,55 @@ def carry_verdict(before, after, up, cwd=None):
     except RuntimeError as e:
         return False, str(e)
     lists = sorted(p for p in paths if carry_exempt(p))
-    by_lines = []
+    if apart:
+        # CI's carry (`pr carry`): the old head's green proves the patch on its old main only. Where main changed the
+        # same module meanwhile, the two changes never ran together, and a test main added can fail on the patch's
+        # code with every line of the patch the same (regatta#1319, 2026-12-11: keel.sh's new case carried green
+        # over a keel change that broke it). restack's proof of the patch passes no `apart`: CI judges that push
+        try:
+            hit = base_overlap(cwd, f_old, f_new, paths)
+        except RuntimeError as e:
+            return False, str(e)
+        if hit:
+            return False, f"main changed {hit[0]} since {f_old[:8]}, {hit[1]}: the two never ran together"
+    by_lines, differ = [], []   # differ: (path, why) whose lines differ, judged by the scope below when one is given
     for p in sorted(paths - set(lists)):
         if entry_at(cwd, before, p) == entry_at(cwd, after, p) and entry_at(cwd, f_old, p) == entry_at(cwd, f_new, p):
             continue
         try:
             old, new = changed_lines(cwd, f_old, before, p), changed_lines(cwd, f_new, after, p)
+            if p in derived and old is not None and new is not None:
+                old, new = ([x for x in side if not KEEL_STATUS.match(x)] for side in (old, new))
+                if old == new:
+                    by_lines.append(p)
+                    continue
             if old is None or new is None or old != new:
-                return False, f"{p} differs between the two patches ({'a binary file' if old is None or new is None else 'its added or removed lines'})"
-            if not clean_merge(cwd, f_old, f_new, before, after, p):
-                return False, f"{p} differs between the two patches (not what a clean merge onto main's copy makes)"
-            twice = doubled(cwd, before, after, p)
-            if twice:
-                return False, f"{p} lists {twice[0][:80]} twice"
+                differ.append((p, f"{p} differs between the two patches ({'a binary file' if old is None or new is None else 'its added or removed lines'})"))
+            elif not clean_merge(cwd, f_old, f_new, before, after, p):
+                differ.append((p, f"{p} differs between the two patches (not what a clean merge onto main's copy makes)"))
+            else:
+                twice = doubled(cwd, before, after, p)
+                if twice:
+                    return False, f"{p} lists {twice[0][:80]} twice"
+                by_lines.append(p)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             return False, str(e)
-        by_lines.append(p)
+        if differ and scope is None:
+            return False, differ[0][1]
+    silent = ""
+    if differ:
+        try:
+            quiet, why = scope_silent([p for p, _ in differ], scope, up, (before, after, up), cwd=cwd)
+        except Exception as e:   # a reason on the RUN line, never a traceback: the share runs either way
+            quiet, why = False, f"the scope could not judge: {e}"
+        if not quiet:
+            more = f" (and {len(differ) - 1} more path(s))" if len(differ) > 1 else ""
+            return False, f"{differ[0][1]}{more}; not scope-silent: {why}"
+        names = [p for p, _ in differ]
+        # first, so the status's 140 characters keep the names (the build review)
+        silent = f" but for {', '.join(names[:8])}{' …' if len(names) > 8 else ''} ({why})"
     lines = f"; {', '.join(by_lines[:8])}{' …' if len(by_lines) > 8 else ''} by its own lines, main's context aside" if by_lines else ""
-    return True, f"the patch is {before[:8]}'s, list files aside ({', '.join(lists) or 'none'}){lines}"
+    return True, f"the patch is {before[:8]}'s{silent}, list files aside ({', '.join(lists) or 'none'}){lines}"
 
 
 def gh_pull(slug, n, tok):
@@ -675,16 +1238,120 @@ def worktree_of(primary, ref):
     return next((path for path, name, _gd in branches.worktrees(Path(primary)) if name == ref), None)
 
 
-def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
+def _names(cwd, *args):
+    """The paths a `git <args> -z` call lists, read as bytes and decoded as build-review's code_patch decodes them
+    (surrogateescape): text mode turned a `\\r` in a name into `\\n`, which matched no path, and raised on a name
+    that is not UTF-8 (the build review's probes). subprocess encodes them back to the same bytes. None on failure."""
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=120)
+    if r.returncode:
+        return None
+    return set(r.stdout.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
+def _entry(cwd, rev, path):
+    """entry_at, read as bytes: the line names the path, which may not be UTF-8. b"" where the rev lacks it, None
+    when git fails: a failed read must never read as absent, nor two failed reads as equal (the landing review)."""
+    r = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "--full-tree", rev, "--", path], cwd=cwd,
+                       capture_output=True, timeout=60)
+    return None if r.returncode else r.stdout.strip()
+
+
+def _merged_is_head(cwd, mb_e, local_e, head_e):
+    """True when local's change to one regular file, merged three-way into the head's (`git merge-file`, local's
+    merge base its base), leaves the head's content exactly as it is: the change is in the head, at its own place.
+    A diff text with its hunk headers dropped read the same edit in a second identical window as the head's (the
+    landing review's probe), which this refuses. Anything else (a link, a submodule, a binary, an addition or a
+    deletion, a mode the head lacks, a conflict, a read that fails) is False: lacking."""
+    parts = [e.split(b"\t", 1)[0].split() for e in (mb_e, local_e, head_e)]
+    if any(len(x) != 3 or x[1] != b"blob" or x[0] not in (b"100644", b"100755") for x in parts) \
+            or parts[1][0] != parts[2][0]:
+        return False
+    blobs = []
+    for x in parts:
+        r = subprocess.run(["git", "cat-file", "blob", x[2].decode()], cwd=cwd, capture_output=True, timeout=60)
+        if r.returncode:
+            return False
+        blobs.append(r.stdout)
+    with tempfile.TemporaryDirectory() as d:
+        fs = [os.path.join(d, n) for n in ("base", "local", "head")]
+        for f, data in zip(fs, blobs):
+            with open(f, "wb") as fh:
+                fh.write(data)
+        # ours the head, theirs local: exit 0 is a clean merge, a count of conflicts or <0 (a binary) is not
+        r = subprocess.run(["git", "merge-file", "-p", fs[2], fs[0], fs[1]], cwd=cwd, capture_output=True, timeout=60)
+    return r.returncode == 0 and r.stdout == blobs[2]
+
+
+def lacked_by_head(cwd, base, local, sha):
+    """The paths whose change on <local>, a branch that has diverged from the PR's head <sha> (neither holds the
+    other; the caller refuses one past the head by ancestry), is not in the head, judged by content: a path local
+    changed against its merge base with <base> is in the head when its tree entry there is local's, or when local's
+    change merged three-way into the head's file leaves that file as it is (`_merged_is_head`); and a path the head
+    changes that local's own commits touched, merges' own edits included (`--diff-merges=first-parent`), yet left
+    out of its net change (a revert the head lacks). [] when the whole of local's change is in the head: a branch
+    main rewrote under it (/finish's curation squashed and rebased its commits) holds no work the head lacks. None
+    when git cannot tell (read as lacking: never fail open). A diff text compared with its hunk headers dropped,
+    as build-review's `code_patch` compares two versions of one patch, read an edit at another place in the file as
+    the head's (the landing review), so the content decides.
+    A brief the branch created under docs/handoff/ (absent at its merge base) and the head lacks is no work: /finish's
+    step 5 removes it (or moves it to docs/, which the head then holds under another name) before the curated push
+    (AGENTS.md's trap). A local change that nets to nothing on paths the head never changes passes: restack never
+    moves this local branch, and such a change holds nothing a rebase by hand would carry."""
+    mb = run(cwd, "merge-base", base, local).stdout.strip()
+    hb = run(cwd, "merge-base", base, sha).stdout.strip()
+    if not mb or not hb:
+        return None
+    mine = _names(cwd, "diff", "--name-only", "-z", "--no-renames", mb, local)
+    heads = _names(cwd, "diff", "--name-only", "-z", "--no-renames", hb, sha)
+    if mine is None or heads is None:
+        return None
+    # local merged a main newer than the head's base: a path main changed since that base is judged against a head
+    # that never saw main's change, so local setting it back reads as the head's while the restack's rebase onto main
+    # brings main's change in over it (the landing review's probe). Such a path is lacking.
+    newer = mb != hb and run(cwd, "merge-base", "--is-ancestor", mb, hb).returncode != 0
+    lacked = []
+    for path in sorted(mine):
+        es = [_entry(cwd, rev, path) for rev in (mb, local, sha)]
+        if None in es:
+            return None
+        mb_e, local_e, head_e = es
+        if newer:
+            hb_e = _entry(cwd, hb, path)
+            if hb_e is None:
+                return None
+            if hb_e != mb_e:
+                lacked.append(path)
+                continue
+        if local_e == head_e:
+            continue
+        if path not in heads and path.startswith(branches.HANDOFF_DIR + "/") and not mb_e:
+            continue
+        if _merged_is_head(cwd, mb_e, local_e, head_e):
+            continue
+        lacked.append(path)
+    touched = _names(cwd, "log", "--format=", "--name-only", "-z", "--no-renames", "--diff-merges=first-parent",
+                     f"{mb}..{local}")
+    if touched is None:
+        return None
+    lacked += sorted(p for p in heads if p not in mine and p in touched)
+    return lacked
+
+
+def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refresh=True):
     """(code, text, new): the rebase and its gates; pushed unless dry. code 0 pushed (or would), 1 refused
     with a finding for the PR, 2 not judged now (try again; nothing said on the PR). <red>: the red road's
     call, for a PR GitHub may not mark DIRTY, so no path need be changed on both sides. <before_push>(new): what
     must be written before the push (the red road's mark), False to push nothing."""
     up = f"origin/{base}"
-    f = run(primary, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
-            f"+refs/heads/{ref}:refs/remotes/origin/{ref}", timeout=180)
-    if f.returncode:
-        return 2, f"fetch failed: {f.stderr.strip()[:200]}", None
+    # stuck uses the same dry judgement on already-current refs: no second implementation of which
+    # conflicts restack settles, and no fetch or push from the reader the tick will call.
+    if not refresh and not dry:
+        raise ValueError("a restack without refresh is a dry judgement only")
+    if refresh:
+        f = run(primary, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
+                f"+refs/heads/{ref}:refs/remotes/origin/{ref}", timeout=180)
+        if f.returncode:
+            return 2, f"fetch failed: {f.stderr.strip()[:200]}", None
     if run(primary, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{ref}").stdout.strip() != sha:
         return 2, f"origin's {ref} is not the PR's head {sha[:8]} now: judged at the next pass", None
     lm = Path(__file__).resolve().parent.parent / "bin" / "list-merge"
@@ -692,11 +1359,22 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
     # rebase by hand. A worktree on the head itself (the /finish session that readied it, idle or not) loses
     # nothing: its next push is refused as non-fast-forward, never forced, and its own /finish's lease reads
     # the origin ref this updates, so that rebase replaces the restack whole.
+    # A local branch that is no ancestor of the head is judged by content (tidy pass S5): one main rewrote under it,
+    # its pre-curation commits squashed and rebased by /finish into the head, holds nothing the head lacks. The
+    # ancestry test alone refused such a PR every sweep (#392: 105 refusals a day), though no work was at stake.
     path = worktree_of(primary, ref)
     local = run(primary, "rev-parse", "-q", "--verify", f"refs/heads/{ref}").stdout.strip()
     if local and local != sha and run(primary, "merge-base", "--is-ancestor", local, sha).returncode:
-        return 1, (f"its local branch here ({local[:8]}{', in ' + str(path) if path else ''}) holds commits the "
-                   f"PR's head lacks: its own `/finish` rebases and pushes them"), None
+        # a branch past the head (the head its ancestor) holds commits made on the head: unpushed work, whatever
+        # their net change (a revert of the head's own change reads as none: the build review's probe)
+        past = run(primary, "merge-base", "--is-ancestor", sha, local).returncode == 0
+        lacked = ["its commits past the head"] if past else lacked_by_head(primary, up, local, sha)
+        if lacked != []:
+            shown = [p.encode("utf-8", "surrogateescape").decode("utf-8", "replace") for p in lacked or []]
+            what = ("git could not compare it with the head" if lacked is None else shown[0] if past else
+                    f"{', '.join(shown[:4])}{' …' if len(shown) > 4 else ''} not as the head has it")
+            return 1, (f"its local branch here ({local[:8]}{', in ' + str(path) if path else ''}) holds commits the "
+                       f"PR's head lacks ({what}): its own `/finish` rebases and pushes them"), None
     fork = run(primary, "merge-base", up, sha).stdout.strip()
     if not fork:
         return 1, f"no merge base with {up}", None
@@ -750,30 +1428,48 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
             # held for a driver it never used). Either copy passes: the one beside this `pr` (a suite's scratch
             # clone installs it) or the main checkout's, which sync.py installs (the landing review: a `pr` run
             # from a worktree refused a driver installed right)
-            c = subprocess.run([str(lm), "install", primary, "--check", "--here"], capture_output=True, text=True,
+            c = subprocess.run([str(lm), "install", primary, "--check", "--union-only", "--here"], capture_output=True, text=True,
                                timeout=30)
             if c.returncode:
-                c = subprocess.run([str(lm), "install", primary, "--check"], capture_output=True, text=True, timeout=30)
+                c = subprocess.run([str(lm), "install", primary, "--check", "--union-only"], capture_output=True, text=True, timeout=30)
             if c.returncode:
                 return 2, ("this clone's merge.union.driver is not list-merge (`list-merge install <repo>`): "
                            + (c.stdout.strip() or c.stderr.strip())[:200]), None
         # every other path is merged by git's text merge, as GitHub's own merge would: a union, a custom driver
         # or `-merge` is a merge GitHub never makes, so the plain merge would not be the judge there
-        driven = sorted({f"{p} (merge={a[p]})" for a in attrs.values() for p in plain if a[p] not in ("unspecified", "set")})
+        # `keel` is the exception: the restack below overrides its driver with git's plain text merge (`plain_keel`),
+        # so a keel doc merges as GitHub's merge would (plan-header-merge's review: every doc both sides touched
+        # was refused once docs/**/*.md carried it; round 4 added the override)
+        driven = sorted({f"{p} (merge={a[p]})" for a in attrs.values() for p in plain
+                         if a[p] not in ("unspecified", "set", "keel")})
         if driven:
             return 1, (f"{', '.join(driven[:8])} changed on both sides, with a merge attribute git's plain merge "
                        f"does not have: `/finish` rebases it"), None
         editors = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"}
-        r = run(wt, "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "rebase", "-q", up,
+        # A keel doc rebases by plain text, as GitHub merges it: keel's driver would derive a Status the carry's
+        # plain-merge judge never reproduces, refusing a PR the plain merge restacked (round 4's review)
+        plain_keel = ("merge.keel.driver=git merge-file --diff-algorithm=histogram %A %O %B 2>/dev/null; r=$?; "
+                      "[ $r = 129 ] && exec git merge-file %A %O %B; exit $r")
+        r = run(wt, "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "-c", plain_keel, "rebase", "-q", up,
                 timeout=300, env=editors)
         picks = int(run(primary, "rev-list", "--count", f"{fork}..{sha}").stdout.strip() or 0)
-        for _ in range(picks):   # each stop a pick whose only conflicts are LIST_PATHS files: settled as a set
+        # each stop a pick whose only conflicts are LIST_PATHS files, settled as a set, and keel docs keel's own resolver
+        # settles: two steps of one ship built side by side stamp adjacent step lines, which git's plain merge reads as
+        # one hunk (ship-queue's fourth landing review); keel takes each step line from the side that changed it and
+        # derives the Status line, or settles nothing
+        keel_docs = set()
+        for _ in range(picks):
             if not r.returncode:
                 break
             stuck = sorted(set(run(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")) - {""})
-            if not stuck or any(p not in LIST_PATHS for p in stuck) or not all(set_settle(wt, lm, p) for p in stuck):
+            lp = [p for p in stuck if p in LIST_PATHS]
+            kd = [p for p in stuck if p not in LIST_PATHS and attrs.get(up, {}).get(p) == "keel" and p.endswith(".md")]
+            if not stuck or len(lp) + len(kd) != len(stuck) or not all(set_settle(wt, lm, p) for p in lp):
                 break
-            r = run(wt, "-c", "core.editor=true", "rebase", "--continue", timeout=300, env=editors)
+            if kd and not keel_settle(wt):
+                break
+            keel_docs.update(kd)
+            r = run(wt, "-c", "core.editor=true", "-c", plain_keel, "rebase", "--continue", timeout=300, env=editors)
         if r.returncode:
             stuck = sorted(set(run(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")) - {""})
             run(wt, "rebase", "--abort")
@@ -789,7 +1485,8 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
             return 1, f"nothing of the PR is left once on {up}: its work is on main already", None
         # the list files only: a driver ran there; a plain merge that is clean writes no markers, and a README's
         # setext `=======` underline is text, while a line of the PR's own the merge changed fails the carry below
-        g = run(wt, "--literal-pathspecs", "grep", "-n", "-E", MARKER_RE, "HEAD", "--", *lists) if lists else None
+        g = (run(wt, "--literal-pathspecs", "grep", "-n", "-E", MARKER_RE, "HEAD", "--", *lists, *sorted(keel_docs))
+             if lists or keel_docs else None)
         if g is not None and g.stdout.strip():
             return 1, f"conflict markers after the rebase: {g.stdout.strip().split(chr(10))[0][:160]}", None
         todo_md = lm.parent / "todo-md"
@@ -805,10 +1502,12 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
                 if unreleased_first(was) and not unreleased_first(now):
                     return 1, f"{p}: `## Unreleased` is no longer its first heading after the rebase", None
         # the proof the push is the approved patch, list files aside: what the CI carry asks of it, here first
-        same, why = carry_verdict(sha, new, up, cwd=wt)
+        same, why = carry_verdict(sha, new, up, cwd=wt, derived=keel_docs)
         if not same:
             return 1, f"the rebased patch is not the PR's: {why}", None
         merged = "; ".join(x for x in (f"list-merge: {', '.join(lists)}" if lists else "",
+                                        f"keel's resolver: {', '.join(sorted(keel_docs))} (CI runs the whole line: its "
+                                        f"carry never reads a derived Status line)" if keel_docs else "",
                                         f"git's plain merge: {', '.join(plain[:8])}{' …' if len(plain) > 8 else ''}"
                                         if plain else "") if x) or "no path changed on both sides"
         if dry:
@@ -823,14 +1522,32 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None):
         run(primary, "update-ref", f"refs/remotes/origin/{ref}", new)
         if path is None:   # no worktree has it: the local branch follows, if it was on the old tip
             run(primary, "update-ref", f"refs/heads/{ref}", new, sha)
-        note = (f"; its worktree {path} is on the old tip: `git -C {path} reset --keep origin/{ref}` before working there"
-                if path else "")
+        # a diverged local branch passed by content (S5) is on its pre-curation tip, not the old head: a reset there
+        # would drop its commits with no backup, so the move is left to its own /finish (or tidy's S6)
+        note = ("" if not path else
+                f"; its worktree {path} is on the old tip: `git -C {path} reset --keep origin/{ref}` before working there"
+                if not local or run(primary, "merge-base", "--is-ancestor", local, sha).returncode == 0 else
+                f"; its worktree {path} is on its pre-curation tip {local[:8]}, whose change the head holds: its own "
+                f"`/finish` moves it")
         return 0, f"pushed {sha[:8]} → {new[:8]} ({merged}){note}", new
     finally:
         if os.path.isdir(wt):
             run(primary, "worktree", "remove", "--force", wt)
         shutil.rmtree(tmp, ignore_errors=True)
         run(primary, "worktree", "prune")
+
+
+def keel_settle(wt):
+    """Settle a rebase's stop in keel docs with `keel merge-driver --resolve` (every conflicted file, or none) and
+    stage them; False where keel is absent or does not settle it: the rebase is refused, never guessed."""
+    tool = common.tool("keel")
+    if not tool:
+        return False
+    try:
+        r = subprocess.run([sys.executable, str(tool), "merge-driver", "--resolve", wt], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and not run(wt, "diff", "--name-only", "--diff-filter=U").stdout.strip()
 
 
 def set_settle(wt, lm, path):
@@ -1066,9 +1783,17 @@ def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
     return 0, f"#{n} {ref}: rerun — the failed jobs of run {', '.join(done)} ({names}): {since}"
 
 
+def held_label(p):
+    """`hold` or `lander-hold` if the PR carries either (`hold` wins when both are set), else None."""
+    names = {l.get("name") for l in (p.get("labels") or []) if isinstance(l, dict)}
+    if common.HOLD["name"] in names:
+        return common.HOLD["name"]
+    return "lander-hold" if "lander-hold" in names else None
+
+
 def held(p):
-    """The PR carries the `hold` label: it lands by the owner's tap, so its head is theirs to review, never rewritten."""
-    return any(isinstance(l, dict) and l.get("name") == common.HOLD["name"] for l in p.get("labels") or [])
+    """The PR carries `hold` or `lander-hold`: it waits on the owner's tap or a lander road, never rewritten."""
+    return held_label(p) is not None
 
 
 def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
@@ -1088,8 +1813,10 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
         return 1, f"#{n}: it is not into {base}: left alone"
     if p.get("draft"):
         return 1, f"#{n}: a draft: `/finish` curates and readies it"
-    if held(p):
-        return 1, f"#{n} {ref}: labelled `{common.HOLD['name']}`, it waits for the owner's tap: left alone"
+    lbl = held_label(p)
+    if lbl:
+        why = "the owner's tap" if lbl == common.HOLD["name"] else "a lander road"
+        return 1, f"#{n} {ref}: labelled `{lbl}`, it waits for {why}: left alone"
     state = p.get("mergeable_state")
     # dirty: a conflict; blocked: a required check red (or running, or a review owed); behind: a strict base. Any
     # other state is mergeable with its required checks green, or not judged yet: nothing to do
@@ -1129,7 +1856,7 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
         tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
                 if "pr carry" in wf else " This repo's check runs again on the new head.")
         common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{RESTACK_DONE % new}\n**pr restack:** rebased onto `{base}` and pushed, {text}.{tail}")},
+            f"{RESTACK_DONE % new} {RESTACK_FROM % sha}\n**pr restack:** rebased onto `{base}` and pushed, {text}.{tail}")},
             tok=tok)
     return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
 
@@ -1165,6 +1892,692 @@ def restack(args, slug, tok, base):
     return code
 
 
+# ---- stuck: one reader per repo, requests for the tick, capped automerge recovery -----------------
+
+STUCK_RED = {"failure", "error", "cancelled", "timed_out", "startup_failure", "action_required"}
+STUCK_PENDING = {"in_progress", "queued", "pending", "waiting", "requested", "expected"}
+LINUX_CONTEXT = "ci/circleci: check-linux"
+TRIGGER_WAIT_S = 60 * 60
+
+
+class StuckUnreadable(Exception):
+    """A partial read is no permission to rerun or request a finish."""
+
+
+def stuck_owner(primary):
+    """The one yard of every matching scope, else the primary laptop (the first of `regatta/laptops`: one
+    reader even with two laptops, docs/two-laptops-2026-11-19.md). One registry snapshot, all scopes:
+    an umbrella listed first must not hide the repo's own yard. Conflicting yards authorize nobody."""
+    reg, torn = common.read_registry()
+    if torn:
+        raise StuckUnreadable("the registry does not read: no owner can be chosen")
+    yards = set()
+    for name, sc in ((reg or {}).get("scopes") or {}).items():
+        if not isinstance(sc, dict):
+            continue
+        match, _ = common.scope_of_repo(primary, reg={"scopes": {name: sc}})
+        if match and sc.get("yard") is not None:
+            yard = sc["yard"]
+            if not isinstance(yard, str) or not yard.strip():
+                raise StuckUnreadable("a matching scope's yard does not read")
+            yards.add(yard.strip().lower())
+    if len(yards) > 1:
+        raise StuckUnreadable("matching scopes name different yards: no single owner")
+    if yards:
+        return next(iter(yards))
+    owner = common.primary_laptop()
+    if not owner:
+        raise StuckUnreadable("regatta/laptops does not read: no laptop owns a repo in no yard")
+    return owner
+
+
+def _stuck_git_file(primary, base, rel, read, env, sha):
+    """Read rel from origin/<base> (its commit sha) when present; raise StuckUnreadable if non-blob or unreadable."""
+    paths = [str(p) for p in reversed(Path(rel).parents) if str(p) != "."] + [rel]
+    # Bytes: an ancestor pathspec lists all its children, and a sibling's name need not be UTF-8.
+    t = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "-z", "-t", "--full-tree",
+                        sha, "--", *paths], cwd=primary,
+                       capture_output=True, timeout=120, env={**os.environ, **env})
+    if t.returncode:
+        err = t.stderr.decode("utf-8", "replace").strip()[:200]
+        raise StuckUnreadable(f"origin/{base} did not read: {err}")
+    entries = {}
+    for entry in t.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
+            continue
+        head, sep, path = entry.partition("\t")
+        parts = head.split()
+        if not sep or len(parts) != 3:
+            raise StuckUnreadable(f"origin/{base} returned an invalid tree entry")
+        if path in paths:
+            entries[path] = parts
+    for path in paths[:-1]:
+        if path in entries and entries[path][1] != "tree":
+            raise StuckUnreadable(f"{path} on origin/{base} is not a directory")
+    if rel not in entries:
+        return None
+    parts = entries[rel]
+    if parts[1] != "blob" or parts[0] not in ("100644", "100755"):
+        raise StuckUnreadable(f"{rel} on origin/{base} is not a regular file")
+    if not read:
+        return True
+    r = subprocess.run(["git", "cat-file", "blob", parts[2]], cwd=primary,
+                       capture_output=True, timeout=60, env={**os.environ, **env})
+    if r.returncode:
+        raise StuckUnreadable(f"{rel} on origin/{base} did not read")
+    return r.stdout.decode("utf-8")
+
+
+def _stuck_fs_file(root, rel, read):
+    """Read rel from root's working tree; None only when absent, OSError on links, bad types, or perms."""
+    cur = root
+    for comp in Path(rel).parts[:-1]:
+        cur = cur / comp
+        try:
+            mode = os.lstat(cur).st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            raise OSError(f"{comp} is not a directory")
+    path = root / rel
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{rel} is not a regular file")
+    if read:
+        return path.read_text()
+    with open(path, "rb"):
+        pass
+    return True
+
+
+def _stuck_ref_path(common_dir, ref):
+    """The loose ref's path in the git dir: None only when absent. Links are followed here
+    (a git-new-workdir `refs` is one); a non-directory part, a non-file or no read access raises."""
+    cur = common_dir
+    for comp in Path(ref).parts[:-1]:
+        cur = cur / comp
+        try:
+            mode = os.stat(cur).st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            raise OSError(f"{comp} is not a directory")
+    path = common_dir / ref
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"{ref} is not a regular file")
+    with open(path, "rb"):
+        pass
+    return True
+
+
+def _stuck_base_env(root, base, gitdir=None):
+    """Anchor Git at root (or at gitdir, the common dir `stuck` found); only a repo with no
+    origin may use local files without the base ref."""
+    if gitdir is not None:
+        gd = Path(gitdir)
+        if not gd.is_dir():
+            raise OSError(f"{gd} is not a directory")
+        return _stuck_ref_env(root, base, {"GIT_DIR": str(gd)}, gd)
+    gd = root / ".git"
+    try:
+        mode = gd.stat().st_mode
+    except FileNotFoundError:
+        if gd.is_symlink():
+            raise OSError(".git is a dangling symlink")
+        return None
+    if stat.S_ISDIR(mode):
+        with os.scandir(gd) as entries:
+            if next(entries, None) is None:
+                return None  # Empty .git fixtures have no repository to discover.
+    elif not stat.S_ISREG(mode):
+        raise OSError(".git is not a file or directory")
+    env = {"GIT_DIR": str(gd), "GIT_WORK_TREE": str(root)}
+    repo = run(root, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    if repo.returncode:
+        raise StuckUnreadable(".git does not read: " + repo.stderr.strip()[:200])
+    return _stuck_ref_env(root, base, env, Path(repo.stdout.strip()))
+
+
+def _stuck_ref_env(root, base, env, common_dir):
+    """(env, origin/<base>'s commit) when it reads as one; None for a repo with no origin; else raise."""
+    ref = f"refs/remotes/origin/{base}"
+    # show-ref --quiet also returns 1 for a malformed loose ref. Check its path,
+    # including unreadable ancestors even when a packed ref could otherwise answer.
+    loose = _stuck_ref_path(common_dir, ref)
+    found = run(root, "show-ref", "--verify", "--quiet", ref, env=env)
+    if found.returncode not in (0, 1):
+        raise StuckUnreadable(f"{ref} does not read: {found.stderr.strip()[:200]}")
+    if found.returncode == 0:
+        commit = run(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}", env=env)
+        sha = commit.stdout.strip()
+        if commit.returncode or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            raise StuckUnreadable(f"{ref} is not a readable commit")
+        return env, sha
+    if loose is not None:
+        raise StuckUnreadable(f"{ref} exists but does not read")
+    origin = run(root, "config", "--get", "remote.origin.url", env=env)
+    if origin.returncode != 1:
+        raise StuckUnreadable(f"{ref} is missing or unreadable; cannot use working-tree files")
+    return None
+
+
+def _stuck_tree_file(primary, base, rel, read=True, gitdir=None, pin=None):
+    """Read base files; filesystem fallback is only for non-Git fixtures or repos with no origin.
+    pin (a dict shared by one pass's reads) holds the base commit the first read resolved, so a
+    fetch between two reads cannot pair files from two commits."""
+    root = Path(primary).absolute()
+    try:
+        if not root.is_dir():
+            raise OSError("repo root is not a directory")
+        got = _stuck_base_env(root, base, gitdir)
+        if got is not None:
+            env, sha = got
+            if pin is not None:
+                sha = pin.setdefault("sha", sha)
+            return _stuck_git_file(root, base, rel, read, env, sha)
+        return _stuck_fs_file(root, rel, read)
+    except StuckUnreadable:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise StuckUnreadable(f"{rel} does not read: {e}") from e
+
+
+def stuck_required(primary, base="main", gitdir=None):
+    """The base protection file's union of both supported lists, never the protection endpoint;
+    [] when the base has no protection file."""
+    names = _stuck_protection(primary, base, gitdir)
+    return [] if names is None else names
+
+
+def stuck_inputs(primary, base, gitdir=None):
+    """(required, has automerge.yml), read once per pass. automerge.yml without a protection file
+    is refused, as main's exit 2 did: a rerun there arms a PR GitHub would merge red at once."""
+    pin = {}
+    names = _stuck_protection(primary, base, gitdir, pin)
+    has_am = stuck_has_automerge(primary, base, gitdir, pin)
+    if names is None and has_am:
+        raise StuckUnreadable(f"{common.AUTOMERGE_YML} without {common.MAIN_PROTECTION} on {base}: "
+                              "nothing is required, so no rerun")
+    return names or [], has_am
+
+
+def _stuck_protection(primary, base, gitdir=None, pin=None):
+    """The required names, or None when the base has no protection file."""
+    try:
+        text = _stuck_tree_file(primary, base, common.MAIN_PROTECTION, read=True, gitdir=gitdir, pin=pin)
+        if text is None:
+            return None
+        d = json.loads(text)
+        r = d["required_status_checks"]
+        checks, contexts = r.get("checks", []), r.get("contexts", [])
+        if not isinstance(checks, list) or not isinstance(contexts, list):
+            raise ValueError("required checks are not lists")
+        names = [c["context"] for c in checks] + contexts
+        if any(not isinstance(n, str) or not n for n in names):
+            raise ValueError("a required context has no name")
+        return sorted(set(names))
+    except StuckUnreadable:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise StuckUnreadable(".github/main-protection.json does not read: %s" % e) from e
+
+
+def stuck_pages(slug, path, tok, field=None):
+    """All REST pages, or no judgement. A full last page at the bound is a short read, not EOF."""
+    out = []
+    for page in range(1, 101):
+        sep = "&" if "?" in path else "?"
+        st, body = common.api("GET", f"/repos/{slug}/{path}{sep}per_page=100&page={page}", tok=tok)
+        rows = body.get(field) if field and isinstance(body, dict) else body if not field else None
+        if st != 200 or not isinstance(rows, list) or any(not isinstance(x, dict) for x in rows):
+            raise StuckUnreadable(f"{path} did not read (HTTP {st})")
+        out.extend(rows)
+        if len(rows) < 100:
+            return out
+    raise StuckUnreadable(f"{path} was truncated")
+
+
+def stuck_latest(rows):
+    """A pending check run first even without a start time (a queued rerun), then newest time/id. REST is
+    newest first, so an exact tie keeps the first. A commit status is never ranked pending-first: its history
+    keeps the `pending` row a context posted before its verdict (check-linux.yml posts both), so only the
+    newest status per context counts; `commits/{sha}/status` returns just that, and this ranks the same."""
+    out = {}
+    for r in rows:
+        name = r.get("name") or r.get("context")
+        if not name:
+            continue
+        key = lambda x: (bool(x.get("name"))
+                         and str(x.get("status") or x.get("state") or "").lower() in STUCK_PENDING,
+                         iso_epoch(x.get("started_at") or x.get("created_at")) or 0,
+                         int(x.get("id") or 0))
+        if name not in out or key(r) > key(out[name]):
+            out[name] = r
+    return out
+
+
+def stuck_checks(required, rows, now=None):
+    """Required reds with source, and pending contexts. The Linux context keeps its historical name
+    on both providers; an Actions target URL is Actions, not a CircleCI red."""
+    now = time.time() if now is None else now
+    latest = stuck_latest(rows)
+    red, pending = [], []
+    for ctx in required:
+        r = latest.get(ctx)
+        source, reason = "missing", "required context absent"
+        if r is None and ctx == LINUX_CONTEXT:
+            # a skipped trigger is a label event the job's `if` passed over (check-linux.yml takes labeled and
+            # unlabeled since ci-linux-scope S5): no judgement of the head, so the newest run that was one counts
+            r = stuck_latest([x for x in rows if (x.get("name") or x.get("context")) == "trigger"
+                              and str(x.get("conclusion")).lower() != "skipped"]).get("trigger")
+            source = "actions:check-linux.yml/trigger"
+            if r:
+                state = str(r.get("status") or r.get("state") or "").lower()
+                end = iso_epoch(r.get("completed_at"))
+                if state in STUCK_PENDING or (str(r.get("conclusion")).lower() == "success"
+                                             and end is not None and now - end <= TRIGGER_WAIT_S):
+                    pending.append(ctx)
+                    continue
+                reason = "trigger failed or its success is older than 60 minutes"
+        elif r is not None:
+            url = str(r.get("details_url") or r.get("target_url") or "")
+            source = ("actions:check-linux.yml" if RUN_ID_RE.search(url) else "circleci") if ctx == LINUX_CONTEXT \
+                else "actions:" + ctx if r.get("name") else "status:" + ctx
+            state = str(r.get("status") or r.get("state") or "").lower()
+            if state in STUCK_PENDING:
+                pending.append(ctx)
+                continue
+            result = str(r.get("conclusion") or r.get("state") or "").lower()
+            if result in ("success", "neutral", "skipped"):
+                continue
+            reason = result if result in STUCK_RED else "required context has no final verdict"
+        red.append({"context": ctx, "source": source, "reason": reason})
+    return red, pending
+
+
+def stuck_local(primary, ref):
+    """(worktree, HEAD, stop, live). Missing/unreadable records never prove a re-finish predicate."""
+    wt = worktree_of(primary, ref)
+    if wt is None:
+        return None, None, None, False
+    if not Path(wt).is_dir():   # registered, its folder gone: no HEAD to read, and no reason to blind the pass
+        return str(wt), None, None, False
+    gd = run(wt, "rev-parse", "--absolute-git-dir").stdout.strip()
+    stop = common.autofinish_run(Path(gd) / "claude") if gd else None
+    live = bool(stop and not stop.get("ended")) or bool(gd and branches.lock_fresh(Path(gd), time.time()))
+    return str(wt), run(wt, "rev-parse", "HEAD").stdout.strip(), stop, live
+
+
+_STUCK_AFR = []
+
+
+def stuck_afr():
+    """S1's own module (autofinish-run), loaded once: its road_stop and ran_elsewhere are the judges."""
+    if not _STUCK_AFR:
+        exe = common.tool("autofinish-run")
+        if not exe:
+            raise StuckUnreadable("autofinish-run is absent: S1's stop rule cannot be read")
+        loader = importlib.machinery.SourceFileLoader("autofinish_run_stuck", str(exe))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        # its test seam would swap the shared common.api for the rest of this process
+        stub = os.environ.pop("AUTOFINISH_API_STUB", None)
+        try:
+            loader.exec_module(mod)
+            mod.road_stop, mod.ran_elsewhere
+        except Exception as e:   # a peer plugin at another version, mid-change: no judgement, never a crash
+            raise StuckUnreadable("autofinish-run did not load: %s" % type(e).__name__) from e
+        finally:
+            if stub is not None:
+                os.environ["AUTOFINISH_API_STUB"] = stub
+        _STUCK_AFR.append(mod)
+    return _STUCK_AFR[0]
+
+
+def stuck_lander_entry(primary, ref):
+    """This Mac's lander.json entry for the branch, through the store's own reader."""
+    exe = common.tool("autofinish-run")
+    if not exe:
+        raise StuckUnreadable("autofinish-run is absent: the lander store cannot be read")
+    try:
+        a = subprocess.run([sys.executable, str(exe), "lander", "show", "--repo", str(primary), "--branch", ref],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise StuckUnreadable("the lander store did not read: %s" % e) from e
+    try:
+        e = json.loads(a.stdout) if a.returncode == 0 else None
+    except ValueError:
+        e = False
+    if a.returncode or not (e is None or isinstance(e, dict)):
+        raise StuckUnreadable("the lander store did not read: " + (a.stderr or a.stdout).strip()[:200])
+    return e
+
+
+def stuck_dirty(slug, tok, primary, p, base, row, stop):
+    """Only S1(a)'s stop is requested. The tick re-judges S1's full start predicate and cap.
+    Restack's dry success owns list conflicts; its refusals need the branch's own finish."""
+    sha, ref = row["head"], row["branch"]
+    # Main as GitHub has it now, from the base branch: a PR's own `base.sha` stays at the base of its last push
+    # (read live on a public repo's dirty PRs, 2026-11-07: hundreds of commits behind), so it would never equal a
+    # synced origin/main once main moved — the very DIRTY stop this road exists for.
+    st, br = common.api("GET", f"/repos/{slug}/branches/{base}", tok=tok)
+    base_sha = ((br or {}).get("commit") or {}).get("sha") if st == 200 and isinstance(br, dict) else None
+    if not isinstance(base_sha, str) or not base_sha:
+        row.update(kind="unknown", reason=f"GitHub's {base} did not read (HTTP {st})")
+        return
+    up = f"origin/{base}"
+    if run(primary, "rev-parse", up).stdout.strip() != base_sha:
+        row.update(kind="unknown", reason=f"this host's {up} is not GitHub's: wait for repo sync")
+        return
+    code, why, _ = restack_tree(primary, ref, sha, base, True, refresh=False)
+    if code != 1:
+        row.update(kind="restack" if code == 0 else "unknown", reason=why)
+        return
+    if not stop or not stop.get("ended"):
+        row["reason"] = "no ended landing record here"
+        return
+    # S1 judges which stop a road reads: a lander start dispatch refused, that never started or died is no stop
+    # of its own, and its road re-judges the stop kept in lander.json (autofinish-run's road_stop), on S1's host
+    # rule (`ran_elsewhere`: AUTOFINISH_HOST first). Read through S1's own code, never a second copy of it.
+    try:
+        afr = stuck_afr()
+        entry = stuck_lander_entry(primary, ref)
+    except StuckUnreadable as e:
+        row.update(kind="unknown", reason=str(e))
+        return
+    stop = afr.road_stop(stop, entry or {})
+    if not stop or not stop.get("ended"):
+        row["reason"] = "no ended landing record here"
+        return
+    if afr.ran_elsewhere(stop):
+        row["reason"] = "the stopped run belongs to another host"
+        return
+    eligible = stop.get("outcome") in common.LAUNCHED_OUTCOMES or (
+        stop.get("outcome") == "stopped" and stop.get("gate") in ("no-landing", "G11"))
+    if not eligible:
+        row["reason"] = "the last stop is outside S1's refinish predicate"
+        return
+    if sha != (stop.get("pushed") or stop.get("tip")):
+        row["reason"] = "this head holds work the stopped run did not see"
+        return
+    ancestor = run(primary, "merge-base", "--is-ancestor", base_sha, sha).returncode
+    if ancestor != 1:
+        row["reason"] = "main has not moved, or its history could not be read"
+        return
+    row.update(request={"road": "refinish", "worktree": row["worktree"], "head": sha}, reason=why)
+
+
+def stuck_has_automerge(primary, base, gitdir=None, pin=None):
+    """True when base (origin/<base>, else primary) holds common.AUTOMERGE_YML."""
+    return bool(_stuck_tree_file(primary, base, common.AUTOMERGE_YML, read=False, gitdir=gitdir, pin=pin))
+
+
+def stuck_rerun(slug, tok, p, primary, dry):
+    """No direct arming. The workflow re-reads holds and demands a non-skipped check.yml run.
+    Spend before POST, including a refused/ambiguous POST: a lost response must not evade the cap."""
+    head = p["head"]
+    runs = stuck_pages(slug, "actions/workflows/automerge.yml/runs?head_sha=" + head["sha"]
+                       + "&event=pull_request", tok, "workflow_runs")
+    runs = [r for r in runs if r.get("head_sha") == head["sha"] and r.get("head_branch") == head["ref"]
+            and r.get("conclusion") != "skipped"
+            and (not r.get("pull_requests") or any(x.get("number") == p["number"] for x in r["pull_requests"]))]
+    if not runs:
+        return "no non-skipped automerge.yml run at this head"
+    r = max(runs, key=lambda x: (iso_epoch(x.get("created_at")) or 0, int(x.get("id") or 0)))
+    if r.get("status") != "completed":
+        return "automerge.yml is already pending"
+    rid = r.get("id")
+    if not isinstance(rid, int) or rid <= 0:
+        raise StuckUnreadable("automerge.yml run has no id")
+    if dry:
+        return f"would rerun automerge.yml run {rid} through lander spend reruns"
+    # A label/head/draft may have changed while the check and workflow pages were being read.
+    st, fresh = common.api("GET", f"/repos/{slug}/pulls/{p['number']}", tok=tok)
+    if st != 200 or not isinstance(fresh, dict):
+        raise StuckUnreadable("the PR could not be re-read before its rerun")
+    labels = fresh.get("labels")
+    if (not isinstance(labels, list) or any(not isinstance(l, dict) or not l.get("name") for l in labels)
+            or "auto_merge" not in fresh):
+        raise StuckUnreadable("the PR's labels did not read before its rerun")
+    if (fresh.get("state") != "open" or fresh.get("draft") is not False or fresh.get("auto_merge")
+            or (fresh.get("head") or {}).get("sha") != head["sha"]
+            or (fresh.get("head") or {}).get("ref") != head["ref"]
+            or any(l.get("name") in ("hold", "lander-hold") for l in labels)):
+        return "the PR moved, armed or was held: nothing rerun"
+    exe = common.tool("autofinish-run")
+    if not exe:
+        raise StuckUnreadable("autofinish-run is absent: no cap can be spent")
+    a = subprocess.run([sys.executable, str(exe), "lander", "spend", "reruns", "--repo", str(primary),
+                        "--branch", head["ref"]], capture_output=True, text=True, timeout=30)
+    if a.returncode:
+        return "rerun not spent: " + (a.stderr or a.stdout).strip()
+    st, _ = common.api("POST", f"/repos/{slug}/actions/runs/{rid}/rerun", {}, tok=tok)
+    return f"automerge.yml run {rid}: rerun HTTP {st} (cap spent)"
+
+
+def stuck_one(slug, tok, p, primary, base, required, dry=False, has_automerge=None):
+    head = p.get("head") or {}
+    ref, sha = head.get("ref"), head.get("sha")
+    row = {"number": p["number"], "branch": ref, "head": sha, "kind": "unknown", "request": None,
+           "reason": "", "red": [], "pending": [], "worktree": None}
+    labels = p.get("labels")
+    if not ref or not sha or "auto_merge" not in p:
+        raise StuckUnreadable("the PR's head or automerge state does not read")
+    if not isinstance(labels, list) or any(not isinstance(l, dict) or not l.get("name") for l in labels):
+        raise StuckUnreadable("the PR's labels do not read")
+    names = [l["name"] for l in labels]
+    if "lander-hold" in names and "hold" not in names:
+        # stuck-ships S5: a road keeps its hold's record in the lander.json of the Mac that ran it, the one holding the
+        # branch's worktree. Only there does a label with no record read as an orphan, the owner's (raised once, S3);
+        # elsewhere it is another host's road, held (the build review, round 1: a laptop road read as an orphan on
+        # the yard that runs this pass)
+        # a worktree here is not enough (a put on one Mac, a claim on the other leaves one on each; round 2): this
+        # worktree's HEAD must be the PR's head, and its last run must have run here (S1's ran_elsewhere)
+        wt, tip, stop, _live = stuck_local(primary, ref)
+        # asked here, not at load, and a read that fails is this row's `unknown`, the pass going on (S4's rule, as
+        # stuck_dirty reads it): an older wharf-runs or a torn store never ends the pass (the finish review, round 3)
+        try:
+            ran_here = getattr(stuck_afr(), "road_ran_here", None) if wt is not None else None
+            if wt is not None and ran_here is None:
+                raise StuckUnreadable("autofinish-run has no road_ran_here (a peer plugin before stuck-ships S5)")
+            if wt is None or not ran_here(tip, sha, stop):
+                row.update(kind="held", reason="lander-hold, its road not this Mac's: another host's road")
+                return row
+            e = stuck_lander_entry(primary, ref)
+        except StuckUnreadable as x:
+            row.update(kind="unknown", reason="lander-hold: %s" % x)
+            return row
+        if not (isinstance(e, dict) and isinstance(e.get("hold"), dict)):
+            row.update(kind="orphan", reason="lander-hold with no record in this Mac's lander.json: the owner's "
+                                             "(`autofinish-run lander lift` takes it off)")
+            return row
+    if any(n in ("hold", "lander-hold") for n in names):
+        row.update(kind="held", reason="hold or lander-hold: no action")
+        return row
+    wt, tip, stop, live = stuck_local(primary, ref)
+    row["worktree"] = wt
+    if live:
+        row.update(kind="live", reason="a run still owns the branch")
+        return row
+    rows = stuck_pages(slug, f"commits/{sha}/check-runs?filter=all", tok, "check_runs")
+    rows += stuck_pages(slug, f"commits/{sha}/status", tok, "statuses")   # newest per context, never the history
+    row["red"], row["pending"] = stuck_checks(required, rows)
+    state = p.get("mergeable_state")
+    if state == "dirty":
+        row["kind"] = "dirty"
+        if wt is None:
+            row["reason"] = "no worktree here: another host's ship"
+        elif tip is None:
+            row["reason"] = "its worktree here is gone: `git worktree prune`, then the next pass judges it"
+        elif tip != sha:
+            row["reason"] = "this worktree's HEAD %s is not the PR's head: its own /finish pushes it" % (tip or "?")[:12]
+        else:
+            stuck_dirty(slug, tok, primary, p, base, row, stop)
+    elif row["red"]:
+        row.update(kind="pending" if row["pending"] else "red",
+                   reason="required check red: wait for pending checks" if row["pending"]
+                   else "required check red: the owner's, never rerun here")
+    elif not p.get("auto_merge"):
+        if has_automerge is None:
+            has_automerge = stuck_has_automerge(primary, base)
+        if not has_automerge:
+            row.update(kind="unarmed", reason=f"no .github/workflows/automerge.yml on origin/{base}: nothing to rerun")
+        else:
+            row.update(kind="unarmed", reason=stuck_rerun(slug, tok, p, primary, dry))
+    elif state in (None, "unknown"):
+        row["reason"] = "GitHub has not judged mergeability: read next tick"
+    else:
+        row.update(kind="pending" if row["pending"] else "clean")
+    return row
+
+
+def stuck(args, slug, tok, base):
+    if any(a not in ("--json", "--dry-run") for a in args[1:]):
+        raise SystemExit("pr stuck: [--json] [--dry-run]")
+    gitdir = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    primary = str(gitdir.parent)
+    result = {"repo": slug, "host": common.host_name().lower(), "owner": None, "prs": []}
+    rc = 0
+    try:
+        result["owner"] = stuck_owner(primary)
+        if result["host"] == result["owner"]:
+            required, has_am = stuck_inputs(primary, base, gitdir)
+            prs = stuck_pages(slug, "pulls?state=open", tok)
+            for p in prs:
+                head = p.get("head") or {}
+                if (p.get("draft") is not False or not str(head.get("ref") or "").startswith("claude/")
+                        or (head.get("repo") or {}).get("full_name") != slug
+                        or (p.get("base") or {}).get("ref") != base):
+                    continue
+                detail = gh_pull(slug, p["number"], tok)
+                if not detail or (detail.get("head") or {}).get("sha") != head.get("sha"):
+                    raise StuckUnreadable("the PR changed or did not read: try next tick")
+                if detail.get("state") != "open" or detail.get("draft") is not False:
+                    continue
+                result["prs"].append(stuck_one(slug, tok, detail, primary, base, required, "--dry-run" in args,
+                                                    has_automerge=has_am))
+    except (StuckUnreadable, OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+        result["error"] = str(e)
+        rc = 2
+    if "--json" in args:
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    else:
+        print(f"pr stuck: owner {result['owner'] or 'unknown'}; here {result['host']}")
+        for r in result["prs"]:
+            checks = "; ".join(x["context"] + " (" + x["source"] + ")" for x in r["red"])
+            print(f"#{r['number']} {r['branch']}: {r['kind']} — {r['reason']}"
+                  + (f"; red: {checks}" if checks else "")
+                  + ("; request --road refinish" if r["request"] else ""))
+        if result.get("error"):
+            print("pr stuck: " + result["error"])
+    return rc
+
+
+def board_merge(args, slug, tok, pr, branch, base):
+    """`pr merge --board FILE` (helm-board-ux S5, D3-A): the re-judge of a board land autofinish-run's `--by board`
+    started. FILE holds the yes and the passkey assertion the owner's touch made; boardsign (wharf-runs) verifies it
+    again here against the PR's head as GitHub has it now, the pinned key (the overlay's committed line), and the
+    ledger (an id the start judged for this very head within boardsign's REJUDGE_AGE, never refused, never landed): the
+    start runs this at once, so a signed file left anywhere is no standing yes. Then the head the owner signed is merged
+    as the merge's `sha`: a head moved since is GitHub's 409. The PR keeps its `hold` label (never automerge, never `pr
+    restack`), and a required check not yet green refuses rather than waits: the owner presses land again once it
+    passes. The carried pass runs after, as `merge`'s does."""
+    i = args.index("--board")
+    if i + 1 >= len(args):
+        sys.exit("pr merge --board needs the signed land's file")
+    if not pr:
+        sys.exit("pr: NOT merged — no open pull request for this branch")
+    found = common.tool("boardsign.py")
+    if not found:
+        sys.exit("pr: NOT merged — wharf-runs' boardsign.py is not installed: no board land is verified here")
+    bs = common.load_source("boardsign", str(found))
+    try:
+        signed = json.loads(Path(args[i + 1]).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        sys.exit(f"pr: NOT merged — the signed land does not read ({type(e).__name__})")
+    who = getattr(common, "unattended_caller", None)
+    if who and who():
+        sys.exit("pr: NOT merged — a board land is the owner's passkey handed on by the board's drain; an unattended "
+                 "caller never merges one (%s)" % who())
+    head = (pr.get("head") or {}).get("sha") or ""
+    # the slug GitHub names, as the card signs it (its casing, a rename's new name), never the remote's spelling
+    gh_slug = str(((pr.get("base") or {}).get("repo") or {}).get("full_name") or slug)
+    facts = {"repo": gh_slug, "branch": branch, "pr": pr.get("number"), "head": head}
+    keel_no = getattr(common, "KEEL_NO_NOTE", None)   # an older core (installed plugins, unpinned) lacks it
+    if not keel_no:
+        sys.exit("pr: NOT merged — this regatta core cannot read the keel's no: a board land needs a newer core")
+    if keel_no in (pr.get("body") or ""):
+        sys.exit("pr: NOT merged — the keel said merge: no: a board yes leaves it ready and held, never merged")
+    # a PR no `pr ready` curated (a `WIP:` title, open_pr's or build CI's hold note still in its body) is no land
+    if str(pr.get("title") or "").startswith("WIP:") or any(n in (pr.get("body") or "") for n in common.HOLD_NOTES):
+        sys.exit("pr: NOT merged — the PR is not readied yet (a WIP: title or a tool's hold note): a board land lands a "
+                 "PR /finish readied")
+    gitdir = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    why = bs.judge(common, gitdir, facts, signed, at_start=False)
+    if why:
+        sys.exit(f"pr: NOT merged — the board's land does not verify: {why}")
+    if head != git("rev-parse", "HEAD"):
+        sys.exit(f"pr: NOT merged — the PR's head {head[:8]} is not this HEAD: the land merges the tip the owner signed")
+    git("fetch", "-q", "origin", base)
+    before = git("rev-parse", "-q", "--verify", f"origin/{base}")
+    refuse_strays(f"origin/{base}" if before else base, branch, "merged", [a for a in args if a != "--drops-ok"])
+    contexts = common.required_contexts(slug, base, tok)
+    if contexts:
+        # Judge each required context so a failure on a later context (e.g. check-linux) takes precedence over an
+        # earlier pending one, and ci-asked is posted only when check-linux itself is required, pending, and unposted.
+        states = [(c, *common.check_state(slug, head, [c], tok)) for c in contexts]
+        failed = next(((c, w) for c, s, w in states if s not in ("success", "pending")), None)
+        if failed:
+            why = failed[1]
+            try:   # a job GitHub never started passes no rerun's wait here: the local-pass road is the typed merge's
+                dead = never_started(slug, head, contexts, tok)
+            except Exception:   # cq: broad-except an unread verdict keeps the plain refusal
+                dead = None
+            if dead:
+                sys.exit(f"pr: NOT merged — hosted CI never started on {head[:8]}: a board land needs a hosted green; "
+                         "land it by /finish, whose merge takes the local pass")
+            sys.exit(f"pr: NOT merged — {why}: a rerun of that check or a new head is needed before a land")
+        pend = next(((c, w) for c, s, w in states if s == "pending"), None)
+        if pend:
+            linux_pend = next((w for c, s, w in states if c == LINUX_CONTEXT and s == "pending"), None)
+            # a held head no check asked for never gets check-linux (the trigger skips it, ci-linux-scope S5), so a
+            # pending read there would refuse every press: ask only when check-linux is required, pending, and unposted
+            if (linux_pend is not None and held_label(pr)
+                    and not any(isinstance(l, dict) and l.get("name") == ci_asked_label()["name"]
+                                for l in pr.get("labels") or [])
+                    and common.commit_status(slug, head, LINUX_CONTEXT, tok) is None):
+                lbl, st = add_ci_asked(slug, pr, tok)
+                if st == 200:
+                    sys.exit(f"pr: NOT merged — {linux_pend}: CI on a held head runs only when asked, so `{lbl['name']}` "
+                             "asks it now: press land again once it passes")
+            sys.exit(f"pr: NOT merged — {pend[1]}: press land again once it passes")
+    ok, msg = common.merge_pr_waiting(slug, pr["number"], tok, automerge=False, wait=0, head=head, contexts=contexts)
+    if not ok and msg == "HTTP 0":
+        # the merge request got no answer in time: GitHub may still be merging it, so this is no refusal
+        sys.exit("pr: merge unclear — GitHub did not answer the merge in time: read the PR before pressing land again")
+    if not ok:
+        sys.exit(f"pr: NOT merged — {msg}")
+    bs.note(gitdir, signed["yes"]["id"], "landed", pr=pr["number"], head=head, repo=slug, branch=branch)
+    print(f"merged {pr_link(slug, pr)}: {msg} (the owner's passkey, board land {signed['yes']['id'][:8]})")
+    try:   # merged and noted: what follows is a report, and a failure in it never reads as a refusal
+        git("fetch", "-q", "origin", base)
+        after = git("rev-parse", "-q", "--verify", f"origin/{base}")
+        primary = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+        if before and after and before != after:
+            print(f"rollback: cd {primary} && git revert --no-edit {before}..{after} && GIT_PUSH_OK=1 git push origin {base}")
+        for line in carried(slug, tok, launched_via=pr["number"]):
+            if not line.startswith("Carries: nothing"):
+                print(line)
+    except (OSError, subprocess.TimeoutExpired, SystemExit) as e:
+        print(f"pr: merged; the report after it did not finish ({type(e).__name__}: {str(getattr(e, 'code', e))[:160]})")
+
+
 def main_branch():
     top = git("rev-parse", "--show-toplevel")
     for root in (Path(top), Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent):
@@ -1175,41 +2588,764 @@ def main_branch():
     return "main"
 
 
+def verified_pass(head, up, why):
+    """wharf-runs' `check --verify` of head's tree against up: the finished process when the pass memory holds the
+    whole line (VERIFIED), else the merge is refused here, naming why a local pass was asked for."""
+    check = common.tool("check")
+    if not check:
+        sys.exit(f"pr: NOT merged — wharf-runs' check is not installed, so the whole line's pass cannot be read {why}")
+    try:
+        v = subprocess.run([str(check), git("rev-parse", "--show-toplevel"), "--verify", "--commit", head, "--base", up],
+                           capture_output=True, text=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        sys.exit(f"pr: NOT merged — check --verify did not answer ({type(e).__name__}) {why}")
+    lines = v.stdout.strip().splitlines()
+    if v.returncode or not lines or not lines[-1].startswith("VERIFIED "):
+        sys.exit(f"pr: NOT merged — no pass of the whole check line for this tree {why}:\n{(v.stdout + v.stderr).strip()}"
+                 f"\nRun `check <this worktree> --full` on this commit, then `pr merge` again.")
+    return v
+
+
+# hosted-ci-never-blocks (the owner, 2026-11-29: "we should not depend on GH runners. We should use them as needed, but
+# they can never block us."): a required context whose Actions job GitHub never started is no verdict, and the merge
+# stands on check --verify's local pass instead, recorded on GitHub as a status of that context.
+LOCAL_PASS_MARK = "<!-- wharf pr merge: local pass %s -->"
+
+
+def job_why(slug, job_id, tok):
+    """The core's job_not_started for one Actions job (a check run's id is its job's), on GitHub's own words only;
+    "" when it ran, or the job or its annotations do not read (no proof, so no local road).
+
+    The landing road needs a not-started annotation (the core's NOT_STARTED_RE, the billing stop's words) beside no
+    steps and no runner: "no steps and no runner" alone may also be a PR that broke its own `runs-on` or matrix expression, which must not land on a
+    local pass (the landing review's S1, settled by D1-A, 2026-12-01). check --ci keeps the shape alone: it lands nothing."""
+    said_re = getattr(common, "NOT_STARTED_RE", None)
+    st, job = common.api("GET", f"/repos/{slug}/actions/jobs/{job_id}", tok=tok)
+    if said_re is None or st != 200 or not isinstance(job, dict):
+        return ""
+    # the billing stop's job as read on 2026-11-28: no steps, no runner and the words, all three (a runner took it)
+    if job.get("status") != "completed" or job.get("steps") or job.get("runner_name") or job.get("runner_id"):
+        return ""
+    st, notes = common.api("GET", f"/repos/{slug}/check-runs/{job_id}/annotations", tok=tok)
+    if st != 200 or not isinstance(notes, list):
+        return ""
+    if not any(isinstance(a, dict) and said_re.search(str(a.get("message") or "")) for a in notes):
+        return ""
+    # a rerun GitHub never started clears no red an earlier attempt's test made (the build review's round 2)
+    if earlier_attempt_ran(slug, job, tok):
+        return ""
+    return common.job_not_started(job, notes)
+
+
+def earlier_attempt_ran(slug, job, tok):
+    """True when an earlier attempt of this job (its run, its name) ran and ended other than green, or that history
+    will not read; False for a first attempt. The jobs API answers the newest attempt alone unless asked for all."""
+    try:
+        n = int(job.get("run_attempt") or 1)
+    except (TypeError, ValueError):
+        return True
+    if n <= 1:
+        return False
+    # every page: a run rerun whole three times lists past 100 jobs, and an unread page proves nothing (the landing
+    # review's S1, 2026-12-01)
+    jobs = api_pages(slug, f"/repos/{slug}/actions/runs/{job.get('run_id')}/jobs?filter=all&per_page=100", "jobs", tok)
+    if jobs is None:
+        return True
+    return any(isinstance(j, dict) and j.get("name") == job.get("name") and int(j.get("run_attempt") or 1) < n
+               and j.get("status") == "completed" and j.get("conclusion") not in ("success", "skipped", "neutral")
+               and (j.get("steps") or j.get("runner_name") or j.get("runner_id")) for j in jobs)
+
+
+API_PAGES = 10   # 1,000 rows: past it a listing reads as not read (fails closed)
+
+
+def api_pages(slug, path, key, tok):
+    """Every row of a paged GitHub listing (`path` asks per_page=100), or None when any page does not read or the
+    rows run past API_PAGES pages: a history read on the landing road counts only when it is whole."""
+    rows = []
+    for page in range(1, API_PAGES + 1):
+        st, body = common.api("GET", f"{path}&page={page}", tok=tok)
+        got = body.get(key) if st == 200 and isinstance(body, dict) else body if st == 200 and key is None else None
+        if not isinstance(got, list):
+            return None
+        rows += got
+        total = body.get("total_count") if isinstance(body, dict) else None
+        if (isinstance(total, int) and len(rows) >= total) or len(got) < 100:
+            return rows
+    return None
+
+
+def run_no_verdict(slug, run_id, tok):
+    """True when an earlier run of a status's context is no verdict: completed, each job not green never ran (round 2;
+    the newest run keeps run_why's rule, GitHub's words)."""
+    if run_made(slug, run_id, tok)[1] != "completed":
+        return False
+    jobs = api_pages(slug, f"/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100", "jobs", tok)
+    if jobs is None:
+        return False
+    failed = [j for j in jobs if isinstance(j, dict) and j.get("status") == "completed"
+              and j.get("conclusion") not in ("success", "skipped", "neutral")]
+    return all(job_why(slug, j.get("id"), tok) or job_never_ran(slug, j.get("id"), tok) for j in failed)
+
+
+def run_why(slug, run_id, tok):
+    """Why every job of an Actions run that ended other than green never started (a status's run: check-linux's
+    gather posts it), or "" when the run is still going, a failed job ran, or the run does not read."""
+    # a run still going (one job rerun by hand) is hosted CI answering: its carried failures are not judged
+    if run_made(slug, run_id, tok)[1] != "completed":
+        return ""
+    jobs = api_pages(slug, f"/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100", "jobs", tok)
+    # every job that ended other than green, a cancel and a timeout included: only one GitHub never started
+    # stands down; check-linux's gather posts the status and exits 0, so the poster is no failed job of its own
+    failed = [j for j in jobs or [] if isinstance(j, dict) and j.get("status") == "completed"
+              and j.get("conclusion") not in ("success", "skipped", "neutral")]
+    whys = [job_why(slug, j.get("id"), tok) if j.get("id") else "" for j in failed]
+    return whys[0] if whys and all(whys) else ""
+
+
+def job_never_ran(slug, job_id, tok):
+    """True when a job completed with no steps, no runner and no earlier attempt that ran, whatever its conclusion."""
+    if not job_id:
+        return False
+    st, job = common.api("GET", f"/repos/{slug}/actions/jobs/{job_id}", tok=tok)
+    return (st == 200 and isinstance(job, dict) and job.get("status") == "completed"
+            and not (job.get("steps") or job.get("runner_name") or job.get("runner_id"))
+            and not earlier_attempt_ran(slug, job, tok))
+
+
+def check_run_why(slug, run, tok):
+    """job_why for a check run that failed; "" for any other conclusion (a cancel is someone's choice and a timeout
+    ran: only a failure can be a job GitHub never started)."""
+    if not run.get("id") or run.get("conclusion") not in ("failure", "startup_failure"):
+        return ""
+    return job_why(slug, run.get("id"), tok)
+
+
+def never_started(slug, sha, contexts, tok):
+    """{context: why} for the required contexts that failed on sha because GitHub never started their job, when
+    every other required context passed there; None when any is still running, not reported, failed for real
+    (a job that ran), or does not read — never a local landing while hosted CI may yet answer. No queue bound here:
+    a queued job may still run, and check --ci's fallback is the road for a slow queue, not a landing."""
+    if not hasattr(common, "job_not_started"):
+        return None   # an older core: GitHub's verdict stands
+    import urllib.parse
+    out = {}
+    for ctx in contexts:
+        q = urllib.parse.quote(ctx, safe="")
+        # every run of the context on this head, not GitHub's latest alone: a later run that never started (a reopen,
+        # a draft toggle, a push back to this sha) must not hide an earlier one that ran and failed (the landing
+        # review's S1, 2026-12-01); the walk stops at the newest green, a verdict that ran
+        runs = api_pages(slug, f"/repos/{slug}/commits/{sha}/check-runs?check_name={q}&filter=all&per_page=100",
+                         "check_runs", tok)
+        if runs is None:
+            return None
+        runs = sorted((r for r in runs if isinstance(r, dict) and r.get("conclusion") != "skipped"),
+                      key=lambda r: r.get("id") or 0, reverse=True)
+        if runs:
+            run = runs[0]
+            if run.get("status") != "completed":
+                return None
+            if run.get("conclusion") in ("success", "neutral"):
+                continue
+            why = check_run_why(slug, run, tok)
+            if not why:
+                return None
+            for older in runs[1:]:
+                if older.get("status") != "completed":
+                    return None
+                if older.get("conclusion") in ("success", "neutral"):
+                    break
+                # one cancelled before it started (a reopen's cancel-in-progress) is no verdict, as in check_ci (round 2)
+                if not (check_run_why(slug, older, tok) or job_never_ran(slug, older.get("id"), tok)):
+                    return None
+            out[ctx] = why
+            continue
+        st, body = common.api("GET", f"/repos/{slug}/commits/{sha}/status?per_page=100", tok=tok)
+        if st != 200 or not isinstance(body, dict):
+            return None
+        x = next((x for x in body.get("statuses") or [] if isinstance(x, dict) and x.get("context") == ctx), None)
+        if x is None or x.get("state") not in ("success", "failure", "error"):
+            return None
+        if x.get("state") == "success":
+            continue
+        # a status a workflow posted (check-linux's gather) links its run: each failed job of it never started
+        m = RUN_ID_RE.search(str(x.get("target_url") or ""))
+        if not m:
+            return None
+        why = run_why(slug, m.group(1), tok)
+        if not why:
+            return None
+        # every earlier status of the context on this head back to its newest green: a red that ran stands (the S1)
+        every = api_pages(slug, f"/repos/{slug}/commits/{sha}/statuses?per_page=100", None, tok)
+        if every is None:
+            return None
+        judged = {m.group(1)}
+        for y in every:
+            if not isinstance(y, dict) or y.get("context") != ctx or y.get("state") == "pending":
+                continue
+            if y.get("state") == "success":
+                break
+            n = RUN_ID_RE.search(str(y.get("target_url") or ""))
+            if not n:
+                return None
+            if n.group(1) in judged:
+                continue
+            judged.add(n.group(1))
+            if not run_no_verdict(slug, n.group(1), tok):
+                return None
+        out[ctx] = why
+    return out or None
+
+
+def branch_required(slug: str, base: str, tok: str) -> list:
+    """The base's required contexts as the branch's own read carries them, for a token the protection endpoint
+    answers 404 (the desk's machine account; ci-provider's requires_share reads them so): the local road's list
+    only, never what the merge waits on. [] when nothing reads."""
+    st, br = common.api("GET", f"/repos/{slug}/branches/{base}", tok=tok)
+    rsc = (br.get("protection") or {}).get("required_status_checks") if st == 200 and isinstance(br, dict) else None
+    if not isinstance(rsc, dict):
+        return []
+    names = [c.get("context") for c in rsc.get("checks") or [] if isinstance(c, dict)] + list(rsc.get("contexts") or [])
+    return list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
+
+
+def has_check_run(slug: str, sha: str, ctx: str, tok: str, unread: bool = True) -> bool:
+    """True when the head has a check run named `ctx` that answers (not skipped); a read that fails says `unread`.
+    True is the careful side for the deferred road's gate (it is only for a status-only context, check-linux's);
+    a `watch` list passes False, so a context whose kind will not read stays in the merge's wait, where a never-started
+    check run reads failure and refuses, rather than drop out and let the merge wait on nothing (round 1, 2026-12-01)."""
+    import urllib.parse
+    st, body = common.api("GET", f"/repos/{slug}/commits/{sha}/check-runs?check_name={urllib.parse.quote(ctx, safe='')}"
+                                 f"&per_page=20", tok=tok)
+    if st != 200 or not isinstance(body, dict) or not isinstance(body.get("check_runs"), list):
+        return unread
+    return any(isinstance(r, dict) and r.get("conclusion") != "skipped" for r in body["check_runs"])
+
+
+def unarmed_squash_only(slug: str, pr: dict, tok: str) -> str:
+    """Return "" when rebase or merge commits are allowed, or when auto_merge is already armed on a squash-only PR;
+    exit with refusal when the PR reads as unarmed on a squash-only/no-method repo; return a non-empty state when
+    merged or unreadable so local_road is skipped without verifying or posting."""
+    _, refused = common.merge_method(slug, tok)
+    if not refused:
+        return ""
+    st, cur = common.api("GET", f"/repos/{slug}/pulls/{pr['number']}", tok=tok)
+    if st == 200 and isinstance(cur, dict):
+        if cur.get("merged_at"):
+            return "merged"
+        if cur.get("auto_merge"):
+            return ""
+        sys.exit(f"pr: merge refused — {refused}")
+    return refused
+
+
+def deferred_local_road(slug: str, pr: dict, head: str, base: str, before: str, contexts: list,
+                        has_am: bool, tok: str, wait_rem: int = 0) -> tuple:
+    """Fallback when `merge_pr_waiting` failed with no initial `local` pass: handle contexts that never started
+    beside pending or completed peers (or when every pending context became never-started while waiting).
+    Returns (handled, unstarted, local, ok, msg), exiting on the never-started check-run refusal."""
+    dead = {c: w for c in contexts if (w := (never_started(slug, head, [c], tok) or {}).get(c))}
+    if not dead:
+        return False, None, None, False, ""
+    rest = [c for c in contexts if c not in dead]
+    states = {c: common.check_state(slug, head, [c], tok)[0] for c in rest}
+    # only while the rest passed or still run: a real red beside it keeps GitHub's verdict, unverified
+    if any(st == "failure" for st in states.values()):
+        return False, None, None, False, ""
+    pending = [c for c in rest if states[c] == "pending"]
+    # a status this token posts may not clear a check run of the same name (an Actions-bound `check`:
+    # TODO.md [ci-check-any-source]), so automerge would never land it while a peer still runs: such a context keeps
+    # the `pr merge`-again road once the running checks end, where an admin's merge lands it; once every peer passed
+    # (or every context became never-started while waiting), the local road runs now (the finish review's narrow round)
+    runs = [c for c in dead if has_check_run(slug, head, c, tok)] if pending else []
+    if runs:
+        # the pending peers get the rest of the one AUTOMERGE_WAIT budget, whichever order the contexts came in: a
+        # never-started check run listed first fails check_state at once, so merge_pr_waiting never waited on them
+        # (the landing review: `check` first refused at once where check-linux first landed). Counted in steps, not
+        # by the clock, so a stubbed sleep ends the wait too.
+        waited, step = 0, 15
+        while pending and waited < wait_rem:
+            time.sleep(min(step, wait_rem - waited))
+            waited += step
+            for c in list(pending):
+                st = common.check_state(slug, head, [c], tok)[0]
+                if st == "success":
+                    pending.remove(c)
+                    states[c] = "success"
+                elif st == "failure":
+                    w = (never_started(slug, head, [c], tok) or {}).get(c)
+                    if not w:
+                        return False, None, None, False, ""
+                    dead[c] = w
+                    pending.remove(c)
+                    rest.remove(c)
+                    states.pop(c)
+        wait_rem = max(0, wait_rem - waited)
+        if not pending:
+            runs = []
+    if runs:
+        wait_list = ", ".join(f"`{c}`" for c in pending)
+        run_list = ", ".join(f"`{c}`" for c in runs)
+        verb = "is a check run" if len(runs) == 1 else "are check runs"
+        p_verb = "is" if len(pending) == 1 else "are"
+        sys.exit(f"pr: NOT merged — {run_list} never started on GitHub and {verb} a posted status may not clear "
+                 f"while {wait_list} {p_verb} pending (automerge cannot land it): run `pr merge` again once the "
+                 f"running checks end; where it is bound to the Actions app, an owner's admin merge is the road")
+    def reread() -> object:
+        again = {c: w for c in dead if (w := (never_started(slug, head, [c], tok) or {}).get(c))}
+        if set(again) != set(dead):
+            return None
+        # a peer that had passed must still pass: one pending again (a rerun) would be the runs gate's case, which
+        # posts nothing beside a never-started check run (the landing review's probe P2)
+        for c in rest:
+            st, _ = common.check_state(slug, head, [c], tok)
+            if not (st == "success" or (st == "pending" and c in pending)):
+                return None
+        return again
+    local, v_stdout = _local_road_verdict(slug, pr, head, base, before, dead, reread, tok)
+    kw = {"wait": wait_rem} if pending else {}
+    kw.update(posted_runs_hold(slug, head, dead, tok))
+    # the status-only contexts just posted stay in the wait: a rerun's trigger posting `pending` there is hosted CI
+    # answering, never merged past (the landing review); a check run of that name is left out, as its posted status
+    # may not be what check_state reads
+    watch = [c for c in dead if not has_check_run(slug, head, c, tok, unread=False)]
+    ok, msg = common.merge_pr_waiting(slug, pr["number"], tok, automerge=has_am, head=head, contexts=rest + watch, **kw)
+    moved = getattr(common, "HEAD_MOVED", None)
+    if not ok and rest and not (moved and msg.startswith(moved)) and "ended " in msg:
+        extra = never_started(slug, head, rest, tok)
+        if extra:
+            dead = {**dead, **extra}
+            local = _say_local_pass(slug, pr, head, extra, v_stdout, tok)
+            watch = [c for c in dead if not has_check_run(slug, head, c, tok, unread=False)]
+            ok, msg = common.merge_pr_waiting(slug, pr["number"], tok, automerge=has_am, head=head, contexts=watch or None,
+                                              **posted_runs_hold(slug, head, dead, tok))
+    return True, dead, local, ok, msg
+
+
+def posted_runs_hold(slug: str, head: str, posted, tok: str) -> dict:
+    """merge_pr_waiting's keywords judging each posted check run (which the wait leaves out) just before the PUT: still
+    never started, or its newest run green, else refused (round 2); an older core without `before_put`: no wait."""
+    runs = [c for c in posted if has_check_run(slug, head, c, tok)]
+    if not runs:
+        return {}
+    import inspect, urllib.parse
+    def hold() -> str:
+        for c in runs:
+            if (never_started(slug, head, [c], tok) or {}).get(c):
+                continue
+            q = urllib.parse.quote(c, safe="")
+            seen = api_pages(slug, f"/repos/{slug}/commits/{head}/check-runs?check_name={q}&filter=all&per_page=100",
+                             "check_runs", tok) or []
+            seen = sorted((r for r in seen if isinstance(r, dict) and r.get("conclusion") != "skipped"),
+                          key=lambda r: r.get("id") or 0, reverse=True)
+            if not (seen and seen[0].get("status") == "completed" and seen[0].get("conclusion") in ("success", "neutral")):
+                return (f"NOT merged — `{c}` changed on GitHub after its local pass was posted (a rerun that ran, or one "
+                        f"still going): GitHub's verdict on it stands; run `pr merge` again once it ends")
+        return ""
+    if "before_put" in inspect.signature(common.merge_pr_waiting).parameters:
+        return {"before_put": hold}
+    return {"wait": 0}
+
+
+def _say_local_pass(slug: str, pr: dict, head: str, unstarted: dict, v_stdout: str, tok: str) -> str:
+    why = "; ".join(f"`{c}` {w}" for c, w in unstarted.items())
+    local = record_local_pass(slug, pr, head, unstarted, v_stdout, tok)
+    print(f"pr: hosted CI did not start ({why}); landing on check --verify's local pass: "
+          f"{v_stdout.strip().splitlines()[-1]} — said at {local}")
+    return local
+
+
+def _local_road_verdict(slug: str, pr: dict, head: str, base: str, before: str, unstarted: dict,
+                        reread: object, tok: str) -> tuple:
+    why = "; ".join(f"`{c}` {w}" for c, w in unstarted.items())
+    up = f"origin/{base}" if before else base
+    # the pass is read against the main the head forked from, the one it was rebased and checked on: GitHub rebases
+    # it onto newer main at the PUT (strict is off), as on its own CI road. A3's road (without_github) keeps its rule
+    # that the head holds main, as it fast-forwards main itself; here that rule cost a second whole line for every
+    # landing on main during the first (the build review's round 2, 2026-12-01)
+    try:
+        fork = subprocess.run(["git", "merge-base", up, head], capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        sys.exit(f"pr: NOT merged — git could not read {head[:8]}'s fork point from {up} ({type(e).__name__})")
+    fork_sha = fork.stdout.strip()
+    if fork.returncode or not fork_sha:
+        sys.exit(f"pr: NOT merged — hosted CI did not start ({why}), and {head[:8]} shares no history with {up} that "
+                 f"git can read: `git rebase {up}`, `check <this worktree> --full` on the result, then `pr merge` again")
+    v = verified_pass(head, fork_sha, f"(hosted CI did not start: {why})")
+    # read again after the verify, the long step: a rerun started meanwhile is hosted CI answering, never landed past
+    again = reread()
+    if again is None or set(again) != set(unstarted):
+        sys.exit(f"pr: NOT merged — the required checks changed while the local pass was read (a rerun?): "
+                 f"`pr merge` again once they settle")
+    local = _say_local_pass(slug, pr, head, unstarted, v.stdout, tok)
+    return local, v.stdout
+
+
+def local_road(slug, pr, head, base, before, unstarted, reread, tok):
+    """The local-pass road for the contexts GitHub never started (`unstarted`, context → why): check --verify reads the whole line passed for its tree against its fork point from the base, `reread()` (the same judgement read again after the long
+    verify) still says exactly these, and the record is said and posted. Exits on any refusal; returns the record's URL."""
+    return _local_road_verdict(slug, pr, head, base, before, unstarted, reread, tok)[0]
+
+
+def record_local_pass(slug, pr, head, unstarted, verdict, tok):
+    """Say on the PR what lands on a local pass, once a head and its contexts, and post a `success` status of each unstarted context on
+    head, its target the comment that holds the verify record. Exits, nothing merged, when either write fails: a
+    landing with no record of why it passed never happens."""
+    n, mark = pr["number"], LOCAL_PASS_MARK % head
+    tree = git("rev-parse", f"{head}^{{tree}}")
+    url = None
+    for page in range(1, 21):
+        st, items = common.api("GET", f"/repos/{slug}/issues/{n}/comments?per_page=100&page={page}", tok=tok)
+        if st != 200 or not isinstance(items, list):
+            sys.exit(f"pr: NOT merged — the PR's comments did not read (HTTP {st}), so the local pass cannot be recorded")
+        # reused only when it names every context posted now: a peer found never-started during the merge's wait (the
+        # `extra` road) gets a comment of its own rather than a link to one that never mentions it (round 1, 2026-12-01)
+        url = next((c.get("html_url") for c in items if isinstance(c, dict) and mark in str(c.get("body") or "")
+                    and all(f"- `{x}`:" in str(c.get("body") or "") for x in unstarted)), None)
+        if url or len(items) < 100:
+            break
+    if not url:
+        reasons = "\n".join(f"- `{c}`: {w}" for c, w in unstarted.items())
+        body = (f"{mark}\n**This head is landing on a local pass, not on GitHub's CI.** GitHub never started the job "
+                f"behind each required check below, so it gave no verdict on this tree:\n{reasons}\n\n"
+                f"`check --verify` on `{common.host_name()}` read the whole check line passed for head `{head[:12]}` "
+                f"(tree `{tree[:12]}`):\n```\n{verdict.strip()}\n```\n"
+                f"Each such check is posted `success` on the head by this token, its link this comment; `pr merge` "
+                f"then merges this head, and says so in its own output if GitHub refuses.")
+        st, c = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": body}, tok=tok)
+        url = (c or {}).get("html_url") if st == 201 and isinstance(c, dict) else None
+        if not url:
+            sys.exit(f"pr: NOT merged — the local pass could not be said on the PR (HTTP {st})")
+    said = " ".join(verdict.strip().splitlines()[-1].split()[:2])   # "VERIFIED 15/15"
+    for ctx in unstarted:
+        st, _ = common.api("POST", f"/repos/{slug}/statuses/{head}",
+                           {"state": "success", "context": ctx, "target_url": url,
+                            "description": f"local pass ({said}, tree {tree[:12]}): hosted CI did not start"[:140]},
+                           tok=tok)
+        if st != 201:
+            sys.exit(f"pr: NOT merged — the local pass could not be posted as `{ctx}` on {head[:8]} (HTTP {st})")
+    return url
+
+
+def without_github(cmd, args, branch, base, fg):
+    """`pr` on a forge that is not GitHub (`none`: no remote; `git`: a plain git remote): no pull
+    request, and `merge` lands the branch on main here (the module docstring; the owner's A2, A3)."""
+    if cmd in ("hold", "ask-ci", "restack", "stuck"):
+        # "origin is not on GitHub" is the words helm's lander tick reads as a quiet skip (lander_tick.pr_rows)
+        sys.exit(f"pr {cmd}: origin is not on GitHub (forge {fg}) — nothing done")
+    if not branch.startswith("claude/"):
+        sys.exit(f"pr: on {branch or 'a detached HEAD'} — nothing to do")
+    note = f"no pull request: the forge is {fg}, not GitHub — `pr merge` lands {branch} on {base} here"
+    if cmd == "status":
+        print(f"none ({note})")
+        return
+    if cmd == "carried":
+        if any(f in args for f in ("--launched-via", "--landed-via")):
+            sys.exit(f"pr: --launched-via needs a merged pull request; {note}")
+        print("\n".join(carried(None, None)))
+        return
+    if cmd not in ("ready", "merge"):
+        sys.exit(__doc__)
+    if fg == "git" and cmd == "merge":
+        # A2, asked before anything moves: main reaches the remote only through pre-push's door, so a
+        # merge the push would refuse is never made (the 2026-11-24 landing review)
+        if base != "main":
+            sys.exit(f"pr: NOT merged — main is named `{base}` here; A2 admits a push of `main` alone. `/finish --local`")
+        f = subprocess.run(["git", "fetch", "-q", "origin", base], capture_output=True, text=True, timeout=120)
+        if f.returncode:
+            sys.exit(f"pr: NOT merged — origin's {base} could not be fetched: {(f.stderr or f.stdout).strip()[:300]}")
+        import main_push
+        top = git("rev-parse", "--show-toplevel") or "."
+        url = main_push.remote_url(top, "origin")
+        why = (main_push.forge_gate(top, url, main_push.tracking_main(top, "origin")) if url else "origin has no URL") \
+            or main_push.door_ready(top)
+        if why:
+            sys.exit(f"pr: NOT merged — main could not be pushed: {why}. `/finish --local` lands it here alone")
+    elif fg == "git":
+        git("fetch", "-q", "origin", base)
+    up = f"origin/{base}" if fg == "git" and git("rev-parse", "-q", "--verify", f"origin/{base}") else base
+    if cmd == "ready":
+        refuse_strays(up, branch, "readied", args)
+        refuse_sweep_gate(up, base, "readied")
+        print(f"pr: {note}", file=sys.stderr)
+        return
+    refuse_strays(up, branch, "merged", args)
+    refuse_sweep_gate(up, base, "merged")
+    head = git("rev-parse", "HEAD")
+    if git("status", "--porcelain"):
+        sys.exit("pr: NOT merged — this worktree has uncommitted changes; the merge takes the commit, commit first")
+    for ref in dict.fromkeys((base, up)):
+        if subprocess.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], capture_output=True, timeout=60).returncode:
+            sys.exit(f"pr: NOT merged — {branch} does not hold {ref}: `git rebase {ref}` (step 11.1), then the "
+                     f"whole check on the result, then `pr merge` again")
+    # A3: the stand-in for GitHub's CI — the whole line passed for this exact tree, read back from
+    # wharf-runs' pass memory; the base's line joins the branch's, so neither can drop a suite but one the branch deleted
+    # from its line and its tree (check's DROPPED, github-optional S4)
+    v = verified_pass(head, up, "(A3)")
+    primary = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+
+    def pgit(*a, timeout=60):
+        return subprocess.run(["git", "-C", str(primary), *a], capture_output=True, text=True, timeout=timeout)
+    on = pgit("symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if on != base:
+        sys.exit(f"pr: NOT merged — the primary checkout {primary} is on {on or 'a detached HEAD'}, not {base}")
+    before = pgit("rev-parse", base).stdout.strip()
+    r = pgit("merge", "--ff-only", "-q", head)
+    if r.returncode:
+        sys.exit(f"pr: NOT merged — `git merge --ff-only` in {primary} refused: {(r.stderr or r.stdout).strip()[:300]}")
+    after = pgit("rev-parse", base).stdout.strip()
+    print(f"merged {branch} into {base} locally ({before[:8]}..{after[:8]}): {v.stdout.strip().splitlines()[-1]}")
+    rollback = f"rollback: cd {primary} && git revert --no-edit {before}..{after}"
+    if fg == "git":
+        # through the pre-push hook, which admits it (A2) — never GIT_PUSH_OK=1, the option A2 was picked over
+        try:
+            r = pgit("push", "-q", "origin", f"refs/heads/{base}:refs/heads/{base}", timeout=120)
+        except subprocess.TimeoutExpired:
+            print(rollback)
+            sys.exit(f"pr: merged locally, the push of {base} did not end in 120 s — compare origin/{base} with {base} "
+                     f"before anything else")
+        if r.returncode:
+            print(rollback)
+            sys.exit(f"pr: merged locally, NOT pushed — {base} is ahead of origin: {(r.stderr or r.stdout).strip()[:400]}")
+        print(f"pushed {base} to origin")
+        rollback += f" && GIT_PUSH_OK=1 git push origin {base}"
+    else:
+        print("no remote (forge none): nothing pushed")
+    print(rollback)
+    for line in carried(None, None):
+        if not line.startswith("Carries: nothing"):
+            print(line + " — not closed: no pull requests without GitHub")
+
+
+def ls_tree(ref, entry, cwd=None):
+    """The files the base tracks under entry (git run in `cwd`), or None when its tree does not read (a missing
+    object in a partial or shallow clone): route() then takes the vault's road, never "tracked nowhere"."""
+    try:
+        # -z: raw names, never core.quotePath's quoting, which base_ignores' scratch repo would not share
+        r = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref, "--", entry.strip("/")],
+                           capture_output=True, text=True, timeout=30, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [n for n in r.stdout.split("\0") if n] if r.returncode == 0 else None
+
+
+def base_ignores(ref, entries, cwd=None):
+    """The in_place entries the base's own root .gitignore ignores, judged by git in a scratch repo
+    holding only that file: never this checkout's .git/info/exclude or a global excludes file. An
+    entry counts as ignored when every file the base tracks under it is ignored (scope-pass's records
+    PR lands dreams/<day>.md through plumbing, which skips .gitignore, and a landed dream must not
+    reroute the home: the landing review, 2026-11-23), or, with nothing tracked, when a path under
+    it would be; a file a negation rule keeps un-ignored keeps the entry the vault's."""
+    r = subprocess.run(["git", "show", f"{ref}:.gitignore"], capture_output=True, text=True, timeout=30, cwd=cwd)
+    if r.returncode != 0 or not r.stdout.strip():
+        return []
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["git", "init", "-q", "--template=", d], capture_output=True, timeout=30)  # no init.templateDir info/exclude
+        Path(d, ".gitignore").write_text(r.stdout)
+
+        def ignored(paths):
+            got = subprocess.run(["git", "-C", d, "-c", "core.excludesFile=/dev/null", "check-ignore",
+                                  "--no-index", "--stdin", "-z"], input="\0".join(paths) + "\0",
+                                 capture_output=True, text=True, timeout=30).stdout.split("\0")
+            return set(got) >= set(paths)
+        out = []
+        for e in entries:
+            files = ls_tree(ref, e, cwd)
+            if files is None:
+                continue   # unreadable: never counted as ignored, so route() judges it and refuses
+            if ignored(files or [e.strip("/") + "/x"]):
+                out.append(e)
+        return out
+
+
+def route():
+    """(route, line) for /finish: "vault" when an `in_place` entry of the base's workflow.json has
+    a file git tracks on the base and the base's .gitignore does not ignore it, else "pr". The
+    base's copy, never the branch's: a branch must not reroute its own launch (autofinish's
+    repo_config reads origin's for the same reason), so the base's name comes from the primary
+    checkout, and a base that cannot be read takes the vault's road, which refuses what it cannot
+    read. The owner, 2026-10-31: a scope's knowledge home keeps its in_place git-ignored (the PR road)."""
+    primary = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+    try:
+        base = json.loads((primary / ".claude" / "workflow.json").read_text()).get("main") or "main"
+    except (OSError, ValueError, AttributeError):
+        base = "main"
+    ref = next((r for r in (f"origin/{base}", base) if git("rev-parse", "-q", "--verify", f"{r}^{{commit}}")), None)
+    if ref is None:
+        return "vault", f"route: vault — the base {base} does not resolve"
+    path = f"{ref}:.claude/workflow.json"
+    # absent is read from the tree, which needs no blob: a blob that does not read takes the vault's road below
+    listed = ls_tree(ref, ".claude/workflow.json")
+    if listed is None:
+        return "vault", f"route: vault — {ref}'s tree does not read"
+    if not listed:
+        return "pr", f"route: pr — no in_place on {ref}"
+    r = subprocess.run(["git", "show", path], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return "vault", f"route: vault — {path} does not read"
+    try:
+        entries = json.loads(r.stdout).get("in_place")
+    except (ValueError, AttributeError):
+        # a torn base config must not quietly skip the vault's route: knowledge-commit refuses what it cannot read
+        return "vault", f"route: vault — {path} does not parse"
+    if entries is not None and not isinstance(entries, list):
+        return "vault", f"route: vault — in_place on {ref} is not a list"
+    if any(not isinstance(e, str) or not e.strip("/") for e in entries or []):
+        return "vault", f"route: vault — in_place on {ref} holds an entry that is not a path"
+    return entries_route(ref, entries or [])
+
+
+def entries_route(ref, entries, cwd=None):
+    """route()'s verdict on `entries` (a list of path strings) at `ref` in the checkout `cwd`: the one judge of
+    "is this repo the vault", which review-gate's lane, build-review's in_place and checkpoint's note read too."""
+    if not entries:
+        return "pr", f"route: pr — no in_place on {ref}"
+    ignored = base_ignores(ref, entries, cwd)
+    trees = {e: ls_tree(ref, e, cwd) for e in entries if e not in ignored}
+    unread = [e for e, files in trees.items() if files is None]
+    if unread:
+        return "vault", f"route: vault — {ref}'s {', '.join(unread)} does not read"
+    tracked = [e for e, files in trees.items() if files]
+    if tracked:
+        return "vault", f"route: vault — {ref} tracks in_place {', '.join(tracked)}"
+    return "pr", f"route: pr — in_place {', '.join(entries)} git-ignored or tracked nowhere on {ref} (local state)"
+
+
+def rollback_line(primary, base, before, after, head=None):
+    """The one command that undoes this merge from `before` to `after` on origin's base, None when the base did
+    not move, or a `rollback: none` line saying why there is none (the finish skill copies either). Both ends are read back from origin, never worked out
+    (coding-on-workflow 3e), and so is the merge's shape: a rebase merge puts every commit of the PR on the base,
+    so undoing it is a range; a merge commit (a repo that allows merge commits only, common.merge_method) is the
+    first-parent commit whose other parent is the PR's `head`, undone with `git revert -m 1` (a range over a merge
+    stops at it: git reverts a merge only with -m). Another landing's merge commit in the window (main moved during
+    the check's wait) never widens the line: with no merge of `head` to name, a range holding merges prints
+    `rollback: none` and why, worded by the landing's shape (another rebase landing in the window still widens a
+    range, as before).
+    After a -m 1 revert the branch's commits stay ancestors of main, so landing them again needs that revert
+    reverted first."""
+    if not (before and after and before != after):
+        return None
+    walk = [r.split() for r in git("rev-list", "--first-parent", "--parents", f"{before}..{after}").splitlines()
+            if r.strip()]
+    merges = [r for r in walk if len(r) > 2]
+    tail = f" && GIT_PUSH_OK=1 git push origin {base}"
+    if not merges:
+        return f"rollback: cd {primary} && git revert --no-edit {before}..{after}{tail}"
+    ours = [r[0] for r in merges if head and head in r[2:]]
+    if not head and len(walk) == 1 and walk[0][1] == before:
+        ours = [after]
+    if len(ours) == 1:
+        return f"rollback: cd {primary} && git revert --no-edit -m 1 {ours[0]}{tail}"
+    skip = " ".join(r[0][:8] for r in merges)
+    how = (f"this PR was rebase-merged: revert its own commits in {before[:8]}..{after[:8]} by hand, skipping the other "
+           f"landing's merge commit(s) {skip}" if head else
+           f"revert this PR's merge (`git revert -m 1 <its merge>`) or its own commits by hand; merge commit(s) in the "
+           f"window: {skip}")
+    return f"rollback: none — origin/{base} gained {len(merges)} merge commit(s) from {before[:8]} to {after[:8]}; {how}"
+
+def ci_asked_label():
+    """The `ci-asked` label dict; fallback keeps an older core working."""
+    return getattr(common, "CI_ASKED", {"name": "ci-asked", "color": "0E8A16",
+                                        "description": "check asked for CI on a held PR"})
+
+
+def cmd_ask_ci(args, slug, pr, branch, tok):
+    """Add `ci-asked` to this branch's open PR without touching `hold` or the body (ci-linux-scope S5)."""
+    if len(args) != 1:
+        sys.exit("pr ask-ci: no options")
+    if not pr:
+        print(f"pr ask-ci: no open pull request for {branch} — nothing to ask")
+        return
+    lbl, st = add_ci_asked(slug, pr, tok)
+    if st != 200:
+        sys.exit(f"pr ask-ci: {pr['html_url']} could not be labelled `{lbl['name']}` (HTTP {st})")
+    print(f"pr ask-ci: #{pr['number']} labelled `{lbl['name']}` — CI runs on the next push")
+
+
+def add_ci_asked(slug, pr, tok):
+    """Label the PR `ci-asked` through the token; (the label, the HTTP status of the add)."""
+    lbl = ci_asked_label()
+    common.api("POST", f"/repos/{slug}/labels", lbl, tok=tok)   # 201 made, 422 already there
+    st, _ = common.api("POST", f"/repos/{slug}/issues/{pr['number']}/labels", {"labels": [lbl["name"]]}, tok=tok)
+    return lbl, st
+
+
+def clear_ci_asked(slug, pr, tok, had=False):
+    """Take `ci-asked` off before `pr ready` lifts `hold`/`lander-hold` (automerge.yml's order, ci-linux-scope S5)."""
+    name = ci_asked_label()["name"]
+    if not had and not any(isinstance(l, dict) and l.get("name") == name for l in pr.get("labels") or []):
+        return
+    st, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/{name}", tok=tok)
+    if st not in (200, 404):
+        print(f"pr: `{name}` could not be taken off #{pr['number']} (HTTP {st}) — left on (fails open)",
+              file=sys.stderr)
+
+
 def main():
     args = sys.argv[1:]
     cmd = args[0] if args else "status"
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    if cmd == "route":
+        try:
+            print(route()[1])
+        except (subprocess.TimeoutExpired, UnicodeError, OSError) as e:   # fail closed, never a traceback
+            print(f"route: vault — the base does not read ({type(e).__name__})")
+        return
     if cmd == "strays":
+        if args[1:2] == ["--accept-prepared"]:
+            if len(args) != 3:
+                sys.exit("pr strays --accept-prepared needs the locally accepted commit")
+            accept_prepared_strays(branch, args[2])
+            return
+        if args[1:] == ["--forget-prepared"]:
+            accepted_strays_path().unlink(missing_ok=True)
+            print("strays: ordinary curation uses the raw backup")
+            return
         # /finish step 9, before anything is pushed: no token, no PR, no network; against the
         # last-fetched origin base, or the local one with --local (offline, /finish --local)
         base = main_branch()
         up = base if "--local" in args or not git("rev-parse", "-q", "--verify", f"origin/{base}") else f"origin/{base}"
-        refuse_strays(up, branch, "clean", [])
-        print("strays: none" if strays(up, branch) is not None else f"strays: no {branch}-raw to judge by")
+        found = refuse_strays(up, branch, "clean", [])
+        print("strays: none" if found is not None else f"strays: no {branch}-raw to judge by")
         return
     if cmd == "carry":
         # CI's, offline: no token, no branch (a runner's checkout is a detached merge ref)
-        pos, up, rest = [], f"origin/{main_branch()}", list(args[1:])
+        pos, up, scope, rest = [], f"origin/{main_branch()}", None, list(args[1:])
         while rest:
             a = rest.pop(0)
             if a == "--base" and rest:
                 up = rest.pop(0)
+            elif a == "--scope" and rest:
+                # the commands, one a line (share.sh linux-cmds): the Linux trigger's alone; the Macs' carry passes none
+                scope = rest.pop(0).split("\n")
             elif a.startswith("--"):
                 sys.exit(f"pr carry: unknown option {a}")
             else:
                 pos.append(a)
         if len(pos) != 2:
-            sys.exit("pr carry: <before> <after> [--base <ref>]")
-        ok, why = carry_verdict(pos[0], pos[1], up)
+            sys.exit("pr carry: <before> <after> [--base <ref>] [--scope <cmds>]")
+        ok, why = carry_verdict(pos[0], pos[1], up, scope=scope, apart=True)
         print(("CARRY " if ok else "RUN ") + why)
         sys.exit(0 if ok else 1)
+    # an older core has no forge() (a checkout's `home` behind this module): it reads `github`, today's road, as its
+    # siblings do (github-optional S4)
+    try:
+        fg = common.forge(git("rev-parse", "--show-toplevel") or ".", main_branch())
+    except AttributeError:
+        fg = "github"
+    # an origin that names a GitHub slug takes the GitHub path: forge() reads every such URL as `github`
+    # already, and a suite that fakes GitHub by stubbing repo_slug alone (the overlay's) keeps its road
+    if fg != "github" and not common.repo_slug(git("remote", "get-url", "origin")):
+        if cmd == "merge" and "--board" in args:
+            sys.exit(f"pr: NOT merged — a board land needs GitHub (forge {fg})")
+        return without_github(cmd, args, branch, main_branch(), fg)
     slug = common.repo_slug(git("remote", "get-url", "origin"))
-    if cmd == "restack":
+    if cmd in ("restack", "stuck"):
         # any checkout of the repo, on any branch: the PR names the branch (the sweep runs it from the main checkout)
         tok = common.token() if slug else None
         if not slug or not tok:
-            sys.exit(f"pr restack: {'no GitHub token' if slug else 'origin is not on GitHub'} — nothing done")
-        sys.exit(restack(args, slug, tok, main_branch()))
+            sys.exit(f"pr {cmd}: {'no GitHub token' if slug else 'origin is not on GitHub'} — nothing done")
+        sys.exit((stuck if cmd == "stuck" else restack)(args, slug, tok, main_branch()))
     if not branch.startswith("claude/") or not slug:
         sys.exit(f"pr: on {branch or 'a detached HEAD'} with origin {slug or 'not on GitHub'} — nothing to do")
     tok = common.token()
@@ -1251,6 +3387,9 @@ def main():
             sys.exit(f"pr hold: {pr['html_url']} could not be labelled `hold` (HTTP {st}) — not held")
         print(f"pr hold: #{pr['number']} held for build CI — `pr ready` releases it")
         return
+    if cmd == "ask-ci":
+        cmd_ask_ci(args, slug, pr, branch, tok)
+        return
     if cmd == "ready":
         title = body = None
         hold = False
@@ -1289,8 +3428,16 @@ def main():
         # `hold` the owner set (common.ready_pr's one-shot mark)
         for note in common.HOLD_NOTES:
             body = body.replace(note, "")
+        keel_no = getattr(common, "KEEL_NO_NOTE", None)   # an older core (installed plugins, unpinned) lacks it
+        if keel_no:
+            body = body.replace(keel_no, "")
         body = body.rstrip()
         body += f"\n\n---\nFrom `{common.host_name()}`, curated by `/finish`."
+        # the keel's no stays on the PR once written: a later `pr ready` (a re-landing) carries it, never strips it
+        if keel_no and (keel_said_no() or (pr and keel_no in (pr.get("body") or ""))):
+            body += "\n\n" + keel_no
+        had_asked = bool(pr and any(isinstance(l, dict) and l.get("name") == ci_asked_label()["name"]
+                                    for l in pr.get("labels") or []))
         if pr:
             # Curation replaces the body: carry ownership of open_pr's or build CI's hold
             # to ready_pr, which releases it even if the PR was already ready for CI.
@@ -1319,9 +3466,18 @@ def main():
                     sys.exit(f"pr: {pr['html_url']} is labelled `hold`, but its body could not be cleaned — left as it is")
                 pr = edited
             pr["_held"] = False
+        record_finish_ready(pr, branch)
+        clear_ci_asked(slug, pr, tok, had=had_asked)
         if not common.ready_pr(pr, tok):
             sys.exit(f"pr: {pr['html_url']} is still a draft — GitHub would not mark it ready")
+        if not lift_lander_hold(slug, tok, pr, branch):
+            # ready, but held: automerge never arms while `lander-hold` is on, so the finish must not read this as
+            # launched (the build review, round 3); a second `pr ready` takes it off
+            sys.exit(f"pr: {pr['html_url']} is ready but still carries `lander-hold` — run `pr ready` again")
         print(pr["html_url"])
+        return
+    if cmd == "merge" and "--board" in args:
+        board_merge(args, slug, tok, pr, branch, base)
         return
     if cmd == "merge":
         if not pr:
@@ -1330,7 +3486,7 @@ def main():
             done = common.merged_pr(slug, branch, git("rev-parse", "HEAD"), tok)
             if not done:
                 sys.exit("pr: no open pull request for this branch — `pr ready` first")
-            print(f"merged #{done['number']}: already, by automerge")
+            print(f"merged {pr_link(slug, done)}: already, by automerge")
             for line in carried(slug, tok, launched_via=done["number"]):
                 if not line.startswith("Carries: nothing"):
                     print(line)
@@ -1356,21 +3512,52 @@ def main():
         # The base's required checks must have passed on this head before the PUT: an admin token
         # is not refused by the protection (common.merge_pr_waiting says why). Nothing required: as before.
         contexts = common.required_contexts(slug, base, tok)
+        road = contexts or branch_required(slug, base, tok)
+        head = remote or git("rev-parse", "HEAD")
+        squash_state = unarmed_squash_only(slug, pr, tok)
+        unstarted = never_started(slug, head, road, tok) if road else None
+        local = None
+        if unstarted and not squash_state:
+            # GitHub never ran them: check --verify's local pass stands in, said on the PR and posted as each context
+            local = local_road(slug, pr, head, base, before, unstarted,
+                               lambda: never_started(slug, head, road, tok), tok)
+        # with the local pass posted, the protection reads the new statuses: no wait on the check runs GitHub never ran
+        t_wait0 = time.monotonic()
+        # a status-only context just posted stays watched: a rerun's `pending` there is hosted CI answering (the landing
+        # review, as in deferred_local_road)
+        watch = [c for c in unstarted if not has_check_run(slug, head, c, tok, unread=False)] if local else None
         ok, msg = common.merge_pr_waiting(slug, pr["number"], tok, automerge=has_am,
-                                          head=remote or git("rev-parse", "HEAD"), contexts=contexts)
+                                          head=head, contexts=(watch or None) if local else contexts,
+                                          **(posted_runs_hold(slug, head, unstarted, tok) if local else {}))
+        moved = getattr(common, "HEAD_MOVED", None)   # an older core (installed plugins, unpinned) lacks it
+        if not ok and not local and road and not (moved and msg.startswith(moved)) and "never squashes" not in msg:
+            squash_state = unarmed_squash_only(slug, pr, tok)
+            if not squash_state:
+                m_sec = re.search(r"\bafter (\d+) s\b", msg)
+                wait_used = max(time.monotonic() - t_wait0, int(m_sec.group(1)) if m_sec else 0)
+                wait_rem = max(0, round(getattr(common, "AUTOMERGE_WAIT", 180) - wait_used))
+                got = deferred_local_road(slug, pr, head, base, before, road, has_am, tok, wait_rem=wait_rem)
+                if got[0]:
+                    _, unstarted, local, ok, msg = got
         if not ok:
+            if local and not (moved and msg.startswith(moved)) and "status check" in msg.lower():
+                sys.exit(f"pr: merge refused — {msg}. The local pass is posted as {', '.join(f'`{c}`' for c in unstarted)} "
+                         f"on {head[:8]}; where the base's protection binds a check to the Actions app (no `app_id: -1`), "
+                         f"a status from this token does not count there, and an owner's admin merge is the road")
+            if moved and msg.startswith(moved):
+                # R11: GitHub merged nothing, as the PUT named the head the check judged; the newer head is someone's
+                # push after it (a host back after losing its claim, an owner's fix), never this landing's to merge
+                sys.exit(f"pr: NOT merged — {msg}. Fetch and read the PR's new head before any landing.")
             if "still running" in msg:
                 sys.exit(f"pr: NOT merged — {msg}" + ("" if has_am else "; no automerge.yml on the base: run `pr merge` again once it passes"))
             sys.exit(f"pr: merge refused — {msg}")
-        print(f"merged #{pr['number']}: {msg}")
-        # A rebase merge puts every commit of the PR on the base, so undoing it is a range, not
-        # HEAD; both ends are read back from origin, never worked out (coding-on-workflow 3e).
+        print(f"merged {pr_link(slug, pr)}: {msg}" + (f" — on a local pass, said at {local}" if local else ""))
         git("fetch", "-q", "origin", base)
         after = git("rev-parse", "-q", "--verify", f"origin/{base}")
         primary = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
-        if before and after and before != after:
-            print(f"rollback: cd {primary} && git revert --no-edit {before}..{after} "
-                  f"&& GIT_PUSH_OK=1 git push origin {base}")
+        line = rollback_line(primary, base, before, after, remote or git("rev-parse", "HEAD"))
+        if line:
+            print(line)
         for line in carried(slug, tok, launched_via=pr["number"]):
             if not line.startswith("Carries: nothing"):
                 print(line)

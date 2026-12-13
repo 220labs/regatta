@@ -20,7 +20,8 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
               to start in a fresh window (a blocked /finish's launcher line, a pickup, `claude` on a
               login; the owner's "distractions", 2026-10-11); `handback` — a reply ending
               in the WAITING line (hooks/common.py's parser). A WAITING line that asks for D-items
-              without a paste block is the memo channel's, not counted here twice.
+              without a paste block is the memo channel's, not counted here twice; a reply ending on
+              ⏳ WAITING FOR SOMETHING or RELAYED TO goes on without the owner and is not a hand-off.
   repeat      a reply sent round again by a Stop hook's block — one more model run, and a second
               look from the owner (the owner, 2026-10-11: "when you show me something twice, you spend twice my
               attention budget, and spend an extra model run"). Same transcripts, one row per block:
@@ -41,20 +42,27 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
 "Predictable" is read for ask and memo only, from their own records: the owner took the
 recommendation unchanged. An ask question with no "(Recommended)" option is counted apart — it
 broke the rule that every decision comes with a pick. A memo item counts once it demonstrably
-reached the owner (corpus `known`). The other channels are counted, not judged: each is a candidate
+reached the owner (corpus `known`), or once it was closed as superseded with no pick (corpus `known` 0:
+counted in its own column, never in the predictable share). An "as recommended" answer, with or
+without a note, is the recommendation taken, in either channel. The other channels are counted, not judged: each is a candidate
 for a standing permission, a verb the session runs itself, or a login done once per machine.
 
 `--list predictable` prints the predictable rows, `--list all` every row, newest first, for
 Aurora's dream (question 5). Under `--json` the rows are in `rows` only with `--list`; without it `rows`
 is empty and `rows_note` says why. The JSON's `total` is the sum of each channel's `in_total` (its `n`
 less what is outside the total: relays and unattended repeats, counted in `outside_total`).
+An answer whose introducing commit cannot be proved stays out of dated windows; `--days 0`
+keeps it as `undated` (`ts: null` in JSON), after the dated rows. A followed move of the same document
+preserves an unchanged answer's proven date. A move Git cannot follow, a re-dated memo or a changed
+old answer box may date at the move.
 
 The fence (knowledge-layers S4): a row from a confidential scope's session, doc or repo (the core's
 gather_fence, judged by the cwd, the transcript and the doc it came from) is counted and never
 quoted — its question, answer, note and file blanked, its project `(confidential)`, and left out of
 `--list`; so is an untrusted repo of one in the trust count. `--scope <scope>` keeps that scope's
 rows alone, quoted, a confidential scope's own included. Read-only, bar trust-projects --check (also read-only). Python 3.9,
-stdlib only. The memo channel takes about 30 s (git history of every doc); --no-memo skips it.
+stdlib only. The memo channel takes minutes (git history of every doc, before its moves too: about 4 min
+warm on a loaded node, 2026-12-11); --no-memo skips it.
 """
 import argparse
 import collections
@@ -115,8 +123,28 @@ CORPUS = BIN.parent / "bench" / "decisions" / "corpus.py"
 # folders under the projects folder that are no repo: the archive, the core's log dir when it sits there
 NOT_REPOS = {"transcripts", "tmp", "scratchpad"} | ({common.LOG_DIR.name} if common.LOG_DIR.parent == PROJECTS else set())
 REC = re.compile(r"\(\s*recommended\s*\)", re.I)
+# Closing lines where work goes on without the owner or went to a skipper (`⏳` in common.MARKS:
+# pending, handed, lander, relayed), addressed or unaddressed — never a hand-off to the owner.
+NON_HANDOFF_RE = re.compile(
+    r"^(?:[A-Z][A-Z'. -]{0,38},\s+)?(?:(?:THIS SESSION IS\s+)?WAITING FOR SOMETHING\s+[—–-]\s+\S|RELAYED TO\s+\S.*\s+[—–-]\s+\S)"
+)
+UNRANKED_KINDS = ("unranked", "superseded")
 MEMO_KIND = {"accepted-done": "recommended", "accepted-answered": "recommended",
-             "accepted+note": "recommended", "accepted+question": "question", "overruled": "overruled"}
+             "accepted+note": "recommended", "accepted+question": "question",
+             "overruled": "overruled", "superseded": "superseded"}
+_CORPUS = []  # the loaded corpus.py, or None once it failed: loaded on first use, never at import
+
+
+def corpus_reader():
+    """corpus.py for the ask channel's readings, or None: a corpus that fails to load costs those
+    readings (the answer stays free text), never the other channels (memo_rows' own guard)."""
+    if not _CORPUS:
+        try:
+            _CORPUS.append(common.load_source("corpus", CORPUS))
+        except Exception as e:  # cq: broad-except a big often-changed file, any failure said once
+            print("interruptions: corpus unavailable for ask answers: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+            _CORPUS.append(None)
+    return _CORPUS[0]
 # bin/paste-paths' marker for a paste block, as a heading or a bold lead — a mention in prose
 # ("put it in a Do this now block") is not one
 DO_THIS_NOW = re.compile(r"^\s*(?:#+\s*|\*\*|__)?do this now\b", re.I)
@@ -160,7 +188,7 @@ def stamp(s):
 def row(channel, ts, project, session, question, kind, recommended="", answer=None, note="", where=()):
     """One row; `where` the paths it came from (a cwd, a transcript, a doc), for the fence alone —
     fenced() reads it and drops it before any output."""
-    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts is not None else "undated",
             "project": project, "session": session, "question": question, "recommended": recommended,
             "answer": answer, "note": note, "kind": kind, "_where": [str(w) for w in where if w]}
 
@@ -192,21 +220,53 @@ def fenced(rows, fence, scope):
 
 def classify(q, answer):
     labels = [o.get("label", "") for o in q.get("options") or []]
-    rec = {l for l in labels if REC.search(l)}
+    rec = {lab for lab in labels if REC.search(lab)}
     if answer is None:
         return "declined"
     # multiSelect answers arrive comma-joined; a label may itself contain commas, so match labels
     # in the answer, longest first, and call it free text if anything is left over
     chosen, rest = set(), answer.strip()
-    for l in sorted(labels, key=len, reverse=True):
-        if l and l in rest:
-            chosen.add(l)
-            rest = rest.replace(l, "", 1)
+    for lab in sorted(labels, key=len, reverse=True):
+        if lab and lab in rest:
+            chosen.add(lab)
+            rest = rest.replace(lab, "", 1)
     if not chosen or re.sub(r"[\s,]+", "", rest):
+        letters = tuple(m.group(1) for lab in labels
+                        for m in [re.match(r"^(?:option\s+)?([A-Za-z])(?=$|[\s—–\-:.,;()])", lab, re.I)] if m)
+        corpus = corpus_reader()
+        if corpus and corpus.is_superseded(answer, letters, labels):
+            return "superseded"
+        if corpus and corpus.ask_as_recommended(answer, labels, rec):
+            return "recommended"
         return "free-text"
     if not rec:
         return "unranked"
     return "recommended" if chosen == rec else "other-option"
+
+
+ON_WITHOUT_OWNER = ("pending", "handed", "lander", "relayed")
+
+
+def _is_non_handoff_line(line: str) -> bool:
+    k = common.closing_kind(line)
+    if k == "waiting":  # the core read a WAITING FOR YOU line: no pattern of ours overrides it
+        return False
+    return k in ON_WITHOUT_OWNER or bool(NON_HANDOFF_RE.match(common.bare(line)))
+
+
+def _non_handoff_ending(raws: list, inside: list, kind: object, problem=None) -> bool:
+    if kind in ON_WITHOUT_OWNER:
+        return True
+    if problem and problem[0] == "after" and common.closing_kind(problem[1]) == "waiting":
+        # a WAITING FOR YOU line with a line after it: the owner's hand-off, whatever that line says,
+        # unless the core reads the later line as a ⏳ ending of its own (it is then `kind`, above)
+        return False
+    last_fenced = max((i for i, f in enumerate(inside) if f), default=-1)
+    unfenced = [(i, raw.strip()) for i, (raw, f) in enumerate(zip(raws, inside)) if raw.strip() and not f]
+    while unfenced and re.search(r"https?://|\]\(", unfenced[-1][1]) \
+            and common.closing_kind(unfenced[-1][1]) != "waiting" and not _is_non_handoff_line(unfenced[-1][1]):
+        unfenced.pop()
+    return bool(unfenced and unfenced[-1][0] > last_fenced and _is_non_handoff_line(unfenced[-1][1]))
 
 
 def handoff_kind(text):
@@ -214,14 +274,16 @@ def handoff_kind(text):
     raws = text.splitlines()
     inside = common.fenced(raws)
     block = []  # the paste block: the first fenced block after the heading
-    for i, (l, f) in enumerate(zip(raws, inside)):
-        if not f and DO_THIS_NOW.match(l):
+    for i, (line_text, f) in enumerate(zip(raws, inside)):
+        if not f and DO_THIS_NOW.match(line_text):
             start = next((j for j in range(i + 1, len(raws)) if inside[j]), None)
             if start is not None:
                 end = next((j for j in range(start + 1, len(raws)) if not inside[j]), len(raws))
                 block = raws[start:end]
             break
     kind, line, problem = common.ending(text)
+    if _non_handoff_ending(raws, inside, kind, problem):
+        return None
     if problem and problem[0] == "after" and common.closing_kind(problem[1]) == "waiting":
         kind, line = "waiting", common.bare(problem[1])
     waiting = kind == "waiting"
@@ -232,7 +294,7 @@ def handoff_kind(text):
     # what the owner is asked to do lives in the closing line and the block, not the reply's prose
     if LOGIN.search("\n".join(block + [line or ""])):
         return "login"
-    if any(WINDOW.search(l) for l in block) or FRESH_WINDOW.search(line or ""):
+    if any(WINDOW.search(x) for x in block) or FRESH_WINDOW.search(line or ""):
         return "window"
     return "paste" if block else "handback"
 
@@ -499,22 +561,21 @@ def memo_rows(since):
 
 
 def _memo_rows(since):
-    loader = importlib.machinery.SourceFileLoader("corpus", str(CORPUS))
-    spec = importlib.util.spec_from_loader("corpus", loader)
-    corpus = importlib.util.module_from_spec(spec)
-    loader.exec_module(corpus)
+    corpus = common.load_source("corpus", CORPUS)
     corpus.ROOT = str(PROJECTS)
     corpus.DIRS = tuple(sorted(d.name for d in PROJECTS.iterdir()
                                if d.is_dir() and d.name not in NOT_REPOS and not d.name.startswith(".")))
     items, _ = corpus.build(corpus.load_memo())
     rows = []
     for it in items:
-        if not it.get("known") or it["kind"] not in MEMO_KIND:
+        if (not it.get("known") and it["kind"] != "superseded") or it["kind"] not in MEMO_KIND:
             continue
-        # when it took the owner's attention: the answer, else the ask (a UTC date)
-        ts = it.get("answered_ts") or dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(
-            tzinfo=dt.timezone.utc).timestamp()
-        if since and ts < since:
+        # A written answer with no proven introducing commit stays undated. The ask's date
+        # is a fallback only for an unchanged recommendation acted on without a written answer.
+        ts = it.get("answered_ts")
+        if ts is None and not (it.get("shape") == "new" and (it.get("final") or "").strip()) and it.get("rec_date"):
+            ts = dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp()
+        if since and (ts is None or ts < since):
             continue
         rows.append(row("memo", ts, it["repo"], it["file"], "%s %s" % (it["id"], it["title"] or ""),
                         MEMO_KIND[it["kind"]], it["recommendation"], it["final"],
@@ -540,19 +601,19 @@ def summarise(rows, days, trust):
                                    "kinds": dict(kinds.most_common()),
                                    "per_week": round(len(rs) * 7 / days, 1) if days else None}
         if ch in QUESTION_CHANNELS:
-            ranked = sum(n for k, n in kinds.items() if k != "unranked")
+            ranked = sum(n for k, n in kinds.items() if k not in UNRANKED_KINDS)
             # the share that had a pick and where the owner took it unchanged
             c["predictable_pct"] = round(100 * kinds["recommended"] / ranked) if ranked else None
         if not days:
             # all history: each channel over its own span — the transcripts reach back further
             # than the first `➤ Answer:` doc, so one shared span would understate a newer channel
-            ts = [r["ts"] for r in rs]
+            ts = [r["ts"] for r in rs if r["ts"] is not None]
             span = max(1.0, (max(ts) - min(ts)) / 86400) if ts else 0
             c["span_days"] = round(span)
             c["per_week"] = round(len(ts) * 7 / span, 1) if span else None
     q = [r for r in rows if r["channel"] in QUESTION_CHANNELS]
     out["predictable"] = sum(1 for r in q if r["kind"] == "recommended")
-    ranked = [r for r in q if r["kind"] != "unranked"]  # as per channel: the ones that offered a pick
+    ranked = [r for r in q if r["kind"] not in UNRANKED_KINDS]  # as per channel: the ones that offered a pick
     out["predictable_pct"] = round(100 * out["predictable"] / len(ranked)) if ranked else None
     out["trust_waiting"] = trust
     out["outside_total"] = {"relay": out["channels"]["relay"]["n"],
@@ -577,7 +638,7 @@ def main(argv=None):
     since = (dt.datetime.now() - dt.timedelta(days=a.days)).timestamp() if a.days else 0
     rows = transcript_rows(since) + attention_rows(since) + ([] if a.no_memo else memo_rows(since) or [])
     rows = fenced(rows, fence, a.scope)
-    rows.sort(key=lambda r: r["ts"], reverse=True)
+    rows.sort(key=lambda r: r["ts"] if r["ts"] is not None else float("-inf"), reverse=True)
     s = summarise(rows, a.days, trust_waiting(fence, a.scope))
     if a.scope:
         s["scope"] = a.scope
@@ -603,16 +664,16 @@ def main(argv=None):
     window = "all history" if not a.days else "last %d days" % a.days
     span = " (own span)" if not a.days else ""
     print("Interruptions — %s%s (bin/interruptions)\n" % (window, ", scope " + a.scope if a.scope else ""))
-    print("| questions | asked | per week%s | took the recommendation | other option | own answer | declined | no pick offered |" % span)
-    print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    print("| questions | asked | per week%s | took the recommendation | other option | own answer | declined | superseded | no pick offered |" % span)
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for ch in QUESTION_CHANNELS:
         c = s["channels"][ch]
         k = c["kinds"]
-        print("| %s | %d | %s | %d (%s%%) | %d | %d | %d | %d |" % (
+        print("| %s | %d | %s | %d (%s%%) | %d | %d | %d | %d | %d |" % (
             "AskUserQuestion" if ch == "ask" else "memo D-items", c["n"], "–" if c["per_week"] is None else c["per_week"],
             k.get("recommended", 0), "–" if c["predictable_pct"] is None else c["predictable_pct"],
             k.get("other-option", 0) + k.get("overruled", 0), k.get("free-text", 0) + k.get("question", 0),
-            k.get("declined", 0), k.get("unranked", 0)))
+            k.get("declined", 0), k.get("superseded", 0), k.get("unranked", 0)))
     print("\n| outside the questions | count | per week%s | by kind |\n| --- | --- | --- | --- |" % span)
     names = {"handoff": "hand-offs: paste, log in, a fresh window, do it by hand",
              "repeat": "replies sent round again by a Stop hook (whole: shown twice; lines: corrections only; "

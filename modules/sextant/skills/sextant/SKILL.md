@@ -188,7 +188,7 @@ Below the Course rows come the **Wharf goals**, G1–G5 of the layer's `docs/wha
 (the ids repeat the Course's, so carry the table's name with them), each a number followed by its source:
 
 - G1 ships built end to end by `wharf apply` — `plan.json` blueprints with an `orca_run` that wharf
-  marked `ended` (every block ended), counted since the first ship as the target is, this week's beside it.
+  marked `ended` (every step ended), counted since the first ship as the target is, this week's beside it.
 - G2 ship workers' asks that reached <owner> past a live skipper — the attention log's `Relay` rows
   `escalated`, tied to a ship by a worker's session (the skipper's and a launcher's are left out); the
   log has no liveness field, so "live" is read as the ship being open, from its Run's creation.
@@ -253,7 +253,7 @@ the check, the pull request and the merge are one call; write the worktree path 
 ```
 
 The entry's worktree holds records only and launches on the check. The second one does not.
-Anything but a record (`docs/`, `lessons/`, `sextant/`, `log.md`, `README.md`, `TODO.md`) launches only reviewed (the layer's coding-on-workflow record, D1). Run it without `--review` first: `NOT launched — unreviewed` (`NOT landed` before rename S3) names a diff file. Spawn the `reviewer` agent (`model: "opus"`) on that file, briefed as the refusal says — from another repo the name resolves to that repo's reviewer — fix its WRONGs, save its report in a scratch file, and run the same line again with `--review <report>` after the path.
+Anything but a record (`docs/`, `lessons/`, `sextant/`, `log.md`, `README.md`, `TODO.md`) launches only reviewed (the layer's coding-on-workflow record, D1). Run it without `--review` first: `NOT launched — unreviewed` (`NOT landed` before rename S3) names a diff file. Spawn the `reviewer` agent (`model: "opus"`) on that file, briefed as the refusal says — from another repo the name resolves to that repo's reviewer — its brief naming a report path in the session's scratch folder, which it writes itself, handing back one line (`rm -f` the path before spawning; once it ended, a hand-back whose first line says the write failed and that carries the report after that line is written over the file; else a non-empty file stands; else, the file missing or empty, a hand-back that holds a report (a verdict: block, the no-findings report, or for the code reviewer a JSON list, [] included) is written to the path; else the review did not land: spawn the agent again with no report path and write its final message to the path unless that too is an error, empty or one line (never write a one-line hand-back, an error or an empty reply as a report)) — fix its WRONGs, and run the same line again with `--review <report>` after the path.
 
 A `NOT launched` (or `NOT landed`) line means nothing merged: report it in step 5 with its reason. Under
 aurora's `weekly-run`, the launcher launches an entry the run left behind and names a `-changes`
