@@ -696,6 +696,27 @@ def same_answer(_):
 out = s.configure(R, ask=same_answer, show=lambda _: None)
 check(len(out) == 1 and out[0].endswith("— unchanged") and "wrote" not in out[0],
       "configure: a toggle another writer already applied reads unchanged, never wrote")
+
+# A freeze activated while the checklist is open must prevent its eventual save.
+R.write_text(TEXT)
+answers = iter(["1", ""])
+frozen = False
+def freeze_during_prompt(_):
+    global frozen
+    line = next(answers)
+    if not line:
+        frozen = True
+    return line
+err = io.StringIO()
+with patch.object(sys.stdin, "isatty", return_value=True), patch.object(s, "primary_main", return_value=None), \
+        patch.object(s, "config_freeze_refusal", side_effect=lambda path: "config freeze is active" if frozen else None) as probe, \
+        patch.object(s, "configure", side_effect=lambda path: configure(path, ask=freeze_during_prompt, show=lambda _: None)), \
+        patch.object(s, "REGISTRY", R), patch.object(s, "registry", return_value=(repos, {}, {})), \
+        patch.object(s, "write_registry", wraps=s.write_registry) as write, contextlib.redirect_stderr(err):
+    rc = s.main(["configure"])
+check(rc == 1 and probe.call_count == 2 and write.call_count == 0 and R.read_text() == TEXT
+      and "config freeze is active" in err.getvalue() and "nothing written" in err.getvalue(),
+      "configure: a freeze activated during input is rechecked at Save, with no registry write")
 sys.exit(1 if fails else 0)
 EOF
 
@@ -1126,6 +1147,185 @@ out=$(XW check); rc=$?
 [ $rc -eq 1 ] && ! printf '%s' "$out" | grep -q Traceback && printf '%s' "$out" | grep -q "guarded is .*not a list of names" \
   && echo "  ok   …and with a window: one fault, no crash" \
   || { echo "  FAIL scopes check, guarded not names with a window (rc $rc): $out"; fails=$((fails+1)); }
+
+# config freeze (coding-scope S1): scopes set refuses while base .claude/workflow.json sets config_freeze=true;
+# an attended caller with --config-freeze-exempt s10-carry is admitted; unattended callers are refused.
+CF="$T/cfg-freeze"; mkdir -p "$CF/repo/.claude" "$CF/cfg/regatta" "$CF/cfg/wharf"
+printf '{"repos": {"a": {}}, "scopes": {"s": {"file": "s.code-workspace", "repos": ["a"]}}}\n' > "$CF/repo/repos.json"
+printf '{"config_freeze": true}\n' > "$CF/repo/.claude/workflow.json"
+git -C "$CF/repo" init -q -b main
+git -C "$CF/repo" add -A
+git -C "$CF/repo" -c user.name=t -c user.email=t@t commit -qm base
+git -C "$CF/repo" worktree add -q "$CF/wt" -b claude/test/s10-carry
+echo "$CF" > "$CF/cfg/regatta/projects"
+SC_ATT() {
+  (
+    unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS REGATTA_CONFIG_FREEZE_EXEMPT
+    REGATTA_CONFIG="$CF/cfg" CLAUDE_REPOS_JSON="$CF/wt/repos.json" python3 "$B/scopes" "$@" 2>&1
+  )
+}
+before_cf=$(cat "$CF/wt/repos.json")
+out=$(SC_ATT set s --confidential); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "config freeze is active" && [ "$(cat "$CF/wt/repos.json")" = "$before_cf" ]; then
+  echo "  ok   scopes set: refused while base .claude/workflow.json sets config_freeze=true"
+else echo "  FAIL scopes set under config freeze (rc $rc): $out"; fails=$((fails+1)); fi
+
+out=$(SC_ATT set s --confidential --config-freeze-exempt wrong); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "unknown exemption" && [ "$(cat "$CF/wt/repos.json")" = "$before_cf" ]; then
+  echo "  ok   …unknown --config-freeze-exempt name refused"
+else echo "  FAIL scopes set unknown exemption (rc $rc): $out"; fails=$((fails+1)); fi
+
+out=$(CLAUDE_UNATTENDED=dispatch REGATTA_CONFIG="$CF/cfg" CLAUDE_REPOS_JSON="$CF/wt/repos.json" \
+      python3 "$B/scopes" set s --confidential --config-freeze-exempt s10-carry 2>&1); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "attended carry only" && [ "$(cat "$CF/wt/repos.json")" = "$before_cf" ]; then
+  echo "  ok   …unattended caller with s10-carry exemption still refused"
+else echo "  FAIL scopes set unattended exemption (rc $rc): $out"; fails=$((fails+1)); fi
+
+# Branch editing workflow.json to false cannot disable the base freeze
+printf '{"config_freeze": false}\n' > "$CF/wt/.claude/workflow.json"
+git -C "$CF/wt" -c user.name=t -c user.email=t@t commit -qam "try unfreeze"
+out=$(SC_ATT set s --confidential); rc=$?
+if [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "config freeze is active"; then
+  echo "  ok   …branch setting config_freeze=false cannot bypass base freeze"
+else echo "  FAIL scopes set tamper check (rc $rc): $out"; fails=$((fails+1)); fi
+
+out=$(SC_ATT set s --confidential --config-freeze-exempt s10-carry); rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "^wrote " && grep -q '"confidential": true' "$CF/wt/repos.json"; then
+  echo "  ok   …attended caller with --config-freeze-exempt s10-carry writes repos.json"
+else echo "  FAIL scopes set attended s10-carry (rc $rc): $out"; fails=$((fails+1)); fi
+
+# Fallback when atlas's layer-check is absent: still refuses under config_freeze and admits attended s10-carry
+python3 - "$B" "$CF/wt/repos.json" <<'PY' || fails=$((fails+1))
+import importlib.machinery, importlib.util, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+B, reg = Path(sys.argv[1]), Path(sys.argv[2])
+loader = importlib.machinery.SourceFileLoader("scopes_fb", str(B / "scopes"))
+s = importlib.util.module_from_spec(importlib.util.spec_from_loader("scopes_fb", loader))
+loader.exec_module(s)
+with patch.object(s.common, "tool", return_value=None):
+    r1 = s.config_freeze_refusal(reg, environ={})
+    r2 = s.config_freeze_refusal(reg, exempt="s10-carry", environ={})
+    r3 = s.config_freeze_refusal(reg, exempt="s10-carry", environ={"REGATTA_UNATTENDED": "vendor-build"})
+assert r1 and "config freeze is active" in r1, r1
+assert r2 is None, r2
+assert r3 and "attended carry only" in r3, r3
+print("  ok   …fallback without layer-check still refuses, admits attended s10-carry, refuses unattended")
+
+# Read errors are distinct from an active freeze and cannot be exempted.
+real_run = s.subprocess.run
+for command, rc, body in (("ls-tree", 128, ""), ("show", 128, ""), ("show", 0, "{"),
+                          ("show", 0, "[]"), ("show", 0, '{"config_freeze": "on"}')):
+    def policy_error(args, **kwargs):
+        if args[3] == command:
+            return subprocess.CompletedProcess(args, rc, body, "policy read failed")
+        return real_run(args, **kwargs)
+    with patch.object(s.common, "tool", return_value=None), patch.object(s.subprocess, "run", side_effect=policy_error):
+        for exemption, env in ((None, {}), ("s10-carry", {}), (None, {"REGATTA_CONFIG_FREEZE_EXEMPT": "s10-carry"})):
+            refused = s.config_freeze_refusal(reg, exempt=exemption, environ=env)
+            assert refused and "could not be checked" in refused, (command, rc, body, refused)
+print("  ok   …fallback policy read errors and malformed policy refuse even with CLI or env exemptions")
+
+def absent_policy(args, **kwargs):
+    if args[3] == "ls-tree":
+        return subprocess.CompletedProcess(args, 0, "", "")
+    return real_run(args, **kwargs)
+with patch.object(s.common, "tool", return_value=None), patch.object(s.subprocess, "run", side_effect=absent_policy):
+    assert s.config_freeze_refusal(reg, environ={}) is None
+print("  ok   …a successful policy listing proving absence preserves the unfrozen fallback")
+
+# Exercise the guard with the atlas peer present and absent; route the peer in-process so
+# discovery failures reach its real main() without depending on the installed Git binary.
+import contextlib, io
+peer = (B / "../../atlas/bin/layer-check").resolve()
+lc = s.common.load_source("scopes_layer_discovery", str(peer))
+outcomes = [(128, "", "permission denied"), (128, "", ""), (1, "", ""), (0, "", ""),
+            subprocess.TimeoutExpired("git", 30), OSError("discovery unavailable")]
+for present in (False, True):
+    for outcome in outcomes:
+        def discovery_error(args, **kwargs):
+            if args[:2] == [sys.executable, str(peer)]:
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = lc.main(args[2:])
+                return subprocess.CompletedProcess(args, rc, out.getvalue(), err.getvalue())
+            if args[0] == "git" and args[-1] in ("--show-toplevel", "--is-inside-work-tree"):
+                if isinstance(outcome, Exception):
+                    raise outcome
+                rc, out, err = outcome
+                if not kwargs.get("text"):
+                    out, err = out.encode(), err.encode()
+                return subprocess.CompletedProcess(args, rc, out, err)
+            return real_run(args, **kwargs)
+        with patch.object(s.common, "tool", return_value=peer if present else None), \
+                patch.object(s.subprocess, "run", side_effect=discovery_error):
+            for exemption in (None, "s10-carry"):
+                refused = s.config_freeze_refusal(reg, exempt=exemption, environ={})
+                assert refused and "could not be checked" in refused, (present, outcome, exemption, refused)
+print("  ok   …discovery failures refuse with or without atlas, including an attended carry exemption")
+
+plain = reg.parent.parent / "non-repository"
+(plain / ".claude").mkdir(parents=True)
+for frozen in (False, True):
+    (plain / ".claude/workflow.json").write_text('{"config_freeze": %s}' % str(frozen).lower())
+    with patch.object(s.common, "tool", return_value=None):
+        refused = s.config_freeze_refusal(plain / "repos.json", environ={})
+    assert bool(refused) == frozen, (frozen, refused)
+print("  ok   …confirmed non-repositories retain the local-policy fallback without atlas")
+
+# A registry repo whose trunk is not main answers, with atlas and without (the landing review's finding).
+mr = reg.parent.parent / "master-registry"
+mr.mkdir()
+def g(*a):
+    real_run(["git", "-C", str(mr), *a], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+g("init", "-q", "-b", "master")
+(mr / "repos.json").write_text("[]\n")
+g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+for present in (False, True):
+    with patch.object(s.common, "tool", return_value=peer if present else None):
+        assert s.config_freeze_refusal(mr / "repos.json", environ={}) is None, present
+(mr / ".claude").mkdir()
+(mr / ".claude/workflow.json").write_text('{"main": "master", "config_freeze": true}\n')
+g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "freeze")
+g("checkout", "-qb", "claude/topic")
+for present in (False, True):
+    with patch.object(s.common, "tool", return_value=peer if present else None):
+        refused = s.config_freeze_refusal(mr / "repos.json", environ={})
+    assert refused and "config freeze is active" in refused, (present, refused)
+mount = ("fatal: not a git repository (or any parent up to mount point /Volumes)\n"
+         "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n")
+def at_mount(args, **kwargs):
+    if args[0] == "git" and args[-1] == "--show-toplevel":
+        return subprocess.CompletedProcess(args, 128, "", mount)
+    return real_run(args, **kwargs)
+(plain / ".claude/workflow.json").write_text('{"config_freeze": false}')
+with patch.object(s.common, "tool", return_value=None), patch.object(s.subprocess, "run", side_effect=at_mount):
+    assert s.config_freeze_refusal(plain / "repos.json", environ={}) is None
+print("  ok   …a master-only registry answers from its trunk or HEAD; git's mount-point form is a non-repository")
+(mr / ".claude/workflow.json").write_text('{"main": "claude/topic", "config_freeze": false}\n')
+g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "names itself the trunk")
+for present in (False, True):
+    with patch.object(s.common, "tool", return_value=peer if present else None):
+        refused = s.config_freeze_refusal(mr / "repos.json", environ={})
+    assert refused and "config freeze is active" in refused, (present, refused)
+gl = reg.parent.parent / "gitlink"
+(gl / ".claude").mkdir(parents=True)
+(gl / ".git").write_text("gitdir: %s\n" % (reg.parent.parent / "no-such-gitdir"))
+(gl / ".claude/workflow.json").write_text('{"config_freeze": false}')
+for present in (False, True):
+    with patch.object(s.common, "tool", return_value=peer if present else None):
+        refused = s.config_freeze_refusal(gl / "repos.json", environ={})
+    assert refused and "could not be checked" in refused, (present, refused)
+print("  ok   …a branch naming itself the trunk still meets the freeze; a dangling gitlink refuses")
+PY
+
+# Lifting config_freeze on base restores normal scopes set
+printf '{"config_freeze": false}\n' > "$CF/repo/.claude/workflow.json"
+git -C "$CF/repo" -c user.name=t -c user.email=t@t commit -qam "lift freeze"
+out=$(SC_ATT set s --open); rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "^wrote "; then
+  echo "  ok   …once base lifts config_freeze, scopes set succeeds without exemption"
+else echo "  FAIL scopes set after freeze lifted (rc $rc): $out"; fails=$((fails+1)); fi
 
 # this Mac's registry (the core's repos_json(), C3): every repo in exactly one scope — skipped
 # where there is none, as on a CI runner

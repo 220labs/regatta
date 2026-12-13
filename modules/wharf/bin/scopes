@@ -136,6 +136,7 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import core_path  # noqa: E402 — the regatta core (C2); none: one line, exit 2
@@ -755,6 +756,131 @@ def ops_mode_refusal(old, new, environ=None):
         return f"helm's raise_refusal could not be asked ({type(ex).__name__})"
 
 
+CONFIG_FREEZE_EXEMPTION = "s10-carry"
+
+
+def _workflow_config_frozen(folder: Path) -> Optional[str]:
+    """Fallback: None if off/absent, a reason if frozen, ValueError if policy cannot be read."""
+    try:
+        top = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "LC_ALL": "C"})
+        # Either of git's non-repository forms: "(or any of the parent directories)", or "(or any parent up to
+        # mount point …)" where discovery stops at a filesystem boundary (layer-check's not_a_repository); never
+        # "not a git repository: <gitdir>", a worktree whose repository moved, which stays a discovery failure.
+        non_repo = top.returncode == 128 and top.stderr.strip().startswith("fatal: not a git repository (or any ")
+        if not non_repo and (top.returncode != 0 or not top.stdout.strip()):
+            detail = top.stderr.strip() or repr(top.stdout)
+            raise ValueError(f"git worktree discovery failed (exit {top.returncode}): {detail}")
+        if top.returncode == 0 and top.stdout.strip():
+            repo = Path(top.stdout.strip())
+            ref = None
+            def sha_of(cand: str) -> Optional[str]:
+                r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{cand}^{{commit}}"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+            def named_trunk(at: str) -> str:
+                w = subprocess.run(["git", "-C", str(repo), "show", f"{at}:.claude/workflow.json"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                try:
+                    n = json.loads(w.stdout).get("main") if w.returncode == 0 else None
+                except (ValueError, AttributeError, RecursionError):
+                    n = None
+                return n if isinstance(n, str) and n and not n.startswith("-") else "main"
+            # layer-check's trunk_candidates: origin/main and main first; where neither resolves, a ref whose own
+            # workflow.json names it and which is not HEAD's tip (HEAD's "main" key only orders them), so a
+            # branch cannot name itself or an older branch the trunk.
+            ref = next((c for c in ("origin/main", "main") if sha_of(c)), None)
+            if not ref:
+                head, named = sha_of("HEAD"), named_trunk("HEAD")
+                fr = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(objectname) %(refname)",
+                                     "refs/remotes/origin", "refs/heads"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                if fr.returncode != 0:
+                    raise ValueError("the repository's refs could not be listed")
+                found = []
+                for line in fr.stdout.splitlines():
+                    sha, _, full = line.partition(" ")
+                    if sha == head or full.endswith("/HEAD"):
+                        continue
+                    short = full.split("/", 2)[2] if full.startswith("refs/remotes/") else full[len("refs/heads/"):]
+                    name = short[len("origin/"):] if short.startswith("origin/") else short
+                    if name != "main" and named_trunk(full) == name:
+                        found.append(short)
+                found.sort(key=lambda c: (c.split("/", 1)[-1] != named, not c.startswith("origin/"), c))
+                ref = found[0] if found else None
+            if not ref:
+                ref = "HEAD"  # no trunk to read: HEAD's committed policy (layer-check's --config-frozen alike)
+            ex = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "--name-only", ref,
+                                 "--", ".claude/workflow.json"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if ex.returncode != 0:
+                raise ValueError(f"{ref}:.claude/workflow.json presence could not be checked")
+            if not ex.stdout:
+                return None
+            sh = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:.claude/workflow.json"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if sh.returncode != 0:
+                raise ValueError(f"{ref}:.claude/workflow.json could not be read")
+            raw, src = sh.stdout, f"{ref}:.claude/workflow.json"
+        else:
+            wf = Path(folder) / ".claude" / "workflow.json"
+            if not wf.exists() and not wf.is_symlink():
+                return None
+            raw, src = wf.read_text(encoding="utf-8"), str(wf)
+    except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"config freeze status could not be checked ({exc})") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"{src} does not parse ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{src} is not a JSON object")
+    val = data.get("config_freeze")
+    if val is not None and not isinstance(val, bool):
+        raise ValueError(f"{src}: config_freeze must be true or false")
+    return f"config_freeze is true in {src}" if val is True else None
+
+
+def config_freeze_refusal(path: Path, exempt: Optional[str] = None,
+                          environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """None when PATH's repository is not config-frozen or an attended caller passes the named exemption,
+    else the refusal's words (coding-scope S1)."""
+    e = os.environ if environ is None else environ
+    folder = Path(path).parent
+    tool = common.tool("layer-check")
+    why = None
+    if tool:
+        try:
+            r = subprocess.run([sys.executable, str(tool), "--config-frozen", str(folder)],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"config freeze status could not be checked ({exc})"
+        if r.returncode == 3:
+            why = r.stdout.strip() or r.stderr.strip() or "config freeze is active"
+        elif r.returncode != 0:
+            detail = r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}"
+            return f"config freeze status could not be checked ({detail})"
+    else:
+        try:
+            why = _workflow_config_frozen(folder)
+        except ValueError as exc:
+            return f"config freeze status could not be checked ({exc})"
+    if not why:
+        return None
+    ex = exempt if exempt is not None else (e.get("REGATTA_CONFIG_FREEZE_EXEMPT") or "")
+    if ex == CONFIG_FREEZE_EXEMPTION:
+        who = common.unattended_caller(e)
+        if who:
+            return (f"config freeze exemption {CONFIG_FREEZE_EXEMPTION} is for an attended carry only, "
+                    f"never an unattended run ({who})")
+        return None
+    if ex:
+        return f"config freeze is active ({why}); unknown exemption {ex!r} (expected {CONFIG_FREEZE_EXEMPTION})"
+    return f"config freeze is active ({why}) — pass --config-freeze-exempt {CONFIG_FREEZE_EXEMPTION} for S10's carry"
+
+
 def set_flags(path, name, confidential=None, login=None, drop_login=False, dry=False, yard=None,
               sheep_publish=None, sheep_team=None, drop_sheep=False, council=None, drop_council=False, ops_mode=None,
               fence=None, berth=None, only=None):
@@ -847,6 +973,9 @@ def configure(path, ask=input, dry=False, show=print):
             else:
                 out.append(f"{'would write' if dry else 'wrote'} {path}: {flag_line(n, scope)}")
     if new != text and not dry:
+        refused = config_freeze_refusal(path)
+        if refused:
+            raise ValueError(refused)
         write_registry(path, new)
     return out or ["nothing changed"]
 
@@ -1220,15 +1349,23 @@ def main(argv):
             if rest.count("--ops-mode") > 1 or ops_mode not in OPS_MODES:
                 print("scopes set: --ops-mode takes dnd or yolo, once", file=sys.stderr)
                 return 2
+        freeze_exempt = None
+        if "--config-freeze-exempt" in rest:
+            i = rest.index("--config-freeze-exempt") + 1
+            freeze_exempt = rest[i] if i < len(rest) else ""
+            if rest.count("--config-freeze-exempt") > 1 or not freeze_exempt or freeze_exempt.startswith("-"):
+                print(f"scopes set: --config-freeze-exempt takes an exemption name ({CONFIG_FREEZE_EXEMPTION}), once",
+                      file=sys.stderr)
+                return 2
         known = {"--confidential", "--open", "--login", "--no-login", "--yard", "--dry-run",
                  "--sheep-publish", "--sheep-team", "--no-sheep", "--council-arm", "--no-council", "--ops-mode",
-                 "--fence", "--berth", "--berth-repos"}
+                 "--fence", "--berth", "--berth-repos", "--config-freeze-exempt"}
         values = ("--login", "--yard", "--sheep-publish", "--sheep-team", "--council-arm", "--ops-mode", "--fence", "--berth",
-                  "--berth-repos")
+                  "--berth-repos", "--config-freeze-exempt")
         stray = [a for i, a in enumerate(rest) if a not in known and not (i and rest[i - 1] in values)]
         if ("--confidential" in rest and "--open" in rest) or ("--login" in rest and (not login or login.startswith("-"))) \
                 or ("--yard" in rest and (not yard or yard.startswith("-"))) \
-                or stray or not known.intersection(rest) - {"--dry-run"}:
+                or stray or not known.intersection(rest) - {"--dry-run", "--config-freeze-exempt"}:
             print("scopes set: --confidential or --open (not both), --login takes a label, --yard a host or none"
                   + (f" — not understood: {' '.join(stray)}" if stray else ""), file=sys.stderr)
             return 2
@@ -1298,6 +1435,10 @@ def main(argv):
             if refused:
                 print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
                 return 1
+        refused = config_freeze_refusal(REGISTRY.resolve(), exempt=freeze_exempt)
+        if refused:
+            print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
+            return 1
         why = None if "--dry-run" in rest else primary_main(REGISTRY.resolve())
         if why:
             print(f"✗ scopes set: {why} — write a claude/* worktree's copy: "
@@ -1323,6 +1464,10 @@ def main(argv):
                 print(f"  {flag_line(name, scope)}")
             print("  (not a terminal: `scopes set SCOPE --confidential|--open [--login LABEL]` writes one)")
             return 0
+        refused = config_freeze_refusal(REGISTRY.resolve())
+        if refused:
+            print(f"✗ scopes configure: {refused} — nothing written", file=sys.stderr)
+            return 1
         why = primary_main(REGISTRY.resolve())
         if why:
             print(f"✗ scopes configure: {why} — run it on a claude/* worktree's copy: "

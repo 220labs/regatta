@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `scopes`' config-freeze fallback (coding-scope S1's landing review): a registry repo whose trunk is not `main`
+  answers from a ref whose own workflow.json names it the trunk (never HEAD's tip), else HEAD's policy, instead
+  of refusing every write; git's mount-point "not a git repository" counts as a non-repository, a dangling
+  gitlink's does not.
 - ci-churn (2026-12-13): `pr carry-paths <before> <after> [--base REF]` lists the paths whose patch differs between
   two heads, each against its own fork (carry_verdict's per-file test, list files counted, main's commits aside), for
   check-linux.yml's round road; its round planner, `.github/ci/round.py`, gets its cases in `tests/test_round.py`
@@ -17,6 +21,8 @@
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.
+- `scopes` refuses Git discovery errors when checking the config freeze, with or without atlas;
+  a carry exemption cannot bypass an unreadable policy. Only a confirmed non-repository uses local policy.
 - finish-spine-5k: `/finish`'s SKILL.md is the spine, 15,991 bytes (from 41,844), under the 5,000 tokens Claude Code
   attaches again after a compaction: every step in run order with its gates and commands in short, the two DONE lines,
   the report template and preflight. Each step's whole text moved verbatim to `check-road.md` (step 1), `wrap-up.md`
@@ -113,6 +119,8 @@
   the closing lines, the report template and its preflight stay in SKILL.md; the reasons a run never acts on gather in
   `about.md`. The tests that read the skill's prose read the folder.
 
+- `scopes` keeps fallback freeze-policy read errors separate from an active freeze, so a carry exemption
+  cannot clear unreadable policy; interactive `configure` rechecks the freeze immediately before saving.
 - Invitation acceptance's hourly stamp is checked and touched under a nonblocking lock, so simultaneous
   session starts launch only one pass. A backwards clock step keeps that pass's stamp current.
 
@@ -193,6 +201,10 @@
   finish merge and `skipped` lines stamp `wharf-runs/landing-audit` and `wharf-runs/landing-road` in `dials` when
   `wharf-runs` is installed.
 
+- `bin/scopes` (`set` and interactive `configure`, coding-scope S1): refuses while the registry repo's config freeze is
+  active (via atlas's `layer-check --config-frozen`, or base `.claude/workflow.json`'s `config_freeze` when atlas is
+  absent), admitting only an attended caller passing `--config-freeze-exempt s10-carry` (or
+  `REGATTA_CONFIG_FREEZE_EXEMPT=s10-carry`).
 - `pr ready` keeps every head a finish readied for its PR in the run's state (`ready_heads`, beside `ready_head`), and
   `pr restack`'s dirty-road comment names the head it rebased from (`<!-- pr-restack from=… -->`, as the red road's
   `red-from` does): the receipts the queue's landed road reads, so a landing that fixes itself or is restacked ends
