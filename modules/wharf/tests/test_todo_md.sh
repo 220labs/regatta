@@ -282,6 +282,41 @@ git -C "$R" checkout -qb stale "$B0"; echo x > "$R/f.txt"; git -C "$R" add f.txt
 "$TM" lint "$R" --base main >/dev/null; check "$?" 0 "a branch behind a main that did an item is not judged as bringing it back"
 git -C "$R" merge -q --no-edit main >/dev/null 2>&1
 check "$("$TM" list "$R" | cut -f1 | tr '\n' ' ')|$("$TM" lint "$R" --base main >/dev/null; echo $?)" "alpha beta-2 |0" "  and once it takes main the item is gone and the lint passes"
+# 400 commits beside a 200 KB list are 80 MB of whole-file diffs: held at once they took the lint's python to
+# 503 MB (this repo's own history, 2.5 GB, was killed on a small runner, exit 137, 2026-12-12).
+R="$T/longlog"; repo "$R"; "$TM" done gamma "$R" >/dev/null; git -C "$R" commit -qam "done gamma"
+python3 - "$R" <<'PY' | git -C "$R" fast-import --quiet --force
+import pathlib, sys
+body = pathlib.Path(sys.argv[1], "TODO.md").read_text() + ("  " + "x" * 98 + "\n") * 2000
+for n in range(400):
+    data = (body + "  edit %d\n" % n).encode()
+    print("commit refs/heads/main\ncommitter t <t@t> %d +0000\ndata 1\ne" % (1800000000 + n))
+    if not n:
+        print("from refs/heads/main^0")
+    print("M 100644 inline TODO.md\ndata %d\n%s" % (len(data), data.decode()))
+PY
+git -C "$R" reset -q --hard main
+check "$(git -C "$R" rev-list --count main)" 402 "  the long history is built"
+out=$(python3 - "$TM" "$R" <<'PY'
+import resource, sys
+from importlib import machinery, util
+sys.dont_write_bytecode = True
+ld = machinery.SourceFileLoader("todo_md", sys.argv[1]); m = util.module_from_spec(util.spec_from_loader("todo_md", ld))
+ld.exec_module(m)
+ids = m.ever_ids(sys.argv[2], "main")
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+print(" ".join(sorted(ids)), "under 120 MB" if peak < 120 else "%d MB" % peak)
+PY
+)
+check "$out" "alpha beta-2 gamma under 120 MB" "a long history is read as a stream, never held whole"
+check "$(python3 -c 'import sys
+from importlib import machinery, util
+sys.dont_write_bytecode = True
+ld = machinery.SourceFileLoader("todo_md", sys.argv[1]); m = util.module_from_spec(util.spec_from_loader("todo_md", ld))
+ld.exec_module(m); print(m.ever_ids(sys.argv[2], "no-such-ref"))' "$TM" "$R")" "None" "  and a ref git cannot read is still None, not an empty set"
+R="$T/openfence"; git init -q "$R"; printf -- '- [old] x\n' > "$R/TODO.md"; git -C "$R" add TODO.md; git -C "$R" commit -qm old
+printf '\140\140\140\n' > "$R/TODO.md"; git -C "$R" commit -qam fence
+"$TM" check-id old "$R" >/dev/null; check "$?" 1 "a fence left open by a newer commit does not hide an older commit's item"
 
 echo "== the landing review (2026-11-02)"
 R="$T/glue"; git init -q "$R"
@@ -788,6 +823,7 @@ python3 - "$TM" > "$T/n" <<'EOF'
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+sys.dont_write_bytecode = True
 l = SourceFileLoader("tm_title", sys.argv[1]); m = module_from_spec(spec_from_loader(l.name, l)); l.exec_module(m)
 k = "abcdefghijklmnopqrstuvwx"
 print(" ".join(str(len(t) <= 200 and t.endswith(" [%s]" % k)) for t in (

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
+  This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
+  core's suite went red on branches that never touched the list.
 - finish-spine-5k: `/finish`'s SKILL.md is the spine, 15,991 bytes (from 41,844), under the 5,000 tokens Claude Code
   attaches again after a compaction: every step in run order with its gates and commands in short, the two DONE lines,
   the report template and preflight. Each step's whole text moved verbatim to `check-road.md` (step 1), `wrap-up.md`

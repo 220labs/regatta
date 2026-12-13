@@ -445,19 +445,20 @@ def ever_ids(repo, *revs):
     history added outside a code fence (the landing review: a fenced `- [dimmer-floor] …` example read as
     done, and dropping every fenced id let a done id the example later borrowed read as never used). Each
     commit's diff is read with the whole file as context, so a fence is known wherever a head is added; a
-    byte that is not UTF-8 is replaced, never a crash. None when git cannot say."""
-    r = subprocess.run(["git", "-C", repo, "log", "--no-color", "--no-ext-diff", "--format=%x00", "-p",
-                        "--unified=1000000", *revs, "--", "TODO.md"], capture_output=True, encoding="utf-8",
-                       errors="replace")
-    if r.returncode != 0:
-        return None
-    ever = set()
-    for commit in r.stdout.split("\0"):
-        fence = None
-        for ln in commit.splitlines():
+    byte that is not UTF-8 is replaced, never a crash. None when git cannot say.
+
+    Read line by line, never held whole: the whole file beside each of some 800 commits came to 2.5 GB in
+    memory, and a runner with less killed `lint --base` (exit 137, no word printed), which turned the core's
+    suite red on branches that had not touched TODO.md (2026-12-12)."""
+    ever, fence = set(), None
+    with subprocess.Popen(["git", "-C", repo, "log", "--no-color", "--no-ext-diff", "--format=%x00", "-p",
+                           "--unified=1000000", *revs, "--", "TODO.md"], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace") as log:
+        for ln in log.stdout:
+            ln = ln.rstrip("\n")
             if not ln[:1] in (" ", "+") or ln.startswith("+++"):
-                if ln.startswith("@@"):
-                    fence = None  # one hunk holds the whole file: a fence starts afresh with it
+                if ln.startswith(("\0", "@@")):
+                    fence = None  # a new commit, or its one hunk, which holds the whole file: a fence starts afresh
                 continue
             body = ln[1:]
             m = FENCE_RE.match(body)
@@ -468,7 +469,7 @@ def ever_ids(repo, *revs):
                 idm = ID_HEAD_RE.match(body)
                 if idm:
                     ever.add(idm.group(1))
-    return ever
+    return ever if log.returncode == 0 else None
 
 
 def cmd_check_id(repo, iid):
