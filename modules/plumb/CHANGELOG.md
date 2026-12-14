@@ -4,6 +4,27 @@
 
 - `interruptions` documents when a move preserves an answer's proven date and when it may establish
   a new date, including re-dated memos and changed old answer boxes.
+- `trim advise` judges its `escapes` rail relative to a standing change's `old` cohort or the four-week baseline before
+  it (overhead-roi G5; `rework` and `landing-s1` keep their absolute bars), holds nothing back and tightens nothing when
+  `escapes` has no cohort to compare, and prints confirmed S1/S2 apart from Traps in the considered list.
+  The baseline uses four complete UTC merge weeks: Traps recorded in the change's week cannot raise its baseline,
+  and a week inside the escape line's span with unread Traps stays unread, while a week before the line's first
+  (an old standing change past its 52 weeks) is no comparison and holds nothing back; a change of some bands reads a
+  baseline of those bands' landings alone (none under min-n: the line's week rate covers every band). A night whose
+  `trim judge` was not read treats an escapes rail above its bar as unread; one whose judge could not read the limits
+  files' git history (no limits checkout included) while a host reads its file default does too, though a standing
+  change whose new cohort got worse still tightens first. The comparison is like with like: a week rate that counts unread
+  landings as zero is no reference for a new cohort read per landing, and both cohorts leave out the change's own
+  week (its Traps may be recorded on either side of the change). A judge revert R14 holds through the list's own window
+  (read from the entry's own age where its hosts carry no `days`, the file-default road) waits and holds the
+  loosenings, as a printed revert does; a night's landings past its time are not judged.
+  A new cohort with fewer than min-n landings stamped per landing, none included, reads its floor rate (unread landings
+  as zero escapes)
+  and is blamed when that crosses the rail, whatever the old cohort or the baseline reads, as before (fails closed); the
+  old cohort and the baseline never take it, and a floor below the old cohort never reads as a tightening that
+  improved its rail. In `trim judge`, an escapes rail with no
+  cohort to compare masks no other rail (a landing-s1 revert still fires) and only keeps a loosening from `held`.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - `knowledge-numbers` gives `interruptions` 900 s, as `asks` does: reading each document's history before its

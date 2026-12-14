@@ -97,7 +97,10 @@ line, then the one line the embark memo and the board's card carry. Its budget,
 rails and rules are plumb's three live limits (`limits`: `plumb/overhead-target`,
 `plumb/overhead-rails`, `plumb/advise`), changed with `regatta limit set`. An
 align brings a host back to the value the owner set elsewhere; a crossed rail
-tightens first; a band over its budget gets one loosening only while every rail
+tightens first (`rework` and `landing-s1` against their absolute bars, `escapes`
+only when a standing change's new cohort reads above the rail and worse than its
+old one or the four-week baseline before it, with confirmed S1/S2 printed apart
+from Traps); a band over its budget gets one loosening only while every rail
 reads and holds, the dial is out of its window and none is in flight. A
 project-shaped dial (the round cap, the narrow round) is read at this repo's own
 line, else `*:`, and advised as `<project>:<value>`. `--take N --run DATE`, in an
