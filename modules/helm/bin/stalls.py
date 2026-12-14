@@ -653,8 +653,8 @@ def _epoch(x: object) -> object:
 
 def poll_asks():
     """{(repo name, branch)} with an open D-item in ask poll's cache (they are asks already), and each
-    branch the poll skipped for its merged or closed PR (`ended`, board-cleanup S1): a WAITING run there
-    was asked before the poll dropped its rows, and is no new stall now."""
+    branch whose asks the poll resolved by reply or skipped for its merged or closed PR (`ended`): a
+    WAITING run there was asked before the poll dropped its rows, and is no new stall now."""
     p = Path(os.environ.get("ASK_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/ask") / "asks.json"
     try:
         d = json.loads(p.read_text())

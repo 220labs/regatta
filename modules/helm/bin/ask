@@ -551,7 +551,7 @@ def cmd_relay(a):
     if git(top, "status", "--porcelain", "--", rel) and not a.dry_run:
         raise SystemExit("ask: commit %s first — the ask is a file before it is a message (R3)" % rel)
     if not item_open(m, top, rel, doc_text, it):
-        raise SystemExit("ask: %s is answered already (%s)" % (a.item, it["answer"][:80]))
+        raise SystemExit("ask: %s is answered already (%s)" % (a.item, (it.get("answer") or "")[:80]))
     # where it goes, decided once: no live skipper of its own → the Mac's standing one (M5)
     base = context()
     if a.plan:
@@ -1786,7 +1786,7 @@ def cmd_answer(a):
             lrel = local.relative_to(ltop).as_posix() if ltop else None
             is_open = item_open(lm, ltop, lrel, ltext, it)
             if not is_open and not a.force:
-                raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, it["answer"][:80]))
+                raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, (it.get("answer") or "")[:80]))
             if not a.force and asklib.owner_source(a.source):
                 prior = pending_answer(ltop, lrel, a.item)
                 if prior:
@@ -1858,7 +1858,7 @@ def cmd_answer(a):
     guarded = helmlib._guarded_repo(main_checkout(top))
     is_open = item_open(m, top, rel, doc_text, it)
     if not is_open and not a.force:
-        raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, it["answer"][:80]))
+        raise SystemExit("ask: %s is answered already (%s); --force to overwrite" % (a.item, (it.get("answer") or "")[:80]))
     if not a.force and asklib.owner_source(a.source):
         prior = pending_answer(top, rel, a.item)
         if prior:
@@ -4308,15 +4308,16 @@ def item_answered(m, text, item, title=None, path=None, ref="HEAD"):
     """True, False (the item is there, open), or None (no such item, or the copy will not parse). With
     `title`, an item whose title differs is no copy of this question (a D-number reused in a revised doc):
     None. With `path`, the run's own copy in its git checkout: an Answer keel still holds (a no-pick, S5's
-    relay) reads open, as relay judged it (round 3's review); without git the box decides."""
+    relay) reads open, as relay judged it (round 3's review); without git the box decides, or a reply under an
+    empty one as keel's answered() reads it (board-reply-answered: the listener agrees with poll, relay and answer)."""
     try:
-        _, items, _ = m.parse(text)
+        lines, items, _ = m.parse(text)
     except (Exception, SystemExit):  # noqa: BLE001 — a malformed copy says nothing
         return None
     it = next((i for i in items if i.get("id") == item), None)
     if it is None or (title is not None and " ".join(str(it.get("title") or "").split()) != title):
         return None
-    answered = bool((it.get("answer") or "").strip())
+    answered = bool((it.get("answer") or "").strip()) or bool(getattr(m, "answered", lambda *_: False)(it, lines))
     if answered and path is not None:
         try:
             top = repo_top(path)
@@ -5019,7 +5020,7 @@ def poll_repos(given):
         return [p for p in root.iterdir() if (p / ".git").exists()]
 
 
-def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False):
+def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, resolved=None):
     # a malformed doc (keel.parse's Stop) skips that doc alone: raised to the repo, it would mark the
     # whole scan failed and carry_forward would freeze every row of the repo for as long as the doc
     # lives (S11b finish review)
@@ -5029,7 +5030,12 @@ def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False):
         print("ask poll: %s skipped (%s: %s)" % (where or "a doc", type(e).__name__, str(e)[:120]), file=sys.stderr)
         return []
     cache = {}
-    return [i for i in items if item_open(m, top, rel, text, i, ref=ref, cache=cache, strict=strict)]
+    opened = [i for i in items if item_open(m, top, rel, text, i, ref=ref, cache=cache, strict=strict)]
+    if resolved is not None:
+        ids = {i["id"] for i in opened}
+        # Empty boxes omitted here were closed by a reply, with any no-pick history hold released.
+        resolved.extend(i for i in items if i["id"] not in ids and not (i.get("answer") or "").strip())
+    return opened
 
 
 def decision_fields(m, text, where="", unread=False, open_ids=()):
@@ -5432,8 +5438,8 @@ def compact_mirror(mirror, timeout=600, deadline=None):
 
 def scan_repo(repo, m, dry=False, ended=None, deadline=None):
     """New-or-open asks on the repo's claude/* branches, read from a bare mirror under the cache —
-    never the primary checkout live sessions share. A branch skipped for its merged or closed PR goes
-    into `ended` ({repo, branch}) when a list is given."""
+    never the primary checkout live sessions share. A branch skipped for its merged or closed PR, or
+    with reply-resolved asks, goes into `ended` ({repo, src, branch}) when a list is given."""
     name = repo.name
     if helmlib.guarded(name):
         return []  # nothing of a guarded repo leaves in a banner (K6); its asks show on the local board
@@ -5511,6 +5517,7 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
             continue
         t = int(ts) if ts.isdigit() else 0
         first = len(out)   # this branch's rows start here (the Ask-Skipper trailers below name theirs)
+        reply_resolved = False
         wt = trees.get(ref)
         files = mirror_git(mirror, "diff", "--name-only", "--diff-filter=AM", "%s...%s" % (base, ref), "--", "*.md").splitlines()
         for f in files:
@@ -5523,11 +5530,14 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
             if "➤ Answer" not in text:
                 continue
             where = "%s %s:%s" % (name, ref, f)
-            opened = open_items(m, text, where, top=mirror, ref=ref, rel=f)
+            resolved = []
+            opened = open_items(m, text, where, top=mirror, ref=ref, rel=f, resolved=resolved)
             if brief:
                 opened = [it for it in opened if re.match(r"\s*Redesign\?", str(it.get("title") or ""))]
-                if not opened:
+                resolved = [it for it in resolved if re.match(r"\s*Redesign\?", str(it.get("title") or ""))]
+                if not (opened or resolved):
                     continue
+            reply_resolved = reply_resolved or bool(resolved)
             fields = decision_fields(m, text, where, unread, {i["id"] for i in opened}) if opened else {}
             for it in opened:
                 out.append(dict(fields.get(it["id"]) or {}, **{
@@ -5558,12 +5568,18 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
                     continue
                 text = mirror_git(mirror, "show", "%s:%s" % (ref, rel))
                 where = "%s %s:%s" % (name, ref, rel)
-                it = next((i for i in open_items(m, text, where, top=mirror, ref=ref, rel=rel, strict=True) if i["id"] == did), None)
+                resolved = []
+                opened = open_items(m, text, where, top=mirror, ref=ref, rel=rel, strict=True, resolved=resolved)
+                reply_resolved = reply_resolved or any(i["id"] == did for i in resolved)
+                it = next((i for i in opened if i["id"] == did), None)
                 if it:
                     out.append(dict(decision_fields(m, text, where, unread, {did}).get(did) or {}, **{
                         "repo": name, "src": str(repo), "branch": ref, "rel": rel, "item": did, "title": it["title"][:100],
                         "reversible": it.get("reversible"), "recommended": (it.get("recommended") or "")[:80],
                         "key": key, "via": "Ask: trailer on %s" % line.partition(" ")[0][:7], "t": t, "sha": sha, "worktree": wt}))
+        if reply_resolved and ended is not None:
+            # The visible ask is gone; keep its branch as asked for stalls.poll_asks, as for a closed PR.
+            ended.append({"repo": name, "src": str(repo), "branch": ref})
         for o in out[first:] if skippers else ():
             sid = skippers.get("%s#%s" % (o["rel"], o["item"]))
             if sid:

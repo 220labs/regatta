@@ -2278,9 +2278,11 @@ def doc_decision_counts(docs):
             continue
         read += 1
         total += len(items)
-        # a filled box counts, but not an intake-reopened no-pick (S5) — never keel's answered(), which also
-        # counts a box left empty under a `>` reply (the landing review, 2026-11-08: 18 of 321 items flipped)
+        # a filled box counts, but not an intake-reopened no-pick (S5); an empty box counts where keel's answered()
+        # reads a reply closing it, as the poll's doc_item_open does (board-reply-answered, which reverses the
+        # landing review's 2026-11-08 "never keel's answered()": the Decide feed now drops such items)
         marked = getattr(k, "nopick_marked", lambda *_: False)
+        replied = getattr(k, "answered", lambda *_: False)
         reopened = getattr(k, "reopened", lambda *_: False)
         # where the doc's checkout reads, the poll's own rule decides (helmlib.doc_item_open: a no-pick git holds
         # with no reopen written is open, a reopen git released is done), so the hill and the Decide feed agree;
@@ -2290,10 +2292,12 @@ def doc_decision_counts(docs):
         git_at = None
         hcache = {}
         for i in items:
-            if not (i.get("answer") or "").strip():
+            empty = not (i.get("answer") or "").strip()
+            if empty and not replied(i, lines):
                 continue
             text_reopen = marked(i, lines) and reopened(i, lines)
-            if not (text_reopen or (pick and pick(i) == "none")):
+            # a reply-closed empty box asks git too: a no-pick hold git still keeps leaves it open on the feed
+            if not (empty or text_reopen or (pick and pick(i) == "none")):
                 done += 1
                 continue
             if git_at is None:

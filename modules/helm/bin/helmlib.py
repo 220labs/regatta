@@ -2409,25 +2409,29 @@ def item_hash(crumb, above, table_lines, item):
 
 
 def doc_item_open(m, top, rel, text, it, ref="HEAD", _cache=None, strict=False):
-    """True when `it` has no Answer, or when its Answer picks no listed option and keel's hold still stands:
+    """True when `it` has no Answer or closing reply (keel's answered), or when its Answer picks no listed
+    option and keel's hold still stands:
     intake reopened it (`> **Reopened.** no listed option picked`), or the no-pick Answer reached git with no
     reopen written (an owner's web edit fast-forwarded in), and no later owner Answer or `Design-pass:` has
     released it (rabbit-holes S5). With git readable, `nopick_holds` at REF decides, as `keel held` does. STRICT
     (relay and answer) asks git for every answered item, a box a builder edited to a letter included, as keel's
-    `pick_status` does; the poll keeps the cheap text pre-filter (round 2's review)."""
-    if not (it.get("answer") or "").strip():
+    `pick_status` does; the poll keeps the cheap text pre-filter for filled boxes (round 2's review), but
+    reply-only closures still ask git whether an earlier no-pick holds."""
+    lines = text.split("\n") if isinstance(text, str) else text
+    empty = not (it.get("answer") or "").strip()
+    if empty and not m.answered(it, lines):
         return True
     nopick_marked = getattr(m, "nopick_marked", None)
     reopened_fn = getattr(m, "reopened", None)
     if not (nopick_marked and reopened_fn):
         return False
     pick_fn = getattr(m, "item_pick", None)
-    lines = text.split("\n") if isinstance(text, str) else text
     text_reopen = nopick_marked(it, lines) and reopened_fn(it, lines)
     text_none = bool(pick_fn and pick_fn(it) == "none")
     holds_fn = getattr(m, "nopick_holds", None)
     strict = bool(strict and top and rel and holds_fn)
-    if not (text_reopen or text_none or strict):
+    # A reply can close an emptied box only after git releases any earlier no-pick hold.
+    if not (empty or text_reopen or text_none or strict):
         return False
     if top and rel and holds_fn:
         key = (str(top), ref, rel)
@@ -2448,11 +2452,11 @@ def doc_item_open(m, top, rel, text, it, ref="HEAD", _cache=None, strict=False):
                 _cache[key] = entry
         if entry == "err":
             # history that will not read cannot show a no-pick's hold released: it stays open; a letter stands
-            return bool(text_reopen or text_none)
+            return bool(empty or text_reopen or text_none)
         if entry is not None:
             hlines, hmap, holds = entry
             hit = hmap.get(it["id"])
-            if hit and (strict or nopick_marked(hit, hlines) or (pick_fn and pick_fn(hit) == "none")):
+            if hit and (empty or strict or nopick_marked(hit, hlines) or (pick_fn and pick_fn(hit) == "none")):
                 return it["id"] in holds
     if not text_reopen:
         return False   # no git to read and no reopen written: the Answer stands, as before S5

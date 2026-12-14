@@ -3300,6 +3300,212 @@ has "$out" "ask poll: 2 open, 2 new" "counted"
 out=$("$B/ask" poll --repos "$R")
 has "$out" "ask poll: 2 open, 0 new" "a second poll raises nothing new"
 check "$(python3 -c "import json; print(len(json.load(open('$T/cache/asks.json'))['asks']))")" "2" "the cache the statusline and board read"
+echo "board-reply-answered: keel's replies close empty Answer boxes in the poll, board and strict answer road"
+RR="$T/reply-repo"; mkdir -p "$RR/docs"; git -C "$RR" init -q -b main
+cat > "$RR/docs/trailer.md" <<'MD'
+# Trailer
+
+- **D7 — Retired question**
+
+  ➤ Answer:
+
+  > **Void.** The question no longer applies.
+MD
+git -C "$RR" add docs; git -C "$RR" commit -qm "main: retired question"
+git -C "$RR" remote add origin "$RR"   # the poll's mirror reads this scratch repository alone
+git -C "$RR" checkout -qb claude/laptop/reply-answered
+python3 - "$RR/docs/replies.md" <<'PY'
+import sys
+from pathlib import Path
+replies = [
+    "> **Void.** Superseded.",
+    "> **Done.** Applied.",
+    "> An ordinary reply also answers the question.",
+    "> **Void.** Superseded.\n\n  > **Reopened.** New evidence.",
+    "> **Reopened.** New evidence.\n\n  > **Applied.** Settled again.",
+    "",
+]
+text = "# Reply decisions\n\n" + "".join(
+    "- **D%d — Question %d**\n  - A — keep\n  - B — drop\n\n  Reversible: yes\n\n"
+    "  ➤ Recommended: A\n\n  ➤ Answer:\n\n  %s\n\n" % (i, i, reply)
+    for i, reply in enumerate(replies, 1))
+Path(sys.argv[1]).write_text(text)
+PY
+git -C "$RR" add docs; git -C "$RR" commit -qm "reply decisions" -m "Ask: docs/trailer.md#D7"
+out=$(ASK_CACHE_DIR="$T/reply-cache" "$B/ask" poll --repos "$RR" 2>&1); rc=$?
+check "$rc" 0 "  the reply fixture's poll exits successfully"
+out=$(ASK_CACHE_DIR="$T/reply-cache" python3 - "$B" "$RR/docs/replies.md" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, helm_render
+rows = json.loads((helmlib.ask_cache_dir() / "asks.json").read_text())["asks"]
+print(sorted(a["item"] for a in rows))
+print(sorted(c["item"] for c in helm_render.poll_cards({})))
+print(helm_render.doc_decision_counts([sys.argv[2]]))
+PY
+)
+check "$out" "['D4', 'D6']
+['D4', 'D6']
+(4, 6)" "  only the last-reopened and unanswered items remain as poll rows and board cards; reply-closed changed docs and Ask trailers are absent; the ship hill counts the four reply-closed items done"
+for did in D1 D2 D3 D5; do
+  out=$("$B/ask" answer "$RR/docs/replies.md" "$did" A --from coding-7 --source "yes item" --no-send --dry-run 2>&1); rc=$?
+  check "$rc" 1 "  strict ask answer refuses reply-closed $did"
+  has "$out" "is answered already" "  $did refused as answered, as keel reads it"
+done
+out=$("$B/ask" answer "$RR/docs/replies.md" D4 A --from coding-7 --source "yes item" --no-send --dry-run 2>&1); rc=$?
+check "$rc" 0 "  strict ask answer still accepts an item whose last reply reopened it"
+cat > "$T/reply-review.py" <<'PY'
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import helmlib, helm_render, stalls
+top, cache = Path(sys.argv[2]), Path(sys.argv[3])
+ask = helmlib._common().load_source("reply_review", Path(sys.argv[1]) / "ask")
+m = ask.memo()
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(top), *args], text=True).strip()
+
+def commit(rel, text, message, *trailers):
+    (top / rel).write_text(text)
+    git("add", rel)
+    git("commit", "-qm", message, *trailers)
+
+def item(text):
+    lines, items, _ = m.parse(text)
+    return lines, items[0]
+
+def opened(text, strict):
+    return helmlib.doc_item_open(m, top, rel, text, item(text)[1], strict=strict)
+
+rel = "docs/held-reply.md"
+base = ("# Held reply\n\n- **D1 — Which road**\n  - A — keep\n  - B — drop\n\n"
+        "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+# No agent trailer: keel reads the first commit as the owner's web edit, with no intake marker.
+commit(rel, base + "  neither of these roads\n", "owner: no listed option picked")
+held = base + "\n  > **Revised.** Builder emptied the box.\n"
+commit(rel, held, "builder: emptied the box", "-m", "Co-Authored-By: Codex")
+assert "D1" in m.nopick_holds(top, "HEAD", rel)
+assert m.answered(item(held)[1], item(held)[0])
+assert all(opened(held, strict) for strict in (False, True))
+assert all([i["id"] for i in ask.open_items(m, held, top=top, rel=rel, strict=strict)] == ["D1"]
+           for strict in (False, True))
+rows = ask._scan_mirror(top, top.name, top / ".git", m)
+assert any(r["rel"] == rel and r["item"] == "D1" for r in rows)
+(cache / "asks.json").write_text(json.dumps({"asks": rows}))
+assert any(c["rel"] == rel and c["item"] == "D1" for c in helm_render.poll_cards({}))
+# the listener and the hill agree with the poll: git's hold keeps the reply-closed box open; text alone says closed
+assert ask.item_answered(m, held, "D1", path=str(top / rel)) is False and ask.item_answered(m, held, "D1") is True
+assert helm_render.doc_decision_counts([str(top / rel)]) == (0, 1)
+with contextlib.redirect_stdout(io.StringIO()):
+    assert ask.main(["answer", str(top / rel), "D1", "A", "--from", "coding-7", "--source", "yes item",
+                     "--no-send", "--dry-run"]) == 0
+print("held reply: poll row, board card and replacement answer preserved")
+# A fresh design pass releases history; the reply then closes the empty box in both modes.
+commit(rel, held + "\n", "architect: released hold", "-m", "Design-pass: " + rel + " D1",
+       "-m", "Co-Authored-By: Codex")
+assert not m.nopick_holds(top, "HEAD", rel)
+assert not any(opened(held + "\n", strict) for strict in (False, True))
+assert ask.item_answered(m, held + "\n", "D1", path=str(top / rel)) is True
+assert helm_render.doc_decision_counts([str(top / rel)]) == (1, 1)
+print("released reply: closing verdict restored after the history hold ends")
+
+rel = "docs/markerless-reply.md"
+text = base.replace("  ➤ Answer:\n", "") + "\n  > **Void.** No longer needed.\n"
+commit(rel, text, "markerless question closed by reply")
+assert item(text)[1]["answer"] is None
+assert not any(opened(text, strict) for strict in (False, True))
+answer = ["answer", str(top / rel), "D1", "A", "--from", "coding-7", "--source", "yes item", "--dry-run"]
+for argv in (["relay", str(top / rel), "D1", "--dry-run"], answer + ["--no-send"],
+             answer + ["--branch", git("branch", "--show-current"), "--repo", str(top)]):
+    try:
+        ask.main(argv)
+    except SystemExit as e:
+        assert "is answered already" in str(e), str(e)
+    else:
+        raise AssertionError("markerless closed item was accepted: " + repr(argv))
+print("markerless reply: relay, local answer and branch answer refuse without a traceback")
+
+# Resolving an ask removes its visible row, but the stopped WAITING run has already asked.
+top = top.parent / "reply-provenance"
+(top / "docs").mkdir(parents=True)
+git("init", "-q", "-b", "main")
+commit("docs/known.md", base + "\n  > **Void.** Already resolved on main.\n", "known question")
+branch = "claude/laptop/resolved-reply"
+git("checkout", "-qb", branch)
+rel = "docs/question.md"
+commit(rel, base, "an open ask")
+
+def snapshot():
+    ended = []
+    rows = ask._scan_mirror(top, top.name, top / ".git", m, ended=ended)
+    (cache / "asks.json").write_text(json.dumps({"asks": rows, "ended": ended}))
+    return rows, ended, stalls.poll_asks()
+
+def waiting(asked, branch=branch):
+    now = int(time.time())
+    record = {"mode": "rc", "repo": str(top), "topic": "reply-provenance", "branch": branch,
+              "session": "reply-waiting", "started": now - 3600, "ended": now - 1800,
+              "end_reason": "idle 60 min"}
+    line = helmlib._common().WAITING_PREFIX + "D1 of docs/question.md"
+    assert stalls.reply_kind(line) == stalls.WAITING_ON_OWNER
+    facts = {"branch": True, "alive": False, "status": {"last_message": line, "last_at": now - 1800}}
+    view = {"raw": {"reply-run": record}, "records": {"reply-run": facts}}
+    with patch.object(helmlib, "stall_branch_landed", return_value=""), \
+            patch.object(helmlib, "guarded", return_value=False), \
+            patch.object(helmlib, "guard_unread_safe", return_value=False), \
+            patch.object(stalls, "repos", return_value=[]), patch.object(stalls, "scoped_asks", return_value=None):
+        return stalls.judge_runs("testhost", view, [], set(), asked, now)[0]
+
+rows, ended, asked = snapshot()
+assert len(rows) == 1 and not ended and not waiting(asked)
+commit(rel, base + "\n  > **Void.** Resolved by reply.\n", "reply closes ask")
+rows, ended, asked = snapshot()
+assert not rows and not helm_render.poll_cards({})
+assert (top.name, branch) in asked and any(e["branch"] == branch for e in ended)
+assert not waiting(asked)
+assert [s["class"] for s in waiting(set())] == ["S6"], "missing provenance must reproduce the replacement stall"
+assert ask.carry_forward([top], "ended")[0]["carried"]
+print("resolved reply: no poll card and no replacement WAITING stall; provenance survives a failed scan")
+
+commit(rel, base + "\n  > **Void.** Resolved.\n\n  > **Reopened.** New evidence.\n", "reopen ask")
+rows, ended, asked = snapshot()
+assert len(rows) == 1 and not ended and not waiting(asked)
+commit(rel, base + "\n  > **Reopened.** New evidence.\n\n  > **Applied.** Settled.\n", "resolve ask again")
+assert not snapshot()[0] and not waiting(stalls.poll_asks())
+
+git("checkout", "-q", "main")
+trailer = "claude/laptop/resolved-trailer"
+git("checkout", "-qb", trailer)
+git("commit", "-q", "--allow-empty", "-m", "ask on unchanged doc", "-m", "Ask: docs/known.md#D1")
+rows, ended, asked = snapshot()
+assert not rows and (top.name, trailer) in asked and not waiting(asked, trailer)
+assert any(e["branch"] == trailer for e in ended)
+print("resolved trailer: an unchanged doc keeps its resolved-ask provenance without a visible row or stall")
+
+git("checkout", "-q", "main")
+unasked = "claude/laptop/unasked"
+git("checkout", "-qb", unasked)
+git("commit", "-q", "--allow-empty", "-m", "work without an ask")
+rows, ended, asked = snapshot()
+assert (top.name, unasked) not in asked
+assert [s["class"] for s in waiting(asked, unasked)] == ["S6"]
+print("unasked control: unrelated WAITING runs still receive their S6 card")
+PY
+out=$(ASK_CACHE_DIR="$T/reply-cache" python3 "$T/reply-review.py" "$B" "$RR" "$T/reply-cache" 2>&1); rc=$?
+check "$rc" 0 "  reply review: real no-pick history and all markerless strict refusal paths"
+has "$out" "held reply: poll row, board card and replacement answer preserved" "  a reply cannot release an earlier history-held no-pick"
+has "$out" "released reply: closing verdict restored after the history hold ends" "  a released no-pick does not keep a reply-closed item open"
+has "$out" "markerless reply: relay, local answer and branch answer refuse without a traceback" "  all three markerless refusals finish normally"
+has "$out" "resolved reply: no poll card and no replacement WAITING stall; provenance survives a failed scan" "  reply closure preserves the resolved ask for the stall judge"
+has "$out" "resolved trailer: an unchanged doc keeps its resolved-ask provenance without a visible row or stall" "  Ask trailers retain resolved provenance too"
+has "$out" "unasked control: unrelated WAITING runs still receive their S6 card" "  resolution does not suppress unrelated stalls"
 echo "  helm-board S2: each row carries what the Decide feed reads"
 check "$(python3 -c "import json; d={a['item']: a for a in json.load(open('$T/cache/asks.json'))['asks']}; a, c = d['D2'], d['D3']; print(a['section']['crumb'], a['line'], len(a['hash']), a['options'], a['doc_title'], a.get('worktree'), a['step_waits'], '|', c['section']['crumb'], c['line'], c['doc_title'])")" \
   "Decisions 5 16 [['A', 'hourly'], ['B', 'daily']] Demo None [] | Cloud 3 Cloud" \
@@ -3486,8 +3692,8 @@ p = Path(sys.argv[3]); p.write_text(two)
 print(helm_render.doc_decision_counts([str(p)]))
 PY
 check "$(python3 "$T/s5fields.py" "$B" "$(peer keel)" "$T/s5fields.md" 2>&1)" "['D2'] ['D1', 'D2']
-(1, 2)" \
-  "  the landing review (2026-11-08): an item the poll judged open (a git-held no-pick, no reopen written) keeps its card fields; the board counts a filled box, never an empty one under a reply"
+(2, 2)" \
+  "  the landing review (2026-11-08): an item the poll judged open (a git-held no-pick, no reopen written) keeps its card fields; the hill counts an empty box under a reply as keel's answered() does (board-reply-answered)"
 echo "  helm-board S2, finish review: a hand-edited asks.json row is skipped; asked kept from the last poll"
 python3 -c "import json; p='$T/cache/asks.json'; d=json.load(open(p)); d['asks'][0]['asked']=1; d['asks'].append({'repo': ['x'], 'rel': 'r', 'item': 'D1', 'asked': 5}); json.dump(d, open(p, 'w'))"
 out=$("$B/ask" poll --repos "$R")
@@ -5833,6 +6039,8 @@ p = sys.argv[1]
 t = open(p).read()
 t2 = re.sub(r"(➤ Answer:\n)  [^\n]*\n\n  > \*\*Reopened\.\*\*[^\n]*\n", r"\1", t, count=1)   # whatever box earlier cases left
 assert t2 != t
+# Emptying the box leaves the older Revised reply: explicitly reopen the re-asked question, as keel requires.
+t2 = t2.replace("- **D2 — settled item**", "  > **Reopened.** Revised options need a new answer.\n\n- **D2 — settled item**", 1)
 open(p, "w").write(t2)
 PY2
 git -C "$RH" commit -qam "architect: revised options" -m "Design-pass: docs/rh.md D1" -m "Co-Authored-By: Claude"

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The ask poll and board treat an empty Answer box with a closing reply (`> **Void.**`, `> **Done.**`, any
+  reply) as answered, by keel's own `answered()`, and so do the ship hill's decision count and the listener's
+  `ask_settled`; a last `> **Reopened.**` keeps the item open, and an
+  earlier no-pick hold git still holds keeps it open until released. `ask relay` and `ask answer` refuse a
+  reply-closed item as answered (a markerless one included, without a traceback). A branch whose asks a
+  reply resolved goes into the poll's `ended` list, from a changed doc or an `Ask:` trailer alike, so its
+  stopped WAITING run does not come back as an S6 stall card.
+
 - The backlog reads a step's project as keel's lookout does (issue [backlog-s4-reads]): a backticked name in
   parentheses that holds a `/` is a path in prose, not another repo (`project `demo` (`bin/x` is born in …)` sails),
   and a session's placement `in <repo>/` counts only at its segment's start. A second repo written only as a path in
