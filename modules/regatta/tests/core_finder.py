@@ -17,7 +17,7 @@ class CoreFinder(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="core-finder-")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.cfg = self.root / "config"
         self.cfg.mkdir()
         self.registry = self.root / "claude/plugins/installed_plugins.json"
@@ -56,6 +56,18 @@ class CoreFinder(unittest.TestCase):
         os.environ["REGATTA_HOME"] = str(self.core("other-core"))
         self.finder["__file__"] = str(self.root / "modules/peer/lib/find_core.py")
         self.assertEqual(self.finder["find_hooks"](), str(sibling / "hooks"))
+
+    def test_sibling_checkout_under_linked_temp_root(self):
+        real_temp = self.root / "real-temp"
+        real_temp.mkdir()
+        linked_temp = self.root / "linked-temp"
+        os.symlink(real_temp, linked_temp, target_is_directory=True)
+        case = CoreFinder("test_sibling_checkout_precedes_override")
+        self.addCleanup(case.doCleanups)
+        # Exercise setUp's path normalization even on hosts whose default temp root is plain.
+        with patch.object(tempfile, "tempdir", str(linked_temp)):
+            case.setUp()
+        case.test_sibling_checkout_precedes_override()
 
     def test_bad_registry_rows_do_not_hide_valid_install(self):
         core = self.core("registered-core")

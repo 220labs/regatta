@@ -7,6 +7,9 @@
   "The gated tools" section, failing when the doc, the section or its `bin/` names are missing, instead of AGENTS.md's
   autofinish bullet.
 
+- Core finder fixtures resolve their temporary root, keeping sibling checkout expectations consistent
+  when the temp directory is reached through a symlink; a linked-root regression covers every platform.
+
 - agy-two-logins S2: `login_road.builder_home`, the home a vendor builder takes an owner's row in (native for the
   owner's native row, else `.regatta-logins/<label>/<dir>`), one rule for account-tokens' delivery and builder-host's
   report.
