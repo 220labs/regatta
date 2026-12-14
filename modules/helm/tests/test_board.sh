@@ -2660,6 +2660,14 @@ pub = h.public_receipts({
     "e7": {"id": "e7", "kind": "done", "key": "run:peeronly/abc123", "state": "drained"},   # guarded, cloned on the peer alone
 })
 assert sorted(pub) == ["e3", "e6"], pub
+# the owner's words on a receipt stay here where they name a hidden or guarded repo, whole or as a part, at a sentence's
+# end or inside a longer hyphenated word (the landing review's rounds 1-3); the receipt itself still goes
+helmlib.repo_tops = lambda: {"hushrepo": [work / "hushrepo"], "hush-two": [work / "hush-two"], "demo": [work / "demo"]}
+helmlib.guarded = lambda r, **k: Path(str(r)).name in ("hushrepo", "peeronly", "hush-two")
+said = {"t%d" % i: {"id": "t%d" % i, "kind": "answer", "key": "demo@claude/x:docs/a.md#D%d" % i, "state": "pushed", "text": t}
+        for i, t in enumerate(["B, keep hushrepo.", "B - leave hush-two.", "B - the hush-two-side job", "B, with tests"])}
+pub = h.public_receipts(said)
+assert sorted(pub) == ["t0", "t1", "t2", "t3"] and [("text" in pub["t%d" % i]) for i in range(4)] == [False, False, False, True], pub
 # a Course page's Save that keel's watch noted (page_saves_note): a rung per item, the newest Save of an item wins, none
 # past PAGE_RUNG_HOURS, a torn line skipped, read_receipts carries them, and none of a guarded repo leaves this host
 ms7 = work / "memo-state-7e"; ms7.mkdir(exist_ok=True)

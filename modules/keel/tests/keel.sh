@@ -3858,6 +3858,16 @@ srun sheep "$AM" > "$T/ar5.out" 2>&1; rc=$?
 check "$rc $(ard)" "0 4" "a refused answers version leaves the page to the whole deploy, in the same call"
 has "$T/ar5.out" "the answers alone did not go up" "…and says so"
 rm -f "$S/fail-version"
+# a doc with a figure takes the whole road even for an answer alone: the answers version would carry no new figure (the
+# landing review; its first figure test read a reader as a figure, so every page went whole)
+mkdir -p "$G/ar/docs/a"; printf '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>\n' > "$G/ar/docs/a/f.svg"
+printf '\n![f](a/f.svg)\n' >> "$AM"; gitc "$G/ar" add docs; gitc "$G/ar" commit -qm "a figure"
+srun sheep "$AM" > "$T/ar6.out" 2>&1; rc=$?
+check "$rc $(ard)" "0 5" "a doc that gains a figure redeploys whole"
+sed -i.bak 's/B, and a reason/B, and another reason/' "$AM" && rm -f "$AM.bak"; gitc "$G/ar" commit -qam "D1 reworded"
+n0=$(grep -c '"create_version"' "$S/mcp.log")
+srun sheep "$AM" > "$T/ar7.out" 2>&1; rc=$?
+check "$rc $(ard) $(( $(grep -c '"create_version"' "$S/mcp.log") - n0 ))" "0 6 0" "…and an answer alone in a doc with a figure goes whole too, no answers version"
 cat > "$T/ar_unit.py" <<'PY'
 import sys
 from importlib.machinery import SourceFileLoader as L

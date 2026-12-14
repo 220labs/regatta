@@ -1446,85 +1446,6 @@ def _lead(b, letters):
     return None
 
 
-# The owner's letter and a condition (the owner, 2026-12-13: "letter-and-note: A", after "B - but the confidential
-# sessions should still show up …" reopened sheep-teams D1 and refused every Save after it). An answer of the owner's own
-# that opens with a listed letter, a separator and words picks that letter; the words stay in the box as its condition,
-# which the building session follows. The closed shapes above still judge a skipper's relay, and the words still make no
-# pick where they refuse or doubt the option ("B - denied", "B - but I'm not convinced"), ask, or name another option.
-# Only the spaced hyphen (or en dash) the owner types: keel's reading cases hold some hundred refusals after a comma, a
-# colon or an em dash ("B — god no", "B: against", "B — veto") no word list closes, and none written with " - "
-# The landing review (2026-12-13) found "B - veto", "B - absolutely not", "B - later" and "a - lot of work" read as picks,
-# so the words must open as a condition does (NOTE_LEAD_RE: "but …", "with …", "make sure …"), hold no negation in their
-# first words after that lead, and name no refusal, deferral or other option anywhere (NOTE_STRONG_RE); the letter is a
-# capital, so the article "a" never picks A. An answer that fails stays none and reopens, as before the rule.
-LETTER_NOTE_RE = re.compile(r"^[*_]{0,2}([A-Z])[*_]{0,2}[ \t]+[-–][ \t]+(?=\S)(.+)$", re.S)
-NOTE_LEAD_RE = re.compile(
-    r"^(?:but|with|without|and|plus|also|only|after|once|provided|as\s+long\s+as|keep|keeping|make\s+sure|ensure|"
-    r"including|using|use|then|so|add|run|put|write|test|ship|(?:please\s+)?(?:add|run|use|keep|make\s+sure)|"
-    # "the" only where a directive follows within a few words ("the sessions should also publish"); "the worst of the
-    # three" and "the cost is too high" are judgements, never a condition (the landing review, round 2)
-    r"the(?=\s+(?:\S+\s+){0,4}?(?:should|must|needs?\s+to|has\s+to|have\s+to)\b))\b[\s,:]*", re.I)
-# the option refused or put off in the first words after the lead ("but reject it", "and drop it", "but later")
-NOTE_EARLY_REFUSE_RE = re.compile(
-    r"^(?:\S+\s+)?(?:reject\w*|refuse\w*|deny|denied|declin\w*|skip\w*|defer\w*|drop|scrap|kill|abandon|later)\b", re.I)
-# a negation among the first words after the lead: a word "not", "no" … or a contraction ending n't (bare spellings
-# listed, so "want", "client" or "agent" never read as one: the landing review, round 2)
-NOTE_EARLY_NO_RE = re.compile(
-    r"^(?:\S+\s+){0,2}?(?:no|not|never|nope|nah|none|nothing|neither|nor|\w+n't|dont|cant|wont|isnt|arent|doesnt|"
-    r"didnt|shouldnt|wouldnt|couldnt|mustnt|havent|hasnt|wasnt|werent|aint)\b", re.I)
-NOTE_STRONG_RE = re.compile(
-    r"\b(?:vetoe?d?|disagree\w*|against(?=\s*(?:$|[.,;!]|\s+(?:it|this|that)\b))|postpone\w*|other\s+(?:one|option|road|choice)|tbd|undecided|hate|dislike|"
-    r"discuss\w*|dead\s+body|hard\s+no|god\s+no|hell\s+no|no\s+way|wrong|instead|another|neither|none|"
-    r"too\s+(?:risky|slow|costly|expensive|much|big|high|hard|complex|complicated|early|late|soon)|worst|worse|"
-    r"risk(?:y|ier)?|mistake|mess|out\s+of\s+scope|prefer\w*|better|costly|expensive|regret\w*|is\s+out|not\s+this)\b",
-    re.I)
-NOTE_REFUSES_RE = re.compile(
-    r"^(?:(?:but|though|although|and|so|well|honestly|actually)\b[\s,]*)*"
-    r"(?:no\b|nope\b|nah\b|not\b|never\b|neither\b|none\b|nothing\b|denied\b|declined\b|refused\b|rejected\b|wrong\b|bad\b|"
-    r"please\s+(?:do\s+)?not\b|please\s+don'?t\b|don'?t\b|do\s+not\b|i\s+don'?t\b|i'?m\s+not\b|i\s+am\s+not\b|unsure\b|maybe\b|"
-    r"perhaps\b|probably\b|i'?d\s+rather\b|rather\b|instead\b|let'?s\s+talk\b|let\s+me\s+think\b|wait\b|hold\b|sucks\b|"
-    r"hell\s+no\b|no\s+way\b|it\s+won'?t\b|it\s+isn'?t\b|it'?s\s+(?:wrong|bad|not)\b|that'?s\s+(?:wrong|bad|not)\b|"
-    r"is\s+(?:wrong|bad|not)\b|though\s+it'?s\b|i\s+(?:guess|suppose)\b|if\b|unless\b)",
-    re.I)
-NOTE_DOUBTS_RE = re.compile(
-    r"\b(?:not\s+convinced|rather\s+not|not\s+really|bad\s+idea|won'?t\s+work|doesn'?t\s+work|it\s+is\s+wrong|it'?s\s+wrong|"
-    r"none\s+of|neither\s+of|not\s+sure|on\s+second\s+thought|scratch\s+that|i\s+take\s+it\s+back|is\s+wrong|is\s+the\s+wrong|"
-    r"not\s+a\s+chance|wrong\s+road|go\s+with\s+[A-Z]\b)", re.I)
-
-
-def letter_note(a, letters):
-    """The letter an owner's `<letter> <separator> <words>` answer picks (LETTER_NOTE_RE's comment), else None."""
-    a = PICK_ITEM_PREFIX_RE.sub("", PICK_OTHER_RE.sub("", (a or "").strip(), count=1), count=1).strip()
-    m = LETTER_NOTE_RE.match(a)
-    if not m:
-        return None
-    hit = _lead(a, letters)
-    if not hit or hit[0] != m.group(1).upper():
-        return None
-    words = m.group(2).strip().replace("\u2019", "'").replace("\u2018", "'")   # smart punctuation's apostrophes (round 2)
-    if not re.search(r"[A-Za-z]{2}", words) or "?" in words:
-        return None
-    lead = NOTE_LEAD_RE.match(words)
-    if not lead:
-        return None   # "B - veto", "B - later", "B - I disagree": no condition's opening, no pick
-    rest = words[lead.end():]
-    if NOTE_REFUSES_RE.match(words) or NOTE_REFUSES_RE.match(rest) or NOTE_DOUBTS_RE.search(words) \
-            or NOTE_EARLY_NO_RE.match(rest) or NOTE_EARLY_REFUSE_RE.match(rest) or NOTE_STRONG_RE.search(words):
-        return None
-    for x in letters:
-        if x == hit[0]:
-            continue
-        if re.search(r"(?<![\w'])%s(?![\w'])" % re.escape(x), words):
-            return None   # "A - with C", "B but with A's cron": two options named, never one
-        lo = x.lower()
-        # a lowercase letter names an option too ("but same as c"); "a" and "i" only where no word follows them, as
-        # an article or a pronoun always has one ("we had a design")
-        if re.search(r"(?<![\w'])%s(?![\w'])" % lo if lo not in ("a", "i") else
-                     r"(?<![\w'])%s(?=\s*(?:$|[.,;:!)+&/]))" % lo, words):
-            return None
-    return hit[0]
-
-
 def _delegates(a, letters):
     """`a` is a delegation: a phrase of PICK_DELEGATE_RE with nothing beside it but go-ahead words, nothing asked and
     no listed letter named ("Your call, A" names one; so does "Your call. A is fine", never read as the article)."""
@@ -1981,12 +1902,7 @@ def pick_of(answer, options, shape=None, mode=None):
         body = a[m.end():].strip()
         if CHAT_ANSWER_RE.match(a):
             if PICK_OTHER_RE.match(body):   # typed words keep the ordinary closed classifier
-                cls, letter = own(body, options, letters)
-                if cls == "none" and not marked:   # and the owner's letter with a condition, as on the page (item 17)
-                    n = letter_note(PICK_OTHER_RE.sub("", body, count=1), letters)
-                    if n:
-                        return "letter", n
-                return cls, letter
+                return own(body, options, letters)
             note_re = PICK_TAP_NOTE_OLD_RE if shape == "old" else PICK_TAP_NOTE_RE
             payload = note_re.split(body, maxsplit=1)[0]
             if marked:   # the ticks, letters first: `A + C — <label>; <label>`, `none — None of these`
@@ -2025,7 +1941,7 @@ def pick_of(answer, options, shape=None, mode=None):
             cls, letter = _chip_pick(m.group(1), options, letters)   # a tapped chip is its letter by construction
             return ("set", letter) if marked and cls == "letter" else (cls, letter)
         q = PICK_CHAT_QUOTE_RE.match(rest)
-        return _owner_pick(q.group(1), options, letters, own, marked) if q else ("none", None)
+        return own(q.group(1), options, letters) if q else ("none", None)
     d = PICK_DELEGATED_RE.match(a)
     if d:
         q = PICK_CHAT_QUOTE_RE.match(a[d.end():])
@@ -2033,17 +1949,7 @@ def pick_of(answer, options, shape=None, mode=None):
                 x.group(1).upper() in letters for x in SET_LONE_RE.finditer(q.group(1)))):
             return "none", None   # "your call, all", "your call, a": words beside letters (the landing review, round 1)
         return ("recommended", None) if q and _delegates(q.group(1), letters) else ("none", None)
-    return _owner_pick(a, options, letters, own, marked)
-
-
-def _owner_pick(a, options, letters, own, marked):
-    """The owner's own words: the closed shapes first, then the owner's letter with a condition (letter_note)."""
-    cls, letter = own(a, options, letters)
-    if cls == "none" and not marked:
-        n = letter_note(a, letters)
-        if n:
-            return "letter", n
-    return cls, letter
+    return own(a, options, letters)
 
 
 def _chip_pick(chip, options, letters):
@@ -2074,7 +1980,7 @@ NOPICK_RE = re.compile(r"^\s*>\s*\*\*Reopened\.\*\*\s+no listed option picked\b"
 # the builder reads this line: it names who releases the hold, never the recipe (the second fix round, item 15:
 # the trailer is as easy to write as the line); keel's README says how a design pass is written
 NOPICK_REPLY = ("> **Reopened.** no listed option picked — %s answers again with a letter (on the page or on GitHub; "
-                "the letter alone, or the letter, a spaced hyphen and its condition: `B - …`; an instruction in a comment), "
+                "the letter alone, an instruction in a comment), "
                 "or a fresh architect's design pass revises %s; a builder's reply releases nothing")
 # …and on a `Pick: any` item (keel-answer-shapes R5): the letters to type, joined by a plus, or `none`
 NOPICK_SET_REPLY = ("> **Reopened.** no listed option picked — %s answers again with any of %s joined by a plus (`%s`), "

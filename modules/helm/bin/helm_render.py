@@ -655,13 +655,10 @@ def _unattended():
 def _listen_off():
     """The config key `helm/listen` reads `off`, or will not read (it may hold an off): no listener starts, and a running
     one ends at its life's end instead of its next exec (the landing review, round 2)."""
-    common = helmlib._common()
-    if common is None:
-        return False
     try:
-        lines, why = common.config_read("helm/listen")
-    except (AttributeError, OSError, ValueError, SystemExit):
-        return True
+        lines, why = helmlib._common().config_read("helm/listen")
+    except (ImportError, AttributeError, OSError, ValueError, SystemExit):
+        return True   # no core, or a key that will not read: the safe side, as keel's watchjob.auto_ok reads it
     return bool(why) or [w.lower() for w in (lines or [])][:1] == ["off"]
 
 
@@ -5594,9 +5591,13 @@ def public_receipts(rcpts):
         # the owner's own words ride on a receipt (its `text`, shown on the card in every browser): words that name what
         # the fence hides stay here, the receipt goes without them (the landing review, item 1)
         said = {w.removesuffix(".git") for w in re.split(r"[^\w.-]+", str(v.get("text") or "")) if w and w not in (".", "..")}
-        # each word and its parts: a name ends a sentence ("the vault.") or sits in a dotted or hyphenated word (round 2)
+        # each word and its parts, and each hidden or guarded name searched whole: a name ends a sentence ("the vault.",
+        # "leave acme-corp.") or sits in a longer hyphenated word ("the acme-corp-side job"; the review's rounds 2 and 3)
         said |= {x for w in said for x in re.split(r"[.-]+", w) if x}
-        if any(w.casefold() in hidden or helmlib.guarded(w) for w in said):
+        low = str(v.get("text") or "").casefold()
+        names = hidden | {str(g).casefold() for g in (getattr(helmlib, "GUARDED", ()) or ())}
+        if any(w.casefold() in hidden or helmlib.guarded(w) for w in said) or \
+                any(re.search(r"(?<!\w)%s(?!\w)" % re.escape(n), low) for n in names if n):
             rv = {f: x for f, x in v.items() if f != "text"}
         out[k] = rv
     return out
