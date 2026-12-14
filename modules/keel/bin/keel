@@ -14958,7 +14958,7 @@ def answers_shape(text):
     import hashlib
     try:
         _, items, _ = parse(text)
-    except Exception:  # cq: broad-silent any parse failure is "not answers alone": the whole road judges the doc
+    except Exception:  # cq: broad-except any parse failure is "not answers alone": the whole road judges the doc
         return None
     lines = text.split("\n")
     for it in sorted((it for it in items if it.get("answer_line") is not None), key=lambda it: it["answer_line"], reverse=True):
