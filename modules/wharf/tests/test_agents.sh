@@ -156,6 +156,8 @@ check "$(python3 "$KEEL" parse "$T/shape.md" | python3 -c 'import json,sys; prin
   "…and its Reversible: mark is the placeholder, unmarked until the architect picks (E12)"
 else echo "  --   keel not installed: the D-item shape cases skipped"; fi
 check "$(shared "$A/architect.md" | tr '\n' ' ' | grep -c '`no` for anything physical, money, a new *dependency or a deletion')" "1" "…and says what is never reversible"
+check "$(shared "$A/architect.md" | tr '\n' ' ' | tr -s ' ' | grep -c '\*\*Pick one, or pick any\.\*\* .*`Pick: any` on a line of its own above `Reversible:`')" "1" "…and teaches the Pick: any mark above Reversible:"
+check "$(shared "$A/architect.md" | tr '\n' ' ' | tr -s ' ' | grep -c 'joined by a plus (`A + C`), or `none`; never the word "all"')" "1" "…and spells a recommended set with a plus or none, never all"
 
 echo "every agent's frontmatter parses as YAML"
 # A plain `description:` holding a colon and a space ("`Tier:` line") is a mapping YAML refuses: the principal

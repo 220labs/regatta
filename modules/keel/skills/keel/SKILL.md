@@ -11,11 +11,22 @@ A command written `<bin>/<tool>` below runs the tool's own path, as `regatta whi
 it (`keel` is this module's; `regatta` is `<home>/modules/regatta/bin/regatta`, `<home>` the first
 line of the regatta config dir's `home` file). No overlay keeps a copy since B14b (2026-10-23).
 
-**When a memo channel fails** (a page that will not load, a Save that does not arrive, a mirror
-that is down), take the D-answers in chat and copy them verbatim into the doc's `➤ Answer:` blocks
-(the owner, 2026-10-04); with helm installed, write each chat answer with `ask answer`.
+**An answer given in chat** (typed there while the page works, or taken there because a memo channel
+failed) goes in at once as an attended, labelled relay with helm's `ask answer` (the owner, 2026-10-04;
+keel-answer-shapes R20):
+`python3 <bin>/ask answer <doc> D<n> "<the pick>" --from "<owner>" --source "<owner>, chat"`
+(the name in `regatta/owner`). Never write an unlabelled verbatim copy into `➤ Answer:`, and no verb
+writes a session's answer under `Taken in chat` (only `keel light --write` writes `Taken in chat`,
+read from the session's transcript). Typed sessions only: an unattended run, one reached by Remote Control
+included (`CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED` set), is refused and
+relays. Pass the letter alone (`B`), or for a `Pick: any` item the set
+(`A + C` or `none`), with nothing after: an answer that picks none reopens the item. Where helm is not
+installed, only the owner's own edit on GitHub or the local form records the answer.
 
-**A choice met mid-work** is a one-item `decision memo`: `python3 <bin>/keel choice <slug>` writes it with four blanks; fill them, commit, and end the reply on its `keel line`, which refuses while a `<fill: …>` is left. **An answer given in chat** goes in with `python3 <bin>/ask answer <doc> D<n> "<the letter>" --from "<owner>" --source "<owner>, chat"` (helm's `ask`; the name in `regatta/owner`), in a typed session only: an unattended run, one reached by Remote Control included, is refused and relays. The letter alone where the owner picked a listed option: an answer that picks none reopens the item.
+**When a memo channel fails** (a page that will not load, a Save that does not arrive, a mirror
+that is down), take the D-answers in chat and record them as above.
+
+**A choice met mid-work** is a one-item `decision memo`: `python3 <bin>/keel choice <slug>` writes it with four blanks; fill them, commit, and end the reply on its `keel line`, which refuses while a `<fill: …>` is left.
 
 ## The hand-over line — every doc, every reply that asks (since 2026-10-07)
 
@@ -203,7 +214,8 @@ and on *stand it* / *stand it at <time>* run `keel stand <doc> [--by <hours>]` t
 *don't stand it*; `stand --apply`, at the deadline, is the autofinish launcher's step: armed, it
 runs it on each `due` doc of a branch just before it starts that branch's `/finish` (rule D),
 and never in a repo whose autofinish is off. Since entry S3 (docs/design-docs-2026-10-14.md, D4-A)
-a stand takes only `Reversible: yes` items with a bare pick — `no`, unmarked, conditional and
+a stand takes only `Reversible: yes` items with a bare pick — or, on a `Pick: any` item, a
+recommended set (`A + C` or `none`) — while `no`, unmarked, conditional, set-less `Pick: any` and
 reopened items stay open and the doc reads `part-stood`, which autofinish refuses; a prompt in the
 session or an uncommitted edit restarts the 24 h clock, and only a form Save, a GitHub edit, the owner's
 commit or `--void` voids. `keel stand --sweep` stands every `due` doc on a `claude/*` worktree and
@@ -313,14 +325,21 @@ A D-item in the D10 shape (`➤ Recommended:` on its own line, then `➤ Answer:
 block, options as `- A — …` bullets, a trade-offs table under them, `| | Gets | Costs or risks | Outcome when |`,
 a row per option; the exact form is in agents/architect.md) shows the recommendation read-only, the answer box
 empty, and the options as buttons, each with its trade-offs row inside it; plain `A — …`
-option lines still read, and an item in the older shape is pre-filled as before. A D-list in
+option lines still read, and an item in the older shape is pre-filled as before. An item carrying
+`Pick: any` on a line of its own above `Reversible:` (only when all five tests in agents/architect.md hold)
+takes any subset of its options or `none` (recommended and written by tools as `A + C` in listed order or
+`none`, never `"all"`): the Course page draws checkboxes and a "None of these" row, and words typed over
+any pick offer to stay as a note while keeping the pick. A D-list in
 the D10 shape ends with a heading or `---`: `merge` refuses to rewrite an answer block that runs
 into prose below the list rather than delete that prose. `keel line` and `keel link`
 are the check at hand-over: each prints `lint:` lines when a pick rests on
 a claim the doc lists as not verified — fix the doc (probe, or make the pick conditional) before
-handing the owner the link — and `lint:   warning:` lines for unbulleted options, for an open item with
-options and no trade-offs table (or one short of a row or of the outcome column), and for answer text an
-architect left in the owner's box (`keel lint <doc>` prints the same).
+handing the owner the link — and `lint:` errors for a bad `Pick:` mark, a marked item with no recommended
+set, or an unmarked recommendation led by a set (`A + C`, `A, C`), plus `lint:   warning:` lines for
+unbulleted options, for an open item with options and no trade-offs table (or one short of a row or of
+the outcome column), for a marked item past four options, using a comma in its recommended set, or
+recommending every option, and for answer text an architect left in the owner's box (`keel lint <doc>`
+prints the same).
 A design also carries a `## Requirements` section after Goals, its steps naming what they `meets:` (agents/architect.md;
 keel's README); lint warns on a must no step meets and, from 2026-11-16, on a design with an Action plan and no section.
 

@@ -24,6 +24,11 @@
   `check-road.md` and `review.md` are read when the check and the review start, after the road's rebase (11.1, or
   `local.md`'s); `live.md`'s step 1 part and the vault's `pr route` come before step 2.
 
+- keel-answer-shapes S6: added the settled `Pick one, or pick any` authoring rule (the five tests for `Pick: any`
+  above `Reversible:`, recommended sets as `A + C` or `none`, never `"all"`, conditionals and sequences kept pick-one)
+  to the shared architect body in `agents/architect.md`, `agents/sr-architect.md`, `agents/principal-architect.md`
+  and sextant's `agents/sounder.md`, with assertions in `tests/test_agents.sh`.
+
 - todo-md-stream: `todo-md lint --base` and `check-id` read TODO.md's history line by line instead of holding it whole.
   This repo's had grown to 2.5 GB in memory, so a CI runner with less killed the lint (exit 137, no output) and the
   core's suite went red on branches that never touched the list.

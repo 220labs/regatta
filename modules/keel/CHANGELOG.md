@@ -27,6 +27,11 @@
 - watch_job.sh's moved-HOME case looks for the plist's folder, `Library/LaunchAgents`, not `Library` (issue
   [watchjob-moved-home]): the Command Line Tools Python writes its bytecode cache under the moved HOME's
   `Library/Caches/com.apple.python` when `PYTHONPYCACHEPREFIX` is unset, which failed the case on every Mac.
+- keel-answer-shapes S6: updated `README.md` (`Pick: any` row now covers the landed S3 Course page, S4 `keel light`
+  questionnaire, S8–S11 helm relay/board roads, and the four-agent authoring rule) and `skills/keel/SKILL.md`
+  (replaced the unlabelled verbatim chat-copy guidance with the attended, labelled `ask answer --from ... --source`
+  relay per R20, and documented `Pick: any`, checkboxes, "None of these", note offers, stand/yolo sets and lint rules).
+
 - The answers road: a commit that changes nothing in a doc but its Answer blocks (a page Save or a board answer taken
   in, a pick typed in chat), or a receipt the page does not show yet, no longer redeploys the whole page. It goes up as
   exact replacements of the page this Mac deployed last (`create_version`), with no carry read; open tabs reload onto

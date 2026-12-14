@@ -67,7 +67,7 @@ where it came from (the chat line, the note's path, the proposal's path and its 
 quoted); the kind (`proposal` unless the request names research or design); the doc to write, as
 an absolute path, and its folder beside it (`<stem>/`, for what the subject owes: a prototype, the
 scripts behind each number, each probe's output — never "one file only"); the path flag (full, light or yolo) and what it asks of the D-items (each with its trade-offs table, a row per option
-with when its outcome shows: the shape in the head's body, wharf's `agents/architect.md`);
+with when its outcome shows; `Pick: any` above `Reversible:` only when all five tests hold, recommended as `A + C` or `none`, never "all": the shape and rule in the head's body, wharf's `agents/architect.md`);
 the peers' two lines; any constraint the request names.
 
 - **The file.** An idea in a repo: `docs/<slug>-<date>.md` in that repo's worktree on this
@@ -75,9 +75,11 @@ the peers' two lines; any constraint the request names.
   idea outside any repo: the knowledge vault, on a branch of its own — atlas's
   `knowledge-commit <vault> --open <slug>` prints where — outside its `ideas/` and `ventures/`
   folders, which are written in place on `main`, where an answer cannot be told from an agent's.
-- **Under `--light`** the brief adds: at most four D-items, two to four options each, no
-  conditional pick, and a `Reversible: no` item's options each naming its cost (money, a
-  dependency, a deletion) — what the questionnaire can carry.
+- **Under `--light`** the brief adds: at most four D-items, two to four options each (two or three
+  options on a `Pick: any` item, since "None of these" takes the fourth chip — four-option sets go to
+  the full path — with a recommended set `A + C` or `none` and no option label holding `, ` or
+  matching "None of these"), no conditional pick, and a `Reversible: no` item's options each naming
+  its cost (money, a dependency, a deletion) — what the questionnaire can carry.
 - **A proposal the strategy pass made ready** (Sextant's queue or *launch now*): the doc's D1 is
   `Build: full · light chain · yolo · no`, `Reversible: no`; a `disproved` Verdict parks the
   proposal instead.
@@ -105,9 +107,12 @@ Where keel would mirror the doc, the parent deploys any `<stem>/prototype/` fold
   the doc's page or on GitHub, and `keel pull` takes the answers back as commits.
 - **`--light`**, attended only: `keel light <doc> --check`. Nothing open (it says so): the full
   path. Passing, with `light-ok` from step 5:
-  `keel light <doc> --plan --review light-ok`, make each `AskUserQuestion` call exactly as
+  `keel light <doc> --plan --review light-ok` (a `Pick: any` item of two or three options sends
+  `multiSelect: true` with a "None of these" chip), make each `AskUserQuestion` call exactly as
   printed, then `keel light <doc> --write --why "<the owner: --light | session: check passed>"
-  --review light-ok`, then `keel line <doc>` all the same (the record reaches the phone; it owes
+  --review light-ok` (reads ticks from the session's transcript alone — never raw CLI answers — and
+  writes `A + C` or `none` only when every ticked label matches whole and None stands alone), then
+  `keel line <doc>` all the same (the record reaches the phone; it owes
   no form). The check runs unasked after every attended sounding, flag or not — say in chat when
   it went light; `--yolo` skips it. Refused: `keel light <doc> --check --record` writes why. A
   `promote` verdict, a decision a co-maintainer shares (they read it on GitHub), or `--write`
@@ -116,12 +121,12 @@ Where keel would mirror the doc, the parent deploys any `<stem>/prototype/` fold
   `Written by` paragraph). Either way the full path follows.
 - **`--yolo`**, only when the owner typed it, and over `--light` when both are: `keel yolo <doc>
   --dry-run`, then `keel yolo <doc>`. It goes all the way (skipper modes, D1): every open item's
-  bare pick is taken, `Reversible: no` and unmarked items included. It stops (exit 3), writes
-  nothing, and the whole list goes the full path only at an item with no pick, a conditional pick
-  or a reopened one.
+  bare pick — or, on a `Pick: any` item, its recommended set (`A + C` or `none`) — is taken,
+  `Reversible: no` and unmarked items included. It stops (exit 3), writes
+  nothing, and the whole list goes the full path only at an item with no pick (or a marked item with
+  no recommended set), a conditional pick or a reopened one.
 
-**Unattended** (a dispatched run, `CLAUDE_UNATTENDED` set): never the questionnaire — the check
-refuses it (C4). The full path's hand-over is the run's relay (`ask relay <doc> <Dn>`), and the
+**Unattended** (a dispatched run, `CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED` set): never the questionnaire — the check, plan and write refuse it (C4). The full path's hand-over is the run's relay (`ask relay <doc> <Dn>`), and the
 run ends on the line it prints.
 
 ## 6b. `--principal`: the council, the synthesis, the Receipt

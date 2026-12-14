@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- keel-answer-shapes S6: added the settled `Pick one, or pick any` authoring rule to `agents/sounder.md` (kept
+  byte-identical to wharf's shared architect body) and updated `skills/sounding/SKILL.md` for `Pick: any` in the brief,
+  `--light` (two or three options, `multiSelect: true`, `"None of these"` chip, whole-label transcript reads,
+  unattended refusal) and `--yolo` (recommended sets).
+
 - finish-spine-5k: the weekly pass's knowledge-commit reviewer writes its report to the scratch-folder path its brief
   names and hands back one line; the path is removed before each spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.
 

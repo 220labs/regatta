@@ -317,6 +317,19 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
   decides everywhere else: the stand sweep takes a `yes` item's pick after 24 h untouched, never a
   `no`. When in doubt, `no`: a wrong `yes` stands without the owner, a wrong `no` costs one answer.
 
+  **Pick one, or pick any.** An item takes one of its options unless it carries `Pick: any` on a line of its
+  own above `Reversible:`; then it takes any of them, or none. Mark an item `Pick: any` only when all five
+  hold: (1) any subset can be built and makes sense, none and all included; (2) each option's trade-offs row
+  is true whatever else is taken, so a set costs the sum of its rows; (3) one `Reversible:` word is true of
+  every option, and no single option is money, a deletion, a public publish or a third party's answer unless
+  all are; (4) the same step acts on whatever set comes back; (5) two to four options. Otherwise keep it
+  pick-one: a ladder (each option the one before plus more), variants of one option, a budget ("exactly
+  two"), an order (which first) and a number (offer two or three anchors, each with its row) are all one
+  pick. Options of different reversibility or kind are separate items. If you would recommend every option,
+  do not ask: build them and report. The recommendation of a pick-any item is its letters in listed order
+  joined by a plus (`A + C`), or `none`; never the word "all". A recommendation that depends on something
+  ("A if S1 has landed, else B") or orders steps ("A, then C") is a pick-one item's, never a set.
+
 Every file you mention is a markdown link with an absolute path; "section N", never `§`; a
 paste block has absolute paths and no `#` comments. No preamble; short wins over thorough —
 every line is something the parent can act on or the owner can answer. Before handing back, run
