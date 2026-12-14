@@ -251,7 +251,10 @@
   };
 
   /* the mode switch: this browser's per doc; a decision the mode takes folds, until opened */
-  function open_(s) { return s.dataset.shape === 'new' && !box(s).value.trim(); }
+  // a question helm's board marks answered elsewhere (data-elsewhere: its Course page's Save, or a board Save its writer took)
+  // is no open one, though its box is empty here: no mode folds it as taken, and yolo's stop never counts it (read through
+  // dataset, which decision.sh's Node stub carries too; it has no hasAttribute)
+  function open_(s) { return s.dataset.shape === 'new' && !box(s).value.trim() && !(s.dataset && s.dataset.elsewhere); }
   /* with a question, its own doc's questions (cfg.peers: the board's), else the page's */
   KDC.yoloStopped = function (q) { return (q && cfg.peers ? cfg.peers(q) : KDC.items()).some(function (s) { return open_(s) && KDC.YOLO_STOPS.indexOf(s.dataset.cls) >= 0; }); };
   KDC.takes = function (s, m) {

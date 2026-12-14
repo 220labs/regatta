@@ -120,9 +120,10 @@ ENGINE_FILES = ("engine.css", "engine_adapter.js", "engine.js")
 BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT)\}\}")
 
 
-def board_page(state, title, engine=None, backlog_doc=None):
+def board_page(state, title, engine=None, backlog_doc=None, shell=False):
     """The board: board.html with board.css, board.js, the Engine room's files, keel's foundation, the first snapshot
-    and the Engine room's first document inlined (null when the caller has none: the page says unread)."""
+    and the Engine room's first document inlined (null when the caller has none: the page says unread). `shell`: the
+    page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA)."""
     k = _keel()
     try:
         tpl, css, js = ((HERE / n).read_text(encoding="utf-8") for n in BOARD_FILES)
@@ -157,6 +158,8 @@ def board_page(state, title, engine=None, backlog_doc=None):
             "BACKLOG": snapshot(backlog_doc),
             "RECEIPT": html.escape(json.dumps(rcpt or {}, ensure_ascii=False, sort_keys=True), quote=True),
             "STATE": snapshot(state)}
+    if shell:
+        fill.update(ENGINE="", BACKLOG="", RECEIPT="", STATE="")
     return BOARD_SLOT.sub(lambda m: fill[m.group(1)], tpl)
 
 
@@ -270,6 +273,8 @@ def deploy_dir(src, files, space=None, title=None, message=None, by="helm"):
     publish goes in the core's deploy log as `by`."""
     sys.path.insert(0, str(HERE))
     import asklib
+    if "index.html" not in files:
+        return deploy_data(src, files, space, title=title, message=message, by=by)
     cli = asklib.sheep_cli()
     if not cli:
         raise RuntimeError("no spacesheep CLI on this Mac")
@@ -298,6 +303,31 @@ def deploy_dir(src, files, space=None, title=None, message=None, by="helm"):
     if c and hasattr(c, "sheep_record"):
         c.sheep_record(by, what=title or space or src.name)
     return uuid, res.get("url")
+
+
+def deploy_data(src, files, space, title=None, message=None, by="helm"):
+    """The data files alone (deploy_dir's road for a list without index.html): one version of the pinned space that
+    sends `files` and keeps every other file as it is (create_version's keep_others), as a background refresh. The
+    page already up reads them beside it (the owner, 2026-12-13: answers and data "deployed without the full page
+    redeploys"; the page still redeploys whole when it changes). (space, url or None), or RuntimeError."""
+    import asklib
+    if not space:
+        raise RuntimeError("the data alone needs the page's space")
+    mcp = _mcp(time.time() + 60)
+    if mcp is None:
+        raise RuntimeError("no spacesheep key or keel on this Mac")
+    try:
+        res = mcp.call("create_version", {"space_id": space, "keep_others": True, "background": True,
+                                          "label": ("data " + (message or ""))[:80].strip(),
+                                          "files": [{"path": f, "content": (src / f).read_text(encoding="utf-8")} for f in files]})
+    except Exception as e:  # noqa: BLE001  # cq: broad-except keel's Stop, the network, an unreadable file: the caller deploys whole
+        raise RuntimeError("the data alone: %s" % str(e)[:160])
+    if isinstance(res, dict) and (res.get("ok") is False or res.get("error")):
+        raise RuntimeError("the data alone refused: %s" % str(res.get("error") or res.get("message") or "ok: false")[:160])
+    c = asklib._common()
+    if c and hasattr(c, "sheep_record"):
+        c.sheep_record(by, what=title or space)
+    return space, (res.get("url") if isinstance(res, dict) else None)
 
 
 # The publish budget (the core's sheep_budget(): this Mac's deploys in 24 h against its part of the
@@ -4575,6 +4605,14 @@ def board_sig(st, eng=None):
 
 
 BOARD_DEPLOYED = ("index.html", "state.json", "engine.json", "backlog.json")
+# The board's data alone (the owner, 2026-12-13: "could we separate deployment of the page itself and the answers, so
+# that answers can be deployed without the full page redeploys? the page should still redeploy fully on other
+# changes"): while the page (board_page's shell, every snapshot left out) is the one last deployed whole, a change of
+# cards, receipts or the Engine room sends these three files alone and keeps index.html (deploy_data); the page reads
+# them at load and every 30 s. A new shell, a new space, an unrecorded address or a whole deploy older than
+# BOARD_SHELL_AGE sends the whole page, so its inlined first paint is never older than that.
+BOARD_DATA = ("state.json", "engine.json", "backlog.json")
+BOARD_SHELL_AGE = 86400
 
 
 def backlog_empty(why):
@@ -4720,6 +4758,23 @@ def overview(deploy=False, as_json=False):
             return out
         if now and now != before:
             out.append("sheep: " + now + " (after this deploy)")
+        shell = hashlib.sha256(board_page(st, "Helm · board", eng, bl, True).encode()).hexdigest()
+        shell_mark = cache_root() / "overview-shell.sha"
+        try:
+            data_only = bool(space and board_url_recorded(space) and now == before
+                             and shell_mark.read_text(encoding="utf-8").strip() == f"{space} {shell}"
+                             and time.time() - shell_mark.stat().st_mtime < BOARD_SHELL_AGE)
+        except (OSError, ValueError):
+            data_only = False
+        if data_only:
+            try:
+                deploy_dir(d, BOARD_DATA, space=space, title="Helm · board",
+                           message=time.strftime("%Y-%m-%d %H:%M"), by="helm-board")
+                _write(last, f"{space} {sig}")
+                out.append("sheep: the board's data alone (%s)" % space)
+                return out
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                out.append("sheep: the data alone did not go (%s) — the whole board goes" % str(e)[:160])
         try:
             uuid, url = deploy_dir(d, BOARD_DEPLOYED, space=space, title="Helm · board",
                                    message=time.strftime("%Y-%m-%d %H:%M"), by="helm-board")
@@ -4733,6 +4788,7 @@ def overview(deploy=False, as_json=False):
                 _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
                 _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
             _write(last, f"{uuid} {sig}")
+            _write(shell_mark, f"{uuid} {shell}")
             out.append("sheep: %s" % (url or uuid))
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             out.append("sheep: deploy failed — %s" % e)
@@ -5363,6 +5419,29 @@ def read_board_state(root=None):
 RECEIPT_DAYS = 7   # a receipt the page shows; `drained` keeps every id, as actions.jsonl keeps every line
 
 
+DIVERGED_WHY = "diverged: answer where the doc is"
+
+
+def requeue_diverged(bstate):
+    """Take again every answer an older drain refused because this host's branch had diverged from origin: keel's
+    plumb_where now writes such an answer onto origin's tip, so the refusal no longer holds, and the answer is still in
+    the log or the room. Each is taken once more (its receipt keeps `requeued`), so a doc that refuses it again for
+    another reason is never looped (the owner, 2026-12-13: four board answers stayed refused "diverged" and never
+    reached the doc). Returns the ids put back."""
+    back = []
+    for eid, r in list((bstate.get("receipts") or {}).items()):
+        if not isinstance(r, dict) or r.get("id") != eid or r.get("requeued"):
+            continue
+        if (r.get("state") or r.get("status")) == "refused" and r.get("why") == DIVERGED_WHY:
+            r["requeued"] = True
+            r["state"] = r["status"] = "sent"
+            r["why"] = "taken again: the doc's branch had diverged here; now written onto origin's"
+            r["steps"] = ["sent"]
+            bstate.get("drained", {}).pop(eid, None)
+            back.append(eid)
+    return back
+
+
 def write_board_state(d, root=None):
     cut = time.time() - RECEIPT_DAYS * 86400
     if isinstance(d.get("receipts"), dict):
@@ -5498,8 +5577,105 @@ def public_receipts(rcpts):
     return out
 
 
+PAGE_SAVES = "page-saves.jsonl"   # keel's watch's note of each Save on a Course page (keel's page_saves_note)
+PAGE_RUNG_HOURS = 6                # a page Save's rung shows that long; the board judges its own age too (board.js)
+
+
+def page_saves_file():
+    """keel's state_dir()/page-saves.jsonl, read by path alone: the listener reads it each second, never through keel."""
+    return Path(os.environ.get("MEMO_STATE_DIR") or Path(os.environ.get("HOME") or Path.home()) / ".local/state/memo") / PAGE_SAVES
+
+
+PEER_PAGE_SAVES_EVERY = 15   # the listener reads each peer's note this often: most handed-over docs are deployed elsewhere
+# a peer's note, its last lines, read over ssh as doc_pages reads its pins (MEMO_STATE_DIR there is the peer's own)
+PEER_PAGE_SAVES = r"""
+import os
+from pathlib import Path
+p = Path(os.environ.get("MEMO_STATE_DIR") or Path.home() / ".local/state/memo") / "page-saves.jsonl"
+try:
+    print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]))
+except OSError:
+    pass
+"""
+
+
+def peer_page_saves_path():
+    return cache_root() / "page-saves-peers.json"
+
+
+def read_peer_page_saves():
+    """{host: [note lines]} the listener last read from each peer; {} when none was read."""
+    try:
+        d = json.loads(peer_page_saves_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {h: v for h, v in d.items() if isinstance(h, str) and isinstance(v, list)} if isinstance(d, dict) else {}
+
+
+def poll_peer_page_saves(timeout=10):
+    """Each peer's page-saves note read into the cache; True when any peer's lines changed. A peer that does not answer
+    keeps its last lines (a page rung ages out on its own)."""
+    import asklib
+    peers = {} if os.environ.get("PLAN_NO_PEER") else asklib.peer_hosts()
+    if not peers:
+        return False
+    old = read_peer_page_saves()
+    new = dict(old)
+    for host in sorted(peers):
+        out, _ = asklib.peer_ssh(peers[host], [], PEER_PAGE_SAVES, timeout=timeout)
+        if out is not None:
+            new[host] = [l for l in out.splitlines() if l.startswith("{")][-200:]
+    if new == old:
+        return False
+    p = peer_page_saves_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+    return True
+
+
+def page_rungs(now=None):
+    """{"page:<doc>#Dn": rung} of the Saves keel's watch saw on Course pages in the last PAGE_RUNG_HOURS: the board shows
+    those items answered on their page at once, long before the lookout's pass has them in git and the poll drops their
+    cards (the owner, 2026-12-13: "they should be reflected nearly instantly, so I know which questions are yet to be
+    answered"). The newest Save of an item wins. A rung is the page's word, never proof the pass took it: when the pass
+    keeps the doc's own answer, the card comes back once the rung is past its hours."""
+    now = time.time() if now is None else now
+    out = {}
+    try:
+        lines = page_saves_file().read_text(encoding="utf-8", errors="replace").splitlines()[-1000:]
+    except OSError:
+        lines = []
+    for rows in read_peer_page_saves().values():   # the peers' watches' notes: a page deployed there is watched there
+        lines += [l for l in rows if isinstance(l, str)]
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get("items"), dict) or not isinstance(r.get("keys"), list):
+            continue
+        at = r.get("at") if isinstance(r.get("at"), (int, float)) and not isinstance(r.get("at"), bool) else None
+        if at is None or now - at > PAGE_RUNG_HOURS * 3600:
+            continue
+        for doc in r["keys"]:
+            if not (isinstance(doc, str) and "@" in doc and ":" in doc):
+                continue
+            for item, pick in r["items"].items():
+                if not (isinstance(item, str) and re.fullmatch(r"D\d+", item)):
+                    continue
+                k_ = "page:%s#%s" % (doc, item)
+                if k_ in out and out[k_]["at"] > at:
+                    continue
+                out[k_] = {"id": k_, "kind": "page", "key": "%s#%s" % (doc, item), "doc": doc, "state": "page",
+                           "status": "page", "pick": str(pick)[:40], "at": at}
+    return out
+
+
 def read_receipts(root=None):
-    return read_board_state(root)["receipts"]
+    """The board's receipts: the drainer's (board-state.json) and the page Saves keel's watch noted (page_rungs)."""
+    return dict(page_rungs(), **read_board_state(root)["receipts"])
 
 
 def board_receipt_html(receipts=None):
@@ -6110,7 +6286,8 @@ def _drain_doc_saves(doc_key, items, bstate, now):
         # it is, "not pushed", as before the retry road (round 3)
         tries = {a[0]: int((bstate["receipts"].get(a[0]) or {}).get("tries") or 0) for a in accepted}
         if history_read and max(tries.values() or [0]) < RETRY_MAX:
-            retry = _drop_local_commit(k, top, branch, sha, {a[0] for a in accepted} | set(on_after))
+            # a commit made onto origin's tip past a diverged branch (keel's plumb_where) moved no local ref: nothing to drop
+            retry = True if loc.get("origin_only") else _drop_local_commit(k, top, branch, sha, {a[0] for a in accepted} | set(on_after))
     for eid, env, *_ in accepted:
         if retry and eid not in on_after:
             bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
@@ -6452,6 +6629,7 @@ def act_drain(root=None, deadline=None):
     bstate, before_drained, mcp, space = None, set(), None, None
     try:
         bstate = read_board_state(root_p)
+        requeue_diverged(bstate)
         before_drained = set(bstate["drained"])
         raw_envs = []
         seen_local = set()
@@ -6625,6 +6803,11 @@ def act_drain(root=None, deadline=None):
                 rc = bstate["receipts"].get(str(env.get("id")))
                 if isinstance(rc, dict) and _at(env) > 0:   # the answer's own time: the doc line ranks one drain's rungs by it
                     rc["env_at"] = _at(env)
+                if isinstance(rc, dict) and env.get("kind") in ("answer", "take") and str(env.get("text") or "").strip():
+                    # the words given, so every browser's board shows the answer beside its card, whatever this receipt
+                    # says (the owner, 2026-12-13: "I want to see reasonably recent version of answers I have already
+                    # provided"); a guarded repo's receipt never leaves the host (public_receipts)
+                    rc["text"] = str(env.get("text")).strip()[:300]
                 if not signed and str(env.get("id")) in bstate["drained"]:
                     append_local_action(dict(env, road="room", drained_at=now), root_p)
         new_ids = [eid for eid in bstate["drained"] if eid not in before_drained]
@@ -6637,7 +6820,7 @@ def act_drain(root=None, deadline=None):
             if mcp and space:
                 try:
                     mcp.call("live_push", {"uuid": space, "edits": [
-                        {"anchor": RECEIPT_ID, "op": "replace", "html": board_receipt_html(public_receipts(bstate["receipts"]))}]})
+                        {"anchor": RECEIPT_ID, "op": "replace", "html": board_receipt_html(public_receipts(dict(page_rungs(), **bstate["receipts"])))}]})
                 except Exception as e:   # noqa: BLE001
                     print("helm act: live_push failed (%s)" % str(e)[:120], file=sys.stderr)
         lines = ["%s %s (%s): %s" % (eid, bstate["receipts"][eid].get("kind"), bstate["receipts"][eid].get("key"),
@@ -6675,9 +6858,67 @@ def act_drain_fresh(root_p, timeout=900):
         return {"drained": 0, "receipts": {}, "lines": []}
 
 
+def push_page_rungs(root_p, space, mcp=None):
+    """The board's receipts, page rungs included, pushed to the room's receipt anchor now (the listener's page watch).
+    True when the push went."""
+    try:
+        mcp = mcp or _mcp()
+        if not (mcp and space):
+            return False
+        mcp.call("live_push", {"uuid": space, "edits": [
+            {"anchor": RECEIPT_ID, "op": "replace", "html": board_receipt_html(public_receipts(read_receipts(root_p)))}]})
+        return True
+    except Exception as e:   # noqa: BLE001  # cq: broad-except a push that fails waits for the next change or the render
+        print("helm act: page rungs not pushed (%s)" % str(e)[:120], file=sys.stderr)
+        return False
+
+
+def _page_watch(root_p, end, stop):
+    """The listener's second thread: keel's page-saves note checked each second, and on a change the receipts pushed, so
+    a Save on a Course page shows on the shared board within seconds (the owner, 2026-12-13); the room's long-poll in
+    the main thread could not see the file for up to its 25 s hold. Its own client: Mcp is not shared across threads."""
+    seen, mcp, peers_at, peers_v = None, None, 0.0, 0
+    while time.time() < end and not stop.is_set():
+        if time.time() - peers_at >= PEER_PAGE_SAVES_EVERY:
+            peers_at = time.time()
+            try:
+                peers_v += 1 if poll_peer_page_saves() else 0   # a peer's new lines push as a local note does
+            except Exception as e:   # noqa: BLE001  # cq: broad-except a peer that will not read waits for the next round
+                print("helm act: peers' page saves unread (%s)" % type(e).__name__, file=sys.stderr)
+        try:
+            st = page_saves_file().stat()
+            sig = (st.st_size, st.st_mtime_ns, peers_v)
+        except OSError:
+            sig = (None, None, peers_v)
+        if sig != seen:
+            space = board_space(root_p)
+            if seen is not None and space:   # the first read is the baseline: the render already published those
+                mcp = mcp or _mcp()
+                if not push_page_rungs(root_p, space, mcp):
+                    mcp = None
+                    stop.wait(5)
+                    continue
+            seen = sig
+        stop.wait(1)
+
+
+def ensure_listener(root=None):
+    """`helm act --listen` running on the host that deploys the board, so a Save on the board drains within seconds and
+    a page Save shows there at once; the ask poll calls this each pass (the listener re-execs itself each LISTEN_LIFE,
+    so a crash costs one poll interval at most). Without the board's space or a key it starts nothing."""
+    if os.environ.get("HELM_NO_LISTEN"):
+        return
+    _start_act_listen(Path(root or cache_root()), str(Path(__file__).resolve()))
+
+
+LISTEN_LIFE = 3600   # the standing listener's life before it re-execs itself on the code on disk now
+
+
 def act_listen(root=None, idle=2 * 3600, once=False):
-    """Long-poll `live_events` on the board's space (up to 25 s per call, as `keel sheep wait` does) and drain."""
+    """Long-poll `live_events` on the board's space (up to 25 s per call, as `keel sheep wait` does) and drain; beside
+    it, a thread pushes the page rungs whenever keel's watch notes a Save on a Course page (_page_watch)."""
     import fcntl
+    import threading
     root_p = Path(root or cache_root())
     root_p.mkdir(parents=True, exist_ok=True)
     lock_f = open(root_p / "act-listen.lock", "w")
@@ -6686,6 +6927,16 @@ def act_listen(root=None, idle=2 * 3600, once=False):
     except OSError:
         return 0
     end = time.time() + float(idle)
+    stop = threading.Event()
+    if not once and board_space(root_p):
+        threading.Thread(target=_page_watch, args=(root_p, end, stop), daemon=True).start()
+    try:
+        return _act_listen_loop(root_p, end, once)
+    finally:
+        stop.set()
+
+
+def _act_listen_loop(root_p, end, once):
     after, fails, mcp, first = 0, 0, None, True
     while time.time() < end:
         space = board_space(root_p)
@@ -6826,6 +7077,12 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "l
     if sys.argv[1] == "serve" and len(sys.argv) == 4:
         serve(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "listen":
-        sys.exit(act_listen(sys.argv[2]))
+        # the standing listener (ensure_listener, or a local `helm board --open`): a life of LISTEN_LIFE, then the code on
+        # disk now, in place (an exec keeps the pid _start_act_listen recorded); a room that failed five times in a row,
+        # or a host with no board space, ends it, and the next ask poll starts it again
+        rc = act_listen(sys.argv[2], idle=LISTEN_LIFE)
+        if rc == 0 and board_space(Path(sys.argv[2])) and not os.environ.get("HELM_LISTEN_ONCE"):
+            os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:])
+        sys.exit(rc)
     elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout
         print(json.dumps(act_drain(root=sys.argv[2]), ensure_ascii=False, sort_keys=True))

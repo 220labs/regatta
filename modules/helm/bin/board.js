@@ -473,9 +473,58 @@
     if (t.cls === 'pre-filled') return false;
     return m === 'yolo' ? !yoloStops(d) && (TAKES.yolo.indexOf(t.tier) >= 0 || t.cls === 'unmarked') : TAKES[m].indexOf(t.tier) >= 0;
   }
-  function stateOf(d, c) { return draftOf(d, c) ? 'picked' : takes(d, c) ? 'taken' : 'owed'; }
+  function stateOf(d, c) { return draftOf(d, c) ? 'picked' : doneRung(c) ? 'done' : takes(d, c) ? 'taken' : 'owed'; }
+  // An item answered where the poll has not read it yet: a Save on its Course page that keel's watch saw (a `page` rung,
+  // pushed by helm's listener within seconds), or a Save here the board's writer took (drained, committed, pushed). Until
+  // the poll drops its card it reads answered, never owed again (the owner, 2026-12-13: "if I answer questions in a course
+  // doc, they don't reflect on the board"; and a drained draft used to leave the card owed until the next render). A
+  // rung older than DONE_HOURS, or a card keel reopened, reads owed again: the answer did not reach the doc in that time
+  var DONE_HOURS = 6, DM = null;
+  function doneMap() {
+    if (DM) return DM;
+    var rs = receipts(), now = Date.now() / 1000, m = Object.create(null);
+    Object.keys(rs).forEach(function (k) {
+      var x = rs[k]; if (!x || typeof x !== 'object' || !x.key) return;
+      var st = x.state || x.status, at = +x.at || 0;
+      if (now - at > DONE_HOURS * 3600) return;
+      if (!(x.kind === 'page' ? st === 'page' : (x.kind === 'answer' || x.kind === 'take') && k === x.id && DRAINED_STATES[st])) return;
+      if (!m[x.key] || at > (+m[x.key].at || 0)) m[x.key] = x;
+    });
+    return (DM = m);
+  }
+  function doneRung(c) { return c && !c.reopened ? doneMap()[c.key] || null : null; }
+  function doneLabel(r) {
+    if (!r) return '';
+    var st = r.state || r.status, when = hhmm(ts(r.at));
+    if (r.kind === 'page') return 'answered on its page' + (r.pick && r.pick !== 'words' ? ' · ' + r.pick : '') + ' · ' + when + ' · reaching git';
+    return 'saved here · ' + ({ drained: 'the writer has it', committed: 'committed', pushed: 'in git', pending: 'waits for its worktree', 'not pushed': 'committed, not pushed', delivered: 'delivered' }[st] || st) + ' · ' + when;
+  }
+  // The words the owner last gave for an item, wherever they wait: a Save here in any state (sent, refused, waiting to be
+  // taken again) or a Save on its Course page. Shown on its card until the doc's own Answer replaces the card, in every
+  // browser, since the receipt carries the words (the owner, 2026-12-13: "I want to see reasonably recent version of
+  // answers I have already provided"; four answers refused "diverged" showed nowhere once their drafts were gone)
+  var GIVEN_HOURS = 72, GM = null;
+  function givenMap() {
+    if (GM) return GM;
+    var rs = receipts(), now = Date.now() / 1000, m = Object.create(null);
+    Object.keys(rs).forEach(function (k) {
+      var x = rs[k]; if (!x || typeof x !== 'object' || !x.key || k !== x.id && x.kind !== 'page') return;
+      if (!(x.kind === 'answer' || x.kind === 'take' || x.kind === 'page')) return;
+      var at = +x.env_at || +x.at || 0, words = x.kind === 'page' ? x.pick : x.text;
+      if (!words || words === 'words' || now - at > GIVEN_HOURS * 3600) return;
+      if (!m[x.key] || at > (+m[x.key].at2 || 0)) m[x.key] = { at2: at, words: String(words), r: x };
+    });
+    return (GM = m);
+  }
+  function givenHTML(c) {
+    var g = c && givenMap()[c.key]; if (!g) return '';
+    var st = g.r.state || g.r.status, how = g.r.kind === 'page' ? 'on its page' : 'here';
+    var state = g.r.kind === 'page' ? 'reaching the doc' : (formatReceipt(g.r) || {}).label || st;
+    return '<p class="dq-given' + (st === 'refused' ? ' bad' : '') + '" data-k="given" title="The answer you last gave for this item, until the doc shows it">You answered ' + how + ' at ' + esc(hhmm(ts(g.at2))) +
+      ': <b>' + esc(g.words.length > 160 ? g.words.slice(0, 159) + '…' : g.words) + '</b> · ' + esc(state) + '</p>';
+  }
   function dtally() {
-    var t = { owed: 0, taken: 0, picked: 0, tiers: { safe: 0, irreversible: 0, held: 0, yours: 0 } };
+    var t = { owed: 0, taken: 0, picked: 0, done: 0, tiers: { safe: 0, irreversible: 0, held: 0, yours: 0 } };
     docs().forEach(function (d) { docCards(d).forEach(function (c) { var s = stateOf(d, c); t[s]++; if (s === 'owed') t.tiers[tierOf(c).tier]++; }); });
     return t;
   }
@@ -486,7 +535,10 @@
     var framed = frameDoc && localServer() && !wideFrame() ? $$('#main [data-docid]').filter(function (x) { return x.dataset.docid === frameDoc; })[0] : null;
     docs().forEach(function (d) {
       var cs = docCards(d); if (!cs.length) return;
-      var owed = cs.filter(function (c) { return stateOf(d, c) === 'owed'; }),
+      // grouped by every item the owner has a word on (owed, picked or answered), never by owed alone: a doc whose last
+      // item was picked moved from its group to the end of the rest, some twenty thousand pixels down a night's board,
+      // which read as gone before its Save (the owner, 2026-12-13: "the doc should stay ... so I can change the answers")
+      var owed = cs.filter(function (c) { return stateOf(d, c) !== 'taken'; }),
         at = (typing && typing.dataset.docid === d.key && typing.closest('.grp')) || (framed && frameDoc === d.key && framed.closest('.grp'));
       // a doc whose field has the focus keeps the group it is drawn in: words typed there must not move it mid-sentence
       if (at && g[at.id.replace(/^g-/, '')]) g[at.id.replace(/^g-/, '')].push(d);
@@ -555,7 +607,7 @@
     }).join('') + '</span>';
   }
   function dqHTML(d, c, inSk) {
-    var t = tierOf(c), id = qidOf(c), n = itemOf(c), ans = draftOf(d, c), st = stateOf(d, c), m = docMode(d), stp = V.step[c.key] || 0;
+    var t = tierOf(c), id = qidOf(c), n = itemOf(c), ans = draftOf(d, c), st = stateOf(d, c), m = docMode(d), stp = V.step[c.key] || 0, dr = st === 'done' ? doneRung(c) : null;
     var opts = c.options || [], multi = c.pick_mode === 'any' && opts.length > 0, rs = multi && t.rec && t.rec !== 'none' ? t.rec.split(' + ') : [];
     var optLetters = opts.map(function (o) { return o[0]; }), picked = '', pickedSet = null, mine = '';
     if (multi) {
@@ -595,13 +647,13 @@
     else if (rec !== t.rec) cond = 'Recommended: ' + esc(rec);
     var what = t.rec ? (opts.filter(function (o) { return o[0] === t.rec; })[0] || ['', rec])[1] : rec;
     var waits = (c.step_waits || []).length ? '<span class="waits">' + esc(c.step_waits.join(', ')) + ' wait' + (c.step_waits.length === 1 ? 's' : '') + '</span>' : '';
-    return '<section class="dq t-' + t.tier + (ans ? ' answered' : '') + (!inSk && st === 'taken' && !(kdc && kdc.isUnfolded(id)) ? ' folded' : '') + '" id="card-' + id + '" data-id="' + id + '" data-n="' + esc(n) + '" data-k="' + esc(c.key) + '" data-doc="' + esc(d.key) + '" data-item' +
+    return '<section class="dq t-' + t.tier + (ans || dr ? ' answered' : '') + (dr ? ' elsewhere' : '') + (!inSk && st === 'taken' && !(kdc && kdc.isUnfolded(id)) ? ' folded' : '') + '" id="card-' + id + '" data-id="' + id + '" data-n="' + esc(n) + '" data-k="' + esc(c.key) + '" data-doc="' + esc(d.key) + '" data-item' + (dr ? ' data-elsewhere="1"' : '') +
       ' data-shape="' + (t.cls === 'pre-filled' ? 'old' : 'new') + '" data-tier="' + t.tier + '" data-cls="' + esc(t.cls) + '" data-rec="' + esc(t.rec) + '" data-step="' + stp + '"' +
       (multi ? ' data-pick="any" data-hash="' + esc(c.hash || '') + '"' + (confirmed ? ' data-confirmed="1"' : '') : '') + '>' +
       '<header class="dq-h" data-k="h"><span class="dq-n">' + esc(n) + '</span><h3 class="dq-t" data-find>' + tick(c.title) + '</h3><span class="dq-m">' + waits + rungsHTML(c) + (multi ? '<span class="pickany" title="Tick any of the options, or none">pick any</span>' : '') + tierHTML(t) + (c.updated ? '<span class="age">' + ago(c.updated) + '</span>' : '') + '</span></header>' +
       (ctxLine(c) ? '<div class="dq-ctx">' + prose(ctxLine(c)).replace(/^<p>|<\/p>$/g, '') + '</div>' : '') + (stp >= 1 ? sectionHTML(c) : '') + (cond ? '<div class="dq-cond"><span class="flagmark">' + art('flag', 13) + '</span><span>' + cond + '</span></div>' : '') +
       '<div class="opts' + (grid ? ' grid' : '') + '" data-k="opts" role="group" title="Options for ' + esc(n) + (multi ? ': tick any' : '') + '"' + (grid ? ' style="--cols:' + (opts.length === 4 ? 2 : Math.min(3, opts.length)) + '"' : '') + '>' + rows + '</div>' +
-      '<div class="confirm ' + t.tier + '" data-k="confirm"></div><footer class="dq-f" data-k="f"><span class="chip">' + (ans ? (dirty(d) ? 'picked · not saved' : 'picked · saved') : 'open') + '</span>' +
+      givenHTML(c) + '<div class="confirm ' + t.tier + '" data-k="confirm"></div><footer class="dq-f" data-k="f"><span class="chip">' + (ans ? (dirty(d) ? 'picked · not saved' : 'picked · saved') : dr ? esc(doneLabel(dr)) : 'open') + '</span>' +
       (t.tier === 'yours' || !t.rec ? '' : '<button type="button" class="btn ghost sm" data-act="rec" title="Take the recommendation (R)">Take the recommendation <span class="k">R</span></button>') +
       '<button type="button" class="btn ghost sm" data-act="more" title="More: its section, then the whole doc (space; less: shift-space)">' + (stp >= 1 ? 'The whole doc' : 'More') + ' <span class="k">␣</span></button>' +
       vscodeBtn(d, c) +
@@ -680,8 +732,49 @@
       '<span class="acts">' + (href ? '<a class="btn sm" href="' + esc(href) + '" target="_blank" rel="noopener" data-act="memo-read" data-sig="' + esc(sig) + '" title="' + esc((fromNote(m) ? fromNote(m) + '. ' : '') + 'Opens the memo; read once, it leaves Decide') + '">Read it ↗</a>' :
         '<button type="button" class="btn sm" data-act="memo-read" data-sig="' + esc(sig) + '">Mark it read</button>') + '</span></section>';
   }
+  /* ── Your saves: what happened to each answer saved here, from the Save to its card leaving the board (the owner,
+     2026-12-13: "were the answers actually written and picked up?"). One line an answer, by doc, read from the receipts:
+     sent (waiting for the board's writer), the writer has it, committed, pushed to the doc's branch, then off the board
+     once the poll reads the doc answered; a refusal says why. It stays while anything is on its way, and for SAVES_HOURS
+     after the newest Save once all are through; folded at rest, open for a few minutes after a Save. ── */
+  var SAVES_HOURS = 24, SAVES_OPEN_S = 600;
+  var SAVE_STEPS = { sent: 1, drained: 2, pending: 2, retry: 2, 'not drained': 1, committed: 3, 'not pushed': 3, pushed: 4, delivered: 4 };
+  function saveRows() {
+    var rs = receipts(), now = Date.now() / 1000, K = byKey(), out = [];
+    Object.keys(rs).forEach(function (k) {
+      var x = rs[k]; if (!x || typeof x !== 'object' || k !== x.id) return;   // each answer once: a doc's copy shares its id
+      if (x.kind !== 'answer' && x.kind !== 'take' && x.kind !== 'feedback') return;
+      var f = formatReceipt(x); if (!f) return;
+      var st = f.state, at = +x.at || 0, step = SAVE_STEPS[st] || 0, gone = !K[x.key] && x.kind !== 'feedback';
+      var through = st === 'refused' || (step >= 3 && (gone || x.kind === 'feedback'));
+      if (through && now - at > SAVES_HOURS * 3600) return;
+      var label = f.label, tone = f.tone;
+      if (step >= 3 && gone) { label = f.label + ' · off the board: the doc reads it answered'; tone = 'ok'; }
+      else if (step >= 3 && x.kind !== 'feedback') label = f.label + ' · the board drops it at its next pass';
+      else if (st === 'sent') label = (now - at < 60 ? 'sent just now' : 'sent ' + ago(at) + ' ago') + ' · waiting for the board\'s writer';
+      out.push({ doc: x.doc || String(x.key || '').split('#')[0], item: x.kind === 'feedback' ? 'feedback' : String(x.key || '').split('#')[1] || '', label: label, tone: tone, at: at, done: through });
+    });
+    return out.sort(function (a, b) { return b.at - a.at || a.doc.localeCompare(b.doc) || a.item.localeCompare(b.item, undefined, { numeric: true }); });
+  }
+  function savesRow() {
+    var rows = saveRows(); if (!rows.length) return '';
+    var n = { wait: 0, bad: 0, ok: 0 }, newest = rows[0].at, now = Date.now() / 1000;
+    rows.forEach(function (r) { n[r.tone === 'bad' ? 'bad' : r.done ? 'ok' : 'wait']++; });
+    var open = V.savesOpen != null ? V.savesOpen : (n.bad > 0 || now - newest < SAVES_OPEN_S);
+    var sum = [n.ok ? n.ok + ' through' : '', n.wait ? n.wait + ' on the way' : '', n.bad ? n.bad + ' refused' : ''].filter(Boolean).join(' · ');
+    var titles = Object.create(null); docs().concat(skipperDocs()).forEach(function (d) { titles[d.key] = d.title; });
+    var by = [], seen = Object.create(null);
+    rows.forEach(function (r) { if (!seen[r.doc]) { seen[r.doc] = []; by.push(r.doc); } seen[r.doc].push(r); });
+    var body = open ? '<div class="saves-l">' + by.map(function (dk) {
+      return '<div class="saves-d"><div class="saves-t">' + esc(titles[dk] || dk.split(':').pop()) + '</div>' + seen[dk].map(function (r) {
+        return '<div class="saves-i"><span class="dq-n">' + esc(r.item) + '</span><span class="st ' + r.tone + '">' + esc(r.label) + '</span><span class="age">' + esc(hhmm(ts(r.at))) + '</span></div>';
+      }).join('') + '</div>';
+    }).join('') + '</div>' : '';
+    return '<section class="saves-row' + (n.bad ? ' bad' : n.wait ? ' wait' : ' ok') + '" id="g-saves" data-k="saves"><button type="button" class="saves-h" data-act="saves" data-open="' + (open ? '1' : '0') + '">' +
+      '<b>Your saves</b><span>' + plural(rows.length, 'answer') + ' since ' + esc(hhmm(ts(rows[rows.length - 1].at))) + ' · ' + esc(sum) + '</span><span class="sp"></span><span class="k">' + (open ? 'hide' : 'show') + '</span></button>' + body + '</section>';
+  }
   function decideHTML() {
-    var t = dtally(), k = cardCats(), c = V.cat, vdocs = docs().filter(function (d) { return docCards(d).length; }), h = spectrum() + catTabs() + (c === 'all' ? memoRow() : '') + '<div class="feed" id="feed" data-k="feed">';
+    var t = dtally(), k = cardCats(), c = V.cat, vdocs = docs().filter(function (d) { return docCards(d).length; }), h = spectrum() + catTabs() + savesRow() + (c === 'all' ? memoRow() : '') + '<div class="feed" id="feed" data-k="feed">';
     if ((c === 'all' || c === 'decisions') && !t.owed && (vdocs.length || c === 'decisions')) h += '<div class="empty-state" id="g-allanswered" data-k="allanswered">' + art('finishLine', 52) + '<div><b>Every decision is answered or taken.</b> ' + (t.picked ? 'Save what you picked and the skippers sail on.' : 'The skippers sail on.') + '</div></div>';
     if (c === 'all' || c === 'decisions') docGroups().forEach(function (g) {
       if (!g[3].length) return;
@@ -1818,6 +1911,7 @@
       var x = o[k], at = x && (ts(x.at) ? ts(x.at) / 1000 : +x.at || 0);
       if (!held[k] && !(x && x.id && held[x.id]) && (!x || typeof x !== 'object' || (at && at < cut))) delete o[k];
     });
+    DM = GM = null;
     if (!memReceipts) memReceipts = Object.create(null);
     Object.keys(memReceipts).forEach(function (k) { delete memReceipts[k]; });
     Object.keys(o || {}).forEach(function (k) { memReceipts[k] = o[k]; });
@@ -1831,7 +1925,7 @@
       return { state: 'not drained', tone: 'wait', label: 'not drained — open the board locally (helm board --open) or run helm act --drain' };
     var w = { sent: ['run', 'sent to the drainer'], drained: ['run', 'drained'], committed: ['run', 'committed' + sha], pushed: ['ok', 'pushed to the doc\'s branch' + sha],
       pending: ['wait', 'pending — ' + (why || 'a session holds the worktree and takes it at its next start')], delivered: ['ok', 'delivered (a pointer, not proof it was taken)'],
-      opened: ['ok', 'opened in a new VS Code window'],
+      opened: ['ok', 'opened in a new VS Code window'], page: ['ok', 'answered on its page'],
       'not pushed': ['wait', 'committed' + sha + ', not pushed' + tail], refused: ['bad', 'refused' + tail],
       retry: ['wait', 'not pushed yet' + tail + ' — tried again next pass'] }[st];
     return w ? { state: st, tone: w[0], label: w[1] } : { state: st, tone: 'park', label: st };
@@ -1858,7 +1952,7 @@
       return RANK[x.state || x.status] || 0;
     };
     Object.keys(rs).forEach(function (k) {
-      var x = rs[k]; if (!x || typeof x !== 'object' || x.kind === 'open') return;   // a VS Code open is no answer's rung (S6's landing review)
+      var x = rs[k]; if (!x || typeof x !== 'object' || x.kind === 'open' || x.kind === 'page') return;   // a VS Code open is no answer's rung (S6's landing review), nor a page's Save
       if (k === docKey || x.doc === docKey || String(x.key || '').split('#')[0] === docKey) {
         if (!best || (+x.at || 0) > (+best.at || 0) || ((+x.at || 0) === (+best.at || 0) && rank(x) > rank(best))) best = x;
       }
@@ -1994,7 +2088,7 @@
   B.takeReceipts = takeReceipts;
   B.drainDoc = function (doc, extra) {   // the suites' hand: every answer of the doc drained as one pushed commit
     var at = Math.round(Date.now() / 1000), m = {}, its = drafts()[doc] || {};
-    Object.keys(its).forEach(function (it) { if (its[it].id) m[its[it].id] = Object.assign({ id: its[it].id, doc: doc, key: doc + '#' + it, state: 'pushed', at: at }, extra || {}); });
+    Object.keys(its).forEach(function (it) { if (its[it].id) m[its[it].id] = Object.assign({ id: its[it].id, kind: its[it].kind || 'answer', doc: doc, key: doc + '#' + it, state: 'pushed', at: at }, extra || {}); });
     m[doc] = Object.assign({ doc: doc, state: 'pushed', at: at }, extra || {});
     takeReceipts(m);
   };
@@ -2013,7 +2107,7 @@
     if (tok && fn) {
       var body = JSON.stringify({ actions: envs.map(function (e) { var o = Object.assign({}, e); delete o.doc; return o; }) });
       var post = function (t) { return fn('/action', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Helm-Token': t }, body: body }); };
-      var refused = function (why) { var o = {}; envs.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); };
+      var refused = function (why) { var o = {}; envs.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); showText('Not sent: ' + why + '.'); };
       post(tok).then(function (res) {
         // a server `helm open` replaced since this page loaded holds a new token: read it from this page's own address once
         if (res && res.status === 403) return fn(location.pathname || '/', { cache: 'no-store' }).then(function (r) { return r.text(); })
@@ -2030,7 +2124,7 @@
     // spacesheep's bridge loads after the page, once the frame's sign-in is done, so wait for it as keel's page does
     // (bridge(5000)); a Save it never carries gets a refused rung, which FINAL_RE does not count as final, so
     // clearDrained gives the answer a new id and its Save comes back (finish review, round 1)
-    var lost = function (es, why) { var o = {}; es.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); };
+    var lost = function (es, why) { var o = {}; es.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); showText('Not sent: ' + why + '.'); };
     var waited = 0;
     (function emit() {
       var ss = window && window.ss;
@@ -2119,7 +2213,7 @@
       if (c && text === '= recommended' && S.as_of != null) d[doc][item].asof = S.as_of;   // the snapshot it was taken on: an older tab never voids it
     }
     if (!Object.keys(d[doc]).length) { delete d[doc]; if (sv[doc] != null && !(sv[doc].sig && sv[doc].sig !== sig({}))) { delete sv[doc]; put('saved', JSON.stringify(sv)); } }
-    if (!put('drafts', JSON.stringify(d)) && !B.saidUnkept) { B.saidUnkept = true; toast('This browser refuses to keep picks: Copy answers before you leave the page'); }
+    if (!put('drafts', JSON.stringify(d)) && !B.saidUnkept) { B.saidUnkept = true; toast('This browser refuses to keep picks: Copy answers before you leave the page'); showText('This browser refuses to keep picks.'); }
     savebar();
   };
   B.drafts = drafts;
@@ -2140,7 +2234,7 @@
     var copyLabel = word === 'entry' ? 'Copy entries' : 'Copy answers';
     reconcile(el, n ? '<span class="sb-n">' + plural(n, word, word === 'entry' ? 'entries' : null) + '<span class="lg"> in ' + plural(ids.length, 'doc') + '</span> · not saved</span><span class="sb-r">' + esc(ids.slice(0, 2).map(title).join(' · ')) + (ids.length > 2 ? ' and ' + (ids.length - 2) + ' more' : '') + '</span>' +
       '<span class="sp"></span><span class="sb-acts"><button type="button" class="btn" data-act="copy">' + copyLabel + '</button><button type="button" class="btn primary" data-act="save">Save <span class="k">⌘↩</span></button></span>' :
-      '<span class="sb-n">Nothing unsaved</span><span class="sb-r">' + plural(held, word, word === 'entry' ? 'entries' : null) + ' saved in this browser at ' + stamp(last) + (rc ? ' · ' + rc : '; the board\'s writer takes them to their docs') + '</span>' +
+      '<span class="sb-n">Nothing unsaved</span><span class="sb-r">' + plural(held, word, word === 'entry' ? 'entries' : null) + ' saved at ' + stamp(last) + (rc ? ' · ' + rc : ' · on their way to their docs') + ' · Your saves, at the top of Decide, follows each</span>' +
       '<span class="sp"></span><span class="sb-acts"><button type="button" class="btn" data-act="copy">' + copyLabel + '</button></span>');
   }
   function doSave(only) {
@@ -2166,7 +2260,7 @@
     if (!put('drafts', JSON.stringify(d)) || !put('saved', JSON.stringify(sv))) {
       if (had) unkept.saved = prev; else delete unkept.saved;
       B.unkept = Object.keys(unkept).length > 0;
-      toast('Save failed: Copy answers before you leave the page'); return;
+      toast('Save failed: Copy answers before you leave the page'); showText('Save failed: this browser would not keep them.'); return;
     }
     var rs = receipts(), envs = [], minted = false;
     ids.forEach(function (k) {
@@ -2193,14 +2287,41 @@
     if (minted) put('drafts', JSON.stringify(d));
     putReceipts(rs);
     sendActions(envs);
-    toast('Saved in this browser: ' + plural(ids.length, 'doc')); render();
+    var na = envs.filter(function (e) { return e.kind !== 'feedback'; }).length;
+    toast(envs.length ? 'Sent ' + (na ? plural(na, 'answer') : 'your feedback') + ' in ' + plural(ids.length, 'doc') + ' to the board\'s writer · Your saves follows them' : 'Saved: nothing left to send'); V.savesOpen = null; render();
     if (window.FX && FX.on) FX.on('save');
   }
-  function doCopy() {
+  function copyLines() {
     var d = drafts(), lines = [];
     Object.keys(d).forEach(function (k) { Object.keys(d[k]).forEach(function (it) { lines.push(k + ' ' + it + ': ' + d[k][it].text); }); });
-    var word = Object.keys(d).some(function (k) { return !!d[k].feedback; }) ? 'entry' : 'answer';
-    var text = lines.join('\n'), ok = function () { toast('Copied ' + plural(lines.length, word, word === 'entry' ? 'entries' : null)); }, bad = function () { toast('Copy failed: the browser refused the clipboard'); };
+    return { lines: lines, word: Object.keys(d).some(function (k) { return !!d[k].feedback; }) ? 'entry' : 'answer' };
+  }
+  // The words on screen, whatever the frame allows (the owner, 2026-12-13: "I copied the answers to clipboard, and nothing
+  // copied. Answers lost."): VS Code's browser frame refuses navigator.clipboard, and a toast is gone in 2.6 s, so a refused
+  // copy, a failed Save or a browser that keeps no picks opens this panel. Only a copy (`grab`) takes the focus, to select the
+  // text for the keyboard's copy: the others leave it where it was, or the board's keys would go to the panel's text
+  function showText(why, grab) {
+    try { panelText(why, grab); } catch (e) { /* the panel is a help on top of a Save's receipts: never its failure */ }
+  }
+  function panelText(why, grab) {
+    var t = copyLines().lines.join('\n');
+    if (!t || typeof document.createElement !== 'function' || !document.body) return;
+    var p = document.getElementById('copy-panel');
+    if (!p) {
+      p = document.createElement('div'); p.id = 'copy-panel'; p.className = 'copy-panel'; p.setAttribute('role', 'dialog');
+      p.innerHTML = '<div class="cp-why"></div><textarea readonly class="cp-t" title="Your answers as text"></textarea>' +
+        '<div class="cp-acts"><button type="button" class="btn cp-x">Close</button></div>';
+      document.body.appendChild(p);
+      p.querySelector('.cp-x').addEventListener('click', function (e) { e.stopPropagation(); p.hidden = true; });
+    }
+    p.querySelector('.cp-why').textContent = (why ? why + ' ' : '') + 'Your answers — select all and copy (⌘C); ' +
+      (B.unkept ? 'this browser does not keep them, so copy them before you leave the page.' : 'they are also kept in this browser\'s draft.');
+    var ta = p.querySelector('.cp-t'); ta.value = t; p.hidden = false;
+    if (grab) { try { ta.focus(); ta.select(); } catch (e) { /* a frame that refuses focus still shows the text */ } }
+  }
+  function doCopy() {
+    var c = copyLines(), lines = c.lines, word = c.word;
+    var text = lines.join('\n'), ok = function () { toast('Copied ' + plural(lines.length, word, word === 'entry' ? 'entries' : null)); }, bad = function () { toast('Copy failed: the browser refused the clipboard — the answers are in the panel below'); showText('The browser refused the clipboard.', true); };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, bad); else bad();
   }
   var tt = null;
@@ -2393,6 +2514,7 @@
     return '';
   }
   function render() {
+    DM = GM = null;   // the receipts may have come with a poll or a live push: the done map is read again
     if (bv) bv.remember();
     voidRec();
     EC = null;   // the adapter again: the ages move with the clock
@@ -2499,6 +2621,7 @@
     else if (act === 'more' && s) { if (kdc) kdc.K.focus(s, null, false); step(s, 1); }
     else if (act === 'closewhole') closeWhole();
     else if (act === 'notnow') { delete V.irr[a.dataset.doc]; render(); }
+    else if (act === 'saves') { var on = a.getAttribute('data-open') === '1'; V.savesOpen = !on; render(); }
     else if (act === 'memo-read') { put('memo-read', a.dataset.sig || ''); setTimeout(render, 0); }   // a Read it ↗ link still opens
     else if (act === 'expandall') { e.preventDefault(); var all = ships().every(function (r) { return V.open[r.id]; }); ships().forEach(function (r) { V.open[r.id] = !all; }); render(); url(); }
     else if (act === 'fireworks') fireworks(true);
@@ -2632,5 +2755,7 @@
       if (el) { kdc.K.focus(el, null, false); step(el, lv); } }
   })();
   if (window.FX && FX.runFrozen) FX.runFrozen({});
-  if (!/^(file|about):/.test(location.protocol)) setInterval(poll, 30000);
+  // one read at load too: a page deployed whole up to a day ago inlines that day's snapshot, and the data deployed
+  // since (helm_render's BOARD_DATA) sits beside it
+  if (!/^(file|about):/.test(location.protocol)) { poll(); setInterval(poll, 30000); }
 })();

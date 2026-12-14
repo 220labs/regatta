@@ -3067,6 +3067,21 @@ EOF
 )" "12 5 10 | 12 s11 | 5 s04 41.54 | 0 900 900" \
   "the plan (D2-A): 12 held, the rest swept every 5 s, comments every 10 s at 80,000 a day; a 13th subscription is swept; at half the ceiling the sweep slows, then the oldest holds drop until the rest fit; under the pass's own line every read is at its slowest"
 
+check "$(python3 - "$B/keel" "$T/page-saves-state" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+m = L("k", sys.argv[1]).load_module()
+evs = [{"seq": 7, "at": "2026-12-13T18:00:00Z", "from": {"name": "Owner"}, "data": {"items": {"D1": "A", "D2": "B + C", "D3": "", "D4": "because the node is down", "x": "A"}}},
+       {"seq": 8, "data": {"items": {}}}]
+m.page_saves_note("sp-1", {"demo@claude/b:docs/d.md"}, evs, 1797184800.0)
+m.page_saves_note("sp-1", set(), evs, 1797184800.0)   # a page with no doc keys notes nothing
+rows = [json.loads(l) for l in open(os.path.join(sys.argv[2], "page-saves.jsonl"))]
+print(len(rows), rows[0]["keys"], sorted(rows[0]["items"].items()), rows[0]["seq"], rows[0]["from"])
+EOF
+)" "1 ['demo@claude/b:docs/d.md'] [('D1', 'A'), ('D2', 'B + C'), ('D4', 'words')] 7 Owner" \
+  "a Save the watch sees is noted for helm's board at once: its doc keys and each filled item, a letter or set as given, words named words; an empty Save or a page with no doc notes nothing"
+
 BW1=claude/laptop/2026-11-22-watch1; BW2=claude/laptop/2026-11-22-watch2; BW3=claude/laptop/2026-11-22-watch3
 for b in "$BW1" "$BW2"; do doc "$b" "Claude-Session: sessidle"; done
 doc "$BW3" "Claude-Session: sesswatch"

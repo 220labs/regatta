@@ -1684,6 +1684,18 @@ class H(BaseHTTPRequestHandler):
             if after > 0 and os.path.exists(T + "/live-raw"):  # an answer made up by the test: an empty room says next_after 0
                 text = open(T + "/live-raw").read()
         res = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": text}]}}
+        if name == "create_version":  # the answers road: the replacements laid on the stored page, each found once
+            page = open(T + "/page.html").read() if os.path.exists(T + "/page.html") else ""
+            ok = not os.path.exists(T + "/fail-version")
+            for r in msg["params"]["arguments"].get("replacements") or []:
+                if not ok or page.count(r["old_string"]) != 1:
+                    ok = False
+                    break
+                page = page.replace(r["old_string"], r["new_string"], 1)
+            if ok:
+                open(T + "/page.html", "w").write(page)
+            else:
+                res = {"jsonrpc": "2.0", "id": msg["id"], "result": {"isError": True, "content": [{"type": "text", "text": "conflict"}]}}
         if name == "add_comment" and os.path.exists(T + "/fail-add"):  # M4: a reply that fails part-way
             res = {"jsonrpc": "2.0", "id": msg["id"], "error": {"message": "boom"}}
         if name == "list_comments" and os.path.exists(T + "/fail-list"):  # R6: a page whose comments do not read
@@ -3601,7 +3613,7 @@ echo "the reading heartbeat (crew design S6): memo-read into reads.jsonl, and sh
 has "$S/page.html" '"read": "memo-read"' "the page carries the heartbeat's event name"
 check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); i=h.index("if (M.emit && M.read)"); b=h[i:i+900]; print(all(t in b for t in ("isTrusted", "\"wheel\", \"keydown\", \"pointerdown\", \"touchstart\"", "visibilityState", "60000", "15000")), "scroll" in b or "pointermove" in b)' "$S/page.html")" \
       "True False" "…counting only trusted wheel, keydown, pointerdown, touchstart while visible, once a minute on a 15 s timer — no scroll, no pointermove"
-check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[23]" "…and the pin is PAGE_FMT 23: an older page is redeployed with it"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[24]" "…and the pin is PAGE_FMT 24: an older page is redeployed with it"
 # a state of its own, so the cursors and logs above stay as the cases after them expect
 RS="$S/state-r" RM="$T/state-r"; mkdir -p "$RS"
 SMKEY=$(python3 -c 'import json,sys; print([k for k in json.load(open(sys.argv[1])) if k.endswith("docs/s.md")][0])' "$S/state/sheep.json")
@@ -3767,6 +3779,101 @@ gitc "$G/sh" checkout -q -- docs/s.md
 srun sheep wait "$SM" --idle 5 --poll 1 --quiet 1 > "$T/w6.out" 2>&1
 check "$(grep -c 'web-session' "$S/web.log")" "1" "S4: the key is traded for a web session once, though the route failed and the wait polled again"
 check "$(grep -c 'the comments route failed' "$T/w6.out")" "1" "…and the warning is printed once"
+
+echo "sheep — the answers road: a commit that changes answers alone patches the page in place (the owner, 2026-12-13)"
+mkclone "$G/ar"; gitc "$G/ar" checkout -q -b claude/ar; mkdir -p "$G/ar/docs"
+cat > "$G/ar/docs/a.md" <<'EOF'
+# Answer me
+
+Context with a line.
+
+- **D1 — First?** Body.
+  - A — one
+  - B — two
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D2 — Second?** Body.
+  - A — one
+  - B — two
+  ➤ Recommended: B
+  ➤ Answer:
+
+---
+
+## Open feedback
+EOF
+gitc "$G/ar" add docs/a.md; gitc "$G/ar" commit -qm "answer memo"
+AM="$G/ar/docs/a.md"
+APD=$(python3 -c 'import hashlib,re; k="ar@claude/ar:docs/a.md"; print(re.sub(r"[^a-z0-9]+", "-", k.lower()).strip("-")[:50] + "-" + hashlib.sha1(k.encode()).hexdigest()[:8])')
+ard() { echo $(( $(grep -c '^deploy' "$S/cli.log") - AD0 )); }
+cat > "$T/ar_calls.py" <<'PY'
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if '"tools/call"' in l]
+for c in calls:
+    n, a = c["params"]["name"], c["params"]["arguments"]
+    if n == "live_push":
+        print("live_push", sorted(e["anchor"] for e in a["edits"]), all(e["op"] == "replace" for e in a["edits"]))
+    elif n == "create_version":
+        r = a["replacements"]
+        print("create_version", a["space_id"], a["label"].split("@")[0], len(r) > 0, all(x["path"] == "index.html" for x in r),
+              sorted(e["anchor"] for e in a.get("live_patch") or []), "files" in a)
+    else:
+        print(n)
+PY
+cat > "$T/ar_edit.py" <<'PY'
+import sys
+p, rec, words = sys.argv[1:4]
+t = open(p).read()
+a = "  ➤ Recommended: %s\n  ➤ Answer:\n" % rec
+assert t.count(a) == 1
+open(p, "w").write(t.replace(a, "  ➤ Recommended: %s\n  ➤ Answer: %s\n" % (rec, words.replace("|", "\n  "))))
+PY
+AD0=$(grep -c '^deploy' "$S/cli.log")
+srun sheep "$AM" > "$T/ar1.out" 2>&1; rc=$?
+check "$rc $(ard)" "0 1" "the first deploy of a page goes whole"
+srun sheep "$AM" > "$T/ar1b.out" 2>&1; rc=$?
+check "$rc $(ard)" "0 2" "…and so does the second, the first to show the page's own address (link_shown): the answers road waits for it"
+python3 "$T/ar_edit.py" "$AM" A "B, and a reason|on a second line"
+gitc "$G/ar" commit -qam "D1 answered"
+: > "$S/mcp.log"
+srun sheep "$AM" > "$T/ar2.out" 2>&1; rc=$?
+check "$rc $(ard)" "0 2" "…a commit that changes D1's answer alone uploads no whole page"
+got=$(python3 "$T/ar_calls.py" "$S/mcp.log")
+check "$got" "live_push ['D1', 'D2'] True
+create_version sp-1 answers claude/ar True True ['D1', 'D2'] False" \
+  "…the changed cards go to open tabs in place (D2's line numbers moved under D1's longer answer), then one version of exact replacements names them as its live patch"
+got=$(cmp -s "$S/page.html" "$S/state/pages/$APD/index.html" && grep -q 'B, and a reason' "$S/page.html" && echo 1)
+check "$got" "1" "…and the page the server holds after the replacements is byte for byte the page a whole deploy would have sent"
+got=$(python3 -c 'import json,sys; p = json.load(open(sys.argv[1]))["ar@claude/ar:docs/a.md"]; print(p["road"], p["sha"] == sys.argv[2])' "$S/state/sheep.json" "$(git -C "$G/ar" rev-parse HEAD)")
+check "$got" "answers True" "…and the pin records the commit the page now shows"
+srun sheep "$AM" > "$T/ar3.out" 2>&1; rc=$?
+check "$rc $(ard) $(grep -c '"create_version"' "$S/mcp.log")" "0 2 1" "…and the next call has nothing to send"
+sed -i.bak 's/First?/First, renamed?/' "$AM" && rm -f "$AM.bak"; gitc "$G/ar" commit -qam "D1 retitled"
+srun sheep "$AM" > "$T/ar4.out" 2>&1; rc=$?
+check "$rc $(ard) $(grep -c '"create_version"' "$S/mcp.log")" "0 3 1" "a commit that changes anything but answers redeploys the whole page"
+touch "$S/fail-version"
+python3 "$T/ar_edit.py" "$AM" B "A"
+gitc "$G/ar" commit -qam "D2 answered"
+srun sheep "$AM" > "$T/ar5.out" 2>&1; rc=$?
+check "$rc $(ard)" "0 4" "a refused answers version leaves the page to the whole deploy, in the same call"
+has "$T/ar5.out" "the answers alone did not go up" "…and says so"
+rm -f "$S/fail-version"
+cat > "$T/ar_unit.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+old = "<p>a</p>\n<p>b</p>\n<p>b</p>\n<p>c</p>\n" * 3
+new = old.replace("<p>c</p>", "<p>C</p>", 1)
+r = m.page_replacements(old, new, share=1)
+t = old
+for x in r:
+    t = t.replace(x["old_string"], x["new_string"], 1)
+print(len(r), t == new, m.page_replacements(old, old), m.page_replacements(old, "x" * len(old)))
+PY
+got=$(python3 "$T/ar_unit.py" "$B/keel" 2>&1)
+check "$got" "1 True None None" \
+  "page_replacements: a change in a repeated block widens until unique and replays to the new page; no change or a rewrite gives none"
 
 echo "status / stand — recommendations stand at link + 24 h (D11-A, E10)"
 # One bare repo per case plays GitHub (a touch on a branch voids every doc on it). Commit dates
@@ -5721,6 +5828,31 @@ PY
     check "$WLM" "shown | copied https://spacesheep.dev/@sam/memo | Link copied" "Copy browser link in Chrome on a mirror host: shown, copies the site's address, the pill says so"
     check "$WLX" "shown | refused | Copy by hand | address shown | open" "…a refused copy, prompt() dropped as in a sandboxed frame: the address shown in the open pop-up, never silence"
     check "$WLF" "hidden | Not saved" "…and hidden off the mirror"
+  fi
+  # Copy answers refused (the owner, 2026-12-13: "I copied the answers to clipboard, and nothing copied. Answers lost."):
+  # the clipboard refused and prompt() dropped, as in VS Code's browser frame; the panel shows the words, focused
+  cat > "$T/cpp.py" <<'PY'
+import sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+probe = """<script>var log=[];
+window.prompt=function(){log.push('prompt');return null;};
+try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:function(t){log.push('refused');return Promise.reject(new Error('NotAllowedError'));}}});}catch(e){log.push('nostub');}
+window.addEventListener('load',function(){
+  document.getElementById('copy').click();
+  setTimeout(function(){ var p=document.getElementById('copy-panel');
+    if(!p||p.hidden) log.push('no panel');
+    else { var t=p.querySelector('textarea'); log.push('panel', /^D1: /.test(t.value)?'answers':'empty: '+t.value, document.activeElement===t?'focused':'unfocused'); }
+    var e=document.createElement('pre'); e.id='probe'; e.textContent=log.join(' | '); document.body.appendChild(e);},300);});
+</script>"""
+page = Path(sys.argv[2]).read_text()
+Path(sys.argv[3]).write_text(page.replace(m.PAGE_HEAD, m.PAGE_HEAD + probe, 1))
+PY
+  python3 "$T/cpp.py" "$B/keel" "$T/wl.html" "$T/wlsite/copyfail.html"
+  CPF=$(wl "file://$T/wlsite/copyfail.html")
+  if [ -z "$CPF" ]; then echo "  skip Copy answers refused in Chrome: Chrome printed nothing in 90 s"
+  else check "$CPF" "refused | panel | answers | focused" "Copy answers refused, prompt() dropped: the answers shown in the page's own panel, focused for the keyboard's copy, never silence"
   fi
 fi
 # chrome_dom <virtual ms> <page> <dom>: Chrome's --dump-dom, bounded at 90 s; exit 142 when the bound

@@ -6851,6 +6851,13 @@ def poll_actions(deadline=None):
         return
     try:
         import helm_render
+        # the standing listener first: a board Save drains within seconds of its press, never at this poll's 5 minutes,
+        # and a Course page's Save shows on the board as keel's watch notes it (the owner, 2026-12-13: "saved in this
+        # browser" with nothing after it). It starts only where this host deploys the board and holds a key
+        try:
+            helm_render.ensure_listener()
+        except Exception as e:  # cq: broad-except the listener is a speed-up: the drain below still runs each pass
+            print("ask poll: the board's listener not started (%s)" % type(e).__name__, file=sys.stderr)
         res = helm_render.act_drain(deadline=deadline)
         if res.get("lines"):
             print("ask poll: actions — %s" % " · ".join(res["lines"])[:300])

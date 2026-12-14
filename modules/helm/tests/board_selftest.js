@@ -78,7 +78,7 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     var kept = (H.drafts()[d0] || {}).D1;
     read('Save keeps the answer\'s text and marks its doc saved', kept && kept.text === 'B, with a note' && H.saved()[d0] && H.saved()[d0].at >= kept.at, JSON.stringify(H.drafts()) + ' ' + JSON.stringify(H.saved()));
-    read('saved, the strip says so and is no longer sticky', $('#savebar').classList.contains('on') && !$('#savebar').classList.contains('dirty') && /1 answer saved in this browser/.test($('#savebar').textContent), $('#savebar').textContent);
+    read('saved, the strip says so and is no longer sticky', $('#savebar').classList.contains('on') && !$('#savebar').classList.contains('dirty') && /1 answer saved at \d\d:\d\d/.test($('#savebar').textContent), $('#savebar').textContent);
     H.draft(d0, 'D1', '');   // a saved answer cleared is a change to save: the strip stays until a Save takes it
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     read('cleared and saved, the strip goes', !$('#savebar').classList.contains('on') && !H.saved()[d0], $('#savebar').className + ' ' + JSON.stringify(H.saved()));
@@ -534,10 +534,12 @@
     k2('Enter');
     read('Return again takes it: the pick is this browser\'s draft', dr(1, 1) === 'B' && q(1, 1).querySelector('.opt.pick') && q(1, 1).querySelector('.opt.pick').dataset.letter === 'B', dr(1, 1));
     var r0 = clone(H.S()); r0.as_of += 30; H.apply(r0);   // the redraw a pick schedules: the doc moves from one way to the rest
-    read('a pick that moves its doc to another group draws it once', $$('#main .dq[data-item]').length === 12 && $$('#main [data-docid="' + docs[1].key.replace(/"/g, '\\"') + '"]').length === 1 && !!q(1, 1).closest('#g-rest'),
+    // a pick keeps its doc in its group (the owner, 2026-12-13: a doc whose last item was picked ran to the end of the rest,
+    // and read as gone before its Save); only a mode's take moves a doc, as the cases below on auto and yolo read
+    read('a pick keeps its doc in its group, drawn once', $$('#main .dq[data-item]').length === 12 && $$('#main [data-docid="' + docs[1].key.replace(/"/g, '\\"') + '"]').length === 1 && !!q(1, 1).closest('#g-oneway'),
       $$('#main .dq[data-item]').length + ' questions; doc 1 in ' + $$('#main [data-docid="' + docs[1].key.replace(/"/g, '\\"') + '"]').map(function (x) { return x.closest('.grp').id; }).join(','));
     var age = clone(H.S()); age.as_of += 30; age.queue.docs[1].oldest = new Date(age.as_of * 1000).toISOString(); H.apply(age);
-    read('a doc moved out of one-way sorts after older docs in its new group', ids('rest') === '2,1,3', ids('rest'));
+    read('a picked doc sorts by its own age in the group it keeps', ids('oneway') === '5,1,4', ids('oneway'));
     r0.as_of = age.as_of + 30; H.apply(r0);
     at(q(1, 2)); k2('r');
     read('R takes the recommended on a safe question', dr(1, 2) === '= recommended', dr(1, 2));
@@ -595,13 +597,13 @@
     at(q(0, 2)); k2('r'); var v2 = clone(v1); v2.as_of += 30; H.apply(v2);
     read('R on a one-way prose recommendation keeps its confirm through a poll', q(0, 2).classList.contains('confirming') && q(0, 2).querySelectorAll('.confirm .btns button').length === 2 && !dr(0, 2), q(0, 2).className + ' ' + dr(0, 2));
     k2('Escape'); back.as_of = v2.as_of + 30; H.apply(back); H.draft(docs[5].key, 'D3', '= recommended');
-    // round 3: words typed in a doc's only one-way question move it to the rest once, never twice
+    // round 3: words typed in a doc's only one-way question keep it where it is drawn, once, never twice
     var wq = q(4, 1), ww = $('#free-' + wq.dataset.id); at(wq); ww.focus(); ww.value = 'Not yet: after the node\'s week'; ww.dispatchEvent(new Event('input', { bubbles: true }));
     var w1 = clone(H.S()); w1.as_of += 30; H.apply(w1);
     var drawn = function () { return $$('#main [data-docid="' + docs[4].key.replace(/"/g, '\\"') + '"]').map(function (x) { return x.closest('.grp').id; }).join(','); };
     read('typing keeps its doc where it is drawn, once', drawn() === 'g-oneway' && $$('#main .dq[data-item]').length === 12 && document.activeElement === ww, drawn() + ' ' + $$('#main .dq[data-item]').length);
     ww.blur(); var w2 = clone(H.S()); w2.as_of += 30; H.apply(w2);
-    read('then, let go, it moves to the rest, once', drawn() === 'g-rest' && $$('#main .dq[data-item]').length === 12 && dr(4, 1) === 'Not yet: after the node\'s week', drawn() + ' ' + $$('#main .dq[data-item]').length);
+    read('then, let go, it stays in its group, once', drawn() === 'g-oneway' && $$('#main .dq[data-item]').length === 12 && dr(4, 1) === 'Not yet: after the node\'s week', drawn() + ' ' + $$('#main .dq[data-item]').length);
     // a letter keel refused is never re-derived: a conditional pick keel tiered shows no flag
     var c0 = clone(H.S()); c0.as_of += 30; c0.columns[0].cards.forEach(function (c) { if (c.key === docs[0].key + '#D3') { c.recommended = 'B, if the probe passes, else C'; c.rec = ''; } }); H.apply(c0);
     read('a pick keel names no letter for flags none', q(0, 3).dataset.rec === '' && !q(0, 3).querySelector('.opt.rec'), q(0, 3).dataset.rec);
@@ -713,6 +715,16 @@
     var o2 = H.drafts(); o2[docs[5].key].D3 = { text: 'C', at: Date.now() }; localStorage.setItem('helm-drafts', JSON.stringify(o2));
     click(qq(2, 1).querySelector('button.opt[data-letter="B"]'));
     read('…and a pick in another doc', dr(5, 3) === 'C', dr(5, 3));
+    // a refused copy shows the words (the owner, 2026-12-13: "I copied the answers to clipboard, and nothing copied. Answers lost.")
+    try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }); } catch (e) { /* kept */ }
+    var cb = $('[data-act="copy"]'); if (cb) click(cb);
+    var cp = $('#copy-panel'), cpt = cp && cp.querySelector('textarea');
+    read('a refused copy opens the panel with the answers, focused for the keyboard\'s copy',
+         !!cpt && !cp.hidden && cpt.value.indexOf(docs[5].key + ' D1: B') >= 0 && document.activeElement === cpt,
+         cp ? (cp.hidden ? 'hidden ' : '') + (cpt ? cpt.value.slice(0, 160) : '') : 'no panel' + (cb ? '' : ' (no copy button)'));
+    if (cp) click(cp.querySelector('.cp-x'));
+    read('…and its Close hides it', !cp || cp.hidden, cp && cp.hidden);
+    try { delete navigator.clipboard; } catch (e) { /* the prototype's comes back */ }
     // an unmarked pick: yolo takes it, and every word says so
     var p = clone(H.S()); p.as_of += 30;
     p.columns[0].cards.forEach(function (c) { if (c.key === docs[2].key + '#D2') { c.tier = 'yours'; c.cls = 'unmarked'; c.rec = 'C'; c.recommended = 'C'; } });
@@ -732,6 +744,27 @@
     read('S4: a sent receipt past 10 min turns not drained and names helm act --drain', H.docReceipt(d5).state === 'not drained' && /helm act --drain/.test(H.docReceipt(d5).label), JSON.stringify(H.docReceipt(d5)));
     H.drainDoc(d5, { sha: '1234567890abcdef' });
     read('S4: a drained doc clears both helm-drafts and helm-saved, and shows pushed · sha', !H.drafts()[d5] && !H.saved()[d5] && /pushed to the doc's branch · 1234567/.test(($('#main [data-docid="' + d5.replace(/"/g, '\\"') + '"] .rcpt') || {}).textContent || ''), JSON.stringify([H.drafts()[d5], H.saved()[d5], H.docReceipt(d5)]));
+    // a drained answer reads answered where it stood, never owed again before the poll drops its card, and Your saves
+    // follows it (the owner, 2026-12-13: "were the answers actually written and picked up?")
+    var took5 = Object.keys(H.receipts()).map(function (k) { return H.receipts()[k]; }).filter(function (x) { return x && x.doc === d5 && x.kind !== 'page' && x.id && x.key && x.key.indexOf('#') > 0; });
+    var else5 = took5.map(function (x) { var c = $$('#main .dq[data-item]').filter(function (e) { return e.dataset.k === x.key; })[0]; return c ? (c.hasAttribute('data-elsewhere') ? 'else' : 'owed') + ':' + ((c.querySelector('.chip') || {}).textContent || '') : 'gone'; });
+    read('a drained answer reads saved here · in git on its question, never owed', took5.length > 0 && else5.every(function (x) { return /^else:saved here · in git/.test(x); }), else5.join(' | '));
+    var svr = $('#g-saves');
+    read('Your saves lists each answer the writer took, on the way until the poll drops its card', !!svr && /Your saves/.test(svr.textContent) && /pushed to the doc's branch · 1234567/.test(svr.textContent) && /on the way/.test(svr.textContent), svr ? svr.textContent.replace(/\s+/g, ' ').slice(0, 200) : 'no row');
+    // a Course page's Save, as keel's watch noted it and helm's listener pushed it: answered on its page, at once
+    var po = $$('#main .dq[data-item]').filter(function (e) { return !e.hasAttribute('data-elsewhere') && !e.classList.contains('folded') && /^open$/.test(((e.querySelector('.chip') || {}).textContent || '')); })[0];
+    var nd0 = +($('.cat[data-cat="decisions"] b') || {}).textContent, pr = {};
+    if (po) { var pk = po.dataset.k; pr['page:' + pk] = { id: 'page:' + pk, kind: 'page', key: pk, doc: pk.split('#')[0], state: 'page', pick: 'A', at: Math.round(Date.now() / 1000) - 5 }; H.takeReceipts(pr); }
+    var po2 = po && $$('#main .dq[data-item]').filter(function (e) { return e.dataset.k === po.dataset.k; })[0];
+    read('a page Save reads answered on its page, and the decisions owed drop by one', !!po2 && po2.hasAttribute('data-elsewhere') && /answered on its page · A/.test(po2.querySelector('.chip').textContent) &&
+      +$('.cat[data-cat="decisions"] b').textContent === nd0 - 1, po2 ? po2.querySelector('.chip').textContent + ' ' + nd0 + '→' + $('.cat[data-cat="decisions"] b').textContent : 'no open question');
+    // an answer given in another browser and refused there (no draft here) still shows on its card with its words, until
+    // the doc's Answer replaces the card (the owner, 2026-12-13: "I want to see reasonably recent version of answers I have
+    // already provided")
+    var pg = $$('#main .dq[data-item]').filter(function (e) { return !e.hasAttribute('data-elsewhere') && !e.classList.contains('folded') && /^open$/.test(((e.querySelector('.chip') || {}).textContent || '')); })[0], gr = {};
+    if (pg) { gr['ev-given'] = { id: 'ev-given', kind: 'answer', key: pg.dataset.k, doc: pg.dataset.k.split('#')[0], state: 'refused', why: 'diverged: answer where the doc is', text: 'C, and keep the old road a week', at: Math.round(Date.now() / 1000) - 60 }; H.takeReceipts(gr); }
+    var pg2 = pg && $$('#main .dq[data-item]').filter(function (e) { return e.dataset.k === pg.dataset.k; })[0], gl = pg2 && pg2.querySelector('.dq-given');
+    read('an answer refused elsewhere shows its words on its card, marked refused', !!gl && /You answered here at \d\d:\d\d: C, and keep the old road a week · refused — diverged/.test(gl.textContent) && gl.classList.contains('bad'), gl ? gl.textContent : 'no line');
     // the finish review, round 1: a Save the room road never carries (no spacesheep bridge) is refused, not left sent, and its Save comes back
     H.bridgeWaitMs = 0;
     var qb = qq(5, 1) && qq(5, 1).querySelector('button.opt[data-letter="B"]'); if (qb) { click(qb); H.apply(clone(H.S())); }

@@ -109,6 +109,21 @@
 .memo-row .mt b { display: block; font: 650 16.5px/23px var(--display); color: var(--ink); overflow-wrap: anywhere; }
 .memo-row .mt span { display: block; margin-top: 2px; font: var(--t-small); color: var(--ink-2); overflow-wrap: anywhere; }
 .memo-row .acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+/* Your saves: each answer saved here, from its Save to its card leaving the board (the owner, 2026-12-13) */
+.saves-row { padding: 0; border-radius: 20px; background: var(--wash); border: 1px solid var(--rule); margin: 0 0 28px; overflow: hidden; }
+.saves-row.bad { border-color: var(--bad); }
+.saves-h { display: flex; gap: 12px; align-items: baseline; width: 100%; padding: 12px 18px; background: none; border: 0; color: var(--ink); font: var(--t-body); text-align: left; cursor: pointer; }
+.saves-h span { color: var(--ink-2); font: var(--t-small); min-width: 0; overflow-wrap: anywhere; }
+.saves-h .sp { flex: 1; }
+.saves-l { padding: 0 18px 14px; display: grid; gap: 10px; }
+.saves-t { font: 600 14px/20px var(--display); color: var(--ink); overflow-wrap: anywhere; }
+.saves-i { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; margin-top: 4px; font: var(--t-small); }
+.saves-i .st { justify-self: start; white-space: normal; height: auto; padding: 4px 8px; line-height: 16px; border-radius: 12px; overflow-wrap: anywhere; }
+.saves-i .age { color: var(--ink-3, var(--ink-2)); }
+/* a question answered on its page or saved here and taken: it stays where it was, quiet, until the poll drops it */
+#main .dq.elsewhere { opacity: .62; }
+#main .dq.elsewhere .dq-f { display: flex; }   /* its chip says where it was answered: keel's controller owns .answered */
+#main .dq.elsewhere:hover, #main .dq.elsewhere.focus { opacity: 1; }
 .empty-state { display: flex; gap: 20px; align-items: center; padding: 20px 22px; border: 1px dashed var(--rule-strong); border-radius: 24px; margin: 0 0 20px; color: var(--ink-2); font: var(--t-body); }
 .empty-state .art { color: var(--ink-2); flex: none; }
 
@@ -615,3 +630,18 @@ table.tbl a { color: var(--ink); }
 
 /* S4: the receipt ladder on a doc line and the save strip: keel's `.st` chip, kept on one line */
 .rcpt { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* the words on screen when a copy or a Save fails (the owner, 2026-12-13: "nothing copied. Answers lost.") */
+.copy-panel { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; box-sizing: border-box;
+  width: min(720px, calc(100vw - 24px)); background: var(--surface, #fff); color: var(--ink, #111);
+  border: 1px solid var(--rule-strong, #888); border-radius: 10px; padding: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, .25); }
+.copy-panel[hidden] { display: none; }
+.copy-panel .cp-why { margin-bottom: 6px; }
+.copy-panel .cp-t { width: 100%; box-sizing: border-box; height: 12em; font: 12px/1.4 ui-monospace, Menlo, monospace;
+  color: inherit; background: transparent; }
+.copy-panel .cp-acts { text-align: right; margin-top: 6px; }
+
+/* the answer last given for an item, until the doc shows it (2026-12-13) */
+#main .dq .dq-given { margin: .35rem 0 0; font-size: .86em; color: var(--graphite); }
+#main .dq .dq-given b { color: var(--ink); font-weight: 600; }
+#main .dq .dq-given.bad { color: var(--bad); }

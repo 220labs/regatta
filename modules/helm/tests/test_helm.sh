@@ -342,6 +342,7 @@ assert len(calls) == 3 and "unchanged" in out3[-1], (calls, out3)
 # header.board_url in state.json, and skips subsequent unchanged passes within the hour.
 h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None: (calls.append(space), (space or "u3", None))[1]
 (h.cache_root() / "overview-deployed.sha").unlink()
+(h.cache_root() / "overview-shell.sha").unlink()   # a whole deploy: the page's shell is not the one deployed last
 out4 = h.overview(deploy=True)
 assert calls == ["u1", "u1", "u2", "u2"] and out4[-1] == "sheep: u2", (calls, out4)
 assert json.loads((h.cache_root() / "overview-url.txt").read_text()) == {"space": "u2", "url": None}
@@ -367,6 +368,66 @@ print("PASS")
 PY
 check "$(env -u PLAN_NO_DEPLOY PLAN_CACHE_DIR="$T/burl-cache" python3 "$T/burl.py" "$B" "$T/burl-cfg")" "PASS" \
   "deploy records url for the pinned space and rewrites state.json at once, including on a pre-pinned or repinned host; local board keeps a deployed url only, never baking helm/board-url into state.json"
+echo "the board's data alone: a change of cards with the page's shell unchanged keeps index.html"
+cat > "$T/bdata.py" <<'PY'
+import json, os, shutil, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+cfg = Path(sys.argv[2])
+shutil.copytree(os.environ["REGATTA_CONFIG"], cfg, symlinks=True)
+os.environ["REGATTA_CONFIG"] = str(cfg)
+import helm_render as h
+cards = ["a"]
+h.overview_state = lambda: {"kind": "overview", "as_of": time.time(), "header": {"needs_owner": 1, "owner": "Sam"},
+                            "timeline": {}, "columns": [{"name": "Needs Sam", "cards": [{"title": c} for c in cards]}]}
+h.budget_hold = lambda _=None: None
+calls, fail = [], []
+def dd(d, files, space=None, title=None, message=None, by=None):
+    calls.append(("index.html" in files, space))
+    if fail and "index.html" not in files:
+        raise RuntimeError(fail[0])
+    return space or "s1", "https://spacesheep.dev/@example/s1-board"
+h.deploy_dir = dd
+o1 = h.overview(deploy=True)
+cards.append("b"); o2 = h.overview(deploy=True)
+print("first whole, then data:", calls, o2[-1])
+fail.append("refused here"); cards.append("c"); o3 = h.overview(deploy=True)
+print("data refused, the whole goes:", calls[2:], [l[:40] for l in o3 if l.startswith("sheep")])
+fail.clear()
+(h.cache_root() / "overview-shell.sha").write_text("s1 another-shell\n")
+cards.append("d"); h.overview(deploy=True)
+print("a new shell goes whole:", calls[4:])
+old = time.time() - h.BOARD_SHELL_AGE - 60
+os.utime(h.cache_root() / "overview-shell.sha", (old, old))
+cards.append("e"); h.overview(deploy=True)
+print("a day-old whole deploy goes whole again:", calls[5:])
+# deploy_data: one create_version that sends the data files and keeps the rest
+sent = []
+class M:
+    def call(self, name, args):
+        sent.append((name, args)); return {"ok": True}
+h._mcp = lambda *_: M()
+d = h.cache_root() / "overview"
+print("deploy_data:", h.deploy_data(d, h.BOARD_DATA, "s1", message="m")[0],
+      sent[0][0], sent[0][1]["space_id"], sent[0][1]["keep_others"], sent[0][1]["background"],
+      [f["path"] for f in sent[0][1]["files"]], json.loads(sent[0][1]["files"][0]["content"])["kind"])
+h._mcp = lambda *_: None
+try:
+    h.deploy_data(d, h.BOARD_DATA, "s1"); print("no key: went")
+except RuntimeError as e:
+    print("no key:", str(e)[:30])
+PY
+out="$(env -u PLAN_NO_DEPLOY PLAN_CACHE_DIR="$T/bdata-cache" python3 "$T/bdata.py" "$B" "$T/bdata-cfg" 2>&1)"
+check "$(printf '%s\n' "$out" | grep '^first whole')" "first whole, then data: [(True, None), (False, 's1')] sheep: the board's data alone (s1)" \
+  "the first deploy sends the whole page; a card change after it sends state.json, engine.json and backlog.json alone"
+check "$(printf '%s\n' "$out" | grep '^data refused')" "data refused, the whole goes: [(False, 's1'), (True, 's1')] ['sheep: the data alone did not go (refuse', 'sheep: https://spacesheep.dev/@example/s']" \
+  "a refused data-alone version falls back to the whole page in the same pass, and says so"
+check "$(printf '%s\n' "$out" | grep '^a new shell')" "a new shell goes whole: [(True, 's1')]" "a page whose shell changed (board.js, the CSS, keel's foundation) goes whole"
+check "$(printf '%s\n' "$out" | grep '^a day-old')" "a day-old whole deploy goes whole again: [(True, 's1')]" \
+  "the inlined first paint is never older than BOARD_SHELL_AGE: past it the whole page goes again"
+check "$(printf '%s\n' "$out" | grep '^deploy_data')" "deploy_data: s1 create_version s1 True True ['state.json', 'engine.json', 'backlog.json'] overview" \
+  "deploy_data sends the data files as one background version that keeps index.html"
+check "$(printf '%s\n' "$out" | grep '^no key')" "no key: no spacesheep key or keel on t" "deploy_data with no key raises, so the caller deploys whole"
 echo "the board's ops row (lighthouse-ops S2): lighthouse's ops status, hashed by its sig alone"
 cat > "$T/ops-stub" <<'PY'
 import json, os, sys

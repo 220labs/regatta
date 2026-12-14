@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- An answer of the owner's own written `B - <words>` (a letter, a spaced hyphen or en dash, then words) picks B, the words
+  its condition for the building session. It was read as no pick, which reopened the item and refused every later board
+  Save for it (sheep-teams D1, 2026-12-13). The words still pick nothing where they refuse or doubt the option, ask, or
+  name another option; a comma, colon or em dash after the letter reads as before, and so does a skipper's relay.
+- The answers road: a commit that changes nothing in a doc but its Answer blocks (a page Save or a board answer taken
+  in, a pick typed in chat), or a receipt the page does not show yet, no longer redeploys the whole page. It goes up as
+  exact replacements of the page this Mac deployed last (`create_version`), with no carry read; open tabs get the
+  changed cards patched in place (`live_push`, named to the version as its live patch) instead of a reload, and a
+  patched card takes the doc's new answer unless the tab holds other words for it. Any other change, a page format, a
+  diagram owed, a Team page or a refused version takes the whole deploy, in the same call. PAGE_FMT 24.
+- `plumb_where` no longer refuses a branch that diverged from origin: the take-in (a page Save, a board answer) is
+  committed onto origin's tip and pushed there, this host's branch and any worktree with it out left as they are for a
+  session to settle (the owner, 2026-12-13: answers refused "diverged" never reached the doc).
+- The Course page never loses words silently: a refused Copy answers (VS Code's browser frame refuses the clipboard and drops `prompt()`) or a failed Save opens a panel holding the answers as text, a copy's focused and selected for ⌘C (the owner, 2026-12-13: answers lost after a failed Save and an empty copy). `decision.js` reads `data-elsewhere` through `dataset`, so decision.sh's Node stub runs again.
+- The lookout's watch notes each Save it sees in `page-saves.jsonl` beside its state (the doc keys, each filled item's
+  letter or set, words named "words"), which helm's board reads to show the answers at once; and it holds the pages a
+  reader has open before its subscriptions, so a Save there is seen within seconds instead of at the sweep's next round
+  (about three minutes over 36 pages). The decision controller counts a question helm marks `data-elsewhere` (answered
+  on its page or by a board Save the writer took) as no open one: no mode folds it.
+
 - `keel line` on a detached copy: a single-branch clone's tracking ref that keel's own fetch wrote names its branch
   (no refspec claims it); a doc the branch renamed is named at its new path, with that doc's line to hand over after
   the refresh, by its whole path; one the branch removed gets no refresh hint, which would leave no doc to link; and

@@ -495,10 +495,12 @@ test('priority follows owed blockers after modes and picks, then the remaining i
   assert.ok(!t.docMeta(d).includes('S4 waits on D1'));
   t.putMode(d, 'dnd'); assert.equal(group(), 'rest');
   t.putMode(d, 'ask');
+  // a pick not yet saved keeps its doc where it was drawn (the owner, 2026-12-13: "the doc should stay ... so I can
+  // change the answers before saving"): a picked blocker still groups its doc as waiting, in every mode
   store['helm-drafts'] = JSON.stringify({ [d.key]: { D1: { text: 'B' } } });
-  assert.equal(group(), 'oneway');
-  irr.tier = 'held'; t.putMode(d, 'dnd'); assert.equal(group(), 'oneway');
-  t.putMode(d, 'yolo'); assert.equal(group(), 'rest');
+  assert.equal(group(), 'waits');
+  irr.tier = 'held'; t.putMode(d, 'dnd'); assert.equal(group(), 'waits');
+  t.putMode(d, 'yolo'); assert.equal(group(), 'waits');
   t.putMode(d, 'ask'); delete cards[0].step_waits;
   assert.equal(group(), 'oneway'); // rank 0 in the poll cannot keep a settled blocker alive
 });
@@ -2079,14 +2081,32 @@ res_sp = h.act_drain(root=root)["receipts"]
 assert not res_sp.get("ev-spaced", {}).get("why", "").startswith("invalid key"), res_sp.get("ev-spaced")
 assert res_sp["ev-root"]["state"] == "refused" and res_sp["ev-root"]["why"].startswith("invalid key"), res_sp["ev-root"]
 
-# Diverged branch refusal
-# a local commit origin lacks, beside origin's own: neither holds the other (a reset to main would only fast-forward)
+# Diverged branch: the answer goes onto origin's tip, this host's branch left as it is (the owner, 2026-12-13: answers
+# refused "diverged" never reached the doc). A local commit origin lacks, beside origin's own: neither holds the other
 side = subprocess.check_output(G + ["-C", str(h1), "commit-tree", "main^{tree}", "-p", "main", "-m", "local only"], text=True).strip()
 subprocess.run(G + ["-C", str(h1), "branch", "-f", branch, side], check=True)
+o_before = subprocess.check_output(G + ["-C", str(orig), "rev-parse", branch], text=True).strip()
 h.append_local_action({"v": 1, "id": "ev-div", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root)
 res_div = h.act_drain(root=root)["receipts"]
-assert res_div["ev-div"]["state"] == "refused" and res_div["ev-div"]["why"] == "diverged: answer where the doc is", res_div["ev-div"]
-subprocess.run(G + ["-C", str(h1), "branch", "-f", branch, "refs/remotes/origin/" + branch], check=True)
+assert res_div["ev-div"]["state"] == "pushed", res_div["ev-div"]
+assert res_div["ev-div"].get("text") == "A", res_div["ev-div"]   # the words ride on the receipt: every browser's card shows them
+o_after = subprocess.check_output(G + ["-C", str(orig), "rev-parse", branch], text=True).strip()
+assert subprocess.run(G + ["-C", str(orig), "merge-base", "--is-ancestor", o_before, o_after]).returncode == 0 and o_after != o_before
+assert "Board-Event: ev-div" in subprocess.check_output(G + ["-C", str(orig), "log", "-1", "--format=%B", branch], text=True)
+assert "D3" in subprocess.check_output(G + ["-C", str(orig), "show", "%s:docs/d.md" % branch], text=True)
+assert subprocess.check_output(G + ["-C", str(h1), "rev-parse", branch], text=True).strip() == side   # never moved here
+# the cases below answer D3 again: origin and this host go back to before this one
+subprocess.run(G + ["-C", str(orig), "update-ref", "refs/heads/" + branch, o_before], check=True)
+subprocess.run(G + ["-C", str(h1), "update-ref", "refs/remotes/origin/" + branch, o_before], check=True)
+subprocess.run(G + ["-C", str(h1), "branch", "-f", branch, o_before], check=True)
+# an answer an older drain refused "diverged" is taken again, once: its drained mark goes, its receipt says so
+bs = {"receipts": {"ev-old": {"id": "ev-old", "state": "refused", "status": "refused", "why": h.DIVERGED_WHY, "at": 1},
+                   "ev-gone": {"id": "ev-gone", "state": "refused", "status": "refused", "why": "answered already", "at": 1}},
+      "drained": {"ev-old": 1, "ev-gone": 1}}
+assert h.requeue_diverged(bs) == ["ev-old"] and "ev-old" not in bs["drained"] and "ev-gone" in bs["drained"], bs
+assert bs["receipts"]["ev-old"]["state"] == "sent" and bs["receipts"]["ev-old"]["requeued"] is True
+bs["receipts"]["ev-old"].update(state="refused", status="refused", why=h.DIVERGED_WHY); bs["drained"]["ev-old"] = 2
+assert h.requeue_diverged(bs) == [] and bs["drained"]["ev-old"] == 2   # once: a second refusal is never looped
 
 # 4. Held worktree on this host writes ask answer's pending row instead of committing
 wt_held = work / "wt-held"
@@ -2640,6 +2660,38 @@ pub = h.public_receipts({
     "e7": {"id": "e7", "kind": "done", "key": "run:peeronly/abc123", "state": "drained"},   # guarded, cloned on the peer alone
 })
 assert sorted(pub) == ["e3", "e6"], pub
+# a Course page's Save that keel's watch noted (page_saves_note): a rung per item, the newest Save of an item wins, none
+# past PAGE_RUNG_HOURS, a torn line skipped, read_receipts carries them, and none of a guarded repo leaves this host
+ms7 = work / "memo-state-7e"; ms7.mkdir(exist_ok=True)
+old_ms7 = os.environ.get("MEMO_STATE_DIR"); os.environ["MEMO_STATE_DIR"] = str(ms7)
+now7 = time.time()
+(ms7 / "page-saves.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"at": now7 - 60, "keys": ["demo@claude/x:docs/a.md"], "items": {"D1": "A", "D2": "words"}},
+    {"at": now7 - 10, "keys": ["demo@claude/x:docs/a.md"], "items": {"D1": "B"}},
+    {"at": now7 - (h.PAGE_RUNG_HOURS + 1) * 3600, "keys": ["demo@claude/x:docs/a.md"], "items": {"D3": "C"}},
+    {"at": now7 - 5, "keys": ["hushrepo@claude/x:docs/b.md"], "items": {"D1": "A"}},
+]) + "\nnot json\n")
+pr7 = h.page_rungs(now7)
+assert sorted(pr7) == ["page:demo@claude/x:docs/a.md#D1", "page:demo@claude/x:docs/a.md#D2", "page:hushrepo@claude/x:docs/b.md#D1"], pr7
+assert pr7["page:demo@claude/x:docs/a.md#D1"]["pick"] == "B" and pr7["page:demo@claude/x:docs/a.md#D1"]["key"] == "demo@claude/x:docs/a.md#D1", pr7
+assert sorted(h.public_receipts(pr7)) == ["page:demo@claude/x:docs/a.md#D1", "page:demo@claude/x:docs/a.md#D2"], h.public_receipts(pr7)
+assert "page:demo@claude/x:docs/a.md#D2" in h.read_receipts(root), sorted(h.read_receipts(root))
+# a page deployed on a peer is watched there: the listener reads the peer's note over ssh into the cache, a change says so,
+# the same lines again say nothing, and a peer that does not answer keeps its last lines
+import asklib
+real_ph, real_ps = asklib.peer_hosts, asklib.peer_ssh
+answers7 = {"far": json.dumps({"at": now7 - 3, "keys": ["demo@claude/y:docs/c.md"], "items": {"D4": "C"}}) + "\n"}
+asklib.peer_hosts = lambda: {"far": "far-alias"}
+asklib.peer_ssh = lambda alias, argv, script, timeout=0: (answers7["far"], None) if alias == "far-alias" and "page-saves.jsonl" in script else (None, "no")
+assert h.poll_peer_page_saves() is True and h.poll_peer_page_saves() is False
+assert h.page_rungs(now7)["page:demo@claude/y:docs/c.md#D4"]["pick"] == "C", sorted(h.page_rungs(now7))
+asklib.peer_ssh = lambda *a, **k: (None, "ssh far-alias: timeout")
+assert h.poll_peer_page_saves() is False and "page:demo@claude/y:docs/c.md#D4" in h.page_rungs(now7)
+asklib.peer_hosts, asklib.peer_ssh = real_ph, real_ps
+if old_ms7 is None:
+    os.environ.pop("MEMO_STATE_DIR", None)
+else:
+    os.environ["MEMO_STATE_DIR"] = old_ms7
 # a receipt that moves no card still makes a new version of the board (review item 10)
 base_st = {"columns": [], "queue": {}, "receipts": {"r1": {"id": "r1", "state": "sent"}}}
 assert h.board_sig(base_st) != h.board_sig(dict(base_st, receipts={"r1": {"id": "r1", "state": "refused"}}))
@@ -3604,8 +3656,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1091" \
-  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 13 for round 2's; 26 per S6 frame; 14 per pick-any frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1097" \
+  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 19 for round 2's; 26 per S6 frame; 14 per pick-any frame)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a

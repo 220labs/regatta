@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The board's data deploys apart from its page: while the page itself (`board_page` with every snapshot left out) is
+  the one last deployed whole, a change of cards, receipts or the Engine room sends `state.json`, `engine.json` and
+  `backlog.json` alone, one background version that keeps `index.html` (`deploy_data`). A new page, a new space, an
+  unrecorded address or a whole deploy older than a day still sends the whole page; the page reads its data at load
+  as well as every 30 s.
+- An answer is never left refused because this host's copy of its branch diverged from origin: keel now writes it onto
+  origin's tip, and every answer an older drain refused "diverged" is taken again once. Each receipt carries the words
+  given, and a card shows the answer last given for it, wherever it waits ("You answered here at 10:32: C · refused —
+  …"), in every browser, until the doc's own Answer replaces the card (the owner, 2026-12-13: four board answers stayed
+  refused and showed nowhere).
+- The board never loses words silently: a refused Copy answers, a failed Save, a Save the room or the local server did not take, or a browser that keeps no picks opens a panel holding the drafts as text (a copy's focused for ⌘C), where a 2.6-second toast was the only word before.
+- Answers reach the board as they are given (the owner's first week on the board, 2026-12-13). A Save on a Course page
+  marks its questions "answered on its page" within seconds: keel's watch notes each Save it sees and holds the pages a
+  reader has open, and the board's listener pushes the note to the shared board, a peer's note read over ssh every 15 s.
+  A Save on the board drains within seconds: the ask poll keeps `helm act --listen` running on the host that deploys
+  the board (it re-execs itself hourly), where it ran only beside a local `helm board --open`; the drain had waited for
+  the poll's board step, which a loaded poll skipped. An answer the writer took reads "saved here · in git" where it
+  stood, never owed again before the poll drops its card.
+- Your saves, at the top of Decide: each answer saved on the board, from sent through the writer, committed and pushed
+  to off the board, a refusal with its reason; folded at rest, open for ten minutes after a Save, kept a day once all
+  are through. A Save's toast says where the answers went, never "saved in this browser".
+- A doc keeps its group while its questions are picked or answered: one whose last question was picked moved to the end
+  of the rest (some 21,000 px down a night's board) and read as gone before its Save. Only a mode's take moves a doc.
+
 - A doc's link on the board opens its spacesheep page wherever one is, GitHub only where none is (helm-course-links): the
   board read this host's keel pins alone, so a doc handed over on another Mac or a node opened on GitHub. `bin/doc_pages.py`
   reads the peers' pins in the board host's poll; a doc ship (the board, the VS Code view) and a lookout card link the

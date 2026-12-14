@@ -43,6 +43,16 @@ topic = [("A", "name it by `<topic>` alone"), ("B", "name it by date and topic")
 longo = [("A", "Rent a cloud VM for the node"), ("B", "A cron job on the Mac"), ("C", "Hold the step in dispatch until the owner answers again")]
 land = [("A", "`/finish`'s own review: land the branch through `/finish`"), ("B", "one more dispatched fix round first")]
 cases = [
+    # the owner's letter and a condition after a spaced hyphen (the owner, 2026-12-13: "letter-and-note: A"): the letter,
+    # its words the condition; a refusal, a doubt, a question or another letter in them stays none, as other separators do
+    ("letter", abc, "B - the sessions should also publish, but they should only send status updates, with no transcript text otherwise."),
+    ("letter", abc, "A - but make sure the owner doesn't have to run anything by hand. Run it from the owner's user."),
+    ("letter", abc, "B - but premiere being closed should not be required."),
+    ("letter", abc, "A - but we should also consider updating the principle if we have to break it. Should be 2 separate options: break a principle, or update it so it's not broken."),
+    ("letter", abc, "B – with tests"), ("letter", abc, "b - with tests"), ("letter", abc, "D1: B - with tests"),
+    ("none", abc, "B - no, a cron job"), ("none", abc, "B - but I'm not convinced"), ("none", abc, "B - why?"),
+    ("none", abc, "B - I'd rather not"), ("none", abc, "A - with C"), ("none", abc, "B - not really"),
+    ("none", abc, "B - but none of these work"), ("none", abc, "B -- simpler"), ("none", abc, "B — with tests, as before"),
     # the 5 true no-picks (hand-check): none
     ("none", [("A", "a runner on the Mac"), ("B", "a GCP VM"), ("C", "wait")],
      "Let's configure this on the rented VM, that's the one I already have."),
@@ -951,7 +961,7 @@ print("but without a comma:", k.pick_of("recommended but overkill", ab), k.pick_
       k.pick_of("recommended with tests", ab))
 PY
 KEEL="$B/keel" python3 "$T/classes.py" > "$T/classes.out" 2>&1
-check "$(grep -c "^ok  " "$T/classes.out")" "1356" "every classifier case as the hand-check and the review rounds read it"
+check "$(grep -c "^ok  " "$T/classes.out")" "1372" "every classifier case as the hand-check and the review rounds read it"
 lacks "$T/classes.out" "FAIL" "…none misread"
 grep '^FAIL' "$T/classes.out" | sed 's/^/         | /'
 has "$T/classes.out" "taps misread: 0 of" "every fixture option, tapped in chat as light_write writes it, reads as its own letter (the S1)"
