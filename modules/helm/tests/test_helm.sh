@@ -1061,9 +1061,10 @@ H "$PLAN" report old1 --task build --status done --owner sam > /dev/null; check 
 st=$(H "$LX/helm" state old1)
 check "$(echo "$st" | python3 -c "import json,sys; d=json.load(sys.stdin); t={x['id']: x for x in d['tasks']}; print(t['build']['by'], t['build']['owner'], t['rev']['by'], t['human3']['block'], t['old']['status'], d['due'], d['cost'], d['started'] is not None)")" \
   "sam sam sam b3 landed None None True" "  state: by read from by or owner (owner kept beside it), the block, an old landed task, no due or cost, started from its first running task"
-# the clock aside: "as of" and "updated Ns ago" move between the two calls
-pshow=$(H "$PLAN" show old1 | sed 's/; as of .*//; s/updated [0-9]*s ago/updated now/')
-hshow=$(H "$LX/helm" show old1 | sed 's/; as of .*//; s/updated [0-9]*s ago/updated now/')
+# the clock aside: "as of", "updated Ns ago" and the projected ETA (now plus the steps left) move between the
+# two calls; the ETA's minute differed on a Linux run whose two calls straddled a minute (2026-12-14)
+pshow=$(H "$PLAN" show old1 | sed 's/; as of .*//; s/updated [0-9]*s ago/updated now/; s/^ETA [0-9-]* [0-9:]* /ETA now /')
+hshow=$(H "$LX/helm" show old1 | sed 's/; as of .*//; s/updated [0-9]*s ago/updated now/; s/^ETA [0-9-]* [0-9:]* /ETA now /')
 check "$pshow" "$hshow" "plan show and helm show print the same state"
 has "$hshow" "ship old1 — before (skipper mgr-0 on testhost)" "  the persisted manager key printed as skipper"
 has "$hshow" "· due none · cost none" "  a ship from before S5: no due date, no cost"
