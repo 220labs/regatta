@@ -567,6 +567,280 @@ def caller_scope(
     return Caller("open:" + ",".join(hits), attended=att, terminal=term, reg=reg, scopes=tuple(hits))
 
 
+# ---------------------------------------------------------------- the signature: who wrote this message
+
+# The owner's rule (2026-12-08): every message an agent sends through a comms rig carries the robot's signature,
+# so a reader never takes it for the owner's own words. Three config keys under `<config>/comms/`, all optional
+# (the overlay's `bootstrap.sh` writes one word per line, so `signature` joins its lines with a space and
+# `signoffs` splits entries on `|`):
+#   signature           non-blank lines joined with a space; a file that exists and is empty turns it off
+#   signature-unsigned  scope names (one per line or whitespace-separated) whose messages go out unsigned
+#   signoffs            fixed sign-offs of other systems, `|`-separated (or one multi-word line each)
+# Never signed, so that ours is never added over a sign-off that already speaks for the sender:
+# - Household: it keeps its own sign-off, so ours must never be added there. When `signature-unsigned` is absent,
+#   any registry scope named `household` or listing a non-glob `household` repo is exempt by default, so a host
+#   whose overlay has not written `signature-unsigned` yet still leaves household unsigned; `signature-unsigned`
+#   overrides that default (an empty file leaves no scope exempt). A caller is household when any scope it
+#   resolves to (its cwd/session scopes from `caller_scope`, or the scopes of the account the decision resolved)
+#   is exempt: one household scope among several still keeps the message unsigned.
+# - A text that already ends in a fixed sign-off of another system (`KNOWN_SIGNOFFS`, `comms/signoffs`), such as a
+#   bot's loop-guard marker where appending our signature after it would hide the marker.
+# A caller that names no scope (open outside every scope, mixed, torn, an unreadable registry) is not household
+# and signs: an unknown scope fails toward the robot's tag, never away from it. Comms rigs send mail and
+# messages only: nothing that goes to git or GitHub is signed here.
+SIGNATURE_KEY = "signature"
+SIGNATURE_UNSIGNED_KEY = "signature-unsigned"
+SIGNOFFS_KEY = "signoffs"
+HOUSEHOLD_REPO = "household"
+DEFAULT_SIGNATURE = "🤖 sent by an agent"
+DEFAULT_UNSIGNED_SCOPES: tuple[str, ...] = ()
+KNOWN_SIGNOFFS: tuple[str, ...] = ()
+
+
+def _comms_config_read(
+    name: str,
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> tuple[list[str] | None, str | None]:
+    """`(lines, why)` for `<config>/comms/<name>`: stripped non-blank lines and `None`; `(None, None)` when truly
+    absent; `(None, why)` when present (a dangling link on the file or its way, or a non-plain file, included) or
+    blocked and unreadable as UTF-8."""
+    path = config_root(config_dir, env=env, home=home) / "comms" / name
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        try:
+            dangling = any(os.path.islink(p) and not os.path.exists(p) for p in path.parents)
+        except OSError as e:
+            return None, e.strerror or type(e).__name__
+        return (None, "dangling link") if dangling else (None, None)
+    except OSError as e:
+        return None, e.strerror or type(e).__name__
+    try:
+        target_st = os.stat(path)
+    except FileNotFoundError:
+        return None, "dangling link"
+    except OSError as e:
+        return None, e.strerror or type(e).__name__
+    if not stat.S_ISREG(target_st.st_mode):
+        return None, "not a plain file"
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8-sig") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, "not a plain file"
+            text = stream.read()
+    except UnicodeDecodeError:
+        return None, "not UTF-8"
+    except OSError as e:
+        return None, e.strerror or type(e).__name__
+    return [ln.strip() for ln in text.splitlines() if ln.strip()], None
+
+
+def _scope_names(scope: object) -> list[str]:
+    """Scope names from whatever a rig has at hand: a name, a Caller, a Decision (its account's scopes), an
+    account or contact entry (its `scopes`), or a sequence of those. Anything else names nothing."""
+    if scope is None:
+        return []
+    if isinstance(scope, Caller):
+        return list(scope.scopes)
+    if isinstance(scope, Decision):
+        return _scope_names(scope.account)
+    if isinstance(scope, str):
+        return [scope]
+    if isinstance(scope, Mapping):
+        return _scope_names(scope.get("scopes"))
+    if isinstance(scope, (list, tuple, set, frozenset)):
+        return [n for item in scope for n in _scope_names(item)]
+    return []
+
+
+def _caller_regs(scope: object) -> list[Mapping[str, Any]]:
+    if isinstance(scope, Caller):
+        return [scope.reg] if isinstance(scope.reg, Mapping) else []
+    if isinstance(scope, (list, tuple, set, frozenset)):
+        return [r for item in scope for r in _caller_regs(item)]
+    return []
+
+
+def _has_torn_caller(scope: object) -> bool:
+    if isinstance(scope, Caller):
+        return scope.kind == "torn"
+    if isinstance(scope, (list, tuple, set, frozenset)):
+        return any(_has_torn_caller(item) for item in scope)
+    return False
+
+
+def _is_household_repo_entry(entry: object) -> bool:
+    if not isinstance(entry, str) or not entry.strip() or _has_ctrl(entry) or common.is_glob(entry):
+        return False
+    tail = entry.strip().rstrip("/").rsplit("/", 1)[-1]
+    return tail.casefold() == HOUSEHOLD_REPO
+
+
+def _registry_household_scopes(reg: Mapping[str, Any] | None) -> frozenset[str]:
+    if not isinstance(reg, Mapping):
+        return frozenset()
+    scopes = reg.get("scopes")
+    if not isinstance(scopes, Mapping):
+        return frozenset()
+    out: set[str] = set()
+    for name, sc in scopes.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(sc, Mapping):
+            continue
+        folded = name.strip().casefold()
+        if folded == HOUSEHOLD_REPO:
+            out.add(folded)
+            continue
+        ms = sc.get("repos")
+        if isinstance(ms, list) and any(_is_household_repo_entry(m) for m in ms):
+            out.add(folded)
+    return frozenset(out)
+
+
+def _registry_for_unsigned(
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> dict[str, Any] | None:
+    if env is not None:
+        reg_path: str | Path = (
+            env["CLAUDE_REPOS_JSON"] if env.get("CLAUDE_REPOS_JSON")
+            else config_root(config_dir, env=env, home=home) / "wharf" / "repos.json"
+        )
+    elif config_dir is None and home is None and os.environ.get("CLAUDE_REPOS_JSON"):
+        reg_path = os.environ["CLAUDE_REPOS_JSON"]
+    else:
+        reg_path = config_root(config_dir, env=env, home=home) / "wharf" / "repos.json"
+    reg, torn = common.read_registry(reg_path)
+    return reg if not torn and isinstance(reg, dict) else None
+
+
+def unsigned_scopes(
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> frozenset[str]:
+    """The scope names whose messages go out unsigned (household), case-folded."""
+    lines, why = _comms_config_read(SIGNATURE_UNSIGNED_KEY, config_dir, env, home)
+    if why is not None:
+        return frozenset()
+    if lines is not None:
+        if any(_has_ctrl(ln) for ln in lines):
+            return frozenset()
+        return frozenset(w.casefold() for ln in lines for w in ln.split())
+    base = frozenset(n.casefold() for n in DEFAULT_UNSIGNED_SCOPES)
+    return base | _registry_household_scopes(_registry_for_unsigned(config_dir, env, home))
+
+
+def is_household(
+    scope: object = None,
+    *,
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> bool:
+    """True when any scope `scope` names is one of the unsigned (household) scopes."""
+    names = {n.casefold() for n in _scope_names(scope)}
+    if not names:
+        return False
+    if _has_torn_caller(scope):  # a torn caller signs, whichever branch below would answer
+        return False
+    lines, why = _comms_config_read(SIGNATURE_UNSIGNED_KEY, config_dir, env, home)
+    if why is not None:
+        return False
+    if lines is not None:
+        if any(_has_ctrl(ln) for ln in lines):
+            return False
+        return bool(names & {w.casefold() for ln in lines for w in ln.split()})
+    exempt = {n.casefold() for n in DEFAULT_UNSIGNED_SCOPES}
+    regs = _caller_regs(scope)
+    if regs:
+        for reg in regs:
+            exempt |= _registry_household_scopes(reg)
+    else:
+        exempt |= _registry_household_scopes(_registry_for_unsigned(config_dir, env, home))
+    return bool(names & exempt)
+
+
+def signature(
+    scope: object = None,
+    *,
+    mentions: bool = True,
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> str:
+    """The signature to append for a message in `scope`: "" for household or when the owner turned it off
+    (`comms/signature` present and empty), else the configured line (joined across lines with spaces), else
+    `DEFAULT_SIGNATURE`. `mentions=False` drops `@` before a handle, for a channel that would link
+    `@acct-robot` as a mention of `@acct` (Telegram usernames have no hyphen): `🤖 acct-robot`."""
+    if is_household(scope, config_dir=config_dir, env=env, home=home):
+        return ""
+    lines, why = _comms_config_read(SIGNATURE_KEY, config_dir, env, home)
+    if why is not None or lines is None:
+        line = DEFAULT_SIGNATURE
+    elif not lines:
+        return ""
+    else:
+        joined = " ".join(lines)
+        line = DEFAULT_SIGNATURE if _has_label_ctrl(joined) else joined
+    # only an `@` that opens a handle: one inside a word (an e-mail address) stays
+    return re.sub(r"(?<!\w)[@\uff20\ufe6b]+(?=\w)", "", line) if not mentions else line
+
+
+def signoffs(
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> tuple[str, ...]:
+    """Fixed sign-offs of other systems (`KNOWN_SIGNOFFS` plus `<config>/comms/signoffs`).
+    `comms/signoffs` splits entries on `|` so multi-word markers survive the overlay's one-word-per-line
+    split; a hand-written file with one multi-word marker per line (no `|`) reads line by line too."""
+    lines, why = _comms_config_read(SIGNOFFS_KEY, config_dir, env, home)
+    extra: list[str] = []
+    if why is None and lines:
+        if any(" " in ln for ln in lines):
+            raw = [part.strip() for ln in lines for part in ln.split("|")]
+        else:
+            raw = [part.strip() for part in " ".join(lines).split("|")]
+        extra = [item for item in raw if item and not _has_label_ctrl(item)]
+    return tuple(dict.fromkeys((*KNOWN_SIGNOFFS, *extra)))
+
+
+def _ends_in_signoff(
+    body: str,
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> bool:
+    return any(body.endswith(so) for so in signoffs(config_dir, env, home))
+
+
+def sign(
+    text: str,
+    scope: object = None,
+    *,
+    mentions: bool = True,
+    config_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | str | None = None,
+) -> str:
+    """`text` with a blank line and the signature appended. Idempotent: a text that already ends in the
+    signature comes back unchanged, so a draft or a retry never signs twice; so does one that already ends in
+    another system's fixed sign-off (KNOWN_SIGNOFFS, `comms/signoffs`). A rig never calls this for a note to
+    self (`send --self`): that is the owner's own channel and stays unsigned."""
+    sig = signature(scope, mentions=mentions, config_dir=config_dir, env=env, home=home)
+    body = text.rstrip()
+    if not sig or not body or body.endswith(sig) or _ends_in_signoff(body, config_dir, env, home):
+        return text
+    if not mentions:
+        raw_sig = signature(scope, mentions=True, config_dir=config_dir, env=env, home=home)
+        if raw_sig and raw_sig != sig and body.endswith(raw_sig):
+            return body[:-len(raw_sig)] + sig + text[len(body):]
+    return body + "\n\n" + sig
+
+
 # ---------------------------------------------------------------- the book: two file shapes, closed by shape
 
 

@@ -21,7 +21,7 @@
 | `bin/discord-rig bot set` | reads the bot credential on an attended terminal without echo, verifies it is a bot via `GET /users/@me`, and stores `bot.json` mode 0600 |
 | `bin/discord-rig bot pair` | opens the DM with the application's owner (`--id` for a team app or explicit owner id; `--replace` to re-pair) on an attended terminal |
 | `bin/discord-rig send --self TEXT` | asks `comms` (`API == 1`) with `self` and today's send count, sends once with `nonce` and `enforce_nonce`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
-| `bin/discord-rig send --to LABEL TEXT` | asks `comms` (`API == 1`) with the listed `group` contact and today's send count, checks live via Discord's `owner_id` that the channel's server is the paired owner's, sends once with empty `allowed_mentions`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
+| `bin/discord-rig send --to LABEL TEXT` | asks `comms` (`API == 1`) with the listed `group` contact and today's send count, signs the text through `comms`' `sign` (unless household), checks live via Discord's `owner_id` that the channel's server is the paired owner's, sends once with empty `allowed_mentions`, exits 0 only on exact Message proof (3 if unproved); `--dry-run` |
 | `bin/discord-rig ideas` | on the book account's `watch` host only (`comms` `decide`'s `ideas` and `watch`), files what the paired owner typed in the bot's DM after the cursor into the account's `ideas.inbox` as `discord-<message id>.md`, dated by the message, and reacts to each with a thumbs up; `--dry-run` reads and prints what would file, writing nothing; `--report` prints 7-day / retained filing lag and last-run counts from local state |
 | `bin/discord-rig chats` | each listed channel this caller sees: the book's label, its road, whose server it is (Discord's `owner_id`), and `reads` or `owed` with the reason; never a name from Discord |
 | `bin/discord-rig read <label>` | a listed channel's messages after its cursor, oldest first, one page of 100 (a first read takes the newest 100): the time, a 6-hex tag for the author, the text; a followed copy marked `(copy)`; `--last N` reads the newest N and leaves the cursor |
@@ -32,6 +32,7 @@
 | `tests/check.sh` | loopback stand-in suite covering error codes, custody, book rules, caps, install, reporting, and output leak checks; macOS and Linux |
 
 Exit codes follow the comms family contract: `0` done or ready, `1` `check` not ready, `2` refused, `3` not proved.
+`send --self` is a note to the owner and stays unsigned; `send --to` ends its text with a blank line and the robot's signature through `comms`' `sign` (`comms/signature`, joined across lines, by default `🤖 sent by an agent`; an empty file turns it off), leaving a household scope (`comms/signature-unsigned`, or when absent any registry scope holding `household`), another system's fixed sign-off (`comms/signoffs`); there is no per-message opt-out (the owner's rule, 2026-12-08).
 
 ## The intake
 

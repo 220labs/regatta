@@ -2287,6 +2287,13 @@ def _decide_send_self(
     return "draft"
 
 
+def _signed(commslib: Any, text: str, caller: Any, dec: Any, env: Mapping[str, str]) -> str:
+    """`text` with the robot's signature through comms' `sign`; a comms older than it (still API 1) refuses."""
+    if not hasattr(commslib, "sign"):
+        raise Refused("comms here predates the robot's signature: update comms; nothing sent")
+    return commslib.sign(text, (caller, dec), env=env)
+
+
 def cmd_send(
     commslib: ModuleType,
     account_id: str,
@@ -2331,6 +2338,8 @@ def cmd_send(
             reader, verb="send", raw_b64=raw_b64, to_names=[], to_addrs=[acct["address"]],
             subject=subject, text=text, unknown_sender=False, started=started,
         )
+    if not hasattr(commslib, "sign"):  # before any dry run, so "would send" never promises what the send refuses
+        raise Refused("comms here predates the robot's signature: update comms; nothing sent")
     dec = commslib.decide(book, caller, "send", acct["id"], to)
     verdict = str(dec)
     if verdict not in ("send", "draft"):
@@ -2354,6 +2363,10 @@ def cmd_send(
         raise Refused(verdict)
     to_names = [str(c["name"]) for c in dec.recipients]
     confirm_recipient = any(c.get("send") != "auto" for c in dec.recipients)
+    # The robot's signature, before the body is built or saved: a draft keeps the signed text, so sending it
+    # later signs nothing again. Household scopes (caller's or the account's) stay unsigned; `--self` above too.
+    # No per-message opt-out (the owner's rule, 2026-12-08): an empty `comms/signature` is the one off switch.
+    text = _signed(commslib, text, caller, dec, e)
     raw_b64 = _build_raw_message(
         from_addr=acct["address"], to_addrs=dec.handles, subject=subject, text=text,
         auto_submitted=(verdict == "send" and not caller.attended),
@@ -2597,6 +2610,8 @@ def cmd_reply(
     _timeout_seconds(e)
     _send_wait_seconds(e)
     caller, book, acct = _resolve_write_account(commslib, account_id, e)
+    if not hasattr(commslib, "sign"):  # before any dry run, so "would send" never promises what the send refuses
+        raise Refused("comms here predates the robot's signature: update comms; nothing sent")
     reader = _reader_for_context(commslib, caller, book, acct, e)
     tid = reader.refs([], chat.strip())
     thread = reader.thread(tid)
@@ -2628,6 +2643,7 @@ def cmd_reply(
     reply_subj, in_reply_to, references = _reply_headers_from(pairs)
     to_names = [str(c["name"]) for c in dec.recipients]
     confirm_recipient = any(c.get("send") != "auto" for c in dec.recipients)
+    text = _signed(commslib, text, caller, dec, e)  # as in cmd_send: before the body is built or saved as a draft
     raw_b64 = _build_raw_message(
         from_addr=acct["address"], to_addrs=dec.handles, subject=reply_subj, text=text,
         in_reply_to=in_reply_to, references=references,

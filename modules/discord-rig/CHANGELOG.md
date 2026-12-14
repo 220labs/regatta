@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- S11, `send --to <label> TEXT [--dry-run]`: send one message to a listed `group` channel in a server Discord reports as owned by the paired owner at send time (`owner_id`), refusing another's server regardless of bot permissions. Gates through `comms`' `decide(..., "send", ...)` before any call, reuses S8's channel resolution and `send --self`'s exact-copy proof (`nonce`, `enforce_nonce`, empty `allowed_mentions`, 2,000 UTF-16 unit limit), and shares the account's daily cap in `sends.jsonl` while keeping `check`'s DM proof line scoped to `self` sends.
+- S11, `send --to <label> TEXT [--dry-run]`: send one message to a listed `group` channel in a server Discord reports as owned by the paired owner at send time (`owner_id`), refusing another's server regardless of bot permissions. Gates through `comms`' `decide(..., "send", ...)` before any call, signs through `comms`' `sign`, reuses S8's channel resolution and `send --self`'s exact-copy proof (`nonce`, `enforce_nonce`, empty `allowed_mentions`, 2,000 UTF-16 unit limit), and shares the account's daily cap in `sends.jsonl` while keeping `check`'s DM proof line scoped to `self` sends.
 
 - S8, listed channels: `chats`, `read <label>` (`--last N`), `read --forwarded` and `handle <channel id>`; `check` adds one line a listed channel. A channel is a book `group` contact whose handle hashes its id; the bot's road resolves it among its servers, judges whose server from Discord's `owner_id` and whether it reads from the roles and overwrites; a confidential scope's entry reads only with `admin_yes`. Others' words appear in `read`'s output alone; `channels.json` holds a cursor a channel. The stand-in grows two servers, followed copies and forwards.
+
+- Robot signature (owner, 2026-12-08): `send --to` appends a blank line and the robot's signature (`comms`' `sign`: `comms/signature`, joined across lines, by default `🤖 sent by an agent`) before the 2,000 UTF-16 unit check and exact-copy proof; a message already ending in it is not signed twice. `send --self` stays unsigned, a household scope (`comms/signature-unsigned`, or when absent any registry scope holding `household`) is never signed, nor is a message already ending in another system's fixed sign-off (`comms/signoffs`); there is no per-message opt-out.
 
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 

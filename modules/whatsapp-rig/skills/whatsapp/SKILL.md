@@ -57,3 +57,5 @@ switch `send.road` to `keys` yourself.
 whatsapp-rig ideas --dry-run    # what would file
 whatsapp-rig ideas              # file the user's own idea messages into the Sparks inbox
 ```
+
+The rig appends the robot's signature to a message to a person (not to a note to self, not for a household caller): show the text with it when asking for a yes, and never add a sign-off of your own.

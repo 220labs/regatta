@@ -35,6 +35,7 @@ OTHER_TK = "6:Wv_y"  # a credential the stub does not know
 OWNER = 1001
 STRANGER = 2002
 BOT_ID = 5
+SIG = "🤖 sent by an agent"  # modules/comms/lib/commslib.py's default robot signature
 FIXTURE_T0 = 1795600000  # the fixture's first message date: every date is loaded relative to it
 
 failed = 0
@@ -276,11 +277,11 @@ def main():
 def run_cases(T: Path, base: str):
     env = clean_env(T, base)
 
-    def run(*args, **extra):
+    def run(*args, cwd=None, **extra):
         e = dict(env)
         e.update(extra)
         r = subprocess.run([sys.executable, str(TOOL)] + list(args), capture_output=True, text=True, env=e,
-                           stdin=subprocess.DEVNULL, timeout=60)
+                           stdin=subprocess.DEVNULL, timeout=60, cwd=cwd)
         seen_text.extend([r.stdout, r.stderr])
         return r.returncode, r.stdout, r.stderr
 
@@ -1041,8 +1042,51 @@ def user_cases(T: Path, run, typed):
     rc, out, _ = run("send", "--to", crew, text, **F)
     sent = [m for d in fdoc()["dialogs"] if d["key"] == -3003 for m in d["messages"] if m.get("mine")]
     check("U10 send --to proved", (rc, "proved by reading it back" in out), (0, True))
-    check("U10 the text sent as typed", [m["text"] for m in sent], [text])
+    check("U10 the text sent as typed, and the robot's signature", [m["text"] for m in sent], [text + "\n\n" + SIG])
     check("U10 one send, one read-back", calls(), ["connect", "send_message", "get_messages", "disconnect"])
+    # U10b — the signature: idempotent, no --unsigned flag, never on Saved Messages, off for household
+    def last_text(key):
+        return [m["text"] for d in fdoc()["dialogs"] if d["key"] == key for m in d["messages"] if m.get("mine")][-1]
+    put_fake()
+    rc, _, err = run("send", "--to", crew, "\r\x07", **F)
+    check("U10b text that cleans empty refuses before signing", (rc, "nothing to send" in err, calls()), (2, True, []))
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "already\n\n" + SIG, **F)
+    check("U10b a text already ending in the signature is not signed twice", (rc, last_text(-3003)),
+          (0, "already\n\n" + SIG))
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "bare", "--unsigned", **F)
+    check("U10b --unsigned is refused as an unknown flag, nothing sent", (rc, calls()), (2, []))
+    put_fake()
+    rc, out, _ = run("send", "--to", "self", "a note to me", **F)
+    check("U10b --to self (Saved Messages) is never signed",
+          (rc, [m["text"] for d in fdoc()["dialogs"] for m in d["messages"] if m.get("mine")][-1]), (0, "a note to me"))
+    house = T / "tg-house"
+    house.mkdir()
+    subprocess.run(["git", "init", "-q", str(house)], check=True)
+    registry = T / "tg-registry.json"
+    registry.write_text(json.dumps({"repos": {}, "scopes": {"hearth": {"confidential": False,
+                                                                       "repos": [str(house), "household"]}}}))
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "bins out", CLAUDE_REPOS_JSON=str(registry), cwd=str(house), **F)
+    check("U10b a household caller sends unsigned by public registry rule", (rc, last_text(-3003)), (0, "bins out"))
+    comms_cfg = T / "config" / "comms"
+    comms_cfg.mkdir(parents=True, exist_ok=True)
+    (comms_cfg / "signature").write_text("🤖\n@acct-robot\n", encoding="utf-8")
+    (comms_cfg / "signature-unsigned").write_text("hearth\n", encoding="utf-8")
+    (comms_cfg / "signoffs").write_text("🎵\nbot-loop\n·\nAI\n", encoding="utf-8")
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "bins out", CLAUDE_REPOS_JSON=str(registry), cwd=str(house), **F)
+    check("U10b a household caller sends unsigned with overlay config in place", (rc, last_text(-3003)), (0, "bins out"))
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "loop line\n\n🎵 bot-loop · AI", CLAUDE_REPOS_JSON=str(registry), cwd=str(T), **F)
+    check("U10b configured comms/signoffs marker is not signed over", (rc, last_text(-3003)),
+          (0, "loop line\n\n🎵 bot-loop · AI"))
+    put_fake()
+    rc, _, _ = run("send", "--to", crew, "elsewhere", CLAUDE_REPOS_JSON=str(registry), cwd=str(T), **F)
+    check("U10b outside the house, configured handle signs without @", (rc, last_text(-3003)),
+          (0, "elsewhere\n\n🤖 acct-robot"))
+    shutil.rmtree(comms_cfg)
     put_fake()
     rc, out, _ = run("send", "--to", "self", "x", "--dry-run", **F)
     check("U10 a dry run sends nothing", (rc, "would send to Saved Messages" in out, "send_message" in calls()),

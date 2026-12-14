@@ -28,6 +28,7 @@ J_FRIEND = FRIEND + AT + PHONE
 J_LID = "900000000000001" + AT + "lid"
 J_LID_PAIRED = "900000000000002" + AT + "lid"
 J_GROUP = "120000000000000001" + AT + "g.us"
+SIG = "🤖 sent by an agent"  # comms' default robot signature
 KEYS = {"road": "keys"}  # the keystroke road, for the cases written before the intent road
 # a caller nobody is at, as the rig reads one: the suite's own runs are attended unless a case says so
 UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
@@ -1222,8 +1223,46 @@ def run_intent_cases(T, now, stubs, run):
     check("I2 a person by the intent is proved", (rc, "proved in the store" in out), (0, True))
     got = runs()[-1]
     check("I2 the send shortcut took a dictionary", (got["name"], json.loads(got["input"])),
-          ("whatsapp-rig send", {"to": FRIEND, "text": "see you at the dock"}))
+          ("whatsapp-rig send", {"to": FRIEND, "text": "see you at the dock\n\n" + SIG}))
     private("I2", out, err)
+
+    # I2b — the robot's signature: on by default to a person, idempotent, never on a note to self, off for
+    # household (by the registry's `household` repo and by `comms/signature-unsigned`); --unsigned is no flag
+    rc, out, err = i("send", "--to", "Ada", "already signed\n\n" + SIG)
+    check("I2b a text already ending in the signature is not signed twice",
+          (rc, json.loads(runs()[-1]["input"])["text"]), (0, "already signed\n\n" + SIG))
+    n_runs = len(runs())
+    rc, out, err = i("send", "--to", "Ada", "no tag please", "--unsigned")
+    check("I2b --unsigned is refused as an unknown flag, nothing sent", (rc, len(runs())), (2, n_runs))
+    (cfg / "comms").mkdir(parents=True, exist_ok=True)
+    (cfg / "comms" / "signoffs").write_text("🎵\nbot-loop\n·\nAI\n|\nbot-loop\n·\nAI\n", encoding="utf-8")
+    rc, out, err = i("send", "--to", "Ada", "a bot's line\n\n🎵 bot-loop · AI")
+    check("I2b another system's fixed sign-off is not signed over",
+          (rc, json.loads(runs()[-1]["input"])["text"]), (0, "a bot's line\n\n🎵 bot-loop · AI"))
+    (cfg / "comms" / "signoffs").unlink()
+    rc, out, err = i("send", "--self", "a note to me")
+    check("I2b --self stays unsigned", (rc, runs()[-1]["input"]), (0, "a note to me"))
+    rc, out, err = i("send", "--to", "self", "also to me")
+    check("I2b --to self stays unsigned", (rc, runs()[-1]["input"]), (0, "also to me"))
+    house = T / "i-house"
+    house.mkdir()
+    subprocess.run(["git", "init", "-q", str(house)], check=True)
+    registry = T / "i-registry.json"
+    registry.write_text(json.dumps({"repos": {}, "scopes": {"hearth": {"confidential": False,
+                                                                       "repos": [str(house), "household"]}}}))
+    rc, out, err = i("send", "--to", "Ada", "bins out", CLAUDE_REPOS_JSON=str(registry), cwd=str(house))
+    check("I2b a household caller sends unsigned by public registry rule",
+          (rc, json.loads(runs()[-1]["input"])["text"]), (0, "bins out"))
+    (cfg / "comms" / "signature").write_text("🤖\n@acct-robot\n", encoding="utf-8")
+    (cfg / "comms" / "signature-unsigned").write_text("hearth\n", encoding="utf-8")
+    rc, out, err = i("send", "--to", "Ada", "bins out", CLAUDE_REPOS_JSON=str(registry), cwd=str(house))
+    check("I2b a household caller sends unsigned with overlay config in place",
+          (rc, json.loads(runs()[-1]["input"])["text"]), (0, "bins out"))
+    rc, out, err = i("send", "--to", "Ada", "elsewhere", CLAUDE_REPOS_JSON=str(registry), cwd=str(T))
+    check("I2b the same registry, outside the house, signs with the configured handle",
+          (rc, json.loads(runs()[-1]["input"])["text"]), (0, "elsewhere\n\n🤖 @acct-robot"))
+    (cfg / "comms" / "signature").unlink()
+    (cfg / "comms" / "signature-unsigned").unlink()
     rc, out, err = i("send", "--to", "Linus", "by the pair")
     check("I2 a paired private id sends to its paired number",
           (rc, json.loads(runs()[-1]["input"])["to"]), (0, PAIRED))

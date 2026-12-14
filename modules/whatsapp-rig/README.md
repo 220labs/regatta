@@ -13,10 +13,20 @@ Desktop on the Mac. It is the first messenger rig; Telegram and iMessage follow 
 | `bin/whatsapp-rig install --shortcuts [--check]` | writes the send road's missing shortcuts, unsigned, for you to sign and add; `--check` reports them without writing |
 | `bin/whatsapp-rig chats` | your chats, newest first, each with an id (`#N`), its kind and its message count; `--json` |
 | `bin/whatsapp-rig read --chat NAME\|#N\|self` | a chat's messages: `--last N` (default 30), `--since ISO`, `--all` adds group events, `--json` |
-| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app's own Siri intent; exits 0 only once the message shows in the store as yours in that chat, 3 if it never does or lands elsewhere; `--dry-run` |
+| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app's own Siri intent; exits 0 only once the message shows in the store as yours in that chat, 3 if it never does or lands elsewhere; `--dry-run`; a message to a person ends with the robot's signature (below) |
 | `bin/whatsapp-rig ideas` | files your own idea messages into a Sparks inbox, one note each, with a cursor; `--dry-run`, `--backfill N` |
 | `skills/whatsapp/` | `/whatsapp`: read a chat, message yourself, or message a person on your word |
 | `tests/check.sh` | the suite: a synthetic store, with stand-ins for the app, `shortcuts` and the keystroke; macOS and Linux |
+
+## The robot's signature
+
+A message to another person ends with a blank line and the robot's signature (`comms/signature`, joined
+across lines, by default `🤖 sent by an agent`; an empty file turns it off), so a reader never takes an
+agent's words for yours (the owner's rule, 2026-12-08). It is comms' `sign`: the text is signed before the
+send and the proof, and a text that already ends in it is left alone. Not signed: `--self` and `--to self`
+(your own chat), a household caller (the scopes named in `comms/signature-unsigned`, or when absent any
+registry scope holding `household`: household keeps its own sign-off), a text that already ends in another
+system's fixed sign-off (`comms/signoffs`); a send to a person has no opt-out.
 
 ## Reach from comms
 

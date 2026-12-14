@@ -80,3 +80,5 @@ gmail-rig propose --chat '#N' [--name "<name>"]
 
 Records a thread's proven sender as a proposed contact (works unattended too); the owner reviews
 and accepts it at a terminal with `comms contact accept <id>`.
+
+The rig appends the robot's signature to a message to a person (not to a note to self, not for a household caller): show the text with it when asking for a yes, and never add a sign-off of your own.

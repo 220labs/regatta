@@ -27,6 +27,10 @@ text in another chat is "misrouted", exit 3 too. A group, and a contact WhatsApp
 private id (`@lid`) with no number paired in the app's contacts, are refused on both roads. An
 unattended caller sends only to the owner, or to a chat `send.unattended_to` names.
 
+A send to another person carries the robot's signature: a blank line, then `comms/signature`
+(by default `🤖 sent by an agent`; a household scope sends unsigned). `--self` notes to yourself
+stay unsigned; a send to a person has no opt-out (an empty `comms/signature` turns it off).
+
 No number is ever printed: a chat is named by its name or its `#N` (the store's row), and the
 number behind it is looked up at send time. Ideas take only the owner's own outgoing messages,
 never one another person sent; a forward is the owner's outgoing message and is filed as one (the
@@ -286,6 +290,30 @@ def resolve_book_chat(s, ref, ctx, *, sending=False):
     if sending and state not in ("self", "listed"):
         raise Refused("no such contact")
     return chat, contact
+
+
+# The signature when comms cannot be loaded (its scope is then unknown, so non-household): the same line comms'
+# `DEFAULT_SIGNATURE` holds. Only the fallback; every other road signs through comms' `sign`.
+FALLBACK_SIGNATURE = "🤖 sent by an agent"
+
+
+def sign_text(a: argparse.Namespace, text: str) -> str:
+    """`text` with the robot's signature, by comms' `sign` on the caller's scopes and the book's account (a
+    household scope sends unsigned). With no account on the book (legacy reach) comms is loaded just for the
+    caller; where it will not load, the scope is unknown and the text signs as any non-household one."""
+    if a.book:
+        lib, caller, _book, acct = a.book
+        if not hasattr(lib, "sign"):
+            raise Refused("comms API 1 is required")
+        return lib.sign(text, (caller, acct))
+    try:
+        lib, caller, _book = load_comms()
+    except Refused:
+        lib = None
+    if lib is None or not hasattr(lib, "sign"):
+        body = text.rstrip()
+        return text if not body or body.endswith(FALLBACK_SIGNATURE) else body + "\n\n" + FALLBACK_SIGNATURE
+    return lib.sign(text, caller)
 
 
 def book_send(ctx, chat, contact, dry_run=False):
@@ -1096,6 +1124,8 @@ def cmd_send(a):
         a.book_road = "self" if chat is None or chat["kind"] == "self" else ("auto" if auto else "confirm")
     if chat is not None and chat["kind"] == "self":
         a.self = True  # the chat with yourself by name or #N: the same road as --self, every own id
+    if not a.self:
+        text = sign_text(a, text)  # before the proof: it looks for exactly the text that is sent
     if a.self:
         own = [j for j in s.own_jids() if j.endswith("@s.whatsapp.net")]
         if not own:

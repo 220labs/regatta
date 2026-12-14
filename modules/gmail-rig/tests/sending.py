@@ -8,6 +8,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -217,6 +219,73 @@ class SendingSuite(unittest.TestCase):
         self.assertEqual(row["sent"], 2)
         self.assertEqual(row["drafted"], 3)
         self.assertEqual(row["confirm_auto"], 0)
+        self._assert_state_clean()
+
+    def test_robot_signature_default_idempotent_household_and_self(self):
+        sig = "🤖 sent by an agent"
+        self.raw["accounts"][0]["cap"] = 15  # room for every send below; the cap is not what this tests
+        self.save_book()
+        # Signed by default: the body ends in a blank line and the signature, on send and on reply.
+        self.run_cli("send", "--to", "Auto One", "--subject", "Hi", "Plain note",
+                     code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[0]["body"].rstrip(), "Plain note\n\n" + sig)
+        listed = json.loads(self.run_cli("chats", "--json")[0])["data"]
+        chat_auto = next(r["chat"] for r in listed if r["sender"] == "Auto One")
+        self.run_cli("reply", "--chat", chat_auto, "Got it", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[1]["body"].rstrip(), "Got it\n\n" + sig)
+
+        # A draft keeps the signed text, and a text already ending in the signature is not signed twice.
+        self.run_cli("send", "--to", "Confirm One", "Draft note\n\n" + sig, code=4)
+        draft = next(iter(self.provider.drafts.values()))
+        body = base64.urlsafe_b64decode(draft["message"]["payload"]["body"]["data"] + "==").decode("utf-8")
+        self.assertEqual(body.count(sig), 1)
+
+        # No per-message opt-out: --unsigned is no flag on send or reply, and an unattended send is signed.
+        self.run_cli("send", "--to", "Auto One", "--unsigned", "Bare note", code=2, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.run_cli("reply", "--chat", chat_auto, "--unsigned", "Bare reply", code=2, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.run_cli("send", "--to", "Auto One", "Plain note", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[2]["body"].rstrip(), "Plain note\n\n" + sig)
+        self.run_cli("reply", "--chat", chat_auto, "Plain reply", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[3]["body"].rstrip(), "Plain reply\n\n" + sig)
+
+        # --self is the owner's own channel: never signed.
+        self.run_cli("send", "--self", "--subject", "Note", "Remind me", code=0)
+        self.assertEqual(self.provider.sent_raw[4]["body"].rstrip(), "Remind me")
+
+        # Household by public registry rule (scope hearth lists household beside this checkout): unsigned.
+        reg_obj = json.loads(self.fix["reg"].read_text())
+        reg_obj["scopes"]["hearth"] = {"confidential": False, "repos": ["open-repo", "household"]}
+        self.fix["reg"].write_text(json.dumps(reg_obj))
+        subprocess.run(["git", "init", "-q", str(self.fix["open"])], check=True, timeout=10)  # a scope member is a checkout
+        self.assertEqual(self.comms.caller_scope().word, "open:hearth")
+        self.run_cli("send", "--to", "Auto One", "House note", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[5]["body"].rstrip(), "House note")
+
+        # Overlay config in place (one word per line): household stays unsigned; signoffs skipped; non-household signs handle.
+        comms_cfg = self.fix["cfg"] / "comms"
+        (comms_cfg / "signature").write_text("🤖\n@acct-robot\n", encoding="utf-8")
+        (comms_cfg / "signature-unsigned").write_text("hearth\n", encoding="utf-8")
+        (comms_cfg / "signoffs").write_text("🎵\nbot-loop\n·\nAI\n", encoding="utf-8")
+        self.run_cli("send", "--to", "Auto One", "Overlay house note", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[6]["body"].rstrip(), "Overlay house note")
+        (comms_cfg / "signature-unsigned").write_text("other-house\n", encoding="utf-8")
+        self.run_cli("send", "--to", "Auto One", "Bot reply\n\n🎵 bot-loop · AI",
+                     code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[7]["body"].rstrip(), "Bot reply\n\n🎵 bot-loop · AI")
+        self.run_cli("send", "--to", "Auto One", "Work note", code=0, env_extra={"REGATTA_UNATTENDED": "1"})
+        self.assertEqual(self.provider.sent_raw[8]["body"].rstrip(), "Work note\n\n🤖 @acct-robot")
+
+        # Explicit env= passed directly to cmd_send / cmd_reply overrides os.environ's REGATTA_CONFIG for sign().
+        alt_cfg = self.root / "alt-cfg"
+        shutil.copytree(self.fix["cfg"], alt_cfg)
+        (alt_cfg / "comms/signature").write_text("🤖\n@acct-alt\n", encoding="utf-8")
+        (alt_cfg / "comms/signature-unsigned").write_text("other-house\n", encoding="utf-8")
+        alt_env = dict(os.environ, REGATTA_CONFIG=str(alt_cfg), REGATTA_UNATTENDED="1")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(self.gmail.cmd_send(self.comms, "acct-open", to="Auto One", text="Alt send", env=alt_env), 0)
+            self.assertEqual(self.gmail.cmd_reply(self.comms, "acct-open", chat=chat_auto, text="Alt reply", env=alt_env), 0)
+        self.assertEqual(self.provider.sent_raw[9]["body"].rstrip(), "Alt send\n\n🤖 @acct-alt")
+        self.assertEqual(self.provider.sent_raw[10]["body"].rstrip(), "Alt reply\n\n🤖 @acct-alt")
         self._assert_state_clean()
 
     def test_send_self_and_scope_rules(self):

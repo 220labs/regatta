@@ -1868,6 +1868,7 @@ def test_listed_channels(T: Path, srv: stub.StubServer) -> None:
 
 
 SEND_TO_CANARY = "channel-canary-words"
+SIG = "🤖 sent by an agent"
 
 
 def post_calls(srv: stub.StubServer) -> int:
@@ -1924,6 +1925,7 @@ def test_send_to(T: Path, srv: stub.StubServer) -> None:
         ("unattended confirm", ["send", "--to", "Confirm Chan", SEND_TO_CANARY], u_env, None, "confirm on a messenger"),
         ("2001 ASCII too long", ["send", "--to", "Plain Chan", "a" * 2001], u_env, None, "2000 limit"),
         ("1001 emoji too long", ["send", "--to", "Plain Chan", "\U0001F600" * 1001], u_env, None, "2000 limit"),
+        ("1000 emoji signed over 2000", ["send", "--to", "Plain Chan", "\U0001F600" * 1000], u_env, None, "2000 limit"),
         ("blank text", ["send", "--to", "Plain Chan", "   "], u_env, None, "nothing to send"),
     ):
         rc_x, _, err_x = run_cli(args, env_x, cwd=cwd_x)
@@ -1964,17 +1966,20 @@ def test_send_to(T: Path, srv: stub.StubServer) -> None:
     check("send --to body has nonce, enforce_nonce and empty allowed_mentions",
           (body.get("enforce_nonce"), 1 <= len(str(body.get("nonce", ""))) <= 25, body.get("allowed_mentions")),
           (True, True, {"parse": []}))
-    check("send --to stored in target channel", srv.state.chan_messages[stub.CH_COPIES][-1]["content"], SEND_TO_CANARY)
+    check("send --to stored in target channel with robot signature",
+          srv.state.chan_messages[stub.CH_COPIES][-1]["content"], SEND_TO_CANARY + "\n\n" + SIG)
     _, out_ck, _ = run_cli(["check"], a_env)
     has("channel send alone leaves check line 6 owed (DM unproved)", out_ck.splitlines()[5], "owed  dm: opens, no send proved yet")
 
-    # Shared daily cap (cap=2): unattended send --to (exact 2000 UTF-16) + unattended send --self -> 3rd hits cap
-    rc_u1, _, _ = run_cli(["send", "--to", "Plain Chan", "\U0001F600" * 1000], u_env)
+    # Shared daily cap (cap=2): unattended send --to (exact 2000 UTF-16 signed) + unattended send --self -> 3rd hits cap
+    exact_signed = "\U0001F600" * 989 + "a"
+    rc_u1, _, _ = run_cli(["send", "--to", "Plain Chan", exact_signed], u_env)
     rc_u2, _, _ = run_cli(["send", "--self", SEND_TO_CANARY], u_env)
     srv.state.calls.clear()
     rc_u3, _, err_u3 = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], u_env)
     check("shared cap: 2 unattended sends pass, 3rd refuses with 0 calls",
           (rc_u1, rc_u2, rc_u3, "confirm on a messenger" in err_u3, len(srv.state.calls)), (0, 0, 2, True, 0))
+    check("send --self stays unsigned", srv.state.messages[-1]["content"], SEND_TO_CANARY)
     rc_a2, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
     check("attended send --to at cap succeeds on owner's word", rc_a2, 0)
     sf = c / "state/discord-rig/sends.jsonl"
@@ -2020,6 +2025,62 @@ def test_send_to(T: Path, srv: stub.StubServer) -> None:
     srv.state.calls.clear()
     rc_401_2, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], a_env)
     check("401 latch stops next send --to with 0 calls", (rc_401_2, len(srv.state.calls)), (2, 0))
+
+
+def test_robot_signature(T: Path, srv: stub.StubServer) -> None:
+    import hashlib
+    hdl = lambda cid: "group:" + hashlib.sha256(cid.encode()).hexdigest()[:12]  # noqa: E731
+    c = T / "c_sig"
+    proj = c / "projects"
+    house_repo = proj / "houserepo"
+    make_git_repo(house_repo)
+    reg = {
+        "repos": {"houserepo": {}},
+        "scopes": {"hearth": {"confidential": False, "repos": ["houserepo", "household"]}},
+    }
+    reg_p = c / "config/wharf/repos.json"
+    reg_p.parent.mkdir(parents=True, exist_ok=True)
+    reg_p.write_text(json.dumps(reg) + "\n", encoding="utf-8")
+    (c / "config/regatta").mkdir(parents=True, exist_ok=True)
+    (c / "config/regatta/projects").write_text(str(proj) + "\n", encoding="utf-8")
+    write_host(c, "otherbox")
+    write_bot(c, paired_bot_doc())
+    write_book(c, [{"id": "discord", "rig": "discord", "scopes": ["public"], "watch": "watchbox", "cap": 20}], [
+        {"name": "Plain Chan", "kind": "group", "scopes": ["public"], "send": "auto",
+         "handles": {"discord": hdl(stub.CH_TEXT)}},
+    ])
+    env = base_env(c, srv.base, {"CLAUDE_REPOS_JSON": str(reg_p), "REGATTA_UNATTENDED": "1"})
+    srv.state.reset()
+
+    def last_sent() -> str:
+        return str(srv.state.chan_messages[stub.CH_TEXT][-1]["content"])
+
+    # Already ending in the signature -> not signed twice
+    rc_idem, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY + "\n\n" + SIG], env, cwd=T)
+    check("send --to already ending in signature is not signed twice", (rc_idem, last_sent()),
+          (0, SEND_TO_CANARY + "\n\n" + SIG))
+
+    # No per-message opt-out: --unsigned is no flag (the owner's rule allows only an empty comms/signature)
+    rc_un, _, _ = run_cli(["send", "--to", "Plain Chan", "bare", "--unsigned"], env, cwd=T)
+    check("send --to --unsigned is refused as an unknown flag", rc_un, 2)
+
+    # Household caller sends unsigned by public registry rule
+    rc_hh, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], env, cwd=house_repo)
+    check("household caller sends unsigned by public registry rule", (rc_hh, last_sent()), (0, SEND_TO_CANARY))
+
+    # Overlay config (one word per line): household unsigned, signoffs left alone, non-household signs @acct-robot
+    comms_cfg = c / "config/comms"
+    (comms_cfg / "signature").write_text("🤖\n@acct-robot\n", encoding="utf-8")
+    (comms_cfg / "signature-unsigned").write_text("hearth\n", encoding="utf-8")
+    (comms_cfg / "signoffs").write_text("🎵\nbot-loop\n·\nAI\n", encoding="utf-8")
+    rc_ho, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], env, cwd=house_repo)
+    check("household caller sends unsigned with overlay config", (rc_ho, last_sent()), (0, SEND_TO_CANARY))
+    rc_so, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY + "\n\n🎵 bot-loop · AI"], env, cwd=T)
+    check("configured comms/signoffs marker is not signed over", (rc_so, last_sent()),
+          (0, SEND_TO_CANARY + "\n\n🎵 bot-loop · AI"))
+    rc_wk, _, _ = run_cli(["send", "--to", "Plain Chan", SEND_TO_CANARY], env, cwd=T)
+    check("outside household, configured handle signs on Discord", (rc_wk, last_sent()),
+          (0, SEND_TO_CANARY + "\n\n🤖 @acct-robot"))
 
 
 def test_g4_no_leaks(T: Path) -> None:
@@ -2073,6 +2134,7 @@ def main() -> int:
         _test_failure_logbook_and_report(T, srv)
         test_listed_channels(T, srv)
         test_send_to(T, srv)
+        test_robot_signature(T, srv)
         test_g4_no_leaks(T)
     print("\ndiscord-rig: %d passed, %d failed" % (passed, failed))
     return 0 if failed == 0 else 1

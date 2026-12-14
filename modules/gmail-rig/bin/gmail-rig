@@ -14,7 +14,8 @@
     gmail-rig [--account ID] read --chat NAME|#N|self [--last N] [--since ISO] [--json]
         read mail as untrusted data, with addresses removed
     gmail-rig [--account ID] send (--self | --to NAME[;NAME...]) [--subject S] TEXT [--dry-run]
-        ask comms; send (exit 0), save a draft (exit 4), refuse (exit 2), or unproved (exit 3)
+        ask comms; send (exit 0), save a draft (exit 4), refuse (exit 2), or unproved (exit 3);
+        a message to a contact ends with the robot's signature, never a note to --self or a household scope's
     gmail-rig [--account ID] send --draft #N [--dry-run]
         send a rig-made waiting draft attended after all seven checks
     gmail-rig [--account ID] reply --chat #N TEXT [--dry-run]

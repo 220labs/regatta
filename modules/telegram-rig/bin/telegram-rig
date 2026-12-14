@@ -13,6 +13,11 @@
   telegram-rig read --chat NAME|#N|self [--last N] [--since T] [--json]   one chat's messages; no read receipt
   telegram-rig send --to NAME|#N|self TEXT [--dry-run]  a message as the owner, proved by reading it back
 
+A message `send --to` sends to another chat carries the robot's signature (a blank line, then `comms/signature` with
+any `@` before a handle dropped so Telegram never links it as a mention, by default `🤖 sent by an agent`; comms'
+`sign` leaves a household scope unsigned); `--to self` (Saved Messages), `--self` (the bot's notice to the owner) and
+nothing else leaves it off. Saved Messages named by its `#N` or its name is signed: name it `self`.
+
 Exit codes, the family's (whatsapp-rig's): 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
 
 The bot road is a bot the owner makes at BotFather, reached over the Bot API with the standard library alone:
@@ -604,12 +609,45 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 code units
 
 
+# Telegram's line drops any `@` before a handle: it would auto-link `@acct-robot` as a mention of `@acct` (a username
+# has no hyphen), notifying whoever holds that name, so this rig calls `comms.sign(..., mentions=False)`. The generic
+# default is the fallback when comms cannot be loaded: its scope is then unknown, so non-household, and signs.
+FALLBACK_SIGNATURE = "🤖 sent by an agent"
+
+
+def sign_text(text: str) -> str:
+    """`text` with the robot's signature through comms' `sign` on the caller's scopes (household stays unsigned).
+    This rig needs no comms to run, so one that is absent or will not load signs as a non-household caller."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load the rig's core finder
+        import find_core
+        hooks = next((str(c) for c in find_core.candidates() if (c / "common.py").is_file()), None)
+        if hooks is None:
+            raise ImportError("the regatta core is missing")
+        sys.path.insert(0, hooks)  # cq: path-load the core resolves the comms peer
+        import common
+        mod = common.module_path("comms")
+        if not mod:
+            raise ImportError("comms is missing")
+        lib = common.load_source("telegram_comms", str(Path(mod) / "lib/commslib.py"))
+        if lib.API != 1:
+            raise ImportError("comms API 1 is required")
+        return lib.sign(text, lib.caller_scope(), mentions=False)
+    except Exception:  # cq: broad-except any comms that does not load or read: the scope is unknown, so it signs
+        body = text.rstrip()
+        return text if not body or body.endswith(FALLBACK_SIGNATURE) else body + "\n\n" + FALLBACK_SIGNATURE
+
+
 def cmd_send(a: argparse.Namespace) -> int:
     text = telegram_text(a.text)  # cleaned and trimmed as Telegram keeps it, so the copy it returns compares
     if not text:
         raise Refused("nothing to send")
     if not encodes(text):
         raise Refused("the text is not valid UTF-8: nothing sent")
+    if a.to is not None and a.to.strip() != "self":
+        text = telegram_text(sign_text(text))  # the user road to another chat; before the length check, which counts it
+        if not encodes(text):
+            raise Refused("the text is not valid UTF-8: nothing sent")
     n = utf16_len(text)
     if n > MAX_TEXT:
         raise Refused("the text is %d characters, over Telegram's %d for one message: shorten it (the rig never "

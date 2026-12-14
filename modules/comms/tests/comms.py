@@ -1185,6 +1185,7 @@ def run_suite(T: Path) -> None:
     _run_s3_hardening_tests(commslib, T, hm, cfg, projects, reg_data, reg_file, run_cli)
     _run_s13_custody_and_ledgers(commslib, T, hm, run_cli)
     _run_self_cases(commslib, reg_data)
+    _run_signature_cases(commslib, T)
     _run_book_file_cases(T, hm)
 
     # G4: zero @, addresses, phone numbers or private contact notes in any non-accept CLI stdout/stderr.
@@ -1241,6 +1242,149 @@ def _run_self_cases(lib: Any, reg: dict[str, Any]) -> None:
         "contacts": []}, [])
     check("mail self still resolves as an ordinary contact name",
           str(lib.decide(mail, lib.Caller("open"), "send", "mail", "self", sends_today=0)), "no such contact")
+
+
+def _run_signature_cases(lib: Any, T: Path) -> None:
+    """The robot's signature: signed by default, idempotent, unsigned for household and by the owner's config."""
+    sig = "🤖 sent by an agent"
+    handle_sig = "🤖 @acct-robot"
+    cfg = T / "signature-config"
+    (cfg / "comms").mkdir(parents=True)
+    (cfg / "wharf").mkdir(parents=True)
+    kw = {"config_dir": cfg}
+    check("sig: no private defaults in code", (lib.DEFAULT_SIGNATURE, lib.DEFAULT_UNSIGNED_SCOPES, lib.KNOWN_SIGNOFFS),
+          (sig, (), ()))
+    check("sig: the default signature", lib.signature(None, **kw), sig)
+    check("sig: signed by default, a blank line then the signature", lib.sign("hello", None, **kw), "hello\n\n" + sig)
+    check("sig: trailing whitespace is cut before the blank line", lib.sign("hello \n\n", "venture", **kw),
+          "hello\n\n" + sig)
+    again = lib.sign("hello", "venture", **kw)
+    check("sig: idempotent", lib.sign(again, "venture", **kw), again)
+    check("sig: a text already ending in it is left alone", lib.sign("a\n\n" + sig + "\n", None, **kw),
+          "a\n\n" + sig + "\n")
+    check("sig: an empty text stays empty", lib.sign("", None, **kw), "")
+    # household without comms/signature-unsigned: a registry scope holding the `household` repo is unsigned
+    # (an umbrella `*` glob never makes every repo household)
+    reg_house = {
+        "repos": {"hearth": {}, "household": {}, "venture": {}},
+        "scopes": {
+            "hearth": {"confidential": False, "repos": ["hearth", "household"]},
+            "venture": {"confidential": False, "repos": ["venture"]},
+            "all-open": {"confidential": False, "repos": ["*"]},
+        },
+    }
+    (cfg / "wharf" / "repos.json").write_text(json.dumps(reg_house), encoding="utf-8")
+    check("sig: registry scope holding household is unsigned by default", lib.unsigned_scopes(**kw),
+          frozenset({"hearth"}))
+    check("sig: household by scope name is unsigned", lib.sign("bins", "hearth", **kw), "bins")
+    check("sig: household folds case", lib.sign("bins", "Hearth", **kw), "bins")
+    check("sig: household by Caller is unsigned", lib.sign("bins", lib.Caller("open:hearth", reg=reg_house), **kw),
+          "bins")
+    check("sig: household by Caller.reg without repos.json on disk is unsigned",
+          lib.sign("bins", lib.Caller("open:fam", scopes=("fam",),
+                                      reg={"repos": {}, "scopes": {"fam": {"repos": ["household"]}}}), **kw), "bins")
+    check("sig: Caller.reg snapshot wins over ambient repos.json on disk",
+          lib.sign("bins", lib.Caller("open:hearth", scopes=("hearth",),
+                                      reg={"repos": {}, "scopes": {"hearth": {"repos": ["hearth"]}}}), **kw),
+          "bins\n\n" + sig)
+    check("sig: household by the account's scopes is unsigned",
+          lib.sign("bins", (lib.Caller("open:"), {"id": "x", "scopes": ["hearth"]}), **kw), "bins")
+    check("sig: household by the Decision's account is unsigned",
+          lib.sign("bins", lib.Decision("send", account={"scopes": ["hearth"]}), **kw), "bins")
+    check("sig: one household scope among several stays unsigned",
+          lib.sign("bins", lib.Caller("open:venture,hearth", scopes=("venture", "hearth")), **kw), "bins")
+    check("sig: an umbrella glob scope in repos.json still signs", lib.sign("hi", "all-open", **kw), "hi\n\n" + sig)
+    check("sig: another scope signs", lib.sign("hi", lib.Caller("open:venture", scopes=("venture",)), **kw),
+          "hi\n\n" + sig)
+    check("sig: a public account signs", lib.sign("hi", {"scopes": ["public"]}, **kw), "hi\n\n" + sig)
+    check("sig: a confidential or torn caller signs",
+          (lib.sign("hi", lib.Caller("conf:acme", scopes=("acme",)), **kw), lib.sign("hi", lib.Caller("torn:"), **kw)),
+          ("hi\n\n" + sig,) * 2)
+    # another system's fixed sign-off is left alone via comms/signoffs: both one-line and bootstrap's one-word-per-line
+    (cfg / "comms" / "signoffs").write_text("🎵\nbot-loop\n·\nAI\n|\nbot-loop\n·\nAI\n", encoding="utf-8")
+    pr = "answer\n\n🎵 bot-loop · AI"
+    check("sig: comms/signoffs survives bootstrap's one-word-per-line split", lib.sign(pr, None, **kw), pr)
+    check("sig: second |-separated sign-off matches too", lib.sign("x bot-loop · AI", None, **kw), "x bot-loop · AI")
+    check("sig: a sign-off elsewhere in the text does not stop it",
+          lib.sign("🎵 bot-loop · AI said hi", None, **kw), "🎵 bot-loop · AI said hi\n\n" + sig)
+    (cfg / "comms" / "signoffs").write_text("--\nBot\nBert\n", encoding="utf-8")
+    check("sig: a single multi-word sign-off split one word per line joins whole",
+          (lib.sign("hi\n-- Bot Bert", None, **kw), lib.sign("hi Bert", None, **kw)),
+          ("hi\n-- Bot Bert", "hi Bert\n\n" + sig))
+    (cfg / "comms" / "signoffs").write_text("-- Bot Bert\n-- Second Bot\n", encoding="utf-8")
+    check("sig: hand-written multi-word sign-offs one per line both match",
+          (lib.sign("hi\n-- Bot Bert", None, **kw), lib.sign("hi\n-- Second Bot", None, **kw)),
+          ("hi\n-- Bot Bert", "hi\n-- Second Bot"))
+    (cfg / "comms" / "signoffs").unlink()
+    # configured handle signature (single-line and bootstrap's one-word-per-line) and mentions=False
+    (cfg / "comms" / "signature").write_text("🤖\n@acct-robot\n", encoding="utf-8")
+    check("sig: comms/signature joins lines written one word per line", lib.sign("hi", None, **kw),
+          "hi\n\n" + handle_sig)
+    check("sig: mentions=False drops the @", lib.sign("hi", None, mentions=False, **kw), "hi\n\n🤖 acct-robot")
+    check("sig: mentions=False is idempotent",
+          lib.sign("hi\n\n🤖 acct-robot", None, mentions=False, **kw), "hi\n\n🤖 acct-robot")
+    check("sig: mentions=False rewrites an existing @-handle signature without double-signing",
+          lib.sign("hi\n\n🤖 @acct-robot", None, mentions=False, **kw), "hi\n\n🤖 acct-robot")
+    (cfg / "comms" / "signature").write_text("-- sent by a robot\n", encoding="utf-8")
+    check("sig: comms/signature sets a single-line signature", lib.sign("hi", None, **kw), "hi\n\n-- sent by a robot")
+    (cfg / "comms" / "signature").write_text("", encoding="utf-8")
+    check("sig: an empty comms/signature turns it off", lib.sign("hi", None, **kw), "hi")
+    (cfg / "comms" / "signature").write_text("bad\n\x07\nline\n", encoding="utf-8")
+    check("sig: a signature with a control character falls back", lib.signature(None, **kw), sig)
+    (cfg / "comms" / "signature").write_text("🧑‍💻\n@@acct-robot\n", encoding="utf-8")
+    check("sig: ZWJ emoji kept and repeated/fullwidth @ dropped when mentions=False",
+          (lib.sign("hi", None, **kw), lib.sign("hi", None, mentions=False, **kw)),
+          ("hi\n\n🧑‍💻 @@acct-robot", "hi\n\n🧑‍💻 acct-robot"))
+    (cfg / "comms" / "signature").write_text("sent by bot@relay\n", encoding="utf-8")
+    check("sig: mentions=False keeps an @ inside a word (an e-mail address)",
+          lib.sign("hi", None, mentions=False, **kw), "hi\n\nsent by bot@relay")
+    (cfg / "comms" / "signature").unlink()
+    # a torn caller never borrows the registry's default exemption through an account scope
+    check("sig: a torn caller paired with an account still signs",
+          lib.sign("hi", (lib.Caller("torn:"), {"scopes": ["hearth"]}), **kw), "hi\n\n" + sig)
+    # comms/signature-unsigned overrides the registry's default (an empty, non-plain or broken file leaves no scope exempt)
+    sig_fifo = T / "sig-fifo"
+    os.mkfifo(sig_fifo)
+    (cfg / "comms" / "signature-unsigned").symlink_to(sig_fifo)
+    check("sig: a FIFO comms/signature-unsigned never blocks and fails toward signing",
+          lib.sign("a", "hearth", **kw), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").unlink()
+    dangling_cfg = T / "dangling-sig-cfg"
+    (dangling_cfg / "wharf").mkdir(parents=True)
+    (dangling_cfg / "wharf" / "repos.json").write_text(json.dumps(reg_house), encoding="utf-8")
+    (dangling_cfg / "comms").symlink_to(T / "missing-comms-dir")
+    check("sig: a dangling <config>/comms folder link fails toward signing",
+          lib.sign("a", "hearth", config_dir=dangling_cfg), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").symlink_to(cfg / "comms" / "missing-target")
+    check("sig: a dangling comms/signature-unsigned fails toward signing",
+          lib.sign("a", "hearth", **kw), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").unlink()
+    (cfg / "comms" / "signature-unsigned").write_bytes(b"\xff\xfe")
+    check("sig: a non-UTF-8 comms/signature-unsigned fails toward signing",
+          lib.sign("a", "hearth", **kw), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").write_text("", encoding="utf-8")
+    check("sig: an empty comms/signature-unsigned leaves no scope exempt",
+          lib.sign("a", "hearth", **kw), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").write_text("house\nfamily\n", encoding="utf-8")
+    check("sig: comms/signature-unsigned names the household scopes",
+          (lib.sign("a", "house", **kw), lib.sign("a", "hearth", **kw)), ("a", "a\n\n" + sig))
+    check("sig: the environment's config dir is read too",
+          lib.sign("a", "house", env={"REGATTA_CONFIG": str(cfg)}), "a")
+    check("sig: a torn caller paired with a listed account scope still signs with comms/signature-unsigned",
+          lib.sign("a", (lib.Caller("torn:"), {"scopes": ["house"]}), **kw), "a\n\n" + sig)
+    (cfg / "comms" / "signature-unsigned").unlink()
+    other_reg = T / "other-repos.json"
+    other_reg.write_text(json.dumps({"repos": {}, "scopes": {}}), encoding="utf-8")
+    old_env_reg = os.environ.get("CLAUDE_REPOS_JSON")
+    os.environ["CLAUDE_REPOS_JSON"] = str(other_reg)
+    try:
+        check("sig: an explicit env without CLAUDE_REPOS_JSON ignores os.environ's",
+              lib.sign("a", "hearth", env={"REGATTA_CONFIG": str(cfg)}), "a")
+    finally:
+        if old_env_reg is None:
+            os.environ.pop("CLAUDE_REPOS_JSON", None)
+        else:
+            os.environ["CLAUDE_REPOS_JSON"] = old_env_reg
 
 
 def _run_book_file_cases(T: Path, hm: Path) -> None:

@@ -98,6 +98,19 @@ unconfirmed for ten minutes, so a `bot pair` polling meanwhile, on this host or 
 
 ## The user road: your own chats, and sending as you
 
+### The robot's signature
+
+`send --to` ends a message to another chat with a blank line and the robot's signature (`comms/signature`, by
+default `🤖 sent by an agent`; the owner's rule, 2026-12-08), so a reader never takes an agent's words for
+yours. It is comms' `sign(..., mentions=False)`, loaded through the core when it can be (the rig still needs
+no comms to run: without it the caller counts as non-household and signs with the generic fallback). Not
+signed: `--to self` (Saved Messages; name it `self`, a `#N` of it is signed), the bot road's `send --self`, a
+household caller (`comms/signature-unsigned`, or when absent any registry scope holding `household`: household
+keeps its own sign-off), a text ending in a marker from `comms/signoffs`. Any
+leading `@` before a handle in `comms/signature` is dropped (`🤖 @acct-robot` becomes `🤖 acct-robot`) because
+Telegram would auto-link `@acct-robot` as a mention of `@acct` (a username has no hyphen); no live message was
+sent to test it.
+
 ### Its limits
 
 - **A key to the whole account.** A session of the user API is your account: every chat, every contact,

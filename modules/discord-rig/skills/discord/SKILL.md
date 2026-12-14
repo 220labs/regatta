@@ -21,7 +21,7 @@ Run `"${CLAUDE_SKILL_DIR}/../../bin/discord-rig"` (or `discord-rig` on `PATH`).
 
 - `discord-rig check` — eight readiness checks and one line a listed channel (`0` ready, `1` owed or failed).
 - `discord-rig send --self TEXT [--dry-run]` — check `comms` and send one message to the paired owner when authorized.
-- `discord-rig send --to LABEL TEXT [--dry-run]` — check `comms` and live server ownership, and send one message to a listed channel in a server the owner runs when authorized.
+- `discord-rig send --to LABEL TEXT [--dry-run]` — check `comms` and live server ownership, and send one message (signed through `comms`' `sign` unless household) to a listed channel in a server the owner runs when authorized.
 - `discord-rig chats` — each listed channel: the book's label, its road, whose server, `reads` or `owed` with the reason.
 - `discord-rig read <label> [--last N]` — a listed channel's messages after its cursor (the time, a 6-hex author tag, the text; `(copy)` for a followed post); `--last N` rereads the newest N.
 - `discord-rig read --forwarded` — what the owner forwarded into the bot's DM, with no author.

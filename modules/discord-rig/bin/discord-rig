@@ -6,7 +6,7 @@
   discord-rig bot set                             store the bot credential from an attended terminal without echo
   discord-rig bot pair [--id [ID]] [--replace]    pair with the application's owner and open the DM
   discord-rig send --self TEXT [--dry-run]        send one message to yourself, proved by Discord's copy
-  discord-rig send --to LABEL TEXT [--dry-run]    send one message to a listed channel in a server you run
+  discord-rig send --to LABEL TEXT [--dry-run]  send one message to a listed channel in a server you run
   discord-rig ideas [--dry-run | --report]        file DM ideas into Sparks, preview, or report filing lag
   discord-rig chats                               each listed channel: its label, road, whose server, reads or owed
   discord-rig read <label> [--last N]             a listed channel's messages after its cursor, as data
@@ -1055,7 +1055,7 @@ def encodes_utf8(text: str) -> bool:
     return True
 
 
-def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int, dict[str, Any] | None]:
+def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, str, int, dict[str, Any] | None]:
     comms, comms_err = load_comms()
     if comms is None:
         raise Refused("comms at API 1 is required for send (%s)" % comms_err)
@@ -1091,10 +1091,17 @@ def _send_gate(a: argparse.Namespace) -> tuple[Any, dict[str, Any], str, int, di
         raise Refused("nothing to send")
     if not encodes_utf8(text):
         raise Refused("the text is not valid UTF-8: nothing sent")
+    if contact is not None:
+        # `--self` is a note to the owner and stays unsigned; `send --to` takes the robot's signature
+        # before the length check and exact-copy proof (the owner's rule, 2026-12-08: every agent message,
+        # no per-message opt-out; an empty `comms/signature` is the owner's one off switch).
+        if not hasattr(comms, "sign"):  # a comms older than the signature, still at API 1
+            raise Refused("comms here predates the robot's signature: update comms; nothing sent")
+        text = comms.sign(text, (caller, acct))
     n = utf16_len(text)
     if n > MAX_UTF16:
         raise Refused("the text is %d UTF-16 units, over Discord's %d limit: shorten it (never split)" % (n, MAX_UTF16))
-    return caller, acct, verdict, n, contact
+    return caller, acct, verdict, text, n, contact
 
 
 def _resolve_send_target(api: Api, bot: dict[str, Any], contact: dict[str, Any]) -> dict[str, Any]:
@@ -1109,7 +1116,7 @@ def _resolve_send_target(api: Api, bot: dict[str, Any], contact: dict[str, Any])
 
 
 def cmd_send(a: argparse.Namespace) -> int:
-    caller, _, verdict, n, contact = _send_gate(a)
+    caller, _, verdict, text, n, contact = _send_gate(a)
     bot = load_bot()
     owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
     if not (valid_snowflake(owner_id) and valid_snowflake(dm_id) and valid_snowflake(bot_id)):
@@ -1118,7 +1125,7 @@ def cmd_send(a: argparse.Namespace) -> int:
         raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
     if a.dry_run:
         if contact is not None:
-            hide = (str(owner_id), str(dm_id)) + ((a.text,) if len(a.text) >= 4 else ())
+            hide = (str(owner_id), str(dm_id)) + tuple(dict.fromkeys(s for s in (text, a.text, a.text.strip()) if len(s) >= 4))
             _resolve_send_target(Api(bot["token"], hide=hide), bot, contact)
             print("would send to %s (%d characters; verdict: %s)" % (label_of(contact), n, verdict))
         else:
@@ -1126,17 +1133,17 @@ def cmd_send(a: argparse.Namespace) -> int:
         return 0
     with sends_lock():
         # Count and decide again under the lock, so a run that sent meanwhile is counted.
-        caller, _, verdict, n, contact = _send_gate(a)
+        caller, _, verdict, text, n, contact = _send_gate(a)
         if is_auth_latched():
             raise Refused("a prior call returned 401: run `discord-rig bot set` in a terminal")
-        return _send_locked(a, caller, verdict, n, bot, contact)
+        return _send_locked(text, a.text, caller, verdict, n, bot, contact)
 
 
 def _send_locked(
-    a: argparse.Namespace, caller: Any, verdict: str, n: int, bot: dict[str, Any], contact: dict[str, Any] | None,
+    text: str, raw_text: str, caller: Any, verdict: str, n: int, bot: dict[str, Any], contact: dict[str, Any] | None,
 ) -> int:
     owner_id, dm_id, bot_id = bot.get("owner_id"), bot.get("dm_id"), bot.get("bot_id")
-    hide_extra = (str(owner_id), str(dm_id)) + ((a.text,) if len(a.text) >= 4 else ())
+    hide_extra = (str(owner_id), str(dm_id)) + tuple(dict.fromkeys(s for s in (text, raw_text, raw_text.strip()) if len(s) >= 4))
     api = Api(bot["token"], hide=hide_extra)
     if contact is not None:
         hit = _resolve_send_target(api, bot, contact)
@@ -1148,7 +1155,7 @@ def _send_locked(
         dest_id = str(dm_id)
         dest_label, target_kind, mismatch_what = "yourself", "self", "DM"
     payload = {
-        "content": a.text,
+        "content": text,
         "nonce": secrets.token_hex(12),
         "enforce_nonce": True,
         "allowed_mentions": {"parse": []},
@@ -1187,7 +1194,7 @@ def _send_locked(
     proved = (
         isinstance(msg, dict)
         and valid_snowflake(msg.get("id"))
-        and msg.get("content") == a.text
+        and msg.get("content") == text
         and msg.get("channel_id") == dest_id
         and isinstance(author, dict)
         and author.get("id") == bot_id

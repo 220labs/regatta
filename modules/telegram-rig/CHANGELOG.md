@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Robot signature (owner, 2026-12-08): `send --to` appends a blank line and the robot's signature (`comms/signature`, by default `🤖 sent by an agent`, with any `@` before a handle dropped so Telegram never links `@acct-robot` as a mention of `@acct`) to a message to another chat (comms' `sign`, loaded through the core when it is there; with no comms the caller is non-household and the generic fallback line signs). Idempotent; `--to self` (Saved Messages), the bot road's `send --self`, a text ending in a marker from `comms/signoffs` stay unsigned (no per-message opt-out), and a household caller (`comms/signature-unsigned`, or when absent any registry scope holding `household`, which keeps its own sign-off) is never signed. Saved Messages named by its `#N` is signed: name it `self`. `lib/find_core.py` is the family's copy.
+
 - The user road (S5 of the telegram-rig design, 2026-12-07): `setup [--check|--dry-run]`, `api set`, `login`, `chats`,
   `read` and `send --to` over Telegram's user API through Telethon 1.46.0, in a venv of the rig's own that `setup` builds
   from `requirements.txt` by sha256 (pyaes from its hashed sdist, unpacked, so nothing unhashed runs); the user verbs
