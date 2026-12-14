@@ -313,7 +313,12 @@ def deploy_data(src, files, space, title=None, message=None, by="helm"):
     import asklib
     if not space:
         raise RuntimeError("the data alone needs the page's space")
-    mcp = _mcp(time.time() + 60)
+    try:
+        # the client inside the try: Mcp's initialize raises keel's Stop on a 401 or the network, and the caller falls
+        # back to the whole board on a RuntimeError alone (the landing review, item 14)
+        mcp = _mcp(time.time() + 60)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except keel's Stop or the network: the caller deploys whole
+        raise RuntimeError("the data alone: no client (%s)" % str(e)[:160])
     if mcp is None:
         raise RuntimeError("no spacesheep key or keel on this Mac")
     try:
@@ -5573,6 +5578,11 @@ def public_receipts(rcpts):
         words = {w.removesuffix(".git") for w in words if w and w not in (".", "..")}
         if any(w.casefold() in hidden or helmlib.guarded(w) for w in words):
             continue
+        # the owner's own words ride on a receipt (its `text`, shown on the card in every browser): words that name what
+        # the fence hides stay here, the receipt goes without them (the landing review, item 1)
+        said = {w.removesuffix(".git") for w in re.split(r"[^\w.-]+", str(v.get("text") or "")) if w and w not in (".", "..")}
+        if any(w.casefold() in hidden or helmlib.guarded(w) for w in said):
+            rv = {f: x for f, x in v.items() if f != "text"}
         out[k] = rv
     return out
 
@@ -5630,7 +5640,10 @@ def poll_peer_page_saves(timeout=10):
     p = peer_page_saves_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
-    tmp.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+    # the peers' doc keys may name a confidential doc: owner-only, as doc_pages keeps its pins (the landing review, item 8)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(new, ensure_ascii=False))
     tmp.replace(p)
     return True
 
@@ -6135,7 +6148,7 @@ def _drain_doc_saves(doc_key, items, bstate, now):
         k.pin_row = _pin_row
         try:
             loc = k.plumb_where(doc_key)
-        except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again
+        except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again (a keel before origin_only; today's writes past it)
             if not ("have diverged" in str(e1) and _settle_replayed(k, top, branch, rel)):
                 raise
             loc = k.plumb_where(doc_key)
@@ -6877,24 +6890,35 @@ def _page_watch(root_p, end, stop):
     """The listener's second thread: keel's page-saves note checked each second, and on a change the receipts pushed, so
     a Save on a Course page shows on the shared board within seconds (the owner, 2026-12-13); the room's long-poll in
     the main thread could not see the file for up to its 25 s hold. Its own client: Mcp is not shared across threads."""
-    seen, mcp, peers_at, peers_v = None, None, 0.0, 0
-    while time.time() < end and not stop.is_set():
-        if time.time() - peers_at >= PEER_PAGE_SAVES_EVERY:
-            peers_at = time.time()
+    import threading
+    seen, mcp, peers_v = None, None, [0]
+
+    def peers():
+        # the peers' notes in a thread of their own: an ssh to a sleeping peer waits up to its timeout, and the local
+        # note must never wait on it (the landing review, item 8)
+        while time.time() < end and not stop.is_set():
             try:
-                peers_v += 1 if poll_peer_page_saves() else 0   # a peer's new lines push as a local note does
+                peers_v[0] += 1 if poll_peer_page_saves() else 0   # a peer's new lines push as a local note does
             except Exception as e:   # noqa: BLE001  # cq: broad-except a peer that will not read waits for the next round
                 print("helm act: peers' page saves unread (%s)" % type(e).__name__, file=sys.stderr)
+            stop.wait(PEER_PAGE_SAVES_EVERY)
+    threading.Thread(target=peers, daemon=True).start()
+    while time.time() < end and not stop.is_set():
         try:
             st = page_saves_file().stat()
-            sig = (st.st_size, st.st_mtime_ns, peers_v)
+            sig = (st.st_size, st.st_mtime_ns, peers_v[0])
         except OSError:
-            sig = (None, None, peers_v)
+            sig = (None, None, peers_v[0])
         if sig != seen:
             space = board_space(root_p)
             if seen is not None and space:   # the first read is the baseline: the render already published those
-                mcp = mcp or _mcp()
-                if not push_page_rungs(root_p, space, mcp):
+                try:
+                    # a client that will not start (a 401, the network) is retried, never the thread's end (item 16)
+                    mcp = mcp or _mcp()
+                except Exception as e:   # noqa: BLE001  # cq: broad-except keel's Stop or the network: the next change retries
+                    print("helm act: no client for the page rungs (%s)" % type(e).__name__, file=sys.stderr)
+                    mcp = None
+                if not mcp or not push_page_rungs(root_p, space, mcp):
                     mcp = None
                     stop.wait(5)
                     continue
@@ -6908,6 +6932,16 @@ def ensure_listener(root=None):
     so a crash costs one poll interval at most). Without the board's space or a key it starts nothing."""
     if os.environ.get("HELM_NO_LISTEN"):
         return
+    # a standing writer (each drain commits and pushes answers), so as open_page: an unattended caller starts none, and
+    # the config key `helm/listen` set to `off` turns it off (the landing review, item 2)
+    if _unattended():
+        return
+    common = helmlib._common()
+    try:
+        if common is not None and [w.lower() for w in (common.config_lines("helm/listen") or [])][:1] == ["off"]:
+            return
+    except (AttributeError, OSError, ValueError, SystemExit):
+        return   # a key that will not read may hold an off
     _start_act_listen(Path(root or cache_root()), str(Path(__file__).resolve()))
 
 
@@ -6968,7 +7002,14 @@ def _act_listen_loop(root_p, end, once):
             if once or fails >= 5:
                 return 1
             time.sleep(min(30, 5 * fails))
+    else:
+        _LIVED[0] = True   # the whole life ran: only then does `listen` exec its next one
     return 0
+
+
+# set once a listener has lived to its end: a lost lock, no space or no client ends the process instead, so a second
+# listener or a key that stopped reading never spins in an exec loop (the landing review, item 4)
+_LIVED = [False]
 
 
 def act_stats(root=None, as_json=False):
@@ -7079,9 +7120,9 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "l
     elif sys.argv[1] == "listen":
         # the standing listener (ensure_listener, or a local `helm board --open`): a life of LISTEN_LIFE, then the code on
         # disk now, in place (an exec keeps the pid _start_act_listen recorded); a room that failed five times in a row,
-        # or a host with no board space, ends it, and the next ask poll starts it again
+        # a host with no board space, no client or another listener's lock ends it, and the next ask poll starts it again
         rc = act_listen(sys.argv[2], idle=LISTEN_LIFE)
-        if rc == 0 and board_space(Path(sys.argv[2])) and not os.environ.get("HELM_LISTEN_ONCE"):
+        if rc == 0 and _LIVED[0] and board_space(Path(sys.argv[2])) and not os.environ.get("HELM_LISTEN_ONCE"):
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:])
         sys.exit(rc)
     elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout

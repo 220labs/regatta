@@ -1453,7 +1453,19 @@ def _lead(b, letters):
 # pick where they refuse or doubt the option ("B - denied", "B - but I'm not convinced"), ask, or name another option.
 # Only the spaced hyphen (or en dash) the owner types: keel's reading cases hold some hundred refusals after a comma, a
 # colon or an em dash ("B — god no", "B: against", "B — veto") no word list closes, and none written with " - "
-LETTER_NOTE_RE = re.compile(r"^[*_]{0,2}([A-Za-z])[*_]{0,2}[ \t]+[-–][ \t]+(?=\S)(.+)$", re.S)
+# The landing review (2026-12-13) found "B - veto", "B - absolutely not", "B - later" and "a - lot of work" read as picks,
+# so the words must open as a condition does (NOTE_LEAD_RE: "but …", "with …", "make sure …"), hold no negation in their
+# first words after that lead, and name no refusal, deferral or other option anywhere (NOTE_STRONG_RE); the letter is a
+# capital, so the article "a" never picks A. An answer that fails stays none and reopens, as before the rule.
+LETTER_NOTE_RE = re.compile(r"^[*_]{0,2}([A-Z])[*_]{0,2}[ \t]+[-–][ \t]+(?=\S)(.+)$", re.S)
+NOTE_LEAD_RE = re.compile(
+    r"^(?:but|with|and|plus|also|only|after|provided|as\s+long\s+as|keep|keeping|make\s+sure|ensure|including|using|use|"
+    r"the|then|so)\b[\s,:]*", re.I)
+NOTE_EARLY_NO_RE = re.compile(r"^(?:\S+\s+){0,2}?(?:no|not|never|nope|nah|none|nothing|neither|nor|\S*n'?t)\b", re.I)
+NOTE_STRONG_RE = re.compile(
+    r"\b(?:vetoe?d?|reject\w*|refus\w*|deny|denied|declin\w*|disagree\w*|against|postpone\w*|defer\w*|tbd|undecided|"
+    r"hate|dislike|discuss\w*|dead\s+body|hard\s+no|god\s+no|hell\s+no|no\s+way|wrong|instead|other|another|neither|"
+    r"none|later|skip)\b", re.I)
 NOTE_REFUSES_RE = re.compile(
     r"^(?:(?:but|though|although|and|so|well|honestly|actually)\b[\s,]*)*"
     r"(?:no\b|nope\b|nah\b|not\b|never\b|neither\b|none\b|nothing\b|denied\b|declined\b|refused\b|rejected\b|wrong\b|bad\b|"
@@ -1480,10 +1492,24 @@ def letter_note(a, letters):
     words = m.group(2).strip()
     if not re.search(r"[A-Za-z]{2}", words) or "?" in words:
         return None
-    if NOTE_REFUSES_RE.match(words) or NOTE_DOUBTS_RE.search(words):
+    lead = NOTE_LEAD_RE.match(words)
+    if not lead:
+        return None   # "B - veto", "B - later", "B - I disagree": no condition's opening, no pick
+    rest = words[lead.end():]
+    if NOTE_REFUSES_RE.match(words) or NOTE_REFUSES_RE.match(rest) or NOTE_DOUBTS_RE.search(words) \
+            or NOTE_EARLY_NO_RE.match(rest) or NOTE_STRONG_RE.search(words):
         return None
-    if any(re.search(r"(?<![\w'])%s(?![\w'])" % re.escape(x), words) for x in letters if x != hit[0]):
-        return None   # "A - with C", "B but with A's cron": two options named, never one
+    for x in letters:
+        if x == hit[0]:
+            continue
+        if re.search(r"(?<![\w'])%s(?![\w'])" % re.escape(x), words):
+            return None   # "A - with C", "B but with A's cron": two options named, never one
+        lo = x.lower()
+        # a lowercase letter names an option too ("but same as c"); "a" and "i" only where no word follows them, as
+        # an article or a pronoun always has one ("we had a design")
+        if re.search(r"(?<![\w'])%s(?![\w'])" % lo if lo not in ("a", "i") else
+                     r"(?<![\w'])%s(?=\s*(?:$|[.,;:!)+&/]))" % lo, words):
+            return None
     return hit[0]
 
 
@@ -1943,7 +1969,12 @@ def pick_of(answer, options, shape=None, mode=None):
         body = a[m.end():].strip()
         if CHAT_ANSWER_RE.match(a):
             if PICK_OTHER_RE.match(body):   # typed words keep the ordinary closed classifier
-                return own(body, options, letters)
+                cls, letter = own(body, options, letters)
+                if cls == "none" and not marked:   # and the owner's letter with a condition, as on the page (item 17)
+                    n = letter_note(PICK_OTHER_RE.sub("", body, count=1), letters)
+                    if n:
+                        return "letter", n
+                return cls, letter
             note_re = PICK_TAP_NOTE_OLD_RE if shape == "old" else PICK_TAP_NOTE_RE
             payload = note_re.split(body, maxsplit=1)[0]
             if marked:   # the ticks, letters first: `A + C — <label>; <label>`, `none — None of these`
@@ -13811,7 +13842,15 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         ali = pin_aliases(pin, ctx["ss"])
         road = re.sub(r' data-ss-id="([^"]+)"', lambda m: ' data-ss-id="%s"' % ali.get(m.group(1), m.group(1)), page) \
             if ali else page
-        if answers_road(key, pin, text, road, "answers %s@%s" % (branch, sha[:7]), deadline):
+        # the whole road where the answers road could not keep the page whole (the landing review, items 9 and 18): a
+        # doc with figures (the version would carry no new figure, the page's text unchanged), or a pin whose last renames
+        # hold a repeated line's copy, which pin_aliases leaves to repeat_shifts and the replacements would rename back
+        fam = {}
+        for sid in ctx["ss"]:
+            fam[id_family(sid)] = fam.get(id_family(sid), 0) + 1
+        whole = bool(figs_on_disk(p) if p else src.get("figs")) or \
+            any(fam.get(id_family(sid), 0) > 1 for sid in (pin.get("aliases") or {}))
+        if not whole and answers_road(key, pin, text, road, "answers %s@%s" % (branch, sha[:7]), deadline):
             out = page_dir(key)
             out.mkdir(parents=True, exist_ok=True)
             (out / "index.html").write_text(road)
@@ -14942,14 +14981,11 @@ def receipt_html(r):
 # answers can be deployed without the full page redeploys? the page should still redeploy fully on other changes").
 # A commit that changes nothing in the doc but D-items' Answer blocks (a page Save or a board answer taken in, a pick
 # typed in chat), or a receipt the page does not show yet, goes up as exact replacements of the page this Mac deployed
-# last (create_version's `replacements`): no upload of the whole page and no read of its comments for the carry, and
-# open tabs get the changed cards patched in place (live_push, then named to the version as `live_patch`, so no tab
-# reloads) instead of a document swap. Anything else in the doc, a new page format, a diagram still owed, a Team page,
+# last (create_version's `replacements`): no upload of the whole page and no read of its comments for the carry; open
+# tabs reload onto it as after any deploy (a card patched in place kept its old answer: the landing review). Anything else in the doc, a new page format, a diagram still owed, a Team page,
 # a page whose local copy is not the one deployed, or a diff past these bounds takes the whole road as before.
 ANSWERS_ROAD_MAX = 200      # replacements in one version: an answer's new line count renumbers every block below it
 ANSWERS_ROAD_SHARE = 0.35   # the replaced text's share of the page past which the whole page goes instead
-CARD_OPEN_RE = re.compile(r'<section class="dq\b[^>]*?\bid="card-(D\d+)"[^>]*>')
-SECTION_TAG_RE = re.compile(r'<section\b|</section>')
 
 
 def answers_shape(text):
@@ -15032,31 +15068,6 @@ def page_replacements(old, new, most=ANSWERS_ROAD_MAX, share=ANSWERS_ROAD_SHARE)
     return reps if t == new else None
 
 
-def page_cards(page):
-    """{D-id: its whole card section} of a rendered page (decision_html's <section class="dq …" id="card-Dn">)."""
-    out = {}
-    for m in CARD_OPEN_RE.finditer(page):
-        depth = 0
-        for t in SECTION_TAG_RE.finditer(page, m.start()):
-            depth += -1 if t.group(0) == "</section>" else 1
-            if not depth:
-                out[m.group(1)] = page[m.start():t.end()]
-                break
-    return out
-
-
-def card_edits(old, new):
-    """live_push's edits for the cards and the receipt block that differ between two renders of a page, each by its
-    data-ss-id (a card's is its D-id)."""
-    a, b = page_cards(old), page_cards(new)
-    edits = [{"anchor": i, "op": "replace", "html": h} for i, h in b.items() if i in a and a[i] != h]
-    rx = re.compile(r'<div data-ss-id="%s"[^>]*></div>' % re.escape(RECEIPT_ID))
-    ro, rn = rx.search(old), rx.search(new)
-    if rn and (not ro or ro.group(0) != rn.group(0)):
-        edits.append({"anchor": RECEIPT_ID, "op": "replace", "html": rn.group(0)})
-    return edits
-
-
 def answers_road(key, pin, text, page, label, deadline=None):
     """The answers alone, when they are all that changed (ANSWERS_ROAD_MAX's comment): True once the version is up,
     None for the whole road. Never raises: any refusal or failure leaves the page to the whole deploy."""
@@ -15078,19 +15089,12 @@ def answers_road(key, pin, text, page, label, deadline=None):
     left = None if deadline is None else deadline - time.time()
     if left is not None and left < 6:
         return None
-    edits = card_edits(old, page)
     try:
         mcp = Mcp(k, timeout=20 if left is None else max(3, min(20, int(left / 3))))
-        if edits:
-            try:
-                mcp.call("live_push", {"uuid": pin["space"], "edits": edits})
-            except Stop as e:   # no tab patched: the version reaches open tabs as any deploy does
-                print("memo: the answers not pushed to open tabs (%s)" % e, file=sys.stderr)
-                edits = []
-        args = {"space_id": pin["space"], "replacements": reps, "label": label[:80]}
-        if edits:
-            args["live_patch"] = edits
-        res = mcp.call("create_version", args)
+        # no `live_patch`: open tabs reload onto the new version as after any deploy, their drafts kept by the page. A card
+        # patched in place kept its old answer (spacesheep's morph leaves a textarea's text as typed) and lost what the
+        # page's script adds at load (the ✎ Note button, the buoys, the Take listener): the landing review, item 6
+        res = mcp.call("create_version", {"space_id": pin["space"], "replacements": reps, "label": label[:80]})
     except Exception as e:  # cq: broad-except Stop, the network, or an answer of a shape never seen: the whole road goes
         print("memo: the answers alone did not go up (%s) — the whole page goes instead" % e, file=sys.stderr)
         return None
@@ -15427,7 +15431,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         now, _ = answers_of(text)
     except Stop:
         now = {}
-    keep_git_answers(answers, taken, skipped, pin, now, top, rel, ref="HEAD" if p else "refs/heads/" + branch)
+    # past a diverged branch the doc is origin's (plumb_where): history is judged there, never on this host's stale branch
+    # (the landing review, item 7)
+    keep_git_answers(answers, taken, skipped, pin, now, top, rel,
+                     ref="HEAD" if p else loc["base"] if loc and loc.get("origin_only") else "refs/heads/" + branch)
     # the comments alone must merge: a bad one stops here, its thread left open for a fix
     parse(merge(text, answers)[0])
     # then each Save on top, one at a time: one merge refuses (an answer that reads as a D-item,
@@ -15539,6 +15546,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 "one Save from the page" if sv is not None else "comments from the page",
                 saved_by=[save_viewer(sv)] if sv is not None else (), items=explicit if sv is not None else carried,
                 event=save_event_id(pin["space"], sv) if sv is not None else None)
+            stranded(loc, committed)
             previous, base = version, committed[0]
             if sv is not None:
                 save_progress(key, pin["space"], sv, version, explicit, now_ts(), loc["top"], base)
@@ -15572,6 +15580,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                   "reads as no owner's answer, so the owner answers again where a gate needs it" % out["held"])
     elif batch:
         committed = plumb_commit(loc, new_text, what, saved_by=saved_by, items=carried)
+        stranded(loc, committed)
         print("  committed %s on %s (%s)" % (committed[0][:7], branch, committed[1]))
         touch_row(pin_row(key, pin), "save")
     out["committed"] = committed[0] if committed else None
@@ -15621,7 +15630,9 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
             print("  receipt: the host holding the page's pin redeploys it")
         elif new_text == text or deploy_now:  # no rewrite, or session_takein's pushed commit, which no checkpoint deploys
             try:
-                sheep(p) if p else sheep_blob(key)
+                # past a diverged branch the page is deployed from origin's tip, which the take-in moved, never from
+                # this host's stale branch (the landing review, item 7)
+                sheep(p) if p else sheep_blob(key, ref=("refs/remotes/origin/" + branch) if loc and loc.get("origin_only") else None)
                 print("  receipt: the page redeployed with it")
             except Exception as e:  # Stop (the CLI, the network) — the pull has done its part
                 print("  receipt: not redeployed (%s); the next deploy carries it" % e)
@@ -17492,7 +17503,8 @@ def plumb_where(memo):
     rebase or merge, or dirty in a tracked file: that session takes its own Saves (`sheep pull`),
     and a ref moved under a dirty tree reads to it as edits reverted. Then fast-forwarded from
     origin, so the commit lands on GitHub's tip and a run on either Mac starts from `keel pull`;
-    a branch that diverged from origin is refused."""
+    a branch that diverged from origin is written past: the commit goes onto origin's tip (`origin_only`), this host's
+    branch left for a session to settle."""
     if Path(memo).expanduser().is_file():
         key = sheep_where(memo)[5]
     else:
@@ -17557,6 +17569,15 @@ def takein_message(rel, what, saved_by=(), items=(), by="the lookout", event=Non
         ("Saved-Event: %s\n" % event if event else "") + TAKEN_BY)
 
 
+def stranded(loc, committed):
+    """A take-in onto origin's tip past a diverged branch that did not push is on no branch (plumb_commit keeps it under
+    refs/keel/pending/): the pull stops before it records the Save as taken, so the next pass writes it again (the
+    landing review, item 3)."""
+    if loc.get("origin_only") and committed and committed[1] != "pushed":
+        raise Stop("%s: the answer onto origin's tip was %s; kept at refs/keel/pending/%s/%s, the Save waits for the next "
+                   "pass" % (loc["branch"], committed[1], loc["branch"], committed[0][:12]))
+
+
 def plumb_commit(loc, new_text, what, saved_by=(), items=(), event=None):
     """One commit of `new_text` at loc's path on top of loc's base, made as pickup's `seed` makes
     one (hash-object, a scratch index, write-tree, commit-tree: no checkout), the branch moved to it
@@ -17585,6 +17606,10 @@ def plumb_commit(loc, new_text, what, saved_by=(), items=(), event=None):
         # tracking ref follows it so the next read sees the answer on origin
         r = git(top, "push", "-q", "origin", "%s:refs/heads/%s" % (sha, b), check=False)
         if r.returncode:
+            # no local ref holds this commit (the branch here is the diverged one): it is kept on a ref of its own, so the
+            # words outlive gc whatever the caller does next; keel's own pull refuses the take on it (sheep_pull), and helm's
+            # drain retries it as any failed push (the landing review, item 3)
+            git(top, "update-ref", "refs/keel/pending/%s/%s" % (b, sha[:12]), sha, check=False)
             return sha, "not pushed: " + (r.stderr or r.stdout).strip()[:120]
         git(top, "update-ref", "refs/remotes/origin/" + b, sha, check=False)
         return sha, "pushed"
@@ -17845,16 +17870,23 @@ def page_saves_note(space, keys, events, now):
                          "seq": e.get("seq"), "keys": sorted(keys), "items": picks, "from": who.get("name") or ""})
         if not rows:
             return
+        import fcntl
+        import threading
         p = state_dir() / PAGE_SAVES
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
-        lines = p.read_text(encoding="utf-8").splitlines()
-        if len(lines) > 2 * PAGE_SAVES_KEEP:   # the one writer is the watch; a reader takes whole lines alone
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n", encoding="utf-8")
-            os.replace(tmp, p)
+        # the watch's hold workers and its sweep note Saves at once: the append and the trim under one lock, so a trim
+        # never replaces the file without another thread's new line (the landing review, item 10); a reader takes whole
+        # lines alone and needs none
+        with open(p.with_suffix(".lock"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            with open(p, "a", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+            lines = p.read_text(encoding="utf-8").splitlines()
+            if len(lines) > 2 * PAGE_SAVES_KEEP:
+                tmp = p.with_name("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
+                tmp.write_text("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n", encoding="utf-8")
+                os.replace(tmp, p)
     except Exception:   # cq: broad-except the note is a courtesy to the board: the watch's own work never waits on it
         pass
 
@@ -24781,12 +24813,13 @@ class Watch:
         with self.lock:
             if self.pages is None:
                 return
-            # a page with a reader present is held first: a Save comes from a page someone has open, and the sweep
-            # reaches an unheld page only once a round (36 pages at 5 s: three minutes), so the board would show a
-            # Save's answers minutes late (the owner, 2026-12-13: "they should be reflected nearly instantly")
+            # a page with a reader present is held too, after the subscriptions a waiting session made: a Save comes from
+            # a page someone has open, and the sweep reaches an unheld page only once a round (36 pages at 5 s: three
+            # minutes), so the board would show a Save's answers minutes late (the owner, 2026-12-13: "they should be
+            # reflected nearly instantly"); a session waiting on its page keeps its hold past the cap (the landing review)
             here = sorted((s for s, at in self.present.items() if s in self.pages and now - at < self.k["presence"]),
                           key=lambda s: -self.present[s])
-            subs = here + [s for s in self.subs if s in self.pages and s not in here]
+            subs = [s for s in self.subs if s in self.pages] + [s for s in here if s not in self.subs]
             present = len(here)
             plan = watch_plan(self.budget, subs, len(self.pages) - len(subs), present, self.k)
             plan["subs"] = len(subs)

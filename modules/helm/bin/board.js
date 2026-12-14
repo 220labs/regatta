@@ -467,7 +467,9 @@
     return MODES.indexOf(m) >= 0 ? m : 'ask';   // no run, no mode: nothing answers it
   }
   function draftOf(d, c) { var x = (drafts()[d.key] || {})[itemOf(c)]; return x ? x.text : ''; }
-  function yoloStops(d) { return allDocCards(d).some(function (c) { return !draftOf(d, c) && YOLO_STOPS.indexOf(tierOf(c).cls) >= 0; }); }
+  // a stop answered elsewhere (doneRung: its page's Save, or a Save here the writer took) stops nothing, as decision.js's
+  // open_ reads it (the landing review, item 11)
+  function yoloStops(d) { return allDocCards(d).some(function (c) { return !draftOf(d, c) && !doneRung(c) && YOLO_STOPS.indexOf(tierOf(c).cls) >= 0; }); }
   function takes(d, c, m) {
     var t = tierOf(c); m = m || docMode(d);
     if (t.cls === 'pre-filled') return false;

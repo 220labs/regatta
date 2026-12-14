@@ -3840,9 +3840,8 @@ gitc "$G/ar" commit -qam "D1 answered"
 srun sheep "$AM" > "$T/ar2.out" 2>&1; rc=$?
 check "$rc $(ard)" "0 2" "…a commit that changes D1's answer alone uploads no whole page"
 got=$(python3 "$T/ar_calls.py" "$S/mcp.log")
-check "$got" "live_push ['D1', 'D2'] True
-create_version sp-1 answers claude/ar True True ['D1', 'D2'] False" \
-  "…the changed cards go to open tabs in place (D2's line numbers moved under D1's longer answer), then one version of exact replacements names them as its live patch"
+check "$got" "create_version sp-1 answers claude/ar True True [] False" \
+  "…one version of exact replacements, with no card patched in place: open tabs reload onto it, as a patched card kept its old answer (the landing review)"
 got=$(cmp -s "$S/page.html" "$S/state/pages/$APD/index.html" && grep -q 'B, and a reason' "$S/page.html" && echo 1)
 check "$got" "1" "…and the page the server holds after the replacements is byte for byte the page a whole deploy would have sent"
 got=$(python3 -c 'import json,sys; p = json.load(open(sys.argv[1]))["ar@claude/ar:docs/a.md"]; print(p["road"], p["sha"] == sys.argv[2])' "$S/state/sheep.json" "$(git -C "$G/ar" rev-parse HEAD)")

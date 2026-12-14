@@ -49,7 +49,17 @@ cases = [
     ("letter", abc, "A - but make sure the owner doesn't have to run anything by hand. Run it from the owner's user."),
     ("letter", abc, "B - but premiere being closed should not be required."),
     ("letter", abc, "A - but we should also consider updating the principle if we have to break it. Should be 2 separate options: break a principle, or update it so it's not broken."),
-    ("letter", abc, "B – with tests"), ("letter", abc, "b - with tests"), ("letter", abc, "D1: B - with tests"),
+    ("letter", abc, "B – with tests"), ("none", abc, "b - with tests"), ("letter", abc, "D1: B - with tests"),
+    ("letter", abc, "B - but the confidential sessions should still show up on the account - we had a design to filter out actual transcripts and only send status messages. Use it, and refine as needed."),
+    ("letter", abc, "Taken in chat (Sam, 2026-12-13 06:00Z): Other — B - with tests"),
+    # the landing review's probes: the words must open as a condition and refuse, defer or name another option nowhere
+    ("none", abc, "B - absolutely not"), ("none", abc, "B - veto"), ("none", abc, "B - against"), ("none", abc, "B - god no"),
+    ("none", abc, "B - I disagree"), ("none", abc, "B - reject"), ("none", abc, "B - over my dead body"),
+    ("none", abc, "B - let's discuss"), ("none", abc, "B - postpone"), ("none", abc, "B - TBD"), ("none", abc, "B - skip"),
+    ("none", abc, "B – we should not do this"), ("none", abc, "B - This feels wrong"), ("none", abc, "B - I hate it"),
+    ("none", abc, "B - prefer c"), ("none", abc, "B - same as a"), ("none", abc, "a - lot of work but fine"),
+    ("none", abc, "B - but not this week"), ("none", abc, "B - with the other road's cron"),
+    ("none", abc, "Taken in chat (Sam, 2026-12-13 06:00Z): Other — B - veto"),
     ("none", abc, "B - no, a cron job"), ("none", abc, "B - but I'm not convinced"), ("none", abc, "B - why?"),
     ("none", abc, "B - I'd rather not"), ("none", abc, "A - with C"), ("none", abc, "B - not really"),
     ("none", abc, "B - but none of these work"), ("none", abc, "B -- simpler"), ("none", abc, "B — with tests, as before"),
@@ -961,7 +971,7 @@ print("but without a comma:", k.pick_of("recommended but overkill", ab), k.pick_
       k.pick_of("recommended with tests", ab))
 PY
 KEEL="$B/keel" python3 "$T/classes.py" > "$T/classes.out" 2>&1
-check "$(grep -c "^ok  " "$T/classes.out")" "1372" "every classifier case as the hand-check and the review rounds read it"
+check "$(grep -c "^ok  " "$T/classes.out")" "1394" "every classifier case as the hand-check and the review rounds read it"
 lacks "$T/classes.out" "FAIL" "…none misread"
 grep '^FAIL' "$T/classes.out" | sed 's/^/         | /'
 has "$T/classes.out" "taps misread: 0 of" "every fixture option, tapped in chat as light_write writes it, reads as its own letter (the S1)"
