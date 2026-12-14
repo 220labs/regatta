@@ -34,7 +34,9 @@
                                       a paste pointed at ("the same paste", "the paste above") by a
                                       reply that asks, with no fenced block in it, or a 🛑 closing line
                                       pointing elsewhere ("the line above", "the command above", "in Do
-                                      this now", "from my last message") instead of naming its step
+                                      this now", "from my last message") instead of naming its step,
+                                      or a WAITING FOR YOU line whose ask opens a clause with run,
+                                      paste, type or say in a reply with no fenced or indented block
                                       — blocks once with the reason
 
 The rule (the overlay's rules, "How to talk"): a relative path in a paste block resolves
@@ -2454,6 +2456,207 @@ def closing_pointer_cases() -> list:
     return cases
 
 
+def _move_ask_clean_shapes(pr: str) -> list[tuple[str, str | tuple[str, str]]]:
+    """(label, closing ask, or (ask, body)) for move_ask's clean cases: no move the owner types, or one missed by choice."""
+    return [
+        # the first version's three families with no run, paste or type verb: missed, by choice
+        ("missed: a bare tool name", "rsync on node-a (the line above)"),
+        ("missed: a domain verb", "arm host-a's tick (command above) and answer the five decisions on the card"),
+        ("missed: no verb at all", "D1 on the paste-block build (the code block above; B recommended)"),
+        ("missed: a paste as a noun", "pipeline's ruleset paste, the film's D1, the site paste"),
+        ("missed: the ask is in the body", ("host-a migration", "Please run the migration script on host-a.")),
+        ("missed: a bare chat word off the list", "say reseed to start the build under a new name"),
+        ("missed: a chat word with no verb", "`land 1131` lets me start a fresh landing; the CI reads continue"),
+        ("missed: a bare command", "run dispatch --cancel on the stage branch, then dispatch it again"),
+        ("missed: a move after a condition", "once the PR merges, run `bootstrap.sh --yard-on` on the laptop"),
+        # run as a noun or another subject's verb
+        ("clean: a run starts", "your list's checklist and the decisions on their pages; the D3 run starts at 10:00"),
+        ("clean: builds run on their own", "the shortcut and the sign-in; six builds are queued and run on their own"),
+        ("clean: landings run meanwhile", "answer D4 in the stops doc; three landings run meanwhile"),
+        ("clean: builds run on", "sign in to the page host again; meanwhile S7's landing and the queued builds run on"),
+        ("clean: a run of a PR", f"when Linux CI may be queued again; I recommend after the run of {pr}, oldest first"),
+        ("clean: its re-run branch", "nothing is owed on S1; its re-run branch lands from the queue on its own"),
+        ("clean: an option that runs", "answer D5 for S5: land as is (C, recommended), split it (A), or run more review rounds (B)"),
+        ("clean: a future line", "after the push, run the line I send to clear the park (nothing to run before then)"),
+        ("clean: the session runs it", "your word and I cancel the entries, then run the hooks script here"),
+        ("clean: the session runs it, after a list", "approve the merge; I cancel the entries, and run the hooks script here"),
+        ("clean: we, upper case", "APPROVE IT; WE'LL MERGE, THEN RUN THE SUITE"),
+        ("clean: the session re-runs", "your word on the cap; I then reinstall the runners and re-run the failed suites"),
+        ("clean: may I rerun", f"may I rerun the cancelled check on {pr} after the other run ends"),
+        ("clean: still yours to run", "say whether to seed S7; the S6 dispatch is still yours to run"),
+        # another subject's verb after a bare "then" (round 1's review)
+        ("clean: the lander will then run", "approve the PR; the lander will then run the suite and land it"),
+        ("clean: CI will then run", "approve S3 and CI will then run the shards on Linux"),
+        ("clean: the queue can then run", "answer D2 on the page, and the queue can then run the backfill"),
+        ("clean: the builders then run", "approve the PR; the builders then run the suite"),
+        # a question, or a D-item option's text (round 1's review)
+        ("clean: an option with a determiner", "answer D5 for S5: land as is (C, recommended), split it (A), or run the review rounds again (B)"),
+        ("clean: an option, letter last", "answer D5: land as is (C), or run the full suite again (B)"),
+        ("clean: a D-item's options after its colon", "answer D3: run the shards on the node, or keep them on the Macs"),
+        ("clean: a question in a D-item's parenthesis", "answer D1 (run the nightly on the node?) on the page"),
+        ("clean: a run asked as a question", "run the backfill now?"),
+        ("clean: a yes or no on a run", "a yes or no: run the backfill on node-a tonight?"),
+        # idioms with run, and a bare word that opens a phrase (round 1's review)
+        ("clean: run the numbers", "run the numbers on the budget, then answer D1 on the page"),
+        ("clean: run that by someone", "run that by the owner before D2"),
+        ("clean: run your eyes over", "run your eyes over the PR and approve it"),
+        ("clean: reply no later than", "reply no later than Friday with your pick on the doc"),
+        ("clean: say go/no-go", "say go/no-go on the deploy"),
+        ("clean: say no more than", "say no more than two picks"),
+        # paste: the owner's own data, a file, a noun
+        ("clean: owner pastes what it printed", "paste what the site deploy printed"),
+        ("clean: owner pastes the output", "paste the output of the dispatch line; S1's build is still parked"),
+        ("clean: owner pastes a summary here", "paste the scope session's closing summary here once it finishes"),
+        ("clean: owner pastes the last line here", "when your release line finishes, paste its last line here if it ends refused"),
+        ("clean: owner pastes those lines here", "paste those last lines here"),
+        ("clean: owner pastes the error line", "paste the error line"),
+        ("clean: owner pastes the line it printed", "paste the line it printed"),
+        ("clean: owner pastes the block back", "paste the block back when it ends"),
+        ("clean: owner pastes a key into a file", "paste your API key after `KEY=` in the env file when you have one"),
+        ("clean: or paste its error", "type D3's letter; then tell me (or paste its error)"),
+        ("clean: re-paste a file into an app", "re-paste core.md into the account instructions; the rule launch finishes on its own"),
+        ("clean: paste-block's landing", "say whether to wait; paste-block's records landing goes on without you"),
+        ("clean: owner enters a password", "type your password in the prompt"),
+        ("clean: type a letter, none named", "type D3's letter when you have picked"),
+        ("clean: press Enter", "press Enter in the pickup tab; the host censuses run meanwhile"),
+        # hand steps, page answers, questions, reports
+        ("clean: a hand step", "sign the Codex login on host-a back in; meanwhile the build runs on node-a"),
+        ("clean: a BIOS step", "set node-a's all-core boost back in BIOS next time; core 6 runs capped until then"),
+        ("clean: a page answer", "answer D1 to D5 on the CI doc's page"),
+        ("clean: a console step", f"start the runner in the console; {pr}'s Linux run goes on without it"),
+        ("clean: a screenshot", "send the account's Credits page, with the expiry column visible"),
+        ("clean: a yes or no", f"a yes or no on the memory cap, and a merge tap on {pr}"),
+        ("clean: say whether", "say whether you want a three-vendor review panel for code built on the engine"),
+        ("clean: say how", "say how to proceed"),
+        ("clean: say yes or no", "say yes or no to building the stopgap"),
+        ("clean: say no-go", "say no-go reasons if any"),
+        ("clean: say so", "say so if the deletion was meant"),
+        ("clean: quoted answers to a question", "did you cancel the 24 runs? \"I cancelled them\" or \"not me\" settles it"),
+        ("clean: a quoted ask verb", "approve the PR: it blocks \"run the line above\" replies"),
+        ("clean: a quoted say", "approve the PR: the docs say \"go\" starts it"),
+        ("clean: negated in closing", "don't run the line above"),
+        ("clean: negated chat word", "don't say \"go\" yet; answer D1 first"),
+        ("clean: quantity above 100 lines", "don't paste above 100 lines into the chat"),
+        ("clean: the session will say", "approve the merge and I'll say \"done\" in the other session"),
+        # reports in the body never count: only the closing line is read
+        ("clean: report command failed", ("answer D1 on the page", "The command above failed with 403, so the PR is not merged.")),
+        ("clean: retraction in the body", ("approve the merge", "Don't run the line from my last message.")),
+        ("clean: first-person in the body", ("approve the merge", "I ran the script from my last message, and it passed.")),
+        ("clean: copy-paste noun in the body", ("approve the fix", "The copy and paste above had a typo.")),
+        ("clean: an offer in the body", ("the cap's D1", "If you want it sooner, say \"go\" and I start it.")),
+    ]
+
+
+def move_ask_cases() -> list[tuple[str, str, bool, str | None]]:
+    """(label, reply, fires?, bucket) for move_ask: synthetic paraphrases of the shapes stop-backref-redo's measurement
+    read by hand (docs/stop-backref-redo-2026-12-07/cases.md); no reply is quoted."""
+    common = _common()
+    wait = common.marked("waiting", common.WAITING_PREFIX)
+    pend = common.marked("pending", common.PENDING_PREFIX)
+    block = "```\nenv -u X /opt/r/bin/autofinish-run /opt/r/wt --merge\n```\n\n"
+    person_block = "```\ndispatch claude/x/topic --person\n```\n\n"
+    keel_line = "[docs/d.md](/opt/r/docs/d.md#L1)"
+    pr = "[repo#9 (the fix)](https://github.com/o/r/pull/9)"
+
+    def ask(text: str, body: str = "Done.") -> str:
+        return f"{body}\n\n{wait}{text}"
+
+    hits = [(label, ask(text), True, bucket) for label, text, bucket in (
+        # run: a determiner, a possessive or a code span after the verb
+        ("run the line above", "run the node timer line above, then reply \"done\"", "run_paste"),
+        ("run a command from an earlier message", "run the count dispatch command from my earlier message on host-b", "run_paste"),
+        ("run a named line, no pointer", "run the token line so the Macs sign in; S5's suite carries on meanwhile", "run_paste"),
+        ("run a script in Terminal", "run the force script in Terminal to force the 12 builds", "run_paste"),
+        ("run a paste by name", "run the mv paste for node-a and node-b; the build is queued", "run_paste"),
+        ("run a possessive's paste", "run pipeline's ruleset paste and the site paste; say \"applied\"", "run_paste"),
+        ("run a sign-in above", "run the sign-in above so the keys branch can land", "run_paste"),
+        ("run an inline command", "run `helm tick --arm` on host-a; the triage goes on meanwhile", "run_paste"),
+        ("run an inline slash command", "run `/pickup claude/x/topic`, then `/finish`, in a window on host-a", "run_paste"),
+        ("run --person named, not carried", "run the dispatch `--person` line for claude/x/topic to clear the park", "run_paste"),
+        ("run beside a PR link", f"run the line above to land {pr} attended", "run_paste"),
+        ("re-run the check", "the check never ran; re-run the check, then /finish", "run_paste"),
+        ("run after a colon", "lift the park and move it to Claude: run `dispatch claude/x/topic --person`", "run_paste"),
+        ("run after then", "sign in on host-a, then run the relaunch line", "run_paste"),
+        ("run, then a chat word", "run the abort line above and say \"aborted\"; five passes go on either way", "run_paste"),
+        ("run and a D-item", "run the two dispatch lines at the top, and give your D6 pick for S14", "run_paste"),
+        # paste: a determiner and a pasteable noun
+        ("paste a line from messages back", "paste the landing line from three messages up to land the change", "run_paste"),
+        ("paste a block on a host", "paste the builder-host block on host-a; it makes the builders", "run_paste"),
+        ("paste a prompt into a session", "paste the S7 prompt into a session inside the other scope", "run_paste"),
+        ("paste a line into the terminal", "paste the carry cancel line into your terminal; the script still runs", "run_paste"),
+        ("paste in parentheses", "answer the five wrap-up decisions (paste the line above, or answer on the page)", "run_paste"),
+        # type and say: a literal the owner types
+        ("type a D-pick", "type D1: A", "type_literal"),
+        ("type a D-pick in code", f"D1 for {pr}: type `D1: C` to land it as is", "type_literal"),
+        ("type a slash command", "type `/finish` to land the fence fix", "type_literal"),
+        ("type a bare slash command", f"type /finish for the loop fix ({pr}) with the line above", "type_literal"),
+        ("type a quoted word", "type \"finish checkpoints\" to land the build; S4's round runs meanwhile", "type_literal"),
+        ("the move skill's line", "END SESSION 72A0 ON HOST-A, THEN TYPE /MOVE --TO-HOST HERE, OR /MOVE --CANCEL.", "type_literal"),
+        ("say a quoted word", "say \"go\" to fix main's red test and sort the stuck PRs", "reply_say"),
+        ("say a code word", "say `land 1127` to land the runner sail; the CI reads continue meanwhile", "reply_say"),
+        ("say a bold word", "say **kill** to stop the server on host-a; otherwise it keeps swapping", "reply_say"),
+        ("say a bold word at the line's end", "the build is done; say **go**", "reply_say"),
+        ("run after a settled D-number's clause", "D2 is settled, so the last step: run the landing line", "run_paste"),
+        ("say a bare go", "say go to turn on the tick and release S3", "reply_say"),
+        ("say a bare go, upper case", "SAY GO TO LAND THE TODOS AND RESUME THE WATCH.", "reply_say"),
+        ("say a bare merge", f"say merge to land S3 ({pr}, held at the gate); the rest runs on without you", "reply_say"),
+        ("reply a bare yes", "reply yes to cancel three stale retries and land the fix", "reply_say"),
+        ("a move after a linked card", "answer the review card at https://example.com/board, and run the S5 `--person` line from the last report", "run_paste"),
+        ("reply a quoted word", f"reply \"merge\" to land {pr}", "reply_say"),
+        ("a hand step, then a word", "log in on node-a, then say \"go\"", "reply_say"),
+        ("a hand step and a word", "test the SSD, power node-a on and say \"back\"; \"finish\" lands the branch", "reply_say"),
+        ("a word after a comma", "once node-a is free, check the cable, boot it, say \"rebooted\"", "reply_say"),
+        ("a word, or another", "sign in again on host-a's lane and reply `go`, or reply `off`", "reply_say"),
+        ("a word and the session's act, upper case", "SAY YES AND WE CANCEL THE ENTRIES, THEN RUN THE HOOKS SCRIPT", "reply_say"),
+        ("a word and the session's act", "say \"yes\" and I cancel the seven entries, run `bootstrap.sh --hooks` here and restart", "reply_say"),
+        ("a word after a list", "node-a's paste, the film's D1, the site paste; say \"answered\" after answering on the pages", "reply_say"),
+        ("a word in parentheses", "close the PR (or say \"close\"), then merge the other by hand", "reply_say"),
+        ("a word with a D-pick, no page", "reply \"nine-runners D2: B\" to record D2 and relaunch the landing", "reply_say"),
+    )]
+    cleared = [
+        ("cleared: fenced block present", f"{block}Run the line above.\n\n{wait}run the line above to land the fix"),
+        ("cleared: --person block present", f"{person_block}Clear the park.\n\n{wait}run the --person line above"),
+        ("cleared: indented code block", f"Notes.\n\n    env -u X /opt/r/bin/run\n\n{wait}run the line above"),
+        ("cleared: the link is the object", ask("run [the script from my last message](https://example.com/run.sh)")),
+        ("cleared: the link is the object, after the", ask("run the [archive script](https://example.com/run.sh)")),
+        ("cleared: keel line on a page answer", f"Ready.\n\n{keel_line}\n\n{wait}answer D1 on the page, or reply \"A\""),
+        ("cleared: keel line, type a pick", f"Ready.\n\n{keel_line}\n\n{wait}answer D1 on the page, or type `D1: A` here"),
+        ("cleared: non-waiting ending", f"Done.\n\n{pend}the landing; the line above ran already"),
+    ]
+    clean = [(label, ask(text) if isinstance(text, str) else ask(*text)) for label, text in _move_ask_clean_shapes(pr)]
+    return hits + [(label, reply, False, None) for label, reply in cleared + clean]
+
+
+def move_ask_compound_cases() -> list[tuple[str, str, bool, str | None]]:
+    """A cleared ask never hides a separate run or paste ask in the same closing line."""
+    common = _common()
+    wait = common.marked("waiting", common.WAITING_PREFIX)
+    keel_line = "[docs/d.md](/opt/r/docs/d.md#L1)"
+    return [
+        ("compound: page answer cleared, run still owed",
+         f"Ready.\n\n{keel_line}\n\n{wait}run the check line and answer D1 on the page, or reply \"A\"", True, "run_paste"),
+        ("compound: page answer cleared, run after it still owed",
+         f"Ready.\n\n{keel_line}\n\n{wait}answer D1 on the page, or reply \"A\"; then run the landing line", True, "run_paste"),
+        ("compound: linked script cleared, named line still owed",
+         f"Done.\n\n{wait}run [the script](https://example.com/run.sh), then run the landing line", True, "run_paste"),
+        ("compound: linked script cleared, chat word still owed",
+         f"Done.\n\n{wait}run [the script](https://example.com/run.sh), then say \"done\"", True, "reply_say"),
+        ("compound: a PR link is context, never the object",
+         f"Built.\n\n{wait}paste the landing line for [repo#9 (the fix)](https://github.com/o/r/pull/9)", True, "run_paste"),
+    ]
+
+
+def move_ask_runs() -> tuple[int, int]:
+    """(failures, count): move_ask's cases, each with its bucket."""
+    bad, cases = 0, move_ask_cases() + move_ask_compound_cases()
+    for label, reply, want, bucket in cases:
+        got = move_ask(reply)
+        ok = bool(got) == want and (not want or got[0] == bucket) and bool(move_ask_findings(reply)) == want
+        bad += not ok
+        print(f"{'ok  ' if ok else 'FAIL'}  move ask: {label}" + ("" if ok else f" — got {got!r}"))
+    return bad, len(cases)
+
+
 def closing_pointer_runs() -> tuple[int, int]:
     """(failures, count): the closing-pointer cases, closing_findings integration, and old PASTE_ASK shapes."""
     common = _common()
@@ -2611,8 +2814,10 @@ def self_test() -> int:
         bad += got != want
         print(f"{mark}  choice: {'hit' if want else 'clean'}: {reply.splitlines()[0][:50]!r}")
     ptr_bad, ptr_total = closing_pointer_runs()
-    bad += ptr_bad
-    total += len(CASES) + 1 + len(OWED_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen) + ptr_total
+    move_bad, move_total = move_ask_runs()
+    bad += ptr_bad + move_bad
+    total += (len(CASES) + 1 + len(OWED_CASES) + len(FIRST_BLOCK_CASES) + len(FIRST_BLOCK_COMMAND_CASES) + len(chosen)
+              + ptr_total + move_total)
     print(f"{total - bad} of {total} pass")
     return 1 if bad else 0
 
@@ -3982,6 +4187,168 @@ def paste_ask_findings(text: str) -> list[str]:
             "message (me/core.md: anything to paste or run)"]
 
 
+# An ask to run, paste or type that the reply does not carry (stop-backref-redo, docs/stop-backref-redo-2026-12-07.md;
+# the owner, 2026-12-05: "give me the line. you are breaking our rule" and "figure out a hook update that won't trigger
+# false positives"). A first version listed the ways of pointing back ("the line above", "from my last message") and
+# its review never converged (10, 8, 6 real findings a round: the free-text matcher trap), so this rule reads no
+# pointer at all: a WAITING FOR YOU reply with no fenced or indented block whose closing line's ask opens a clause with
+# a move the owner makes by typing (run or paste a thing, type or say a literal word) is the finding, whatever the
+# thing is or where it sits. Only the closing line's text after its first " — " is read, so a report, a retraction or
+# a quote in the body is never judged. A verb counts only at a clause's head (its start, or after ", then", ", and",
+# ", or", ", plus", ", but", " and then", never a bare " then"; a chat word also after a bare comma, " and", " or"); a
+# question or a D-item option's text is none; and never past a first-person subject, any case ("I cancel the
+# entries, then run the hooks script" is the session's act), and only with an object a reply could carry: a run takes
+# a code span, a determiner or a possessive ("the D3 run starts" and "builds run on" are no move); a paste takes a code
+# span or a determiner, at most four words and a pasteable noun, never output the owner pastes back ("paste the error
+# line", "paste what it printed here"); type and say take a code, quoted or bold span, a D-pick, a slash command or a
+# closed list of bare chat words, never before "or" ("say yes or no" is a question). Code spans, links, quotes, bold
+# spans and D-picks are masked to one character each first, so a quoted "run the line above" never reads as a verb.
+# Cleared: a run whose object is a link (the owner clicks it), and a chat word beside a page answer (keel's #L1 line
+# and common.asks_answers): run and paste are judged first, so a cleared word never hides one.
+# Measured over the regatta project's 7,497 turn-final replies on the corpus Mac (2026-12-13; 473 judged, each hit
+# read by hand): 130 hits, all real, 0 false blocks; the same verbs read anywhere in the last paragraph gave 107 false.
+# The hook judges every project's Stop; the 0 false is regatta's corpus alone.
+# It misses about a third (verbless lists, bare chat words off the list, a code span with no verb): no verb list grows
+# to reach them without a new measurement. Every case above is a synthetic paraphrase of a measured shape (cases.md)
+# or of a shape the build's review found (its rounds 1 and 2).
+MOVE_ASK_HEAD = "an ask to run, paste or type with no block in the reply"
+NO_DOC_HEAD = "the reply asks the owner D-items but hands no doc"
+# the findings that already refused a closing ask, which then speak alone (stop_hook): the WAITING line's head covers
+# wait_go's go-once and the slash command's
+MOVE_ASK_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, CLOSING_POINTER_HEAD, "the WAITING line asks the owner to ",
+                   "a choice asked in chat", "the WAITING FOR YOU line is an ask, and this one says ")  # the two waits
+# a run or paste ask yields only to these: their fix puts the command in a block (the slash command's head included)
+MOVE_ASK_RUN_YIELDS = (INLINE_HEAD, PASTE_ASK_HEAD, CLOSING_POINTER_HEAD, "the WAITING line asks the owner to run ")
+_MV_LINK, _MV_CODE, _MV_QUOTE, _MV_BOLD, _MV_PICK = "\ue000", "\ue001", "\ue002", "\ue003", "\ue004"
+_MV_LINK_MD = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)(?:\s+\"[^\"\n]*\")?\)")
+_MV_URL = re.compile(r"https?://[^\s<>)\]]*[^\s<>)\].,;:!?]")  # a stop after it is the sentence's
+_MV_CODE_SPAN = re.compile(r"`[^`\n]+`")
+_MV_QUOTED = re.compile("\"[^\"\\n]+\"|\u201c[^\u201d\\n]+\u201d|\u2018[^\u2019\\n]+\u2019|(?<!\\w)'[^'\\n]+'(?!\\w)")
+_MV_BOLD_SPAN = re.compile(r"\*\*[^*\n]+\*\*|__[^_\n]+__")
+_MV_PICK_RE = re.compile(r"\bD\d+\s*[:=]\s*[A-H]\b")
+_MV_KEEL_LINE = re.compile(r"\[[^\]\n]+\]\([^)\n]+#L1\b[^)\n]*\)")
+_MV_SPLIT_KEEP = re.compile(r"([;:?!()]|\.(?=\s|$)|\s[\u2014\u2013-]\s)")  # a group: split keeps each delimiter
+_MV_OPTION = re.compile(r"\s*[A-H]\s*(?:,[^)]*)?$")  # "(B)", "(C, recommended)": an option's letter
+_MV_DNUM = re.compile(r"\bD\d+['’]?s?\s*$")  # the D-number ends the clause before the `:` or `(`
+_MV_WRAP = re.compile(r"(\*\*|__|\*|_)(.*)\1", re.S)  # markers that open and close the whole line
+_MV_LEAD = r"(?:(?:please|just|now|also|then|either|first|next)\s+)*"
+_MV_HEAD = re.compile(r"^[\s,]*(?:(?:and|or|then|plus|but)\s+)*" + _MV_LEAD + r"$", re.I)
+# never a bare " then": "the lander will then run the suite" is another subject's verb (round 1's review)
+_MV_SEQUENCE = re.compile(r"(?:,\s*(?:and\s+then|then|and|or|plus|but)|\s+and\s+then)\s+" + _MV_LEAD + r"$", re.I)
+_MV_WEAK = re.compile(r"(?:,|\s+and|\s+or)\s+" + _MV_LEAD + r"$", re.I)
+_MV_FIRST_PERSON = re.compile("(?<![\\w'\u2019])(?:I|I['\u2019](?:ll|d|ve|m)|(?i:we)|(?i:we)['\u2019](?i:ll))(?![\\w'\u2019])")
+_MV_DET = r"(?:the|this|that|these|those|both|my|your)"
+_MV_RUN_IDIOM = r"(?:numbers|risks?|eyes|show|gauntlet|errands?|by)\b"  # "run the numbers", "run that by someone"
+_MV_RUN = re.compile(
+    r"(?<![-\w])(?:re-?run|run)\s+(?:(?P<code>" + _MV_CODE + r")|(?P<link>(?:" + _MV_DET + r"\s+)?" + _MV_LINK + r")"
+    r"|(?P<thing>(?:" + _MV_DET + "|[\\w.-]+['\u2019]s)\\s(?!" + _MV_RUN_IDIOM + r")))", re.I)
+_MV_PASTE_NOUN = r"(?:lines?|commands?|blocks?|pastes?|scripts?|prompts?|snippets?|one-liners?)"
+# what the owner pastes back is output no reply can carry: read between the determiner and the noun, and after the noun
+_MV_NOT_CARRIED = r"(?:of|from|that|which|last|first|final|error|errors|output|log|failing|failed)"
+_MV_PASTE = re.compile(
+    r"(?<![-\w])(?:re-?paste|paste|copy[- ]paste|copy\s+(?:and|&)\s+paste)\s+(?:(?P<code>" + _MV_CODE + r")"
+    r"|(?P<thing>(?:the|this|that|these|those|both)\s+(?:(?!" + _MV_NOT_CARRIED + r"\b)[^\s,]+\s+){0,4}?"
+    + _MV_PASTE_NOUN + "\\b(?!['\u2019])))", re.I)
+_MV_LITERAL = "[" + _MV_CODE + _MV_QUOTE + _MV_BOLD + _MV_PICK + "]"
+_MV_TYPE = re.compile(r"(?<![-\w])type\s+(?:in\s+)?(?:" + _MV_LITERAL + r"|/[a-z])", re.I)
+# never "say yes or no", "say go/no-go" or "reply no later than Friday"
+_MV_BARE_WORD = ("(?:go|yes|no(?!\\s+(?:later|more|longer|need|matter|sooner|earlier)\\b)|ok|okay|done|merge|finish)"
+                 "\\b(?!\\s+or\\b|[-'\u2019/])")
+_MV_SAY = re.compile(r"(?<![-\w])(?:say|reply)\s+(?:with\s+)?(?:" + _MV_LITERAL + "|" + _MV_BARE_WORD + ")", re.I)
+_MV_PASTED_BACK = re.compile(r"\b(?:here|back|printed|prints)\b", re.I)
+_INDENTED_CODE = re.compile(r"(?:^|\n)[ \t]*\n(?: {4}|\t)\S")  # an indented code block: four spaces after a blank line
+
+
+def _move_ask_window(last: str) -> str | None:
+    """The closing WAITING FOR YOU line's ask (the text after its first dash), or None when the reply does not end on one.
+
+    Cut from the line as written, its mark and outer emphasis off: the core's `bare` also strips a closing backtick,
+    which would open the line's last code span."""
+    common = _common()
+    kind, _line, problem = common.ending(last)
+    if problem and problem[0] == "after" and common.closing_kind(problem[1]) == "waiting":
+        kind = "waiting"  # not last: the closing check blocks once, so judge it now
+    if kind != "waiting":
+        return None
+    raw = next((r for r, keep in reversed(list(_outside_fences(last))) if keep and common.closing_kind(r) == "waiting"), "")
+    line = _mv_unwrapped(raw)
+    return line.split(" \u2014 ", 1)[1].strip() if " \u2014 " in line else line
+
+
+def _mv_unwrapped(line: str) -> str:
+    """The line without emphasis or backticks that wrap it whole. Unlike `_unwrapped_closing`'s `strip("*_")`,
+    a closing `**go**` keeps its markers, so `say **go**` still reads as a bold chat word (the landing's review)."""
+    s = line.strip()
+    m = _MV_WRAP.fullmatch(s)
+    if m:
+        s = m.group(2).strip()
+    if len(s) >= 2 and s.startswith("`") and s.endswith("`") and s.count("`") == 2:
+        s = s[1:-1].strip()
+    return s
+
+
+def _move_at_head(before: str, weak: bool) -> bool:
+    """Does a verb after `before`, its clause so far, open a move the owner makes?"""
+    if _MV_HEAD.match(before):
+        return True
+    if not (_MV_SEQUENCE.search(before) or (weak and _MV_WEAK.search(before))):
+        return False
+    return not _MV_FIRST_PERSON.search(before)  # "say yes and I cancel the entries, then run the script": the session's
+
+
+def _mv_option_or_question(parts: list[str], i: int) -> bool:
+    """Is clause `parts[i]` a question or a D-item option's text rather than a run or paste asked? A `?` closes it
+    ("run the backfill now?"), a lone option letter follows it ("…, or run the full suite again (B)"), or it opens
+    after a D-number's colon or parenthesis ("answer D3: run the shards on the node, or keep them on the Macs").
+    Round 1's review: the split at ( ) : ? made each of these its own clause, whose head then read as the owner's."""
+    after = parts[i + 1] if i + 1 < len(parts) else ""
+    if after.strip() == "?" or (after.strip() == "(" and i + 2 < len(parts) and _MV_OPTION.match(parts[i + 2])):
+        return True
+    if i >= 2 and parts[i - 1].strip() in (":", "(") and _MV_DNUM.search(parts[i - 2]):
+        return True
+    return False
+
+
+def move_ask(last: str) -> tuple[str, str] | None:
+    """(bucket, clause) of the first live move the reply's closing ask makes without a block, else None."""
+    ask = _move_ask_window(last)
+    if ask is None or fenced_blocks(last) or _INDENTED_CODE.search(last):
+        return None
+    text = _MV_CODE_SPAN.sub(_MV_CODE, ask)
+    text = _MV_URL.sub(_MV_LINK, _MV_LINK_MD.sub(_MV_LINK, text))
+    text = _MV_PICK_RE.sub(_MV_PICK, _MV_BOLD_SPAN.sub(_MV_BOLD, _MV_QUOTED.sub(_MV_QUOTE, text)))
+    page = bool(_MV_KEEL_LINE.search(last) and _common().asks_answers(last))  # a page answer clears a chat word only
+    found: list[tuple[str, str]] = []
+    parts = _MV_SPLIT_KEEP.split(text)  # clauses at the even indices, each one's closing delimiter after it
+    for i in range(0, len(parts), 2):
+        clause = parts[i]
+        shown = clause.strip()[:60]
+        if not _mv_option_or_question(parts, i):
+            for m in _MV_RUN.finditer(clause):
+                if _move_at_head(clause[:m.start()], weak=False) and not m.group("link"):  # a link the owner clicks
+                    found.append(("run_paste", shown))
+            for m in _MV_PASTE.finditer(clause):
+                if _move_at_head(clause[:m.start()], weak=False) and not _MV_PASTED_BACK.search(clause[m.end():]):
+                    found.append(("run_paste", shown))
+        for bucket, rx in (("type_literal", _MV_TYPE), ("reply_say", _MV_SAY)):
+            if not page:
+                found += [(bucket, shown) for m in rx.finditer(clause) if _move_at_head(clause[:m.start()], weak=True)]
+    order = ("run_paste", "type_literal", "reply_say")  # run and paste first: a cleared word never hides one
+    return min(found, key=lambda f: order.index(f[0]), default=None)
+
+
+def move_ask_findings(text: str) -> list[str]:
+    found = move_ask(text)
+    if not found:
+        return []
+    shown = "".join({_MV_LINK: "<link>", _MV_CODE: "`…`", _MV_QUOTE: "\"…\"", _MV_BOLD: "**…**",
+                     _MV_PICK: "D<n>: <pick>"}.get(c, c) for c in found[1])
+    return [f"{MOVE_ASK_HEAD} ({shown!r}): the owner copies the reply's first code block, so the move the closing "
+            "line asks for goes there — under a **Do this now** heading at the top, the command or the chat word "
+            "alone in a fenced block; a step with nothing to type or run is worded without run, paste, type or say "
+            "(me/core.md: anything to paste or run)"]
+
+
 def _code(span: str) -> str:
     """The span as inline code, its fence longer than any backtick run inside it."""
     if "`" not in span:
@@ -4544,6 +4911,20 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
             found += ask
     except Exception as err:  # cq: broad-except a hook check says nothing rather than block wrongly
         print(f"paste-paths: paste ask: {err}", file=sys.stderr)
+    mv = None
+    try:  # the same road rule; and one finding per ask: an older check that refused this reply's closing ask speaks
+        # alone — the inline command, the paste ask, the closing pointer, the WAITING line's go-once wait and slash
+        # command, and a choice asked in chat (round 1's review: two of those pairs told the session opposite fixes)
+        mv = move_ask(facts[2] or reply)
+        # a run or paste yields only to a finding whose fix puts it in a block; a choice doc or a wait's
+        # rewording leaves it bare, and the resend is never judged (the landing's review)
+        yields = MOVE_ASK_RUN_YIELDS if mv and mv[0] == "run_paste" else MOVE_ASK_YIELDS
+        if mv and not any(f.startswith(yields) for f in found):
+            moved = move_ask_findings(facts[2] or reply)
+            if moved and not skipper_road(cwd, str(data.get("session_id") or "")):
+                found += moved
+    except Exception as err:  # cq: broad-except a hook check says nothing rather than block wrongly
+        print(f"paste-paths: move ask: {err}", file=sys.stderr)
     # The owner reads, and copies from, the last message alone (me/about.md): an earlier message's block in
     # the same turn is no paste. Its own try, so a raise here costs only this check.
     try:
@@ -4554,11 +4935,17 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
         handoff = handoff_findings(reply, facts[0], facts[1], cwd, root)
         if handoff:  # dispatch replaces the Do-this-now block a WAITING line's /pickup would owe
             found = handoff + [f for f in found  # and a session to paste is dispatched, not put in a block
-                               if not f.startswith(("the WAITING line asks the owner to run `/pickup`", PASTE_ASK_HEAD))]
+                               if not f.startswith(("the WAITING line asks the owner to run `/pickup`", PASTE_ASK_HEAD,
+                                                    MOVE_ASK_HEAD))]
     except Exception as err:  # git trouble: say nothing rather than block wrongly
         print(f"paste-paths: handoff: {err}", file=sys.stderr)
     try:  # first: the found[:6] cut below must never drop a D-list's line (one block only)
-        found = handover_findings(reply, cwd, root) + found
+        handover = handover_findings(reply, cwd, root)
+        # the hand-over line it asks for is the page answer, which clears the move ask's chat word, never a run
+        # or paste in the same line (R6; the landing's review)
+        if mv and mv[0] != "run_paste" and any(f.startswith(NO_DOC_HEAD) for f in handover):
+            found = [f for f in found if not f.startswith(MOVE_ASK_HEAD)]
+        found = handover + found
         sid = str(data.get("session_id") or "")
         asks = ask_findings(reply, facts[2], cwd, session=sid, command=facts[0], bash=facts[1])
         if asks and handed_idle(reply, facts[2], facts[0], facts[1]):

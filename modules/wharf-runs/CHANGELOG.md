@@ -348,6 +348,9 @@
   the same scans under one lock. Tree reads use bounded arguments and are reused across branches. Fresh origin,
   required-tip and vacuous-proof checks still guard every verdict; failed reads never become cached proofs.
 
+- The move skill: a 🛑 line asking a command typed has the reply carry it in a Do this now block, as keel's new Stop
+  check asks (stop-backref-redo).
+
 - finish-spine-5k: dispatch's build prompt names each review agent's report path in its brief (the verifier's too);
   the agent writes the report and hands back one line, each path named per round and removed before its
   spawn, and a hand-back whose first line says the write failed and that carries the report is written there; else a non-empty file stands; else, the file missing or empty, a hand-back holding a report is written there; else the review is run again with no path and its final message written there unless it too is an error, empty or one line.

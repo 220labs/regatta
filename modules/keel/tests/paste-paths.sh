@@ -418,8 +418,28 @@ tr_ "$T/q25.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — 
 check "$(sh_ "$T/q25.jsonl" | grep -cF "$ASK")" 1 "paste ask: a plural pointer (\"the earlier pastes\") is refused"
 tr_ "$T/q21.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — your step is done: the paste ran'
 check "$(sh_ "$T/q21.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ✅ reply naming the paste that ran asks nothing"
+
+# an ask to run, paste or type with no block (stop-backref-redo): the closing line's verbs, never a pointer phrase
+MV='an ask to run, paste or type with no block in the reply'
+tr_ "$T/mv1.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — paste the landing line from three messages up to land it'
+check "$(sh_ "$T/mv1.jsonl" | grep -cF "$MV")" 1 "move ask: a paste of a named line with no block is refused, whatever it points at"
+check "$(sh_ "$T/mv1.jsonl" | grep -c 'Do this now')" 1 "  and its fix puts the move in a Do this now block"
+tr_ "$T/mv2.jsonl" $'The NAS is down.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — power the NAS on, then say "go"'
+check "$(sh_ "$T/mv2.jsonl" | grep -cF "$MV")" 1 "move ask: a chat word to type with no block is refused"
+tr_ "$T/mv3.jsonl" $'**Do this now**\n\n```\ngo\n```\n\nThe NAS is down.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — power the NAS on, then say "go"'
+check "$(sh_ "$T/mv3.jsonl" | grep -cF "$MV")" 0 "  the same reply carrying the word in a block passes"
+check "$(sh_ "$T/mv2.jsonl" true | wc -c | tr -d ' ')" 0 "  and a reply already blocked once is let stop"
+tr_ "$T/mv4.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop; the nightly run starts at 10:00'
+check "$(sh_ "$T/mv4.jsonl" | grep -cF "$MV")" 0 "move ask: a hand step and a run as a noun ask nothing to type"
+tr_ "$T/mv5.jsonl" $'Please run the migration script on host-a.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the merge'
+check "$(sh_ "$T/mv5.jsonl" | grep -cF "$MV")" 0 "move ask: a report in the body is never read"
+tr_ "$T/mv7.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo tailscale up` on the NAS'
+check "$(o=$(sh_ "$T/mv7.jsonl"); printf %s "$o" | grep -cF "$INL"; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "move ask: the inline command's finding speaks alone on the same ask"
+tr_ "$T/mv6.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above to land it'
+check "$(o=$(sh_ "$T/mv6.jsonl"); printf %s "$o" | grep -cF 'a closing line that points elsewhere'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "  and so does the closing pointer's"
 tr_ "$T/q42.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the runs start'
 check "$(sh_ "$T/q42.jsonl" | grep -cF "$ASK")" 1 "paste ask: a WAITING FOR YOU line typed with ⏳ asks all the same (judged by its kind)"
+check "$(o=$(sh_ "$T/q42.jsonl"); printf %s "$o" | grep -cF 'a closing line that points elsewhere'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n0')" "move ask: the paste ask's finding speaks alone on the same ask (no closing pointer here)"
 n=43
 for line in 'the copy and paste above had a typo; approve the fix' 'the cut and paste above had a typo; approve the fix' \
             'the copy+paste above had a typo; approve the fix' 'the copy–paste above had a typo; approve the fix' \
@@ -937,7 +957,8 @@ tf_ "$T/kq5.jsonl" "plain prompt" 'ls' $'All four above.\n\n'"$WD"$'\n\nThey are
 check "$(blocks "$T/kq5.jsonl" 'hands no doc')" 1 "  a WAITING line naming D-items that is not last still owes the doc"
 check "$(blocks "$T/kq5.jsonl" 'only links may follow it')" 1 "  in the same block as the closing-line finding"
 tf_ "$T/kq6.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go once the week resets (per D23).'
-check "$(quiet "$T/kq6.jsonl")" 0 "  a D-number cited in parentheses is not an ask"
+check "$(o=$(sh_ "$T/kq6.jsonl"); printf %s "$o" | grep -c 'hands no doc'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n1')" \
+  "  a D-number cited in parentheses is not an ask (its bare go is the move ask's: core.md puts the chat word in a block)"
 mkdir -p "$T/My Docs"; printf '# Spaced\n' > "$T/My Docs/a.md"
 tf_ "$T/kq7.jsonl" "plain prompt" 'ls' $'Open.\n\n'"$WD"$'\n'"[a.md](<$T/My Docs/a.md#L1>)"
 check "$(quiet "$T/kq7.jsonl")" 0 "  an angle-bracket file link (a path with a space): the line of a doc without D-items outside git"
@@ -948,13 +969,30 @@ check "$(blocks "$T/kg1.jsonl" 'wait on it yourself')" 1 "say-go: a WAITING line
 tf_ "$T/kg2.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — type continue when the deploy finishes.'
 check "$(blocks "$T/kg2.jsonl" 'wait on it yourself')" 1 "  type continue when a deploy finishes blocks too"
 tf_ "$T/kg3.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go to merge it.'
-check "$(quiet "$T/kg3.jsonl")" 0 "  a go that is Sam's approval, with no event to wait on, passes"
+check "$(o=$(sh_ "$T/kg3.jsonl"); printf %s "$o" | grep -c 'wait on it yourself'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n1')" \
+  "  a go that is Sam's approval, with no event to wait on, is no wait (the move ask asks its block)"
 tf_ "$T/kg4.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the check passed; say go to merge.'
-check "$(quiet "$T/kg4.jsonl")" 0 "  an approval go beside a finished fact passes"
+check "$(o=$(sh_ "$T/kg4.jsonl"); printf %s "$o" | grep -c 'wait on it yourself'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n1')" \
+  "  an approval go beside a finished fact is no wait"
 tf_ "$T/kg5.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — merge [regatta#100 (robots)](https://github.com/samco/regatta/pull/100); no need to say go once it has merged, this session polls it.'
 check "$(quiet "$T/kg5.jsonl")" 0 "  a negated go-ask passes"
 tf_ "$T/kg6.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go once the week passes.'
-check "$(quiet "$T/kg6.jsonl")" 0 "  a wait on time passes"
+check "$(o=$(sh_ "$T/kg6.jsonl"); printf %s "$o" | grep -c 'wait on it yourself'; printf %s "$o" | grep -cF "$MV")" "$(printf '0\n1')" \
+  "  a wait on time is none to watch"
+check "$(sh_ "$T/kg1.jsonl" | grep -cF "$MV")" 0 "move ask: the go-once finding speaks alone on the same ask"
+tf_ "$T/mvs.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `/finish` to launch it.'
+check "$(o=$(sh_ "$T/mvs.jsonl"); printf %s "$o" | grep -c 'asks the owner to run\|asks Sam to run'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "  and so does the slash command's"
+tf_ "$T/mvn.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing is owed; reply ok to close it'
+check "$(o=$(sh_ "$T/mvn.jsonl"); printf %s "$o" | grep -c 'says nothing is owed'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" "  and so does the two waits' (nothing owed)"
+tf_ "$T/mvd.jsonl" "plain prompt" 'ls' $'Ready.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — answer D1 on the page, or reply "A"'
+check "$(o=$(sh_ "$T/mvd.jsonl"); printf %s "$o" | grep -c 'hands no doc'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n0')" \
+  "  and the D-items' missing doc: its hand-over line is the page answer that clears the chat word"
+tf_ "$T/mvr.jsonl" "plain prompt" 'ls' $'Ready.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the landing line, then answer D1'
+check "$(o=$(sh_ "$T/mvr.jsonl"); printf %s "$o" | grep -c 'hands no doc'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n1')" \
+  "  but a run in the same line is no chat word: the missing doc never clears it"
+tf_ "$T/mvc.jsonl" "plain prompt" 'ls' $'Two ways:\n\n- A — land now\n- B — wait for CI\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — pick A or B, then run the landing line'
+check "$(o=$(sh_ "$T/mvc.jsonl"); printf %s "$o" | grep -c 'a choice asked in chat'; printf %s "$o" | grep -cF "$MV")" "$(printf '1\n1')" \
+  "  and a choice asked in chat leaves a run beside it: the doc's fix puts no command in a block"
 tf_ "$T/kg7.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say **`go`** once CI is green.'
 check "$(blocks "$T/kg7.jsonl" 'wait on it yourself')" 1 "  bold-and-backticked go once CI is green blocks"
 tf_ "$T/kg8.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `/finish` to launch it, then say go once #100 has merged.'
@@ -1339,6 +1377,7 @@ check "$(o=$(sk_ "$T/kh1c.jsonl"); printf %s "$o" | grep -c 'goes to the skipper
 tr_ "$T/kh1p.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the six commands above, then /finish'
 check "$(o=$(sk_ "$T/kh1p.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -cF "$CP")" "$(printf '1\n0')" \
   "  and a pointer on a skippered run's WAITING line relays instead of drawing the pointer finding"
+check "$(sk_ "$T/mv2.jsonl" | grep -cF "$MV")" 0 "  and a skippered run is never told to type a chat word in a block: its ask leaves as a relay"
 tr_ "$T/kh1d.jsonl" $'Your step: `ssh nas sudo tailscale up` on the NAS.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
 check "$(sk_ "$T/kh1d.jsonl" | grep -c "$INL")" 0 "  nor one in a \"your step\" line that draws no ask finding: a skipper's run is never told to hand Sam a Do this now block"
 check "$(sh_ "$T/kh1d.jsonl" | grep -c "$INL")" 1 "  while an attended session is"
