@@ -3029,6 +3029,7 @@ class VendorTests(unittest.TestCase):
         (cfg / "wharf-runs/only").write_text("codex\n")
         (cfg / "wharf-runs/features").write_text("laptop:codex\n")
         (cfg / "wharf-runs/build-review-rounds").write_text("2\n")
+        (cfg / "wharf-runs/hosts-sample").write_text("off\n")   # as test_vendor.sh writes it, for a hand run too
         (T / "gitconfig").write_text('[user]\nname = test\nemail = test@example.invalid\n[init]\ndefaultBranch = main\n')
         os.environ.update(PATH=str(T / "bin") + ":" + os.environ["PATH"], GIT_CONFIG_GLOBAL=str(T / "gitconfig"),
                           HARNESS_CODEX=str(cli), VENDOR_CHECK=str(check), CLAUDE_AUDIT=str(T / "claude.calls"),
@@ -6529,7 +6530,7 @@ First step description.
         text, entries, rows = self.s7_vendor_fire(pin=True)
         self.assertIn("FAILED: refused for good, answers wait for this branch (docs/x.md D1), which a Claude run applies, and its "
                       "entry is pinned (typed) to laptop, a builder row no Claude run starts on", text)
-        self.assertEqual(entries, [], text)   # `failed` ended it, with its queue-failed card
+        self.assertEqual(entries, [], text)   # `failed` removed it, with its queue-failed card (a ledger entry would park)
         self.assertFalse(self.audit.exists())
         self.assertEqual([r["item"] for r in rows], ["D1"], "the answer still stored for the branch's next fire")
 

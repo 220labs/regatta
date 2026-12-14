@@ -11,6 +11,10 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 export HOME="$T/home" REGATTA_CONFIG="$T/config" CODEX_HOME="$T/codex"
 export PYTHONPYCACHEPREFIX="$T/pycache"
 mkdir -p "$HOME" "$(cfg_own wharf-runs)"
+# no detached `hosts sample` from a case's claim (dispatch-queue's sample_soon): it outlives its case and puts a
+# hosts row reading the current protocol into a later case's queue home, which turns that case's ledger on, so a
+# job-class `failed` parks the entry instead of removing it (issue [vendor-s7-pin-race]; config_fixture.sh writes the same for the other suites)
+echo off > "$(cfg_own wharf-runs/hosts-sample)"
 # builder-config-leak (2026-11-12): test_vendor.py run by itself, as a node's agy builder, took that login's live config
 # dir from its caller, and VendorTests' setUpClass left its features `laptop:codex` and its only `codex`. Run so, with
 # a live-looking dir outside its temp root, it now refuses before its first write and leaves the dir as it was.
@@ -58,6 +62,7 @@ for k in $(seq "$jobs"); do
     T="$W"; export HOME="$W/home" REGATTA_CONFIG="$W/config" CODEX_HOME="$W/codex" PYTHONPYCACHEPREFIX="$W/pycache"
     export TEST_VENDOR_PART="$k/$jobs"
     mkdir -p "$HOME" "$(cfg_own wharf-runs)"
+    echo off > "$(cfg_own wharf-runs/hosts-sample)"   # as above, per slice
     rc=0; sh -c 'echo $$ > "$1/pid"; shift; exec "$@"' sh "$W" python3 "$D/test_vendor.py" "$B" "$W" 2>&1 || rc=$?
     echo "$rc" > "$W/rc"
   ) | sed -u "s/^/[$k] /" &
