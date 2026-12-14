@@ -30,6 +30,23 @@
   board read this host's keel pins alone, so a doc handed over on another Mac or a node opened on GitHub. `bin/doc_pages.py`
   reads the peers' pins in the board host's poll; a doc ship (the board, the VS Code view) and a lookout card link the
   page too, and a doc shows one link, never Course and GitHub side by side. A page found changes no card's done or snooze.
+- `backlog_start.py` / `backlog_sources.py` / `backlog_course.py` (issue loop S19): your approve starts a logbook
+  bug outside the unattended class (size `m` or `l`, the desk's rung 2 or 3, a failed attempt) by S10's road whole.
+  The source marks such a bug `approvable` where R6 allows (`Reversible: yes`, the desk's verdict on its current
+  `Repo` with its place, no alarm and no held class, filed by the machine account or you); the Course doc asks its
+  approve; `helm backlog approve bug:<Key>` gives it from a session you attend on the backlog host, refusing every unattended marker and a
+  skipper's, a bug at sea and one the starter's own bar refuses, into the Course state; `hold` and `kill` still reach an approved bug. The
+  approve overrides the class's caps (`cost_auto`, `importance_auto_max`, rung 1's `labels` and `repos`), a time-based room cap waits unasked inside
+  its window, an open-PR refusal needs a newer passing desk verdict, any other refused cap refuses, a start on either
+  road spends the word
+  (one approve, one run), the label swap takes `ops:failed` off where an attempt failed, and an `ops:failed` bug starts
+  again only on an approve newer than its last attempt, never beside its open pull request or live queue entry. The
+  board's decisions-week count takes an asked bug as it takes any askable word. A stale `ops:takeable` label left on
+  a bug edited out of the unattended class comes off at the approved start and is restored if that start rolls back.
+  The held classes are read in the issue's current text; a rung-1 bug held only by a tightened class cap is asked
+  too; a fresh approve of a failed bug gets its own topic, and a label rollback that failed holds the bug through
+  every later approve until its labels are checked. A refused seed or dispatch keeps its day's wait across a second
+  approve; a failed bug's approve is refused while what reads it at sea is unread; an approved start needs `Done means`.
 - S9 review fix: account cards show both waiting draft and contact-proposal counts; proposal-only accounts remain visible and confidential proposals use the same guarded shared placeholder and private scope board.
 - S9 review fix: confidential draft cards carry comms' validated scope anchor as `_cwd`, so the owning scope's board includes them. The shared overview still removes the path and exports a guarded placeholder; a regression exercises `scope_doc.build()` and the placeholder's shared key.
 - S9: shows one count-only card per mail account with waiting drafts, using comms summaries without reading mail, draft ledgers or thread refs. Zero counts withdraw cards; confidential accounts use the existing guarded placeholder and salted key. Missing comms or unreadable summaries report a fixed stderr line.

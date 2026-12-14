@@ -8,7 +8,8 @@ then `dispatch <branch> --repo <repo>`, unpinned and normal, under REGATTA_UNATT
 the chain's cap, so the run is its chain's last and its own `--next` meets dispatch's refusal. It writes no doc.
 
 `helm/backlog-arm` `bugs` starts logbook bugs alone (issue loop S10), judging the rest dry; a bug's start swaps its
-labels on GitHub and seeds its prose only into a repo the public-repos list does not name. `helm/backlog-arm` off (the default) is the dry fortnight: every pass judges and logs the starts it would make and a
+labels on GitHub and seeds its prose only into a repo the public-repos list does not name. A bug outside the unattended
+class starts on the owner's approve by the same road (S19, approved_why), which a start spends. `helm/backlog-arm` off (the default) is the dry fortnight: every pass judges and logs the starts it would make and a
 sample of the queue, and starts nothing. Every guard is judged afresh at the start, whatever word an item carries.
 
 The pass's room (account-drain S6, docs/account-drain-2026-11-25.md, "The backlog seam"): read from `drain plan
@@ -88,9 +89,15 @@ def slug(i):
     """`bl-<slug>`: 3–40 characters of a-z, 0-9 and -, the key's hash keeping two docs of one stem apart."""
     h = hashlib.sha256((i.get("node_id") or i["key"]).encode()).hexdigest()[:4]
     if i["kind"] == "bug":
+        if i.get("failed_attempt") and i.get("approval") == "approve":
+            # A fresh word starts a new attempt even while pickup still lists the previous branch as open.
+            # The same word is stable across passes; dispatch refusals keep their explicit retry_branch below.
+            stamp = i.get("approval_at")
+            if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+                h += hashlib.sha256(float(stamp).hex().encode()).hexdigest()[:8]
         prefix = "bl-bug-%d-" % int(i["issue_number"])
         stem = re.sub(r"[^a-z0-9]+", "-", str(i.get("title") or "").lower()).strip("-")
-        stem = stem[:max(0, 40 - len(prefix) - 5)].strip("-") or "fix"
+        stem = stem[:max(0, 40 - len(prefix) - len(h) - 1)].strip("-") or "fix"
         return "%s%s-%s" % (prefix, stem, h)
     if i["kind"] == "step":
         stem = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", Path(i["doc"]).stem) + "-" + i["step"]
@@ -481,6 +488,38 @@ def retry_only_own_seed(i):
     return set(i.get("sea_by") or []) <= {bsrc.sea_source(rb)}
 
 
+def approved_why(i):
+    """Why bug I, outside the unattended class, may not start on the owner's approve (issue loop S19), or None: S10's
+    road whole with the takeable check replaced by an `approve` (a page answer from owners_commit, or an attended
+    session's `helm backlog approve`), R6's refusals judged again by the source (backlog_sources' approve_judgement),
+    a refused room cap of the desk's waiting, a hold or a kill starting nothing. An ops:failed bug's fresh approve is
+    judged against its earlier attempts by started_why."""
+    if i.get("approval") != "approve":
+        return i.get("blocked_why") or i.get("wait_why") or "not ops:takeable"
+    if not i.get("approvable"):
+        return i.get("approve_why") or "outside the road an approve starts"
+    if i.get("approve_waits"):
+        return "the desk's caps: %s" % i["approve_waits"]
+    if i["blocked"]:
+        return i.get("blocked_why") or "blocked"
+    if i["human"]:
+        return "a human step"
+    if not i.get("node_id") or not i.get("issue_slug") or not i.get("issue_number"):
+        return "its issue identity is incomplete"
+    if not (i.get("done_means") or "").strip():
+        return "its issue head lacks Done means"
+    return failed_live(i)
+
+
+def failed_live(i):
+    """Why an ops:failed bug's earlier attempt still lives, or None: the source never reads a failed bug at sea, so an
+    open pull request (`pr:` in sea_by) or a live queue entry of a branch that reads it (run_pass's `live_run`) is
+    judged here, and a fresh approve starts no second run beside it (S19's build review)."""
+    if i.get("failed_attempt") and (i.get("live_run") or any(str(s).startswith("pr:") for s in i.get("sea_by") or [])):
+        return "its earlier attempt still has an open pull request or a live queue entry"
+    return None
+
+
 def guard(i, root):
     """Why item I may not start, or None: judged afresh, whatever word it carries."""
     if "<scope>" in i["key"] or "<scope>" in i["project"]:
@@ -494,7 +533,7 @@ def guard(i, root):
         if i["group"] not in ("sailing", "ready") and not i.get("retry_branch"):
             return "outside sailing"
         if not i.get("takeable"):
-            return i.get("blocked_why") or i.get("wait_why") or "not ops:takeable"
+            return approved_why(i) or physical(root) or public_target(root)
         if i.get("failed_attempt"):
             return "a prior automated attempt failed (ops:failed)"
         if not i.get("class_sails"):
@@ -689,31 +728,44 @@ def gh_label(method, path, body):
     return None
 
 
+def bug_given(i):
+    """The label a bug's start swaps for ops:auto: ops:takeable on the unattended road; on the owner's approve (S19)
+    ops:failed where an earlier attempt failed, an ops:takeable the desk left on an issue edited out of its class (the
+    desk stops retrying its unlabel once ops:auto is on: S19's round 2), else none."""
+    if i.get("takeable"):
+        return "ops:takeable"
+    if i.get("failed_attempt"):
+        return "ops:failed"
+    return "ops:takeable" if i.get("labelled_takeable") else None
+
+
 def bug_swap_to_auto(i):
-    """Add ops:auto BEFORE removing ops:takeable so ops land never sees neither label.
+    """Add ops:auto BEFORE removing the given label so ops land never sees neither label.
     Returns (ok, label_error, why)."""
     base = "repos/%s/issues/%d/labels" % (i["issue_slug"], i["issue_number"])
     err = gh_label("POST", base, {"labels": ["ops:auto"]})
     if err:
         return False, False, "could not add ops:auto (%s)" % err
-    err = gh_label("DELETE", base + "/" + urllib.parse.quote("ops:takeable"), {})
+    given = bug_given(i)
+    err = given and gh_label("DELETE", base + "/" + urllib.parse.quote(given), {})
     if not err:
         return True, False, None
     undo_err = gh_label("DELETE", base + "/" + urllib.parse.quote("ops:auto"), {})
     if undo_err:
-        return False, True, "could not remove ops:takeable (%s) and could not undo ops:auto (%s)" % (err, undo_err)
-    return False, False, "could not remove ops:takeable (%s)" % err
+        return False, True, "could not remove %s (%s) and could not undo ops:auto (%s)" % (given, err, undo_err)
+    return False, False, "could not remove %s (%s)" % (given, err)
 
 
 def bug_rollback_takeable(i):
-    """Restore ops:takeable BEFORE removing ops:auto when seed or dispatch fails."""
+    """Restore the given label BEFORE removing ops:auto when seed or dispatch fails."""
     base = "repos/%s/issues/%d/labels" % (i["issue_slug"], i["issue_number"])
-    err = gh_label("POST", base, {"labels": ["ops:takeable"]})
+    given = bug_given(i)
+    err = given and gh_label("POST", base, {"labels": [given]})
     if err:
-        return "could not restore ops:takeable (%s)" % err
+        return "could not restore %s (%s)" % (given, err)
     err = gh_label("DELETE", base + "/" + urllib.parse.quote("ops:auto"), {})
     if err:
-        return "restored ops:takeable, but could not remove ops:auto (%s)" % err
+        return "%scould not remove ops:auto (%s)" % ("restored %s, but " % given if given else "", err)
     return None
 
 
@@ -892,14 +944,30 @@ def same_started(r, i):
     return r["key"] == i["key"]
 
 
+def label_error_why(started, i):
+    if any(same_started(r, i) and r.get("state") == "label_error" for r in started):
+        return "its previous label rollback failed; check ops labels on GitHub"
+    return None
+
+
 def started_why(started, i, now):
+    label_error = label_error_why(started, i)
+    if label_error:
+        return label_error
     mine = [r for r in started if same_started(r, i)]
+    if i["kind"] == "bug" and i.get("failed_attempt") and i.get("approval") == "approve":
+        # S19: an ops:failed bug starts again on an approve given after its last attempt; the attempts before that
+        # approve are spent. An approve whose time does not read keeps every row, so it starts nothing. A refusal
+        # within the day is kept whatever the approve's time, so a second approve neither skips its wait nor seeds a
+        # second branch beside the refused seed retry_of dispatches again (S19's build review)
+        at = i.get("approval_at")
+        ok = isinstance(at, (int, float)) and not isinstance(at, bool)
+        mine = [r for r in mine if not ok or r["at"] >= at
+                or r.get("state") in ("refused", "dispatch_refused") and r["at"] > now - DAY]
     if any(r.get("state") == "refused" and r["at"] > now - DAY for r in mine):
         return "its seed was refused within the day"
     if any(r.get("state") == "dispatch_refused" and r["at"] > now - DAY for r in mine):
         return "its dispatch was refused within the day"
-    if any(r.get("state") == "label_error" for r in mine):
-        return "its previous label rollback failed; check ops labels on GitHub"
     if any(r.get("state") in ("attempting", "started", "seeded") for r in mine):
         if i["kind"] == "bug":
             return "the starter already attempted this bug (one run a bug)"
@@ -907,19 +975,30 @@ def started_why(started, i, now):
     return None
 
 
-def pre_bar(started, now):
+def pre_bar(started, now, queue=...):
     """build()'s BAR: why the starter could never start item I as things stand (its repo's contract, an unread CI lane,
     the start record, its TODO text, pickup's brief cap), judged before rank() so a refused item never holds a Sailing
-    next slot pass after pass. run_pass judges each again at the start. A step that could take a slot is also judged
+    next slot pass after pass. An optional QUEUE snapshot is judged before the barrier; None means unread.
+    run_pass judges each again at the start. A step that could take a slot is also judged
     against the doc's copies on other refs (done_elsewhere), so a step built elsewhere gives its slot away."""
     read = done_reader()
 
     def bar(i, root, lanes):
+        if queue is not Ellipsis and i["kind"] == "bug" and i.get("failed_attempt"):
+            # Sources collected its own queue reading later: an earlier clear must not erase that hold.
+            i["live_run"] = i.get("live_run", False) or bsrc.bug_queue_live(i, queue)
         if i["kind"] not in ("step", "todo", "bug") or i["at_sea"] or not root or i["human"]:
             return None   # a human step never takes a Sailing slot: it stays the owner's word (hands)
-        why = physical(root)
+        why = label_error_why(started, i) or physical(root)
         if not why and i["kind"] == "bug":
-            if not i.get("takeable"):
+            if not i.get("takeable") and i.get("approvable"):   # S19: words are applied after the bar
+                # a room cap that waits holds its slot and its ask until it clears: the page asks no approve meanwhile
+                why = ("the desk's caps: %s" % i["approve_waits"] if i.get("approve_waits") else None) \
+                    or (None if i.get("node_id") and i.get("issue_slug") and i.get("issue_number")
+                        else "its issue identity is incomplete") \
+                    or (None if (i.get("done_means") or "").strip() else "its issue head lacks Done means") \
+                    or failed_live(i) or public_target(root)
+            elif not i.get("takeable"):
                 why = i.get("blocked_why") or i.get("wait_why") or "not ops:takeable"
             elif i.get("failed_attempt"):
                 why = "a prior automated attempt failed (ops:failed)"
@@ -933,7 +1012,8 @@ def pre_bar(started, now):
                 why = public_target(root)
         if not why and i["est"].get("ci_minutes") and (lanes.get(i["project"]) or {}).get("state") != "ok":
             why = "its CI lane is unread"
-        if not why:
+        if not why and not (i["kind"] == "bug" and i.get("failed_attempt")):
+            # an ops:failed bug's approve, applied after the bar, decides whether its earlier attempts are spent
             why = started_why(started, i, now)
         if not why:
             text = todo_text(root, i) if i["kind"] == "todo" else None
@@ -1022,6 +1102,10 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
     if branch and not dref and i["key"] in item_budget.charged:   # what a later pass charges it while it is queued
         attempt["slack"] = item_budget.charged[i["key"]]
     save_started(started)   # each start at once: a crash never seeds one item twice
+    if branch and not dref and i["kind"] == "bug" and not lerr:
+        # S19: one approve, one run — on either road, so an approve the desk's label overtook never outlives the run
+        import backlog_course
+        note = backlog_course.spend_approve(i["key"]) or note
     if branch and not dref:
         if not unknown:
             moved.add(i["key"])
@@ -1090,6 +1174,8 @@ def run_pass(args, reads=None, now=None):
             if i["group"] != "sailing" and not i.get("retry_branch") \
                     and not (arm_mode == "bugs" and i["kind"] == "bug" and i["group"] == "ready"):
                 continue
+            if i["kind"] == "bug" and i.get("failed_attempt"):   # failed_live: an earlier attempt queued still
+                i["live_run"] = bsrc.bug_queue_live(i, queue)
             item_armed = arm_mode == "on" or (arm_mode == "bugs" and i["kind"] == "bug")
             item_budget = budget if item_armed or arm_mode != "bugs" else dry_budget
             verdicts.append(pass_item(i, roots.get(i["project"]), item_armed, item_budget, dry_budget,

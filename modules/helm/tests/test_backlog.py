@@ -471,7 +471,8 @@ process.stdout.write(view.html());
 
     def test_bug_documentation_keeps_the_hold_release_exception(self):
         readme = " ".join((BIN.parent / "README.md").read_text().split())
-        for phrase in ("never asks a word for a bug, bar the release of a hold already on one",
+        for phrase in ("asks no word for a bug bar two: the release of a hold already on one",
+                       "the approve of a bug outside the unattended class",
                        "a `bug:` key is refused", "remove its `ops:takeable` label",
                        "bar answering the release of a hold already on one"):
             self.assertTrue(phrase in readme, phrase)
@@ -538,6 +539,155 @@ process.stdout.write(view.html());
         bc.choose(doc, state, 1_800_000_000)
         self.assertNotIn(i["key"], state["asked"])
         self.assertNotIn(i["key"], state["numbers"])
+
+    def approvable_bug(self, verdict=None, login="regatta-bot", **kw):
+        """One size-m logbook bug the machine account filed, judged by VERDICT (rung 2, place ok, by default)."""
+        self.reg["machine_account"] = "regatta-bot"
+        self.fence = b.Fence(self.c)
+        v = dict({"key": "example/logbook#42", "target": "demo", "rung": 2, "would": "skipper",
+                  "rung_why": "a clear bug, cost m", "caps": {"week_share": "ok"}}, **(verdict or {}))
+        row = dict(self.bug(size="m", **kw), user={"login": login}, node_id="I_kwDO42")
+        return self.bugs([[row]], [v]).items[0]
+
+    def test_s19_a_bug_outside_the_class_is_approvable_and_asked(self):
+        import backlog_course as bc
+        i = self.approvable_bug()
+        self.assertTrue(i["approvable"])
+        self.assertIsNone(i["approve_why"])
+        self.assertFalse(i["blocked"])   # a word, never a blocked row: the Course doc asks its approve
+        self.assertFalse(i["takeable"])
+        i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank([i], {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertEqual(i["group"], "word")
+        doc = {"items": [i], "limits": {k: str(v) for k, v in b.LIMITS.items()}}
+        state = {"asked": {}, "numbers": {}, "next_id": 1, "words": {}}
+        self.assertEqual([(x["key"], a) for x, a in bc.choose(doc, state, 1_800_000_000)], [(i["key"], "approve")])
+        self.assertIn(i["key"], state["asked"])   # it spends a weekly ask, as any approve does
+        # the approve moves it to Sailing next, its time riding along (never public)
+        state["words"][i["key"]] = {"word": "approve", "at": 1_799_000_000, "sha": None}
+        out = bc.apply(dict(doc, counts={}, counts_real={}, budgets={"attention": {}}, course={}), state,
+                       1_800_000_000)["items"][0]
+        self.assertEqual((out["group"], out["approval"], out["approval_at"]), ("sailing", "approve", 1_799_000_000))
+        self.assertNotIn("approval_at", b.ITEM_FIELDS)
+        # the board shows what the page asks: an approvable bug takes a decisions-week slot as any askable word does
+        words = [dict(i, group="word", shown=None), {"key": "t1", "kind": "todo"}, {"key": "t2", "kind": "todo"},
+                 {"key": "bug:other", "kind": "bug", "blocked": True}]
+        b.mark_shown(words, {"decisions-week": "2"})
+        self.assertEqual([w["shown"] for w in words], [True, True, False, True])
+        self.assertNotIn("approvable", b.ITEM_FIELDS)
+
+    def test_s19_r6_refusals_make_no_approvable_bug(self):
+        cases = [
+            ("Reversible is not yes", {}, dict(body="Repo: demo\nSize: m\nAuto: yes\nKey: route-fix\n\nEvidence\n")),
+            ("Reversible is not yes", {}, dict(body="Repo: demo\nSize: m\nReversible: no\nKey: route-fix\n\nEv\n")),
+            ("alarm", {"rung": 4, "would": "alarm"}, {}),
+            ("refused its place", {"target": None, "caps": {"place": "a guarded repo"}}, {}),
+            ("current Repo", {"target": "other"}, {}),
+            ("held: a live system", {"held": ["a live system"]}, {}),
+            ("not judged", {"error": "gate: no label"}, {}),
+            ("neither the machine account nor the owner", {}, {"login": "a-stranger"}),
+        ]
+        for want, verdict, kw in cases:
+            with self.subTest(want=want):
+                body = kw.pop("body", None)
+                if body is not None:
+                    self.reg["machine_account"] = "regatta-bot"
+                    self.fence = b.Fence(self.c)
+                    row = dict(self.bug(size="m"), body=body, user={"login": "regatta-bot"})
+                    v = {"key": "example/logbook#42", "target": "demo", "rung": 2, "caps": {"week_share": "ok"}}
+                    i = self.bugs([[row]], [v]).items[0]
+                else:
+                    i = self.approvable_bug(verdict, **kw)
+                self.assertFalse(i["approvable"])
+                self.assertTrue(i["blocked"])
+                self.assertIn(want, i["approve_why"])
+        # a confidential target is never listed at all, approvable or not
+        self.reg["machine_account"] = "regatta-bot"
+        self.fence = b.Fence(self.c)
+        row = dict(self.bug(target="sealed-repo", size="m"), user={"login": "regatta-bot"})
+        self.assertEqual(self.bugs([[row]], [{"key": "example/logbook#42", "target": "sealed-repo", "rung": 2}]).items,
+                         [])
+
+    def test_s19_tightened_class_caps_ask_for_approval_of_a_safe_rung_one_bug(self):
+        import backlog_course as bc
+        self.reg["machine_account"] = "regatta-bot"
+        self.fence = b.Fence(self.c)
+        row = dict(self.bug(labels=("bug", "ops:takeable")), user={"login": "regatta-bot"})
+        # a rung-1 bug in a repo or without a label the desk's allowlists name is never the desk's to label
+        for cap in ("cost_auto", "importance_auto_max", "labels", "repos"):
+            with self.subTest(cap=cap):
+                v = {"key": "example/logbook#42", "target": "demo", "rung": 1, "caps": {cap: "class cap"}}
+                i = self.bugs([[row]], [v]).items[0]
+                self.assertEqual((i["takeable"], i["approvable"], i["decisions"], i["class_sails"]),
+                                 (False, True, 1, False))
+                i["est"] = b.estimate(i, b.PRIORS, .01, {})
+                limits = {k: str(v) for k, v in b.LIMITS.items()}
+                b.rank([i], limits)
+                state = {"asked": {}, "numbers": {}, "next_id": 1, "words": {}}
+                self.assertEqual([(x["key"], a) for x, a in bc.choose({"items": [i], "limits": limits}, state, 1)],
+                                 [(i["key"], "approve")])
+
+    def test_s19_current_issue_text_keeps_held_classes_out_despite_an_old_clear_verdict(self):
+        self.reg["machine_account"] = "regatta-bot"
+        self.fence = b.Fence(self.c)
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 2, "caps": {}, "held": []}
+        for field in ("title", "body"):
+            with self.subTest(field=field):
+                row = dict(self.bug(size="m"), user={"login": "regatta-bot"})
+                row[field] += "\nproduction deployment credentials"
+                i = self.bugs([[row]], [v]).items[0]
+                self.assertFalse(i["approvable"])
+                self.assertTrue(i["blocked"])
+                self.assertIn("credentials", i["approve_why"])
+                self.assertIn("a live system", i["approve_why"])
+
+    def test_s19_collect_marks_a_failed_bugs_queue_liveness_before_the_bar(self):
+        self.reg["machine_account"] = "regatta-bot"
+        self.fence = b.Fence(self.c)
+        branch = "claude/h/2026-12-04-bl-bug-42-route"
+        row = dict(self.bug(size="m", labels=("bug", "ops:failed")), user={"login": "regatta-bot"})
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 2, "caps": {}}
+        r = self.bugs([[row]], [v])
+        r.sea_by = {"bug:route-fix": {branch}}
+        r.entries, r.states["queue"] = [{"branch": branch, "state": "queued"}], "ok"
+        with patch.object(r, "steps"), patch.object(r, "todos"), patch.object(r, "external"), \
+                patch.object(r, "bugs"), patch.object(r, "at_sea"), patch.object(r, "dependencies"):
+            self.assertTrue(r.collect()[0]["live_run"])
+
+    def test_s19_an_approve_overrides_the_class_caps_and_waits_on_the_room_caps(self):
+        i = self.approvable_bug({"rung": 1, "caps": {"cost_auto": "cost m not in xs, s", "week_share": "ok"}},
+                                labels=("bug", "ops:failed"))
+        self.assertTrue(i["approvable"])
+        self.assertIsNone(i["approve_waits"])
+        now = s.time.time()
+        i = self.approvable_bug({"caps": {"week_share": "weekly budget full"}, "ts": now - 3600})
+        self.assertTrue(i["approvable"])
+        self.assertEqual(i["approve_waits"], "weekly budget full")
+        # the desk judges a rung-2 bug again only on an edit: a reading past its cap's window waits for nothing
+        i = self.approvable_bug({"caps": {"week_share": "weekly budget full"}, "ts": now - 8 * 86400})
+        self.assertEqual((i["approvable"], i["approve_waits"]), (True, None))
+        i = self.approvable_bug({"rung": 1, "ts": now - 2 * 86400, "caps": {"max_open_auto_prs": "3 open", "week_share": "full"}},
+                                labels=("bug", "ops:failed"))
+        self.assertEqual(i["approve_waits"], "3 open; full")
+        # Open PRs have no time reset. An unread capacity holds too; only a new passing desk verdict clears it.
+        for capacity in ("3 open", "the open ops:auto PRs are unread"):
+            i = self.approvable_bug({"ts": now - 8 * 86400, "caps": {"max_open_auto_prs": capacity}})
+            self.assertEqual(i["approve_waits"], capacity)
+        i = self.approvable_bug({"ts": now, "caps": {"max_open_auto_prs": "ok"}})
+        self.assertIsNone(i["approve_waits"])
+        # rung 1's allowlists are the class's own caps too: an approve overrides them
+        for cap in ("repos", "labels"):
+            i = self.approvable_bug({"rung": 1, "caps": {cap: "class allowlist"}}, labels=("bug", "ops:failed"))
+            self.assertEqual((i["approvable"], i["approve_waits"]), (True, None))
+        # a refused cap that is no room cap (and no class cap) refuses the approve
+        i = self.approvable_bug({"rung": 1, "caps": {"place": "a guarded repo"}}, labels=("bug", "ops:failed"))
+        self.assertFalse(i["approvable"])
+        self.assertIn("a guarded repo", i["approve_why"])
+        # inside the class, the desk's label starts it: no approve road
+        i = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]],
+                      [{"key": "example/logbook#42", "target": "demo", "rung": 1, "takeable": True, "caps": {}}]).items[0]
+        self.assertTrue(i["takeable"])
+        self.assertFalse(i["approvable"])
 
     def test_issue_line_of_the_todo_skill_and_no_bare_number(self):
         self.assertEqual(s.issue_keys("Issue: example/logbook#42 [route-fix]"),

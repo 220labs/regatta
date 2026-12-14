@@ -38,7 +38,8 @@ Rows link to the issue and show the desk's verdict and waiting reason. The desk'
 `ops-verdicts.jsonl` supplies the verdict; an unavailable log says unread. Lighthouse absent skips
 this source with a note. A bug is takeable only with its `ops:takeable` label, which a desk verdict may veto
 but never stands in for; pending confirmations, cap refusals and failed attempts stay visible, and the
-Course doc never asks a word for a bug, bar the release of a hold already on one.
+Course doc asks no word for a bug bar two: the release of a hold already on one, and the approve of a bug
+outside the unattended class that your approve may start (the issue loop's S19, below).
 A bug naming no registered repo is counted on the source's state. Size estimates use 20, 100,
 400 and 1,081 lines for xs, s, m and l respectively, as assumptions. Issue briefs and `ops:auto`
 fix pull requests mark existing work at sea; an `Issue:` line counts only qualified (`owner/name#N`, a key),
@@ -253,7 +254,25 @@ another repo or a host, no decision owed, in a repo whose workflow.json names no
 TODO item only when tidy's sort called it `auto` twice a day apart on its text as it stands (D2-B), or
 on your approve, at most `backlog-todo-starts` a pass; a logbook bug with `ops:takeable` (no `ops:failed`),
 `Auto: yes`, `Size` `xs` or `s`, `Reversible: yes`, a `Done means` head field and an issue `node_id` (sharing
-`backlog-todo-starts`). Then the budgets, read live: every arm the
+`backlog-todo-starts`). A logbook bug outside that class (`Size` `m` or `l`, `Auto` not yes, the desk's rung 2
+or 3, a tightened class cap, a failed attempt) starts on your approve instead (the issue loop's S19), by the same
+road: the Course doc asks
+it of a bug whose head says `Reversible: yes`, that the desk judged on its current `Repo` (its place, no alarm, no
+held class in its text) and that the machine account or you filed, a confidential target never listed at all. The
+current title and body are scanned for held classes too, so an edit cannot borrow an older verdict's clearance. Your
+approve overrides the class's own caps (`cost_auto`, `importance_auto_max`, and rung 1's `labels` and `repos`
+allowlists, which a rung-2 verdict never carries); a room cap the desk's verdict refused
+(the week's share on rung 2; on rung 1 the day's runs and the open PRs too) waits, unasked. Time-based caps wait
+inside their windows (a week, a day); an open-PR refusal stays until a newer desk verdict reads capacity clear,
+including when the old count was unread. Any other refused cap refuses. An approve of a failed bug is refused while
+what reads it at sea is unread, and an approved start needs the head's `Done means` as a takeable one does. A start adds `ops:auto` (before removing
+`ops:failed` where an attempt failed) and spends the
+approve on either road, so one approve is one run; an `ops:failed` bug starts again only on an approve given after its
+last attempt, and never while that attempt's pull request is open or its queue entry lives. A fresh approved
+attempt gets a distinct topic while a dispatch refusal reuses its recorded branch, a second approve inside the
+refusal's day waiting it out; neither a new approval nor
+its age clears a label rollback error. Its branch, topic `bl-bug-`, lands under R7 as every fix does. Then the
+budgets, read live: every arm the
 builder odds can draw passes its start floor for a normal entry (`dispatch-queue start-floor --check`,
 D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling above 0; the vendor's
 week spend under it has no reader yet); the week's `backlog-week-list-usd` and each project's share
@@ -297,9 +316,14 @@ logs, fetches and writes for the board nothing; `--repo` narrows a dry run only.
 
 `regatta helm backlog hold <key>` and `kill <key>` write the same answer on the Course branch;
 a `bug:` key is refused (a bug is the desk's: remove its `ops:takeable` label),
-bar answering the release of a hold already on one.
-They refuse every unattended marker, including dispatch's depth and ship markers. Approve, raise
-and sail are page answers or hand edits; a session cannot give them by CLI. The word ledger is the
+bar answering the release of a hold already on one, and a hold or kill of a bug you approved.
+They refuse every unattended marker, including dispatch's depth and ship markers. `regatta helm backlog approve
+bug:<Key>` is your approve of a bug outside the unattended class, given in a session you attend on the backlog host
+(`aurora/host`, whose starter reads the word) (S19): it refuses off that host,
+the same markers and a skipper's, any other key, a bug no approve starts, one at sea or barred and a hold or kill on
+it, and writes the word
+into the Course state, not the branch, since keel takes no session's commit as yours. Raise, sail and any other
+approve are page answers or hand edits; a session cannot give them by CLI. The word ledger is the
 branch's history; the CLI fetches and fast-forwards its branch before reading and committing a word.
 A rewritten history or unreadable state holds the reader. The pass starts no
 build, seed, merge or follow-up run.

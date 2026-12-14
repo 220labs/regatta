@@ -322,6 +322,7 @@ def apply(doc, state, now):
         row, taken = state["numbers"].get(key, {}), state["words"].get(key, {})
         w = taken.get("word")
         i["approval"] = None
+        i["approval_at"] = None   # never public: the starter judges an ops:failed bug's approve by it (S19)
         i["sail_after"] = None
         if w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
             if i["group"] != "at_sea":
@@ -330,7 +331,7 @@ def apply(doc, state, now):
             if i["group"] != "at_sea" and not i.get("barred"):   # the starter could never start it: no word to ask
                 i.update(group="word", word_why="kill cooldown ended; a new word is owed")
         elif w in ("approve", "sail", "raise"):
-            i["approval"] = w
+            i["approval"], i["approval_at"] = w, taken.get("at")
             if i["group"] not in ("at_sea", "blocked") and not i.get("blocked"):
                 i["group"] = "sailing"
         elif row.get("action") == "sail" and i["group"] in ("sailing", "ready"):
@@ -373,11 +374,12 @@ def choose(doc, state, now):
         release = i["key"] in held and i["group"] == "blocked"
         if i["group"] not in ("sailing", "word", "ready") and not release:
             continue
-        if i.get("kind") == "bug" and not release:
-            # A logbook bug is the desk's to judge, not a Course answer's: apply() never lifts a bug's block and
-            # S10's starter takes only a labelled one, so an approve would spend a weekly ask that changes nothing
-            # (S9's landing review). Its row on the Backlog view still names what it waits on. A hold already on
-            # one still gets its release request: no hold is left with no answer that can lift it.
+        if i.get("kind") == "bug" and not release and (i["group"] != "word" or i.get("blocked")):
+            # A logbook bug is the desk's to judge, not a Course answer's, bar one road (issue loop S19): a bug outside
+            # the unattended class that the owner's approve may start (backlog_sources' approvable, the one such bug
+            # left unblocked in the word group) is asked its approve. Any other bug's approve would spend a weekly ask
+            # that changes nothing (S9's landing review); its row on the Backlog view still names what it waits on. A
+            # hold already on one still gets its release request: no hold is left with no answer that can lift it.
             continue
         # A release request sits outside the cap: a full page of sails, words and raises must
         # never leave a hold with no answer that can lift it.
@@ -1095,6 +1097,70 @@ def pass_extra(args, state, now):
     return x if ok else 0
 
 
+def approve(args):
+    """`helm backlog approve bug:<Key>` (issue loop S19): the owner's approve of a logbook bug outside the unattended
+    class, given in an attended session. It writes no Course commit: keel takes no session's commit as the owner's
+    (owners_commit), so the word goes straight into the Course state's ledger, where a page answer read from the branch
+    lands too, and the starter's next pass judges the bug afresh by every guard. Refused to every unattended marker (a
+    builder's, a skipper's, dispatch's depth and ship markers), to any key but an approvable bug's, and over a hold."""
+    from charterlib import unattended
+    if unattended() or os.environ.get("SKIPPER_SCOPE"):
+        raise Refused("helm backlog: approve requires an attended session; unattended caller refused")
+    if not args.key or not re.fullmatch(r"bug:[^\s*|`<>]+", args.key):
+        raise Refused("helm backlog: approve takes a logbook bug's key (bug:<Key>); any other item's is a Course answer")
+    # the word, the start record and the desk's verdicts are this host's files, and only the backlog host's starter
+    # reads them: elsewhere a word would sit unread, or be refused for a verdict that never arrives (S19's build review)
+    where, line, _notes = helmlib._common().weekly_host("backlog")
+    if where != "run":
+        raise Refused("helm backlog: approve is the backlog host's word, where its starter reads it (%s); give it "
+                      "there, or answer the Course page" % line)
+    import backlog_start   # the starter's own bar, so an approve is refused where its start would be (round 2)
+    keep, at = {}, time.time()
+    try:
+        bar = backlog_start.pre_bar(backlog_start.started_rows(at), at, queue=backlog_start.Reads().queue())
+    except b.ScopeRefused as e:
+        raise Refused("helm backlog: the start record does not read (%s); no word written" % e)
+    b.build(getattr(args, "repo", None), None, keep=keep, bar=bar)
+    item = next((i for i in (keep.get("raw") or {}).get("items") or [] if i.get("key") == args.key), None)
+    if not item or item.get("kind") != "bug":
+        raise Refused("helm backlog: item key is absent or fenced; no word written")
+    if not item.get("approvable"):
+        raise Refused("helm backlog: no approve starts this bug: %s" % keep["fence"].scrub(
+            item.get("approve_why") or "its start is the desk's"))
+    live = backlog_start.failed_live(item)
+    if not live and item.get("failed_attempt"):
+        # a failed bug's earlier attempt is found through what reads it at sea; one of those unread could hide it
+        unread = sorted(k for k in backlog_start.AT_SEA_READS
+                        if ((keep.get("raw") or {}).get("sources") or {}).get(k) != "ok")
+        live = "what is at sea did not read (%s)" % ", ".join(unread) if unread else None
+    if item.get("at_sea") or item.get("barred") or live:
+        # an approve given now would outlive the run at sea, and count as fresh once it failed (S19's build review)
+        raise Refused("helm backlog: this bug is at sea or barred (%s); approve it once that clears" % keep["fence"].scrub(
+            "at sea" if item.get("at_sea") else live or item.get("blocked_why") or "barred"))
+    with locked():
+        state = load()
+        now, taken = time.time(), state["words"].get(args.key) or {}
+        if taken.get("word") == "hold" or taken.get("word") == "kill" and now < float(taken.get("at") or 0) + 90 * DAY:
+            raise Refused("helm backlog: this bug is held or killed on the Course doc; release it there first")
+        state["words"][args.key] = {"word": "approve", "at": now, "sha": None, "by": "session"}
+        save(state)
+    print("Backlog approve recorded for %s; the starter's next pass judges it by every guard." % args.key)
+
+
+def spend_approve(key):
+    """Drop KEY's approve once a start it made is queued (S19): an approve starts one run, so an ops:failed bug asks
+    a fresh one. None, or why the word could not be dropped (the start record's one-run rule still holds the bug)."""
+    try:
+        with locked():
+            state = load()
+            if (state["words"].get(key) or {}).get("word") == "approve":
+                del state["words"][key]
+                save(state)
+    except (Refused, OSError) as e:
+        return "its approve was not spent (%s)" % (e if isinstance(e, Refused) else type(e).__name__)
+    return None
+
+
 def narrow(args):
     from charterlib import unattended
     if unattended():
@@ -1129,7 +1195,8 @@ def narrow(args):
             item = next((i for i in doc["items"] if i["key"] == args.key), None)
             if not item or not re.fullmatch(r"[^\s*|`<>]+", args.key):
                 raise Refused("helm backlog: item key is absent or fenced; no answer written")
-            if item.get("kind") == "bug" and state["words"].get(args.key, {}).get("word") != "hold":
+            if item.get("kind") == "bug" and state["words"].get(args.key, {}).get("word") not in ("hold", "approve"):
+                # an approved bug (S19) leaves the page for Sailing next: a hold or kill still reaches it here
                 raise Refused("helm backlog: a bug is the desk's; remove its ops:takeable label to stop it")
             # Off the page, the lease's action may be stale (a release the owner already gave):
             # judge the item as it stands now, a release only while a hold is on it.

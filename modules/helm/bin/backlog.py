@@ -540,11 +540,12 @@ def rank(items, limits):
 
 
 def mark_shown(words, limits):
-    """The decisions-week cap shows the words the Course can ask. A bug is never asked there (the desk judges it),
-    so every bug word is shown and none takes an askable word's slot (S9's landing review)."""
+    """The decisions-week cap shows the words the Course can ask. A bug is asked there only on S19's road (an
+    approvable one, the one bug left unblocked in the word group, as choose() reads it): such a bug takes a slot as any
+    askable word does; every other bug is the desk's to judge, always shown, taking none (S9's landing review)."""
     n = 0
     for i in words:
-        if i.get("kind") == "bug":
+        if i.get("kind") == "bug" and i.get("blocked"):
             i["shown"] = True
         else:
             i["shown"] = n < int(limits["decisions-week"])
@@ -782,6 +783,8 @@ def command(args):
         if action == "start":
             import backlog_start
             return backlog_start.run_pass(args)
+        if action == "approve":
+            return backlog_course.approve(args)
         return backlog_course.publish(args) if action == "publish" else backlog_course.narrow(args)
     if args.limit:
         try:

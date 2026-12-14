@@ -1533,7 +1533,7 @@ class BugStarts(unittest.TestCase):
         ])
         self.assertIn("starts are spent", rec["items"][3]["why"])
 
-    def _pass(self, items, sources=None, start=None, now=None, arm="bugs"):
+    def _pass(self, items, sources=None, start=None, now=None, arm="bugs", reads=None):
         """One run_pass over ITEMS; (record, starts) with start() stubbed by START or a clean seed."""
         def fake_build(repos, scope, keep=None, **kw):
             keep.update(raw={"items": copy.deepcopy(items),
@@ -1558,7 +1558,7 @@ class BugStarts(unittest.TestCase):
              patch.object(st, "todo_text", return_value="- [fix-it] the item whole"), \
              patch.object(st, "built_elsewhere", return_value=None), \
              contextlib.redirect_stdout(out):
-            st.run_pass(args, Reads(), now=now or time.time())
+            st.run_pass(args, reads or Reads(), now=now or time.time())
         return json.loads(out.getvalue()), starts
 
     def test_an_unread_verdict_log_holds_every_bug(self):
@@ -1760,6 +1760,235 @@ class BugStarts(unittest.TestCase):
             saved = st.load_started()
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0]["node_id"], "I_kwDO12")
+
+    T0 = 1_760_000_000
+
+    def approved(self, **kw):
+        """S19: a size-m bug outside the unattended class, which the owner approved (apply()'s fields), unlabelled."""
+        return bug(**dict(dict(takeable=False, class_sails=False, decisions=1, size="m", approval="approve",
+                               approval_at=self.T0 - 60, approvable=True, approve_why=None, approve_waits=None,
+                               blocked=False, blocked_why=None, word_why="Auto, Size or Reversible needs your word",
+                               wait_why="Auto, Size or Reversible needs your word"), **kw))
+
+    def course_words(self, words):
+        import backlog_course as bc
+        with patch.object(st.helmlib, "_common", return_value=self.common):
+            state = bc.load()
+            state["words"] = words
+            bc.save(state)
+
+    def course_state(self):
+        import backlog_course as bc
+        with patch.object(st.helmlib, "_common", return_value=self.common):
+            return bc.load()
+
+    def test_s19_an_approved_size_m_bug_starts_one_run_and_a_second_pass_none(self):
+        self.course_words({"bug:k12": {"word": "approve", "at": self.T0 - 60, "sha": None}})
+        rec, starts = self._pass([self.approved()], now=self.T0)
+        self.assertEqual([(r["key"], r["verdict"]) for r in rec["items"]], [("bug:k12", "start")])
+        self.assertEqual([i["size"] for i in starts], ["m"])
+        self.assertNotIn("bug:k12", self.course_state()["words"])   # one approve, one run: the start spent it
+        rec, starts = self._pass([self.approved()], now=self.T0 + 2 * st.DAY)
+        self.assertEqual(starts, [])
+        self.assertIn("already attempted", rec["items"][0]["why"])
+        # under arm `off` it is judged dry, and never started
+        rec, starts = self._pass([self.approved(node_id="I_dry", key="bug:dry")], arm="off")
+        self.assertEqual((starts, rec["items"][0]["verdict"]), ([], "would start"))
+
+    def test_s19_no_approve_or_a_hold_or_a_kill_starts_nothing(self):
+        import backlog_course as bc
+        self.assertIsNone(st.guard(self.approved(), self.repo))
+        self.assertIn("needs your word", st.guard(self.approved(approval=None), self.repo))
+        for w in ("standing sail", "sail", "raise"):
+            self.assertIn("needs your word", st.guard(self.approved(approval=w), self.repo), w)
+        for w in ("hold", "kill"):
+            with self.subTest(word=w):
+                doc = {"items": [self.approved(group="word")], "limits": {k: str(v) for k, v in b.LIMITS.items()},
+                       "counts": {}, "counts_real": {}, "budgets": {"attention": {}}, "course": {}}
+                state = {"words": {"bug:k12": {"word": w, "at": self.T0}}, "numbers": {}, "asked": {}}
+                bc.constrain(doc["items"], state, self.T0)
+                i = bc.apply(doc, state, self.T0)["items"][0]
+                self.assertEqual((i["group"], i["approval"]), ("blocked", None))
+                self.assertIsNotNone(st.guard(i, self.repo))
+                rec, starts = self._pass([i])
+                self.assertEqual((starts, rec["items"]), ([], []))
+
+    def test_s19_r6_refusals_and_the_desks_room_caps_hold_an_approved_bug(self):
+        for kw, want in ((dict(approvable=False, approve_why="its head's Reversible is not yes: no word starts it"),
+                          "Reversible is not yes"),
+                         (dict(approvable=False, approve_why="filed by neither the machine account nor the owner"),
+                          "neither the machine account"),
+                         (dict(approvable=False, approve_why=None), "outside the road"),
+                         (dict(approve_waits="weekly budget full"), "the desk's caps: weekly budget full"),
+                         (dict(key="bug:<scope>"), "fenced"), (dict(human=True), "a human step"),
+                         (dict(node_id=None), "identity is incomplete"), (dict(at_sea=True), "at sea")):
+            with self.subTest(want=want):
+                why = st.guard(self.approved(**kw), self.repo)
+                self.assertIn(want, why or "")
+        rec, starts = self._pass([self.approved(approvable=False, approve_why="its head's Reversible is not yes")])
+        self.assertEqual(starts, [])
+        rec, starts = self._pass([self.approved()], sources={k: "ok" for k in st.AT_SEA_READS})
+        self.assertEqual(starts, [])
+        self.assertIn("verdicts did not read", rec["items"][0]["why"])
+        with patch.object(st, "public_repos", return_value=(["demo"], None)):
+            self.assertIn("public", st.guard(self.approved(), self.repo))
+
+    def test_s19_an_ops_failed_bug_starts_again_only_on_a_fresh_approve(self):
+        row = {"key": "bug:k12", "node_id": "I_kwDO12", "kind": "bug", "state": "started", "at": self.T0,
+               "branch": "claude/h/2026-12-04-bl-bug-12-x-abcd", "project": "demo", "cost_list": 5.0}
+        failed = dict(failed_attempt=True, approval_at=self.T0 + 60)
+        self.assertIsNone(st.started_why([row], self.approved(**failed), self.T0 + 120))
+        stale = dict(failed_attempt=True, approval_at=self.T0 - 60)
+        self.assertIn("already attempted", st.started_why([row], self.approved(**stale), self.T0 + 120))
+        self.assertIn("already attempted",
+                      st.started_why([row], self.approved(failed_attempt=True, approval_at="soon"), self.T0 + 120))
+        self.assertIn("already attempted", st.started_why([row], self.approved(approval_at=self.T0 + 60), self.T0 + 120))
+        # the bar runs before the words apply: an ops:failed bug's old attempt never bars the approve it is asked
+        bar = st.pre_bar([row], self.T0 + 120)
+        self.assertIsNone(bar(self.approved(failed_attempt=True, approval=None), self.repo, {}))
+        self.assertIn("already attempted", bar(self.approved(approval=None), self.repo, {}))
+        self.assertIsNone(bar(self.approved(node_id="I_new", key="bug:new", approval=None), self.repo, {}))
+
+    def test_s19_a_fresh_approve_keeps_the_days_wait_after_a_refusal(self):
+        # a second approve inside the day neither skips the wait nor seeds beside the refused seed
+        for state, why in (("dispatch_refused", "dispatch was refused within the day"),
+                           ("refused", "seed was refused within the day")):
+            with self.subTest(state=state):
+                row = {"key": "bug:k12", "node_id": "I_kwDO12", "kind": "bug", "state": state, "at": self.T0,
+                       "branch": "claude/h/2026-12-04-bl-bug-12-x-abcd", "project": "demo"}
+                again = self.approved(failed_attempt=True, approval_at=self.T0 + 3600)
+                self.assertIn(why, st.started_why([row], again, self.T0 + 7200))
+                # past the day the refusal before the approve is spent, as every earlier attempt is
+                self.assertIsNone(st.started_why([row], again, self.T0 + st.DAY + 60))
+
+    def test_s19_an_approved_bug_needs_its_done_means(self):
+        i = self.approved(done_means="  ")
+        self.assertIn("lacks Done means", st.guard(i, self.repo))
+        self.assertIn("lacks Done means", st.pre_bar([], self.T0)(dict(i, approval=None), self.repo, {}))
+        self.assertIsNone(st.pre_bar([], self.T0)(dict(self.approved(), approval=None), self.repo, {}))
+
+    def test_s19_a_fresh_approve_preserves_unreconciled_label_errors(self):
+        row = {"key": "bug:k12", "node_id": "I_kwDO12", "kind": "bug", "state": "label_error", "at": self.T0}
+        for at in (self.T0 - 60, self.T0 + 60):
+            i = self.approved(failed_attempt=True, approval_at=at)
+            self.assertIn("label rollback failed", st.started_why([row], i, self.T0 + 120))
+            self.assertIn("label rollback failed", st.pre_bar([row], self.T0 + 120)(i, self.repo, {}))
+        self.assertIsNone(st.started_why([], i, self.T0 + 120))   # only explicit reconciliation removes the hold
+
+    def test_s19_new_approved_attempts_pass_pickups_open_topic_guard(self):
+        pickup = b.load_peer("pickup")
+        self.assertIsNotNone(pickup)
+        old = st.slug(bug())
+        first = st.slug(self.approved(failed_attempt=True, approval_at=self.T0 + 60))
+        second = st.slug(self.approved(failed_attempt=True, approval_at=self.T0 + 120))
+        self.assertEqual(len({old, first, second}), 3)
+        for topic in (first, second):
+            self.assertTrue(topic.startswith("bl-bug-12-"))
+            self.assertLessEqual(len(topic), 40)
+        # Use pickup's actual collision check, stopping at the next seam before any seed or external I/O.
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/workflow.json").write_text('{"checkpoint":true}')
+        data = {"root": self.repo, "main": "main", "host": "testhost",
+                "branches": [{"name": "claude/testhost/old-" + old, "topic": old, "status": "open"}]}
+
+        class SeedReady(Exception):
+            pass
+
+        def args(topic):
+            return argparse.Namespace(ref=topic, no_start=True, file="unused", beside=None, base_origin=False,
+                                      from_scope=None, no_fetch=True)
+        with patch.object(pickup, "read_brief", return_value=("Task: repair\n", "repair")), \
+                patch.object(pickup, "git", return_value=argparse.Namespace(returncode=1)), \
+                patch.object(pickup, "out", return_value="tip"), \
+                patch.object(pickup, "course_base", side_effect=SeedReady):
+            with self.assertRaisesRegex(pickup.Stop, "already open"):
+                pickup.cmd_seed(data, {}, args(old))
+            for topic in (first, second):
+                with self.assertRaises(SeedReady):
+                    pickup.cmd_seed(data, {}, args(topic))
+        # A dispatch refusal reuses its recorded branch, irrespective of the topic a new approve would make.
+        branch = "claude/testhost/2026-12-04-" + first
+        retry = self.approved(failed_attempt=True, approval_at=self.T0 + 120, retry_branch=branch)
+        with patch.object(st, "bug_swap_to_auto", return_value=(True, False, None)), \
+                patch.object(st, "run_tool", return_value=(0, "queued")) as run:
+            self.assertEqual(st.start(retry, self.repo), (branch, None))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0:2], ("dispatch", [branch, "--repo", self.repo, "--needs", "landings"]))
+
+    def test_s19_a_failed_bugs_live_attempt_holds_a_fresh_approve(self):
+        failed = dict(failed_attempt=True, approval_at=self.T0 + 60, at_sea=False)
+        self.assertIsNone(st.guard(self.approved(**failed), self.repo))
+        held = self.approved(sea_by=["pr:claude/h/2026-12-04-bl-bug-12-x-abcd"], **failed)
+        self.assertIn("open pull request or a live queue entry", st.guard(held, self.repo))
+        self.assertIn("open pull request", st.pre_bar([], self.T0)(dict(held, approval=None), self.repo, {}))
+        # a queued entry of the branch that reads it holds it too; one of another branch, or an ended one, does not
+        branch = "claude/h/2026-12-04-bl-bug-12-x-abcd"
+        item = self.approved(sea_by=[branch], **failed)
+        for queue, started in (([{"branch": branch, "state": "queued"}], 0),
+                               ([{"branch": branch, "state": "done"}, {"branch": "claude/h/x", "state": "running"}], 1)):
+            with self.subTest(queue=queue):
+                rec, starts = self._pass_queue([item], queue)
+                self.assertEqual(len(starts), started, rec)
+
+    def _pass_queue(self, items, queue):
+        return self._pass(items, now=self.T0 + 120, reads=Reads(queue=queue))
+
+    def test_s19_a_waiting_room_cap_bars_the_approve_and_holds_its_slot(self):
+        bar = st.pre_bar([], self.T0)
+        self.assertIn("the desk's caps: weekly budget full",
+                      bar(self.approved(approval=None, approve_waits="weekly budget full"), self.repo, {}))
+        self.assertIsNone(bar(self.approved(approval=None), self.repo, {}))
+
+    def test_s19_a_takeable_start_spends_an_approve_too(self):
+        self.course_words({"bug:k12": {"word": "approve", "at": self.T0 - 60, "sha": None}})
+        rec, starts = self._pass([bug(approval="approve", approval_at=self.T0 - 60)], now=self.T0)
+        self.assertEqual(len(starts), 1)
+        self.assertNotIn("bug:k12", self.course_state()["words"])
+
+    def test_s19_an_approved_bugs_labels_swap_and_roll_back(self):
+        calls = []
+
+        def fake_label(method, path, body):
+            calls.append((method, path.rsplit("/", 1)[-1] if method == "DELETE" else body["labels"][0]))
+            return None
+        with patch.object(st, "gh_label", side_effect=fake_label):
+            self.assertEqual(st.bug_swap_to_auto(self.approved()), (True, False, None))
+            self.assertIsNone(st.bug_rollback_takeable(self.approved()))
+            self.assertEqual(calls, [("POST", "ops:auto"), ("DELETE", "ops%3Aauto")])
+            calls.clear()
+            self.assertEqual(st.bug_swap_to_auto(self.approved(failed_attempt=True)), (True, False, None))
+            self.assertIsNone(st.bug_rollback_takeable(self.approved(failed_attempt=True)))
+            self.assertEqual(calls, [("POST", "ops:auto"), ("DELETE", "ops%3Afailed"),
+                                     ("POST", "ops:failed"), ("DELETE", "ops%3Aauto")])
+            calls.clear()
+            self.assertEqual(st.bug_swap_to_auto(bug()), (True, False, None))   # the unattended road: unchanged
+            self.assertEqual(calls, [("POST", "ops:auto"), ("DELETE", "ops%3Atakeable")])
+            calls.clear()
+            # a desk label left on an issue edited out of the class comes off too, and goes back on a rollback
+            stray = self.approved(labelled_takeable=True)
+            self.assertEqual(st.bug_swap_to_auto(stray), (True, False, None))
+            self.assertIsNone(st.bug_rollback_takeable(stray))
+            self.assertEqual(calls, [("POST", "ops:auto"), ("DELETE", "ops%3Atakeable"),
+                                     ("POST", "ops:takeable"), ("DELETE", "ops%3Aauto")])
+
+    def test_s19_an_approved_fix_lands_as_a_fix_branch(self):
+        """Its topic is `bl-bug-…`, so autofinish judges its landing as any fix's (R7): the scope's ops_mode, dnd
+        where unread, and a ready PR past the size cap. No gated path holds it since the owner's word of 2026-12-05."""
+        af = b.load_peer("autofinish")
+        if af is None:
+            self.skipTest("autofinish is not in this tree")
+        self.assertTrue(af.fix_branch("claude/h/2026-12-08-" + st.slug(self.approved())))
+        self.assertTrue(st.slug(self.approved()).startswith(af.FIX_TOPIC))
+
+    def test_s19_a_refused_dispatch_keeps_the_approve(self):
+        self.course_words({"bug:k12": {"word": "approve", "at": self.T0 - 60, "sha": None}})
+
+        def refused(i, root, text=None):
+            st._LAST_START["dispatch_refused"] = True
+            return "claude/h/2026-12-04-" + st.slug(i), "dispatch refused the seeded branch (exit 2)"
+        rec, _ = self._pass([self.approved()], start=refused, now=self.T0)
+        self.assertEqual(rec["items"][0]["verdict"], "seeded")
+        self.assertEqual(self.course_state()["words"]["bug:k12"]["word"], "approve")
 
     def test_label_swap_order_and_rollback_and_dispatch_flags(self):
         # Verify gh label swap order, attempting write before swap, pickup/dispatch flags, and rollback order

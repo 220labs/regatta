@@ -8,6 +8,7 @@ import os
 import posixpath
 import hashlib
 import re
+import time
 import base64
 import json
 import math
@@ -124,8 +125,56 @@ def bug_judgement(v, head, labels, repo):
             "desk's label since removed" if confirmed else
             "second desk verdict a day apart" if v.get("rung") == 1 else
             "desk verdict unread" if not v else v.get("rung_why") or "desk review")
-    word = failed or not safe or v.get("rung") in (2, 3, 4)
+    word = failed or not safe or v.get("rung") in (2, 3, 4) or any(
+        caps.get(k, "ok") != "ok" for k in APPROVE_OVERRIDES)
     return failed, takeable, word, desk, wait
+
+
+# The desk's caps an owner's approve overrides (S19): the unattended class's own, rung 1's alone in ops' judge_caps
+# (its cost and importance limits, and its label and repo allowlists, which a rung-2 verdict never carries: without
+# them a rung-1 bug in an unlisted repo was neither the desk's to label nor an approve's to start; S19's build review).
+# Its room caps (ops' ROOM_CAPS) wait, time-based caps only while their readings are inside the window. Open PRs have no reset: a refused count stays held
+# until the desk reads capacity again and records a passing verdict. Any other refused cap refuses the approve.
+APPROVE_OVERRIDES = ("cost_auto", "importance_auto_max", "labels", "repos")
+ROOM_WINDOW = {"week_share": 7 * 86400, "max_auto_runs_day": 86400, "max_auto_runs_repo_day": 86400,
+               "max_open_auto_prs": None}
+
+
+def approve_judgement(v, head, repo, filer, now=None):
+    """(why an owner's approve could never start this bug, or None; why its start waits now, or None): issue loop
+    S19's road, R6's refusals kept — `Reversible:` not `yes`, an alarm, a place the desk refused or has not judged on the
+    current Repo, a held class in its text, a filer neither the machine account nor the owner. A confidential target is
+    never listed at all. Time-based room caps wait inside their windows; open-PR refusals need a newer desk reading."""
+    if head.get("Reversible") != "yes":
+        return "its head's Reversible is not yes: no word starts it", None
+    if not v or v.get("error"):
+        return "the desk has not judged it: an approve waits for its verdict", None
+    if v.get("rung") == 4 or v.get("would") == "alarm":
+        return "the desk reads it as an alarm", None
+    if v.get("target") != repo:
+        return "the desk refused its place" if "target" in v and v["target"] is None else \
+            "the desk must judge its current Repo", None
+    if v.get("held"):
+        return "held: %s" % ", ".join(str(x) for x in v["held"]), None
+    if filer not in ("self", "owner"):
+        return "filed by neither the machine account nor the owner", None
+    caps = v.get("caps") if isinstance(v.get("caps"), dict) else {}
+    refused = {k: str(x) for k, x in sorted(caps.items()) if x != "ok" and k not in APPROVE_OVERRIDES}
+    never = [x for k, x in refused.items() if k not in ROOM_WINDOW]
+    if never:
+        return "the desk's caps: %s" % "; ".join(never), None
+    ts = v.get("ts")
+    age = (time.time() if now is None else now) - ts if isinstance(ts, (int, float)) and not isinstance(ts, bool) \
+        else float("inf")
+    waits = [x for k, x in refused.items() if ROOM_WINDOW[k] is None or age < ROOM_WINDOW[k]]
+    return None, "; ".join(waits) or None
+
+
+def bug_queue_live(i, queue):
+    """Whether a failed bug's earlier attempt may still be queued; an unread queue holds it too."""
+    srcs = set(i.get("sea_by") or [])
+    return queue is None or any(isinstance(e, dict) and e.get("state") in LIVE_ENTRY
+                                and sea_source(e.get("branch")) in srcs for e in queue)
 
 
 def match_doc(m):
@@ -507,6 +556,22 @@ class Sources:
                 out[key] = row  # append order breaks whole-second ties; cost amendments are no verdict
         return out
 
+    def approve_road(self, ops, row, filers, v, head, repo, outside):
+        """(never, waits, approvable) for one bug (S19): a bug outside the unattended class (OUTSIDE) that an owner's
+        approve may start is no blocked item: rank lists it as a word, the Course doc asks its approve, and the starter
+        judges it on that road alone. FILERS: (the machine account, the owner)."""
+        if outside:
+            scan = getattr(ops, "held_classes", None)
+            if not callable(scan):
+                return "held classes unread", None, False
+            held = scan(str(row.get("title") or "") + "\n" + str(row.get("body") or ""), None)
+            if held:
+                return "held: %s" % ", ".join(held), None, False
+        filer = ops.filer_of(row, *filers) if hasattr(ops, "filer_of") else None
+        never, waits = approve_judgement(v, head, repo, filer) if outside \
+            else ("inside the unattended class: the desk's label starts it", None)
+        return never, waits, never is None and self.states.get("bug_verdicts") == "ok"
+
     def bugs(self):
         words, why = self.common.config_read("helm/logbook-repo")
         slug = (words or [None])[0]
@@ -534,6 +599,9 @@ class Sources:
             return
         self.states["bugs"] = "ok"
         verdicts, seen, keyed, untargeted = self.bug_verdicts(), {}, {}, 0
+        # R6's filer (S19): the registry's machine account or the owner's login (`helm/mention`), as the desk reads it
+        filers = (self.fence.reg.get("machine_account") if isinstance(self.fence.reg.get("machine_account"), str)
+                  else None, ops.owner_login() if hasattr(ops, "owner_login") else None)
         for row in (r for page in pages for r in page):
             if not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] <= 0 or not isinstance(row.get("labels"), list):
                 self.states["bugs"] = "some bugs unread"
@@ -571,11 +639,14 @@ class Sources:
                 takeable, wait = False, "the desk's verdicts are unread"
             num = row["number"] if isinstance(row.get("number"), int) and not isinstance(row.get("number"), bool) else None
             node_id = row.get("node_id") if isinstance(row.get("node_id"), str) and row.get("node_id").strip() else None
+            never, waits, approvable = self.approve_road(ops, row, filers, v, head, repo, word and not takeable)
             i = item(repo, "bug", key, str(row.get("title") or ref), lines=BUG_LINES.get(size),
-                     size=size if size in BUG_LINES else None,
-                     class_sails=not word, decisions=int(word), blocked=not takeable,
+                     size=size if size in BUG_LINES else None, approvable=approvable,
+                     approve_why=never if never or approvable else "the desk's verdicts are unread", approve_waits=waits,
+                     class_sails=not word, decisions=int(word), blocked=not takeable and not approvable,
                      blocked_why=wait if not takeable and not word else None, word_why=wait if word else None,
                      failed_attempt=failed, at_sea=not failed and "ops:auto" in labels,
+                     labelled_takeable="ops:takeable" in labels,
                      issue_ref=ref, issue_url="https://github.com/" + slug + "/issues/" + str(row["number"]),
                      desk_verdict=desk, wait_why=wait,
                      takeable=bool(takeable), node_id=node_id, issue_slug=slug, issue_number=num,
@@ -589,7 +660,8 @@ class Sources:
         for key, members in keyed.items():
             if len(seen[key]) > 1:
                 for conflict in members:
-                    conflict.update(class_sails=False, decisions=1, blocked=True, blocked_why=None,
+                    conflict.update(class_sails=False, decisions=1, blocked=True, blocked_why=None, approvable=False,
+                                    approve_why="duplicate Key; needs repair",
                                     word_why="duplicate Key; needs repair", wait_why="duplicate Key; needs repair")
                     # Every visible member takes its own reference; no hidden member's fields leave the source.
                     conflict["key"] = conflict["source"] = "bug:" + conflict["issue_ref"]
@@ -956,6 +1028,8 @@ class Sources:
             self.dependencies(i)
             if i["kind"] == "bug":   # what reads a bug at sea; its own label counts as one more reason
                 i["sea_by"] = sorted(by.get(i["key"], set()) | ({"label:ops:auto"} if i["at_sea"] else set()))
+                if i.get("failed_attempt"):
+                    i["live_run"] = bug_queue_live(i, self.entries if self.states.get("queue") == "ok" else None)
             i["at_sea"] = not i.get("failed_attempt", False) and (i["at_sea"] or i["key"] in self.sea)
             if i["kind"] == "todo" and i.get("sha") and self.takeable.get(i["key"]) == i["sha"]:
                 i.update(takeable=True, class_sails=True, word_why=None)

@@ -1578,13 +1578,193 @@ class Course(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused, "history changed"):
             self.read()
 
-    def test_cli_approve_and_raise_have_no_road(self):
+    def test_cli_raise_and_sail_have_no_road_and_approve_takes_a_bug_alone(self):
         executable = fixtures.BIN.parent / "libexec/helm"
-        for action in ("approve", "raise", "sail"):
+        for action in ("raise", "sail"):
             p = subprocess.run([str(executable), "backlog", action, "demo:docs/x.md#S1"],
                                capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 2, p.stderr)
             self.assertIn("invalid choice", p.stderr)
+        p = subprocess.run([str(executable), "backlog", "approve", "demo:docs/x.md#S1"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("approve takes a logbook bug's key", p.stderr)
+
+    @contextlib.contextmanager
+    def built(self, root=None, queue=(), sources=None, host=("run", "", []), **bug):
+        """b.build's stand-in: one logbook bug, approvable unless BUG says otherwise; the BAR it is handed is applied
+        as build applies it, its repo at ROOT (None: no bar can judge it, as build's bar reads no root). SOURCES: the
+        at-sea reads' states, every one ok unless given. HOST: weekly_host("backlog")'s answer, this host runs it."""
+        import backlog_start
+        i = dict({"key": "bug:route-fix", "kind": "bug", "approvable": True, "approve_why": None, "at_sea": False,
+                  "human": False, "blocked": False, "node_id": "N1", "issue_slug": "o/l", "issue_number": 12,
+                  "done_means": "the route keeps its slash", "est": {}, "project": "regatta"}, **bug)
+        states = dict({k: "ok" for k in backlog_start.AT_SEA_READS}, **(sources or {}))
+
+        def build(repos, scope, keep=None, bar=None, **kw):
+            why = bar(i, root, {}) if bar is not None and not i["blocked"] else None
+            if why:
+                i.update(blocked=True, blocked_why=why, barred=True)
+            keep.update(raw={"items": [i], "sources": states}, fence=b.Fence(self.common))
+            return {}
+        with patch.object(b, "build", side_effect=build), patch.object(backlog_start.Reads, "queue", return_value=queue), \
+                patch.object(c.helmlib._common(), "weekly_host", return_value=host, create=True):
+            yield
+
+    def test_s19_a_sessions_approve_is_judged_by_the_starters_bar(self):
+        import backlog_start
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        root = str(self.repo)
+        with patch.object(backlog_start, "physical", return_value=None), \
+                patch.object(backlog_start, "public_target", return_value=None):
+            # an ops:failed bug whose earlier attempt's pull request is open: no word, as its start would be refused
+            with self.built(root, failed_attempt=True, sea_by=["pr:claude/h/2026-12-04-bl-bug-12-x"]), \
+                    self.assertRaisesRegex(c.Refused, "open pull request"):
+                c.approve(args)
+            with self.built(root, approve_waits="weekly budget full"), self.assertRaisesRegex(c.Refused, "weekly budget"):
+                c.approve(args)
+            row = {"key": args.key, "node_id": "N1", "kind": "bug", "state": "label_error", "at": 1}
+            with patch.object(backlog_start, "started_rows", return_value=[row]), \
+                    self.built(root, failed_attempt=True), self.assertRaisesRegex(c.Refused, "label rollback failed"):
+                c.approve(args)
+            self.assertEqual(c.load()["words"], {})
+            with self.built(root, failed_attempt=True), contextlib.redirect_stdout(io.StringIO()):
+                c.approve(args)
+        self.assertEqual(c.load()["words"]["bug:route-fix"]["word"], "approve")
+
+    def test_s19_a_sessions_approve_waits_for_the_previous_queue_entry_to_end(self):
+        import backlog_start
+        branch = "claude/h/2026-12-04-bl-bug-12-x"
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        for queue, held in ((None, True), ([{"branch": branch, "state": "queued"}], True),
+                            ([{"branch": branch, "state": "running"}], True),
+                            ([{"branch": branch, "state": "done"}], False),
+                            ([{"branch": "claude/h/other", "state": "running"}], False)):
+            with self.subTest(queue=queue), self.built(str(self.repo), queue=queue, failed_attempt=True, sea_by=[branch]), \
+                    patch.object(backlog_start, "physical", return_value=None), \
+                    patch.object(backlog_start, "public_target", return_value=None):
+                if held:
+                    with self.assertRaisesRegex(c.Refused, "live queue entry"):
+                        c.approve(args)
+                    self.assertNotIn(args.key, c.load()["words"])
+                else:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        c.approve(args)
+                    self.assertEqual(c.load()["words"][args.key]["word"], "approve")
+                    c.spend_approve(args.key)
+        # No checkout means the generic barrier skips its repo checks; queue liveness still refuses the word.
+        with self.built(queue=[{"branch": branch, "state": "queued"}], failed_attempt=True, sea_by=[branch]), \
+                self.assertRaisesRegex(c.Refused, "live queue entry"):
+            c.approve(args)
+        # Sources' later reading may be live or unread even when the CLI's earlier snapshot was clear.
+        with self.built(queue=(), failed_attempt=True, live_run=True, sea_by=[branch]), \
+                self.assertRaisesRegex(c.Refused, "live queue entry"):
+            c.approve(args)
+        self.assertNotIn(args.key, c.load()["words"])
+
+    def test_s19_an_approve_is_the_backlog_hosts_word(self):
+        # the word, the start record and the verdicts are this host's: off the backlog host no word is written
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        for host in (("skip", "skipped: backlog does not run on node-a (aurora/host names mac-b)", []),
+                     ("refuse", "refused: aurora/host cannot be read (unreadable)", [])):
+            with self.subTest(host=host[0]), self.built(host=host), \
+                    self.assertRaisesRegex(c.Refused, "backlog host's word.*%s" % host[1][:20]):
+                c.approve(args)
+            self.assertNotIn(args.key, c.load()["words"])
+
+    def test_s19_a_failed_bugs_approve_waits_for_what_reads_it_at_sea(self):
+        # an earlier attempt is found through the at-sea reads: one unread could hide it, so no word is written
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        for read in ("branches", "prs", "seeds", "queue"):
+            with self.subTest(read=read), self.built(failed_attempt=True, sources={read: "unread"}), \
+                    self.assertRaisesRegex(c.Refused, "what is at sea did not read \\(%s\\)" % read):
+                c.approve(args)
+            self.assertNotIn(args.key, c.load()["words"])
+        # a bug with no failed attempt has no earlier run to hide: the starter's own pass holds it while unread
+        with self.built(sources={"prs": "unread"}), contextlib.redirect_stdout(io.StringIO()):
+            c.approve(args)
+        self.assertEqual(c.load()["words"][args.key]["word"], "approve")
+
+    def test_s19_a_sessions_approve_writes_the_word_and_a_start_spends_it(self):
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        with self.built(), contextlib.redirect_stdout(io.StringIO()) as out:
+            c.approve(args)
+        self.assertIn("approve recorded for bug:route-fix", out.getvalue())
+        word = c.load()["words"]["bug:route-fix"]
+        self.assertEqual((word["word"], word["by"]), ("approve", "session"))
+        self.assertLessEqual(abs(word["at"] - c.time.time()), 60)
+        self.assertEqual(self.git("rev-parse", "refs/heads/" + self.branch), self.state["cursor"])   # no Course commit
+        self.assertIsNone(c.spend_approve("bug:route-fix"))
+        self.assertNotIn("bug:route-fix", c.load()["words"])
+        # a hold or a kill on the Course doc stands: the session's approve does not lift it
+        for held in ({"word": "hold", "at": 1}, {"word": "kill", "at": c.time.time()}):
+            st = c.load()
+            st["words"]["bug:route-fix"] = held
+            c.save(st)
+            with self.subTest(held=held["word"]), self.built(), self.assertRaisesRegex(c.Refused, "held or killed"):
+                c.approve(args)
+            self.assertEqual(c.load()["words"]["bug:route-fix"]["word"], held["word"])
+            self.assertIsNone(c.spend_approve("bug:route-fix"))   # spends only an approve
+            self.assertEqual(c.load()["words"]["bug:route-fix"]["word"], held["word"])
+
+    def test_s19_a_sessions_approve_refuses_what_no_approve_starts(self):
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        for bug, want in (({"approvable": False, "approve_why": "its head's Reversible is not yes"}, "Reversible"),
+                          ({"at_sea": True}, "at sea"), ({"barred": True, "blocked_why": "public repo"}, "barred"),
+                          ({"kind": "todo"}, "absent or fenced"), ({"key": "bug:other"}, "absent or fenced")):
+            with self.subTest(want=want), self.built(**bug), self.assertRaisesRegex(c.Refused, want):
+                c.approve(args)
+        self.assertEqual(c.load()["words"], {})
+
+    def test_s19_an_approved_bug_off_the_page_still_takes_a_hold(self):
+        st = c.load()
+        st["words"]["bug:route-fix"] = {"word": "approve", "at": c.time.time(), "sha": None, "by": "session"}
+        c.save(st)
+        bug = dict(self.item("bug:route-fix", "sailing"), key="bug:route-fix", kind="bug")
+        doc = dict(self.doc, items=self.doc["items"] + [bug])
+        with patch.object(b, "build", return_value=doc), contextlib.redirect_stdout(io.StringIO()):
+            c.narrow(argparse.Namespace(action="hold", key="bug:route-fix", course_repo=str(self.repo)))
+        self.state = c.load()
+        self.read()
+        self.assertEqual(self.state["words"]["bug:route-fix"]["word"], "hold")
+        # a bug with no word of yours stays the desk's
+        with patch.object(b, "build", return_value=dict(doc, items=[dict(bug, key="bug:other")])), \
+                self.assertRaisesRegex(c.Refused, "the desk's"):
+            c.narrow(argparse.Namespace(action="hold", key="bug:other", course_repo=str(self.repo)))
+
+    def test_s19_a_builders_or_a_skippers_approve_starts_nothing(self):
+        import charterlib
+        args = argparse.Namespace(action="approve", key="bug:route-fix", repo=None)
+        marks = set(self.core.UNATTENDED_NAMES) | {"AUTOFINISH_CALLER_UNATTENDED", "DISPATCH_LABEL",
+                    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "DISPATCH_DEPTH", "SKIPPER_SCOPE"} \
+            | set(b.helmlib.ENV_NAMES["ship"])
+        for mark in sorted(marks):
+            with self.subTest(mark=mark), patch.dict(os.environ, {mark: "1"}), self.built(), \
+                    self.assertRaisesRegex(c.Refused, "unattended"):
+                self.assertTrue(charterlib.unattended() or mark == "SKIPPER_SCOPE")
+                c.approve(args)
+        with patch.dict(os.environ, {"REGATTA_UNATTENDED": "skipper", "CLAUDE_UNATTENDED": "skipper"}), self.built(), \
+                self.assertRaisesRegex(c.Refused, "unattended"):
+            c.approve(args)
+        self.assertEqual(c.load()["words"], {})
+        # on the page, an approve a session commits (a builder's or a skipper's trailer) is no owner's word
+        bug = dict(self.item("bug:route-fix", "word"), key="bug:route-fix", kind="bug", blocked=False)
+        doc = dict(self.doc, items=self.doc["items"] + [bug])
+        selected = c.choose(doc, self.state, self.now)
+        self.assertIn((bug["key"], "approve"), [(i["key"], a) for i, a in selected])
+        base = self.git("rev-parse", "refs/heads/" + self.branch)
+        text = c.render(doc, self.state, selected, self.git("show", base + ":" + c.DOC), keel=self.keel)
+        self.state["cursor"] = c.commit(self.repo, self.branch, base, text, "Course")
+        ident = self.state["numbers"]["bug:route-fix"]["id"]
+        # built from parts: the publish gate reads a literal trailer as a session link and an address
+        addr = "@".join(("noreply", "example.invalid"))
+        for trailer in ("-".join(("Claude", "Session: 1234")), "Co-Authored-By: Claude <%s>" % addr):
+            self.answer(ident, "approve", body="Approve the bug\n\n" + trailer)
+            self.read()
+            self.assertNotIn("bug:route-fix", self.state["words"], trailer)
+        self.answer(ident, "A", body="A hand edit")
+        self.read()
+        self.assertEqual(self.state["words"]["bug:route-fix"]["word"], "approve")
 
     def test_cli_hold_kill_and_all_unattended_markers(self):
         import charterlib
