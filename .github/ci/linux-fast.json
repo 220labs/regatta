@@ -1,7 +1,7 @@
 {
   "enabled": true,
   "suites": ["wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "wharf-checkpoint", "wharf-review", "wharf-tools"],
-  "labels": ["ARM64"],
-  "rest_labels": ["X64"],
-  "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. rest_labels is [\"X64\"] again since 2026-12-13, at the owner's word, while the burst VMs are up: the light suites leave the ARM64 runners to the heavy suites, which otherwise queue behind light jobs any runner could take. Empty it, or set the CI_LINUX_ROUTING repo variable to off (no commit, every suite then takes any share runner), before the burst VMs stop (with only the standing X64 runners left, the light suites queue on them; a Spot preemption shrinks the X64 pool the same way; with no X64 share runner online for 20 min the pick turns the Linux share off). Set enabled to false to undo both."
+  "labels": ["linux-heavy"],
+  "rest_labels": ["linux-light"],
+  "note": "Logical pools, never architecture (the owner, 2026-12-14: \"disconnect labels from architecture … assigning those things to runners as a config change\"). The heavy suites ask for linux-heavy, every other Linux suite for linux-light; which runner serves which pool is the runner's capabilities in wharf's ci-runner-caps.json, applied with `ci-provider . --runner caps`: no commit moves a pool. A runner holding both takes either. Set enabled to false, or the CI_LINUX_ROUTING repo variable to off (no commit), to send every suite to any share runner."
 }
