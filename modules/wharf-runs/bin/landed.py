@@ -830,6 +830,104 @@ def forget_heads(repo, branch):
         _HEADS.pop((str(repo), branch, fetch), None)
 
 
+CHECK_CI_MARK = "<!-- wharf-runs check --ci -->"   # check_ci.py's MARK and CURATED, which its PR bodies carry
+CURATED_MARK = "curated by `/finish`"
+
+
+def _past(wt, branch, shas):
+    """Whether BRANCH holds work past every commit of SHAS a launch recorded: the record then says nothing of it (as
+    wharf's branches.py trusts a launched line only while every tip is an ancestor of its commit). No sha, a record
+    that names none, is never past; a commit this clone no longer holds is an old landing's, and the PR decides.
+    A merge-base that fails otherwise (a timeout, a 128 on a commit the clone holds) is Unknown, as `_anc` reads it:
+    read as past, it dropped a record standing on the tip and answered clear (round 2 of the fix round's review)."""
+    shas = [s for s in shas if isinstance(s, str) and re.match(r"^[0-9a-f]{7,64}$", s)]
+    for s in shas:
+        r = _git(wt, "merge-base", "--is-ancestor", "refs/heads/%s" % branch, s)
+        if r.returncode == 0:
+            return False
+        if r.returncode == 1 or (r.returncode == 128 and not _exists(wt, s)):
+            continue
+        raise Unknown("merge-base --is-ancestor failed (exit %d)" % r.returncode)
+    return bool(shas)
+
+
+def curated(wt, branch):
+    """R11: `_curated`, a git read that raised (`_past`'s merge-base) read as 'unknown'."""
+    try:
+        return _curated(wt, branch)
+    except Unknown as x:
+        return "unknown", str(x)
+
+
+def _curated(wt, branch):
+    """R11 (docs/ships-default-2026-12-05.md): ('curated'|'clear'|'unknown', why) for dispatch's start merge.
+    Skips a branch with a -raw backup, a launched record (autofinish.json or common dir's launched/landed) its tip has
+    not moved past, or an open ready PR curated by `/finish` (check_ci's rule: a build CI PR is no curation). A git
+    read that fails, an unreadable record or a GitHub API failure reads 'unknown' so the caller fails safe and never
+    merges into a curated branch."""
+    raw = _git(wt, "show-ref", "--verify", "--quiet", "refs/heads/%s-raw" % branch).returncode
+    if raw == 0:
+        return "curated", "has %s-raw backup" % branch
+    gd = _out(wt, "rev-parse", "--path-format=absolute", "--git-dir")
+    if raw != 1 or not gd:
+        return "unknown", "git does not read here (exit %s)" % raw
+    # show-ref's 1 is a missing ref and a malformed one alike (traps-landing): a loose file standing there, or a
+    # for-each-ref that calls the ref broken, is a backup that does not read, never no backup
+    cd = _out(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    fe = _git(wt, "for-each-ref", "--format=%(refname)", "refs/heads/%s-raw" % branch)
+    if not cd or os.path.lexists(os.path.join(cd, "refs", "heads", "%s-raw" % branch)) or fe.returncode \
+            or "broken ref" in (fe.stderr or ""):
+        return "unknown", "the %s-raw ref does not read" % branch
+    if gd:
+        af = Path(gd) / "claude" / "autofinish.json"
+        if af.exists():
+            try:
+                rec = json.loads(af.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                return "unknown", "autofinish.json does not read"
+            if (isinstance(rec, dict) and rec.get("outcome") in ("launched", "landed")
+                    and (not rec.get("branch") or rec.get("branch") == branch)
+                    and not _past(wt, branch, [rec.get(k) for k in ("tip", "pushed", "end_tip")])):
+                return "curated", "has launched autofinish record"
+    cdir = _out(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not cdir:
+        return "unknown", "git's common dir does not read here"
+    if cdir:
+        for name in ("launched", "landed"):
+            f = Path(cdir) / "claude" / name
+            if f.exists():
+                try:
+                    lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    return "unknown", "%s does not read" % name
+                for ln in lines:
+                    parts = ln.split()
+                    if parts and parts[0] == branch and not _past(wt, branch, parts[1:2]):
+                        return "curated", "has %s record" % name
+    try:
+        prs = _prs(wt, branch)
+    except Unknown as x:
+        return "unknown", str(x)
+    # check_ci's own rule (check_ci.py's needs_merge): a ready PR is curated when `/finish` said so in its body, or
+    # when neither build CI's mark nor a hold note is there. A build's own `check --ci` readies its PR labelled
+    # hold, with the mark: that PR is a build's, not a curation's, and its next fire still merges (round 1's S1)
+    c = core()
+    notes = tuple(getattr(c, "HOLD_NOTES", ()) or ()) if c else ()
+    for pr in prs or []:
+        if pr.get("state") != "open":
+            continue
+        if pr.get("draft") or pr.get("isDraft"):
+            continue
+        body = pr.get("body") or ""
+        if CURATED_MARK not in body and (CHECK_CI_MARK in body or any(n and n in body for n in notes)):
+            continue
+        labels = [l.get("name") if isinstance(l, dict) else l for l in (pr.get("labels") or [])]
+        kind = "held" if "hold" in labels else "ready"
+        num = pr.get("number")
+        return "curated", "has %s PR%s" % (kind, " #%s" % num if num else "")
+    return "clear", "no curated backup, launched record or ready/held PR"
+
+
 def reset():
     """The per-process caches, cleared (a long-lived reader re-judging later; the tests)."""
     _HEADS.clear()
@@ -842,6 +940,7 @@ if __name__ == "__main__":
     # one line, `<verdict> <why>`;
     # BRANCH may be an --after word, OTHER:BRANCH, judged in OTHER's clone (after_repo);
     # landed.py sighting REPO BRANCH: the JSON enqueue records; landed.py main REPO: the main's name;
+    # landed.py curated WT BRANCH: exit 0 curated/ready/held, 3 clear, 4 unknown;
     # exit 0 landed, 3 waiting or gone, 4 unknown (never 1: a crash exits 1, AGENTS.md's probe trap)
     a = sys.argv[1:]
     if len(a) >= 3 and a[0] == "canon":   # landed.py canon REPO WORD...: each --after word as the queue spells it
@@ -856,6 +955,10 @@ if __name__ == "__main__":
     if len(a) == 2 and a[0] == "main":
         print(main_name(a[1]))
         sys.exit(0)
+    if len(a) == 3 and a[0] == "curated":
+        v, why = curated(a[1], a[2])
+        print("%s %s" % (v, why))
+        sys.exit({"curated": 0, "clear": 3}.get(v, 4))
     if len(a) < 3 or a[0] not in ("judge", "sighting"):
         print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--required-tip SHA] [--no-fetch]", file=sys.stderr)
         sys.exit(2)

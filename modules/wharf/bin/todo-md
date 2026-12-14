@@ -104,6 +104,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 # At least one letter (an all-digit id would read as the number `done` refuses, round 1's review) and two
@@ -366,14 +367,38 @@ def todo_path(repo):
     return os.path.join(repo, "TODO.md")
 
 
+def clone_line(repo, rel):
+    """Whether the clone's info/attributes holds list-merge install's own union line for <rel>."""
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--git-path", "info/attributes"], capture_output=True, text=True,
+                       timeout=30)
+    try:
+        with open(os.path.join(repo, r.stdout.strip()), encoding="utf-8", errors="replace") as fh:
+            return "%s merge=union" % os.path.basename(rel) in fh.read().splitlines()
+    except OSError:
+        return False
+
+
+def committed_union(repo, rel):
+    """union_ok's answer from the tree's .gitattributes files alone: git asked through an empty git dir, which has no
+    info/attributes (`check-attr --source` needs git 2.40)."""
+    with tempfile.TemporaryDirectory() as t:
+        if subprocess.run(["git", "init", "-q", t], capture_output=True, timeout=30).returncode != 0:
+            return True   # could not ask: git's first answer stands
+        r = subprocess.run(["git", "-C", repo, "--git-dir", os.path.join(t, ".git"), "--work-tree", ".",
+                            "check-attr", "merge", "--", rel], capture_output=True, text=True, timeout=30)
+        return r.returncode != 0 or r.stdout.strip().endswith(": merge: union")
+
+
 def union_ok(repo, rel="TODO.md"):
     """Whether <rel> merges by union (which list-merge, where a machine has it, turns into a merge by
     item). git's own answer where there is git (`*.md merge=union`, a later `-merge`, .git/info/attributes
-    all count, round 5's review); the root .gitattributes read as text where there is none (the twin's file
-    set), its bytes never a crash."""
+    all count, round 5's review), bar the line list-merge install writes into a clone's info/attributes (ships-default
+    S2, R10): no other clone has that one, CI's included, so git is asked again without the file. The root
+    .gitattributes is read as text where there is no git (the twin's file set), its bytes never a crash."""
     r = subprocess.run(["git", "-C", repo, "check-attr", "merge", "--", rel], capture_output=True, text=True)
     if r.returncode == 0 and r.stdout.strip():
-        return r.stdout.strip().endswith(": merge: union")
+        union = r.stdout.strip().endswith(": merge: union")
+        return union and (not clone_line(repo, rel) or committed_union(repo, rel))
     name = os.path.basename(rel)
     try:
         with open(os.path.join(repo, ".gitattributes"), encoding="utf-8", errors="replace") as fh:

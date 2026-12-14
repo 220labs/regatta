@@ -202,6 +202,8 @@ _VENDORS = []
 
 def vendor_identity(cli):
     """(name, noreply address) for CLI's Co-Authored-By trailer, from lighthouse's vendor_hook.py when present."""
+    if cli == "claude":
+        return ("Claude", "noreply@anthropic.com")
     if not _VENDORS:
         table = dict(VENDORS)
         tool = v.common.tool("vendor-hooks")
@@ -543,8 +545,10 @@ def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict):
     run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
            "the project's check (AGENTS.md's check line) through `%s %s --only <script>`, scoped to what the "
            "conflicted files reach" % (check, wt))
+    lead = "Dispatch's start merge" if cli == "claude" else "A vendor build's launcher (%s)" % cli
+    tail = "dispatch reads the merge" if cli == "claude" else "the vendor launcher reads the merge"
     return ("%s\n\n"
-            "A vendor build's launcher (%s) could not merge origin/%s (%s) into %s, this worktree's branch: %s conflict. "
+            "%s could not merge origin/%s (%s) into %s, this worktree's branch: %s conflict. "
             "You are its merge run: unattended, so decide and never ask. Work only in this worktree. "
             "1. Run `git merge --no-edit %s` (that commit exactly: do not fetch). "
             "2. Resolve each conflict keeping both sides' intent, main's change and the branch's, with no conflict "
@@ -557,8 +561,8 @@ def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict):
             "failing). Delete nothing else and leave no other file behind. "
             "Never commit, rebase, reset, push, amend, run /finish, pr or dispatch, change nothing the merge does not "
             "need, and start no other agent. End your reply with exactly: %s"
-            % (name, cli, main, tip[:12], branch, named(files), tip, run, verdict,
-               v.common.IDLE_PREFIX + "the vendor launcher reads the merge"))
+            % (name, lead, main, tip[:12], branch, named(files), tip, run, verdict,
+               v.common.IDLE_PREFIX + tail))
 
 
 MERGE_TURN_MARK = "You are its merge turn"
@@ -622,6 +626,121 @@ class MergeWait(v.Refused):
     start road's exit 4, the queue keeps the entry), never a hold that pages; the check's road holds it."""
 
 
+def _ps(pid):
+    """(state, start time) of PID as `ps -o stat=,lstart=` prints them in UTC and the C locale (dispatch-rc's start
+    form), or (None, None) where it does not read. A loaded Mac's `ps` may print nothing for a live pid."""
+    try:
+        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, TZ="UTC", LC_ALL="C"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    words = r.stdout.split()
+    if r.returncode or len(words) < 2:
+        return None, None
+    return words[0], " ".join(words[1:])
+
+
+def proc_start(pid):
+    """PID's start time (_ps), or None where it does not read: with the pid, what names one process, as a pid alone
+    does not once the system reuses it (a reboot, a wrap)."""
+    return _ps(pid)[1]
+
+
+# a `started` row this much past the launcher's own bound (its run's MERGE_TIMEOUT, then its end and proof) is a
+# launcher that is gone, whatever its pid answers now: a wait on it is bounded (round 1 of the fix round's review)
+MERGE_STALE = MERGE_TIMEOUT + 3600
+
+
+def interrupted(row):
+    """Whether a start merge's ledger ROW is a run cut short, nothing judged: True where stopped, or `started` by a
+    launcher that is gone (a SIGKILL, a reboot: its pid answers no process, a zombie, one started at another time
+    than the row's `pid_start`, or a row older than MERGE_STALE), "live" where that launcher may still run (its pid and
+    start time match, or a live pid has no start time to compare), else False. Dispatch hands an interrupted fire
+    back to be tried again, which a spent tip would park; a live one waits for its launcher to end (the fix round's
+    finding 4: a reused pid read as a finished run). While it runs, its live mark (MERGE_LIVE) makes a fire wait
+    before either merge road reads the lock or the open merge it holds."""
+    if row.get("outcome") == "stopped":
+        return True
+    if row.get("outcome") != "started" or not isinstance(row.get("pid"), int):
+        return False
+    if isinstance(row.get("at"), (int, float)) and time.time() - row["at"] > MERGE_STALE:
+        return True
+    try:
+        os.kill(row["pid"], 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass   # EPERM: another user's process holds the pid, which the start time below judges
+    state, now = _ps(row["pid"])
+    if state and state.startswith("Z"):
+        return True   # exited, not yet reaped (traps-portable: a `Z` is gone)
+    began = row.get("pid_start")
+    if isinstance(began, str) and began and now and now != began:
+        return True
+    return "live"
+
+
+# A Claude merge run's launcher marks the worktree while it works (pid, start time, when): its run holds the
+# worktree's lock and an open merge, which a fire would otherwise read as no run (base_merge starts beside it) or as
+# a person's merge (after_merge parks), so dispatch's merge_run_left asks merge_live first and waits on it
+MERGE_LIVE = "merge-run-live"
+
+
+def merge_live(wt):
+    """The live mark in WT's git dir when its launcher may still run (interrupted()'s rule; a mark that does not read
+    counts as live), else None (no mark, or its launcher is gone). Raises v.Refused where git does not answer."""
+    f = Path(v.git(wt, "rev-parse", "--absolute-git-dir")) / "claude" / MERGE_LIVE
+    try:
+        row = json.loads(f.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"why": "its mark does not read"}
+    if not isinstance(row, dict):
+        return {"why": "its mark does not read"}
+    return row if interrupted(dict(row, outcome="started")) == "live" else None
+
+
+def _take_merge_owner(gd, owner, msid, branch, held, unspend):
+    """Acquire GD's owner lock for merge session MSID; refuse with MergeWait if another live session holds it."""
+    with owner["lock"]:
+        if not owner.get("session"):
+            cur = v.common.read_owner(gd) if Path(gd).is_dir() else None
+            seen = cur.get("seen") if isinstance(cur, dict) else None
+            # a seen that does not read (null, a string) is a live lock: fail closed, as base_merge does (the landing
+            # review, 2026-12-11: a TypeError here left the ledger row `started` and parked the next fire)
+            fresh = not isinstance(seen, (int, float)) or time.time() - seen < v.common.OWNER_TTL
+            if cur and not cur.get("handover") and fresh:
+                unspend()
+                raise MergeWait("%s; another session holds this worktree; the next step waits for a run to end" % held)
+            # the lock this run replaces (a stale one, or dispatch's hand-over to the run, hand_lock's handover_by),
+            # written back whole when it ends, so the hand-over still keeps a prompt typed there out (round 1's review)
+            owner["prior"] = cur if isinstance(cur, dict) else None
+        owner["pause"].set()
+        owner["taken"] = True
+        v.common.write_owner(gd, msid, branch)
+
+
+def _drop_merge_owner(gd, owner, branch, live=False):
+    """Restore OWNER's lock after a merge run; with no build session and none alive, the lock the run replaced, else none.
+    A lock this run never took (another session holds it) is left as it stands."""
+    with owner["lock"]:
+        if not owner.pop("taken", False):
+            return
+        with contextlib.suppress(OSError):
+            if owner.get("session"):
+                v.common.write_owner(gd, owner["session"], branch)
+            elif not live:
+                prior = owner.pop("prior", None)
+                if prior:
+                    tmp = Path(gd) / (".%s.%d" % (v.common.OWNER_FILE, os.getpid()))
+                    tmp.write_text(json.dumps(prior))
+                    os.replace(tmp, Path(gd) / v.common.OWNER_FILE)
+                else:
+                    (Path(gd) / v.common.OWNER_FILE).unlink(missing_ok=True)
+        owner["pause"].clear()
+
+
 def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
@@ -639,7 +758,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     exe = os.environ.get("VENDOR_MERGE_RUN")
     # a builder row's user is walled off from the node's Claude logins (the Argon design's D1-B), so its merge run is
     # the builder's own CLI (this design's D1-B); a Claude row keeps dispatch's Claude road
-    vendor_road = not exe and v.CLIS[cli] in builder_rows()
+    vendor_road = not exe and cli in v.CLIS and v.CLIS[cli] in builder_rows()
     if vendor_road and turn is None:
         raise MergeHeld("%s; no merge run: the launcher passed no turn of %s" % (held, cli))
     if v.git(wt, "status", "--porcelain"):
@@ -667,10 +786,15 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             with exclude.open("a") as fh:
                 fh.write("\n/.merge-run-*\n")
     log = Path(record).parent / ("%s.merge-%s.log" % (Path(record).stem, msid[:8]))
-    row = {"branch": branch, "main": tip, "session": msid, "at": int(time.time()), "outcome": "started"}
+    row = {"branch": branch, "main": tip, "session": msid, "at": int(time.time()), "outcome": "started", "pid": os.getpid(),
+           "pid_start": proc_start(os.getpid())}
     with ledger_locked(home):
         mine = [r for r in merge_ledger(home) if r.get("branch") == branch and r.get("main") == tip]
-        done = [r for r in mine if r.get("outcome") != "waiting"]
+        if cli == "claude" and any(r.get("outcome") == "started" and interrupted(r) == "live" for r in mine):
+            # its launcher may still run (a dispatch shell killed while this child lives on): it ends the row itself
+            raise MergeWait("%s; a merge run's launcher on main %s may still run; the next step waits for a run to end"
+                            % (held, tip[:9]))
+        done = [r for r in mine if r.get("outcome") != "waiting" and not (cli == "claude" and interrupted(r) is True)]
         if done:
             raise MergeHeld("%s; a merge run already ran on main %s (%s%s): a person or a Claude build resolves it"
                             % (held, tip[:9], done[-1].get("outcome") or "?",
@@ -699,9 +823,18 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     # DISPATCH_LOG brings dispatch's own lines (a FAILED refusal) into this capture
     env = {k: val for k, val in os.environ.items()
            if not k.startswith("DISPATCH_") and k not in ("REGATTA_BUILD_AGENT", "CLAUDE_CODE_SESSION_ID")}
-    env.update(DISPATCH_MERGE_FOR=str(owner.get("session") or ""), DISPATCH_LOG=str(log))
+    env.update(DISPATCH_MERGE_FOR=str(owner.get("merge_for") or owner.get("session") or ""), DISPATCH_LOG=str(log))
+    # a start merge's claimed job (dispatch's DISPATCH_MERGE_QID): its reservation is the slot this run serves, which
+    # the nested start's count leaves out, or a host whose last slot that claim took refuses every merge run (round 2)
+    if os.environ.get("DISPATCH_MERGE_QID"):
+        env["DISPATCH_MERGE_QID"] = os.environ["DISPATCH_MERGE_QID"]
+    # the one-use receipt dispatch's merge_conflict left once the build met its floor at its own priority: the nested
+    # start, which carries no priority, passes the floor on it, claimed or not (the fix round's finding 6)
+    if os.environ.get("DISPATCH_MERGE_RECEIPT"):
+        env["DISPATCH_MERGE_RECEIPT"] = os.environ["DISPATCH_MERGE_RECEIPT"]
     if not vendor_road:
-        print("== vendor merge run: %s on %s (main %s)" % (name, ", ".join(files)[:200], tip[:9]), file=sys.stderr)
+        tag = "start merge run" if cli == "claude" else "vendor merge run"
+        print("== %s: %s on %s (main %s)" % (tag, name, ", ".join(files)[:200], tip[:9]), file=sys.stderr)
 
     def end_session():
         """End the merge run's own claude (it lives in its screen, past its watcher) before the launcher touches the
@@ -843,9 +976,11 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                 v.git(wt, "add", "-u")
     else:
         try:
-            with owner["lock"]:
-                owner["pause"].set()
-                v.common.write_owner(gd, msid, branch)
+            try:
+                _take_merge_owner(gd, owner, msid, branch, held, unspend)
+            except BaseException:  # cq: broad-except undone and raised again, a signal's stop included
+                unspend()   # no run started: a write that failed, or a stop, never spends the tip's one run
+                raise
             p = None
             try:
                 with log.open("a") as out:
@@ -862,6 +997,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                 alive = None
                 if p is not None:
                     stop(p); alive = end_session()
+                    ended = alive   # a session still alive keeps the lock below, as the time-out road's does
                 if not alive:
                     undo()   # else the open merge stays, so the live session's checkpoint commits and pushes nothing
                 else:
@@ -877,10 +1013,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                         merge_note(home, row)
                 raise
         finally:
-            with owner["lock"]:
-                with contextlib.suppress(OSError):
-                    v.common.write_owner(gd, owner.get("session"), branch)
-                owner["pause"].clear()
+            _drop_merge_owner(gd, owner, branch, live=bool(ended))
     said = read_verdict(verdict)
     # scratch files the turn staged itself (a `git add -A`) leave the index with them: out of the index before they go,
     # or the proof reads their deletion as a change the run did not stage
@@ -898,7 +1031,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         # the build itself keeps at its run cap would refuse every start, so the tip holds after MERGE_WAITS
         refused = failed or "dispatch exit %s; log %s" % (rc, log)
         row.update(outcome="waiting", waits=row.get("waits", 0) + 1, why=refused[:300])
-        if row["waits"] >= MERGE_WAITS:
+        if row["waits"] >= MERGE_WAITS and cli != "claude":   # a start merge holds no slot: its step waits on the queue
             row.update(outcome="held", ended=int(time.time()))
             merge_note(home, row)
             raise MergeHeld("%s; its merge run could not start %d times (%s): a person or a Claude build resolves it"
@@ -991,7 +1124,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     head = v.git(wt, "rev-parse", "HEAD")
     row.update(outcome="merged", head=head, ended=int(time.time()))
     merge_note(home, row)
-    print("== vendor merge run: %s merged main %s at %s" % (name, tip[:9], head[:9]), file=sys.stderr)
+    tag = "start merge run" if cli == "claude" else "vendor merge run"
+    print("== %s: %s merged main %s at %s" % (tag, name, tip[:9], head[:9]), file=sys.stderr)
     return head
 
 
@@ -2404,10 +2538,95 @@ def report_end(worktree, record, cli, origin=""):
     print("== vendor end: " + str(said).replace("\n", " "))
 
 
+def claude_merge_run(args):
+    """Widened merge-run road (ships-default R9, merge-hold-heal): settle a Claude start-merge conflict
+    through one Claude merge run, verify and commit it, then recount merged plan headers. Exit 0 merged,
+    4 wait (MergeWait), 2 held/refused (MergeHeld), 3 could not tell (an error outside those: never a refusal, as
+    Python's own crash exits 1; AGENTS.md's probe trap), 143 stopped by a signal."""
+    try:
+        return _claude_merge_run(args)
+    except Exception as ex:  # cq: broad-except any other error reads could not tell
+        print("could not tell: %s: %s" % (type(ex).__name__, ex), file=sys.stderr)
+        return 3
+
+
+def _claude_merge_run(args):
+    """claude_merge_run's body; its caller maps an unexpected error to exit 3."""
+    wt = Path(args.worktree).resolve()
+    raw = sys.stdin.buffer.read() if args.files_z else b""
+    files = [os.fsdecode(f) for f in raw.split(b"\0") if f] if args.files_z else list(args.files or [])
+    if not files:
+        print("merge-run: no conflicted paths given", file=sys.stderr)
+        return 2
+    gd = Path(v.git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+    gd.mkdir(parents=True, exist_ok=True)
+    left = merge_left(wt)
+    if left:
+        print("held: a merge run was left alive in this worktree (%s)" % left, file=sys.stderr)
+        return 2
+    live = merge_live(wt)
+    if live:
+        print("a merge run's launcher (pid %s) may still work in this worktree; the next step waits for a run to end"
+              % live.get("pid", "?"), file=sys.stderr)
+        return 4
+    if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                      capture_output=True, timeout=30).returncode == 0:
+        print("held: a merge is already open in this worktree", file=sys.stderr)
+        return 2
+    mark = gd / MERGE_LIVE
+    tmp = gd / (".%s.%d" % (MERGE_LIVE, os.getpid()))
+    # head: the tip before its merge, which a person resets to should this launcher die with its session at work
+    tmp.write_text(json.dumps({"pid": os.getpid(), "pid_start": proc_start(os.getpid()), "at": int(time.time()),
+                               "branch": args.branch, "head": v.git(wt, "rev-parse", "HEAD")}))
+    tmp.replace(mark)
+    try:
+        return _claude_merge_run_marked(args, wt, gd, files)
+    finally:
+        with contextlib.suppress(OSError):
+            mark.unlink()
+
+
+def _claude_merge_run_marked(args, wt, gd, files):
+    """_claude_merge_run's body once its live mark stands."""
+    before = v.git(wt, "rev-parse", "HEAD")
+    repo = os.path.realpath(str(merge_home(wt).parent.parent))
+    rec = Path(args.record) if args.record else (gd / "start-merge.log")
+    owner = {"session": None, "merge_for": "start-merge:" + args.branch,
+             "pause": threading.Event(), "lock": threading.Lock()}
+    try:
+        mode = merge_mode(args.mode or "default", args.branch, repo)
+        if mode == "unreadable":   # this host's read failed: no word that a person should resolve it
+            print("could not tell: the branch's mode does not read here", file=sys.stderr)
+            return 3
+        head = merge_run(wt, gd, cli="claude", branch=args.branch, main=args.main or "main", tip=args.tip,
+                         topic=args.topic or args.branch, mode=mode, files=files, record=rec,
+                         owner=owner, timeout=args.timeout)
+        if not planmerge.recount(wt, v.common, before, args.tip):
+            # the merge is committed and its ledger row says merged: undoing it would park the next fire on this
+            # tip (MergeHeld), and a refusal here would leave the commit unexplained. The build goes on over it,
+            # the headers named for its session (round 2's review)
+            print("== merged plan headers were not recounted; the build's session reads them", file=sys.stderr)
+    except MergeWait as ex:
+        print(str(ex), file=sys.stderr)
+        return 4
+    except (MergeHeld, v.Held) as ex:
+        print(str(ex), file=sys.stderr)
+        return 2
+    except (v.Refused, OSError, ValueError) as ex:
+        # a git call, a file or a value that failed is this host's, never the branch's conflict: 3, which dispatch
+        # hands back (host_fail), not 2, which parks the step in merge-conflict (the landing review, 2026-12-11)
+        print(str(ex), file=sys.stderr)
+        if str(ex).startswith("launcher stopped by signal"):
+            return 143
+        return 3
+    print(head)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("worktree")
-    ap.add_argument("--cli", choices=v.CLIS, required=True)
+    ap.add_argument("--cli", choices=tuple(v.CLIS) + ("claude",), required=True)
     ap.add_argument("--model", default=None)
     ap.add_argument("--effort", default="high")
     ap.add_argument("--origin", default="")
@@ -2418,6 +2637,16 @@ def main():
     ap.add_argument("--handover-spec", default="", help="write a clean last step's S4 finish spec JSON before ended")
     ap.add_argument("--launch-note", default="", help="record a queue settle launch note on --record")
     ap.add_argument("--report-end", action="store_true", help="report a non-clean end on its existing PR")
+    ap.add_argument("--merge-run", action="store_true", help="settle a Claude start-merge conflict via merge_run")
+    ap.add_argument("--merge-live", action="store_true",
+                    help="exit 0 when a merge run's launcher may still work in the worktree, 3 when none, 4 unknown")
+    ap.add_argument("--branch", default="")
+    ap.add_argument("--main", default="main")
+    ap.add_argument("--tip", default="")
+    ap.add_argument("--topic", default="")
+    ap.add_argument("--mode", default="default")
+    ap.add_argument("--files-z", action="store_true")
+    ap.add_argument("--files", nargs="*", default=[])
     ap.add_argument("--coin", action="store_true", help="a coin draw's pre-flight uses the current builder on a fence refusal")
     ap.add_argument("--next", action="store_true")
     ap.add_argument("--discard-wip", action="store_true", help="start without restoring unfinished side-ref work")
@@ -2427,6 +2656,29 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stopped)
     args = ap.parse_args()
+    if args.merge_live:
+        try:
+            live = merge_live(Path(args.worktree).resolve())
+        except (v.Refused, OSError) as ex:
+            print("could not tell: %s" % ex, file=sys.stderr)
+            return 4
+        if live:
+            print("pid %s%s" % (live.get("pid", "?"), " (%s)" % live["why"] if live.get("why") else ""))
+            return 0
+        return 3
+    if args.merge_run:
+        def stopped_once(signum, frame):
+            # a second signal inside the undo would cut it short and leave the conflicted merge open with no mark. A
+            # no-op function, never SIG_IGN, which the undo's own children would inherit
+            for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(s, lambda *_: None)
+            stopped(signum, frame)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, stopped_once)
+        return claude_merge_run(args)
+    if args.cli == "claude":
+        print("run_vendor: --cli claude is only for --merge-run", file=sys.stderr)
+        return 2
     if args.report_end:
         report_end(args.worktree, args.record, args.cli, args.origin)
         return 0

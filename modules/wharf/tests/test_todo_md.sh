@@ -1046,6 +1046,13 @@ if [ -f "$ROOT/AGENTS.md" ]; then
 fi
 
 echo "== usage"
+# list-merge install's clone-local line (ships-default S2's R10) is no other clone's: the committed files decide
+R="$T/cloneattr"; repo "$R"; rm "$R/.gitattributes"
+mkdir -p "$R/.git/info"; printf 'TODO.md merge=union\nCHANGELOG.md merge=union\n' > "$R/.git/info/attributes"
+"$TM" lint "$R" > "$T/ca.out"; grep -q "no \`TODO.md merge=union\` line" "$T/ca.out"; check $? 0 "a union line only in the clone's info/attributes, as list-merge install writes it: still missing"
+printf '*.md merge=union\n' > "$R/.gitattributes"
+"$TM" lint "$R" > "$T/ca.out"; check "$(grep -c 'merge=union' "$T/ca.out")" 0 "  a committed *.md merge=union beside it counts"
+
 "$TM" frob >/dev/null 2>&1; check "$?" 2 "an unknown verb: exit 2"
 
 [ "$fails" -eq 0 ] && echo "todo-md: all passed" || echo "todo-md: $fails failed"

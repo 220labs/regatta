@@ -150,16 +150,18 @@
 #   --after     BRANCH2 (repeatable; a seed brief's `After:` line, each claude/* name on it, reads the same):
 #               the step waits until BRANCH2 has landed — proved on origin/<main> by bin/landed.py, the reader
 #               helm's dependency check shares (dispatch-queue S9, the owner's "add after-landed", 2026-10-28) — and
-#               its run merges origin/<main> into the branch first (a merge, never a rebase; a conflict is
-#               FAILED). With a queue home the entry waits and the claim judges it, every claim and sweep; with
+#               its run merges origin/<main> into the branch first (a merge, never a rebase; a conflict no
+#               merge run settled is FAILED). With a queue home the entry waits and the claim judges it, every claim and sweep; with
 #               none it runs only once every predecessor has landed, else is refused in the cap's waiting words.
 #               An unattended caller may pass it: it only delays. A predecessor in another repo is REPO:BRANCH2
 #               (REPO relative to the projects folder, or absolute; the brief's line reads it too), judged in that
 #               repo's clone on the host that judges; a bare BRANCH2 is the run's own repo's (chrome-run-gaps).
 #               Every run merges origin/<main> into its branch before it starts (fire-merge-main, 2026-12-09), so a
 #               branch seeded before a main change starts on that change; --after's merge is the strict one. Without
-#               --after a conflict, a fetch that fails or a merge git refuses is one `== base merge:` line in the
-#               log and the run starts on its own base; uncommitted work or an open merge in the worktree skips it,
+#               --after a fetch that fails or a merge git refuses is one `== base merge:` line in the log and the run
+#               starts on its own base. On either road a Claude build's conflict goes to one merge run (run-vendor
+#               --merge-run; ships-default R9), a vendor build's to run-vendor's own merge, and a branch `/finish`
+#               curated merges nothing (R11). Uncommitted work or an open merge in the worktree skips the base merge,
 #               a merge no session took is taken back at exit (held_here would pin the step for it), and the config
 #               key `wharf-runs/base-merge` set to `off` (a live limit) skips it everywhere.
 #   --ship      DOC, a Course doc (ship-queue, 2026-11-24; the owner: "I want all steps of the ship to be queued when we
@@ -889,6 +891,9 @@ queue_jobs() {
 # the slots this host reserved for claims whose run has no record yet, bar this run's own (dispatch-queue reserved)
 qreserved() {
   local r ex="${fromq:-$landq}"   # a queued finish's own claim (--start --queued) is this run's slot, as a fired job's is
+  # a start merge's run (run-vendor --merge-run) serves its claimed build's slot: that claim is left out too (round 2),
+  # on the receipt its build's floor check left (merge_pick), never on the typed word alone
+  [ -n "$ex" ] || [ "${merge_pick:-0}" != 1 ] || ex="${DISPATCH_MERGE_QID:-}"
   # one python start, not two: no queue key and no claims folder is no reservation (the fourth review's item 14)
   [ -n "$qkeys" ] || [ -d "$cache/queue/claims" ] || { echo 0; return; }
   r=$(python3 "$Q" reserved "${qctx[@]}" ${ex:+--except "$ex"} 2>/dev/null)
@@ -915,7 +920,7 @@ handnext="${handover%% — *} — <the next step, in one line>"   # a dnd step t
 roomy() {
   local why rc fl=()
   # the force's floor (D2-A): avail lowered to dispatch-queue's FLOOR, swap and rate kept
-  [ "$prio" = force ] && fl=(--floor "$(python3 "$QG" floor 2>/dev/null || echo 5)")
+  { [ "$prio" = force ] || [ "${merge_prio:-}" = force ]; } && fl=(--floor "$(python3 "$QG" floor 2>/dev/null || echo 5)")
   why=$(python3 "$here/bin/headroom" check ${fl[@]+"${fl[@]}"}); rc=$?
   [ "$rc" = 3 ] && { echo "$why"; return 1; }
   [ "$rc" = 0 ] || echo "dispatch: no memory reading ($why) — going ahead" >&2
@@ -928,6 +933,10 @@ roomy() {
 start_floor_gate() {
   [ "$dry" = 1 ] && return 0
   [ "$prio" = force ] && return 0
+  # a start merge's run (run-vendor --merge-run) serves a build that met this floor, at its own priority, just before
+  # it (merge_conflict), and carries no priority of its own: proved by that check's one-use receipt (merge_pick) alone,
+  # never by a word a caller can type (DISPATCH_MERGE_FOR, DISPATCH_MERGE_QID: round 2 of the fix round's review)
+  if [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && [ "${merge_pick:-0}" = 1 ]; then return 0; fi
   # a finish passes: a claimed one (landq) or autofinish-run's own --start, proved by its one-use receipt
   # (finish_pick), never by a need word a caller can type (--needs finish-queue: the build review)
   [ -n "$landq" ] && return 0
@@ -1025,7 +1034,7 @@ refresh_cap() {
 # the rule, asked only for a force run: one python start where it matters)
 pcap() {
   local c
-  if [ "$prio" = force ]; then
+  if [ "$prio" = force ] || [ "${merge_prio:-}" = force ]; then
     c=$(python3 "$QG" cap --priority force "${qctx[@]}" 2>/dev/null)
     case "$c" in ''|*[!0-9]*) echo "$max_runs";; *) echo "$c";; esac
   elif [ -n "$slotshare" ]; then
@@ -1446,6 +1455,10 @@ PY
 fi
 unset REGATTA_FINISH_PICK_FD finish_fd
 [ "$start" = 1 ] || finish_pick=0
+# a start merge's receipt (merge_conflict's, through run-vendor): taken from the environment at once, so no run or
+# --next inherits it, and judged against the worktree's file once --start's worktree resolves
+merge_pick=0; merge_prio=""; merge_receipt="${DISPATCH_MERGE_RECEIPT:-}"; unset DISPATCH_MERGE_RECEIPT
+[ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] || merge_receipt=""
 if [ "$requeue" = 1 ]; then
   rqa=(); if [ "$rqall" = 1 ]; then rqa+=(--all); else rqa+=("$rqtopic"); fi
   [ -n "$repo_given" ] && rqa+=(--repo "$repo")
@@ -1487,6 +1500,18 @@ if [ "$start" = 1 ]; then
   }
   # the repo is the worktree's own, whatever --repo said: the run record's repo is what --status and the cap read
   repo="$(cd "$(git -C "$ldir" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
+  # one use: the file merge_conflict wrote holds this nonce, then its build's priority, and is removed as it is spent.
+  # The priority is the room the build was claimed into (force's slot over the cap, its lower memory floor): pcap and
+  # roomy read it, never spend_mark or the unattended high/force refusal (round 1 of the fix round's review)
+  if [ -n "$merge_receipt" ]; then
+    mrf="$(git -C "$ldir" rev-parse --absolute-git-dir 2>/dev/null)/claude/merge-receipt"; mrl=""
+    if [ -f "$mrf" ] && [ ! -L "$mrf" ]; then mrl=$(cat "$mrf" 2>/dev/null) || mrl=""; fi
+    if [ -n "$mrl" ] && [ "${mrl%% *}" = "$merge_receipt" ] && rm -f "$mrf"; then
+      merge_pick=1
+      case "$mrl" in *" force") merge_prio=force;; esac
+    fi
+  fi
+  merge_receipt=""
 fi
 # A named login with no reason (above): the login a confidential scope holding this repo runs on is that scope's rule
 # (clock check requires its passes to name it), so it carries a machine reason; any other label is refused. Every
@@ -5964,7 +5989,7 @@ runner_text() {   # PROMPT DIR SESSION-NAME PIDFILE — with $sid set; claude-ho
   echo '#!/bin/bash'
   printf 'echo $$ $PPID > %q\n' "$4"   # claude (exec'd below) and its SCREEN master
   echo 'for v in $(env | sed -n "s/^\(CLAUDE[A-Z_]*\)=.*/\1/p"); do case $v in CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v";; esac; done'
-  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_LEASE DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
+  echo 'unset DISPATCH_LABEL DISPATCH_QUEUE_JOB DISPATCH_QUEUE_LEASE DISPATCH_QUEUE_SPAWN DISPATCH_LOG DISPATCH_YEAR DISPATCH_LOADED_AT DISPATCH_EVENT_AT DISPATCH_PUT_AT DISPATCH_MERGE_QID DISPATCH_ORIGIN DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PREFER DISPATCH_SPAWN_HELD DISPATCH_QUEUE_HERE DISPATCH_NEEDS DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_SKIPPER_HOST DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_TYPED DISPATCH_SKIPPER_SCOPE DISPATCH_SCOPE DISPATCH_REPO DISPATCH_MODE DISPATCH_MERGE_FOR'
   # a vendor build's merge run (run-vendor's merge_run): its checkpoint pushes nothing, whatever the run does, so only
   # the launcher, once it proved the merge, decides what reaches origin (merge-hold-heal round 3)
   [ "$start" = 1 ] && [ -n "${DISPATCH_MERGE_FOR:-}" ] && echo 'export CLAUDE_HOOK_NO_PUSH=1'
@@ -6770,14 +6795,24 @@ fire_refusals() {
   fi
 }
 
+
 # S9: a step with --after starts on its predecessors' code: origin/<main> merged into its branch first — a
 # merge, never a rebase (the branch is pushed; a rebase would rewrite what origin holds). A one-shot's
 # predecessors are judged here (landed.py), and a claimed entry's that its brief adds; one not landed is FAILED
-# (the queue, when a home is set, took a one-shot before this: queue_fire). A merge that conflicts is aborted and FAILED: the run would start on half its base.
-# A merge git refuses with no unmerged path (no committer identity here, a dirty tree) is a host failure (host_fail):
-# a claimed entry goes back to the queue for another host, never dropped as a conflict.
+# (the queue, when a home is set, took a one-shot before this: queue_fire). A run with no --after has its own road,
+# base_merge below. A conflict takes merge_conflict's road; a merge git refuses with no unmerged path (no committer
+# identity here, a dirty tree) is a host failure (host_fail): a claimed entry goes back to the queue for another host,
+# never dropped as a conflict. A curated branch merges nothing (ships-default R11), and one whose curated state does
+# not read waits, since a skip would start the step without its predecessors' code.
 after_merge() {
-  local b v m judged=("${afters[@]}")
+  local b v m judged=(${afters[@]+"${afters[@]}"})
+  merge_run_left || return 1   # before every skip below
+  # the put refuses --after on forge none; a brief's After: line read at fire time is refused the same way
+  if [ "${dforge:-}" = none ]; then
+    set_fail_class job refused-for-good
+    echo "FAILED: refused for good, --after (the brief's After: line) waits for its branch on origin's main, and $repo has no remote (forge none); not running"
+    return 1
+  fi
   # a claimed entry's own predecessors were proved by its claim, from the sightings the entry and the claimer
   # hold (a merge-commit landing proves only from those); a name the brief's After: line adds at fire time, which
   # the entry never carried, is judged here as a one-shot's every predecessor is (the review)
@@ -6786,44 +6821,60 @@ after_merge() {
     v=$(python3 "$here/bin/landed.py" judge "$repo" "$b" 2>&1) \
       || { set_fail_class wait after-unlanded 600; echo "FAILED: --after $b has not landed (${v:-no answer}); not running"; return 1; }
   done
+  if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    set_fail_class job merge-conflict
+    echo "FAILED: a merge is already open in $wt; not running"; return 1
+  fi
   m=$(python3 "$here/bin/landed.py" main "$repo" 2>/dev/null) || m=main
   [ -n "$m" ] || m=main
   git -C "$wt" fetch -q origin "+refs/heads/$m:refs/remotes/origin/$m" 2>&1 || { host_fail "origin/$m did not fetch on $self_host, and --after merges it first; not running" fetch; return 1; }
   if git -C "$wt" merge-base --is-ancestor "origin/$m" HEAD; then
     echo "== --after: $branch holds origin/$m already"; return 0
   fi
+  # R11, asked only where there is something to merge, as base_merge asks it: it asks GitHub, and a step that needs
+  # no merge never waits on GitHub's answer (round 1 of the fix round's review)
+  local cur crc
+  cur=$(python3 "$here/bin/landed.py" curated "$wt" "$branch" 2>&1); crc=$?
+  case "$crc" in
+    3) ;;
+    0) echo "== --after: skipped (${cur#curated })"; return 0;;
+    *) set_fail_class wait after-curated-unread 600
+       queue_refused "--after could not read whether $branch is curated (${cur:-exit $crc}); the next step waits for a run to end" \
+         || echo "FAILED: --after could not read whether $branch is curated (${cur:-exit $crc}); the next step waits for a run to end"
+       return 1;;
+  esac
   # a predecessor in another repo (REPO:BRANCH) landed on that repo's main, not this one's: the message counts them and
   # never names one, as this repo's history is pushed where that repo's scope may not reach (the landing review)
   local said="the predecessors of this step landed there" own=() other=0 x
   for x in ${afters[@]+"${afters[@]}"}; do case "$x" in *:*) other=$((other+1));; *) own+=("$x");; esac; done
   [ "$other" = 0 ] || said="${own[*]+the predecessors of this step landed there, and }predecessors in other repos ($other) landed on their own mains"
   [ "${#own[@]}" -gt 0 ] || said="the step's predecessors landed in other repos ($other); this repo's main merged as --after does"
-  local out rc un why lm
-  # the clone's own union and keel drivers first (wharf's list-merge install, as sync.py sets them at a session start):
+  local out rc un why lm merging fz
+  merging=$(git -C "$wt" rev-parse "origin/$m" 2>/dev/null) || merging="origin/$m"   # one tip, the merge run's too
+  # the clone's own union and keel drivers, and their info/attributes (R10), first (wharf's list-merge install, as
+  # sync.py sets the drivers at a session start):
   # a builder clone no session opened has neither, so a keel plan header both sides stamped (a seed's Routed: line,
   # a landing's Status: line) conflicts as text here and merges clean in an owner's clone (after-merge-drivers:
   # one-sandbox S5's seed dropped twice, 2026-12-01). Quiet, and a failure is no stop: the attribute merges as text then.
   # A TODO.md or CHANGELOG.md item both sides edited differently now conflicts, as in an owner's clone. The install
-  # writes the clone's shared config, which agybuild hashes per turn: the first one on a clone can hold a sibling run's
-  # agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead)
+  # writes the clone's shared config and info/, which agybuild hashes per turn: the first one on a clone can hold a
+  # sibling run's agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead)
   if [ -n "${p_merge:-}" ]; then
     lm=$(python3 "$p_merge" install "$wt" 2>/dev/null) || lm=""
     [ -z "$lm" ] || printf '%s\n' "$lm" | sed 's/^/== --after: /'
   fi
-  out=$(git -C "$wt" merge --no-edit --no-ff -m "Merge origin/$m: $said (${own[*]+$(IFS=,; echo "${own[*]}"); }dispatch --after)" "origin/$m" 2>&1); rc=$?
+  out=$(git -C "$wt" merge --no-edit --no-ff -m "Merge origin/$m: $said (${own[*]+$(IFS=,; echo "${own[*]}"); }dispatch --after)" "$merging" 2>&1); rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then
     # a conflict leaves unmerged paths; any other refusal (no committer identity, a dirty tree, a lock) leaves none,
     # and is this host's, not the branch's: handed back for another host, never dropped as a conflict
     # (node-git-identity: a node's merges refused for want of an identity, and the entry was dropped twice)
-    un=$(git -C "$wt" ls-files -u 2>/dev/null | awk -F '\t' '{print $2}' | sort -u | head -n 3 | tr '\n' ' ')
+    fz=$(unmerged_z); un=$(unmerged_said)
     git -C "$wt" merge --abort 2>/dev/null
     if [ -n "$un" ]; then
-      echo "== --after: unmerged ${un% }"
-      set_fail_class job merge-conflict
-      echo "FAILED: merging origin/$m into $branch conflicts (--after); not running — merge it by hand in $wt, then dispatch again"
-      return 1
+      merge_conflict --after "$m" "$merging" "$un" "$fz" "${1:-}"; return $?
     fi
+    [ -z "$fz" ] || rm -f "$fz"
     why=$(printf '%s\n' "$out" | grep -E '^(fatal|error): ' | tail -n 1)
     [ -n "$why" ] || why=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
     host_fail "merging origin/$m into $branch failed on $self_host with no conflict (--after; git: ${why:-exit $rc}); not running" after-merge
@@ -6832,16 +6883,199 @@ after_merge() {
   echo "== --after: merged origin/$m into $branch (a merge, never a rebase)"
 }
 
+# a merge run that could not be ended left its mark (run-vendor's MERGE_LEFT): its session may still be writing this
+# tree, so no run starts beside it, by either merge road. A merge run whose launcher still works marks the tree too
+# (MERGE_LIVE): its lock and open merge are no person's, so the fire waits for it, read before either road reads them
+merge_run_left() {
+  local f gd left lrc llrc mk head
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
+  f="$gd/merge-run-left"
+  if [ -f "$f" ]; then
+    left=$(tr '\n' ' ' < "$f" 2>/dev/null)
+    set_fail_class job merge-conflict
+    echo "FAILED: a merge run was left alive in $wt (${left:-set}); not running"; return 1
+  fi
+  [ -e "$gd/merge-run-live" ] || return 0
+  left=$(python3 "$here/bin/run-vendor" "$wt" --cli claude --merge-live 2>&1); lrc=$?
+  case "$lrc" in
+    3)
+      # its launcher is gone (a SIGKILL), but the merge session it started runs in a session of its own and may outlive
+      # it: an open merge or a live lock that launcher left is that session's, so the tree is marked left alive, as a
+      # merge run that could not be ended marks it (round 2 of the fix round's review). The mark is judged once and
+      # removed either way (unless a new launcher wrote it meanwhile): left standing, it would blame every later open
+      # merge or lock on that dead launcher (the narrow round's review)
+      mk=$(cat "$gd/merge-run-live" 2>/dev/null)
+      if git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1; then llrc=0; else lock_live "$gd"; llrc=$?; fi
+      case "$llrc" in
+        0)
+          head=$(printf '%s' "$mk" | sed -n 's/.*"head": *"\([0-9a-f]\{7,64\}\)".*/\1/p')
+          left="its launcher died and its session may still work: $(printf '%s' "$mk" | tr '\n' ' ')"
+          printf 'merge run left: %s; end its session, reset to %s, then remove this file\n' "$left" \
+            "${head:-the tip before its merge}" > "$f" 2>/dev/null
+          [ "$(cat "$gd/merge-run-live" 2>/dev/null)" != "$mk" ] || rm -f "$gd/merge-run-live"
+          set_fail_class job merge-conflict
+          echo "FAILED: a merge run was left alive in $wt ($left); not running"; return 1;;
+        3)
+          [ "$(cat "$gd/merge-run-live" 2>/dev/null)" != "$mk" ] || rm -f "$gd/merge-run-live"
+          return 0;;   # nothing it left at work: a mark a killed launcher left behind
+        *)
+          host_fail "a merge run's lock in $wt could not be read on $self_host (exit $llrc); not running" start-merge-run
+          return 1;;
+      esac;;
+    0)
+      set_fail_class wait merge-run-wait
+      queue_refused "a merge run's launcher still works in $wt (${left:-live})" \
+        || echo "FAILED: a merge run's launcher still works in $wt (${left:-live}); the next step waits for a run to end"
+      return 1;;
+    *)
+      host_fail "a merge run's live mark in $wt could not be judged on $self_host (exit $lrc${left:+: $left}); not running" start-merge-run
+      return 1;;
+  esac
+}
+# whether GD's lock (checkpoint's owner file) is live (0): not handed over and seen within OWNER_TTL, or there and
+# unreadable; 3 none or not live; any other exit (a crash, no core) could not tell (traps-dispatch: never 1 for a verdict)
+lock_live() {
+  python3 - "$core" "$1" <<'PY' > /dev/null 2>&1
+import os, sys, time
+sys.path.insert(0, sys.argv[1])  # cq: path-load the core's hooks folder, for common
+import common
+if not os.path.exists(os.path.join(sys.argv[2], common.OWNER_FILE)):
+    sys.exit(3)
+o = common.read_owner(sys.argv[2])
+seen = o.get("seen") if isinstance(o, dict) else None
+fresh = not isinstance(seen, (int, float)) or time.time() - seen < common.OWNER_TTL
+sys.exit(0 if not isinstance(o, dict) or (not o.get("handover") and fresh) else 3)
+PY
+}
+# the no-pick hold (keel held) as the doc stands at a commit; its exit is keel's
+held_at() { python3 "${p_keel:-$(dirname "$here")/keel/bin/keel}" held --repo "$wt" --ref "$1" --brief "$brief" 2>&1; }
+# a vendor build behind predecessors whose conflict was left to run-vendor: the doc it will build from is neither the
+# branch's nor main's but their merge, so held_why/hrc (main's word, at sm_left_ref) are settled as a merge would, the
+# side that changed the hold since their base winning: an answer or a hold only one side has is read on either
+held_both() {
+  local why rc mb brc=none
+  why=$(held_at HEAD); rc=$?
+  [ "$rc" != "$hrc" ] || return 0
+  case "$rc" in 0|3|4) ;; *) return 0;; esac   # the branch's does not read: main's word stands
+  mb=$(git -C "$wt" merge-base HEAD "$sm_left_ref" 2>/dev/null) && { held_at "$mb" > /dev/null; brc=$?; }
+  [ "$brc" = "$rc" ] || { held_why="$why"; hrc=$rc; }
+}
+# the open merge's unmerged paths, read before its abort: a file of them, NUL apart, for run-vendor (its name printed;
+# nothing where none could be made), and the first three for a log line
+unmerged_z() {
+  local f; f=$(mktemp "${TMPDIR:-/tmp}/merge-files.XXXXXX" 2>/dev/null) || return 0
+  git -C "$wt" diff --name-only -z --diff-filter=U > "$f" 2>/dev/null; echo "$f"
+}
+unmerged_said() { git -C "$wt" ls-files -u 2>/dev/null | awk -F '\t' '{print $2}' | sort -u | head -n 3 | tr '\n' ' '; }
+
+# ships-default S2 (R9, merge-hold-heal D1-B widened to Claude builds): a conflict merging origin's main M (its sha
+# MERGING) that either road met, its merge aborted. TAG names the road, UN the first paths, FZ unmerged_z's file
+# (removed here). A vendor build's is left to run-vendor's own merge (sm_left, and for --after sm_left_ref: the ship
+# reads judge main's doc, not the branch's older copy). A Claude build's goes to one merge run (run-vendor --merge-run):
+# 0 once it settled it. Only what that road refuses (exit 2) parks the step in merge-conflict, its unmerged paths named;
+# one that cannot start yet waits, and any other exit is this host's failure
+sm_left=0; sm_left_ref=""
+merge_conflict() {
+  local tag="$1" m="$2" merging="$3" un="${4% }" fz="$5" mo qm qmrc torn md mown mrf mnonce mrl
+  local mrc=3 mwhy="the unmerged paths could not be listed here"   # no file of them: this host's, no refusal
+  if [ "${6:-}" = vendor ]; then
+    [ -z "$fz" ] || rm -f "$fz"
+    echo "== $tag: conflicts in $un: left to run-vendor's merge"
+    sm_left=1   # not merged here: a fallback to Claude must still merge first (round 2's review)
+    [ "$tag" != --after ] || sm_left_ref="$merging"
+    return 0
+  fi
+  if [ -n "$fz" ] && [ -s "$fz" ]; then
+    # the build's own floor, at its own priority, before a merge run works for it (its start skips the floor: the
+    # exemption in start_floor_gate, on the one-use receipt written here once this check passed)
+    start_floor_gate claude
+    mrf="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude/merge-receipt"; mnonce=""
+    if [ "$mrf" != /claude/merge-receipt ] && mkdir -p "${mrf%/*}" 2>/dev/null; then
+      mnonce=$(python3 -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) \
+        && [ -n "$mnonce" ] && rm -f "$mrf" && printf '%s %s\n' "$mnonce" "${prio:-normal}" > "$mrf" || mnonce=""
+    fi
+    # the mode this fire will run by, which resolve_mode settles only after the merges: an `ask` scope, ship or step
+    # starts no merge run (run-vendor reads it again as it starts). A registry that does not read is this host's
+    read -r torn md mown < <(read_mode "${mode:-}")
+    md="${md:-${mode:-default}}"; [ "$torn" != 1 ] || md=unreadable
+    # a child the shell waits on, as after() is: a claimed job's TERM trap runs only once the foreground command
+    # returns, and a merge run may take an hour; the trap stops the child (qkid), whose own handler undoes the merge.
+    # A job with no claim has no such trap: this one lends it, or a stopped job's merge run would work on and commit
+    if [ -z "$fromq${landq:-}" ]; then
+      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 143' TERM
+      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 129' HUP
+      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 130' INT
+    fi
+    mo=$(mktemp "${TMPDIR:-/tmp}/merge-run.XXXXXX" 2>/dev/null) || mo=/dev/null
+    # a claimed build says `waiting` for it, as after() does: a claim never `started` one sweep on is booted as
+    # stalled (stalled_claim), and the merge run's own record is no run of this entry (round 2's review)
+    [ -z "$fromq" ] || [ "${dry:-0}" = 1 ] || [ -z "${Q:-}" ] \
+      || python3 "$Q" waiting "$fromq" --label "${DISPATCH_LABEL:-}" ${qctx[@]+"${qctx[@]}"}
+    DISPATCH_MERGE_RECEIPT="$mnonce" DISPATCH_MERGE_QID="${fromq:-}" \
+      DISPATCH_TASK="${topic:-}" python3 "$here/bin/run-vendor" "$wt" --cli claude --merge-run \
+      --branch "$branch" --main "$m" --tip "$merging" --topic "${topic:-$branch}" \
+      --mode "$md" --record "${log:-}" --timeout "${max_s:-3600}" --files-z < "$fz" > "$mo" 2>&1 & qkid=$!
+    wait "$qkid"; mrc=$?; qkid=""
+    # a receipt the run never spent (it never started) is spent here: none outlives its check
+    mrl=$(cat "$mrf" 2>/dev/null) || mrl=""   # its first word is the nonce, then the build's priority
+    [ -z "$mnonce" ] || [ "${mrl%% *}" != "$mnonce" ] || rm -f "$mrf"
+    [ -n "$fromq${landq:-}" ] || trap - TERM HUP INT
+    mwhy=""; [ "$mo" = /dev/null ] || { mwhy=$(cat "$mo" 2>/dev/null); rm -f "$mo"; }
+  fi
+  [ -z "$fz" ] || rm -f "$fz"
+  if [ "$mrc" = 0 ]; then
+    [ -z "$mwhy" ] || printf '%s\n' "$mwhy" | sed -e 's/^== //' -e "s/^/== $tag: /"
+    # kept even if no run follows (no bm_tip): run-vendor's ledger reads this tip as merged, so a merge taken back would
+    # park the next fire on it (MergeHeld), and the merge run's work would be spent twice (round 2's review)
+    echo "== $tag: merged origin/$m into $branch (resolved by merge run)"
+    if [ -n "$fromq" ] && [ "${dry:-0}" = 0 ] && [ -n "${Q:-}" ]; then
+      qm=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" ${qctx[@]+"${qctx[@]}"} 2>&1); qmrc=$?
+      queue_unsure "$qmrc" "$qm"
+      if [ "$qmrc" != 0 ]; then
+        q_done; echo "== a stale queue job: $fromq is not this job's claim after its merge run (${qm:-exit $qmrc}); not running"
+        queue_unreserve; exit 0
+      fi
+    fi
+    return 0
+  fi
+  mwhy=$(printf '%s\n' "$mwhy" | grep -v '^[[:space:]]*$' | tail -n 1)
+  if [ "$mrc" = 4 ]; then
+    set_fail_class wait merge-run-wait
+    queue_refused "start merge run waits: ${mwhy:-could not start}" \
+      || echo "FAILED: start merge run waits (${mwhy:-could not start}); the next step waits for a run to end"
+    return 1
+  fi
+  if [ "$mrc" -ge 128 ]; then
+    # the child alone died (dispatch's own signal exits through its trap first): this host's, handed back with
+    # its class, never a classless FAILED helm restarts beside the queue's entry (the landing review, 2026-12-11)
+    host_fail "start merge run stopped by signal on $self_host (exit $mrc); not running" signal
+    return 1
+  fi
+  if [ "$mrc" != 2 ]; then
+    # 2 is run-vendor's refusal (MergeHeld); any other code, Python's own crash exit 1 included, could not tell,
+    # and is this host's, never the branch's conflict (AGENTS.md: a probe's "refuse" exit must not be 1)
+    host_fail "start merge run could not tell on $self_host (exit $mrc${mwhy:+: $mwhy}); not running" start-merge-run
+    return 1
+  fi
+  echo "== $tag: unmerged $un"
+  set_fail_class job merge-conflict
+  echo "FAILED: merging origin/$m into $branch conflicts ($tag); not running — ${mwhy:+$mwhy; }merge it by hand in $wt, then dispatch again"
+  return 1
+}
+
 # fire-merge-main (2026-12-09): every run starts on current main. A branch seeded before a main change otherwise runs on
 # its seed's base and pays it on every turn (#1344 cut AGENTS.md from 173 KB to 60 KB while 98 queued branches with no
-# --after still carried the old one). A run with no --after merges origin/<main> into its branch here, by after_merge's
-# road (landed.py's main, the fetch into origin/<m>, the clone's list-merge drivers, a merge and never a rebase), but
-# nothing here stops the run: a conflict is aborted and the run starts on its own base, as every run did before this,
-# and so does a fetch that fails or a merge git refuses (no committer identity, a lock). --after keeps its own road,
-# where a conflict is FAILED: there the step needs its predecessors' code, here the merge is only a fresher base.
+# --after still carried the old one). It is the one road for a run with no --after (ships-default S2's D1-A): it merges
+# origin/<main> into its branch by after_merge's steps (landed.py's main, the fetch into origin/<m>, the clone's
+# list-merge drivers, a merge and never a rebase). A fetch that fails or a merge git refuses (no committer identity, a
+# lock) never stops the run: it starts on its own base, as every run did before this. A conflict is aborted and takes
+# merge_conflict's road (R9): a Claude build's goes to one merge run, and nothing starts only where that run refuses,
+# waits or could not tell (return 1); a vendor build's is left to run-vendor's merge.
 # Skipped, with a line: a tree with uncommitted tracked work or a merge already open (an interrupted run's, which the
 # next turn picks up: `merge --abort` may not rebuild such changes, and it would abort a merge that is not ours), a
-# repo with no remote (forge none), and `wharf-runs/base-merge` off (the owner's switch, a live limit).
+# repo with no remote (forge none), `wharf-runs/base-merge` off (the owner's switch, a live limit), a curated branch
+# (R11: a ready PR by check_ci's rule, a -raw backup or a launched record; a state that does not read is skipped too),
+# and a conflict beside untracked files (a killed run's: the merge run takes a clean tree only and would park the step).
 # After the landed proof, as after_merge is: a merge made here is no tip origin's landing holds. And after the brief is
 # found (restore-brief included), so a stopped build's preparation receipt is judged on the tip it validated.
 # A vendor builder's clone takes it too, with no road of its own: run-vendor installs the same drivers at its own start
@@ -6868,7 +7102,8 @@ bm_tip=""; bm_pre=""; bm_live=""
 base_took() { [ -z "${bm_tip:-}" ] || { bm_live="$bm_tip"; bm_tip=""; }; }     # a session starts on the merge
 base_back() { [ -z "${bm_live:-}" ] || { bm_tip="$bm_live"; bm_live=""; }; }   # ...and ended before any turn
 base_merge() {
-  local m out rc un why lm n pre w l="" inway=() errf own gd mb
+  local m out rc un why lm n pre w l="" inway=() errf own gd mb cur merging fz
+  merge_run_left || return 1   # before the switch: off starts no run beside a live one either
   # the switch from a fresh process (the comment above). Its stdout alone: the startup's own warnings (a run-cap line
   # that is no cap, an unreadable config file) come first on stderr, and only the switch's word is relayed
   errf=$(mktemp "${TMPDIR:-/tmp}/base-merge.XXXXXX") || errf=/dev/null
@@ -6929,6 +7164,13 @@ PY
   if git -C "$wt" merge-base --is-ancestor "origin/$m" HEAD 2>/dev/null; then
     echo "== base merge: $branch holds origin/$m already"; return 0
   fi
+  # R11: nothing merges main into a branch `/finish` curated. Asked only where there is something to merge: it asks GitHub
+  cur=$(python3 "$here/bin/landed.py" curated "$wt" "$branch" 2>&1); rc=$?
+  case "$rc" in
+    3) ;;
+    0) echo "== base merge: skipped (${cur#curated }); the run starts on its own base"; return 0;;
+    *) echo "== base merge: skipped (could not check curated state: ${cur:-exit $rc}); the run starts on its own base"; return 0;;
+  esac
   # a path main adds that stands here untracked or ignored: git stops on it with no conflict (traps-overlay's last trap)
   # From the merge base, so a path the branch deleted is none; with none (unrelated history, a shallow clone), from HEAD
   mb=$(git -C "$wt" merge-base HEAD "origin/$m" 2>/dev/null) || mb=""
@@ -6947,17 +7189,25 @@ PY
     [ -z "$lm" ] || printf '%s\n' "$lm" | sed 's/^/== base merge: /'
   fi
   pre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
-  n=$(git -C "$wt" rev-list --count "HEAD..origin/$m" 2>/dev/null)
+  merging=$(git -C "$wt" rev-parse "origin/$m" 2>/dev/null) || merging="origin/$m"   # one tip, the merge run's too
+  n=$(git -C "$wt" rev-list --count "HEAD..$merging" 2>/dev/null)
   # --no-stat: a main far ahead would print a line per file it changed into every run's log
   # useConfigOnly: a host with no committer identity says so (the refusal below), never a merge by a guessed name
-  out=$(git -C "$wt" -c user.useConfigOnly=true merge --no-edit --no-ff --no-stat -m "Merge origin/$m: the run starts on current main (dispatch)" "origin/$m" 2>&1); rc=$?
+  out=$(git -C "$wt" -c user.useConfigOnly=true merge --no-edit --no-ff --no-stat -m "Merge origin/$m: the run starts on current main (dispatch)" "$merging" 2>&1); rc=$?
   if [ "$rc" != 0 ]; then
-    un=$(git -C "$wt" ls-files -u 2>/dev/null | awk -F '\t' '{print $2}' | sort -u | head -n 3 | tr '\n' ' ')
+    fz=$(unmerged_z); un=$(unmerged_said)
     # MERGE_HEAD was absent above: any merge open now is this one, so the abort undoes only it
     git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1 && git -C "$wt" merge --abort 2>/dev/null
-    if [ -n "$un" ]; then
-      echo "== base merge: origin/$m conflicts with $branch (unmerged ${un% }); aborted, the run starts on its own base"
+    if [ -n "$un" ] && [ "${1:-}" != vendor ] \
+      && [ -n "$(git -C "$wt" ls-files --others --exclude-standard 2>/dev/null)" ]; then
+      [ -z "$fz" ] || rm -f "$fz"
+      echo "== base merge: origin/$m conflicts with $branch (unmerged ${un% }) beside untracked files, and a merge run takes a clean tree only; aborted, the run starts on its own base"
+    elif [ -n "$un" ]; then
+      merge_conflict "base merge" "$m" "$merging" "$un" "$fz" "${1:-}" || return 1
+      # merged by a merge run: no bm_tip, so nothing takes it back, and the spawn judgement reads the tip before it
+      [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$pre" ] || bm_pre="$pre"
     else
+      [ -z "$fz" ] || rm -f "$fz"
       why=$(printf '%s\n' "$out" | grep -E '^(fatal|error): ' | tail -n 1)
       [ -n "$why" ] || why=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
       echo "== base merge: git refused to merge origin/$m with no conflict (git: ${why:-exit $rc}); the run starts on its own base"
@@ -7276,10 +7526,12 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
       exit 0
     fi
   fi
+  # a vendor build's conflict is run-vendor's to merge, on either road below
+  merge_for=""; ! vendor_pending || merge_for=vendor
   # the WIP limit judges the brief before an --after merge: origin/main's files merged in here would read as the step's
   # own work since its brief, "already started" (the wip-limit build review, round 2)
   [ ${#afters[@]} -eq 0 ] || [ -z "$rel" ] || wip_limit_gate "$wt/$rel"
-  [ ${#afters[@]} -eq 0 ] || after_merge || exit 1
+  [ ${#afters[@]} -eq 0 ] || after_merge "${merge_for:-}" || exit 1
   [ -n "$rel" ] || rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
   if [ -z "$rel" ]; then
     # overhead-s7 D1-B: a build that prepared for its landing (build-review prepare curated its brief off the branch)
@@ -7303,14 +7555,14 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   fi
   [ -n "$rel" ] || { set_fail_class job no-brief; echo "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
   brief="$wt/$rel"
-  # no --after: current main all the same, never a stop (fire-merge-main). Once the brief is found, so restore-brief
+  # no --after: current main all the same (fire-merge-main), stopped only by a conflict no merge run settled (R9). Once the brief is found, so restore-brief
   # judges its receipt on the tip it validated and a run with no brief makes no merge; before the brief's doc is read
   # (the Ship: step, keel held, the tier), so those read main's newer copy, as an --after step's do. The WIP gate
   # judges the brief first, on the tip as it came: after the merge, main's files read as work after the brief, and
   # `_step_already_started` would let a held new step go (the wip-limit build review's finding 7, met again on this
   # road by fire-merge-main); its verdict is final for the run (wip_judged), so the later call returns at once
   [ ${#afters[@]} -gt 0 ] || wip_limit_gate "$brief"
-  [ ${#afters[@]} -gt 0 ] || base_merge
+  [ ${#afters[@]} -gt 0 ] || base_merge "${merge_for:-}" || exit 1
   # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
   # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a
   # predecessor), is given the carry notes earlier steps left for it, writes its own for later steps, and never
@@ -7321,13 +7573,15 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   ship_at=$(python3 "$here/bin/shipqueue.py" step "$brief" 2>/dev/null); shrc=$?
   case "$shrc" in 0|3) ;; *) echo "dispatch: could not read $brief's Ship: line (shipqueue.py step exit $shrc): the run starts with no ship note" >&2;; esac
   if [ "$shrc" = 0 ] && [ -n "$ship_at" ]; then
-    ship_note=$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" 2>/dev/null) \
+    ship_note=$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" ${sm_left_ref:+--ref "$sm_left_ref"} 2>/dev/null) \
       || echo "dispatch: could not write $brief's ship note (shipqueue.py note exit $?): the run starts without it" >&2
-    chain+=(DISPATCH_SHIP_DOC="$ship_at $branch" DISPATCH_SHIP_NOTE="$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" --vendor 2>/dev/null)")
+    chain+=(DISPATCH_SHIP_DOC="$ship_at $branch" DISPATCH_SHIP_NOTE="$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" --vendor ${sm_left_ref:+--ref "$sm_left_ref"} 2>/dev/null)")
     # the queue fired it once its after: branches landed, but a predecessor can land part done (a wip or blocked
     # stamp): never build on one (the landing review of 2026-12-04, its pick A). Only exit 6 with a step named refuses:
     # a crash exits 1, which could not tell and runs, said in the log (round 2)
-    left=$(python3 "$here/bin/shipqueue.py" waits "$wt" "$brief" 2>/dev/null); wrc=$?
+    # a vendor step whose start merge was left to run-vendor (a conflict) holds the branch's doc, older than main's:
+    # its after: steps are judged on origin's main, never a stale stamp (fix round 1's review)
+    left=$(python3 "$here/bin/shipqueue.py" waits "$wt" "$brief" ${sm_left_ref:+--ref "$sm_left_ref"} 2>/dev/null); wrc=$?
     if [ "$wrc" = 6 ] && [ -n "$left" ]; then
       set_fail_class job refused-for-good
       echo "FAILED: refused for good, $ship_at waits on $left, not finished in its doc though its branch landed; not running — finish or mark it, then run dispatch --ship ${ship_at% *} again"; exit 1
@@ -7341,7 +7595,8 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   # rabbit-holes S3 (D3-A): every road in (a direct dispatch, a queued entry, a --next) meets the no-pick hold
   # here, on the brief as it fires. Final: no retry releases it, only $who's new Answer or a Design-pass commit
   # a missing keel is "could not tell" with its note (round 3: the fallback named wharf-runs' own bin/, never keel's)
-  held_why=$(python3 "${p_keel:-$(dirname "$here")/keel/bin/keel}" held --repo "$wt" --ref HEAD --brief "$brief" 2>&1); hrc=$?
+  held_why=$(held_at "${sm_left_ref:-HEAD}"); hrc=$?
+  [ -z "$sm_left_ref" ] || held_both
   hl=$(printf '%s\n' "$held_why" | sed -n 's/^held: //p')
   if [ "$hrc" = 3 ] && [ -n "$hl" ]; then   # a 3 with no held: line could not tell
     set_fail_class job refused-for-good
@@ -7359,7 +7614,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   tier_src="$brief"
   if [ -n "$ship_at" ]; then
     tier_tmp=$(mktemp "${TMPDIR:-/tmp}/dispatch-tier.XXXXXX") \
-      && python3 "$here/bin/shipqueue.py" fired "$wt" "$brief" > "$tier_tmp" 2>/dev/null && tier_src="$tier_tmp"
+      && python3 "$here/bin/shipqueue.py" fired "$wt" "$brief" ${sm_left_ref:+--ref "$sm_left_ref"} > "$tier_tmp" 2>/dev/null && tier_src="$tier_tmp"
   fi
   if ! tier_run < "$tier_src"; then
     if grep -qiE '^[[:space:]*-]*tier[*]*:.*principal' "$tier_src"; then
@@ -7389,6 +7644,11 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
     # a cancelled arm keeps the model tier_run gave it: its fallback runs that, a principal tier's included
     vendor_model_default
     run_vendor
+  fi
+  # run_vendor fell back to Claude, and the conflict left to its merge still stands: the Claude build's road
+  if [ "$sm_left" = 1 ]; then
+    sm_left=0
+    if [ ${#afters[@]} -gt 0 ]; then after_merge || exit 1; else base_merge || exit 1; fi
   fi
   start_floor_gate claude   # a Claude run, the vendor fallback's included, meets Claude's floor as it fires
 

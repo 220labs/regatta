@@ -151,7 +151,7 @@ placeholder. Any other name or address stays as set, a builder's earlier
 ask `git var GIT_COMMITTER_IDENT`, and `builder-host check` reads the builder's
 saved identity independently of a temporary identity in its caller's environment.
 Dispatch reports a failed `--after` merge's git error. Unmerged paths mean a
-conflict; other failures return a claimed entry to the fleet for another host.
+conflict, which goes to a merge run; other failures return a claimed entry to the fleet for another host.
 
 Finish launches ask `account pick --for finish`: lighthouse's live `week-max-finish` may raise their
 week ceiling without raising a build's. `autofinish-run` gives each pick attempt a fresh pipe receipt,
@@ -521,7 +521,7 @@ the tools here will find.
   | `wharf-runs/builder-gh-as` | optional, a Linux node's: the GitHub login whose token node-up's step 9 has `builder-host make --gh-as` share with each of the node's builder users (agy's, Codex's) (the owner's word: the access the node's own runs have, no second token), piped from the node user's gh, never printed | the builder's gh and everything that needs its clone owed |
   | `wharf-runs/builder-source` | optional: `builder-host make` receipt naming the owner, the raw and rewritten registry digests and the two homes the copy is rewritten between; the builder's sweep refreshes the copy and this receipt when the owner's published registry moves (since 2026-11-11: no make after a registry change), keeping the old copy on a drop file that is a link, not the owner's, group- or other-writable, torn or not the published digest. `check` reports registry and cap differences | no receipt; a builder configured with `only` and a user domain refuses claims until make |
   | `wharf-runs/features` | optional. One `<host>:<name>,<name>` line per host: the features that host has, lower-case opaque names a run asks for with `dispatch --needs a,b` or a brief's `needs: a,b` line in a leading `---` block (its first line `---`, closed by another), which every road that reads the brief joins: `dispatch`, `--next`, `pickup seed`, the yard's send; a line that is not names refuses. Only a branch's newest brief is read, so a later step's or fix round's brief repeats the line. A host claims a queued run only if every need is met by its feature line or a built-in rule; a need no host that may take the repo meets is refused at enqueue (exit 3), never queued. Example: `host-a:feat-a,feat-b`. A run that must stay on one host (its data or model store never leaves it) needs that host's own feature, `<host>-store` (`needs: host-a-store` for `host-a`), built in: that host alone meets it, with no line, so every host's copy judges it the same. A preference lapses when the host is at its cap, a need never does, so the entry waits for that host. A need no host this copy names meets (an unknown feature, a store of a host no line, berth or clone host names) is refused at enqueue, and a claiming host whose line lacks it skips the entry: it is never claimed. `finish-queue` is built in on Darwin and on a non-Mac with a loaded autofinish schedule, a valid publish word list and `/finish` in every enabled Claude login dir (the same probe as `install.sh --check`, once per queue pass). An explicit `finish-queue` grants it; `<host>:-finish-queue` overrides both grants. An unreadable features file holds finishes, and host samples omit negations. A missing prerequisite is named in the claim refusal and the queue row | none: only built-in needs |
-  | `wharf-runs/base-merge` | optional, a live limit (fire-merge-main, 2026-12-09). `off`: a fired run with no `--after` starts on its branch as it stands; otherwise `dispatch` merges `origin/<main>` into the branch first (a merge, never a rebase), and a conflict, a failed fetch or a merge git refuses is one `== base merge:` line in the run's log and the run starts unmerged. `dispatch --base-merge` prints what it reads. `--after`'s own merge, FAILED on a conflict, never reads it | on |
+  | `wharf-runs/base-merge` | optional, a live limit (fire-merge-main, 2026-12-09). `off`: a fired run with no `--after` starts on its branch as it stands; otherwise `dispatch` merges `origin/<main>` into the branch first (a merge, never a rebase), and a failed fetch or a merge git refuses is one `== base merge:` line in the run's log and the run starts unmerged. A conflict goes to one merge run (`run-vendor --merge-run`), and the step parks in `merge-conflict` only where that refuses; a vendor build's is left to `run-vendor`'s own merge, and one beside untracked files starts the run unmerged. A branch `/finish` curated (a ready PR, a `-raw` backup, a launched record) merges nothing. `dispatch --base-merge` prints what it reads. `--after`'s own merge (a conflict its merge run does not settle is FAILED) never reads it. A merge run whose launcher still works marks the tree, and a fire waits for it on either road | on |
 
   The core's own keys are read too: `regatta/laptop` (the Mac with a screen: a run's window opens
   there only), `regatta/owner` (the name the closing lines and refusals address, and the `by` of a
@@ -822,7 +822,8 @@ its build resumes it: the first turn may add nothing and the loop goes on at the
 retains the preceding end's details. Stops by signal or the queue
 and before-turn waits neither comment nor request this retry.
 A moved main that does not merge cleanly, at the start merge or at the check's CI-road merge, takes one road
-(`merge_main`, merge-hold-heal): a conflict confined to keel's plan headers is settled by keel's rule (`planmerge`);
+(`merge_main`, merge-hold-heal; a Claude build's conflict at its fire, in `dispatch`'s base merge or `--after`'s, takes
+the merge run too, through `run-vendor --merge-run`): a conflict confined to keel's plan headers is settled by keel's rule (`planmerge`);
 any other goes to one merge run. On a builder row (`wharf-runs/only` names the arm's CLI, as on every vendor build's
 host, whose user has no Claude login) that run is one fresh turn of the build's own CLI and model
 (docs/merge-hold-heal-2026-11-17.md D1-B): the launcher merges that main tip and leaves the merge open, conflicts and
@@ -839,7 +840,8 @@ untracked) and commits it with a `Merge-run: suites passed` line, and the build 
 aborted and reset (a commit kept as `refs/merge-runs/<session>`), on a time-out or a stop too. A Claude run past its
 time that `dispatch --end` cannot end is never reset under: its merge stays open, a commit it made is kept as that ref
 with the branch moved back, and the build's end pushes nothing. One merge run per (branch, main tip)
-(`claude/merge-runs.json` in the common git dir; a refused Claude start is a wait, three on one tip a hold); none
+(`claude/merge-runs.json` in the common git dir; a refused Claude start is a wait, three on one tip a hold, except at
+a Claude build's fire, which always waits and tries a stopped or killed run again); none
 starts with under 900 s of the build's time left; an `ask` branch, the cap, or a run that does not settle it holds as
 before, its reason in the hold line. `build-review review WORKTREE --cli antigravity|codex` runs one
 review round. A row declaring a second

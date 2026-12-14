@@ -686,6 +686,12 @@ check "$(grep -c 'status: wip' "$T/waits/docs/fork-2026-11-20.md")" "1" "  (the 
 python3 "$S" waits "$T/waits" "$T/brief" > "$T/waits.out"; check "$?" "6" "  S2 stamped wip: exit 6, never a crash's 1"
 has "$T/waits.out" "S2 (wip)" "  naming the unfinished step and its status"
 hasnt "$T/waits.out" "S3" "  never the finished one"
+# --ref: a vendor step whose start merge was left to run-vendor judges main's doc, not its worktree's older copy
+cp "$R/docs/fork-2026-11-20.md" "$T/waits/fork.keep"; cp "$T/waits/docs/fork-2026-11-20.md" "$R/docs/fork-2026-11-20.md"
+python3 "$S" waits "$R" "$T/brief" > /dev/null 2>&1; check "$?" "6" "  the worktree's copy stamped wip: refused"
+python3 "$S" waits "$R" "$T/brief" --ref HEAD > "$T/waits.out" 2>&1; check "$?" "0" "  --ref HEAD: the committed doc judged, S2 not stamped"
+python3 "$S" waits "$R" "$T/brief" --ref no-such-ref > /dev/null 2>&1; check "$?" "3" "  a ref that holds no doc: exit 3, not refused"
+cp "$T/waits/fork.keep" "$R/docs/fork-2026-11-20.md"
 python3 "$S" waits "$T/waits" "$T/no-such-brief.md" > /dev/null 2>&1; check "$?" "3" "  a brief that does not read: exit 3, not refused"
 check "$(grep -c 'shipqueue.py" waits "$wt" "$brief"' "$B/dispatch")" "1" "dispatch's fire asks shipqueue waits"
 printf 'print("[]")\n' > "$T/keelstub.py"
@@ -806,6 +812,20 @@ python3 "$S" note "$R" "$T/brief" --vendor > "$T/vnote"; check "$?" "0" "shipque
 hasnt "$T/vnote" "once more" "  the vendor's note asks no re-run of --ship"
 mkdir -p "$T/u8/docs/fork-2026-11-20/carry"; cp "$R/docs/fork-2026-11-20.md" "$T/u8/docs/"
 printf 'caf\351 is a byte\n' > "$T/u8/docs/fork-2026-11-20/carry/S2-from-S1.md"
+# --ref: a vendor step whose conflict with main is left to run-vendor reads main's carry files, not its older folder
+NR="$T/noteref"; mkdir -p "$NR/docs/fork-2026-11-20/carry"; git -C "$NR" init -q; cp "$R/docs/fork-2026-11-20.md" "$NR/docs/"
+nsid=$(python3 "$S" step "$T/brief" | sed -n 's/.* \(S[0-9][0-9]*\).*/\1/p' | head -1)
+echo "main's word for it" > "$NR/docs/fork-2026-11-20/carry/$nsid-from-S2.md"
+echo "only main has this" > "$NR/docs/fork-2026-11-20/carry/$nsid-from-S3.md"
+git -C "$NR" add -A; git -C "$NR" commit -qm main; rm "$NR/docs/fork-2026-11-20/carry/$nsid-from-S3.md"
+echo "the branch's older word" > "$NR/docs/fork-2026-11-20/carry/$nsid-from-S2.md"
+python3 "$S" note "$NR" "$T/brief" --vendor --ref HEAD > "$T/refnote" 2>&1
+has "$T/refnote" "from S3: only main has this" "note --ref: a carry file only that commit holds is read"
+has "$T/refnote" "from S2: main's word for it" "  its copy wins over the worktree's"
+has "$T/refnote" "origin's main is merged into it before your first turn" "  and the note says main is merged before the first turn"
+hasnt "$T/refnote" "dispatch merged origin's main in before this start" "  never that dispatch merged it already"
+python3 "$S" note "$NR" "$T/brief" --vendor > "$T/refnote" 2>&1
+hasnt "$T/refnote" "only main has this" "  without --ref: the worktree's folder alone"
 python3 "$S" note "$T/u8" "$T/brief" > "$T/u8note" 2>&1; check "$?" "0" "a carry file that is not UTF-8 still gives the note (round 3), never a crash dispatch reads as no ship"
 printf '# plain\nTask: no ship\n' > "$T/plain.md"
 python3 "$S" step "$T/plain.md" > /dev/null 2>&1; check "$?" "3" "a brief with no Ship: line: step exits 3, a crash's 1 reads as could-not-tell"

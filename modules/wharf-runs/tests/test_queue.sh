@@ -1029,7 +1029,7 @@ printf '{"qid": "fleet:u", "at": %s, "label": "L2"}' "$(date +%s)" > "$HL/Caches
 python3 "$QB" unreserve fleet:u --label L1 "${QC[@]}"
 check "$(ls "$HL/Caches/run-seed/queue/claims" | tr '\n' ' ')" "fleet_u.b.json " "  a stale job gives its own reservation back at once (unreserve, by its label)"
 python3 "$QB" unreserve fleet:u "${QC[@]}" 2>/dev/null; check "$?" "2" "  never without a label (a newer claim's slot)"
-check "$(grep -c 'queue_unreserve; exit 0' "$B/dispatch")" "2" "  dispatch's two stale exits call it"
+check "$(grep -c 'queue_unreserve; exit 0' "$B/dispatch")" "3" "  dispatch's three stale exits call it (after(), the fire's, a start merge run's)"
 # wharf's runs_busy counts the reservations beside the runs (the first review's item 10)
 printf '#!/bin/sh\necho 1\n' > "$T/rc-stub"; printf '#!/bin/sh\necho 2\n' > "$T/q-stub"; chmod +x "$T/rc-stub" "$T/q-stub"
 check "$(WHARF_DISPATCH_RC="$T/rc-stub" WHARF_DISPATCH_QUEUE="$T/q-stub" DISPATCH_MAX_RUNS=5 python3 -c '

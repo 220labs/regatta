@@ -65,6 +65,7 @@ waits, and one with work of its own is live — its dependents wait on it.
 
 Python 3.9, stdlib; the core and keel through their files.
 """
+import contextlib
 import datetime
 import hashlib
 import json
@@ -1745,20 +1746,36 @@ def plan_lines(text):
     return out
 
 
-def carry_files(docfile, sid):
-    """[text] of <doc's folder>/<stem>/carry/SID-from-S<m>.md, by the writing step's number."""
+def carry_files(docfile, sid, shown=None):
+    """[text] of <doc's folder>/<stem>/carry/SID-from-S<m>.md, by the writing step's number. SHOWN, {name: text}, is
+    the folder at another commit (carry_at), whose copy of a file wins over the worktree's."""
     d = Path(docfile).parent / Path(docfile).stem / "carry"
-    found = []
+    texts = {}
     for f in d.glob("%s-from-S*.md" % sid.upper()):
-        m = re.match(r"^S\d+-from-S(\d+)\.md$", f.name)
+        with contextlib.suppress(OSError):
+            texts[f.name] = f.read_text(encoding="utf-8", errors="replace")
+    texts.update(shown or {})
+    found = []
+    for name, text in texts.items():
+        m = re.match(r"^S\d+-from-S(\d+)\.md$", name)
         if m:
-            try:
-                body = " ".join(x.strip() for x in f.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip())
-            except OSError:
-                continue
+            body = " ".join(x.strip() for x in text.splitlines() if x.strip())
             if body:
                 found.append((int(m.group(1)), "from S%s: %s" % (m.group(1), body) if not body.lower().startswith("from s") else body))
     return [t for _, t in sorted(found)]
+
+
+def carry_at(wt, ref, doc, sid):
+    """{name: text} of DOC's carry files for step SID at commit REF."""
+    folder = "%s/carry" % (Path(doc).parent / Path(doc).stem).as_posix()
+    listed = git(wt, "ls-tree", "-z", "--name-only", ref, "%s/" % folder)
+    out = {}
+    for p in (listed.stdout.split("\0") if listed.returncode == 0 else []):
+        if re.match(r"^%s-from-S\d+\.md$" % re.escape(sid.upper()), os.path.basename(p)):
+            shown = git(wt, "show", "%s:%s" % (ref, p))
+            if shown.returncode == 0:
+                out[os.path.basename(p)] = shown.stdout
+    return out
 
 
 def carry_notes(text, sid):
@@ -1948,10 +1965,11 @@ def ship_tier(text, read):
     return None if step is None else tier_of(step.get("who"))
 
 
-def fired(wt, brief):
+def fired(wt, brief, ref=None):
     """The brief's text with its Tier: line taken from the step's session as the doc in WT reads it now, or None
     (no Ship: line, a doc or step that does not read): an earlier step that raised a later one's tier in the doc
-    reaches that step's run, which the tier copied at ship time never did (the fourth landing review)."""
+    reaches that step's run, which the tier copied at ship time never did (the fourth landing review). With REF, the
+    doc is read at that commit, as unfinished() reads it (the landing review, 2026-12-11)."""
     try:
         text = Path(brief).read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -1964,6 +1982,9 @@ def fired(wt, brief):
         return text
 
     def read(doc):
+        if ref:
+            shown = git(wt, "show", "%s:%s" % (ref, doc))
+            return shown.stdout if shown.returncode == 0 else None
         try:
             return (Path(wt) / doc).read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -1984,13 +2005,15 @@ def fired(wt, brief):
     return "\n".join(lines[:at] + ["Tier: %s" % tier] + lines[at:])
 
 
-def unfinished(wt, brief):
+def unfinished(wt, brief, ref=None):
     """The steps of its own doc a Ship: brief's step waits on that the doc in WT stamps neither done nor superseded,
     as "S<n> (<status>)" strings, or None (no Ship: line, a doc or step that does not read). The queue fires a step
     once its after: branches land, but a step can land part done (a wip or blocked stamp, an idle branch's
     autofinish): fire then refuses the dependent rather than build on an unfinished predecessor (the landing review
     of 2026-12-04, its pick A). A landed step not stamped yet reads finished, as branch_state reads it; a step of
-    another doc stays plan()'s to judge at ship time."""
+    another doc stays plan()'s to judge at ship time. With REF, the doc is read at that commit (dispatch's
+    `waits --ref origin/<main>`, where a vendor step's start merge was left to run-vendor and the worktree's copy
+    predates main's: ships-default S2's fix round)."""
     try:
         found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
     except OSError:
@@ -1998,11 +2021,25 @@ def unfinished(wt, brief):
     if not found:
         return None
     doc, sid = found
-    doc = doc_in(wt, doc)
-    if doc is None:
-        return None
+    if ref:
+        text = None
+        for c in doc_cands(doc):
+            shown = git(wt, "show", "%s:%s" % (ref, c))
+            if shown.returncode == 0:
+                doc, text = c, shown.stdout
+                break
+        if text is None:
+            return None
+    else:
+        doc = doc_in(wt, doc)
+        if doc is None:
+            return None
+        try:
+            text = (Path(wt) / doc).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
     try:
-        parsed = keel_parse((Path(wt) / doc).read_text(encoding="utf-8", errors="replace"), posixpath.basename(doc))
+        parsed = keel_parse(text, posixpath.basename(doc))
     except (OSError, Stop):
         return None
     steps = {x.get("id"): x for x in parsed.get("steps") or []}
@@ -2061,8 +2098,10 @@ def continues(text, found):
     return _brief_steps(text, doc) == {sid}
 
 
-def note(wt, brief, vendor=False):
-    """The paragraph a ship step's run is given, or None for a brief with no Ship: line."""
+def note(wt, brief, vendor=False, ref=None):
+    """The paragraph a ship step's run is given, or None for a brief with no Ship: line. With REF (a
+    vendor build's conflict with main left to run-vendor), the doc's carry notes and its carry folder are read at that
+    commit too: what the worktree will hold once run-vendor merged it."""
     try:
         found = brief_ship(Path(brief).read_text(encoding="utf-8", errors="replace"))
     except OSError:
@@ -2075,11 +2114,15 @@ def note(wt, brief, vendor=False):
         return None   # never another checkout's doc and carry folder (the fix round's build review), as fired() reads it
     doc = placed or doc
     docfile = Path(wt) / doc
-    try:
-        notes = carry_notes(docfile.read_text(encoding="utf-8", errors="replace"), sid)
-    except OSError:
-        notes = []
-    notes += carry_files(docfile, sid)
+    shown = git(wt, "show", "%s:%s" % (ref, doc)) if ref else None
+    if shown is not None and shown.returncode == 0:
+        notes = carry_notes(shown.stdout, sid)
+    else:
+        try:
+            notes = carry_notes(docfile.read_text(encoding="utf-8", errors="replace"), sid)
+        except OSError:
+            notes = []
+    notes += carry_files(docfile, sid, carry_at(wt, ref, doc, sid) if ref else None)
     cdir = "%s/carry" % (Path(doc).parent / Path(doc).stem).as_posix()
     if notes:
         carried = ("Carry notes earlier steps left for %s, as this start read them:\n%s\nQuote each one in your record: "
@@ -2088,8 +2131,7 @@ def note(wt, brief, vendor=False):
         carried = "No carry note stands for %s at this start." % sid
     text = ("This branch builds %s of %s, a step of a ship queued whole (dispatch --ship): each later step of the doc "
             "that was not held then waits on the queue already, each on the steps its after: names, and starts once "
-            "they land. Build the step as its entry in %s reads in this worktree now (where it waits on another step, "
-            "dispatch merged origin's main in before this start), not from the brief, which only points there. %s "
+            "they land. Build the step as its entry in %s reads in this worktree now (%s), not from the brief, which only points there. %s "
             "Write no brief for a later step and never run dispatch --next for one: this overrides any line here that "
             "says a clean end writes the next step's brief (build-review park's fix round of this branch, and a brief "
             "for the rest of %s itself, its Steps: naming %s alone and carrying this brief's Ship: line, are the --next a ship step makes%s). Before your wrap-up, carry what later steps must know: where this step changed "
@@ -2098,7 +2140,9 @@ def note(wt, brief, vendor=False):
             "its own file, so neither conflicts over the doc), and edit that step's own text in %s only where the plan "
             "itself changed, never its `status:`; commit it on this branch, so it lands with this step and the "
             "dependent run reads it after its merge."
-            % (sid, doc, doc, carried, sid, sid,
+            % (sid, doc, doc,
+               "origin's main is merged into it before your first turn" if ref else
+               "where it waits on another step, dispatch merged origin's main in before this start", carried, sid, sid,
                # run-vendor keeps a rewritten brief only when the final answer names it (next_ready)
                "; name such a brief in your final answer" if vendor else "", doc, sid, cdir, sid, doc))
     if not vendor:
@@ -2143,12 +2187,15 @@ def main(argv):
     nt.add_argument("worktree")
     nt.add_argument("brief")
     nt.add_argument("--vendor", action="store_true")
+    nt.add_argument("--ref", default=None, help="read the doc's carry notes at this commit")
     fi = sub.add_parser("fired")
     fi.add_argument("worktree")
     fi.add_argument("brief")
+    fi.add_argument("--ref", default=None, help="read the doc at this commit, not the worktree's copy")
     wa = sub.add_parser("waits")
     wa.add_argument("worktree")
     wa.add_argument("brief")
+    wa.add_argument("--ref", default=None, help="read the doc at this commit, not the worktree's copy")
     g = sub.add_parser("next-guard")
     g.add_argument("repo")
     g.add_argument("ref")
@@ -2168,13 +2215,13 @@ def main(argv):
                 print(n)
             return 0
         if a.cmd == "note":
-            t = note(a.worktree, a.brief, a.vendor)
+            t = note(a.worktree, a.brief, a.vendor, a.ref)
             if not t:
                 return NO_SHIP
             print(t)
             return 0
         if a.cmd == "fired":
-            t = fired(a.worktree, a.brief)
+            t = fired(a.worktree, a.brief, a.ref)
             if t is None:
                 return NO_SHIP
             sys.stdout.write(t)
@@ -2187,7 +2234,7 @@ def main(argv):
             if mine:
                 print(mine)
                 return WAITS_SELF
-            left = unfinished(a.worktree, a.brief)
+            left = unfinished(a.worktree, a.brief, a.ref)
             if left is None:
                 return NO_SHIP
             if left:

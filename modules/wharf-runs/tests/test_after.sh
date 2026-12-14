@@ -239,7 +239,8 @@ PY
 check "$(python3 "$T/poll.py" "$QB" "$T/repo")" "2 True True" "the 60 s poll's claim reuses a hold judged within AFTER_RECHECK; every other claim judges again"
 
 echo "the fired run: origin/main merged in first, a merge and never a rebase; a conflict is no start"
-eval "$(sed -n '/^after_merge() {/,/^}/p' "$B/dispatch")"
+eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
+core="${core:-$(cd "$B/../../regatta/hooks" && pwd)}"; start_floor_gate() { :; }   # the floor's own cases: 3k, 3n and test_queue
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wt" -b "$BR-next" origin/main 2>/dev/null
 (cd "$T/wt" && echo n > f-next && git add -A && git commit -qm next)
@@ -251,7 +252,7 @@ check "$(git -C "$T/wt" rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" "3" " 
 has "$T/out" "holds origin/main already" "  again: nothing to merge"
 "${OG[@]}" checkout -q -B main origin/main; echo main-side > "$T/other/f-next"; "${OG[@]}" add -A; "${OG[@]}" commit -qm clash; "${OG[@]}" push -q origin main
 (cd "$T/wt" && echo branch-side > f-next && git commit -qam mine)
-( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; mode=ask
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after); not running" "a conflicting merge: FAILED"
 check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  and aborted, the worktree as it was"
@@ -259,18 +260,19 @@ has "$T/out" "== --after: unmerged f-next" "  naming the unmerged path"
 # node-git-identity: a merge git refuses with no conflict (no committer identity on this host, as a node's plain
 # hostname gave none) is a host failure, handed back through host_fail; never "conflicts", which dropped the entry.
 # under set -u bash 3.2 (the Macs' nightly) reads an empty array as unbound: qctx is never empty here, and the one-shot
-# (whose afters landed.py would judge) runs under set +u
+# has its predecessor's landing stubbed
 git -C "$T/wt" reset -q --hard origin/main; (cd "$T/wt" && echo n2 > f-next2 && git add -A && git commit -qm next2)
 main_edit f-other "main moves on, no clash"
 printf '[init]\n\tdefaultBranch = main\n' > "$T/noident"
 eval "$(sed -n '/^host_fail() {/,/^}/p; /^queue_refused() {/,/^}/p' "$B/dispatch")"
-( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; set +u; afters=(); fromq=""; self_host=laptop   # a one-shot: the real host_fail says FAILED
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq=""; self_host=laptop   # a one-shot: the real host_fail says FAILED
   dry=0; start=0; probe=0
+  python3() { if [ "${2:-}" = judge ]; then echo "landed stub"; return 0; fi; command python3 "$@"; }
   export GIT_CONFIG_GLOBAL="$T/noident" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: merging origin/main into $BR-next failed on laptop with no conflict (--after; git: fatal: " "no committer identity: a host failure with git's own words"
-hasnt "$T/out" "conflicts (--after)" "  never called a conflict"
+hasnt "$T/out" "conflicts (" "  never called a conflict"
 has "$T/out" "rc=1" "  and no start"
 check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  the worktree as it was"
 cat > "$T/refuse.py" <<'PY'
@@ -291,7 +293,7 @@ has "$T/out" "claim released" "  the old claim is released"
 has "$T/out" "qback=1 qnoclaim=refused" "  cleanup keeps the queued entry and starts no next claim"
 hasnt "$T/out" "FAILED:" "  the handed-back entry is never reported dropped"
 has "$T/out" "rc=1" "  and still no start"
-( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; mode=ask
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "== --after: merged origin/main into $BR-next" "  with an identity, the same merge goes through"
 # A host's local edits can also refuse a clean merge. Keep those edits and return the claim with Git's error.
@@ -341,7 +343,7 @@ sed -i.bak -e 's/Status: answered/Status: building/' -e 's/0 of 2 steps done/1 o
   && rm -f "$T/other/docs/plan-2026-01-01.md.bak"
 "${OG[@]}" commit -qam "S1 landed"; "${OG[@]}" push -q origin main; "${OG[@]}" checkout -q --detach
 check "$(git -C "$T/repo" config --get merge.keel.driver)" "" "a driverless clone: no keel driver (the builder's)"
-( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; p_merge="$T/no-list-merge"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; p_merge="$T/no-list-merge"; mode=ask
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after)" "  an install that fails is no stop: the header conflicts as text, as main's code did"
 has "$T/out" "== --after: unmerged docs/plan-2026-01-01.md" "  the plan header is the unmerged path"
@@ -358,7 +360,7 @@ has "$T/wt/docs/plan-2026-01-01.md" "Routed: 2026-01-01T00:00:00Z · page seed �
 case "$(git -C "$T/repo" config --get merge.keel.driver)" in *"list-merge"*" keel %O %A %B %P"*) r=set;; *) r=unset;; esac
 check "$r" "set" "  in the clone's own config, which its worktrees share"
 
-echo "fire-merge-main: a run with no --after starts on current main, and nothing in that merge stops it"
+echo "fire-merge-main: a run with no --after starts on current main; only a conflict no merge run settled stops it"
 eval "$(sed -n '/^base_merge() {/,/^}/p; /^base_unmerge() {/,/^}/p; /^base_took() /p; /^base_back() /p' "$B/dispatch")"
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wtb" -b "$BR-base" origin/main 2>/dev/null
@@ -368,9 +370,9 @@ main_edit f-base-main "main moves past the seed"
 # call alone (base_merge reads it from a fresh dispatch), BM_UNDO runs base_unmerge after it, as an exit with no
 # session started does
 bmvars() { here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wtb"; branch="$BR-base"; dforge=github; cache="$T/bmcache"; core="$(cd "$B/../../regatta/hooks" && pwd)"
-  rname=repo; topic=base; p_merge=""; bm_tip=""; bm_pre=""; bm_live=""; }
+  rname=repo; topic=base; p_merge=""; bm_tip=""; bm_pre=""; bm_live=""; fromq=""; afters=(); sm_left=0; sm_left_ref=""; mode=ask; self_host=laptop; }
 bm() { [ -z "${BM_WORD:-}" ] || printf '%s\n' "$BM_WORD" > "$(cfg_own wharf-runs/base-merge)"
-  ( bmvars; base_merge; echo "rc=$? kept=${bm_tip:+yes}"; [ -z "${BM_UNDO:-}" ] || base_unmerge ) > "$T/out" 2>&1
+  ( bmvars; base_merge "$@"; echo "rc=$? kept=${bm_tip:+yes}"; [ -z "${BM_UNDO:-}" ] || base_unmerge ) > "$T/out" 2>&1
   [ -z "${BM_WORD:-}" ] || rm -f "$(cfg_own wharf-runs/base-merge)"; }
 mergehead() { [ -e "$(git -C "$T/wtb" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean; }
 seed=$(git -C "$T/wtb" rev-parse HEAD)
@@ -419,11 +421,14 @@ check "$(sed -n '/^queue_started() {/,/^}/p' "$B/dispatch" | grep -c 'bm_tip=')"
 main_edit f-clash "main side"
 (cd "$T/wtb" && echo branch-side > f-clash && git add -A && git commit -qm clash)
 own=$(git -C "$T/wtb" rev-parse HEAD)
-bm
-has "$T/out" "== base merge: origin/main conflicts with $BR-base (unmerged f-clash); aborted, the run starts on its own base" \
-  "a conflict: aborted, the unmerged path named in one line"
+bm vendor
+has "$T/out" "== base merge: conflicts in f-clash: left to run-vendor's merge" "a vendor build's conflict: aborted, left to run-vendor, the path named"
 has "$T/out" "rc=0 kept=" "  and the run starts all the same"
 hasnt "$T/out" "FAILED" "  no FAILED"
+check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$own:clean" "  the branch as it was, no merge open"
+bm   # a Claude build's, in mode ask: its merge run refuses (the merge-run road's own cases: ships-default S2 below)
+has "$T/out" "FAILED: merging origin/main into $BR-base conflicts (base merge); not running" "a Claude build's conflict its merge run refuses: no start (R9)"
+has "$T/out" "rc=1 kept=" "  the fire path stops"
 check "$(git -C "$T/wtb" rev-parse HEAD):$(mergehead)" "$own:clean" "  the branch as it was, no merge open"
 BM_WORD=off bm
 has "$T/out" "== base merge: off (wharf-runs/base-merge); the run starts on its own base" "wharf-runs/base-merge off: no merge"
@@ -459,11 +464,25 @@ has "$T/out" "FAILED: merging origin/main into $BR-base conflicts (--after); not
 hasnt "$T/out" "past the merge lines" "  and no run starts"
 hasnt "$T/out" "== base merge:" "  the base merge never runs beside --after"
 ( bmvars
-  afters=(); fromq="fleet:x"; brief_afters=()
+  afters=(); fromq=""; brief_afters=(); merge_for=vendor
   eval "$callsite"; echo "past the merge lines" ) > "$T/out" 2>&1
-has "$T/out" "== base merge: origin/main conflicts with $BR-base (unmerged f-clash)" "the same conflict with no --after: one line"
+has "$T/out" "== base merge: conflicts in f-clash: left to run-vendor's merge" "the same conflict in a vendor build with no --after: one line"
 has "$T/out" "past the merge lines" "  and the run goes on"
 check "$(git -C "$T/wtb" rev-parse HEAD)" "$own" "  on its own base"
+( bmvars; brief_afters=(); merge_for=""
+  eval "$callsite"; echo "past the merge lines" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: merging origin/main into $BR-base conflicts (base merge); not running" "  in a Claude build whose merge run refuses: FAILED"
+hasnt "$T/out" "past the merge lines" "  and no run starts"
+check "$(grep -c '^  merge_for=""; ! vendor_pending || merge_for=vendor$' "$B/dispatch")" "1" "  the fire path says which build it is"
+check "$(sed -n '/^  if \[ "\$sm_left" = 1 \]; then$/,/^  fi$/p' "$B/dispatch" | grep -c 'after_merge || exit 1; else base_merge || exit 1')" "1" \
+  "  a vendor build that fell back to Claude takes the conflict left to run-vendor by its own road"
+# a merge run left alive in the worktree: no run starts beside it, whichever build
+touch "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/merge-run-left" 2>/dev/null \
+  || { mkdir -p "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude"; touch "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/merge-run-left"; }
+bm vendor
+has "$T/out" "FAILED: a merge run was left alive in $T/wtb (set); not running" "a merge run left alive in the worktree: no start"
+has "$T/out" "rc=1" "  the fire path stops"
+rm -f "$(git -C "$T/wtb" rev-parse --absolute-git-dir)/claude/merge-run-left"
 check "$(awk '/landed.py" judge "\$wt" "\$branch" --required-tip/ && !j {j=NR} /\|\| base_merge/ && !m {m=NR} END {print (j && m && j < m) ? "before" : "after"}' "$B/dispatch")" \
   "before" "the landed proof reads the tip before the base merge, as before --after's"
 check "$(awk '/restore-brief "\$wt"/ && !r {r=NR} /^  brief="\$wt\/\$rel"/ && !b {b=NR} /\|\| base_merge/ && !m {m=NR} /shipqueue.py" step/ && !s {s=NR} END {print (r && b && m && s && r < m && b < m && m < s) ? "between" : "out of place"}' "$B/dispatch")" \
@@ -922,5 +941,777 @@ hasnt "$T/out" "waits for a run to end" "  never the cap's waiting words"
 has "$T/out" "a person's dispatch still runs it" "  a closed one's: a person's dispatch runs it (D2-B)"
 ( branch="$BR-zeta"; q_res="queued"; qerr=""; put_proved; echo "rc=$?" ) > "$T/out" 2>&1
 check "$(cat "$T/out")" "rc=1" "  any other answer is not its own"
+
+echo "ships-default S2: start merge on every Claude build, info/attributes, merge-run road and R11 skips"
+# D1-A (2026-12-12): base_merge is the one road with no predecessor. s2 sets its variables; a case then names its own
+s2() { bmvars; repo="$T/s2-repo"; cache="$T/s2cache"; rname=s2-repo; mode=default; log="$T/s2.log"; }
+# 1. No predecessor: merges origin/main; again: holds origin/main already
+git init -q --bare "$T/s2-origin.git"
+git clone -q "$T/s2-origin.git" "$T/s2-repo" 2>/dev/null
+(cd "$T/s2-repo" && printf -- '# S2 repo\n' > AGENTS.md && echo base > base.txt && git add -A && git commit -qm init && git push -q origin main)
+git clone -q "$T/s2-origin.git" "$T/s2-other" 2>/dev/null
+S2O=(git -C "$T/s2-other")
+git -C "$T/s2-repo" worktree add -q "$T/s2-wt" -b "$BR-s2a" origin/main 2>/dev/null
+(cd "$T/s2-wt" && echo branch > br.txt && git add -A && git commit -qm "branch work")
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-moved > "$T/s2-other/m1.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main moves"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+( s2; wt="$T/s2-wt"; branch="$BR-s2a"
+  p_merge="$(dirname "$(dirname "$B")")/wharf/bin/list-merge"
+  set_fail_class() { :; }
+  base_merge; echo "rc=$?"; base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-s2a (main ahead by 1; a merge, never a rebase)" "no predecessor: merges origin/main"
+check "$(git -C "$T/s2-wt" rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" "3" "  is a merge commit (two parents)"
+check "$(git -C "$T/s2-wt" log -1 --format=%s)" "Merge origin/main: the run starts on current main (dispatch)" "  merge message assumes no predecessor"
+has "$T/out" "== base merge: $BR-s2a holds origin/main already" "  main already held: skipped cleanly"
+hasnt "$T/out" "--after" "  no --after wording when no predecessor"
+
+# 2. Header conflict (Routed vs Status) with NO committed .gitattributes: list-merge install's info/attributes settles it
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+mkdir -p "$T/s2-other/docs"
+cat > "$T/s2-other/docs/plan-2026-12-05.md" <<'EOF'
+# Plan
+Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
+Routed: 2026-12-05T00:00:00Z · page base · claude/test/base
+
+## Action plan
+
+- **S1 — First** · session `worker` · after: — · status: not started
+
+- **S2 — Second** · session `worker` · after: S1 · status: not started
+EOF
+"${S2O[@]}" add -A; "${S2O[@]}" commit -qm "add plan"; "${S2O[@]}" push -q origin main
+git -C "$T/s2-repo" fetch -q origin
+git -C "$T/s2-repo" worktree add -q "$T/s2-hdr" -b "$BR-s2hdr" origin/main 2>/dev/null
+sed -i.bak 's/page base · claude\/test\/base/page seed · claude\/test\/seed/' "$T/s2-hdr/docs/plan-2026-12-05.md" && rm -f "$T/s2-hdr/docs/plan-2026-12-05.md.bak"
+git -C "$T/s2-hdr" commit -qam "Seed: routed"
+sed -i.bak -e 's/Status: answered/Status: building/' -e 's/0 of 2 steps done/1 of 2 steps done/' \
+  -e 's/after: — · status: not started/after: — · status: done 2026-12-06 claude\/test\/s1/' "$T/s2-other/docs/plan-2026-12-05.md" \
+  && rm -f "$T/s2-other/docs/plan-2026-12-05.md.bak"
+"${S2O[@]}" commit -qam "S1 landed"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+rm -f "$T/s2-repo/.git/info/attributes"
+git -C "$T/s2-repo" config --unset merge.keel.driver 2>/dev/null || true
+git -C "$T/s2-repo" config --unset merge.union.driver 2>/dev/null || true
+check "$([ -e "$T/s2-hdr/.gitattributes" ] && echo yes || echo no)" "no" "header conflict without .gitattributes: none committed"
+( s2; wt="$T/s2-hdr"; branch="$BR-s2hdr"
+  p_merge="$(dirname "$(dirname "$B")")/wharf/bin/list-merge"
+  set_fail_class() { :; }
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=0" "  base_merge settles Routed/Status conflict via list-merge install info/attributes"
+has "$T/s2-hdr/docs/plan-2026-12-05.md" "Status: building — 0 of 0 decisions answered · action plan: 1 of 2 steps done" "  main Status kept"
+has "$T/s2-hdr/docs/plan-2026-12-05.md" "page seed · claude/test/seed" "  seed Routed kept"
+has "$T/s2-repo/.git/info/attributes" "docs/**/*.md merge=keel" "  clone info/attributes carries docs/**/*.md merge=keel"
+hasnt "$T/s2-repo/.git/info/attributes" "allowlist" "  never writes .helloworld/allowlist.txt"
+
+# 3. Real conflict going to the merge-run road (R9): resolved, held, wait, and mode=ask
+git -C "$T/s2-repo" fetch -q origin
+git -C "$T/s2-repo" worktree add -q "$T/s2-cf" -b "$BR-s2cf" origin/main 2>/dev/null
+(cd "$T/s2-cf" && echo branch-v > clash.txt && git add -A && git commit -qm "branch clash")
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+cat > "$T/merge-stub.sh" <<'EOF'
+#!/usr/bin/env python3
+import json, os, pathlib, re, subprocess, sys
+args = sys.argv[1:]
+prompt, wt = args[1], args[2]
+msid = args[args.index("--session-id") + 1]
+action = os.environ.get("STUB_MERGE_ACTION", "resolve")
+gd = pathlib.Path(subprocess.check_output(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], text=True).strip()) / "claude"
+own = json.loads((gd / "owner.json").read_text()) if (gd / "owner.json").exists() else {}
+pathlib.Path(os.environ["STUB_MERGE_SEEN"]).write_text(json.dumps({
+    "merge_for": os.environ.get("DISPATCH_MERGE_FOR"),
+    "owner_session": own.get("session"),
+    "msid": msid,
+    "merge_qid": os.environ.get("DISPATCH_MERGE_QID"),
+    "receipt": os.environ.get("DISPATCH_MERGE_RECEIPT"),
+    "receipt_file": (gd / "merge-receipt").read_text().strip() if (gd / "merge-receipt").exists() else None,
+}))
+if action == "wait":
+    print("FAILED: run cap reached; not running")
+    sys.exit(1)
+m_tip = re.search(r"git merge --no-edit ([0-9a-f]{7,40})", prompt)
+m_ver = re.search(r"Write the file (\S+), one line", prompt)
+tip, verdict = m_tip.group(1), pathlib.Path(m_ver.group(1))
+subprocess.run(["git", "-C", wt, "merge", "--no-edit", tip], capture_output=True)
+if action == "held":
+    verdict.write_text("HELD: could not reconcile both intents\n")
+    sys.exit(0)
+(pathlib.Path(wt) / "clash.txt").write_text("both intents kept\n")
+subprocess.run(["git", "-C", wt, "add", "clash.txt"], check=True)
+verdict.write_text("MERGED: suites passed\n")
+sys.exit(0)
+EOF
+chmod +x "$T/merge-stub.sh"
+# 3a. mode=ask refuses merge run immediately and parks in job merge-conflict
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; mode=ask
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=1" "real conflict in mode ask: refused, no build start"
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "  parks in job merge-conflict"
+has "$T/out" "== base merge: unmerged clash.txt" "  names the unmerged path"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo skipped)" "skipped" "  never starts a merge run in mode ask"
+# 3b. MergeWait (dispatch --start refuses): waits, does NOT park in merge-conflict
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf;
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  queue_refused() { return 1; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=wait STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=1" "real conflict whose merge run cannot start: waits (exit 1)"
+has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "  classified as wait, not merge-conflict"
+has "$T/out" "the next step waits for a run to end" "  uses the cap's waiting words"
+# 3c. Merge run writes HELD: aborted and parked in job merge-conflict, naming unmerged paths
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf;
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=held STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=1" "real conflict whose merge run writes HELD: refused"
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "  parks in job merge-conflict"
+has "$T/out" "== base merge: unmerged clash.txt" "  names the unmerged path"
+has "$T/out" "could not reconcile both intents" "  keeps the merge run's reason"
+check "$([ -e "$(git -C "$T/s2-cf" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  tree aborted and clean"
+# 3d. Merge run resolves cleanly (new main tip so ledger allows a fresh run): committed with Merge-run trailer
+echo main-v2 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v2 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 2"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf;
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=0" "real conflict resolved by merge run: proceeds (rc=0)"
+has "$T/out" "== base merge: merged origin/main into $BR-s2cf (resolved by merge run)" "  logged as resolved by merge run"
+check "$(git -C "$T/s2-cf" log -1 --format=%B | grep -c '^Merge-run: suites passed$')" "1" "  committed with Merge-run: suites passed trailer"
+check "$(cat "$T/s2-cf/clash.txt")" "both intents kept" "  merged content kept"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["merge_for"], d["owner_session"]==d["msid"])' "$T/merge-seen.json")" \
+  "start-merge:$BR-s2cf True" "  merge run carried non-empty DISPATCH_MERGE_FOR and held worktree owner lock"
+check "$([ -e "$(git -C "$T/s2-cf" rev-parse --git-dir)/claude/owner.json" ] && echo left || echo gone)" "gone" "  owner lock cleaned up after start merge run"
+# 3e (round 1's review): the merge run puts back the lock it replaced, dispatch's hand-over to the run included
+echo main-v3 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v3 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 3"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+CFGD=$(git -C "$T/s2-cf" rev-parse --absolute-git-dir)
+mkdir -p "$CFGD/claude"
+python3 -c 'import json, sys, time; json.dump({"session": "typed-sid", "branch": sys.argv[2], "seen": time.time(), "handover": True, "handover_by": "dispatch"}, open(sys.argv[1], "w"))' "$CFGD/claude/owner.json" "$BR-s2cf"
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf;
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "resolved by merge run" "a merge run over dispatch's hand-over lock: resolved"
+hasnt "$T/out" "== base merge: == " "  run-vendor's own lines carry one prefix"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("session"), d.get("handover_by"))' "$CFGD/claude/owner.json" 2>/dev/null)" \
+  "typed-sid dispatch" "  the hand-over lock written back as it was"
+rm -f "$CFGD/claude/owner.json"
+# 3f: a vendor build behind predecessors merges before the ship reads; its conflict is left to run-vendor's own merge
+echo main-v4 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v4 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 4"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; afters=("$BR-epsilon"); fromq="fleet:x"; brief_afters=()
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" after_merge vendor; echo "rc=$?"; echo "sm_left=$sm_left"; echo "sm_left_ref=$sm_left_ref" ) > "$T/out" 2>&1
+has "$T/out" "rc=0" "a vendor build's conflict: no refusal here"
+has "$T/out" "left to run-vendor's merge" "  left to run-vendor's merge"
+hasnt "$T/out" "FAIL_CLASS" "  no class set"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo skipped)" "skipped" "  no Claude merge run started"
+check "$(git -C "$T/s2-cf" rev-parse HEAD)" "$BEFORE_CF" "  HEAD untouched"
+check "$([ -e "$CFGD/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  the merge aborted"
+check "$(grep -c '^sm_left=1$' "$T/out")" "1" "  left marked, so a fallback to Claude still merges first"
+check "$(sed -n 's/^sm_left_ref=//p' "$T/out")" "$(git -C "$T/s2-repo" rev-parse origin/main)" \
+  "  the ship reads are pointed at origin's main, not the branch's older doc (fix round 1's review)"
+check "$(grep -c 'shipqueue.py" waits "$wt" "$brief" ${sm_left_ref:+--ref' "$B/dispatch")" "1" "  dispatch's waits read takes that ref"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_SEEN="$T/merge-seen.json" base_merge vendor; echo "rc=$? sm_left=$sm_left ref=${sm_left_ref:-none} pre=${bm_pre:-none}" ) > "$T/out" 2>&1
+has "$T/out" "rc=0 sm_left=1 ref=none pre=none" "  with no predecessor: left marked, the ship reads stay on the branch's own base"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo skipped)" "skipped" "  and no Claude merge run"
+# 3g (round 2's review): a claimed build says `waiting` for its merge run, whose start leaves the claim's slot out; the
+# merge stays when no run follows (the ledger reads that tip as merged), and the claim is read again after it
+cat > "$T/qstub.py" <<'EOF'
+import os, sys
+open(os.environ["QSTUB_LOG"], "a").write(" ".join(sys.argv[1:3]) + "\n")
+EOF
+eval "$(sed -n '/^queue_unsure() {/,/^}/p' "$B/dispatch")"
+echo main-v5 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v5 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 5"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+rm -f "$T/merge-seen.json" "$T/q.log"; BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; fromq=q-s2cf; dry=0;
+  Q="$T/qstub.py"; qctx=(--host laptop); DISPATCH_LABEL=job-s2cf; QSTUB_LOG="$T/q.log"; export QSTUB_LOG
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?"
+  echo "head=$(git -C "$wt" rev-parse HEAD)"; echo "pre=$bm_pre"; base_unmerge; echo "after=$(git -C "$wt" rev-parse HEAD)" ) > "$T/out" 2>&1
+has "$T/out" "resolved by merge run" "a claimed build's merge run: resolved"
+check "$(tr '\n' '|' < "$T/q.log" 2>/dev/null)" "waiting q-s2cf|mine q-s2cf|" "  says waiting before it, and reads its claim again after"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("merge_qid"))' "$T/merge-seen.json")" "q-s2cf" \
+  "  the merge run's start is told the claim whose slot it serves"
+check "$(sed -n 's/^head=//p' "$T/out")" "$(sed -n 's/^after=//p' "$T/out")" "  the merge a merge run made is never taken back"
+hasnt "$T/out" "taken back" "  …and no line says so"
+check "$(sed -n 's/^pre=//p' "$T/out")" "$BEFORE_CF" "  the spawn judgement reads the tip before it (bm_pre)"
+# 3h: a merge run that could not tell (a crash, exit 3 from run-vendor's wrapper) is this host's, never a conflict
+echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 6"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+rm -rf "$CFGD/claude"; : > "$CFGD/claude"   # run-vendor's mkdir of its claude folder then raises: Python's own error
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+rm -f "$CFGD/claude"; mkdir -p "$CFGD/claude"
+has "$T/out" "HOST_FAIL start merge run could not tell on laptop (exit 3" "a merge run's crash: handed back as this host's"
+has "$T/out" "[start-merge-run]" "  under its own reason"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+check "$(git -C "$T/s2-cf" rev-parse HEAD)" "$BEFORE_CF" "  HEAD untouched"
+# 3i: uncommitted work in the worktree (a killed run's leftovers): a build with no predecessor starts on it as before S2
+echo "a killed run's edit" > "$T/s2-cf/clash.txt"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: uncommitted work in" "uncommitted work: the start merge is skipped"
+has "$T/out" "rc=0" "  the build goes on"
+hasnt "$T/out" "HOST_FAIL" "  no host failure, which would repeat on every fire here"
+check "$(git -C "$T/s2-cf" status --porcelain --untracked-files=no)" " M clash.txt" "  the edit kept"
+git -C "$T/s2-cf" checkout -q -- clash.txt
+# 3j (fix round 1's review): an untracked leftover beside a real conflict: the merge run takes a clean tree only and
+# would park the step, so a build with no predecessor starts on its tip as before S2, no merge run started
+echo main-v7 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v7 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 7"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+echo "a killed run's new file" > "$T/s2-cf/leftover.txt"
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD); rm -f "$T/merge-seen.json"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }
+  VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "(unmerged clash.txt) beside untracked files" "untracked leftover and a conflict: the start merge is skipped"
+has "$T/out" "rc=0" "  the build goes on"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+check "$([ -e "$T/merge-seen.json" ] && echo started || echo none)" "none" "  no merge run started"
+check "$(git -C "$T/s2-cf" rev-parse HEAD)" "$BEFORE_CF" "  HEAD untouched"
+check "$(git -C "$T/s2-cf" rev-parse -q --verify MERGE_HEAD >/dev/null && echo open || echo none)" "none" "  no merge left open"
+check "$(cat "$T/s2-cf/leftover.txt")" "a killed run's new file" "  the leftover kept"
+rm -f "$T/s2-cf/leftover.txt"
+
+# Round 1 of the second loop. 3k: each way a merge run ends short of a verdict, on one main tip
+echo main-v8 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-v8 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 8"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+git -C "$T/s2-repo" fetch -q origin
+BEFORE_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+cfopen() { git -C "$T/s2-cf" rev-parse -q --verify MERGE_HEAD > /dev/null && echo open || echo none; }
+cf() {   # ACTION [SETTINGS]: the conflict case's fire, under a case's own settings
+  ( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+    set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }; queue_refused() { return 1; }
+    eval "${2:-}"
+    VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION="$1" STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+}
+rm -f "$T/merge-seen.json"
+cf resolve 'mode=""; read_mode() { echo "0 ask ask"; }'
+has "$T/out" "the branch's mode is ask, so no merge run starts" "a scope, ship or step in mode ask, no --mode typed: the mode the fire will run by is read first"
+has "$T/out" "FAIL_CLASS=job:merge-conflict" "  parked for a person"
+cf resolve 'mode=""; read_mode() { echo "1 ask ask"; }'
+has "$T/out" "HOST_FAIL start merge run could not tell on laptop (exit 3: could not tell: the branch's mode does not read here" "a torn registry: this host's failure"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+cf resolve 'export TMPDIR="$T/no-such-dir"'
+has "$T/out" "HOST_FAIL start merge run could not tell on laptop (exit 3: the unmerged paths could not be listed here)" "no temp file to list the paths: this host's failure"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "none" "  and none of the three started a merge run"
+check "$(grep -c 'DISPATCH_TASK="${topic:-}" python3 "$here/bin/run-vendor"' "$B/dispatch")" "1" "  run-vendor is told the step, whose own mode it reads"
+cf resolve 'start_floor_gate() { echo "held: below the start floor (high)"; exit 1; }'
+has "$T/out" "held: below the start floor" "a build below the start floor: held before its merge run"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$(cfopen)" "none:none" "  no merge run started, no merge left open"
+for i in 1 2 3 4; do cf wait; done
+has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "a fourth refused start on one main tip still waits: a start merge holds no slot"
+hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+# the fix round's finding 4: a `started` row whose launcher may still run (its pid and start time match, or no start
+# time to compare) waits for it; one whose pid another process holds now (another start time) is a run cut short
+LEDG="$(git -C "$T/s2-cf" rev-parse --path-format=absolute --git-common-dir)/claude/merge-runs.json"
+cp "$LEDG" "$T/ledger.keep"
+ledrow() {   # PID PID_START (- for none): a `started` row on the waiting row's branch and main tip
+  python3 - "$LEDG" "$1" "$2" <<'PY'
+import json, sys, time
+p, pid, start = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+rows = json.load(open(p))
+at = 1 if start.startswith("stale:") else int(time.time())
+start = start[len("stale:"):] if start.startswith("stale:") else start
+row = dict(branch=rows[-1]["branch"], main=rows[-1]["main"], session="s-live", at=at, outcome="started", pid=pid)
+if start != "-":
+    row["pid_start"] = start
+json.dump(rows + [row], open(p, "w"))
+PY
+}
+mystart=$(TZ=UTC LC_ALL=C ps -o lstart= -p $$ | xargs)
+for st in "$mystart" -; do
+  cp "$T/ledger.keep" "$LEDG"; ledrow $$ "$st"; rm -f "$T/merge-seen.json"
+  cf resolve
+  has "$T/out" "may still run; the next step waits for a run to end" "a merge run's launcher still alive (start ${st:0:3}): the fire waits"
+  has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "  a wait, never parked as a conflict"
+  check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$(cfopen)" "none:none" "  no second merge run, no merge left open"
+done
+cp "$T/ledger.keep" "$LEDG"; ledrow $$ "Thu Jan 1 00:00:00 1970"; rm -f "$T/merge-seen.json"
+cf wait
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "ran" "a pid another process holds now (another start time): the run was cut short, a new one is asked"
+hasnt "$T/out" "merge-conflict" "  never parked as a spent tip"
+cp "$T/ledger.keep" "$LEDG"; ledrow $$ "stale:$mystart"; rm -f "$T/merge-seen.json"
+cf wait
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "ran" "a row past the launcher's own bound, whatever its pid answers: cut short, a new run is asked"
+cp "$T/ledger.keep" "$LEDG"
+# round 1 of the fix round's review: while a launcher works, its live mark (MERGE_LIVE) makes either road wait, read
+# before the lock and the open merge its run holds (base_merge would start beside them, after_merge park on them)
+livemark() { printf '{"pid": %s, "pid_start": "%s", "at": %s, "branch": "x"}\n' "$1" "$2" "$(date +%s)" > "$CFGD/claude/merge-run-live"; }
+livemark $$ "$mystart"
+git -C "$T/s2-cf" merge -q --no-edit origin/main > /dev/null 2>&1   # the live run's open merge
+check "$(cfopen)" "open" "a merge run's launcher at work, its merge open"
+rm -f "$T/merge-seen.json"
+cf resolve
+has "$T/out" "a merge run's launcher still works in $T/s2-cf" "  the base road waits for it"
+has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "  in the waiting class"
+hasnt "$T/out" "merge-conflict" "  never parked, never started beside it"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; afters=("$BR-epsilon"); fromq="fleet:x"; brief_afters=(); dforge=none
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; queue_refused() { return 1; }
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "  the --after road waits for it too"
+hasnt "$T/out" "merge-conflict" "  never parked on its open merge"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "none" "  no second merge run on either road"
+git -C "$T/s2-cf" merge --abort
+sh -c ':' & deadpid=$!; wait "$deadpid"
+livemark "$deadpid" "$mystart"
+HEAD_CF=$(git -C "$T/s2-cf" rev-parse HEAD)
+livemark2() { printf '{"pid": %s, "pid_start": "%s", "at": %s, "branch": "x", "head": "%s"}\n' "$1" "$2" "$(date +%s)" "$HEAD_CF" > "$CFGD/claude/merge-run-live"; }
+livemark2 "$deadpid" "$mystart"
+git -C "$T/s2-cf" merge -q --no-edit origin/main > /dev/null 2>&1   # what its session, alive past it, holds
+rm -f "$T/merge-seen.json"
+cf resolve
+has "$T/out" "FAILED: a merge run was left alive in $T/s2-cf (its launcher died and its session may still work" \
+  "a killed launcher's mark beside an open merge: its session may still work, marked left alive"
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$([ -e "$CFGD/claude/merge-run-left" ] && echo marked || echo none)" \
+  "none:marked" "  no run beside it, and the tree marked as a merge run's that could not be ended"
+has "$CFGD/claude/merge-run-left" "reset to $HEAD_CF" "  the mark names the tip to reset to"
+check "$([ -e "$CFGD/claude/merge-run-live" ] && echo kept || echo gone)" "gone" "  the dead launcher's own mark is spent: the left-alive mark carries its text"
+git -C "$T/s2-cf" merge --abort; rm -f "$CFGD/claude/merge-run-left"
+mkdir -p "$CFGD/claude"; printf '{"session": "s-merge", "branch": "x", "seen": %s}' "$(date +%s)" > "$CFGD/claude/owner.json"
+cf resolve
+check "$(grep -c 'left alive' "$T/out")" "0" "  once a person removed that mark, the dead session's lock is base_merge's ordinary live lock, never a second park"
+livemark2 "$deadpid" "$mystart"
+cf resolve
+has "$T/out" "FAILED: a merge run was left alive in $T/s2-cf" "  a killed launcher's mark beside its live lock: marked alike"
+rm -f "$CFGD/claude/merge-run-left" "$CFGD/claude/owner.json"
+livemark2 "$deadpid" "$mystart"
+( s2; wt="$T/s2-cf"; set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }
+  core="$T/no-such-core"; merge_run_left; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "HOST_FAIL a merge run's lock in $T/s2-cf could not be read" "  a lock read that crashed (no core): this host's, never a free tree"
+has "$T/out" "rc=1" "  and nothing starts"
+( s2; wt="$T/s2-cf"; set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; merge_run_left; echo "rc=$?" ) > "$T/out" 2>&1
+check "$(cat "$T/out"):$([ -e "$CFGD/claude/merge-run-live" ] && echo kept || echo gone)" "rc=0:gone" \
+  "  a killed launcher's mark with nothing it left at work: no wait, and the mark is spent"
+git -C "$T/s2-cf" merge -q --no-edit origin/main > /dev/null 2>&1
+( s2; wt="$T/s2-cf"; set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; merge_run_left; echo "rc=$?" ) > "$T/out" 2>&1
+check "$(cat "$T/out")" "rc=0" "  so a later open merge of the tree's own is no merge run's: base_merge's ordinary road"
+git -C "$T/s2-cf" merge --abort
+livemark "$deadpid" "$mystart"
+cf wait
+check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "ran" "a mark its killed launcher left: no wait, the run is asked"
+check "$([ -e "$CFGD/claude/merge-run-live" ] && echo kept || echo gone)" "gone" "  and the launcher's own mark is gone once it ends"
+cp "$T/ledger.keep" "$LEDG"
+# 3l: a stop. The stub opens the merge, writes the run record merge_started reads, and stays
+cat > "$T/merge-stay.sh" <<'PY'
+#!/usr/bin/env python3
+import json, os, pathlib, re, subprocess, sys, time
+a = sys.argv[1:]
+if a[0] == "--end":
+    time.sleep(2)   # a real end takes seconds: the window a second signal lands in
+    sys.exit(0)
+runs = pathlib.Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
+runs.mkdir(parents=True, exist_ok=True)
+(runs / "s2-stay.json").write_text(json.dumps({"session": a[a.index("--session-id") + 1]}))
+subprocess.run(["git", "-C", a[2], "merge", "--no-edit", re.search(r"git merge --no-edit ([0-9a-f]{7,40})", a[1]).group(1)], capture_output=True)
+seen = pathlib.Path(os.environ["STUB_MERGE_SEEN"])
+tmp = seen.with_suffix(".tmp")
+tmp.write_text("%d %d" % (os.getpid(), os.getppid()))
+tmp.replace(seen)
+time.sleep(120)
+PY
+chmod +x "$T/merge-stay.sh"
+gone() {   # an orphan a container's first process never reaps is a zombie: ended all the same
+  local st
+  for _ in $(seq 1 300); do st=$(ps -o stat= -p "$1" 2>/dev/null); case "$st" in ""|Z*) echo gone; return;; esac; sleep 0.1; done
+  echo alive
+}
+stay() {   # the fire in the background, its merge run at work: $cfp its shell, $stp the stub, $rvp run-vendor
+  rm -f "$T/merge-seen.json"
+  ( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf
+    set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; host_fail() { echo "HOST_FAIL $1 [$2]"; }
+    export VENDOR_MERGE_RUN="$T/merge-stay.sh" STUB_MERGE_SEEN="$T/merge-seen.json"; base_merge; echo "rc=$?" ) > "$T/out" 2>&1 &
+  cfp=$!
+  for _ in $(seq 1 600); do [ -s "$T/merge-seen.json" ] && break; sleep 0.1; done
+  read -r stp rvp < "$T/merge-seen.json"
+}
+stay
+check "$(cfopen)" "open" "a one-shot with no claim, its merge run at work"
+kill -TERM "$cfp"; wait "$cfp"; check "$?" "143" "  TERM to its shell alone: it exits on it"
+check "$(gone "$rvp"):$(gone "$stp"):$(cfopen):$(git -C "$T/s2-cf" rev-parse HEAD)" "gone:gone:none:$BEFORE_CF" \
+  "  the merge run stopped with it, the merge undone"
+stay
+kill -TERM "$rvp"; sleep 1; kill -TERM "$rvp" 2>/dev/null
+wait "$cfp"
+check "$(cfopen):$(git -C "$T/s2-cf" status --porcelain | wc -l | tr -d ' ')" "none:0" "a second signal during the undo: the merge is still undone, the tree clean"
+has "$T/out" "HOST_FAIL start merge run stopped by signal on laptop (exit 143)" "  handed back as a signal"
+cf resolve
+has "$T/out" "resolved by merge run" "a stopped merge run is tried again on the same main tip, as its signal's hand-back asks"
+rcpt=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print("ok" if d["receipt"] and (d["receipt_file"] or "").split() == [d["receipt"], "normal"] else "bad %r" % d)' "$T/merge-seen.json")
+check "$rcpt" "ok" "  its start is handed the floor's one-use receipt, which the worktree's file holds with the build's priority"
+check "$([ -e "$CFGD/claude/merge-receipt" ] && echo kept || echo spent)" "spent" "  a receipt the start never spent is removed once the run ends"
+# 3m: the left-alive mark stands before every skip
+mkdir -p "$CFGD/claude"; touch "$CFGD/claude/merge-run-left"
+( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf; afters=("$BR-epsilon"); fromq="fleet:x"; brief_afters=(); dforge=none
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: a merge run was left alive in $T/s2-cf" "a merge run left alive: no start behind predecessors either, read before its other words"
+rm -f "$CFGD/claude/merge-run-left"
+check "$(sed -n '/^base_merge() {/,/^}/p' "$B/dispatch" | awk '/merge_run_left \|\|/ && !l {l=NR} /base merge: off|= off/ && !s {s=NR} END {print (l && s && l < s) ? "before" : "after"}')" \
+  "before" "  nor with the base-merge switch off"
+check "$(sed -n '/^after_merge() {/,/^}/p' "$B/dispatch" | awk '/merge_run_left \|\|/ && !l {l=NR} /landed.py" curated/ && !c {c=NR} END {print (l && c && l < c) ? "before" : "after"}')" \
+  "before" "  nor on a curated branch"
+# 3n: a merge run's start skips the floor, and its count leaves its build's claim out, on merge_conflict's one-use
+# receipt (merge_pick) alone, never on a word a caller can type (DISPATCH_MERGE_FOR, DISPATCH_MERGE_QID; the fix
+# round's finding 6, and round 2 of its review)
+eval "$(sed -n '/^qreserved() {/,/^}/p' "$B/dispatch")"
+cat > "$T/qres.py" <<'PY'
+import sys
+print(1 if "--except" in sys.argv and sys.argv[-1] == "q-mine" else 2)
+PY
+claims=$( Q="$T/qres.py"; qctx=(--host laptop); qkeys=x; fromq=""; landq=""; DISPATCH_MERGE_QID=q-mine
+  for mp in 1 0; do merge_pick=$mp; qreserved; done | tr -d '\n' )
+check "$claims" "12" "a merge run's count leaves its build's claim out on the receipt, never on the typed claim alone"
+eval "$(sed -n '/^start_floor_gate() {/,/^}/p' "$B/dispatch")"
+floor=$( for mp in 1 0; do
+  ( dry=0; prio=normal; start=1; landq=""; finish_pick=0; DISPATCH_MERGE_FOR=s-build; DISPATCH_MERGE_QID=q-mine; merge_pick=$mp
+    Q="$T/qres.py"; qctx=(--host laptop)
+    python3() { case "$1" in (-c) exit 7;; (*) command python3 "$@";; esac; }; start_floor_gate && echo pass ) || echo judged
+  done | tr '\n' ' ' )
+check "$floor" "pass judged " "  the floor passes on the receipt its build's check left; the typed words alone are judged as any start"
+eval "take_receipt() {
+$(sed -n '/^  if \[ -n "\$merge_receipt" \]; then$/,/^  merge_receipt=""$/p' "$B/dispatch")
+}"
+rcpt() { ( ldir="$T/s2-cf"; merge_pick=0; merge_receipt="$1"; take_receipt; echo "$merge_pick" ) }
+printf 'n-1\n' > "$CFGD/claude/merge-receipt"
+got="$(rcpt n-2)$(rcpt n-1)$(rcpt n-1)$(rcpt '')$([ -e "$CFGD/claude/merge-receipt" ] && echo kept || echo spent)"
+check "$got" "0100spent" "  the receipt is the nonce the file holds, once: a wrong word, a second use or none passes nothing"
+# the fix round's review, round 1: the receipt carries its build's priority, so a force build's merge run starts in the
+# room its build was claimed into (force's slot over the cap); pcap reads it, the start's own priority stays its own
+rcptp() { ( ldir="$T/s2-cf"; merge_pick=0; merge_prio=""; merge_receipt="$1"; take_receipt; echo "$merge_pick:${merge_prio:-none}" ) }
+printf 'n-3 force\n' > "$CFGD/claude/merge-receipt"; got="$(rcptp n-3)"
+printf 'n-4 normal\n' > "$CFGD/claude/merge-receipt"; got="$got $(rcptp n-4)"
+printf 'n-5 force\n' > "$CFGD/claude/merge-receipt"; got="$got $(rcptp 'n-5 force')"
+check "$got" "1:force 1:none 0:none" "  a force build's receipt lends its start force's room; a normal one lends none; a typed word with the priority passes nothing"
+rm -f "$CFGD/claude/merge-receipt"
+cat > "$T/capstub.py" <<'PY'
+import sys
+print(4 if "--priority" in sys.argv and sys.argv[sys.argv.index("--priority") + 1] == "force" else 3)
+PY
+eval "$(sed -n '/^pcap() {/,/^}/p' "$B/dispatch")"
+got=$( for mp in force ""; do ( prio=normal; merge_prio=$mp; max_runs=3; slotshare=""; qctx=(--host x --cap 3); QG="$T/capstub.py"; pcap ); done | tr '\n' ' ' )
+check "$got" "4 3 " "  pcap: a merge run on a force receipt meets force's cap, one without it the plain cap"
+# 3o: the no-pick hold of a vendor build whose conflict is left to run-vendor: the side that changed it wins
+eval "$(sed -n '/^held_at() {/p; /^held_both() {/,/^}/p' "$B/dispatch")"
+cat > "$T/keelstub-held.py" <<'PY'
+import os, sys
+ref = sys.argv[sys.argv.index("--ref") + 1]
+rc = int(os.environ["HELD_HEAD"] if ref == "HEAD" else os.environ["HELD_MAIN"] if ref == "refs/remotes/origin/main" else os.environ["HELD_BASE"])
+print("held: by %s" % ref if rc == 3 else "free")
+sys.exit(rc)
+PY
+hb() {   # HEAD MAIN BASE: keel's exits there
+  ( s2; wt="$T/s2-cf"; brief=b.md; p_keel="$T/keelstub-held.py"; sm_left_ref=refs/remotes/origin/main
+    export HELD_HEAD=$1 HELD_MAIN=$2 HELD_BASE=$3
+    held_why=$(held_at "$sm_left_ref"); hrc=$?; held_both; echo "$hrc" )
+}
+check "$(hb 3 0 0) $(hb 0 3 3) $(hb 0 3 0) $(hb 3 0 3) $(hb 3 3 0) $(hb 1 3 3)" "3 0 3 0 3 3" \
+  "held: a hold or a release only one side has is read, whichever side; the branch unread leaves main's word"
+
+# 4. No-remote repo (dforge = none): skipped cleanly
+( s2; wt="$T/s2-wt"; branch="$BR-s2a"; dforge=none
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+check "$(cat "$T/out")" "rc=0" "no-remote repo (dforge=none): nothing to merge, no line, the run starts"
+( s2; wt="$T/s2-wt"; branch="$BR-s2a"; afters=(other-step); dforge=none
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: refused for good, --after (the brief's After: line)" "  a fire-time After: line there: refused for good, as the put does"
+has "$T/out" "FAIL_CLASS=job:refused-for-good" "  with its class"
+has "$T/out" "rc=1" "  no start"
+# 4b. An origin that holds no main (dispatch's suites' fixtures push none): the run starts on its own base; behind a
+# predecessor it still fails, as --after waits on that main
+git init -q --bare "$T/s2-nomain.git"
+git init -q -b work "$T/s2-nm"; git -C "$T/s2-nm" config user.email t@t; git -C "$T/s2-nm" config user.name t
+git -C "$T/s2-nm" commit -q --allow-empty -m seed; git -C "$T/s2-nm" remote add origin "$T/s2-nomain.git"
+git -C "$T/s2-nm" push -q origin work
+NMHEAD=$(git -C "$T/s2-nm" rev-parse HEAD)
+( s2; repo="$T/s2-nm"; wt="$T/s2-nm"; branch=work
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: origin/main did not fetch (" "an origin with no main: said"
+has "$T/out" "rc=0" "  and the run starts"
+check "$(git -C "$T/s2-nm" rev-parse HEAD)" "$NMHEAD" "  HEAD untouched"
+( s2; repo="$T/s2-nm"; wt="$T/s2-nm"; branch=work; set +u; afters=(other-step); fromq=""
+  set_fail_class() { :; }
+  python3() { if [ "${2:-}" = judge ]; then echo "landed stub"; return 0; fi; command python3 "$@"; }
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: origin/main did not fetch on laptop, and --after merges it first" "  behind a predecessor: still a failure"
+has "$T/out" "rc=1" "  exits 1"
+
+# 5. R11: curated branches (held PR, ready PR, -raw backup, launched records, unread PRs) skipped; open draft PR still merges
+git -C "$T/s2-repo" fetch -q origin
+git -C "$T/s2-repo" worktree add -q "$T/s2-cur" -b "$BR-s2cur" origin/main 2>/dev/null
+(cd "$T/s2-cur" && echo fix > cur.txt && git add -A && git commit -qm "curated commit")
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo main-ahead > "$T/s2-other/ahead.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main ahead"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+BEFORE_CUR=$(git -C "$T/s2-cur" rev-parse HEAD)
+# 5a. Fix round on a held PR
+printf '{"%s": [{"number": 42, "state": "open", "draft": false, "labels": [{"name": "hold"}]}]}\n' "$BR-s2cur" > "$T/pr-held.json"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  LANDED_PRS="$T/pr-held.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (has held PR #42)" "fix round on a held PR: start merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+# 5b. Open ready PR (no hold label)
+printf '{"%s": [{"number": 43, "state": "open", "draft": false, "labels": []}]}\n' "$BR-s2cur" > "$T/pr-ready.json"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  LANDED_PRS="$T/pr-ready.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (has ready PR #43)" "ready PR: start merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+# 5c. -raw backup
+git -C "$T/s2-repo" branch -q "$BR-s2cur-raw" "$BEFORE_CUR"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (has $BR-s2cur-raw backup)" "-raw backup: start merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+git -C "$T/s2-repo" branch -q -D "$BR-s2cur-raw"
+# 5c'. behind a predecessor too: nothing merges main into a curated branch
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"; afters=("$BR-epsilon"); fromq="fleet:x"; brief_afters=()
+  LANDED_PRS="$T/pr-held.json" after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== --after: skipped (has held PR #42)" "a curated branch behind a predecessor: --after's merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+# 5d. Launched record in autofinish.json
+CUR_GD=$(git -C "$T/s2-cur" rev-parse --path-format=absolute --git-dir)
+mkdir -p "$CUR_GD/claude"
+printf '{"outcome": "launched", "branch": "%s"}\n' "$BR-s2cur" > "$CUR_GD/claude/autofinish.json"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (has launched autofinish record)" "launched autofinish record: start merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+rm -f "$CUR_GD/claude/autofinish.json"
+# 5e. Launched record in common git dir's claude/launched
+mkdir -p "$T/s2-repo/.git/claude"
+printf '%s %s via #44 2026-12-06\n' "$BR-s2cur" "$BEFORE_CUR" > "$T/s2-repo/.git/claude/launched"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (has launched record)" "common-dir launched record: start merge skipped"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+rm -f "$T/s2-repo/.git/claude/launched"
+# 5f. Unreadable PRs fail safe (skip rather than merge blindly)
+echo '{ bad' > "$T/pr-bad.json"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  LANDED_PRS="$T/pr-bad.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: skipped (could not check curated state:" "unreadable PR state: fails safe and skips"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+# 5g. Open draft PR with no hold label: NOT curated, still merges origin/main
+printf '{"%s": [{"number": 45, "state": "open", "draft": true, "labels": []}]}\n' "$BR-s2cur" > "$T/pr-draft.json"
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  LANDED_PRS="$T/pr-draft.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-s2cur" "open draft unheld PR: start merge still runs"
+
+# the fix round's review, round 1: a branch that holds main already starts without asking GitHub, read or not
+BEFORE_CUR=$(git -C "$T/s2-cur" rev-parse HEAD)
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"; set +u; afters=(other-step); fromq=""
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  python3() { if [ "${2:-}" = judge ]; then echo "landed stub"; return 0; fi; command python3 "$@"; }
+  LANDED_PRS="$T/pr-bad.json" after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== --after: $BR-s2cur holds origin/main already" "an --after step holding main: started, the curated state never asked"
+has "$T/out" "rc=0" "  rc 0"
+hasnt "$T/out" "after-curated-unread" "  no wait on GitHub's answer"
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo unread > "$T/s2-other/unread.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main past the curated branch"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+# Round 1's review. 5h: the curated state unread behind predecessors is a wait, never a skip (--after always merged)
+BEFORE_CUR=$(git -C "$T/s2-cur" rev-parse HEAD)
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"; set +u; afters=(other-step); fromq=""
+  set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+  python3() { if [ "${2:-}" = judge ]; then echo "landed stub"; return 0; fi; command python3 "$@"; }
+  LANDED_PRS="$T/pr-bad.json" after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "rc=1" "unread curated state behind a predecessor: no start"
+has "$T/out" "FAIL_CLASS=wait:after-curated-unread" "  a wait"
+has "$T/out" "the next step waits for a run to end" "  in the cap's waiting words"
+check "$(git -C "$T/s2-cur" rev-parse HEAD)" "$BEFORE_CUR" "  HEAD untouched"
+# 5i: a build's own check --ci PR (ready, labelled hold, check's mark in its body) is no curation: main still merges
+check "$(sed -n 's/^CHECK_CI_MARK = \("[^"]*"\).*/\1/p' "$(dirname "$B")/bin/landed.py")" \
+  "$(sed -n 's/^MARK = \("[^"]*"\).*/\1/p' "$(dirname "$B")/bin/check_ci.py")" "  landed.py's mark is check_ci's MARK"
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
+echo ci-pr > "$T/s2-other/ci-pr.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main past the CI PR"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+python3 - "$T/pr-ci.json" "$BR-s2cur" <<'PY'
+import json, sys
+json.dump({sys.argv[2]: [{"number": 46, "state": "open", "draft": False, "labels": [{"name": "hold"}],
+                          "body": "WIP\n\n<!-- wharf-runs check --ci -->\nBuild CI labelled this pull request `hold`."}]},
+          open(sys.argv[1], "w"))
+PY
+( s2; wt="$T/s2-cur"; branch="$BR-s2cur"
+  LANDED_PRS="$T/pr-ci.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== base merge: merged origin/main into $BR-s2cur" "a ready held PR with check --ci's mark: the start merge runs"
+hasnt "$T/out" "skipped (has" "  never read as curated"
+
+# 5j: a record of a landing the branch has moved past says nothing of the work on it now; a git that fails is no "clear"
+curd() { python3 "$(dirname "$B")/bin/landed.py" curated "$T/s2-cur" "$BR-s2cur" 2>&1; echo "rc=$?"; }
+printf '{}\n' > "$T/pr-none.json"; export LANDED_PRS="$T/pr-none.json"
+OLD_CUR=$(git -C "$T/s2-cur" rev-parse HEAD~1); NOW_CUR=$(git -C "$T/s2-cur" rev-parse HEAD)
+printf '%s %s via #44 2026-12-06\n' "$BR-s2cur" "$OLD_CUR" > "$T/s2-repo/.git/claude/launched"
+check "$(curd | tail -1)" "rc=3" "a launched record the branch has moved past: clear, so main still merges"
+printf '%s %s via #44 2026-12-06\n' "$BR-s2cur" "$NOW_CUR" >> "$T/s2-repo/.git/claude/launched"
+check "$(curd | tail -1)" "rc=0" "  the tip's own record: curated"
+rm -f "$T/s2-repo/.git/claude/launched"
+printf '{"outcome": "launched", "branch": "%s", "tip": "%s"}\n' "$BR-s2cur" "$OLD_CUR" > "$CUR_GD/claude/autofinish.json"
+check "$(curd | tail -1)" "rc=3" "  the lander's record alike: moved past, clear"
+printf '{"outcome": "launched", "branch": "%s", "tip": "%s", "pushed": "%s"}\n' "$BR-s2cur" "$OLD_CUR" "$NOW_CUR" > "$CUR_GD/claude/autofinish.json"
+check "$(curd | tail -1)" "rc=0" "  the tip it pushed: curated"
+rm -f "$CUR_GD/claude/autofinish.json"
+mkdir -p "$T/badgit"
+realgit=$(command -v git)
+rawf="$(git -C "$T/s2-cur" rev-parse --path-format=absolute --git-common-dir)/refs/heads/$BR-s2cur-raw"
+mkdir -p "$(dirname "$rawf")"; echo garbage > "$rawf"
+check "$(curd | tail -1)" "rc=4" "  a -raw backup ref that does not read (a malformed loose ref): unknown, never clear"
+rm -f "$rawf"
+for bad in show-ref for-each-ref git-common-dir; do
+  printf '#!/bin/sh\ncase "$*" in *%s*) exit 128;; esac\nexec %s "$@"\n' "$bad" "$realgit" > "$T/badgit/git"; chmod +x "$T/badgit/git"
+  badrc=$(PATH="$T/badgit:$PATH"; curd | tail -1)
+  check "$badrc" "rc=4" "  git failing at $bad: unknown, never clear"
+done
+# round 2 of the fix round's review: a launched record on the tip, and merge-base alone failing: unknown, never clear
+printf '{"outcome": "launched", "branch": "%s", "tip": "%s"}\n' "$BR-s2cur" "$(git -C "$T/s2-cur" rev-parse HEAD)" > "$CUR_GD/claude/autofinish.json"
+check "$(curd | tail -1)" "rc=0" "  a launched record on the tip: curated"
+printf '#!/bin/sh\ncase "$*" in *merge-base*) exit 128;; esac\nexec %s "$@"\n' "$realgit" > "$T/badgit/git"; chmod +x "$T/badgit/git"
+badrc=$(PATH="$T/badgit:$PATH"; curd | tail -1)
+check "$badrc" "rc=4" "  git failing at merge-base beside it: unknown, never clear"
+rm -f "$CUR_GD/claude/autofinish.json"
+unset LANDED_PRS
+
+# 6. Fire path: a vendor build no session took keeps its tip; a Claude build merges main before its first turn
+git -C "$T/s2-repo" fetch -q origin
+"${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B "$BR-s2vend" origin/main
+mkdir -p "$T/s2-other/docs/handoff"
+printf '# s2vend\nTask: vendor build test\nTier: worker\n' > "$T/s2-other/docs/handoff/2026-12-06-s2vend.md"
+"${S2O[@]}" add -A; "${S2O[@]}" commit -qm "Seed: s2vend"; "${S2O[@]}" push -q origin "$BR-s2vend"
+VSEED=$("${S2O[@]}" rev-parse HEAD)
+"${S2O[@]}" checkout -q -B "$BR-s2cl" origin/main
+mkdir -p "$T/s2-other/docs/handoff"
+printf '# s2cl\nTask: claude build test\nTier: worker\n' > "$T/s2-other/docs/handoff/2026-12-06-s2cl.md"
+"${S2O[@]}" add -A; "${S2O[@]}" commit -qm "Seed: s2cl"; "${S2O[@]}" push -q origin "$BR-s2cl"
+"${S2O[@]}" checkout -q -B main origin/main
+echo after-seed > "$T/s2-other/after-seed.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main past seeds"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
+mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.off2"
+# Vendor build (--harness codex), refused by its pre-flight here: base_merge's merge is taken back, HEAD at VSEED
+DISPATCH_LOG="$T/vfire.log" DISPATCH_LABEL=org.example.claude.dispatch.s2repo.s2vend \
+  "$B/dispatch" "$BR-s2vend" --repo "$T/s2-repo" --harness codex > "$T/vfire.out" 2>&1 || true
+check "$(git -C "$T/s2-repo/.claude/worktrees/s2vend" rev-parse HEAD)" "$VSEED" \
+  "vendor build fire path, no session started: the branch at its own tip"
+has "$T/vfire.log" "== base merge: merged origin/main into $BR-s2vend" "  one road merged it (the fire log)"
+has "$T/vfire.log" "== base merge: taken back, no run started on it" "  and took it back"
+hasnt "$T/vfire.log" "== --after:" "  never --after's"
+# Claude build (no --after): fire path merges origin/main before Claude's first turn
+cat > "$T/claude-stub" <<'EOF'
+#!/bin/sh
+git rev-list --parents -n1 HEAD > "$STUB_CLAUDE_SEEN"
+git log -1 --format=%s >> "$STUB_CLAUDE_SEEN"
+echo "done"
+EOF
+chmod +x "$T/claude-stub"
+rm -f "$T/claude-seen"
+STUB_CLAUDE_SEEN="$T/claude-seen" DISPATCH_CLAUDE="$T/claude-stub" DISPATCH_LOG="$T/cfire.log" \
+  DISPATCH_LABEL=org.example.claude.dispatch.s2repo.s2cl \
+  "$B/dispatch" "$BR-s2cl" --repo "$T/s2-repo" --headless > "$T/cfire.out" 2>&1
+check "$(head -1 "$T/claude-seen" | wc -w | tr -d ' ')" "3" "Claude build fire path (no --after): first turn starts on a 2-parent merge commit"
+check "$(sed -n 2p "$T/claude-seen")" "Merge origin/main: the run starts on current main (dispatch)" "  with base merge commit message"
+has "$T/cfire.log" "== base merge: merged origin/main into $BR-s2cl (main ahead by 1; a merge, never a rebase)" "  logged in fire log"
+# Probe merges nothing
+PROBE_HEAD=$(git -C "$T/s2-repo" rev-parse HEAD)
+DISPATCH_CLAUDE="$T/claude-stub" "$B/dispatch" --probe --repo "$T/s2-repo" --headless > "$T/pfire.out" 2>&1
+check "$(git -C "$T/s2-repo" rev-parse HEAD)" "$PROBE_HEAD" "probe merges nothing"
+mv "$T/queue-repo.off2" "$(cfg_own wharf-runs/queue-repo)"
+
+# 7. R11 grep: list the six known main mergers across modules/; a seventh fails it
+cat > "$T/check_mergers.py" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+# Every git merge of a ref (fix round 1's review: `merge --no-edit` alone let other spellings pass): a shell call with
+# any global or merge flags before origin/..., a $variable, a %s or a sha, and a Python call whose git argv holds
+# "merge"; read-only, abort, ff-only and check-attr forms are no merger
+REF = r'(?:origin/\S+|"?\$\{?\w+|%s|[0-9a-f]{7,40}\b)'
+sh_call = re.compile(r'\bgit\b(?:\s+(?:-[cC]\s+\S+|--?[A-Za-z][\w-]*(?:=\S+)?))*\s+merge'
+                     r'(?:\s+(?:-m\s+(?:"[^"]*"|\S+)|--?[A-Za-z][\w-]*(?:=\S+)?))*\s+' + REF)
+py_call = re.compile(r'\bgit\w*\([^)]*["\']merge["\']\s*,|["\']git["\'][^]]*["\']merge["\']\s*,'
+                     r'|["\']merge["\']\s*,\s*["\']-(?:-no-|m)')   # the last: an argv broken over lines
+# The known main mergers, by file and enclosing function (docs/ships-default-2026-12-05.md R11 counted five; main's
+# fire-merge-main added base_merge, 2026-12-10). A line of dispatch's outside every function is the build prompt's
+known = {
+    ("modules/wharf-runs/bin/dispatch", "after_merge"),
+    ("modules/wharf-runs/bin/dispatch", "base_merge"),
+    ("modules/wharf-runs/bin/dispatch", ""),                     # the build prompt's merge before prepare
+    ("modules/wharf-runs/bin/check_ci.py", "merge_origin_main"),
+    ("modules/wharf-runs/bin/run-vendor", "merge_main"),         # its start and check merges
+    ("modules/wharf-runs/bin/run-vendor", "merge_run"),          # a builder turn's open merge
+    ("modules/wharf-runs/bin/run-vendor", "merge_prompt"),       # the same merge, a Claude merge run's prompt
+}
+SH_FN = re.compile(r'(\w+)\(\) *\{')
+PY_FN = re.compile(r'(\s*)def (\w+)\(')
+
+
+def enclosing(lines, i):
+    """The function line I sits in: a shell one up to its closing brace at column 0, else the nearest Python def above
+    it at a smaller indent than every line between (a nested function that ended is no home); '' outside both."""
+    ind = len(lines[i]) - len(lines[i].lstrip())
+    for j in range(i, -1, -1):
+        m = PY_FN.match(lines[j])
+        if m and len(m.group(1)) < ind:
+            return m.group(2)
+        if j < i and lines[j].startswith("}"):
+            return ""
+        m = SH_FN.match(lines[j])
+        if m and (j == i or not lines[j].rstrip().endswith("}")):
+            return m.group(1)
+        if lines[j].strip():
+            ind = min(ind, len(lines[j]) - len(lines[j].lstrip()))
+    return ""
+
+
+found = set()
+extra = []
+for p in sorted((root / "modules").rglob("*")):
+    if not p.is_file() or "__pycache__" in p.parts or "tests" in p.parts:
+        continue
+    if p.suffix in (".md", ".svg", ".png", ".json") or ".pyc" in p.name:
+        continue
+    rel = p.relative_to(root).as_posix()
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, ln in enumerate(lines, 1):
+        if ln.lstrip().startswith("#"):
+            continue
+        if re.search(r'--(?:ff-only|abort|continue|quit)\b|check-attr', ln):
+            continue
+        if sh_call.search(ln) or py_call.search(ln):
+            site = (rel, enclosing(lines, i - 1))
+            if site in known:
+                found.add(site)
+            else:
+                extra.append(f"{rel}:{i}: {ln.strip()[:100]}")
+
+if extra:
+    print("EXTRA: " + "; ".join(extra))
+    sys.exit(1)
+missing = sorted(known - found)
+if missing:
+    print("MISSING: " + ", ".join(f"{r}:{k}" for r, k in missing))
+    sys.exit(1)
+print(f"OK:{len(found)}")
+PY
+REPO_ROOT="$(cd "$B/../../.." && pwd)"
+check "$(python3 "$T/check_mergers.py" "$REPO_ROOT")" "OK:7" "R11 grep: lists exactly the known main mergers' sites across modules/"
+mkdir -p "$T/fake-mod/modules/wharf-runs/bin" "$T/fake-mod/modules/other/bin"
+cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
+printf '#!/bin/sh\ngit merge --no-edit origin/main\ngit -C "$wt" merge -m x origin/main\ngit -c a=b merge --no-ff "$tip"\n' > "$T/fake-mod/modules/other/bin/sixth"
+printf 'subprocess.run(["git", "merge", "--no-ff", "origin/main"])\nv.git(wt, "merge", tip)\ngit("check-attr", "merge", "--", rel)\n' > "$T/fake-mod/modules/other/bin/sixth.py"
+python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  another main merger fails the grep check"
+has "$T/m6.out" "modules/other/bin/sixth" "  naming the sixth merger"
+for n in sixth:2 sixth:3 sixth:4 sixth.py:1 sixth.py:2; do has "$T/m6.out" "modules/other/bin/$n:" "  in any spelling ($n)"; done
+hasnt "$T/m6.out" "sixth.py:3:" "  a check-attr read is no merger"
+rm -rf "$T/fake-mod/modules/other"   # one more merge in a known file, outside the known functions
+printf 'third_road() {\n  git -C "$wt" merge --no-edit "$merging"\n}\n' >> "$T/fake-mod/modules/wharf-runs/bin/dispatch"
+python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  a new merge in dispatch itself, in a function not known: fails too"
+
 echo
 [ "$fails" = 0 ] && echo "test_after: all passed" || { echo "test_after: $fails failed"; exit 1; }

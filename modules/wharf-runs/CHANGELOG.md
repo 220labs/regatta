@@ -441,6 +441,39 @@
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`
   attribute, a NUL byte or a colour setting cannot hide it; `autofinish landing` reads it too, so the board says
   held where the sweep skips.
+- ships-default S2: every build starts on origin's main, and a Claude build's real conflict there goes to the widened
+  merge-run road (`run-vendor --merge-run`, a child the job's signal trap stops; merge-hold-heal D1-B), which puts back
+  the owner lock it replaced. Two roads lead to it: `base_merge` (fire-merge-main, below), the one road with no
+  `--after`, and `after_merge` behind predecessors (the fix round's D1-A). Only what the merge run refuses (exit 2)
+  parks in `merge-conflict` with its unmerged paths named; any other exit, a crash's 1 included, is this host's failure.
+  A claimed build says `waiting` for its merge run, which leaves the claim's slot out of its own count
+  (`DISPATCH_MERGE_QID`), and reads its claim again after it. The merge a merge run made stays though no run follows, as
+  its ledger reads the tip merged. A vendor build's conflict is left to run-vendor's own merge, and behind predecessors
+  the ship reads then take main's doc; one that fell back to Claude takes the Claude road. With no predecessor a
+  conflict beside untracked files starts the run on its own base (a merge run takes a clean tree only).
+  The merge run is started in the mode the run itself fires by (an `ask` scope, ship or step starts none), under the
+  build's own start floor, and stops with its job, claimed or not; a refused start always waits, and a stopped or killed
+  one is tried again on the same main tip. Behind predecessors, the no-pick hold is read on the branch and on main.
+  A `started` ledger row names its launcher by pid and start time: a launcher that may still run makes the next fire
+  wait, never park, and a pid another process holds now reads as a run cut short. The merge run's nested start passes
+  the floor on the one-use receipt its build's floor check leaves in the worktree's git dir (`DISPATCH_MERGE_RECEIPT`),
+  claimed or not, and its count leaves the build's claim out on that receipt alone: an unclaimed build's run at a
+  raised floor no longer waits for the floor to drop, and a typed `DISPATCH_MERGE_QID` passes nothing. The receipt
+  carries the build's priority, so a force build's merge run starts in force's room (its slot over the cap, its lower
+  memory floor), never at the plain cap. While a launcher
+  works it marks the worktree (`merge-run-live`), and either road's fire waits on it (`run-vendor --merge-live`) before
+  reading the lock and open merge its run holds; a zombie launcher, or a row past the run's own bound, reads as gone.
+  A gone launcher's mark beside an open merge or a live lock marks the tree left alive (its session may outlive it),
+  naming the tip to reset to; the mark is spent once judged, so no later merge or lock is blamed on that launcher.
+  A `-raw` backup ref that does not read is an unknown curated state, never no backup, and so is a `merge-base` that
+  fails beside a launched record (only a commit the clone no longer holds is an old landing's).
+- ships-default S2: neither road merges main into a curated branch (`landed.py curated`, R11: a `-raw` backup, a
+  launched record the tip has not moved past, or a ready PR by check_ci's rule; a build's own `check --ci` PR, labelled hold with its mark, is no
+  curation). A state that does not read skips the base merge, and a step behind predecessors waits; either road asks
+  it only where there is main to merge, so a step that holds main never waits on GitHub. A worktree with a
+  merge run left alive starts nothing. A fire-time `After:` line on a repo with no remote is refused for good, as the
+  put does.
+
 - A dispatched run's skipper is no longer the session that typed the dispatch (ships-default S3, R12, the owner's D2 A):
   where the send road is not taken, the run has no skipper and its environment names its ship and its scope
   (`DISPATCH_SHIP`/`DISPATCH_PLAN`, `DISPATCH_SCOPE`, on both roads and in the queue's entry, its record's `ship_scope`),

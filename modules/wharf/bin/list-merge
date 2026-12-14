@@ -55,6 +55,7 @@ new section on each side in one merge (1 of them in the 12,000 after the last fi
 """
 import collections
 import difflib
+import functools
 import os
 import re
 import shlex
@@ -597,9 +598,331 @@ def install_one(repo, check=False, here=False, force=False, plan=False):
     return 0
 
 
+ATTR_RULES = (
+    ("TODO.md", "union", False, ("TODO.md",)),
+    ("CHANGELOG.md", "union", False, ("CHANGELOG.md",)),
+    ("docs/**/*.md", "keel", True, ("docs/x.md", "docs/sub/x.md")),
+)
+
+
+def _parse_attr_line(line):
+    """Return (pattern, merge_val) for a gitattributes line touching `merge`, else None."""
+    s = line.strip()
+    if not s or s.startswith("#") or s.startswith("[attr]"):
+        return None
+    if s.startswith('"'):
+        i, chars = 1, []
+        while i < len(s) and s[i] != '"':
+            if s[i] == "\\" and i + 1 < len(s):
+                i += 1
+            chars.append(s[i])
+            i += 1
+        pat, rest = "".join(chars), s[i + 1:].split()
+    else:
+        parts = re.split(r"(?<!\\)\s+", s)
+        pat, rest = parts[0].replace("\\ ", " "), parts[1:]
+    if not pat or pat.startswith("!"):
+        return None
+    val = None
+    for tok in rest:
+        if tok == "merge":
+            val = "set"
+        elif tok in ("-merge", "binary"):
+            val = "unset"
+        elif tok == "!merge":
+            val = "unspecified"
+        elif tok.startswith("merge="):
+            val = tok[6:]
+    return (pat, val) if val is not None else None
+
+
+@functools.lru_cache(maxsize=512)
+def _glob_to_re(pat):
+    """PAT's compiled regex, cached: install judges every tracked path against each pattern, and a 60,000-path
+    clone rebuilt it per path past sync.py's 5 s install (fix round 1's review)."""
+    i, n, out = 0, len(pat), ["^"]
+    while i < n:
+        if pat[i:i + 3] == "**/":
+            out.append("(?:.+/)?")
+            i += 3
+        elif pat[i:] == "/**":
+            out.append("(?:/.*)?")
+            i = n
+        elif pat[i:i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pat[i] == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape("["))
+                i += 1
+            else:
+                body = pat[i + 1:j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append("[" + body + "]")
+                i = j + 1
+        elif pat[i] == "\\" and i + 1 < n:
+            out.append(re.escape(pat[i + 1]))
+            i += 2
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def _attr_match(pat, rel):
+    anchored = pat.startswith("/")
+    p = pat[1:] if anchored else pat
+    target = rel if (anchored or "/" in p) else os.path.basename(rel)
+    return bool(_glob_to_re(p).match(target))
+
+
+def _tracked(repo, ref="HEAD"):
+    """REF's tracked paths, [] where REF names no commit yet (a new repo), or None where git failed to say."""
+    r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", "-z", ref],
+                       capture_output=True, timeout=30)
+    if r.returncode != 0:
+        at = subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", ref], capture_output=True, timeout=30)
+        return [] if at.returncode == 1 else None
+    return [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
+
+
+def _origin_main(repo):
+    """origin's default branch as this clone last fetched it (origin/HEAD, else origin/main), or None."""
+    for args in (["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], ["rev-parse", "-q", "--verify", "--symbolic-full-name",
+                                                                       "refs/remotes/origin/main"]):
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def _committed_attr_files(repo, tracked=None, ref="HEAD"):
+    """Map directory prefix ("" for root) to committed `.gitattributes` text at REF; None where git failed to say."""
+    tracked = _tracked(repo, ref) if tracked is None else tracked
+    if tracked is None:
+        return None
+    paths = [p for p in tracked if os.path.basename(p) == ".gitattributes"]
+    if not paths:
+        return {}
+    req = "".join(f"{ref}:{p}\n" for p in paths).encode("utf-8", "surrogateescape")
+    cat = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=req, capture_output=True, timeout=30)
+    if cat.returncode != 0:
+        return None
+    out, buf, pos = {}, cat.stdout, 0
+    for p in paths:
+        nl = buf.find(b"\n", pos)
+        if nl < 0:
+            break
+        hdr = buf[pos:nl].decode("utf-8", "replace").split()
+        pos = nl + 1
+        if len(hdr) >= 3 and hdr[1] == "blob":
+            size = int(hdr[2])
+            body = buf[pos:pos + size].decode("utf-8", "replace")
+            pos += size + 1
+            d = os.path.dirname(p)
+            out[d] = [x for ln in body.splitlines() if (x := _parse_attr_line(ln))]
+    return out
+
+
+def _eval_rules(rules, rel):
+    val = None
+    for pat, mv in rules:
+        if _attr_match(pat, rel):
+            val = mv
+    return val
+
+
+def _committed_value(committed, rel):
+    """The merge value committed `.gitattributes` give REL: the root file's rules, then each ancestor folder's, the
+    deeper winning, as git reads them; None where none sets it."""
+    val = None
+    for d in sorted((d for d in committed if d == "" or rel.startswith(d + "/")), key=lambda d: (d != "", d.count("/"))):
+        v = _eval_rules(committed[d], rel if d == "" else rel[len(d) + 1:])
+        if v is not None:
+            val = v
+    return val
+
+
+def _committed_sets(committed, pattern, driver, probes, tracked=(), same_ok=False):
+    """True when committed `.gitattributes` sets `merge` for PATTERN (never overridden by info/attributes): on its
+    probes, or on any tracked path the pattern matches, a root rule aimed at a sub-path included (round 1's review:
+    `docs/legal/*.md -merge` and `modules/*/CHANGELOG.md merge=text` were overridden). SAME_OK: a rule naming DRIVER
+    itself does not count (origin's main: a branch seeded before main committed it still merges by the info line)."""
+    if not committed:
+        return False   # no committed .gitattributes at all: nothing to override, and no tracked walk
+    skip = (None, driver) if same_ok else (None,)
+    if any(_committed_value(committed, t) not in skip for t in tracked if _attr_match(pattern, t)):
+        return True
+    for probe in probes:
+        val = _eval_rules(committed.get("", ()), probe)
+        if probe.startswith("docs/"):
+            sub = _eval_rules(committed.get("docs", ()), probe[5:])
+            if sub is not None:
+                val = sub
+        if val not in skip:
+            return True
+    # A subdirectory .gitattributes that sets a different merge rule would be overridden by info/attributes.
+    for d, rules in committed.items():
+        if d in ("", "docs"):
+            continue
+        if pattern.startswith("docs/"):
+            if d.startswith("docs/"):
+                val = _eval_rules(rules, "x.md")
+                if val is not None and val != driver:
+                    return True
+        else:
+            val = _eval_rules(rules, pattern)
+            if val is not None and val != driver:
+                return True
+    return False
+
+
+def _info_attr_state(lines, pattern, driver, probes):
+    """Return ('ok'|'missing'|'custom', detail) for PATTERN in info/attributes lines."""
+    vals = []
+    for probe in probes:
+        val = None
+        for ln in lines:
+            parsed = _parse_attr_line(ln)
+            if parsed and _attr_match(parsed[0], probe):
+                val = parsed[1]
+        vals.append(val)
+    if all(v == driver for v in vals):
+        return "ok", None
+    other = next((v for v in vals if v is not None and v != driver), None)
+    if other is None:
+        return "missing", None
+    return "custom", other
+
+
+def install_attrs(repo, check=False, force=False, union_only=False):
+    """Write R10 clone-local info/attributes lines not already set by committed .gitattributes."""
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 or not r.stdout.strip():
+        print(f"list-merge: {repo}: not a git repository", file=sys.stderr)
+        return 1 if check else 2
+    attr_file = Path(r.stdout.strip()) / "info" / "attributes"
+    # bytes, each line kept as it is (its encoding, a CR): an owner's line never comes back changed (round 1's review)
+    try:
+        raw = attr_file.read_bytes().split(b"\n") if attr_file.exists() else []
+    except OSError as exc:
+        print(f"list-merge: {repo}: {attr_file}: {exc}", file=sys.stderr)
+        return 1 if check else 2
+    if raw and raw[-1] == b"":
+        raw.pop()
+    existing = [ln.decode("utf-8", "surrogateescape").rstrip("\r") for ln in raw]
+    tracked = _tracked(repo)
+    committed = _committed_attr_files(repo, tracked)
+    # info/attributes is the clone's, shared by every worktree: judged against origin's main as well as this HEAD, so
+    # a rule main just added is never overridden by the merge that brings it in, and only main's word drops a line,
+    # never one worktree's branch (two worktrees flipped it at each install: round 2's review)
+    mref = _origin_main(repo)
+    mtracked = _tracked(repo, mref) if mref else []
+    mcommitted = _committed_attr_files(repo, mtracked, mref) if mref else {}
+    if None in (tracked, committed, mtracked, mcommitted):
+        # R10 never writes over a committed rule, so a read that failed, which cannot say there is none, writes nothing
+        print(f"list-merge: {repo}: the committed .gitattributes did not read; info/attributes left as it is", file=sys.stderr)
+        return 1 if check else 2
+    rules = [row for row in ATTR_RULES if not (union_only and row[2])]
+    missing, custom, to_set, stale = [], [], [], []
+    for pattern, driver, _is_plan, probes in rules:
+        on_main = _committed_sets(mcommitted, pattern, driver, probes, mtracked, same_ok=True) if mref else None
+        on_head = _committed_sets(committed, pattern, driver, probes, tracked)
+        if on_main or on_head:
+            # a line this tool wrote before the committed file took the path: dropped, as R10 never overrides one
+            if f"{pattern} merge={driver}" in existing and (on_main if mref else on_head):
+                stale.append(f"{pattern} merge={driver}")
+            continue
+        state, detail = _info_attr_state(existing, pattern, driver, probes)
+        if state == "ok":
+            continue
+        if state == "missing":
+            missing.append(pattern)
+            to_set.append((pattern, driver))
+        elif force:
+            to_set.append((pattern, driver))
+        else:
+            custom.append((pattern, detail))
+    if check:
+        rc = 0
+        for pattern, detail in custom:
+            print(f"list-merge: {repo}: info/attributes sets {pattern} merge={detail}; left as it is (--force replaces it)")
+            rc = 1
+        if missing:
+            print(f"list-merge: {repo}: info/attributes misses {', '.join(missing)}")
+            rc = 1
+        for line in stale:
+            print(f"list-merge: {repo}: info/attributes holds {line}, which the committed .gitattributes now sets")
+            rc = 1
+        return rc
+    if not to_set and not stale:
+        return 0
+    out = [ln for ln, txt in zip(raw, existing) if txt not in stale]
+    added, head = [], []
+    for pattern, driver in to_set:
+        line = f"{pattern} merge={driver}".encode()
+        replaced = False
+        if force:
+            for idx in range(len(out) - 1, -1, -1):
+                parsed = _parse_attr_line(out[idx].decode("utf-8", "surrogateescape").rstrip("\r"))
+                if parsed and parsed[0] == pattern:
+                    out[idx] = line
+                    replaced = True
+                    break
+        if not replaced:
+            head.append(line)
+        added.append(pattern)
+    # above the owner's own lines: the later line wins in git, so an owner's narrower rule (docs/legal/*.md -merge)
+    # still takes its paths (round 2's review: appended, ours overrode it)
+    out = head + out
+    if force:   # a broader rule of the owner's (`*.md merge=mine`) still wins over a line above it: ours goes last there
+        probes_of = {pattern: probes for pattern, _driver, _is_plan, probes in rules}
+        for pattern, driver in to_set:
+            now = [ln.decode("utf-8", "surrogateescape").rstrip("\r") for ln in out]
+            if _info_attr_state(now, pattern, driver, probes_of[pattern])[0] != "ok":
+                line = f"{pattern} merge={driver}".encode()
+                out = [ln for ln in out if ln != line] + [line]
+    # through a temp file and a rename: a git in a sibling worktree never reads a half-written file
+    try:
+        attr_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = attr_file.with_name(".attributes.%d" % os.getpid())
+        tmp.write_bytes(b"\n".join(out) + (b"\n" if out else b""))
+        os.replace(tmp, attr_file)
+    except OSError as exc:
+        print(f"list-merge: {repo}: {attr_file}: {exc}", file=sys.stderr)
+        return 2
+    said = [*added, *(f"dropped {x}" for x in stale)]
+    print(f"list-merge: {os.path.basename(os.path.abspath(repo))}: info/attributes ({', '.join(said)})")
+    return 0
+
+
 def install(repo, check=False, here=False, force=False, union_only=False):
     result = install_one(repo, check, here, force)
-    return result if union_only else max(result, install_one(repo, check, here, force, plan=True))
+    if not union_only:
+        result = max(result, install_one(repo, check, here, force, plan=True))
+    if result == 2:
+        return result
+    # `--check --union-only` is pr restack's driver probe: the driver alone, as before R10, so a clone no session
+    # start has given the attributes yet never reads as a wrong driver there (round 1's review)
+    if check and union_only:
+        return result
+    return max(result, install_attrs(repo, check=check, force=force, union_only=union_only))
 
 
 KEEL_CONFLICT = 3  # keel merge-driver's deliberate conflict (its MERGE_CONFLICT), markers written

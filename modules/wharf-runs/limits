@@ -158,7 +158,8 @@ wharf-runs/codex-effort-max  plain  xhigh  python3 bin/harness_adapters/codex.py
 # unset is 15.
 wharf-runs/wip-limit  plain  15  bin/dispatch-queue wip-limit --trial
 # base-merge: whether a fired run with no --after merges origin/<main> into its branch first (fire-merge-main, 2026-12-09:
-# every run starts on current main; dispatch's base_merge, never a stop: a conflict starts the run on its own base). off
+# every run starts on current main; dispatch's base_merge, stopped only where a conflict's merge run does not settle
+# it or a merge run's mark stands). off
 # skips it on every host that reads it; on, the default, merges. A fleet value, one word; read at each fire on the host
 # that fires the run.
 # bounds: on|off

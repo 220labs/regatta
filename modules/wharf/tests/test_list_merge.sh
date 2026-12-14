@@ -611,5 +611,173 @@ check "$(git -C "$R" config --local --get merge.union.driver | grep -o '/[^ ]*li
   "install from a worktree names the main checkout's copy"
 python3 "$LM" >/dev/null 2>&1; check "$?" 2 "no arguments: usage, exit 2"
 
+echo "== info/attributes (ships-default S2, R10) and merge=keel header probe"
+# First: the attributes probe with merge=keel after list-merge install on a scratch clone with NO committed .gitattributes
+R="$T/keel-probe"; git init -q "$R"
+mkdir -p "$R/docs/sub"
+PLAN='# Plan
+Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
+Routed: 2026-01-01T00:00:00Z · page base · claude/test/base
+
+## Action plan
+
+- **S1 — First** · session `worker` · after: — · status: not started
+
+- **S2 — Second** · session `worker` · after: S1 · status: not started
+'
+printf '%s' "$PLAN" > "$R/docs/plan-2026-01-01.md"
+printf '%s' "$PLAN" > "$R/docs/sub/plan-2026-01-01.md"
+git -C "$R" add -A && git -C "$R" commit -qm base
+BASE=$(git -C "$R" rev-parse HEAD)
+git -C "$R" checkout -q -b seed "$BASE"
+sed -i.bak 's/page base · claude\/test\/base/page seed · claude\/test\/seed/' "$R/docs/plan-2026-01-01.md" "$R/docs/sub/plan-2026-01-01.md" && rm -f "$R/docs/plan-2026-01-01.md.bak" "$R/docs/sub/plan-2026-01-01.md.bak"
+git -C "$R" commit -qam "Seed: routed"
+git -C "$R" checkout -q main
+sed -i.bak -e 's/Status: answered/Status: building/' -e 's/0 of 2 steps done/1 of 2 steps done/' \
+  -e 's/after: — · status: not started/after: — · status: done 2026-01-02 claude\/test\/s1/' \
+  "$R/docs/plan-2026-01-01.md" "$R/docs/sub/plan-2026-01-01.md" && rm -f "$R/docs/plan-2026-01-01.md.bak" "$R/docs/sub/plan-2026-01-01.md.bak"
+git -C "$R" commit -qam "S1 landed"
+git -C "$R" checkout -q seed
+check "$([ -e "$R/.gitattributes" ] && echo yes || echo no)" "no" "keel probe: no committed .gitattributes"
+python3 "$LM" install "$R" --check --here > "$T/ca.out"; check "$?" 1 "  --check fails before install (missing drivers and info/attributes)"
+grep -q "info/attributes misses TODO.md, CHANGELOG.md, docs/\*\*/\*.md" "$T/ca.out"; check "$?" 0 "  --check names the missing info/attributes lines"
+python3 "$LM" install "$R" --here > "$T/ca.out"; check "$?" 0 "  install --here succeeds"
+grep -q "info/attributes (TODO.md, CHANGELOG.md, docs/\*\*/\*.md)" "$T/ca.out"; check "$?" 0 "  says what it added to info/attributes"
+check "$(tr '\n' '|' < "$R/.git/info/attributes")" "TODO.md merge=union|CHANGELOG.md merge=union|docs/**/*.md merge=keel|" \
+  "  writes exactly the R10 lines (never .helloworld/allowlist.txt)"
+check "$(git -C "$R" check-attr merge -- docs/plan-2026-01-01.md docs/sub/plan-2026-01-01.md TODO.md CHANGELOG.md .helloworld/allowlist.txt | awk -F ': ' '{print $3}' | tr '\n' ' ')" \
+  "keel keel union union unspecified " "  git check-attr resolves keel/union and leaves allowlist unspecified"
+python3 "$LM" install "$R" --here > "$T/ca2.out"; check "$?|$(wc -c < "$T/ca2.out" | tr -d ' ')" "0|0" "  second install is quiet and idempotent"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 0 "  --check passes after install"
+git -C "$R" merge -q --no-edit main >/dev/null 2>&1; check "$?" 0 "  merge=keel via info/attributes settles Routed/Status header conflict cleanly"
+grep -q "Status: building — 0 of 0 decisions answered · action plan: 1 of 2 steps done" "$R/docs/plan-2026-01-01.md"; check "$?" 0 "    top-level doc keeps main Status"
+grep -q "page seed · claude/test/seed" "$R/docs/plan-2026-01-01.md"; check "$?" 0 "    and seed Routed"
+grep -q "Status: building — 0 of 0 decisions answered · action plan: 1 of 2 steps done" "$R/docs/sub/plan-2026-01-01.md"; check "$?" 0 "    nested doc keeps main Status"
+grep -q "page seed · claude/test/seed" "$R/docs/sub/plan-2026-01-01.md"; check "$?" 0 "    and seed Routed"
+rm -f "$R/.git/info/attributes"
+python3 "$LM" install "$R" --check --here > "$T/ca3.out"; check "$?" 1 "  removing info/attributes fails --check even with drivers set"
+grep -q "info/attributes misses" "$T/ca3.out"; check "$?" 0 "  --check names the clone without info/attributes"
+
+# Committed .gitattributes is never overridden (even with --force), and .helloworld/allowlist.txt is never written
+R="$T/comm"; git init -q "$R"
+printf 'TODO.md merge=custom\nCHANGELOG.md -merge\n' > "$R/.gitattributes"
+mkdir -p "$R/docs"; printf '*.md merge=text\n' > "$R/docs/.gitattributes"
+git -C "$R" add -A && git -C "$R" commit -qm attrs
+python3 "$LM" install "$R" --here --force >/dev/null; check "$?" 0 "committed .gitattributes: install --force succeeds"
+check "$([ -e "$R/.git/info/attributes" ] && cat "$R/.git/info/attributes" || echo none)" "none" \
+  "  never writes a path committed .gitattributes sets (root or docs/.gitattributes)"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 0 "  and --check passes without demanding info/attributes for them"
+
+# Partial committed .gitattributes: only missing R10 lines written
+R="$T/part"; git init -q "$R"
+printf 'TODO.md merge=union\n' > "$R/.gitattributes"
+git -C "$R" add -A && git -C "$R" commit -qm partial
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "partial committed .gitattributes: install succeeds"
+check "$(tr '\n' '|' < "$R/.git/info/attributes")" "CHANGELOG.md merge=union|docs/**/*.md merge=keel|" \
+  "  writes only the paths committed .gitattributes did not set"
+grep -q "allowlist" "$R/.git/info/attributes"; check "$?" 1 "  never writes .helloworld/allowlist.txt"
+
+# --union-only writes only TODO.md and CHANGELOG.md, never docs/**/*.md
+R="$T/uonly"; git init -q "$R"
+python3 "$LM" install "$R" --here --union-only >/dev/null; check "$?" 0 "--union-only install succeeds"
+check "$(tr '\n' '|' < "$R/.git/info/attributes")" "TODO.md merge=union|CHANGELOG.md merge=union|" \
+  "  writes only TODO.md and CHANGELOG.md"
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 0 "  --check --union-only passes"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 1 "  full --check still reports missing docs/**/*.md and keel driver"
+
+# Owner's own info/attributes rule is left alone without --force, reported by --check, replaced with --force
+R="$T/ownattr"; git init -q "$R"
+mkdir -p "$R/.git/info"; printf 'TODO.md merge=mine\n' > "$R/.git/info/attributes"
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "custom info/attributes: install leaves owner rule alone"
+grep -q '^TODO\.md merge=mine$' "$R/.git/info/attributes"; check "$?" 0 "  owner's TODO.md merge=mine kept"
+python3 "$LM" install "$R" --check --here > "$T/oa.out"; check "$?" 1 "  --check reports custom info/attributes"
+grep -q "TODO.md merge=mine" "$T/oa.out"; check "$?" 0 "  naming it"
+python3 "$LM" install "$R" --here --force >/dev/null; check "$?" 0 "  --force replaces it"
+grep -q '^TODO\.md merge=union$' "$R/.git/info/attributes"; check "$?" 0 "  now TODO.md merge=union"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 0 "  and --check passes"
+
+# --force over a broader owner rule below ours: the later line wins in git, so ours goes last
+printf '*.md merge=mine\n' > "$R/.git/info/attributes"
+python3 "$LM" install "$R" --here --force >/dev/null; check "$?" 0 "  --force over a broader rule (*.md merge=mine): succeeds"
+check "$(git -C "$R" check-attr merge -- TODO.md | awk -F ': ' '{print $3}')" "union" "  and TODO.md merges by union, as git reads it"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 0 "  and --check passes"
+python3 "$LM" install "$R" --here --force >/dev/null
+check "$(grep -c '^TODO\.md merge=union$' "$R/.git/info/attributes")" "1" "  a second --force adds no second line"
+
+# A git that fails while the committed .gitattributes is read writes nothing: it cannot say none is committed
+R="$T/unread"; git init -q "$R"; echo 'TODO.md merge=binary' > "$R/.gitattributes"; git -C "$R" add -A && git -C "$R" commit -qm init
+mkdir -p "$T/badgit"; realgit=$(command -v git)
+for bad in ls-tree cat-file; do
+  printf '#!/bin/sh\ncase " $* " in *" %s "*) exit 128;; esac\nexec %s "$@"\n' "$bad" "$realgit" > "$T/badgit/git"; chmod +x "$T/badgit/git"
+  rm -f "$R/.git/info/attributes"
+  ( PATH="$T/badgit:$PATH"; python3 "$LM" install "$R" --here ) > "$T/unread.out" 2>&1
+  grep -q "the committed .gitattributes did not read" "$T/unread.out"; check "$?" 0 "git failing at $bad: said"
+  check "$([ -s "$R/.git/info/attributes" ] && echo written || echo none)" "none" "  and nothing written over a rule it could not read"
+done
+
+# Linked worktree writes to the clone's common info/attributes, shared by every worktree
+R="$T/wtattr"; git init -q "$R"; echo hi > "$R/f"; git -C "$R" add -A && git -C "$R" commit -qm init
+git -C "$R" worktree add -q "$T/wtattr-link" -b side
+python3 "$LM" install "$T/wtattr-link" --here >/dev/null; check "$?" 0 "linked worktree: install writes common info/attributes"
+check "$(git -C "$R" check-attr merge -- docs/x.md TODO.md | awk -F ': ' '{print $3}' | tr '\n' ' ')" "keel union " \
+  "  primary checkout sees keel and union"
+check "$(git -C "$T/wtattr-link" check-attr merge -- docs/x.md TODO.md | awk -F ': ' '{print $3}' | tr '\n' ' ')" "keel union " \
+  "  linked worktree sees keel and union"
+
+# Round 1's review: a root rule aimed at a sub-path is the committed file's too; an owner's bytes stay as written;
+# pr restack's driver probe asks the driver alone; a line this tool wrote goes once a committed rule takes the path
+R="$T/wtsub"; git init -q "$R"; mkdir -p "$R/docs/legal" "$R/modules/x"
+printf 'docs/legal/*.md -merge\nmodules/*/CHANGELOG.md merge=text\n' > "$R/.gitattributes"
+echo a > "$R/docs/legal/a.md"; echo c > "$R/modules/x/CHANGELOG.md"; echo t > "$R/TODO.md"
+git -C "$R" add -A && git -C "$R" commit -qm init
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "root rules aimed at sub-paths: install succeeds"
+check "$(tr '\n' '|' < "$R/.git/info/attributes")" "TODO.md merge=union|" "  writes only the pattern no committed rule sets"
+check "$(git -C "$R" check-attr merge -- docs/legal/a.md modules/x/CHANGELOG.md | awk -F ': ' '{print $3}' | tr '\n' ' ')" \
+  "unset text " "  the committed rules still decide their paths"
+R="$T/wtbytes"; git init -q "$R"; echo hi > "$R/f"; git -C "$R" add -A && git -C "$R" commit -qm init
+printf 'caf\351.txt -diff\r\n' > "$R/.git/info/attributes"
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "an owner's non-UTF-8 CRLF line: install succeeds"
+check "$(tail -1 "$R/.git/info/attributes" | od -An -tx1 | tr -d ' \n')" "636166e92e747874202d646966660d0a" "  its bytes kept as written"
+check "$(head -1 "$R/.git/info/attributes")" "TODO.md merge=union" "  the new lines above it, so an owner's line keeps winning"
+# round 2's review: an owner's narrower info/attributes rule keeps its paths
+R="$T/wtowner"; git init -q "$R"; mkdir -p "$R/docs/legal"; echo a > "$R/docs/legal/a.md"; git -C "$R" add -A && git -C "$R" commit -qm init
+printf 'docs/legal/*.md -merge\n' > "$R/.git/info/attributes"
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "an owner's narrower info/attributes rule: install succeeds"
+check "$(git -C "$R" check-attr merge -- docs/legal/a.md docs/x.md | awk -F ': ' '{print $3}' | tr '\n' ' ')" \
+  "unset keel " "  the owner's rule keeps docs/legal; keel takes the rest of docs"
+# round 2's review: info/attributes is shared, so a worktree's own branch rule never flips it; origin's main decides
+R="$T/wtflip"; O="$T/wtflip.git"; git init -q --bare "$O"; git init -q "$R"; echo t > "$R/TODO.md"; mkdir -p "$R/docs/legal"; echo a > "$R/docs/legal/a.md"
+git -C "$R" add -A && git -C "$R" commit -qm init && git -C "$R" branch -M main && git -C "$R" remote add origin "$O" && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+git -C "$R" worktree add -q -b side "$T/wtflip-side" main
+printf 'docs/legal/*.md -merge\n' > "$T/wtflip-side/.gitattributes"; git -C "$T/wtflip-side" add -A && git -C "$T/wtflip-side" commit -qm side
+python3 "$LM" install "$R" --here >/dev/null; a1=$(md5 -q "$R/.git/info/attributes" 2>/dev/null || md5sum < "$R/.git/info/attributes")
+python3 "$LM" install "$T/wtflip-side" --here >/dev/null; a2=$(md5 -q "$R/.git/info/attributes" 2>/dev/null || md5sum < "$R/.git/info/attributes")
+python3 "$LM" install "$R" --here >/dev/null; a3=$(md5 -q "$R/.git/info/attributes" 2>/dev/null || md5sum < "$R/.git/info/attributes")
+check "$([ "$a1" = "$a2" ] && [ "$a2" = "$a3" ] && echo same || echo flipped)" "same" "  installs from two worktrees leave the shared file as it is"
+printf 'docs/legal/*.md -merge\n' > "$R/.gitattributes"; git -C "$R" add -A && git -C "$R" commit -qm legal && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+git -C "$T/wtflip-side" reset -q --hard HEAD~1
+python3 "$LM" install "$T/wtflip-side" --here >/dev/null
+check "$(grep -c 'docs/\*\*/\*.md merge=keel' "$R/.git/info/attributes")" "0" "  a rule origin's main took drops the line, from a worktree whose HEAD predates it"
+check "$(git -C "$R" check-attr merge -- docs/legal/a.md | awk -F ': ' '{print $3}')" "unset" "  main's rule decides its paths"
+# the landing review (2026-12-11): main committing the same driver keeps the line for a branch seeded before it
+R="$T/wtsame"; O="$T/wtsame.git"; git init -q --bare "$O"; git init -q "$R"; echo t > "$R/TODO.md"
+git -C "$R" add -A && git -C "$R" commit -qm init && git -C "$R" branch -M main && git -C "$R" remote add origin "$O" && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+git -C "$R" worktree add -q -b side "$T/wtsame-side" main
+echo 'docs/**/*.md merge=keel' > "$R/.gitattributes"; git -C "$R" add -A && git -C "$R" commit -qm keel && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+python3 "$LM" install "$T/wtsame-side" --here >/dev/null; check "$?" 0 "main commits the same keel rule: install from an older branch succeeds"
+check "$(grep -c '^docs/\*\*/\*\.md merge=keel$' "$R/.git/info/attributes")" "1" "  the info line stays, so the older branch still merges docs by keel"
+check "$(git -C "$T/wtsame-side" check-attr merge -- docs/x.md | awk -F ': ' '{print $3}')" "keel" "  the older branch sees keel"
+R="$T/wtprobe"; git init -q "$R"; echo t > "$R/TODO.md"; echo 'TODO.md merge=union' > "$R/.gitattributes"
+git -C "$R" add -A && git -C "$R" commit -qm init
+python3 "$LM" install "$R" --here --union-only >/dev/null; rm -f "$R/.git/info/attributes"
+python3 "$LM" install "$R" --check --here --union-only >/dev/null; check "$?" 0 "pr restack's probe (--check --union-only): the driver alone, no attributes asked"
+R="$T/wtstale"; git init -q "$R"; echo t > "$R/TODO.md"; git -C "$R" add -A && git -C "$R" commit -qm init
+python3 "$LM" install "$R" --here >/dev/null
+echo 'TODO.md merge=binary' > "$R/.gitattributes"; git -C "$R" add -A && git -C "$R" commit -qm "own rule"
+python3 "$LM" install "$R" --check --here >/dev/null; check "$?" 1 "a committed rule now sets TODO.md: --check names the line it overrides"
+python3 "$LM" install "$R" --here >/dev/null; check "$?" 0 "  install succeeds"
+grep -q '^TODO\.md merge=union$' "$R/.git/info/attributes"; check "$?" 1 "  and drops the line this tool wrote"
+check "$(git -C "$R" check-attr merge -- TODO.md | awk -F ': ' '{print $3}')" "binary" "  the committed rule decides"
+
 [ "$fails" -eq 0 ] && echo "list-merge: all passed" || echo "list-merge: $fails failed"
 [ "$fails" -eq 0 ]

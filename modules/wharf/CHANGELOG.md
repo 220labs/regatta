@@ -304,6 +304,17 @@
 - one-sandbox S9: updated `README.md` with the exact S1 probe lines keeping Claude and Antigravity on the seatbelt
   and documenting `council`'s `hooks/vendorbox.py` box routing (`vendorbox_lint.py`).
 
+- ships-default S2: `list-merge install` writes the clone's `info/attributes` (`TODO.md` and `CHANGELOG.md` as
+  `merge=union`, `docs/**/*.md` as `merge=keel`), never writing a path committed `.gitattributes` already sets and never
+  writing `.helloworld/allowlist.txt`: every tracked path a pattern matches is judged against the committed files on
+  its folders, a root rule aimed at a sub-path included, at HEAD and on origin's main (the file is the clone's,
+  shared by its worktrees: only main's rule drops a line it wrote). Its lines go above an owner's own, so an owner's
+  narrower rule keeps its paths.
+  The file is read and written as bytes through a rename, an owner's lines kept as written. `--check` names a clone
+  without them; a committed file that does not read writes nothing, and `--force` wins over a broader rule of the
+  owner's too. `todo-md` reads past these lines: the union line it asks for is the committed one. `--union-only` leaves `docs/**/*.md` alone, and `--check --union-only` (pr restack's probe) asks the
+  driver alone.
+
 - `review-gate`'s path rule reads the base's `in_place` and, in the launcher's repo, its own files (LAUNCHER_GATES)
   beside `autofinish_exclude` and `review_xhigh`: since no road holds those paths, their review is the top tier at any size.
   An entry spelled `./x` or `/x` names `x`, as autofinish's repo_config reads it; a repo with no workflow.json of its
