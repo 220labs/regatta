@@ -63,10 +63,11 @@
   its owner's; a builder's planted one never stops the owner's proof. Any unreadable peer file (deep JSON's
   RecursionError included) is skipped, never stopping a pass, and a gate retries a failed fetch of an observed tip
   once per pass, as it does an unanswered origin.
-  test_vendor's typed-pin S7 case pins the ledger switch off: it read the live switch and parked a ledger entry
-  on a loaded Linux runner where it asserts the plain entry's removal.
   An origin that did not answer (its heads, or a fetch of an observed tip) proves nothing in a sweep: a landed,
   deleted branch is no longer parked `branch-gone` because one fetch of main's tip failed.
+- bug-1701 landing review: the content memo's lock covers its file reads and write alone, never the scan or a
+  peer's check, so one process's git work no longer makes every other scan on the Mac wait; two racing processes
+  may scan one key each. tidy also turns `SCAN_CACHE_WRITE` off, as every read-only reader does.
 
 - bug-1701 dependency review: `after_holds` confirms current origin before keeping a permanent landed marker.
   A moved predecessor refreshes the shared snapshot and is judged again; unanswered origin or another move

@@ -135,9 +135,9 @@ with patch.object(rc, "slot_share", return_value=str(share)), \
         assert count("ls-remote") == 1 and scans() == count("ls-tree") == 0
         print("  ok   a later sweep reads live origin again and reuses unchanged proofs")
 
-    # A cold scan raced by two user processes runs once. The directory inode survives each atomic memo replace.
-    # main's own last change is on main, so the scan finds it: the loser checks the winner's commit locally, whichever
-    # user wins (a "no match" is taken from the owner alone, the sweep case above).
+    # A cold scan raced by two user processes: the lock covers the memo reads and write alone (the landing review: a
+    # lock held through the git work serialized every scan on a Mac), so both may scan the same key, never more than
+    # once each, and both answer. The directory inode survives each atomic memo replace.
     barrier = multiprocessing.get_context("fork").Event()
     marker = root / "concurrent-scans"
     scan = lm.scan_main
@@ -160,13 +160,32 @@ with patch.object(rc, "slot_share", return_value=str(share)), \
         for child in children:
             child.join(60)
         assert all(child.exitcode == 0 for child in children)
-        assert marker.read_text() == "scan\n"
+        assert marker.read_text() in ("scan\n", "scan\nscan\n"), marker.read_text()
     finally:
         for child in children:
             if child.is_alive():
                 child.terminate()
             child.join()
-    print("  ok   simultaneous users perform one cold scan under the shared directory lock")
+    print("  ok   simultaneous users each scan at most once, and both answer")
+
+    # The memo lock is free while the scan runs: another process's memo hit never waits behind this one's git work.
+    import fcntl
+    lock_dir = lm.scan_store(str(repos[0]))[2]
+
+    def lock_free(*args):
+        probe = os.open(str(lock_dir), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe, fcntl.LOCK_UN)
+        finally:
+            os.close(probe)
+        return "c" * 40
+
+    with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_name=repos[0].name)), \
+            patch.object(lm, "scan_main", side_effect=lock_free) as cold:
+        assert lm.on_main_once(str(repos[0]), "d" * 40, base, main) == "c" * 40
+        cold.assert_called_once()
+    print("  ok   the memo lock is free while a scan runs")
 
     # A one-shot claim's pre-start gate must use the same snapshot, including its closed/gone checks.
     def claim_walk(ctx, out):

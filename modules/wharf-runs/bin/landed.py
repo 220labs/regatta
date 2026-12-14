@@ -426,60 +426,75 @@ def on_main_once(repo, tip, fork, main):
     import hashlib  # noqa: PLC0415
     import time  # noqa: PLC0415
     key = hashlib.sha256(json.dumps([1, MAX_COMMITS, DROPPED, tip, fork, main]).encode()).hexdigest()
-    fd = None
-    try:
-        own, readers, lock = scan_store(repo)
-        owner = share_owner() if own.name == "landed-scans.json" else None
-        # flock on the existing directory's stable inode works across users without a new world-writable file.
+
+    def locked(lock):
+        """The memo lock, bounded by GIT_TIMEOUT: an open fd once held, else None (the caller goes on without the
+        memo). It covers only the memo files' reads and write, never a scan or a peer's check, so one process's git
+        work never makes another wait (the landing review: a held lock serialized every scan on a Mac)."""
         fd = os.open(str(lock), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
         until = time.monotonic() + GIT_TIMEOUT
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
+                return fd
             except BlockingIOError:
                 if time.monotonic() >= until:
-                    # a holder past the bound is no reason to weaken a proof: scan here, the memo left alone
-                    return scan_main(repo, tip, fork, main)
+                    os.close(fd)
+                    return None
                 time.sleep(.05)
-        for path, uid in readers:
-            data = scan_read(path, uid)
-            if key in data and (data[key] is None or re.fullmatch(r"[0-9a-f]{40}", str(data[key]))):
-                at = data[key]
-                if at is None:
-                    # a "no match" cannot be checked short of the scan, so only this user's own and, on a builder
-                    # login, its owner's stand; a builder's planted one never stops the owner's proof (round 1's
-                    # review, item 7), while builders still reuse the owner's walk
-                    if path == own or (owner and path.parent.name == owner and path.parent.parent == own.parent.parent):
-                        return None
-                    continue
-                # A peer supplies a candidate commit, never authority to end work. Check its content locally.
-                paths = changed(repo, fork, tip)
-                if paths and _exists(repo, at) and at in main_commits(repo, fork, main, paths) \
-                        and entries(repo, at, paths) == entries(repo, tip, paths):
-                    return at
-        at = scan_main(repo, tip, fork, main)
-        data = scan_read(own, os.getuid())
-        data.pop(key, None)
-        data = dict(list(data.items())[-255:])   # bounded below slot_data's 64 KiB limit, no unbounded old-tip history
-        data[key] = at
-        tmp = own.with_name(".%s.%d.tmp" % (own.name, os.getpid()))
+
+    try:
+        own, readers, lock = scan_store(repo)
+        owner = share_owner() if own.name == "landed-scans.json" else None
+        # flock on the existing directory's stable inode works across users without a new world-writable file.
+        fd = locked(lock)
+        if fd is None:
+            # a holder past the bound is no reason to weaken a proof: scan here, the memo left alone
+            return scan_main(repo, tip, fork, main)
         try:
-            tmp.write_text(json.dumps(data))
-            tmp.chmod(0o644)
-            os.replace(tmp, own)
-        except OSError:
-            pass   # cq: silent-handler an unwritable memo keeps the answer already computed
+            found = [(path, scan_read(path, uid).get(key, False)) for path, uid in readers]
         finally:
-            tmp.unlink(missing_ok=True)
+            os.close(fd)
+        for path, at in found:
+            if at is None:
+                # a "no match" cannot be checked short of the scan, so only this user's own and, on a builder
+                # login, its owner's stand; a builder's planted one never stops the owner's proof (round 1's
+                # review, item 7), while builders still reuse the owner's walk
+                if path == own or (owner and path.parent.name == owner and path.parent.parent == own.parent.parent):
+                    return None
+                continue
+            if not re.fullmatch(r"[0-9a-f]{40}", str(at)):
+                continue
+            # A peer supplies a candidate commit, never authority to end work. Check its content locally.
+            paths = changed(repo, fork, tip)
+            if paths and _exists(repo, at) and at in main_commits(repo, fork, main, paths) \
+                    and entries(repo, at, paths) == entries(repo, tip, paths):
+                return at
+        at = scan_main(repo, tip, fork, main)
+        fd = locked(lock)
+        if fd is None:
+            return at
+        try:
+            data = scan_read(own, os.getuid())
+            data.pop(key, None)
+            data = dict(list(data.items())[-255:])   # bounded below slot_data's 64 KiB limit, no unbounded old-tip history
+            data[key] = at
+            tmp = own.with_name(".%s.%d.tmp" % (own.name, os.getpid()))
+            try:
+                tmp.write_text(json.dumps(data))
+                tmp.chmod(0o644)
+                os.replace(tmp, own)
+            except OSError:
+                pass   # cq: silent-handler an unwritable memo keeps the answer already computed
+            finally:
+                tmp.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
         return at
     except Unknown:
         raise
     except Exception:   # cq: broad-except an unavailable or unreadable memo never weakens a proof, nor stops the pass
         return scan_main(repo, tip, fork, main)
-    finally:
-        if fd is not None:
-            os.close(fd)
 
 
 def main_commits(repo, fork, main, paths):
