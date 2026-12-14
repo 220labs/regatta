@@ -442,6 +442,10 @@ def on_main_once(repo, tip, fork, main):
                     os.close(fd)
                     return None
                 time.sleep(.05)
+            except OSError:
+                # a share where flock fails (ENOLCK, ENOTSUP) is no lock, never a leaked fd: scan without the memo
+                os.close(fd)
+                return None
 
     try:
         own, readers, lock = scan_store(repo)

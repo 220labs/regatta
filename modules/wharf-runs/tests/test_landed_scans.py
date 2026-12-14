@@ -170,7 +170,9 @@ with patch.object(rc, "slot_share", return_value=str(share)), \
 
     # The memo lock is free while the scan runs: another process's memo hit never waits behind this one's git work.
     import fcntl
-    lock_dir = lm.scan_store(str(repos[0]))[2]
+    with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_name=repos[0].name)):
+        lock_dir = lm.scan_store(str(repos[0]))[2]
+    assert Path(lock_dir) == share, lock_dir   # the directory on_main_once locks for this user, never the clone's
 
     def lock_free(*args):
         probe = os.open(str(lock_dir), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -186,6 +188,18 @@ with patch.object(rc, "slot_share", return_value=str(share)), \
         assert lm.on_main_once(str(repos[0]), "d" * 40, base, main) == "c" * 40
         cold.assert_called_once()
     print("  ok   the memo lock is free while a scan runs")
+
+    # A share where flock fails outright (ENOLCK, ENOTSUP) scans without the memo and leaks no fd.
+    import errno
+    fds_before = len(os.listdir("/dev/fd"))
+    with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_name=repos[0].name)), \
+            patch("fcntl.flock", side_effect=OSError(errno.ENOLCK, "no locks")), \
+            patch.object(lm, "scan_main", return_value="c" * 40) as cold:
+        for _ in range(10):
+            assert lm.on_main_once(str(repos[0]), "d" * 40, base, main) == "c" * 40
+        assert cold.call_count == 10, cold.call_count
+    assert len(os.listdir("/dev/fd")) == fds_before, (fds_before, len(os.listdir("/dev/fd")))
+    print("  ok   a flock that fails outright scans without the memo and leaks no fd")
 
     # A one-shot claim's pre-start gate must use the same snapshot, including its closed/gone checks.
     def claim_walk(ctx, out):
