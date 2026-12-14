@@ -68,6 +68,8 @@
   too; a fresh approve of a failed bug gets its own topic, and a label rollback that failed holds the bug through
   every later approve until its labels are checked. A refused seed or dispatch keeps its day's wait across a second
   approve; a failed bug's approve is refused while what reads it at sea is unread; an approved start needs `Done means`.
+- The scope console's engine reports unread when any host's scoped facts could not be read,
+  including an unavailable login reader or sleeping peer, while retaining the facts that answered.
 - S9 review fix: account cards show both waiting draft and contact-proposal counts; proposal-only accounts remain visible and confidential proposals use the same guarded shared placeholder and private scope board.
 - S9 review fix: confidential draft cards carry comms' validated scope anchor as `_cwd`, so the owning scope's board includes them. The shared overview still removes the path and exports a guarded placeholder; a regression exercises `scope_doc.build()` and the placeholder's shared key.
 - S9: shows one count-only card per mail account with waiting drafts, using comms summaries without reading mail, draft ledgers or thread refs. Zero counts withdraw cards; confidential accounts use the existing guarded placeholder and salted key. Missing comms or unreadable summaries report a fixed stderr line.
@@ -108,6 +110,10 @@
 - Retire `helm send --handoff` and its brief-to-blueprint maker (ships-default S5). Explicit blueprint
   files, branches that add blueprints, `--text`, pickup, listeners and existing laid ships keep their roads.
 
+- Scope console S2: the scope's engine and header use `hosts --scope` for runs, queue and login windows.
+  Scope membership keeps relative repository keys whole and judges peer paths by every trailing key,
+  closing S1's same-name leak for ships and stalls, including unlisted glob members (D5-C); a ship task's
+  relative key reaches the judge whole through `_ship_private`.
 - code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `test_helm.sh`'s `check()` variant.
 - The doc watch (`bin/doc_watch.py`, confidential-doc-watch): the ask poll reads keel's `sheep watch --json` on every
   host at most every half hour, and each confidential scope's page open beyond its Team (public, open, signed in, listed;

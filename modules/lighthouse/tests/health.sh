@@ -20,6 +20,7 @@ unset REGATTA_HOME REGATTA_LEGACY CLAUDE_CONFIG_DIR
 export HOME="$T/home" REGATTA_CONFIG="$T/config" HEALTH_LOG_DIR="$T/logs" HEALTH_TCC=off HEALTH_RCB=off HEALTH_DISK=off HEALTH_KALLOC=off
 export HEALTH_PROCMEM=off   # top/sysctl are read only by the footprint cases below
 export HEALTH_OVERRIDES=off   # the override read's own cases turn it on, with helm and a stand-in API
+export HEALTH_SCOPES=off   # isolated metadata cases below; other cases do not read scope consoles
 export HEALTH_QUIET=off   # quiet-logins' own cases below name a stand-in, never the real fleet
 unset ASK_GH_API GH_TOKEN GITHUB_TOKEN CLAUDE_REPOS_JSON
 mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/logs"
@@ -857,6 +858,23 @@ check "$(log | grep -c '^override notice 7f3a-91c2: not filed (no helm/mention')
   "  an override this read could not file: posted though no scope is confidential"
 rm -f "$LD/override-owed.json" "$LD/override-read.json" "$LD/override-notices.json"
 rm -rf "$(cfg_own helm)" "$T/rg/modules/helm" "$T/rg/modules/keel"
+
+echo "scope consoles: daily metadata, stable failure deduplication, recovery"
+# The helper's metadata and authorization are exercised by scope_console.sh. This stub tests health's
+# posting road only, inside the copy of lighthouse the suite owns.
+printf 'from pathlib import Path\nprint(Path(__file__).with_name("scope-lines").read_text())\n' > "$T/rg/modules/lighthouse/lib/scope_console.py"
+printf 'confidential:1234abcd: document stale (31 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+check "$(grep -c '^- posted: --post scope consoles fails' "$T/logs/health.log")" 1 "a stale document is posted through health"
+printf 'confidential:1234abcd: document stale (1471 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+check "$(grep -c 'scope consoles: failing, already posted' "$T/logs/health.log")" 1 "a changing age does not post the same failure twice"
+printf 'confidential:1234abcd: document ok (1 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+HEALTH_SCOPES=on HEALTH_CHECK_CMD=true run
+check "$(test -f "$T/logs/health.last.scopes" && echo kept || echo cleared)" cleared "a fresh document clears the failure"
+printf 'confidential:1234abcd: Team page left without its valid sheep block\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+check "$(grep -c '^- posted: --post scope consoles fails' "$T/logs/health.log")" 1 "a Team page left without its block is posted"
 
 echo "quiet service logins: apply, log, post owed once; off runs nothing"
 grep -qF 'QUIET="${HEALTH_QUIET:-on}"' "$HB"; check $? 0 "quiet logins on by default"

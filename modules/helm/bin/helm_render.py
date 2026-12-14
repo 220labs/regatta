@@ -3239,7 +3239,8 @@ def _ship_private(pub_cards, raw, at, into):
         a["_ship"] = "%s#%d" % (raw.get("id"), i)
         # judged by its task's folder, never the folder's last name alone (a same-named repo of another scope)
         cwd = paths.get(b.get("task")) or raw.get("repo")
-        if isinstance(cwd, str) and cwd.startswith("/"):
+        # a relative key too: clients/app is that key, never the `app` its card shows (D5-C)
+        if isinstance(cwd, str) and cwd:
             b["_cwd"] = cwd
         # each sibling task's folder, so a blocker naming one another scope takes is masked in this scope's document
         b["_sibs"] = {i: (r or raw.get("repo")) for i, r in paths.items() if isinstance(i, str)}

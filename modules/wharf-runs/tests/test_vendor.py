@@ -6466,7 +6466,7 @@ First step description.
                     out.append(e)
         return out
 
-    def s7_vendor_fire(self, rel="docs/x.md", pin=False):
+    def s7_vendor_fire(self, rel="docs/x.md", pin=False, ledger=None):
         """ask-resume-road S7's call 1 on a builder row: a claimed codex build of a branch whose doc holds an open D1,
         an answer for REL's D1 in the store, the claimed job fired as launchd would. (text, entries, store rows)."""
         import plistlib
@@ -6480,9 +6480,30 @@ First step description.
         queue_repo.write_text(str(qhome) + "\n")
         self.addCleanup(queue_repo.unlink)
         env = self.fire_env()
+        if ledger is not None:
+            switch = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/queue-ledger"
+            before = switch.read_bytes() if switch.exists() else None
+            if before is not None:
+                self.addCleanup(switch.write_bytes, before)
+            else:
+                self.addCleanup(switch.unlink, missing_ok=True)
+            switch.write_text("on\n" if ledger else "off\n")
+            if ledger:
+                at = int(time.time())
+                env["DISPATCH_QUEUE_NOW"] = str(at)
+                row_file = self.root / "host-row.json"
+                row_file.write_text(json.dumps(dict(host="laptop", at=at, protocol=3, load={}, mem={},
+                                                    limits={}, headroom={}, slots={}, runs=[])))
+                put = cmd(sys.executable, B / "dispatch-queue", "hosts", "put", "--file", row_file,
+                          "--refresh", env=env, timeout=120)
+                self.assertEqual(put.returncode, 0, put.stdout + put.stderr)
         la = Path(os.environ["HOME"]) / ".local/state/wharf-runs/jobs"
         try:
             r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", env=env, timeout=120)
+            if ledger is not None:
+                queued = self.queued_entries(qhome)
+                self.assertEqual(len(queued), 1, r.stdout + r.stderr)
+                self.assertEqual(bool(queued[0].get("job_id")), ledger, queued)
             if pin:   # the claimed entry typed-pinned here, as a `--pin here` put leaves one
                 pr = cmd(sys.executable, "-c", "import importlib.machinery, sys\n"
                          "q = importlib.machinery.SourceFileLoader('dq_pin', sys.argv[1]).load_module()\n"
@@ -6527,12 +6548,25 @@ First step description.
         self.assertFalse(any(r.get("taken") for r in rows))
 
     def test_s7_typed_pin_on_a_builder_row_with_an_answer_waiting_fails_with_its_card(self):
-        text, entries, rows = self.s7_vendor_fire(pin=True)
+        text, entries, rows = self.s7_vendor_fire(pin=True, ledger=True)
         self.assertIn("FAILED: refused for good, answers wait for this branch (docs/x.md D1), which a Claude run applies, and its "
                       "entry is pinned (typed) to laptop, a builder row no Claude run starts on", text)
-        self.assertEqual(entries, [], text)   # `failed` removed it, with its queue-failed card (a ledger entry would park)
+        self.assertEqual(len(entries), 1, text)   # the ledger retains the refused job for a person
+        self.assertEqual(entries[0]["state"], "parked", text)
+        self.assertEqual(entries[0]["park"]["cls"], "job", text)
+        self.assertEqual(entries[0]["park"]["code"], "refused-for-good", text)
+        self.assertIsNone(entries[0]["park"]["wake"], text)
+        self.assertEqual(entries[0]["history"][-1]["outcome"], "failed", text)
         self.assertFalse(self.audit.exists())
         self.assertEqual([r["item"] for r in rows], ["D1"], "the answer still stored for the branch's next fire")
+
+    def test_s7_typed_pin_with_an_answer_waiting_on_the_legacy_queue(self):
+        text, entries, rows = self.s7_vendor_fire(pin=True, ledger=False)
+        self.assertIn("FAILED: refused for good, answers wait for this branch", text)
+        self.assertEqual(entries, [], text)
+        self.assertIn("card queue-failed:", text)
+        self.assertFalse(self.audit.exists())
+        self.assertEqual([r["item"] for r in rows], ["D1"])
 
     def test_s7_a_row_whose_doc_the_worktree_lacks_leaves_the_vendor_run_going(self):
         text, entries, rows = self.s7_vendor_fire(rel="docs/gone.md")

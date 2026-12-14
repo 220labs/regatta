@@ -98,6 +98,37 @@ scope_doc.write("osprey")
 after = shared_files()
 check([f for f in DEPLOYED if before[f] != after[f]], [], "the four deployed files are the same with and without scope documents")
 common = helmlib._common()
+reg, _ = common.read_registry()
+judge_k = scope_doc.membership(common, reg, "kestrel")
+judge_a = scope_doc.membership(common, reg, "acme")
+for kind in ("task", "stall"):
+    check(judge_k({"kind": kind, "repo": "clients/kestrel-app"}), None,
+          "a relative %s key keeps its parent: the unlisted glob member is not kestrel's" % kind)
+    check(judge_a({"kind": kind, "repo": "clients/kestrel-app"}), "mine",
+          "a relative %s key belongs to its glob scope" % kind)
+    check(judge_k({"kind": kind, "repo": "kestrel-app", "_cwd": "clients/kestrel-app"}), None,
+          "a relative %s source key wins over its shortened display repo" % kind)
+    check(judge_a({"kind": kind, "repo": "kestrel-app", "_cwd": "/".join(("clients/kestrel-app", ".claude", "worktrees", "x"))}), "mine",
+          "a relative %s key's worktree is judged as its checkout's key" % kind)
+    check(judge_a({"kind": kind, "repo": "kestrel-app", "_cwd": "~" + "/clients/kestrel-app"}),
+          judge_a({"kind": kind, "repo": "kestrel-app", "_cwd": str(Path.home() / "clients/kestrel-app")}),
+          "a %s folder spelled with ~ is judged as the folder it names" % kind)
+    peer = {"kind": kind, "repo": "kestrel-app", "_cwd": "/peer/projects/clients/kestrel-app"}
+    check(judge_k(peer), "split", "a peer %s path's trailing key prevents a same-name leak" % kind)
+    check(judge_a(peer), "split", "a peer %s path split between scopes goes in neither" % kind)
+# a ship's task named by a relative key reaches the judge whole through _ship_private, not as its card's last part
+_pv, _pc = h.plan_view, h.plan_cards
+h.plan_view = lambda raw, at, public=False: raw
+h.plan_cards = lambda st, *a: [{"kind": "task", "task": "t1", "repo": "kestrel-app"}]
+into = {}
+try:
+    h._ship_private([{"kind": "task", "repo": "kestrel-app"}], {"id": "p1", "repo": "kestrel-app",
+                    "tasks": [{"id": "t1", "repo": "clients/kestrel-app"}]}, now, into)
+finally:
+    h.plan_view, h.plan_cards = _pv, _pc
+card = into.get("p1#0") or {}
+check((card.get("_cwd"), judge_k(card), judge_a(card)), ("clients/kestrel-app", None, "mine"),
+      "a ship task's relative key is judged whole: the unlisted glob member goes to its glob scope, not the same-named one")
 words = ["kestrel", "osprey", "heron", '"_cwd":', '"_ship":'] + [common.scope_marker(n) for n in ("kestrel", "osprey", "heron")]
 check([(f, w) for f in DEPLOYED for w in words if w.casefold() in after[f].casefold()], [],
       "no confidential scope's name or scope_marker, and no field the take alone reads, in any deployed file")

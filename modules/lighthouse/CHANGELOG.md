@@ -2,8 +2,28 @@
 
 ## Unreleased
 
+- Scoped facts and health resolve yards through helm's node-aware alias reader, including authorized
+  shared guests; an unresolved configured yard remains unread. The 150-second budget also bounds
+  local commands and Git membership reads, retaining completed rows on expiry. Login rows require
+  a nonempty label and well-formed supplied limits before sanitization (a null `limits` is account's own
+  "no reading"). Peer regression baselines refresh after the fixture's queue-ID change and keep timestamps fixed.
+- Scoped peers are the hosts the scope names (its yard and berths, else its repos' `hosts`), never the whole
+  fleet: a builder login or another scope's node never hears the scope's name, and a peer with no member clone
+  is left out rather than read unread (a clone a glob entry takes counts as a member, found by the core's own
+  `entry_takes` at any depth, dot-named folders included, once no listed member is here; a members folder that will
+  not list, a member behind a link or under a folder that will not open reads unread, and a peer's reply nested too
+  deep for JSON is unread too). A peer collects within
+  its caller's ssh call, less a 15-second margin (its connect, start-up and print), the yard first; only this
+  scope's, the fleet's or an unnamed broken queue store marks its queue unread; the peer bootstrap reads `home`
+  as the core does.
+- Scope-console facts retain failed or malformed login reads as unread, including after a peer
+  merge; healthy runs and queue entries remain available beside the unread source.
 - `publish` and `drive-limits` stalled-probe regressions allow healthy lookups 2 seconds to answer
   on a loaded runner; the linked-config case retains its 15-second outer timeout.
+- Scope console S2: `hosts --json --scope NAME` reads only that confidential scope's runs, queue and
+  login windows, inside the scope, including authorized peer reads; missing readers stay unread.
+  Daily health checks document ages and Team receipts by scope marker, reporting stale documents
+  and published pages left without their valid `sheep` block.
 - `quiet-account --self [--check]` disables eleven per-user Apple indexing and knowledge agents
   without sudo or logging out. `--fleet [--check]` sends the script over ssh to the overlay's
   `lighthouse/quiet-logins`, including Macs with no checkout; unreachable aliases do not stop

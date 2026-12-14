@@ -22,8 +22,9 @@ can show them; it is written inside the scope and never deployed by the shared p
 - Typed, never inline: a card's host (`host`: a stall's, a road's yard, a waiting session's and a prompt's, taken
   out of `by`; a lookout's out of its evidence line), its cost in list dollars (`cost`) and effective (`cost_eff`),
   and the header's host, login label, week figure and 5-hour figure, so S7's allowlist leaves each behind by name.
-- Not yet: the scope's runs, queue and login row, its week and 5-hour figures included (unread until S2's
-  `hosts --scope`: the week this process could read is its own login's, not the scope's); its pull requests, done
+- Runs, queue and login windows: lighthouse's separately authorized `hosts --scope` reader (S2), never
+  the public engine's redacted sample or this process's own login's week. Missing readers stay unread.
+- Not yet: its pull requests, done
   and held cards (the shared readers skip every guarded repo before the take); its reports and backlog (S3).
   Stdlib only."""
 import json
@@ -60,9 +61,10 @@ def _git_common(top):
     return Path(p) if p and Path(p).is_dir() else None
 
 
-def judge(name, cwd=None):
+def judge(name, cwd=None, anchor_required=True):
     """(common, registry, scope, console folder) for scope NAME asked from CWD, or Refused. One registry read
-    serves every judge here and the membership after it (AGENTS.md: a fence reads once and walks every scope)."""
+    serves every judge here and the membership after it (AGENTS.md: a fence reads once and walks every scope).
+    A facts-only reader may pass anchor_required=False; a document writer always needs its anchor."""
     try:
         c = helmlib._common()
     except ImportError:
@@ -97,6 +99,8 @@ def judge(name, cwd=None):
         raise Refused("a confidential scope's document is written only inside that scope")
     if others:
         raise Refused("this folder is in more than one confidential scope: no one scope's document is written from it")
+    if not anchor_required:   # hosts reads facts inside a member clone; only a document writer needs its anchor
+        return c, reg, sc, None
     anchor = (sc.get("repos") or [None])[0]
     if not isinstance(anchor, str) or c.is_glob(anchor):
         raise Refused("the scope names no anchor (its first repos entry is a glob or missing)")
@@ -114,6 +118,21 @@ def judge(name, cwd=None):
     return c, reg, sc, gd / "console"
 
 
+def card_cwd(cwd):
+    """A card's folder as membership judges it: `~` expanded, and a relative key's worktree tail cut, as the core's
+    repo_key cuts an absolute one (a worktree of app is app)."""
+    if not isinstance(cwd, str) or not cwd:
+        return ""
+    if cwd.startswith("~"):
+        cwd = os.path.expanduser(cwd)
+    if not cwd.startswith("/"):
+        parts = Path(cwd).parts
+        cut = next((i for i in range(len(parts) - 1) if parts[i:i + 2] == (".claude", "worktrees")), None)
+        if cut is not None:
+            cwd = str(Path(*parts[:cut])) if cut else ""
+    return cwd
+
+
 def membership(c, reg, name):
     """card -> "mine" | "split" | None for scope NAME: "mine" when its repo is the scope's alone, "split" when this
     scope and another confidential one take it (in neither document), None when this scope does not. `exact`
@@ -125,6 +144,10 @@ def membership(c, reg, name):
     entries = {n: [e for e in (sc.get("repos") or []) if isinstance(e, str)] for n, sc in conf.items()}
 
     def keys_of(repo):
+        # A relative key is already an identity, including its parent folders. Expanding its last
+        # name would confuse clients/app with app in another scope (D5).
+        if "/" in repo:
+            return [repo]
         f = repo.casefold()
         ks = [k for k in repos if k.casefold() == f or Path(k).name.casefold() == f]
         ks += [e for es in entries.values() for e in es if e.startswith("/") and not c.is_glob(e) and Path(e).name.casefold() == f]
@@ -141,17 +164,22 @@ def membership(c, reg, name):
         return out
 
     def judge_card(card):
-        cwd = card.get("_cwd")
+        cwd = card_cwd(card.get("_cwd"))
         if isinstance(cwd, str) and cwd.startswith("/"):
             # a session's or a run's folder: its own checkout here, else (a peer's) the names along its path
             top = c.git_checkout(cwd)
             along = set()
             for part in Path(cwd).parts[1:]:
                 along |= named(part)
-            exact = exact_of([top]) if top else set(along)
-            wide = set(exact) | along | resolve.scopes(cwd)
+            # A peer's projects root need not be ours, and its repo need not be registered. Judge
+            # every trailing key too: clients/app can belong to an unlisted clients/* glob.
+            parts = Path(cwd).parts[1:]
+            suffixes = [str(Path(*parts[i:])) for i in range(len(parts))]
+            trailing = exact_of(suffixes)
+            exact = exact_of([top]) if top else set(along) | trailing
+            wide = set(exact) | along | trailing | resolve.scopes(cwd)
         else:
-            repo = card.get("repo")
+            repo = cwd if isinstance(cwd, str) and cwd else card.get("repo")
             if not isinstance(repo, str) or not repo or repo == "guarded":
                 return None
             ks = keys_of(repo)
@@ -262,7 +290,7 @@ def build(name, c, reg, sc):
     # every task of the scope's ships updated today, as the shared header sums every ship's (a planned one has no card)
     today = round(sum(t["cost"] for t in tasks if isinstance(t.get("cost"), (int, float)) and not isinstance(t["cost"], bool)
                       and hr._today(t.get("updated")) and judge_card(
-                          t if str(t.get("_cwd") or "").startswith("/") else {"repo": hr.repo_name(t.get("_cwd"))}) == "mine"), 4)
+                          t if card_cwd(t.get("_cwd")).startswith("/") else {"repo": card_cwd(t.get("_cwd"))}) == "mine"), 4)
     now = time.time()
     hdr = shared.get("header") or {}
     state = {"kind": "scope", "scope": name, "as_of": now, "host": helmlib.host(), "tz": shared.get("tz"),
@@ -274,10 +302,46 @@ def build(name, c, reg, sc):
                                   "week": None, "five_hour": None},
                         "today_cost": today, "today_cost_eff": round(today * ratio, 4) if isinstance(ratio, (int, float)) else None,
                         "ratio": ratio, "split": split, "marker": c.scope_marker(name)}}
-    engine = {"kind": "scope-engine", "at": now,
-              "sources": {"hosts": {"state": "unread", "at": None, "why": "the scope's runs, queue and login: hosts --scope (S2)"}}}
+    engine = scope_engine(name, sc, state, now)
     backlog = hr.backlog_empty("the scope's backlog is in its document from S3")
     return state, engine, backlog
+
+
+def scope_engine(name, sc, state, now):
+    hosts = scoped_hosts(name)
+    sources = hosts.get("sources") if hosts else None
+    readable = isinstance(sources, dict) and bool(sources) and all(
+        isinstance(r, dict) and r.get("state") == "ok" for r in sources.values())
+    engine = {"kind": "scope-engine", "at": now, "hosts": hosts,
+              "sources": {"hosts": {"state": "ok" if readable else "unread",
+                                    "at": hosts.get("at") if hosts is not None else None}}}
+    if hosts:
+        # the scope's own login's rows only, when it names one: a run's other login never stands in for it
+        labels = [r for r in hosts.get("logins") or [] if not sc.get("login") or r.get("label") == sc["login"]]
+        # A scope can run on several seats. Only an unambiguous row supplies the header's single login.
+        preferred = str(sc.get("yard") or helmlib.host()).lower()   # hosts' rows carry lower-case hosts
+        local = [r for r in labels if str(r.get("host") or "").lower() == preferred]
+        row = local[0] if len(local) == 1 else (labels[0] if len(labels) == 1 else {})
+        lim = row.get("limits") or {}
+        state["header"]["login"] = {"label": row.get("label") or state["header"]["login"]["label"], "week": lim.get("seven_day"),
+                                      "five_hour": lim.get("five_hour"), "sampled": row.get("sampled")}
+    return engine
+
+
+def scoped_hosts(name):
+    """A separate authorized reader; never use the public engine's redacted hosts sample."""
+    if os.environ.get("PLAN_NO_HOSTS"):
+        return None
+    tool = helmlib.peer("hosts")
+    if not tool:
+        return None
+    try:
+        r = subprocess.run([sys.executable, str(tool), "--json", "--scope", name],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        d = json.loads(r.stdout) if r.returncode == 0 else None
+        return d if isinstance(d, dict) and d.get("scope") == name else None
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):   # RecursionError: JSON nested too deep
+        return None
 
 
 def _write(p, text):

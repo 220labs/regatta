@@ -34,6 +34,13 @@ agent:
 - A token login needs the same seat in `login_of` and `login_ids`: keep a stored OAuth seat when present,
   otherwise derive it from the protected token file, including without `.claude.json`, so exhaustion is recorded.
   A token sign-in fixture also needs a server usage response; the token's presence alone never proves sign-in.
+- Scope-console facts come from `hosts --json --scope` inside the scope, never its public sampler,
+  which omits confidential runs. Shared scope queue ids use the scope marker's hex (`scope=<hex>`),
+  local ids its sanitized name (`local=<word>`); a store or origin only narrows repo membership.
+  A facts reader needs a member clone; only the document writer needs the anchor. Health reads
+  metadata on the yard, else the primary laptop, and emits markers and ages only. Scoped peers come
+  from the scope's own yard, berths or repo hosts, never the fleet's alias lists: a fleet peer outside
+  the scope hears its name and reads unread forever.
 - Login facts belong to the core's `hooks/login_road.py`, including delivery support. Linux agy moves only
   with HOME: each row's state dir ends in `.gemini`. Orca's unnamed quota card proves only the native-home row;
   never reuse it for another home. A macOS keychain probe uses metadata only: exit 44 means no item, while an

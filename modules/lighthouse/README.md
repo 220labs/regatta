@@ -63,6 +63,14 @@ their session ends: these two modes never boot out a session or stop its runners
 Spotlight's volume indexing is system-wide and stays an owner's separate step on each host:
 `sudo mdutil -a -i off`. It is never run by `quiet-account` or the daily health pass.
 
+`hosts --json --scope NAME` is a separate read, allowed only inside that confidential scope.
+It returns its runs, queue entries and login windows, including configured ssh peers; a missing
+reader or unreachable peer stays unread. A worker needs a member clone, while the console writer
+needs its anchor. Sampler flags are refused with `--scope`. The shared sampler still emits counts
+for confidential work. Daily health reads document ages on the scope's yard, or the primary laptop
+for a scope with no yard, and reports stale or missing documents and Team pages left without a
+valid `sheep` block. These health lines name scopes only by their markers.
+
 ## Finish ceilings
 
 Finishes may use a separate week ceiling for a login of any provider:

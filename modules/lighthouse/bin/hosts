@@ -12,12 +12,18 @@
                      once more: claude-lock-reread, reread_soon). Never a
                      session's job, bar --no-history (reef plan's): it reads the history and adds no point, as
                      `hosts read` samples
-    hosts [read] [--json]
+    hosts [read] [--json] [--scope NAME]
                      every host's row merged with the fleet's queue, the logins and this host's peer records: the
                      page's state. This host's row is sampled here, never pushed; every other host with a row on the
                      ref is the ref's, `no_sample` where that row does not parse (a host that never put one is not
                      listed). `dispatch-queue retire HOST --why TEXT` hides a retired host, including this host's
                      local sample, until the owner un-retires it. Without --json, a line per host and retirement
+
+    hosts --json --scope NAME
+                     inside that confidential scope only (exit 3 outside, on ambiguous membership or an unreadable
+                     registry): its own runs, queue entries and login windows, with authorized reads on configured
+                     ssh peers. A peer without its anchor can read facts from a member clone. Missing sources stay
+                     unread; no scoped sample can be published. The shared reader and sampler do not use this road.
 
 Where the numbers come from. The runs: the run record files (run-seed-runs/*.json), read in process through
 dispatch-rc's live() with no reaping — never `dispatch-rc status`, whose status() ends a running orphan
@@ -131,8 +137,8 @@ def run(name, *args, input=None, env=None, timeout=TIMEOUT):
     return r.returncode, r.stdout
 
 
-def run_json(name, *args, env=None):
-    rc, out = run(name, *args, env=env)
+def run_json(name, *args, env=None, timeout=TIMEOUT):
+    rc, out = run(name, *args, env=env, timeout=timeout)
     try:
         return json.loads(out) if out.strip() else None
     except ValueError:
@@ -168,8 +174,14 @@ def rc_mod():
 
 # ---- the logins ----------------------------------------------------------------------------------------
 
-def login_rows():
-    rows = run_json("account", "limits", "--all", "--parked", "--json", "--cached")
+def login_rows(unread=False, timeout=TIMEOUT):
+    """Login facts; scoped readers retain a failed or malformed response as None (a row's null limits is account's
+    own "no reading", never malformed)."""
+    rows = run_json("account", "limits", "--all", "--parked", "--json", "--cached", timeout=timeout)
+    if unread and (not isinstance(rows, list) or any(
+            not isinstance(r, dict) or not isinstance(r.get("label"), str) or not r["label"].strip()
+            or not (r.get("limits") is None or isinstance(r.get("limits"), dict)) for r in rows)):
+        return None
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
@@ -1080,13 +1092,13 @@ def park_word(park):
     return PARK_OTHER
 
 
-def queue_view(d):
+def queue_view(d, accepts=None):
     """The fleet's queue as the page shows it: the fleet store only, no `confined` entry, an entry's names and
     numbers only (never its args, env, note, cwd or paths; the waiting session's first 8). Every kept entry's repo is
     judged as a run's is, so the store alone is no fence; a registry that does not read drops every entry."""
     out, dropped, local_only = [], 0, 0
-    reg, torn = common.read_registry()
-    target = None if torn else common.scope_resolver(reg).target
+    reg, torn = common.read_registry() if accepts is None else (None, False)
+    target = None if torn or accepts is not None else common.scope_resolver(reg).target
     for e in (d or {}).get("entries") or []:
         if not isinstance(e, dict):
             continue
@@ -1098,12 +1110,18 @@ def queue_view(d):
             local_only += 1
         # `done` (queue-no-eat S3): a ledger job proved, cancelled or superseded, kept ENDED_TTL as its record; it holds
         # no step, so the page drops it as it drops `ended`
-        if store not in KEEP_STORES or e.get("confined") or target is None or e.get("state") in ("ended", "done"):
+        if e.get("state") in ("ended", "done"):
+            dropped += accepts is None
+            continue
+        if accepts is not None:
+            if not accepts(e):
+                continue
+        elif store not in KEEP_STORES or e.get("confined") or target is None:
             dropped += 1
             continue
         word = str(e.get("repo") or "")
-        scopes, split = target(word if word.startswith("/") else str(common.PROJECTS / word)) if word else (frozenset(), "no repo")
-        if scopes or split:
+        scopes, split = target(word if word.startswith("/") else str(common.PROJECTS / word)) if word and target else (frozenset(), "no repo")
+        if accepts is None and (scopes or split):
             dropped += 1
             continue
         v = {k: e[k] for k in ENTRY_KEYS if k in e}
@@ -1211,7 +1229,15 @@ def ref_word(why):
 
 
 def cmd_read(a):
-    d = read()
+    if getattr(a, "scope", None) is not None:
+        import scope_console
+        try:
+            d = scope_console.read_hosts(sys.modules[__name__], a.scope, local=a.scope_local)
+        except scope_console.Refused as exc:
+            print("hosts --scope: refused — %s" % exc, file=sys.stderr)
+            return 3
+    else:
+        d = read()
     if a.json:
         print(json.dumps(d, sort_keys=True))
         return 0
@@ -1229,7 +1255,7 @@ def cmd_read(a):
         print("%-14s %s · load %s/core · %s runs%s · %d min ago" % (
             name, hr.get("reason", "?"), ld.get("per_core_5m", "?"), len(runs) if isinstance(runs, list) else "?",
             " (+%s confined)" % fn["confined"] if fn.get("confined") else "", age))
-    for name, row in (d["retired"] or {}).items():
+    for name, row in (d.get("retired") or {}).items():
         print("%-14s retired · %s · %s" % (name, row["who"], row["why"]))
     q = d["queue"]
     rel = q.get("relayed") or 0
@@ -1242,12 +1268,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="hosts", description=__doc__.split("\n\n")[0])
     ap.add_argument("verb", nargs="?", default="read", choices=("read", "sample"))
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--scope", help="inside a confidential scope: its own runs, queue and login only")
+    ap.add_argument("--scope-local", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--put", action="store_true")
     ap.add_argument("--refresh", action="store_true", help="with --put: put the row whatever it says (the sweep's)")
     ap.add_argument("--host")
     ap.add_argument("--cap", type=int)
     ap.add_argument("--no-history", action="store_true", help="read the history, add no point to it (reef plan's)")
     a = ap.parse_args(argv)
+    if (a.scope is not None and (a.verb != "read" or not a.json or a.put or a.refresh or a.host or a.cap is not None or a.no_history)) or (a.scope_local and a.scope is None):
+        ap.error("--scope requires read --json, with no sampler options")
     if a.verb == "sample":
         return cmd_sample(a)
     return cmd_read(a)
