@@ -267,11 +267,17 @@ has "$T/ask-ci.out" "API POST /repos/o/r/labels" "pr ask-ci ensures the ci-asked
 has "$T/ask-ci.out" "API POST /repos/o/r/issues/7/labels" "  and labels the PR ci-asked through the token"
 has "$T/ask-ci.out" "labelled \`ci-asked\`" "  reporting it"
 lacks "$T/ask-ci.out" "EDITED" "  leaving an owner's unmarked hold and body untouched"
+lacks "$T/ask-ci.out" "labels/ci-round" "  and a plain ask (a round's) leaves ci-round as it is"
+PR_OWNER_HOLD=1 PR_LABELED=1 run "$T/ask-full.out" ask-ci --full
+has "$T/ask-full.out" "API DELETE /repos/o/r/issues/7/labels/ci-round" "pr ask-ci --full (/finish's) takes ci-round off (ci-churn S1)"
+d="$(grep -n 'labels/ci-round' "$T/ask-full.out" | head -1 | cut -d: -f1)"; a="$(grep -n 'issues/7/labels$' "$T/ask-full.out" | head -1 | cut -d: -f1)"
+if [ -n "$d" ] && [ -n "$a" ] && [ "$d" -lt "$a" ]; then echo "  ok   before it adds ci-asked, so the landing's push runs the full road"
+else echo "  FAIL before it adds ci-asked (ci-round at ${d:-none}, ci-asked at ${a:-none})"; fails=$((fails+1)); fi
 PR_NONE=1 run "$T/ask-none.out" ask-ci
 has "$T/ask-none.out" "no open pull request for claude/t/topic — nothing to ask" "pr ask-ci with no open PR is a quiet no-op"
 lacks "$T/ask-none.out" "EXIT" "  exiting 0"
 run "$T/ask-opt.out" ask-ci --x
-has "$T/ask-opt.out" "pr ask-ci: no options" "pr ask-ci refuses unknown options"
+has "$T/ask-opt.out" "pr ask-ci: the one option is --full" "pr ask-ci refuses unknown options"
 PR_CI_HOLD=1 PR_LABELED=1 PR_ASKED=1 run "$T/ready-ask.out" ready --title t --body-file /dev/null
 has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/ci-asked" "pr ready removes ci-asked"
 has "$T/ready-ask.out" "API DELETE /repos/o/r/issues/7/labels/hold" "  and releases build CI's hold"

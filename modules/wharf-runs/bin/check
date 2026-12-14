@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check — the PR's CI by default; local inputs here, local suites under slots when CI cannot answer.
 #
-#   bin/check [<checkout>] [--ci-wait MIN] [--ci-pending MIN] [--ci-merge-main|--ci-no-merge] [--out <dir>]
+#   bin/check [<checkout>] [--ci-wait MIN] [--ci-pending MIN] [--ci-merge-main|--ci-no-merge] [--ci-full] [--out <dir>]
 #   bin/check [<checkout>] [--local] [--only <script>…] [--full] [--fresh] [--out <dir>]
 #   bin/check <worktree> --builder   a vendor build's check: CI first, as the default road; landing-only commands
 #                (plugin validate, the publish gate, 220labs.dev's private-word scan) skipped: on the CI road a SKIP line, never run nor UNRUN. Once
@@ -130,6 +130,12 @@
 #                /finish uses local checks when main moved unless --ci-merge-main explicitly allows
 #                a merge (the owner's yes, refused unattended).
 #                --ci-no-merge refuses a moved main (the curated /finish tip must be rebased).
+#                A round or the full scope (ci-churn S1, 2026-12-13; the owner: "patches should only run affected
+#                tests, not everything. Finish runs everything anyways"): an ask is a round unless the worktree's git
+#                dir holds claude/finishing (/finish's marker) or --ci-full is given. A round labels the PR ci-round
+#                and Linux CI runs only the suites the change since an earlier judged head reaches, under the status
+#                `check-linux: round`, which no rule requires; a full ask takes the label off and is judged as before
+#                (/finish passes --ci-full, and its `pr ask-ci --full` takes the label off before its own push).
 #                A PR GitHub reads DIRTY runs no CI: said at once from its mergeStateStatus, never after the
 #                wait; the caller's own PR takes main once (a curated one rebased, pushed with a lease; a build's
 #                merged) and waits on the new head; anyone else's falls back naming it (check_ci.py's header).
@@ -244,7 +250,7 @@ linger_here() {
 }
 check_t0=$(date +%s)   # the --ci-pending window counts from here
 wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""; wt_named=""; hand=()
-ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_logs=""; pending=""; pending_set=""; linger_on=""; linger_pid=""
+ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_full=""; ci_logs=""; pending=""; pending_set=""; linger_on=""; linger_pid=""
 # a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it; under --main-red
 # (found before any other option is read) it writes the compare's stop record, which that caller polls for
 for mr_a in "$@"; do   # the last --main-red, as the option loop keeps it
@@ -291,6 +297,7 @@ while [ $# -gt 0 ]; do
     --ci-wait) [ $# -ge 2 ] || refuse "--ci-wait needs minutes"; ci_wait="$2"; ci_wait_set=1; mode=""; shift 2; continue ;;
     --ci-merge-main) ci_merge=1; mode=""; shift; continue ;;
     --ci-no-merge) ci_merge=never; mode=""; shift; continue ;;
+    --ci-full) ci_full=1; mode=""; shift; continue ;;
     -h|--help) sed -n '2,/^set -u/{ /^set -u/d; p; }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) refuse "unknown option $1" ;;
   esac
@@ -652,7 +659,7 @@ else
     CHECK_CI_PENDING="$pending_s" CHECK_CI_T0="$check_t0" \
     CHECK_CI_SKIP="$(printf '%s\n' "${ci_skip[@]+"${ci_skip[@]}"}")" \
     CHECK_CI_UNRUN="$(printf '%s\n' "${ci_unrun[@]+"${ci_unrun[@]}"}")" \
-    CHECK_CI_BUILDER="$builder" \
+    CHECK_CI_BUILDER="$builder" CHECK_CI_FULL="${ci_full:-${CHECK_CI_FULL:-}}" \
       python3 "$(cd "$(dirname "$0")" && pwd)/check_ci.py" "$wt" "$out" "$ci_wait" "${ci_merge:-0}" "${ci:-reuse}" &
     cip=$!
     ci_signal() {

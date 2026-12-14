@@ -62,6 +62,17 @@ import planmerge
 
 MARK = "<!-- wharf-runs check --ci -->"
 CI_ASKED = "ci-asked"
+# ci-churn S1 (2026-12-13; the owner: "patches should only run affected tests, not everything. Finish runs everything
+# anyways"): an ask is a round unless /finish's marker or --ci-full says full. A round labels the PR ci-round before its
+# push; check-linux then runs only the suites the change since an earlier judged head reaches and posts ROUND_CTX, a
+# status no rule requires, so a round green never lands a PR: a mistake stalls at finish. A round wait takes ROUND_CTX
+# where the head has it, else the required Linux context (a PR whose check-linux.yml predates S1 ignores the label and
+# judges the whole scope, which a round accepts). A full ask takes the label off before a push of its own; /finish
+# pushes before its check, so its `pr ask-ci --full` takes it off first, and its check says --ci-full.
+CI_ROUND = "ci-round"
+ROUND_CTX = "check-linux: round"
+LINUX_CTX = "ci/circleci: check-linux"
+FINISHING_TTL = 2 * 3600   # wharf's checkpoint hook's: an older /finish marker is an abandoned finish
 PR_FIELDS = "number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels"
 CURATED = "curated by `/finish`"
 # check owns this explicit list: CI has no private word list and no overlay marker. Match contract commands
@@ -259,6 +270,8 @@ class CI:
         self.dirty_read = False   # a DIRTY read on the PR since complete() last entered: no verdict owed, no PENDING
         self.asked_ci = False   # this run added ci-asked and clears it once wait() returns a verdict
         self.ask_label_ensured = False
+        self.round = self.round_asked()
+        self.had_round = False   # check() reads the PR's ci-round label before hold() rewrites its labels
         self.head_moved = False   # set when wait() exits on same_head() False: never strip a newer push's ci-asked
         if os.environ.get("CHECK_CI_PENDING"):
             try:
@@ -825,7 +838,7 @@ class CI:
         if self.git("rev-parse", head + "^{tree}", ok=(0, 128)) != tree:
             return False
         rows = self.pend_going(self.patient(self.checks, pr["number"]))
-        groups = [[r for r in rows if r.get("name") == n] for n in names]
+        groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
         green = all(g and all(r.get("bucket") == "pass" for r in g) for g in groups)
         reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
         red = bool(reds) and not self._void_reds(reds, head)
@@ -1121,6 +1134,61 @@ class CI:
                     "--description", "check asked for CI on a held PR", ok=(0, 1))
             self.ask_label_ensured = True
 
+    @staticmethod
+    def labelled(pr, name: str) -> bool:
+        return bool(pr and any(isinstance(l, dict) and l.get("name") == name for l in pr.get("labels") or []))
+
+    def round_asked(self) -> bool:
+        """A round, unless CHECK_CI_FULL is set (check's --ci-full) or the worktree's git dir holds claude/finishing,
+        the marker /finish sets before its check (its step 6). A git dir that will not read is full: the safe side."""
+        if os.environ.get("CHECK_CI_FULL"):
+            return False
+        try:
+            gd = subprocess.run(["git", "-C", str(self.wt), "rev-parse", "--absolute-git-dir"], capture_output=True,
+                                text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if gd.returncode != 0 or not gd.stdout.strip():
+            return False
+        marker = os.path.join(gd.stdout.strip(), "claude", "finishing")
+        try:   # one older than the checkpoint hook's FINISHING_TTL (2 h) is an abandoned /finish: a round again
+            return time.time() - os.path.getmtime(marker) >= FINISHING_TTL
+        except OSError:
+            return True
+
+    def round_label(self, pr):
+        """Before a push: a round puts ci-round on the PR, a full ask takes it off (a failed removal is a red road:
+        the label left would make check-linux judge a round where a full verdict is owed)."""
+        has = self.had_round or self.labelled(pr, CI_ROUND)
+        if self.round:
+            self.ensure_round_label()
+            self.gh("pr", "edit", str(pr["number"]), "--add-label", CI_ROUND)
+            if not has:
+                pr["labels"] = [l for l in (pr.get("labels") or []) if isinstance(l, dict)] + [{"name": CI_ROUND}]
+        elif has:
+            self.gh("pr", "edit", str(pr["number"]), "--remove-label", CI_ROUND)
+            pr["labels"] = [l for l in (pr.get("labels") or []) if not (isinstance(l, dict) and l.get("name") == CI_ROUND)]
+
+    def create_labels(self) -> str:
+        """A new PR's labels, each made first where the repo lacks it: held and asked, and ci-round in a round."""
+        self.ensure_ask_label()
+        if self.round:
+            self.ensure_round_label()
+        return "hold," + CI_ASKED + ("," + CI_ROUND if self.round else "")
+
+    def ensure_round_label(self):
+        self.gh("label", "create", CI_ROUND, "--color", "C5DEF5",
+                "--description", "check-linux runs only what this round's change reaches", ok=(0, 1))
+
+    def judged_names(self, names, rows):
+        """The names a verdict is read under: in a round, the required Linux context stands for ROUND_CTX wherever
+        the head has a ROUND_CTX row (S1's check-linux.yml), else for itself (an older workflow's whole-scope verdict)."""
+        if not self.round or not any(r.get("name") == ROUND_CTX for r in rows):
+            return names
+        if any(r.get("name") == LINUX_CTX and r.get("bucket") == "pass" for r in rows):
+            return names   # a full green on this head proves more than any round (the S1 review)
+        return [ROUND_CTX if n == LINUX_CTX else n for n in names]
+
     def ask_ci(self, pr):
         """Label the PR `ci-asked` before a push so check-linux runs on a held PR (ci-linux-scope S5 / ci-solid S13)."""
         self.ensure_ask_label()
@@ -1194,7 +1262,7 @@ class CI:
             # gh returns 8 for pending checks and 1 for failures or no checks yet. Missing
             # required contexts wait; malformed output and command errors are unavailable.
             rows = self.pend_going(self.patient(self.checks, number))
-            groups = [[r for r in rows if r.get("name") == n] for n in names]
+            groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it via a local fallback.
             reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
@@ -1233,13 +1301,15 @@ class CI:
                 passed = sum(bool(g) and all(r["bucket"] == "pass" for r in g) for g in groups)
                 self.ci_passed = passed
                 if passed == len(names):
-                    for n in names:
+                    for n in self.judged_names(names, rows):
                         self.say(time.strftime("%H:%M") + " rc=0 0s CI " + n)
                     if finish:
                         self.say("DONE %d/%d" % (passed, len(names)))
                     return 0
-                failures = [r for r in rows if r.get("bucket") in {"fail", "cancel"}
-                            or (r.get("name") in names and r.get("bucket") == "skipping")]
+                judged = self.judged_names(names, rows)
+                failures = [r for r in rows if (r.get("bucket") in {"fail", "cancel"} and (r.get("name") in judged
+                                                 or r.get("name") not in (LINUX_CTX, ROUND_CTX)))
+                            or (r.get("name") in judged and r.get("bucket") == "skipping")]
                 for i, row in enumerate(failures, 1):
                     self.say(time.strftime("%H:%M") + " rc=1 0s CI " + row["name"] + " — " + self.failure_lines(row, i))
                 return self.failed("%d/%d CI checks passed" % (passed, len(names)))
@@ -1401,6 +1471,7 @@ class CI:
             try:
                 commands = self.refresh_inputs()
                 head = self.git("rev-parse", "HEAD")
+                self.round_label(pr)   # a full ask must not leave a round's label for its new head (the S1 review)
                 self.ask_ci(pr)   # right before push: avoids spurious labeled run on old tip or leak on rebase conflict
                 self.push_lease(branch, remote, head)
             except PushUncertain:
@@ -1427,6 +1498,7 @@ class CI:
             commands = self.refresh_inputs()
             head = self.local_head = self.git("rev-parse", "HEAD")
             self.rehead()
+            self.round_label(pr)
             self.ask_ci(pr)   # right before push: avoids spurious labeled run on old tip or leak on merge conflict
             self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)
             self.mark_entered(head)
@@ -1481,8 +1553,8 @@ class CI:
         commands = self.refresh_inputs()
         self.local_head = self.git("rev-parse", "HEAD")
         pr = self.find_pr(branch)
-        has_asked = bool(pr and any(isinstance(l, dict) and l.get("name") == CI_ASKED
-                                    for l in pr.get("labels") or []))
+        has_asked = self.labelled(pr, CI_ASKED)
+        self.had_round = self.labelled(pr, CI_ROUND)   # read here: hold() rewrites the labels before round_label()
         if self.green(pr, names):
             if not self.reuse_only and has_asked:
                 self.asked_ci = True
@@ -1543,6 +1615,7 @@ class CI:
         if needs_merge:
             self.rehead()
         if pr:
+            self.round_label(pr)   # before ci-asked: its labeled event starts the trigger, which reads ci-round live
             self.ask_ci(pr)  # right before push: held PR's synchronize (or no-op push's labeled) needs ci-asked on
         self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)   # the head judged, never a later commit
         if pr:
@@ -1552,8 +1625,7 @@ class CI:
             body_file.write_text("Build check through PR CI. `/finish` still curates and lands this branch.\n\n"
                                  + MARK + "\n\n" + common.CI_HOLD_NOTE + "\n")
             # gh labels in a second call; a failed label call must leave a draft, never arm automerge.
-            self.ensure_ask_label()
-            self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label", "hold," + CI_ASKED,
+            self.gh("pr", "create", "--draft", "--head", branch, "--base", "main", "--label", self.create_labels(),
                     "--title", wip_title(branch), "--body-file", str(body_file))
             self.asked_ci = True
             pr = self.find_pr(branch)

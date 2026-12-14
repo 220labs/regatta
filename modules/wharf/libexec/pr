@@ -26,9 +26,10 @@
                                   marker and ownership note), so `pr ready` releases it; an
                                   owner's unmarked hold is kept and nothing claimed. /finish
                                   step 11.2, before it pushes onto a PR already ready.
-  pr ask-ci                       label this branch's PR `ci-asked` without touching `hold` or
+  pr ask-ci [--full]              label this branch's PR `ci-asked` without touching `hold` or
                                   the body (ci-linux-scope S5 / ci-solid S13), so a held PR's
                                   push runs check-linux; quiet no-op when no open PR exists yet.
+                                  --full (/finish's) first takes `ci-round` off: a full run.
   pr strays [--local]             the same check alone, offline — /finish step 9, before the push:
                                   exit 1 with the list, else `strays: none`
   pr strays --accept-prepared TIP  before any fetch/rebase, save this checkout's accepted local
@@ -101,6 +102,13 @@
                                   touches main. Exit 0 restacked, rerun or nothing to do, 1 refused, 2 not now
                                   (checks running, GitHub or git unanswerable, a lost lease);
                                   --all exits 0 or 2, each refusal on its PR.
+  pr carry-paths <before> <after> [--base <ref>]
+                                  check-linux.yml's round road (ci-churn S1): the paths whose patch differs
+                                  between <before> on its fork and <after> on its own, one a line, list files
+                                  counted as differing: what a round's change since <before> touches, main's
+                                  commits aside. Exit 0 with the list (empty: the same patch); 1 with a reason
+                                  when it cannot tell (a head not here, no fork point, a git that does not
+                                  answer), when the round runs every suite of its scope.
   pr carry <before> <after> [--base <ref>] [--scope <cmds>]
                                   CI's question after a push (check.yml, check-linux.yml): does <after>
                                   on <base> (default origin/main) add and remove, file by file and in
@@ -1182,6 +1190,33 @@ def carry_verdict(before, after, up, cwd=None, scope=None, derived=(), apart=Fal
         silent = f" but for {', '.join(names[:8])}{' …' if len(names) > 8 else ''} ({why})"
     lines = f"; {', '.join(by_lines[:8])}{' …' if len(by_lines) > 8 else ''} by its own lines, main's context aside" if by_lines else ""
     return True, f"the patch is {before[:8]}'s{silent}, list files aside ({', '.join(lists) or 'none'}){lines}"
+
+
+def carry_paths(before, after, up, cwd=None):
+    """The paths whose patch differs between <before> on its fork with <up> and <after> on its own: carry_verdict's
+    per-file test, list files counted as differing (a round runs what reads them), and no scope, no base_overlap:
+    main's commits are finish's to judge (ci-churn S1, the owner's "Finish runs everything anyways"). A path counts
+    the same only when both heads and both forks hold one entry, or its added and removed lines match in order in a
+    file a clean merge of the change onto main's copy makes. Raises RuntimeError where it cannot tell."""
+    for rev in (before, after, up):
+        if run(cwd, "cat-file", "-e", f"{rev}^{{commit}}").returncode:
+            raise RuntimeError(f"{rev[:12]} is not here")
+    f_old = run(cwd, "merge-base", up, before).stdout.strip()
+    f_new = run(cwd, "merge-base", up, after).stdout.strip()
+    if not f_old or not f_new:
+        raise RuntimeError("no merge base with " + up)
+    paths = names_between(cwd, f_old, before) | names_between(cwd, f_new, after)
+    differ = []
+    for p in sorted(paths):
+        if entry_at(cwd, before, p) == entry_at(cwd, after, p) and entry_at(cwd, f_old, p) == entry_at(cwd, f_new, p):
+            continue
+        try:
+            old, new = changed_lines(cwd, f_old, before, p), changed_lines(cwd, f_new, after, p)
+            if old is None or new is None or old != new or not clean_merge(cwd, f_old, f_new, before, after, p):
+                differ.append(p)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise RuntimeError(str(e)) from None
+    return differ
 
 
 def gh_pull(slug, n, tok):
@@ -3250,12 +3285,18 @@ def ci_asked_label():
 
 
 def cmd_ask_ci(args, slug, pr, branch, tok):
-    """Add `ci-asked` to this branch's open PR without touching `hold` or the body (ci-linux-scope S5)."""
-    if len(args) != 1:
-        sys.exit("pr ask-ci: no options")
+    """Add `ci-asked` to this branch's open PR without touching `hold` or the body (ci-linux-scope S5). `--full`
+    (/finish's, before its push) first takes `ci-round` off, so that push runs check-linux's full road, never a
+    round (ci-churn S1's review: the label a build's rounds left would make the landing's own push a round)."""
+    if args[1:] not in ([], ["--full"]):
+        sys.exit("pr ask-ci: the one option is --full")
     if not pr:
         print(f"pr ask-ci: no open pull request for {branch} — nothing to ask")
         return
+    if args[1:] == ["--full"]:
+        st, _ = common.api("DELETE", f"/repos/{slug}/issues/{pr['number']}/labels/ci-round", tok=tok)
+        if st not in (200, 204, 404):   # 404: the label was not on the PR
+            sys.exit(f"pr ask-ci: {pr['html_url']} kept `ci-round` (HTTP {st}): its push would be a round")
     lbl, st = add_ci_asked(slug, pr, tok)
     if st != 200:
         sys.exit(f"pr ask-ci: {pr['html_url']} could not be labelled `{lbl['name']}` (HTTP {st})")
@@ -3308,6 +3349,27 @@ def main():
         found = refuse_strays(up, branch, "clean", [])
         print("strays: none" if found is not None else f"strays: no {branch}-raw to judge by")
         return
+    if cmd == "carry-paths":
+        # check-linux.yml's round road, offline as `carry` is
+        pos, up, rest = [], f"origin/{main_branch()}", list(args[1:])
+        while rest:
+            a = rest.pop(0)
+            if a == "--base" and rest:
+                up = rest.pop(0)
+            elif a.startswith("--"):
+                sys.exit(f"pr carry-paths: unknown option {a}")
+            else:
+                pos.append(a)
+        if len(pos) != 2:
+            sys.exit("pr carry-paths: <before> <after> [--base <ref>]")
+        try:
+            got = carry_paths(pos[0], pos[1], up)
+        except RuntimeError as e:
+            print(f"pr carry-paths: {e}", file=sys.stderr)
+            sys.exit(1)
+        for p in got:
+            print(p)
+        sys.exit(0)
     if cmd == "carry":
         # CI's, offline: no token, no branch (a runner's checkout is a detached merge ref)
         pos, up, scope, rest = [], f"origin/{main_branch()}", None, list(args[1:])

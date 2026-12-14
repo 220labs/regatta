@@ -135,6 +135,12 @@ elif a[:5] == ['pr', 'edit', '17', '--add-label', 'hold']:
     if len(a) == 7: d['body'] = Path(a[6]).read_text().strip()
     labels = [l for l in d.get('labels', []) if l.get('name') != 'hold'] + [dict(name='hold')]
     d.update(held=True, labels=labels); save()
+elif a == ['label', 'create', 'ci-round', '--color', 'C5DEF5', '--description', "check-linux runs only what this round's change reaches"]:
+    sys.exit(1)  # an existing label, as the real gh returns
+elif a in (['pr', 'edit', '17', '--add-label', 'ci-round'], ['pr', 'edit', '17', '--remove-label', 'ci-round']):
+    if d.get('round_label_refused'): sys.exit(1)
+    labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-round'] + ([dict(name='ci-round')] if a[3] == '--add-label' else [])
+    d.update(labels=labels); save()
 elif a == ['pr', 'edit', '17', '--add-label', 'ci-asked']:
     if d.get('ask_refused'): sys.exit(1)
     labels = [l for l in d.get('labels', []) if l.get('name') != 'ci-asked'] + [dict(name='ci-asked')]
@@ -147,7 +153,8 @@ elif a == ['pr', 'ready', '17']:
     if not d.get('held') or '<!-- wharf-runs check --ci -->' not in d.get('body', ''): invalid()
     d['draft'] = False; save()
 elif a[:2] == ['pr', 'create']:
-    expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main', '--label', 'hold,ci-asked',
+    expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main',
+                '--label', 'hold,ci-asked' + ('' if os.environ.get('CHECK_CI_FULL') else ',ci-round'),
                 '--title', 'WIP: check ci', '--body-file']
     if a[:-1] != expected or not Path(a[-1]).is_file(): invalid()
     body = Path(a[-1]).read_text()
@@ -257,6 +264,8 @@ class CheckCI(unittest.TestCase):
                              'GIT_CONFIG_VALUE_', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')):
                 self.env.pop(k, None)
         self.env['CLAUDE_REPOS_JSON'] = str(self.registry)
+        # the cases below were written for the full road; a round's own cases unset it (ci-churn S1)
+        self.env['CHECK_CI_FULL'] = '1'
         # this host's memory is no case's input: room, unless a case says otherwise
         self.env['HEADROOM_SAMPLE'] = '50 0 0'
         self.env['CHECK_LOADAVG'] = '0.5 4'   # nor its CPU (check-fallback-load, 2026-11-30)
@@ -1266,6 +1275,19 @@ First step description.
         self.assertEqual(p.stdout.count('waiting up to'), 1, p.stdout)   # on the new head alone
         self.assertIn('head %s; waiting' % head[:12], p.stdout)
         self.assertFalse(any(e[:2] == ['git', 'merge'] for e in self.events()))
+
+    def test_dirty_retake_of_a_full_ask_takes_the_round_label_off_before_its_push(self):
+        # ci-churn S1 review: a full ask on a PR a round labelled, retaken on a DIRTY read, must not push the new head
+        # under `ci-round` (its trigger would judge a round, and the full ask would wait for a status never posted)
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold'), dict(name='ci-round')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        off = [i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-round']]
+        push = [i for i, e in enumerate(ev) if e[:2] == ['git', 'push']]
+        self.assertTrue(off and push, ev)
+        self.assertLess(off[0], push[-1], 'the label is off before the retake pushes')
 
     def test_dirty_curated_pr_read_unknown_first_is_read_again(self):
         # GitHub computes the merge state lazily after main moves: a first UNKNOWN is read again, and the DIRTY that
@@ -2624,6 +2646,65 @@ First step description.
         self.assertIn('branch already landed', p.stdout)
         self.assertFalse(any(e[:2] == ['git', 'push'] or e[:3] == ['gh', 'pr', 'create'] for e in self.events()))
 
+
+    def round_ci(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        self.out.mkdir(exist_ok=True)
+        return m
+
+    def test_round_or_full_per_ask(self):
+        # ci-churn S1: a round unless /finish's marker or --ci-full (CHECK_CI_FULL) says full
+        from unittest.mock import patch
+        m = self.round_ci()
+        with patch.dict(os.environ, {'CHECK_CI_FULL': ''}):
+            self.assertTrue(m.CI(self.wt, self.out, 1, False).round)
+            gd = Path(self.g('rev-parse', '--absolute-git-dir'))
+            (gd / 'claude').mkdir(exist_ok=True); (gd / 'claude/finishing').touch()
+            self.assertFalse(m.CI(self.wt, self.out, 1, False).round, "/finish's marker: full")
+            old = time.time() - m.FINISHING_TTL - 60
+            os.utime(gd / 'claude/finishing', (old, old))
+            self.assertTrue(m.CI(self.wt, self.out, 1, False).round, 'a marker past the TTL is an abandoned /finish')
+            (gd / 'claude/finishing').unlink()
+        with patch.dict(os.environ, {'CHECK_CI_FULL': '1'}):
+            self.assertFalse(m.CI(self.wt, self.out, 1, False).round, '--ci-full: full')
+
+    def test_round_reads_its_own_status(self):
+        # a round reads `check-linux: round` where the head has it, else the required Linux context; full never does
+        m = self.round_ci()
+        names = ['mac-tests', m.LINUX_CTX]
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.round = True
+        with_round = [dict(name='mac-tests'), dict(name=m.ROUND_CTX), dict(name=m.LINUX_CTX)]
+        self.assertEqual(ci.judged_names(names, with_round), ['mac-tests', m.ROUND_CTX])
+        self.assertEqual(ci.judged_names(names, [dict(name='mac-tests'), dict(name=m.LINUX_CTX)]), names,
+                         'an older workflow: its whole-scope verdict stands for the round')
+        full_green = [dict(name=m.ROUND_CTX, bucket='fail'), dict(name=m.LINUX_CTX, bucket='pass')]
+        self.assertEqual(ci.judged_names(names, full_green), names, 'a full green on the head stands over a round red')
+        ci.round = False
+        self.assertEqual(ci.judged_names(names, with_round), names, 'full: a round green never counts')
+
+    def test_round_labels_before_its_push_and_full_takes_it_off(self):
+        self.env.pop('CHECK_CI_FULL')
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        add = next(i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-round'])
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertLess(add, push, 'the label is on before the push its trigger reads it for')
+        # the next ask is a finish's: the label comes off before its push
+        (self.wt / 'more').write_text('more\n'); self.g('add', '.'); self.g('commit', '-qm', 'more')
+        self.calls.unlink()
+        self.env['CHECK_CI_FULL'] = '1'
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ev = self.events()
+        off = next((i for i, e in enumerate(ev) if e[:6] == ['gh', 'pr', 'edit', '17', '--remove-label', 'ci-round']), None)
+        self.assertIsNotNone(off, '\n'.join(map(str, ev)) + json.dumps(json.loads(self.state.read_text()).get('labels')))
+        push = next(i for i, e in enumerate(ev) if e[:2] == ['git', 'push'])
+        self.assertLess(off, push)
+        self.assertFalse(any(e[:6] == ['gh', 'pr', 'edit', '17', '--add-label', 'ci-round'] for e in ev))
 
     def test_required_contexts_from_origin_main(self):
         # a branch that narrows its own protection file does not narrow what its green means

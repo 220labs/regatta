@@ -3306,6 +3306,8 @@ if post:
     ans, code = "{}", "201"
 elif "/labels" in url:
     ans, code = os.environ.get("LABELS_JSON", "[]"), os.environ.get("LABELS_CODE", "200")
+elif "/pulls/" in url and os.environ.get("PULL_JSON"):
+    ans, code = os.environ["PULL_JSON"], "200"
 elif "/actions/runs/" in url:
     ans, code = os.environ.get("RUN_JSON", '{"status":"completed","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":".github/workflows/check-linux.yml","pull_requests":[{"number":7}]}'), "200"
 else:
@@ -3385,6 +3387,37 @@ PY
     "0" "S5 synchronize: gather rerun of a waiting head on a held PR after ci-asked left bypasses skip"
   check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…and runs its own share rather than leaving waits-on-run pending forever"
   grep -q '"state":"pending"' "$W/calls"; check "$?" "0" "…replacing the orphaned wait with its own pending"
+  # ci-churn S1: the round road. A PR labelled ci-round runs what round.py plans and posts `check-linux: round` only;
+  # the scratch checkout has no round.py, so the plan does not read and the round's whole scope runs
+  RP='{"labels":[{"name":"hold"},{"name":"ci-asked"},{"name":"ci-round"}],"body":"<!-- wharf-runs check --ci -->"}'
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' PULL_JSON="$RP")" "0" "S1 a ci-round PR: the round road"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] round=true ' "…its scope, as a round"
+  grep -q '"state":"pending","context":"check-linux:round"' "$W/calls"; check "$?" "0" "…pending under check-linux: round"
+  grep -q 'ci/circleci:check-linux' "$W/calls"; check "$?" "1" "…and never the required context"
+  grep -q "the earlier heads' verdicts did not read: the round's whole scope runs" "$W/out"; check "$?" "0" "…an unread plan runs the scope, said"
+  printf 'print("[]"); print("carried 1 of 1: helm from aaaaaaaa")\n' > "$W/co/.github/ci/round.py"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' PULL_JSON="$RP")" "0" "S1 a round whose suites all carry"
+  grep -q '"state":"success","context":"check-linux:round","description":"round:carried1of1:helmfromaaaaaaaa"' "$W/calls"
+  check "$?" "0" "…posts its round green at once"
+  grep -q 'road=' "$W/ghout"; check "$?" "1" "…and starts no suites"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' PULL_JSON='{"labels":[{"name":"ci-round"}],"body":"curated by `/finish`"}')" \
+    "0" "S1 a ci-round label on a PR /finish curated"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…takes the full road"
+  grep -q 'check-linux:round' "$W/calls"; check "$?" "1" "…posting no round status"
+  check "$(step3 labeled LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' PULL_JSON="$RP" \
+    STATUS_JSON='{"statuses":[{"context":"check-linux: round","state":"success","target_url":"https://github.com/acme/demo/actions/runs/9"}]}')" \
+    "0" "S1 a label event on a head a round already judged"
+  check "$(cat "$W/calls") $(tr '\n' ' ' < "$W/ghout")" " waits=true " "…spends nothing"
+  # a round whose change no Linux suite reaches (docs alone) is green at once, as the full road's NONE (the S1 review)
+  cp "$W/co/.github/ci/share.sh" "$W/share.keep"
+  printf 'case "$1" in linux-ids) echo %s ;; scope) echo "NONE docs alone: no Linux suite reached" ;; esac\n' "'[\"helm\"]'" \
+    > "$W/co/.github/ci/share.sh"
+  check "$(step3 synchronize LABELS_JSON='[{"name":"hold"},{"name":"ci-asked"}]' PULL_JSON="$RP")" "0" "S1 a docs-only round"
+  grep -q '"state":"success","context":"check-linux:round","description":"round:docsalone:noLinuxsuitereached"' "$W/calls"
+  check "$?" "0" "…posts its round green at once, running nothing"
+  check "$(grep -c 'road=actions' "$W/ghout")" "0" "…and starts no suite"
+  cp "$W/share.keep" "$W/co/.github/ci/share.sh"
+  rm -f "$W/co/.github/ci/round.py"
 else
   echo "  skip the twin has no check-linux.yml"
 fi
@@ -3411,7 +3444,7 @@ PY
   check "$(sed -n 2p "$G/perms")" "trigger [('actions', 'read'), ('contents', 'read'), ('pull-requests', 'read'), ('statuses', 'write')]" "…the trigger reads pull requests and runs (the wait), keeps its status write"
   check "$(sed -n 3p "$G/perms")" "suite [('contents', 'read')]" "…the suite, where the PR's own code runs, reads contents only"
   check "$(sed -n 4p "$G/perms")" "gather [('actions', 'write'), ('contents', 'read'), ('pull-requests', 'read'), ('statuses', 'write')]" "…gather reads pull requests, keeps its status write, reruns a waiting head's own run"
-  check "$(sed -n 5p "$G/perms")" "gather env ['GH_TOKEN', 'PR', 'REPO', 'RESULT', 'SHA', 'URL']" "…its step's env names what the step reads, the PR's number among them"
+  check "$(sed -n 5p "$G/perms")" "gather env ['GH_TOKEN', 'PR', 'REPO', 'RESULT', 'ROUND', 'SHA', 'URL']" "…its step's env names what the step reads, the PR's number among them"
   bash -n "$G/step.sh"; check "$?" "0" "gather's step parses as bash"
   cat > "$G/bin/curl" <<'PY'
 #!/usr/bin/env python3
@@ -3509,6 +3542,13 @@ PY
   check "$(gather failure bbb2)" "0" "a suite failed: failure status posted, job exits 0"
   check "$(posted)" "failure " "…posted"
   check "$(POST_CODE=500 gather failure bbb2)" "1" "status POST refused: the job still fails"
+  # ci-churn S1: a round's gather posts the round context alone (no rule requires it), never the required one.
+  check "$(ROUND=true gather success aaa1)" "0" "a round: every reached suite passed"
+  check "$(posted)" "" "…no check-linux status: a round green never lands a PR"
+  grep -q 'statuses/aaa1 {"state":"success","context":"check-linux:round","description":"round:' "$G/calls"
+  check "$?" "0" "…the round context, its description saying round"
+  check "$(ROUND=true HEAD_TARGET=https://github.com/acme/demo/actions/runs/9 gather success bbb2)" "0" "a round, a newer head waiting on this run"
+  check "$(grep -c 'statuses/bbb2' "$G/calls")" "0" "…forwards nothing: a round's verdict stays on its own head"
   # landing-churn: the forward. A PR head whose check-linux status names this run (the trigger's wait) gets this run's
   # verdict too, this run its target; a head that does not wait on it gets nothing.
   on() { grep -o "statuses/[a-z0-9]* {\"state\":\"[a-z]*\"" "$G/calls" | sed -E 's/statuses\/([a-z0-9]*) \{"state":"([a-z]*)"/\1:\2/' | tr '\n' ' '; }
@@ -3625,7 +3665,7 @@ PY
   check "$(sed -n 3p "$P/shape")" "perms [('actions', 'write')]" "supersede holds actions: write alone"
   check "$(sed -n 4p "$P/shape")" "needs trigger True True True True False" "…after the trigger, skipped when it waits, on closed too, never for a fork, never in a cancelled run"
   check "$(sed -n 5p "$P/shape")" "steps ['run']" "…one step, no checkout: no PR code beside that token"
-  check "$(sed -n 6p "$P/shape")" "trigger outputs ['ids', 'road', 'routing', 'waits']" "the trigger says whether it waits"
+  check "$(sed -n 6p "$P/shape")" "trigger outputs ['ids', 'road', 'round', 'routing', 'waits']" "the trigger says whether it waits"
   bash -n "$P/step.sh"; check "$?" "0" "supersede's step parses as bash"
   cat > "$P/bin/curl" <<'PY'
 #!/usr/bin/env python3

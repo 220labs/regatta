@@ -1002,6 +1002,14 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   # every module whose script lists shards (wharf-runs, wharf, and keel's and helm's guarded commands):
   # counted from the Linux list itself, apart from what share.sh derives, so a lost selector fails here
   check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -cE '^(wharf-runs|wharf|keel|helm)-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
+  # a round's reach (ci-churn S1): ROUND_PATHS stands for the fork's diff, and none reached is none, never the whole list
+  check "$(ROUND_PATHS="" bash "$T/sc/.github/ci/share.sh" linux-ids "$at")" "[]" "share.sh linux-ids, ROUND_PATHS empty: no suite"
+  check "$(ROUND_PATHS="docs/x.md" bash "$T/sc/.github/ci/share.sh" linux-ids "$at" | grep -c '"regatta"')" "0" \
+    "…a doc alone: no module's suite"
+  check "$(ROUND_PATHS="modules/regatta/lib/x.py" bash "$T/sc/.github/ci/share.sh" linux-ids "$at" | grep -c '"regatta"')" "1" \
+    "…a core file: the core's suite"
+  check "$(ROUND_PATHS=".github/workflows/x.yml" bash "$T/sc/.github/ci/share.sh" linux-ids "$at")" \
+    "$(bash "$T/sc/.github/ci/share.sh" linux-ids)" "…a .github/ path: the whole Linux list"
   echo "the Macs' PR job is scoped: share.sh macos --scoped (free-ci S3)"
   # A fixture repo: three module suites that each leave a `ran-<name>` file, a on the Linux list, c declaring
   # nothing, so the macOS share holds b and c. A pull request's checkout is a merge commit: HEAD^1 the base.

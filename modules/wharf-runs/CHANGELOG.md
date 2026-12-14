@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- ci-churn (2026-12-13): `check --ci` asks for a round unless `/finish`'s marker or `--ci-full` says full. A round
+  labels the PR `ci-round`, and check-linux runs only the suites the change since an earlier judged head reaches,
+  posting `check-linux: round`, which no rule requires, so a round green never lands a PR; a round's wait reads that
+  status (else the required one). A full ask takes the label off before its push. `check_scope.py` places
+  `.claude/workflow.json` in the core's suites alone (`ROOT_READERS`; the core's `classes.sh` reads it), instead of
+  the whole line (docs/ci-churn-2026-12-13.md).
+
 - codex-sandbox-tmp (2026-12-12): a Codex build's, harness run's or Orca worker's scratch (its TMPDIR) is made, on a
   Mac, under the home folder's `.rcx/<checkout digest>` (`codex.scratch_parent`), on HOME's walk, instead of in
   `/private/var/folders` or `/private/tmp`, which the fence denies whole. A denied root refuses its own `stat`, and

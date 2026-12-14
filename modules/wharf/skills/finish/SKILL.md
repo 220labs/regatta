@@ -216,8 +216,8 @@ Steps 6–9 in full: `curate.md`; read it as step 6 starts, past step 4's gate.
        keel has it. A build's review covered the change: `covered.md`'s step 11.1 part.
     2. **Push** with the named lease (`--force-with-lease=refs/heads/<branch>:<tip>`) after the containment proof
        (a fail: stop, `rm` the `finishing` marker, back to step 5), the PR held (a ready PR or a `hold` label:
-       `holds.md`). Then `check <this worktree> --ci --ci-no-merge --out <dir>` with step 1's review gate in
-       parallel; red: fix, commit, rebase, repeat until both pass; no other push before `pr ready`.
+       `holds.md`). Then `check <this worktree> --ci --ci-full --ci-no-merge --out <dir>` beside step 1's review gate;
+       red: fix, commit, rebase, repeat until both pass; no other push before `pr ready`.
     3. `pr ready --body-file <report>` (`--hold` in this `/finish`'s arguments: `pr ready --hold --body-file
        <report>`, then no 11.4).
     4. **On the laptop (this host is `regatta/laptop`)** — the owner's `/finish` (typed, or asked for: "An agent

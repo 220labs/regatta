@@ -546,7 +546,24 @@ for b in sorted(bases):
         # the whole list, never an empty matrix.
         verify || exit 2
         lx="$(linux_ids)" || exit 2
-        if [ -n "${2:-}" ]; then
+        # ROUND_PATHS set (check-linux.yml's round road, ci-churn S1): the paths a round's change touches, one a line,
+        # judged instead of the fork's diff; none reached is an empty list there, never the whole one (the round runs
+        # only what it reaches, and the trigger posts its green at once). A .github/ path still runs the whole list.
+        if [ -n "${2:-}" ] && [ -n "${ROUND_PATHS+set}" ]; then
+            changed="$ROUND_PATHS"
+            [ -n "$(printf '%s' "$changed" | tr -d '[:space:]')" ] || { echo '[]'; exit 0; }
+            if ! printf '%s\n' "$changed" | grep -q -E '^(\.github/|modules/wharf-runs/bin/check_scope\.py$)'; then
+                pairs="$(ids | while IFS=$'\t' read -r id cmd; do on_linux "$id" "$lx" && printf '%s\t%s\n' "$id" "$cmd"; done)"
+                verdicts="$(CHECK_CMDS="$(printf '%s\n' "$pairs" | cut -f2-)" \
+                            python3 "$repo/modules/wharf-runs/bin/check_scope.py" "$repo" "$2" "$changed")" || exit 2
+                lx="$(PAIRS="$pairs" VERDICTS="$verdicts" python3 -c '
+import os, sys
+ids = [l.split("\t", 1)[0] for l in os.environ["PAIRS"].split("\n") if l]
+vs = [l.split("\t", 1)[0] for l in os.environ["VERDICTS"].split("\n") if l and not l.startswith("SCOPE")]
+if len(ids) != len(vs): sys.exit("share.sh: check_scope.py gave %d verdicts for %d ids" % (len(vs), len(ids)))
+print(" ".join(i for i, v in zip(ids, vs) if v == "RUN"))')" || exit 2
+            fi
+        elif [ -n "${2:-}" ]; then
             mb="$(git -C "$repo" merge-base "$2" HEAD 2>/dev/null)" || { echo "share.sh: no fork point from $2" >&2; exit 2; }
             changed="$(git -C "$repo" -c core.quotePath=false diff --no-renames --name-only "$mb" HEAD)" || exit 2
             if ! printf '%s\n' "$changed" | grep -q -E '^(\.github/|modules/wharf-runs/bin/check_scope\.py$)'; then

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- ci-churn (2026-12-13): `pr carry-paths <before> <after> [--base REF]` lists the paths whose patch differs between
+  two heads, each against its own fork (carry_verdict's per-file test, list files counted, main's commits aside), for
+  check-linux.yml's round road; its round planner, `.github/ci/round.py`, gets its cases in `tests/test_round.py`
+  (the tools shard). Linux PR CI spent 2,754 suite-hours in two days, a build's every round running the whole patch's
+  scope (docs/ci-churn-2026-12-13.md).
+
 - finish-read-late: `/finish`'s spine opens a step's file when the run reaches that step, never ahead, one Read per
   file. It said "read it now" of each, and the first run on the spine opened eight of them by its sixth turn (four
   twice, a `cat` of two being cut at the Bash output cap), so it loaded nearly as much text as before the split.

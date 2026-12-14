@@ -195,6 +195,18 @@ prrun "$T/ap2.out" carry "$OLD" "$NEW2"
 has "$T/ap2.out" "RUN main changed modules/m/test.sh since" "pr carry: main changed a file in the patch's module meanwhile: runs"
 has "$T/ap2.out" "in modules/m/ beside the patch: the two never ran together" "  …and says why"
 has "$T/ap2.out" "EXIT 1" "  exit 1"
+# ci-churn S1: a round's question is only what its own change touched, main's commits aside (finish judges those)
+prrun "$T/cp1.out" carry-paths "$OLD" "$NEW2"
+check "$(grep -v '^EXIT' "$T/cp1.out")" "" "pr carry-paths: the same patch rebased over main's change to its module: no path"
+has "$T/cp1.out" "EXIT 0" "  exit 0"
+git -C "$R" checkout -q -b cp2 "$NEW2"; printf 'c\n' > "$R/modules/m/code.sh"; mkdir -p "$R/docs"; printf 'd\n' > "$R/docs/n.md"
+printf -- '- a line\n' > "$R/TODO.md"; git -C "$R" add -A; git -C "$R" commit -qm "m: code again"
+CP2=$(git -C "$R" rev-parse HEAD); git -C "$R" checkout -q --detach
+prrun "$T/cp2.out" carry-paths "$OLD" "$CP2"
+check "$(grep -v '^EXIT' "$T/cp2.out" | tr '\n' ' ')" "TODO.md docs/n.md modules/m/code.sh " \
+  "pr carry-paths: a round's own change, list files and docs included, one path a line"
+prrun "$T/cp3.out" carry-paths 0000000000000000000000000000000000000001 "$CP2"
+has "$T/cp3.out" "EXIT 1" "pr carry-paths: a head not here: exit 1, the round runs its scope"
 # the lists aside on main's side: a release line in the module's CHANGELOG ran with nothing
 printf '## Unreleased\n\n- m: a line\n' > "$W/modules/m/CHANGELOG.md"; main_commit "m: changelog"
 git -C "$R" fetch -q origin; git -C "$R" checkout -q -b ap3 "$NEW2"; git -C "$R" rebase -q origin/main
