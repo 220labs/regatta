@@ -58,6 +58,14 @@
   decides its step until it is replaced: one whose branch landed part done or is gone holds the step. Dry runs
   preview unattended picks; typed picks need an attended caller.
 
+- queue-no-eat S11, two of its three parts: a vendor build cut at its lifetime goes on as the same job on its
+  arm, twice, once its snapshot is published and its retirement acknowledged; the third cut parks, where every
+  unfinished end parked at once. A step parked because its `--after` merge of
+  main conflicted at its start carries a wake: any host's sweep queues it again once git's dry merge of origin's two tips is clean
+  (`merge-tree --write-tree`, git 2.38 or newer, with wharf's merge drivers), at most twice a step and once a pair
+  of tips, oldest-asked first, starting proofs until they have spent 120 s of a sweep. It is still carded at once. The remedy
+  run, which would resolve such a conflict, is not built: the conflict parks.
+
 - ci-solid S13: a failed CI check rechecks the PR head after downloading failure logs and immediately before
   clearing `ci-asked`. A moved or unreadable head keeps the label and the original red verdict, so an older
   check cannot make a newer held head's Linux share skip. Regression covers an unchanged head and both races.

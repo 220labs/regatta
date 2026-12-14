@@ -2941,6 +2941,25 @@ ok(w.get("state") in ("queued", "claimed") and "tip" not in w and (w.get("woke")
    and [ev for ev in events("parked-woke") if ev.get("verdict") == "red"],
    "  a red verdict proved by the sweep queues the step for its fix round, which a claim may take at once (%s)" % ({f: w.get(f) for f in ("state", "woke")},))
 
+# queue-no-eat S11: a base conflict parks with its dry-merge wake, carded at once; any host's sweep may prove it
+eb, jb = s4_start("h2base", at=20000, sid="s-h2base")
+subprocess.run(["git", "-C", REPO, "branch", "-f", eb["branch"], "main"], check=True)
+rc, out, err = cli("failed", "fleet:repo--h2base", "--label", jb, "--cls", "job", "--code", "merge-conflict",
+                   "--why", "main conflicts", *CTX, host="laptop", at=20050)
+pb = (entry("h2base") or {}).get("park") or {}
+cards = [ev for ev in events("card") if ev.get("branch") == eb["branch"]]
+ok(rc == 0 and pb.get("wake") == "merge-conflict" and len(cards) == 1,
+   "S11: a base conflict parks with its wake and one card (%s, %s, %s)" % (pb, len(cards), err[-200:]))
+with patch.object(q, "base_wake", lambda ent, dead=None: None):
+    sweep_at(20100, host="buildbox")
+ok((entry("h2base") or {}).get("state") == "parked", "  unproved, another host's sweep leaves it parked")
+with patch.object(q, "base_wake", lambda ent, dead=None: ("main merges now", "tip main") if ent.get("branch") == eb["branch"] else None):
+    sweep_at(20200, host="buildbox")
+w = entry("h2base") or {}
+ok(w.get("state") in ("queued", "claimed") and (w.get("base_woke") or {}).get("tips") == "tip main" and "woke" not in w
+   and [ev for ev in events("parked-woke") if ev.get("wake") == "merge-conflict" and ev.get("verdict") == "clean"],
+   "  proved by another host's sweep, it is queued again and said so (%s)" % ({f: w.get(f) for f in ("state", "base_woke")},))
+
 # a ci park whose own host stopped sweeping (not retired): no other host cards it inside twice the bound, one
 # does past it, once, and none wakes it
 eo, _ = s4_start("h2off", host="buildbox", at=20000, sid="s-h2o")

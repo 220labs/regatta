@@ -427,8 +427,8 @@ check "$(qe fleet:open--p 'e["state"], e["park"], e["ran_on"]')" "('parked', 'bu
 check "$(qe fleet:open--q 'e["park"]')" "its budget is spent" "  a budget park's fixed words"
 check "$(python3 -c 'import importlib.machinery as im, importlib.util as iu, json, sys
 l = im.SourceFileLoader("hosts", sys.argv[1]); m = iu.module_from_spec(iu.spec_from_loader("hosts", l)); l.exec_module(m)
-print([m.park_word(json.loads(x)) for x in sys.argv[2:]])' "$H" '{"code": "ask", "wake": "answer"}' '{"code": "ask", "cls": "person"}' '{"code": "ci", "cls": "person", "wake": "ci"}' '{"code": "vendor cap ask", "cls": "person", "wake": "answer"}')" \
-  "['waits for an answer', 'parked for a person', 'waits for its CI', 'waits for an answer']" \
+print([m.park_word(json.loads(x)) for x in sys.argv[2:]])' "$H" '{"code": "ask", "wake": "answer"}' '{"code": "ask", "cls": "person"}' '{"code": "ci", "cls": "person", "wake": "ci"}' '{"code": "vendor cap ask", "cls": "person", "wake": "answer"}' '{"code": "merge-conflict", "cls": "job", "wake": "merge-conflict"}' '{"code": "merge-conflict", "cls": "job", "wake": null}')" \
+  "['waits for an answer', 'parked for a person', 'waits for its CI', 'waits for an answer', 'conflicts with main', 'cannot run as put']" \
   "  park-prevention S2: an ask an answer wakes waits for it; a vendor ask with no wake is a person's; a ci park waits for its CI"
 check "$(echo "$v" | j 'd["parked"], "fleet:open--x" in [e["qid"] for e in d["entries"]]')" "(2, False)" \
   "  parked counted apart; a done job (proved, cancelled or superseded) is dropped as an ended one is"

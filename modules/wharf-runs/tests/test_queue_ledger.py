@@ -1822,15 +1822,258 @@ for out, code in (("held", "other"), ("cap", "cap")):
     op = q.vendor_end_op(k, E[k], dict(rec, outcome=out), str(REPO), "laptop", "fleet:" + k)
     ok(apply(E, op)[1] == "parked" and E[k]["history"][-1]["cls"] == "unfinished"
        and E[k]["history"][-1]["code"] == code, "vendor %s is classed unfinished" % out)
-E, k = claimed("s8-lifecap", args=["--tier", "worker"])
-with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", return_value=300):
-    op = q.vendor_end_op(k, E[k], dict(rec, turns=3, failure_class="unfinished", failure_code="vendor-lifetime-cap"),
-                         str(REPO), "laptop", "fleet:" + k)
-r = apply(E, op)
-ok(r[1] == "parked" and E[k]["vendor_next"].startswith("parked for a person (vendor-lifetime-cap)")
-   and "--model" not in (E[k].get("args") or []) and not E[k].get("vendor_retries"),
-   "a parked vendor cut keeps its own arguments and says its park, never the retry's (%s, %s)"
-   % (E[k].get("vendor_next"), E[k].get("args")))
+print("  S11: lifetime cuts continue twice on their own arm, then park under the live step budget")
+cut_rec = dict(rec, turns=3, failure_class="unfinished", failure_code="vendor-lifetime-cap")
+for drawn in (False, True):
+    E, k = claimed("s11-cut-" + str(drawn), args=["--tier", "worker"],
+                   env={"DISPATCH_ARM": "gpt-mid:4:2026-12-05:0"} if drawn else {})
+    for n in range(3):
+        if n:
+            apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400 + n, "job": "cut-job"})
+            E[k].update(state="running", session="sess-run", started=410 + n)
+        with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", return_value=500 + n):
+            op = q.vendor_end_op(k, E[k], dict(cut_rec, built=n == 0, ended=500 + n), str(REPO), "laptop", "fleet:" + k)
+        before = copy.deepcopy(E)
+        stale = dict(op, n=E[k]["lease_n"] + 1)
+        ok(apply(E, stale) == (False, "stale") and E == before, "a cut's stale lease changes nothing")
+        r = apply(E, op)
+        ok(E[k]["job_id"] == "job-s11-cut-" + str(drawn) and E[k]["step"] == 1
+           and E[k]["history"][-1]["code"] == "vendor-lifetime-cap" and len(q.step_counted(E[k])) == n + 1,
+           "cut %d keeps the job, step and lifetime cause (drawn=%s)" % (n + 1, drawn))
+        ok(E[k].get("vendor_retry_built") is True, "a later cut with no new build retains the earlier build")
+        if n < 2:
+            ok(r == (True, "queued") and E[k].get("continue") is True and not E[k].get("refused_until")
+               and E[k]["vendor_next"].startswith("re-queued") and E[k]["vendor_retries"] == n + 1,
+               "cut %d continues without skipping its only builder" % (n + 1))
+            ok(("--model" not in E[k]["args"]) == drawn and E[k]["args"][:2] == ["--tier", "worker"],
+               "the continuation retains its arguments and model road")
+        else:
+            ok(r == (True, "parked") and E[k]["park"]["cls"] == "budget"
+               and not E[k]["park"].get("by_evidence") and E[k]["vendor_next"].startswith("parked for a person"),
+               "a third cut parks for a person, with no evidence-unpark")
+
+for limit, bound in (("step-unfinished", 0), ("step-attempts", 1), ("step-hard", 1)):
+    E, k = claimed("s11-live-" + limit)
+    def live_limit(key, row=limit, value=bound, read=q.queue_limit):
+        return value if key == "wharf-runs/" + row else read(key)
+    with patch.object(q, "queue_limit", side_effect=live_limit):
+        r = settle(E, k, outcome="failed", cls="unfinished", code="cut", park={"reason": "old supervisor park"})
+    ok(r == (True, "parked") and E[k]["park"]["cls"] == "budget", "a cut reads live " + limit)
+E, k = claimed("s11-old-supervisor")
+ok(settle(E, k, outcome="failed", cls="unfinished", code="cut", park={"reason": "old supervisor park"})
+   == (True, "queued"), "an older supervisor's park cannot bypass the lifetime budget")
+
+for recovery in ({"snapshot": {"ref": "refs/wip/cut", "sha": SHA, "pushed": False}},
+                 {"snapshot_completion": {"consumed": False, "note": "retirement owed"}},
+                 {"checkpoint_error": "snapshot not saved"}):
+    E, k = claimed("s11-snapshot")
+    op = q.vendor_end_op(k, E[k], dict(cut_rec, **recovery), str(REPO), "laptop", "fleet:" + k)
+    apply(E, op)
+    ok(E[k]["state"] == "waiting" and E[k]["lease_n"] == 1 and not E[k]["history"]
+       and E[k].get("vendor_wait_n") == 1, "a cut waits for publication and retirement before ending its lease")
+
+E, k = claimed("s11-supervisor")
+store = SimpleNamespace(name="fleet", offline=False,
+                        do=lambda ops, why: [apply(E, op)[1] for op in ops])
+args = SimpleNamespace(session="sess-run", cls="unfinished", code="cap", park=True, outcome="failed",
+                       job_id=E[k]["job_id"], lease_n=1)
+with patch.object(q, "free_fields", return_value={}), patch.object(q, "park_card") as cards:
+    said, handled = q._branch_word_ended(store, k, E[k], False, cut_rec, args, str(REPO), "laptop", "")
+ok(handled and E[k]["state"] == "queued" and E[k]["history"][-1]["code"] == "vendor-lifetime-cap"
+   and said.startswith("re-queued") and not cards.called,
+   "ended --vendor-record retains a lifetime continuation over generic supervisor cap flags")
+
+E, k = claimed("s11-finish-cut")
+E[k]["kind"] = q.FINISH
+with patch.object(q, "free_fields", return_value={}), patch.object(q, "now", return_value=500):
+    op = q.vendor_end_op(k, E[k], dict(cut_rec, ended=500), str(REPO), "laptop", "fleet:" + k)
+ok(op is not None and apply(E, op)[1] == "parked" and not E[k].get("continue"),
+   "a finish's lifetime cut parks: a landing is no build to go on with")
+
+print("  S11: a base conflict parks with its dry-merge wake")
+E, k = claimed("s11-base")
+r = settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+ok(r == (True, "parked") and E[k]["park"]["cls"] == "job" and E[k]["park"]["wake"] == "merge-conflict"
+   and not E[k]["park"].get("by_evidence"), "a base conflict parks, its wake the dry merge, with no evidence-unpark")
+ok(not q.sweep_waked({"park": E[k]["park"]}), "and it is carded at once, as any job park")
+ok(apply(E, {"op": "unpark", "key": k, "wake": "ci", "at": 400})[0] is False and E[k]["state"] == "parked",
+   "another wake never clears it")
+E[k]["continue"] = True
+for n in (1, 2):
+    r = apply(E, {"op": "unpark", "key": k, "wake": "merge-conflict", "at": 400 + n, "why": "merges now"})
+    ok(r == (True, "queued") and E[k]["woke_n"] == n and "vendor_wake" not in E[k] and E[k]["job_id"] == "job-s11-base",
+       "wake %d queues the same job from its start, never as a build to resume" % n)
+    apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 500 + n, "job": "base-job"})
+    E[k].update(state="running", session="sess-run", started=510 + n)
+    settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+ok(E[k]["state"] == "parked" and E[k]["park"]["wake"] is None,
+   "a step woken twice that conflicts again waits for a person: the two merges disagree")
+apply(E, {"op": "unpark", "key": k, "person": True, "at": 600})
+ok(E[k]["state"] == "queued" and "woke_n" not in E[k], "a person's word clears it and the count")
+E, k = claimed("s11-wip", wip_step=True)
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+apply(E, {"op": "unpark", "key": k, "wake": "merge-conflict", "at": 400, "why": "merges now", "tips": "t m"})
+ok(E[k]["state"] == "queued" and q.entry_wip_step(E[k]) and E[k]["base_woke"]["tips"] == "t m" and "woke" not in E[k],
+   "a new design step this wake queues still meets wip-limit: no run of it started")
+E, k = claimed("s11-went-on", wip_step=True)
+settle(E, k, outcome="failed", cls="unfinished", code="cut")
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400, "job": "base-job"})
+settle(E, k, outcome="failed", cls="job", code="merge-conflict")
+apply(E, {"op": "unpark", "key": k, "wake": "merge-conflict", "at": 500, "why": "merges now", "tips": "t m"})
+ok(E[k]["state"] == "queued" and E[k].get("continue") is True and not q.entry_wip_step(E[k]),
+   "a step cut once, then parked on the conflict, goes on from the wake: no new design step to wip-limit")
+E, k = claimed("s11-other-job")
+settle(E, k, outcome="failed", cls="job", code="no-brief")
+ok(E[k]["park"]["wake"] is None, "no other job fault has the wake")
+
+print("  S11: base wakes go oldest-asked first, timed by their own proofs")
+bw_parks = {"p%d" % i: {"state": q.PARKED, "job_id": "job-bw-%d" % i, "park": {"wake": q.BASE_WAKE}} for i in range(4)}
+bw_parks["other"] = {"state": q.PARKED, "job_id": "job-bw-other", "park": {"wake": "ci"}}
+bw_clock, bw_asked = [0.0], []
+
+
+def bw_ask(e, dead=None):
+    bw_asked.append(e["job_id"])
+    bw_clock[0] += 50   # each proof takes 50 s of the sweep's 120
+    return ("clean", "a b") if e["job_id"] == "job-bw-3" else None
+
+
+def bw_sweep(spent):
+    del bw_asked[:]
+    with patch.object(q, "base_wake", bw_ask), patch.object(q, "ledger", lambda e: True), \
+            patch.object(q.time, "monotonic", lambda: bw_clock[0]):
+        return q.base_wakes(bw_parks, set(), spent)
+
+
+(q.qdir() / "base-wakes-asked.json").unlink(missing_ok=True)
+got = bw_sweep([0.0])
+ok(bw_asked == ["job-bw-0", "job-bw-1", "job-bw-2"] and got == {},
+   "a sweep asks parks in name order until its proofs spend the budget, and only base-wake parks (%s)" % bw_asked)
+got = bw_sweep([0.0])
+ok(bw_asked[0] == "job-bw-3" and got == {"p3": ("clean", "a b")},
+   "the park the budget left out goes first at the next sweep (%s)" % bw_asked)
+bw_sweep([100.0])
+ok(len(bw_asked) == 1, "the budget is the sweep's, across its stores: a store after 100 s asks one park (%s)" % bw_asked)
+bw_sweep([120.0])
+ok(bw_asked == [], "and a store after the whole budget asks none")
+(q.qdir() / "base-wakes-asked.json").unlink(missing_ok=True)
+
+print("  S11: the dry merge itself, on a real origin")
+WG = dict(os.environ, GIT_AUTHOR_NAME="s", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="s",
+          GIT_COMMITTER_EMAIL="t@t")
+WO, WR = T / "wake-origin.git", Path(q.repo_word(T)) / "wake-repo"
+
+
+def wg(*a, at=WR):
+    return subprocess.run(["git", "-C", str(at), *a], check=True, capture_output=True, text=True, env=WG).stdout.strip()
+
+
+def wcommit(branch, text, msg):
+    wg("checkout", "-q", branch)
+    (WR / "f").write_text(text)
+    wg("add", "f"); wg("commit", "-q", "-m", msg); wg("push", "-q", "origin", branch)
+
+
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(WO)], check=True)
+subprocess.run(["git", "init", "-q", "-b", "main", str(WR)], check=True)
+wg("remote", "add", "origin", str(WO))
+(WR / "f").write_text("base\n")
+wg("add", "f"); wg("commit", "-q", "-m", "base"); wg("push", "-q", "origin", "main")
+wg("branch", "topic")
+wcommit("topic", "the branch's\n", "topic")
+wcommit("main", "main's\n", "main moves")
+we = {"job_id": "job-wake", "repo": str(WR), "branch": "topic"}
+heads0, worked = (wg("rev-parse", "main"), wg("rev-parse", "topic")), []
+
+
+def wake_now(rel=(2, 43), dead=None):
+    q.landed_mod()._HEADS.clear()   # a sweep is a fresh process: origin is read again
+    lm = q.landed_mod()
+    with patch.object(q, "git_release", return_value=rel), \
+            patch.object(lm, "_git", side_effect=lambda wt, *a, _g=lm._git, **kw: (worked.append(a[0]), _g(wt, *a, **kw))[1]):
+        return q.base_wake(we, dead=dead)
+
+
+def plumb(branch, parent, path, text):
+    """BRANCH pushed as PARENT plus one file at PATH (bytes), by plumbing: a Mac's disk cannot hold a name not UTF-8."""
+    env = dict(WG, GIT_INDEX_FILE=str(T / "plumb.index"))
+
+    def g(*a, stdin=None):
+        return subprocess.run(["git", "-C", str(WR), *a], check=True, capture_output=True, env=env, input=stdin).stdout.strip().decode()
+    g("read-tree", parent)
+    g("update-index", "--add", "--cacheinfo", b"100644," + g("hash-object", "-w", "--stdin", stdin=text).encode() + b"," + path)
+    sha = g("commit-tree", g("write-tree"), "-p", parent, "-m", "plumb")
+    g("push", "-q", "origin", "+%s:refs/heads/%s" % (sha, branch))
+
+
+if q.git_release() < q.GIT_DRY_MERGE:
+    print("  FAIL this suite needs git 2.38 or newer for `merge-tree --write-tree` (AGENTS.md's traps: a floor is said)")
+    fails.append("git older than 2.38")
+else:
+    ok(wake_now((2, 37)) is None and "merge-tree" not in worked, "a git older than 2.38 is never asked")
+    ok(wake_now() is None and worked.count("merge-tree") == 1, "two tips that conflict prove no wake")
+    ok(wake_now() is None and worked.count("merge-tree") == 1, "and are not merged again until one of them moves")
+    ok((wg("rev-parse", "main"), wg("rev-parse", "topic")) == heads0 and not wg("status", "--porcelain"),
+       "a dry merge moves no branch and no worktree")
+    wcommit("main", "base\n", "main takes it back")
+    said = wake_now()
+    ok(said and "merges into its branch" in said[0], "main taking its side back proves the wake (%s)" % (said,))
+    we["base_woke"] = {"tips": said[1]}
+    ok(wake_now() is None, "a pair that woke the step once, and conflicted at its start, is no proof again")
+    del we["base_woke"]
+    wcommit("main", "main's again\n", "main moves again")
+    ok(wake_now() is None, "a main that conflicts again proves none")
+    tip0 = wg("rev-parse", "topic")
+    plumb("topic", tip0, b"caf\xe9.txt", b"the branch's\n")
+    plumb("main", wg("rev-parse", "main"), b"caf\xe9.txt", b"main's\n")
+    ok(wake_now() is None, "a conflicted path that is not UTF-8 proves none, and raises nothing into the sweep")
+    # the drivers the start merges with: one TODO item both sides edited conflicts there, where git's own union is clean
+    wg("checkout", "-q", "--orphan", "items")
+    (WR / ".gitattributes").write_text("TODO.md merge=union\n")
+    for side, text in (("items", "first"), ("topic-items", "the branch's"), ("items", "main's")):
+        if side != wg("branch", "--show-current"):
+            wg("checkout", "-q", *(("-b",) if side == "topic-items" else ()), side)
+        (WR / "TODO.md").write_text("# TODO\n\n- [one] kept\n- [two] %s\n" % text)
+        wg("add", "-A"); wg("commit", "-q", "-m", text)
+    wg("push", "-q", "origin", "+items:main", "+topic-items:topic")
+    for d in ("union", "keel"):
+        subprocess.run(["git", "-C", str(WR), "config", "--remove-section", "merge.%s" % d], capture_output=True)
+    plain = subprocess.run(["git", "-C", str(WR), "merge-tree", "--write-tree", "topic-items", "items"], capture_output=True)
+    ok(plain.returncode == 0 and wake_now() is None and wg("config", "merge.union.driver"),
+       "a TODO item both sides edited proves none on a clone that never had wharf's drivers (git alone: exit %d)" % plain.returncode)
+    wg("checkout", "-q", "topic-items"); wcommit("topic-items", "the branch's\n", "clean")
+    (WR / "TODO.md").write_text("# TODO\n\n- [one] kept\n- [two] main's\n")
+    wg("add", "-A"); wg("commit", "-q", "-m", "the same words"); wg("push", "-q", "origin", "+topic-items:topic")
+    (WR / ".gitattributes").write_text("")
+    ok(wake_now() is None, "a checkout whose merge attributes are not the branch's proves none")
+    (WR / ".gitattributes").write_text("TODO.md merge=union\n")
+    ok(wake_now() is not None, "and with the same attributes the same two tips prove it")
+    with patch.object(q.common, "tool", return_value=T / "no-such-list-merge"):
+        wcommit("items", "x\n", "moves")
+        wg("push", "-q", "origin", "+items:main")
+        ok(wake_now() is None and worked[-1] != "merge-tree", "drivers that do not install prove none")
+    wg("push", "-q", "origin", ":topic")
+    ok(wake_now() is None, "a branch gone from origin proves none")
+    wg("remote", "set-url", "origin", str(T / "no-such-origin"))
+    ok(wake_now() is None, "an origin that does not answer proves none")
+    dead = set()
+    ok(wake_now(dead=dead) is None and dead == {str(q.repo_path(we["repo"]))},
+       "and names its repo to the sweep (%s)" % (dead,))
+    worked.clear()
+    with patch.object(q.landed_mod(), "heads", side_effect=AssertionError("asked")):
+        ok(wake_now(dead=dead) is None and not worked, "whose other parks ask nothing more of that origin this sweep")
+    lmq, dead = q.landed_mod(), set()
+    with patch.object(lmq, "heads", side_effect=lmq.Unknown("could not fetch topic from origin")):
+        ok(wake_now(dead=dead) is None and dead == set(),
+           "a branch whose own fetch fails proves none, and spares the repo's other parks nothing (%s)" % (dead,))
+    with patch.object(lmq, "heads", side_effect=lmq.Unknown("could not fetch main from origin")):
+        ok(wake_now(dead=dead) is None and dead == {str(q.repo_path(we["repo"]))}, "while main's failing fetch does")
+    (q.qdir() / "base-wakes-asked.json").unlink(missing_ok=True)
+    with patch.object(q, "base_wake", side_effect=AssertionError("asked")), patch.object(q, "ledger", lambda e: True):
+        got = q.base_wakes({"w": dict(we, state=q.PARKED, park={"wake": q.BASE_WAKE})}, dead, [0.0])
+    bw_f = q.qdir() / "base-wakes-asked.json"
+    ok(got == {} and "job-wake" not in (json.loads(bw_f.read_text()) if bw_f.exists() else {}),
+       "a park whose repo's origin is dead this sweep is neither asked nor stamped, and keeps its place")
 
 E, k = claimed("s8-fallback", needs=["codex", "keep"], host="laptop", pin_kind="typed")
 E[k]["host"] = "laptop"

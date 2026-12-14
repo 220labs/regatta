@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `hosts`' park word: a `merge-conflict` park whose wake is set reads "conflicts with main" (queue-no-eat
+  S11); past its wakes it reads as any job park.
 - `ops`: the open `ops:auto` PR count skips a registry owner GitHub's search will not search for the
   machine account (HTTP 422, "cannot be searched") as 0, rather than reading the whole count as unread,
   which had refused every rung-1 bug on the `max_open_auto_prs` cap; another 422, any other refusal and a

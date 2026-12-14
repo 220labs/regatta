@@ -4066,6 +4066,117 @@ def ci_wake(e):
     return None   # every red is no verdict (a void cancel, a stale run, a job never started): check_ci holds PENDING too
 
 
+GIT_DRY_MERGE = (2, 38)   # git's first release with `merge-tree --write-tree`
+BASE_WAKE_BUDGET = 120    # seconds of dry-merge proofs one sweep starts, across its stores; the parks past it go first next sweep
+_GIT_RELEASE = []
+
+
+def git_release():
+    """This host's git as (major, minor), or (0, 0) when it does not say; asked once a process."""
+    if not _GIT_RELEASE:
+        m = re.search(r"(\d+)\.(\d+)", git_in(".", "version", timeout=20)[1])
+        _GIT_RELEASE.append((int(m.group(1)), int(m.group(2))) if m else (0, 0))
+    return _GIT_RELEASE[0]
+
+
+def base_wake(e, dead=None):
+    """queue-no-eat S11: the dry-merge wake of job E, parked because main did not merge into its branch at the start:
+    (what proves it, the pair of tips) once origin's two tips merge with no conflict (main took the other side back, or a
+    person merged it in and pushed), else None. A dry merge moves no ref and no worktree. It merges as the start will:
+    with wharf's list-merge and keel drivers, which dispatch's after_merge installs in the clone first (a keel set doc's
+    header, read with no GITHEAD_ here, and a worktree tip ahead of origin's may still merge otherwise at the start: a
+    false wake, which base_woke's pair and WAKE_MAX bound). Asked only on a
+    host whose git has it, and once a pair of tips here (base-wakes.json); a pair that woke the step once and conflicted
+    at its start is never proof again. git reads a dry merge's attributes from this checkout, the start's from the
+    branch, so a checkout whose .gitattributes are not the branch's proves nothing. An origin that does not answer, a branch gone, drivers that did not install and a
+    git that could not tell prove nothing, and nothing here raises into the sweep. DEAD, the sweep's set of repos whose
+    origin did not answer it, spares the repo's other parks that wait."""
+    repo, branch = repo_path(e.get("repo") or "/nonexistent"), e.get("branch") or ""
+    if dead is not None and str(repo) in dead:
+        return None
+    if not branch or not (repo / ".git").exists() or no_origin(str(repo)) or git_release() < GIT_DRY_MERGE:
+        return None
+    lm = landed_mod()
+    try:
+        main, tip = lm.heads(str(repo), branch)
+    except lm.Unknown as x:
+        # the branch's own fetch failing says nothing of origin: only the rest (ls-remote, main's fetch) spares the
+        # repo's other parks (the landing review: one unfetchable branch kept a repo's other parks unasked for good)
+        if dead is not None and str(x) != "could not fetch %s from origin" % branch:
+            dead.add(str(repo))
+        return None
+    if not tip:
+        return None
+    seen_f, pair = qdir() / "base-wakes.json", "%s %s" % (tip, main)
+    try:
+        seen = _as_dict(json.loads(seen_f.read_text()))
+    except (OSError, ValueError):
+        seen = {}
+    if pair in (seen.get(e.get("job_id")), _as_dict(e.get("base_woke")).get("tips")):
+        return None
+    if lm._git(str(repo), "diff", "--quiet", tip, "--", ":(top,glob)**/.gitattributes").returncode:
+        return None
+    tool = common.tool("list-merge")   # absent, the start's own merge has no drivers either
+    try:
+        if tool and subprocess.run([sys.executable, str(tool), "install", str(repo)], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=60).returncode:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # landed's git, whose reads never raise on a path that is not UTF-8 (git_in's would end the whole sweep)
+    # exit 0 merges clean, 1 conflicts; anything else (a commit missing, a time-out) is no answer and is asked again
+    rc = lm._git(str(repo), "merge-tree", "--write-tree", "--name-only", tip, main).returncode  # cq: git-floor git_release asked above
+    if rc == 1:
+        rows = [(k, v) for k, v in seen.items() if k != e.get("job_id")][-199:] + [(e.get("job_id"), pair)]
+        tmp = seen_f.with_name(".%s.%d.tmp" % (seen_f.name, os.getpid()))
+        try:
+            seen_f.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(dict(rows)))
+            os.replace(tmp, seen_f)
+        except OSError:
+            pass   # asked again at the next sweep
+    return ("main %s merges into its branch at %s now" % (main[:8], tip[:8]), pair) if rc == 0 else None
+
+
+def base_wakes(entries, dead, spent):
+    """S11: the clean base wakes among ENTRIES' parks, {key: (what proves it, the pair of tips)}, asked before the
+    sweep's walk. The parks go oldest-asked first (this host's base-wakes-asked.json), and only the time spent inside
+    base_wake counts against BASE_WAKE_BUDGET, summed across the sweep's stores in SPENT (a one-item list): a walk in
+    the same name order every sweep, timed from its first park, left the same later parks unasked for good (the
+    landing review). An ask that proved nothing (a time-out, an origin that did not answer) counts as asked, so a slow
+    pair goes to the back. The bound stops new proofs from starting; one under way runs to its end."""
+    parks = [(k, e) for k, e in entries.items() if isinstance(e, dict) and e.get("state") == PARKED and ledger(e)
+             and _as_dict(e.get("park")).get("wake") == BASE_WAKE]
+    if not parks:
+        return {}
+    f = qdir() / "base-wakes-asked.json"
+    try:
+        asked = _as_dict(json.loads(f.read_text()))
+    except (OSError, ValueError):
+        asked = {}
+    out = {}
+    for k, e in sorted(parks, key=lambda ke: _num(asked.get(ke[1].get("job_id") or ke[0]))):   # stable: name order breaks a tie
+        if spent[0] >= BASE_WAKE_BUDGET:
+            break
+        if str(repo_path(e.get("repo") or "/nonexistent")) in dead:
+            continue   # not asked, so not stamped: it keeps its place for the next sweep
+        t0 = time.monotonic()
+        clean = base_wake(e, dead=dead)
+        spent[0] += time.monotonic() - t0
+        asked.pop(e.get("job_id") or k, None)
+        asked[e.get("job_id") or k] = time.time()   # re-inserted, so the newest stay when the file is cut to 200
+        if clean:
+            out[k] = clean
+    tmp = f.with_name(".%s.%d.tmp" % (f.name, os.getpid()))
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(dict(list(asked.items())[-200:])))
+        os.replace(tmp, f)
+    except OSError:
+        pass   # the order falls back to name order at the next sweep
+    return out
+
+
 def red_no_verdict(slug, tip, words):
     """True when the failing required check WORDS names on TIP is no verdict, as check_ci reads it: a stale run, a job
     GitHub never started (a billing stop), or a cancel no test made (check_ci's void_cancel: cancelled before any step
@@ -4201,7 +4312,7 @@ def required_of(repo, slug):
     return common.required_contexts(slug, main)
 
 
-def wake_op(k, e, wake, why, t, verdict=None):
+def wake_op(k, e, wake, why, t, verdict=None, tips=None):
     """The sweep's unpark of parked ledger job E on its own proved WAKE (apply_op's `unpark`: a person, or the park's
     own wake), fenced to the park it judged: the same job, still parked, parked at the same time. VERDICT rides on the
     op, so an outboxed wake says its `parked-woke` at its replay (flush)."""
@@ -4209,6 +4320,8 @@ def wake_op(k, e, wake, why, t, verdict=None):
           "cond": {"id": e.get("id"), "state": PARKED, "park": e.get("park")}}
     if verdict:
         op["verdict"] = verdict
+    if tips:
+        op["tips"] = tips   # S11: the pair a dry merge proved, which never proves this step's wake twice
     return op
 
 
@@ -4734,7 +4847,11 @@ def vendor_retry_settle(k, e, cond, rec, why, at, fields, code=None):
     cls = rec.get("failure_class") if rec.get("failure_class") in SETTLE_CLASSES else "unknown"
     said = rec.get("failure_code") or "vendor-failed"
     code = code or said
-    if cls in ("job", "unfinished"):
+    # a finish's cut parks, as _ledger_settle_after's own test reads it: a landing is no build to go on with
+    cut = cls == "unfinished" and said == "vendor-lifetime-cap" and e.get("kind") != FINISH
+    if cut:
+        code = said   # the lifetime marker outranks holdcode's generic `other` (S11)
+    if cls == "job" or (cls == "unfinished" and not cut):
         # a park is no retry: it keeps the job's own arguments and count, and says its park (S8's landing review)
         rf = {f: v for f, v in rf.items()
               if f not in ("args", "model_why", "vendor_retries", "vendor_started", "vendor_retry_at", "state")}
@@ -4742,7 +4859,7 @@ def vendor_retry_settle(k, e, cond, rec, why, at, fields, code=None):
     op = settle_op(k, e, cond, "failed", cls, code, why, at, rf)
     # Retry the same arm under the ledger budget/backoff. Its sole builder must remain eligible.
     op["no_host_skip"] = True
-    if cls in ("job", "unfinished"):
+    if cls == "job" or (cls == "unfinished" and not cut):
         vendor_park(op, e, code, cls, reason=why)   # S2: the scanned sentence and its code's wake ride on
     return op
 
@@ -5211,6 +5328,8 @@ def _op_move_blame_fields(
 PARKED, LANDING, DONE = "parked", "landing", "done"
 SETTLE_CLASSES = ("wait", "host", "arm", "job", "unfinished", "unknown")
 STEP_COUNTED = ("host", "unknown", "lost", "unfinished")   # what spends a step's budget: never a wait, never the arm (R12)
+BASE_WAKE = "merge-conflict"   # S11: a base conflict's code, and its park's wake: carded at once, as any job park is, and
+#                                woken by any host's sweep once git's dry merge reads clean (base_wake)
 HOSTISH = ("host", "unknown", "lost")   # an end that may be the host's: it skips that host, longer each time there
 PROOF_ROADS = ("landed", "cancelled", "superseded")
 # R12's budget and its waits. Each is to be a `limits` row (R16, S7); the values are ledger.py's
@@ -5419,7 +5538,7 @@ def ledger_carry(new, cur, op, fresh=False):
     if not op.get("person"):
         # park-prevention S2's landing review: a re-put over a woken job keeps its wake count (WAKE_MAX's bound), and,
         # on the same tip, the wake's resume word, or the run builds again and holds "the builder committed nothing"
-        for f in ("woke_n",) + (() if fresh else ("woke", "vendor_wake")):
+        for f in ("woke_n",) + (() if fresh else ("woke", "base_woke", "vendor_wake")):
             if (new.get("kind") or "build") != (cur.get("kind") or "build"):
                 break   # a finish over a build (or a build over a finish) is another step: no wake of the old one
             if f in cur and f not in new:
@@ -5909,7 +6028,7 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion",
-              "vendor_wake", "woke", "woke_n", "wake_carded",
+              "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded",
               "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
@@ -5998,7 +6117,7 @@ def settle_built(cur, op, out, host, proof, t):
     landing's put takes it (ledger_put) or a person's word, a vendor end's words riding on."""
     nxt = cur.pop("next", None)
     for f in ("not_before", "vendor_pending_retries", "vendor_pending_at", "vendor_pending_built",
-              "vendor_wake", "woke", "woke_n", "wake_carded"):
+              "vendor_wake", "woke", "base_woke", "woke_n", "wake_carded"):
         # park-prevention S2's landing review: a woken step that built spent its wake; its resume word, count and card
         # mark never ride into its landing or a later build of the branch
         cur.pop(f, None)
@@ -6150,7 +6269,10 @@ def _ledger_settle_after(
                     why=op.get("park_why"))
         settle_fields(cur, op, claim=False)
         return True, PARKED
-    if isinstance(op.get("park"), dict):
+    # Fresh policy owns lifetime continuations, including a park sent by an older supervisor.
+    # Keep this inside ledger_settle: every end clears its half-open trial and reads the live bounds.
+    cut = cls == "unfinished" and code in ("cut", "vendor-lifetime-cap") and cur.get("kind") != FINISH
+    if isinstance(op.get("park"), dict) and not cut:
         ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
                     op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"),
                     why=op["park"].get("why") or op.get("park_why"))
@@ -6169,8 +6291,12 @@ def _ledger_settle_after(
     if cls == "job":
         # park-prevention S2: the park keeps the refusal's sentence, scanned, where it kept only its code
         said = op.get("park_why")
+        # S11: a base conflict ends by itself once the two tips merge (base_wake); a step its wakes (this one
+        # or a CI one: holdcode's WAKE_MAX counts both) queued that many times is a person's at its next hold
+        wake = BASE_WAKE if (code == BASE_WAKE and cur.get("kind") != FINISH
+                             and int(_num(cur.get("woke_n"))) < hold_mod().WAKE_MAX) else None
         ledger_park(cur, t, said or "the job cannot run as put: %s" % (code or "no code"), "job", code, a["host"],
-                    why=said)
+                    wake=wake, why=said)
         return True, PARKED
     unf = len([x for x in step_counted(cur) if x.get("cls") == "unfinished"])
     att_lim = queue_limit("wharf-runs/step-attempts")
@@ -6386,7 +6512,17 @@ def ledger_unpark(cur, op, st, t):
         return False, "not parked"
     if not op.get("person") and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
         return False, "refused: a person, or its own wake"
-    if not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
+    went_on = False
+    if not op.get("person") and op.get("wake") == BASE_WAKE:
+        # S11: the start that conflicted ran nothing and has no resume word of its own (an earlier `ci` wake's stays,
+        # still owed): the same step again, going on where an
+        # earlier run of it was cut or handed back (a started step is no new design step to wip-limit), and the wake
+        # counted. Never `woke`, which says a run of the step started: wip-limit would let a new design step past on it
+        went_on = bool(cur.get("continue") or cur.get("requeued_from") or cur.get("requeued_at"))
+        cur["base_woke"] = {"at": t, "why": str(op.get("why") or "")[:200], "tips": str(op.get("tips") or "")[:200]}
+        cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
+        step_fresh(cur)
+    elif not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
         # park-prevention S2: a proved wake queues the same step again, never with the held attempt's tip (a
         # later built park would read that tip as the job's and refuse its landing's put at the new one), its
         # end's words or a spent retry's. `vendor_wake` makes the next run a resume (run-vendor: the build is on
@@ -6404,6 +6540,8 @@ def ledger_unpark(cur, op, st, t):
             cur.pop(f, None)
     cur.pop("wake_carded", None)
     ledger_restart(cur, bool(op.get("person")))
+    if went_on:
+        cur["continue"] = True
     ledger_free(cur)
     cur["state"] = "queued"
     return True, "queued"
@@ -8557,7 +8695,7 @@ def flush(fleet, ready=(), replay=False):
     except (Unreachable, Torn):   # a torn ref: the outbox waits, and the caller's own read says so
         return []
     for p, op, r in zip(keep, ops, res):
-        if op.get("op") == "unpark" and op.get("wake") in hold_mod().SWEEP_WAKES and r == "queued":
+        if op.get("op") == "unpark" and op.get("wake") in (*hold_mod().SWEEP_WAKES, BASE_WAKE) and r == "queued":
             # park-prevention S2's landing review: a sweep's wake the outbox held is said once its replay landed
             event("parked-woke", key="%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")), host=host_name(),
                   wake=op.get("wake"), verdict=op.get("verdict"), why=op.get("why"), replayed=True)
@@ -16318,6 +16456,7 @@ def _sweep(a, ctx, vendor_rescued=()):
     for key, moved in migrate_local():
         print("moved %s into its scope's shared queue: %s" % (key, moved))
     recs = records()
+    base_dead, base_spent = set(), [0.0]   # S11: one sweep's dead origins and proof time, across its stores
     for s in stores():
         try:
             if isinstance(s, Fleet):
@@ -16333,6 +16472,7 @@ def _sweep(a, ctx, vendor_rescued=()):
         sweep_reconcile_lost_leases(s, entries, recs, h)
         prefetch_prs(entries)   # gh-quota-5: one GraphQL query per repo for the landing reads below
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
+        base_clean = base_wakes(entries, base_dead, base_spent)   # S11: oldest-asked first, within BASE_WAKE_BUDGET
         silent_by_host = {}
         t = now()
         rttl = reserve_ttl_s()
@@ -16395,6 +16535,15 @@ def _sweep(a, ctx, vendor_rescued=()):
                 if pk.get("code") in LAND_PARKS + ("ask",) and pat and t - pat >= land_bound \
                         and (pby in ("", "-", h.lower()) or pby in retired_hosts()):
                     park_card(s, k, e, pby if pby not in ("", "-") else h, pk.get("reason") or "built; its landing has not queued within %ds" % land_bound, pat, force_land=True)
+                if pk.get("wake") == BASE_WAKE and k in base_clean:
+                    # any host's, as its own may have a git too old for a dry merge: the write is fenced to this park;
+                    # base_wakes asked it above, an origin that hangs costing the sweep its budget and the one proof
+                    # under way (each git call bounded at 60 s)
+                    clean = base_clean[k]
+                    if clean:
+                        ops.append(wake_op(k, e, BASE_WAKE, clean[0], t, verdict="clean", tips=clean[1]))
+                        woken[id(ops[-1])] = (qid, BASE_WAKE, ("clean", clean[0]))
+                        continue
                 own = pby in ("", "-", h.lower()) or pby in retired_hosts()
                 carded = pat and _num(e.get("wake_carded")) == pat
                 if pk.get("wake") in hold_mod().SWEEP_WAKES and (own or (pat and not carded
@@ -19790,12 +19939,14 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
     # are a fallback, not a replacement for that receipt's ended settle or answer park.
     cap_settled = op and rec.get("outcome") == "cap" and (op.get("outcome") == "ended"
                                                           or _as_dict(op.get("park")).get("wake") == "answer")
+    # S11: a lifetime cut's record too, read from the record: its hold (a snapshot or a retirement owed) is no settle
+    cut_settled = op and rec.get("failure_class") == "unfinished" and rec.get("failure_code") == "vendor-lifetime-cap"
     if op and ledger(e) and rec.get("outcome") == "clean" and (
             getattr(a, "outcome", None) == "built" or getattr(a, "finish_spec", None)):
         op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
                             int(_num(rec.get("ended"))) or now(),
                             fields=op.get("fields"))
-    elif op and ledger(e) and not cap_settled and ((getattr(a, "cls", None) and getattr(a, "park", False))
+    elif op and ledger(e) and not (cap_settled or cut_settled) and ((getattr(a, "cls", None) and getattr(a, "park", False))
                                or (rec.get("outcome") == "clean" and getattr(a, "outcome", None))):
         # a clean record with no word of its own (an older supervisor's `ended --vendor-record`) keeps
         # vendor_end_op's settle, never a counted failure (S4's landing review). A word with no why (the cap

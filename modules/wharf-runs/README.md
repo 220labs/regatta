@@ -183,7 +183,9 @@ or current origin main (`git`). Queued local-only work and a finish without a co
 First-death parks reach the existing automatic retry; its second-death cap and same-tip refusals still hold.
 Done entries alone expire after seven days. A vendor pre-flight
 fallback and every automatic vendor failure retry settle the same job; retries use its common step budget and
-backoff, and keep the sole builder eligible after that backoff. Held and capped vendor ends park as unfinished.
+backoff, and keep the sole builder eligible after that backoff. Held and review-capped vendor ends park as unfinished; a lifetime cut goes on twice.
+A step parked because its `--after` merge of main conflicted at its start is queued again by any host's sweep once git's dry merge of
+origin's two tips is clean, at most twice a step (queue-no-eat S11).
 These words and the moves log stay in the confidential scope's own shared store or local store when it has none.
 
 ## Child links
@@ -812,7 +814,7 @@ tip, host, log path and next move on its existing PR through the landing's
 commenter; no PR is opened. A refused comment is one line in the run log.
 The queue keeps the outcome and reason for `dispatch --queue --all`. A failed
 ledger build that started a vendor turn retries within its step budget and backoff on the same branch
-and arm, with the same priority, needs, routing and original note. Holds and caps park as unfinished.
+and arm, with the same priority, needs, routing and original note. Holds and review caps park as unfinished.
 Legacy entries retain their one automatic retry and leave a second failure ended for inspection.
 Failure
 context travels separately to the retry's first prompt. A retry of a run that had committed

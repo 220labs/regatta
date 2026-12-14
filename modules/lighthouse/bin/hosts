@@ -1085,6 +1085,8 @@ def park_word(park):
         return "waits for an answer"   # a vendor `ask` hold (park-prevention S2) has no wake: a person's, below
     if p.get("wake") == "ci":
         return "waits for its CI"   # park-prevention S2: its sweep queues it again once CI answers
+    if p.get("wake") == "merge-conflict":
+        return "conflicts with main"   # queue-no-eat S11: a sweep queues it again once the two merge clean
     if cls == "job":
         return "cannot run as put"
     if cls == "budget":
