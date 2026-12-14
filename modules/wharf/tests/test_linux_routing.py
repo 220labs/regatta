@@ -124,8 +124,8 @@ class LinuxRouting(unittest.TestCase):
 
     def test_committed_policy_and_capabilities_vocabulary(self):
         self.assertIn(self.committed_policy.get("labels"), (["ARM64"], ["linux-heavy"]))
-        self.assertIn(self.committed_policy.get("rest_labels", []), ([], ["X64"]))
-        self.assertEqual(self.caps, {"linux-heavy"})
+        self.assertIn(self.committed_policy.get("rest_labels", []), ([], ["X64"], ["linux-light"]))
+        self.assertEqual(self.caps, {"linux-heavy", "linux-light"})
         for shard in ("helm-ask-old", "helm-ask-new", "helm-ships", "helm-rest",
                       "keel-dlist", "keel-side", "keel-rest"):
             self.assertIn(shard, self.ids)
@@ -214,7 +214,7 @@ class LinuxRouting(unittest.TestCase):
 
     def test_preserves_lane_capabilities_and_case_insensitive_labels(self):
         base = ["SELF-HOSTED", "Linux", "linux-share", "extra-capability", "arm64"]
-        policy = dict(self.policy, labels=["ARM64"])
+        policy = dict(self.policy, labels=["ARM64"], rest_labels=["X64"])
         self.assertEqual(self.rows(base, policy=policy), self.bare(base=base))
 
     def test_bad_configuration_warns_and_falls_back_to_bare_lane(self):

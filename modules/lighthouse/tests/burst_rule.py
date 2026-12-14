@@ -147,6 +147,21 @@ check((gl["queued"], gl["usual_online"], gl["usual_idle"]), (2, 1, 0),
 no_vm = dict(arch_raw, runners=arch_raw["runners"][:2])
 gn, _ = burst.reading(no_vm, CFG["vms"], NOW)
 check(gn["queued"], 1, "no VM runner listed: no arch job counts (fails closed), the arch-less one does")
+pool_raw = {"at": NOW, "share": L, "runners": [
+    {"name": "arm-1", "status": "online", "busy": True, "labels": L + ["linux-light", "linux-heavy"]},
+    {"name": "burst-2-runner-1", "status": "offline", "busy": False, "labels": L + ["linux-light"]}],
+    "jobs": [{"labels": L + ["linux-light"], "created_at": "2027-01-15T07:50:00Z"},
+             {"labels": L + ["linux-heavy"], "created_at": "2027-01-15T07:00:00Z"},
+             {"labels": ["self-hosted", "automerge"], "created_at": "2027-01-15T07:00:00Z"}]}
+gp, wp = burst.reading(pool_raw, CFG["vms"], NOW)
+check((wp, gp["queued"]), (None, 1), "pool-labelled share jobs: a linux-light one (a VM runner carries it) counts, a "
+                                      "linux-heavy one (no VM carries it) and another runs-on's job do not")
+check(int(gp["oldest_wait_s"]), int(NOW - burst.stamp("2027-01-15T07:50:00Z")), "…the oldest wait taken over it alone")
+pool_x = dict(pool_raw, runners=[dict(pool_raw["runners"][0], labels=L + ["ARM64", "linux-light", "linux-heavy"], busy=False),
+                                 dict(pool_raw["runners"][1], labels=L + ["X64", "linux-light"])])
+gx, _ = burst.reading(pool_x, CFG["vms"], NOW)
+check((gx["queued"], gx["usual_online"], gx["usual_idle"]), (1, 1, 1),
+      "an idle ARM64 runner carrying the pool of a queued x64 VMs' job serves it: it counts and holds a start")
 check(burst.reading({"share": []}, CFG["vms"], NOW)[0], None, "no `at`: no reading")
 check(burst.reading(dict(raw, at=NOW - 91), CFG["vms"], NOW)[0], None, "stale reading: unread")
 check(burst.reading(dict(raw, at=NOW + 1), CFG["vms"], NOW)[0], None, "future reading: unread")

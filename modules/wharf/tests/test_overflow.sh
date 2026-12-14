@@ -119,7 +119,8 @@ unit() { mkdir -p "$S/ovf-ci.units"; echo "$2" > "$S/ovf-ci.units/ci-runner-$1.s
 units() { cat "$S/ovf-ci.units/"*.service 2>/dev/null | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ' | sed 's/ $//'; }
 
 # runners <name:status:busy|idle[:mac|arm|extra|bare]>…: GitHub's list, the share's labels (X64) unless a kind says
-# otherwise: mac a Mac's, arm the share's on ARM64, extra the share's and a capability, bare no `suite`
+# otherwise: mac a Mac's, arm the share's on ARM64, extra the share's and a capability, bare no `suite`, light the
+# share's and the linux-light pool
 runners() { python3 - "$G/runners.json" "$@" <<'PY'
 import json, sys
 out = []
@@ -127,7 +128,8 @@ for i, spec in enumerate(sys.argv[2:], 1):
     name, status, busy, *kind = spec.split(":")
     labels = {"mac": ["self-hosted", "macOS", "laptop"], "arm": ["self-hosted", "Linux", "ARM64", "suite"],
               "extra": ["self-hosted", "Linux", "X64", "suite", "automerge"],
-              "bare": ["self-hosted", "Linux", "X64"]}.get(kind[0] if kind else "", ["self-hosted", "Linux", "X64", "suite"])
+              "bare": ["self-hosted", "Linux", "X64"],
+              "light": ["self-hosted", "Linux", "X64", "suite", "linux-light"]}.get(kind[0] if kind else "", ["self-hosted", "Linux", "X64", "suite"])
     out.append({"id": i, "name": name, "status": status, "busy": busy == "busy",
                 "labels": [{"name": l, "type": "read-only"} for l in labels]})
 json.dump({"total_count": len(out), "runners": out}, open(sys.argv[1], "w"))
@@ -338,6 +340,16 @@ runners box-1:online:busy:arm box-2:online:idle ovf-1:online:idle ovf-2:offline:
 qjobs 600:self-hosted,Linux,suite,ARM64
 tick > /dev/null; backdate 1000; tick > /dev/null
 check "$(moves)" "stop ci-runner-ovf-1.service" "…a job of an arch no overflow runner carries holds no quiet stop of an idle one"
+rm -rf "$S/ovf-ci.units"; unit ovf-2 active
+# logical pools (linux-fast.json since 2026-12-14): a share job asking linux-light is the share's, the overflow's where
+# an overflow runner carries the pool; one asking a pool none carries starts nothing
+fresh; runners box-1:online:busy ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle:light
+qjobs 90:self-hosted,Linux,suite,linux-light
+tick > /dev/null; check "$(moves)" "start ci-runner-ovf-3.service" "a linux-light share job waits: the overflow runner carrying the pool starts"
+rm -rf "$S/ovf-ci.units"; unit ovf-2 active; fresh
+runners box-1:online:busy ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle:light
+qjobs 90:self-hosted,Linux,suite,linux-heavy
+tick > /dev/null; check "$(moves)" "" "…a linux-heavy one no overflow runner carries starts nothing"
 rm -rf "$S/ovf-ci.units"; unit ovf-2 active
 fresh; runners box-1:online:busy ovf-1:offline:idle:bare ovf-2:online:idle ovf-3:offline:idle; queued 90 90
 tick > /dev/null; check "$(moves)" "start ci-runner-ovf-3.service" "an overflow runner without the share's labels is never started; the share's jobs still count"

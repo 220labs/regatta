@@ -179,8 +179,14 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
         # and a job of the share's labels plus an arch is still the share's, served by whichever runner carries both;
         # one of an arch no overflow runner that has not failed carries is none of the overflow's (the heavy suites'
         # ARM64 jobs beside X64 overflow runners), so it neither holds the quiet stop nor reads as slots full
-        return labels - ARCH <= share and (not labels & ARCH or any(labels <= runner_labels(by_name[n])
-                                                                    for n in ours if n not in failed))
+        # Since 2026-12-14 every share job also asks a logical pool (linux-heavy, linux-light: linux-fast.json) on top
+        # of the share's labels: such a job is the share's too, and the overflow's only where one of its runners
+        # carries the pool, as with an arch
+        if labels <= share:
+            return True
+        if not (labels - ARCH <= share or share <= labels):
+            return False
+        return any(labels <= runner_labels(by_name[n]) for n in ours if n not in failed)
 
     linux = [j for j in jobs if isinstance(j, dict) and lowered(j.get("labels"))
              and (in_share(lowered(j.get("labels"))) or ours_only(lowered(j.get("labels"))))]

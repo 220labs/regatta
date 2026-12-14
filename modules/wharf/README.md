@@ -271,10 +271,10 @@ Linux share. The rule (`lib/overflow.py`), judged once a minute:
 The Linux share is what `CI_LINUX_RUNS_ON` asks for (check-linux.yml's `suite` jobs run on it): a queued job
 whose labels are all among its labels is a share job, a primary is a runner on no overflow host that carries
 every one of them, and an overflow runner counts only when it carries them too, so a label either side has
-beyond them (a capability) changes nothing and a Mac's runner is neither; a job's architecture label
-(`.github/ci/linux-fast.json` adds one to every share job since x64-light, 2026-12-03) is set aside to judge it
-a share job, yet only a primary of that arch holds its start, and a job of an arch no live overflow runner carries
-is none of the overflow's; a queued job only an
+beyond them (a capability) changes nothing and a Mac's runner is neither; a job's architecture label or
+logical pool (`.github/ci/linux-fast.json` adds `linux-heavy` or `linux-light` to every share job since 2026-12-14,
+an arch before) is set aside to judge it a share job, yet only a primary carrying it holds its start, and a job of
+an arch or pool no live overflow runner carries is none of the overflow's; a queued job only an
 overflow runner can carry (a label no primary has) counts as a share job too, so a runner is started for it
 whatever the primaries do, and none stopped while it waits; a runner left alone as failed (below) is no carrier,
 so a job only such a runner could take holds nothing. Unset, or a hosted image's
@@ -440,6 +440,7 @@ open to any label and a typo reads as a capability.
 | `whole-line` | runs the whole check line inside the `check` job's limit in check.yml (its `timeout-minutes`) | a push, the nightly run, a hand start, and a pull request while the Linux share is off |
 | `linux-share` | is a Linux host's runner, the only one on its host, for the Linux share | check-linux.yml's `suite` jobs, where `CI_LINUX_RUNS_ON` names it (the pick's self-hosted Linux lane; the name is an example: the lane's list is what counts) |
 | `linux-heavy` | carries the heavy Linux suites within half their step cap | check-linux.yml's `suite` and check.yml's `nightly-linux` heavy ids once `.github/ci/linux-fast.json` asks for it (checked against `.github/ci/linux-capabilities`; `CI_LINUX_ROUTING=off` routes every id onto the bare share lane) |
+| `linux-light` | carries the light Linux suites (every Linux id `linux-fast.json` does not name heavy) | check-linux.yml's `suite` and check.yml's `nightly-linux` other ids, through `rest_labels`; which runners hold it (either arch) is the caps table's alone |
 | `automerge` | is kept for automerge.yml's short job alone | so that job never queues behind hour-long checks (docs/ci-queue-health-2026-10-27.md); give it nothing else |
 
 The OS and the architecture are GitHub's own labels (`macOS`, `Linux`, `ARM64`, `X64`), read-only,

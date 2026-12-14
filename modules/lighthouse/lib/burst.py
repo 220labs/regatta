@@ -221,8 +221,8 @@ def reading(raw, vms, now):
                 or r.get("status") not in ("online", "offline") or not isinstance(r.get("busy"), bool)
                 or not isinstance(r.get("labels"), list) or not all(isinstance(x, str) for x in r["labels"])):
             return None, "a runner in the reading is unread"
-    # GitHub's architecture labels: linux-fast.json narrows every share job to one (X64 or ARM64), as wharf's
-    # overflow.in_share reads it. The arches the burst VMs serve are the ones their listed runners carry (GitHub keeps
+    # GitHub's architecture labels: linux-fast.json narrowed every share job to one (X64 or ARM64) until 2026-12-14,
+    # a logical pool (linux-heavy, linux-light) since, as wharf's overflow.in_share reads it (the jobs loop below). The arches the burst VMs serve are the ones their listed runners carry (GitHub keeps
     # an offline runner's labels): a job of another arch (the heavy suites' ARM64 beside x64 VMs) is no backlog of
     # theirs, and a usual runner of another arch neither adds to the rate nor, idle, holds a start. A VM with no listed
     # runner serves no arch job (fails closed); a job with no arch label is anyone's.
@@ -235,10 +235,18 @@ def reading(raw, vms, now):
     anyones = any(isinstance(j, dict) and isinstance(j.get("labels"), list)
                   and all(isinstance(x, str) for x in j["labels"]) and lowered(j["labels"])
                   and lowered(j["labels"]) <= share for j in raw["jobs"]) if not hosted else False
+    # a usual runner of another arch still serves the VMs' backlog where it carries a queued job the VMs' runners serve
+    # too (since 2026-12-14 a logical pool, linux-light, spans both arches)
+    backlog = [lowered(j["labels"]) for j in raw["jobs"]
+               if not hosted and isinstance(j, dict) and isinstance(j.get("labels"), list)
+               and all(isinstance(x, str) for x in j["labels"]) and lowered(j["labels"])
+               and not lowered(j["labels"]) <= share and share <= lowered(j["labels"])
+               and any(owner(v["name"], vms) and lowered(j["labels"]) <= lowered(v["labels"]) for v in raw["runners"])]
     for r in raw["runners"]:
         online, busy = r.get("status") == "online", bool(r.get("busy"))
         mine = lowered(r["labels"]) & ARCH
-        if mine and arches and not mine & arches and not anyones and not owner(r["name"], vms):
+        serves = any(lab <= lowered(r["labels"]) for lab in backlog)
+        if mine and arches and not mine & arches and not anyones and not serves and not owner(r["name"], vms):
             continue
         carries = not hosted and share <= lowered(r.get("labels"))
         v = owner(r["name"], vms)
@@ -257,8 +265,15 @@ def reading(raw, vms, now):
                 or not all(isinstance(x, str) for x in j["labels"])):
             return None, "a queued job in the reading is unread"
         lab = lowered(j.get("labels"))
-        if not lab or not lab - ARCH <= share or (lab & ARCH and not lab & ARCH & arches):
+        if not lab:
             continue
+        if not lab <= share:
+            # a share job narrowed to an arch or (since 2026-12-14) a logical pool (linux-heavy, linux-light:
+            # linux-fast.json) is the VMs' backlog only where one of their runners carries the share and that label
+            if not (lab - ARCH <= share or share <= lab):
+                continue
+            if not any(owner(r["name"], vms) and lab <= lowered(r["labels"]) for r in raw["runners"]):
+                continue
         out["queued"] += 1
         at = stamp(j.get("created_at"))
         if at is None:
