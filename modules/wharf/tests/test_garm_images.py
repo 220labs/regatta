@@ -43,6 +43,7 @@ class Images(unittest.TestCase):
                 return subprocess.check_output(["git", "-C", str(repo), *args], text=True,
                                                stderr=subprocess.PIPE)
             git("init", "-q")
+            git("remote", "add", "origin", "https://github.com/acct-o/repo-x.git")
             (repo / "file").write_text("seed")
             git("add", "file")
             git("-c", "user.name=Suite", "-c", "user.email=suite@example.invalid", "commit", "-qm", "seed")
@@ -86,6 +87,20 @@ class Images(unittest.TestCase):
                 unit = (out / ("image-rebuild-%s.service" % name)).read_text()
                 self.assertEqual("EnvironmentFile=/etc/garm-images.env" in unit, name == "rent-a")
                 self.bake_with_stubs(out, "aarch64" if arch == "aarch64" else "x86_64", root)
+                self.assertIn("COPY garm-fence.nft /opt/garm-fence.nft", (out / "Containerfile").read_text())
+                for text in (prepare, (out / "Containerfile").read_text()):
+                    self.assertRegex(text, r"mask .*apt-daily\.timer .*tmp\.mount")
+                    self.assertIn("nftables", text)
+                self.assertIn("purge -y -qq lxd-installer", prepare)
+            # The bake holds the checkout's whole history: only the repository the pools file serves.
+            git("remote", "set-url", "origin", "https://github.com/acct-o/another-repo.git")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.cp.main([str(repo), "--garm", "image", "fixed", "--pools", str(pools),
+                                               "--out", str(root / "other")]), 2)
+            self.assertIn("serves acct-o/repo-x", err.getvalue())
+            self.assertFalse((root / "other").exists())
+            git("remote", "set-url", "origin", "https://github.com/acct-o/repo-x.git")
             # A pool whose Incus provider runs virtual machines gets no container bake.
             host = doc["pools"][0]["host"]
             doc["providers"][doc["hosts"][host]["provider"]]["instance_type"] = "virtual-machine"
@@ -140,6 +155,17 @@ esac
         calls = log.read_text()
         self.assertLess(calls.index("sha256sum"), calls.index("podman build"))
         self.assertNotIn("compute instances create", calls)
+        # Two pools of one architecture may bake at once: each builds and creates under its own tag.
+        self.assertRegex(calls, r"podman create localhost/garm-bake-(arm64|amd64)-%s\n" % out.name)
+        # As root, a folder another login owns or may write is refused before anything is fetched.
+        (root / "asroot").mkdir(exist_ok=True)
+        (root / "asroot" / "id").write_text("#!/bin/bash\necho 0\n")
+        (root / "asroot" / "id").chmod(0o755)
+        refused = subprocess.run(["bash", str(out / "image.sh"), "--apply"], capture_output=True, text=True,
+                                 env=dict(env, PATH=str(root / "asroot") + os.pathsep + env["PATH"]))
+        if os.getuid():
+            self.assertEqual((refused.returncode, log.read_text().count("podman build")), (2, 1), refused.stderr)
+            self.assertIn("must be root's alone", refused.stderr)
         if out.name == "rent-a":
             self.assertIn("--architecture ARM64", calls)
             self.assertIn("--family ci-runner-arm64", calls)
@@ -184,7 +210,15 @@ esac
         subprocess.run(["bash", "-n"], input=rendered, text=True, check=True)
         self.assertNotIn("{{", rendered)
         self.assertLess(rendered.index('exec sudo -n /bin/bash "$0"'), rendered.index('cp -a /opt/garm-runner'))
-        self.assertLess(rendered.index("rm -f /etc/sudoers"), rendered.index("systemctl start"))
+        # GARM's cloud-config gives the user sudo, lxd, docker and more: every group goes, and the fence loads.
+        for step in ('usermod -G "" "$user"', "rm -f /etc/sudoers", "nft -f /opt/garm-fence.nft"):
+            self.assertLess(rendered.index(step), rendered.index("systemctl start"))
+        # The guest's fence keeps off what today's runners' does, loopback aside (a job runs in the guest itself).
+        host, guest = ({x.strip() for line in (MOD / "templates/runner" / n).read_text().splitlines()
+                        if "daddr {" in line and "drop" in line for x in line.split("{")[1].split("}")[0].split(",")}
+                       for n in ("cifence.nft", "garm-fence.nft"))
+        self.assertEqual({x for x in host if not x.startswith(("127.", "::1"))}, guest)
+        self.assertIn("skuid >= 1000", (MOD / "templates/runner/garm-fence.nft").read_text())
         self.assertIn('cp -a /opt/garm-runner/. "$dir/"', rendered)
         self.assertIn('systemd/unit-file?runAsUser=$user', rendered)
         self.assertIn("ExecStopPost=+/usr/bin/systemctl --no-block poweroff", rendered)
@@ -245,7 +279,8 @@ esac
             curl = ('echo "curl $*" >> "%s"\n'
                     'while [ $# -gt 0 ]; do [ "$1" = -o ] && { echo svc > "$2"; }; shift; done\n'
                     'case "$(tail -1 "%s")" in *cb/status*|*cb/system-info*) exit 22;; esac') % (log, log)
-            for name, body in (("id", "echo 0"), ("curl", curl), ("chown", "true"), ("gpasswd", "true"),
+            for name, body in (("id", "echo 0"), ("curl", curl), ("chown", "true"), ("usermod", "true"),
+                               ("nft", 'echo "nft $*" >> "%s"' % log),
                                ("systemctl", 'echo "systemctl $*" >> "%s"' % log)):
                 (stubs / name).write_text("#!/bin/bash\n%s\n" % body)
                 (stubs / name).chmod(0o755)
@@ -255,6 +290,7 @@ esac
                                  env=dict(os.environ, PATH="%s:/usr/bin:/bin" % stubs), stdin=subprocess.DEVNULL)
             calls = log.read_text()
         self.assertIn("systemctl start svc.service", calls, run.stderr)
+        self.assertLess(calls.index("nft -f /opt/garm-fence.nft"), calls.index("systemctl start"))
         self.assertIn("cb/system-info", calls)
         self.assertNotIn('"status":"failed"', calls)
         self.assertNotIn("poweroff", calls.replace("ExecStopPost", ""))
@@ -280,16 +316,19 @@ class Floor(unittest.TestCase):
         self.assertEqual((starts, stops), ([], ["floor-1"]))
 
     def test_unit_active_but_never_online_is_stopped(self):
-        runners = {"floor-0": self.row(), "floor-1": self.row(online=True), "floor-2": self.row()}
-        state = {"seen": {"floor-1": 990}, "low": True, "low_since": 0, "started": {"floor-2": 800}}
-        # floor-0 (started long ago, never online) stops; floor-2, five minutes not yet up, waits.
-        _, stops, after = floor.decide(12, 0, 0, list(runners), runners, state, 1000, 12)
-        self.assertEqual(stops, ["floor-0"])
-        self.assertTrue(after["low"])  # a stuck unit's stop is no recovery
-        _, stops, _ = floor.decide(12, 0, 0, list(runners), runners, state, 1101, 12)
-        self.assertEqual(stops, ["floor-0", "floor-2"])
-        starts, _, after = floor.decide(12, 0, 0, [], runners, state, 1000, 12)
-        self.assertEqual(after["started"], dict(state["started"], **dict.fromkeys(starts, 1000)))
+        runners = {"floor-0": self.row(), "floor-1": self.row(online=True), "floor-2": self.row(busy=True),
+                   "floor-3": {"status": "missing", "busy": False}, "floor-4": {"status": "unknown", "busy": True}}
+        state = {}
+        for mono in range(0, 300, 60):
+            self.assertEqual(floor.silent(state, list(runners), runners, mono), [])
+        # Never one GitHub holds busy, nor one whose row does not read: a job may be running there.
+        self.assertEqual(floor.silent(state, list(runners), runners, 300), ["floor-0", "floor-3"])
+        # Failed ticks in between: nothing is known of the gap, so the five minutes start again.
+        self.assertEqual(floor.silent(state, list(runners), runners, 900), [])
+        # A stuck unit's stop is no recovery, and the outage clock goes on.
+        _, stops, after = floor.decide(12, 0, 0, list(runners), runners, {"low": True, "low_since": 0}, 1000, 12,
+                                       stuck=["floor-0"])
+        self.assertEqual((stops, after["low"], after["low_since"]), (["floor-0"], True, 0))
 
     def test_capacity_equal_to_max_recovers(self):
         runners = {"floor-%d" % i: self.row() for i in range(12)}
@@ -303,7 +342,6 @@ class Floor(unittest.TestCase):
         starts, stops, state = floor.decide(12, 1, 1, list(starts), runners, state, 1100, 12, recovered=True)
         self.assertEqual(starts, [])
         self.assertEqual(len(stops), 10)
-        self.assertFalse(state["low"])
 
     def test_recovered_starts_nothing_with_every_unit_busy(self):
         runners = {"floor-%d" % i: self.row(busy=i < 4, online=i < 4) for i in range(12)}
@@ -328,7 +366,7 @@ class Floor(unittest.TestCase):
                       "units": units}
             state = root / "state.json"
             state.write_text(json.dumps({"boot": "stub", "low": True, "low_mono": 0,
-                                         "outage_instances": ["fixed-old"], "seen": {}}))
+                                         "listeners": ["fixed-old"], "seen": {}}))
             runners = {n: labelled("online", True) if int(n[-1]) < 4 else labelled("offline", False) for n in units}
             instances = [dict(guest, name="fixed-old", status="Stopped")]
             calls = []
@@ -352,7 +390,7 @@ class Floor(unittest.TestCase):
                 instances.append(dict(guest, name="fixed-n1", status="Running"))
                 floor.tick(config, state, True)
                 self.assertFalse(any("start" in c for c in calls))
-                self.assertTrue(json.loads(state.read_text())["recovered"])
+                self.assertEqual(json.loads(state.read_text())["recovered_mono"], 600)
                 # It ran its one job and powered off before the next listens: still recovered.
                 runners["fixed-n1"] = labelled("offline", False)
                 instances[-1]["status"] = "Stopped"
@@ -369,7 +407,6 @@ class Floor(unittest.TestCase):
                 with patch.object(floor.time, "monotonic", return_value=901):
                     floor.tick(config, state, True)
                 self.assertEqual(sorted(c[-1] for c in calls if "start" in c), ["floor-4.service", "floor-5.service"])
-                self.assertFalse(json.loads(state.read_text())["recovered"])
 
     def test_first_low_observation_starts_five_minute_period(self):
         runners = {"floor-0": self.row()}
@@ -429,6 +466,7 @@ class Floor(unittest.TestCase):
                 self.assertEqual(len(mutations), 3)
                 self.assertTrue(all((floor.RUNTIME_DIR / u).exists() for u in config["units"].values()))
                 calls.clear()
+                # What GitHub showed is kept even where Incus refuses the reservation.
                 def quota_refused(argv):
                     if argv[:3] == ["incus", "project", "set"]:
                         calls.append(argv)
@@ -499,6 +537,166 @@ class Floor(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "boot guard"):
                         floor.tick(config, state, True)
                 self.assertEqual(calls, [])
+
+
+class FloorRuns(unittest.TestCase):
+    """The real tick, minute by minute, against one small fleet: GitHub, Incus and systemd as stand-ins."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        doc = fixture()
+        doc["outside_garm"] = [{"prefix": "floor-", "pool": "fixed"}]
+        doc["hosts"][doc["pools"][0]["host"]].update(cores=12, ram_gb=999)
+        doc["pools"][0]["max"] = 12
+        for p in doc["pools"][1:]:
+            p["enabled"] = False
+        (self.root / "pools.json").write_text(json.dumps(doc))
+        self.tags = [{"name": x} for x in doc["pools"][0]["tags"] + ["ARM64"]]
+        self.names = ["floor-%02d" % i for i in range(12)]
+        self.config = {"pool": "fixed", "pools_file": str(self.root / "pools.json"),
+                       "login": pwd.getpwuid(os.getuid()).pw_name, "units": {n: n + ".service" for n in self.names}}
+        self.active, self.busy, self.dead, self.unstartable = set(), set(), set(), set()
+        self.offline, self.guests, self.trace = set(), {}, []  # guests: name -> busy
+        self.gh_down, self.minute, self.limit, self.on_stop = False, 0, 12, None
+
+    def run_stub(self, argv):
+        if argv[0] == "gh":
+            if self.gh_down:
+                raise subprocess.CalledProcessError(1, argv)
+            rows = [{"name": n, "id": i, "labels": self.tags, "busy": n in self.busy,
+                     "status": "online" if n in self.active - self.dead - self.offline else "offline"}
+                    for i, n in enumerate(self.names)]
+            if "--paginate" not in argv:
+                return json.dumps(rows[int(argv[-1].rsplit("/", 1)[1])])
+            rows += [{"name": n, "id": 100 + i, "labels": self.tags, "busy": b, "status": "online"}
+                     for i, (n, b) in enumerate(self.guests.items())]
+            return json.dumps([{"total_count": len(rows), "runners": rows}])
+        if argv[:2] == ["incus", "list"]:
+            return json.dumps([{"name": n, "type": "container", "status": "Running"} for n in self.guests])
+        if argv[:3] == ["incus", "project", "set"]:
+            self.limit = int(argv[-1].split("=")[1])
+            self.assertGreaterEqual(self.limit, len(self.guests))
+            return ""
+        unit = next(a for a in argv if a.endswith(".service"))[:-len(".service")]
+        if "show" in argv:
+            return "active\n" if unit in self.active else "inactive\n"
+        self.trace.append((self.minute, "start" if "start" in argv else "stop", unit))
+        if "start" in argv:
+            if unit in self.unstartable:
+                raise subprocess.CalledProcessError(1, argv)
+            self.assertTrue((floor.RUNTIME_DIR / (unit + ".service")).exists())
+            self.active.add(unit)
+        else:
+            self.assertNotIn(unit, self.busy, "a busy unit was stopped")
+            self.active.discard(unit)
+            if self.on_stop:
+                self.on_stop()
+        return ""
+
+    def tick(self, minutes=1, each=None):
+        for _ in range(minutes):
+            self.minute += 1
+            if each:
+                each()
+            clock = 8 * floor.WEEK + self.minute * 60
+            with patch.object(floor, "run", side_effect=self.run_stub), \
+                    patch.object(floor, "boot_id", return_value="stub"), \
+                    patch.object(floor, "guarded", return_value=True), \
+                    patch.object(floor, "RUNTIME_DIR", self.root / "permits"), \
+                    patch.object(floor.time, "time", return_value=clock), \
+                    patch.object(floor.time, "monotonic", return_value=self.minute * 60), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    floor.tick(self.config, self.root / "state.json", True)
+                except (ValueError, subprocess.SubprocessError):
+                    self.failed = self.minute
+
+    def seen_lately(self):
+        (self.root / "state.json").write_text(json.dumps(
+            {"boot": "stub", "seen": dict.fromkeys(self.names, 8 * floor.WEEK)}))
+
+    def test_one_broken_unit_does_not_hold_the_others(self):
+        self.seen_lately()
+        self.unstartable = {"floor-00"}
+        self.tick(8)
+        self.assertEqual(len(self.active), 11)  # every other unit, GARM's slot left free
+        self.assertEqual(self.failed, 6)  # reported by the tick's exit, once: it goes last from then on
+
+    def test_keepalive_passes_a_registration_that_never_connects(self):
+        self.guests = {"fixed-%d" % i: False for i in range(12)}
+        self.dead = {"floor-03"}
+        self.tick(120)
+        started = [n for _, what, n in self.trace if what == "start"]
+        self.assertEqual(sorted(started), self.names)
+        self.assertEqual(self.active, set())
+        self.tick(24 * 60)
+        self.assertEqual([n for _, what, n in self.trace if what == "start"][12:], ["floor-03"])
+
+    def test_one_long_job_of_a_dead_controller_is_no_standing_recovery(self):
+        self.seen_lately()
+        self.tick(3)
+        self.guests = {"fixed-n1": True}  # GARM came back, made one listener and died again
+        self.tick(5)
+        self.assertEqual(self.active, set())
+        self.tick(2)
+        self.assertEqual(len(self.active), 10)
+
+    def test_recovery_stops_units_as_they_go_idle(self):
+        self.seen_lately()
+        self.tick(7)
+        self.assertEqual(len(self.active), 11)
+        self.busy = set(self.names[:6])
+        made = []
+        def garm():  # fills the quota it is given, a listener a slot
+            while len(self.guests) < self.limit:
+                made.append("fixed-g%d" % len(made))
+                self.guests[made[-1]] = False
+        self.tick(3, garm)
+        self.assertEqual(self.active, set(self.names[:6]))
+        started = len([t for t in self.trace if t[1] == "start"])
+        for n in self.names[:6]:  # their jobs end one by one
+            self.busy.discard(n)
+            self.tick(1, garm)
+            self.assertNotIn(n, self.active)
+        self.tick(12, garm)
+        self.assertEqual((self.active, len(self.guests)), (set(), 12))
+        self.assertEqual(len([t for t in self.trace if t[1] == "start"]), started)
+
+    def test_the_latch_outlives_the_first_stop(self):
+        self.seen_lately()
+        self.tick(7)
+        self.busy = set(self.names[1:11])
+        self.guests = {"fixed-n1": True}  # one new listener, and no other for the next minutes
+        self.tick()
+        for n in self.names[1:4]:
+            self.busy.discard(n)
+            self.tick()
+            self.assertNotIn(n, self.active)
+
+    def test_a_job_taken_during_the_stops_is_kept(self):
+        self.seen_lately()
+        self.tick(7)
+        last = max(self.active)
+        self.on_stop = lambda: self.busy.add(last)
+        self.guests = {"fixed-n1": False}
+        self.tick()
+        self.assertEqual(self.active, {last})
+
+    def test_a_busy_unit_github_lost_sight_of_is_kept(self):
+        self.seen_lately()
+        self.tick(7)
+        self.busy = set(self.active)
+        self.gh_down = True
+        self.tick(6)
+        self.gh_down, self.offline = False, set(self.active)
+        self.tick(10)
+        self.assertEqual(len(self.active), 11)
+        self.busy = set()  # its job is over and it still shows offline: stuck
+        self.tick(7)
+        self.assertEqual(self.trace[-1][1], "start")
+        self.assertIn("stop", [t[1] for t in self.trace])
 
 
 if __name__ == "__main__":

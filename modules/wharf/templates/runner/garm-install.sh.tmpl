@@ -43,9 +43,10 @@ svc="${svc%.service}.service"
 get "systemd/unit-file?runAsUser=$user" "/etc/systemd/system/$svc"
 mkdir -p "/etc/systemd/system/$svc.d"
 # cloud-init grants sudo before this template runs. Revoke it before any job can start.
-gpasswd -d "$user" sudo 2>/dev/null || true
-gpasswd -d "$user" wheel 2>/dev/null || true
-rm -f /etc/sudoers /etc/sudoers.d/* /usr/bin/sudo /bin/sudo /usr/bin/sudoedit /usr/bin/sudo.ws /usr/bin/sudo.rs
+# GARM's cloud-config also puts the user in lxd, docker and adm, each a road to root where its tool is there.
+usermod -G "" "$user"
+rm -f /etc/sudoers /etc/sudoers.d/* /usr/bin/sudo /bin/sudo /usr/bin/sudoedit /usr/bin/sudo.ws \
+  /usr/bin/sudo-rs /usr/bin/sudoedit-rs /usr/lib/cargo/bin/sudo
 cat > "/etc/systemd/system/$svc.d/cache.conf" <<EOF
 [Service]
 Environment=REGATTA_LINUX_CACHE=/opt/regatta-linux
@@ -56,6 +57,8 @@ Restart=no
 ExecStopPost=+/usr/bin/systemctl --no-block poweroff
 EOF
 systemctl daemon-reload
+# The egress fence today's runners have: one that does not load leaves no listener, never one unfenced.
+nft -f /opt/garm-fence.nft
 systemctl start "$svc"
 # The listener may hold a job from here on: the callbacks are best-effort, as GARM's default
 # template makes them, and never power a running listener off.

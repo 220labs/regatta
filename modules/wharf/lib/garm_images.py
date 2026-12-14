@@ -28,15 +28,23 @@ if [ -n "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTE
 fi
 case $(uname -m) in aarch64|arm64) native=arm64 ;; x86_64) native=amd64 ;; *) exit 2 ;; esac
 [ "$native" = "$arch" ] || { echo "bake $arch on its native host" >&2; exit 2; }
+# Root runs this weekly: a folder another login may write would hand that login root. (opt and site are
+# the image's own trees, left by a bake that died, and go before they are read.)
+if [ "$(id -u)" = 0 ] && [ -n "$(find . \( -path ./opt -o -path ./site \) -prune -o \
+    \( ! -uid 0 -o -perm /022 \) ! -type l -print -quit)" ]; then
+  echo "refused: $PWD must be root's alone (chown -R root:root, chmod -R go-w)" >&2; exit 2
+fi
 exec 9>image.lock
 flock -n 9 || exit 0
 curl --retry 3 -fsSL "$runner_url" -o runner.tar.gz.new
 echo "$runner_sha  runner.tar.gz.new" | sha256sum -c -
 mv runner.tar.gz.new runner.tar.gz
-podman build --no-cache -t "localhost/garm-bake-$arch" -f Containerfile .
-ctr=$(podman create "localhost/garm-bake-$arch")
+# The tag carries the pool: another pool's bake of this architecture may run beside this one.
+tag="localhost/garm-bake-$arch-$pool"
+podman build --no-cache -t "$tag" -f Containerfile .
+ctr=$(podman create "$tag")
 # Each week's build untags the last one: prune the dangling runner images root's store keeps.
-cleanup() { podman rm -f "$ctr" >/dev/null; podman image prune -f --filter label=ci-provider.runner >/dev/null || true; }
+cleanup() { podman rm -f "$ctr" >/dev/null || true; podman image prune -f --filter label=ci-provider.runner >/dev/null || true; }
 trap cleanup EXIT
 if [ "$kind" = incus ]; then
   podman export "$ctr" -o rootfs.tar
@@ -75,7 +83,7 @@ else
   rm -rf opt site  # a run that died here earlier: podman cp would nest into what it left
   podman cp "$ctr:/opt" ./opt
   # The kick socket's websockets sits in the system site-packages, outside /opt.
-  site=$(podman run --rm "localhost/garm-bake-$arch" python3 -c 'import site; print(site.getsitepackages()[0])')
+  site=$(podman run --rm "$tag" python3 -c 'import site; print(site.getsitepackages()[0])')
   mkdir -p "./site$site"
   podman cp "$ctr:$site/websockets" "./site$site/websockets"
   tar -cf cache.tar opt
@@ -105,6 +113,10 @@ else
 fi
 '''
 
+# An idle guest must not upgrade itself under a job, and /tmp stays on disk: the RAM need R6 sums was
+# measured on runners whose /tmp is (a tmpfs counts as memory).
+MASKED = "apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service tmp.mount"
+
 PREPARE = '''#!/bin/bash
 set -euo pipefail
 # The builder is reused weekly: last week's tools and caches go before this week's land.
@@ -114,11 +126,17 @@ tar -xf site.tar -C /
 python3 -c 'from websockets.sync.client import connect'
 install -m 644 garm-poweroff.service garm-poweroff.timer /etc/systemd/system/
 systemctl enable garm-poweroff.timer
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=300 update -qq  # packages.sh cleared the lists
+apt-get -o DPkg::Lock::Timeout=300 install -y -qq nftables
 /opt/garm-runner/bin/installdependencies.sh
+# The cloud image's LXD installer gives its group root, and a job must not have it (R22's timer is root's).
+apt-get -o DPkg::Lock::Timeout=300 purge -y -qq lxd-installer
+systemctl mask %s
 rm -f /opt/garm-runner/.runner /opt/garm-runner/.credentials /opt/garm-runner/.credentials_rsaparams
 rm -f cache.tar site.tar prepare.sh packages.sh garm-poweroff.service garm-poweroff.timer
 cloud-init clean --logs --machine-id
-'''
+''' % MASKED
 
 
 def render(ci, repo, doc, name, out, dry=False):
@@ -143,23 +161,25 @@ def render(ci, repo, doc, name, out, dry=False):
     # The same OS packages as the existing runner image, without keeping two package lists.
     packages = ctr.split("RUN apt-get update", 1)[1].split("\nRUN useradd", 1)[0]
     packages = "apt-get update" + packages.split("\n#", 1)[0].replace("\\\n", "\n")
-    packages = packages.replace("\n    ", " ")
+    packages = packages.replace("\n    ", " ").replace("apt-get ", "apt-get -o DPkg::Lock::Timeout=300 ")
     additions = '''
 USER root
 WORKDIR /
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \\
-    systemd systemd-sysv systemd-resolved cloud-init sudo netplan.io iproute2 && \\
+    systemd systemd-sysv systemd-resolved cloud-init sudo netplan.io iproute2 nftables && \\
     systemctl --root=/ preset-all && \\
     systemctl --root=/ enable systemd-networkd.service systemd-resolved.service && \\
+    systemctl --root=/ mask %s && \\
     mv /runner/actions-runner /opt/garm-runner && \\
     userdel runner && rm -rf /runner && \\
     truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id && \\
     rm -rf /var/lib/cloud/* /var/log/* /var/lib/apt/lists/*
 RUN echo '%s' > /opt/garm-runner-archive
+COPY garm-fence.nft /opt/garm-fence.nft
 COPY resolv.conf /etc/resolv.conf
 ENTRYPOINT []
 CMD ["/sbin/init"]
-''' % runner_url.rsplit("/", 1)[1]
+''' % (MASKED, runner_url.rsplit("/", 1)[1])
     metadata = {"architecture": "aarch64" if arch == "arm64" else "x86_64", "creation_date": int(time.time()),
                 "properties": {"description": "GARM cached CI runner", "os": "Ubuntu", "release": "26.04"},
                 "templates": {"/var/lib/cloud/seed/nocloud-net/" + n:
@@ -169,7 +189,7 @@ CMD ["/sbin/init"]
                               for n in ("user-data", "meta-data", "network-config")}}
     files = {"Containerfile": ctr + additions, "entry.sh": entry, "image.sh": BUILD,
              "image.env": "\n".join(k + "=" + shlex.quote(v) for k, v in
-                                     {"arch": arch, "kind": kind, "image": pool["image"],
+                                     {"arch": arch, "kind": kind, "pool": name, "image": pool["image"],
                                       "project": provider.get("project_name", "default"),
                                       "image_project": image_project, "family": family,
                                       "gce_arch": "ARM64" if arch == "arm64" else "X86_64",
@@ -184,6 +204,7 @@ CMD ["/sbin/init"]
              "extra-specs.json": json.dumps(dict(pool.get("extra_specs", {}), disable_updates=True,
                  runner_install_template=base64.b64encode((base / "garm-install.sh.tmpl").read_bytes()).decode()),
                  indent=2) + "\n",
+             "garm-fence.nft": (base / "garm-fence.nft").read_text(),
              "garm-poweroff.service": (base / "garm-poweroff.service").read_text(),
              "garm-poweroff.timer": (base / "garm-poweroff.timer").read_text(),
              "image-rebuild-%s.service" % name: (

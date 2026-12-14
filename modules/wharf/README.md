@@ -36,7 +36,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `bin/repos` | the registry (`repos.json`, read through the core) against this machine: what is cloned, pushed, behind; `--accept`, `--clone`, `--github`, `--branches`, `--hooks` |
 | `bin/scopes` | the registry's scopes: groups of repos worked on together, each written as a VS Code workspace file; which are confidential and on which login (`set`, `configure`); `windows` in the registry names a repo's own extra window (not a scope), written and kept out of git the same way |
 | `bin/github-repo` | a local repo onto GitHub, private, with the merge policy and CI settings, then registered |
-| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); `--garm render|plan|apply|drift|drain` writes GARM's pools from the pools file, `wharf/ci-pools.json` (GARM's pools, below); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
+| `bin/ci-provider` | which CI runs a repo's check — Actions on ubuntu, Actions on a self-hosted runner on a Mac of one's own (`self-hosted`, which ci.json and `--to` may still call by an older name `wharf/ci-runner-kind` lists), or CircleCI — switched in one command; `--protect` swaps main's required check, `--runner` installs the repo's runner over ssh (the Mac's arm64 or x64 build; `--host`, `--name` and `--labels` for a further runner Mac of a fleet, `--instance N` for a further runner on one Mac) and sets the runs-on variable unless the fleet's other runners already serve it, or on a Linux host (`--labels self-hosted,Linux`: the linux-x64 or -arm64 build in a rootless Podman container, a fresh one a job, under a quadlet user unit below the host's sessions, no sudo, one runner a host unless `wharf/linux-runner-slots` names it, registered by its capabilities alone) for the Linux share's suites; `--runner add N` is the one road to more Linux runners — a runner is a container in one shared Linux VM or host, never a VM per runner: without a host it lists the fleet's hosts and their free room, read-only; `--host <alias>` adds N there, raising `wharf/linux-runner-slots` only within R6 (physical cores, RAM less 2 GB); `--new mac|linux <alias>` first provisions one Lima VM under `vz` (or an existing Linux host) with the `inet cifence` table, from `templates/runner/`; `--pick [--apply]` chooses the lane by lighthouse's lanes, budgets and queue and flips that variable, and moves a Linux share between CircleCI orgs by theirs, or onto a self-hosted Linux lane while its runner is online (`CI_LINUX_RUNS_ON`), off when none can run it, each flip logged with its undo (lighthouse-ops S1, ci-two-orgs); `--overflow` keeps an overflow host's Linux runners stopped until the primaries cannot take the share (Overflow runners, below), and `--overflow reading` prints what a tick reads from GitHub as one JSON line, read-only (lighthouse's `burst`); `--garm render|plan|apply|drift|drain|image` renders and writes GARM's pools from the pools file, `wharf/ci-pools.json` (GARM's pools, below); the self-hosted kind keeps a job's `git config --global` in its own file and refuses a check that writes the runner login's own (`npm install -g`, `sudo`). Writes live state: lands by `/finish` only |
 | `bin/runner-user` | a Linux fleet node's CI runner login, made or repaired as root in one idempotent run: what `ci-provider --runner install` refuses the host for lacking, all but a user namespace (podman, uidmap, slirp4netns; subordinate ranges past every existing line; linger; a user slice at CPUWeight 20, below the node's sessions), one ssh key, and the wall checked — no sudo, no group or home shared with the node user (`--node-user`), each a failed run. Then, once, `ci-provider <repo> --runner add --host <node>-ci --admin <node>` (records the node user's sudo login, which R6 reads every login's runners through: the runner login cannot), and `ci-provider <repo> --runner install --host <node>-ci --name <node> --labels self-hosted,Linux`: the runner is named after its node. Off the allowlist until its publish review |
 | `bin/runner-daemon` | a repo's runners on a runner Mac for a login with no desktop session, each run by a LaunchDaemon (svc.sh's LaunchAgent, which `ci-provider --runner install` writes, runs only inside a login session): instance N in `<repo>-N`, named `<name>-N`, its pinned build, its registration from a token file, its daemon, and PyYAML in the login's python3; as root, idempotent, ok/made/would/owed/FAIL per step, `--check`; a found runner or daemon that is not this repo's and this instance's is a FAIL, the token reaches config.sh by its environment, never argv. Then `ci-provider <repo> --runner caps`. `ci-provider --runner status` and `remove` do not see these daemons: remove one with `launchctl bootout system/<label>` and its plist before `--runner remove`. Off the allowlist until its publish review |
 | `bin/ci-circleci` | a repo's CircleCI runs through the API: `trigger` a pipeline on a branch with parameters, `wait` for it, a job's `steps` output and `artifacts`, or all four as `run`; `rerun` a failed job's workflow from failed, once (one caller after another, not two at the same moment) and only on the checkout's branch unless `--branch` says otherwise; the token from the main checkout's `.env`, never printed |
@@ -410,7 +410,9 @@ says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` a
 `ci-provider REPO --garm image POOL --out DIR [--dry-run]` renders an image context locally, without fetching
 or contacting a host. It uses the local `refs/remotes/origin/main`, the same lockfile archive, pinned runner,
 Containerfile and tool cache as `--runner seed`; an absent seed refuses the render. Dry-run writes nothing.
-Review `DIR/image.sh`'s plan; its `--apply` bake is an owner/installed weekly timer action on a native Linux host.
+The checkout must be the one the pools file serves, since the bake holds its whole history. Render into (or copy
+to) a folder root alone owns and writes, such as `/opt/garm-images/POOL`: the weekly unit runs it as root, and
+`image.sh` refuses any other. Review `DIR/image.sh`'s plan; its `--apply` bake is an owner/installed weekly timer action on a native Linux host.
 Incus imports a cloud-init container in the provider's project. GCE captures an existing clean, dedicated builder
 in `GCE_IMAGE_PROJECT`, named by `GCE_BUILDER` and `GCE_ZONE`; it creates no VM. The builder must already be
 on matching-architecture Ubuntu 26.04 with cloud-init and its boot disk named after the VM. The bake starts
@@ -426,17 +428,21 @@ for the builder's SSH and never pins its host key, which `cloud-init clean` rene
 the builder's last `/opt` before unpacking this week's. The Incus seed template's default user-data lives in
 the template entry's `properties`: Incus's pongo2 strings take no escape but `\"` and `\\`.
 Merge the generated `extra-specs.json` into that pool's `extra_specs`, then use `--garm apply`; its base64 JIT
-install template elevates once, consumes the cached runner, and removes sudo's grant and binaries before
-starting GARM's own metadata-provided service; a failed bootstrap step posts GARM a `failed` status and powers
+install template elevates once, consumes the cached runner, takes the runner login out of every group
+(GARM's cloud-config adds sudo, lxd, docker and adm), removes sudo's grant and binaries and loads the egress
+fence (`garm-fence.nft`: no login reaches the tailnet, a private range, link-local or cloud metadata; loopback
+and public addresses stay open, and a fence that does not load fails the bootstrap) before starting GARM's own metadata-provided service; a failed bootstrap step posts GARM a `failed` status and powers
 the guest off (GARM still reaps it one bootstrap timeout later), while the callbacks after the listener starts
 are best-effort. A GCE pool's bake waits for its builder: one builder bakes one pool at a time. A moved runner version falls
-back to its GARM download. GCE's image enables a root timer with `OnBootSec=75min` (R22). On the Incus profile,
+back to its GARM download. GCE's image enables a root timer with `OnBootSec=75min` (R22) and loses Ubuntu's LXD installer. Both images mask
+apt's daily timers and the tmpfs `/tmp`, which would count suites' files against R6's RAM. On the Incus profile,
 enable `security.nesting=true` for suites that create user namespaces; retain unprivileged containers.
 
 The fixed host's root `garm-floor.timer` runs `lib/garm_floor.py`, installed with `garm.py` and `runner_add.py`
 under `/opt/garm-floor`. `/etc/garm-floor.json` holds `pools_file` (the deployed pools file), `pool`, `login`
 (the existing user units' login), and `units` (runner name to user `.service`). Declare those names in
-`outside_garm`; leave the registered units stopped. `/etc/garm-floor.env` supplies `GH_TOKEN` with repository
+`outside_garm`; leave the registered units stopped. The timer stops every idle unit `units` names while the pool
+is at half its max or more, so while units still carry the pool name only those already handed over to GARM. `/etc/garm-floor.env` supplies `GH_TOKEN` with repository
 runner read permission only, never GARM's App or cloud keys. The config, environment and code are root-owned.
 The host needs Python 3, `gh`, Incus, and the existing lingering user manager.
 Install `garm-floor.conf` under `/etc/systemd/user/UNIT.d/` for each floor unit, then reload its user manager.
@@ -447,16 +453,20 @@ host: its container quota reserves R6's cores/RAM for fallback units before star
 including stopped containers. Completed one-job guests power off; five minutes into an outage the last good
 tick saw, the timer reaps stopped GARM guests at least five minutes old (never one GARM created and has not yet
 started), without `--force`, then reserves capacity; a guest Incus will not delete stays a resident. A refused
-reservation starts nothing. A unit active but not online five minutes after its start or its last online sighting
-is stopped.
+reservation starts nothing. A unit that every good tick of five minutes shows active, not online and not busy is stopped; failed
+ticks in between start the count again. GitHub is asked once more about each unit just before its stop, and one
+that took a job meanwhile stays. One unit that fails to start or stop is reported by the tick's exit 3 and holds
+back no other; a unit that did not come online on its last start goes last.
 Below half the pool online for five minutes, the timer fills the shortage, always leaving GARM one slot: a
 restored half-pool or a newly provisioned listener proves recovery, and old surviving listeners below half do
 not. Recovery starts no more units, stops idle ones and releases their reservation, leaving busy units alone.
-It lasts five minutes past the last new listener seen: a controller that came back and died again is an outage
-again.
+It lasts five minutes past the last new listener, each counted once: a controller that came back and died again
+is an outage again, however long that listener's job runs. A stopping unit keeps its reservation until a later
+tick reads it inactive.
 Each registration connects weekly, one at a time, within R6's room; where GARM holds every slot (`min_idle` =
 `max` = capacity) it runs only while at most half of GARM's online runners are busy, one unit past R6 until the
-next tick stops it. Only GitHub's online observation resets its age. A registration carries every tag of its
+next tick stops it. Only GitHub's online observation resets its age; one that did not connect is tried again a day later, after the
+others due, and the plan's `unreached` names it. A registration carries every tag of its
 pool and no custom label beyond them; GitHub's read-only labels (self-hosted, the OS, the architecture) are allowed.
 A missing or drifting registration is never started (the plan's `refused`), while stops and the reservation's
 release go on.

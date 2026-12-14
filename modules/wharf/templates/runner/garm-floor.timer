@@ -3,5 +3,6 @@ Description=Watch fixed CI pool every minute
 [Timer]
 OnBootSec=60
 OnUnitInactiveSec=60
+AccuracySec=5
 [Install]
 WantedBy=timers.target

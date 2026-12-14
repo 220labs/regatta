@@ -7733,6 +7733,9 @@ def garm_cmd(repo, verb, pools_path, out, pool, dry):
     if verb == "image":
         if not out:
             raise Refusal("--garm image needs --out DIR")
+        s = slug(repo)
+        if doc["repository"].lower() != s.lower():  # the bake holds this checkout's whole history
+            raise Refusal("the pools file serves %s, this checkout is %s: nothing rendered" % (doc["repository"], s))
         try:
             return garm_images.render(argparse.Namespace(**globals()), repo, doc, pool, out, dry)
         except (OSError, subprocess.SubprocessError) as e:

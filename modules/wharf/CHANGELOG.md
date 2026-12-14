@@ -76,6 +76,10 @@
   bake prunes root's dangling images, refuses an Incus VM provider, and reads `/etc/garm-images.env` for GCE only.
   The install template's callbacks after the listener starts are best-effort; GCE bakes wait for their shared
   builder; the floor stops a unit five minutes active and not online, and keeps a guest Incus will not delete.
+  GARM's guests carry the egress fence today's runners have (`garm-fence.nft`), and their runner login is in no
+  group; `--garm image` refuses a checkout the pools file does not serve, and `image.sh` a folder root does not own.
+  One broken floor unit no longer holds back the others' starts or keepalives; a unit's stop re-reads GitHub
+  first; the recovery latch counts each new listener once and outlives the floor's own stops.
 
 - The pre-push template allows creates and updates under `refs/ship-picks/*` for
   `dispatch --ship`'s kept picks. Deletions and sibling namespaces remain refused;

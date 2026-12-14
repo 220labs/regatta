@@ -19,8 +19,10 @@ import time
 
 import garm
 
-WEEK = 7 * 86400
+DAY = 86400
+WEEK = 7 * DAY
 OUTAGE = 300  # GARM silent five minutes (R18)
+GAP = 180  # past this between two good ticks, reads failed in between
 RUNTIME_DIR = Path("/run/garm-floor")
 
 
@@ -59,8 +61,11 @@ def registrations(doc, pool, units):
         custom = garm.lowered(x.get("name") for x in labels if x.get("type") != "read-only")
         if not tags <= garm.lowered(x.get("name") for x in labels) or not custom <= tags:
             drifting.append(name)
-        if r.get("status") not in ("online", "offline") or not isinstance(r.get("busy"), bool):
-            # Missing or unreadable: never started, never judged idle, so never stopped by the floor.
+        if not r:
+            # GitHub dropped it: never started, and stopped once five minutes of good reads lack it.
+            runners[name] = {"status": "missing", "busy": False, "labels": []}
+        elif r.get("status") not in ("online", "offline") or not isinstance(r.get("busy"), bool):
+            # Unreadable: never started, and held busy, so never stopped either.
             runners[name] = {"status": "unknown", "busy": True, "labels": []}
             drifting.append(name)
     # A drifting unit only loses its starts: stops and the quota a recovery needs go on.
@@ -68,18 +73,20 @@ def registrations(doc, pool, units):
 
 
 def decide(maximum, healthy, residents, active, runners, state, now, capacity, recovered=False, quiet=False,
-           refused=()):
+           refused=(), stuck=()):
     """One snapshot's starts/stops and next state; monotonic outage age, wall-clock last seen.
 
     The floor never takes GARM's last slot, so a recovered controller can show a new listener. A
     keepalive may run one unit past that when GARM holds every slot, only while at most half of its
-    online runners are busy (`quiet`); the next tick stops it once GitHub has seen it online and idle."""
+    online runners are busy (`quiet`); the next tick stops it once GitHub has seen it online and idle.
+    STUCK units (`silent`) stop without ending the outage or its clock: they carry nothing."""
     state = dict(state)
     seen = dict(state.get("seen", {}))
     for name, row in runners.items():
         if row["status"] == "online":
             seen[name] = now
     state["seen"] = seen
+    started = state.get("started", {})
     since = state.get("low_since", now) if state.get("low") else now
     if healthy * 2 >= maximum or since > now:
         since = now
@@ -87,31 +94,48 @@ def decide(maximum, healthy, residents, active, runners, state, now, capacity, r
     state["low"] = healthy * 2 < maximum
     # Old survivors below half do not prove a recovered controller. A newly provisioned listener
     # does, and must be allowed room to refill the pool even with all floor units busy/installed.
-    stops = [n for n in active if (recovered or not state["low"]) and
-             runners[n]["status"] == "online" and not runners[n]["busy"]]
-    if stops:
-        state["low_since"] = since = now
-        state["low"] = False
-    # A unit active but not online five minutes after its start or its last online sighting
-    # (a crash-looping container, a lost registration) carries nothing: stop it, freeing its slot
-    # and the keepalive gate. Not a recovery: the outage clock goes on.
-    started = dict(state.get("started", {}))
-    stops += [n for n in active if n not in stops and runners[n]["status"] != "online" and
-              now - max(started.get(n, 0), seen.get(n, 0)) >= OUTAGE]
-    available = [n for n in runners if n not in active and not runners[n]["busy"] and n not in refused]
+    stops = [n for n in active if n in stuck or ((recovered or not state["low"]) and
+             runners[n]["status"] == "online" and not runners[n]["busy"])]
+    # A unit whose last start never showed it online goes last: it must not hold the others back.
+    available = sorted((n for n in runners if n not in active and not runners[n]["busy"] and n not in refused),
+                       key=lambda n: started.get(n, 0) > seen.get(n, 0))
     room = max(0, capacity - 1 - residents - len(active))
     # A recovered controller refills its own pool: the floor starts nothing more for the outage.
     wanted = max(0, maximum - healthy - len(active)) if now - since >= OUTAGE and not recovered else 0
     starts = available[:min(wanted, room)]
-    # One keepalive at a time; seen is updated only after GitHub says online.
+    # One keepalive at a time; seen is updated only after GitHub says online. One that failed to
+    # connect waits a day for its next try, so the others due still get theirs.
     if not starts and not active and not state["low"] and (room or quiet):
-        due = sorted(available, key=lambda n: seen.get(n, 0))
-        if due and now - seen.get(due[0], 0) >= WEEK:
-            starts = due[:1]
-    for n in starts:
-        started[n] = now
-    state["started"] = started
+        due = sorted((n for n in available if now - seen.get(n, 0) >= WEEK and now - started.get(n, 0) >= DAY),
+                     key=lambda n: max(seen.get(n, 0), started.get(n, 0)))
+        starts = due[:1]
     return starts, stops, state
+
+
+def silent(state, active, runners, mono):
+    """The active units GitHub has shown not online, and not busy, on every good tick for five minutes
+    (a crash-looping container, a lost registration): they hold a slot and the keepalive gate for nothing.
+    A gap of failed ticks starts the count again: what GitHub showed in it is unknown."""
+    fresh = mono - state.get("mono", mono) < GAP
+    before = state.get("silent", {}) if fresh else {}
+    state["silent"] = {n: before.get(n, mono) for n in active
+                       if runners[n]["status"] != "online" and not runners[n]["busy"]}
+    state["mono"] = mono
+    return [n for n, at in state["silent"].items() if mono - at >= OUTAGE]
+
+
+def recovery(state, names, online, low, mono):
+    """True for five minutes past GARM's last new listener of this outage.
+
+    Latched: the first may run its one job and power off before the next one listens, and that gap is
+    no new outage. Each listener counts once, so one left online by a controller that died again is no
+    proof, however long its job. The latch outlives the floor's own stops, and a dip below half."""
+    if not low or not state.get("low") or "listeners" not in state:
+        state["listeners"] = sorted(names)  # every guest there as the outage begins is an old one
+    elif online - set(state["listeners"]):
+        state["listeners"] = sorted(set(state["listeners"]) | online)
+        state["recovered_mono"] = mono
+    return "recovered_mono" in state and mono - state["recovered_mono"] < OUTAGE
 
 
 def created_age(instance, now):
@@ -201,13 +225,9 @@ def tick(config, state_path, apply=False):
         state = {}  # the plan form, without root: planned as from a first tick
         print("garm-floor: state unreadable here; planned as a first tick")
     boot = boot_id()
-    if state.get("boot") != boot:
-        state.pop("low_since", None)
-        state.pop("low_mono", None)
-        state.pop("low", None)
-        state.pop("outage_instances", None)
-        state.pop("recovered", None)
-        state.pop("recovered_mono", None)
+    if state.get("boot") != boot:  # monotonic stamps and the guests of another boot say nothing here
+        for key in ("low_since", "low_mono", "low", "listeners", "recovered_mono", "silent", "mono"):
+            state.pop(key, None)
     now = time.time()
     # Uptime is immune to a wall-clock correction during the five-minute silence.
     mono = time.monotonic()
@@ -215,16 +235,8 @@ def tick(config, state_path, apply=False):
     # Only an outage carried over from the last good tick has an age: failed ticks in between write
     # no state, and a gap of them is no outage.
     state["low_since"] = now - max(0, elapsed) if state.get("low") else now
-    if not state.get("low") or "outage_instances" not in state:
-        state["outage_instances"] = [i["name"] for i in instances]
-    # Latched: GARM's first new listener may run its one job and power off before the next one
-    # listens, and that gap is no new outage. The latch lasts five minutes past the last new
-    # listener seen, so a controller that came back and died again is an outage again.
-    if online - set(state["outage_instances"]):
-        state["recovered_mono"] = mono
-    recovered = bool(online - set(state["outage_instances"])) or bool(
-        state.get("low") and state.get("recovered") and "recovered_mono" in state
-        and mono - state["recovered_mono"] < OUTAGE)
+    recovered = recovery(state, {i["name"] for i in instances}, online, healthy * 2 < pool["max"], mono)
+    stuck = silent(state, active, runners, mono)
     outage = (state.get("low") and healthy * 2 < pool["max"] and not recovered
               and now - state["low_since"] >= OUTAGE)
     # Completed one-job guests power off themselves. Remove only stopped GARM containers from a
@@ -239,35 +251,77 @@ def tick(config, state_path, apply=False):
     residents = len(instances) - len(obsolete)
     starts, stops, after = decide(pool["max"], healthy, residents, active,
                                  {n: runners[n] for n in units}, state, now, capacity, recovered, quiet,
-                                 drifting)
-    after.update(boot=boot, low_mono=mono - (now - after["low_since"]), recovered=recovered and after["low"])
-    print(json.dumps({"healthy": healthy, "residents": len(instances), "capacity": capacity,
-                      "starts": starts, "stops": stops, "remove_stopped": obsolete, "refused": drifting}))
+                                 drifting, stuck)
+    after.update(boot=boot, low_mono=mono - (now - after["low_since"]))
+    # Tried and never seen online since: the operator's to repair before GitHub drops it at 14 days.
+    unreached = [n for n, at in after.get("started", {}).items() if n in units and n not in active and
+                 at > after["seen"].get(n, 0)]
+    print(json.dumps({"healthy": healthy, "residents": len(instances), "capacity": capacity, "starts": starts,
+                      "stops": stops, "remove_stopped": obsolete, "refused": drifting, "unreached": unreached}))
     if not apply:
         return
+    move(doc, project, units, ctl, active, runners, starts, stops, stuck,
+         max(1, residents, capacity - len(active) - len(starts)), after, state_path, now)
+
+
+def still(doc, row, stuck):
+    """GitHub's answer for one runner just before its stop: a job taken since the tick's read keeps it."""
+    if row["status"] == "missing":
+        return True  # no registration, so no job
+    try:
+        r = json.loads(run(["gh", "api", "repos/%s/actions/runners/%s" % (doc["repository"], row["id"])]))
+    except (subprocess.SubprocessError, ValueError):
+        return False
+    return r.get("busy") is False and (r.get("status") == "online") != stuck
+
+
+def save(state_path, state):
+    tmp = state_path.with_suffix(".new")
+    tmp.write_text(json.dumps(state) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(state_path)
+
+
+def move(doc, project, units, ctl, active, runners, starts, stops, stuck, limit, after, state_path, now):
+    """Make the tick's moves, LIMIT being the project's container quota beside the active and starting
+    units. One unit's failure never holds back another's, nor the state's write."""
+    failed = []
     RUNTIME_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
     RUNTIME_DIR.chmod(0o755)  # user managers must be able to test the root-owned permit's existence
     for name in units:
-        if name not in active or name in stops:
+        if name not in active:
             (RUNTIME_DIR / units[name]).unlink(missing_ok=True)
+    stopping = set()
     for name in stops:
-        run(ctl + ["stop", units[name]])
+        if not still(doc, runners[name], name in stuck):
+            print("garm-floor: %s kept: busy, changed or unread since the tick's read" % name, file=sys.stderr)
+            continue
+        (RUNTIME_DIR / units[name]).unlink(missing_ok=True)
+        stopping.add(name)
+        try:
+            # --no-block: a container's shutdown would age the reads behind the stops after it.
+            run(ctl + ["stop", "--no-block", units[name]])
+        except subprocess.SubprocessError as exc:
+            failed.append("stop %s: %s" % (name, exc))
+    save(state_path, after)
     # Incus checks the limit at each create; a GARM create already past its check when the limit
     # drops may still land, bounded by GARM's creates in flight. If Incus refuses a lower limit, no
-    # unit starts. Keep it conservative on failure; the next tick restores released capacity.
-    reserved = len(active) - len(stops) + len(starts)
+    # unit starts. A stopping unit keeps its slot until a later tick reads it inactive.
     # Never below the containers that exist (Incus refuses that): a keepalive past R6's room
     # borrows a slot GARM cannot refill until the keepalive stops.
-    run(["incus", "project", "set", "local:" + project,
-         "limits.containers=%d" % max(1, residents, capacity - reserved)])
-    for name in set(active) - set(stops) | set(starts):
+    run(["incus", "project", "set", "local:" + project, "limits.containers=%d" % limit])
+    for name in set(active) - stopping | set(starts):
         (RUNTIME_DIR / units[name]).touch(mode=0o644)
+    started = dict(after.get("started", {}))
     for name in starts:
-        run(ctl + ["start", units[name]])
-    tmp = state_path.with_suffix(".new")
-    tmp.write_text(json.dumps(after) + "\n")
-    os.chmod(tmp, 0o600)
-    tmp.replace(state_path)
+        started[name] = now
+        try:
+            run(ctl + ["start", "--no-block", units[name]])
+        except subprocess.SubprocessError as exc:
+            failed.append("start %s: %s" % (name, exc))
+    save(state_path, dict(after, started=started))
+    if failed:
+        raise ValueError("; ".join(failed))
 
 
 def main():
