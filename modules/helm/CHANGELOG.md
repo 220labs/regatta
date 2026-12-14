@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A Save on a Course page reads answered on the board only while the lookout's pass has not refused or held it, and
+  only when it was the owner's (issue [page-rung-outcome]): keel's pass now notes what became of each Save, and its rung
+  turns refused (set aside, with the why) or held (a worktree a session holds, a host rule overridden, a commit not
+  pushed) on the card, which reads owed again with "You answered on its page … · held — …". A collaborator's Save,
+  which keel takes in as no owner's answer, no longer drops a question from the decisions owed. A Save's outcome is
+  matched to that Save alone, by its own time, so a seq a restarted room uses again never borrows another's; the run
+  host's `taken` beats another host's `held` of the same Save, an item the pass kept the doc's own answer for reads
+  refused with that why, and an older snapshot never turns a judged rung back to answered.
 - The ask poll and board treat an empty Answer box with a closing reply (`> **Void.**`, `> **Done.**`, any
   reply) as answered, by keel's own `answered()`, and so do the ship hill's decision count and the listener's
   `ask_settled`; a last `> **Reopened.**` keeps the item open, and an
@@ -18,6 +26,19 @@
 - The backlog's fence spares an open repo's whole key from the scrub (issue [backlog-s4-reads]): a confidential word
   inside an open key (`acme` in an open `clients/acme-tools`) no longer renames it `<scope>-tools`, which made the next
   pass's refence drop that repo's items; a word that runs past the key is still masked.
+
+- A receipt or a page Save marks a card answered only for the question it answered (issue [donemap-hash]): the drainer's
+  receipt carries the item hash the answer was given on, a page Save the hash at the commit the page showed, and either
+  must equal the card's. A question revised by a design pass, or cleared and asked again, under the same Dn stays owed.
+  A receipt or page note written before the hash rode on it matches no card: the card reads owed until it ages out
+  (6 h), one more look rather than a decision dropped unseen.
+- An answer requeued after a "diverged" refusal is taken again only where the drain finds its envelope, in the log or
+  the room read to its end (issue [requeue-diverged-gone]); one whose event the room no longer holds is refused for good
+  with "its event is no longer in the room — answer again", where it read `sent` for a week and then "not drained — run
+  helm act --drain", which could not help. A pass that could not read the room leaves it refused "diverged" for the next.
+  The log's copy of a room event counts as its envelope for a requeued answer, so one whose room event aged out is still
+  taken; a pass that put one back unread reports no drain of it; the room reads as read to its end only on an empty
+  page in the shape the reader knows.
 
 - The board's data deploys apart from its page: while the page itself (`board_page` with every snapshot left out) is
   the one last deployed whole, a change of cards, receipts or the Engine room sends `state.json`, `engine.json` and

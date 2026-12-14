@@ -5718,17 +5718,20 @@ RECEIPT_DAYS = 7   # a receipt the page shows; `drained` keeps every id, as acti
 DIVERGED_WHY = "diverged: answer where the doc is"
 
 
-def requeue_diverged(bstate):
+def requeue_diverged(bstate, was=None):
     """Take again every answer an older drain refused because this host's branch had diverged from origin: keel's
     plumb_where now writes such an answer onto origin's tip, so the refusal no longer holds, and the answer is still in
     the log or the room. Each is taken once more (its receipt keeps `requeued`), so a doc that refuses it again for
     another reason is never looped (the owner, 2026-12-13: four board answers stayed refused "diverged" and never
-    reached the doc). Returns the ids put back."""
+    reached the doc). WAS, when given, gets each id's receipt and drained time as they were, for settle_requeued to
+    put back. Returns the ids put back."""
     back = []
     for eid, r in list((bstate.get("receipts") or {}).items()):
         if not isinstance(r, dict) or r.get("id") != eid or r.get("requeued"):
             continue
         if (r.get("state") or r.get("status")) == "refused" and r.get("why") == DIVERGED_WHY:
+            if was is not None:
+                was[eid] = (dict(r), bstate.get("drained", {}).get(eid))
             r["requeued"] = True
             r["state"] = r["status"] = "sent"
             r["why"] = "taken again: the doc's branch had diverged here; now written onto origin's"
@@ -5736,6 +5739,37 @@ def requeue_diverged(bstate):
             bstate.get("drained", {}).pop(eid, None)
             back.append(eid)
     return back
+
+
+REQUEUE_GONE_WHY = "its event is no longer in the room — answer again"
+
+
+def settle_requeued(bstate: dict, found: set, room_read: bool, was: dict, now: float) -> list:
+    """After a drain pass read its envelopes (the local log, and the room when ROOM_READ): a requeued answer
+    (requeue_diverged) whose envelope this pass did not find in FOUND can never drain, as the room keeps its events for
+    a time nobody has probed. Read with the room, it is refused for good with an answer-again why, so the card shows
+    the refusal at once rather than `sent` for RECEIPT_DAYS and then "not drained — run helm act --drain", which cannot
+    help (issue [requeue-diverged-gone]); a receipt from before the words rode on it has no text to show, so the why
+    asks for the answer again. With the room unread this pass (no client, a failed read), one requeued by this very
+    pass (in WAS) goes back to its diverged refusal unchanged, to be taken again by a pass that reads the room. Returns
+    the ids refused as gone."""
+    gone = []
+    for eid, r in list((bstate.get("receipts") or {}).items()):
+        if not isinstance(r, dict) or r.get("id") != eid or not r.get("requeued") or eid in found:
+            continue
+        if (r.get("state") or r.get("status")) != "sent" or eid in bstate.get("drained", {}):
+            continue
+        if not room_read:
+            if eid in was:
+                old, at = was[eid]
+                bstate["receipts"][eid] = old
+                if at is not None:
+                    bstate["drained"][eid] = at
+            continue
+        r.update(state="refused", status="refused", why=REQUEUE_GONE_WHY, steps=["sent", "drained", "refused"], at=now)
+        bstate["drained"][eid] = now
+        gone.append(eid)
+    return gone
 
 
 def write_board_state(d, root=None):
@@ -5957,8 +5991,12 @@ def page_rungs(now=None):
     """{"page:<doc>#Dn": rung} of the Saves keel's watch saw on Course pages in the last PAGE_RUNG_HOURS: the board shows
     those items answered on their page at once, long before the lookout's pass has them in git and the poll drops their
     cards (the owner, 2026-12-13: "they should be reflected nearly instantly, so I know which questions are yet to be
-    answered"). The newest Save of an item wins. A rung is the page's word, never proof the pass took it: when the pass
-    keeps the doc's own answer, the card comes back once the rung is past its hours."""
+    answered"). The newest Save of an item wins. A rung is the page's word until the lookout's pass says what became of
+    its Save (keel's page_saves_outcome, a line per Save seq in the same note): its state is then `taken`, `refused` or
+    `held`, with the why, so a Save the pass set aside or could not write stops reading answered (issue
+    [page-rung-outcome]). Each rung carries keel's verdict on its viewer (`owner`) and the item's hash at the commit the
+    page showed (`hash`), which the board's doneMap requires (issue [donemap-hash]). When the pass keeps the doc's own
+    answer, the card comes back once the rung is past its hours."""
     now = time.time() if now is None else now
     out = {}
     try:
@@ -5967,16 +6005,27 @@ def page_rungs(now=None):
         lines = []
     for rows in read_peer_page_saves().values():   # the peers' watches' notes: a page deployed there is watched there
         lines += [l for l in rows if isinstance(l, str)]
+    rows, fate = [], {}
     for line in lines:
         try:
             r = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(r, dict) or not isinstance(r.get("items"), dict) or not isinstance(r.get("keys"), list):
+        if isinstance(r, dict) and r.get("outcome") in PAGE_OUTCOMES and _num(r.get("seq")) and _num(r.get("at")):
+            # by the page's first 8 (an event id's form) and the Save's seq; _fate_of picks among them per Save
+            fate.setdefault((str(r.get("space") or "")[:8], r["seq"]), []).append(r)
+        elif isinstance(r, dict):
+            rows.append(r)
+    for r in rows:
+        if not isinstance(r.get("items"), dict) or not isinstance(r.get("keys"), list):
             continue
         at = r.get("at") if isinstance(r.get("at"), (int, float)) and not isinstance(r.get("at"), bool) else None
         if at is None or now - at > PAGE_RUNG_HOURS * 3600:
             continue
+        o = _fate_of(fate.get((str(r.get("space") or "")[:8], r.get("seq"))) or [], at) if _num(r.get("seq")) else None
+        state = o["outcome"] if o else "page"
+        why = scrub(str(o.get("why") or ""))[:200] if o else ""
+        kept = o.get("kept") if o and isinstance(o.get("kept"), dict) else {}
         for doc in r["keys"]:
             if not (isinstance(doc, str) and "@" in doc and ":" in doc):
                 continue
@@ -5986,9 +6035,43 @@ def page_rungs(now=None):
                 k_ = "page:%s#%s" % (doc, item)
                 if k_ in out and out[k_]["at"] > at:
                     continue
-                out[k_] = {"id": k_, "kind": "page", "key": "%s#%s" % (doc, item), "doc": doc, "state": "page",
-                           "status": "page", "pick": str(pick)[:40], "at": at}
+                hs = r.get("hashes") if isinstance(r.get("hashes"), dict) else {}
+                h_ = (hs.get(doc) if isinstance(hs.get(doc), dict) else {}).get(item)
+                # an item the pass kept the doc's own answer for: this Save's word on it was not taken, for good
+                st_, why_ = ("refused", scrub("kept the doc's answer: %s" % kept[item])[:200]) if item in kept else (state, why)
+                out[k_] = dict({"id": k_, "kind": "page", "key": "%s#%s" % (doc, item), "doc": doc, "state": st_,
+                                "status": st_, "pick": str(pick)[:40], "at": at,
+                                # a note from a watch before this change says nothing of its viewer: no owner's, as the
+                                # board reads a rung with no hash (issue [page-rung-outcome])
+                                "owner": r.get("owner") is True}, **({"hash": h_} if isinstance(h_, str) and h_ else {}),
+                               **({"why": why_} if why_ else {}))
     return out
+
+
+PAGE_OUTCOMES = ("taken", "refused", "held")   # keel's page_saves_outcome: what the lookout's pass made of a Save
+
+
+def _fate_of(rows: list, save_at: float):
+    """The outcome of the Save noted at SAVE_AT among ROWS, the outcome lines sharing its page and seq (the review loop):
+    only a line naming that Save's own time (`save_at`, within a second), or a line naming none (before save_at) written
+    no earlier than the Save, so a seq a lost space (M19) or a restarted room used again never takes another Save's word.
+    Of those the newest, bar that `taken` beats `held`: the run's host took the Save in, and another host's lookout,
+    told under an overridden host rule, only left it on the page (keel's lookout_act)."""
+    # a row naming its Save is matched by that time alone; the written-no-earlier test is for a row with none, since
+    # it compares this host's clock with the room's (the review loop, round 2: a lagging host's own outcome dropped)
+    ok = [o for o in rows if (abs(o["save_at"] - save_at) < 1 if _num(o.get("save_at")) else o["at"] >= save_at - 1)]
+    if not ok:
+        return None
+    best = max(ok, key=lambda o: o["at"])
+    if best["outcome"] == "held":
+        took = [o for o in ok if o["outcome"] == "taken"]
+        if took:
+            return max(took, key=lambda o: o["at"])
+    return best
+
+
+def _num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def read_receipts(root=None):
@@ -6013,16 +6096,18 @@ def _mcp(deadline=None):
     return k.Mcp(key, timeout=timeout, ua="helm/1 (act)")
 
 
-def _room_actions(mcp, space, hold=0):
+def _room_actions(mcp, space, hold=0, status=None):
     """All helm-action room events on `space`, read from seq 0 (a host with no clone leaves an event for one that
     has it, and each host tracks its own drained ids in board-state.json). Strips any `road` or `signed` field from
-    the room payload so a room event can never carry `board (signed)`."""
+    the room payload so a room event can never carry `board (signed)`. STATUS, when given, gets `complete` True only
+    when the room was read to its end (no answer in a shape this reader has not seen, no page cap): an event missing
+    then is gone from the room (settle_requeued)."""
     after, got = 0, []
     for i in range(50):
         res = mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": hold if i == 0 else 0})
-        if not isinstance(res, dict) or not isinstance(res.get("events", []), list):
-            break
-        evs = [e for e in res.get("events") or [] if isinstance(e, dict)]
+        if not isinstance(res, dict) or not isinstance(res.get("events"), list):
+            break   # no `events` list: a shape this reader has not seen, never the room's end
+        evs = [e for e in res["events"] if isinstance(e, dict)]
         for e in evs:
             if e.get("name") == ACTION_EVENT and isinstance(e.get("data"), dict):
                 frm = e.get("from")
@@ -6030,7 +6115,11 @@ def _room_actions(mcp, space, hold=0):
                 data = {k: v for k, v in e["data"].items() if k not in ("road", "signed", "token")}
                 got.append({"seq": e.get("seq"), "at": e.get("at"), "from": viewer, "data": data})
         top = max([after] + [e["seq"] for e in evs if isinstance(e.get("seq"), int)])
-        if not evs or top <= after:
+        if not evs:   # the room's end: an empty page answered in the known shape
+            if status is not None:
+                status["complete"] = True
+            break
+        if top <= after:   # events with no seq past the cursor: unread beyond them, so not complete
             break
         after = top
     return got, after
@@ -6953,7 +7042,8 @@ def act_drain(root=None, deadline=None):
     bstate, before_drained, mcp, space = None, set(), None, None
     try:
         bstate = read_board_state(root_p)
-        requeue_diverged(bstate)
+        was_requeued = {}
+        requeue_diverged(bstate, was_requeued)
         before_drained = set(bstate["drained"])
         raw_envs = []
         seen_local = set()
@@ -6971,20 +7061,34 @@ def act_drain(root=None, deadline=None):
                     e = json.loads(l)
                 except ValueError:
                     continue
-                if not isinstance(e, dict) or e.get("road") == "room":
+                if not isinstance(e, dict):
                     continue
                 eid = str(e.get("id") or "")
                 if not eid or eid in bstate["drained"] or eid in seen_local:
+                    continue
+                if e.get("road") == "room":
+                    # a room event's copy, written once its drain was done: read again only for an answer requeue_diverged
+                    # put back (issue [requeue-diverged-gone]), whose room event may be gone while this copy holds it whole.
+                    # It goes on as the room road would, never signed; its viewer passed owner_seen before this copy was
+                    # written (every room copy is appended after that check), so it is the owner's display name
+                    rq = bstate["receipts"].get(eid)
+                    if not (isinstance(rq, dict) and rq.get("requeued") and (rq.get("state") or rq.get("status")) == "sent"):
+                        continue
+                    seen_local.add(eid)
+                    raw_envs.append(({k_: v for k_, v in e.items() if k_ not in ("road", "drained_at", "signed")}, False, own_disp))
                     continue
                 seen_local.add(eid)
                 raw_envs.append((e, e.get("road") == "board (signed)", own_disp))
         room_at = {}   # a room event's id: the room's own time of it (S5's second landing review: a room hold's age)
         space = board_space(root_p)
+        room_read = not space   # no board room here: the log is every road, and what it lacks is gone
         if space and (not os.environ.get("PLAN_NO_DEPLOY") or os.environ.get("MEMO_SHEEP_MCP")):
             try:
                 mcp = _mcp(deadline)
                 if mcp:
-                    room_evs, _ = _room_actions(mcp, space, hold=0)
+                    read_st = {}
+                    room_evs, _ = _room_actions(mcp, space, hold=0, status=read_st)
+                    room_read = bool(read_st.get("complete"))
                     for rev in room_evs:
                         d = rev["data"]
                         eid = str(d.get("id") or "")
@@ -6995,6 +7099,11 @@ def act_drain(root=None, deadline=None):
             except Exception as e:   # noqa: BLE001
                 print("helm act: live_events unreadable (%s)" % str(e)[:120], file=sys.stderr)
         envs = _expand_envelopes(raw_envs)
+        # a requeued answer is taken again only where this pass found its envelope (issue [requeue-diverged-gone])
+        settle_requeued(bstate, {str(t[0].get("id") or "") for t in envs}, room_read, was_requeued, time.time())
+        # one put back as it was (the room unread) is no drain of this pass: never said, written or pushed again (the
+        # review loop: every poll on a host that cannot read its room reported them)
+        before_drained |= {e_ for e_ in was_requeued if e_ in bstate["drained"] and not bstate["receipts"].get(e_, {}).get("requeued")}
         # a snooze, done or bring-back applies in its own time's order, not the roads' (local first, then the room):
         # a room snooze older than a local bring-back in one pass never hides the card again (this landing's review)
         later_at = [i for i, t in enumerate(envs) if str(t[0].get("kind") or "").strip() in ("snooze", "done", "bringback", "unsnooze")]
@@ -7132,6 +7241,10 @@ def act_drain(root=None, deadline=None):
                     # says (the owner, 2026-12-13: "I want to see reasonably recent version of answers I have already
                     # provided"); a guarded repo's receipt never leaves the host (public_receipts)
                     rc["text"] = str(env.get("text")).strip()[:300]
+                if isinstance(rc, dict) and env.get("kind") in ("answer", "take") and str(env.get("hash") or "").strip():
+                    # the item hash the answer was given on: the board reads it answered only on a card that still
+                    # carries that hash, never a question revised or asked again under the same Dn (issue [donemap-hash])
+                    rc["hash"] = str(env.get("hash")).strip()[:64]
                 if not signed and str(env.get("id")) in bstate["drained"]:
                     append_local_action(dict(env, road="room", drained_at=now), root_p)
         new_ids = [eid for eid in bstate["drained"] if eid not in before_drained]

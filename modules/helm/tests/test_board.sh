@@ -628,6 +628,60 @@ test('a voided "= recommended" that was Saved leaves helm-saved too, and says so
   assert.equal(H.saved()[key], undefined); assert.equal(open(), '{}');
   assert.match(el.textContent, /^2 questions changed: your R on each was dropped$/);
 });
+test('a rung marks its card done only for its own item hash and an owner\'s Save the pass took (issues [donemap-hash], [page-rung-outcome])', () => {
+  const key = 'demo@claude/d:docs/d.md';
+  const c = { key: key + '#D1', item: 'D1', tier: ['yours', ''], options: [['A', 'x'], ['B', 'y']], hash: 'h1' };
+  const d = { key, title: 'd', items: [c.key], mode: 'ask' };
+  const state = { as_of: 10, columns: [{ name: 'Owner', cards: [c] }], queue: { docs: [d] } };
+  const store = {}, el = { classList: { add() {}, remove() {} }, textContent: '' }, window = {};
+  vm.runInNewContext(source.replace('  /* ── the keys sheet', '  B.test = { stateOf, doneRung }; savebar = function () {}; render = function () {}; refresh = function () {}; openSheet = function () {}; return; /* ── the keys sheet'), {
+    window, URLSearchParams, location: { search: '' }, setTimeout() {}, clearTimeout() {},
+    document: { getElementById(id) { return id === 'snapshot' ? { textContent: JSON.stringify(state) } : null; }, querySelector() { return el; }, querySelectorAll() { return []; }, addEventListener() {} },
+    localStorage: { getItem(k) { return store[k]; }, setItem(k, v) { store[k] = v; } }
+  });
+  const H = window.HELM, t = H.test, C = H.S().columns[0].cards[0], D = H.S().queue.docs[0], now = Math.round(Date.now() / 1000);
+  const put = (r) => { H.takeReceipts({ [r.id]: r }); };
+  // a drained answer: done on the question it answered, owed once the question moved under the same Dn
+  put({ id: 'ev-1', kind: 'answer', key: c.key, doc: key, state: 'pushed', hash: 'h1', at: now - 60 });
+  assert.equal(t.stateOf(D, C), 'done');
+  C.hash = 'h2'; assert.equal(t.stateOf(D, C), 'owed', 'a revised question is not answered by a receipt on the old one');
+  C.hash = 'h1'; put({ id: 'ev-1', kind: 'answer', key: c.key, doc: key, state: 'pushed', at: now - 60 });   // no hash: a receipt from before
+  assert.equal(t.stateOf(D, C), 'owed', 'a receipt with no hash matches no card');
+  // a page Save: the owner's, the pass not heard from yet or taken: done; refused, held or a collaborator's: owed
+  let n = 0;   // each a newer Save: a rung of the same Save never goes back to `page` (keepRung)
+  const page = (o) => put(Object.assign({ id: 'page:' + c.key, kind: 'page', key: c.key, doc: key, pick: 'A', at: now - 50 + (n++) }, o));
+  page({ state: 'page', owner: true, hash: 'h1' }); assert.equal(t.stateOf(D, C), 'done');
+  page({ state: 'taken', owner: true, hash: 'h1' }); assert.equal(t.stateOf(D, C), 'done');
+  page({ state: 'refused', owner: true, hash: 'h1', why: 'a heading in an answer' }); assert.equal(t.stateOf(D, C), 'owed');
+  page({ state: 'held', owner: true, hash: 'h1', why: 'refused: held by session 1234' }); assert.equal(t.stateOf(D, C), 'owed');
+  page({ state: 'page', owner: false, hash: 'h1' }); assert.equal(t.stateOf(D, C), 'owed', 'a collaborator\'s Save is no owner\'s answer');
+  page({ state: 'page', hash: 'h1' }); assert.equal(t.stateOf(D, C), 'owed', 'a note from before the owner verdict');
+  page({ state: 'page', owner: true, hash: 'h0' }); assert.equal(t.stateOf(D, C), 'owed', 'a Save on the question before its revision');
+  page({ state: 'page', owner: true }); assert.equal(t.stateOf(D, C), 'owed', 'a page rung with no hash');
+});
+test('a page rung the pass judged stays judged when an older snapshot still says page (the review loop, issue [page-rung-outcome])', () => {
+  const key = 'demo@claude/d:docs/d.md', now = Math.round(Date.now() / 1000);
+  const c = { key: key + '#D1', item: 'D1', tier: ['yours', ''], options: [['A', 'x'], ['B', 'y']], hash: 'h1' };
+  const rung = (st, at, why) => Object.assign({ id: 'page:' + c.key, kind: 'page', key: c.key, doc: key, pick: 'A', state: st, status: st, owner: true, hash: 'h1', at }, why ? { why } : {});
+  // the snapshot, read last by receipts(), still holds the Save as `page`; the listener pushed its refusal to the anchor
+  const state = { as_of: 10, columns: [{ name: 'Owner', cards: [c] }], queue: { docs: [{ key, title: 'd', items: [c.key], mode: 'ask' }] },
+                  receipts: { ['page:' + c.key]: rung('page', now - 5) } };
+  let anchor = { ['page:' + c.key]: rung('refused', now - 5, 'a heading in an answer') };
+  const store = {}, el = { classList: { add() {}, remove() {} }, textContent: '' }, window = {};
+  const rcpt = { getAttribute() { return JSON.stringify(anchor); } };
+  vm.runInNewContext(source.replace('  /* ── the keys sheet', '  B.test = { stateOf, receipts }; savebar = function () {}; render = function () {}; refresh = function () {}; openSheet = function () {}; return; /* ── the keys sheet'), {
+    window, URLSearchParams, location: { search: '' }, setTimeout() {}, clearTimeout() {},
+    document: { getElementById(id) { return id === 'snapshot' ? { textContent: JSON.stringify(state) } : id === 'helm-receipt' ? rcpt : null; }, querySelector() { return el; }, querySelectorAll() { return []; }, addEventListener() {} },
+    localStorage: { getItem(k) { return store[k]; }, setItem(k, v) { store[k] = v; } }
+  });
+  const H = window.HELM, t = H.test, C = H.S().columns[0].cards[0], D = H.S().queue.docs[0];
+  assert.equal(t.receipts()['page:' + c.key].state, 'refused');
+  assert.equal(t.stateOf(D, C), 'owed', 'a refused Save never reads answered again from an older copy');
+  anchor = { ['page:' + c.key]: rung('taken', now - 5) }; H.S().receipts = { ['page:' + c.key]: rung('held', now - 5, 'refused: held by session 1') };
+  assert.equal(t.receipts()['page:' + c.key].state, 'taken', 'the run host took it in: another host\'s held does not hide it');
+  H.S().receipts = { ['page:' + c.key]: rung('page', now - 1) };
+  assert.equal(t.receipts()['page:' + c.key].state, 'page', 'a newer Save of the item still wins');
+});
 test('a failed Save keeps the void an earlier failed write left in page memory (the fix round\'s review)', () => {
   const key = 'demo@claude/test:docs/v.md';
   const mk = (it) => ({ key: key + '#' + it, item: it, tier: 'irreversible', rec: 'A', recommended: 'A', options: [['A', 'x'], ['B', 'y']], hash: 'h1' });
@@ -2107,6 +2161,43 @@ assert h.requeue_diverged(bs) == ["ev-old"] and "ev-old" not in bs["drained"] an
 assert bs["receipts"]["ev-old"]["state"] == "sent" and bs["receipts"]["ev-old"]["requeued"] is True
 bs["receipts"]["ev-old"].update(state="refused", status="refused", why=h.DIVERGED_WHY); bs["drained"]["ev-old"] = 2
 assert h.requeue_diverged(bs) == [] and bs["drained"]["ev-old"] == 2   # once: a second refusal is never looped
+# issue [requeue-diverged-gone]: a drain takes a requeued answer again only where it finds its envelope. One in the log
+# is drained again (here refused for its stale hash, never the diverged why); one in neither the log nor a room (this
+# host reads none) is refused for good with an answer-again why, never left `sent` until RECEIPT_DAYS
+st_rq, t_rq = h.read_board_state(root), time.time() - 60
+for eid in ("ev-rq-here", "ev-rq-gone"):
+    st_rq["receipts"][eid] = {"id": eid, "kind": "answer", "key": doc_key + "#D3", "state": "refused", "status": "refused",
+                              "why": h.DIVERGED_WHY, "at": t_rq}
+    st_rq["drained"][eid] = t_rq
+h.write_board_state(st_rq, root)
+h.append_local_action({"v": 1, "id": "ev-rq-here", "kind": "answer", "key": doc_key + "#D3", "hash": "0" * 16, "text": "A", "road": "board (signed)"}, root)
+res_rq = h.act_drain(root=root)["receipts"]
+assert res_rq["ev-rq-gone"]["state"] == "refused" and res_rq["ev-rq-gone"]["why"] == h.REQUEUE_GONE_WHY, res_rq["ev-rq-gone"]
+assert res_rq["ev-rq-here"]["state"] == "refused" and res_rq["ev-rq-here"]["why"] not in (h.DIVERGED_WHY, h.REQUEUE_GONE_WHY), res_rq["ev-rq-here"]
+assert "ev-rq-gone" in h.read_board_state(root)["drained"]   # never read again
+# the review loop: a requeued answer whose one copy here is the log's room-road line (the room event itself may be gone)
+# is taken again from that line, never refused as gone; a room-road line of an answer nobody requeued stays skipped
+st_rc = h.read_board_state(root)
+st_rc["receipts"]["ev-rq-roomcopy"] = {"id": "ev-rq-roomcopy", "kind": "answer", "key": doc_key + "#D3", "state": "refused",
+                                       "status": "refused", "why": h.DIVERGED_WHY, "at": t_rq}
+st_rc["drained"]["ev-rq-roomcopy"] = t_rq
+h.write_board_state(st_rc, root)
+h.append_local_action({"v": 1, "id": "ev-rq-roomcopy", "kind": "answer", "key": doc_key + "#D3", "hash": "0" * 16, "text": "A",
+                       "road": "room", "drained_at": t_rq}, root)
+h.append_local_action({"v": 1, "id": "ev-roomcopy-plain", "kind": "answer", "key": doc_key + "#D3", "hash": "0" * 16, "text": "A",
+                       "road": "room", "drained_at": t_rq}, root)
+res_rc = h.act_drain(root=root)["receipts"]
+assert res_rc["ev-rq-roomcopy"]["state"] == "refused" and res_rc["ev-rq-roomcopy"]["why"] not in (h.DIVERGED_WHY, h.REQUEUE_GONE_WHY) \
+    and "is not" not in res_rc["ev-rq-roomcopy"]["why"], res_rc["ev-rq-roomcopy"]
+assert "ev-roomcopy-plain" not in res_rc, res_rc.get("ev-roomcopy-plain")
+# …and a pass that could not read the room puts one it requeued back as it was, for a pass that can
+bs_rq = {"receipts": {"ev-rq": {"id": "ev-rq", "state": "refused", "status": "refused", "why": h.DIVERGED_WHY, "at": 1}}, "drained": {"ev-rq": 1}}
+was_rq = {}
+assert h.requeue_diverged(bs_rq, was_rq) == ["ev-rq"]
+assert h.settle_requeued(bs_rq, set(), False, was_rq, 5) == [] and bs_rq["receipts"]["ev-rq"].get("why") == h.DIVERGED_WHY \
+    and not bs_rq["receipts"]["ev-rq"].get("requeued") and bs_rq["drained"]["ev-rq"] == 1, bs_rq
+assert h.requeue_diverged(bs_rq, was_rq) == ["ev-rq"] and h.settle_requeued(bs_rq, {"ev-rq"}, True, was_rq, 5) == [] \
+    and bs_rq["receipts"]["ev-rq"]["state"] == "sent", bs_rq   # found: taken again
 
 # 4. Held worktree on this host writes ask answer's pending row instead of committing
 wt_held = work / "wt-held"
@@ -2280,6 +2371,29 @@ finally:
     k._config_lines = real_lines
     os.environ.pop("MEMO_SHEEP_MCP", None)
     os.environ.pop("SPACESHEEP_KEY", None)
+# the review loop: a pass that cannot read its room (here a board space but no MCP) puts a requeued answer back as it
+# was, and says nothing of it: no drained count, no line, so no state write or anchor push every poll
+assert os.environ.get("PLAN_NO_DEPLOY") and (root / "overview-space.txt").exists()
+st_un = h.read_board_state(root)
+st_un["receipts"]["ev-rq-unread"] = {"id": "ev-rq-unread", "kind": "answer", "key": doc_key + "#D3", "state": "refused",
+                                     "status": "refused", "why": h.DIVERGED_WHY, "at": time.time() - 60}
+st_un["drained"]["ev-rq-unread"] = time.time() - 60
+h.write_board_state(st_un, root)
+r_un = h.act_drain(root=root)
+assert r_un["drained"] == 0 and not any("ev-rq-unread" in l for l in r_un["lines"]), (r_un["drained"], r_un["lines"])
+assert r_un["receipts"]["ev-rq-unread"]["why"] == h.DIVERGED_WHY and not r_un["receipts"]["ev-rq-unread"].get("requeued")
+# …and the room counts as read to its end only on an empty page in the known shape: a reply with no `events` list, or
+# events with no seq past the cursor, leave it unread (an event missing then is not gone)
+class RoomStub:
+    def __init__(self, pages):
+        self.pages = list(pages)
+    def call(self, name, args):
+        return self.pages.pop(0) if self.pages else {"events": []}
+for pages, whole in (([{"ok": True}], False), ([{"events": [{"name": "x", "seq": None}]}], False),
+                     ([{"events": [{"name": "x", "seq": 1}]}, {"events": []}], True), ([{"events": []}], True)):
+    st_r = {}
+    h._room_actions(RoomStub(pages), "space-x", status=st_r)
+    assert bool(st_r.get("complete")) is whole, (pages, st_r)
 
 # a room event's time: the room's own (seconds, milliseconds, ISO), else the envelope's, else 0 (old to every bound)
 assert h._room_time(1700000000, {}) == 1700000000.0 and h._room_time(1700000000000, {}) == 1700000000.0
@@ -2700,6 +2814,53 @@ assert sorted(pr7) == ["page:demo@claude/x:docs/a.md#D1", "page:demo@claude/x:do
 assert pr7["page:demo@claude/x:docs/a.md#D1"]["pick"] == "B" and pr7["page:demo@claude/x:docs/a.md#D1"]["key"] == "demo@claude/x:docs/a.md#D1", pr7
 assert sorted(h.public_receipts(pr7)) == ["page:demo@claude/x:docs/a.md#D1", "page:demo@claude/x:docs/a.md#D2"], h.public_receipts(pr7)
 assert "page:demo@claude/x:docs/a.md#D2" in h.read_receipts(root), sorted(h.read_receipts(root))
+assert pr7["page:demo@claude/x:docs/a.md#D1"]["owner"] is False and "hash" not in pr7["page:demo@claude/x:docs/a.md#D1"]   # an older note
+# issue [page-rung-outcome]: the lookout's line per Save seq (keel's page_saves_outcome) turns the Save's rung taken,
+# refused or held, the newest word winning and its why scrubbed, matched by the page's first 8 and the seq; a rung
+# carries keel's owner verdict and the item's hash at the page's commit (issue [donemap-hash])
+os.rename(ms7 / "page-saves.jsonl", ms7 / "page-saves.jsonl.before")
+(ms7 / "page-saves.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"at": now7 - 50, "space": "sp-77777777-full", "seq": 3, "keys": ["demo@claude/o:docs/o.md"], "items": {"D1": "A", "D2": "B"},
+     "from": "owner", "owner": True, "hashes": {"demo@claude/o:docs/o.md": {"D1": "a1"}}},
+    {"at": now7 - 40, "space": "sp-77777777-full", "seq": 4, "keys": ["demo@claude/o:docs/p.md"], "items": {"D1": "C"}, "from": "alex", "owner": False},
+    {"at": now7 - 30, "space": "sp-77777777-full", "seq": 5, "keys": ["demo@claude/o:docs/q.md"], "items": {"D1": "A"}, "from": "owner", "owner": True},
+    {"at": now7 - 20, "space": "sp-77777777-full", "seq": 3, "outcome": "held", "why": "refused: held by session 1234"},
+    {"at": now7 - 10, "space": "sp-77777777-full", "seq": 3, "outcome": "refused", "why": "a heading at /tmp/w/demo/docs/o.md"},
+    {"at": now7 - 10, "space": "sp-77777777-full", "seq": 5, "outcome": "taken"},
+    {"at": now7 - 10, "space": "sp-other-page", "seq": 4, "outcome": "refused", "why": "another page's Save"},
+]) + "\n")
+pr7o = h.page_rungs(now7)
+o1, o2 = pr7o["page:demo@claude/o:docs/o.md#D1"], pr7o["page:demo@claude/o:docs/o.md#D2"]
+assert (o1["state"], o1["status"], o1["owner"], o1["hash"]) == ("refused", "refused", True, "a1"), o1
+assert o1["why"].startswith("a heading at ") and "/tmp" not in o1["why"], o1
+assert o2["state"] == "refused" and "hash" not in o2, o2
+assert (pr7o["page:demo@claude/o:docs/p.md#D1"]["state"], pr7o["page:demo@claude/o:docs/p.md#D1"]["owner"]) == ("page", False)
+assert pr7o["page:demo@claude/o:docs/q.md#D1"]["state"] == "taken" and "why" not in pr7o["page:demo@claude/o:docs/q.md#D1"]
+# the review loop: an outcome takes only its own Save's word (`save_at` the Save's time; a row with none, written no
+# earlier than it; one naming it, whatever this host's clock said: round 2, a lagging host's own outcome), so a
+# seq used again (a lost space, a restarted room) never borrows an older Save's fate; `taken` beats another host's
+# `held` of the same Save; an item the pass kept the doc's own answer for is refused, with the pass's why
+(ms7 / "page-saves.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"at": now7 - 100, "space": "sp-77777777-full", "seq": 6, "outcome": "refused", "save_at": now7 - 100, "why": "the old Save"},
+    {"at": now7 - 9, "space": "sp-77777777-full", "seq": 6, "keys": ["demo@claude/o:docs/r.md"], "items": {"D1": "A"}, "owner": True},
+    {"at": now7 - 5, "space": "sp-77777777-full", "seq": 6, "outcome": "refused", "save_at": now7 - 100, "why": "the old Save again"},
+    {"at": now7 - 8, "space": "sp-77777777-full", "seq": 7, "keys": ["demo@claude/o:docs/s.md"], "items": {"D1": "A"}, "owner": True},
+    {"at": now7 - 7, "space": "sp-77777777-full", "seq": 7, "outcome": "taken", "save_at": now7 - 8, "kept": {}},
+    {"at": now7 - 4, "space": "sp-77777777-full", "seq": 7, "outcome": "held", "save_at": now7 - 8, "why": "refused: host rule"},
+    {"at": now7 - 6, "space": "sp-77777777-full", "seq": 8, "keys": ["demo@claude/o:docs/t.md"], "items": {"D1": "A", "D2": "B"}, "owner": True},
+    {"at": now7 - 5, "space": "sp-77777777-full", "seq": 8, "outcome": "taken", "save_at": now7 - 6,
+     "kept": {"D2": "git changed it after the page's commit"}},
+    {"at": now7 - 3, "space": "sp-77777777-full", "seq": 9, "keys": ["demo@claude/o:docs/u.md"], "items": {"D1": "A"}, "owner": True},
+    {"at": now7 - 40, "space": "sp-77777777-full", "seq": 9, "outcome": "refused", "save_at": now7 - 3, "why": "a lagging clock"},
+]) + "\n")
+pr7s = h.page_rungs(now7)
+assert pr7s["page:demo@claude/o:docs/r.md#D1"]["state"] == "page", pr7s["page:demo@claude/o:docs/r.md#D1"]
+assert pr7s["page:demo@claude/o:docs/s.md#D1"]["state"] == "taken", pr7s["page:demo@claude/o:docs/s.md#D1"]
+assert pr7s["page:demo@claude/o:docs/t.md#D1"]["state"] == "taken", pr7s["page:demo@claude/o:docs/t.md#D1"]
+t2 = pr7s["page:demo@claude/o:docs/t.md#D2"]
+assert t2["state"] == "refused" and "git changed it after the page's commit" in t2["why"], t2
+assert pr7s["page:demo@claude/o:docs/u.md#D1"]["state"] == "refused", pr7s["page:demo@claude/o:docs/u.md#D1"]
+os.replace(ms7 / "page-saves.jsonl.before", ms7 / "page-saves.jsonl")
 # a page deployed on a peer is watched there: the listener reads the peer's note over ssh into the cache, a change says so,
 # the same lines again say nothing, and a peer that does not answer keeps its last lines
 import asklib

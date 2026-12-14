@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The lookout's pass notes what became of each page Save beside the watch's note of it in `page-saves.jsonl` (issue
+  [page-rung-outcome]): `taken`, `refused` with the merge's why, or `held` with the plumb's (a worktree a session
+  holds, a host rule overridden, a commit not pushed). Each noted Save also carries keel's verdict on its viewer
+  (`owner_viewer`) and helm's item hash of each saved item at the commit the page showed (issue [donemap-hash]), so
+  helm's board counts only the owner's Saves the pass did not set aside, and only for the question they answered.
+  A Save reads `taken` when the pass's commit is on origin, whatever failed after it; a taken Save names the items the
+  doc kept its own answer for (`kept`); each outcome names its Save's own time (`save_at`). On a Team page the viewer is
+  judged by `team_owner_viewer`, as the pull judges it. The watch notes a Save after handing the page to the pass, and
+  the note's git read is bounded (10 s).
+
 - decision.sh's pick-any cases pass on a Mac with Chrome again (issue [keel-pickany-ui-red]): the words row is hidden
   until its card is the question in focus, so the case's bare `focus()` on its textarea landed nowhere and each
   keystroke read as an ended edit, keeping the typed "A" as a pick. The case brings the card forward as a click on the

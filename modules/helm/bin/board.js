@@ -481,25 +481,33 @@
   // pushed by helm's listener within seconds), or a Save here the board's writer took (drained, committed, pushed). Until
   // the poll drops its card it reads answered, never owed again (the owner, 2026-12-13: "if I answer questions in a course
   // doc, they don't reflect on the board"; and a drained draft used to leave the card owed until the next render). A
-  // rung older than DONE_HOURS, or a card keel reopened, reads owed again: the answer did not reach the doc in that time
+  // rung older than DONE_HOURS, or a card keel reopened, reads owed again: the answer did not reach the doc in that time.
+  // A page Save counts only while the lookout's pass has not refused or held it (helm_render.page_rungs: `taken`, or
+  // `page` before the pass) and only when keel judged its viewer the owner's: a collaborator's Save is no owner's answer
+  // (issue [page-rung-outcome]). Either rung counts only for the question it answered: its item hash (the envelope's,
+  // the page's at the commit it showed) must equal the card's, so a question revised by a design pass, or cleared and
+  // asked again, under the same Dn stays owed (issue [donemap-hash]). A rung with no hash (a receipt drained, or a note
+  // a watch wrote, before the hash rode on it) or no `owner` matches no card: the card reads owed, one more look for the
+  // owner, where the old key-only match would drop a question owed from the count unseen; such rungs age out in
+  // DONE_HOURS, so the cost ends with them
   var DONE_HOURS = 6, DM = null;
   function doneMap() {
     if (DM) return DM;
     var rs = receipts(), now = Date.now() / 1000, m = Object.create(null);
     Object.keys(rs).forEach(function (k) {
-      var x = rs[k]; if (!x || typeof x !== 'object' || !x.key) return;
-      var st = x.state || x.status, at = +x.at || 0;
+      var x = rs[k]; if (!x || typeof x !== 'object' || !x.key || !x.hash) return;
+      var st = x.state || x.status, at = +x.at || 0, mk = x.key + '|' + x.hash;
       if (now - at > DONE_HOURS * 3600) return;
-      if (!(x.kind === 'page' ? st === 'page' : (x.kind === 'answer' || x.kind === 'take') && k === x.id && DRAINED_STATES[st])) return;
-      if (!m[x.key] || at > (+m[x.key].at || 0)) m[x.key] = x;
+      if (!(x.kind === 'page' ? (st === 'page' || st === 'taken') && x.owner === true : (x.kind === 'answer' || x.kind === 'take') && k === x.id && DRAINED_STATES[st])) return;
+      if (!m[mk] || at > (+m[mk].at || 0)) m[mk] = x;
     });
     return (DM = m);
   }
-  function doneRung(c) { return c && !c.reopened ? doneMap()[c.key] || null : null; }
+  function doneRung(c) { var h = itemHash(c); return c && !c.reopened && h ? doneMap()[c.key + '|' + h] || null : null; }
   function doneLabel(r) {
     if (!r) return '';
     var st = r.state || r.status, when = hhmm(ts(r.at));
-    if (r.kind === 'page') return 'answered on its page' + (r.pick && r.pick !== 'words' ? ' · ' + r.pick : '') + ' · ' + when + ' · reaching git';
+    if (r.kind === 'page') return 'answered on its page' + (r.pick && r.pick !== 'words' ? ' · ' + r.pick : '') + ' · ' + when + ' · ' + (st === 'taken' ? 'in git' : 'reaching git');
     return 'saved here · ' + ({ drained: 'the writer has it', committed: 'committed', pushed: 'in git', pending: 'waits for its worktree', 'not pushed': 'committed, not pushed', delivered: 'delivered' }[st] || st) + ' · ' + when;
   }
   // The words the owner last gave for an item, wherever they wait: a Save here in any state (sent, refused, waiting to be
@@ -513,6 +521,7 @@
     Object.keys(rs).forEach(function (k) {
       var x = rs[k]; if (!x || typeof x !== 'object' || !x.key || k !== x.id && x.kind !== 'page') return;
       if (!(x.kind === 'answer' || x.kind === 'take' || x.kind === 'page')) return;
+      if (x.kind === 'page' && x.owner !== true) return;   // "You answered": never a collaborator's Save (issue [page-rung-outcome])
       var at = +x.env_at || +x.at || 0, words = x.kind === 'page' ? x.pick : x.text;
       if (!words || words === 'words' || now - at > GIVEN_HOURS * 3600) return;
       if (!m[x.key] || at > (+m[x.key].at2 || 0)) m[x.key] = { at2: at, words: String(words), r: x };
@@ -522,7 +531,9 @@
   function givenHTML(c) {
     var g = c && givenMap()[c.key]; if (!g) return '';
     var st = g.r.state || g.r.status, how = g.r.kind === 'page' ? 'on its page' : 'here';
-    var state = g.r.kind === 'page' ? 'reaching the doc' : (formatReceipt(g.r) || {}).label || st;
+    // a page Save the lookout's pass refused or held says so, with its why: the card is owed again (issue [page-rung-outcome])
+    var state = g.r.kind === 'page' ? (st === 'refused' || st === 'held' ? st + (g.r.why ? ' — ' + g.r.why : '') : st === 'taken' ? 'in the doc' : 'reaching the doc')
+      : (formatReceipt(g.r) || {}).label || st;
     return '<p class="dq-given' + (st === 'refused' ? ' bad' : '') + '" data-k="given" title="The answer you last gave for this item, until the doc shows it">You answered ' + how + ' at ' + esc(hhmm(ts(g.at2))) +
       ': <b>' + esc(g.words.length > 160 ? g.words.slice(0, 159) + '…' : g.words) + '</b> · ' + esc(state) + '</p>';
   }
@@ -1895,6 +1906,11 @@
     // nor a refusal of that same id another host made (its own clone diverged, or its drain failed) once one host took
     // it: the answer is in, and a re-minted Save would only be refused "answered already" (the landing review's round 2)
     if ((xs === 'pushed' || xs === 'committed' || xs === 'pending') && vs === 'refused' && x.id && v && x.id === v.id) return;
+    // a page rung the lookout's pass already judged never goes back to `page` for the same Save (an older snapshot's
+    // copy, read last), and the run host's `taken` beats another host's `held` of it; a newer Save's rung still wins
+    // (issue [page-rung-outcome]; the review loop: the snapshot overrode the listener's refusal)
+    if (x && v && x.kind === 'page' && v.kind === 'page' && x.id === v.id && (+v.at || 0) <= (+x.at || 0)
+        && ((vs === 'page' && (xs === 'taken' || xs === 'refused' || xs === 'held')) || (xs === 'taken' && vs === 'held'))) return;
     o[k] = v;
   }
   function receipts() {
@@ -2092,7 +2108,8 @@
   B.takeReceipts = takeReceipts;
   B.drainDoc = function (doc, extra) {   // the suites' hand: every answer of the doc drained as one pushed commit
     var at = Math.round(Date.now() / 1000), m = {}, its = drafts()[doc] || {};
-    Object.keys(its).forEach(function (it) { if (its[it].id) m[its[it].id] = Object.assign({ id: its[it].id, kind: its[it].kind || 'answer', doc: doc, key: doc + '#' + it, state: 'pushed', at: at }, extra || {}); });
+    // with the draft's item hash, as the drainer's receipt carries the envelope's (issue [donemap-hash])
+    Object.keys(its).forEach(function (it) { if (its[it].id) m[its[it].id] = Object.assign({ id: its[it].id, kind: its[it].kind || 'answer', doc: doc, key: doc + '#' + it, hash: its[it].hash || itemHash(cardFor(doc, it)) || '', state: 'pushed', at: at }, extra || {}); });
     m[doc] = Object.assign({ doc: doc, state: 'pushed', at: at }, extra || {});
     takeReceipts(m);
   };

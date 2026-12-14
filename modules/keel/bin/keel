@@ -15273,6 +15273,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     if (separate_saves and not (write and plumb)) or (save_prepare and not separate_saves):
         raise Stop("individual Saves require a write-enabled plumbing pull")
     out = {} if out is None else out
+    kept_by = {}   # id of a Save: the `D1 (why)` items fold_saves kept the doc's own answer for (its outcome, below)
     loc = plumb_where(memo) if plumb else None
     if loc:
         p, top, branch, rel, slug, key = None, loc["top"], loc["branch"], loc["rel"], loc["slug"], loc["key"]
@@ -15394,6 +15395,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         answers, taken, skipped = trial
         save_lines += lines_
         kept += kept_here
+        kept_by[id(sv)] = list(kept_here)
         moved = {d for d, a in answers["items"].items() if had.get(d) != a}
         saved |= moved
         others |= moved if not owner_viewer(save_viewer(sv)) else set()
@@ -15510,6 +15512,17 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     deploy_now = bool(p and committed and committed[1] in ("pushed", "no origin"))
     done = {(s.get("seq"), s.get("at")) for s in saves}
     set_aside = [dict(sv, why=why) for sv, why in refused]
+    # what became of each of the page's Saves, for the lookout's outcome lines (page_saves_outcome): set aside or written,
+    # each by its seq and its own time (a Save carried from a lost space, M19, or a room that restarted its seqs shares a
+    # seq with another), with the items the doc kept its own answer for; and whether the write is on origin, decided
+    # here from the commit, since a reply or the receipt failing later must not read as the Save held (the review loop)
+    def save_at(sv):
+        return epoch(str(sv.get("at") or ""))
+    out.update(space=pin.get("space"),
+               refused=[{"seq": sv.get("seq"), "at": save_at(sv), "why": why} for sv, why in refused],
+               taken=[{"seq": sv.get("seq"), "at": save_at(sv), "kept": kept_by.get(id(sv)) or []}
+                      for sv in saves if all(sv is not r for r, _ in refused)],
+               on_origin=not committed or str(committed[1]) in ("pushed", "no origin"))
     # every thread this write took or superseded is marked taken at once, with the doc: a reply or
     # reply that fails part-way (the server, the network) then leaves the later threads' words
     # in the memo and recorded, so the next pull cannot append them a second time (M4)
@@ -17772,9 +17785,16 @@ def page_saves_note(space, keys, events, now):
     2026-12-13: a page's answers "should be reflected nearly instantly, so I know which questions are yet to be
     answered"). One line a Save: the page's doc keys, the items it filled and each one's pick when it is a letter or a
     set of letters (words are named "words": the note leaves this host on the board). A note is what the page said,
-    never proof the pass took it; the pass's own refusals still reach the owner as they do. Never raises."""
+    never proof the pass took it: the lookout's pass appends what became of each Save (page_saves_outcome). Each line
+    carries keel's verdict on its viewer (`owner`: a collaborator's Save is no owner's answer, so the board never counts
+    it answered), judged as the pull judges it: on a Team page (team_read) only a listed viewer is the owner's
+    (team_owner_viewer), elsewhere owner_viewer; and, per doc key, helm's item hash of each saved item at the commit
+    the page showed (`hashes`, page_item_hashes: the board counts the Save only for the question it answered, never for
+    one revised since under the same Dn; issue [donemap-hash]). The watch calls it after it has handed the page to the
+    pass, and its git reads are bounded, so the hand-off never waits on it. Never raises."""
     try:
         rows = []
+        team = None
         for e in events:
             d = e.get("data") if isinstance(e.get("data"), dict) else {}
             items = d.get("items") if isinstance(d.get("items"), dict) else {}
@@ -17786,31 +17806,125 @@ def page_saves_note(space, keys, events, now):
             if not picks or not keys:
                 continue
             who = e.get("from") if isinstance(e.get("from"), dict) else {}
+            name = who.get("name") or ""
+            if team is None:
+                team = any(saved_on_team(k_) for k_ in keys)
             rows.append({"at": epoch(str(e.get("at") or "")) or now, "seen": round(now, 3), "space": space,
-                         "seq": e.get("seq"), "keys": sorted(keys), "items": picks, "from": who.get("name") or ""})
-        if not rows:
-            return
-        import fcntl
-        import threading
-        p = state_dir() / PAGE_SAVES
-        p.parent.mkdir(parents=True, exist_ok=True)
-        # the watch's hold workers and its sweep note Saves at once: the append and the trim under one lock, so a trim
-        # never replaces the file without another thread's new line (the landing review, item 10); a reader takes whole
-        # lines alone and needs none
-        with open(p.with_suffix(".lock"), "a") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            # owner-only, as helm keeps its copy of the peers' notes: the doc keys may name a confidential doc (round 2)
-            with os.fdopen(os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
-                for r in rows:
-                    f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
-            lines = p.read_text(encoding="utf-8").splitlines()
-            if len(lines) > 2 * PAGE_SAVES_KEEP:
-                tmp = p.with_name("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
-                with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                    f.write("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n")
-                os.replace(tmp, p)
+                         "seq": e.get("seq"), "keys": sorted(keys), "items": picks, "from": name,
+                         "owner": team_owner_viewer(name) if team else owner_viewer(name),
+                         "hashes": page_item_hashes(keys, d.get("sha"), picks)})
+        page_saves_append(rows)
     except Exception:   # cq: broad-except the note is a courtesy to the board: the watch's own work never waits on it
         pass
+
+
+def saved_on_team(key: str) -> bool:
+    """Whether KEY's page is read by a Team page's rules (team_read, as sheep_pull asks it); True when that will not
+    read, the stricter rule."""
+    try:
+        pin = pins().get(key) or {}
+        return bool(team_read(pin, Path(pin_row(key, pin)["repo"]), key))
+    except Exception:   # cq: broad-except a pin or fence that will not read: the Team's stricter rule
+        return True
+
+
+PAGE_HASH_GIT_TIMEOUT = 10   # s: a page note's read of the doc at the page's commit (a blobless clone may fetch it)
+
+
+def page_item_hashes(keys: set, sha: object, items: dict) -> dict:
+    """{doc key: {Dn: hash}} for the saved ITEMS: helm's item hash (helmlib.doc_decisions, what the poll's card and the
+    board's drainer compare) of each item in the doc as committed at SHA, the commit the page showed. A key whose
+    checkout, commit or helm this host lacks gets none, and the board reads a Save with no hash as no answer to the
+    card (issue [donemap-hash]). Never raises."""
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7,40}", sha)):
+        return {}
+    lib = _helmlib()
+    if not lib or not hasattr(lib, "doc_decisions"):
+        return {}
+    import types
+    me = types.SimpleNamespace(**globals())   # doc_decisions reads keel's parse through a module's attributes
+    out = {}
+    for key in sorted(keys):
+        try:
+            rel = key_parts(key)[2]
+            r = subprocess.run(["git", "-C", pin_row(key, pins().get(key) or {})["repo"], "show", "%s:%s" % (sha, rel)],
+                               capture_output=True, text=True, timeout=PAGE_HASH_GIT_TIMEOUT)
+            text = r.stdout if r.returncode == 0 else ""
+            if not text:
+                continue
+            got = lib.doc_decisions(me, text, open_ids=set(items))[1]
+            hs = {d: str(got[d]["hash"]) for d in items if isinstance(got.get(d), dict) and got[d].get("hash")}
+            if hs:
+                out[key] = hs
+        except Exception:   # cq: broad-except a doc this host cannot read: no hash, so the board counts no answer
+            continue
+    return out
+
+
+def page_saves_outcome(ev: dict, plumb: str, res: dict) -> None:
+    """The lookout's word on what became of each Save of a `save` event, appended to the page-saves note beside the
+    Saves the watch noted (issue [page-rung-outcome]): `taken` (on the branch on origin, or nothing new to write; with
+    `kept`, the items the doc kept its own answer for), `refused` with the pull's why (set aside in the pin's
+    refused_saves, for good), or `held` with the plumb's why (a host rule overridden, a worktree a session holds, a
+    commit not pushed, a failure). Each line names its Save by space, seq and the Save's own time (`save_at`), so a
+    seq a lost space (M19) or a restarted room used again never takes another Save's word. helm's page_rungs turns a
+    Save's rung refused or held, so the board stops reading it answered. PLUMB is the row's `plumb`, RES what
+    sheep_pull put in its `out`, empty when it never ran or failed before its write. Never raises."""
+    try:
+        space = str(res.get("space") or (pins().get(ev["doc"]) or {}).get("space") or ev.get("space") or "")
+        now = time.time()
+        if isinstance(res.get("taken"), list):   # the pull reached its write: its commit says whether it is on origin
+            took = bool(res.get("on_origin"))
+            refused = [r for r in res.get("refused") or [] if isinstance(r, dict) and isinstance(r.get("seq"), int)]
+            saves = [r for r in res["taken"] if isinstance(r, dict) and isinstance(r.get("seq"), int)]
+        else:
+            took, refused = plumb == "nothing new" or (plumb.startswith("committed ") and "not pushed" not in plumb), []
+            pairs = ev.get("save_ats") or [[s, None] for s in ev.get("seqs") or []] or [
+                [int(x), None] for x in [str(ev.get("id") or "").rpartition(":")[2]] if x.isdigit()]
+            saves = [{"seq": s, "at": a} for s, a in pairs if isinstance(s, int)]
+        rows = [{"at": now, "space": space, "seq": r["seq"], "save_at": r.get("at"), "outcome": "refused",
+                 "why": str(r.get("why") or "")[:200]} for r in refused]
+        for r in saves:
+            row = {"at": now, "space": space, "seq": r["seq"], "save_at": r.get("at"), "outcome": "taken" if took else "held"}
+            if not took:
+                row["why"] = plumb[:200]
+            kept = {}
+            for k_ in r.get("kept") or []:
+                m_ = re.match(r"^(D\d+)\s*\((.*)\)\s*$", str(k_))
+                if m_:
+                    kept[m_.group(1)] = m_.group(2)[:200]
+            if took and kept:
+                row["kept"] = kept
+            rows.append(row)
+        page_saves_append(rows)
+    except Exception:   # cq: broad-except a courtesy to the board, as the note is: the pass never waits on it
+        pass
+
+
+def page_saves_append(rows: list) -> None:
+    """ROWS appended to state_dir()/page-saves.jsonl, trimmed past twice PAGE_SAVES_KEEP lines. Raises on a write
+    failure; the callers swallow it."""
+    if not rows:
+        return
+    import fcntl
+    import threading
+    p = state_dir() / PAGE_SAVES
+    p.parent.mkdir(parents=True, exist_ok=True)
+    # the watch's hold workers and its sweep note Saves at once: the append and the trim under one lock, so a trim
+    # never replaces the file without another thread's new line (the landing review, item 10); a reader takes whole
+    # lines alone and needs none
+    with open(p.with_suffix(".lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        # owner-only, as helm keeps its copy of the peers' notes: the doc keys may name a confidential doc (round 2)
+        with os.fdopen(os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+        lines = p.read_text(encoding="utf-8").splitlines()
+        if len(lines) > 2 * PAGE_SAVES_KEEP:
+            tmp = p.with_name("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                f.write("\n".join(lines[-PAGE_SAVES_KEEP:]) + "\n")
+            os.replace(tmp, p)
 
 
 def doc_key(path):
@@ -22388,6 +22502,11 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
                 # by space too: a page redeployed to a new space counts seq from 1 again (M19)
                 events.append({"doc": key, "kind": "save", "id": "save:%s:%d" % (pin["space"][:8], seq),
                                "key": event_key("save", pin["space"], seq),
+                               # every Save it stands for, for the pass's outcome lines (page_saves_outcome)
+                               "space": pin["space"], "seqs": sorted({int(sv.get("seq") or 0) for sv in lacking}),
+                               # keyed: two Saves of one seq (M19), one with no time, never compare None with a time (round 2)
+                               "save_ats": sorted(([int(sv.get("seq") or 0), epoch(str(sv.get("at") or ""))] for sv in lacking),
+                                                  key=lambda p_: (p_[0], p_[1] or 0)),
                                # the newest of them: a save that survived an older space (M19) may share the seq,
                                # and the pin's order is held-then-new (the build review, 2026-11-22)
                                "at": max([epoch(str(sv.get("at") or "")) or 0 for sv in newest] or [0]) or None,
@@ -23078,20 +23197,26 @@ def lookout_act(ev, here, runs, dry):
         # the host rule was overridden: a run on another host may be writing the branch, unseen from here, so the Save
         # stays on the page and the session takes it in itself (the landing review, 2026-12-05)
         kind, row["plumb"] = "save-held", "not taken in: %s" % row["host_rule"].split(" overridden")[0]
+        if not dry:
+            page_saves_outcome(ev, row["plumb"], {})   # held: the board's rung stops reading it answered
     if kind == "save" and how not in ("none", "wake"):
         if dry:
             row["plumb"] = "would take it in"
         elif str(ev.get("plumb") or "").startswith("committed ") and "not pushed" not in ev["plumb"]:
             row["plumb"] = ev["plumb"]   # a gated event tried again: its Save is on the branch already
         else:
+            pulled = {}   # sheep_pull's word on each Save it took or set aside (page_saves_outcome)
             try:
                 with contextlib.redirect_stdout(io.StringIO()) as buf:
-                    sheep_pull(ev["doc"], write=True, plumb=True)
+                    sheep_pull(ev["doc"], write=True, plumb=True, out=pulled)
                 row["plumb"] = next((l.strip() for l in buf.getvalue().splitlines() if l.strip().startswith("committed ")), "nothing new")
             except Stop as e:
                 row["plumb"] = "refused: %s" % str(e)[:160]
             except Exception as e:  # a git or spacesheep failure: the session still hears of the Save
                 row["plumb"] = "failed: %s: %s" % (type(e).__name__, str(e)[:120])
+            # each Save's outcome beside the watch's note of it: a pull refused whole (a worktree a session holds) or a
+            # commit not pushed holds them, a Save the merge refused is refused for good (issue [page-rung-outcome])
+            page_saves_outcome(ev, row["plumb"], pulled)
             # "on its branch" only when it is there on origin: a commit that did not push, or none made,
             # leaves the Save on the page
             if not row["plumb"].startswith("committed ") or "not pushed" in row["plumb"]:
@@ -24474,8 +24599,6 @@ class Watch:
             elif e.get("name") == SAVE_EVENT and after is not None and isinstance(e.get("seq"), int) and e["seq"] > after:
                 saves.append(e["seq"])
                 said.append(e)
-        if said:
-            page_saves_note(space, self.page_keys(space), said, now)
         # a next_after below the cursor: the room may have started afresh (drain_saves' suspicion) — the pass's
         # drain reads it from the pin's own cursor and settles it; the watch follows the room from here
         restarted = after is not None and nxt is not None and nxt < after
@@ -24484,6 +24607,8 @@ class Watch:
         if saves or restarted:
             self.hand(self.page_keys(space), "%s on page %s (%s)" % (
                 "a Save, seq %s," % ", ".join(map(str, saves)) if saves else "its room restarted", space[:8], how))
+        if said:   # after the hand-off: its git read and parse never hold the pass back (the review loop)
+            page_saves_note(space, self.page_keys(space), said, now)
 
     # --- the workers --------------------------------------------------------------------------------------------
     def hold_run(self, wk):

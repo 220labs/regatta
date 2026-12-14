@@ -742,6 +742,10 @@
     read('S4: a Save records a sent receipt on the doc', !!r5 && r5.state === 'sent' && /sent/.test(($('#main [data-docid="' + d5.replace(/"/g, '\\"') + '"] .rcpt') || {}).textContent || ''), JSON.stringify(r5));
     var stale = {}, rs5 = H.receipts(); Object.keys(rs5).forEach(function (k) { var x = rs5[k]; if (k === d5 || (x && x.doc === d5)) stale[k] = Object.assign({}, x, { at: Math.round(Date.now() / 1000) - 605 }); }); H.takeReceipts(stale);
     read('S4: a sent receipt past 10 min turns not drained and names helm act --drain', H.docReceipt(d5).state === 'not drained' && /helm act --drain/.test(H.docReceipt(d5).label), JSON.stringify(H.docReceipt(d5)));
+    // a poll's question card carries its item hash (helmlib.doc_decisions), which this fixture's lack: the doc's get one
+    // here, as a rung counts only for the hash it answered (issue [donemap-hash])
+    var allCards = function () { return [].concat.apply([], H.S().columns.map(function (c) { return c.cards || []; })); };
+    allCards().forEach(function (c) { if (c.kind === 'ask' && !c.hash) c.hash = 'h-' + c.key; });
     H.drainDoc(d5, { sha: '1234567890abcdef' });
     read('S4: a drained doc clears both helm-drafts and helm-saved, and shows pushed · sha', !H.drafts()[d5] && !H.saved()[d5] && /pushed to the doc's branch · 1234567/.test(($('#main [data-docid="' + d5.replace(/"/g, '\\"') + '"] .rcpt') || {}).textContent || ''), JSON.stringify([H.drafts()[d5], H.saved()[d5], H.docReceipt(d5)]));
     // a drained answer reads answered where it stood, never owed again before the poll drops its card, and Your saves
@@ -754,7 +758,9 @@
     // a Course page's Save, as keel's watch noted it and helm's listener pushed it: answered on its page, at once
     var po = $$('#main .dq[data-item]').filter(function (e) { return !e.hasAttribute('data-elsewhere') && !e.classList.contains('folded') && /^open$/.test(((e.querySelector('.chip') || {}).textContent || '')); })[0];
     var nd0 = +($('.cat[data-cat="decisions"] b') || {}).textContent, pr = {};
-    if (po) { var pk = po.dataset.k; pr['page:' + pk] = { id: 'page:' + pk, kind: 'page', key: pk, doc: pk.split('#')[0], state: 'page', pick: 'A', at: Math.round(Date.now() / 1000) - 5 }; H.takeReceipts(pr); }
+    // as page_rungs carries it: keel's owner verdict and the item's hash at the page's commit (issues [page-rung-outcome], [donemap-hash])
+    var pcard = po && allCards().filter(function (c) { return c.key === po.dataset.k; })[0];
+    if (po) { var pk = po.dataset.k; pr['page:' + pk] = { id: 'page:' + pk, kind: 'page', key: pk, doc: pk.split('#')[0], state: 'page', pick: 'A', owner: true, hash: String((pcard || {}).hash || ''), at: Math.round(Date.now() / 1000) - 5 }; H.takeReceipts(pr); }
     var po2 = po && $$('#main .dq[data-item]').filter(function (e) { return e.dataset.k === po.dataset.k; })[0];
     read('a page Save reads answered on its page, and the decisions owed drop by one', !!po2 && po2.hasAttribute('data-elsewhere') && /answered on its page · A/.test(po2.querySelector('.chip').textContent) &&
       +$('.cat[data-cat="decisions"] b').textContent === nd0 - 1, po2 ? po2.querySelector('.chip').textContent + ' ' + nd0 + '→' + $('.cat[data-cat="decisions"] b').textContent : 'no open question');

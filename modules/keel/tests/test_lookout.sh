@@ -391,6 +391,16 @@ EOF
 starts() { ls "$MEMO_STATE_DIR/lookout-starts/" 2>/dev/null | grep -v '\.out\.json$' | grep -c '\.json$'; }
 settle() { for _ in $(seq 1 100); do [ "$(starts)" = 0 ] && return; sleep 0.2; done; }   # the detached starts done
 lk() { "$B/keel" lookout "$@" > "$T/out" 2>&1; settle; }
+outcome() {  # outcome SPACE SEQ — the pass's newest word on that Save in the page-saves note: "<outcome> <why's first 3 words>"
+  python3 - "$MEMO_STATE_DIR/page-saves.jsonl" "$1" "$2" <<'EOF'
+import json, sys
+f, space, seq = sys.argv[1:]
+try: rows = [json.loads(l) for l in open(f) if l.strip()]
+except OSError: rows = []
+got = [r for r in rows if r.get("outcome") and r.get("space") == space and r.get("seq") == int(seq)]
+print(" ".join([got[-1]["outcome"]] + str(got[-1].get("why") or "").split()[:3]) if got else "none")
+EOF
+}
 hails() { [ -f "$T/hail.log" ] && wc -l < "$T/hail.log" | tr -d ' ' || echo 0; }
 answers() {  # answers REF — "D1=… D2=…" of the doc at REF, as keel parse reads them
   git -C "$P" show "$1:docs/d.md" > "$T/at.md"
@@ -418,6 +428,7 @@ has <(git -C "$P" log -1 --format=%B "$BA") "Taken-By: keel sheep pull --plumb" 
 check "$(answers "$BA")" "D1=B — the other way D2=" "…with the Save's answer in the doc"
 has <(git -C "$P" log -1 --format=%B "$BA") "Saved-By: owner" "…and who saved it (Saved-By)"
 has <(git -C "$P" log -1 --format=%B "$BA") "Saved-Items: D1" "…and the items it took in (Saved-Items, lookout-echo)"
+check "$(outcome sp-a 1)" "taken" "…and the pass notes it taken beside the watch's note, for helm's board (issue [page-rung-outcome])"
 check "$(git -C "$T/origin.git" rev-parse "$BA")" "$TIP1" "…pushed to origin"
 check "$(git -C "$P" symbolic-ref --short HEAD) $(git -C "$P" status --porcelain | wc -l | tr -d ' ')" "main 0" "…the primary checkout untouched"
 check "$(hails)" "1" "the doc's session is hailed"
@@ -3116,6 +3127,69 @@ print(len(rows), rows[0]["keys"], sorted(rows[0]["items"].items()), rows[0]["seq
 EOF
 )" "1 ['demo@claude/b:docs/d.md'] [('D1', 'A'), ('D2', 'B + C'), ('D4', 'words')] 7 Owner" \
   "a Save the watch sees is noted for helm's board at once: its doc keys and each filled item, a letter or set as given, words named words; an empty Save or a page with no doc notes nothing"
+check "$(python3 - "$B/keel" "$T/page-saves-owner" "demo@$BA:docs/d.md" "$(git -C "$P" rev-parse "$BA")" "$P" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+key, sha, top = sys.argv[3:]
+lines = m._config_lines
+m._config_lines = lambda k: ["Sam"] if k == m.OWNER_VIEWERS_KEY else lines(k)   # the owner saves as Sam
+ev = lambda seq, who, sha_: {"seq": seq, "at": "2026-12-13T18:00:00Z", "from": {"name": who}, "data": {"sha": sha_, "items": {"D1": "A"}}}
+m.page_saves_note("sp-o", {key}, [ev(1, "Sam", sha), ev(2, "Alex", sha), ev(3, "Sam", "0" * 40)], 1797184800.0)
+rows = [json.loads(l) for l in open(os.path.join(sys.argv[2], "page-saves.jsonl"))]
+text = m.git(m.Path(top), "show", "%s:docs/d.md" % sha).stdout
+want = m._helmlib().doc_decisions(m, text, {"D1"})[1]["D1"]["hash"]
+print([r["owner"] for r in rows], rows[0]["hashes"] == {key: {"D1": want}}, rows[1]["hashes"] == rows[0]["hashes"], rows[2]["hashes"])
+EOF
+)" "[True, False, True] True True {}" \
+  "each noted Save carries keel's verdict on its viewer (a collaborator's is no owner's) and helm's item hash at the commit the page showed; a commit this host lacks gives none (issues [page-rung-outcome], [donemap-hash])"
+
+check "$(python3 - "$B/keel" "$T/page-saves-team" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+lines = m._config_lines
+m.saved_on_team = lambda key: key.endswith("team.md")   # a Team page, as team_read says of its pin
+ev = {"seq": 1, "at": "2026-12-13T18:00:00Z", "from": {"name": "Sam"}, "data": {"items": {"D1": "A"}}}
+m._config_lines = lambda k: [] if k == m.OWNER_VIEWERS_KEY else lines(k)   # the key unset
+m.page_saves_note("sp-t", {"demo@claude/t:docs/team.md"}, [ev], 1797184800.0)
+m.page_saves_note("sp-n", {"demo@claude/t:docs/plain.md"}, [ev], 1797184800.0)
+m._config_lines = lambda k: ["Sam"] if k == m.OWNER_VIEWERS_KEY else lines(k)
+m.page_saves_note("sp-t", {"demo@claude/t:docs/team.md"}, [ev], 1797184800.0)
+print([r["owner"] for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl")))])
+EOF
+)" "[False, True, True]" \
+  "a Team page's Save is judged as the pull judges it: no one is the owner's while the key is unset, a listed name is; elsewhere the unset key counts every viewer (the review loop)"
+check "$(python3 - "$B/keel" "$T/page-saves-outcome" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+m.pins = lambda: {}
+ev = {"doc": "demo@claude/t:docs/o.md", "id": "save:sp-u0000:3", "space": "sp-u0000-full", "save_ats": [[3, 300.0]]}
+# the pull's commit reached origin, though a later step failed: taken, its kept item named, by each Save's own time
+m.page_saves_outcome(ev, "failed: the receipt push raised", {"space": "sp-u0000-full", "on_origin": True,
+    "taken": [{"seq": 1, "at": 100.0, "kept": ["D2 (git changed it after the page's commit)"]}],
+    "refused": [{"seq": 2, "at": 101.0, "why": "D1 appears twice"}]})
+# the commit is not on origin: held, with the plumb's why
+#  (built with dict(): bash 3.2 brace-expands a literal like this one inside $(… <<'EOF'), and the case then never ran)
+res = dict(space="sp-u0000-full", on_origin=False, refused=list(), taken=[dict(seq=4, at=104.0, kept=list())])
+m.page_saves_outcome(ev, "committed abc1234, not pushed: no route", res)
+# the pull never ran (a host rule overridden): held, named by the event's own Save times
+m.page_saves_outcome(ev, "refused: the host rule says elsewhere", {})
+for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl"))):
+    print(r["seq"], r["save_at"], r["outcome"], sorted((r.get("kept") or {}).items()), (r.get("why") or "-").split()[0])
+EOF
+)" "2 101.0 refused [] D1
+1 100.0 taken [('D2', \"git changed it after the page's commit\")] -
+4 104.0 held [] committed
+3 300.0 held [] refused:" \
+  "the pass's word per Save: taken when its commit is on origin whatever failed after, with the items the doc kept; held when not; refused as the pull set it aside; each by its Save's own time (the review loop)"
 
 BW1=claude/laptop/2026-11-22-watch1; BW2=claude/laptop/2026-11-22-watch2; BW3=claude/laptop/2026-11-22-watch3
 for b in "$BW1" "$BW2"; do doc "$b" "Claude-Session: sessidle"; done
@@ -3422,6 +3496,7 @@ lk
 check "$(( $(hails) - H0 ))" "2" "a Save under the override: the subscriber hailed (and of D2, left while it was on a peer)"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:12])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
   "not taken in" "…its Save not plumbed"
+check "$(outcome sp-queued 1)" "held not taken in:" "…and the pass notes it held, so the board stops reading it answered (issue [page-rung-outcome])"
 check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BQ" | cut -f1)" "$TIP0" "…and the branch on origin unmoved"
 rm -f "$MEMO_STATE_DIR/lookout-subs.json"
 sub "$BQ" sessguess
@@ -3447,6 +3522,13 @@ lk
 check "$(( $(hails) - H0 ))" "1" "no run anywhere, a subscriber here: one hail"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:9], "host_rule" in r[-1])' "$MEMO_STATE_DIR/lookout.jsonl" "$BN")" \
   "committed False" "…its Save taken in, no host rule overridden"
+check "$(outcome sp-norun 1)" "taken" "…and the pass notes it taken (issue [page-rung-outcome])"
+save sp-norun 2 owner D2 "B
+- **D1 — same as above** z"
+TIPN=$(git -C "$P" rev-parse "$BN")
+lk
+check "$(git -C "$P" rev-parse "$BN") $(outcome sp-norun 2)" "$TIPN refused D1 appears twice," \
+  "a Save the merge refuses: set aside, nothing written, and the pass notes it refused with the why (issue [page-rung-outcome])"
 rm -f "$MEMO_STATE_DIR/lookout-subs.json"
 session sessguess idle
 
