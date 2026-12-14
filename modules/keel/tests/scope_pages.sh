@@ -1301,6 +1301,134 @@ worktree True None
 outside None
 nobase None" "an open render keeps each path as a title and every repo's address; a Team render drops the titles, keeps only its own repo's address and leaves the link surface as it found it; the blob road takes the checkout's folder (none known: text); a worktree's doc links its own repo by GitHub's address, and a checkout outside the projects root never another repo's"
 
+echo "sheep-pages-carry S5: team_text, team_same and team_unwire, pure, called by no road yet"
+# a fixture host path never on disk; the address stand-in quotes as local_href's urls() does
+cat > "$CX/s5.py" <<'PY'
+import sys, importlib.util as u, importlib.machinery as mc
+from urllib.parse import quote
+l = mc.SourceFileLoader("m", sys.argv[1]); m = u.module_from_spec(u.spec_from_loader("m", l)); l.exec_module(m)
+H = "/zz-host/projects"
+def own(p):
+    path, _, frag = p.partition("#")
+    return "https://github.com/owner/crew/blob/claude/x/%s%s" % (quote(path.split("/crew/", 1)[1], safe="/"), "#" + frag if frag else "") if "/crew/" in p else None
+def where(p, refs=("claude/x", "main")):
+    return ("owner/crew", p.split("/crew/", 1)[1], refs) if "/crew/" in p else None
+raw = """# Links
+
+Context: [our plan](H/crew/docs/d.md#L3) and [their notes](H/hush/docs/d.md).
+Context: our plan and their notes.
+- [D2 — the second choice](H/hush/n.md) explains it
+[D3 — later](H/hush/n.md) is not decided here.
+ [D3 — spaced](H/hush/n.md)
+## [Open feedback](H/hush/f.md)
+- <file://H/hush/D6-x.md>
+
+- **D1 — Ship it?** Body.
+  [A — now](H/hush/n.md) is the plan
+  B — later
+  <file://H/hush/C> — c
+  ➤ Recommended: B
+  ➤ Answer: per [our plan](H/crew/docs/d.md), see [ticket](https://x.example/1) and [docs](H/crew/docs/)
+
+- **D2 — Where?** Body.
+  A — here
+  B — there
+  ➤ Recommended: A
+  ➤ Answer:
+    A, see <file://H/crew/docs/d.md> and [r]
+    [r]: H/hush/p.md
+    Open [feedback](H/hush/n.md): later
+
+- **D3 — Why?** Body.
+  A — this
+  B — that
+  ➤ Recommended: A
+  ➤ Answer: [B](H/hush/why.md), see [s]
+  [s]: H/hush/p.md
+
+---
+
+## Open feedback
+""".replace("H/", H + "/")
+def shape(t):
+    _, items, fb = m.parse(t)
+    return [(i["id"], i["options"]) for i in items], fb, len(t.split("\n"))
+forms = [("bare", "[a](H/p.md)"), ("angle", "[a](<H/p q.md>)"), ("titled", '[a](H/p.md "t")'), ("single", "[a](H/p.md 't')"),
+         ("paren", "[a](H/p.md (t))"), ("escaped", '[a](H/p.md "a \\" b")'), ("file", "[a](file://H/p.md)"), ("upper", "[a](FILE://H/p.md)"),
+         ("computer", "[a](computer://H/p.md)"), ("empty", "[](H/p.md)"), ("bracket", "[a \\] b](H/p.md)"), ("linkimg", "[![i](https://x/i.svg)](H/p.md)"),
+         ("auto", "<file://H/p.md>"), ("refdef", "[r]: H/p.md"), ("quoted", "> [r]: H/p.md"), ("listed", "- [r]: H/p.md"),
+         ("tail", "[r]: H/p.md see [x](H/q.md)"), ("crlf", "[r]: H/p.md\r"),
+         ("image", "![a](H/p.png)"), ("code", "`[a](H/p.md)`"), ("fence", "```\n[a](H/p.md)\n```")]
+print("forms", " ".join("%s:%s" % (n, H in m.team_text("x\n" + f.replace("H/", H + "/") + "\ny", lambda p: None)) for n, f in forms))
+for name, href in (("text", lambda p: None), ("github", own)):
+    shown = m.team_text(raw, href)
+    note = lambda q: [{"text": "n", "quote": q, "at": 2}]
+    page = {"items": m.answers_of(shown)[0], "comments": note(shown.split("\n")[2]), "feedback": ""}
+    opened = {"items": m.answers_of(raw)[0], "comments": note(raw.split("\n")[2]), "feedback": ""}
+    back = m.team_unwire(page, raw, where)
+    print(name, H in shown, shape(shown) == shape(raw), back == opened, page != opened)
+(box, box2), (r1, r2) = ([m.answers_of(t)[0][k] for k in ("D1", "D2")] for t in (m.team_text(raw, own), raw)); G = "https://github.com/"
+edits = [("https", box.replace("x.example/1", "x.example/2")), ("word", box.replace("per", "as per")),
+         ("bad", box.replace("docs/d.md", "docs/bad.md")), ("folder", box.replace("docs/d.md", "docs")),
+         ("otherdir", box.replace("docs/d.md", "other/d.md")), ("prefix", box.replace("x/docs/d.md", "x/archive/docs/d.md")),
+         ("offgh", box.replace(G + "owner/crew/blob/claude/x/docs/d.md", "https://x.example/d.md")),
+         ("repo", box.replace("owner/crew", "else/where")), ("reflow", box.replace(", see", "\nsee")),
+         ("unlink", box.replace("[our plan](%sowner/crew/blob/claude/x/docs/d.md)" % G, "our plan"))]
+print("edits", " ".join("%s:%s" % (n, m.team_same(r1, b, where)) for n, b in edits), "indent:%s" % m.team_same(r2, box2.replace("\n[r]:", "\n  [r]:"), where), "lead:%s" % m.team_same(r2, "   " + box2, where))
+old = "# O\n\n- **D1 — Go?** Body.\n  A — yes\n  B — no\n  ➤ Answer: per [x](%s/hush/d.md), see x\n" % H
+touch = lambda t, k, v: m.team_unwire({"items": {k: v}}, t, where)["items"][k] == m.answers_of(t)[0][k]
+print("touch", touch(old, "D1", "per [x],\nsee  x"), touch(raw, "D2", "\n".join("  " + x for x in box2.split("\n"))), touch(old, "D1", "per [x], see y"))
+one = lambda p: where(p, ())
+print("same", m.team_same(r1, box.replace("/claude/x/", "/main/"), where), m.team_same(r1, box, None),
+      m.team_same(r1, box, one), m.team_same(r1, box.replace("/claude/x/", "/main/"), one),
+      m.team_same(r1, box.replace("owner/crew", "else/where"), lambda p: (None,) + where(p)[1:] if where(p) else None))
+lines = raw.split("\n")
+pq = m.team_text(lines[2], lambda p: None)
+cs = [{"quote": lines[3], "at": 3}, {"quote": lines[3]}, {"quote": pq, "at": 2}, {"quote": 5, "at": 2}, {"quote": lines[2]}, {"quote": pq}]
+got = m.team_unwire({"comments": cs}, raw, where)["comments"]
+print("notes", [c["quote"] == (lines[k] if k is not None else 5) for c, k in zip(got, (3, 3, 2, None, 2, 2))], cs[2]["quote"] == pq)
+# a real twin: line 2 as the page shows it, a line of its own; its note by `at` stays, line 2's comes back, one with no `at` stays
+tw = lines[:4] + [pq] + lines[4:]
+got = m.team_unwire({"comments": [{"quote": pq, "at": 4}, {"quote": pq, "at": 2}, {"quote": pq}]}, "\n".join(tw), where)["comments"]
+print("twin", [c["quote"] == tw[k] for c, k in zip(got, (4, 2, 4))])
+# an answer begun on its marker's line with a fence: no fence opens in the doc, so the page's strip comes back (both shapes)
+for rec in ("", "  ➤ Recommended: A\n"):
+    fd = ("# F\n\n- **D1 — Go?** Body.\n  A — yes\n  B — no\n%s  ➤ Answer: ```see [x](H/hush/p.md) and\n    [y](H/hush/q.md)\n    done\n"
+          % rec).replace("H/", H + "/")
+    print("fence", m.team_unwire({"items": m.answers_of(m.team_text(fd, lambda p: None))[0]}, fd, where)["items"] == m.answers_of(fd)[0])
+print("refspace", repr(m.team_text("[r]: <%s/crew/My Docs/x.md>" % H, lambda p: None)))
+# an old answer's code span over two lines: the page paired it per line, so its link left; it comes back, a word changed stays
+sp = "# S\n\n- **D1 — Go?** Body.\n  A — yes\n  ➤ Answer: `x` and `y\n  [a](%s/hush/p.md) z`\n" % H
+sh = m.answers_of(m.team_text(sp, lambda p: None))[0]
+print("span", sh != m.answers_of(sp)[0], touch(sp, "D1", sh["D1"]), touch(sp, "D1", sh["D1"].replace("z", "w")))
+# per kind: the page's boxes hold no host path, and each comes back untouched: an item-line answer under a title with one
+# backtick or a marker, a D10 span over a line's edge with a live link between, an own repo's angled path with two spaces
+D = "# K\n\n- **D1 — %s\n  A — yes\n%s"
+rt = lambda d, h: m.team_unwire({"items": m.answers_of(m.team_text(d, h))[0]}, d, where)["items"] == m.answers_of(d)[0]
+for d, h in ((D % ("the ` key** ➤ Answer: see [x](H/hush/d.md) and `y`", ""), None), (D % ("the ➤ Answer: box?** ➤ Answer: per [x](H/hush/d.md)", ""), None),
+             (D % ("Go?** Body.", "  ➤ Recommended: A\n  ➤ Answer:\n  use `a\n  b` then [x](H/hush/p.md) and `c\n  d`\n"), None),
+             (D % ("Go?** Body.", "  ➤ Answer: per [x](<H/crew/My  Docs/d.md>)\n"), own)):
+    d = d.replace("H/", H + "/")
+    print("kind", H in str(m.answers_of(m.team_text(d, h or (lambda p: None)))[0]), rt(d, h or (lambda p: None)))
+PY
+check "$(senv python3 "$CX/s5.py" "$B/keel" 2>&1)" \
+  "forms bare:False angle:False titled:False single:False paren:False escaped:False file:False upper:False computer:False empty:False bracket:False linkimg:False auto:False refdef:False quoted:False listed:False tail:False crlf:False image:True code:True fence:True
+text False True True True
+github False True True True
+edits https:False word:False bad:False folder:False otherdir:False prefix:False offgh:False repo:False reflow:False unlink:False indent:False lead:False
+touch True True False
+same True False False True True
+notes [True, True, True, True, True, True] True
+twin [True, True, True]
+fence True
+fence True
+refspace '[r]: x.md'
+span True True False
+kind False True
+kind False True
+kind False True
+kind False True" "team_text takes every local link target out of the text but an image's, a code span's and a fenced line's, and keeps the doc's items, options, feedback marker and line count with a link or an autolink leading a list line, a paragraph, a heading, an option or an answer, after a no-break space or before a keyword; team_unwire of a Save the Team page sent equals the open page's Save (a copy), an autolink and a reference definition in a box among them, by text or by GitHub address on the branch or main; a whitespace touch same_answer reads as none is none; a retarget (another file, a folder, a same-named file elsewhere, a deeper path, another repo, off GitHub), an unlink, an https target, a word or an indent changed, a reflowed D10 answer stay edits; a slashed branch counts only where the refs are known, another repo's same file only where no owner is (R15's residual); a note keeps its own line, a plain twin keeps its note, a quote not a string is left alone; an answer whose marker line opens with a fence comes back; an angled reference definition keeps a spaced path whole; an old answer whose code span runs over two lines comes back, as do an item-line answer under a title holding a backtick or a marker, a D10 answer whose spans cross a line's edge around a live link (stripped) and an own repo's path with two spaces"
+
 echo "sheep-pages-carry S1: the audit's judge, by the lib alone (no CLI, no keel)"
 mkdir -p "$T/au"
 cat > "$T/au/judge.py" <<'PY'

@@ -145,6 +145,12 @@
   (`team_href`; sheep-pages-carry S4, docs/sheep-pages-carry-split-2026-12-04.md). The owner's own pages keep each path
   as a title and every repo's address. A block's quote, an answer box and the page's data still carry the doc's text
   as written: S5 to S7 strip them.
+- The strip's text layer, called by no road yet (sheep-pages-carry S5): `team_text` takes every local link target out
+  of a doc's text (bare, angled, titled, `file://`, `computer://`, autolinks, reference definitions; a code span, a
+  fenced line and an image stay, a span that may cross a line's edge masking nothing), a dropped link keeping its
+  brackets so the doc's items, options and line count hold; `team_same` and `team_unwire` put a Team page's Save back
+  into the doc's form, a retarget, an unlink (its brackets dropped) or a changed word staying an edit. S6 calls them
+  at the drain, S7 renders from `team_text`.
 - `lib/scope_publish.py` holds the Team page audit's judge (`audit_pages`, its report `audit_lines`, `read_pins`), with
   no CLI and no keel loaded; `sheep audit --pages` runs it from S2 of docs/sheep-pages-carry-split-2026-12-04.md. It asks
   a pin's scope with no checkout too, so a Routed: page whose pin holds the page alone is judged as routed; it compares

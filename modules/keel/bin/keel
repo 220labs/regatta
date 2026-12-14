@@ -6537,6 +6537,190 @@ def team_href(target):
     return u if u and u.startswith("https://github.com/%s/" % home) else None
 
 
+# The strip's text layer (sheep-pages-carry S5), pure, called from S6 (the drain) and S7 (the render). A local target:
+# an absolute or home path, bare or angled, maybe file:// or computer://, maybe titled; a link's text may be empty,
+# escaped or an image; a reference definition (anywhere: an answer joins its lines) and an autolink carry one too.
+_TEAM_TARGET = r"(?:<(?i:file://|computer://)?(?:/|~/)[^>\n]+>|(?i:file://|computer://)?(?:/|~/)[^)\s]*)"
+TEAM_SPAN_RE = re.compile(
+    r"""(?<!!)\[(?P<t>(?:!\[[^\]\n]*\]\([^)\n]*\)|\\.|[^\]\\\n])*)\]\((?P<l>%s)"""
+    r"""(?:[ \t]+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\([^)\n]*\)))?\)"""
+    r"""|(?P<d>\[[^\]\n]+\]:[ \t]*)(?:<(?i:file://|computer://)?(?P<pa>(?:/|~/)[^>\n]+)>"""
+    r"""|<?(?i:file://|computer://)?(?P<p>(?:/|~/)[^>\s]*)>?)"""
+    r"""|<(?i:file|computer)://(?P<a>[^>\s]+)>""" % _TEAM_TARGET)
+_TEAM_CODE_RE = re.compile(r"`[^`]+`")   # inline()'s code span
+
+
+def _team_path(target):
+    return re.sub(r"^(?i:file|computer)://", "", target[1:-1] if target.startswith("<") else target)
+
+
+def _team_name(path):
+    return os.path.basename(path.partition("#")[0].rstrip("/"))
+
+
+def _team_codes(line, odd=False):   # (LINE with each code span a placeholder, a function putting them back)
+    if odd:
+        return line, lambda x: x
+    codes = []
+    s = _TEAM_CODE_RE.sub(lambda m: codes.append(m.group(0)) or "\x00%d\x00" % (len(codes) - 1), line)
+    return s, lambda x: re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], x)
+
+
+def _team_odd(lines, fen):
+    """Per line, whether a code span may run over its edge (a backtick its paragraph left open above it, or one it
+    leaves open): CommonMark pairs it there, so none of that line's code is masked and a link it may hold is
+    stripped."""
+    out, carry = [], 0
+    for x, f in zip(lines, fen):
+        n = 0 if f or not x.strip() else x.count("`")
+        out.append(bool(carry % 2 or n % 2))
+        carry = 0 if f or not x.strip() else carry + n
+    return out
+
+
+def team_text(text, href=None):
+    """TEXT as a Team page carries it: no markdown link names a local target (R12). A link is its GitHub address
+    where HREF (team_href by default, in render_form's link surface: the doc's own repo's file) gives one, else its
+    text in brackets, so no words a link held (`D2 — …`, `A — …`, `Open feedback:`) read as an item, an option or a
+    marker the doc lacks; an autolink becomes the address or the name in brackets, a reference definition's target
+    either bare. Lines stay where they were: the doc's items, options and line count hold (R13); a code span, a
+    fenced line and an image stay, bar a span that may run over its line's edge (_team_odd). A pick may not (main
+    reads a local link answer as none, its text as a letter): S7 takes it from the doc. Residuals, none in this
+    repo's docs: split or file://localhost links, spaced parentheses; a relative link names no host path and stays."""
+    href = href or team_href
+
+    def one(m):
+        if m.group("a") is not None:
+            u = href(m.group("a"))
+            return "<%s>" % u if u else "[%s]" % _team_name(m.group("a"))
+        if m.group("d") is not None:
+            p = m.group("pa") or m.group("p")
+            return m.group("d") + (href(p) or _team_name(p))
+        u = href(_team_path(m.group("l")))
+        return "[%s](%s)" % (m.group("t"), u) if u else "[%s]" % m.group("t")
+    lines = text.split("\n")
+    fen = fenced(lines)
+    return "\n".join(x if f else (lambda s, back: back(TEAM_SPAN_RE.sub(one, s)))(*_team_codes(x, o))
+                     for x, f, o in zip(lines, fen, _team_odd(lines, fen)))
+
+
+def _team_norm(s):
+    # each line as written bar its trailing blanks: an indent or a space the owner changed is an edit
+    return "\n".join(x.rstrip() for x in (s or "").replace("\r", "").strip("\n").split("\n")).rstrip()
+
+
+def _team_url(path, where):
+    """A pattern for PATH's GitHub address as team_href may have given it on any day: WHERE(path) gives (owner/repo or
+    None for any, the repo-relative path, the refs the page may have named: the checkout's branch and its main); the
+    ref is one of those, else one segment; the whole path and the link's own anchor follow. None where WHERE places
+    nothing: no address counts."""
+    w = where(path.partition("#")[0]) if where else None
+    if not w or not w[1]:
+        return None
+    slug, rel, refs = w[0], w[1].strip("/"), (w[2] if len(w) > 2 else None) or ()
+    frag = path.partition("#")[2]
+
+    def alt(xs):
+        return "|".join(sorted({re.escape(x) for x in xs}))
+    return r"https://github\.com/%s/blob/(?:%s)/(?:%s)/?%s" % (
+        re.escape(slug) if slug else r"[^/\s)]+/[^/\s)]+", alt(quote(r, safe="/") for r in refs) if refs else r"[^/\s)#]+",
+        alt((rel, quote(rel, safe="/"))), re.escape("#" + frag) if frag else "")
+
+
+def _team_pat(line, where, odd=False, loose=False):
+    """A pattern every form team_text may give LINE matches, and nothing else; ODD as _team_odd read the line, LOOSE
+    any run of blanks outside a target any run of whitespace (an old answer's words)."""
+    s, back = _team_codes(line, odd)
+    esc = (lambda x: re.sub(r"(?:\\\s)+", r"\\s+", re.escape(x))) if loose else re.escape
+    pat, pos = [], 0
+    for m in TEAM_SPAN_RE.finditer(s):
+        pat.append(esc(back(s[pos:m.start()])))
+        p = m.group("a") or m.group("pa") or m.group("p")
+        u = _team_url(p if p else _team_path(m.group("l")), where)
+        if p:
+            name = re.escape(_team_name(p))
+            name, u = (r"\[%s\]" % name, u and "<%s>" % u) if m.group("a") else (name, u)
+            pat.append((esc(back(m.group("d"))) if m.group("d") is not None else "")
+                       + ("(?:%s|%s)" % (name, u) if u else name))
+        else:
+            t = esc(back(m.group("t")))
+            pat.append(r"\[%s\]" % t + (r"(?:\(%s\))?" % u if u else ""))
+        pos = m.end()
+    pat.append(esc(back(s[pos:])))
+    return "".join(pat)
+
+
+def team_same(raw, shown, where=None, lead="", odd=None):
+    """True when SHOWN is RAW as team_text carried it and differs from it: each local link of RAW its text in brackets
+    or a link of that text to the same file's GitHub address (WHERE, as _team_url reads it; none given, no
+    address counts); every other character, indent, line break and fenced line RAW's own. A link retargeted elsewhere
+    or unlinked, an https target or a word changed, a line reflowed: False, an edit (R15). LEAD is what stands before
+    RAW's first line in the doc (an answer begun on its marker's line), so its fences are judged as team_text's; ODD,
+    _team_odd's flags for RAW's lines as the doc reads them, else read from RAW alone."""
+    raw, shown = _team_norm(raw), _team_norm(shown)
+    rl, sl = raw.split("\n"), shown.split("\n")
+    if raw == shown or len(rl) != len(sl):
+        return False
+    fen = fenced([lead + rl[0]] + rl[1:])
+    odd = odd if odd is not None and len(odd) == len(rl) else _team_odd([lead + rl[0]] + rl[1:], fen)
+    return all(r == s if f else re.fullmatch(_team_pat(r, where, o), s) is not None
+               for r, s, f, o in zip(rl, sl, fen, odd))
+
+
+def team_unwire(data, text, where=None):
+    """A copy of a Save's DATA (items, comments) with each answer box and note quote that is TEXT's own as a Team page
+    carried it put back as TEXT writes it; TEXT is the doc at the commit the page showed. What the owner changed stays as
+    the page sent it. A note's own line (`at`) is tried first, so a linked line's plain twin elsewhere keeps its note,
+    and a quote already a line of the doc is kept. A value that is not a string is left as it came."""
+    if not isinstance(data, dict):
+        return data
+    data = json.loads(json.dumps(data))
+    try:
+        then = {it["id"]: it for it in parse(text)[1]}
+    except Stop:   # a doc that does not parse puts nothing back
+        then = {}
+    raw = text.split("\n")
+    lines, fen = [x.strip() for x in raw], fenced(raw)
+    odd = _team_odd(raw, fen)
+    items = data.get("items") if isinstance(data.get("items"), dict) else {}
+    for k, v in items.items():
+        it = then.get(k)
+        r = it and (it["answer"] or "")
+        a = it.get("answer_line") if it else None
+        if a is not None and it["shape"] == "old" and isinstance(v, str):
+            # parse joins an old answer's lines, where team_text carried each alone: the page's words, line by line,
+            # blanks as same_answer reads them (an answer on the item line is parse's own tail)
+            src = [r] if a == it["start"] else [split_answer(raw[a])[1]] + raw[a + 1:it["answer_end"]]
+            pat = r"\s+".join(_team_pat(x.strip(), where, o, True) for x, o in zip(src, odd[a:]) if x.strip())
+            if re.fullmatch(pat, v.strip()):
+                items[k] = r
+            continue
+        n = lambda x: block_text("", x.split("\n"))   # noqa: E731 -- same_answer's rule for a D10 answer
+        # an answer begun on its marker's line: a fence there opens nothing in the doc, nor here
+        lead = ANSWER + " " if a is not None and (split_answer(raw[a]) or ("", ""))[1].strip() else ""
+        # the doc's line of the box's first: block_text drops the blank lines it starts with
+        b = a if lead or a is None else next((j for j in range(a + 1, it["answer_end"]) if raw[j].strip()), a)
+        o = odd[b:b + len(r.split("\n"))] if isinstance(r, str) and b is not None else None
+        if isinstance(v, str) and isinstance(r, str) and (
+                team_same(r, v, where, lead, o) or team_same(n(r), n(v), where, lead, o)):
+            items[k] = r
+    for c in data.get("comments") if isinstance(data.get("comments"), list) else []:
+        q = c.get("quote") if isinstance(c, dict) else None
+        if not isinstance(q, str) or not q.strip():
+            continue
+        q, at = q.strip(), c.get("at")
+        if isinstance(at, int) and not isinstance(at, bool) and 0 <= at < len(lines) and (
+                lines[at] == q or not fen[at] and team_same(lines[at], q, where, odd=odd[at:at + 1])):
+            c["quote"] = lines[at]
+            continue
+        if q in lines:
+            continue
+        hits = {x for x, f, o in zip(lines, fen, odd) if not f and team_same(x, q, where, odd=[o])}
+        if len(hits) == 1:
+            c["quote"] = hits.pop()
+    return data
+
+
 def cell_text(c):
     """A table cell as a reader sees it: link text kept, markup dropped."""
     return re.sub(r"[*`]|~~", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", c)).strip()
