@@ -1,0 +1,66 @@
+#!/bin/bash
+# GARM invokes this root-owned template as the runner; elevate once during bootstrap.
+set -euo pipefail
+if [ "$(id -u)" -ne 0 ]; then exec sudo -n /bin/bash "$0"; fi
+[ '{{ .UseJITConfig }}' = true ] || { echo 'this image requires a JIT runner' >&2; exit 1; }
+user='{{ .RunnerUsername }}'
+group='{{ .RunnerGroup }}'
+dir="/home/$user/actions-runner"
+metadata='{{ .MetadataURL }}'
+bearer='{{ .CallbackToken }}'
+callback='{{ .CallbackURL }}'
+callback="${callback%/status}"
+get() { curl --retry 5 --retry-delay 2 --retry-connrefused -fsS -H "Authorization: Bearer $bearer" "$metadata/$1" -o "$2"; }
+# A failed bootstrap step tells GARM and powers the guest off (a GCE VM stops billing); GARM still
+# reaps the runner one bootstrap timeout later. -E: a failure inside get() fires it too.
+failed() {
+  trap - ERR
+  curl --retry 2 -fsS -X POST -H "Authorization: Bearer $bearer" -H 'Content-Type: application/json' \
+    -d '{"status":"failed","message":"cached JIT runner bootstrap failed"}' "$callback/status" || true
+  systemctl --no-block poweroff || true
+}
+set -E
+trap failed ERR
+mkdir -p "$dir"
+cp -a /opt/garm-runner/. "$dir/"
+if [ '{{ .FileName }}' != "$(cat /opt/garm-runner-archive)" ]; then
+  # GitHub released a runner newer than ci-provider's pin: download it. A re-bake does not catch up;
+  # the cache hits again once the pin moves to GitHub's latest.
+  auth=()
+  download_token='{{ .TempDownloadToken }}'
+  if [ -n "$download_token" ]; then auth=(-H "Authorization: Bearer $download_token"); fi
+  curl --retry 5 -fsSL "${auth[@]}" '{{ .DownloadURL }}' | tar xz -C "$dir"
+fi
+get credentials/runner "$dir/.runner"
+get credentials/credentials "$dir/.credentials"
+get credentials/credentials_rsaparams "$dir/.credentials_rsaparams"
+cp "$dir/bin/runsvc.sh" "$dir/runsvc.sh"
+chown -R "$user:$group" "$dir" /opt/regatta-linux
+get system/service-name "$dir/.service"
+svc="$(cat "$dir/.service")"
+svc="${svc%.service}.service"
+[[ "$svc" =~ ^[A-Za-z0-9_.@-]+\.service$ ]]
+get "systemd/unit-file?runAsUser=$user" "/etc/systemd/system/$svc"
+mkdir -p "/etc/systemd/system/$svc.d"
+# cloud-init grants sudo before this template runs. Revoke it before any job can start.
+gpasswd -d "$user" sudo 2>/dev/null || true
+gpasswd -d "$user" wheel 2>/dev/null || true
+rm -f /etc/sudoers /etc/sudoers.d/* /usr/bin/sudo /bin/sudo /usr/bin/sudoedit /usr/bin/sudo.ws /usr/bin/sudo.rs
+cat > "/etc/systemd/system/$svc.d/cache.conf" <<EOF
+[Service]
+Environment=REGATTA_LINUX_CACHE=/opt/regatta-linux
+Environment=NPM_CONFIG_CACHE=/opt/regatta-linux/npm-cache
+Environment=CI_CHECKOUT_SEED=/opt/regatta-linux/seed.git
+Environment=LANG=C.UTF-8
+Restart=no
+ExecStopPost=+/usr/bin/systemctl --no-block poweroff
+EOF
+systemctl daemon-reload
+systemctl start "$svc"
+# The listener may hold a job from here on: the callbacks are best-effort, as GARM's default
+# template makes them, and never power a running listener off.
+trap - ERR
+curl --retry 5 -fsS -X POST -H "Authorization: Bearer $bearer" -H 'Content-Type: application/json' \
+  -d '{"os_name":"Ubuntu","os_version":"26.04","agent_id":null}' "$callback/system-info/" || true
+curl --retry 5 -fsS -X POST -H "Authorization: Bearer $bearer" -H 'Content-Type: application/json' \
+  -d '{"status":"idle","message":"cached JIT runner started"}' "$callback/status" || true

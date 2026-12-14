@@ -94,6 +94,7 @@ fi
 if want test_garm; then
 echo "== GARM's pools (ci-solid S5)"
 python3 -B "$D/test_garm.py" || rc=1
+python3 -B "$D/test_garm_images.py" || rc=1
 fi
 if want test_finish; then
 echo "== finish report Stop preflight"

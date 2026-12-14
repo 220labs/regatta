@@ -73,6 +73,9 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               while the primaries cannot take the Linux share, stopped once
                                               quiet (live: systemctl over ssh; --dry-run the plan); wharf's
                                               README, "Overflow runners"
+    ci-provider REPO --garm image POOL --out DIR [--pools FILE] [--dry-run]
+        Render native Incus/GCE image bake contexts from the local main seed, no remote writes.
+
     ci-provider REPO --garm render --out DIR [--pools FILE] [--dry-run]
                                               GARM's config.toml and its providers' files from the pools
                                               file (wharf/ci-pools.json), secrets by reference (reads only)
@@ -443,6 +446,7 @@ core_path.require()
 import common  # noqa: E402
 import runner_add  # noqa: E402
 import garm  # noqa: E402
+import garm_images  # noqa: E402
 # The self-hosted kind's name, and the older names ci.json and --to read as it (the header): a kind
 # named after a machine is a host name in CI logic (the owner, 2026-10-31). The aliases are the
 # overlay's `wharf/ci-runner-kind`, read once, at import, like the rest of the table.
@@ -7726,6 +7730,13 @@ def garm_drain(repo, doc, s, path, name, dry):
 def garm_cmd(repo, verb, pools_path, out, pool, dry):
     path = garm_pools_path(pools_path)
     doc = garm_doc(path)
+    if verb == "image":
+        if not out:
+            raise Refusal("--garm image needs --out DIR")
+        try:
+            return garm_images.render(argparse.Namespace(**globals()), repo, doc, pool, out, dry)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Unreadable("image context unreadable: %s" % e) from None
     if verb == "render":
         if not out:
             raise Refusal("--garm render needs --out DIR")
@@ -7772,12 +7783,13 @@ def main(argv):
     g.add_argument("--overflow", choices=["on", "off", "tick", "reading"],
                    help="the overflow runners: on|off sets the live switch (CI_RUNNER_OVERFLOW; --check, --dry-run), "
                         "tick is the desk's minute pass, reading prints what a tick reads from GitHub as JSON (read-only)")
-    g.add_argument("--garm", choices=["render", "plan", "apply", "drift", "drain"],
+    g.add_argument("--garm", choices=["render", "plan", "apply", "drift", "drain", "image"],
                    help="GARM's pools from the pools file (wharf/ci-pools.json): render its config files (--out DIR), "
-                        "plan or apply the difference to GARM's pools, drift against GARM and GitHub, drain POOL")
+                        "plan or apply the difference to GARM's pools, drift against GARM and GitHub, drain POOL, "
+                        "image POOL renders a local bake context (--out DIR)")
     ap.add_argument("--pools", metavar="FILE", help="with --garm: the pools file (default: the config dir's %s)"
                     % garm.POOLS_KEY)
-    ap.add_argument("--out", metavar="DIR", help="with --garm render: where garm/… is written")
+    ap.add_argument("--out", metavar="DIR", help="with --garm render|image: output directory")
     g.add_argument("--pick", action="store_true",
                    help="the lane the repo's check takes, by lighthouse's lanes and budgets (--apply writes it)")
     ap.add_argument("--check", nargs="?", const=True,
@@ -7810,15 +7822,15 @@ def main(argv):
     drain_pool = None
     if (a.pools or a.out) and not a.garm:
         ap.error("--pools and --out go with --garm only")
-    if a.out and a.garm != "render":
-        ap.error("--out goes with --garm render only")
-    if a.garm == "drain":
+    if a.out and a.garm not in ("render", "image"):
+        ap.error("--out goes with --garm render|image only")
+    if a.garm in ("drain", "image"):
         # `--garm drain POOL` or `REPO --garm drain POOL`: the last word is the pool
         if not positionals:
-            ap.error("--garm drain needs the pool's name")
+            ap.error("--garm %s needs the pool's name" % a.garm)
         drain_pool = positionals.pop()
         if "/" in drain_pool or os.path.isdir(drain_pool):
-            ap.error("--garm drain needs the pool's name (%s is a path)" % drain_pool)
+            ap.error("--garm %s needs the pool's name (%s is a path)" % (a.garm, drain_pool))
     if a.runner == "add":
         if a.instance != 1:
             ap.error("--runner add chooses free instances automatically; omit --instance")

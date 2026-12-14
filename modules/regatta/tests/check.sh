@@ -3015,12 +3015,15 @@ check "$(python3 -I "$T/ipi.py" "$M/hooks" 2>&1)" "[] ['dreams', 'evolve'] ['evo
 rm -f "$T/ipi.py"
 
 echo "cgroup: cpu.max reader and suite worker pool bounds (ci-solid R16)"
+python3 -B "$M/tests/test_cgroup.py" || fails=$((fails+1))
 cat > "$T/cg_cases.py" <<'PY'
 import os, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import cgroup
 
+real_affinity_cpus = cgroup.affinity_cpus
+cgroup.affinity_cpus = lambda: None  # These cases isolate quota; test_cgroup.py covers affinity.
 with tempfile.TemporaryDirectory() as tmp:
     t = Path(tmp)
     # Missing directory or file -> None, pool_jobs returns default
@@ -3075,7 +3078,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (t / "cpu.max").write_text("250000 100000\n")
     env = dict(os.environ, REGATTA_CGROUP_DIR=str(t))
     out = subprocess.check_output([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py"), "6"], env=env, text=True)
-    assert out.strip() == "3", out
+    assert out.strip() == str(min(3, real_affinity_cpus() or 3)), out
     for bad_args in ([], ["0"], ["abc"], ["6", "7"]):
         r = subprocess.run([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py")] + bad_args,
                            env=env, capture_output=True, text=True)
@@ -3087,12 +3090,13 @@ check "$(python3 -I "$T/cg_cases.py" "$M/hooks" 2>&1)" "ok" \
 rm -f "$T/cg_cases.py"
 if [ -f "$ROOT/modules/helm/lib/find_core.py" ] && [ -f "$ROOT/modules/wharf-runs/lib/core_path.py" ]; then
   mkdir -p "$T/cg2"; printf '200000 100000\n' > "$T/cg2/cpu.max"
+  cg_want=$(python3 -c 'import os; print(min(2, len(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else 2)')
   for mod in helm keel lighthouse; do
     check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(8), cgroup.pool_jobs(4), cgroup.pool_jobs(6))' "$ROOT/modules/$mod/lib")" \
-      "2 2 2" "  $mod's find_core loads cgroup.pool_jobs capped to 2 under 2-core cpu.max"
+      "$cg_want $cg_want $cg_want" "  $mod's find_core loads cgroup.pool_jobs within quota and affinity"
   done
   check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; sys.path.insert(0, core_path.hooks()); import cgroup; print(cgroup.pool_jobs(6))' "$ROOT/modules/wharf-runs/lib")" \
-    "2" "  wharf-runs core_path loads cgroup.pool_jobs capped to 2 under 2-core cpu.max"
+    "$cg_want" "  wharf-runs core_path loads cgroup.pool_jobs within quota and affinity"
   for spec in "helm:HELM_CHECK_JOBS" "keel:KEEL_CHECK_JOBS" "lighthouse:LIGHTHOUSE_CHECK_JOBS"; do
     mod="${spec%%:*}"; var="${spec#*:}"
     grep -q 'cgroup\.pool_jobs(' "$ROOT/modules/$mod/tests/check.sh"; rc=$?

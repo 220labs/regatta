@@ -407,6 +407,70 @@ says what every pool is, `wharf/ci-pools.json`, and `ci-provider --garm apply` a
 - GARM v0.2.2 and its Incus and GCP providers v0.1.6 are pinned by URL and sha256 in `settings/tools.json`'s
   `garm` section, apart from the quality gate's `tools`.
 
+`ci-provider REPO --garm image POOL --out DIR [--dry-run]` renders an image context locally, without fetching
+or contacting a host. It uses the local `refs/remotes/origin/main`, the same lockfile archive, pinned runner,
+Containerfile and tool cache as `--runner seed`; an absent seed refuses the render. Dry-run writes nothing.
+Review `DIR/image.sh`'s plan; its `--apply` bake is an owner/installed weekly timer action on a native Linux host.
+Incus imports a cloud-init container in the provider's project. GCE captures an existing clean, dedicated builder
+in `GCE_IMAGE_PROJECT`, named by `GCE_BUILDER` and `GCE_ZONE`; it creates no VM. The builder must already be
+on matching-architecture Ubuntu 26.04 with cloud-init and its boot disk named after the VM. The bake starts
+and stops it. A rented pool's image must be `projects/PROJECT/global/images/family/FAMILY`, with that image
+project matching `GCE_IMAGE_PROJECT`; grant its GARM service accounts image read/use there. The generated
+per-pool weekly units of a GCE pool read `/etc/garm-images.env` for the builder values; an Incus pool's need no
+such file. Only a container provider takes an Incus bake (a `virtual-machine` provider is refused), and each
+bake prunes the dangling runner images its build leaves in root's podman store.
+Install each pool's timer separately; review fresh seed contexts weekly so the bake follows main's lockfiles.
+A bake is live at once, as today's weekly runner rebuild is: Incus moves the pool's own alias and GCE adds the
+family's newest image; each keeps the bake before it for a rollback and deletes older ones. The GCE bake waits
+for the builder's SSH and never pins its host key, which `cloud-init clean` renews at every start, and clears
+the builder's last `/opt` before unpacking this week's. The Incus seed template's default user-data lives in
+the template entry's `properties`: Incus's pongo2 strings take no escape but `\"` and `\\`.
+Merge the generated `extra-specs.json` into that pool's `extra_specs`, then use `--garm apply`; its base64 JIT
+install template elevates once, consumes the cached runner, and removes sudo's grant and binaries before
+starting GARM's own metadata-provided service; a failed bootstrap step posts GARM a `failed` status and powers
+the guest off (GARM still reaps it one bootstrap timeout later), while the callbacks after the listener starts
+are best-effort. A GCE pool's bake waits for its builder: one builder bakes one pool at a time. A moved runner version falls
+back to its GARM download. GCE's image enables a root timer with `OnBootSec=75min` (R22). On the Incus profile,
+enable `security.nesting=true` for suites that create user namespaces; retain unprivileged containers.
+
+The fixed host's root `garm-floor.timer` runs `lib/garm_floor.py`, installed with `garm.py` and `runner_add.py`
+under `/opt/garm-floor`. `/etc/garm-floor.json` holds `pools_file` (the deployed pools file), `pool`, `login`
+(the existing user units' login), and `units` (runner name to user `.service`). Declare those names in
+`outside_garm`; leave the registered units stopped. `/etc/garm-floor.env` supplies `GH_TOKEN` with repository
+runner read permission only, never GARM's App or cloud keys. The config, environment and code are root-owned.
+The host needs Python 3, `gh`, Incus, and the existing lingering user manager.
+Install `garm-floor.conf` under `/etc/systemd/user/UNIT.d/` for each floor unit, then reload its user manager.
+The root timer refuses an unguarded unit. Its root-owned permits in `/run/garm-floor` are created only after
+reservation and disappear on reboot, so enabled legacy units cannot race GARM's boot for capacity.
+Keep the deployed pools file current with every rollout. The Incus project must be dedicated to CI on this
+host: its container quota reserves R6's cores/RAM for fallback units before starting them. All residents count,
+including stopped containers. Completed one-job guests power off; five minutes into an outage the last good
+tick saw, the timer reaps stopped GARM guests at least five minutes old (never one GARM created and has not yet
+started), without `--force`, then reserves capacity; a guest Incus will not delete stays a resident. A refused
+reservation starts nothing. A unit active but not online five minutes after its start or its last online sighting
+is stopped.
+Below half the pool online for five minutes, the timer fills the shortage, always leaving GARM one slot: a
+restored half-pool or a newly provisioned listener proves recovery, and old surviving listeners below half do
+not. Recovery starts no more units, stops idle ones and releases their reservation, leaving busy units alone.
+It lasts five minutes past the last new listener seen: a controller that came back and died again is an outage
+again.
+Each registration connects weekly, one at a time, within R6's room; where GARM holds every slot (`min_idle` =
+`max` = capacity) it runs only while at most half of GARM's online runners are busy, one unit past R6 until the
+next tick stops it. Only GitHub's online observation resets its age. A registration carries every tag of its
+pool and no custom label beyond them; GitHub's read-only labels (self-hosted, the OS, the architecture) are allowed.
+A missing or drifting registration is never started (the plan's `refused`), while stops and the reservation's
+release go on.
+An incomplete GitHub/Incus/unit read makes no move. Without `--apply` the helper prints its plan and writes
+nothing; it runs as root or as the units' login (then from an empty state where the root's is unreadable).
+Install/arm these root timers only during the owner's rollout; sessions use the plans.
+
+The Spot patch and its Go cases are in `patches/garm-provider-gcp/spot.patch` (`git apply` on the commit
+`settings/tools.json`'s `garm_provider_candidate` records). It adds `extra_specs.provisioning_model` (`STANDARD` or
+`SPOT`; omitted keeps the project's default), on the zonal insert and the regional bulk insert alike; a Spot VM
+does not restart and is deleted on take-back. Upstream's `go test ./...` passes with it and both Linux builds
+succeed, but no release carries it yet: a maintainer-owned fork publishes it and offers it upstream, then the
+`garm-provider-gcp` pin moves to that release (ci-solid's S14). Never set `SPOT` on v0.1.6, which rejects the key.
+
 ## Capabilities
 
 CI routes on what a runner can do, never on which machine it is (the owner, 2026-10-31). A job's

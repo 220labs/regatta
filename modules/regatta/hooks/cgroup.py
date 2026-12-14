@@ -87,14 +87,25 @@ def cgroup_cpus(cgroup_dir: Optional[os.PathLike] = None,
 
 def pool_jobs(default: int, cgroup_dir: Optional[os.PathLike] = None,
               proc_cgroup: Optional[os.PathLike] = None) -> int:
-    """Return `min(default, ceil(quota))`, always at least 1."""
+    """Bound workers by both quota and CPU affinity (Incus may pin CPUs instead of capping)."""
     want = max(1, int(default))
+    affinity = affinity_cpus()
+    if affinity is not None:
+        want = min(want, affinity)
     qp = cgroup_quota(cgroup_dir, proc_cgroup)
     if qp is None:
         return want
     quota, period = qp
     cap = max(1, (quota + period - 1) // period)
     return min(want, cap)
+
+
+def affinity_cpus() -> Optional[int]:
+    """The process's usable CPUs, or None off Linux/when the kernel cannot answer."""
+    try:
+        return len(os.sched_getaffinity(0)) or None
+    except (AttributeError, OSError):
+        return None
 
 
 def main(argv: List[str]) -> int:

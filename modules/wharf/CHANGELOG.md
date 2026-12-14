@@ -65,6 +65,18 @@
   outside those still carries by its own lines. `pr restack` still pushes such a PR (its proof passes no `apart`),
   so most restacked pushes now run the scoped share: a module CHANGELOG conflict mostly comes with code beside it.
 
+- ci-solid S7: offline `--garm image POOL` contexts reuse the existing runner/tool/seed caches for
+  native Incus and GCE images, a JIT install template removes sudo, and GCE powers off after 75 minutes.
+  Added the fixed host's root fallback/weekly keepalive timer, with Incus quota reservations, boot permits,
+  stopped-guest cleanup, complete-read checks and recovery distinguished from surviving listeners. The
+  GCP Spot patch (`provisioning_model`, zonal and regional inserts) applies to v0.1.6 and passes upstream's Go
+  suite with its own cases; its fork release and the active pin are ci-solid's S14, by hand (D8 A).
+  The floor's recovery latch expires five minutes past the last new listener, and a drifting registration
+  refuses only its own start; a failed install step reports `failed` to GARM and powers the guest off; the
+  bake prunes root's dangling images, refuses an Incus VM provider, and reads `/etc/garm-images.env` for GCE only.
+  The install template's callbacks after the listener starts are best-effort; GCE bakes wait for their shared
+  builder; the floor stops a unit five minutes active and not online, and keeps a guest Incus will not delete.
+
 - The pre-push template allows creates and updates under `refs/ship-picks/*` for
   `dispatch --ship`'s kept picks. Deletions and sibling namespaces remain refused;
   installed copies refresh through `repos --hooks`.

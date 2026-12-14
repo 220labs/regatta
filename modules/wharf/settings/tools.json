@@ -94,5 +94,12 @@
         }
       }
     }
+  },
+  "garm_provider_candidate": {
+    "repository": "https://github.com/cloudbase/garm-provider-gcp",
+    "base_commit": "946874adb130772a8baa8d29f00273aa444c2b6b",
+    "patch": "patches/garm-provider-gcp/spot.patch",
+    "sha256": "b4a0ce008fdac37d348fe85cda7b654338dbe3a151c967e19b1bc45a6c63ef24",
+    "state": "applies to base_commit; go test and both linux builds pass locally; unpublished until the Course doc's S14 (D8 A); the active garm-provider-gcp pin stays v0.1.6, on demand"
   }
 }

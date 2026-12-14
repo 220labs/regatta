@@ -1,0 +1,7 @@
+[Unit]
+Description=Power off rented runner 75 minutes after every boot
+[Timer]
+OnBootSec=75min
+Unit=garm-poweroff.service
+[Install]
+WantedBy=timers.target
