@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The lookout tells a subscriber live on this host of a Save or an answer when the fleet queue could not be read
+  (`dispatch-queue has` timed out or failed: the host rule's `unknown`), read only and TOLD, so the event stays
+  unsettled and the pass that reads the queue still acts; a `sheep wait` holding the doc's lock still gets no second
+  writer. On 2026-12-13 a subscribed session live here never heard of the owner's D1 Save, its one-doc pass waiting on a
+  queue read that timed out at 90 s. A pass now reads the queue once a repo for every branch it judges
+  (`has --each`), never once a doc: 12 branches of one repo, read on a Linux node, took 26 to 32 s as 12 single
+  calls and 2.1 to 5.5 s as one read (one call took 17.8 s idle on the owner's Mac). A read that times out keeps the
+  answers it gave before the stall. `LOOKOUT_QUEUE_TIMEOUT` sets the read's bound (90 s).
 - The lookout reads a Team page's open items from its doc (`team_asks`, issue [watch-team-saves]): helm's ask poll never
   scans a guarded repo's branches, so the pass drained a confidential scope's Team page, took its Saves in and read
   its threads only while its doc's own session listened. Now the pass merges those docs into its asks (open by

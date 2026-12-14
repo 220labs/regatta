@@ -5720,6 +5720,8 @@ qreset
 echo "  the readers' rule: an unreadable queue is an entry"
 echo "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" has --repo "$T/repo" --branch $BR > /dev/null; check "$?" "4" "the home unreachable: exit 4, which a reader counts as has-an-entry"
+echo "$BR" | python3 "$QB" has --repo "$T/repo" --each > "$T/each" 2>/dev/null
+check "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["rc"])' "$T/each")" "4" "  has --each: 4 for the branch as well"
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$QB" has --repo "$T/repo" --branch $BR > /dev/null; check "$?" "0" "  a read that saw none: 0"
 blob=$(echo "{not json" | "${QGIT[@]}" hash-object -w --stdin)
@@ -6058,6 +6060,61 @@ python3 "$QB" enqueue --repo "$T/repo" --branch claude/buildbox/2026-10-27-same 
 check "$?" "1" "a second branch of the same topic never replaces the first's entry (exit 1: a one-shot)"
 check "$(qget repo--same branch)" "claude/laptop/2026-10-26-same" "  the first branch's entry stands"
 python3 "$QB" has --repo "$T/repo" --branch claude/buildbox/2026-10-27-same > /dev/null; check "$?" "0" "  has: no entry for the other branch"
+# has --each (lookout-unknown-sub): the branches on stdin, a JSON line each from one read, a branch named twice once
+printf '%s\n' claude/laptop/2026-10-26-same claude/buildbox/2026-10-27-same claude/laptop/2026-10-26-same \
+  | python3 "$QB" has --repo "$T/repo" --each "${QC[@]}" > "$T/each" 2>"$T/each.err"
+check "$?" "0" "  has --each: every branch answered (exit 0)"
+check "$(python3 -c 'import json,sys; print(" ".join("%s:%s:%s" % (d["branch"].split("/")[1], d["rc"], d["line"].split(" ")[-1]) for d in map(json.loads, open(sys.argv[1]))))' "$T/each")" \
+  "laptop:3:queued buildbox:0:" "  …each as has --branch answers it"
+# one branch whose answer raises is that branch's answer (exit 5), never the later branches' too (build review)
+cat > "$T/each_boom.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+ld = SourceFileLoader("dq", sys.argv[1])
+m = module_from_spec(spec_from_loader("dq", ld))
+ld.exec_module(m)
+one = m._has_one
+def boom(a, repo, branch, *rest):
+    if "buildbox" in branch:
+        raise TypeError("unhashable type: 'list'")
+    return one(a, repo, branch, *rest)
+m._has_one = boom
+sys.exit(m.main(["has", "--repo", sys.argv[2], "--each"] + sys.argv[3:]))
+PY
+printf '%s\n' claude/buildbox/2026-10-27-same claude/laptop/2026-10-26-same \
+  | python3 "$T/each_boom.py" "$QB" "$T/repo" "${QC[@]}" > "$T/each" 2>"$T/each.err"
+check "$?" "0" "  has --each: a branch whose answer raises still ends the read answered (exit 0)"
+check "$(python3 -c 'import json,sys; print(" ".join("%s:%s:%s" % (d["branch"].split("/")[1], d["rc"], d["line"].split(" ")[-1]) for d in map(json.loads, open(sys.argv[1]))))' "$T/each")" \
+  "buildbox:5:tell laptop:3:queued" "  …that branch answers 5 (could not tell), the next as has --branch answers it"
+# a store whose read raises (a full disk in its outbox flush) is unreadable for every branch that reaches it, never
+# skipped by the branches after the first: each answers 5, as its own has --branch would (build review, round 2)
+cat > "$T/each_store.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+ld = SourceFileLoader("dq", sys.argv[1])
+m = module_from_spec(spec_from_loader("dq", ld))
+ld.exec_module(m)
+class Boom:
+    name = "boom"
+    reads = 0
+    def entries(self):
+        Boom.reads += 1
+        raise OSError(28, "No space left on device")
+real = m.stores
+m.stores = lambda *a, **k: [Boom()] + list(real(*a, **k))
+rc = m.main(["has", "--repo", sys.argv[2], "--each"] + sys.argv[3:])
+print("reads %d" % Boom.reads, file=sys.stderr)
+sys.exit(rc)
+PY
+printf '%s\n' claude/buildbox/2026-10-27-same claude/laptop/2026-10-26-same \
+  | python3 "$T/each_store.py" "$QB" "$T/repo" "${QC[@]}" > "$T/each" 2>"$T/each.err"
+check "$(python3 -c 'import json,sys; print(" ".join("%s:%s" % (d["branch"].split("/")[1], d["rc"]) for d in map(json.loads, open(sys.argv[1]))))' "$T/each")" \
+  "buildbox:5 laptop:5" "  has --each: a store whose read raises answers 5 for every branch, never 0 for the later ones"
+has "$T/each.err" "reads 1" "  …read once for the batch"
+python3 "$QB" has --repo "$T/repo" "${QC[@]}" > /dev/null 2>&1; check "$?" "2" "  has with neither --branch nor --each: refused (exit 2)"
+echo x | python3 "$QB" has --repo "$T/repo" --branch x --each "${QC[@]}" > /dev/null 2>&1; check "$?" "2" "  …and with both"
 python3 "$QB" cancel --repo "$T/repo" --branch claude/buildbox/2026-10-27-same > /dev/null; check "$?" "1" "  cancel of the other branch takes nothing"
 check "$(qtree)" "queue/repo--same.json" "  the entry is still there"
 qreset

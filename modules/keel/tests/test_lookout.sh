@@ -153,11 +153,31 @@ if [ "\$1" = hosts ]; then
   cat "$T/host-rows" 2>/dev/null || echo '{"rows": {}}'
   exit 0
 fi
-rc=\$(cat "$T/queue-rc" 2>/dev/null || echo 0)
-[ "\$rc" = 4 ] && { echo "unreadable: fleet (the home is down)"; exit 4; }
-[ -f "$T/queue-on" ] && { echo "fleet:k running on \$(cat "$T/queue-on")"; exit 3; }
-[ -f "$T/queue-queued" ] && { echo "fleet:k queued"; exit 3; }
-exit 0
+# has: --branch B, or --each with the branches on stdin (a JSON line each, from one read); never both nor neither,
+# as the real one refuses; queue-hang: a read that never answers (the lookout's timeout ends it, lookout-unknown-sub)
+each=; one=
+for w in "\$@"; do [ "\$w" = --each ] && each=1; [ "\$w" = --branch ] && one=1; done
+if [ "\$1" = has ] && [ "\$each" = "\$one" ]; then echo "dispatch-queue has: give --branch B or --each" >&2; exit 2; fi
+[ -f "$T/queue-hang" ] && exec sleep 30
+answer() {
+  line=; rc=\$(cat "$T/queue-rc" 2>/dev/null || echo 0)
+  [ "\$rc" = 4 ] && { line="unreadable: fleet (the home is down)"; return 4; }
+  [ -f "$T/queue-on" ] && { line="fleet:k running on \$(cat "$T/queue-on")"; return 3; }
+  [ -f "$T/queue-queued" ] && { line="fleet:k queued"; return 3; }
+  return 0
+}
+if [ -n "\$each" ]; then
+  while read -r b; do
+    [ -n "\$b" ] || continue
+    printf '  each %s\n' "\$b" >> "$T/queue.log"
+    answer; r=\$?
+    printf '{"branch": "%s", "rc": %d, "line": "%s"}\n' "\$b" "\$r" "\$line"
+  done
+  exit 0
+fi
+answer; r=\$?
+[ -n "\$line" ] && echo "\$line"
+exit "\$r"
 EOF
 # dispatch BRANCH --repo R [--on here]: logged; exit from dispatch-rc, its line naming a log as dispatch's does
 cat > "$T/bin/dispatch" <<EOF
@@ -1795,7 +1815,8 @@ NP=$(wc -l < "$T/pickup.log" | tr -d ' ')
 echo peer > "$T/queue-on"
 lk
 has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it on peer: that host's lookout acts" "a run the queue placed on another host (running_on): that host's, whatever the branch's name says"
-check "$(grep -- "--branch $BQ" "$T/queue.log" | tail -1)" "has --repo $P --branch $BQ" "…asked of dispatch-queue's has, over every state (queued too: item 4)"
+# asked alone, or in the pass's one read of the repo's branches (has --each: lookout-unknown-sub)
+check "$(grep -- "$BQ" "$T/queue.log" | tail -1 | sed "s|^has --repo $P --branch |  each |")" "  each $BQ" "…asked of dispatch-queue's has, over every state (queued too: item 4)"
 echo laptop > "$T/queue-on"
 lk
 has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it here, its session not live yet" "the queue's run is here, no session yet: never a run beside it"
@@ -3657,6 +3678,103 @@ has <(tail -1 "$T/hail.log") "sesstold-0000-full --kind event --about demo:$BE:d
 has <(tail -1 "$T/hail.log") "an answer landed on GitHub: " "  …with the plain text: no run holds the branch any more"
 rm -f "$T/host-rows" "$MEMO_STATE_DIR/lookout-subs.json"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesstold"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# lookout-unknown-sub (2026-12-13): a queue read that times out reads `unknown`; a subscriber live here is told of the
+# event read only (TOLD, never settled), so the pass that reads the queue again still acts. A sheep wait holding the
+# doc's lock gets no second writer: that event waits, as before
+BU=claude/laptop/2026-10-21-sub-unread
+urow() {  # urow FIELD — the newest lookout.jsonl row of BU's doc, its FIELD
+  python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc") == "demo@%s:docs/d.md" % sys.argv[2]]; print(r[-1].get(sys.argv[3]) if r else "-")' \
+    "$MEMO_STATE_DIR/lookout.jsonl" "$BU" "$1"
+}
+session sessmain idle laptop main   # the case's own subscriber, live here, never an earlier case's leftover
+doc "$BU" "Claude-Session: sessmain"
+pin "$BU" sp-unread
+asks "$BU=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-unread.txt"
+lk
+session sessunrd idle laptop main
+sub "$BU" sessunrd
+touch "$T/queue-hang"
+H0=$(hails)
+gh_answer "$BU" D1 "A"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "1" "a queue read that times out, a subscriber live here: told"
+has <(tail -1 "$T/hail.log") "sessunrd-0000-full --kind event --about demo:$BU:docs/d.md#D1" "…the subscriber hailed from here"
+has <(tail -1 "$T/hail.log") "while the fleet queue could not be read" "…read only, its words saying why"
+check "$(urow action) $(urow elsewhere_since)" "told None" "…a told row, unsettled, no elsewhere clock"
+has <(urow host_rule) "the queue could not be read (dispatch-queue has: TimeoutExpired) overridden: session sessunrd" \
+  "…the row naming the unread queue it overrode"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "1" "…the next pass, the queue still stalled: never told twice"
+has "$T/out" "answer demo@$BU:docs/d.md D1 — gated · no live session for demo@$BU:docs/d.md D1 — the queue could not be read (dispatch-queue has: TimeoutExpired)" \
+  "  …the event waits, tried again"
+rm -f "$T/queue-hang"
+lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "2" "…the queue reads again, no run in it: acted on"
+check "$(urow action) $(urow host_rule)" "hailed None" "  …settled by the pass that read the queue, no override"
+# a sheep wait holds the doc's lock: never told beside it, the event waits
+ULOCK=$(python3 -c 'import hashlib,sys; print("wait-%s.lock" % hashlib.sha1(sys.argv[1].encode()).hexdigest()[:16])' "demo@$BU:docs/d.md")
+rm -f "$T/held-u"
+python3 -c 'import fcntl,sys,time; l=open(sys.argv[1],"w"); fcntl.flock(l, fcntl.LOCK_EX); open(sys.argv[2],"w").write("x"); time.sleep(60)' "$MEMO_SHEEP_STATE/$ULOCK" "$T/held-u" & UHOLD=$!
+for _ in $(seq 1 25); do [ -f "$T/held-u" ] && break; sleep 0.2; done
+touch "$T/queue-hang"
+H0=$(hails)
+gh_answer "$BU" D2 "B"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "0" "a queue read that times out, a sheep wait holding the doc's lock: nobody told"
+has "$T/out" "answer demo@$BU:docs/d.md D2 — gated · no live session for demo@$BU:docs/d.md D2 — the queue could not be read (dispatch-queue has: TimeoutExpired)" \
+  "  …the event waits, as before"
+kill "$UHOLD" 2>/dev/null; wait "$UHOLD" 2>/dev/null
+rm -f "$T/queue-hang" "$T/held-u" "$MEMO_STATE_DIR/lookout-subs.json"
+lk --only "demo@$BU:docs/d.md"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessunrd"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# one queue read a repo for every branch a pass judges (dispatch-queue has --each), never one a doc; a dispatch-queue
+# without --each leaves each branch to its own call, and a batch that times out leaves each branch unknown
+check "$(python3 - "$B/keel" "$P" "$T/queue.log" <<'EOF'
+import os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+top, log = sys.argv[2], sys.argv[3]
+n0 = len(open(log).read().splitlines())
+m.QUEUE_MEMO.clear()
+on = os.path.join(os.path.dirname(log), "queue-on")
+open(on, "w").write("buildbox\n")
+m.queue_prefetch([(top, "b1"), (top, "b2"), (top, "b1"), (None, "b3")])
+calls = [l for l in open(log).read().splitlines()[n0:] if not l.startswith("  each ")]
+print(len(calls), calls[0].split(" --each")[0].replace(top, "P") + " --each", m.QUEUE_MEMO.get((top, "b1")), m.QUEUE_MEMO.get((top, "b2")),
+      m.queue_on(top, "b2"), len(open(log).read().splitlines()[n0:]))
+os.remove(on)
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b9")])
+print(m.QUEUE_MEMO)
+EOF
+)" "1 has --repo P --each ('buildbox', None) ('buildbox', None) ('buildbox', None) 3
+{}" "a pass's queue read: one has --each for a repo's branches, each memoized (a lone branch: its own call)"
+mkdir -p "$T/oldq"
+printf '#!/usr/bin/env bash\n[ "$1 $4" = "has --each" ] && { echo "dispatch-queue: unrecognized arguments: --each" >&2; exit 2; }\n[ "$4" = --branch ] && { echo "fleet:k queued"; exit 3; }\nexit 9\n' > "$T/oldq/dispatch-queue"
+chmod +x "$T/oldq/dispatch-queue"
+printf '#!/usr/bin/env bash\nprintf '"'"'{"branch": "b1", "rc": 3, "line": "fleet:k running on peerx"}\\n'"'"'\nexec sleep 30\n' > "$T/oldq/hang"
+chmod +x "$T/oldq/hang"
+check "$(python3 - "$B/keel" "$P" "$T/oldq" <<'EOF'
+import os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+top, d = sys.argv[2], sys.argv[3]
+os.environ["LOOKOUT_DISPATCH_QUEUE"] = d + "/dispatch-queue"
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b1"), (top, "b2")])
+print(len(m.QUEUE_MEMO), m.queue_on(top, "b1"))
+os.environ["LOOKOUT_DISPATCH_QUEUE"] = d + "/hang"
+os.environ["LOOKOUT_QUEUE_TIMEOUT"] = "10"   # the stub prints at once, then hangs: room for a loaded start
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b1"), (top, "b2")])
+print(m.QUEUE_MEMO.get((top, "b1")), m.QUEUE_MEMO.get((top, "b2")))
+EOF
+)" "0 ('(queued)', None)
+('peerx', None) (None, 'the queue could not be read (dispatch-queue has --each: TimeoutExpired)')" \
+  "…a dispatch-queue without --each: one call a branch, as before; a batch read that times out: the branches it answered keep their answers, the rest unknown"
 
 # the sampler's read: an armed lookout whose last pass is stale (a Mac just awake) is null, never false
 check "$("$B/keel" lookout armed)" '{"armed": true, "live": true}' "keel lookout armed: armed, a pass just now: live"

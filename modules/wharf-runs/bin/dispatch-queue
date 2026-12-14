@@ -109,6 +109,9 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            exit 0 none, 3 an entry, 4 unreadable — a reader counts 4 as 3
                                            (the readers' rule: an unreadable queue is "has an entry");
                                            --elsewhere: only one live on another host
+    dispatch-queue has --repo R --each [...]  the branches on stdin, one a line: a JSON line each,
+                                           {"branch", "rc", "line"} as `has --branch` answers it, from one read of
+                                           each store (exit 0 once every branch is answered; keel's lookout, a pass)
     dispatch-queue reserved [--except QID] the slots this host's claims hold before their records (held())
     dispatch-queue claimable [--json]      how many queued entries this host could claim now (lighthouse's reef counts them
                                            as run demand): claimable() as the claim judges each, the start floor
@@ -20565,33 +20568,90 @@ def cmd_has(a, ctx):
     An unreadable store answers 4 only when it is the one that could hold the branch (route()'s, or route
     itself unreadable): a torn fleet ref made every confidential branch's `has` 4 (the third review's item
     5). --elsewhere: only an entry live on another host (claimed, waiting, running there) — the fire path's
-    one-branch-one-host question for a run the queue did not start (item 22)."""
+    one-branch-one-host question for a run the queue did not start (item 22).
+    --each: the branches on stdin, one a line, each answered as `has --branch` would answer it, as one JSON line
+    {"branch", "rc", "line"}, from one read of each store (exit 0, every branch answered): keel's lookout asked one
+    branch at a time, each call fetching every store under the clone's lock, so a pass over many docs spent minutes
+    on the queue and a one-doc pass behind it timed out (lookout-unknown-sub, 2026-12-13)."""
+    if a.each == (a.branch is not None):
+        print("dispatch-queue has: give --branch B or --each (the branches on stdin), not %s" % (
+            "both" if a.each else "neither"), file=sys.stderr)
+        return 2
     repo = str(Path(a.repo).resolve())
-    k = key_of(repo, a.branch)
     states = set(a.state or (LIVE if a.elsewhere else STATES))
     h = host_name()
-    bad = []
     reg, reg_torn = common.read_registry()   # one read: the stores listed and the torn word below are its (the fence trap)
-    for s in stores({} if reg_torn else (reg or {})):
+    walk = _has_reads(stores({} if reg_torn else (reg or {})))
+    if not a.each:
+        rc, line = _has_one(a, repo, a.branch, states, h, reg, reg_torn, walk)
+        if line:
+            print(line)
+        return rc
+    seen = set()
+    for b in sys.stdin.read().splitlines():
+        b = b.strip()
+        if not b or b in seen:
+            continue
+        seen.add(b)
         try:
-            if isinstance(s, Fleet):
-                flush(s)
-            entries = apply_all(s.entries(), s.ob_ops()) if isinstance(s, Fleet) else s.entries()
-        except (Unreachable, Torn) as x:
+            rc, line = _has_one(a, repo, b, states, h, reg, reg_torn, walk)
+        except Refused as x:   # one branch's failure is that branch's answer, as its own `has --branch` exit
+            rc, line = x.code, str(x)
+        except Torn as x:
+            rc, line = 4, "the queue is unreadable — %s" % x
+        except Exception as x:  # noqa: BLE001  # cq: broad-except one branch's failure is its answer (5), never the later branches'
+            rc, line = 5, "has failed (%s: %s) — could not tell" % (type(x).__name__, x)
+        print(json.dumps({"branch": b, "rc": rc, "line": line or ""}), flush=True)
+    return 0
+
+
+def _has_reads(listed):
+    """A walk over LISTED's stores that reads each once, when a branch's answer first needs it, and keeps what it
+    read for the next branch's: (store, entries, None) or (store, None, what its read raised). One branch's walk
+    stops at its hit as `has` always did, so a later store is never fetched for it. A read that raised anything but
+    Unreachable or Torn is raised again for each branch that reaches it (_has_one), as each `has --branch` meets it."""
+    got, todo = [], list(listed)
+
+    def walk():
+        i = 0
+        while True:
+            if i == len(got):
+                if not todo:
+                    return
+                s = todo.pop(0)
+                try:
+                    if isinstance(s, Fleet):
+                        flush(s)
+                    got.append((s, apply_all(s.entries(), s.ob_ops()) if isinstance(s, Fleet) else s.entries(), None))
+                except (Unreachable, Torn) as x:
+                    got.append((s, None, x))
+                except Exception as x:  # noqa: BLE001  # cq: broad-except kept for every branch's walk, raised again there
+                    got.append((s, None, x))   # never dropped for the branches after this one (build review, round 2)
+            yield got[i]
+            i += 1
+    return walk
+
+
+def _has_one(a, repo, branch, states, h, reg, reg_torn, walk):
+    """(exit, line) of `has` for one BRANCH of REPO over WALK's stores (cmd_has)."""
+    k = key_of(repo, branch)
+    bad = []
+    for s, entries, x in walk():
+        if x is not None and not isinstance(x, (Unreachable, Torn)):
+            raise x   # this branch's answer as its own `has --branch` would give it (cmd_has: 5, a Refused its code)
+        if x is not None:
             bad.append((s, x))
             continue
         e = entries.get(k)
-        if e and same_branch(e, repo, a.branch) and e.get("state") in states and (not a.except_session or e.get("session") != a.except_session) \
+        if e and same_branch(e, repo, branch) and e.get("state") in states and (not a.except_session or e.get("session") != a.except_session) \
                 and (not a.elsewhere or (e.get("running_on") or "").lower() not in ("", h)):
-            print("%s:%s %s%s" % (s.name, k, e.get("state"), " on %s" % e.get("running_on") if e.get("running_on") else ""))
-            return 3
+            return 3, "%s:%s %s%s" % (s.name, k, e.get("state"), " on %s" % e.get("running_on") if e.get("running_on") else "")
     if reg_torn:
         # no scope's shared store could be listed (stores()): the readers' rule, unknown is "has an entry" (round 2)
-        print("unreadable: scope=* (%s)" % UNREAD_WHY)
-        return 4
+        return 4, "unreadable: scope=* (%s)" % UNREAD_WHY
     if bad:
         try:
-            own = route(a.repo, a.branch, a.repo)[0].name
+            own = route(a.repo, branch, a.repo)[0].name
         except Exception:
             own = None
         # a torn scope's store answers 4 whatever route() says here: enqueue routed by the caller's cwd,
@@ -20602,8 +20662,7 @@ def cmd_has(a, ctx):
         # the README (scope-queue's finish review)
         for s, x in bad:
             if own is None or s.name == own or not isinstance(s, Fleet):
-                print("unreadable: %s (%s)" % (s.name, x))
-                return 4
+                return 4, "unreadable: %s (%s)" % (s.name, x)
             if isinstance(s, Scope):
                 # an open repo sent from inside a scope lives in its store, which route() here does not name: its last
                 # fetch and outbox say whether the branch may be there (the rule rows() gives queue_holds; the build review)
@@ -20614,11 +20673,10 @@ def cmd_has(a, ctx):
                 if str(HERE) not in sys.path:
                     sys.path.insert(0, str(HERE))
                 from queue_holds import Holds
-                if seen is None or Holds._store_holds(repo, a.branch,
+                if seen is None or Holds._store_holds(repo, branch,
                         [{"store": s.name, "keys": sorted(seen)}], registry=(reg, False)):
-                    print("unreadable: %s (%s)" % (s.name, x))
-                    return 4
-    return 0
+                    return 4, "unreadable: %s (%s)" % (s.name, x)
+    return 0, None
 
 
 WATCH_S = 15   # the home's read interval while watching (the contract: ls-remote every 15 s)
@@ -22720,11 +22778,13 @@ def main(argv=None):
         sp = sub.add_parser(v)
         ctxargs(sp)
         sp.add_argument("--repo", required=True)
-        sp.add_argument("--branch", required=True)
+        sp.add_argument("--branch", required=v != "has")   # has: --branch or --each (cmd_has)
         sp.add_argument("--session")
         sp.add_argument("--state", action="append", choices=STATES)
         sp.add_argument("--except-session")
         sp.add_argument("--elsewhere", action="store_true")
+        if v == "has":
+            sp.add_argument("--each", action="store_true")
         if v == "ended":
             # the run's closing line's kind (dispatch-rc's `closing` record key, dispatch's queue_ended): `relayed`
             # keeps a build's entry for the skipper's answer (ask-resume-road S1); any other word ends it as before

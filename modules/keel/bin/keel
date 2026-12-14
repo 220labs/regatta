@@ -20040,6 +20040,13 @@ HAIL_TEXT = {"save": "a Save from the doc's page is on its branch: keel pull, th
                           "threads, pull (no --write) or reply; leave the branch to that run",
              "elsewhere-answer": "an answer landed on GitHub while a run on another host holds the doc's branch: keel "
                                  "status reads it, keel sheep reply answers on the page; leave the branch to that run",
+             # lookout-unknown-sub: told while the fleet queue could not be read, so a run elsewhere may hold the branch
+             "unread": "the owner wrote on the doc's page while the fleet queue could not be read, so a run on another "
+                       "host may hold its branch: keel sheep threads, pull (no --write) or reply; write the branch only "
+                       "once you know no run holds it",
+             "unread-answer": "an answer landed on GitHub while the fleet queue could not be read, so a run on another "
+                              "host may hold the doc's branch: keel status reads it, keel sheep reply answers on the "
+                              "page; write the branch only once you know no run holds it",
              "comment": "new comments on the doc's page: keel sheep threads, then keel sheep reply or keel sheep pull --write",
              "talk": "new words in a thread you talk in on the doc's page: keel sheep threads, then keel sheep reply",
              # routed comments S4, T1 under rule 1: the owner asked this run for work in a thread
@@ -20955,20 +20962,90 @@ def queue_on(top, branch):
     return QUEUE_MEMO[k]
 
 
+QUEUE_TIMEOUT = 90   # one dispatch-queue has, or one --each read of a repo's branches (LOOKOUT_QUEUE_TIMEOUT)
+
+
+def queue_timeout():
+    try:
+        return float(os.environ.get("LOOKOUT_QUEUE_TIMEOUT") or QUEUE_TIMEOUT)
+    except ValueError:
+        return float(QUEUE_TIMEOUT)
+
+
 def _queue_on(top, branch):
     q = lookout_tool("dispatch-queue")
     if not q:
         return None, None
     try:
-        r = subprocess.run([q, "has", "--repo", str(top), "--branch", branch], capture_output=True, text=True, timeout=90)
+        r = subprocess.run([q, "has", "--repo", str(top), "--branch", branch], capture_output=True, text=True,
+                           timeout=queue_timeout())
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "the queue could not be read (dispatch-queue has: %s)" % type(e).__name__
-    if r.returncode == 0:
+    return _queue_answer(r.returncode, (r.stdout.strip().splitlines() or [""])[-1], last_line(r))
+
+
+def _queue_answer(rc, line, said):
+    """queue_on's (host, why) of one `has` answer: exit RC, its LINE, SAID (its last words, for an unread one)."""
+    if rc == 0:
         return None, None
-    if r.returncode == 3:   # `<store>:<key> <state>[ on <host>]`
-        m = re.search(r" on (\S+)\s*$", (r.stdout.strip().splitlines() or [""])[-1])
+    if rc == 3:   # `<store>:<key> <state>[ on <host>]`
+        m = re.search(r" on (\S+)\s*$", line)
         return (m.group(1).lower() if m else QUEUED), None
-    return None, "the queue could not be read (dispatch-queue has exit %d: %s)" % (r.returncode, last_line(r))
+    return None, "the queue could not be read (dispatch-queue has exit %d: %s)" % (rc, said)
+
+
+def _each_answers(out, branches):
+    """{branch: queue_on's (host, why)} of the JSON lines `has --each` printed in OUT, for BRANCHES asked only."""
+    got = {}
+    for l in out.splitlines():
+        try:
+            d = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("branch") in branches and isinstance(d.get("rc"), int):
+            got[d["branch"]] = _queue_answer(d["rc"], str(d.get("line") or ""), str(d.get("line") or "")[:200])
+    return got
+
+
+def queue_prefetch(pairs):
+    """QUEUE_MEMO filled for every (repo, branch) of PAIRS a pass will judge, from one `dispatch-queue has --each` a
+    repo: one read of each store, never one per doc. One `has` fetched every store under the queue clone's lock, so
+    a pass over many docs spent minutes on it (17.8 s a call, idle, on the owner's Mac; over 90 s under load) and the
+    one-doc pass behind it found the queue unreadable (lookout-unknown-sub, 2026-12-13). A read that times out or
+    fails leaves each branch it had not answered yet unknown, as a single `has` would; a dispatch-queue without --each
+    (exit 2), or an answer that names a branch nothing asked, leaves the memo to queue_on's own call per branch. The
+    read is the pass's, made once at its start: an event judged later in the pass sees the queue as it stood then."""
+    q = lookout_tool("dispatch-queue")
+    by = {}
+    for top, branch in pairs:
+        if top and branch and (str(top), branch) not in QUEUE_MEMO:
+            by.setdefault(str(top), [])
+            if branch not in by[str(top)]:
+                by[str(top)].append(branch)
+    if not q:
+        return
+    for top, branches in by.items():
+        if len(branches) < 2:   # one branch: queue_on's own call is the same read
+            continue
+        try:
+            r = subprocess.run([q, "has", "--repo", top, "--each"], input="\n".join(branches) + "\n",
+                               capture_output=True, text=True, timeout=queue_timeout())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            # the branches answered before the stall keep their answers (each line is flushed as it is judged; a
+            # timeout's stdout is bytes even under text=True); only the rest read unknown (build review, round 1)
+            out = getattr(e, "stdout", None) or b""
+            got = _each_answers(out.decode("utf-8", "replace") if isinstance(out, bytes) else str(out), branches)
+            why = "the queue could not be read (dispatch-queue has --each: %s)" % type(e).__name__
+            QUEUE_MEMO.update({(top, b): got.get(b) or (None, why) for b in branches})
+            continue
+        if r.returncode == 2:   # no --each here: one call a branch, as before
+            continue
+        got = _each_answers(r.stdout, branches)
+        if r.returncode != 0:
+            why = "the queue could not be read (dispatch-queue has --each exit %d: %s)" % (r.returncode, last_line(r))
+            got = {b: got.get(b) or (None, why) for b in branches}
+        for b, v in got.items():
+            QUEUE_MEMO[(top, b)] = v
 
 
 def moved_away(top, branch):
@@ -23275,13 +23352,20 @@ def lookout_act(ev, here, runs, dry):
     if where == "dark":
         row["dark_on"] = on or "?"
     overridden = where   # the rule the subscriber's tell overrides: only `elsewhere` hands the event on (TOLD)
-    if where in ("elsewhere", "dark") and not landed and not ev.get("card") and not was.get("told") \
+    # a queue that could not be read (dispatch-queue has timed out or failed): what it holds is unknown, and while it
+    # stalls no later pass reads it either, so a subscriber here is told now, read only (lookout-unknown-sub)
+    unread = where == "unknown" and bool(ev["top"] and ev["branch"] and queue_on(ev["top"], ev["branch"])[1])
+    if (where in ("elsewhere", "dark") or (unread and not (wait_lock(ev["doc"]).exists() and lock_held(wait_lock(ev["doc"]))))) \
+            and not landed and not ev.get("card") and not was.get("told") \
             and ev["kind"] not in ("stop", "request", "offer", "close") and ev["top"] and ev["branch"]:
         # a session that handed this doc over from here and is live here hears of its words (subscriber_here), read
-        # only: the run the rule names on another host holds the branch. Only there: `none` reads the row anyway and
-        # takes a Save in, and queued, unseen and unknown wait for a later pass that reads none or here, which an
-        # override's settled `hailed` would forestall (the fix round's narrow review); never a request or a stop
-        # (the run's host claims and stops it), a page mark or a carded answer, which are no session's
+        # only: the run the rule names on another host holds the branch. Only there, and where the queue could not be
+        # read: `none` reads the row anyway and takes a Save in, and queued, unseen and a peer's unknown wait for a later
+        # pass that reads none or here, which an override's settled `hailed` would forestall (the fix round's narrow
+        # review). An unread queue's tell is TOLD, never settled, so the pass that reads the queue still acts; a
+        # `sheep wait` holding the doc's lock takes a Save in itself, so it gets no second writer: that event waits as
+        # before. Never a request or a stop (the run's host claims and stops it), a page mark or a carded answer,
+        # which are no session's
         sub = subscriber_here(ev["doc"], ev["top"], ev["branch"], ref, runs, here)
         if sub:
             row["host_rule"] = "%s overridden: session %s, %s, is %s here" % (
@@ -23522,7 +23606,8 @@ def lookout_act(ev, here, runs, dry):
     # any other kind keeps hail's refusal of a busy run (`--when now`, named since hail's default became idle,
     # hail-wait-default): the lookout judges it afresh next pass, and a stale event never rides a subscription
     told = row.get("host_rule") and not proxy   # a subscriber here, told read only (lookout-subscriber)
-    res = hail_session(rec, about, ("elsewhere-answer" if kind == "answer" else "elsewhere") if told else kind, here,
+    said = "unread" if overridden == "unknown" else "elsewhere"   # the tell's words: a run may hold it, or one does
+    res = hail_session(rec, about, (said + "-answer" if kind == "answer" else said) if told else kind, here,
                        when="idle" if kind == "request" else "now")
     row.update(verdict=res.get("verdict"), road=res.get("road"))
     if told and res.get("verdict") in ("delivered", "queued", "held"):
@@ -23538,9 +23623,12 @@ def lookout_act(ev, here, runs, dry):
         if take:   # S7: it hears of it once it idles — a wait take holds the event past the pass
             take_wait(ev, here, row)
         return dict(row, action="waiting", why=str(res.get("why") or "hail refused")[:160])
-    if proxy or (told and overridden == "dark"):
-        # unreached, acting for a host whose lookout does not act (or telling a subscriber here under it): tried again,
-        # and rule 3 here once its run ends, never a settled card
+    if proxy or (told and overridden in ("dark", "unknown")):
+        # unreached, acting for a host whose lookout does not act (or telling a subscriber here under it, or under a
+        # queue that could not be read): tried again, and rule 3 here once its run ends, never a settled card
+        if overridden == "unknown":
+            return dict(row, **lookout_waits(ev, "%s; no hail reached the subscriber here (%s): tried again" % (
+                row["host_rule"].split(" overridden")[0], str(res.get("why") or "unreachable")[:80]), was))
         return dict(row, **lookout_waits(ev, "%s; no hail reaches it there (%s): tried again, rule 3 here once its run "
                                              "ends" % (why, str(res.get("why") or "unreachable")[:80]), was))
     # a live session no road reaches: never a run beside it (one writer per branch), on any host (S7: acted)
@@ -24249,6 +24337,9 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         if row["action"] not in SETTLED:
             new_state["pending"].append(pending_of(ev, row))
 
+    # the queue read once a repo for every branch this pass judges (queue_prefetch), never once a doc
+    queue_prefetch([(ev["top"], ev["branch"]) for ev in events if (ev["doc"], ev["id"]) not in done and not ev["skip"]
+                    and ev["branch"] != LANDED])
     for ev in events:
         if (ev["doc"], ev["id"]) in done:
             continue

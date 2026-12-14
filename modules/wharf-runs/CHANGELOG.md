@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- lookout-unknown-sub (2026-12-13): `dispatch-queue has --repo R --each` answers the branches on stdin, a JSON line
+  each (`branch`, `rc`, `line`, as `has --branch` answers it), from one read of each store, for keel's lookout, which
+  asked one branch at a time, each call fetching every store under the queue clone's lock. `has --branch` is
+  unchanged, its walk still stopping at a hit before reading a later store. A branch whose answer raises answers
+  for itself (`rc` 5, a refusal's or a torn store's own code), and a store whose read raised answers so for every
+  branch that reaches it, never "no entry" for the branches after the first.
+
 - agy-fence-domain (2026-12-14): the owner's Antigravity block in its slot-share `runs.json` is refreshed whatever a
   sweep's length. `dispatch-rc refresh_soon` (cheap: two file reads, a non-blocking lock, at most one detached
   `refresh`) is now called at every count (`peer_slots`, the pending poll's minute room check too) and by a ticker
