@@ -150,6 +150,11 @@ if mapsrc:
 matches = lambda p, gs: any(fnmatch.fnmatchcase(p, g) for g in gs)
 # bro's sidecar: its paths, and the command that checks them (a word of the line, guarded or not)
 SIDECAR = ("bro/", ".bro/")
+# a root file -> the modules whose own suites read it from the tree (the module rule's leniency: with a map, the map
+# places it). .helloworld/ needs no row: a dot folder named for a module is that module's (below). helm's
+# test_backlog_course reads the file's autofinish_exclude too (the S1 review); a reader with no suite in the line is
+# skipped, the core's always has one
+ROOT_READERS = {".claude/workflow.json": ("regatta", "helm")}
 sidecar_cmd = lambda c: re.search(r"(^|\s)\.github/ci/bro\.sh(;|\s|$)", c) is not None
 side = None   # the first changed sidecar path
 # a line with no sidecar command (a fork, another repo) leaves bro/ a plain path, which runs the whole line; the
@@ -186,6 +191,13 @@ for p in changed:
         # and so is types.yml, whose two scripts test_quality runs (code-quality S14)
         if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml", ".github/workflows/types.yml") and "wharf" in suited:
             own.add("wharf"); non_test_own.add("wharf"); continue
+        # a root file only these modules' suites read from the tree (every other suite meets the name in its own
+        # fixture): the core's classes.sh reads .claude/workflow.json's autofinish_exclude. Before, it ran the whole
+        # line as a path outside modules/, and a module's new gated tool edits it in the same change (AGENTS.md)
+        # (docs/ci-churn-2026-12-13.md)
+        readers = [n for n in ROOT_READERS.get(p, ()) if n in suited]
+        if "regatta" in readers and not mapsrc:
+            own.update(readers); non_test_own.update(readers); continue
         # .github/ci/ holds share.sh and its list (.circleci/ until S2, where it ran the whole line): still does
         rootmd = "/" not in p and p.endswith(".md")
         if rootmd: roots = True

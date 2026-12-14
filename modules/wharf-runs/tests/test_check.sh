@@ -496,6 +496,18 @@ check "$(CHECK_SCOPE_BASE=HEAD lc "the pull request's base" dreams/2026-12-04.md
 check "$(lc "the pull request's base" dreams/2026-12-04.md | head -1)" "SCOPE	the whole line: dreams/2026-12-04.md changed, outside modules/" "…a base that names no commit: the whole line"
 printf '' > "$L/.gitignore"; ( cd "$L" && git add -A && git -c user.name=t -c user.email=t@t commit -qm two ) > /dev/null 2>&1
 check "$(lc HEAD dreams/2026-12-04.md | head -1)" "SCOPE	the whole line: dreams/2026-12-04.md changed, outside modules/" "…an in_place entry the base does not ignore: the whole line"
+# a root file only some modules' suites read from the tree runs those suites alone (ci-churn, 2026-12-13): the core
+# reads .claude/workflow.json; .helloworld/ is helloworld's dot folder; any other root file still runs the line
+RR="$T/rootreaders"; mkdir -p "$RR/modules/regatta/tests" "$RR/modules/helloworld/tests" "$RR/modules/c/tests" "$RR/modules/helm/tests"
+: > "$RR/modules/regatta/tests/check.sh"; : > "$RR/modules/regatta/tests/classes.sh"; : > "$RR/modules/helloworld/tests/check.sh"; : > "$RR/modules/c/tests/check.sh"; : > "$RR/modules/helm/tests/check.sh"
+( cd "$RR" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm one ) > /dev/null 2>&1
+rrcmds="$(printf '%s\n' "bash modules/regatta/tests/check.sh" "bash modules/regatta/tests/classes.sh" "bash modules/helloworld/tests/check.sh" "bash modules/c/tests/check.sh" "bash modules/helm/tests/check.sh")"
+rr() { CHECK_CMDS="$rrcmds" python3 "$B/check_scope.py" "$RR" HEAD "$(printf '%s\n' "$@")" | cut -f1 | tr '\n' ' '; }
+check "$(rr .claude/workflow.json)" "SCOPE RUN RUN SKIP SKIP RUN " "check_scope.py: .claude/workflow.json runs the core's suites and helm's (its readers) alone"
+check "$(rr .helloworld/allowlist.txt)" "SCOPE SKIP SKIP RUN SKIP SKIP " "…as .helloworld/ runs helloworld's alone"
+check "$(rr .claude/workflow.json modules/c/x.py)" "SCOPE RUN RUN SKIP RUN RUN " "…beside a module's change, that module's suite too"
+check "$(rr .gitignore)" "SCOPE RUN RUN RUN RUN RUN " "…any other root file still runs the whole line"
+check "$(CHECK_MAP_SRC=m CHECK_MAP='{"commands": {}}' rr .claude/workflow.json)" "SCOPE RUN RUN RUN RUN RUN " "…and with a map, placing it is the map's: unplaced, the whole line"
 # keys: a command led by an assignment names its script; the whole command names it too
 N="$T/nomods"; mkdir -p "$N/docs"
 nc() { CHECK_CMDS="$(printf '%s\n' "V=1 bash x/one.sh --fast" "python3 two.py check ." "bash three.sh")" CHECK_MAP_SRC=m CHECK_MAP="$1" \
