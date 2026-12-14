@@ -12445,7 +12445,8 @@ DEPLOY_MIN = 6
 # 22 (2026-12-04, keel-overruled-port-redo) HTTPS reel players above options, player focus, exact targets (20-21 unused).
 # 23 (2026-12-05, keel-answer-shapes S3, renumbered when it met main's 22): pick-any boxes, None of these, and the note
 # offer.
-# 24 (2026-12-13, helm-use-fixes): a patched card takes the doc's new answer in place (the answers road, answers_road).
+# 24 (2026-12-13, helm-use-fixes): the panel that keeps the answers as text when a Save or Copy answers fails, and
+# decision.js's data-elsewhere (a question answered elsewhere is no open one).
 PAGE_FMT = 24
 # The receipt (2026-10-20, the owner: "I don't think I've ever seen a receipt"). ss.emit returns nothing,
 # so all a Save could say was "handed over"; nothing ever came back. Now a pull that takes the page's

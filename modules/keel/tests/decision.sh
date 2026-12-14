@@ -683,7 +683,7 @@ assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).buttons 
 errs, _ = m.lint(later, strict=True)
 assert not [e for e in errs if "disagree" in e], errs
 print("  ok   a later option run is context: it cannot duplicate letters or add an unlisted set member")
-assert m.PAGE_FMT == 23
+assert m.PAGE_FMT == 24
 lines, items, _ = m.parse(item(3, "any", "none", answer="= recommended"))
 assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).flags == ["none"]
 # A title-only decision's note goes to Open feedback through real merge, as before S3, and the pick stays.
