@@ -17,8 +17,10 @@ fails=0
 # `modules/*/hooks|lib|shell` (class 3 at least; a `libexec/` file is a job's unless a judge loads it, which
 # the class-1 case below catches: sextant's `sextant-run` left the list at autofinish-exclude S2);
 # a shim the overlay made with a flag (`--hook`, `--deny`: wired into the hooks);
-# a `bin/<name>` the AGENTS.md autofinish paragraph names. A plain shimmed tool is not live by itself (the
-# paragraph's rule: those that gate or write live state are named in it), so it is counted, not failed.
+# a `bin/<name>` that docs/contract/autofinish.md's "The gated tools" section names (moved there from AGENTS.md's
+# autofinish bullet, agents-md-cap, 2026-12-13: that doc is on autofinish_exclude, so a change to the list gets the
+# top-tier review). A plain shimmed tool is not live by itself (those that gate or write live state are named in that
+# list), so it is counted, not failed.
 # The overlay is the `regatta/overlay` marker of the caller's config dir (check.sh passes the caller's, not its scratch ones);
 # absent (CI, whose job sets its own REGATTA_CONFIG, and the public twin): the shim half is skipped.
 echo "autofinish_exclude covers every live path"
@@ -43,15 +45,22 @@ for d in sorted(os.listdir(os.path.join(root, "modules"))):
     # stand over (live-limits review, round 2: a data file a judge reads, which no import shows)
     if os.path.isfile(os.path.join(root, "modules", d, "limits")):
         live.setdefault("modules/%s/limits" % d, "a limits file every hook's core reads")
-agents = os.path.join(root, "AGENTS.md")
-if os.path.isfile(agents):
-    text = open(agents).read()
-    m = re.search(r"^- autofinish:.*?(?=^\S|^- |\Z)", text, re.S | re.M)
-    for name in sorted(set(re.findall(r"`bin/([A-Za-z0-9_.-]+)`", m.group(0) if m else ""))):
-        for d in sorted(os.listdir(os.path.join(root, "modules"))):
-            f = "modules/%s/bin/%s" % (d, name)
-            if os.path.isfile(os.path.join(root, f)):
-                live.setdefault(f, "a tool AGENTS.md names")
+gated, no_list = os.path.join(root, "docs", "contract", "autofinish.md"), []
+# the list moved, its heading changed or it reads no tool: no silent empty list (the twin exits above, with no workflow.json)
+text = open(gated).read() if os.path.isfile(gated) else None
+m = re.search(r"^## The gated tools\n.*?(?=^## |\Z)", text, re.S | re.M) if text is not None else None
+names = sorted(set(re.findall(r"`bin/([A-Za-z0-9_.-]+)`", m.group(0)))) if m else []
+if text is None:
+    no_list.append("docs/contract/autofinish.md is missing: the gated tools' list")
+elif not m:
+    no_list.append("docs/contract/autofinish.md has no \"## The gated tools\" section")
+elif not names:
+    no_list.append("docs/contract/autofinish.md's \"## The gated tools\" section names no `bin/<name>`")
+for name in names:
+    for d in sorted(os.listdir(os.path.join(root, "modules"))):
+        f = "modules/%s/bin/%s" % (d, name)
+        if os.path.isfile(os.path.join(root, f)):
+            live.setdefault(f, "a tool the gated list names")
 config, home = sys.argv[2] or os.path.join(sys.argv[3], ".config", "regatta"), sys.argv[3]
 try:
     with open(os.path.join(config, "regatta", "overlay"), encoding="utf-8-sig") as fh:
@@ -80,10 +89,10 @@ else:
                     live.setdefault(path, "a shim wired as a hook (%s)" % flags)
                 elif path not in live:
                     plain.append(path)
-bad = ["%s (%s)" % (p, why) for p, why in sorted(live.items()) if not p.startswith(exclude)]
+bad = no_list + ["%s (%s)" % (p, why) for p, why in sorted(live.items()) if not p.startswith(exclude)]
 plain = [p for p in sorted(set(plain)) if not p.startswith(exclude) and "/tests/" not in p]
 if plain:
-    print("NOTE %d shimmed tools land through autofinish, by the paragraph's rule: %s"
+    print("NOTE %d shimmed tools land through autofinish, by the gated list's rule: %s"
           % (len(plain), " ".join(os.path.basename(p) for p in plain)))
 print("%d live paths read" % len(live))
 print("RESULT " + ("; ".join(bad) or "none"))

@@ -3110,6 +3110,19 @@ if [ -f "$ROOT/modules/helm/lib/find_core.py" ] && [ -f "$ROOT/modules/wharf-run
     "  wharf-runs/tests/test_vendor.sh uses cgroup.pool_jobs(6)"
 fi
 
+# AGENTS.md loads into every session here and again after each compaction, so its size is a cost every turn pays;
+# it held 27,070 bytes before agents-md-cap (2026-12-13) moved the long lists into docs/contract/. A bullet that grows
+# past the cap moves its detail to a doc and keeps a pointer. The public twin has no AGENTS.md: skipped there.
+AGENTS_MD_MAX=20000
+echo "AGENTS.md stays within $AGENTS_MD_MAX bytes (loaded into every session)"
+if [ -f "$ROOT/AGENTS.md" ]; then
+  n=$(wc -c < "$ROOT/AGENTS.md" | tr -d ' ')
+  check "$([ "$n" -le "$AGENTS_MD_MAX" ] && echo within || echo "$n bytes")" "within" \
+    "  AGENTS.md: $n of $AGENTS_MD_MAX bytes (over: move a bullet's detail to docs/, keep a pointer)"
+else
+  echo "  skip no AGENTS.md here (the public twin)"
+fi
+
 echo "the council's fence: tests/fence.sh (its own scratch HOME)"
 bash "$M/tests/fence.sh" || fails=$((fails+1))
 
