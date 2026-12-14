@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `ops`: the open `ops:auto` PR count skips a registry owner GitHub's search will not search for the
+  machine account (HTTP 422, "cannot be searched") as 0, rather than reading the whole count as unread,
+  which had refused every rung-1 bug on the `max_open_auto_prs` cap; another 422, any other refusal and a
+  registry with no owner searched still read unread. The check slots' read moves to `lib/ops_slots.py`,
+  keeping `bin/ops` under quality's giant line.
 - Scoped facts and health resolve yards through helm's node-aware alias reader, including authorized
   shared guests; an unresolved configured yard remains unread. The 150-second budget also bounds
   local commands and Git membership reads, retaining completed rows on expiry. Login rows require

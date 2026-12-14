@@ -184,6 +184,7 @@ import find_core  # noqa: E402
 import issue_classes  # noqa: E402
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
 import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
+from ops_slots import read_check  # noqa: E402  (the check slots' read, lib/ops_slots.py)
 
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
@@ -207,7 +208,11 @@ DRAIN_APPLY_TIMEOUT = 260   # s drain apply may take: its own hosts read (90 s),
 
 
 class Refused(Exception):
-    pass
+    """Why a read did not answer; `status` is the HTTP status gh named, `body` the error answer gh printed, or None."""
+
+    def __init__(self, msg, status=None, body=None):
+        super().__init__(msg)
+        self.status, self.body = status, body
 
 
 def desk_refusal():
@@ -724,40 +729,6 @@ def read_mem():
     if not isinstance(s, dict):
         return None, "headroom answered no sample"
     return {"avail": s.get("avail"), "swap_gb": s.get("swap"), "rate": s.get("rate"), "room": d.get("room")}, None
-
-
-def read_check():
-    """wharf-runs' check slots on this login: a slot-<i> dir whose `pid` runs, a ticket in queue/ whose
-    name ends in a running pid (check's header). No slot dir is no check run yet: zero, not unread."""
-    d = Path(os.environ.get("CHECK_SLOT_DIR") or Path.home() / "Library" / "Caches" / "check-slots")
-
-    def alive(pid):
-        try:
-            if int(pid) <= 0:   # kill(0) is the process group, never a holder (hosts' checks(), the same rule)
-                return False
-            os.kill(int(pid), 0)
-        except (ValueError, ProcessLookupError, OverflowError):
-            return False
-        except PermissionError:
-            return True
-        except OSError:
-            return False
-        return True
-    try:
-        if not d.is_dir():
-            return {"slots_busy": 0, "waiting": 0}, None
-        busy = 0
-        for s in d.glob("slot-*"):
-            try:
-                busy += alive((s / "pid").read_text().strip())
-            except OSError:
-                pass
-        q = d / "queue"
-        # `.t.<pid>` is check's ticket being written, a moment before its rename
-        waiting = sum(1 for t in (q.iterdir() if q.is_dir() else []) if not t.name.startswith(".") and alive(t.name.rsplit(".", 1)[-1]))
-    except OSError as e:
-        return None, "the check slots at %s are unreadable (%s)" % (d, e.strerror or type(e).__name__)
-    return {"slots_busy": busy, "waiting": waiting}, None
 
 
 def read_weeks():
@@ -2206,8 +2177,18 @@ def gh_json(path, jq=None):
     except OSError as e:
         raise Refused("gh did not start (%s)" % (e.strerror or type(e).__name__))
     if cp.returncode:
-        last = (cp.stderr or "").strip().splitlines()[-1:]
-        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""))
+        import re
+        err = (cp.stderr or "").strip()
+        last = err.splitlines()[-1:]
+        # The status is read from the whole of stderr, never the last line alone: gh may print a scopes hint or an
+        # SSO "Authorize in your web browser:" line after its `(HTTP nnn)` line. gh prints the error answer on stdout.
+        m = re.search(r"\(HTTP (\d{3})\)", err)
+        try:
+            body = json.loads(cp.stdout)
+        except ValueError:
+            body = None
+        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""),
+                      status=int(m.group(1)) if m else None, body=body if isinstance(body, dict) else None)
     try:
         return json.loads(cp.stdout)
     except ValueError:
@@ -2355,17 +2336,27 @@ def week_cap(cfg, spent, now):
 
 
 def open_auto_prs(owners):
-    """The open pull requests labelled ops:auto across `owners`, by GitHub's search (one read an owner), or None."""
-    n = 0
+    """The open pull requests labelled ops:auto across `owners`, by GitHub's search (one read an owner), or None.
+    An owner GitHub will not search for this account counts 0: search answers 422 "cannot be searched" for an owner
+    the account cannot see, and an account cannot have labelled a pull request where it sees nothing. Before this,
+    one registry owner the machine account could not see read the whole count as unread, which refused every rung-1
+    bug on the open-PR cap for a week (the issue loop's S18 measure, 2026-12-13). Any other refusal, another 422
+    among them, still reads None, and so does a registry no owner of which could be searched. A known limit: GitHub
+    gives a renamed owner's old login the same answer, so its PRs go uncounted until the registry names the new one."""
+    n, read = 0, False
     for o in sorted(owners):
         try:
             d = gh_json("search/issues?q=%s" % urllib.parse.quote('is:pr is:open label:"ops:auto" user:%s' % o))
-        except Refused:
+        except Refused as e:
+            errs = (e.body or {}).get("errors")
+            if e.status == 422 and isinstance(errs, list) and any(
+                    isinstance(x, dict) and "cannot be searched" in str(x.get("message", "")) for x in errs):
+                continue
             return None
         if not isinstance(d, dict) or not isinstance(d.get("total_count"), int):
             return None
-        n += d["total_count"]
-    return n
+        n, read = n + d["total_count"], True
+    return n if read or not owners else None
 
 
 def judge_caps(cfg, rung, v, facts, ctx):

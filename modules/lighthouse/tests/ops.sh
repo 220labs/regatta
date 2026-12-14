@@ -1040,6 +1040,10 @@ if method != "GET":
 if re.search(r"/issues/\d+/comments", path) and not any("/comments" in k and k in path for k in json.load(open(os.path.join(T, "gh.json")))):
     sys.exit(0)   # an issue's comments: none yet
 if path.startswith("search/issues") and "ops%3Aauto" in path:
+    hid = os.path.join(T, "gh.unsearch")   # owners GitHub's search refuses this account, as it answers: 422
+    if os.path.exists(hid) and any(("user%3A" + o) in path for o in open(hid).read().split()):
+        print(json.dumps({"message": "Validation Failed", "errors": [{"message": "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them.", "resource": "Search", "field": "q", "code": "invalid"}], "status": "422"}))
+        sys.stderr.write("gh: Validation Failed (HTTP 422)\n"); sys.exit(1)   # gh's one line; the answer on stdout
     seen = set()
     for l in open(os.path.join(T, "gh.writes")) if os.path.exists(os.path.join(T, "gh.writes")) else []:
         w = json.loads(l)
@@ -1241,9 +1245,40 @@ printf '%s\n' '{"repos": ["alpha"], "max_auto_runs_repo_day": 9, "max_open_auto_
 fx "repos/acme/logbook/issues/3" "$(lbi 3 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'a typo')"
 python3 -c 'import json,sys; r={"seen": 1800000003, "event": "edited", "repo": "acme/logbook", "number": 3, "kind": "bug", "label": "bug", "state": "open", "author": "self", "body_sha": "t3b"}; open(sys.argv[1], "a").write(json.dumps(r) + "\n")' "$T/logs/intake.jsonl"
 sample7 "$((t0 + 3 * D + 1000))" 10.0
+# a registry owner this account cannot see: GitHub's search answers 422 for it, which counts 0, never "unread"
+cp "$T/repos.json" "$T/repos.before-hidden"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["repos"]["gamma"]={"github": "qz-hidden/gamma"}; json.dump(d, open(sys.argv[1], "w"))' "$T/repos.json"
+printf '%s\n' qz-hidden > "$T/gh.unsearch"
 cls7 "$((t0 + 3 * D + 1000))" classify > "$T/out" 2>&1
 check "$(verd key caps.max_open_auto_prs | grep '#3 ')" "acme/logbook#3 1 open ops:auto PRs and 1 labelled bugs, the cap 1" \
   "max_open_auto_prs counts the PR ops land labelled, and the bugs labelled ops:takeable with no PR yet (the landing review)"
+check "$(grep -c 'user%3Aqz-hidden' "$T/gh.calls")" "1" "…an owner GitHub will not search (422) counts 0, the count still read: searched once, never unread"
+mv "$T/repos.before-hidden" "$T/repos.json"; rm -f "$T/gh.unsearch"
+# open_auto_prs alone, on a gh that answers each owner as GH_OWNER_MODES says: a count, hidden (422 "cannot be
+# searched"), other422 (a 422 of another kind) or 502. Only the hidden one is skipped, and never every owner.
+cat > "$T/gh-owner" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+path = sys.argv[-1]
+for kv in os.environ.get("GH_OWNER_MODES", "").split():
+    o, m = kv.split("=", 1)
+    if ("user%3A" + o) not in path:
+        continue
+    if m in ("hidden", "other422"):
+        why = "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them." if m == "hidden" else "The search is longer than 256 characters."
+        print(json.dumps({"message": "Validation Failed", "errors": [{"message": why, "resource": "Search", "field": "q", "code": "invalid"}], "status": "422"}))
+        sys.stderr.write("gh: Validation Failed (HTTP 422)\n"); sys.exit(1)
+    if m == "502":
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)\n"); sys.exit(1)
+    print(json.dumps({"total_count": int(m)})); sys.exit(0)
+sys.exit(1)
+PY
+chmod +x "$T/gh-owner"
+oap() { local modes="$1"; shift; GH_OWNER_MODES="$modes" LIGHTHOUSE_OPS_GH="$T/gh-owner" python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("ops", sys.argv[1]); o=u.module_from_spec(u.spec_from_loader("ops", l)); l.exec_module(o); print(o.open_auto_prs(set(sys.argv[2:])))' "$OPS" "$@"; }
+check "$(oap 'qz-a=2 qz-h=hidden' qz-a qz-h)" "2" "open_auto_prs: an owner search will not see (422, cannot be searched) counts 0 beside one that answers"
+check "$(oap 'qz-h=hidden qz-i=hidden' qz-h qz-i)" "None" "…every owner hidden reads unread, never 0"
+check "$(oap 'qz-a=2 qz-o=other422' qz-a qz-o)" "None" "…a 422 of another kind reads unread"
+check "$(oap 'qz-a=2 qz-b=502' qz-a qz-b)" "None" "…any other refusal (502) reads unread"
 check "$(verd key caps.week_share | grep '#3 ' | cut -d' ' -f2- | python3 -c 'import re,sys; m=re.fullmatch(r"the desk spent (\d+)% of the week.s list spend, over its 10%\n?", sys.stdin.read()); print(bool(m) and int(m.group(1)) >= 25)')" "True" "week_share sums the runs' cost written back beside the gate's (the gate alone is under 3%)"
 check "$(verd key would pass | grep '#3 ')" "acme/logbook#3 none 1" "…rung 1 held by room alone: still a candidate, judged again a day on"
 
