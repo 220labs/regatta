@@ -285,6 +285,10 @@ def _make_handler(st: StubState) -> type[BaseHTTPRequestHandler]:
                     if not self.page_query(q):
                         return
                     rows = self.page_rows(st.messages, q)
+                    if not st.mc_toggle:  # a real bot, 2026-12-13 (S1's probe): a forward's snapshot reads empty with the toggle off
+                        rows = [dict(r, message_snapshots=[{"message": dict(x["message"], content="")}
+                                                           for x in r.get("message_snapshots") or ()])
+                                for r in rows]
                     if st.empty_content:
                         rows = [dict(r, content="", attachments=[]) for r in rows]
                     self.say(200, list(reversed(rows)), RATE_OK)

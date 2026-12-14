@@ -1826,6 +1826,13 @@ def test_listed_channels(T: Path, srv: stub.StubServer) -> None:
     srv.state.calls.clear()
     rc_t, _, err_t = run_cli(["read", "Plain Chan"], env)
     check("toggle off: read refuses with no message call", (rc_t, "toggle is off" in err_t, calls_to(srv, "/messages")), (2, True, 0))
+    # A real bot read a forward's text as empty with the toggle off (S1's probe, 2026-12-13): no cursor moves
+    cur_before = cur.read_text(encoding="utf-8") if cur.exists() else ""
+    rc_tf, _, err_tf = run_cli(["read", "--forwarded", "--last", "5"], env)
+    rc_tf2, _, _ = run_cli(["read", "--forwarded"], env)
+    check("toggle off: read --forwarded refuses before any message call, cursor kept",
+          (rc_tf, rc_tf2, "toggle is off" in err_tf, calls_to(srv, "/messages"),
+           (cur.read_text(encoding="utf-8") if cur.exists() else "") == cur_before), (2, 2, True, 0, True))
     srv.state.mc_toggle = True
 
     # A 401 at check's DM line ends the run's calls: the channel lines skip, no server walk

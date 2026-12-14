@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- S1, a real bot's answer: with the Message Content toggle off, a forward's snapshot in the DM reads empty, so `read --forwarded` refuses before reading the DM while the toggle is off, as `read` does, and the stand-in's DM blanks snapshots then. The probe's output and the four confirmed claims: `docs/discord-rig-2026-12-04/spec.md`, "What the real bot said".
+
 - S11, `send --to <label> TEXT [--dry-run]`: send one message to a listed `group` channel in a server Discord reports as owned by the paired owner at send time (`owner_id`), refusing another's server regardless of bot permissions. Gates through `comms`' `decide(..., "send", ...)` before any call, signs through `comms`' `sign`, reuses S8's channel resolution and `send --self`'s exact-copy proof (`nonce`, `enforce_nonce`, empty `allowed_mentions`, 2,000 UTF-16 unit limit), and shares the account's daily cap in `sends.jsonl` while keeping `check`'s DM proof line scoped to `self` sends.
 
 - S8, listed channels: `chats`, `read <label>` (`--last N`), `read --forwarded` and `handle <channel id>`; `check` adds one line a listed channel. A channel is a book `group` contact whose handle hashes its id; the bot's road resolves it among its servers, judges whose server from Discord's `owner_id` and whether it reads from the roles and overwrites; a confidential scope's entry reads only with `admin_yes`. Others' words appear in `read`'s output alone; `channels.json` holds a cursor a channel. The stand-in grows two servers, followed copies and forwards.

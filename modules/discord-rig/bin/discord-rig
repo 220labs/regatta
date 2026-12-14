@@ -2348,6 +2348,10 @@ def read_forwarded(api: Api, bot: dict[str, Any], a: argparse.Namespace) -> int:
     paired_at = parse_utc_iso(bot.get("paired_at"))
     if paired_at is None:
         raise Refused("bot.json holds no valid paired_at: run `discord-rig bot pair --replace` in a terminal")
+    # A real bot read a forward's snapshot as empty with the toggle off (S1's probe, 2026-12-13): refuse
+    # before reading, so no cursor moves past forwards that would all print as "without text".
+    if not toggle_on(api):
+        raise Refused(TOGGLE_OFF + ": Discord hands a forward's text over empty")
     key = "dm-" + dm_tag(bot["dm_id"])
     after = None if a.last else (read_cursors().get(key) or snowflake_at(paired_at))
     rows = read_page(api, page_path(bot["dm_id"], a, after))

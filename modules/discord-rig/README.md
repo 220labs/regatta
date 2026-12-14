@@ -65,7 +65,7 @@ The owner's hands, each once:
   then says whether the bot stayed. An admin may remove the bot at any time; the rig never asks back in.
 - **An announcement channel:** Follow it into a channel of a server you run (Manage Webhooks there) and list that
   channel; its posts read as copies.
-- **One message:** forward it into the bot's DM; `read --forwarded` shows it.
+- **One message:** forward it into the bot's DM; `read --forwarded` shows it, with the Message Content toggle on (off, Discord hands a forward's text over empty).
 - **A confidential scope's channel:** its entry in the scope's book reads only with `admin_yes`, the date its
   server's admin said yes (`YYYY-MM-DD`; a value that does not read closes the entry).
 
